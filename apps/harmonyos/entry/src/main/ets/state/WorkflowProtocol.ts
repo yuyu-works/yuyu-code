@@ -2,7 +2,7 @@
 // task delivery blocks, git branches, artifact comments, and session outputs.
 // Mirrors YuyuKit/WorkflowTypes.swift, HostClient+Tasks.swift, ProjectTypes.swift, HostClient+Overview.swift.
 
-import { STEP_PICK_EXTRA_KEYS, parseSessionPinScope, parseTaskSummaryEdges, readStepPickExtra } from '../../../../../yuyu_kit/src/main/ets/index';
+import { STEP_PICK_EXTRA_KEYS, parseHeldByUser, parseSessionPinScope, parseTaskSummaryEdges, readStepPickExtra } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   ApprovedWorkflow,
   ArrowView,
@@ -765,12 +765,14 @@ function parseTaskStepSummary(value: unknown): TaskStepSummary | undefined {
   if (mode !== undefined) step.mode = mode;
   if (roundStartedAt !== undefined) step.roundStartedAt = roundStartedAt;
   if (roundSessions.length > 0) step.roundSessions = roundSessions;
+  const heldByUser = parseHeldByUser(optStr(raw.heldByUser));
   if (agentId !== undefined) step.agentId = agentId;
   if (sessionId !== undefined) step.sessionId = sessionId;
   if (startedAt !== undefined) step.startedAt = startedAt;
   if (endedAt !== undefined) step.endedAt = endedAt;
   if (generatedTitle !== undefined) step.generatedTitle = generatedTitle;
   if (question !== undefined) step.question = question;
+  if (heldByUser !== undefined) step.heldByUser = heldByUser;
   return step;
 }
 
@@ -999,6 +1001,7 @@ function parseRoundView(value: unknown): RoundView | undefined {
   const note = optStr(raw.note);
   const document = parseHandedDocument(raw.document);
   const sentBack = parseSentBack(raw.sentBack);
+  const heldByUser = parseHeldByUser(optStr(raw.heldByUser));
   const rawStuck = asObj(raw.stuck);
   const rawMerge = asObj(raw.merge);
   if (by !== undefined) round.by = by;
@@ -1011,6 +1014,7 @@ function parseRoundView(value: unknown): RoundView | undefined {
   if (note !== undefined) round.note = note;
   if (document !== undefined) round.document = document;
   if (sentBack !== undefined) round.sentBack = sentBack;
+  if (heldByUser !== undefined) round.heldByUser = heldByUser;
   if (rawStuck !== undefined) {
     const st: RoundStuck = { reason: parseStuckReason(rawStuck.reason) };
     const detail = optStr(rawStuck.detail);
@@ -1155,9 +1159,11 @@ function parseTaskRound(value: unknown): TaskRoundSummary | undefined {
   const sessionId = optStr(raw.sessionId);
   const startedAt = optNum(raw.startedAt);
   const endedAt = optNum(raw.endedAt);
+  const heldByUser = parseHeldByUser(optStr(raw.heldByUser));
   if (sessionId !== undefined) round.sessionId = sessionId;
   if (startedAt !== undefined) round.startedAt = startedAt;
   if (endedAt !== undefined) round.endedAt = endedAt;
+  if (heldByUser !== undefined) round.heldByUser = heldByUser;
   return round;
 }
 

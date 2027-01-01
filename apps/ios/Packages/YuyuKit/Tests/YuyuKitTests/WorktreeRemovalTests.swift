@@ -11,9 +11,14 @@ import Testing
 private final class ScriptedChannel: HostChannel {
   private let script: Mutex<[String: [Result<JSONValue, HostRequestError>]]>
   private let asked = Mutex<[(String, JSONValue)]>([])
+  private let beforeReply: @Sendable (String) -> Void
 
-  init(_ script: [String: [Result<JSONValue, HostRequestError>]]) {
+  init(
+    _ script: [String: [Result<JSONValue, HostRequestError>]],
+    beforeReply: @escaping @Sendable (String) -> Void = { _ in }
+  ) {
     self.script = Mutex(script)
+    self.beforeReply = beforeReply
   }
 
   var requests: [(method: String, params: JSONValue)] { asked.withLock { $0.map { ($0.0, $0.1) } } }
@@ -25,7 +30,9 @@ private final class ScriptedChannel: HostChannel {
       if results.count > 1 { script[method]?.removeFirst() }
       return results.first
     }
-    return try (next ?? .success(.null)).get()
+    let reply = try (next ?? .success(.null)).get()
+    beforeReply(method)
+    return reply
   }
 
   func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
@@ -255,7 +262,7 @@ private let removedSession: JSONObject = [
     #expect(failed.failure != nil && failed.inspected != nil && failed.removed == nil)
   }
 
-  enum TaskRemovalReply: CaseIterable, Sendable { case legacy, empty, partlyKept }
+  enum TaskRemovalReply: CaseIterable, Sendable { case legacy, empty, partlyKept, removed, eventFirst }
 
   @Test(arguments: TaskRemovalReply.allCases)
   func closesTerminalsOnlyAfterTaskWorktreeRemovalSucceeds(outcome: TaskRemovalReply) async throws {
@@ -270,12 +277,19 @@ private let removedSession: JSONObject = [
       "workflowHash": "h1", "pins": [:], "notes": [], "rounds": [], "waiting": [], "arrows": [], "needs": [],
     ]
     // yuyu: released hosts omit kept on success and list the repositories left on disk otherwise.
-    let partlyKept = outcome == .partlyKept
+    let partlyKept = outcome == .partlyKept || outcome == .eventFirst
+    let cache = Mutex(HostCache())
+    let summary = try taskJSON.decode(as: TaskSummary.self)
+    cache.withLock { $0.apply(.taskChanged(summary)) }
     let reply: JSONValue
     switch outcome {
     case .legacy: reply = ["task": taskJSON]
     case .empty: reply = ["task": taskJSON, "kept": [], "saved": []]
-    case .partlyKept: reply = ["task": taskJSON, "kept": [["repo": "/p/a", "path": "/w/a", "why": "failed"]]]
+    case .removed: reply = ["task": taskJSON, "taskRemoved": true]
+    case .partlyKept, .eventFirst:
+      reply = [
+        "task": taskJSON, "kept": [["repo": "/p/a", "path": "/w/a", "why": "failed", "message": "busy"]],
+      ]
     }
     let channel = ScriptedChannel([
       "tasks.inspectWorktree": [.success(.object(state())), .success(.object(state(["uncommitted": 1])))],
@@ -283,13 +297,21 @@ private let removedSession: JSONObject = [
         conflict,
         .success(reply),
       ],
-    ])
+    ]) { method in
+      if method == "tasks.removeWorktree" {
+        cache.withLock { $0.apply(.taskRemoved(taskId: outcome == .eventFirst ? "t1" : "other")) }
+      }
+    }
     let client = HostClient(channel: channel)
     var events: [String] = []
     let removal = WorktreeRemoval {
       try await client.inspectTaskWorktree(taskId: "t1", lane: "l1")
     } remove: { shown in
       let result = try await client.removeTaskWorktree(taskId: "t1", lane: "l1", inspected: shown)
+      let removedLocally = cache.withLock { $0.tasks["t1"] == nil }
+      let next = result.currentTask(removedLocally: removedLocally)
+      #expect(next?.id == (outcome == .removed || outcome == .eventFirst ? nil : "t1"))
+      if partlyKept { #expect(result.kept?.first?.message == "busy") }
       events.append("answered")
       let left = result.kept ?? []
       if left.isEmpty { events.append("endedTerminals") }
@@ -322,6 +344,7 @@ private let removedSession: JSONObject = [
     let end = try #require(model.range(of: "await host.endTerminals("))
     let before = model[..<end.lowerBound]
     #expect(before.contains("try await host.client.removeTaskWorktree("))
+    #expect(before.contains("result.currentTask("))
     #expect(before.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("if left.isEmpty {"))
   }
 }

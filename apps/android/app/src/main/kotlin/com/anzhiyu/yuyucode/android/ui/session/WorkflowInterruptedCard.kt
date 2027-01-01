@@ -28,7 +28,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.HostModel
-import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -40,7 +39,6 @@ import com.anzhiyu.yuyucode.android.ui.tasks.taskBlockedElsewhereText
 import com.anzhiyu.yuyucode.android.ui.tasks.taskBlockedReasonText
 import com.anzhiyu.yuyucode.kit.client.WorkflowContinueOutcome
 import com.anzhiyu.yuyucode.kit.client.continueInterruptedWorkflow
-import com.anzhiyu.yuyucode.kit.client.task
 import com.anzhiyu.yuyucode.kit.model.CircuitBreakerKind
 import com.anzhiyu.yuyucode.kit.model.SessionInterruptedBannerState
 import com.anzhiyu.yuyucode.kit.model.StuckReason
@@ -49,7 +47,6 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowContinueAction
 import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
 import com.anzhiyu.yuyucode.kit.model.WorkflowInterruptionKind
 import com.anzhiyu.yuyucode.kit.model.WorkflowTaskInterruption
-import com.anzhiyu.yuyucode.kit.model.resolveWorkflowTaskInterruption
 
 /** Result of invoking the host RPC that continues an interrupted or stopped workflow task. */
 internal sealed interface WorkflowContinueResult {
@@ -71,23 +68,10 @@ internal suspend fun executeWorkflowContinue(
     unsupportedMethods: Set<String> = emptySet(),
     note: String? = null,
     unlimited: Boolean = false,
+    canSend: () -> Boolean = { true },
 ): WorkflowContinueResult {
+    if (!canSend()) return WorkflowContinueResult.Cancelled
     if (!host.answers.verifyAllow(allows = true)) return WorkflowContinueResult.Cancelled
-    // The client rereads reopen/retrigger targets. Retry and extension also need a live match.
-    if (interruption.continueAction == WorkflowContinueAction.RETRY_STEP ||
-        interruption.continueAction == WorkflowContinueAction.EXTEND_CIRCUIT_BREAKER
-    ) {
-        val fresh = runCatchingActive { host.client.task(interruption.taskId) }.getOrElse {
-            return WorkflowContinueResult.Failed(it.message ?: YuyuStrings.t("Something went wrong"))
-        }
-        val current = resolveWorkflowTaskInterruption(fresh.summary, fresh, hostVersion, localeKey, unsupportedMethods)
-        if (current == null || current.taskId != interruption.taskId || current.stepId != interruption.stepId ||
-            current.roundId != interruption.roundId || current.continueAction != interruption.continueAction ||
-            current.circuitBreakerNeed?.copy(elapsedMs = 0.0) != interruption.circuitBreakerNeed?.copy(elapsedMs = 0.0)
-        ) {
-            return WorkflowContinueResult.AlreadyContinued(fresh)
-        }
-    }
     return when (
         val outcome = host.client.continueInterruptedWorkflow(
             interruption = interruption,
@@ -96,6 +80,7 @@ internal suspend fun executeWorkflowContinue(
             unsupportedMethods = unsupportedMethods,
             note = note,
             unlimited = unlimited,
+            canSend = canSend,
         )
     ) {
         is WorkflowContinueOutcome.Continued -> {
@@ -104,7 +89,7 @@ internal suspend fun executeWorkflowContinue(
         }
         is WorkflowContinueOutcome.AlreadyContinued -> {
             host.refreshAll()
-            WorkflowContinueResult.AlreadyContinued(outcome.view)
+            if (!canSend()) WorkflowContinueResult.Cancelled else WorkflowContinueResult.AlreadyContinued(outcome.view)
         }
         is WorkflowContinueOutcome.MethodUnsupported -> {
             if (outcome.method.isNotEmpty()) {
@@ -153,9 +138,7 @@ private fun workflowInterruptionDetail(
             CircuitBreakerKind.MAX_ROUNDS -> YuyuStrings.t("Paused by global round limit")
             CircuitBreakerKind.UNKNOWN, null -> YuyuStrings.t("Task paused by circuit breaker")
         }
-        WorkflowInterruptionKind.CANCELLED,
-        WorkflowInterruptionKind.STOPPED_ROUND,
-        -> null
+        WorkflowInterruptionKind.CANCELLED, WorkflowInterruptionKind.STOPPED_ROUND -> null
     }
 }
 
@@ -174,13 +157,9 @@ private fun workflowContinueButtonLabel(interruption: WorkflowTaskInterruption, 
 }
 
 /**
- * Recovery card shown inside a step session when a workflow task stopped mid-way. Names the step
- * where it stopped and offers host-gated "Continue" and "Open this step’s session" actions. The
- * workflow's own page says and offers the same in its first card.
- *
- * When [onDismiss] is provided (only in a session for a user-stopped `CANCELLED` workflow), a
- * close button lets the user put the card away; stuck/blocked/limit-paused workflows always stay
- * visible without a close button.
+ * Recovery card for an interrupted or manually stopped workflow. Names the step
+ * where it stopped and offers host-gated "Continue", "Open this step’s session", and
+ * "Stop workflow" actions.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -196,6 +175,7 @@ internal fun WorkflowInterruptedCard(
     onContinue: () -> Unit,
     onOpenStepSession: () -> Unit,
     onOpenTask: (() -> Unit)? = null,
+    onStopWorkflow: (() -> Unit)? = null,
     onDismiss: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -205,8 +185,7 @@ internal fun WorkflowInterruptedCard(
         interruption.kind == WorkflowInterruptionKind.END_MERGE
     val accentColor = when {
         isErrorKind -> colors.dangerStrong
-        isCancelled ||
-            interruption.kind == WorkflowInterruptionKind.STOPPED_ROUND ||
+        isCancelled || interruption.kind == WorkflowInterruptionKind.STOPPED_ROUND ||
             interruption.kind == WorkflowInterruptionKind.CIRCUIT_BREAKER -> colors.warning
         else -> colors.att
     }
@@ -232,6 +211,7 @@ internal fun WorkflowInterruptedCard(
         !interruption.stepSessionId.isNullOrBlank() &&
         interruption.stepSessionId != currentSessionId
     val showOpenTaskButton = showTaskLink && onOpenTask != null && !showStepSessionButton
+    val showStopButton = onStopWorkflow != null && isOnline
     val dismissLabel = YuyuStrings.t("Dismiss")
 
     Surface(
@@ -337,7 +317,7 @@ internal fun WorkflowInterruptedCard(
                 )
             }
 
-            if (canContinue || showStepSessionButton || showOpenTaskButton) {
+            if (canContinue || showStepSessionButton || showOpenTaskButton || showStopButton) {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -374,6 +354,17 @@ internal fun WorkflowInterruptedCard(
                             enabled = !busy,
                             maxLines = Int.MAX_VALUE,
                             onClick = { onOpenTask?.invoke() },
+                        )
+                    }
+                    if (showStopButton) {
+                        YuyuButton(
+                            text = YuyuStrings.t("Stop workflow"),
+                            icon = YuyuIcon.StopCircle,
+                            style = YuyuButtonStyle.Subtle,
+                            compact = true,
+                            enabled = !busy,
+                            maxLines = Int.MAX_VALUE,
+                            onClick = { onStopWorkflow?.invoke() },
                         )
                     }
                 }

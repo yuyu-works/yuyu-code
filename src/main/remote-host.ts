@@ -3,6 +3,11 @@
 // agent host, takes each other host's session on a port of its own, and relays a pairing's
 // progress to whoever opened Add device or Add host.
 
+import {
+  reportClipboardTransfer,
+  ignoreClipboardCancel,
+  clipboardTransferEvent,
+} from './remote-desktop/clipboard-transfers'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
@@ -79,6 +84,7 @@ import {
   type HostPairingState,
   type HostRelayRoute,
   type HostStatus,
+  type HostsStatus,
   type SshAddress,
   type SshManageAction,
   type SshManageResult,
@@ -562,9 +568,17 @@ export class RemoteHost {
     return { hosts: hosts ?? [], knownHosts: hosts === null ? null : this.knownHosts }
   }
 
-  /** How many known hosts belong to another account than the one signed in to now. */
-  get otherAccountHosts(): number {
-    return this.hostList?.filter(folded).length ?? 0
+  /** Identify a change of account only for computers visible in the preceding list. */
+  listStatus(
+    previous?: ReadonlyMap<string, string> | null,
+  ): Pick<HostsStatus, 'hosts' | 'otherAccount' | 'newlyFolded'> {
+    const hidden = this.knownHosts.filter(folded)
+    const newlyFolded = hidden.filter((h) => previous?.has(h.id)).map((h) => h.id)
+    return {
+      hosts: this.hosts,
+      otherAccount: hidden.length,
+      ...(newlyFolded.length ? { newlyFolded } : {}),
+    }
   }
 
   /** Latest client-side relay selection snapshot from the remote host, retained while idle. */
@@ -839,6 +853,8 @@ export class RemoteHost {
 
   /** 取消正在进行的内置文件/目录传输任务。 */
   cancelFileTransfer(transferId: string): void {
+    if (ignoreClipboardCancel(transferId)) return
+    reportClipboardTransfer({ id: transferId, state: 'cancelled' })
     this.fileTransfers.delete(transferId)
     this.host?.post({ type: 'remote-host:file-transfer-cancel', transferId })
   }
@@ -1322,8 +1338,8 @@ export class RemoteHost {
   }
 
   /** A session was seen, which withdraws its turn's notifications. */
-  seen(sessionId: string): void {
-    this.toServer({ type: 'remote-host:seen', sessionId })
+  seen(sessionId: string, inboxItemId?: string): void {
+    this.toServer({ type: 'remote-host:seen', sessionId, inboxItemId })
   }
 
   /** Whether the user is at this computer, which holds back the notifications devices want away. */
@@ -2717,8 +2733,16 @@ export class RemoteHost {
         break
       case 'remote-host:file-transfer-event':
         if (this.host === host && message.item) {
-          if (message.item.state === 'done') this.fileTransfers.delete(message.item.id)
-          this.deps.fileTransferEvent?.(message.item)
+          const item = message.item
+          if (item.state === 'done') this.fileTransfers.delete(item.id)
+          if (
+            !clipboardTransferEvent(item, (update) => {
+              if (update.retryable === false || update.state === 'cancelled')
+                this.fileTransfers.delete(update.id)
+              this.deps.fileTransferEvent?.(update)
+            })
+          )
+            this.deps.fileTransferEvent?.(item)
         }
         break
       case 'remote-host:sync-peer-notify':

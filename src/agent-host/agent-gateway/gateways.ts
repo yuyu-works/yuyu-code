@@ -17,6 +17,7 @@ import { applyProviderModelsBatchSet } from '@shared/provider-mutation-queue'
 import {
   PROVIDER_NEW_MODELS,
   isLoopbackUrl,
+  isModelMissingUpstream,
   offeredProviderModels,
   providerModelsCleared,
   type ProviderModel,
@@ -198,7 +199,9 @@ function startingMenu(
 
 /** What the menu shows of the gateway, to tell whether it changed. */
 function menuOf({ configured }: Live, kept: StoredGateway | null): string {
-  const shown = kept ? modelsIn(configured, kept).filter((model) => !model.missingUpstream) : []
+  const shown = kept
+    ? modelsIn(configured, kept).filter((model) => !isModelMissingUpstream(model))
+    : []
   return JSON.stringify(shown.map((model) => [model.id, model.enabled, model.isNew === true]))
 }
 

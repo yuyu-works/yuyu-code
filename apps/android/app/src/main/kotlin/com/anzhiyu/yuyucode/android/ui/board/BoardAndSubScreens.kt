@@ -113,6 +113,7 @@ import com.anzhiyu.yuyucode.kit.client.taskOutput
 import com.anzhiyu.yuyucode.kit.highlight.CodeLanguage
 import com.anzhiyu.yuyucode.kit.model.ArtifactSummary
 import com.anzhiyu.yuyucode.kit.model.BackgroundTask
+import com.anzhiyu.yuyucode.kit.model.BoardStatus
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.ModelRequest
@@ -271,11 +272,13 @@ fun BoardPanelScreen(
             )
         }
 
+        val offerRefresh = work.status == BoardStatus.UPDATING &&
+            (hostUi.sessionListReadFailed || sessionUi.snapshotReadFailed)
         val stale = !work.live && work.hasWork
         val unlisted = if (work.live) work.unlistedLabel() else null
         val isEmpty = !work.hasWork && waitingAgents.isEmpty() && runningAgents.isEmpty() &&
             endedAgents.isEmpty() && bgTasks.isEmpty() && artifacts.isEmpty()
-        if (isEmpty) {
+        if (isEmpty && !offerRefresh) {
             Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -296,7 +299,15 @@ fun BoardPanelScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (stale) {
+                if (offerRefresh) {
+                    item {
+                        Text(
+                            "${YuyuStrings.t("Failed to load")} · ${YuyuStrings.t("Refresh")}",
+                            modifier = Modifier.clickable(onClick = refreshBoard).padding(vertical = 12.dp),
+                            color = colors.ink, style = YuyuType.facts,
+                        )
+                    }
+                } else if (stale) {
                     item {
                         val notice = work.statusLabel(onBoard = true)
                         Text("${work.lastLabel()} · $notice", color = colors.ink2, style = YuyuType.facts)

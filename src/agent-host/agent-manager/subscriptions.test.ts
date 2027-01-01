@@ -113,6 +113,7 @@ async function computer(kept?: AgentsFile) {
   } as unknown as HostSettings
   const diagnostics = new Diagnostics()
   const sent: AgentStatus[] = []
+  let claudeEmail: string | undefined
   let remembered: AgentsFile = { version: 1, agents: {} }
   const agents = new AgentManager({
     catalog: [CLAUDE_CODE, CODEX],
@@ -169,6 +170,7 @@ async function computer(kept?: AgentsFile) {
         loggedIn: true,
         authMethod: 'claude.ai',
         apiProvider: 'firstParty',
+        email: claudeEmail,
         subscriptionType: 'pro',
       }),
       timedOut: false,
@@ -238,6 +240,12 @@ async function computer(kept?: AgentsFile) {
           : { subscriptionCreatedAt: began === null ? null : new Date(began).toISOString() }),
       }
       await writeFile(path.join(home, '.claude.json'), JSON.stringify({ oauthAccount }))
+      const previous = agents.status(CLAUDE).account?.email
+      claudeEmail = email
+      if (previous && previous !== email) {
+        await agents.refreshAccount(CLAUDE, { afterSignIn: true, force: true })
+        expect(agents.status(CLAUDE).account?.email).toBe(email)
+      }
       await onAccount(CLAUDE, { kind: 'account', label: 'Claude Pro', email })
     },
     /** Signs Codex in to `email`, with what the vendor put into its ID token of the plan. */

@@ -1,6 +1,7 @@
 import { CLOUD_SYNC, HOSTED_TEAMS, TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
 import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import { hasValidAgentId, type AgentId } from '@shared/agents'
+import { botChatCount } from '@shared/bot-paging'
 import {
   FrontBotTracker,
   FrontSessionsTracker,
@@ -72,7 +73,7 @@ import {
 } from '@renderer/lib/page-visibility'
 import { reconnectAvatars } from '@renderer/lib/use-avatar'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
-import { initScreenWindows } from '@renderer/stores/screen-windows'
+import { initScreenWindows } from '@renderer/stores/screen-windows-init'
 import { receiveMigrationProgress } from '@renderer/stores/migration'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { loadBrandAssets } from '@renderer/components/providers/brand-icons'
@@ -107,6 +108,7 @@ import {
   receiveBotPrepared,
 } from '@renderer/features/bots/bot-prepared'
 import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
+import { followFirstProject } from '@renderer/features/session/new-session/draft-transfer'
 import {
   hostRestarted,
   preparedRemoved,
@@ -220,7 +222,7 @@ import {
   followBotHosts,
   followBotOrders,
   relinkSentWork,
-  resolveShownBotChatSession,
+  shownBotChatSession,
   useBotsStore,
 } from '@renderer/stores/bots'
 import { receiveBotOrder } from '@renderer/stores/bot-order'
@@ -672,6 +674,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     pluginPagePicked(hostId, event)
     return
   }
+  if (event.type === 'roles.changed') void loadYuyuRoles(hostId)
   if (event.type === 'memory.forgotten') pluginForgotMemory(event, hostId)
   if (event.type === 'plugins.changed') {
     refreshHostPlugins(hostId)
@@ -1077,10 +1080,7 @@ function unreadByItself(summary: SessionSummary | undefined): boolean {
 function visibleFrontSessionIds(): string[] {
   if (windowHidden) return []
   const state = useViewStore.getState()
-  const activeBotId = shownBotId(state)
-  const botsState = useBotsStore.getState()
-  const activeBot = activeBotId ? botsState.byId[activeBotId] : undefined
-  const botMainSessionId = resolveShownBotChatSession(activeBot, botsState.chatShown)
+  const botMainSessionId = shownBotChatSession(shownBotId(state))
   const layoutShown = shownLayoutSessions(state)
   return withSides(
     botMainSessionId && !layoutShown.includes(botMainSessionId)
@@ -1089,10 +1089,11 @@ function visibleFrontSessionIds(): string[] {
   )
 }
 
-/** With the side chats whose windows are open over them, as far as `sessions.show` takes them. */
+/** With the side chats currently visible over them, as far as `sessions.show` takes them. */
 function withSides(sessionIds: string[]): string[] {
   const sides = shownSides(sessionIds)
-  return sides.length > 0 ? [...sessionIds, ...sides].slice(0, MAX_PANES) : sessionIds
+  if (sides.length === 0) return sessionIds
+  return [...new Set([...sessionIds, ...sides])].slice(0, MAX_PANES)
 }
 
 /** The sessions and the task the user opened since the last call, which ends their unread marks. */
@@ -1107,8 +1108,7 @@ function noteOpened(): string[] {
     if (taskId !== null && !automatic) noteTaskOpened(taskId)
   }
   const botId = shownBotId(state)
-  const { byId, chatShown } = useBotsStore.getState()
-  const chat = resolveShownBotChatSession(botId ? byId[botId] : undefined, chatShown) ?? null
+  const chat = shownBotChatSession(botId)
   // The chat of a Bot that was in view before its chats were read.
   const chatRead = botId !== null && lastShownBot.botId === botId && lastShownBot.chat === null
   lastShownBot = { botId, chat }
@@ -1134,7 +1134,7 @@ function showFront(again = false): void {
   const botsState = useBotsStore.getState()
   const activeBot = activeBotId ? botsState.byId[activeBotId] : undefined
   // The Bot's page shows one of its chats, matching BotWorkbench's open-chat fallback.
-  const botMainSessionId = resolveShownBotChatSession(activeBot, botsState.chatShown)
+  const botMainSessionId = shownBotChatSession(activeBotId)
   const botHome =
     activeBotId === null ? null : (botsState.homes?.[activeBotId] ?? botHost(activeBotId))
   if (
@@ -1195,7 +1195,9 @@ function showFront(again = false): void {
       }
     },
   })
-  const botUnreadWhileShown = activeBotId !== null && activeBot?.unread === true
+  // A sibling, even one outside the loaded page, may own the Bot's unread badge.
+  const onlyChat = activeBot !== undefined && botChatCount(activeBot, 'open') <= 1
+  const botUnreadWhileShown = onlyChat && activeBot.unread === true
   frontBot.sync({
     hostId: botHome,
     botId: activeBotId,
@@ -1205,7 +1207,7 @@ function showFront(again = false): void {
     // `sessions.show` tells which chat was opened.
     send: (targetHost, params) => hostAt(targetHost, 'bots.show', { ...params, opened: false }),
     onClearUnread: () => {
-      if (activeBotId !== null) {
+      if (activeBotId !== null && onlyChat) {
         botsState.clearUnreadLocal(activeBotId)
       }
       if (activeBotId !== null && botMainSessionId !== null) {
@@ -1387,6 +1389,7 @@ export function bootstrap(): Promise<unknown> {
       nextBot?.defaultChatId !== prevBot?.defaultChatId ||
       nextBot?.chats !== prevBot?.chats ||
       state.chatShown?.[activeBotId] !== prev.chatShown?.[activeBotId] ||
+      state.startingChat?.[activeBotId] !== prev.startingChat?.[activeBotId] ||
       state.homes?.[activeBotId] !== prev.homes?.[activeBotId] ||
       (nextBot?.unread === true && prevBot?.unread !== true)
     ) {
@@ -1431,6 +1434,7 @@ export function bootstrap(): Promise<unknown> {
   watchDrafts()
   watchViewerEdits()
   watchMissingProjects()
+  followFirstProject()
   followShownSession()
   followUsageHosts()
   // A project list that fills after launch, as after a failed first read, leaves the launch view.
@@ -1602,6 +1606,9 @@ export function bootstrap(): Promise<unknown> {
     reportWindowContent()
     reportPageLoad()
   }
+  void import('@renderer/lib/perf-monitor')
+    .then(({ startRendererPerfMonitor }) => startRendererPerfMonitor())
+    .catch((error: unknown) => console.warn('Could not start perf monitor', error))
   if (isWeb && TEAM_INSTANCES && window.kettu?.instances) void initInstances()
   if (isWeb && TEAM_INSTANCES && window.kettu?.teams) void initTeams()
   if (isHosted) {

@@ -80,5 +80,7 @@
   "only you (listing)": "only you",
   "Waiting for you · %@ (step)": "Waiting for you · %@",
   "Waiting for you (step)": "Waiting for you",
-  "Kept (storage)": "Kept"
+  "Kept (storage)": "Kept",
+  "Finished %@ (workflow)": "Finished %@",
+  "View changes (workflow)": "View changes"
 }

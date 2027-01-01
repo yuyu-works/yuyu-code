@@ -292,7 +292,11 @@ function RoutineStatePill({ routine }: { routine: RoutineView }) {
     case 'paused':
       return <Pill tone="warning">{t('manage.routineStatePaused')}</Pill>
     case 'owed':
-      return <Pill tone="warning">{t(`routines:owed.${state.for}.title`)}</Pill>
+      return (
+        <Pill tone="warning">
+          <span className="max-w-[40vw] truncate">{t(`routines:owed.${state.for}.title`)}</span>
+        </Pill>
+      )
     case 'done':
       return <Fact>{t('manage.routineStateDone')}</Fact>
     case 'off':

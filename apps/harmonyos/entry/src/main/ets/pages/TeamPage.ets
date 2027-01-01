@@ -589,8 +589,7 @@ export struct TeamPage {
           onOpenUpdates: (): void => this.onOpenUpdates(),
         }).margin({ left: 16, right: 16, bottom: 6 });
       }
-      if (this.kind === 'project' && this.open()?.team.departure?.projectId === this.itemId &&
-        !this.open()?.team.updateRequired) {
+      if (this.kind === 'project' && this.open()?.team.departure?.projectId === this.itemId) {
         TeamFullNote({
           icon: 'lock',
           title: teamLeaveAction(true, this.lang()),
@@ -607,7 +606,8 @@ export struct TeamPage {
       } else if (this.view()?.isGone === true) {
         TeamFullNote({
           icon: 'folder',
-          title: yuyuTeamCopy(this.lang()).outTitle,
+          title: this.open()?.team.heldProjects?.includes(this.itemId) === true ?
+            teamLeaveAction(true, this.lang()) : yuyuTeamCopy(this.lang()).outTitle,
           message: this.open()?.team.heldProjects?.includes(this.itemId) === true ?
             teamLeaveUnconfirmed(this.lang()) : yuyuTeamCopy(this.lang()).outBody,
           action: formatInstanceTemplate(yuyuTeamCopy(this.lang()).backToTeam, 'team', this.subtitle()),

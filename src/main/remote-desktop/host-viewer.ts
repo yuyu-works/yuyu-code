@@ -1,22 +1,80 @@
+import type { ComputerAct, RemoteComputerCallResult } from '@shared/computer-use'
 import type { PortChannel } from '@shared/port-channel'
 import type {
   RemoteDesktopCodec,
+  RemoteDesktopDisplay,
   RemoteDesktopHostToPluginControl,
   RemoteDesktopMode,
   RemoteDesktopQuality,
+  RemoteDesktopSessionStats,
   RemoteDesktopVideoPacket,
   RemoteDesktopVideoStreamDecoder,
 } from '@shared/remote-desktop'
 import type { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
+import type { AgentPicture } from './agent-picture'
+import type { CaptureGate } from './capture-gate'
 import type { ControlWrites } from './control-writes'
-import type { RemoteDesktopCaller } from './host-service'
 import type { DataLaneOutputSink } from './lane-port'
 import type { RemoteDesktopPluginViewerStreams } from './plugin-bridge'
+
+/** Identity attached to every incoming local, remote, or automated Agent Remote Desktop stream. */
+export interface RemoteDesktopCaller {
+  kind: 'local' | 'remote' | 'agent'
+  deviceId: string
+  deviceName: string
+  via: 'direct' | 'p2p' | 'relay' | 'local'
+  /** Opaque, host-only identity of the dedicated socket owning both streams. */
+  rdSessionId?: string
+  /** Caller authorization role; isolated external Bot sessions are always rejected. */
+  role?: 'owner' | 'bot'
+  /** Present when `kind === 'agent'`: identifies the calling Agent & session for overlay/hub provenance. */
+  agent?: {
+    agentId: string
+    agentName: string
+    sourceHostName: string
+    sourceSessionId: string
+    sessionTitle?: string
+  }
+}
 
 export interface ClientPortEntry {
   readonly port: PortChannel
   readonly caller: RemoteDesktopCaller
   readonly viewerIds: Set<string>
+}
+
+export interface VideoAckMetrics {
+  recvAtUs?: number
+  bytes?: number
+  decodeMs?: number
+}
+
+export interface AgentVisionSession {
+  readonly key: string
+  readonly deviceId: string
+  readonly sourceSessionId: string
+  readonly viewerId: string
+  readonly agentId: string
+  readonly agentName: string
+  readonly sourceHostName: string
+  readonly sessionTitle: string
+  lastAction: 'read' | 'act' | null
+  lastAct: ComputerAct | null
+  actSeq: number
+  idleTimer: ReturnType<typeof setTimeout> | null
+  readonly picture: AgentPicture
+}
+
+export type AgentOpenOutcome =
+  | { ok: true; session: AgentVisionSession; viewer: ViewerRecord }
+  | { ok: false; failure: RemoteComputerCallResult }
+
+export interface InFlightAgentOpen {
+  readonly key: string
+  readonly deviceId: string
+  readonly sourceSessionId: string
+  aborted: 'stopped' | 'released' | 'disconnected' | 'disabled' | null
+  promise: Promise<AgentOpenOutcome>
 }
 
 export interface ViewerRecord {
@@ -28,6 +86,8 @@ export interface ViewerRecord {
   readonly tookControl: boolean
   readonly portEntry: ClientPortEntry | null
   readonly pluginStreams: RemoteDesktopPluginViewerStreams
+  capture?: CaptureGate
+  noPicture?: import('./no-picture').NoPicture
   readonly videoDecoder: RemoteDesktopVideoStreamDecoder
   mode: RemoteDesktopMode
   quality: RemoteDesktopQuality
@@ -39,6 +99,7 @@ export interface ViewerRecord {
   readonly cursorImages: boolean
   /** Whether it can take part in sharing the clipboard. */
   clipboard: boolean
+  clip?: import('./clipboard').HostClip
   paused: boolean
   width: number
   height: number
@@ -77,4 +138,67 @@ export interface ViewerRecord {
   /** True from a `no_active_display` notice until a display is back. */
   noActiveDisplayNotified?: boolean
   closing: boolean
+}
+
+export function invalidateCachedConfig(viewer: ViewerRecord): void {
+  viewer.lastConfigPacket = null
+  viewer.dataLaneConfigPending = null
+  viewer.dataLaneNeedsConfig = true
+  viewer.needsConfigReplay = true
+}
+
+export function displayChanges(
+  before: readonly RemoteDesktopDisplay[],
+  after: readonly RemoteDesktopDisplay[],
+) {
+  const previous = new Map(before.map((d) => [d.index, d]))
+  const displays = new Map(after.map((d) => [d.index, d]))
+  const changed = new Set<number>()
+  for (const [index, prev] of previous) {
+    const next = displays.get(index)
+    if (!next || next.id !== prev.id || next.width !== prev.width || next.height !== prev.height)
+      changed.add(index)
+  }
+  return { displays, changed, layoutChanged: changed.size > 0 || displays.size !== previous.size }
+}
+
+export function updateDisplayConfig(
+  viewer: ViewerRecord,
+  index: number,
+  { displays, changed }: ReturnType<typeof displayChanges>,
+  viewers: Iterable<ViewerRecord>,
+): void {
+  const active = displays.get(index)
+  if (active) {
+    viewer.width = active.width
+    viewer.height = active.height
+  }
+  if (viewer.lastConfigPacket !== null && viewer.lastConfigPacket.displayIndex !== index)
+    invalidateCachedConfig(viewer)
+  if (!changed.size) return
+  for (const other of viewers) {
+    if (changed.has(other.displayIndex)) invalidateCachedConfig(other)
+  }
+}
+
+export function viewerStats(msg: RemoteDesktopSessionStats): RemoteDesktopSessionStats {
+  return {
+    fps: msg.fps,
+    bitrateBps: msg.bitrateBps,
+    estimatedBandwidthBps: msg.estimatedBandwidthBps,
+    width: msg.width,
+    height: msg.height,
+    rttMs: msg.rttMs,
+    minRttMs: msg.minRttMs,
+    queueDelayMs: msg.queueDelayMs,
+    decodeMs: msg.decodeMs,
+    inFlightFrames: msg.inFlightFrames,
+    inFlightBytes: msg.inFlightBytes,
+    droppedFrames: msg.droppedFrames,
+    keyframesLastMinute: msg.keyframesLastMinute,
+    idrReasons: msg.idrReasons,
+    timing: msg.timing,
+    hardware: msg.hardware,
+    localCursor: msg.localCursor,
+  }
 }

@@ -895,9 +895,10 @@ function resolveLegacyGrants(raw: BotView): BotGrant[] {
 export { resolveShownBotChatSession }
 
 /** The session of the chat a Bot's page shows: the picked one while open, else the first open chat. */
-export function shownBotChatSession(botId: string): string | null {
+export function shownBotChatSession(botId: string | null): string | null {
+  if (botId === null) return null
   const state = useBotsStore.getState()
-  return resolveShownBotChatSession(state.byId[botId], state.chatShown)
+  return resolveShownBotChatSession(state.byId[botId], state.chatShown, state.startingChat)
 }
 
 /**

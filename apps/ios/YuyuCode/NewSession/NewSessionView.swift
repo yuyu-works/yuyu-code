@@ -41,7 +41,7 @@ struct NewSessionView: View {
   @State private var projectPath: String?
   /// No project: the session runs in a scratch folder of its own, as on a host with no projects yet.
   @State private var noProject = false
-  @State private var agentId = "claude-code"
+  @State private var agentId = NewSessionAgentSelection.defaultFallback
   @State private var choice: NewSessionChoice?
   @State private var previousAutomatic: NewSessionChoice?
   @State private var unverifiedShare: PendingShare?
@@ -148,10 +148,11 @@ struct NewSessionView: View {
     if choice == nil, place.needsSessionAccountPick {
       guard place.hasLiveSessionAgents, openedAccount == app.account.signedInId.value else { return nil }
     }
-    return NewSessionAccount(
-      agents: agents, settings: place.hostSettings, last: agentId, explicit: choice,
-      waiting: place.waitingForSettings || place.changingAccount, requiresChoice: place.needsSessionAccountPick,
-      previousAutomatic: previousAutomatic)
+    return NewSessionAgentSelection(
+      hostId: hostId, agentId: agentId, choice: choice, previousAutomatic: previousAutomatic
+    ).account(
+      agents: agents, settings: place.hostSettings,
+      waiting: place.waitingForSettings || place.changingAccount, requiresChoice: place.needsSessionAccountPick)
   }
   private var agent: String? { account?.id }
   /// The draft's attachments while their host is the one the session starts on.
@@ -654,7 +655,8 @@ struct NewSessionView: View {
         selectAccount(id)
       }
     }
-    if let picked = explicitAgent ?? (last?.host.id == hostId ? last?.agentId : nil) { agentId = picked }
+    agentId = explicitAgent ?? NewSessionAgentSelection.initialFallback(
+      for: hostId, lastSessionHostId: last?.host.id, lastSessionAgentId: last?.agentId)
   }
 
   /// Takes a project on a computer, or none with nil.
@@ -664,11 +666,12 @@ struct NewSessionView: View {
     noProject = path == nil
   }
 
-  /// Takes another computer: the same agent when it has one, else its first. What was attached
+  /// Takes another computer: carries an explicit pick's agent or harness as a fallback, or
+  /// recomputes from the target computer's own initial fallback when automatic. What was attached
   /// on the computer the page leaves goes; what another one still holds stays there.
   private func switchHost(to next: HostModel) {
     voice.leavePage()
-    let harness = agent.map(AgentMark.harness)
+    let currentAgent = agent
     let keepShare =
       SessionDraft.keepOnHostSwitch(
         hasAppliedShares: !appliedShares.isEmpty, hasShareKeys: drafts?.shareKeys.isEmpty == false,
@@ -693,16 +696,17 @@ struct NewSessionView: View {
     roleModel = nil
     roleEffort = nil
     taskPins = [:]
-    choice = nil
-    previousAutomatic = nil
     unverifiedShare = nil
-    hostId = next.id
-    let theirs = next.agents.menuAgents
-    if !theirs.contains(where: { $0.id == agentId }),
-      let same = theirs.first(where: { AgentMark.harness($0.id) == harness }) ?? theirs.first
-    {
-      agentId = same.id
-    }
+    let last = app.lastSessionPlace
+    var selection = NewSessionAgentSelection(
+      hostId: hostId, agentId: agentId, choice: choice, previousAutomatic: previousAutomatic)
+    selection.switchHost(
+      to: next.id, nextAgents: next.agents, nextSettings: next.hostSettings, currentAgent: currentAgent,
+      lastSessionHostId: last?.host.id, lastSessionAgentId: last?.agentId)
+    hostId = selection.hostId
+    agentId = selection.agentId
+    choice = selection.choice
+    previousAutomatic = selection.previousAutomatic
   }
 
   private func goBack(to owner: HostModel) {

@@ -6,6 +6,8 @@ import android.app.Notification
 import android.app.NotificationManager
 import com.anzhiyu.yuyucode.android.app.MainActivity
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import com.anzhiyu.yuyucode.kit.push.NotificationChoices
@@ -95,6 +97,55 @@ class TaskNotificationsTest {
         post(current = task.copy(needsYou = true))
         notices.tasks.onTaskChanged("h", task)
         assertTrue(posted.isEmpty())
+    }
+
+    @Test
+    fun aReadCancellationWithdrawsTheNoticeInEitherDeliveryOrder() {
+        val cancelled = task.copy(status = TaskStatus.CANCELLED, unread = false)
+        post(ended, current = cancelled)
+        assertTrue(posted.isEmpty())
+        post(ended, current = task.copy(status = TaskStatus.RUNNING))
+        assertEquals(1, posted.size)
+        notices.tasks.onTaskChanged("h", cancelled)
+        assertTrue(posted.isEmpty())
+        post(ended, current = cancelled.copy(unread = true))
+        assertEquals(1, posted.size)
+    }
+
+    @Test
+    fun aReopenedTaskCanAskBeforeItsNewSummaryArrives() {
+        val cancelled = task.copy(status = TaskStatus.CANCELLED, endedAt = 1.0)
+        post(waiting, current = cancelled)
+        val reopened = task.copy(status = TaskStatus.RUNNING, needsYou = true)
+        notices.tasks.onTaskChanged("h", reopened)
+        assertEquals(1, posted.size)
+        notices.tasks.onTaskChanged("h", reopened.copy(needsYou = false))
+        assertTrue(posted.isEmpty())
+
+        post(waiting, current = cancelled)
+        notices.tasks.onTaskChanged("h", cancelled.copy(endedAt = 2.0))
+        assertTrue(posted.isEmpty())
+    }
+
+    @Test
+    fun aReopenedTaskCanFinishBeforeItsNewSummaryArrives() {
+        val cancelled = task.copy(status = TaskStatus.CANCELLED, endedAt = 1.0)
+        for (status in listOf(TaskStatus.DONE, TaskStatus.DROPPED, TaskStatus.CANCELLED)) {
+            val notice = requireNotNull(TaskAttention.fromEvent(YuyuJson.parseToJsonElement(
+                """{"type":"attention","attention":{"kind":"task-ended","taskId":"a","title":"Release",
+                "titleTemplate":{"key":"tasks.${status.rawValue}","params":{"title":"Release"}},"body":"Build"}}""",
+            )))
+            post(notice, current = cancelled)
+            if (status == TaskStatus.CANCELLED) {
+                assertTrue(posted.isEmpty())
+                continue
+            }
+            val finished = task.copy(status = status, unread = true, endedAt = 2.0)
+            notices.tasks.onTaskChanged("h", finished)
+            assertEquals(1, posted.size)
+            notices.tasks.onTaskChanged("h", finished.copy(unread = false))
+            assertTrue(posted.isEmpty())
+        }
     }
 
     @Test

@@ -72,6 +72,88 @@ import Testing
     #expect(next.since == 42)
   }
 
+  @Test func partialDeltaSurvivesResumeUntilFullListArrives() throws {
+    var cache = HostCache()
+    let initial = cache.beginSessionsSync(supportsDelta: true)
+    let rows = [try child("a")]
+    let full = SessionListDelta(revision: 7, full: true, changed: rows, removed: [])
+    cache.finishSessionsSync(initial, sync: SessionListSync(delta: full, sessions: rows, runState: true))
+    let incremental = cache.beginSessionsSync(supportsDelta: true)
+    #expect(incremental.since == 7)
+    let partial = try HostClient.decodeSessionListSync([
+      "revision": 8, "full": false, "changed": [["id": "a"], try JSONValue(encoding: child("b"))], "removed": [],
+    ])
+    #expect(partial.failure?.stage == .decode)
+    #expect(partial.sessions.map(\.id) == ["b"])
+    cache.finishSessionsSync(incremental, sync: partial)
+    cache.markSessionsNeedSync()
+    #expect(cache.summaries["a"] != nil)
+    #expect(!cache.boardListReady)
+    let retry = cache.beginSessionsSync(supportsDelta: true)
+    #expect(retry.since == 0)
+    cache.cancelSessionsSync(retry)
+    #expect(!cache.boardListReady)
+    let current = cache.beginSessionsSync(supportsDelta: true)
+    cache.finishSessionsSync(current, sync: SessionListSync(delta: full, sessions: rows, runState: true))
+    #expect(cache.boardListReady)
+  }
+
+  @Test func unreadableDeltaForcesFullReadsAcrossResume() async throws {
+    var cache = HostCache()
+    let full: JSONValue = [
+      "revision": 7, "full": true, "changed": [try JSONValue(encoding: child("a"))], "removed": [],
+    ]
+    let initial = cache.beginSessionsSync(supportsDelta: true)
+    let good = HostClient(channel: CallRecorder(["sessions.list": full]))
+    let baseline = try await good.sessionsSync(since: initial.since)
+    cache.finishSessionsSync(initial, sync: baseline)
+    #expect(cache.boardListReady)
+
+    let ignored: [any Error] = [CancellationError(), HostRequestError(code: "offline", message: "Offline")]
+    for error in ignored {
+      let cancelled = cache.beginSessionsSync(supportsDelta: true)
+      cache.cancelSessionsSync(cancelled, error: error)
+      #expect(cache.boardListReady)
+    }
+
+    let broken: JSONValue = ["revision": 8, "full": false, "changed": [["id": "a"]], "removed": []]
+    let channel = CallRecorder(["sessions.list": broken])
+    let client = HostClient(channel: channel)
+    let oldSuccess = cache.beginSessionsSync(supportsDelta: true)
+    var lastFailure: (any Error)?
+    for since in [7, 0] {
+      let token = cache.beginSessionsSync(supportsDelta: true)
+      do {
+        _ = try await client.sessionsSync(since: token.since)
+        Issue.record("An unreadable list must fail without replacing the cached rows")
+        return
+      } catch {
+        #expect(ReplyFailure(error)?.stage == .decode)
+        lastFailure = error
+        let current = cache.cancelSessionsSync(token, error: error)
+        #expect(current)
+      }
+      #expect(channel.last?.params["since"]?.intValue == since)
+      #expect(!cache.boardListReady)
+      cache.markSessionsNeedSync()
+      let accepted = cache.finishSessionsSync(oldSuccess, sync: baseline)
+      #expect(!accepted)
+      #expect(!cache.boardListReady)
+      #expect(cache.summaries["a"] != nil)
+    }
+
+    let oldFailure = cache.beginSessionsSync(supportsDelta: true)
+    let current = cache.beginSessionsSync(supportsDelta: true)
+    #expect(current.since == 0)
+    let restored = try await good.sessionsSync(since: current.since)
+    cache.finishSessionsSync(current, sync: restored)
+    let accepted = cache.cancelSessionsSync(oldFailure, error: try #require(lastFailure))
+    #expect(!accepted)
+    #expect(cache.boardListReady)
+    let next = cache.beginSessionsSync(supportsDelta: true)
+    #expect(next.since == 7)
+  }
+
   @Test func globalResyncWaitsForCurrentListEvenWhenSnapshotArrivesFirst() throws {
     var cache = HostCache()
     let list = SessionListSync(delta: nil, sessions: [try child("p", parent: "root"), try child("a")], runState: true)
@@ -145,10 +227,10 @@ import Testing
 
   @Test func foregroundRoundAndAutomaticRetries() {
     var recovery = HostConnectionRecovery()
-    func work(busy: Bool = false, restarting: Bool = false, closed: Bool = false) -> SessionBoardWork {
+    func work(busy: Bool = false, restarting: Bool = false, closing: ClosingReason? = nil) -> SessionBoardWork {
       SessionBoardWork(
         id: "p", summaries: [:], index: HomeTreeIndex(), tasks: [task], connected: false,
-        connecting: recovery.boardConnecting(signalBusy: busy, restarting: restarting, closed: closed))
+        connecting: recovery.boardConnecting(signalBusy: busy, restarting: restarting, closing: closing))
     }
     #expect(work(busy: true).status == .connecting)
     recovery.channelStateChanged(.hostOffline(since: nil), resuming: false)
@@ -158,11 +240,14 @@ import Testing
     #expect(work().status == .lost)
     recovery.returnedToForeground()
     #expect(work().status == .connecting)
-    #expect(work(closed: true).status == .lost)
+    #expect(work(closing: .stopping).status == .lost)
     recovery.roundMissed()
     #expect(work().status == .lost)
     #expect(work(busy: true).status == .lost)
-    #expect(work(restarting: true, closed: true).status == .connecting)
+    #expect(work(restarting: true, closing: .stopping).status == .connecting)
+    for reason in ClosingReason.allCases where !reason.reconnects {
+      #expect(work(busy: true, restarting: true, closing: reason).status == .lost)
+    }
     recovery.roundMissed()
     #expect(work().status == .lost)
   }
@@ -187,6 +272,18 @@ import Testing
       #expect(board.lastCount == 1)
       #expect(board.runningCount == 0)
       #expect(board.liveTask("t") == nil)
+    }
+  }
+
+  @Test func approvalsStayVisibleAsConnectionStatus() throws {
+    let rows = try ["ask": child("ask", status: "awaiting_permission")]
+    for connected in [false, true] {
+      let work = SessionBoardWork(
+        id: "p", summaries: rows, index: HomeTreeBuilder.build(summaries: rows, tasks: [:], projects: []).index,
+        tasks: [], connected: connected)
+      #expect(work.waitingAgents.count == 1)
+      #expect(work.lastCount == 0 && work.runningCount == 0)
+      #expect(work.hasHiddenRows == !connected)
     }
   }
 

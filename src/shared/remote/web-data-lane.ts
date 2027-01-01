@@ -233,7 +233,7 @@ export class WebDataLane {
       role: 'initiator',
       transport: {
         sendJson: (message: DataLaneControlMessage) => opened.channel.send(message),
-        sendBytes: (stream: number, data: Uint8Array) => opened.channel.sendBytes(stream, data),
+        sendBytes: (stream, data, start) => opened.channel.sendBytes(stream, data, start),
         buffered: () => opened.transport.buffered(),
         drained: () => opened.transport.drained(),
       },

@@ -4,6 +4,7 @@
 // suspends video streaming (`video.pause: true`, zero bandwidth) with a 5-minute keep-alive window
 // and resumes instantaneously on return. Explicit Disconnect tears down the connection cleanly.
 
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-hidden'
 import {
   useCallback,
   useEffect,
@@ -12,6 +13,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ClipboardEvent,
   type CompositionEvent,
   type FocusEvent,
@@ -26,6 +28,8 @@ import {
   ComputerProtectionIcon,
   DashboardSpeed01Icon,
   EyeIcon,
+  VolumeHighIcon,
+  VolumeOffIcon,
   FullScreenIcon,
   InformationCircleIcon,
   MinimizeScreenIcon,
@@ -79,6 +83,7 @@ import {
   detachRemoteDesktopViewer,
   disconnectRemoteDesktopSession,
   offerRemoteDesktopClipboard,
+  canDropRemoteDesktopFiles,
   pasteIntoRemoteDesktop,
   reconnectRemoteDesktopSession,
   remoteDesktopRouteCopyKey,
@@ -93,15 +98,20 @@ import {
   useRemoteDesktopSessionsStore,
   type RemoteDesktopAttachOptions,
 } from '@renderer/stores/remote-desktop-sessions'
+import { CaptureFailure } from './capture-failure'
 import { ClipboardBanner } from './clipboard-banner'
+import { LockOverlay } from './lock-overlay'
+import { useFileConfirmation } from './use-file-confirmation'
 import { ViewerCursor } from './watched-cursor'
+import { ReadOnlyTag } from './read-only-tag'
 import { useRemotePointer } from './remote-pointer'
 import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
 import { ShortcutAccess } from './shortcut-access'
 import { useSystemKeys } from './use-system-keys'
+import { useWebHostStore } from '@renderer/stores/web-host'
+import { ViewerSound } from './viewer-sound'
 import { useViewerBarFold } from './viewer-bar-fold'
 import { useViewerFullscreen } from './viewer-fullscreen'
-import './remote-desktop-viewer.css'
 
 export interface RemoteDesktopViewerProps {
   hostId: string | null
@@ -112,6 +122,8 @@ export interface RemoteDesktopViewerProps {
   routeKind: RemoteDesktopRouteKind
   /** Control-session route label shown in the HUD when video uses a dedicated relay node. */
   sessionRoute?: string
+  /** A window of its own knows no reason, only that it connects again by itself. */
+  reconnectHint?: 'stopping' | 'updating' | 'offline' | 'automatic'
   /** What the bar holds before the name and at its end: the way back, room for the window's own. */
   barStart?: ReactNode
   barEnd?: ReactNode
@@ -242,6 +254,7 @@ export function RemoteDesktopViewer({
   name: displayName,
   routeKind: fallbackRouteKind,
   sessionRoute,
+  reconnectHint,
   barStart,
   barEnd,
   cornered = false,
@@ -281,14 +294,63 @@ export function RemoteDesktopViewer({
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
+  const shortcutFocus = useRef(false)
   const hudWrapRef = useRef<HTMLDivElement | null>(null)
   const composingRef = useRef(false)
   const hasDrawnLiveFrameRef = useRef(false)
 
   const phase = session?.phase ?? 'connecting'
+  const computer = hostId ?? useWebHostStore.getState().host?.id ?? ''
+  const sound = useMemo(
+    () =>
+      new ViewerSound(
+        computer,
+        undefined,
+        hostId === null,
+        hostId === null || typeof window === 'undefined'
+          ? undefined
+          : window.kettu?.remoteDesktop?.soundPreference,
+      ),
+    [computer, hostId],
+  )
+  const speaker = useSyncExternalStore(sound.subscribe, sound.snapshot, sound.snapshot)
+  const [opus, setOpus] = useState(false)
+  const offersAudio = !!session?.ownLane && session.capabilities.includes('audio.listen')
+  useEffect(() => {
+    if (
+      !offersAudio ||
+      typeof AudioDecoder !== 'function' ||
+      typeof AudioContext !== 'function' ||
+      typeof AudioWorkletNode !== 'function' ||
+      typeof Worker !== 'function'
+    )
+      return
+    let disposed = false
+    void AudioDecoder.isConfigSupported({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 })
+      .then(({ supported }) => {
+        if (!disposed) setOpus(supported === true)
+      })
+      .catch(() => {
+        if (!disposed) setOpus(false)
+      })
+    return () => {
+      disposed = true
+    }
+  }, [offersAudio])
+  const canListen = offersAudio && opus
+  const listenDisabled = phase !== 'live' || !!speaker.pending
+  const audioStatus = speaker.pending
+    ? t('viewer.readingAudio')
+    : speaker.reconnecting
+      ? t('viewer.reconnectingAudio')
+      : null
+  const listenTitle = audioStatus ?? t(speaker.on ? 'viewer.stopListening' : 'viewer.listen')
+  useEffect(() => {
+    sound.available(canListen && !listenDisabled)
+  }, [sound, canListen, listenDisabled])
   const reconnecting = phase === 'reconnecting' || phase === 'reconnecting-p2p'
   const mode = session?.mode ?? 'control'
-  const quality = session?.quality ?? 'auto'
+  const quality = session?.quality ?? null
   const codec = session?.codec ?? (webCodecsAvailable ? 'h264' : 'jpeg')
   const displays = session?.displays ?? []
   const activeDisplayIndex = session?.activeDisplayIndex ?? 0
@@ -303,8 +365,13 @@ export function RemoteDesktopViewer({
   const displayAsleep = phase === 'live' && notice?.code === 'display_asleep'
   const displayWaiting = phase === 'live' && notice?.code === 'display_waiting'
   const locked = phase === 'live' ? (session?.locked ?? null) : null
+  const captureFailed =
+    phase === 'live' && (!locked || session?.unlocking) && notice?.code === 'capture_failed'
+  const [dismissedPermission, dismissPermission] = useState<typeof notice>(null)
+  const permissionLost =
+    phase === 'live' && notice?.code === 'permission_lost' && notice !== dismissedPermission
   // A display that is asleep, or not there, is the nearer reason for having no picture.
-  const lockedDark = locked === 'dark' && !displayAsleep && !noActiveDisplay
+  const lockedDark = locked === 'dark' && !displayAsleep && !noActiveDisplay && !captureFailed
   const screenSaver =
     phase === 'live' && !locked && notice && notice.code in SCREEN_SAVER_COPY
       ? SCREEN_SAVER_COPY[notice.code as keyof typeof SCREEN_SAVER_COPY]
@@ -332,23 +399,35 @@ export function RemoteDesktopViewer({
         : t('viewer.privacyScreenRestricted')
       : t('viewer.privacyScreenHint', { host: displayName })
   const hostStats = session?.hostStats ?? null
-  const clipboardNotice = phase === 'live' ? (session?.clipboardNotice ?? null) : null
   const sharing = phase === 'live' && mode === 'control' && session?.sharesClipboard === true
+  const [draggingFiles, setDraggingFiles] = useState(false)
+  const canDrop = () => !isWeb && canDropRemoteDesktopFiles(hostId)
+  useEffect(() => {
+    if (!draggingFiles) return
+    const clear = () => setDraggingFiles(false)
+    window.addEventListener('dragend', clear)
+    window.addEventListener('blur', clear)
+    return () => {
+      window.removeEventListener('dragend', clear)
+      window.removeEventListener('blur', clear)
+    }
+  }, [draggingFiles])
   const { handlers, onPointerDown, blur } = useRemotePointer(
     hostId,
     phase === 'live' && mode === 'control' && (hasFirstFrame || wakesOnInput),
     canvasRef,
     hostPlatform,
   )
+  const hasBlankOverlay =
+    captureFailed ||
+    noActiveDisplay ||
+    displayAsleep ||
+    lockedDark ||
+    Boolean(screenSaver) ||
+    phase === 'closed' ||
+    phase === 'error'
   const canCompose =
-    phase === 'live' &&
-    mode === 'control' &&
-    hasFirstFrame &&
-    !heldFrame &&
-    !noActiveDisplay &&
-    !displayAsleep &&
-    !lockedDark &&
-    screenSaver === null
+    phase === 'live' && mode === 'control' && hasFirstFrame && !heldFrame && !hasBlankOverlay
   const modeRef = useRef(mode)
   const canComposeRef = useRef(canCompose)
   const resetImeSink = useCallback(() => {
@@ -426,6 +505,8 @@ export function RemoteDesktopViewer({
     const img = new Image()
     img.onload = () => {
       if (cancelled || hasDrawnLiveFrameRef.current) return
+      if (useRemoteDesktopSessionsStore.getState().byKey[sessionKey]?.lastFrameDataUrl !== dataUrl)
+        return
       const canvas = canvasRef.current
       if (!canvas) return
       const width = existing.resolution?.width || img.naturalWidth
@@ -452,36 +533,46 @@ export function RemoteDesktopViewer({
     const captureThumbnail = (): string | null =>
       hasDrawnLiveFrameRef.current ? captureCanvasThumbnail(canvas) : null
     const sink = {
+      audio: sound,
       captureThumbnail,
+      cover() {
+        hasDrawnLiveFrameRef.current = false
+        if (!canvas) return
+        const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
+        ctx?.clearRect(0, 0, canvas.width, canvas.height)
+        if (onThumbnailRef.current) {
+          const blank = captureCanvasThumbnail(canvas)
+          if (blank) onThumbnailRef.current(blank)
+        }
+      },
       canvas,
       drawFrame: drawFrameToCanvas,
       resizeCanvas,
     }
     attachRemoteDesktopViewer(hostId, displayName, sink, attachRef.current)
 
+    // Listening follows the attached viewer, even when hidden.
+    const onVisibility = (hidden: boolean): void => {
+      if (hidden) resetImeSink()
+      setRemoteDesktopDocumentHidden(hostId, hidden, sink)
+    }
+    onVisibility(isPageHidden())
+    const off = subscribePageVisibility(onVisibility)
     const onBeforeUnload = (): void => {
+      sound.attach(null)
       if (!onThumbnailRef.current) return
       const thumbnail = captureThumbnail()
       if (thumbnail) onThumbnailRef.current(thumbnail)
     }
     window.addEventListener('beforeunload', onBeforeUnload)
     return () => {
+      off()
       window.removeEventListener('beforeunload', onBeforeUnload)
       const thumbnail = captureThumbnail()
       if (thumbnail) onThumbnailRef.current?.(thumbnail)
       detachRemoteDesktopViewer(hostId, thumbnail, sink)
     }
-  }, [hostId, displayName, drawFrameToCanvas, resizeCanvas])
-
-  // Pause capture when browser tab/window is hidden, resume with fresh keyframe when visible.
-  useEffect(() => {
-    const onVisibility = (): void => {
-      if (document.hidden) resetImeSink()
-      setRemoteDesktopDocumentHidden(hostId, document.hidden)
-    }
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => document.removeEventListener('visibilitychange', onVisibility)
-  }, [hostId, resetImeSink])
+  }, [hostId, displayName, drawFrameToCanvas, resizeCanvas, sound, resetImeSink])
 
   useEffect(() => {
     window.addEventListener('blur', resetImeSink)
@@ -492,10 +583,16 @@ export function RemoteDesktopViewer({
   // proportionally (both down and up) to fill the stage at any quality tier or window size.
   useEffect(() => {
     if (!sharing) return
-    const offer = (): void => offerRemoteDesktopClipboard(hostId)
+    const away = () => offerRemoteDesktopClipboard(hostId, false)
+    const offer = () => offerRemoteDesktopClipboard(hostId, true)
     if (document.hasFocus()) offer()
+    else away()
+    window.addEventListener('blur', away)
     window.addEventListener('focus', offer)
-    return () => window.removeEventListener('focus', offer)
+    return () => {
+      window.removeEventListener('blur', away)
+      window.removeEventListener('focus', offer)
+    }
   }, [hostId, sharing])
 
   useLayoutEffect(() => {
@@ -572,18 +669,39 @@ export function RemoteDesktopViewer({
 
   // Full screen, there is nothing of this app's to use a shortcut on but the bar.
   const capturing = captureShortcuts || (fullscreen.active && mode === 'control')
+  const confirmingPrivacy = !!confirmCover && confirmCover === privacy && !privacyControl?.disabled
+  const localOverlay = hudOpen || confirmingPrivacy || !!consent
+  useLayoutEffect(() => {
+    if (localOverlay) blur()
+  }, [localOverlay, blur])
+  const confirmation = useFileConfirmation(imeRef)
+  const inStage = useCallback(
+    (target: EventTarget | null) => {
+      const node = target as Node | null
+      return !!(stageRef.current?.contains(node) || confirmation.contains(node))
+    },
+    [confirmation],
+  )
   const showShortcutAccess = useSystemKeys(
     hostId,
-    capturing && (hasFirstFrame || wakesOnInput),
+    // Without its permission the host takes no input, whether or not the banner was dismissed.
+    capturing &&
+      !localOverlay &&
+      (wakesOnInput || (hasFirstFrame && !hasBlankOverlay && notice?.code !== 'permission_lost')),
     phase,
     mode,
-    fullscreen.active ? 'fullscreen' : stageRef,
+    fullscreen.active ? 'fullscreen' : pageRef,
+    inStage,
   )
 
-  const handleKeyDown = useCallback(
+  const handleKey = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
-      if (event.target !== imeRef.current && event.target !== stageRef.current) return
+      const down = event.type === 'keydown'
+      const onBar = confirmation.contains(event.target as Node)
+      if (!onBar && event.target !== imeRef.current && event.target !== stageRef.current) return
+      if (localOverlay || confirmation.local(event)) return
       if (
+        down &&
         composingRef.current &&
         event.key === 'Escape' &&
         !event.nativeEvent.isComposing &&
@@ -593,7 +711,7 @@ export function RemoteDesktopViewer({
       }
       const intercept = sendRemoteDesktopKeyEvent(
         hostId,
-        'down',
+        down ? 'down' : 'up',
         {
           code: event.code,
           repeat: event.repeat,
@@ -606,67 +724,51 @@ export function RemoteDesktopViewer({
         },
         { captureShortcuts: capturing },
       )
-      if (intercept) {
+      if (down && intercept) {
         if (wakesOnInput) setWakeRequest(notice)
         event.preventDefault()
         event.stopPropagation()
       }
     },
-    [capturing, hostId, resetImeSink, wakesOnInput, notice],
-  )
-
-  const handleKeyUp = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>) => {
-      if (event.target !== imeRef.current && event.target !== stageRef.current) return
-      sendRemoteDesktopKeyEvent(
-        hostId,
-        'up',
-        {
-          code: event.code,
-          metaKey: event.metaKey,
-          ctrlKey: event.ctrlKey,
-          altKey: event.altKey,
-          shiftKey: event.shiftKey,
-          isComposing: event.nativeEvent.isComposing,
-          keyCode: event.keyCode,
-        },
-        { captureShortcuts: capturing },
-      )
-    },
-    [capturing, hostId],
+    [capturing, confirmation, hostId, localOverlay, resetImeSink, wakesOnInput, notice],
   )
 
   const handleStageBlur = useCallback(
     (event: FocusEvent<HTMLDivElement>) => {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      if (inStage(event.target) && !inStage(event.relatedTarget)) {
         resetImeSink()
         blur()
       }
     },
-    [blur, resetImeSink],
+    [blur, inStage, resetImeSink],
   )
 
   // Something may have been copied in this window since.
   const handleStageFocus = useCallback(
     (event: FocusEvent<HTMLDivElement>) => {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-        offerRemoteDesktopClipboard(hostId)
-      }
+      if (!inStage(event.relatedTarget)) offerRemoteDesktopClipboard(hostId)
     },
-    [hostId],
+    [hostId, inStage],
   )
 
   const handleTogglePrivacy = (): void => {
-    blur()
     if (!privacy || privacyControl?.disabled) return
-    if (privacy.state === 'on') toggleRemoteDesktopPrivacy(hostId)
-    else setConfirmCover(privacy)
+    if (privacy.state === 'on') {
+      blur()
+      toggleRemoteDesktopPrivacy(hostId)
+    } else setConfirmCover(privacy)
   }
 
   const handleToggleCaptureShortcuts = useCallback(() => {
     blur()
     setCaptureShortcuts((v) => !v)
   }, [blur])
+
+  const shortcutFinalFocus = () => {
+    if (!shortcutFocus.current) return true
+    shortcutFocus.current = false
+    return imeRef.current
+  }
 
   const syncCompositionBox = useCallback((hasText: boolean) => {
     imeRef.current?.toggleAttribute(
@@ -705,9 +807,9 @@ export function RemoteDesktopViewer({
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
       if (modeRef.current !== 'control') return
       const text = event.clipboardData.getData('text/plain')
-      if (!text) return
+      const files = Array.from(event.clipboardData.files)
       event.preventDefault()
-      pasteIntoRemoteDesktop(hostId, text)
+      pasteIntoRemoteDesktop(hostId, text, files)
     },
     [hostId],
   )
@@ -774,14 +876,7 @@ export function RemoteDesktopViewer({
     (hostStats && hostStats.decodeMs > 0 ? Math.max(1, Math.round(hostStats.decodeMs)) : null)
   const effectiveFps =
     (session?.fps ?? 0) > 0 ? (session?.fps ?? 0) : hostStats ? Math.round(hostStats.fps) : 0
-  const headlineLatency = effectiveRttMs ?? effectiveDecodeMs
-  const hasBlankOverlay =
-    noActiveDisplay ||
-    displayAsleep ||
-    lockedDark ||
-    Boolean(screenSaver) ||
-    phase === 'closed' ||
-    phase === 'error'
+  const headlineLatency = effectiveRttMs
   const showStats =
     !hasBlankOverlay && !consent && (heldFrame || (phase === 'live' && hasFirstFrame))
   const statsLabel = !showStats
@@ -855,7 +950,7 @@ export function RemoteDesktopViewer({
     { value: 'native', label: t('viewer.quality.native') },
   ]
   const currentQualityLabel =
-    qualityOptions.find((o) => o.value === quality)?.label ?? t('viewer.quality.auto')
+    qualityOptions.find((o) => o.value === quality)?.label ?? t('viewer.quality.label')
   const currentDisplayLabel = t('viewer.displayIndex', { index: activeDisplayIndex + 1 })
 
   const { barRef, folded } = useViewerBarFold(
@@ -871,15 +966,17 @@ export function RemoteDesktopViewer({
       Boolean(move),
     ].join('|'),
     privacyControl?.visible ?? false,
+    canListen,
   )
   const hasMoreItems =
     folded.includes('quality') ||
     folded.includes('shortcuts') ||
     (folded.includes('display') && displays.length > 1) ||
     folded.includes('readOnly') ||
+    folded.includes('sound') ||
     folded.includes('privacy')
-  const anyMenuOpen = hudOpen || displayMenuOpen || qualityMenuOpen || (moreOpen && hasMoreItems)
-  const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
+  const menuOpen = displayMenuOpen || qualityMenuOpen || (moreOpen && hasMoreItems)
+  const barHidden = fullscreen.active && !fullscreen.barShown && !hudOpen && !menuOpen
   const moving = useRef(false)
   const latestMove = useRef({ sessionKey, move })
   useLayoutEffect(() => {
@@ -930,8 +1027,32 @@ export function RemoteDesktopViewer({
     phase === 'error' &&
     (viewerError?.officialRelayRestricted === true || viewerError?.code === 'restricted')
 
+  const reconnectMessage =
+    (reconnecting || heldFrame) &&
+    (reconnectHint === 'automatic' ? (
+      t('viewer.reconnectingAutomatically')
+    ) : (
+      <>
+        {t('viewer.reconnecting')}
+        {reconnectHint && (
+          <small className="k-rd-reconnect-hint">
+            {t(`viewer.reconnectHint.${reconnectHint}`, { host: displayName })}
+          </small>
+        )}
+      </>
+    ))
+  const reconnectButton = (
+    <button
+      type="button"
+      className="k-rd-btn"
+      data-v="primary"
+      onClick={() => reconnectRemoteDesktopSession(hostId, displayName)}
+    >
+      {t('viewer.reconnect')}
+    </button>
+  )
   const connectingMessage = reconnecting
-    ? t('viewer.reconnecting')
+    ? reconnectMessage
     : phase === 'p2p'
       ? t('viewer.connectingP2p', { host: displayName })
       : phase === 'connecting'
@@ -943,21 +1064,9 @@ export function RemoteDesktopViewer({
   const waiting =
     ((phase === 'connecting' || phase === 'p2p') && !consent) ||
     reconnecting ||
-    (phase === 'live' &&
-      !hasFirstFrame &&
-      !noActiveDisplay &&
-      !displayAsleep &&
-      !lockedDark &&
-      !screenSaver)
+    (phase === 'live' && !hasFirstFrame && !session?.resumingPreview && !hasBlankOverlay)
 
-  const showReadOnlyTag =
-    mode === 'view' &&
-    phase === 'live' &&
-    hasFirstFrame &&
-    !noActiveDisplay &&
-    !displayAsleep &&
-    !lockedDark &&
-    !screenSaver
+  const showReadOnlyTag = mode === 'view' && phase === 'live' && hasFirstFrame && !hasBlankOverlay
 
   // While control is full screen the toggle edits the preference for when it ends.
   const captureLabel = fullscreen.active
@@ -978,6 +1087,9 @@ export function RemoteDesktopViewer({
       data-kettu-region="remote-desktop"
       data-fullscreen={fullscreen.active || undefined}
       className="k-rd-page"
+      onKeyDown={handleKey}
+      onKeyUp={handleKey}
+      onBlur={handleStageBlur}
     >
       <ProtectedPortalContext value={fullscreen.active ? pageNode : null}>
         {fullscreen.active && (
@@ -1011,7 +1123,7 @@ export function RemoteDesktopViewer({
             <div ref={hudWrapRef} className="k-rd-stats-wrap app-region-no-drag">
               <button
                 type="button"
-                className="k-rd-stats"
+                className="k-rd-t k-rd-stats"
                 aria-expanded={hudOpen}
                 aria-haspopup="dialog"
                 aria-label={t('viewer.hud.buttonTitle')}
@@ -1109,7 +1221,7 @@ export function RemoteDesktopViewer({
                 <DropdownMenuTrigger
                   className="k-rd-t k-rd-bar-display"
                   disabled={phase !== 'live'}
-                  aria-label={t('viewer.display')}
+                  aria-label={currentDisplayLabel}
                   title={t('viewer.display')}
                 >
                   <span>{currentDisplayLabel}</span>
@@ -1123,7 +1235,7 @@ export function RemoteDesktopViewer({
                     }}
                   >
                     {displayOptions.map((o) => (
-                      <DropdownMenuRadioItem key={o.value} value={o.value}>
+                      <DropdownMenuRadioItem key={o.value} value={o.value} closeOnClick>
                         {o.label}
                       </DropdownMenuRadioItem>
                     ))}
@@ -1136,7 +1248,11 @@ export function RemoteDesktopViewer({
               <DropdownMenuTrigger
                 className="k-rd-t k-rd-bar-quality"
                 disabled={phase !== 'live'}
-                aria-label={t('viewer.quality.label')}
+                aria-label={
+                  quality
+                    ? t('viewer.quality.current', { quality: currentQualityLabel })
+                    : currentQualityLabel
+                }
                 title={t('viewer.quality.label')}
               >
                 <span>{currentQualityLabel}</span>
@@ -1150,7 +1266,7 @@ export function RemoteDesktopViewer({
                   }}
                 >
                   {qualityOptions.map((o) => (
-                    <DropdownMenuRadioItem key={o.value} value={o.value}>
+                    <DropdownMenuRadioItem key={o.value} value={o.value} closeOnClick>
                       {o.label}
                     </DropdownMenuRadioItem>
                   ))}
@@ -1167,7 +1283,10 @@ export function RemoteDesktopViewer({
                     aria-pressed={captureShortcuts}
                     aria-label={captureTooltip}
                     disabled={phase !== 'live' || mode !== 'control'}
-                    onClick={handleToggleCaptureShortcuts}
+                    onClick={(event) => {
+                      handleToggleCaptureShortcuts()
+                      if (!captureShortcuts && event.detail !== 0) focusInputSink()
+                    }}
                   />
                 }
               >
@@ -1185,7 +1304,7 @@ export function RemoteDesktopViewer({
                     className="k-rd-t k-rd-i k-rd-bar-readonly"
                     aria-pressed={mode === 'view'}
                     aria-label={readOnlyTooltip}
-                    disabled={phase !== 'live' || switching}
+                    disabled={phase !== 'live' || switching || !!otherController}
                     onClick={() => void handleToggleReadOnly()}
                   />
                 }
@@ -1195,6 +1314,25 @@ export function RemoteDesktopViewer({
               <TooltipContent side="bottom">{readOnlyTooltip}</TooltipContent>
             </Tooltip>
 
+            {canListen && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      className="k-rd-t k-rd-i k-rd-bar-sound"
+                      aria-pressed={speaker.on}
+                      aria-label={listenTitle}
+                      disabled={listenDisabled}
+                      onClick={sound.toggle}
+                    />
+                  }
+                >
+                  <Icon icon={speaker.on ? VolumeHighIcon : VolumeOffIcon} size={17} stroke={1.7} />
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{listenTitle}</TooltipContent>
+              </Tooltip>
+            )}
             {privacyControl?.visible && (
               <Tooltip>
                 <TooltipTrigger
@@ -1225,7 +1363,7 @@ export function RemoteDesktopViewer({
               >
                 <Icon icon={MoreHorizontalIcon} size={17} stroke={1.7} />
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
+              <DropdownMenuContent align="end" finalFocus={shortcutFinalFocus}>
                 {folded.includes('display') && displays.length > 1 && (
                   <>
                     <DropdownMenuGroup>
@@ -1274,7 +1412,13 @@ export function RemoteDesktopViewer({
                         checked={captureShortcuts}
                         disabled={phase !== 'live' || mode !== 'control'}
                         title={captureTooltip}
-                        onCheckedChange={handleToggleCaptureShortcuts}
+                        onCheckedChange={(checked, { event }) => {
+                          handleToggleCaptureShortcuts()
+                          if (checked && event instanceof MouseEvent && event.detail !== 0) {
+                            shortcutFocus.current = true
+                            setMoreOpen(false)
+                          }
+                        }}
                       >
                         <Icon icon={CommandIcon} size={15} />
                         {captureLabel}
@@ -1284,7 +1428,7 @@ export function RemoteDesktopViewer({
                     {folded.includes('readOnly') && (
                       <DropdownMenuCheckboxItem
                         checked={mode === 'view'}
-                        disabled={phase !== 'live' || switching}
+                        disabled={phase !== 'live' || switching || !!otherController}
                         title={readOnlyTooltip}
                         onCheckedChange={() => void handleToggleReadOnly()}
                       >
@@ -1293,6 +1437,16 @@ export function RemoteDesktopViewer({
                       </DropdownMenuCheckboxItem>
                     )}
                   </>
+                )}
+                {canListen && folded.includes('sound') && (
+                  <DropdownMenuCheckboxItem
+                    checked={speaker.on}
+                    disabled={listenDisabled}
+                    onCheckedChange={sound.toggle}
+                  >
+                    <Icon icon={speaker.on ? VolumeHighIcon : VolumeOffIcon} size={15} />
+                    {audioStatus ?? t('viewer.listen')}
+                  </DropdownMenuCheckboxItem>
                 )}
                 {privacyControl?.visible && folded.includes('privacy') && (
                   <DropdownMenuCheckboxItem
@@ -1389,7 +1543,7 @@ export function RemoteDesktopViewer({
           {!fullscreen.active && barEnd}
         </header>
 
-        {confirmCover && confirmCover === privacy && !privacyControl?.disabled && (
+        {confirmingPrivacy && (
           <AlertDialog open onOpenChange={(open) => !open && setConfirmCover(null)}>
             <AlertDialogContent initialFocus={cancelCover}>
               <AlertDialogHeader>
@@ -1418,6 +1572,17 @@ export function RemoteDesktopViewer({
           </AlertDialog>
         )}
         <div className="k-rd-banners">
+          {canListen && speaker.error && (
+            <div className="k-rd-banner" data-tone="warning" role="status">
+              <span className="k-rd-banner__lead">
+                <Icon icon={Alert02Icon} size={15} />
+                <span>{t(`viewer.${speaker.error}`)}</span>
+              </span>
+              <button type="button" className="k-rd-btn" onClick={sound.dismissError}>
+                {common('actions.dismiss')}
+              </button>
+            </div>
+          )}
           {privacyControl?.warning && (
             <div className="k-rd-banner" data-tone="warning" role="status">
               <span className="k-rd-banner__lead">
@@ -1476,35 +1641,72 @@ export function RemoteDesktopViewer({
             <div className="k-rd-banner" data-tone="warning" role="status">
               <span className="k-rd-banner__lead">
                 <Icon icon={SquareLock02Icon} size={15} />
-                <span>{t('viewer.locked.banner')}</span>
+                <span>
+                  {t(
+                    session?.lockAfterSeq === undefined
+                      ? 'viewer.locked.banner'
+                      : 'viewer.locked.title',
+                  )}
+                </span>
               </span>
             </div>
           )}
 
-          {phase === 'live' && notice?.code === 'permission_lost' && (
+          {permissionLost && (
             <div className="k-rd-banner" data-tone="danger" role="alert">
               <span className="k-rd-banner__lead">
                 <Icon icon={Alert02Icon} size={15} />
                 <span>{t('viewer.permissionLostBanner')}</span>
               </span>
+              {reconnectButton}
+              <button type="button" className="k-rd-btn" onClick={() => dismissPermission(notice)}>
+                {common('actions.dismiss')}
+              </button>
             </div>
           )}
 
-          {clipboardNotice && (
-            <ClipboardBanner hostId={hostId} host={displayName} notice={clipboardNotice} />
-          )}
+          <ClipboardBanner
+            capturing={capturing}
+            canvas={canvasRef}
+            hostId={hostId}
+            host={displayName}
+            confirmation={confirmation}
+          />
         </div>
 
         <div
           ref={stageRef}
           className="k-rd-stage"
+          onDragOver={(event) => {
+            const accepts = canDrop() && event.dataTransfer.types.includes('Files')
+            setDraggingFiles(accepts)
+            if (accepts) {
+              event.preventDefault()
+              event.stopPropagation()
+              event.dataTransfer.dropEffect = 'copy'
+            }
+          }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+              setDraggingFiles(false)
+          }}
+          onDrop={(event) => {
+            setDraggingFiles(false)
+            if (canDrop() && event.dataTransfer.files.length) {
+              event.preventDefault()
+              event.stopPropagation()
+              pasteIntoRemoteDesktop(hostId, '', Array.from(event.dataTransfer.files), true)
+            }
+          }}
           tabIndex={-1}
           data-captures-keys={(phase === 'live' && mode === 'control' && capturing) || undefined}
-          onKeyDown={handleKeyDown}
-          onKeyUp={handleKeyUp}
           onFocus={handleStageFocus}
-          onBlur={handleStageBlur}
         >
+          {draggingFiles && sharing && canDrop() && (
+            <div className="k-rd-banner k-rd-drop-hint" role="status">
+              {t('viewer.clipboard.dropHint')}
+            </div>
+          )}
           <div
             className="k-rd-viewport"
             data-rd-screen={sessionKey}
@@ -1531,7 +1733,16 @@ export function RemoteDesktopViewer({
               }}
               onContextMenu={(e) => e.preventDefault()}
             />
-            {showReadOnlyTag && <span className="k-rd-tag">{t('viewer.readOnly')}</span>}
+            <ReadOnlyTag
+              key={sessionKey}
+              canvas={canvasRef}
+              watching={mode === 'view'}
+              visible={showReadOnlyTag}
+              blocked={menuOpen || localOverlay}
+              unavailable={!!otherController || notice?.code === 'permission_lost'}
+              switching={switching}
+              onControl={handleToggleReadOnly}
+            />
             <textarea
               ref={imeRef}
               className="k-rd-ime-sink"
@@ -1588,7 +1799,7 @@ export function RemoteDesktopViewer({
           )}
           {waiting && heldFrame && (
             <p className="k-rd-reconnecting" role="status">
-              {displayWaiting ? connectingMessage : t('viewer.reconnecting')}
+              {displayWaiting ? connectingMessage : reconnectMessage}
             </p>
           )}
           {waiting && !heldFrame && (
@@ -1616,21 +1827,21 @@ export function RemoteDesktopViewer({
             </div>
           )}
 
-          {noActiveDisplay && (
-            <div className="k-rd-overlay" role="status">
-              <div className="k-rd-empty">
-                <span className="k-rd-empty__icon" aria-hidden>
-                  <Icon icon={ComputerIcon} size={18} />
-                </span>
-                <h2>{t('viewer.noActiveDisplay.title')}</h2>
-                <p>{t('viewer.noActiveDisplay.summary')}</p>
-              </div>
+          {(noActiveDisplay || captureFailed) && (
+            <div
+              className="k-rd-overlay"
+              data-locked={locked === 'dark' || undefined}
+              data-soft={(captureFailed && !locked) || undefined}
+              role="status"
+            >
+              <CaptureFailure notice={notice} reconnect={reconnectButton} />
             </div>
           )}
 
           {displayAsleep && (
             <div
               className="k-rd-overlay"
+              data-locked={locked === 'dark' || undefined}
               data-passthrough={wakesOnInput || undefined}
               role="status"
             >
@@ -1649,15 +1860,7 @@ export function RemoteDesktopViewer({
           )}
 
           {lockedDark && (
-            <div className="k-rd-overlay" role="status">
-              <div className="k-rd-empty">
-                <span className="k-rd-empty__icon" aria-hidden>
-                  <Icon icon={SquareLock02Icon} size={18} />
-                </span>
-                <h2>{t('viewer.locked.title')}</h2>
-                <p>{t('viewer.locked.summary')}</p>
-              </div>
-            </div>
+            <LockOverlay afterSeq={session?.lockAfterSeq} unlocking={session?.unlocking} />
           )}
 
           {screenSaver && (
@@ -1710,14 +1913,7 @@ export function RemoteDesktopViewer({
                     </p>
                   </>
                 )}
-                <button
-                  type="button"
-                  className="k-rd-btn"
-                  data-v="primary"
-                  onClick={() => reconnectRemoteDesktopSession(hostId, displayName)}
-                >
-                  {t('viewer.reconnect')}
-                </button>
+                {reconnectButton}
               </div>
             </div>
           )}

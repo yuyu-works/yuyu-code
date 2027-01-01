@@ -53,7 +53,7 @@ import {
   BOT_CHATS_PAGE_LIMIT,
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
   botRoutineTitle, buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams, buildMoveQueuedParams, commandOfInput,
-  DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeBotProjectPath, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
+  DEFAULT_WORKTREE_BRANCH_TEMPLATE, effectiveContextLimit, effectiveContextSize, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeBotProjectPath, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
   parseAgentInboxItemResult, parseAgentInboxListResponse, parseSessionAutoArchived, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMcpServer, parseNoticeMessages,
   parseDeviceJoin, parseMcpToolRef, parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, hasOtherRequestContent, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
@@ -577,6 +577,7 @@ export interface LiveSessionUpdate {
   workflowRefresh?: WorkflowRefresh;
   workflowSettings?: WorkflowSettings;
   workflowsChanged?: boolean;
+  workflowRemaining?: boolean;
   branchList?: BranchList;
   sessionOutputs?: SessionOutputs;
   artifactComments?: ArtifactCommentThread[];
@@ -813,9 +814,10 @@ interface PendingRequest {
   clockOnly?: boolean;
   peekEntry?: boolean;
   acceptRoutine?: (routine: Routine) => boolean;
-  clockGeneration?: number;
+  welcomeGeneration?: number;
   onRetryAck?: (failureRevision: number) => void;
   acceptTaskDelete?: () => boolean;
+  taskRemoved?: boolean;
 }
 
 interface WireThread {
@@ -953,6 +955,11 @@ export function mapSessionUsage(value: unknown): SessionUsage | undefined {
   if (raw === undefined) return undefined;
   const used = Math.max(0, Math.round(number(raw.used)));
   const size = Math.max(0, Math.round(number(raw.size)));
+  const rawCompact = optionalNumber(raw.autoCompactWindow);
+  const roundedCompact = rawCompact !== undefined && rawCompact > 0 ? Math.round(rawCompact) : undefined;
+  const autoCompactWindow = roundedCompact !== undefined && (size === 0 || roundedCompact < size)
+    ? roundedCompact
+    : undefined;
   const pending = raw.pending === true ? true : undefined;
   const rawCost = optionalObject(raw.cost);
   let cost: SessionCost | undefined;
@@ -982,8 +989,11 @@ export function mapSessionUsage(value: unknown): SessionUsage | undefined {
   }
   const tokens = mapTokenTotals(raw.tokens);
   const cache = mapPromptCache(raw.cache);
-  if (size <= 0 && pending !== true && tokens === undefined && cache === undefined && cost === undefined) return undefined;
+  if (size <= 0 && autoCompactWindow === undefined && pending !== true && tokens === undefined && cache === undefined && cost === undefined) {
+    return undefined;
+  }
   const result: SessionUsage = { used, size };
+  if (autoCompactWindow !== undefined) result.autoCompactWindow = autoCompactWindow;
   if (pending === true) result.pending = true;
   if (cost !== undefined) result.cost = cost;
   if (tokens !== undefined) result.tokens = tokens;
@@ -2154,6 +2164,8 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
           rawInputDigest: input.length === 0 ? rawInputDigest : undefined,
           description: text(raw.description) || undefined,
           questionText: text(raw.question) || undefined,
+          hasPromptDetails: text(raw.label).length > 0 || permission?.questions != null || raw.question != null ||
+            raw.commandInput != null || permission?.commandPreview != null || array(raw.content ?? []).length > 0 || undefined,
           diff: detail[0],
           diffs: detail.length > 0 ? detail : undefined,
           toolOutput: output || undefined,
@@ -2284,6 +2296,7 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
     if (raw.dismissed === true) entry.dismissed = true;
     const mcpServer = parseNoticeMcpServer(raw.mcpServer);
     if (mcpServer !== undefined) entry.mcpServer = mcpServer;
+    if (raw.backgroundEnded === true) entry.backgroundEnded = true;
     return entry;
   }
   if (raw.kind === 'compaction') {
@@ -2718,7 +2731,8 @@ export class LiveSessions {
         ? { ...wire, locale: shownLanguage() } : wire,
     };
     const pending: PendingRequest = { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch };
-    if (method === 'sessions.open' || method === 'sessions.snapshot') pending.clockGeneration = this.connectionGeneration();
+    if (method === 'sessions.open' || method === 'sessions.snapshot' || method === 'bots.sendChat' ||
+      method === 'bots.sendMain') pending.welcomeGeneration = this.connectionGeneration();
     this.pending.set(request.id, pending);
     return request;
   }
@@ -2949,6 +2963,9 @@ export class LiveSessions {
   }
   removeWorkflow(workflowId: string): LiveSessionRequest {
     return this.request('workflows.remove', { workflowId: identifier(workflowId) });
+  }
+  removeBrokenWorkflow(workflowId: string, file: string, hash: string): LiveSessionRequest {
+    return this.request('workflows.removeBroken', { workflowId: identifier(workflowId), file, hash });
   }
   pinWorkflowStep(workflowId: string, stepId: string, pick: StepPick | null): LiveSessionRequest {
     return this.request('workflows.pin', {
@@ -3194,11 +3211,13 @@ export class LiveSessions {
     level?: BotGrantLevel,
     registerProject?: boolean,
     shown?: string[],
+    grantRevision?: number,
   ): LiveSessionRequest {
     const params: WireObject = { sessionId: identifier(sessionId), entryId: identifier(entryId), decision };
     if (projectMode !== undefined) params.projectMode = projectMode;
     if (projectPaths !== undefined) params.projectPaths = projectPaths;
     if (level !== undefined) params.level = level;
+    if (decision !== 'decline' && grantRevision !== undefined) params.grantRevision = grantRevision;
     if (registerProject === true) params.registerProject = true;
     if (decision !== 'decline' && shown !== undefined && shown.length > 0) params.shown = shown;
     return this.request('sessions.answerBotTargetAccess', params);
@@ -3693,8 +3712,8 @@ export class LiveSessions {
     return this.request('files.upload', params);
   }
 
-  fsMkdir(path: string): LiveSessionRequest {
-    return this.request('fs.mkdir', { path });
+  fsMkdir(path: string, parent: string): LiveSessionRequest {
+    return this.request('fs.mkdir', { path, parent });
   }
 
   fsRename(from: string, to: string): LiveSessionRequest {
@@ -5082,6 +5101,7 @@ export class LiveSessions {
   receive(message: unknown, forwardAgentStatus: boolean = false): LiveSessionUpdate | null {
     let request: LiveSessionRequest | undefined;
     let sessionId: string | undefined;
+    let listEpoch: number | undefined;
     let resyncSessionId: string | undefined;
     try {
       const raw = object(typeof message === 'string' ? JSON.parse(message) : message);
@@ -5120,6 +5140,7 @@ export class LiveSessions {
         if (pending.readAhead !== true && readsThread(request)) resyncSessionId = sessionId;
         const agentList = request.method === 'agents.list' || request.method === 'agents.check';
         if (agentList && id <= this.agentsThrough) return { ack: { requestId: id, method: request.method } };
+        if (request.method === 'sessions.list') listEpoch = pending.listSyncEpoch;
         const update = this.response(pending, raw.result);
         if (agentList && update.agents !== undefined) this.agentsThrough = id;
         if (request.method === 'settings.removeAgent') {
@@ -5137,9 +5158,13 @@ export class LiveSessions {
             this.latestSharing = update.sharingStatus;
           }
         }
+        // HostSessions publishes the Bot before the caller resumes. Keep the receipt but drop an old Bot.
+        if (update.botSendMain !== undefined && pending.welcomeGeneration !== this.connectionGeneration()) {
+          update.botChanged = undefined;
+        }
         // Only publish samples from this connection in request order, including clock-only reads.
         if (update.hostNow !== undefined) {
-          if (update.hostNow <= 0 || pending.clockGeneration !== this.connectionGeneration() || id <= this.clockThrough) {
+          if (update.hostNow <= 0 || pending.welcomeGeneration !== this.connectionGeneration() || id <= this.clockThrough) {
             update.hostNow = undefined;
           } else {
             this.clockThrough = id;
@@ -5385,12 +5410,7 @@ export class LiveSessions {
         return taskView !== undefined ? { taskChanged, taskView } : { taskChanged };
       }
       if (event.type === 'task.removed') {
-        const taskId = text(event.taskId);
-        if (taskId.length === 0) return {};
-        const dropped = this.dropTaskStepSessions((id: string): boolean => id === taskId);
-        return dropped.length > 0
-          ? { taskRemovedId: taskId, taskSessions: this.partitionedLists().taskSessions, removedSessionIds: dropped }
-          : { taskRemovedId: taskId };
+        return this.taskRemovalUpdate(text(event.taskId));
       }
       if (event.type === 'attention') {
         const hostAttention = parseHostAttentionEvent(event);
@@ -5495,6 +5515,11 @@ export class LiveSessions {
       }
       return null;
     } catch (cause) {
+      if (request !== undefined && listEpoch !== undefined && request.id >= this.latestListId) {
+        this.latestListId = request.id;
+        if (listEpoch === this.sessionsSyncEpoch) this.markSessionsNeedSync(true);
+        else this.sessionListRev = undefined;
+      }
       if (request !== undefined) this.releaseBuffer(request);
       if (cause instanceof ReportNotSubmittedError) {
         const error: LiveSessionError = {
@@ -5931,10 +5956,16 @@ export class LiveSessions {
     }
     if (request.method === 'tasks.removeWorktree') {
       const raw = object(result);
-      const taskView = parseTaskView(raw.task, this.hostId, this.hostName);
       const taskWorktreeRemoved: TaskWorktreeRemoved = {
         kept: parseWorktreeHolds(raw.kept), saved: parseWorktreeSaved(raw.saved),
       };
+      if (pending.taskRemoved) return { taskWorktreeRemoved };
+      if (raw.taskRemoved === true) {
+        const update = this.taskRemovalUpdate(text(request.params?.taskId));
+        update.taskWorktreeRemoved = taskWorktreeRemoved;
+        return update;
+      }
+      const taskView = parseTaskView(raw.task, this.hostId, this.hostName);
       return taskView !== undefined
         ? { taskView, taskChanged: taskView.summary, taskWorktreeRemoved } : { taskWorktreeRemoved };
     }
@@ -5965,6 +5996,10 @@ export class LiveSessions {
       const workflowRefresh = parseWorkflowRefresh(result, this.hostId);
       return workflowRefresh !== undefined ? { workflowRefresh, workflowEntry: workflowRefresh.entry } : {};
     }
+    if (request.method === 'workflows.removeBroken') {
+      const remaining = optionalObject(result)?.remaining;
+      return typeof remaining === 'boolean' ? { workflowRemaining: remaining } : {};
+    }
     if (request.method === 'workflows.remove') {
       return { workflowsChanged: true };
     }
@@ -5975,12 +6010,7 @@ export class LiveSessions {
     if (request.method === 'tasks.delete') {
       // This response updates the task and its steps before the caller resumes.
       if (pending.acceptTaskDelete && !pending.acceptTaskDelete()) return {};
-      const taskId = text(request.params?.taskId);
-      if (taskId.length === 0) return {};
-      const dropped = this.dropTaskStepSessions((id: string): boolean => id === taskId);
-      return dropped.length > 0
-        ? { taskRemovedId: taskId, taskSessions: this.partitionedLists().taskSessions, removedSessionIds: dropped }
-        : { taskRemovedId: taskId };
+      return this.taskRemovalUpdate(text(request.params?.taskId));
     }
     if (request.method === 'tasks.sessions') {
       for (const value of array(result ?? [])) {
@@ -6890,6 +6920,20 @@ export class LiveSessions {
     return false;
   }
 
+  private taskRemovalUpdate(taskId: string): LiveSessionUpdate {
+    if (taskId.length === 0) return {};
+    for (const pending of this.pending.values()) {
+      if (pending.request.params?.taskId !== taskId) continue;
+      // A removal still needs its receipt, even when its task snapshot is obsolete.
+      if (pending.request.method === 'tasks.removeWorktree') pending.taskRemoved = true;
+      if (pending.request.method === 'tasks.get') pending.removed = true;
+    }
+    const dropped = this.dropTaskStepSessions((id: string): boolean => id === taskId);
+    return dropped.length > 0
+      ? { taskRemovedId: taskId, taskSessions: this.partitionedLists().taskSessions, removedSessionIds: dropped }
+      : { taskRemovedId: taskId };
+  }
+
   /** The ids of the sessions that went with their tasks. */
   private dropTaskStepSessions(shouldDrop: (taskId: string) => boolean): string[] {
     const dropped: string[] = [];
@@ -6981,7 +7025,7 @@ export class LiveSessions {
         ? status : undefined;
     const needsYou = pendingRequestCount > 0 || raw.attention === 'permission' || status === 'awaiting_permission' || status === 'auth_required';
     const usage = raw.usage === undefined || raw.usage === null ? {} : object(raw.usage);
-    const limit = number(usage.size);
+    const limit = effectiveContextLimit(number(usage.size), optionalNumber(usage.autoCompactWindow));
     const cache = mapPromptCache(raw.cache ?? usage.cache);
     const rawOrigin = text(raw.origin);
     const origin: SessionOrigin | undefined =
@@ -7314,6 +7358,7 @@ function mapLastTurn(value: unknown): LastTurnInfo | undefined {
   if (exitCode !== undefined) out.exitCode = Math.round(exitCode);
   const err = text(obj.error);
   if (err.length > 0) out.error = err;
+  if (typeof obj.cancelledByUser === 'boolean') out.cancelledByUser = obj.cancelledByUser;
   if (obj.rateLimited === true) out.rateLimited = true;
   const switchAgentNoticeId = text(obj.switchAgentNoticeId).trim();
   if (reason === 'failed' && switchAgentNoticeId.length > 0) {
@@ -7416,7 +7461,7 @@ function buildMappedThread(
     const config = configOptions(raw.session.config);
     const sessionUsage = mapSessionUsage(raw.session.usage);
     const used = sessionUsage?.used ?? 0;
-    const size = sessionUsage?.size ?? 0;
+    const size = effectiveContextSize(sessionUsage);
     const turnStartUsed = raw.session.turnStartUsed;
     const rawOrigin = text(raw.session.origin);
     const origin: SessionOrigin | undefined =

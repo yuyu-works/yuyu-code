@@ -269,6 +269,7 @@ import { NewRoutinePage } from './NewRoutinePage';
 import { SubSessionsPage } from '../components/SubagentViews';
 import { SubagentsListOverlay } from '../components/SubagentRows';
 import { NewSubSessionPage } from './NewSubSessionPage';
+import type { SubSessionForm, SubSessionSubmission } from './NewSubSessionPage';
 import { NewSessionPage } from './NewSessionPage';
 import type { CarriedDocument, CarriedWork, SessionRoleDraft, SessionTrial } from '../state/SessionRoles';
 import type { ReadingPlace } from '../state/ThreadPlace';
@@ -397,8 +398,16 @@ interface SettingsPosition {
   scroll: SettingsScroll<YouSubPage>;
 }
 
+interface PendingChild {
+  owner: string;
+  visit?: number;
+  submission?: SubSessionSubmission;
+  id: string;
+}
+
 interface NavRoute extends ReportRoute {
   childVisit?: number;
+  pendingChild?: PendingChild;
   settingsPosition?: SettingsPosition;
   computerPanel?: ComputerPanel;
   computerSection?: 'network';
@@ -2378,12 +2387,31 @@ struct Index {
     this.openBot(hostId, botId);
   }
 
-  private childCreated(route: NavRoute): (id: string, visit?: number) => void {
+  private ownsChild(route: NavRoute, receipt: PendingChild): boolean {
+    if (receipt.owner !== this.shellKey()) return false;
+    const form = this.childForms.get(route.id);
+    if (!receipt.submission) return !form && receipt.visit === route.childVisit;
+    return form !== undefined && !form.discarded && form.submission === receipt.submission &&
+      form.draft === receipt.submission.draft;
+  }
+
+  private openPendingChild(): void {
+    const route = this.topRoute();
+    if (!route?.pendingChild || this.security.locked || securityLock.isLocked) return;
+    const pending = route.pendingChild;
+    route.pendingChild = undefined;
+    if (this.ownsChild(route, pending)) this.sessionCreated(route, pending.id);
+  }
+
+  private childCreated(route: NavRoute): (id: string, visit?: number, submission?: SubSessionSubmission) => void {
     const owner = this.shellKey();
-    return (id: string, visit?: number): void => {
-      // Returning to a covered route may mount a new form with its own draft.
-      if (visit !== route.childVisit) return;
-      if (owner !== this.shellKey() || this.security.locked || securityLock.isLocked) return;
+    return (id: string, visit?: number, submission?: SubSessionSubmission): void => {
+      const receipt: PendingChild = { owner, visit, submission, id };
+      if (!this.ownsChild(route, receipt) || !this.navStack.some((r: NavRoute): boolean => r.id === route.id)) return;
+      if (this.security.locked || securityLock.isLocked || (submission && this.topRoute()?.id !== route.id)) {
+        route.pendingChild = receipt;
+        return;
+      }
       this.sessionCreated(route, id);
     };
   }
@@ -2966,7 +2994,14 @@ struct Index {
     this.syncActiveMainTab();
   }
 
+  private childForms: Map<number, SubSessionForm> = new Map();
+
   onNavStackChanged(): void {
+    this.childForms.forEach((form: SubSessionForm, id: number): void => {
+      if (this.navStack.some((route: NavRoute): boolean => route.id === id)) return;
+      this.childForms.delete(id);
+      form.discard();
+    });
     if (IOS_PARITY_UI) {
       // Direct stack edits (for example removing an unavailable page) bypass replaceRoutes.
       backSteps.page = this.topRoute()?.id;
@@ -2981,6 +3016,8 @@ struct Index {
     }
     this.newSessionRoutesChanged();
     this.syncRequestPlace();
+    // Let popRoute finish closing the covering session before opening its replacement.
+    if (this.topRoute()?.pendingChild) void Promise.resolve().then((): void => this.openPendingChild());
   }
 
   cancelWaitingCard(): void {
@@ -3064,6 +3101,7 @@ struct Index {
     if (this.security.locked) this.shareInbox = [];
     this.syncActiveMainTab();
     this.teamFlows?.update();
+    this.openPendingChild();
     if (!this.security.locked) {
       this.consumePairingLink();
       this.consumeDeepLink();
@@ -4391,6 +4429,11 @@ struct Index {
         store: this.store, parentId: route.sessionId!, palette: this.palette(),
         strings: this.strings(), isDark: this.isDark(), topInset: 0,
         onBack: (): void => { this.closePage(route); },
+        formForRoute: (initial: SubSessionForm): SubSessionForm => {
+          const form = this.childForms.get(route.id) ?? initial;
+          this.childForms.set(route.id, form);
+          return form;
+        },
         onVisit: (): number => {
           const visit = (route.childVisit ?? 0) + 1;
           route.childVisit = visit;

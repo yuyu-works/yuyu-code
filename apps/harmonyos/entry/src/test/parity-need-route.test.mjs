@@ -111,7 +111,8 @@ function mount(t, data = {}, props = {}) {
     isHostConnected: id => store.hosts.some(h => h.id === id && h.online),
     onHostConnectionChange: watch(connections), onHostEvent: watch(events),
     agentInboxState: kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [report('Cached report')]),
-    agentInboxRevision: 1, pendingAsksBySession: {}, overviewResolvedRecords: [], overviewDeferredAt: {},
+    agentInboxRevision: 1, agentInboxChanged() { this.agentInboxRevision++; },
+    pendingAsksBySession: {}, overviewResolvedRecords: [], overviewDeferredAt: {},
     bots: [], botSessions: [], botRequests: [], sessions: [], tasks: [], routines: [],
     globalNeedItems: () => [], pendingBotDeliveries: () => [], refreshPendingAsks() {},
     openAgentInboxItems: () => kit.selectOpenAgentInboxItems(store.agentInboxState, Date.now(), null),
@@ -298,7 +299,51 @@ test('a waiting sender opens the unanswered hand-off ahead of a later report', t
   assert.deepEqual(opened, [['a', 'msg:a/ask']]);
 });
 
+test('sender actions still apply once each five seconds after the list was drawn', async t => {
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now);
+  const writes = [];
+  const { page, child } = mount(t, {
+    hosts: [host('a')],
+    markInboxThread: async (thread, unread) => { writes.push([thread.latest.id, unread]); return true; },
+    changeInboxSender: async (thread, action) => { writes.push([thread.latest.id, action]); return true; },
+    removeInboxSender: async thread => { writes.push([thread.latest.id, 'remove']); return async () => true; },
+  });
+  const { thread } = child.view.messages[0];
+  now += 5000;
+  for (const action of ['read', 'unread', 'mute', 'remove']) await page.threadAction(thread, action);
+  assert.deepEqual(writes, [['m', false], ['m', true], ['m', 'mute'], ['m', 'remove']]);
+});
+
+test('five seconds alone do not replace the inbox list view', t => {
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now);
+  const { child } = mount(t, { hosts: [host('a')] });
+  const drawn = child.view;
+  assert.equal(drawn.messages[0].thread.latest.id, 'm');
+  now += 5000;
+  child.update();
+  assert.strictEqual(child.view, drawn);
+});
+
+test('a new message invalidates actions from the previous sender row even at the same instant', async t => {
+  t.mock.method(Date, 'now', () => 10000);
+  const stale = () => assert.fail('an old row must not change a newer message');
+  const { page, store, child } = mount(t, {
+    hosts: [host('a')], markInboxThread: stale, changeInboxSender: stale, removeInboxSender: stale,
+  });
+  const { thread } = child.view.messages[0];
+  store.agentInboxState = kit.applyAgentInboxEvent(store.agentInboxState, 'a',
+    { item: { ...report('Newer'), createdAt: 3, id: 'after' } });
+  child.update();
+  const current = child.view.messages[0].thread;
+  assert.equal(current.id, thread.id);
+  assert.equal(current.latest.id, 'after');
+  for (const action of ['read', 'unread', 'mute', 'remove']) await page.threadAction(thread, action);
+});
+
 test('sender read follows foreground and leaves a new message unread while the original is open', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1800000000000 });
   const writes = [];
   const { page, store } = mount(t, {
     hosts: [host('a')], markInboxThread: async (thread, unread) => { writes.push([thread.latest.id, unread]); return true; },
@@ -312,12 +357,15 @@ test('sender read follows foreground and leaves a new message unread while the o
   page.sync();
   page.sync();
   assert.deepEqual(writes, [['m', false]]);
-  await page.threadAction(store.inboxThreads()[0], 'unread');
+  const shown = store.inboxThreads()[0];
+  t.mock.timers.tick(1000);
+  await page.threadAction(shown, 'unread');
   page.sync();
   assert.deepEqual(writes, [['m', false], ['m', true]]);
   store.agentInboxState = kit.applyAgentInboxEvent(store.agentInboxState, 'a',
     { item: { ...report('Newer'), createdAt: 3, id: 'after' } });
   page.sync();
+  await page.threadAction(shown, 'read');
   assert.deepEqual(writes, [['m', false], ['m', true]]);
 });
 

@@ -106,6 +106,15 @@ public struct UsagePage: Sendable {
     calendar.dayTotals(summary, starts: starts, agent: agent)
   }
 
+  /// Reserve the same bins for the figures before and after the hourly reply.
+  /// Only real readings belong in `hours`, including a plan window's clipped bins.
+  public func figureBuckets(span: DayRange?, now: Double) -> (starts: [Double], totals: [DayTotal], begun: Int)? {
+    let placeholder = span == nil && needsHourlySummary
+    guard let starts = hours?.starts ?? (placeholder ? calendar.hourStarts(range) : nil) else { return nil }
+    let totals = hourTotals(agent: nil) ?? starts.dropLast().map { DayTotal(day: $0) }
+    return (starts, totals, totals.count { $0.day <= now })
+  }
+
   /// Hourly totals for a one-day range, or `nil` when hourly data is absent.
   public func hourTotals(agent: String?) -> [DayTotal]? {
     hours.map { calendar.dayTotals($0.summary, starts: $0.starts, agent: agent) }

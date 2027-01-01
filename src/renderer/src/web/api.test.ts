@@ -1,3 +1,4 @@
+import { audioPair } from '@shared/remote/testing/audio-pair'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { hostRequestLimit } from '@shared/host-request-limits'
 import type { PortError } from '@shared/port-rpc'
@@ -1119,7 +1120,7 @@ describe('webApi avatars and resync recovery', () => {
   })
 
   describe('a Remote Desktop that comes back', () => {
-    async function back(features: string[], openStream: () => Promise<unknown>) {
+    async function desktop(features: string[], openStream: () => Promise<unknown>) {
       stubBrowserGlobals()
       const { webApi } = await import('./api')
       const { link, setState } = createFakeLink(async () => null)
@@ -1132,14 +1133,128 @@ describe('webApi avatars and resync recovery', () => {
         storage: null,
         dataLane: { routeKind: 'p2p', directRouteKind: 'direct', openStream } as never,
       })
+      return api
+    }
+
+    async function back(features: string[], openStream: () => Promise<unknown>) {
+      const { remoteDesktop } = await desktop(features, openStream)
       const heard: unknown[] = []
-      const viewer = api.remoteDesktop.openBinaryViewer!(null, {
+      const viewer = remoteDesktop.openBinaryViewer!(null, {
         mode: 'control',
         replaces: 'rd_before',
       })
       viewer.onMessage((message) => heard.push(message))
       return heard
     }
+
+    it.each([
+      ['jpeg', 10, 200],
+      ['jpeg', 200, 10],
+      ['key', 10, 200],
+      ['key', 200, 10],
+    ] as const)(
+      'shows the first locked web %s (%i ms control, %i ms video)',
+      async (kind, control, video) => {
+        const streams: ((chunk: Uint8Array) => void)[] = []
+        const stream = {
+          onData: (read: (chunk: Uint8Array) => void) => void streams.push(read),
+          onClose() {},
+          consume() {},
+          async write() {},
+          async cancel() {},
+        }
+        const api = await desktop([DATA_LANE_FEATURE], async () => ({ stream, routeKind: 'p2p' }))
+        const { encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame } =
+          await import('@shared/remote-desktop')
+        Object.assign(window, { kettu: api })
+        const sessions = await import('@renderer/stores/remote-desktop-sessions')
+        vi.useFakeTimers()
+        vi.stubGlobal('createImageBitmap', async () => ({ width: 80, height: 60, close() {} }))
+        vi.stubGlobal(
+          'EncodedVideoChunk',
+          class {
+            constructor(init: EncodedVideoChunkInit) {
+              Object.assign(this, init)
+            }
+          },
+        )
+        vi.stubGlobal(
+          'VideoDecoder',
+          class {
+            state = 'configured'
+            decodeQueueSize = 0
+            constructor(private callbacks: VideoDecoderInit) {}
+            configure() {}
+            close() {}
+            decode({ timestamp }: EncodedVideoChunk) {
+              this.callbacks.output({
+                timestamp,
+                displayWidth: 80,
+                displayHeight: 60,
+                close() {},
+              } as VideoFrame)
+            }
+          },
+        )
+        sessions.resetRemoteDesktopSessionsForTest({
+          openBinaryViewer: () => api.remoteDesktop.openBinaryViewer!(null),
+          request: vi.fn().mockResolvedValue({}),
+        })
+        const drawFrame = vi.fn(() => true)
+        const cover = vi.fn()
+        const state = () => sessions.useRemoteDesktopSessionsStore.getState().byKey.self!
+        try {
+          sessions.attachRemoteDesktopViewer(null, 'Mac', { drawFrame, cover, resizeCanvas() {} })
+          await vi.advanceTimersByTimeAsync(0)
+          expect(state().phase).toBe('live')
+          const send = (seq: number, capture: number) => {
+            const packet = {
+              seq,
+              displayIndex: 0,
+              width: 80,
+              height: 60,
+              cursorIncluded: true,
+              hardwareEncoded: false,
+              timestampUs: capture * 1000,
+              payload: new Uint8Array([1]),
+            }
+            if (kind === 'key')
+              streams[1]!(
+                encodeRemoteDesktopVideoFrame({ ...packet, kind: 'config', seq: seq - 1 }),
+              )
+            streams[1]!(encodeRemoteDesktopVideoFrame({ ...packet, kind }))
+          }
+          setTimeout(
+            () =>
+              streams[0]!(
+                encodeRemoteDesktopControlMessage({
+                  type: 'notice',
+                  code: 'screen_locked',
+                  message: '',
+                  afterSeq: 4,
+                }),
+              ),
+            100 + control,
+          )
+          setTimeout(() => send(2, 50), 50 + video)
+          setTimeout(() => send(4, 80), 80 + video)
+          setTimeout(() => send(6, 110), 110 + video)
+          await vi.advanceTimersByTimeAsync(300)
+          if (control < video) {
+            expect(state().locked).toBe('dark')
+            expect(drawFrame).not.toHaveBeenCalled()
+          } else {
+            expect(cover).not.toHaveBeenCalled()
+            expect(state().locked).toBe('pictured')
+          }
+          await vi.advanceTimersByTimeAsync(10)
+          expect(drawFrame).toHaveBeenCalledTimes(control < video ? 1 : 3)
+          expect(state()).toMatchObject({ locked: 'pictured', hasFirstFrame: true })
+        } finally {
+          sessions.resetRemoteDesktopSessionsForTest()
+        }
+      },
+    )
 
     it.each([
       ['takes the control back from its last viewer', [], 1],
@@ -1179,6 +1294,128 @@ describe('webApi avatars and resync recovery', () => {
       listeners[0]!(ready)
       expect(heard.at(-1)).toMatchObject({ message: { type: 'session.ready', mode: 'view' } })
       expect(write).toHaveBeenCalledTimes(times)
+    })
+
+    it('keeps the web viewer connected after clean audio END and CANCEL', async () => {
+      stubBrowserGlobals()
+      const { webApi } = await import('./api')
+      const { link, setState } = createFakeLink(async () => null)
+      setState({
+        kind: 'connected',
+        welcome: { features: [DATA_LANE_FEATURE] } as unknown as Welcome,
+      })
+      const pair = audioPair()
+      const openStream: WebDataLane['openStream'] = async (target, opts) => ({
+        routeKind: 'p2p',
+        stream: await pair.viewer.openStream(target, opts),
+      })
+      const api = webApi(link, fakeSettings, {
+        id: 'host-1',
+        address: null,
+        known: { name: 'Mac', deviceName: 'Browser' },
+        forget: async () => {},
+        storage: null,
+        dataLane: { routeKind: 'p2p', directRouteKind: 'direct', openStream } as never,
+      })
+      const viewer = api.remoteDesktop.openBinaryViewer!(null, { mode: 'view' })
+      const events: unknown[] = []
+      viewer.onMessage((m) => events.push(m))
+      try {
+        await vi.waitFor(() => expect(pair.streams.has('rd/video')).toBe(true))
+        await pair.ready()
+        for (const [i, action] of (['end', 'cancel'] as const).entries()) {
+          viewer.listen!(true, i + 1)
+          await vi.waitFor(() => expect(pair.taps).toHaveLength(i + 1))
+          await pair.taps[i]![action]()
+          await vi.waitFor(() =>
+            expect(events.at(-1)).toMatchObject({ type: 'audio-ended', requestId: i + 1 }),
+          )
+          await pair.ready()
+          expect(pair.host.activeCount).toBe(2)
+          expect(pair.taps).toHaveLength(i + 1)
+        }
+      } finally {
+        viewer.close()
+        pair.host.close()
+        pair.viewer.close()
+      }
+    })
+
+    it('opens only on demand, reassembles chunks and cancels only sound', async () => {
+      stubBrowserGlobals()
+      const { webApi } = await import('./api')
+      const { link, setState } = createFakeLink(async () => null)
+      setState({
+        kind: 'connected',
+        welcome: { features: [DATA_LANE_FEATURE] } as unknown as Welcome,
+      })
+      const incoming: ((bytes: Uint8Array) => void)[] = []
+      const cancelled: string[] = []
+      const openStream = vi.fn(
+        async (target: { channel: string }, opts: { meta: { viewerId: string } }) => ({
+          routeKind: 'p2p',
+          stream: {
+            meta: opts.meta,
+            onData: (fn: (typeof incoming)[number]) => incoming.push(fn),
+            onEnd: () => {},
+            onClose: () => {},
+            consume: () => {},
+            cancel: async () => {
+              cancelled.push(target.channel)
+            },
+            write: async () => {},
+          },
+        }),
+      )
+      const api = webApi(link, fakeSettings, {
+        id: 'host-1',
+        address: null,
+        known: { name: 'Mac', deviceName: 'Browser' },
+        forget: async () => {},
+        storage: null,
+        dataLane: { routeKind: 'p2p', directRouteKind: 'direct', openStream } as never,
+      })
+      const viewer = api.remoteDesktop.openBinaryViewer!(null, { mode: 'view' })
+      const events: unknown[] = []
+      viewer.onMessage((msg) => events.push(msg))
+      await vi.waitFor(() => expect(incoming).toHaveLength(2))
+      const viewerId = openStream.mock.calls[0]![1].meta.viewerId
+      const { encodeRemoteDesktopControlMessage } = await import('@shared/remote-desktop')
+      incoming[0]!(
+        encodeRemoteDesktopControlMessage({
+          type: 'session.ready',
+          viewerId,
+          mode: 'view',
+          displays: [],
+          activeDisplayIndex: 0,
+          codec: 'h264',
+          hardware: true,
+          width: 64,
+          height: 48,
+          capabilities: ['audio.listen'],
+        }),
+      )
+      expect(openStream).toHaveBeenCalledTimes(2)
+      viewer.listen!(true)
+      await vi.waitFor(() => expect(incoming).toHaveLength(3))
+      expect(openStream.mock.calls[2]).toMatchObject([
+        { channel: 'rd/audio' },
+        { meta: { v: 1, viewerId } },
+      ])
+      const packet = Buffer.from('01000003000000000000000000000000fcfffe', 'hex')
+      incoming[2]!(packet.subarray(0, 5))
+      incoming[2]!(packet.subarray(5))
+      expect(events.at(-1)).toMatchObject({ type: 'audio', packet: { seq: 0 } })
+      viewer.listen!(false)
+      expect(cancelled).toEqual(['rd/audio'])
+      viewer.listen!(true)
+      await vi.waitFor(() => expect(incoming).toHaveLength(4))
+      incoming[2]!(new Uint8Array(16))
+      expect(events.at(-1)).toMatchObject({ type: 'audio' })
+      incoming[3]!(new Uint8Array(16))
+      expect(events.at(-1)).toEqual({ type: 'audio-error', code: 'audio_failed' })
+      expect(cancelled).toEqual(['rd/audio', 'rd/audio'])
+      viewer.close()
     })
 
     it('is over when somebody there disconnected it meanwhile', async () => {

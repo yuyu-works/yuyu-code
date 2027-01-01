@@ -17,11 +17,14 @@ import {
   toastRemoval,
   type Inspected,
 } from '@renderer/features/worktrees/remove-worktree-model'
+import { forgetHostSessions, learnTaskHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { syncHostPlatforms } from '@renderer/stores/host-platforms'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useGitStore } from '@renderer/stores/git'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
+import { removeLeft } from '@renderer/features/tasks/left-worktrees'
 import { seedStores, settle } from './fixtures'
 
 const TREE = '/Users/me/.kettu/worktrees/topic'
@@ -154,6 +157,13 @@ describe('cancelling a hidden work warning', () => {
         }
         calls.push([method, taskId, params.expected.hiddenWork])
         if (taskId === 'first') return { task: tasks[0] }
+        if (taskId === 'partial') {
+          return {
+            task: { ...tasks[0], id: taskId },
+            removedPaths: [TREE + '/clean'],
+            kept: [{ repo: '/project/dirty', path: TREE + '/dirty', why: 'uncommitted', count: 1 }],
+          }
+        }
         throw new PortRequestError({
           code: 'conflict',
           message: 'Unpushed commits',
@@ -184,6 +194,31 @@ describe('cancelling a hidden work warning', () => {
     expect(remove().disabled).toBe(false)
   })
 
+  it('ignores a late cleanup view after a task removal event', async () => {
+    const task = tasks[0]!
+    const api = window.kettu as unknown as Record<string, unknown>
+    api.agents = {
+      request: async () => {
+        useTasksStore.getState().removed(task.id)
+        return { task }
+      },
+    }
+    await removeLeft(
+      {
+        task,
+        lane: 'own',
+        path: TREE,
+        branch: 'own',
+        holds: [],
+        hostId: null,
+        state: inspected({}),
+      },
+      [],
+    )
+    expect(useTasksStore.getState().views[task.id]).toBeUndefined()
+    expect(useTasksStore.getState().summaries[task.id]).toBeUndefined()
+  })
+
   it('stops before deleting the current task and retains only pending tasks', async () => {
     const close = vi.fn()
     render(
@@ -206,6 +241,61 @@ describe('cancelling a hidden work warning', () => {
     expect(inspectedTasks).toEqual(['first', 'second', 'third', 'second', 'third'])
     expect(close).not.toHaveBeenCalled()
     expect(page.queryAllByRole('alert')).toHaveLength(0)
+  })
+
+  it('never redirects a reviewed remote worktree to this computer after disconnect', async () => {
+    const api = window.kettu as unknown as Record<string, unknown>
+    const original = api.hosts
+    const task = { ...tasks[0]!, id: 'partial' }
+    const remote = vi.fn(async (_host: string, method: string) => {
+      if (method !== 'tasks.leftWorktrees') throw new Error('Disconnected')
+      return [{ lane: 'own', path: TREE, branch: task.id, holds: [], state: inspected({}) }]
+    })
+    try {
+      api.hosts = { request: remote }
+      learnTaskHost(task.id, 'other')
+      render(
+        <TooltipProvider>
+          <DeleteTasksDialog tasks={[task]} open onOpenChange={() => {}} />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(remote.mock.calls[0]?.slice(0, 2)).toEqual(['other', 'tasks.leftWorktrees'])
+      const page = within(overlays()[0]!)
+      const box = overlays()[0]!.querySelector<HTMLInputElement>('input[type=checkbox]')!
+      act(() => box.click())
+      await settle()
+      forgetHostSessions('other')
+      act(() => page.getByRole('button', { name: 'Delete with worktrees' }).click())
+      await settle()
+      expect(calls).toEqual([])
+      expect(inspectedTasks).toEqual([])
+      expect(page.getByRole('alert')).toBeTruthy()
+    } finally {
+      api.hosts = original
+      learnTaskHost(task.id, null)
+    }
+  })
+
+  it('names both removed and retained folders after partial worktree removal', async () => {
+    const task = { ...tasks[0]!, id: 'partial' }
+    render(
+      <TooltipProvider>
+        <DeleteTasksDialog tasks={[task]} open onOpenChange={() => {}} />
+      </TooltipProvider>,
+    )
+    await settle()
+    const page = within(overlays()[0]!)
+    const box = overlays()[0]!.querySelector<HTMLInputElement>('input[type=checkbox]')!
+    act(() => box.click())
+    await settle()
+    act(() => page.getByRole('button', { name: 'Delete with worktrees' }).click())
+    await settle()
+    const message = page.getByRole('alert').textContent
+    expect(message).toContain(TREE + '/clean')
+    expect(message).toContain(TREE + '/dirty')
+    expect(message).toContain('1 uncommitted file')
+    expect(calls).toEqual([['tasks.removeWorktree', 'partial', '']])
   })
 })
 

@@ -103,6 +103,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.ReadingStore
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.ModelPickerProviderSelection
 import com.anzhiyu.yuyucode.android.app.SessionModel
@@ -217,6 +218,10 @@ internal fun shouldDismissPendingModelRepick(
     chosen: Boolean,
     modelOption: ConfigOption?,
 ): Boolean = chosen && modelOption?.pending != null
+
+/** The switches the model menu shows. Without a model source only the permission switch still applies. */
+internal fun modelMenuSwitches(options: List<ConfigOption>, noModelSources: Boolean): List<ConfigOption> =
+    options.switches().filter { !noModelSources || it.category == ConfigOption.Category.MODE }
 
 private val FloatingMenuCardShape = RoundedCornerShape(20.dp)
 private val FloatingMenuRowShape = RoundedCornerShape(12.dp)
@@ -767,7 +772,7 @@ fun ModelPickerSheet(
                         val modelLocked = !isOnline || (modelOption?.idleOnly == true && running)
                         val effectiveEffortOption = if (noModelSources) null else effortOption
                         val effectiveModelConfigSelects = if (noModelSources) emptyList() else modelConfigSelects
-                        val effectiveSwitchOptions = if (noModelSources) emptyList() else switchOptions
+                        val effectiveSwitchOptions = modelMenuSwitches(options, noModelSources)
                         val effortDial = remember(effectiveEffortOption) { effectiveEffortOption?.let { dialStops(it) } }
                         val effortStops = effortDial?.stops.orEmpty()
                         val hasMainModels = if (useGroupedMenu) {
@@ -2356,7 +2361,7 @@ internal fun pendingModeBannerMessage(pending: ConfigOption.Pending, modeName: S
 @Composable
 fun PermissionModeSheet(
     agentId: String?,
-    option: ConfigOption,
+    option: ConfigOption?,
     running: Boolean,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -2367,16 +2372,16 @@ fun PermissionModeSheet(
 ) {
     val colors = Palette.colors
     val haptics = rememberYuyuHaptics()
-    val choices = option.choices.orEmpty()
-    val currentVal = (option.value as? ConfigValue.Text)?.value
-    val pending = option.pending
+    val choices = option?.choices.orEmpty()
+    val currentVal = (option?.value as? ConfigValue.Text)?.value
+    val pending = option?.pending
     val pendingHint = remember(pending, YuyuStrings.currentLocale) {
         pending?.let(::pendingConfigShortHint)
     }
     val (dangerChoices, plainChoices) = remember(choices, agentId) {
         choices.partition { BotPermissionMode.isFullAccess(it.value, agentId, it.name) }
     }
-    val locked = option.idleOnly == true && running
+    val locked = option?.idleOnly == true && running
 
     FloatingComposerMenuDialog(
         onDismiss = onDismiss,
@@ -2640,6 +2645,7 @@ fun SessionInfoSheet(
         promptCacheSnapshot,
         sessionState.isRunning,
         cacheNowMs,
+        ReadingStore.current.kmb,
         YuyuStrings.currentLocale,
     ) {
         buildPromptCacheInfoPresentation(
@@ -2752,7 +2758,8 @@ fun SessionInfoSheet(
                 }
 
                 // 1. Context 分区
-                if (usage != null && usage.size > 0) {
+                if (usage != null && usage.effectiveSize > 0) {
+                    val cap = usage.effectiveSize
                     val fraction = usage.share.toFloat()
                     val sources = remember(breakdown) {
                         breakdown?.sources?.filter { it.tokens > 0 }.orEmpty()
@@ -2761,7 +2768,7 @@ fun SessionInfoSheet(
 
                     InfoSectionBlock(
                         title = YuyuStrings.t("Context"),
-                        detail = "${formatCompactTokenCount(usage.used)} / ${formatCompactTokenCount(usage.size)} · ${(fraction * 100f).roundToInt()}%",
+                        detail = "${formatCompactTokenCount(usage.used)} / ${formatCompactTokenCount(cap)} · ${(fraction * 100f).roundToInt()}%",
                         leading = { ContextPie(fraction = fraction, size = 15.dp) },
                     ) {
                         // 堆叠色条
@@ -2769,7 +2776,7 @@ fun SessionInfoSheet(
                             sources = sources,
                             bufferTokens = bufferTokens,
                             used = usage.used,
-                            size = usage.size,
+                            size = cap,
                         )
 
                         if (sources.isNotEmpty()) {
@@ -2807,7 +2814,7 @@ fun SessionInfoSheet(
                                             color = colors.ink,
                                         )
                                         Text(
-                                            text = "${((cat.tokens.toDouble() / usage.size) * 100).roundToInt()}%",
+                                            text = "${((cat.tokens.toDouble() / cap) * 100).roundToInt().coerceIn(0, 100)}%",
                                             style = YuyuType.facts,
                                             color = colors.ink3,
                                             modifier = Modifier.width(34.dp),
@@ -2862,6 +2869,7 @@ fun SessionInfoSheet(
                             threshold?.let {
                                 when (ac.unit) {
                                     "percent" -> YuyuStrings.tf("Auto-compacts at %lld%% full", it)
+                                    "reserve" -> YuyuStrings.tf("Auto-compacts with %@ left", formatCompactTokenCount(it))
                                     else -> YuyuStrings.tf("Auto-compacts at %@", formatCompactTokenCount(it))
                                 }
                             }
@@ -3720,6 +3728,7 @@ internal fun formatCompactTokenCount(count: Int): String =
     formatCompactTokenCount(count.toLong())
 
 internal fun formatCompactTokenCount(count: Long): String {
+    ReadingStore.compactTokens(count)?.let { return it }
     val sign = if (count < 0L) "-" else ""
     val absVal = kotlin.math.abs(count.toDouble())
     return when {

@@ -23,6 +23,72 @@ struct WidgetUsageTests {
     return try JSONDecoder().decode(UsageSnapshot.self, from: JSONEncoder().encode(snapshot))
   }
 
+  private struct Computer: HostChannel {
+    var days: [DayUsage]?
+
+    func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+      if method == "usage.status" {
+        #expect(days?.isEmpty != false)
+        return ["fromComputer": true, "logs": [], "unavailable": .bool(days == nil)]
+      }
+      #expect(method == "usage.summary")
+      return try JSONValue(
+        encoding: UsageSummary(
+          days: days ?? [], models: [], projects: [], sources: [:], first: nil, agents: [], pricesAsOf: ""))
+    }
+
+    func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+  }
+
+  @Test(arguments: [true, false], [true, false])
+  func partialReadAfterRestartKeepsTheWholeSnapshot(saved: Bool, reversed: Bool) async throws {
+    let now = Date.now
+    var before = WidgetUsage(now: now)
+    before.readings["one"] = ([row(29, 1200)], .now)
+    let old = saved ? try snapshot(before) : nil
+    var written = UsageSnapshot(hosts: [], previous: old)
+    var usage = WidgetUsage(now: now)
+    let zero = HostClient(channel: Computer(days: []))
+    let missing = HostClient(channel: Computer(days: nil))
+    for id in reversed ? ["two", "one"] : ["one", "two"] {
+      await usage.read(id, from: id == "one" ? missing : zero)
+    }
+    let connected: Set<String> = ["one", "two"]
+    usage.publication(connected: connected)?.apply(to: &written, harness: { $0 }, name: { $0 }, other: "Other")
+    #expect(written.todayTokens == (saved ? 1200 : nil))
+    #expect(written.spend == old?.spend)
+    #expect(usage.readings["one"] == nil)
+    #expect(usage.lastAttempt(for: "one") != nil)
+    var retry = WidgetUsage(now: now, previous: usage)
+    await retry.read("one", from: zero)
+    let complete = try #require(retry.publication(connected: connected))
+    complete.apply(to: &written, harness: { $0 }, name: { $0 }, other: "Other")
+    #expect(written.todayTokens == 0)
+    #expect(written.spend?.today == 0)
+  }
+
+  @Test func onlySameDayReadingsCanFillInForConnectedComputers() async throws {
+    let calendar = try calendar("Asia/Singapore")
+    let now = try #require(ISO8601DateFormatter().date(from: "2026-12-26T23:59:59+08:00"))
+    let connected: Set<String> = ["one", "two"]
+    let missing = HostClient(channel: Computer(days: nil))
+    let other = HostClient(channel: Computer(days: [row(29, 80)]))
+    var before = WidgetUsage(now: now, calendar: calendar)
+    before.readings["one"] = ([row(29, 1200)], .now)
+    var sameDay = WidgetUsage(now: now, calendar: calendar, previous: before)
+    await sameDay.read("one", from: missing)
+    await sameDay.read("two", from: other)
+    let full = try #require(sameDay.publication(connected: connected))
+    #expect(try snapshot(full).todayTokens == 1280)
+    var tomorrow = WidgetUsage(now: now.addingTimeInterval(1), calendar: calendar, previous: sameDay)
+    #expect(tomorrow.lastAttempt(for: "one") == nil)
+    await tomorrow.read("one", from: missing)
+    await tomorrow.read("two", from: other)
+    #expect(tomorrow.publication(connected: connected) == nil)
+    let online = try #require(tomorrow.publication(connected: ["two"]))
+    #expect(try snapshot(online).todayTokens == 80)
+  }
+
   @Test(arguments: [
     ("Asia/Singapore", "2026-12-26T23:59:59+08:00", 24, "active"),
     ("Asia/Singapore", "2026-12-27T00:00:00+08:00", 24, "yesterday"),

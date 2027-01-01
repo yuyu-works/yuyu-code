@@ -356,6 +356,36 @@ test('an update check confirming removal retires the old switches', async () => 
   assert.equal(writes.length, 0);
 });
 
+test('a local command and run settings are saved together and checked on readback', async () => {
+  for (const dropped of [true, false]) {
+    const { page, store, server, writes, messages } = detail({
+      id: 'local-mcpb:echo', source: 'manual', run: { mode: 'all', startSeconds: 30 },
+    });
+    library(store, () => {
+      const saved = writes.length ? protocol.encodeMcpLibraryServerForPut(writes[0]) : server.raw;
+      if (dropped && writes.length) saved.run = server.raw.run;
+      return { marketplace: { mcp: [saved] }, mcpKeyTargetVersions: { [server.id]: 'version' } };
+    });
+    page.editCommand = 'example --quiet';
+    page.editRunMode = 'session';
+    page.editStartSeconds = '60';
+    page.saveSettingsForm();
+    await settle();
+    const wire = protocol.encodeMcpLibraryServerForPut(writes[0]);
+    assert.equal(wire.source, 'manual');
+    assert.deepEqual(wire.spec.args, ['--quiet']);
+    assert.deepEqual(wire.run, { startSeconds: 60 });
+    if (dropped) {
+      assert.ok(page.errorText);
+      assert.deepEqual(messages, []);
+    } else {
+      assert.equal(page.server.run.mode, 'session');
+      assert.equal(page.server.run.startSeconds, 60);
+      assert.equal(messages.length, 1);
+    }
+  }
+});
+
 test('a slow refresh updates clean fields and a conflicting command needs another Save', async () => {
   const { page, store, server, writes } = detail();
   const late = Promise.withResolvers();
@@ -862,4 +892,17 @@ test('MCP details use the saved address and its key target version together', as
   await settle();
   assert.equal(page.server.spec.url, 'https://second.example');
   assert.equal(page.server.keyTargetVersion, 'b'.repeat(64));
+});
+
+test('a local MCP with missing or unreadable keys is never ready after reopening', async () => {
+  const { page, store, server } = detail({ id: 'local-mcpb:echo', source: 'manual',
+    spec: { type: 'stdio', command: 'example', env: [{ name: 'KEY', input: true, required: true }] } });
+  await page.loadAll();
+  assert.equal(page.summaryStatusLabel(page.server), page.mks().installedStatusNeedsSetup);
+  store.fetchMcpKeys = async () => ({ [server.id]: ['KEY'] });
+  await page.refreshKeys();
+  assert.equal(page.summaryStatusLabel(page.server), page.mks().installedStatusReady);
+  store.fetchMcpKeys = async () => { throw new Error('offline'); };
+  await page.refreshKeys();
+  assert.equal(page.summaryStatusLabel(page.server), 'Not checked yet');
 });

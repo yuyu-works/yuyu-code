@@ -83,6 +83,11 @@ public struct HostFolderShortcut: Equatable, Hashable, Identifiable, Sendable {
 /// Cross-platform path helpers for browsing folders, mounted volumes, and Windows drive roots
 /// on a remote Kettu host.
 public enum HostFolderPath {
+  public static func isValidNewFolderName(_ name: String) -> Bool {
+    name.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\\0")) == nil
+      && name.contains { !$0.isWhitespace && $0 != "." }
+  }
+
   /// Virtual location above a Windows host's drive roots, matching the desktop browser's `DRIVES`.
   public static let drivesSentinel = "drives:"
 

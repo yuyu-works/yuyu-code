@@ -18,12 +18,13 @@ import {
   type TaskSummary,
   type TaskSummaryEdge,
   type TaskView,
+  type TaskWorktreeRemoved,
   type WaitingView,
 } from '@shared/workflow'
 import type { AgentId, TaskDeliveryEntry } from '@shared/thread'
 import { collectStepRoundSessions } from '@shared/workflow-step-rows'
 import { currentLocale } from '../i18n'
-import { keptWorktrees } from './branch-worktrees'
+import { keptWorktrees, type BranchRemoval } from './branch-worktrees'
 import { arrowKey, stepOf } from './graph'
 import type { LaneRecord, RoundRecord, TaskRecord } from './model'
 
@@ -74,11 +75,9 @@ function stepState(task: TaskRecord, stepId: string): StepState {
     case 'starting':
     case 'working':
     case 'picking':
-      return round.pausedByCircuitBreaker ||
-        round.asking ||
-        round.limited ||
-        round.awaitingUser ||
-        round.question !== undefined
+      if (round.pausedByCircuitBreaker) return 'needs_you'
+      if (round.heldByUser) return 'waiting'
+      return round.asking || round.limited || round.awaitingUser || round.question !== undefined
         ? 'needs_you'
         : 'running'
     case 'reviewing':
@@ -126,6 +125,8 @@ export function needsOf(task: TaskRecord): TaskNeed[] {
   for (const round of task.rounds) {
     // The merge its end waits on is what this round needs now.
     if (endMerge && round.id === task.ending!.roundId) continue
+    // A step held by the user is not an error and does not enter needs.
+    if (WORKING.has(round.state) && round.heldByUser) continue
     if (round.state === 'person') {
       needs.push({ kind: 'person', stepId: round.stepId, roundId: round.id })
     } else if (round.state === 'reviewing') {
@@ -206,6 +207,9 @@ export function summaryOf(task: TaskRecord): TaskSummary {
       mode: stepModeOf(step),
       ...(generatedTitle ? { generatedTitle } : {}),
       state: stepState(task, step.id),
+      ...(task.status === 'running' && last && WORKING.has(last.state) && last.heldByUser
+        ? { heldByUser: last.heldByUser }
+        : {}),
       ...(task.status === 'running' && last?.question ? { question: last.question } : {}),
       rounds: rounds.length,
       agentId: last?.by?.agentId ?? latestWithSession?.agentId ?? null,
@@ -268,6 +272,7 @@ export function summaryOf(task: TaskRecord): TaskSummary {
           (WORKING.has(round.state) &&
             !round.limited &&
             !round.awaitingUser &&
+            !round.heldByUser &&
             !round.question &&
             !round.pausedByCircuitBreaker) ||
           round.state === 'queued',
@@ -322,6 +327,7 @@ function roundView(task: TaskRecord, round: RoundRecord): RoundView {
     stuck: round.stuck ? { reason: round.stuck.reason, detail: round.stuck.detail } : null,
     asking: round.asking || round.question !== undefined,
     ...(round.awaitingUser || round.question ? { awaitingUser: true } : {}),
+    ...(round.heldByUser ? { heldByUser: round.heldByUser } : {}),
     ...(round.question ? { question: round.question } : {}),
     ...(round.pausedByCircuitBreaker ? { pausedByCircuitBreaker: true } : {}),
     ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
@@ -431,6 +437,7 @@ export function deliverablesOf(
 
 export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): TaskView {
   const pins = structuredClone(task.pins)
+  const cleanupNotices = task.lanes.flatMap((lane) => lane.cleanupNotices ?? [])
   const kept = keptWorktrees(task)
   return {
     ...summaryOf(task),
@@ -462,6 +469,7 @@ export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): 
       ? { circuitBreaker: task.circuitBreaker ? structuredClone(task.circuitBreaker) : null }
       : {}),
     deliverables: deliverablesOf(task, pullRequests),
+    ...(cleanupNotices.length ? { cleanupNotices } : {}),
     ...(kept.length > 0 ? { keptWorktrees: kept } : {}),
     ...(task.pendingRemoteStops?.length
       ? { pendingRemoteStops: task.pendingRemoteStops.map((s) => ({ ...s })) }
@@ -487,6 +495,7 @@ export function canPinStep(task: TaskRecord, stepId: string): boolean {
       round.stepId === stepId &&
       LIVE.has(round.state) &&
       !heldWorking(round) &&
+      !round.heldByUser &&
       round.state !== 'stuck',
   )
 }
@@ -512,5 +521,20 @@ export function deliveryOf(
     durationMs: Math.max(0, (view.endedAt ?? now) - view.createdAt),
     deliverables: (view.deliverables ?? []).map((item) => ({ ...item })),
     written: writtenBy && status === 'done' ? { agentId: writtenBy } : null,
+  }
+}
+
+export function worktreeRemovalView(
+  task: TaskView,
+  taskRemoved: boolean,
+  result: BranchRemoval,
+): TaskWorktreeRemoved {
+  return {
+    task,
+    ...(taskRemoved ? { taskRemoved: true as const } : {}),
+    ...(result.notices ? { notices: result.notices } : {}),
+    ...(result.removed ? {} : { kept: result.kept }),
+    ...(!result.removed && result.removedPaths ? { removedPaths: result.removedPaths } : {}),
+    ...(result.saved ? { saved: result.saved } : {}),
   }
 }

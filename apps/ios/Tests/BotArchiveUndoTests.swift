@@ -27,6 +27,7 @@ final class AppModel {
   var locked = false
 
   init() { computer.app = self }
+  func sharesCore(with other: AppModel?) -> Bool { self === other }
   func host(_ id: String) -> HostModel? { id == computer.id ? computer : nil }
 }
 

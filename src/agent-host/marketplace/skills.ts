@@ -7,7 +7,6 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import {
   lstat,
   mkdir,
-  open,
   readdir,
   readFile,
   readlink,
@@ -19,6 +18,7 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  customSkillFilesDigest,
   normalizeLocalCustomSkillId,
   type HostSyncAppliedCustomSkill,
   type HostSyncCustomSkillFile,
@@ -122,7 +122,8 @@ import {
   type SkillsCatalogFile,
 } from './skill-catalog-file'
 import { recoverSkillFolders, writeSyncedFiles } from './skill-folders'
-import { matchesSyncedSource, saveSourceDigest } from './skill-source'
+import { BYTES_PER_MB, formatSkillBytes } from './skill-bytes'
+import { matchesSyncedSource, readText, saveDigest, readDigest, sourceState } from './skill-source'
 import {
   SkillDownloads,
   copyFolder,
@@ -169,8 +170,6 @@ const COMPARES_AT_ONCE = 2
 /** How much of a source's digest its copy's folder is named after; the rest of the name is random. */
 const COPY_DIGEST = 12
 const COPY_RANDOM_BYTES = 2
-/** An archive, or a folder inside one, that a skill was added from. */
-const ARCHIVE_ORIGIN = /\.zip(?:[\\/]|$)/i
 /** Claude Code's plugins that link synced copies, by the copies they link. */
 const COPIES_PLUGIN = /-v[0-9a-f]{12}(-kettu)?$/
 /** A plugin of what a Bot's or a project's sessions get, written again when one starts. */
@@ -194,6 +193,7 @@ interface KeepOptions {
 interface FolderMove {
   from: string
   to: string
+  after?: () => Promise<void>
 }
 
 /** A failed change whose folders still have to go back. */
@@ -668,8 +668,9 @@ export class MarketSkillsService {
 
     for (const skill of customSkills) {
       const dir = this.managedSkillDir(skill)
+      let omittedFiles = 0
       const read = Array.isArray(unavailable)
-        ? await this.readCustomSkillFiles(dir)
+        ? await this.readCustomSkillFiles(dir, () => omittedFiles++)
         : await readCustomSkillFilesForSync(dir, unavailable)
       if (!read) continue
       if (typeof read === 'string') {
@@ -679,6 +680,7 @@ export class MarketSkillsService {
             itemId: `custom:${skill.id}`,
             title: skill.name,
             reason: read,
+            omittedFiles: omittedFiles + 1,
           })
         }
         continue
@@ -690,6 +692,7 @@ export class MarketSkillsService {
         agents: skill.agents === 'all' ? 'all' : [...skill.agents],
         on: Boolean(skill.on),
         files: read,
+        ...(omittedFiles && { omittedFiles }),
       })
     }
 
@@ -699,6 +702,7 @@ export class MarketSkillsService {
   /** The text files of a skill, or why they cannot all be read. */
   private async readCustomSkillFiles(
     dir: string,
+    omitted?: () => void,
   ): Promise<HostSyncCustomSkillFile[] | SyncUnavailableReason> {
     const rootInfo = await lstat(dir).catch(() => null)
     if (!rootInfo) return 'read_failed'
@@ -715,7 +719,10 @@ export class MarketSkillsService {
       const entries = await readdir(currentDir, { withFileTypes: true }).catch(() => null)
       if (!entries) return 'read_failed'
       for (const entry of entries) {
-        if (isIgnoredSkillEntry(entry)) continue
+        if (isIgnoredSkillEntry(entry)) {
+          if (!entry.isFile()) omitted?.()
+          continue
+        }
         const full = path.join(currentDir, entry.name)
         const info = await lstat(full).catch(() => null)
         if (!info) return 'read_failed'
@@ -726,16 +733,24 @@ export class MarketSkillsService {
           continue
         }
         // Links are never followed, so what they point at never leaves this computer.
-        if (!info.isFile() || isSyncBinaryFile(entry.name, EMPTY)) continue
+        if (!info.isFile() || isSyncBinaryFile(entry.name, EMPTY)) {
+          omitted?.()
+          continue
+        }
         if (info.size > SYNC_CUSTOM_SKILL_MAX_FILE_BYTES) return 'too_large'
         const safeRel = validateSyncSkillRelativePath(relativePath)
         if (!safeRel) return 'invalid'
         const buf = await readFile(full).catch(() => null)
         if (!buf) return 'read_failed'
-        if (isSyncBinaryFile(safeRel, buf)) continue
+        if (isSyncBinaryFile(safeRel, buf)) {
+          if (!entry.name.startsWith('._')) omitted?.()
+          continue
+        }
         totalBytes += buf.byteLength
         if (totalBytes > SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES) return 'too_large'
-        files.push({ relativePath: safeRel, content: buf.toString('utf8') })
+        const content = buf.toString('utf8')
+        if (content.includes('\ufffd') && !buf.equals(Buffer.from(content))) omitted?.()
+        files.push({ relativePath: safeRel, content })
       }
       return null
     }
@@ -817,7 +832,7 @@ export class MarketSkillsService {
     const parsedInfo = skillInfo(skillText(skillFiles), item.name)
     const localId = normalizeLocalCustomSkillId(item.id)
     const folderName = await this.changeSkill(localId, () =>
-      this.writeSynced(localId, item.name, skillFiles),
+      this.writeSynced(localId, item.name, skillFiles, item.expectedSkillDigest),
     )
     this.present.add(folderName)
     return {
@@ -835,8 +850,14 @@ export class MarketSkillsService {
   }
 
   /** Writes a synced skill's files in place of the copy before, and gives its folder's name. */
-  private async writeSynced(id: string, name: string, files: SkillFiles): Promise<string> {
+  private async writeSynced(
+    id: string,
+    name: string,
+    files: SkillFiles,
+    expected?: string,
+  ): Promise<string> {
     const current = this.deps.settings().find((skill) => skill.id === id)
+    if (expected && !current) throw new Error('local_change')
     const folderName = keptFolder(current ?? { id })
     await mkdir(this.store, { recursive: true })
     const partial = path.join(await realpath(this.store), `${PARTIAL}${randomUUID()}`)
@@ -844,16 +865,29 @@ export class MarketSkillsService {
     const aside = replacedPath(target)
     try {
       await writeSyncedFiles(path.join(partial, name), files)
-      await keepUnsyncedFiles(path.join(target, name), path.join(partial, name))
+      const previous = expected && current ? this.managedSkillDir(current) : path.join(target, name)
+      await keepUnsyncedFiles(previous, path.join(partial, name))
       if (current?.name === name && current.source === 'local') {
-        const state = await this.sourceState(current).catch(() => 'unreadable')
+        const state = await sourceState(this.store, current, true).catch(() => 'unreadable')
         if (state !== 'none') {
           const source = state === 'there' ? await this.readSource(current).catch(() => null) : null
-          await saveSourceDigest(partial, source?.digest ?? 'pending')
+          await saveDigest(partial, source?.digest ?? 'pending')
         }
       }
-      const there = await lstat(target).catch(() => null)
-      const moves = [...(there ? [{ from: target, to: aside }] : []), { from: partial, to: target }]
+      const moves: FolderMove[] = []
+      if (expected && current) {
+        const check = async (root: string) => {
+          const latest = await this.readCustomSkillFiles(path.join(root, current.name))
+          if (!Array.isArray(latest)) throw new Error('read_failed')
+          if (customSkillFilesDigest(latest) !== expected) throw new Error('local_change')
+        }
+        // A rename can wait for a file handle while an editor saves a new draft.
+        await check(target)
+        moves.push({ from: target, to: aside, after: () => check(aside) })
+      } else if (await lstat(target).catch(() => null)) {
+        moves.push({ from: target, to: aside })
+      }
+      moves.push({ from: partial, to: target })
       await this.moveFolders(id, name, moves, async () => {})
     } catch (error) {
       await rm(partial, { recursive: true, force: true }).catch(() => {})
@@ -1166,10 +1200,12 @@ export class MarketSkillsService {
     if (!current) {
       throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: id }))
     }
-    const state = await this.sourceState(current)
+    const state = await sourceState(this.store, current)
     if (state === 'there') {
       return this.changeSkill(id, async () => {
         const read = await this.readSource(current)
+        const saved = await readDigest(this.managedSkillDir(current)).catch(() => null)
+        if (saved === 'pending' && (await this.matches(current, read, true))) return current
         return this.replaceCopy(current, read, save)
       })
     }
@@ -1211,28 +1247,14 @@ export class MarketSkillsService {
       await this.changeSkill(id, async () => save?.(reloaded))
       return reloaded
     }
-    await this.keep(current.id, reloaded.name, finalFiles, { save: () => save?.(reloaded) })
-    return reloaded
-  }
-
-  /**
-   * Whether the skill has a local source folder to compare with, and whether it is there. None for
-   * one added from an archive, or whose folder is Kettu's own, as a skill synced from the user's
-   * other computers has.
-   */
-  private async sourceState(skill: MarketSkill): Promise<'none' | 'there' | 'missing'> {
-    if (skill.source !== 'local') return 'none'
-    const inStore = path.relative(this.store, path.resolve(skill.origin))
-    if (!inStore.startsWith('..') && !path.isAbsolute(inStore)) return 'none'
-    let info
-    try {
-      info = await stat(skill.origin)
-    } catch (error) {
-      const { code } = error as NodeJS.ErrnoException
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+    // Reloading the managed files must carry the baseline across the folder swap.
+    const write: WriteSkill = async (to) => {
+      await writeFiles(to, finalFiles)
+      const digest = current.source === 'local' && (await readDigest(folder))
+      if (digest) await saveDigest(path.dirname(to), digest)
     }
-    if (info?.isDirectory()) return 'there'
-    return ARCHIVE_ORIGIN.test(skill.origin) ? 'none' : 'missing'
+    await this.keep(current.id, reloaded.name, write, { save: () => save?.(reloaded) })
+    return reloaded
   }
 
   /** A skill's local source, read whole and checked as it was when it was added. */
@@ -1275,7 +1297,7 @@ export class MarketSkillsService {
 
   private async compareSource(skill: MarketSkill): Promise<LocalSkillSource | null> {
     try {
-      const state = await this.sourceState(skill)
+      const state = await sourceState(this.store, skill)
       if (state === 'none') return null
       if (state === 'missing') return { state: 'missing' }
       const source = await this.readSource(skill)
@@ -1315,7 +1337,7 @@ export class MarketSkillsService {
   ): Promise<LocalSkillSyncResult> {
     const current = this.deps.settings().find((skill) => skill.id === id)
     if (!current) throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: id }))
-    const state = await this.sourceState(current)
+    const state = await sourceState(this.store, current)
     if (state !== 'there') {
       throw new HostError('not_found', t('marketSkills.sourceMissing', { folder: current.origin }))
     }
@@ -1472,7 +1494,10 @@ export class MarketSkillsService {
    */
   async checkSkillUpdates(ids?: readonly string[]): Promise<SkillUpdatesResult> {
     const kept = this.deps.settings()
-    const wanted = ids?.length ? kept.filter((skill) => ids.includes(skill.id)) : [...kept]
+    // Scheduled/batch checks skip disabled skills; explicit single-item checks still inspect them.
+    const wanted = ids?.length
+      ? kept.filter((skill) => ids.includes(skill.id))
+      : kept.filter((skill) => skill.on)
     const updates: Record<string, SkillUpdateInfo> = {}
     // 同一仓库只请求一次 GitHub HEAD，避免触发 API 限流。
     const repoHeads = new Map<string, Promise<{ commit: string | null; error?: string }>>()
@@ -2068,6 +2093,7 @@ export class MarketSkillsService {
       for (const move of moves) {
         await renameWithRetry(move.from, move.to)
         done.push(move)
+        await move.after?.()
       }
       await commit()
     } catch (error) {
@@ -2585,10 +2611,10 @@ export class MarketSkillsService {
     const partial = path.join(this.store, `${PARTIAL}${randomUUID()}`)
     const existing = this.deps.settings().find((skill) => skill.id === id)
     const hasCurrent = (await stat(target).catch(() => null))?.isDirectory() === true
-    const previous =
-      existing && nextVersion !== undefined && existing.version !== nextVersion && hasCurrent
-        ? { ...existing }
-        : null
+    // The same version again may replace files the user changed, so that copy is kept as well.
+    const versioned =
+      nextVersion !== undefined && (nextVersion !== null || existing?.version !== null)
+    const previous = existing && versioned && hasCurrent ? { ...existing } : null
     const backupDir = path.join(this.rollbackStore, dir)
     const aside = replacedPath(previous ? backupDir : target)
     const data = previous ? await this.loadRollbacks() : null
@@ -3130,22 +3156,6 @@ async function writeFiles(dir: string, files: SkillFiles): Promise<void> {
 }
 
 const TOP_OVERSIZED_FILES = 3
-const BYTES_PER_MB = 1024 * 1024
-
-function formatSkillBytes(bytes: number, minDisplayMb?: number): string {
-  if (bytes >= BYTES_PER_MB) {
-    const mb = bytes / BYTES_PER_MB
-    const fixed = mb.toFixed(1)
-    if (minDisplayMb !== undefined && Number(fixed) <= minDisplayMb) {
-      return `${(Math.ceil(mb * 10) / 10).toFixed(1)} MB`
-    }
-    return `${fixed} MB`
-  }
-  if (bytes >= 1024) {
-    return `${(bytes / 1024).toFixed(1)} KB`
-  }
-  return `${bytes} B`
-}
 
 /** A local folder's files, skipping ignored entries, refusing links, and stopping at the limits. */
 async function readFolder(root: string, limits = SKILL_LIMITS): Promise<SkillFiles> {
@@ -3307,22 +3317,6 @@ async function readSkillFolders(
   }
   for (const root of roots) await visit(root, 1)
   return out
-}
-
-/** The start of a file, which holds a SKILL.md's frontmatter; null when it is no file. */
-async function readText(file: string): Promise<string | null> {
-  let handle
-  try {
-    handle = await open(file, 'r')
-    if (!(await handle.stat()).isFile()) return null
-    const buffer = Buffer.alloc(SKILL_MD_BYTES)
-    const { bytesRead } = await handle.read(buffer, 0, SKILL_MD_BYTES, 0)
-    return buffer.subarray(0, bytesRead).toString('utf8')
-  } catch {
-    return null
-  } finally {
-    await handle?.close()
-  }
 }
 
 /**

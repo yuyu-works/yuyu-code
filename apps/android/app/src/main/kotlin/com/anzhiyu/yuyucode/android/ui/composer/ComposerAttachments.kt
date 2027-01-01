@@ -152,7 +152,7 @@ internal fun isTextAttachmentMimeType(mimeType: String?): Boolean {
 internal fun estimatePromptBytes(promptText: String, attachments: List<Attachment>): Long {
     var total = promptText.toByteArray(Charsets.UTF_8).size.toLong()
     for (att in attachments) {
-        val size = (att.size ?: 0).coerceAtLeast(0).toLong()
+        val size = (att.size ?: 0L).coerceAtLeast(0L)
         total += when {
             att.type == "image" -> (size * 4L + 2L) / 3L
             att.type == "text" -> if (size <= EMBED_TEXT_MAX_BYTES) size else 0L
@@ -780,7 +780,9 @@ private fun sniffImageMimeType(bytes: ByteArray): String? {
 }
 
 /** Formats a byte count into a compact label (e.g., "1.4 MB", "240 KB") for file cards. */
-internal fun formatAttachmentSize(bytes: Int?): String? {
+internal fun formatAttachmentSize(bytes: Int?): String? = formatAttachmentSize(bytes?.toLong())
+
+internal fun formatAttachmentSize(bytes: Long?): String? {
     if (bytes == null || bytes < 0) return null
     return when {
         bytes >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))

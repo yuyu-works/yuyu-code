@@ -1671,7 +1671,10 @@ export function projectsValidators(
     },
     'fs.mkdir': (params) => {
       const o = fields(params)
-      return { path: hostFsPath(o, 'path', platform) }
+      return {
+        path: hostFsPath(o, 'path', platform),
+        ...(o.parent !== undefined && { parent: hostFsPath(o, 'parent', platform) }),
+      }
     },
     'fs.rename': (params) => {
       const o = fields(params)

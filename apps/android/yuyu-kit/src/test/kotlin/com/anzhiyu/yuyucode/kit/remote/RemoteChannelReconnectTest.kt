@@ -256,6 +256,10 @@ class RemoteChannelReconnectTest {
                 assertEquals("settings.removeAgent", accepted.str("method"))
                 val unread = async { runCatching { client.removeAgent("b", trash = false) } }
                 assertEquals("settings.removeAgent", nextRequest(before, initial).str("method"))
+                val answer = async(BatchAnswerScope()) {
+                    runCatching { client.respondToPermission("session", "request", "once") }
+                }
+                assertEquals("permissions.respond", nextRequest(before, initial).str("method"))
                 val other = async { channel.request("settings.get", jsonObj()) }
                 assertEquals("settings.get", nextRequest(before, initial).str("method"))
                 before.close()
@@ -272,6 +276,7 @@ class RemoteChannelReconnectTest {
                 sendJson(after, resumed, jsonObj("type" to "response", "id" to replay.int("id")!!, "result" to jsonObj()))
                 other.await()
                 assertEquals("stale", (unread.await().exceptionOrNull() as? HostRpcException)?.code)
+                assertEquals("stale", (answer.await().exceptionOrNull() as? HostRpcException)?.code)
                 assertFalse(read.isCompleted)
                 sendJson(after, resumed, jsonObj("type" to "response", "id" to lastRead))
                 read.await()

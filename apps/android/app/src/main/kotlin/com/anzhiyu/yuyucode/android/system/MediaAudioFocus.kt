@@ -47,6 +47,7 @@ internal enum class AudioFocusAction {
  */
 internal class AudioFocusStateMachine(
     private val supportsDucking: Boolean,
+    private val acceptDelayed: Boolean = false,
 ) {
     var isPlaying: Boolean = false
         private set
@@ -67,6 +68,11 @@ internal class AudioFocusStateMachine(
         if (isPlaying && hasFocusRequest) return emptyList()
         val result = requestFocus()
         val actions = mutableListOf<AudioFocusAction>()
+        if (acceptDelayed && result == AudioFocusRequestResult.DELAYED) {
+            hasFocusRequest = true
+            pausedByTransientLoss = true
+            return actions
+        }
         if (result == AudioFocusRequestResult.GRANTED) {
             hasFocusRequest = true
             pausedByTransientLoss = false
@@ -236,11 +242,14 @@ internal class MediaAudioFocusController(
     private val onResume: () -> Unit,
     private val onDuck: () -> Unit = {},
     private val onRestoreVolume: () -> Unit = {},
+    private val mixWithMusic: Boolean = false,
+    private val onAbandoned: () -> Unit = {},
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val stateMachine = AudioFocusStateMachine(supportsDucking = supportsDucking)
+    private val stateMachine = AudioFocusStateMachine(supportsDucking, acceptDelayed = mixWithMusic)
+    val awaitingFocus: Boolean get() = stateMachine.pausedByTransientLoss
 
     val audioAttributes: AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -262,9 +271,11 @@ internal class MediaAudioFocusController(
         applyActions(stateMachine.onFocusChange(mapped))
     }
 
-    private val focusRequest: AudioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+    private val focusRequest: AudioFocusRequest = AudioFocusRequest.Builder(
+        if (mixWithMusic) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK else AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+    )
         .setAudioAttributes(audioAttributes)
-        .setAcceptsDelayedFocusGain(false)
+        .setAcceptsDelayedFocusGain(mixWithMusic)
         .setWillPauseWhenDucked(!supportsDucking)
         .setOnAudioFocusChangeListener(focusChangeListener, mainHandler)
         .build()
@@ -284,7 +295,7 @@ internal class MediaAudioFocusController(
         val actions = stateMachine.onStartRequested { requestPlatformFocus() }
         applyActions(actions)
         val started = AudioFocusAction.START_PLAYBACK in actions || stateMachine.isPlaying
-        if (!started) {
+        if (!started && !awaitingFocus) {
             MediaPlaybackCoordinator.release(this)
         }
         return started
@@ -339,7 +350,8 @@ internal class MediaAudioFocusController(
     }
 
     private fun registerNoisyReceiver() {
-        if (noisyReceiverRegistered) return
+        // Desktop sound watches for route removal even during a call or voice input.
+        if (mixWithMusic || noisyReceiverRegistered) return
         val registered = runCatching {
             ContextCompat.registerReceiver(
                 appContext,
@@ -361,6 +373,7 @@ internal class MediaAudioFocusController(
     private fun abandonPlatformFocus() {
         runCatching { audioManager?.abandonAudioFocusRequest(focusRequest) }
         MediaPlaybackCoordinator.release(this)
+        onAbandoned()
     }
 
     companion object {

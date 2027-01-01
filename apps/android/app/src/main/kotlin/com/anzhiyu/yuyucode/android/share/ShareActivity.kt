@@ -1356,7 +1356,9 @@ private fun ShareSheetScreen(
                     } else {
                         // A suggested fallback in the restored form isn't a configured account.
                         val configured = resolveConfiguredDefaultAgentId(
-                            activeAgents, currentHostState?.defaultAgentId, currentHostState?.disabledAgentIds.orEmpty(),
+                            activeAgents,
+                            selectedHostId?.let { destinationSnapshot.defaultAgentByHost[it] },
+                            currentHostState?.disabledAgentIds.orEmpty(),
                         )
                         activeAgents.firstOrNull { it.id == configured }
                     }

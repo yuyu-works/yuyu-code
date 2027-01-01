@@ -2,6 +2,8 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { isSessionPending } from '../../../entry/src/main/ets/state/RequestStore.ts';
+import { HostLink } from '../main/ets/protocol/HostLink.ts';
+import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { withSessionChanges } from '../../../entry/src/main/ets/state/SessionUpdates.ts';
 import { exitCodeFromSummary, hostFailureReason, sessionBoardWork } from '../main/ets/model/SessionMenuModel.ts';
@@ -71,6 +73,75 @@ async function missingList(t, succeedOn = Infinity) {
   return { ...app, advance, reads: () => reads };
 }
 
+for (const outcome of ['cancelled', 'refused', 'two unreadable replies']) {
+  test(`overlapping session lists keep Home readable: ${outcome}`, async t => {
+    const { store } = openApp();
+    store.refreshPendingAsks = store.scheduleNotificationSync = () => {};
+    const sent = [];
+    const client = new HostSessions('h1', 'Mac', async raw => {
+      const request = JSON.parse(raw);
+      if (request.method === 'sessions.list') sent.push(request);
+    }, update => store.receiveUpdate('h1', update));
+    t.after(() => client.close());
+    store.clients.set('h1', client);
+    const home = store.loadHostList('h1', client);
+    let cancel;
+    const page = store.requestHost('h1', 'sessions.list', null, stop => { cancel = stop; });
+    assert.equal(sent.length, 2);
+    const answer = (request, result) => client.receive({ type: 'response', id: request.id, result });
+    const rows = [{ id: 's', agentId: 'codex', title: 'Home', status: 'ready', updatedAt: 5 }];
+    if (outcome === 'two unreadable replies') {
+      const broken = { revision: 8, full: false, changed: [{ id: 's' }], removed: [] };
+      answer(sent[0], broken);
+      answer(sent[1], broken);
+      await assert.rejects(page);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(sent.length, 3);
+      assert.equal(client.wire.listRevision, undefined);
+      assert.equal(client.wire.sessionListReady, false);
+      assert.deepEqual(sent[2].params, {});
+      answer(sent[2], rows);
+    } else {
+      if (outcome === 'cancelled') cancel();
+      else client.receive({ type: 'error', id: sent[1].id, error: { code: 'forbidden', message: 'Denied' } });
+      await assert.rejects(page);
+      answer(sent[0], rows);
+    }
+    await home;
+    assert.equal(client.wire.sessionListReady, true);
+    assert.deepEqual(store.sessions.map(row => row.id), ['h1/s']);
+    assert.deepEqual(store.failedListHosts, []);
+  });
+}
+
+test('one unreadable delta row keeps the board stale until a full list survives resume', () => {
+  const { wire, work } = boardApp();
+  const answer = (request, result) => wire.receive({ type: 'response', id: request.id, result });
+  const row = { id: 'p', agentId: 'claude', status: 'ready', updatedAt: 100 };
+  const full = { revision: 7, full: true, changed: [row], removed: [] };
+  const broken = { revision: 8, full: false, changed: [{ id: 'p' }], removed: [] };
+  answer(wire.listSessions(), full);
+  assert.equal(work().status, 'live');
+  const oldSuccess = wire.listSessions(7);
+  const request = wire.listSessions(wire.listRevision);
+  assert.equal(request.params.since, 7);
+  assert.equal(answer(request, broken).error.unreadable, true);
+  wire.identify('Mac', 'phone', true);
+  answer(oldSuccess, full);
+  assert.equal(work().status, 'updating');
+  assert.equal(wire.needsSessionsSync, true);
+  assert.equal(wire.listRevision, undefined);
+  const again = wire.listSessions(wire.listRevision);
+  assert.deepEqual(again.params, {});
+  assert.equal(answer(again, [{ id: 'p' }]).error.unreadable, true);
+  assert.equal(work().status, 'updating');
+  const oldFailure = wire.listSessions();
+  answer(wire.listSessions(), { ...full, revision: 9 });
+  answer(oldFailure, broken);
+  assert.equal(wire.listRevision, 9);
+  assert.equal(work().status, 'live');
+});
+
 test('visible board recovers after two list failures without leaving the session', async t => {
   const { advance, reads, work, store } = await missingList(t, 3);
   await advance(499);
@@ -109,6 +180,50 @@ test('visible board list retries are bounded and a new visit starts one new roun
   assert.equal(reads(), 6);
 });
 
+test('relay and address updates cannot restart exhausted board retries before a new welcome', async t => {
+  const { store, host, link, reads, advance } = await missingList(t);
+  for (const wait of [500, 1000, 2000]) await advance(wait);
+  assert.equal(reads(), 5);
+  const client = store.clients.get(host.id);
+  client.setConnected = client.cancelCalls = () => {};
+  for (const name of ['refreshHostAgents', 'refreshDevices', 'refreshArtifacts', 'syncRelayPrefer',
+    'readChangingLists', 'loadSession', 'refreshBots', 'refreshSshServers', 'refreshAgentInbox',
+    'refreshPendingDiscovery', 'refreshHostSettings', 'refreshHostRemoteStatus', 'refreshStarState',
+    'reconcileHostUpdateOnConnect']) store[name] = () => {};
+  Object.assign(host, { route: 'direct', addresses: [], relay: {} });
+  link.welcomeGeneration = link.connectionGeneration = 1;
+  store.hostConnectionGenByHost.set(host.id, 1);
+  store.gitWatchConnections.set(host.id, { link, generation: 1 });
+  const live = {
+    host, connection: { deviceId: 'phone' }, checkDesktopRelay() {},
+    callbacks: { onConnected: (...args) => store.connected(...args) },
+  };
+  HostLink.prototype.remember.call(live, { type: 'relay.own', own: null });
+  await advance(0);
+  HostLink.prototype.remember.call(live, { type: 'addresses', addresses: [] });
+  await advance(0);
+  for (const wait of [500, 1000, 2000]) await advance(wait);
+  assert.equal(reads(), 5);
+  link.welcomeGeneration++;
+  store.connected(host, true, 'phone');
+  await advance(0);
+  assert.equal(reads(), 7);
+  await advance(500);
+  assert.equal(reads(), 8);
+  store.closeSession();
+});
+
+test('manual refresh starts a fresh round after all three board retries', async t => {
+  const { store, reads, advance } = await missingList(t);
+  for (const wait of [500, 1000, 2000]) await advance(wait);
+  store.retryCardList('h1');
+  await advance(0);
+  assert.equal(reads(), 6);
+  for (const wait of [500, 1000, 2000, 60000]) await advance(wait);
+  assert.equal(reads(), 9);
+  store.closeSession();
+});
+
 test('two taps and a host switch cannot keep a board retry for the previous host', async t => {
   const { advance, reads, store } = await missingList(t);
   const late = Promise.withResolvers();
@@ -137,6 +252,39 @@ test('two taps and a host switch cannot keep a board retry for the previous host
   assert.equal(reads(), 2);
   assert.equal(retries, 1);
   assert.equal(store.boardWork(other).status, 'live');
+});
+
+test('terminal refusals override an update restart while a normal shutdown waits', () => {
+  const { store, host, link, work } = boardApp();
+  host.signal = 'unreachable';
+  link.timeToDial = 0;
+  store.hostUpdateTrackersByHost.h1 = { status: { phase: 'restarting' } };
+  for (const reason of ['removed', 'rejected', 'invalid', 'other_account', 'update_client', 'update_host']) {
+    host.connectionReason = reason;
+    assert.equal(work().status, 'lost', reason);
+  }
+  host.connectionReason = 'stopping';
+  assert.equal(work().status, 'connecting');
+});
+
+test('update restart deadline refreshes the board once without another link event', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const { store, host, work } = boardApp();
+  host.signal = 'unreachable';
+  store.boardRoundMissed(host.id);
+  const status = { current: '1', phase: 'restarting' };
+  store.applyHostUpdateStatus(host.id, status);
+  t.mock.timers.tick(10000);
+  store.applyHostUpdateStatus(host.id, status);
+  const before = store.hostUpdatesRevision;
+  t.mock.timers.tick(289999);
+  assert.equal(store.hostUpdatesRevision, before);
+  assert.equal(work().status, 'connecting');
+  t.mock.timers.tick(1);
+  assert.equal(store.hostUpdatesRevision, before + 1);
+  assert.equal(work().status, 'lost');
+  t.mock.timers.tick(300000);
+  assert.equal(store.hostUpdatesRevision, before + 1);
 });
 
 test('foregroundRoundAndAutomaticRetries', () => {
@@ -433,9 +581,10 @@ test('the open board follows task, approval, failure and connection changes in p
   sheet.taskOutputTitle = 'Build';
   sheet.taskOutputText = 'Cached output';
   store.status = 'connecting';
+  assert.match(textOn(sheet), /Connecting.*Cached output/);
+  sheet.closeSubView();
   assert.match(textOn(sheet), /Connecting…/);
   assert.doesNotMatch(textOn(sheet), /Cached output/);
-  sheet.taskOutputTitle = '';
   assert.doesNotMatch(textOn(sheet), /Disconnected|Build|Worker/);
   store.status = 'updating';
   assert.match(textOn(sheet), /Updating…/);

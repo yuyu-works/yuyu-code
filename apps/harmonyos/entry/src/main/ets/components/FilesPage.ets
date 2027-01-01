@@ -116,6 +116,7 @@ export struct FilesPage {
   private ignoredRoots: Set<string> = new Set();
   private loadVersion: number = 0;
   @State private changesMap: Map<string, string> | null = null;
+  @State private renameSources: Map<string, string> = new Map();
   @State private expandedList: string[] = [];
   @State private showHidden: boolean = false;
   @State private changesOnly: boolean = false;
@@ -133,6 +134,8 @@ export struct FilesPage {
   private exportBusy: boolean = false;
   @State private exportPercent: number = -1;
   @State private exportError: string = '';
+  private exportPath: string = '';
+  private exportAction: 'share' | 'save' = 'save';
   // Write dialog state
   @State private promptMode: 'none' | 'createFile' | 'createFolder' | 'rename' = 'none';
   @State private promptOpen: boolean = false;
@@ -277,6 +280,7 @@ export struct FilesPage {
     this.ignoredRoots.clear();
     this.expandedList = [];
     this.changesMap = null;
+    this.renameSources = new Map();
     this.query = '';
     this.searchGroups = [];
     this.previewOpen = false;
@@ -340,6 +344,7 @@ export struct FilesPage {
   private showOfflineTree(): void {
     this.changesOnly = false;
     this.changesMap = null;
+    this.renameSources = new Map();
     if (this.hasListing) return;
     const saved = this.store.deviceCache?.projectTree(this.hostId, this.store.workflowOwner(), this.projectPath);
     if (saved === undefined) return;
@@ -385,13 +390,18 @@ export struct FilesPage {
         this.loadOpenFolders(keepTree);
       }
       const changes = results[1];
+      const sources = new Map<string, string>();
       if (changes === null) {
         this.changesMap = null;
       } else {
         const map = new Map<string, string>();
-        for (const change of changes) map.set(change.path, change.status);
+        for (const change of changes) {
+          map.set(change.path, change.status);
+          if (change.oldPath) sources.set(change.path, change.oldPath);
+        }
         this.changesMap = map;
       }
+      this.renameSources = sources;
     } catch (err) {
       if (!keepTree && current()) this.errorText = friendlyErrorWords(err, this.language);
     } finally {
@@ -739,13 +749,15 @@ export struct FilesPage {
       this.hostId === host && this.projectPath === project;
     this.exportBusy = true;
     this.exportError = '';
+    this.exportPath = row.path;
+    this.exportAction = action;
     try {
       const guard = this.store.hostWriteGuard(host);
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const error = await exporter.run(context, row.name, action, (): boolean => current() && guard(),
         (percent: number): void => { if (current()) this.exportPercent = percent; },
         async (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => {
-          await task.receive(this.store.requireHostClient(host), row.path, project, undefined, sink);
+          await task.receive(this.store.requireHostClient(host), row.path, project, sink);
           return true;
         });
       if (current()) this.exportError = error;
@@ -757,6 +769,19 @@ export struct FilesPage {
         this.exportPercent = -1;
       }
     }
+  }
+
+  // Look the file up again: its folder may be collapsed or filtered out by now, or the file gone.
+  private retryRow(): FileTreeRow | undefined {
+    if (this.exportError !== 'fileChanged' || !this.store.hostOnline(this.hostId)) return undefined;
+    return buildFileTreeRows(this.list.paths, new Set<string>(foldersAbove(this.exportPath)), true,
+      this.changesMap ?? new Map<string, string>(), false, '', this.list.folders, this.ignoredTree())
+      .find((row: FileTreeRow): boolean => row.path === this.exportPath && !row.folder && row.gitStatus !== 'deleted');
+  }
+
+  private retryExport(): void {
+    const row = this.retryRow();
+    if (row) void this.exportRow(row, this.projectRevision, this.exportAction);
   }
 
   private async saveFolder(path: string, revision: number): Promise<void> {
@@ -860,11 +885,13 @@ export struct FilesPage {
     return items;
   }
 
+  private ignoredTree(): IgnoredFileTree | undefined {
+    return this.showIgnored && (this.list.ignored !== undefined || this.list.ignoredFolders !== undefined) ? {
+      files: this.list.ignored ?? [], folders: this.list.ignoredFolders ?? [], reads: this.folderReads,
+    } : undefined;
+  }
+
   private visibleRows(): FileTreeRow[] {
-    const ignored: IgnoredFileTree | undefined = this.showIgnored &&
-      (this.list.ignored !== undefined || this.list.ignoredFolders !== undefined) ? {
-        files: this.list.ignored ?? [], folders: this.list.ignoredFolders ?? [], reads: this.folderReads,
-      } : undefined;
     return buildFileTreeRows(
       this.list.paths,
       new Set<string>(this.expandedList),
@@ -873,7 +900,7 @@ export struct FilesPage {
       this.changesOnly && !this.query.trim(),
       this.contentSearch() ? '' : this.query,
       this.list.folders,
-      ignored,
+      this.ignoredTree(),
     );
   }
 
@@ -906,6 +933,7 @@ export struct FilesPage {
         relativePath: this.previewPath,
         focusLine: this.previewLine,
         gitStatus: this.changesMap?.get(this.previewPath) ?? '',
+        oldPath: this.renameSources.get(this.previewPath) ?? '',
         editOnOpen: this.previewEditOnOpen,
         palette: this.palette,
         language: this.language,
@@ -1229,8 +1257,15 @@ export struct FilesPage {
             .backgroundColor(this.palette.controlTint).onClick((): void => this.exporter?.cancel());
         }.width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 });
       } else if (this.exportError) {
-        Text(fileExportError(this.language, this.exportError))
-          .fontColor(this.palette.dangerStrong).fontSize(14).width('100%').padding(12);
+        Row({ space: 12 }) {
+          Text(fileExportError(this.language, this.exportError))
+            .fontColor(this.palette.dangerStrong).fontSize(14).layoutWeight(1);
+          if (this.retryRow() !== undefined) {
+            Button(projectFilesText(this.language).retry).constraintSize({ minHeight: 36 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .responseRegion(minTouchRegion(36)).fontSize(14).fontColor(this.palette.control)
+              .backgroundColor(this.palette.controlTint).onClick((): void => this.retryExport());
+          }
+        }.width('100%').padding(12);
       }
       if (!this.store.hostOnline(this.hostId) && this.hasListing && !this.contentSearch()) {
         Text(projectFilesText(this.language).offlineCache).fontSize(13).fontColor(this.palette.ink2).padding(10);

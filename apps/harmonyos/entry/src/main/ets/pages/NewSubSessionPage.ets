@@ -20,6 +20,38 @@ import { sessionStrings } from '../theme/SessionStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 
+// A fresh identity for each send, even when retrying with the same upload queue.
+export interface SubSessionSubmission {
+  draft: AttachmentDraft;
+}
+
+// A route can outlive several ArkUI components. Keep the actual upload queue with it
+// so a file that finishes while covered is attached to the returning composer.
+export class SubSessionForm {
+  prompt: string = '';
+  selectedAgent: string = '';
+  picks: Map<string, string | boolean> = new Map();
+  providerSet: boolean = false;
+  provider: SessionProviderView | null = null;
+  draft?: AttachmentDraft;
+  visit?: number;
+  submission?: SubSessionSubmission;
+  starting: boolean = false;
+  failure: string = '';
+  keepRemoteAttachments: boolean = false;
+  discarded: boolean = false;
+  changed?: () => void;
+
+  discard(): void {
+    this.discarded = true;
+    this.changed = undefined;
+    const draft = this.draft;
+    if (!draft || this.starting) return;
+    if (this.keepRemoteAttachments) draft.releaseTiles(draft.take());
+    else for (const item of draft.items) draft.remove(item.key);
+  }
+}
+
 @Component
 export struct NewSubSessionPage {
   @ObjectLink store: AppStore;
@@ -30,7 +62,9 @@ export struct NewSubSessionPage {
   @Prop topInset: number = 0;
   onBack: () => void = () => {};
   onVisit?: () => number;
-  onCreated: (id: string, visit?: number) => void = () => {};
+  formForRoute?: (initial: SubSessionForm) => SubSessionForm;
+  private form: SubSessionForm = new SubSessionForm();
+  onCreated: (id: string, visit?: number, submission?: SubSessionSubmission) => void = () => {};
   private visit?: number;
   @State private prompt: string = '';
   @State private selectedAgent: string = '';
@@ -190,29 +224,45 @@ export struct NewSubSessionPage {
     this.visit = this.onVisit?.();
     this.visible = true;
     const hostId = this.hostId();
-    this.draft = this.store.makeAttachmentDraft(hostId, [], (): void => { this.items = this.draft?.items ?? []; });
+    const form = this.formForRoute?.(this.form) ?? this.form;
+    this.form = form;
+    form.visit = this.visit;
+    if (!form.draft) form.draft = this.store.makeAttachmentDraft(hostId, [], (): void => { form.changed?.(); });
+    this.draft = form.draft;
+    this.selectedAgent = form.selectedAgent;
+    this.picks = new Map(form.picks);
+    this.draftProviderSet = form.providerSet;
+    this.draftProvider = form.provider;
+    this.prompt = form.prompt;
+    this.failure = form.failure;
+    this.starting = form.starting;
+    this.items = form.draft.items;
+    form.changed = (): void => {
+      if (!this.visible) return;
+      this.items = form.draft?.items ?? [];
+      if (this.starting && !form.starting) {
+        this.starting = false;
+        this.prompt = form.prompt;
+        this.failure = form.failure;
+      }
+    };
     void this.store.refreshHostAgents(hostId);
     void this.loadAgentOptions(hostId);
     void this.store.refreshHostModelProviders(hostId);
   }
 
-  private keepRemoteAttachments: boolean = false;
-
   aboutToDisappear(): void {
     this.visible = false;
-    if (!this.starting) {
-      if (this.keepRemoteAttachments) {
-        if (this.draft) this.draft.releaseTiles(this.draft.take());
-      } else {
-        this.releaseAttachments();
-      }
-    }
-  }
-
-  private releaseAttachments(): void {
-    if (this.draft) {
-      for (const item of this.draft.items) this.draft.remove(item.key);
-    }
+    const form = this.form;
+    if (form.discarded || this.visit !== form.visit) return;
+    form.changed = undefined;
+    form.prompt = this.prompt;
+    form.selectedAgent = this.selectedAgent;
+    form.picks = new Map(this.picks);
+    form.providerSet = this.draftProviderSet;
+    form.provider = this.draftProvider;
+    form.failure = this.failure;
+    if (!this.formForRoute) form.discard();
   }
 
   private subSessionStartAsked(agent: string, attachments: AttachmentRecord[]): string[] {
@@ -267,6 +317,14 @@ export struct NewSubSessionPage {
   private async send(): Promise<void> {
     const draft = this.draft;
     if (!this.canStart() || !draft) return;
+    const form = this.form;
+    if (form.discarded || form.starting || (this.onVisit && this.visit !== form.visit)) return;
+    const submission: SubSessionSubmission = { draft };
+    form.submission = submission;
+    form.draft = draft;
+    form.starting = true;
+    form.prompt = this.prompt;
+    form.failure = '';
     this.starting = true;
     this.failure = '';
     this.card = 'none';
@@ -294,22 +352,24 @@ export struct NewSubSessionPage {
           requestId,
         ),
       );
-      this.keepRemoteAttachments = false;
       draft.releaseTiles(draft.take());
+      if (form.discarded || form.submission !== submission || form.draft !== draft) return;
+      form.keepRemoteAttachments = false;
+      form.prompt = '';
       // The original route can still be underneath another page.
-      created(id, visit);
+      created(id, visit, submission);
     } catch (error) {
       const err = error instanceof Error ? error : new Error('Host request failed');
-      if (mayHaveArrived(err)) this.keepRemoteAttachments = true;
-      this.failure = this.store.sendFailureWords(hostId, err, this.strings.language) || this.strings.nsStartFailed;
+      if (mayHaveArrived(err)) form.keepRemoteAttachments = true;
+      form.failure = this.store.sendFailureWords(hostId, err, this.strings.language) || this.strings.nsStartFailed;
     } finally {
-      this.starting = false;
-      if (!this.visible) {
-        if (this.keepRemoteAttachments) {
-          draft.releaseTiles(draft.take());
-        } else {
-          this.releaseAttachments();
-        }
+      form.starting = false;
+      if (form.discarded) form.discard();
+      else form.changed?.();
+      if (this.visible) {
+        this.starting = false;
+        this.failure = form.failure;
+        this.prompt = form.prompt;
       }
     }
   }

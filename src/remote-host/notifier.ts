@@ -366,6 +366,7 @@ function backgroundPayload(item: HostActivityBackground): LiveActivityPayload {
 
 /** What a device's notification of a subject is about now. */
 interface Told {
+  inboxItemId?: string
   kind: AttentionKind
   requestId: string | undefined
 }
@@ -545,6 +546,8 @@ export class Notifier {
   >()
   private readonly activities = new Map<string, Activity>()
   private readonly limitScope = new LimitActivityScope()
+  // A later step can need attention under the same task id while an earlier push retries.
+  private readonly alertJobs = new WeakMap<PushJob, Attention>()
   // Keep account and registration data off the wire, including on retries.
   private readonly limitJobs = new WeakMap<PushJob, LimitRecipient>()
   private readonly activityTimers = new Map<string, NodeJS.Timeout>()
@@ -693,19 +696,22 @@ export class Notifier {
   }
 
   /** A session was seen: its turn's notifications no longer apply. */
-  seen(sessionId: string): void {
+  seen(sessionId: string, inboxItemId?: string): void {
+    const matches = (a: Attention) =>
+      a.kind !== 'permission' && (!inboxItemId || !a.inboxItemId || a.inboxItemId === inboxItemId)
     for (const subject of [sessionId, reminderSubject(sessionId)]) {
       const entry = this.open.get(subject)
-      if (entry && entry.attention.kind !== 'permission') this.open.delete(subject)
+      if (entry && matches(entry.attention)) this.open.delete(subject)
       for (const [key, queued] of this.queued) {
-        if (subjectOf(queued.attention) === subject && queued.attention.kind !== 'permission') {
+        if (subjectOf(queued.attention) === subject && matches(queued.attention)) {
           clearTimeout(queued.timer)
           this.queued.delete(key)
         }
       }
       for (const [deviceId, told] of this.told) {
         const what = told.get(subject)
-        if (what && what.kind !== 'permission') this.withdraw(deviceId, subject, told)
+        if (what && what.kind !== 'permission')
+          this.withdraw(deviceId, subject, told, what.inboxItemId ? inboxItemId : undefined)
       }
     }
   }
@@ -770,25 +776,6 @@ export class Notifier {
           this.expiryDelivery(job, device) !== undefined
         )
       }
-      if (event.kind === 'permission') {
-        if (event.taskId) return this.open.has(job.subject)
-        const ids = this.waiting.get(event.sideSessionId ?? event.sessionId)
-        if (!ids) return false
-        return event.requestId === undefined || ids.has(event.requestId)
-      }
-      if (event.kind === 'turn-ended' || event.kind === 'routine-ended') {
-        if (
-          !isReminderSubject(job.subject) &&
-          job.occurredAt !== undefined &&
-          this.now() - job.occurredAt > STALE_TURN_ALERT_MS
-        ) {
-          return false
-        }
-        return this.open.has(job.subject)
-      }
-      if (event.kind === 'error') {
-        return this.open.has(job.subject)
-      }
       if (event.kind === 'plan-limit') {
         return (
           choices.planLimits === true &&
@@ -796,7 +783,19 @@ export class Notifier {
           sameRecipient(this.limitJobs.get(job), this.limitRecipient(device, 'alert'))
         )
       }
-      return true
+      if (this.options.notifiesItself?.(device.id)) return false
+      if (event.kind === 'device-joined' || event.kind === 'device-request') return choices.device
+      const attention = this.alertJobs.get(job)
+      if (!attention || !wants(choices, attention)) return false
+      if (attention.sessionId && choices.muted.includes(attention.sessionId)) return false
+      if (
+        (event.kind === 'turn-ended' || event.kind === 'routine-ended') &&
+        !isReminderSubject(job.subject) &&
+        job.occurredAt !== undefined &&
+        this.now() - job.occurredAt > STALE_TURN_ALERT_MS
+      )
+        return false
+      return this.applies(job.subject, attention)
     }
     // `onlyAway` blocks remote push-to-start while the user is at the desktop, but lets an
     // already-active Live Activity (with an update token from the phone) keep updating until done.
@@ -1206,7 +1205,8 @@ export class Notifier {
       told = new Map()
       this.told.set(deviceId, told)
     }
-    told.set(subject, { kind: attention.kind, requestId: attention.requestId })
+    const { kind, requestId, inboxItemId } = attention
+    told.set(subject, { kind, requestId, inboxItemId })
     const job: PushJob = {
       deviceId,
       subject,
@@ -1219,6 +1219,7 @@ export class Notifier {
       occurredAt,
     }
     if (attention.recipient) this.limitJobs.set(job, attention.recipient)
+    else this.alertJobs.set(job, attention)
     this.options.send(job)
   }
 
@@ -1239,14 +1240,15 @@ export class Notifier {
     return attention.requestId === undefined || ids.has(attention.requestId)
   }
 
-  private withdraw(deviceId: string, subject: string, told: Map<string, Told>): void {
-    told.delete(subject)
+  private withdraw(deviceId: string, subject: string, told: Map<string, Told>, itemId?: string) {
+    if (!itemId || told.get(subject)?.inboxItemId === itemId) told.delete(subject)
     // A task goes by its own id: no session has it, so an iPhone's Live Activity of a request that
     // waits in the step's session stays.
     const id = [REMINDER_SUBJECT, TASK_SUBJECT].find((prefix) => subject.startsWith(prefix)) ?? ''
+    const sessionId = subject.slice(id.length)
     const event: PushEvent = subject.startsWith('routines:')
       ? { kind: 'withdraw' }
-      : { kind: 'withdraw', sessionId: subject.slice(id.length) }
+      : { kind: 'withdraw', sessionId, ...(itemId ? { inboxItemId: itemId } : {}) }
     this.options.send({ deviceId, subject, type: 'background', event })
   }
 

@@ -44,6 +44,114 @@ function inspector(t, overrides = {}) {
   return { page, store, timers, events, connections, tick };
 }
 
+test('an open inspector matches live requirements to current keys in either event order', async t => {
+  const { page, store, events } = inspector(t, { fetchMcpInstances: async () => [] });
+  await settle();
+  const row = (name, on = true) => ({
+    id: 'example', name: 'Inspector', on,
+    spec: { type: 'stdio', command: 'node', env: [{ name, input: true, required: true }] },
+  });
+  const settings = (...mcp) => events.forEach(send => send('A', {
+    type: 'settings.changed', raw: { settings: { marketplace: { mcp } } },
+  }));
+  const keys = () => events.forEach(send => send('A', { type: 'market.keysChanged', raw: {} }));
+  const label = () => page.summaryStatusLabel(page.server);
+  assert.equal(label(), page.mks().installedStatusReady);
+  const late = Promise.withResolvers();
+  store.fetchMcpKeys = () => late.promise;
+  settings(row('OLD'));
+  assert.equal(label(), marketControls('en').notCheckedYet);
+  store.fetchMcpKeys = async () => ({});
+  keys();
+  await settle();
+  assert.equal(label(), page.mks().installedStatusNeedsSetup);
+  store.fetchMcpKeys = async () => ({ example: ['NEW'] });
+  keys();
+  await settle();
+  settings(row('NEW'));
+  await settle();
+  late.resolve({ example: ['OLD'] });
+  await settle();
+  assert.equal(label(), page.mks().installedStatusReady);
+  settings(row('NEW', false));
+  assert.equal(label(), page.mks().installedStatusOff);
+  settings();
+  assert.equal(page.server, null);
+});
+
+for (const command of ['example', 'updated']) {
+  test(`an initial inspector read keeps runtime details when settings arrive with ${command} command`, async t => {
+    const late = Promise.withResolvers();
+    const calls = t.mock.fn(() => late.promise);
+    const { page, events } = inspector(t, {
+      fetchMcpCalls: calls,
+      fetchMcpConnections: async () => ({ example: { state: 'connected', account: 'demo' } }),
+      fetchMcpToolChanges: async () => protocol.parseMcpToolChangesList([{ serverId: 'example', added: ['lookup'] }]),
+    });
+    await settle();
+    assert.equal(page.loading, true);
+    const server = { id: 'example', name: 'Inspector', on: true, spec: { type: 'stdio', command } };
+    events.forEach(send => send('A', { type: 'settings.changed', raw: { settings: { marketplace: { mcp: [server] } } } }));
+    const at = Date.UTC(2026, 11, 31);
+    late.resolve([{ at }]);
+    await settle();
+    assert.equal(page.loading, false);
+    assert.equal(calls.mock.callCount(), 1);
+    assert.equal(page.server.spec.command, command);
+    assert.equal(page.editCommand, command);
+    assert.equal(page.check?.state, 'connected');
+    assert.equal(page.connection?.account, 'demo');
+    assert.deepEqual(page.toolChanges?.added, ['lookup']);
+    assert.equal(page.lastCallAt, at);
+  });
+}
+
+for (const [tab, mcp, reads] of [
+  ['calls', [{ id: 'example', name: 'Renamed', on: true, spec: { type: 'stdio', command: 'example' } }], 1],
+  ['overview', [{ id: 'example', name: 'Renamed', on: true, spec: { type: 'stdio', command: 'example' } }], 0],
+  ['calls', [], 0],
+]) {
+  test(`new settings read filtered calls ${reads} times on ${tab} with ${mcp.length} servers`, async t => {
+    const late = Promise.withResolvers();
+    const at = Date.UTC(2026, 11, 31);
+    const calls = t.mock.fn(async (_host, _id, failed, _since, query) =>
+      failed && query === 'read' ? [{ serverId: 'example', tool: 'read_file', at }] : []);
+    const { page, events } = inspector(t, { requestHost: () => late.promise, fetchMcpCalls: calls });
+    page.tab = tab;
+    page.callsFailedOnly = true;
+    page.callsQuery = 'read';
+    events.forEach(send => send('A', { type: 'settings.changed', raw: { settings: { marketplace: { mcp } } } }));
+    await settle();
+    late.resolve({ marketplace: { mcp: [{ id: 'example', name: 'Old', on: true, spec: { type: 'stdio', command: 'old' } }] } });
+    await settle();
+    assert.equal(page.server?.name, mcp[0]?.name);
+    const filtered = calls.mock.calls.filter(call => call.arguments[2] === true && call.arguments[4] === 'read');
+    assert.equal(filtered.length, reads);
+    assert.deepEqual(page.calls.map(call => call.tool), reads ? ['read_file'] : []);
+    assert.equal(page.callsLoading, false);
+  });
+}
+
+test('removing a server invalidates an unfinished initial inspector read', async t => {
+  const late = Promise.withResolvers();
+  const { page, events } = inspector(t, { requestHost: () => late.promise });
+  events.forEach(send => send('A', { type: 'settings.changed', raw: { settings: { marketplace: { mcp: [] } } } }));
+  late.resolve({ marketplace: { mcp: [{ id: 'example', name: 'Old', spec: { type: 'stdio', command: 'old' } }] } });
+  await settle();
+  assert.equal(page.server, null);
+});
+
+test('a late initial key read cannot undo a newer change event', async t => {
+  const late = Promise.withResolvers();
+  const { page, store, events } = inspector(t, { fetchMcpKeys: () => late.promise });
+  store.fetchMcpKeys = async () => ({});
+  events.forEach(send => send('A', { type: 'market.keysChanged', raw: {} }));
+  await settle();
+  late.resolve({ example: ['KEY'] });
+  await settle();
+  assert.deepEqual(page.configuredKeys, []);
+});
+
 test('MCP check steps follow the latest event, including zero, missing and sub-second timings', async t => {
   const late = Promise.withResolvers();
   const { page, events } = inspector(t, { fetchMcpChecks: () => late.promise });

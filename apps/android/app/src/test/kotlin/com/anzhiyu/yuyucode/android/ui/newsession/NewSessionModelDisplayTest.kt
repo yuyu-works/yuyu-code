@@ -82,6 +82,20 @@ class NewSessionModelDisplayTest {
     )
 
     @Test
+    fun entryBadgeFollowsLastUsedAgentLikeNewSession() {
+        val state = hostState(
+            agents = listOf(AgentStatus("claude-code", "Claude Code", "ready"), AgentStatus("codex", "Codex", "ready")),
+            defaultAgentId = null,
+        ).copy(defaultAgentUnset = "last", lastUsedAgentId = "codex", settingsReadFinished = true)
+        fun badge(host: HostUiState) = resolveNewSessionEntryBadge(host, "/work/app", "No sources")?.first
+
+        assertEquals("codex", badge(state))
+        assertEquals(sessionStartAgent(state, null), badge(state))
+        assertEquals("claude-code", badge(state.copy(lastUsedAgentId = "claude-code")))
+        assertEquals("claude-code", badge(state.copy(defaultAgentId = "claude-code")))
+    }
+
+    @Test
     fun entryBadgeAndNewSessionComposerAgreeOnRememberedModelAndEffort() {
         val state = hostState(
             agentOptions = listOf(

@@ -2345,6 +2345,132 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    it('keeps stopped workflows in history even when their old expansion is restored', async () => {
+      const { sidebarTabStop, visibleOrder } = await import('./sessions')
+      const project: Project = {
+        path: '/proj',
+        name: 'Proj',
+        missing: false,
+        lastOpenedAt: 100,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const byId: Record<string, SessionSummary> = {
+        origin: {
+          id: 'origin',
+          agentId: 'claude-code',
+          projectPath: '/proj',
+          scratch: false,
+          title: 'Origin chat',
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 100,
+          updatedAt: 100,
+          parentId: null,
+          origin: 'user',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+        },
+        'step-1': {
+          id: 'step-1',
+          agentId: 'claude-code',
+          projectPath: '/proj',
+          scratch: false,
+          title: '01 Build',
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 200,
+          updatedAt: 200,
+          parentId: null,
+          origin: 'task',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+          task: {
+            taskId: 'stopped-task',
+            taskTitle: 'Stopped WF',
+            stepId: 'build',
+            stepName: 'Build',
+            roundId: 'r-1',
+          },
+        },
+      }
+      const tasks: Record<string, TaskSummary> = {
+        'stopped-task': {
+          id: 'stopped-task',
+          workflowId: 'wf',
+          workflowName: 'WF',
+          projectPath: '/proj',
+          title: 'Stopped WF',
+          status: 'cancelled',
+          end: null,
+          running: false,
+          needsYou: false,
+          needKinds: [],
+          error: false,
+          at: null,
+          branch: null,
+          worktreePath: null,
+          agents: ['claude-code'],
+          pinnedAt: null,
+          archivedAt: null,
+          steps: [
+            {
+              id: 'build',
+              name: 'Build',
+              state: 'not_reached',
+              rounds: 1,
+              agentId: 'claude-code',
+              sessionId: 'step-1',
+              startedAt: 200,
+              endedAt: 250,
+            },
+          ],
+          unread: false,
+          createdAt: 200,
+          updatedAt: 250,
+          from: { sessionId: 'origin' },
+        },
+      }
+
+      const collapsedView = {
+        main: { kind: 'session' as const, sessionId: 'step-1' },
+        collapsedProjects: {},
+        expandedParents: {},
+        hosts: null,
+      }
+      for (const view of [
+        collapsedView,
+        {
+          ...collapsedView,
+          expandedParents: { 'stopped-task': true },
+        },
+      ]) {
+        expect(visibleOrder(view, byId, [project], tasks)).toEqual(['origin'])
+        expect(sidebarTabStop(view, byId, [project], tasks)).toEqual({
+          kind: 'group',
+          key: '/proj',
+        })
+      }
+    })
+
     it('keeps scratch and foreign sessions out of a single-folder project group (#8473)', async () => {
       const sessionsMod = await import('./sessions')
       const project = (path: string, folders?: string[]): Project => ({
@@ -7244,6 +7370,97 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(
         rp.turnsThreadDown(span as unknown as EventTarget, viewport as unknown as HTMLElement),
       ).toBe(true)
+    })
+
+    it('skips forced viewport geometry reads in itemAtTop and attachScaleHold when following the end', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      vi.useFakeTimers()
+      vi.stubGlobal('HTMLElement', class {})
+      vi.stubGlobal('window', { devicePixelRatio: 2 })
+      vi.stubGlobal('document', { documentElement: { dataset: {} } })
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe(): void {}
+          disconnect(): void {}
+        },
+      )
+
+      let layoutReads = 0
+      const makeViewport = (scrollable: string | null) => {
+        const el = Object.assign(new HTMLElement(), {
+          getAttribute: (name: string) => (name === 'data-scrollable' ? scrollable : null),
+          getBoundingClientRect: () => {
+            layoutReads += 1
+            return { top: 0, bottom: 600, left: 0, width: 800, height: 600 }
+          },
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        })
+        Object.defineProperties(el, {
+          clientHeight: {
+            get: () => {
+              layoutReads += 1
+              return 600
+            },
+          },
+          scrollHeight: {
+            get: () => {
+              layoutReads += 1
+              return 5000
+            },
+          },
+          scrollTop: {
+            get: () => {
+              layoutReads += 1
+              return 100
+            },
+          },
+        })
+        return el as unknown as HTMLElement
+      }
+
+      const item = Object.assign(new HTMLElement(), {
+        dataset: { messageId: 'm1' },
+        getBoundingClientRect: () => ({ top: 12, bottom: 120, left: 0, width: 700, height: 108 }),
+      })
+      const content = Object.assign(new HTMLElement(), {
+        children: [item],
+        lastElementChild: null,
+      }) as unknown as HTMLElement
+
+      // At bottom (no 'end' in data-scrollable, not detached): zero layout reads.
+      const atBottom = makeViewport('start')
+      expect(rp.itemAtTop(atBottom, content, { edgeThreshold: 40, detached: false })).toBeNull()
+      expect(layoutReads).toBe(0)
+
+      // Detached mid-thread without 'end' yet still captures the top item.
+      expect(rp.itemAtTop(atBottom, content, { edgeThreshold: 40, detached: true })).toEqual({
+        item: 'm1',
+        offset: 12,
+      })
+      expect(layoutReads).toBeGreaterThan(0)
+
+      // Scrollable toward end also captures the top item.
+      layoutReads = 0
+      const scrolledUp = makeViewport('start end')
+      expect(rp.itemAtTop(scrolledUp, content, { edgeThreshold: 40, detached: false })).toEqual({
+        item: 'm1',
+        offset: 12,
+      })
+      expect(layoutReads).toBeGreaterThan(0)
+
+      // attachScaleHold skips viewport geometry reads when following the end.
+      layoutReads = 0
+      const hold = rp.attachScaleHold({
+        viewport: atBottom,
+        content,
+        following: () => true,
+        toEnd: () => {},
+      })
+      vi.advanceTimersByTime(200)
+      expect(layoutReads).toBe(0)
+      hold.dispose()
     })
 
     it('follows the end again only for the scroll the reader makes there (#9491)', async () => {
@@ -17087,13 +17304,323 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       },
     })
 
-    async function restoreReservedServer(editProjects: boolean) {
+    const notesSkill: import('@shared/marketplace').MarketSkill = {
+      id: 'local:notes',
+      name: 'notes',
+      displayName: 'Notes Helper',
+      description: '',
+      source: 'local',
+      origin: '/notes',
+      version: null,
+      agents: ['codex'],
+      on: false,
+    }
+
+    it.each([
+      ['server', true],
+      ['skill', true],
+      ['server', false],
+      ['skill', false],
+    ] as const)('undoes a remote %s install and warns only on failure (%s)', async (kind, fail) => {
+      const { hostScope } = await import('./host-scope')
+      const { hostSettingsPart } = await import('@shared/remote/host-admin')
+      const { DEFAULT_SETTINGS, applyListEdit } = await import('@shared/settings')
+      const { installServer, installSkill } = await import('@renderer/features/marketplace/actions')
+      const server = makeOAuthCatalogServer()
+      const state = hostSettingsPart(structuredClone(DEFAULT_SETTINGS))
+      let writes = 0
+      hostAtMock.mockImplementation(async (_, method) => {
+        if (method === 'market.addSkill') return notesSkill
+        if (method === 'agents.list') return []
+        if (method === 'git.tools') return { git: { installed: false }, gh: { state: 'missing' } }
+        if (method === 'market.plugins') return { plugins: [] }
+      })
+      Object.assign(window.kettu, {
+        hosts: {
+          request: async (_host: string, method: string, params: unknown) => {
+            if (method === 'settings.get') return structuredClone(state)
+            if (method === 'host.info') return { name: 'Other', sharing: false }
+            if (method !== 'settings.update') return
+            if (++writes === 2 && fail) throw new Error('remote write failed')
+            const { patch } = params as { patch: import('@shared/settings').SettingsPatch }
+            const { mcpEdit, skillsEdit } = patch.marketplace!
+            const market = state.marketplace
+            if (mcpEdit) market.mcp = applyListEdit(market.mcp, mcpEdit)
+            if (skillsEdit) market.skills = applyListEdit(market.skills, skillsEdit)
+            return structuredClone(state)
+          },
+        },
+      })
+      const scope = hostScope('other')
+      await flushMicrotasks()
+      const installed =
+        kind === 'server'
+          ? await installServer(scope, server, 'all', {})
+          : await installSkill(
+              scope,
+              { kind: 'local', path: notesSkill.origin },
+              'all',
+              notesSkill.id,
+            )
+      expect(installed).toBe(true)
+      const items = () => (kind === 'server' ? state.marketplace.mcp : state.marketplace.skills)
+      expect(items()).toHaveLength(1)
+      expect(toastMock).toHaveBeenCalledTimes(1)
+      const notice = toastMock.mock.calls[0]![2]
+      expect(notice.tone).toBe('success')
+      notice.secondaryAction.onClick()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(writes).toBe(2)
+      expect(items()).toHaveLength(fail ? 1 : 0)
+      expect(toastMock).toHaveBeenCalledTimes(fail ? 2 : 1)
+      if (fail) {
+        const [message, , options] = toastMock.mock.calls[1]!
+        expect(options.tone).toBe('warning')
+        expect(message).toContain(kind === 'server' ? server.title : notesSkill.displayName!)
+        expect(message).toContain('remote write failed')
+      }
+    })
+
+    it.each(['default', 'picked', 'picked all', 'copy', 'late event'] as const)(
+      'keeps a disabled skill on same-version reinstall without offering removal (%s)',
+      async (mode) => {
+        const { LOCAL_SCOPE } = await import('./host-scope')
+        const { installSkill } = await import('@renderer/features/marketplace/actions')
+        const fresh: typeof notesSkill = {
+          ...notesSkill,
+          id: 'github:example/notes',
+          source: 'github',
+          origin: 'https://github.com/example/notes',
+          version: 'abc123',
+          on: true,
+          agents: 'all',
+        }
+        const kept: typeof notesSkill = {
+          ...fresh,
+          description: 'Before reinstall',
+          on: false,
+          agents: ['codex'],
+          projects: { mode: 'only', paths: ['/work'] },
+        }
+        const remote = mode === 'late event'
+        const scope = { ...LOCAL_SCOPE, hostId: remote ? 'other' : null }
+        const settings = scope.useSettingsStore.getState().settings
+        const marketplace = { ...settings.marketplace, skills: [kept] }
+        const update = vi.fn().mockResolvedValue(undefined)
+        scope.useSettingsStore.setState({
+          settings: remote ? settings : { ...settings, marketplace },
+          update,
+        })
+        if (remote) {
+          Object.assign(window.kettu, { hosts: { request: async () => ({ marketplace }) } })
+        }
+        hostMock.mockResolvedValue(fresh)
+        const picked = mode === 'picked' || mode === 'picked all'
+        const agents: typeof kept.agents =
+          mode === 'picked' || mode === 'copy' ? ['claude-code'] : 'all'
+        const installed = await installSkill(
+          scope,
+          { kind: 'github', url: kept.origin },
+          agents,
+          kept.origin,
+          { agentsPicked: picked },
+        )
+        expect(installed).toBe(true)
+        const entry = {
+          ...kept,
+          description: fresh.description,
+          agents: picked ? agents : kept.agents,
+        }
+        expect.soft(update).toHaveBeenCalledExactlyOnceWith({
+          marketplace: { skillsEdit: { put: [entry] } },
+        })
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        const notice = toastMock.mock.calls[0]![2]
+        expect(notice.tone).toBe('success')
+        expect(notice.secondaryAction).toBeUndefined()
+      },
+    )
+
+    it.each([false, true])(
+      'offers to turn on a reinstalled skill only when it is off (on: %s)',
+      async (on) => {
+        const { LOCAL_SCOPE } = await import('./host-scope')
+        const { applyListEdit } = await import('@shared/settings')
+        const { applyLanguage, i18n } = await import('@renderer/lib/i18n')
+        const { installSkill, keptSkills } = await import('@renderer/features/marketplace/actions')
+        const { readyWho } = await import('@renderer/features/marketplace/ready')
+        await applyLanguage('zh-CN')
+        const t = i18n.getFixedT(null, 'marketplace')
+        const kept: typeof notesSkill = {
+          ...notesSkill,
+          id: 'github:example/notes',
+          source: 'github',
+          origin: 'https://github.com/example/notes',
+          version: 'abc123',
+          projects: { mode: 'only', paths: ['/work'] },
+          on,
+        }
+        const { useSettingsStore } = LOCAL_SCOPE
+        const { settings } = useSettingsStore.getState()
+        useSettingsStore.setState({
+          settings: { ...settings, marketplace: { ...settings.marketplace, skills: [kept] } },
+          async update({ marketplace }) {
+            const skills = applyListEdit(keptSkills(LOCAL_SCOPE), marketplace!.skillsEdit!)
+            useSettingsStore.setState({
+              settings: { ...settings, marketplace: { ...settings.marketplace, skills } },
+            })
+          },
+        })
+        hostMock.mockResolvedValueOnce({ ...kept, projects: undefined, agents: 'all', on: true })
+        const source = { kind: 'github' as const, url: kept.origin }
+        expect(await installSkill(LOCAL_SCOPE, source, 'all', kept.origin)).toBe(true)
+        expect(keptSkills(LOCAL_SCOPE)).toEqual([kept])
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        const [title, action, notice] = toastMock.mock.calls[0]!
+        expect(title).toBe(t('market.get.installed', { name: kept.displayName }))
+        expect(notice.secondaryAction).toBeUndefined()
+        if (on) {
+          expect(notice.description).toBe(readyWho(null, kept.agents))
+          expect(action.label).toBe(t('market.get.tryIt'))
+          return
+        }
+        expect.soft(notice.description).toBe('已停用')
+        expect(action.label).toBe('启用')
+        action.onClick()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(keptSkills(LOCAL_SCOPE)).toEqual([{ ...kept, on: true }])
+      },
+    )
+
+    async function botWithTool(
+      item: import('@shared/bot-tools').BotToolItem,
+      writes: string[],
+      /** What happens elsewhere while the links are written back. */
+      meanwhile?: () => void,
+    ) {
+      const { editBotTools } = await import('@shared/bot-tools')
+      const { BotLibrary } = await import('../../../agent-host/host/bot-library')
+      const { LOCAL_SCOPE } = await import('./host-scope')
+      const { useBotsStore } = await import('./bots')
+      const { useSettingsStore } = LOCAL_SCOPE
+      const library = new BotLibrary({
+        library: () => useSettingsStore.getState().settings.marketplace,
+        change: (marketplace) => useSettingsStore.getState().update({ marketplace }),
+      })
+      const bot = { id: 'writer', ownTools: [item] } as BotView
+      useBotsStore.setState({
+        byId: { [bot.id]: bot },
+        async update(id, { toolsEdit }) {
+          if (!toolsEdit) throw new Error('Expected a Bot tool edit')
+          const current = useBotsStore.getState().byId[id]!
+          const updated = { ...current, ownTools: editBotTools(current.ownTools ?? [], toolsEdit) }
+          useBotsStore.setState({ byId: { [id]: updated } })
+          if (toolsEdit.put) {
+            writes.push('bot')
+            await library.given(toolsEdit.put)
+            meanwhile?.()
+          }
+          return updated
+        },
+      })
+      return () => useBotsStore.getState().byId[bot.id]!
+    }
+
+    it.each(['restored', 'fails', 'added again', 'already back'] as const)(
+      'restores a disabled Bot skill without changing its agents (%s)',
+      async (outcome) => {
+        const fail = outcome === 'fails'
+        const { applyListEdit } = await import('@shared/settings')
+        const { botToolOf } = await import('@shared/bot-tools')
+        const { LOCAL_SCOPE } = await import('./host-scope')
+        const { removeSkill, keptSkills } = await import('@renderer/features/marketplace/actions')
+        const { useSettingsStore } = LOCAL_SCOPE
+        const settings = useSettingsStore.getState().settings
+        const writes: string[] = []
+        const item = botToolOf('skill', notesSkill)
+        const again = { ...notesSkill, version: 'again', on: true }
+        const bot = await botWithTool(item, writes, () => {
+          if (outcome !== 'added again') return
+          useSettingsStore.setState({
+            settings: { ...settings, marketplace: { ...settings.marketplace, skills: [again] } },
+          })
+        })
+        useSettingsStore.setState({
+          settings: { ...settings, marketplace: { ...settings.marketplace, skills: [notesSkill] } },
+          async update({ marketplace }) {
+            const edit = marketplace?.skillsEdit
+            if (!edit) throw new Error('Expected a skill edit')
+            const skills = applyListEdit(keptSkills(LOCAL_SCOPE), edit)
+            useSettingsStore.setState({
+              settings: { ...settings, marketplace: { ...settings.marketplace, skills } },
+            })
+          },
+        })
+        hostMock.mockImplementation(async (method, params) => {
+          if (method !== 'market.restoreSkill' || params.id !== notesSkill.id)
+            throw new Error('Expected a skill restore')
+          writes.push('skill')
+          if (fail) throw new Error('Could not restore the files')
+          await useSettingsStore
+            .getState()
+            .update({ marketplace: { skillsEdit: { put: [notesSkill] } } })
+        })
+
+        await removeSkill(LOCAL_SCOPE, notesSkill.id)
+        expect(keptSkills(LOCAL_SCOPE)).toEqual([])
+        expect(bot().ownTools).toEqual([])
+        if (outcome === 'already back') {
+          await useSettingsStore
+            .getState()
+            .update({ marketplace: { skillsEdit: { put: [notesSkill] } } })
+        }
+        toastMock.mock.calls[0]![1].onClick()
+        await vi.advanceTimersByTimeAsync(0)
+        if (outcome === 'already back') {
+          expect.soft(writes).toEqual([])
+          expect.soft(bot().ownTools).toEqual([])
+          expect(keptSkills(LOCAL_SCOPE)).toEqual([notesSkill])
+          expect(toastMock.mock.calls[1]![2].tone).toBe('warning')
+          return
+        }
+        expect.soft(bot().ownTools).toEqual([item])
+        if (outcome === 'added again') {
+          expect(writes).toEqual(['bot'])
+          expect(keptSkills(LOCAL_SCOPE)).toEqual([again])
+          expect(toastMock.mock.calls[1]![2].tone).toBe('warning')
+          return
+        }
+        expect.soft(writes).toEqual(['bot', 'skill'])
+        expect(keptSkills(LOCAL_SCOPE)).toEqual(fail ? [] : [notesSkill])
+        expect(toastMock.mock.calls[1]![2].tone).toBe(fail ? 'warning' : 'success')
+        if (fail) {
+          // Load the session code at runtime to keep its host types out of the renderer project.
+          const module = '../../../agent-host/sessions/session-tool-sets'
+          const { SessionToolSets } = await import(module)
+          const tools = new SessionToolSets({
+            library: () => useSettingsStore.getState().settings.marketplace,
+            bot,
+            botAbove: (session: unknown) => session,
+            ready: () => '',
+          })
+          const carry = tools.carryOf({ bot: { botId: bot().id } })
+          expect(carry).toMatchObject({ installed: true, skills: new Set(), missing: [item] })
+        }
+      },
+    )
+
+    async function restoreReservedServer(
+      editProjects: boolean,
+      failure?:
+        'remove' | 'undo' | 'changed' | 'during' | 'expired' | 'list' | 'offline' | 'old' | 'whole',
+      expireOffline = false,
+      linking?: 'added again' | 'expired',
+    ) {
       const { applyListEdit } = await import('@shared/settings')
-      const { botToolOf, editBotTools } = await import('@shared/bot-tools')
+      const { botToolOf } = await import('@shared/bot-tools')
       const { mcpProjectRevision } = await import('@shared/mcp-server-edit')
       const { withParts } = await import('@shared/mcp-switch')
       const { LOCAL_SCOPE } = await import('./host-scope')
-      const { useBotsStore } = await import('./bots')
       const actions = await import('@renderer/features/marketplace/actions')
       const server: import('@shared/marketplace').MarketServer = {
         id: 'example/notes',
@@ -17107,18 +17634,26 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           url: 'https://notes.example/mcp',
           headers: [],
         },
-        agents: 'all',
-        on: true,
+        agents: failure === 'undo' ? ['codex'] : 'all',
+        on: failure !== 'undo',
       }
       const other = { ...server, id: 'example/tasks', name: 'tasks', title: 'Tasks' }
       const projects = { mode: 'only' as const, paths: ['/work/tasks'] }
       const { useSettingsStore } = LOCAL_SCOPE
       const settings = useSettingsStore.getState().settings
       const servers = () => useSettingsStore.getState().settings.marketplace.mcp
-      const marketplace = {
-        ...settings.marketplace,
-        mcp: editProjects ? [server, other] : [server],
-      }
+      const remaining = editProjects || failure === 'whole' ? [other] : []
+      const marketplace = { ...settings.marketplace, mcp: [server, ...remaining] }
+      const olderHost = failure === 'old' || failure === 'whole'
+      const writes: string[] = []
+      const inputSave = failure && failure !== 'remove' && !olderHost ? deferred<void>() : null
+      const saveError =
+        failure === 'list'
+          ? 'MCP server list could not be saved.'
+          : 'MCP input changes could not be saved.'
+      const { i18n } = await import('@renderer/lib/i18n')
+      const t = i18n.getFixedT(null, 'marketplace')
+      let attempts = 0
       useSettingsStore.setState({
         settings: { ...settings, marketplace },
         async update(patch) {
@@ -17130,45 +17665,208 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             expect(scope.expected).toBe(mcpProjectRevision(kept))
             edit = { put: [withParts(kept, scope)] }
           }
-          if (!edit) throw new Error('Expected an MCP edit')
-          const mcp = applyListEdit(current.mcp, edit)
+          if (olderHost) {
+            writes.push(patch.marketplace?.mcpUndo ? 'undo' : edit ? 'edit' : 'list')
+            if (failure === 'whole' && edit) {
+              throw new Error('Unknown setting "marketplace.mcpEdit"')
+            }
+            if (patch.marketplace?.mcpUndo) throw new Error('Unknown setting "marketplace.mcpUndo"')
+          }
+          const mcp = edit
+            ? applyListEdit(current.mcp, edit)
+            : failure === 'whole' && patch.marketplace?.mcp
+          if (!mcp) throw new Error('Expected an MCP update')
           useSettingsStore.setState({ settings: { ...settings, marketplace: { ...current, mcp } } })
+          if (!edit) return
+          if (edit.remove && failure === 'remove') throw new Error(saveError)
+          if (edit.put?.[0]?.id === server.id) {
+            if (!olderHost) writes.push('server')
+            if (failure === 'list' && !patch.marketplace?.mcpUndo) return
+            if (++attempts === 1) await inputSave?.promise
+            if (failure === 'offline' && attempts <= 3) {
+              const code = attempts === 2 ? 'host_offline' : 'timeout'
+              throw Object.assign(new Error(code), { code })
+            }
+          }
         },
       })
       const item = botToolOf('mcp', server)
-      const bot = { id: 'writer', ownTools: [item] } as BotView
-      useBotsStore.setState({
-        byId: { [bot.id]: bot },
-        async update(id, { toolsEdit }) {
-          if (!toolsEdit) throw new Error('Expected a Bot tool edit')
-          const current = useBotsStore.getState().byId[id]!
-          const updated = { ...current, ownTools: editBotTools(current.ownTools ?? [], toolsEdit) }
-          useBotsStore.setState({ byId: { [id]: updated } })
-          return updated
-        },
+      const again = { ...server, version: '2.0.0', spec: makeOAuthCatalogServer().spec }
+      const bot = await botWithTool(item, writes, () => {
+        if (linking === 'expired') vi.setSystemTime(Date.now() + 10 * 60_000)
+        if (linking !== 'added again') return
+        useSettingsStore.setState({
+          settings: { ...settings, marketplace: { ...marketplace, mcp: [again] } },
+        })
       })
 
       await actions.uninstallServer(LOCAL_SCOPE, server.id)
-      expect(servers()).toEqual(editProjects ? [other] : [])
-      expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
+      expect(servers()).toEqual(remaining)
+      expect(bot().ownTools).toEqual([])
+      if (failure === 'remove') {
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(toastMock.mock.calls[0]![2]).toEqual({
+          tone: 'warning',
+          description: t('get.uninstall.inputsNotSaved'),
+        })
+      }
       const undo = toastMock.mock.calls[0]![1] as { onClick: () => void }
       const scoped = { ...other, projects }
       if (editProjects) {
         expect(await actions.setServerProjects(LOCAL_SCOPE, other, projects)).toBe(true)
         expect(servers()).toEqual([scoped])
       }
+      toastMock.mockClear()
+      writes.length = 0
       undo.onClick()
       await vi.advanceTimersByTimeAsync(0)
-      expect(servers()).toEqual(editProjects ? [scoped, server] : [server])
-      expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([item])
+      if (linking) {
+        expect(writes).toEqual(['bot'])
+        expect(servers()).toEqual(linking === 'expired' ? [] : [again])
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        const why = linking === 'expired' ? 'undoExpired' : 'serverChanged'
+        expect(toastMock.mock.calls[0]![0]).toContain(t(`get.uninstall.${why}`))
+        return
+      }
+      expect(servers()).toEqual(editProjects ? [scoped, server] : [...remaining, server])
+      if (olderHost) {
+        expect(writes).toEqual(
+          failure === 'old' ? ['bot', 'undo', 'edit'] : ['bot', 'undo', 'edit', 'list'],
+        )
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(toastMock.mock.calls[0]![0]).not.toContain(i18n.t('common:errors.hostTooOldGeneric'))
+        expect(toastMock).toHaveBeenCalledWith(
+          t('market.get.back', { name: server.title }),
+          undefined,
+          { tone: 'success' },
+        )
+      }
+      if (inputSave) {
+        expect(toastMock).not.toHaveBeenCalled()
+        if (failure === 'during') {
+          useSettingsStore.setState({
+            settings: { ...settings, marketplace: { ...marketplace, mcp: [] } },
+          })
+          inputSave.resolve()
+          await vi.advanceTimersByTimeAsync(0)
+          expect(toastMock.mock.calls[0]![2]).toMatchObject({ tone: 'warning' })
+          expect(bot().ownTools).toEqual([item])
+          return
+        }
+        inputSave.reject(new Error(`Error invoking remote method 'settings:update': ${saveError}`))
+        await vi.advanceTimersByTimeAsync(0)
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(toastMock).toHaveBeenCalledWith(
+          t('get.uninstall.restoreFailed', {
+            name: server.title,
+            error: t(
+              failure === 'list' ? 'get.uninstall.listNotSaved' : 'get.uninstall.inputsNotSaved',
+            ),
+          }),
+          expect.objectContaining({ label: i18n.t('common:actions.retry') }),
+          { tone: 'warning' },
+        )
+        expect.soft(bot().ownTools).toEqual([item])
+        const retry = toastMock.mock.calls[0]![1] as { onClick: () => void }
+        const replacement = { ...server, spec: makeOAuthCatalogServer().spec }
+        if (failure === 'changed') {
+          useSettingsStore.setState({
+            settings: { ...settings, marketplace: { ...marketplace, mcp: [replacement] } },
+          })
+        }
+        if (failure === 'expired') vi.setSystemTime(Date.now() + 10 * 60_000)
+        if (expireOffline) vi.setSystemTime(Date.now() + 9 * 60_000)
+        toastMock.mockClear()
+        retry.onClick()
+        await vi.advanceTimersByTimeAsync(0)
+        if (failure === 'changed' || failure === 'expired') {
+          expect(attempts).toBe(1)
+          expect(servers()).toEqual([failure === 'changed' ? replacement : server])
+          expect(bot().ownTools).toEqual([item])
+          expect(toastMock.mock.calls[0]![2]).toMatchObject({ tone: 'warning' })
+          return
+        }
+        if (failure === 'offline') {
+          for (const code of ['host_offline', 'timeout']) {
+            expect(toastMock.mock.calls[0]![0]).toContain(code)
+            expect(bot().ownTools).toEqual([item])
+            const again = toastMock.mock.calls[0]![1] as { onClick: () => void }
+            if (expireOffline && code === 'timeout') vi.setSystemTime(Date.now() + 60_000)
+            toastMock.mockClear()
+            again.onClick()
+            await vi.advanceTimersByTimeAsync(0)
+          }
+          if (expireOffline) {
+            expect(attempts).toBe(3)
+            expect(toastMock.mock.calls[0]![0]).toContain(t('get.uninstall.undoExpired'))
+            expect(toastMock.mock.calls[0]![1]).toBeUndefined()
+            expect(bot().ownTools).toEqual([item])
+            return
+          }
+        }
+        if (failure === 'undo') {
+          expect.soft(writes).toEqual(['bot', 'server', 'server'])
+          expect.soft(servers()).toEqual([server])
+        }
+        expect(attempts).toBe(failure === 'offline' ? 4 : 2)
+      }
+      expect(toastMock.mock.calls[0]![2]).toMatchObject({ tone: 'success' })
+      expect(bot().ownTools).toEqual([item])
     }
 
     it('restores a reserved server and its Bot tool from the uninstall notice', async () => {
       await restoreReservedServer(false)
     })
 
+    it.each(['added again', 'expired'] as const)(
+      'checks the server again once its Bot links are back (%s)',
+      async (linking) => {
+        await restoreReservedServer(false, undefined, false, linking)
+      },
+    )
+
     it('restores a reserved server and its Bot tool after a project scope change', async () => {
       await restoreReservedServer(true)
+    })
+
+    it('warns on a partial MCP removal and keeps Undo available', async () => {
+      await restoreReservedServer(false, 'remove')
+    })
+
+    it('restores a disabled server and its Bot link once when retrying MCP inputs', async () => {
+      await restoreReservedServer(false, 'undo')
+    })
+
+    it('keeps the restored Bot link while retrying the server list', async () => {
+      await restoreReservedServer(false, 'list')
+    })
+
+    it('restores the server and Bot tool in one click when the host rejects mcpUndo', async () => {
+      await restoreReservedServer(false, 'old')
+    })
+
+    it('restores the whole server list and Bot tool when the host rejects mcpEdit', async () => {
+      await restoreReservedServer(false, 'whole')
+    })
+
+    it('keeps Undo available through an offline retry and a timeout', async () => {
+      await restoreReservedServer(false, 'offline')
+    })
+
+    it('keeps the original Undo deadline through a disconnect and a timeout', async () => {
+      await restoreReservedServer(false, 'offline', true)
+    })
+
+    it('keeps a changed server when retrying a failed MCP input save', async () => {
+      await restoreReservedServer(false, 'changed')
+    })
+
+    it('checks the server again when the MCP input write finishes', async () => {
+      await restoreReservedServer(false, 'during')
+    })
+
+    it('keeps the original Undo deadline when retrying MCP inputs', async () => {
+      await restoreReservedServer(false, 'expired')
     })
 
     it('initializes connections on marketConnectionChanged when null without marking connectionsLoaded and keeps visitAuxiliary eligible', async () => {
@@ -22858,6 +23556,174 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       await h.actions.createSession('claude-code', '/code/chips', null, h.message('new'))
       const draft = h.drafts.newSessionDraftId({ projectPath: '/code/chips' })
       expect(h.read(draft)).toBe('请让 <new> 检查 new')
+    })
+
+    it('derives New session @ model permission ceiling from prepared config, startMode, remembered mode, and picks', async () => {
+      const { ANTIGRAVITY_FULL_ACCESS } = await import('@shared/agents')
+      const { resolveParentPermissionContext, resolveTargetAgentModes } =
+        await import('@renderer/features/session/composer/model-mentions')
+      const { resolveStartConfig } =
+        await import('@renderer/features/session/new-session/use-start-config')
+      type AgentOptions = import('@shared/agent-host').AgentOptions
+
+      const modeOpt: ConfigOption = {
+        id: 'mode',
+        name: 'Permission mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+          { value: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+        ],
+      }
+      const cachedEntry: AgentOptions = {
+        agentId: 'antigravity',
+        config: [modeOpt],
+        levels: {},
+        remembered: {},
+        observedAt: 1,
+      }
+
+      // 1. Prepared session settled to full access while picks is empty and cached config still says default.
+      const preparedFullConfig = resolveStartConfig(cachedEntry, undefined, {
+        config: [{ ...modeOpt, value: ANTIGRAVITY_FULL_ACCESS }],
+      })
+      const ctxPrepared = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: preparedFullConfig,
+      })
+      const modesPrepared = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxPrepared.parentAgentId,
+        parentConfig: ctxPrepared.parentConfig,
+      })
+      expect(modesPrepared.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+        ANTIGRAVITY_FULL_ACCESS,
+      ])
+      expect(modesPrepared.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
+
+      // 2. Before prepared answers, startMode in Settings > Agents still governs the ceiling.
+      const startModeEntry: AgentOptions = { ...cachedEntry, startMode: ANTIGRAVITY_FULL_ACCESS }
+      const ctxStartMode = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: resolveStartConfig(startModeEntry, undefined, undefined),
+      })
+      const modesStartMode = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxStartMode.parentAgentId,
+        parentConfig: ctxStartMode.parentConfig,
+      })
+      expect(modesStartMode.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+        ANTIGRAVITY_FULL_ACCESS,
+      ])
+      expect(modesStartMode.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
+
+      // 3. Before prepared answers, remembered permission mode from prior sessions governs the ceiling.
+      const rememberedEntry: AgentOptions = { ...cachedEntry, remembered: { mode: 'auto' } }
+      const ctxRemembered = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: resolveStartConfig(rememberedEntry, undefined, undefined),
+      })
+      const modesRemembered = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxRemembered.parentAgentId,
+        parentConfig: ctxRemembered.parentConfig,
+      })
+      expect(modesRemembered.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+      ])
+      expect(modesRemembered.inheritedMode?.id).toBe('auto')
+
+      // 4. Unsettled pick on top of prepared config narrows ceiling immediately.
+      const ctxPicked = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: resolveStartConfig(
+          cachedEntry,
+          { mode: 'accept-edits' },
+          { config: [{ ...modeOpt, value: ANTIGRAVITY_FULL_ACCESS }] },
+        ),
+      })
+      const modesPicked = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxPicked.parentAgentId,
+        parentConfig: ctxPicked.parentConfig,
+      })
+      expect(modesPicked.allowedModes.map((m) => m.id)).toEqual(['default', 'accept-edits'])
+      expect(modesPicked.inheritedMode?.id).toBe('accept-edits')
+
+      // 5. Existing session with an unsatisfied staged agent/mode switch follows the staged config.
+      const ctxPendingSwitch = resolveParentPermissionContext({
+        sessionId: 'sess-1',
+        agentId: 'claude-code',
+        sessionAgentId: 'claude-code',
+        sessionConfig: [
+          {
+            id: 'mode',
+            name: 'Permission mode',
+            category: 'mode',
+            type: 'select',
+            value: 'default',
+            choices: [
+              { value: 'default', name: 'Default' },
+              { value: 'bypassPermissions', name: 'Full access' },
+            ],
+          },
+        ],
+        pendingSwitch: {
+          agentId: 'antigravity',
+          values: { mode: ANTIGRAVITY_FULL_ACCESS },
+          summarize: false,
+        },
+        pendingEntry: cachedEntry,
+        newSessionConfig: null,
+      })
+      expect(ctxPendingSwitch.parentAgentId).toBe('antigravity')
+      const modesPendingSwitch = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxPendingSwitch.parentAgentId,
+        parentConfig: ctxPendingSwitch.parentConfig,
+      })
+      expect(modesPendingSwitch.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+        ANTIGRAVITY_FULL_ACCESS,
+      ])
+      expect(modesPendingSwitch.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
     })
   })
 

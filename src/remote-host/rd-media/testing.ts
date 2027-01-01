@@ -143,6 +143,7 @@ export function path(timer: MediaClock) {
     }
   }
   class Peer {
+    addRemoteCandidate() {}
     track = new Track()
     description: (sdp: string, kind: string) => void = () => {}
     incoming: (t: Track) => void = () => {}

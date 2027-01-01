@@ -114,7 +114,7 @@ internal fun NewSessionSectionHeader(
 
 /**
  * Block 2: Computer capsules (1:1 parity with iOS `NewSessionComputerBlock`).
- * - Hidden when only 1 computer is paired.
+ * - A single computer is shown only when the previous selection is missing.
  * - 2–4 computers: all shown inline (online first, unreachable dimmed — tapping unreachable opens
  *   the All computers sheet explaining why).
  * - 5+ computers: top 3 online capsules (keeping selected visible) + `"All N ›"`.
@@ -128,7 +128,7 @@ internal fun NewSessionComputerBlock(
     onOpenAllComputers: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (pairedHosts.size <= 1) return
+    if (pairedHosts.isEmpty() || (pairedHosts.size == 1 && selectedHostId != null)) return
     val colors = Palette.colors
 
     val ordered = remember(pairedHosts, hostStates) {

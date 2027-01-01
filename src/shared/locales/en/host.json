@@ -80,6 +80,7 @@
     "heldOutside": "This session is still open in a terminal. Exit it there with /exit and try again, or fork a copy to carry on in Kettu.",
     "cannotList": "{{agent}} cannot list its sessions",
     "notInAgent": "{{agent}} has no such session for this folder. It may have been deleted.",
+    "internalNotResumable": "This {{agent}} internal session (subagent or review) cannot be natively resumed.",
     "configBetweenTurns": "{{option}} changes between turns",
     "providerHandoffWhileRunning": "Switching across protocols or between official login and a model provider requires handing off to a new native session. Wait for the current turn to finish or start a new session.",
     "ultracodeDescription": "Workflows for big tasks",
@@ -780,6 +781,7 @@
     "keyInSettings": "{{method}} is set on {{agent}}'s page in Settings › Agents",
     "signInOnComputer": "{{agent}} signs in through a browser on the computer it runs on, so sign in there.",
     "signInCancelled": "The sign-in to {{agent}} was cancelled.",
+    "externalSignIn": "The account for {{agent}} changed outside the app. Refresh the account in Settings or sign in again before starting a session.",
     "geminiAccountMoved": "Gemini CLI no longer takes personal Google accounts: Google moved them to Google Antigravity. Use this account in Google Antigravity; Gemini CLI still works with Gemini Code Assist Standard or Enterprise and with paid Gemini API or Vertex AI keys.",
     "noOptions": "{{agent}} gave no models within {{seconds}} s",
     "noModelsKept": "Kettu has not seen {{agent}}’s models yet",
@@ -1184,6 +1186,8 @@
     "previewNotHtml": "{{path}} is not an HTML file"
   },
   "worktree": {
+    "branchOccupied": "Another worktree is using this branch",
+    "stashKept": "The stash for {{branch}} is still in {{repo}}. Run git stash list there to find it.",
     "branchDeleteFailed": "Could not delete {{branch}}: {{reason}}",
     "unknownPlaceholder": "Unknown placeholder in branch template: {{placeholder}}",
     "unusableBranch": "Unusable branch name {{name}}: {{reason}}",
@@ -1206,6 +1210,7 @@
     "namesTaken": "Every name from {{first}} to {{last}} is taken",
     "hiddenCommits": "Unpushed commits in {{path}}",
     "hiddenChanges": "Uncommitted changes in {{path}}",
+    "draftNeedsDesktop": "To discard these changes, update this app or use a computer running the latest version.",
     "desktopReview": {
       "changes": "Uncommitted changes in {{changes}} may be lost. To delete this worktree, use a computer running the latest version of Kettu.",
       "commits": "Unpushed commits in {{commits}} may be lost. To delete this worktree, use a computer running the latest version of Kettu.",
@@ -1454,6 +1459,11 @@
     }
   },
   "doubao": {
+    "openElsewhere": "This Doubao CLI conversation is already open elsewhere. Close it there and try again.",
+    "modeUnavailable": "Doubao CLI can no longer use the “{{mode}}” permission mode.",
+    "savedModeUnavailable": "Doubao CLI can no longer use this conversation’s saved permission mode.",
+    "reopened": "The conversation is now using “{{mode}}”.",
+    "continued": "Doubao CLI couldn’t reopen this conversation. Your messages are still here. We’ve started a new conversation in “{{mode}}” mode with the earlier context.",
     "auth": {
       "login": "Sign in with a Doubao account",
       "loginDescription": "Runs `doubao login` in a terminal to scan the QR code"
@@ -2279,6 +2289,9 @@
     "unusable": "{{name}} cannot be used: {{problem}}",
     "notApproved": "Approve {{name}} before starting a task with it",
     "notFound": "No such workflow",
+    "deletePreserved": "The file could not be restored to its original name. It was kept at {{file}}.",
+    "linkedDirectory": "The workflows folder is a symbolic link. You can’t delete this file in the app. Check the file in the folder the link points to.",
+    "changedSinceDelete": "The file changed or is gone. Check the workflow again before deleting it.",
     "changedSinceShown": "The workflow changed since you saw it. Look at it again before approving it.",
     "copyFailed": "Couldn’t keep a copy of your version, so nothing was replaced: {{error}}",
     "undoGone": "The copy of your version is no longer there",
@@ -3251,6 +3264,9 @@
     "noGroup": "Project group not found"
   },
   "paths": {
+    "windowsNameChars": "“{{name}}” contains an invalid character for a Windows folder name.",
+    "windowsNameEnding": "Windows folder names cannot end with a period or space.",
+    "singleFolderName": "Enter a single folder name without slashes or backslashes. Use at least one character other than spaces and dots.",
     "alreadyExists": "A folder or file named \"{{name}}\" already exists here",
     "permissionDenied": "Cannot create a folder in {{path}}: permission denied",
     "parentNotFound": "Parent folder does not exist: {{path}}",

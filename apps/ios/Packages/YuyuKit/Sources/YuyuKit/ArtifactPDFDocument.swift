@@ -82,6 +82,12 @@ public struct ArtifactPDFDocument: Sendable {
     return try png(context)
   }
 
+  public func previewCaption() -> String.LocalizationValue {
+    if previewPage > 1 { return "Preview of page \(previewPage) · \(pageCount) pages" }
+    if pageCount == 1 { return "PDF preview · 1 page" }
+    return "PDF preview · \(pageCount) pages"
+  }
+
   /// A separate opt-in image, never a substitute for the PDF in a file activity.
   @concurrent public func card(title: String, caption: String) async throws -> Data {
     try Task.checkCancellation()

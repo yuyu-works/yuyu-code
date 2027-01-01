@@ -106,7 +106,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -114,6 +113,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.anzhiyu.yuyucode.kit.model.offersSignInHelp
+import com.anzhiyu.yuyucode.android.ui.usage.usageNamesHidden
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.botWorkReplyRoute
@@ -175,6 +176,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LinkTapDecision
+import com.anzhiyu.yuyucode.android.ui.common.rememberChatMediaOpener
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.collectSessionProjectRoots
 import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
@@ -211,8 +213,6 @@ import com.anzhiyu.yuyucode.android.ui.composer.ComposerTray
 import com.anzhiyu.yuyucode.android.ui.composer.SessionInfoSheet
 import com.anzhiyu.yuyucode.android.ui.composer.resolveComposerTightestLimitWindow
 import com.anzhiyu.yuyucode.android.ui.genui.GenUiTimelineCard
-import com.anzhiyu.yuyucode.android.ui.hosts.shareOrOpenExportedFile
-import com.anzhiyu.yuyucode.android.system.ApkInstaller
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletWorkbenchState
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionCompareSheet
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionThreadCard
@@ -229,7 +229,6 @@ import com.anzhiyu.yuyucode.kit.client.branches
 import com.anzhiyu.yuyucode.kit.client.cancelContinue
 import com.anzhiyu.yuyucode.kit.client.dismissFileAccessFallback
 import com.anzhiyu.yuyucode.kit.client.dismissInterrupted
-import com.anzhiyu.yuyucode.kit.client.downloadMediaToDir
 import com.anzhiyu.yuyucode.kit.client.outline
 import com.anzhiyu.yuyucode.kit.client.resumeInterrupted
 import com.anzhiyu.yuyucode.kit.client.retryWorktreeSetup
@@ -246,7 +245,6 @@ import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
 import com.anzhiyu.yuyucode.kit.model.EditFromFacts
 import com.anzhiyu.yuyucode.kit.model.LastTurn
-import com.anzhiyu.yuyucode.kit.model.MediaKind
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
 import com.anzhiyu.yuyucode.kit.model.OutlineEntry
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmHeaderChip
@@ -274,7 +272,8 @@ import com.anzhiyu.yuyucode.kit.model.SideChatEntry
 import com.anzhiyu.yuyucode.kit.model.SideChatView
 import com.anzhiyu.yuyucode.kit.model.SshAccessOutcome
 import com.anzhiyu.yuyucode.kit.model.SshExecPhase
-import com.anzhiyu.yuyucode.kit.model.TaskStatus
+import com.anzhiyu.yuyucode.kit.model.WorkflowStepBar
+import com.anzhiyu.yuyucode.kit.model.WorkflowTaskInterruption
 import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
@@ -284,7 +283,7 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
 import com.anzhiyu.yuyucode.kit.model.WorkflowInterruptionKind
 import com.anzhiyu.yuyucode.kit.model.workflowForStepSession
 import com.anzhiyu.yuyucode.kit.model.resolveSessionInterruptedBanner
-import com.anzhiyu.yuyucode.kit.model.resolveWorkflowTaskInterruption
+import com.anzhiyu.yuyucode.kit.model.resolveWorkflowStepPrompt
 import com.anzhiyu.yuyucode.kit.model.shouldFetchOwningWorkflowTaskView
 import com.anzhiyu.yuyucode.kit.model.computeEditFromFacts
 import com.anzhiyu.yuyucode.kit.model.editableUserEntryIds
@@ -296,7 +295,6 @@ import com.anzhiyu.yuyucode.kit.model.visibleUserText
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
 import com.anzhiyu.yuyucode.kit.yuyu.shownTitle
-import java.io.File
 import kotlin.math.roundToInt
 
 // ============================================================================
@@ -425,6 +423,7 @@ fun SessionScreen(
     val displayEntries = remember(sessionState.entries, workRetry != null, view?.status, view?.error, YuyuStrings.currentLocale) {
         if (workRetry == null) sessionState.entries else botWorkFailureEntries(sessionState.entries, view)
     }
+    val hideAccountNames by usageNamesHidden(remember(app) { app.context.getSharedPreferences("usage", 0) })
     val startFailure = com.anzhiyu.yuyucode.kit.model.resolveSessionStartFailure(
         status = sessionStatus,
         origin = sessionOrigin,
@@ -433,6 +432,7 @@ fun SessionScreen(
         isOnline = isOnline,
         isArchived = isArchived,
         worktreeUnreadable = summary?.worktree?.isUnreadable == true,
+        hideAccountNames = hideAccountNames,
         agentRemoved = currentAgent?.let { it.registered == false } ?: (hostState.agentsEpoch != null),
     )
     // Active plan-limit reached check for bottom RateLimitThreadCard.
@@ -481,20 +481,24 @@ fun SessionScreen(
             ref = summary?.task,
         )
     }
-    val dismissedStoppedWorkflows by app.stoppedWorkflowBanners.dismissedKeys.collectAsState()
-    val owningTaskTracker = remember(host.id, owningWorkflowTask?.id) {
+    val workflowEpoch = hostState.onlineEpoch
+    val owningTaskTracker = remember(host, workflowEpoch, owningWorkflowTask?.id) {
         OwningWorkflowTaskViewTracker(fetchTask = { id -> host.client.task(id) })
     }
-    var owningTaskView by remember(host.id, owningWorkflowTask?.id) { mutableStateOf<TaskView?>(null) }
-    var workflowContinueBusy by remember(host.id, owningWorkflowTask?.id) { mutableStateOf(false) }
-    var workflowContinueError by remember(host.id, owningWorkflowTask?.id) { mutableStateOf<String?>(null) }
+    var owningTaskView by remember(owningTaskTracker) { mutableStateOf<TaskView?>(null) }
+    var workflowContinueBusy by remember(owningTaskTracker) { mutableStateOf(false) }
+    var workflowContinueError by remember(owningTaskTracker) { mutableStateOf<String?>(null) }
+    val dismissedStoppedWorkflows by app.stoppedWorkflowBanners.dismissedKeys.collectAsState()
+    val stoppedDismissed = owningWorkflowTask != null &&
+        com.anzhiyu.yuyucode.android.app.StoppedWorkflowBannerStore.key(host.id, owningWorkflowTask.id) in dismissedStoppedWorkflows
     val shouldLoadOwningTaskView = shouldFetchOwningWorkflowTaskView(
         task = owningWorkflowTask,
         isOnline = isOnline,
         isArchived = isArchived,
+        stoppedDismissed = stoppedDismissed,
     )
     LaunchedEffect(
-        host.id,
+        owningTaskTracker,
         owningWorkflowTask?.id,
         owningWorkflowTask?.status,
         owningWorkflowTask?.error,
@@ -512,13 +516,15 @@ fun SessionScreen(
             task = owningWorkflowTask,
             isOnline = isOnline,
             isArchived = isArchived,
+            stoppedDismissed = stoppedDismissed,
         )
         owningTaskView = synced
         if (synced != null) workflowContinueError = null
     }
-    val workflowInterruption = remember(
+    val workflowPrompt = remember(
         owningWorkflowTask,
         owningTaskView,
+        sessionRef, summary?.task, sessionState.isRunning, workflowEpoch, stoppedDismissed,
         shouldLoadOwningTaskView,
         hostState.effectiveVersion,
         localeKey,
@@ -530,15 +536,23 @@ fun SessionScreen(
             null
         } else {
             val freshView = owningTaskView?.takeIf { shouldLoadOwningTaskView && it.id == taskSummary.id }
-            resolveWorkflowTaskInterruption(
+            resolveWorkflowStepPrompt(
                 summary = taskSummary,
                 view = freshView,
+                taskHostId = host.id,
+                sessionHostId = sessionRef.hostId,
+                sessionId = sessionRef.sessionId,
+                ref = summary?.task,
+                isOnline = isOnline && workflowEpoch != null,
+                isTurnRunning = sessionState.isRunning,
+                stoppedDismissed = stoppedDismissed,
                 hostVersion = hostState.effectiveVersion,
                 localeKey = localeKey,
                 unsupportedMethods = hostState.unsupportedTaskMethods,
             )
         }
     }
+    val stepBar = workflowPrompt as? WorkflowStepBar
 
     // Standalone interrupted-by-restart session banner (desktop `InterruptedRow` parity).
     var sessionInterruptedDismissed by remember(host.id, sessionRef.sessionId) { mutableStateOf(false) }
@@ -770,12 +784,13 @@ fun SessionScreen(
 
     // 分组后的对话时间线与本地兜底大纲（按用户轮次增量复用，避免流式期间全表重建）
     val timelineGrouper = remember(sessionRef) { IncrementalTimelineGrouper() }
-    val timelineGroupResult = remember(displayEntries, sessionState.suggestions, sessionState.turnRunState) {
+    val timelineGroupResult = remember(displayEntries, sessionState.suggestions, sessionState.turnRunState, hostState.tasks) {
         Traces.section(Traces.BUILD_ROWS) {
             timelineGrouper.group(
                 entries = displayEntries,
                 suggestions = sessionState.suggestions,
                 lastTurnRunState = sessionState.turnRunState,
+                tasks = hostState.tasks,
             )
         }
     }
@@ -1067,7 +1082,7 @@ fun SessionScreen(
             sessionId = sessionRef.sessionId,
             query = q,
             isOnline = isOnline,
-            loadedEntries = sessionModel.state.value.entries,
+            loadedEntries = sessionModel.state.value.entries.filterNot { it is ThreadEntry.Notice && it.entry.backgroundEnded == true },
         )
         val ids = outcome.matchIds
         findUsingLocalFallback = outcome.usingLocalFallback
@@ -1089,7 +1104,9 @@ fun SessionScreen(
     LaunchedEffect(scrollStateKey, sessionState.findOpen, sessionState.findQuery, sessionState.entries.size, findUsingLocalFallback) {
         val q = sessionState.findQuery.trim()
         if (!findUsingLocalFallback || !sessionState.findOpen || q.isEmpty()) return@LaunchedEffect
-        val localIds = sessionState.entries.filter { entryMatchesQuery(it, q) }.map { it.id }
+        val localIds = sessionState.entries.filter {
+            (it !is ThreadEntry.Notice || it.entry.backgroundEnded != true) && entryMatchesQuery(it, q)
+        }.map { it.id }
         findMatchIndex = resolveLocalFindRefreshIndex(
             previousMatchIds = findMatchIds,
             previousMatchIndex = findMatchIndex,
@@ -1139,7 +1156,7 @@ fun SessionScreen(
     var sideChatInitialQuote by remember { mutableStateOf<String?>(null) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     var viewingImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
-    var playingMediaFile by remember { mutableStateOf<Triple<File, MediaKind, Pair<String, String>>?>(null) }
+    val openMedia = rememberChatMediaOpener(app, host, sessionRef.sessionId)
     val workflows = rememberWorkflowThread(
         app = app,
         opener = OutputOpener(
@@ -1259,35 +1276,7 @@ fun SessionScreen(
                     app.showToast(YuyuStrings.t("Media file is not accessible"))
                     return
                 }
-                scope.launch {
-                    app.showToast(YuyuStrings.t("Downloading…"))
-                    runCatching {
-                        host.client.downloadMediaToDir(
-                            cacheRoot = File(context.serverCacheDir, "remote-media"),
-                            projectPath = targetProject,
-                            path = decision.path,
-                            sessionId = sessionRef.sessionId,
-                        )
-                    }.onSuccess { (file, media) ->
-                        val mime = media.mimeType.ifBlank {
-                            when (decision.kind) {
-                                MediaKind.VIDEO -> "video/mp4"
-                                MediaKind.AUDIO -> "audio/mpeg"
-                                MediaKind.DOCUMENT -> "application/pdf"
-                                else -> "application/octet-stream"
-                            }
-                        }
-                        if (decision.kind == MediaKind.VIDEO || decision.kind == MediaKind.AUDIO) {
-                            playingMediaFile = Triple(file, decision.kind, decision.title to mime)
-                        } else if (ApkInstaller.isApkFile(file.name, mime)) {
-                            app.apkInstaller.presentDownloadedApk(file, displayName = decision.title, mimeType = mime)
-                        } else {
-                            shareOrOpenExportedFile(context, file, mime, preferOpen = true)
-                        }
-                    }.onFailure { err ->
-                        app.showToast(err.message ?: YuyuStrings.t("Media file is not accessible"))
-                    }
-                }
+                openMedia(decision, targetProject)
             }
             is LinkTapDecision.OpenYuyuUri -> {
                 if (closeSideChat) {
@@ -1349,7 +1338,10 @@ fun SessionScreen(
         }
     }
 
+    val sentFiles = remember(host, sessionRef.sessionId, sessionProjectRoots) { SentFiles(host, sessionProjectRoots) }
+    sentFiles.Preview(app)
     CompositionLocalProvider(
+        LocalSentFiles provides sentFiles,
         LocalYuyuHazeState provides hazeState,
         LocalGivenAnswers provides sessionState.answers,
     ) {
@@ -1593,7 +1585,7 @@ fun SessionScreen(
                         text = stripMessage,
                         iconTint = colors.warning,
                         actionLabel = if (showRetry) YuyuStrings.t("Retry") else null,
-                        onAction = if (showRetry) ({ host.remote?.retry() }) else null,
+                        onAction = if (showRetry) host::retryConnection else null,
                     )
                     if (hasMultipleHosts) {
                         SessionGlassHeaderPill(
@@ -2431,6 +2423,12 @@ fun SessionScreen(
                         item(key = "session_start_failure", contentType = "session_start_failure") {
                             SessionStartFailureRow(
                                 state = startFailure,
+                                showSignInHelp = startFailure.offersSignInHelp(
+                                    archived = isArchived || resolvedProject?.archivedAt != null,
+                                    unreadable = summary?.worktree?.isUnreadable == true,
+                                    hasAgent = currentAgent != null && currentAgent.registered != false &&
+                                        currentAgent.disabled != true && currentAgent.uninstalled != true && !hideAccountNames,
+                                ),
                                 sessionId = sessionRef.sessionId,
                                 agentName = currentAgent?.name ?: agentId,
                                 hostName = hostState.name,
@@ -2644,12 +2642,8 @@ fun SessionScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     // Workflow interruption / stopped recovery card (states stopped step + Continue + Open step session)
-                    val wfInterruption = workflowInterruption
-                    val isStoppedBannerDismissed = wfInterruption != null &&
-                        wfInterruption.kind == WorkflowInterruptionKind.CANCELLED &&
-                        com.anzhiyu.yuyucode.android.app.StoppedWorkflowBannerStore.key(host.id, wfInterruption.taskId) in dismissedStoppedWorkflows
+                    val wfInterruption = workflowPrompt as? WorkflowTaskInterruption
                     if (wfInterruption != null &&
-                        !isStoppedBannerDismissed &&
                         openFailure == null &&
                         !isArchived &&
                         !isSubagent &&
@@ -2683,6 +2677,10 @@ fun SessionScreen(
                                             hostVersion = hostState.effectiveVersion,
                                             localeKey = localeKey,
                                             unsupportedMethods = hostState.unsupportedTaskMethods,
+                                            canSend = {
+                                                workflowEpoch != null && host.state.value.onlineEpoch == workflowEpoch &&
+                                                    app.hostById(host.id) === host && host.isOnline && !app.lock.locked.value
+                                            },
                                         )
                                     ) {
                                         WorkflowContinueResult.Cancelled -> Unit
@@ -2699,7 +2697,6 @@ fun SessionScreen(
                                             if (res.view != null) {
                                                 app.stoppedWorkflowBanners.onTaskChanged(host.id, res.view.summary)
                                             }
-                                            app.showToast(YuyuStrings.t("Already continued"))
                                         }
                                         is WorkflowContinueResult.Failed -> {
                                             workflowContinueError = res.message
@@ -2719,9 +2716,7 @@ fun SessionScreen(
                             },
                             onDismiss = if (wfInterruption.kind == WorkflowInterruptionKind.CANCELLED) {
                                 { app.stoppedWorkflowBanners.dismiss(host.id, wfInterruption.taskId) }
-                            } else {
-                                null
-                            },
+                            } else null,
                         )
                     }
 
@@ -3063,6 +3058,18 @@ fun SessionScreen(
                                             hostState = hostState,
                                             sessionId = sessionRef.sessionId,
                                             host = host,
+                                        )
+                                    }
+                                } else if (stepBar != null && workflowEpoch != null) {
+                                    {
+                                        WorkflowStepControls(
+                                            app, host, sessionModel, stepBar, workflowEpoch, workflowContinueBusy,
+                                            currentView = { owningTaskView.takeIf { shouldLoadOwningTaskView } },
+                                            onUpdate = { next ->
+                                                owningTaskTracker.applyFreshView(next)
+                                                owningTaskView = next
+                                                app.stoppedWorkflowBanners.onTaskChanged(host.id, next.summary)
+                                            },
                                         )
                                     }
                                 } else {
@@ -3543,16 +3550,6 @@ fun SessionScreen(
             title = YuyuStrings.t("Image"),
             onShare = { bytes, mimeType -> scope.launch { shareImage(context, bytes, mimeType) } },
             onDismiss = { viewingImages = null },
-        )
-    }
-
-    playingMediaFile?.let { (file, kind, meta) ->
-        RemoteMediaPlayerDialog(
-            file = file,
-            kind = kind,
-            title = meta.first,
-            mimeType = meta.second,
-            onDismiss = { playingMediaFile = null },
         )
     }
 

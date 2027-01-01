@@ -10,7 +10,7 @@ import type {
   BotToolKind,
 } from './BotModels';
 import { normalizeBotProjectPath } from './BotModels';
-import { botTargetAccessReceipt, managedSshServerEndpoint } from './BotModelsV2';
+import { botTargetAccessReceipt, managedSshServerEndpoint, maxBotGrantLevel, minBotGrantLevel } from './BotModelsV2';
 import type { BotLimits } from './BotLimits';
 import type {
   BotGrant,
@@ -233,6 +233,33 @@ export function handoffSettledText(
     return zh ? `没等到回答，未转交给 ${who}` : `No answer in time, not handed to ${who}`;
   }
   return zh ? `未转交给 ${who}` : `Not handed to ${who}`;
+}
+
+export interface BotProjectGrantPreview {
+  text: string;
+  level: BotGrantLevel;
+  higher: boolean;
+  register: boolean;
+}
+
+export function botProjectGrantPreview(
+  entry: BotTargetAccessEntry | undefined, choice: BotGrantLevel, language: string,
+): BotProjectGrantPreview | undefined {
+  if (!entry || entry.handoff || entry.unregisterProjectOnly || entry.unknownLevel || entry.outcome ||
+    !entry.requestedProjectPath) return undefined;
+  const register = entry.requestedFolder === true || entry.registerProjectOnly === true;
+  const folder = entry.existingFolderGrantLevel;
+  const computer = entry.existingComputerGrantLevel;
+  if (register ? (!entry.grantsChecked || entry.hostId !== null) : (!folder && !computer)) return undefined;
+  const selected = minBotGrantLevel(choice, entry.level ?? 'read');
+  const path = maxBotGrantLevel(selected, folder ?? selected);
+  const level = maxBotGrantLevel(path, computer ?? path);
+  const zh = isZhLang(language);
+  const label = botGrantLevelReceiptName(level, language);
+  const source = computer === level ? (zh ? '沿用整机授权' : 'existing computer grant')
+    : folder === level ? (zh ? '沿用已有路径授权' : 'existing path grant') : (zh ? '按所选档位' : 'selected level');
+  const text = zh ? `项目生效权限：${label}（${source}）` : `Project access: ${label} (${source})`;
+  return { text, level, higher: level !== selected, register };
 }
 
 export function botTargetAccessAllowedUnknownText(target: string, language: string): string {

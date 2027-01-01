@@ -49,6 +49,7 @@ export function CancelTaskDialog({
   open,
   onOpenChange,
   onCancelStart,
+  beforeCancel,
   onCancelled,
   onCancelSettled,
 }: {
@@ -56,6 +57,7 @@ export function CancelTaskDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   onCancelStart?: (task: TaskSummary) => boolean | void
+  beforeCancel?: () => Promise<boolean>
   onCancelled?: (task: TaskSummary) => void
   onCancelSettled?: (task: TaskSummary) => void
 }) {
@@ -72,6 +74,7 @@ export function CancelTaskDialog({
     inFlightIdsRef.current.add(target.id)
     onOpenChange(false)
     try {
+      if (beforeCancel && !(await beforeCancel())) return
       await useTasksStore
         .getState()
         .request(taskHost(target.id), () => host('tasks.cancel', { taskId: target.id }))

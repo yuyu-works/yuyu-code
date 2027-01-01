@@ -9,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.kit.client.readDiffOnReconnect
 import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
@@ -64,6 +66,38 @@ class HostModelConnectionTest {
         hosts.forEach { it.stop() }
         channel.stop()
         computer.stop()
+    }
+
+    @Test
+    fun manualRetryStartsANewBoardRound() {
+        val host = model()
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Failed()))
+        host.handleChannelMessage(ChannelMessage.Waiting(2, 0L))
+        host.retryConnection()
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
+        assertEquals(true, host.state.value.boardRoundPending)
+        host.handleChannelMessage(ChannelMessage.Waiting(3, 0L))
+        assertEquals(false, host.state.value.boardRoundPending)
+    }
+
+    @Test
+    fun failedDiffRetriesAfterResumeEvenWhenTheOfflineFrameWasMissed() = runBlocking {
+        val host = model()
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+        val epoch = host.state.value.connectionEpoch
+        var reads = 0
+        withTimeout(5_000) {
+            readDiffOnReconnect(host.state.map { host.voiceConnection }) {
+                if (++reads == 1) {
+                    host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
+                    host.handleChannelMessage(ChannelMessage.Resumed)
+                    host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+                }
+                reads == 2
+            }
+        }
+        assertEquals(epoch, host.state.value.connectionEpoch)
+        assertEquals(2, reads)
     }
 
     @Test

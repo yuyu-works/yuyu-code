@@ -6,6 +6,7 @@
 
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getTaskStepDraft } from '@shared/task-workbench'
 import type { TaskSummary, TaskView } from '@shared/workflow'
 import * as notices from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -43,6 +44,7 @@ import {
 import * as teamTasks from '@renderer/features/team/tasks/tasks-nav'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import * as rpc from '@renderer/lib/host'
+import { onHost } from '@renderer/lib/host-paths'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
@@ -51,9 +53,16 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { useTasksStore } from '@renderer/stores/tasks'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { tasksHostClosed, useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openNewSession, openOverview, openSession, useViewStore } from '@renderer/stores/view'
+import {
+  openNewSession,
+  openOverview,
+  openSession,
+  THIS_COMPUTER,
+  useViewStore,
+} from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 function mockAnswerClock() {
@@ -156,6 +165,38 @@ describe('OverviewPage render smoke', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+  })
+
+  it('protects only a failed overview note until cleared or delivered', async () => {
+    const session = useSessionsStore.getState().byId.running!
+    const send = vi.spyOn(notes, 'sendInboxNote').mockRejectedValue(new Error('offline'))
+    const note = renderHook(() => useInboxNote(session))
+    const edit = (text: string) => act(() => note.result.current.setDraft(text))
+    try {
+      edit('first')
+      await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+      await act(async () => note.result.current.send())
+      expect(send).toHaveBeenCalledOnce()
+      expect(note.result.current.draft).toBe('first')
+      await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(false)
+      edit('later')
+      const arrived = send.mock.calls[0]![2]
+      if (typeof arrived !== 'function') throw new Error('Missing delivery callback')
+      act(() => arrived('first'))
+      expect(note.result.current.draft).toBe('later')
+      await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(false)
+      edit('')
+      edit('never sent')
+      await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+      await act(async () => note.result.current.send())
+      const receipt = send.mock.calls[1]![2]
+      if (typeof receipt !== 'function') throw new Error('Missing delivery callback')
+      act(() => receipt('never sent'))
+      expect(note.result.current.draft).toBe('')
+      await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+    } finally {
+      edit('')
+    }
   })
 
   it('keeps notes and a pending send across reader changes without clearing newer edits', async () => {
@@ -1146,10 +1187,19 @@ describe('OverviewPage render smoke', () => {
     act(() => useTasksStore.getState().receive(next, null))
     await settle()
     const cancel = vi.spyOn(rpc, 'host').mockResolvedValue(next)
-    const confirm = [document.body, ...getProtectedOverlayRoots()]
-      .flatMap((root) => [...root.querySelectorAll('[data-slot="alert-dialog-content"] button')])
-      .find((button) => button.textContent?.trim() === 'Stop')
-    fireEvent.click(confirm!)
+    const confirm = () =>
+      [document.body, ...getProtectedOverlayRoots()]
+        .flatMap((root) => [
+          ...root.querySelectorAll('[data-slot="alert-dialog-content"]:not([data-closed]) button'),
+        ])
+        .find((button) => button.textContent?.trim() === 'Stop')
+    if (source === 'detail') {
+      expect(confirm()).toBeUndefined()
+      expect(cancel).not.toHaveBeenCalled()
+      fireEvent.click(stepComposer().querySelector('.k-ov-stop-btn')!)
+      await settle()
+    }
+    fireEvent.click(confirm()!)
     await settle()
     if (source === 'detail') {
       expect(cancel).toHaveBeenCalledExactlyOnceWith('tasks.cancel', { taskId: view.id })
@@ -1158,6 +1208,48 @@ describe('OverviewPage render smoke', () => {
       expect(useOverviewUiStore.getState().pickedKeys).toEqual([`task:${view.id}`])
     }
   })
+
+  it.each(['new round', 'cancelled'])(
+    'keeps an overview draft after a change during upload (%s)',
+    async (change) => {
+      const view = composerView(false)
+      await showWorkflow(view)
+      const tasks = useTasksStore.getState()
+      const image = { kind: 'image', name: 'screen.png', mimeType: 'image/png' } as const
+      const file = new File(['image'], image.name, { type: image.mimeType })
+      const upload = Promise.withResolvers<never>()
+      const toast = vi.spyOn(notices, 'toast').mockImplementation(() => {})
+      const request = vi.spyOn(rpc, 'hostAt').mockReturnValueOnce(upload.promise)
+      try {
+        act(() => {
+          tasks.setStepDraftText(view.id, 'web', 'Check this')
+          tasks.setStepDraftAttachments(view.id, 'web', [{ id: 'first', attachment: image, file }])
+        })
+        fireEvent.click(stepSend())
+        await settle()
+        expect(request).toHaveBeenCalledExactlyOnceWith(null, 'attachments.add', expect.anything())
+        const next = change === 'new round' ? composerView(true) : structuredClone(view)
+        if (change === 'new round') next.steps[2]!.rounds++
+        else next.status = 'cancelled'
+        next.updatedAt++
+        act(() => tasks.receive(next, null))
+        upload.resolve({ id: change, mimeType: image.mimeType } as never)
+        await settle()
+        expect(request.mock.calls.map((call) => call[1])).not.toContain('tasks.retriggerStep')
+        expect(getTaskStepDraft(useTasksStore.getState().stepDrafts, view.id, 'web')).toMatchObject(
+          {
+            text: 'Check this',
+            attachments: [{ id: 'first', attachment: image }],
+          },
+        )
+        expect(toast).toHaveBeenCalledWith(expect.stringMatching(/review/i), undefined, {
+          tone: 'warning',
+        })
+      } finally {
+        act(() => tasks.clearStepDraft(view.id, 'web'))
+      }
+    },
+  )
 
   it.each(['', 'Check the image'])('sends a step attachment with text "%s"', async (text) => {
     const view = composerView(false)
@@ -2633,6 +2725,437 @@ describe('OverviewPage render smoke', () => {
       await settle()
       expect(badgeCount).toBe(2)
       expect(rendered.container.querySelector('[data-kettu-region="request-bar"]')).toBeNull()
+    } finally {
+      Object.defineProperty(window, 'kettu', { value: origKettu, configurable: true })
+      resetInboxRequestsStore()
+    }
+  })
+
+  it('keeps cancelled workflows out of waiting despite due reminders or unmuted remote step hand-offs', async () => {
+    await applyLanguage('zh-CN')
+    const now = 1_770_010_000_000
+    const cancelledTask = makeThreeWayTask({
+      id: 'task-stopped-rem',
+      title: '已停止带提醒需求',
+      status: 'cancelled',
+      needsYou: false,
+      running: false,
+      error: false,
+      endedAt: now - 10_000,
+      steps: [
+        {
+          id: 'build',
+          name: 'Build',
+          state: 'done',
+          rounds: 1,
+          agentId: 'claude-code',
+          sessionId: 'sess-stopped-step-1',
+          startedAt: now - 60_000,
+          endedAt: now - 30_000,
+        },
+        {
+          id: 'deploy',
+          name: 'Deploy',
+          state: 'not_reached',
+          rounds: 1,
+          agentId: 'codex',
+          sessionId: 'sess-stopped-step-2',
+          hostId: 'host-b',
+          startedAt: now - 30_000,
+          endedAt: now - 10_000,
+        },
+      ],
+    })
+    const runningTask = makeThreeWayTask({
+      id: 'task-running-rem',
+      title: '进行中带提醒需求',
+      status: 'running',
+      needsYou: false,
+      running: true,
+      error: false,
+      steps: [
+        {
+          id: 'step-1',
+          name: 'Step 1',
+          state: 'running',
+          rounds: 1,
+          agentId: 'claude-code',
+          sessionId: 'sess-running-step-1',
+          startedAt: now - 30_000,
+          endedAt: null,
+        },
+      ],
+    })
+
+    act(() => {
+      useSessionsStore.setState({ byId: {} })
+      useTasksStore.setState({
+        summaries: {
+          [cancelledTask.id]: cancelledTask,
+          [runningTask.id]: runningTask,
+        },
+        views: {},
+        hosts: {
+          [cancelledTask.id]: null,
+          [runningTask.id]: null,
+        },
+        loaded: true,
+      })
+      useRemindersStore.setState({
+        byId: {
+          'rem-cancelled': {
+            id: 'rem-cancelled',
+            hostId: null,
+            sessionId: 'sess-stopped-step-1',
+            projectPath: '/work/kettu',
+            title: '检查已停步骤',
+            note: null,
+            dueAt: now - 5_000,
+            status: 'due',
+            createdAt: now - 40_000,
+            updatedAt: now - 5_000,
+          },
+          'rem-running': {
+            id: 'rem-running',
+            hostId: null,
+            sessionId: 'sess-running-step-1',
+            projectPath: '/work/kettu',
+            title: '检查进行中步骤',
+            note: null,
+            dueAt: now - 4_000,
+            status: 'due',
+            createdAt: now - 40_000,
+            updatedAt: now - 4_000,
+          },
+        } as never,
+      })
+      useAgentInboxStore.setState({
+        byId: {
+          'inbox-remote-handoff': {
+            id: 'inbox-remote-handoff',
+            kind: 'hand_off',
+            status: 'open',
+            unread: true,
+            createdAt: now - 3_000,
+            updatedAt: now - 3_000,
+            sessionId: 'kettu-host:host-b:sess-stopped-step-2',
+            projectPath: '/work/kettu',
+            title: '远端步骤仍待确认',
+            summary: '远端步骤 hand-off',
+            sender: { kind: 'session', id: 'kettu-host:host-b:sess-stopped-step-2' },
+          },
+        } as never,
+        hosts: { 'inbox-remote-handoff': null },
+        loadedHosts: { local: true },
+        mutedByHost: { local: [] },
+      })
+    })
+
+    let badgeWaiting = -1
+    let waitingKeys: string[] = []
+    let cancelledState = ''
+    function Probe() {
+      const badge = useOverviewNavBadge()
+      const model = useOverviewModel('all')
+      badgeWaiting = badge.waiting
+      waitingKeys = model.waitingItems.map((item) => item.key)
+      cancelledState =
+        model.groups.flatMap((g) => g.items).find((item) => item.id === cancelledTask.id)?.state ??
+        ''
+      return <OverviewPage />
+    }
+
+    try {
+      render(
+        <TooltipProvider>
+          <Probe />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // Cancelled workflow stays 'cut' and excluded from waiting; running workflow with due reminder counts as 1.
+      expect(cancelledState).toBe('cut')
+      expect(waitingKeys).toEqual(['task:task-running-rem'])
+      expect(badgeWaiting).toBe(1)
+
+      // Opening the cancelled workflow in the detail pane shows "已停止" (never "等待中") and hides the retrigger composer.
+      const row = await screen.findByText('已停止带提醒需求')
+      fireEvent.click(row)
+      await settle()
+      const detail = document.querySelector('[data-kettu-region="overview-detail"]')!
+      expect(detail.textContent).toContain('已停止')
+      expect(detail.textContent).not.toContain('等待中')
+      expect(detail.querySelector('[data-testid="overview-flow-composer"]')).toBeNull()
+    } finally {
+      act(() => {
+        useRemindersStore.setState({ byId: {} })
+        useAgentInboxStore.setState({ byId: {}, hosts: {}, loadedHosts: {}, mutedByHost: {} })
+      })
+    }
+  })
+
+  it('skips offline workflows when opening and paging but keeps an open card read-only', async () => {
+    await applyLanguage('en')
+    resetInboxRequestsStore()
+    openSession('other', '/work/kettu')
+    useInboxUiStore.getState().closeRequestCard()
+    useSessionsStore.setState({ byId: {} })
+    useRoutinesStore.setState({ byId: {}, order: [] })
+    useAgentInboxStore.setState({ byId: {}, hosts: {}, loaded: true })
+    const hostId = 'a1'.repeat(16)
+    const studio = useHostsStore.getState().status!.hosts!.find((host) => host.id === 'studio')!
+    const remote = makeThreeWayTask({
+      id: 'first',
+      title: 'Remote review',
+      projectPath: onHost(hostId, '/work/kettu'),
+    })
+    const local = makeThreeWayTask({
+      id: 'second',
+      title: 'Local review',
+      updatedAt: remote.updatedAt - 1,
+    })
+    const last = makeThreeWayTask({
+      id: 'third',
+      title: 'Last review',
+      updatedAt: remote.updatedAt - 2,
+    })
+    const connect = (online: boolean) => {
+      useHostsStore.setState((s) => ({
+        status: {
+          ...s.status!,
+          hosts: [
+            {
+              ...studio,
+              id: hostId,
+              connection: online ? studio.connection : { state: 'offline' },
+            },
+          ],
+        },
+      }))
+      if (!online) tasksHostClosed(hostId, true)
+    }
+    connect(true)
+    useTasksStore.setState({ summaries: { first: remote }, hosts: { first: hostId } })
+    const bar = () => document.querySelector('.k-ib-bar')
+    const card = () => document.querySelector('.k-ib-pop')
+    try {
+      render(
+        <TooltipProvider>
+          <RequestBarBody />
+        </TooltipProvider>,
+      )
+      expect(bar()?.textContent).toContain('1 needs you')
+      fireEvent.click(bar()!)
+      await screen.findByText('Remote review', { selector: '.k-ib-ask__label' })
+      act(() => connect(false))
+      expect(card()?.textContent).toContain('is offline')
+      expect(card()?.querySelector('.k-ib-ask')).toBeNull()
+      expect.soft(bar()).toBeNull()
+      act(() => connect(true))
+      expect(card()?.textContent).toContain('Remote review')
+      act(() => useInboxUiStore.getState().closeRequestCard())
+      act(() => useViewStore.setState({ hostFilter: THIS_COMPUTER }))
+      expect(bar()).toBeNull()
+      act(() => useViewStore.setState({ hostFilter: null }))
+      expect(bar()?.textContent).toContain('1 needs you')
+      act(() => connect(false))
+      expect.soft(bar()).toBeNull()
+      act(() =>
+        useTasksStore.setState({
+          summaries: { first: remote, second: local, third: last },
+          hosts: { first: hostId, second: null, third: null },
+        }),
+      )
+      expect(bar()?.textContent).toContain('2 need you')
+      fireEvent.click(bar()!)
+      await settle()
+      expect(card()?.textContent).toContain('Local review')
+      expect(card()?.textContent).toContain('1 / 2')
+      fireEvent.click(screen.getByLabelText('Next'))
+      expect(card()?.textContent).toContain('Last review')
+      const advance = mockAnswerClock()
+      advance()
+      fireEvent.click(screen.getByLabelText('Next'))
+      expect(card()?.textContent).toContain('Local review')
+      advance()
+      fireEvent.click(screen.getByLabelText('Next'))
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(card()).toBeNull()
+      fireEvent.click(bar()!)
+      await settle()
+      expect(card()?.textContent).toContain('Last review')
+      expect(card()?.textContent).toContain('2 / 2')
+      fireEvent.keyDown(document, { key: 'Escape' })
+      const done = { ...last, needsYou: false, needKinds: [] }
+      act(() =>
+        useTasksStore.setState({ summaries: { first: remote, second: local, third: done } }),
+      )
+      fireEvent.click(bar()!)
+      await settle()
+      expect(card()?.textContent).toContain('Local review')
+      expect(useInboxUiStore.getState().activeRequestKey).toBe('task:second')
+    } finally {
+      act(() => useInboxUiStore.getState().closeRequestCard())
+    }
+  })
+
+  it('offers Stop workflow alongside Open task on RequestCard for a stale running workflow', async () => {
+    await applyLanguage('zh-CN')
+    resetInboxRequestsStore()
+    openSession('sess-other', '/work/kettu')
+
+    const staleTask = makeThreeWayTask({
+      id: 'task-stale-closed',
+      title: '僵死等待需求',
+      status: 'running',
+      needsYou: true,
+      needKinds: ['person'],
+      running: false,
+      error: false,
+      steps: [
+        {
+          id: 'step-1',
+          name: 'Step 1',
+          state: 'needs_you',
+          rounds: 1,
+          agentId: 'claude-code',
+          sessionId: 'sess-closed-step',
+          startedAt: 1_770_000_000_000,
+          endedAt: null,
+        },
+      ],
+    })
+
+    act(() => {
+      useRemindersStore.setState({ byId: {} })
+      useAgentInboxStore.setState({ byId: {}, hosts: {}, loadedHosts: {}, mutedByHost: {} })
+      useSessionsStore.setState({
+        byId: {
+          'sess-other': {
+            id: 'sess-other',
+            agentId: 'claude-code',
+            projectPath: '/work/kettu',
+            title: '普通会话',
+            status: 'ready',
+            permissionCount: 0,
+            attention: 'idle',
+            archivedAt: null,
+            createdAt: 1_770_000_000_000,
+            updatedAt: 1_770_000_000_000,
+          } as never,
+          'sess-closed-step': {
+            id: 'sess-closed-step',
+            agentId: 'claude-code',
+            projectPath: '/work/kettu',
+            title: '已关闭步骤',
+            status: 'closed',
+            permissionCount: 0,
+            attention: 'idle',
+            archivedAt: null,
+            createdAt: 1_770_000_000_000,
+            updatedAt: 1_770_000_000_000,
+            task: { taskId: staleTask.id, stepId: 'step-1', roundId: 'r1' },
+          } as never,
+        },
+      })
+      useTasksStore.setState({
+        summaries: { [staleTask.id]: staleTask },
+        views: {},
+        hosts: { [staleTask.id]: null },
+        loaded: true,
+      })
+    })
+
+    const origKettu = window.kettu
+    const cancelledTaskIds: string[] = []
+    const mockRequest = vi.fn(async (method: string, params?: unknown) => {
+      if (method === 'tasks.cancel') {
+        const taskId = (params as { taskId: string }).taskId
+        cancelledTaskIds.push(taskId)
+        return {
+          ...staleTask,
+          status: 'cancelled' as const,
+          needsYou: false,
+          needKinds: [],
+          running: false,
+          workflow: {
+            format: 2,
+            name: staleTask.workflowName,
+            description: '',
+            locales: {},
+            sendBackLimit: 3,
+            steps: [],
+          },
+          text: '',
+          rounds: [],
+          waiting: [],
+          needs: [],
+          arrows: [],
+          pins: {},
+          notes: [],
+          deliverables: [],
+          keptWorktrees: [],
+        }
+      }
+      return origKettu.agents.request(method as never, params as never)
+    })
+    Object.defineProperty(window, 'kettu', {
+      value: new Proxy(origKettu, {
+        get(target, prop) {
+          if (prop === 'agents') {
+            return new Proxy(target.agents, {
+              get(agentTarget, agentProp) {
+                if (agentProp === 'request') return mockRequest
+                return Reflect.get(agentTarget, agentProp)
+              },
+            })
+          }
+          return Reflect.get(target, prop)
+        },
+      }),
+      configurable: true,
+    })
+
+    try {
+      render(
+        <TooltipProvider>
+          <RequestBar variant="activity" />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      const bar = await screen.findByText('1 件等你')
+      fireEvent.click(bar.closest('button')!)
+      await settle()
+
+      expect(await screen.findByText('打开工作流')).toBeTruthy()
+      const stopBtn = await screen.findByRole('button', { name: '停止工作流' })
+      fireEvent.click(stopBtn)
+      await settle()
+
+      // Confirmation AlertDialog opens without dismissing RequestCard prematurely.
+      const dialog = await screen.findByRole('alertdialog')
+      expect(dialog.textContent).toContain('停止这个工作流？')
+      expect(dialog.textContent).toContain('正在做的步骤会停下')
+      expect(useInboxUiStore.getState().requestCardOpen).toBe(true)
+      const confirmBtn = Array.from(dialog.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === '停止工作流',
+      )!
+      const next = structuredClone(staleTask)
+      next.steps[0]!.rounds++
+      next.updatedAt++
+      act(() => useTasksStore.setState({ summaries: { [next.id]: next } }))
+      fireEvent.click(confirmBtn)
+      await settle()
+      expect(cancelledTaskIds).toEqual([])
+      expect(useInboxUiStore.getState().requestCardOpen).toBe(true)
+
+      fireEvent.click(await screen.findByRole('button', { name: '停止工作流' }))
+      const current = await screen.findByRole('alertdialog')
+      fireEvent.click(current.querySelector('[data-slot="alert-dialog-action"]')!)
+      await settle()
+      expect(cancelledTaskIds).toEqual([staleTask.id])
+      expect(useInboxUiStore.getState().requestCardOpen).toBe(false)
     } finally {
       Object.defineProperty(window, 'kettu', { value: origKettu, configurable: true })
       resetInboxRequestsStore()

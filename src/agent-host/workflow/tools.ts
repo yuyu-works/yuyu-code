@@ -1428,6 +1428,7 @@ export class WorkflowTools {
             id: step.id,
             name: stepName(view.workflow, step.id, locale),
             state: sum?.state ?? 'not_reached',
+            ...(sum?.heldByUser ? { held_by_user: sum.heldByUser } : {}),
             role: step.role ?? null,
             permission: perm.effective,
             agent:
@@ -1512,6 +1513,7 @@ export class WorkflowTools {
         by: step.by,
         you_review: step.youReview,
         state: summary?.state ?? 'not_reached',
+        ...(summary?.heldByUser ? { held_by_user: summary.heldByUser } : {}),
         role: step.role ?? null,
         permission,
         allowed_paths: step.allowedPaths ? [...step.allowedPaths] : [],
@@ -1531,6 +1533,7 @@ export class WorkflowTools {
               note: latest.note,
               stuck: latest.stuck,
               asking: latest.asking,
+              ...(latest.heldByUser ? { held_by_user: latest.heldByUser } : {}),
               queued_at: isoTime(latest.queuedAt),
               started_at: isoTime(latest.startedAt),
               ended_at: isoTime(latest.endedAt),
@@ -1610,6 +1613,7 @@ export class WorkflowTools {
       ...steps.map((step) => {
         const meta = [
           `state=${step.state}`,
+          ...(step.held_by_user ? [`held_by_user=${step.held_by_user}`] : []),
           `mode=${step.mode}`,
           `permission=${step.permission.effective}`,
           ...(step.role ? [`role=${step.role}`] : []),

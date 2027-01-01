@@ -131,3 +131,41 @@ it('applies a first-list update to invitations opened after discovery', async ()
   expect(hosted.active).toBeUndefined()
   expect(() => hosted.require('create')).toThrow()
 })
+
+it('discovers membership on the next online account check without a window focus', async () => {
+  vi.useFakeTimers()
+  try {
+    const { hosted, send, login, manager } = setup()
+    send.mockRejectedValueOnce(new Error('offline'))
+    send.mockResolvedValueOnce(Response.json({ teams: [], canCreate: false }))
+    await login('A')
+    expect(hosted.active).toBeUndefined()
+    await hosted.accountChanged(true)
+    await hosted.accountChanged(true)
+    expect(send).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(hosted.active).toBe(manager)
+    expect(send).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('coalesces focus during a failed request without polling or retrying after sign-out', async () => {
+  vi.useFakeTimers()
+  try {
+    const { hosted, send, login } = setup()
+    send.mockRejectedValue(new Error('timeout'))
+    await Promise.all([login('A'), hosted.focus(), hosted.focus()])
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(send).toHaveBeenCalledTimes(2)
+    await hosted.focus()
+    await hosted.focus()
+    expect(send).toHaveBeenCalledTimes(3)
+    hosted.stop()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(send).toHaveBeenCalledTimes(3)
+  } finally {
+    vi.useRealTimers()
+  }
+})

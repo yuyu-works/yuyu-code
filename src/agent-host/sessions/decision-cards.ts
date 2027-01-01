@@ -506,7 +506,7 @@ export class DecisionCards {
    * completion `report` messages untouched. Routine runs and Bot chats keep open `failed` items
    * across turn starts when `keepOpenFailures` is set so consecutive routine/automatic-Bot
    * failures merge cleanly and explicit Bot `post_inbox` failures stay open until the user
-   * handles them.
+   * handles them. Indirect turns leave reports awaiting a choice or approval open.
    */
   resolveInboxOnContinuation(
     sessionId: string,
@@ -528,6 +528,7 @@ export class DecisionCards {
       kinds,
       excludeAutoReports: true,
       excludeUnansweredItems: true,
+      excludeOpenAsks: options.includeBotWork === false,
       ...(options.excludeTurnId !== undefined ? { excludeTurnId: options.excludeTurnId } : {}),
       label: 'Handled in session',
       outcome: options.outcome,

@@ -58,8 +58,7 @@ struct OverviewBottomAccessory: View {
 
   private var segmentedSwitch: some View {
     let store = app.overviewStore
-    let waitingCount = store.waitingEntries(in: app).count + (app.teamInstancesEnabled ? app.teams.waiting.count : 0)
-    let unreadCount = app.agentInbox.unreadOpenMessagesCount
+    let badge = store.inboxBadge(in: app)
 
     return HStack(spacing: 0) {
       segmentButton(
@@ -75,8 +74,8 @@ struct OverviewBottomAccessory: View {
       segmentButton(
         title: String(localized: "Inbox"),
         selected: store.side == .inbox,
-        badgeCount: waitingCount > 0 ? waitingCount : unreadCount,
-        waiting: waitingCount > 0
+        badgeCount: badge.count,
+        waiting: badge.isWaiting
       ) {
         withAnimation(.snappy(duration: 0.28)) {
           store.side = .inbox
@@ -330,20 +329,23 @@ struct OverviewView: View {
       await app.agentInbox.refresh(hosts: app.hosts)
     }
     // Single workflow stop confirmation (stopping a workflow ends it permanently).
-    .alert(
-      stopWorkflowAlertTitle,
+    .stopWorkflowAlert(
       isPresented: Binding(
         get: { store.pendingStopWorkflow != nil },
         set: { if !$0 { store.pendingStopWorkflow = nil } }
       ),
-      presenting: store.pendingStopWorkflow
-    ) { item in
-      Button("Keep going", role: .cancel) {}
-      Button("Stop", role: .destructive) {
-        store.confirmStopWorkflow(item, in: app)
+      prompt: store.pendingStopWorkflow.map { item in
+        if let task = item.task {
+          WorkflowStopPrompt(summary: task)
+        } else {
+          WorkflowStopPrompt(title: item.title)
+        }
       }
-    } message: { _ in
-      Text("Running steps will stop and cannot be resumed. Step sessions, worktrees, and branches are kept.")
+    ) { [pending = store.pendingStopWorkflow] in
+      guard let pending, let item = store.pendingStopWorkflow,
+        item.host === pending.host, item.id == pending.id, item.task?.id == pending.task?.id
+      else { return }
+      store.confirmStopWorkflow(item, in: app)
     }
     // Batch stop confirmation.
     .alert(
@@ -420,11 +422,6 @@ struct OverviewView: View {
   private var refreshKey: String {
     let connected = app.hosts.filter { $0.state.isConnected }.map(\.id).joined(separator: ",")
     return "\(phase == .active && app.tabRootShows)|\(connected)"
-  }
-
-  private var stopWorkflowAlertTitle: String {
-    guard let item = app.overviewStore.pendingStopWorkflow else { return String(localized: "Stop workflow?") }
-    return String(localized: "Stop \u{201C}\(item.title)\u{201D}?")
   }
 
   private var batchStopAlertTitle: String {
@@ -654,6 +651,8 @@ private struct OverviewTopBarModifier: ViewModifier {
   let visibleIds: [String]
   @Environment(AppModel.self) private var app
 
+  @State private var batch: OverviewAnswerBatch?
+
   func body(content: Content) -> some View {
     if editing {
       content
@@ -664,22 +663,28 @@ private struct OverviewTopBarModifier: ViewModifier {
         .ignoresSafeArea(.keyboard, edges: .bottom)
     } else {
       content.tabTopBar(search: .app) {
-        Button {
-          withAnimation(.snappy(duration: 0.22)) {
-            app.overviewStore.enterEditMode()
+        if let page = OverviewAnswerPage.open(in: app) {
+          Menu {
+            Button("Select", action: select)
+            Button { batch = page } label: { Text("Answer together…", tableName: "Yuyu") }
+          } label: {
+            TitlePill(Text("Select"), menu: true, tint: Palette.ink)
           }
-        } label: {
-          Text("Select")
-            .font(Typography.scaled(15.5, .medium, relativeTo: .callout, maximumPointSize: 18))
-            .foregroundStyle(Palette.ink)
-            .padding(.horizontal, 15)
-            .frame(minHeight: 40)
-            .contentShape(Capsule())
+        } else {
+          Button(action: select) { TitlePill(Text("Select"), tint: Palette.ink) }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
-        .yuyuGlass(in: Capsule(), interactive: true)
+      }
+      .sheet(item: $batch) { page in OverviewAnswerPage(batch: page) }
+      .onChange(of: app.hostFilter) {
+        batch?.invalidate()
+        batch = nil
       }
     }
+  }
+
+  private func select() {
+    withAnimation(.snappy(duration: 0.22)) { app.overviewStore.enterEditMode() }
   }
 
   private var editTopBar: some View {
@@ -1162,18 +1167,7 @@ private struct OverviewWorkRow: View {
   @ViewBuilder
   private var leadingMark: some View {
     if editing {
-      ZStack {
-        Circle()
-          .fill(selected ? Palette.primaryBg : Color.clear)
-        Circle()
-          .strokeBorder(selected ? Palette.control : Palette.lineStrong, lineWidth: 1.75)
-        if selected {
-          Image(icon: .check)
-            .font(Typography.icon(12, .bold))
-            .foregroundStyle(Palette.primaryInk)
-        }
-      }
-      .frame(width: 22, height: 22)
+      OverviewSelectionMark(selected: selected)
     } else if item.bucket == .doneUnread {
       Image(icon: .check)
         .font(Typography.icon(19, .semibold))

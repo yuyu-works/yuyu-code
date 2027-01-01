@@ -172,6 +172,8 @@ const KIND_NAMES = {
   theme: 'kind.theme',
   'avatar-pack': 'kind.avatarPack',
   card: 'kind.card',
+  'bot-template': 'kind.botTemplate',
+  role: 'kind.role',
   'agent-plugin': 'kind.plugin',
   plugin: 'kind.plugin',
 } as const satisfies Record<PublishKind, string>

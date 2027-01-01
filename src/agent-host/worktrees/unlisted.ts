@@ -54,6 +54,9 @@ async function withIndex<T>(
     if (args.includes('--ignored=matching') && !completeIgnoredList(result, folder)) {
       throw new Error('Incomplete ignored file list')
     }
+    if (result.stdout.includes('\uFFFD') || (result.stdout && !result.stdout.endsWith('\0'))) {
+      throw new Error('Incomplete file list')
+    }
     return result.stdout.split('\0').filter((item) => item !== '')
   }
   try {
@@ -97,16 +100,16 @@ async function useMissingRules(git: ReadGit): Promise<void> {
 }
 
 /**
- * How many files in the folder differ from `commit` or are new, as `git status` counts them.
+ * Files that differ from `commit` or are new, as `git status` counts them.
  * `leftover` is what a removal cut short left: the files it deleted do not count, and the commit's
  * ignore rules hold on without them. `except` are repositories inside that are counted themselves.
  */
-export function countUncommitted(
+export function uncommittedFiles(
   at: UnlistedFolder,
   commit: string | null,
   leftover: boolean,
   except: ReadonlySet<string> = new Set(),
-): Promise<number> {
+): Promise<string[]> {
   const isExcept = (name: string): boolean =>
     except.has(at.platform === 'win32' ? name.toLowerCase() : name)
   return withIndex(at, commit, async (git) => {
@@ -126,7 +129,7 @@ export function countUncommitted(
       '-z',
     ])
     const others = await git(['ls-files', '--others', '--exclude-standard', '-z'])
-    return changed.filter((name) => !isExcept(name)).length + others.length
+    return changed.filter((name) => !isExcept(name)).concat(others)
   })
 }
 

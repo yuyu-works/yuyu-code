@@ -36,6 +36,9 @@ export interface DesktopStrings {
   checking: string;
   opening: string;
   reconnecting: string;
+  waitRestart: string;
+  waitUpdate: string;
+  waitOnline: string;
   disconnected: string;
   timeout: string;
   paused: string;
@@ -80,7 +83,17 @@ export interface DesktopStrings {
   zoom: string;
   limited: string;
   displayWaiting: string;
+  displayConfirming: string;
   asleep: string;
+  asleepViewOnly: string;
+  wake: string;
+  captureFailed: string;
+  noActiveDisplay: string;
+  screenLocked: string;
+  numberedLock: string;
+  screenSaverViewOnly: string;
+  screenSaverProtected: string;
+  screenSaverActive: string;
   privacyUncovered: string;
   compatibility: string;
 }
@@ -119,10 +132,13 @@ const EN_DESKTOP: DesktopStrings = {
   unsupported: 'Update %s on the computer to use Remote Desktop.',
   install: 'On the computer, install Remote Desktop in Settings, then turn it on under Remote Access.',
   enable: 'Turn on Remote Desktop in Settings › Remote Access on the computer.',
-  permission: 'In System Settings on the computer, allow %s under Screen & System Audio Recording and Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then retry.',
+  permission: 'That computer hasn’t allowed Screen Recording or Accessibility. In its System Settings, allow %s under Screen & System Audio Recording and Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then retry.',
   checking: 'Checking this computer…',
   opening: 'Connecting…',
   reconnecting: 'Reconnecting…',
+  waitRestart: 'Yuyu Code is quitting or restarting on %s. Remote Desktop will reconnect automatically when it’s back.',
+  waitUpdate: '%s is updating Yuyu Code. Remote Desktop will reconnect automatically when the update finishes.',
+  waitOnline: '%s is offline. Remote Desktop will reconnect automatically when it’s back online.',
   disconnected: 'The desktop session ended. Check the connection and try again.',
   timeout: 'The computer did not send a picture in time. Check the display and try again.',
   paused: 'The session closed to protect your desktop. Reconnect when you’re ready.',
@@ -167,7 +183,17 @@ const EN_DESKTOP: DesktopStrings = {
   zoom: 'Zoom',
   limited: 'An elevated window is blocking input.',
   displayWaiting: 'Waiting for a picture from this display…',
-  asleep: 'Wake the display on the computer.',
+  displayConfirming: 'Waiting for that computer to confirm which display to show…',
+  asleep: 'The display is asleep. Tap Wake to continue.',
+  asleepViewOnly: 'The display is asleep. The picture returns when it wakes.',
+  wake: 'Wake',
+  captureFailed: 'That computer can’t capture its screen right now. Retrying automatically.',
+  noActiveDisplay: 'No display is on at that computer. Connect one or open the lid, and the picture will appear.',
+  screenLocked: '%s is locked. Unlock it at the computer itself.',
+  numberedLock: '%s is locked',
+  screenSaverViewOnly: 'The screen saver on %1$s is on. This phone only watches, so %2$s leaves it on. The picture appears by itself when it ends.',
+  screenSaverProtected: 'The screen saver on %1$s is on and asks for a sign-in there, so %2$s can’t close it. The picture appears by itself once someone signs in.',
+  screenSaverActive: 'The screen saver on %1$s is on and %2$s couldn’t close it. The picture appears by itself when it ends.',
   privacyUncovered: 'Couldn’t cover %s’s screen. People nearby can still see it.',
   compatibility: 'Using compatibility video mode.',
 };
@@ -206,10 +232,13 @@ const ZH_DESKTOP: DesktopStrings = {
   unsupported: '请先在电脑上更新 %s，再使用远程桌面。',
   install: '请在电脑的设置中安装远程桌面插件，再到「远程访问」中开启远程桌面。',
   enable: '请在电脑的「设置 › 远程访问」中开启远程桌面。',
-  permission: '请在电脑的系统设置里，为 %s 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖），然后重试。',
+  permission: '那台电脑没有给录屏或辅助功能权限。请在它的系统设置里，为 %s 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖），再重试。',
   checking: '正在检查电脑设置…',
   opening: '正在连接…',
-  reconnecting: '正在重连…',
+  reconnecting: '正在重新连接',
+  waitRestart: '%s 上的鱼鱼 Code 正在退出或重启，回来后会自动接上',
+  waitUpdate: '%s 正在更新鱼鱼 Code，装好后会自动接上',
+  waitOnline: '%s 离线了，上线后会自动接上',
   disconnected: '远程桌面已断开，请检查连接后重试。',
   timeout: '未及时收到画面，请检查电脑显示器后重试。',
   paused: '为保护桌面隐私，会话已关闭。需要时可重新连接。',
@@ -254,7 +283,17 @@ const ZH_DESKTOP: DesktopStrings = {
   zoom: '缩放',
   limited: '管理员窗口阻止了远程输入。',
   displayWaiting: '正在等待这块显示器的画面…',
-  asleep: '请唤醒电脑显示器。',
+  displayConfirming: '正在等那台电脑确认用哪块显示器…',
+  asleep: '显示器睡着了，点「唤醒」就能接着看。',
+  asleepViewOnly: '显示器睡着了，要等那台电脑亮屏。',
+  wake: '唤醒',
+  captureFailed: '那台电脑暂时抓不到画面，正在自动重试。',
+  noActiveDisplay: '那台电脑没有亮着的显示器。接上显示器或打开盖子，画面会自动出现。',
+  screenLocked: '%s 已锁屏，请到那台电脑前解锁。',
+  numberedLock: '%s 已锁屏',
+  screenSaverViewOnly: '%1$s 正在运行屏幕保护程序。这部手机只是观看，所以%2$s 不会关掉它。它结束后，画面会自动出现。',
+  screenSaverProtected: '%1$s 正在运行屏幕保护程序，退出它需要在那边登录，所以%2$s 关不掉它。有人登录后，画面会自动出现。',
+  screenSaverActive: '%1$s 正在运行屏幕保护程序，%2$s 没能关掉它。它结束后，画面会自动出现。',
   privacyUncovered: '没能盖住 %s 的屏幕，旁边的人还看得到。',
   compatibility: '已切换到兼容视频模式。',
 };
@@ -283,6 +322,10 @@ export interface DesktopControlsStrings {
   privacyScreen: string;
   privacyScreenRestricted: string;
   voice: string;
+  sound: string;
+  audioUnsupported: string;
+  audioDenied: string;
+  audioFailed: string;
   voicePreview: string;
   voiceRetry: string;
   voiceSend: string;
@@ -305,8 +348,16 @@ export interface DesktopControlsStrings {
   crisp: string;
   native: string;
   pastePhone: string;
+  pastePhoneContent: string;
+  imageStored: string;
+  imageProgress: string;
+  imageLarge: string;
+  imageFailed: string;
   noText: string;
   pasteFailed: string;
+  pasteButtonHint: string;
+  pasteUnavailable: string;
+  pasteDenied: string;
   clipboardTooLong: string;
   clipboardWriteFailed: string;
   release: string;
@@ -339,6 +390,10 @@ const EN_CONTROLS: DesktopControlsStrings = {
   privacyScreen: 'Privacy screen',
   privacyScreenRestricted: 'Only the device in control can uncover the screen',
   voice: 'Voice input',
+  sound: 'Sound',
+  audioUnsupported: "This computer can't share its sound",
+  audioDenied: "Allow audio recording in that computer's system settings",
+  audioFailed: 'The sound stopped. Tap to try again',
   voicePreview: 'Preview before sending to computer',
   voiceRetry: 'Retry',
   voiceSend: 'Send',
@@ -361,8 +416,16 @@ const EN_CONTROLS: DesktopControlsStrings = {
   crisp: 'Crisp',
   native: 'Native',
   pastePhone: 'Paste the phone’s text',
+  pastePhoneContent: 'Paste from this device',
+  imageStored: 'The image is on the other computer’s clipboard.',
+  imageProgress: 'Transferring image · %s%',
+  imageLarge: 'This image is too large to transfer.',
+  imageFailed: 'Couldn’t transfer the image.',
   noText: 'No plain text to paste',
   pasteFailed: 'Couldn’t paste text',
+  pasteButtonHint: 'Tap Paste in the remote desktop panel to share the new clipboard content.',
+  pasteUnavailable: 'Couldn’t read the clipboard. Try copying again.',
+  pasteDenied: 'Clipboard access wasn’t granted. Tap Paste to try again.',
   clipboardTooLong: 'This text is too long to share. The limit is one million characters.',
   clipboardWriteFailed: 'Couldn’t copy the computer’s text to this device’s clipboard.',
   release: 'Release all keys',
@@ -396,6 +459,10 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   privacyScreen: '隐私屏',
   privacyScreenRestricted: '正在控制的那台设备才能撤掉隐私屏',
   voice: '说话',
+  sound: '声音',
+  audioUnsupported: '那台电脑还听不了声音',
+  audioDenied: '那台电脑还没允许录制声音，在它的系统设置里打开',
+  audioFailed: '声音断了，再点一次试试',
   voicePreview: '发送到电脑前预览',
   voiceRetry: '重录',
   voiceSend: '发送',
@@ -418,8 +485,16 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   crisp: '清晰',
   native: '原画',
   pastePhone: '粘贴手机上的文字',
+  pastePhoneContent: '粘贴手机上的内容',
+  imageStored: '图已经在那边的剪贴板里了',
+  imageProgress: '正在送图片 · %s%',
+  imageLarge: '这张图太大，没有带过去',
+  imageFailed: '图片没有传过去',
   noText: '没有可粘贴的纯文本',
   pasteFailed: '无法粘贴文字',
+  pasteButtonHint: '请点远程桌面面板里的“粘贴”，发送手机上新复制的内容。',
+  pasteUnavailable: '读不到剪贴板，请重新复制后再试。',
+  pasteDenied: '没有获得剪贴板授权，请再点一次“粘贴”。',
   clipboardTooLong: '文字太长，最多可传送 100 万个字符。',
   clipboardWriteFailed: '无法将电脑上的文字写入本机剪贴板。',
   release: '松开所有按键',

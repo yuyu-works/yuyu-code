@@ -12,6 +12,7 @@ import type {
   PortableBotRoutingProfile,
 } from './bots'
 import type { ConfigSyncDomain } from './config-sync'
+import type { BotFromTemplate } from './bot-templates'
 import type { MemoryProvidersConfig, MemorySource } from './memory'
 import type { InstalledYuyuPlugin, PluginSettingValue } from './plugins'
 import type { ProjectIcon } from './project-icon'
@@ -103,6 +104,7 @@ export type SyncUnavailableReason = 'too_large' | 'read_failed' | 'invalid' | 'n
 
 /** An item that exists on this computer but was left out of an export. Never a deletion. */
 export interface SyncUnavailableItem {
+  omittedFiles?: number
   domain: Exclude<ConfigSyncDomain, 'settings'>
   itemId: string
   title?: string
@@ -119,6 +121,7 @@ export interface HostSyncCustomSkillFile {
 
 /** 从 agent-host 导出的单个自建纯文本 Skill 快照输入。 */
 export interface HostSyncCustomSkillInput {
+  omittedFiles?: number
   id: string
   name: string
   description: string
@@ -137,6 +140,16 @@ export interface HostSyncCustomSkillItem {
   agents: 'all' | HarnessId[]
   on: boolean
   files: Array<{ relativePath: string; content: string }>
+  /** Local precondition for a pull, never part of the portable skill. */
+  expectedSkillDigest?: string
+}
+
+/** Compare just the managed text, independent of directory enumeration and file timestamps. */
+export function customSkillFilesDigest(files: readonly HostSyncCustomSkillFile[]): string {
+  // Use the same relative paths as the portable skill export.
+  const entries = files.map(({ relativePath, content }) => [relativePath.trim(), content] as const)
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return sha256HexPrefix(JSON.stringify(entries), 64)
 }
 
 /** Plugin snapshot with native capability flags for sync policy checks. */
@@ -204,6 +217,8 @@ export interface HostSyncBotPersonaItem {
   forceInstantiate?: boolean
   /** Internal directive set when another host explicitly took over this single-host Bot. */
   relocatedTo?: BotRelocationInfo | null
+  /** Marketplace or local Bot template provenance metadata. */
+  fromTemplate?: BotFromTemplate
 }
 
 /** 经 provider 脱敏后的便携定时任务模板（远端模板恒为暂停态）。 */

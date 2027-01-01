@@ -140,6 +140,19 @@ test('cancelling an established viewer stops both streams and closes the lane ex
   assert.equal(closed.length, 1);
 });
 
+test('legacy open omits an unchosen quality before serialization and preserves explicit Auto', async () => {
+  const calls = [];
+  const client = new RemoteDesktopClient({
+    route: 'direct', features: [],
+    request: async (method, params) => { calls.push([method, params]); return {}; },
+  });
+  await client.openLegacy({ mode: 'control' });
+  await client.openLegacy({ mode: 'control', quality: 'auto' });
+  assert.deepEqual(calls.map(([method]) => method), ['remoteDesktop.open', 'remoteDesktop.open']);
+  assert.equal(Object.hasOwn(calls[0][1], 'quality'), false);
+  assert.equal(calls[1][1].quality, 'auto');
+});
+
 test('legacy input requires confirmed control of that viewer and stops on demotion or close', async () => {
   const calls = [];
   const client = new RemoteDesktopClient({

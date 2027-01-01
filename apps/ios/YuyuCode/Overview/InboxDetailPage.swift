@@ -21,6 +21,7 @@ struct InboxDetailPage: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var current: InboxDetailRoute
   @State private var loadingRoute: InboxDetailRoute?
+  @State private var pendingSource: (owner: PairingAccount, store: KnownHostStore, host: HostModel)?
   @State private var isPageVisible = false
   @State private var readTracker = InboxDetailReadTracker()
 
@@ -61,7 +62,7 @@ struct InboxDetailPage: View {
     Group {
       if let detail = resolvedDetail {
         senderPage(detail: detail).id(detail.draftKey)
-      } else if loadingRoute == current {
+      } else if loadingRoute == current || pendingDestination == current {
         ProgressView()
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
@@ -74,6 +75,7 @@ struct InboxDetailPage: View {
     .navigationBarTitleDisplayMode(.inline)
     .toolbar(.hidden, for: .tabBar)
     .onAppear {
+      rememberPendingSource()
       isPageVisible = true
       syncAutoRead()
     }
@@ -87,22 +89,62 @@ struct InboxDetailPage: View {
     .onChange(of: autoReadTrigger) { _, _ in
       syncAutoRead()
     }
+    .onChange(of: pendingDestination, initial: true) { _, destination in
+      resolvePending(destination)
+    }
     .task(id: missingLoadKey) {
-      guard let route = missingLoadKey, case .message(let hostId, _, _, _) = route,
-        let host = app.pairedBotHomeHost(hostId)
-      else { return }
+      guard let route = missingLoadKey, let host = missingHost else { return }
       loadingRoute = route
       defer { if loadingRoute == route { loadingRoute = nil } }
-      await app.agentInbox.refresh(hosts: [host])
+      guard await app.agentInbox.refreshForDetail(on: host) == .failed,
+        !Task.isCancelled, current == route, pendingDestination == route, pendingSource?.host === host
+      else { return }
+      resolvePending(nil)
+    }
+  }
+
+  private func rememberPendingSource() {
+    guard pendingSource == nil, case .pendingSummary(let id, _) = current,
+      let host = app.pairedBotHomeHost(id)
+    else { return }
+    pendingSource = (app.account.pairingAccount, app.knownHosts, host)
+  }
+
+  private func resolvePending(_ destination: InboxDetailRoute?) {
+    guard case .pendingSummary(let hostId, let notice) = current, destination != current,
+      isPageVisible, app.paths[.home]?.last == .inboxDetail(current), let source = pendingSource,
+      app.knownHosts === source.store, app.account.pairingAccount === source.owner, source.owner.isCurrent,
+      app.pairedBotHomeHost(hostId) === source.host,
+      NotificationsModel.shared.host(signedAs: notice.host) === source.host
+    else { return }
+    if let destination {
+      app.replaceTop(.inboxDetail(destination))
+    } else if let session = notice.sessionId {
+      app.openExternalSession(
+        hostId: hostId, sessionId: session, regular: app.usesSplitSelection, revealRequestId: notice.requestId)
+    }
+  }
+
+  private var pendingDestination: InboxDetailRoute? {
+    guard case .pendingSummary(let id, let notice) = current else { return nil }
+    guard isPageVisible, let source = pendingSource else { return current }
+    let destination = notice.inboxRoute(on: id, in: app.agentInbox.state)
+    return destination == current && source.host.isOffline ? nil : destination
+  }
+
+  private var missingHost: HostModel? {
+    switch current {
+    case .pendingSummary(let id, _):
+      isPageVisible && pendingDestination == current && app.pairedBotHomeHost(id) === pendingSource?.host
+        ? pendingSource?.host : nil
+    case .message(let id, _, _, _): app.pairedBotHomeHost(id)
+    case .sender: nil
     }
   }
 
   /// Cold-launch notifications can precede the first inbox list or the host reconnecting.
   private var missingLoadKey: InboxDetailRoute? {
-    guard case .message(let hostId, _, _, _) = current, resolvedThread == nil,
-      app.pairedBotHomeHost(hostId)?.state.isConnected == true
-    else { return nil }
-    return current
+    resolvedThread == nil && missingHost?.state.isConnected == true ? current : nil
   }
 
   // MARK: - Lifecycle
@@ -110,8 +152,10 @@ struct InboxDetailPage: View {
   private func selectRoute(_ route: InboxDetailRoute) {
     if current != route {
       readTracker.reset()
+      pendingSource = nil
     }
     current = route
+    rememberPendingSource()
     syncAutoRead()
   }
 
@@ -137,6 +181,8 @@ struct InboxDetailPage: View {
     let generation = host?.welcomeGeneration
     let sending = app.agentInbox.isSending(hostId: thread.hostId, itemId: item.id)
     let activeOption = draft.activeOption(for: item)
+    let primary = AgentInboxApprovalSubmission.resolve(
+      action: .primary, note: draft.reply, selectedOption: activeOption)
     let isSummary = item.autoArchiveSummary == true
     let replies =
       isSummary ? [item.replyText(for: item.done?.answer)].compactMap { $0 } : app.agentInbox.replies(for: thread)
@@ -285,7 +331,7 @@ struct InboxDetailPage: View {
             isHandOffOpen: item.kind == .handOff && item.status == .open && item.renderKind != .approval,
             showDoneCheck: item.kind == .handOff && item.status == .done && replies.isEmpty,
             showApprovalRow: item.renderKind == .approval && item.status == .open,
-            hasSelectedOption: activeOption != nil && item.renderKind != .approval,
+            sendsReply: primary.sendsReply,
             connected: host?.state.isConnected == true,
             busy: sending,
             draft: Binding(
@@ -302,10 +348,12 @@ struct InboxDetailPage: View {
                 host: host, generation: generation, thread: thread, draft: draft, answer: submission.answer, label: label)
             },
             onApprove: {
-              submitApproval(host: host, generation: generation, thread: thread, draft: draft, action: .primary)
+              submitApproval(host: host, generation: generation, thread: thread, draft: draft, submission: primary)
             },
             onDecline: {
-              submitApproval(host: host, generation: generation, thread: thread, draft: draft, action: .decline)
+              submitApproval(
+                host: host, generation: generation, thread: thread, draft: draft,
+                submission: .resolve(action: .decline, note: draft.reply))
             }
           )
           .id(route)
@@ -339,6 +387,7 @@ struct InboxDetailPage: View {
   // MARK: - More Menu
 
   private func perform(_ action: InboxItemAction, detail: InboxDetail, host: HostModel?) {
+    let through = Date.now
     let item = detail.thread.latest
     guard let host, isPageVisible, host.id == detail.thread.hostId,
       let shown = resolvedDetail, shown.pinnedRoute == detail.pinnedRoute,
@@ -351,7 +400,7 @@ struct InboxDetailPage: View {
       app.replaceTop(.inboxDetail(current))
     }
     Task { @MainActor in
-      guard await app.agentInbox.updateSingleItem(action, host: host, item: item),
+      guard await app.agentInbox.updateSingleItem(action, host: host, item: item, through: through),
         isPageVisible, current == detail.pinnedRoute, resolvedDetail?.draftKey == detail.draftKey,
         action.shouldDismiss(draft: app.agentInbox[draft: detail.draftKey], inSplitView: embedded || isSplitRoot),
         app.paths[.home]?.last == .inboxDetail(initialRoute)
@@ -367,8 +416,8 @@ struct InboxDetailPage: View {
     let sending = app.agentInbox.isSending(hostId: thread.hostId, itemId: item.id)
     let disabled = host?.state.isConnected != true || sending
     var items: [PopItem] = [
-      .row(String(localized: "Mark as unread"), icon: .mailOpen, disabled: sending || archiveState == .message) {
-        guard let host, !app.agentInbox.isSending(hostId: host.id, itemId: item.id),
+      .row(String(localized: "Mark as unread"), icon: .mailOpen, disabled: disabled || archiveState == .message) {
+        guard let host, host.state.isConnected, !app.agentInbox.isSending(hostId: host.id, itemId: item.id),
           resolvedDetail?.draftKey == detail.draftKey
         else { return }
         readTracker.didMarkUnread(sender: thread.scopedSender, latestItemId: item.id)
@@ -1003,9 +1052,9 @@ struct InboxDetailPage: View {
   }
 
   private func submitApproval(
-    host: HostModel?, generation: Int?, thread: InboxSenderThread, draft: InboxReplyDraft, action: AgentInboxApprovalAction
+    host: HostModel?, generation: Int?, thread: InboxSenderThread, draft: InboxReplyDraft,
+    submission: AgentInboxApprovalSubmission
   ) {
-    let submission = AgentInboxApprovalSubmission.resolve(action: action, note: draft.reply)
     let label: String? =
       switch submission.label {
       case .approved: String(localized: "Approved")
@@ -1078,7 +1127,7 @@ private struct InboxReplyFooter: View {
   let isHandOffOpen: Bool
   let showDoneCheck: Bool
   let showApprovalRow: Bool
-  let hasSelectedOption: Bool
+  let sendsReply: Bool
   let connected: Bool
   let busy: Bool
   @Binding var draft: InboxReplyDraft
@@ -1089,12 +1138,8 @@ private struct InboxReplyFooter: View {
 
   @FocusState private var isFocused: Bool
 
-  private var trimmed: String {
-    draft.reply.trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-
   private var canSend: Bool {
-    (!trimmed.isEmpty || hasSelectedOption) && connected && !busy
+    sendsReply && connected && !busy
   }
 
   var body: some View {
@@ -1142,8 +1187,7 @@ private struct InboxReplyFooter: View {
           Button(action: onApprove) {
             HStack(spacing: 5) {
               Image(icon: .check).font(Typography.icon(15, .semibold))
-              let submission = AgentInboxApprovalSubmission.resolve(action: .primary, note: draft.reply)
-              Text(submission.consumesNote ? "Send" : "Approve")
+              sendsReply ? Text("Send") : Text("Approve")
             }
             .font(Typography.scaled(16, .semibold, relativeTo: .callout))
             .foregroundStyle(Palette.primaryInk)

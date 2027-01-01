@@ -139,7 +139,10 @@ import com.anzhiyu.yuyucode.android.ui.workflow.paceName
 import com.anzhiyu.yuyucode.android.ui.workflow.startsText
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
+import com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels
+import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
+import com.anzhiyu.yuyucode.kit.model.BotTargetAccessEntry
 import com.anzhiyu.yuyucode.kit.model.ControlAskEntry
 import com.anzhiyu.yuyucode.kit.model.ControlSurface
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
@@ -241,6 +244,7 @@ internal fun RequestDock(
             host != null && sessionId != null && host.answers.answeredHere(sessionId, current)
         },
         waiting = requests.map { it.answerKey },
+        subject = current as? ThreadRequest.BotTargetAccess,
         keyboardUp = imeBottomPx > 0,
     )
     // The keyboard goes with the composer, and the answers come down with it.
@@ -427,7 +431,7 @@ internal fun RequestDock(
                         label = "requestDockBody",
                     ) { req ->
                         val hasSections = req is ThreadRequest.Permission || req is ThreadRequest.Decision
-                        val scrollKey = if (hasSections) req else (req as? ThreadRequest.BotTargetAccess)?.entry?.handoff
+                        val scrollKey = if (hasSections) req else (req as? ThreadRequest.BotTargetAccess)?.entry
                         val scroll = remember(req.answerKey, scrollKey) { ScrollState(0) }
                         Column(
                             modifier = Modifier.fillMaxWidth().then(
@@ -440,7 +444,7 @@ internal fun RequestDock(
                                     compact = false,
                                     onAnswer = { decision, payload ->
                                         // AnimatedContent can still hold the outgoing card.
-                                        if ("handoff" !in payload || req == current) onAnswer(req, decision, payload)
+                                        if (req !is ThreadRequest.BotTargetAccess || req == current) onAnswer(req, decision, payload)
                                     },
                                     onOpenSession = (req as? ThreadRequest.BotWorkRequest)?.entry
                                         ?.takeIf { it.workSessionId.isNotBlank() && botWorkPermission(it) != null }
@@ -525,7 +529,7 @@ internal fun RequestInteractiveContent(
 ) {
     val haptics = rememberYuyuHaptics()
     val pause = LocalAnswerPause.current?.pause
-    val folds = remember(request.answerKey) { RequestFolds() }
+    val folds = remember(request.answerKey, request as? ThreadRequest.BotTargetAccess) { RequestFolds() }
     val hapticOnAnswer: (String, Map<String, Any?>) -> Unit = answer@{ decision, payload ->
         // Also for what is not a tap, such as a screen reader's or a keyboard's click.
         if (pause?.active == true) return@answer
@@ -594,7 +598,7 @@ internal fun RequestInteractiveContent(
             hostState = hostState,
             host = host,
         )
-        is ThreadRequest.BotTargetAccess -> key(host?.id ?: hostState?.id, sessionId) {
+        is ThreadRequest.BotTargetAccess -> key(host?.id ?: hostState?.id, sessionId, request.entry) {
             BotTargetAccessRequestBody(request, compact, hapticOnAnswer)
         }
         is ThreadRequest.BotSshAccess -> BotSshAccessRequestBody(request, compact, hapticOnAnswer)
@@ -4194,6 +4198,10 @@ internal fun permissionKindLabelKey(kind: PermissionKind): String = when (kind) 
 }
 
 @Composable
+internal fun rememberTargetGrantLevel(entry: BotTargetAccessEntry) =
+    remember(entry) { mutableStateOf(entry.requestedLevel) }
+
+@Composable
 private fun BotTargetAccessRequestBody(
     request: ThreadRequest.BotTargetAccess,
     compact: Boolean,
@@ -4201,7 +4209,8 @@ private fun BotTargetAccessRequestBody(
 ) {
     val colors = Palette.colors
     val entry = request.entry
-    val summary = remember(entry) { buildBotTargetAccessCardSummary(entry) }
+    var selectedLevel by rememberTargetGrantLevel(entry)
+    val summary = remember(entry, selectedLevel) { buildBotTargetAccessCardSummary(entry, selectedLevel) }
     if (summary.isHandoff) {
         val review = remember(entry) { HandoffReview(entry) }
         val folds = LocalRequestFolds.current
@@ -4310,7 +4319,7 @@ private fun BotTargetAccessRequestBody(
                     )
                 }
             }
-            com.anzhiyu.yuyucode.android.ui.bots.BotGrantLevelPill(entry.requestedLevel)
+            com.anzhiyu.yuyucode.android.ui.bots.BotGrantLevelPill(selectedLevel)
         }
         val rawPath = entry.requestedProjectPath?.trim()?.takeIf { it.isNotEmpty() }
         if (rawPath != null) {
@@ -4330,12 +4339,27 @@ private fun BotTargetAccessRequestBody(
             }
         }
         if (entry.reason.isNotBlank()) RequestReasonQuote(entry.reason)
+        summary.projectNote?.let {
+            if (entry.requestedLevel != BotGrantLevel.READ) {
+                YuyuSegmentedControl(
+                    options = BotGrantLevel.upTo(entry.requestedLevel).map { level -> level to BotV2Labels.grantLevelLabel(level) },
+                    selected = selectedLevel,
+                    onSelect = { selectedLevel = it },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Text(
+                text = it, style = YuyuType.facts,
+                color = if (summary.preview?.level == BotGrantLevel.FULL) colors.dangerStrong else colors.ink,
+            )
+        }
         val paths = entry.requestedProjectPath?.let { listOf(it) }
         val mode = if (paths != null) BotHostProjectMode.SELECTED_PROJECTS else BotHostProjectMode.ALL_PROJECTS
         val payload = buildMap<String, Any?> {
             put("projectMode", mode)
             if (paths != null) put("projectPaths", paths)
-            put("level", entry.requestedLevel)
+            put("level", selectedLevel)
+            summary.preview?.let { put("grantPreview", it) }
         }
         val promotePayload = payload + ("registerProject" to true)
         if (LocalRequestFolds.current?.any == true) {

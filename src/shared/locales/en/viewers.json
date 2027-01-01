@@ -124,6 +124,7 @@
     "defaultName": "Sheet{{number}}",
     "opening": "Opening…",
     "typedTooLong": "{{cell}} has {{length}} characters and holds at most {{max}}. Shorten it to enter it, or press Esc to drop it.",
+    "tooManyCells": "This change would exceed the limit of {{max}} cells. The workbook was left as it was.",
     "pasteTooLong": "Nothing was pasted: {{cell}} would get {{length}} characters and holds at most {{max}}."
   },
   "diagram": {

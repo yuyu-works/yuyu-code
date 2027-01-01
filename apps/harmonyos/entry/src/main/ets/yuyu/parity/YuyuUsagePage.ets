@@ -123,6 +123,7 @@ export struct YuyuUsagePage {
   onOpenRecords: (hostId: string, action: 'logs' | 'clear') => void = () => {};
   @State private providers: ProviderBoard = new ProviderBoard();
   @Prop balanceBusy: boolean = false;
+  @Prop @Watch('update') failedBalances: string[] = [];
   onBalances: (rows: ProviderRow[]) => void = () => {};
   onProviderSettings: (row: ProviderRow) => void = () => {};
   onProviderSite: (row: ProviderRow) => void = () => {};
@@ -217,7 +218,7 @@ export struct YuyuUsagePage {
     this.quotaStamp = stamp;
     const hosts = input.hosts.filter(h => !this.hostId || h.id === this.hostId);
     this.providers = new ProviderBoard(hosts, this.store.hostProvidersByHost, this.store.agentProvidersByHost,
-      this.focus ? null : this.board.page, this.language);
+      this.focus ? null : this.board.page, this.language, this.failedBalances, i18n.System.is24HourClock());
     const count = this.providers.cards.length + this.providers.none.length;
     const known = this.board.accounts.length > 0 || ((this.board.quota === 'ready' || this.board.quota === 'empty') &&
       !this.input?.busy && !this.failedHosts().length && (count > 0 || this.providers.loaded));
@@ -399,6 +400,7 @@ export struct YuyuUsagePage {
   }
 
   private second(): string {
+    if (this.lastBalance && this.providers.page.title.kind === 'keys') return this.t('Key quota', '密钥可用额度');
     return this.lastBalance ? this.words().balance() : this.words().quota;
   }
 
@@ -1138,7 +1140,7 @@ export struct YuyuUsagePage {
           .fontColor(this.palette.dangerStrong).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       }
       if (this.board.page && this.board.stats === 'ready') {
-        UsageDashboard({ page: this.board.page!, metric: this.metric, agentId: this.agent || null,
+        UsageDashboard({ loading: this.usage()?.loading === true, page: this.board.page!, metric: this.metric, agentId: this.agent || null,
           agentNames: this.dashboardNames(), agentOrder: Array.from(this.board.names.keys()), palette: this.palette,
           language: this.language, textSizeIndex: this.textSizeIndex });
       } else {

@@ -38,6 +38,11 @@ class TaskStepNoteGuardTest {
         val rpcCall = Regex("\\b(reviewRound|answerStep|retryStep|extendCircuitBreaker)\\s*\\(")
         val markSent = Regex("^\\s*(?:\\.also\\s*\\{\\s*sent\\(\\)\\s*\\}|(?:[\\w.]+\\.)?stepDraftSent\\()")
 
+        // Document reviews discard receipts from a different host, connection or lock state.
+        val staleReviewReceipt = Regex(
+            """^\s*if\s*\(app\.lock\.locked\.value \|\| app\.hostById\(host\.id\) !== host \|\|\s*""" +
+                """host\.state\.value\.onlineEpoch != answerEpoch\) return@runCatching""",
+        )
         val matches = rpcCall.findAll(stripped).toList()
         assertTrue(
             matches.size >= 6,
@@ -54,7 +59,10 @@ class TaskStepNoteGuardTest {
                 continue
             }
             val afterCall = stripped.substring(closeParen + 1)
-            if (!markSent.containsMatchIn(afterCall)) {
+            val receipt = if (match.groupValues[1] == "reviewRound") {
+                afterCall.replaceFirst(staleReviewReceipt, "")
+            } else afterCall
+            if (!markSent.containsMatchIn(receipt)) {
                 unguarded += "TaskScreen.kt:$lineNum (${match.groupValues[1]})"
             }
         }

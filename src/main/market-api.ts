@@ -16,8 +16,10 @@ import {
   type MarketAvatarPackSample,
   type MarketAvatarPackSummary,
 } from '@shared/avatar-packs'
-import { CARD_LIMITS, readCardSummary, type MarketCardSummary } from '@shared/market-cards'
+import { BOT_TEMPLATE_LIMITS } from '@shared/bot-templates'
+import { CARD_LIMITS, readCardSummary } from '@shared/market-cards'
 import { BOT_AVATAR_PALETTES, type BotAvatarPalette } from '@shared/bots'
+import { ROLE_TEMPLATE_LIMITS } from '@shared/role-templates'
 import {
   DIRECTORY_CURSOR,
   HANDLE,
@@ -33,6 +35,8 @@ import {
   MARKET_PREVIEW_LIMITS,
   MARKET_THEME_PARTS,
   PIN_PATH,
+  isPublishableKind,
+  PUBLISHABLE_KINDS,
   PUBLISH_LIMITS,
   VERSION,
   type GithubAccess,
@@ -105,6 +109,7 @@ import {
 import { languageTag } from '@shared/listing-locale'
 import { locale, t } from './i18n'
 import { parseListedNative } from './market-native'
+import { parseBotTemplateSummary, parseRoleSummary } from './market-template-summary'
 import { readBody } from './read-body'
 import { type Sent, failureText } from './market-failure'
 
@@ -124,6 +129,8 @@ export const MAX_MARKET_FILE_BYTES = Math.max(
   THEME_PACKAGE_MAX_BYTES,
   AVATAR_PACK_MAX_BYTES,
   CARD_LIMITS.bytes,
+  BOT_TEMPLATE_LIMITS.bytes,
+  ROLE_TEMPLATE_LIMITS.bytes,
 )
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>
@@ -167,16 +174,17 @@ function unexpected(what: Answered): MarketApiError {
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const text = (value: unknown): string | null => (typeof value === 'string' ? value : null)
-const KINDS: readonly PublishKind[] = [
-  'skill',
-  'workflow',
-  'plugin',
-  'mcp-server',
-  'agent-plugin',
-  'theme',
-  'avatar-pack',
-  'card',
-]
+// Legacy listings remain readable even when publishing their kind is disabled.
+const KINDS: readonly PublishKind[] = [...PUBLISHABLE_KINDS, 'plugin', 'card']
+
+function disabledTemplate(kind: unknown): boolean {
+  return (kind === 'bot-template' || kind === 'role') && !isPublishableKind(kind)
+}
+
+function visibleListing(value: unknown): boolean {
+  return !disabledTemplate(record(value)?.kind)
+}
+
 const THEME_PARTS: ReadonlySet<string> = new Set(MARKET_THEME_PARTS)
 const MAX_PREVIEW_COLOR = 100
 const MAX_PREVIEW_GRADIENT = 512
@@ -525,9 +533,7 @@ export function parseMineListing(value: unknown): MineListing {
     ...parseMineListingText(fields),
     ...parseListingRefusal(fields.refusal),
     ...parseMinKettuVersion(fields.minKettuVersion),
-    ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
-    ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
-    ...(base.kind === 'card' ? parseCardSummary(fields.card) : {}),
+    ...parseKindSummary(base.kind, fields),
     versions: Array.isArray(fields.versions) ? fields.versions.map(parseVersion) : [],
     installs: {
       total: isCount(installs?.total) ? installs.total : 0,
@@ -777,9 +783,18 @@ function parseAvatarPackAsset(value: unknown): MarketAvatarPackAsset | null {
   return { url, sha256, type }
 }
 
-function parseCardSummary(value: unknown): { card?: MarketCardSummary } {
-  const card = readCardSummary(value)
-  return card ? { card } : {}
+function parseKindSummary(kind: PublishKind, fields: Fields) {
+  if (kind === 'theme') return parseThemeSummary(fields.theme)
+  if (kind === 'avatar-pack') return parseAvatarPackSummary(fields.avatarPack)
+  if (kind === 'card') {
+    const card = readCardSummary(fields.card)
+    return card ? { card } : {}
+  }
+  if (kind === 'bot-template') {
+    return parseBotTemplateSummary(fields.botTemplate, (url) => iconPath(url) !== null)
+  }
+  if (kind === 'role') return parseRoleSummary(fields.role)
+  return {}
 }
 
 function parseAvatarPackSummary(value: unknown): { avatarPack?: MarketAvatarPackSummary } {
@@ -867,9 +882,7 @@ function parseListing(value: unknown): MarketListing {
       ? fields.versions.filter((v): v is string => typeof v === 'string')
       : [version],
     icon: parseIcon(fields.icon),
-    ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
-    ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
-    ...(base.kind === 'card' ? parseCardSummary(fields.card) : {}),
+    ...parseKindSummary(base.kind, fields),
     ...parseAdds(fields.adds),
     ...(base.kind === 'agent-plugin' ? parseListedNative(fields.native) : {}),
     ...parseServer(fields.server),
@@ -893,6 +906,7 @@ function parseShared(value: unknown): MarketSharedListing {
   const handle = text(fields?.handle)
   const version = text(fields?.version)
   if (!fields || id === null || !LISTING_ID.test(id) || kind === null) return { state: 'gone' }
+  if (disabledTemplate(kind)) return { state: 'gone' }
   if (kindOf(kind) !== null) return { state: 'found', id }
   if (name === null || handle === null || !HANDLE.test(handle)) return { state: 'gone' }
   return {
@@ -1085,6 +1099,7 @@ export class MarketApi {
    * that the version is stored and held for review, which `held` names.
    */
   async publish(manifest: PublishManifest, files: readonly PublishFile[]): Promise<PublishResult> {
+    if (disabledTemplate(manifest.kind)) throw unexpected('request')
     const data = new FormData()
     data.append('manifest', JSON.stringify(manifest))
     for (const file of files) {
@@ -1109,6 +1124,7 @@ export class MarketApi {
 
   /** The same, of a repository folder the service reads by itself at the commit `source` names. */
   async publishGithub(manifest: PublishManifest, source: GithubSource): Promise<PublishResult> {
+    if (disabledTemplate(manifest.kind)) throw unexpected('request')
     const { status, body } = await this.answer(
       '/versions/github',
       { method: 'POST', json: { manifest, source } },
@@ -1153,6 +1169,7 @@ export class MarketApi {
   }
 
   async publishDraft(id: string, of: string, manifest: PublishManifest): Promise<PublishResult> {
+    if (disabledTemplate(manifest.kind)) throw unexpected('request')
     const { status, body } = await this.answer(
       `/listings/${listing(id)}/drafts/${draft(of)}/publish`,
       { method: 'POST', json: { manifest } },
@@ -1227,7 +1244,7 @@ export class MarketApi {
     const listingText = record(body.features)?.listingText
     return {
       publisher: body.publisher == null ? null : parsePublisher(body.publisher),
-      listings: body.listings.map(parseMineListing),
+      listings: body.listings.filter(visibleListing).map(parseMineListing),
       storage: {
         bytes: isCount(storage.bytes) ? storage.bytes : 0,
         limit: isCount(storage.limit) ? storage.limit : 0,
@@ -1245,6 +1262,7 @@ export class MarketApi {
     runtimeTier?: MarketRuntimeTier
     cursor?: string
   }): Promise<MarketDirectory> {
+    if (disabledTemplate(query.kind)) throw unexpected('directory')
     const params = new URLSearchParams()
     if (query.q) params.set('q', query.q)
     if (query.kind) params.set('kind', query.kind)
@@ -1256,10 +1274,12 @@ export class MarketApi {
     const search = params.toString()
     const body = await this.json(`/directory${search ? `?${search}` : ''}`, { method: 'GET' })
     if (!Array.isArray(body?.items)) throw unexpected('directory')
-    const total = isCount(body.total) ? body.total : undefined
+    const items = body.items.filter(visibleListing).map(parseListing)
+    // A mixed directory total includes hidden entries. Let the pager use its cursor instead.
+    const total = items.length === body.items.length && isCount(body.total) ? body.total : undefined
     const authors = readAuthors(body.authors)
     return {
-      items: body.items.map(parseListing),
+      items,
       next: text(body.next),
       ...(total !== undefined ? { total } : {}),
       ...(authors.length > 0 ? { authors } : {}),
@@ -1648,6 +1668,12 @@ function isPluginReport(value: unknown): boolean {
 export function marketCallOf(value: unknown): MarketCall | null {
   const call = record(value)
   if (!call || (call.uiLocale !== undefined && !isLocale(call.uiLocale))) return null
+  if (
+    (call.kind === 'publish' || call.kind === 'publish-github' || call.kind === 'publish-draft') &&
+    disabledTemplate(record(call.manifest)?.kind)
+  ) {
+    return null
+  }
   const id = (): boolean => isText(call.id, 64)
   const at = (): boolean => isText(call.version, 64)
   switch (call.kind) {

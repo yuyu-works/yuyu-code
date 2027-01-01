@@ -206,13 +206,13 @@ class RoutineCardListTest {
             assertEquals("Waiting for plan limits", routineOwedListLine(routine.copy(waiting = Routine.Wait.PLAN_LIMIT), zh = false))
             assertEquals("Waiting for last run", routineOwedListLine(routine.copy(waiting = Routine.Wait.OVERLAP), zh = false))
             assertEquals("Waiting for its Bot", routineOwedListLine(routine.copy(waiting = Routine.Wait.BOT_SLOTS), zh = false))
-            assertEquals("Waiting for its Bot", routineOwedListLine(routine.copy(waiting = Routine.Wait.BOT_DAILY), zh = false))
+            assertEquals("Waiting for the Bot’s daily limit to reset", routineOwedListLine(routine.copy(waiting = Routine.Wait.BOT_DAILY), zh = false))
 
             YuyuStrings.currentLocale = "zh-CN"
             assertEquals("等待套餐额度", routineOwedListLine(routine.copy(waiting = Routine.Wait.PLAN_LIMIT), zh = true))
             assertEquals("等待上次运行结束", routineOwedListLine(routine.copy(waiting = Routine.Wait.OVERLAP), zh = true))
             assertEquals("等待 Bot 名额", routineOwedListLine(routine.copy(waiting = Routine.Wait.BOT_SLOTS), zh = true))
-            assertEquals("等待 Bot 名额", routineOwedListLine(routine.copy(waiting = Routine.Wait.BOT_DAILY), zh = true))
+            assertEquals("等待 Bot 每日额度重置", routineOwedListLine(routine.copy(waiting = Routine.Wait.BOT_DAILY), zh = true))
         } finally {
             YuyuStrings.currentLocale = savedLocale
         }

@@ -86,6 +86,7 @@ import com.anzhiyu.yuyucode.android.ui.teams.WaitingDeviceMark
 import com.anzhiyu.yuyucode.android.ui.teams.devicesToApprove
 import com.anzhiyu.yuyucode.android.ui.teams.title
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
+import com.anzhiyu.yuyucode.kit.model.isAgentInboxDeferred
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxSenderKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
@@ -191,10 +192,11 @@ internal fun InboxSenderThread.opensBotChat(): Boolean =
     }
 
 /** Keep a waiting hand-off reachable when the same sender posts a later status report. */
-internal fun InboxSenderThread.waitingMessage(nowMs: Long): AgentInboxItem? {
+internal fun InboxSenderThread.waitingMessage(nowMs: Long, state: HostUiState? = null): AgentInboxItem? {
     if (isMuted) return null
     return allItems.firstOrNull {
-        it.kind == AgentInboxKind.HAND_OFF && it.status == AgentInboxStatus.OPEN && (it.laterAtMs ?: 0) <= nowMs
+        it.kind == AgentInboxKind.HAND_OFF && it.status == AgentInboxStatus.OPEN &&
+            !isAgentInboxDeferred(it, nowMs, state?.clockOffsetMs ?: 0L)
     }
 }
 
@@ -310,7 +312,8 @@ internal fun InboxView(
             val (host, state) = byId[thread.hostId] ?: return@flatMap emptyList()
             thread.allItems.map { message ->
                 OverviewReviewItem.InboxMessage(
-                    "inbox:${host.id}/${message.id}", message, host, state, (message.laterAtMs ?: 0) > now,
+                    "inbox:${host.id}/${message.id}", message, host, state,
+                    isAgentInboxDeferred(message, now, state.clockOffsetMs),
                 )
             }
         }
@@ -344,6 +347,17 @@ internal fun InboxView(
         }
     }
     val selected = (requests + allMessages).firstOrNull { it.key == selectedKey }
+    // A link can name a request that is over by now. Its session shows what became of it.
+    val readSessions by app.requests.answerSessions.collectAsState()
+    val ended = remember(initial, requested, selected, states, snapshot, readSessions) {
+        val host = hostId?.let(app::hostById)
+        initial && requested == null && selected == null && host != null && !sessionId.isNullOrBlank() &&
+            parentId?.startsWith("request:") == true &&
+            app.requests.hasEnded(host, sessionId, parentId.substringAfter(':'))
+    }
+    LaunchedEffect(ended) {
+        if (ended && hostId != null && sessionId != null) app.openExternalSession(hostId, sessionId)
+    }
     // Once an answer hides its request, return to the list without opening an unrelated
     // action. A stale external link stays on its missing-item page until dismissed.
     var opened by remember(selectedKey) { mutableStateOf<AnswerableItem?>(null) }
@@ -360,7 +374,8 @@ internal fun InboxView(
     val rows = remember(requests, allMessages, threads, now) {
         val messages = allMessages.associateBy { it.host.id to it.item.id }
         requests + threads.mapNotNull { thread ->
-            val front = thread.waitingMessage(now) ?: thread.allItems.firstOrNull { it.isOpenChoice } ?: thread.latest
+            val front = thread.waitingMessage(now, states[thread.hostId])
+                ?: thread.allItems.firstOrNull { it.isOpenChoice } ?: thread.latest
             messages[thread.hostId to front.id]
         }.sortedBy { it.deferred }
     }
@@ -373,7 +388,7 @@ internal fun InboxView(
         visibleThreads[it.host.id to it.item.effectiveSender]
     }
     val (needsYou, notices) = filtered.partition {
-        it !is OverviewReviewItem.InboxMessage || threadFor(it)?.waitingMessage(now) != null
+        it !is OverviewReviewItem.InboxMessage || threadFor(it)?.waitingMessage(now, it.hostState) != null
     }
     fun isUnread(row: OverviewReviewItem): Boolean = threadFor(row)?.allItems?.any { it.unread } == true
     val (unread, read) = notices.partition(::isUnread)

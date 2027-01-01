@@ -1,9 +1,12 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId } from '@shared/thread'
+import { NO_USAGE } from '@shared/usage'
+import * as perf from '../perf'
 import { inUsageWorker } from '../testing/usage-worker'
+import type { SourceMap, SourceStats } from './db'
 import { UsageManager } from './manager'
 import type { LogReader, UsageRow } from './model'
 import type { UsageReply, UsageRequest } from './protocol'
@@ -42,6 +45,49 @@ function makeRow(
     ...overrides,
   }
 }
+
+it('distinguishes an unavailable usage store from an empty one', async () => {
+  const home = tempDir()
+  const options = {
+    readers: [],
+    fromComputer: true,
+    platform: process.platform,
+    home,
+    env: async () => ({}),
+    isScratch: () => false,
+    log: () => {},
+    changed: () => {},
+    status: () => {},
+  }
+  const read = (manager: UsageManager) =>
+    manager.summary([0, 86_400_000], 0, 86_400_000, 'computer')
+  const missing = new UsageManager({ ...options, store: null })
+  try {
+    expect(await read(missing)).toMatchObject({ unavailable: true, days: [] })
+  } finally {
+    await missing.close()
+  }
+  const store = new UsageStore({
+    file: path.join(home, 'usage.db'),
+    createWorker: (file) => inUsageWorker(file, []),
+    log: () => {},
+    onChanged: () => {},
+    onProgress: () => {},
+    onStatus: () => {},
+  })
+  const manager = new UsageManager({ ...options, store })
+  try {
+    await store.ready
+    manager.storeStatus('unavailable')
+    expect(await read(manager)).toMatchObject({ unavailable: true, days: [] })
+    manager.storeStatus('ok')
+    const empty = await read(manager)
+    expect(empty.days).toEqual([])
+    expect(empty.unavailable).toBeUndefined()
+  } finally {
+    await manager.close()
+  }
+})
 
 describe('usage log scan error handling (#7697)', () => {
   it('returns found: null instead of found: true when reader.scan throws', async () => {
@@ -527,6 +573,54 @@ describe('usage log scan error handling (#7697)', () => {
   })
 })
 
+it('keeps worker replies independent of local timing and drops late results after a restart', async () => {
+  const timing = vi.spyOn(perf, 'recordHostDbTiming').mockImplementation(() => {
+    throw new Error('diagnostics unavailable')
+  })
+  let stop!: (error: Error | null) => void
+  const store = new UsageStore({
+    file: path.join(tempDir(), 'usage.db'),
+    createWorker: () => {
+      let send!: (reply: UsageReply) => void
+      return {
+        onMessage(listener) {
+          send = listener
+          queueMicrotask(() => send({ type: 'ready', status: 'ok' }))
+        },
+        onExit(listener) {
+          stop = listener
+        },
+        postMessage({ id, op }) {
+          queueMicrotask(() => {
+            if (op === 'write') send({ type: 'error', id, message: 'write failed' })
+            else send({ type: 'result', id, value: ['/private/project'] })
+          })
+        },
+        terminate: async () => {},
+      }
+    },
+    log: () => {},
+    onChanged: () => {},
+    onProgress: () => {},
+    onStatus: () => {},
+  })
+  try {
+    await store.ready
+    const interrupted = store.projects()
+    stop(new Error('worker exited'))
+    await expect(interrupted).rejects.toThrow()
+    await expect(store.write([])).rejects.toThrow('write failed')
+    await expect(store.projects()).resolves.toEqual(['/private/project'])
+    expect(timing.mock.calls).toEqual([
+      ['usage', 'write', expect.any(Number), 0, false],
+      ['usage', 'projects', expect.any(Number), 0, true],
+    ])
+  } finally {
+    timing.mockRestore()
+    await store.close()
+  }
+})
+
 describe('usage requests during a burst of log writes', () => {
   const row = makeRow({ key: 'codex', source: 'log', agentId: 'codex', input: 1 })
   const from = row.at
@@ -695,27 +789,29 @@ describe('queued usage scans', () => {
 describe('UsageManager scan queue (#8706)', () => {
   /** A manager over a store whose scans finish only when told to. */
   function harness() {
-    const scans: { agents: AgentId[]; finish(): Promise<void> }[] = []
+    const stats: SourceStats[] = []
+    const changes: Promise<number>[] = []
+    const scans: { agents: AgentId[]; finish(found?: boolean): Promise<void> }[] = []
     let cancelRunning = (): void => {}
     const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
     const store = {
       ready: Promise.resolve('ok'),
-      stats: async () => [],
+      stats: async () => stats.slice(),
+      totals: async (_from: number, _to: number, sources: SourceMap) =>
+        sources.codex === 'log' ? [{ ...NO_USAGE, agentId: 'codex', input: 71 }] : [],
       cancel: async () => cancelRunning(),
       scan: ({ agents }: { agents: AgentId[] }) =>
         new Promise<ScanOutcome>((resolve) => {
-          const end = (cancelled: boolean): void =>
+          const end = (cancelled: boolean, found = true): void =>
             resolve({
               cancelled,
-              results: cancelled
-                ? []
-                : agents.map((agentId) => ({ agentId, found: true, error: null })),
+              results: cancelled ? [] : agents.map((agentId) => ({ agentId, found, error: null })),
             })
           cancelRunning = () => end(true)
           scans.push({
             agents,
-            finish: () => {
-              end(false)
+            finish: (found) => {
+              end(false, found)
               return settle()
             },
           })
@@ -735,13 +831,46 @@ describe('UsageManager scan queue (#8706)', () => {
       env: async () => ({}),
       isScratch: () => false,
       log: () => {},
-      changed: () => {},
+      changed: () => {
+        changes.push(manager.total(0, 2).then((answer) => answer.total))
+      },
       status: () => {},
     })
     const started = (count: number) => expect.poll(() => scans.length).toBe(count)
-    return { manager, scans, settle, started }
+    return { manager, scans, settle, started, stats, changes }
   }
   const ALL = ['claude-code', 'codex', 'opencode']
+
+  it('notifies again when the first Codex import switches sources after a batch', async () => {
+    const { manager, scans, started, stats, changes, settle } = harness()
+    try {
+      const empty = manager.syncAgents(['codex'])
+      await started(1)
+      await scans[0]!.finish(false)
+      await empty
+      expect(changes).toEqual([])
+
+      const importing = manager.syncAgents(['codex'])
+      await started(2)
+      stats.push({ agentId: 'codex', source: 'log', rows: 1, first: 1, last: 1 })
+      manager.rowsChanged()
+      await settle()
+      expect(manager.sources('computer').codex).toBe('kettu')
+      expect(await Promise.all(changes)).toEqual([0])
+      await scans[1]!.finish()
+      await importing
+      expect(manager.sources('computer').codex).toBe('log')
+      expect(await Promise.all(changes)).toEqual([0, 71])
+
+      const unchanged = manager.syncAgents(['codex'])
+      await started(3)
+      await scans[2]!.finish()
+      await unchanged
+      expect(await Promise.all(changes)).toEqual([0, 71])
+    } finally {
+      manager.stop()
+    }
+  })
 
   it('follows a running partial scan with one full scan, however many ask', async () => {
     const { manager, scans, started } = harness()

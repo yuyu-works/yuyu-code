@@ -37,14 +37,17 @@ import org.robolectric.shadows.ShadowDialog
 )
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class FileEditorReloadTest {
-    // This manifest-free test only needs the Material dialog's accessibility pane title.
+    // Compose reads these window titles even when the test has no manifest.
     @Implements(Resources::class)
     class DialogResources {
         @RealObject lateinit var resources: Resources
 
         @Implementation
-        protected fun getString(id: Int): String =
-            if (id == androidx.compose.material3.R.string.m3c_dialog) "Dialog" else resources.getText(id).toString()
+        protected fun getString(id: Int): String = when (id) {
+            androidx.compose.material3.R.string.m3c_dialog -> "Dialog"
+            androidx.compose.ui.R.string.default_popup_window_title -> "Popup"
+            else -> resources.getText(id).toString()
+        }
     }
 
     @Test

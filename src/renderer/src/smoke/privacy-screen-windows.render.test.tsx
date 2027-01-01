@@ -24,7 +24,7 @@ it('omits privacy on Windows before and after a failed host request', async () =
   })
   Object.assign(window.kettu, { remoteDesktop: { request, onEvent: () => () => {} } })
 
-  const { result } = renderHook(() => useRemoteDesktopRows(true).map((row) => row.id))
+  const { result } = renderHook(() => useRemoteDesktopRows(true).rows.map((row) => row.id))
   expect(result.current).toContain('remote-desktop-lock')
   expect.soft(result.current).not.toContain('remote-desktop-privacy')
   await act(async () => {})

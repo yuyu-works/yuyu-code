@@ -246,7 +246,7 @@ function UsageSummaryTile({
         ))}
       </span>
     )
-  } else if (!tile) {
+  } else if (!tile || tile.unavailable) {
     num = <span>—</span>
     foot = null
     viz = <Bars values={NO_TILE_DAYS} reading={reading} />

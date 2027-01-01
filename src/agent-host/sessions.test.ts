@@ -42,6 +42,7 @@ import {
   type AgentId,
   type ConfigOption,
   type PatchBatch,
+  type SessionProviderView,
   type SessionUsage,
   type StopReason,
   type ThreadEntry,
@@ -8056,8 +8057,11 @@ describe('next-message suggestion clearing on send (#2903)', () => {
         runtime: () => runtime,
         ensureReady: async () => runtime,
       }
+      const load = vi.fn(async (id: string) => db.load(id))
       const threads: Partial<ThreadStore> = {
-        load: async (id) => db.load(id),
+        load,
+        head: async (id) => db.head(id),
+        byKind: async (id, kind) => db.byKind(id, kind),
         latestTurnReply: async (id) => db.latestTurnReply(id),
         write: async (id, change) => {
           db.write(id, change)
@@ -8104,8 +8108,28 @@ describe('next-message suggestion clearing on send (#2903)', () => {
         expect((await sessions.snapshot(created.id))?.session.status).toBe('ready'),
       )
       expect(await sessions.lastReply(created.id)).toBe('Turn 3 final reply')
+      expect((await sessions.toolInspectSession(created.id)).lastUserText).toBe('Third question')
       await release(created.id)
       expect(await sessions.lastReply(created.id)).toBe('Turn 3 final reply')
+
+      // A later channel message must not replace the owner's words on a paired computer.
+      db.write(created.id, {
+        head: { agentId: 'claude-code', acpSessionId: 'acp-last-reply' },
+        entries: [
+          {
+            pos: 100,
+            entry: {
+              id: 'channel-message',
+              kind: 'user',
+              channel: { channelKey: 'plugin:test:chat', title: 'Chat' },
+              content: [{ type: 'text', text: 'Message from a group' }],
+            },
+          },
+        ],
+      })
+      load.mockClear()
+      expect((await sessions.toolInspectSession(created.id)).lastUserText).toBe('Third question')
+      expect(load).not.toHaveBeenCalled()
 
       // Stored thread with no user entry falls back to its latest non-blank agent reply.
       db.write(created.id, {
@@ -12127,6 +12151,1033 @@ it('keeps one actionable approval per live Codex subagent request across replays
   } finally {
     connection.close()
   }
+})
+
+describe('Codex subagent requests on reopen', () => {
+  const method = 'item/commandExecution/requestApproval'
+  const ask = (threadId: string, itemId = 'one') => ({
+    threadId,
+    turnId: threadId,
+    itemId,
+    command: 'echo test',
+  })
+
+  async function fixture(
+    options: {
+      threads?: Partial<ThreadStore>
+      provider?: SessionProviderView
+      timings?: Partial<SessionTimings>
+    } = {},
+  ) {
+    const server = new FakeAppServer()
+    const replies: number[] = []
+    const connection = new CodexConnection(server.transport, {
+      log,
+      traffic: (direction, message) => {
+        const rpc = message as { id?: number; result?: unknown }
+        if (direction === 'out' && typeof rpc.id === 'number' && 'result' in rpc)
+          replies.push(rpc.id)
+      },
+      ignored: log,
+      account: log,
+    })
+    cleanups.push(() => connection.close())
+    const init = await connection.initialize('1.0.0')
+    const notices: string[] = []
+    const { sessions } = manager(
+      {},
+      {
+        dataDir: await mkdtemp(path.join(dir, 'codex-')),
+        threads: options.threads,
+        timings: { unloadSubagentMs: 1, ...options.timings },
+        agents: {
+          name: () => 'Codex',
+          signedIn: log,
+          status: () => ({ capabilities: init.capabilities, limits: [] }),
+          runtime: () => ({ init, connection }),
+          ensureReady: async () => ({ init, connection }),
+        },
+        events: {
+          attention: (_id, kind, _title, _body, request) => {
+            if (kind === 'permission' && request) notices.push(request.id)
+          },
+        },
+      },
+    )
+    await sessions.load()
+    const { id } = await sessions.create({
+      agentId: 'codex',
+      projectPath: dir,
+      provider: options.provider,
+      options: { mode: 'agent-full-access' },
+    })
+    const root = (await sessions.open(id)).session.acpSessionId!
+    function announce(threadId: string, parentThreadId = root) {
+      server.notify('thread/started', {
+        thread: { ...threadResponse(threadId).thread, parentThreadId },
+      })
+      server.notify('turn/started', { threadId, turn: codexTurn(threadId) })
+    }
+    const child = () =>
+      sessions
+        .list()
+        .find((s) => s.parentId === id && s.origin === 'subagent' && s.status !== 'ready')
+    const unknown = async () => {
+      expect(await server.request(method, ask('unknown')).answer).toEqual({ decision: 'decline' })
+    }
+    const host = sessions as unknown as {
+      live: Map<string, import('./sessions/live').Live>
+      replays: import('./sessions/replays').Replays
+      attach(live: import('./sessions/live').Live, next: AgentConnection): void
+    }
+    const served = (connection as unknown as { rpc: { served: Map<number, unknown> } }).rpc.served
+    return {
+      sessions,
+      id,
+      root,
+      server,
+      connection,
+      notices,
+      announce,
+      child,
+      unknown,
+      host,
+      served,
+      replies,
+    }
+  }
+
+  async function holdHistory(
+    { host, id, server, root, connection }: Awaited<ReturnType<typeof fixture>>,
+    historyChild = 'earlier',
+    prior = false,
+    pauseRoot = false,
+  ) {
+    const reading = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const stop = new AbortController()
+    server.on('thread/items/list', async ({ threadId }) => {
+      if ((threadId === root) === pauseRoot) {
+        reading.resolve()
+        await resume.promise
+      }
+      if (threadId === root)
+        return {
+          data: [
+            {
+              turnId: 'old',
+              item: {
+                type: 'collabAgentToolCall',
+                id: 'spawn',
+                tool: 'spawnAgent',
+                status: 'completed',
+                senderThreadId: root,
+                receiverThreadIds: [historyChild],
+                prompt: 'Read',
+                agentsStates: {},
+              },
+            },
+          ],
+          nextCursor: null,
+        }
+      return {
+        data: prior
+          ? [{ turnId: 'old', item: { type: 'agentMessage', id: 'prior', text: 'Previous' } }]
+          : [],
+        nextCursor: null,
+      }
+    })
+    const replay = host.replays.load(host.live.get(id)!, connection, [], true, (signal) =>
+      connection.loadSession(root, dir, { signal: AbortSignal.any([signal, stop.signal]) }),
+    )
+    await reading.promise
+    return { replay, resume, stop }
+  }
+
+  const stored: StoredThread = {
+    head: { agentId: 'codex', acpSessionId: 'worker' },
+    session: EMPTY_SESSION,
+    entries: [
+      { pos: 7, entry: { kind: 'user', id: 'u:old', content: [{ type: 'text', text: 'Saved' }] } },
+    ],
+    setAside: [],
+  }
+
+  async function startWorker({
+    sessions,
+    id,
+    server,
+    announce,
+    child,
+  }: Awaited<ReturnType<typeof fixture>>) {
+    await sessions.prompt(id, [{ type: 'text', text: 'go' }])
+    await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+    announce('worker')
+    await vi.waitFor(() => expect(child()?.status).toBe('running'))
+    return child()!.id
+  }
+
+  async function unloaded() {
+    const read = Promise.withResolvers<StoredThread | null>()
+    const load = vi.fn(() => read.promise)
+    const write = vi.fn<(id: string, change: ThreadWrite) => Promise<void>>(async () => {})
+    const f = await fixture({ threads: { load, write, putOrigin: async () => {} } })
+    const { connection, sessions, server } = f
+    const unregister = vi.spyOn(connection, 'unregister')
+    const sid = await startWorker(f)
+    server.notify('turn/completed', {
+      threadId: 'worker',
+      turn: codexTurn('worker', 'completed'),
+    })
+    await vi.waitFor(() =>
+      expect(unregister).toHaveBeenCalledWith('worker', expect.anything(), { unload: true }),
+    )
+    sessions.watch(sid, 'viewer')
+    const order = () => f.host.live.get(sid)?.thread.order
+    write.mockClear()
+    return { ...f, sid, read, load, write, order }
+  }
+
+  function finish(server: FakeAppServer) {
+    server.notify('item/completed', {
+      threadId: 'worker',
+      turnId: 'worker',
+      item: { type: 'agentMessage', id: 'latest', text: 'Latest', phase: 'final_answer' },
+    })
+    server.notify('turn/completed', { threadId: 'worker', turn: codexTurn('worker', 'completed') })
+  }
+
+  it.each(['idle model switch', 'queued model switch', 'queued official to provider'])(
+    'keeps the background child asking across a provider change: %s',
+    async (scenario) => {
+      const queued = scenario !== 'idle model switch'
+      const fromOfficial = scenario === 'queued official to provider'
+      const provider = { providerId: 'magpie', protocol: 'responses' as const, model: 'a' }
+      const f = await fixture({ provider: fromOfficial ? undefined : provider })
+      const { sessions, id, root, server, notices, served, replies } = f
+      server.on('thread/inject_items', () => ({}))
+      const sid = await startWorker(f)
+      const change = () => sessions.setProvider(id, { ...provider, model: 'b' }, fromOfficial)
+      if (queued) expect((await change()).pending).toBe(true)
+      server.notify('turn/started', { threadId: root, turn: codexTurn('turn-1') })
+      server.notify('turn/completed', { threadId: root, turn: codexTurn('turn-1', 'completed') })
+      if (!queued) {
+        await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+        expect((await change()).pending).toBe(false)
+      }
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('closed'))
+      expect(server.sent('thread/unsubscribe')).toContainEqual({ threadId: root })
+      expect(sessions.summary(sid).status).toBe('running')
+
+      const check = async (item: string, optionId: 'allow_once' | 'decline') => {
+        const before = notices.length
+        const req = server.request(method, ask('worker', item))
+        await f.unknown()
+        expect(served.has(req.id)).toBe(true)
+        await vi.waitFor(() => expect(notices).toHaveLength(before + 1))
+        expect((await sessions.requests(sid)).entries).toMatchObject([
+          { permission: { requestId: notices[before] } },
+        ])
+        expect(sessions.summary(id).permissionCount).toBe(0)
+        await sessions.respond(sid, notices[before]!, { optionId })
+        expect(await req.answer).toEqual({
+          decision: optionId === 'allow_once' ? 'accept' : 'decline',
+        })
+        expect(replies.filter((id) => id === req.id)).toHaveLength(1)
+      }
+      await check('detached', 'allow_once')
+      await sessions.prompt(id, [{ type: 'text', text: 'continue' }])
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+      const current = server.sent('turn/start')[1]!.threadId
+      expect(current === root).toBe(!fromOfficial)
+      await check('reattached', 'decline')
+      expect(notices).toHaveLength(2)
+      expect(served.size).toBe(0)
+    },
+  )
+
+  it.each(['close', 'archive', 'delete', 'idle release'])(
+    'shows one grandchild approval during a model switch and declines after %s',
+    async (action) => {
+      const provider = { providerId: 'magpie', protocol: 'responses' as const, model: 'a' }
+      const read = Promise.withResolvers<StoredThread | null>()
+      const f = await fixture({
+        provider,
+        threads: {
+          load: () => read.promise,
+          write: async () => {},
+          putOrigin: async () => {},
+          remove: async () => {},
+        },
+        timings: action === 'idle release' ? { releaseHiddenMs: 1, releaseShownMs: 1 } : {},
+      })
+      const { sessions, id, root, server, announce, notices, replies, served, host, connection } = f
+      const sid = await startWorker(f)
+      announce('nested', 'worker')
+      const nested = () => sessions.list().find((s) => s.parentId === sid)
+      await vi.waitFor(() => expect(nested()?.status).toBe('running'))
+      const childId = nested()!.id
+      const finishNested = () =>
+        server.notify('turn/completed', {
+          threadId: 'nested',
+          turn: codexTurn('nested', 'completed'),
+        })
+      finishNested()
+      await vi.waitFor(() => expect(host.live.has(childId)).toBe(false))
+      expect((await sessions.setProvider(id, { ...provider, model: 'b' })).pending).toBe(true)
+      server.notify('turn/started', { threadId: root, turn: codexTurn('turn-1') })
+      server.notify('turn/completed', { threadId: root, turn: codexTurn('turn-1', 'completed') })
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('closed'))
+      expect(sessions.summary(sid).status).toBe('running')
+
+      announce('nested', 'worker')
+      const req = server.request(method, ask('nested'))
+      await f.unknown()
+      const waiting = served.has(req.id)
+      read.resolve(null)
+      expect(waiting).toBe(true)
+      await vi.waitFor(() => expect(notices).toHaveLength(1))
+      expect((await sessions.requests(childId)).entries).toMatchObject([
+        { permission: { requestId: notices[0] } },
+      ])
+      await sessions.respond(childId, notices[0]!, { optionId: 'allow_once' })
+      expect(await req.answer).toEqual({ decision: 'accept' })
+      expect(replies.filter((id) => id === req.id)).toHaveLength(1)
+
+      if (action === 'idle release') {
+        await sessions.prompt(id, [{ type: 'text', text: 'continue' }])
+        await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+        sessions.watch(sid, 'viewer')
+        finishNested()
+        finish(server)
+        server.notify('turn/started', { threadId: root, turn: codexTurn('turn-2') })
+        server.notify('turn/completed', { threadId: root, turn: codexTurn('turn-2', 'completed') })
+        await vi.waitFor(() => expect(host.live.has(id)).toBe(false))
+      } else if (action === 'archive') await sessions.archive(id)
+      else if (action === 'delete') await sessions.delete(id)
+      else await sessions.close(id)
+      expect(host.live.has(sid)).toBe(false)
+      expect(host.live.has(childId)).toBe(false)
+      const late = server.request(method, ask('nested', 'later'))
+      await f.unknown()
+      expect(served.size).toBe(0)
+      expect(await late.answer).toEqual({ decision: 'decline' })
+      expect(replies.filter((id) => id === late.id)).toHaveLength(1)
+      expect(connection['waiting'].size).toBe(0)
+      expect(connection['pending'].has('nested')).toBe(false)
+      expect(notices).toHaveLength(1)
+    },
+  )
+
+  it.each(['delete', 'archive', 'idle release'])(
+    'declines late child requests after parent teardown: %s',
+    async (action) => {
+      const f = await fixture({
+        timings: action === 'idle release' ? { releaseHiddenMs: 1, releaseShownMs: 1 } : {},
+      })
+      const { sessions, id, root, server, host, notices, served, replies } = f
+      const sid = await startWorker(f)
+      if (action === 'idle release') {
+        sessions.watch(sid, 'viewer')
+        finish(server)
+        server.notify('turn/started', { threadId: root, turn: codexTurn('turn-1') })
+        server.notify('turn/completed', { threadId: root, turn: codexTurn('turn-1', 'completed') })
+        await vi.waitFor(() => expect(host.live.has(id)).toBe(false))
+      } else if (action === 'archive') await sessions.archive(id)
+      else await sessions.delete(id)
+      expect(host.live.has(sid)).toBe(false)
+      const req = server.request(method, ask('worker'))
+      expect(await req.answer).toEqual({ decision: 'decline' })
+      expect(replies.filter((id) => id === req.id)).toHaveLength(1)
+      expect(served.size).toBe(0)
+      expect(notices).toEqual([])
+    },
+  )
+
+  it('asks the native child separately after a Full access upgrade', async () => {
+    const { sessions, id, root, server, notices, announce, child } = await fixture()
+    await sessions.setConfigOption(id, 'mode', 'read-only')
+    announce('worker')
+    await vi.waitFor(() => expect(child()?.status).toBe('running'))
+    await sessions.setConfigOption(id, 'mode', 'agent-full-access')
+    expect(await server.request(method, ask(root)).answer).toEqual({ decision: 'accept' })
+    const request = server.request(method, ask('worker'))
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    expect(sessions.summary(id).permissionCount).toBe(0)
+    expect(child()?.permissionCount).toBe(1)
+    await sessions.respond(child()!.id, notices[0]!, { optionId: 'decline' })
+    expect(await request.answer).toEqual({ decision: 'decline' })
+  })
+
+  it.each([
+    'deliver',
+    'repeat',
+    'reassigned',
+    'withdraw',
+    'close',
+    'thread closed',
+    'exit',
+    'abort',
+  ])('orders the first request behind a queued announcement: %s', async (action) => {
+    const f = await fixture()
+    const { sessions, id, server, notices, announce, child, unknown, served, connection } = f
+    const { replay, resume, stop } = await holdHistory(f)
+    expect(await server.request(method, ask('worker', 'before')).answer).toEqual({
+      decision: 'decline',
+    })
+    announce('worker')
+    const req = server.request(method, ask('worker'))
+    server.sendRequest(req.id, method, ask('worker'))
+    if (action === 'repeat') announce('worker')
+    if (action === 'reassigned') announce('worker', 'other-parent')
+    if (action === 'thread closed') server.notify('thread/closed', { threadId: 'worker' })
+    if (action === 'withdraw')
+      server.notify('serverRequest/resolved', { threadId: 'worker', requestId: req.id })
+    await unknown()
+    expect(notices).toEqual([])
+    const closing = action === 'close' ? sessions.close(id) : undefined
+    if (action === 'abort') stop.abort()
+    if (action === 'exit') connection.close()
+    const failed = ['abort', 'exit', 'close'].includes(action)
+    const done = failed ? expect(replay).rejects.toThrow() : replay
+    try {
+      if (['withdraw', 'thread closed', 'exit', 'close'].includes(action))
+        await vi.waitFor(() => expect(served.has(req.id)).toBe(false), { timeout: 1000 })
+      if (action === 'thread closed' || action === 'close')
+        expect(await req.answer).toEqual({ decision: 'decline' })
+    } finally {
+      resume.resolve()
+      await done
+      await closing
+      await nextTurn()
+    }
+    if (action === 'deliver' || action === 'repeat') {
+      await vi.waitFor(() => expect(notices).toHaveLength(1))
+      expect(child()?.status).toBe('awaiting_permission')
+      expect((await sessions.requests(child()!.id)).entries).toMatchObject([
+        { permission: { requestId: notices[0] } },
+      ])
+      await sessions.respond(child()!.id, notices[0]!, { optionId: 'decline' })
+      expect(await req.answer).toEqual({ decision: 'decline' })
+      expect(child()?.status).toBe('running')
+    } else {
+      if (action === 'withdraw') await vi.waitFor(() => expect(child()?.status).toBe('running'))
+      else if (action !== 'exit') expect(await req.answer).toEqual({ decision: 'decline' })
+      expect(notices).toEqual([])
+    }
+    expect(f.replies.filter((id) => id === req.id)).toHaveLength(
+      action === 'withdraw' || action === 'exit' ? 0 : 1,
+    )
+  })
+
+  it('declines before history returns when the announcing parent closes', async () => {
+    const f = await fixture()
+    const { server, announce, served, notices } = f
+    const { replay, resume } = await holdHistory(f)
+    announce('middle')
+    announce('worker', 'middle')
+    const req = server.request(method, ask('worker'))
+    await f.unknown()
+    expect(served.has(req.id)).toBe(true)
+    server.notify('thread/closed', { threadId: 'middle' })
+    try {
+      await vi.waitFor(() => expect(served.has(req.id)).toBe(false), { timeout: 1000 })
+      expect(await req.answer).toEqual({ decision: 'decline' })
+    } finally {
+      resume.resolve()
+      await replay
+      await nextTurn()
+    }
+    expect(notices).toEqual([])
+  })
+
+  it.each(
+    ['earlier', 'worker'].flatMap((history) =>
+      ['root', 'child', 'after', 'turn only'].map((when) => ({ history, when })),
+    ),
+  )('restores an unloaded child (history: $history, request: $when)', async ({ history, when }) => {
+    const f = await unloaded()
+    const { sessions, announce, server, load, read, notices, sid, order, served, replies } = f
+    const { replay, resume } = await holdHistory(f, history, false, when === 'root')
+    if (when === 'after') {
+      resume.resolve()
+      await replay
+      await nextTurn()
+    }
+    if (when === 'turn only')
+      server.notify('turn/started', { threadId: 'worker', turn: codexTurn('worker') })
+    else announce('worker')
+    if (when === 'after') await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+    const first = server.request(method, ask('worker'))
+    await f.unknown()
+    expect(notices).toEqual([])
+    if (when !== 'after') {
+      resume.resolve()
+      await replay
+      await nextTurn()
+    }
+    read.resolve(stored)
+    await vi.waitFor(() => expect(notices).toHaveLength(1), { timeout: 1000 })
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(order()).toEqual(['u:old', 't:one'])
+    const second = server.request(method, ask('worker', 'two'))
+    await vi.waitFor(() => expect(sessions.summary(sid).permissionCount).toBe(2))
+    expect(order()).toEqual(['u:old', 't:one', 't:two'])
+    const positions = f.host.live.get(sid)!.positions
+    expect([positions.get('t:one'), positions.get('t:two')]).toEqual([8, 9])
+    expect((await sessions.requests(sid)).entries.map((e) => e.id)).toEqual(['t:one', 't:two'])
+    expect(notices).toHaveLength(2)
+    await sessions.respond(sid, notices[0]!, { optionId: 'decline' })
+    await sessions.respond(sid, notices[1]!, { optionId: 'allow_once' })
+    expect(await first.answer).toEqual({ decision: 'decline' })
+    expect(await second.answer).toEqual({ decision: 'accept' })
+    expect(replies.filter((id) => id === first.id || id === second.id)).toEqual([
+      first.id,
+      second.id,
+    ])
+    expect(served.size).toBe(0)
+  })
+
+  it.each([false, true])(
+    'keeps the final reply and end before child close (request: %s)',
+    async (withRequest) => {
+      const f = await unloaded()
+      const { announce, server, order, notices } = f
+      const { replay, resume } = await holdHistory(f, 'worker', true)
+      announce('worker')
+      const req = withRequest ? server.request(method, ask('worker')) : undefined
+      finish(server)
+      server.notify('thread/closed', { threadId: 'worker' })
+      await f.unknown()
+      resume.resolve()
+      await replay
+      await vi.waitFor(() => expect(order()).toEqual(['m:prior', 'm:latest', 'e:1']))
+      if (req) expect(await req.answer).toEqual({ decision: 'decline' })
+      expect(notices).toEqual([])
+    },
+  )
+
+  it.each(['during', 'after', 'reverse'])(
+    'orders stored requests around an intervening tool: %s',
+    async (when) => {
+      const { sessions, server, notices, announce, unknown, sid, read, load, order } =
+        await unloaded()
+      expect(await server.request(method, ask('worker', 'early')).answer).toEqual({
+        decision: 'decline',
+      })
+      expect(load).not.toHaveBeenCalled()
+      announce('worker')
+      await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+      const [one, two] = when === 'reverse' ? (['two', 'one'] as const) : (['one', 'two'] as const)
+      const req = server.request(method, ask('worker', one))
+      server.sendRequest(req.id, method, ask('worker', one))
+      server.notify('item/started', {
+        threadId: 'worker',
+        turnId: 'worker',
+        item: {
+          type: 'commandExecution',
+          id: two,
+          command: 'echo test',
+          cwd: dir,
+          status: 'inProgress',
+          commandActions: [{ type: 'unknown', command: 'echo test' }],
+          aggregatedOutput: null,
+          exitCode: null,
+        },
+      })
+      const second = () => server.request(method, ask('worker', two))
+      let later = when === 'after' ? undefined : second()
+      await unknown()
+      expect(notices).toEqual([])
+      read.resolve(stored)
+      if (!later) {
+        await vi.waitFor(() => expect(notices).toHaveLength(1))
+        later = second()
+      }
+      await vi.waitFor(() => expect(sessions.summary(sid).permissionCount).toBe(2))
+      const ids = ['t:' + one, 't:' + two]
+      expect((await sessions.requests(sid)).entries.map((e) => e.id)).toEqual(ids)
+      expect(order()).toEqual(['u:old', ...ids])
+      expect(notices).toHaveLength(2)
+      expect((await sessions.requests(sid)).entries).toMatchObject(
+        notices.map((requestId) => ({ permission: { requestId } })),
+      )
+      await sessions.respond(sid, notices[0]!, { optionId: 'decline' })
+      await sessions.respond(sid, notices[1]!, { optionId: 'allow_once' })
+      expect(await req.answer).toEqual({ decision: 'decline' })
+      expect(await later.answer).toEqual({ decision: 'accept' })
+    },
+  )
+
+  function replaySizes({ sessions, host, connection }: Awaited<ReturnType<typeof fixture>>) {
+    return {
+      live: host.live.size,
+      records: sessions['records'].size,
+      decisions: sessions['decisionWaits'].size,
+      preparing: sessions['preparingSubagents'].size,
+      effects: sessions['pendingSubagentEffects'].size,
+      targets: connection['targets'].size,
+      threads: connection['threads'].size,
+      parents: connection['parents'].size,
+      queuedParents: connection['queuedParents'].size,
+      approvals: connection['openApprovals'].size,
+      unregistered: connection['unregistered'].size,
+      pending: connection['pending'].size,
+      waiting: connection['waiting'].size,
+    }
+  }
+
+  function blockingDecision(sessions: SessionManager, sid: string) {
+    return sessions.decisionCreated(sid, {
+      title: 'Pick a version',
+      context: 'Compare the drafts',
+      options: ['A', 'B'].map((label) => ({
+        id: label,
+        label,
+        summary: label,
+        then: `Use ${label}`,
+        preview: { kind: 'artifact', artifactId: label, artifactVersion: 1 },
+      })),
+      compare: 'side',
+      blocking: true,
+      fallbackMarkdown: 'A or B?',
+      fallbackImages: [],
+      blobs: [],
+    })!
+  }
+
+  it('unloads temporary children and settles a live child decision on replay', async () => {
+    const f = await unloaded()
+    const { sessions, host, id, sid, root, server, connection, announce, read, order } = f
+    server.history.set(root, [
+      { turnId: 'old', item: { type: 'agentMessage', id: 'prior', text: 'Previous', phase: null } },
+    ])
+    const replay = () =>
+      host.replays.load(host.live.get(id)!, connection, [], true, (signal) =>
+        connection.loadSession(root, dir, { signal }),
+      )
+    const unregister = vi.mocked(connection.unregister)
+    const before = replaySizes(f)
+    for (let i = 0; i < 6; i++) {
+      unregister.mockClear()
+      await replay()
+      expect(unregister).toHaveBeenCalledWith('worker', expect.anything(), { unload: true })
+      expect(host.live.has(sid)).toBe(false)
+      expect(replaySizes(f)).toEqual(before)
+    }
+
+    announce('worker')
+    read.resolve(stored)
+    await vi.waitFor(() => expect(order()).toContain('u:old'))
+    const card = blockingDecision(sessions, sid)
+    expect(sessions['decisionWaits'].size).toBe(1)
+    await replay()
+    expect(host.live.has(sid)).toBe(false)
+    expect(sessions['decisionWaits'].size).toBe(0)
+    await expect(card.answer).resolves.toEqual({ kind: 'ended' })
+  })
+
+  it.each(['live worker', 'resume', 'close during resume', 'temporary worker'])(
+    'settles child approvals and blocking decisions once on replay (%s)',
+    async (scenario) => {
+      const temporary = scenario === 'temporary worker' ? await unloaded() : null
+      const f = temporary ?? (await fixture())
+      const { sessions, host, id, root, server, connection, notices, replies, served } = f
+      const sid = temporary?.sid ?? (await startWorker(f))
+      temporary?.read.resolve(null)
+      const reopen = scenario === 'resume' || scenario === 'close during resume'
+      const replay = () =>
+        host.replays.load(host.live.get(id)!, connection, [], true, (signal) =>
+          connection.loadSession(root, dir, { signal }),
+        )
+      const waits = sessions['decisionWaits']
+      const expectedReplies: number[] = []
+      let baseline: ReturnType<typeof replaySizes> | undefined
+      for (let i = 0; i < 6; i++) {
+        if (reopen && host.live.has(id)) await sessions.close(id)
+        if (scenario === 'live worker' && i > 0) f.announce('worker')
+        const resume = Promise.withResolvers<void>()
+        const history = Promise.withResolvers<void>()
+        server.on('thread/resume', async () => {
+          await resume.promise
+          return threadResponse(root)
+        })
+        server.on('thread/items/list', async () => {
+          await history.promise
+          return {
+            data: [
+              { turnId: 'old', item: { type: 'agentMessage', id: 'prior', text: 'Previous' } },
+            ],
+            nextCursor: null,
+          }
+        })
+        const opening = reopen ? sessions.open(id) : temporary ? replay() : undefined
+        if (opening)
+          await vi.waitFor(() => expect(server.sent('thread/resume')).toHaveLength(i + 1))
+        const req = server.request(method, ask('worker', `item-${i}`))
+        expectedReplies.push(req.id)
+        await vi.waitFor(() => expect(notices).toHaveLength(2 * i + 1))
+        const worker = host.live.get(sid)!
+        const requestId = notices[2 * i]!
+        expect(worker.replaying).toBe(Boolean(opening))
+        expect(worker.permissions.has(requestId)).toBe(true)
+        expect(connection['openApprovals'].get('worker')?.size).toBe(1)
+        if (temporary) {
+          resume.resolve()
+          await vi.waitFor(() => expect(server.sent('thread/items/list')).toHaveLength(i + 1))
+        }
+        const card = blockingDecision(sessions, sid)
+        expect(waits.has(sid, card.entryId)).toBe(true)
+        const settle = vi.fn(waits.get(sid, card.entryId)!)
+        waits.set(sid, card.entryId, settle)
+        expect(notices.at(-1)).toBe(card.entryId)
+        if (!opening && i === 0) {
+          await expect(
+            host.replays.load(host.live.get(id)!, connection, [], true, async () => {
+              throw new Error('Interrupted')
+            }),
+          ).rejects.toThrow('Interrupted')
+          expect(host.live.get(sid)).toBe(worker)
+          expect(sessions.pendingRequests(sid)).toMatchObject([{ id: requestId }])
+          expect(worker.thread.byId[card.entryId]).toMatchObject({ status: 'waiting' })
+          expect(settle).not.toHaveBeenCalled()
+        }
+        const closing = scenario === 'close during resume' ? sessions.close(id) : undefined
+        resume.resolve()
+        history.resolve()
+        await Promise.all([opening ?? replay(), closing])
+        await nextTurn()
+        expect(host.live.has(sid)).toBe(false)
+        expect(worker.permissions.size).toBe(0)
+        expect(worker.origins.size).toBe(0)
+        expect(worker.waitingSince.size).toBe(0)
+        expect(waits.size).toBe(0)
+        expect(connection['openApprovals'].size).toBe(0)
+        expect(connection['waiting'].size).toBe(0)
+        expect(connection['pending'].size).toBe(0)
+        expect(served.size).toBe(0)
+        expect(await req.answer).toEqual({ decision: 'cancel' })
+        await expect(card.answer).resolves.toEqual({ kind: 'ended' })
+        expect((await sessions.requests(sid)).entries).toEqual([])
+        baseline ??= replaySizes(f)
+        expect(replaySizes(f)).toEqual(baseline)
+        expect(() => sessions.respond(sid, requestId, { optionId: 'allow_once' })).toThrow()
+        if (i === 5) {
+          await expect(
+            sessions.answerDecision({ sessionId: sid, entryId: card.entryId, kind: 'none' }),
+          ).rejects.toThrow()
+        }
+        await nextTurn()
+        expect(settle.mock.calls).toEqual([[{ kind: 'ended' }]])
+        expect(replies).toEqual(expectedReplies)
+        expect(notices).toHaveLength(2 * i + 2)
+      }
+    },
+  )
+
+  it.each(['before', 'after'])(
+    'uses the new connection when registration arrives %s the shared read finishes',
+    async (when) => {
+      const {
+        server,
+        host,
+        announce,
+        notices,
+        read,
+        order,
+        sessions,
+        root,
+        id,
+        sid,
+        load,
+        unknown,
+      } = await unloaded()
+      announce('worker')
+      await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+      const old = server.request(method, ask('worker', 'old'))
+      await unknown()
+      const next = new FakeAppServer()
+      const replacement = new CodexConnection(next.transport, {
+        log,
+        traffic: log,
+        ignored: log,
+        account: log,
+      })
+      cleanups.push(() => replacement.close())
+      await replacement.initialize('1.0.0')
+      host.attach(host.live.get(id)!, replacement)
+      expect(await old.answer).toEqual({ decision: 'decline' })
+      if (when === 'after') {
+        read.resolve(stored)
+        await vi.waitFor(() => expect(order()).toEqual(['u:old']))
+      }
+      next.notify('thread/started', {
+        thread: { ...threadResponse('worker').thread, parentThreadId: root, name: 'Replacement' },
+      })
+      next.notify('turn/started', { threadId: 'worker', turn: codexTurn('worker') })
+      const current = next.request(method, ask('worker', 'new'))
+      await next.request(method, ask('unknown')).answer
+      if (when === 'before') read.resolve(stored)
+      await vi.waitFor(() => expect(order()).toEqual(['u:old', 't:new']))
+      expect(notices).toHaveLength(1)
+      expect(load).toHaveBeenCalledTimes(1)
+      await sessions.respond(sid, notices[0]!, { optionId: 'decline' })
+      expect(await current.answer).toEqual({ decision: 'decline' })
+      expect(sessions.summary(sid)).toMatchObject({ status: 'running', title: 'Replacement' })
+    },
+  )
+
+  it('keeps the final reply and end across a transient read failure', async () => {
+    const { server, announce, unknown, load, read, order, notices, sessions, sid, write, host } =
+      await unloaded()
+    announce('worker')
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+    const req = server.request(method, ask('worker'))
+    server.notify('serverRequest/resolved', { threadId: 'worker', requestId: req.id })
+    finish(server)
+    await unknown()
+    read.reject(new Error('Storage unavailable'))
+    await vi.waitFor(() => expect(order()).toEqual(['m:latest', 'e:1']))
+    sessions.unwatch(sid, 'viewer')
+    await vi.waitFor(() => expect(order()).toBeUndefined())
+    const saved = write.mock.calls
+      .filter(([id]) => id === sid)
+      .flatMap(([, change]) => change.entries)
+    expect(saved.map(({ entry }) => entry.id)).toEqual(['m:latest', 'e:1'])
+    expect(saved[1]!.pos).toBe(saved[0]!.pos + 1)
+    // The next successful read includes the saved turn after the older history.
+    const entries = [...stored.entries, ...saved.map(({ entry }, i) => ({ pos: 8 + i, entry }))]
+    load.mockResolvedValueOnce({ ...stored, entries })
+    announce('worker')
+    await vi.waitFor(() => expect(order()).toEqual(['u:old', 'm:latest', 'e:1']))
+    expect(host.live.get(sid)!.nextPos).toBe(10)
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(notices).toEqual([])
+  })
+
+  it.each(['owner', 'sibling'])(
+    'declines a waiting child request on a mismatched %s target',
+    async (kind) => {
+      const {
+        announce,
+        server,
+        unknown,
+        read,
+        notices,
+        connection,
+        host,
+        id,
+        sessions,
+        sid,
+        served,
+      } = await unloaded()
+      if (kind === 'sibling') announce('sibling')
+      announce('worker')
+      const req = server.request(method, ask('worker'))
+      await unknown()
+      expect(served.has(req.id)).toBe(true)
+      const wrong =
+        kind === 'owner' ? id : sessions.list().find((s) => s.parentId === id && s.id !== sid)!.id
+      connection.register('worker', host.live.get(wrong)!.target)
+      read.resolve(stored)
+      await vi.waitFor(() => expect(served.has(req.id)).toBe(false), { timeout: 1000 })
+      expect(await req.answer).toEqual({ decision: 'decline' })
+      expect(notices).toEqual([])
+    },
+  )
+
+  it('answers open and incoming child approvals once when clearing all sessions', async () => {
+    const f = await fixture()
+    const { sessions, root, server, notices, served, replies } = f
+    await startWorker(f)
+    const open = server.request(method, ask('worker'))
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    const interrupt = Promise.withResolvers<void>()
+    server.on('turn/interrupt', async ({ threadId }) => {
+      if (threadId === root) await interrupt.promise
+      return {}
+    })
+    const clearing = sessions.removeAll()
+    let incoming: ReturnType<typeof server.request>
+    try {
+      await vi.waitFor(() =>
+        expect(server.sent('turn/interrupt')).toContainEqual(
+          expect.objectContaining({ threadId: root }),
+        ),
+      )
+      incoming = server.request(method, ask('worker', 'during'))
+      await f.unknown()
+      expect(served.has(incoming.id)).toBe(false)
+      expect(await incoming.answer).toEqual({ decision: 'decline' })
+      expect(served.has(open.id)).toBe(false)
+      expect(await open.answer).toEqual({ decision: 'cancel' })
+    } finally {
+      interrupt.resolve()
+      await clearing
+    }
+    expect(replies.filter((id) => id === open.id || id === incoming.id)).toEqual([
+      open.id,
+      incoming.id,
+    ])
+    expect(served.size).toBe(0)
+    expect(notices).toHaveLength(1)
+    expect(sessions.list()).toEqual([])
+  })
+
+  it('rejects queued and incoming requests while close waits for an earlier transition', async () => {
+    const { sessions, server, id, announce, read, unknown, served, notices } = await unloaded()
+    announce('worker')
+    const first = server.request(method, ask('worker'))
+    await unknown()
+    expect(served.has(first.id)).toBe(true)
+    const transition = Promise.withResolvers<void>()
+    const host = sessions as unknown as { settled(id: string): Promise<void> }
+    vi.spyOn(host, 'settled').mockReturnValueOnce(transition.promise)
+    const close = sessions.close(id)
+    try {
+      const second = server.request(method, ask('worker', 'two'))
+      await unknown()
+      expect(server.sent('turn/interrupt')).toHaveLength(0)
+      expect(served.size).toBe(0)
+      expect(await first.answer).toEqual({ decision: 'decline' })
+      expect(await second.answer).toEqual({ decision: 'decline' })
+    } finally {
+      transition.resolve()
+      await close
+      read.resolve(stored)
+      await nextTurn()
+    }
+    expect(notices).toEqual([])
+  })
+
+  it.each(['read first', 'close first', 'withdraw'])(
+    'stops queued and incoming requests before interrupt completes: %s',
+    async (when) => {
+      const {
+        sessions,
+        id,
+        server,
+        replies,
+        notices,
+        load,
+        read,
+        served,
+        announce,
+        unknown,
+        order,
+      } = await unloaded()
+      const interrupt = Promise.withResolvers<void>()
+      server.on('turn/interrupt', async () => {
+        await interrupt.promise
+        return {}
+      })
+      announce('worker')
+      await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+      const first = server.request(method, ask('worker'))
+      await unknown()
+      expect(served.has(first.id)).toBe(true)
+      if (when === 'withdraw') {
+        server.notify('serverRequest/resolved', { threadId: 'worker', requestId: first.id })
+        await unknown()
+      }
+      const close = sessions.close(id)
+      const declined = async (request: typeof first) => {
+        await vi.waitFor(() => expect(served.has(request.id)).toBe(false), { timeout: 700 })
+        expect(await request.answer).toEqual({ decision: 'decline' })
+        expect(replies.filter((id) => id === request.id)).toHaveLength(1)
+      }
+      try {
+        await vi.waitFor(() => expect(server.sent('turn/interrupt')).toHaveLength(1))
+        if (when !== 'withdraw') await declined(first)
+        const during = server.request(method, ask('worker', 'during'))
+        await unknown()
+        await declined(during)
+        if (when !== 'close first') {
+          read.resolve(stored)
+          await vi.waitFor(() => expect(order()).toEqual(['u:old']))
+          const attached = server.request(method, ask('worker', 'attached'))
+          await unknown()
+          await declined(attached)
+        }
+        expect(served.size).toBe(0)
+        expect(notices).toEqual([])
+      } finally {
+        interrupt.resolve()
+        await close
+        read.resolve(stored)
+        await nextTurn()
+      }
+      expect(replies.filter((id) => id === first.id)).toHaveLength(when === 'withdraw' ? 0 : 1)
+      expect(served.size).toBe(0)
+      expect(notices).toEqual([])
+    },
+  )
+
+  it.each([
+    ['threads', 32],
+    ['updates', 2_000],
+  ] as const)(
+    'uses the last queue slot for a child approval and declines overflow immediately (%s)',
+    async (kind, limit) => {
+      for (const full of [false, true]) {
+        const f = await unloaded()
+        const { server, notices, served, replies } = f
+        f.announce('worker')
+        await vi.waitFor(() => expect(f.load).toHaveBeenCalledTimes(1))
+        for (let i = 0; i < (full ? limit : limit - 1); i++) {
+          const threadId = kind === 'threads' ? `other-${i}` : 'worker'
+          server.notify('thread/name/updated', { threadId, threadName: null })
+        }
+        const req = server.request(method, ask('worker'))
+        await f.unknown()
+        const waiting = served.has(req.id)
+        f.read.resolve(stored)
+        expect(waiting).toBe(!full)
+        expect(notices).toEqual([])
+        if (full) expect(await req.answer).toEqual({ decision: 'decline' })
+        await vi.waitFor(() => expect(f.order()).toContain('u:old'))
+        if (!full) {
+          await vi.waitFor(() => expect(notices).toHaveLength(1))
+          await f.sessions.respond(f.sid, notices[0]!, { optionId: 'allow_once' })
+          expect(await req.answer).toEqual({ decision: 'accept' })
+        }
+        expect(notices).toHaveLength(full ? 0 : 1)
+        expect(replies.filter((id) => id === req.id)).toHaveLength(1)
+        expect(served.size).toBe(0)
+      }
+    },
+  )
+
+  it.each(['withdraw', 'close', 'thread closed', 'timeout'])(
+    'settles a stored request before registration: %s',
+    async (action) => {
+      const { sessions, server, id, notices, announce, unknown, read, load, served, order } =
+        await unloaded()
+      announce('worker')
+      await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+      const req = server.request(method, ask('worker'))
+      await unknown()
+      expect(served.has(req.id)).toBe(true)
+      if (action === 'withdraw')
+        server.notify('serverRequest/resolved', { threadId: 'worker', requestId: req.id })
+      if (action === 'close') await sessions.close(id)
+      if (action === 'thread closed') server.notify('thread/closed', { threadId: 'worker' })
+      await vi.waitFor(() => expect(served.has(req.id)).toBe(false), {
+        timeout: action === 'timeout' ? 4000 : 1000,
+      })
+      if (action !== 'withdraw') expect(await req.answer).toEqual({ decision: 'decline' })
+      read.resolve(stored)
+      if (action !== 'close') await vi.waitFor(() => expect(order()).toEqual(['u:old']))
+      expect(notices).toEqual([])
+      if (action === 'timeout') {
+        const later = server.request(method, ask('worker', 'later'))
+        await vi.waitFor(() => expect(notices).toHaveLength(1))
+        const child = sessions.list().find((s) => s.parentId === id && s.origin === 'subagent')!
+        await sessions.respond(child.id, notices[0]!, { optionId: 'decline' })
+        expect(await later.answer).toEqual({ decision: 'decline' })
+      }
+    },
+  )
 })
 
 describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
@@ -35480,6 +36531,34 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
       expect(f.waitingEvents).toEqual([])
     } finally {
       await f.cleanup()
+    }
+  })
+
+  it('honors mustAsk outside an explicit full-access routine', async ({ onTestFinished }) => {
+    const { sessions, targets, repo, makeToolReq, cleanup } = await createRoutinePermFixture()
+    onTestFinished(cleanup)
+    const routine = { routineId: 'r', runId: 'run', trigger: 'manual', scheduledFor: null } as const
+    const scope = { level: 'commands', web: false } as const
+    const run = { projectPath: repo, options: {}, prompt: 'Go', routine, scope, mode: null }
+    for (const access of ['scoped', 'switched', 'full-access'] as const) {
+      const agentId = access === 'full-access' ? 'opencode' : 'claude-code'
+      const permissionMode = access === 'full-access' ? 'full-access' : null
+      const { id, acpSessionId } = await sessions.createRun({ ...run, agentId, permissionMode })
+      for (const kind of ['read', 'edit', 'search'] as const) {
+        const request = { ...makeToolReq(kind, kind, [repo]), mustAsk: true as const }
+        const answer = targets
+          .get(acpSessionId!)!
+          .requestPermission(request, new AbortController().signal)
+        if (access === 'full-access' || (access === 'switched' && kind !== 'read')) {
+          expect(await answer).toEqual({ optionId: 'allow-once' })
+        }
+        if (access === 'switched' && kind === 'read') {
+          expect(sessions.summary(id).permissionCount).toBe(1)
+          await sessions.setConfigOption(id, 'mode', 'bypassPermissions')
+        }
+      }
+      const expected = { scoped: 3, switched: 1, 'full-access': 0 }
+      expect(sessions.summary(id).permissionCount).toBe(expected[access])
     }
   })
 
