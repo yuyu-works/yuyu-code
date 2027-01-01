@@ -208,7 +208,7 @@ internal suspend fun taskStepMoved(error: Throwable, need: TaskNeed?, reread: su
         return true
     }
     if (need == null || error !is HostRpcException) return false
-    val now = reread() ?: return true
+    val now = reread() ?: return false
     return activeTaskNeeds(now).none { taskNeedKey(it) == taskNeedKey(need) }
 }
 
@@ -362,7 +362,7 @@ fun TaskScreen(
                 after?.invoke()
             }.onFailure { error ->
                 if (taskStepMoved(error, need) { read(); view }) app.showToast(YuyuStrings.t("This step has changed"))
-                else actionError = error.message ?: YuyuStrings.t("Something went wrong")
+                else if (!gone) actionError = error.message ?: YuyuStrings.t("Something went wrong")
             }
         } finally {
             busy = false
@@ -1103,7 +1103,15 @@ fun TaskDocumentScreen(
                     loadDocument()
                     now
                 },
-                onFailure = { failure -> currentView.takeUnless { (failure as? HostRpcException)?.code == "not_found" } },
+                onFailure = { failure ->
+                    if ((failure as? HostRpcException)?.code == "not_found") {
+                        taskView = null
+                        errorText = failure.message ?: error.message ?: YuyuStrings.t("Couldn't open this document")
+                        null
+                    } else {
+                        currentView
+                    }
+                },
             )
         }
         app.showToast(

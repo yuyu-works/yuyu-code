@@ -22,7 +22,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.robolectric.shadows.ShadowDialog
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -38,15 +40,20 @@ class TaskStepMovedTest {
     private val moved = "This step has changed"
 
     /** The one step hands in its work for review again and again; only the round differs. */
-    private fun task(round: Int) = """{"id":"t-1","projectPath":"/work","title":"Ship it","workflowId":"wf",
+    private fun task(round: Int, withDocument: Boolean = false): String {
+        val doc = if (withDocument) ""","document":{"artifactId":"art-1","version":1,"title":"Plan doc"}""" else ""
+        return """{"id":"t-1","projectPath":"/work","title":"Ship it","workflowId":"wf",
         "workflowName":"Flow","status":"running","needsYou":true,"createdAt":1,"updatedAt":$round,"from":null,
         "steps":[{"id":"plan","name":"Plan","state":"needs_you","rounds":$round}],
         "text":"Ship it","workflowHash":"h","workflow":{"name":"Flow","steps":[{"id":"plan","name":"Plan"}]},
-        "rounds":[{"id":"r$round","stepId":"plan","n":$round,"state":"reviewing","note":"Draft $round"}],
+        "rounds":[{"id":"r$round","stepId":"plan","n":$round,"state":"reviewing","note":"Draft $round"$doc}],
         "needs":[{"kind":"review","stepId":"plan","roundId":"r$round"}]}"""
+    }
 
-    private fun LargeTextAndNarrowLayoutTest.Scene.shows(round: Int) =
-        textNodes().values.any { "Draft $round" in it.layoutInput.text.text }
+    private fun LargeTextAndNarrowLayoutTest.Scene.hasText(words: String): Boolean =
+        textNodes().values.any { words in it.layoutInput.text.text }
+
+    private fun LargeTextAndNarrowLayoutTest.Scene.shows(round: Int): Boolean = hasText("Draft $round")
 
     private fun LargeTextAndNarrowLayoutTest.Scene.approve() = clickableAncestor(findTextNode("Approve").first)
 
@@ -118,10 +125,61 @@ class TaskStepMovedTest {
         assertEquals(emptyList<String>(), channel.reviews())
     }
 
+    private fun onDocumentReview(check: LargeTextAndNarrowLayoutTest.Scene.(AppModel, FixtureChannel) -> Unit) {
+        val handler = Thread.getDefaultUncaughtExceptionHandler()
+        val app = AppModel(RuntimeEnvironment.getApplication())
+        try {
+            app.loadDemoHostIfEmpty(bench = true)
+            val host = app.state.value.hosts.single()
+            val channel = (host.channel as FixtureChannel)
+                .respondJson("tasks.get", task(1, withDocument = true))
+                .respondJson("artifacts.read", """{"title":"Plan doc","version":1,"html":"# Plan body"}""")
+                .respondJson("artifacts.comments", "[]")
+            LargeTextAndNarrowLayoutTest().withScene(411, 891, 1f, content = {
+                TaskDocumentScreen(app, host, TaskRef(host.id, "t-1"), roundId = "r1", onBack = {}, onNavigate = {})
+            }) {
+                settle { hasText("Plan doc") && approve().config.getOrNull(SemanticsProperties.Disabled) == null }
+                check(app, channel)
+            }
+        } finally {
+            app.state.value.hosts.forEach { it.stop() }
+            Thread.setDefaultUncaughtExceptionHandler(handler)
+        }
+    }
+
     @Test
     fun aRefusalWhileTheStepStillWaitsKeepsTheComputersWords() = runBlocking {
         val shown = HostClient(FixtureChannel().respondJson("tasks.get", task(1))).task("t-1")
         val refused = HostRpcException("conflict", "The worktree changed")
         assertFalse(taskStepMoved(refused, shown.needs.single()) { shown })
+        assertFalse(taskStepMoved(HostRpcException("not_found", "Task not found"), shown.needs.single()) { null })
+    }
+
+    @Test
+    fun approvingADeletedTaskEntersGoneWithoutMovedToastOrDialog() = onFirstRound { app, channel ->
+        channel.fail("tasks.get", "not_found", "Task not found")
+        click()
+        settle { hasText("This workflow is gone") }
+        assertNull(app.state.value.toast)
+        assertTrue(ShadowDialog.getLatestDialog()?.isShowing != true)
+    }
+
+    @Test
+    fun documentReviewForADeletedTaskClearsReviewButtonsAndShowsReason() = onDocumentReview { app, channel ->
+        channel.fail("tasks.get", "not_found", "Task not found")
+        click()
+        settle { !hasText("Approve") && hasText("Task not found") }
+        assertFalse(hasText("Send back"))
+        assertEquals("Task not found", app.state.value.toast?.message)
+    }
+
+    @Test
+    fun documentReviewKeepsContentAndButtonsOnDisconnect() = onDocumentReview { app, channel ->
+        channel.fail("tasks.get", "host_restarted", "Connection lost")
+        click()
+        settle { app.state.value.toast?.message == "Connection lost" }
+        assertTrue(hasText("Plan doc"))
+        assertTrue(hasText("Approve"))
+        assertTrue(hasText("Send back"))
     }
 }
