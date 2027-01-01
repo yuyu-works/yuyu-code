@@ -39,8 +39,13 @@ internal data class ThreadRefText(
 
 internal data class ThreadRefView(val text: ThreadRefText, val mark: ThreadRefMark)
 
-/** A paired computer as references see it. */
-internal data class ThreadRefComputer(val records: ThreadRefHost, val name: String, val online: Boolean)
+/** A computer as references see it. */
+internal data class ThreadRefComputer(
+    val records: ThreadRefHost,
+    val name: String,
+    val online: Boolean,
+    val paired: Boolean = true,
+)
 
 /** A long-pressed reference, and the scope it opens from. */
 internal data class ThreadRefDetails(val refs: ThreadRefs, val target: ThreadRefTarget)
@@ -105,7 +110,7 @@ internal class ThreadRefs(
     fun open(target: ThreadRefTarget) {
         val route = find(target)?.let(::routeTo)
         if (route == null) {
-            val pairedHostIds = computers.value.mapTo(HashSet()) { it.records.hostId }
+            val pairedHostIds = computers.value.filter { it.paired }.mapTo(HashSet()) { it.records.hostId }
             beforeOpen()
             app.showToast(threadRefMissingMessage(target, pairedHostIds))
             return
@@ -150,7 +155,7 @@ internal fun ProvideThreadRefs(
                 val records = remember(state.sessions, state.botRequests) {
                     ThreadRefHost(model.id, state.sessions, state.botRequests)
                 }
-                ThreadRefComputer(records, state.name, state.effectiveLinkVisual() == HostLinkVisual.Online)
+                threadRefComputer(model, state, records)
             }
         },
     )
@@ -163,6 +168,17 @@ internal fun ProvideThreadRefs(
         ThreadRefDetailsSheet(app = app, details = shown, onDismiss = { refs.details.value = null })
     }
 }
+
+internal fun threadRefComputer(
+    model: HostModel,
+    state: HostUiState,
+    records: ThreadRefHost = ThreadRefHost(model.id, state.sessions, state.botRequests),
+): ThreadRefComputer = ThreadRefComputer(
+    records = records,
+    name = state.name,
+    online = state.effectiveLinkVisual() == HostLinkVisual.Online,
+    paired = model.isPairedBotHomeHost && state.isPairedBotHomeHost,
+)
 
 /** The links and inline code of [nodes] that could name a session or request, in reading order. */
 internal fun collectThreadRefTargets(nodes: List<InlineMdNode>): Map<InlineMdNode, ThreadRefTarget> {

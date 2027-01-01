@@ -1546,7 +1546,7 @@ fun SessionScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (pairedBotHomeHost != null) {
+                if (canOpenOwningBot) {
                     YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
                 }
             }
