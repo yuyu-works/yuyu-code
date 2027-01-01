@@ -97,6 +97,7 @@ import com.anzhiyu.yuyucode.kit.model.InboxSenderThread
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.teams.TeamDeviceKind
 import kotlinx.coroutines.delay
+import kotlin.math.ceil
 
 /** One destination across notification, widget, deep-link and in-app request formats. */
 internal data class InboxTarget(
@@ -200,6 +201,38 @@ internal fun InboxSenderThread.waitingMessage(nowMs: Long, state: HostUiState? =
     }
 }
 
+/** How many senders wait on the user at [nowMs], and how many of the others have something unread. */
+internal fun List<InboxSenderThread>.inboxCounts(nowMs: Long, states: Map<String, HostUiState>): Pair<Int, Int> {
+    val (waiting, others) = filter { !it.isMuted }.partition { it.waitingMessage(nowMs, states[it.hostId]) != null }
+    return waiting.size to others.count { thread -> thread.allItems.any { it.unread } }
+}
+
+private const val INBOX_CLOCK_MS = 30_000L
+
+/** How long the Inbox may go by [nowMs]: half a minute, or less when a message put off is due before. */
+internal fun AgentInboxStoreState.clockStepMs(nowMs: Long, clockOffsets: Map<String, Long>): Long =
+    byKey.values.minOfOrNull { (hostId, item) ->
+        val offset = clockOffsets[hostId] ?: 0L
+        if (!isAgentInboxDeferred(item, nowMs, offset)) INBOX_CLOCK_MS
+        else ceil((item.laterAt ?: 0.0) + offset - nowMs).toLong().coerceAtMost(INBOX_CLOCK_MS)
+    } ?: INBOX_CLOCK_MS
+
+/** The time the Inbox and its badge both go by, so a message put off comes back in both at once. */
+@Composable
+internal fun rememberInboxNow(inbox: AgentInboxStoreState, states: Map<String, HostUiState>): Long {
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val foreground = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    val clockOffsets = states.mapValues { it.value.clockOffsetMs }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(foreground, inbox, clockOffsets) {
+        while (foreground) {
+            now = System.currentTimeMillis()
+            delay(inbox.clockStepMs(now, clockOffsets))
+        }
+    }
+    return now
+}
+
 internal fun OverviewReviewItem.target(): InboxTarget = when (this) {
     is OverviewReviewItem.Blocking -> {
         val request = entry.request
@@ -276,16 +309,10 @@ internal fun InboxView(
     val foreground = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
     val connections = hostPairs.filter { it.second.linkVisual == HostLinkVisual.Online }
         .map { it.first.id to it.second.connectionEpoch }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val now = rememberInboxNow(inbox, states)
     var refreshing by remember { mutableStateOf(false) }
     LaunchedEffect(foreground, connections) {
         if (foreground) app.agentInbox.loadAll(hosts)
-    }
-    LaunchedEffect(foreground) {
-        while (foreground) {
-            now = System.currentTimeMillis()
-            delay(30_000L)
-        }
     }
 
     val team = app.devicesToApprove(now)

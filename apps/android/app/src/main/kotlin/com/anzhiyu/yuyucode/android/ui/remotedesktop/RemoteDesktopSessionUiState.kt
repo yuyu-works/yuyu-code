@@ -73,6 +73,8 @@ internal data class RemoteDesktopSessionUiState(
     val videoHeight: Int = 1080,
     val reconnecting: Boolean = false,
     val hasRenderedVideo: Boolean = false,
+    /** The surface the video was drawn on is gone, and nothing has been drawn since. */
+    val surfaceLost: Boolean = false,
     val fallbackBitmap: Bitmap? = null,
     val activeController: RemoteDesktopControllerInfo? = null,
     val agentOperator: RemoteDesktopAgentOperator? = null,
@@ -169,10 +171,11 @@ internal data class RemoteDesktopSessionUiState(
     ): RemoteDesktopSessionUiState {
         val ends = remoteDesktopNoticeEndsWithPicture(noticeCode) || noticeCode == "no_active_display"
         if (hasRenderedVideo && fallbackBitmap === jpeg && cursorIncluded == included &&
-            !ends && hostWait.display == null && !(permissionLost && fresh)
+            !ends && !surfaceLost && hostWait.display == null && !(permissionLost && fresh)
         ) return this
         return copy(
             hasRenderedVideo = true,
+            surfaceLost = false,
             cursorIncluded = included,
             hostWait = if (hostWait.display == null) hostWait else hostWait.copy(display = null),
             wake = DisplayWake.IDLE,
@@ -182,6 +185,10 @@ internal data class RemoteDesktopSessionUiState(
             noticeMessage = noticeMessage.takeUnless { ends },
         )
     }
+
+    /** Video goes with its surface. A still does not need one. */
+    fun withoutSurface(): RemoteDesktopSessionUiState =
+        if (hasRenderedVideo && fallbackBitmap == null) copy(surfaceLost = true) else this
 
     fun noticeEffect(code: String, message: String): RemoteDesktopNoticeEffect =
         if (code == "display_waiting" && hostWait.active) RemoteDesktopNoticeEffect.KEEP
@@ -245,11 +252,11 @@ internal data class RemoteDesktopSessionUiState(
     val isActiveSession: Boolean
         get() = viewerId != null && (phase is Phase.Live || phase is Phase.Paused)
 
-    val coverPicture: Boolean get() = !hasRenderedVideo
+    val coverPicture: Boolean get() = !hasRenderedVideo || surfaceLost
 
     /** Whether a picture from this connection (and selected display) is on screen. */
     val hasCurrentPicture: Boolean
-        get() = hasRenderedVideo && !reconnecting
+        get() = hasRenderedVideo && !surfaceLost && !reconnecting
 
     /** Manual recovery stays available while the host has suspended automatic recovery. */
     val waitingForPicture: Boolean

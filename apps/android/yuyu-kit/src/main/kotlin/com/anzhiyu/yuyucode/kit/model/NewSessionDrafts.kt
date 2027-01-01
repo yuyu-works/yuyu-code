@@ -30,6 +30,17 @@ data class NewSessionPlace(
     val agentId: String? = null,
     /** Opaque workspace hash supplied by the host, never the account profile. */
     val accountId: String? = null,
+    /** The agent picked before is not on this computer, and no other is picked yet. */
+    val agentNeedsChoice: Boolean = false,
+)
+
+/** A permission picked by hand, with the computer and agent it was picked for. */
+@Serializable
+data class NewSessionMode(
+    val hostId: String,
+    val agentId: String,
+    val optionId: String,
+    val value: ConfigValue,
 )
 
 /** What New session holds and has not sent. */
@@ -42,6 +53,8 @@ data class NewSessionDraft(
     val files: List<NewSessionDraftFile> = emptyList(),
     val pluginMentions: List<PluginMentionRef> = emptyList(),
     val documents: List<NewSessionDraftDocument> = emptyList(),
+    /** Null while the permission follows the computer's default. */
+    val mode: NewSessionMode? = null,
 ) {
     val isEmpty: Boolean
         get() = text.isEmpty() && files.isEmpty() && documents.isEmpty()

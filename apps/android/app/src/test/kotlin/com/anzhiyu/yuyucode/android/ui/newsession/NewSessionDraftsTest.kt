@@ -17,10 +17,15 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.AppSection
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.OpenShareCopies
 import com.anzhiyu.yuyucode.android.app.SharedFile
+import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.ConfigOption
+import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.DraftStore
+import com.anzhiyu.yuyucode.kit.model.NewSessionDraft
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
@@ -162,6 +167,129 @@ class NewSessionDraftsTest {
         assertEquals("Second", drafts.store.read(id)?.text)
         assertEquals("later.png", drafts.attachments(id).state.value.items.single().preview.name)
         assertTrue(storage.copies.isNotEmpty())
+    }
+
+    private val codex = AgentStatus(id = "codex", name = "Codex", state = "ready", isDefault = true)
+    private val other = AgentStatus(id = "other", name = "Other", state = "ready", isDefault = true)
+    private val mac = HostUiState("mac", "Mac", agents = listOf(codex, other), settingsReadFinished = true)
+    private val readOnly = ConfigValue.Text("read-only")
+
+    private fun modes(vararg values: String) = listOf(
+        ConfigOption(
+            id = "mode", name = "Permissions", type = "select", category = ConfigOption.Category.MODE,
+            value = ConfigValue.Text("write"), choices = values.map { ConfigOption.Choice(it, it) },
+        ),
+    )
+
+    private fun page(draft: NewSessionDraft, agent: AgentStatus = codex) = NewSessionFormState(
+        draft.place?.hostId ?: "mac", draft.place?.projectPath, false, agent.id, SessionAccountChoice(agent),
+        draft.text, draft.pluginMentions, draft.documents, draft.mode,
+    )
+
+    private fun NewSessionDrafts.leave(id: String, form: NewSessionFormState, visible: Set<String>, saved: Set<String>) =
+        keep(
+            id, NewSessionTarget(), form.draftFieldValue.text, emptyList(), emptyList(),
+            form.draftPlace(visible, saved), adding = false, mode = form.draftMode(),
+        )
+
+    @Test
+    fun `a permission picked by hand comes back with its draft until it is sent`() = runTest {
+        val drafts = drafts()
+        val id = drafts.open(null, NewSessionTarget()).draft.id
+        val form = page(NewSessionDraft(id, app, "Look at this"))
+        drafts.leave(id, form, setOf("mac"), setOf("mac"))
+        assertNull(drafts.store.read(id)?.mode)
+        assertTrue(form.selectMode(mac, codex, "mode", readOnly))
+        drafts.leave(id, form, setOf("mac"), setOf("mac"))
+        drafts.store.flushNow()
+
+        val restarted = drafts()
+        val kept = restarted.open(null, NewSessionTarget()).draft
+        val again = page(kept)
+        // The computer has not said yet what it offers, and leaving now must not lose the choice.
+        assertNull(again.restoreMode(mac, emptyList(), settled = false))
+        assertNull(again.restoreMode(mac, modes("write"), settled = false))
+        assertEquals(kept.mode, again.draftMode())
+        assertEquals("mode" to readOnly, again.restoreMode(mac, modes("write", "read-only"), settled = true))
+        assertEquals("mode" to readOnly, again.manualMode)
+
+        restarted.sent(id)
+        assertNull(restarted.store.read(id)?.mode)
+    }
+
+    @Test
+    fun `a permission does not come back on another agent`() = runTest {
+        val drafts = drafts()
+        val form = page(NewSessionDraft("d", app, "Look at this"))
+        assertTrue(form.selectMode(mac, codex, "mode", readOnly))
+        drafts.leave("d", form, setOf("mac"), setOf("mac"))
+        val kept = requireNotNull(drafts.store.read("d"))
+        assertEquals("codex", kept.mode?.agentId)
+        for (reopened in listOf(page(kept, other), page(kept).apply { selectAgent(other) })) {
+            assertNull(reopened.restoreMode(mac, modes("write", "read-only"), settled = true))
+            assertNull(reopened.manualMode)
+            assertNull(reopened.draftMode())
+        }
+    }
+
+    @Test
+    fun `a draft's permission that is gone has to be picked again`() {
+        val draft = NewSessionDraft("d", app, "Look at this", mode = NewSessionMode("mac", "codex", "mode", readOnly))
+        val form = page(draft)
+        val left = modes("write")
+        assertNull(form.restoreMode(mac, left, settled = true))
+        assertTrue(form.modeNeedsChoice(left.single()))
+        // Leaving now keeps the question for the next time.
+        assertEquals(draft.mode, form.draftMode())
+        assertTrue(form.selectMode(mac, codex, "mode", ConfigValue.Text("write")))
+        assertFalse(form.modeNeedsChoice(left.single()))
+
+        val none = page(draft)
+        assertNull(none.restoreMode(mac, listOf(left.single().copy(category = ConfigOption.Category.MODEL)), settled = true))
+        assertNull(none.manualMode)
+        assertEquals(draft.mode, none.draftMode())
+    }
+
+    @Test
+    fun `a draft's full access is picked again by hand while it is verified`() {
+        val full = ConfigValue.Text("danger-full-access")
+        val draft = NewSessionDraft("d", app, "Look at this", mode = NewSessionMode("mac", "codex", "mode", full))
+        val offered = modes("write", "read-only", "danger-full-access")
+        val asked = page(draft)
+        assertNull(asked.restoreMode(mac, offered, settled = true, verified = true))
+        assertTrue(asked.modeNeedsChoice(offered.single()))
+        assertTrue(asked.selectMode(mac, codex, "mode", full))
+        assertFalse(asked.modeNeedsChoice(offered.single()))
+
+        assertEquals("mode" to full, page(draft).restoreMode(mac, offered, settled = true, verified = false))
+        val lower = page(draft.copy(mode = draft.mode?.copy(value = readOnly)))
+        assertEquals("mode" to readOnly, lower.restoreMode(mac, offered, settled = true, verified = true))
+    }
+
+    @Test
+    fun `a picked permission the computer no longer offers has to be picked again`() {
+        val form = page(NewSessionDraft("d", app, "Look at this"))
+        val offered = modes("write", "read-only").single()
+        val left = modes("write").single()
+        assertFalse(form.modeNeedsChoice(left))
+        assertTrue(form.selectMode(mac, codex, "mode", readOnly))
+        assertFalse(form.modeNeedsChoice(offered))
+        assertTrue(form.modeNeedsChoice(left))
+        assertTrue(form.selectMode(mac, codex, "mode", ConfigValue.Text("write")))
+        assertFalse(form.modeNeedsChoice(left))
+    }
+
+    @Test
+    fun `a draft stays with a computer that is out of sight`() = runTest {
+        val drafts = drafts()
+        val form = page(NewSessionDraft("d", app, "From a share"))
+        drafts.leave("d", form, visible = setOf("linux"), saved = setOf("mac", "linux"))
+        assertFalse(drafts.open(null, NewSessionTarget(hostId = "linux")).restored)
+        assertEquals("d", drafts.open(null, NewSessionTarget(hostId = "mac")).draft.id)
+        // Removing it lets the draft go to whichever computer is picked next.
+        drafts.store.removeHost("mac")
+        drafts.leave("d", form, visible = setOf("linux"), saved = setOf("linux"))
+        assertEquals("d", drafts.open(null, NewSessionTarget(hostId = "linux")).draft.id)
     }
 
     @Test

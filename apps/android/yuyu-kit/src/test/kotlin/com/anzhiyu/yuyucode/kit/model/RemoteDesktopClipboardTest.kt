@@ -157,6 +157,42 @@ class RemoteDesktopClipboardTest {
     }
 
     @Test
+    fun `what the phone could not take is not overwritten by what it had`() {
+        phone.copy("here")
+        phone.takes = false
+        share.receive(RemoteDesktopClipboardPart(1, 0, 1, "there"))
+        for (pause in listOf({}, { share.reset() }, { share.forgetCopies() })) {
+            pause()
+            assertFalse(share.paste())
+        }
+        // A password for the lock screen can only come from here.
+        share.notice("screen_locked")
+        assertTrue(share.paste())
+        assertEquals(listOf(RemoteDesktopInputEvent.Text("here")), typed)
+        share.notice("screen_unlocked")
+        assertFalse(share.paste())
+        assertTrue(sent.isEmpty())
+
+        phone.copy("newer")
+        assertTrue(share.paste())
+        assertEquals("newer", sent.single().text)
+    }
+
+    @Test
+    fun `a stamp that cannot be read neither shares the text nor refuses it`() {
+        val unfocused = object : RemoteDesktopPhoneClipboard {
+            override val stamp: Long? = null
+            override fun read(images: Boolean, physical: Boolean) = RemoteDesktopPhoneClipboard.Held(1L, "here", false)
+            override fun write(text: String) = true
+        }
+        val share = RemoteDesktopClipboardShare(unfocused, { sent += it }, { typed += it }, { said += it })
+        share.receive(RemoteDesktopClipboardPart(1, 0, 1, "there"))
+        assertTrue(said.isEmpty())
+        assertTrue(share.paste())
+        assertEquals("here", sent.single().text)
+    }
+
+    @Test
     fun `parts are checked`() {
         fun parse(json: String) = RemoteDesktopClipboardPart.fromJson(YuyuJson.parseToJsonElement(json) as kotlinx.serialization.json.JsonObject)
         assertEquals(RemoteDesktopClipboardPart(3, 1, 2, "a"), parse("""{"type":"clipboard","id":3,"part":1,"parts":2,"text":"a"}"""))

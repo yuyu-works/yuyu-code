@@ -12,6 +12,7 @@ import com.anzhiyu.yuyucode.kit.model.NewSessionDraft
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftFile
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
+import com.anzhiyu.yuyucode.kit.model.NewSessionMode
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import com.anzhiyu.yuyucode.kit.model.PluginMentionRef
 import java.util.UUID
@@ -90,12 +91,15 @@ internal class NewSessionDrafts(
         documents: List<NewSessionDraftDocument>,
         place: NewSessionPlace?,
         adding: Boolean,
+        mode: NewSessionMode? = null,
     ) {
         val offered = text.isNotEmpty() && text == target.draft && !target.draftIsTyped &&
             documents == target.carried.orEmpty()
         if (offered && !adding && store.read(id) == null) return
         store.edit(id) {
-            it.copy(text = text, pluginMentions = mentions, documents = documents, place = place ?: it.place)
+            it.copy(
+                text = text, pluginMentions = mentions, documents = documents, place = place ?: it.place, mode = mode,
+            )
         }
     }
 

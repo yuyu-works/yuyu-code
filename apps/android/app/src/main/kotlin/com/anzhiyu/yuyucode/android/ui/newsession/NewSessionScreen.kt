@@ -209,6 +209,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionProviderView
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.BranchList
 import com.anzhiyu.yuyucode.kit.model.BranchName
+import com.anzhiyu.yuyucode.kit.model.BotPermissionMode
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.ContentRef
@@ -216,6 +217,7 @@ import com.anzhiyu.yuyucode.kit.model.GitHubStarState
 import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.YuyuRole
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
+import com.anzhiyu.yuyucode.kit.model.NewSessionMode
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import com.anzhiyu.yuyucode.kit.model.NewSessionWorkspace
 import com.anzhiyu.yuyucode.kit.model.NewWorktree
@@ -294,6 +296,7 @@ internal class NewSessionFormState(
     initialDraft: String,
     initialPluginMentions: List<PluginMentionRef>,
     initialDocuments: List<NewSessionDraftDocument>,
+    initialMode: NewSessionMode? = null,
 ) {
     var nowMs by mutableLongStateOf(System.currentTimeMillis())
     var selectedHostId by mutableStateOf(initialHostId)
@@ -318,10 +321,51 @@ internal class NewSessionFormState(
         switchHost(firstOnline, null, null, firstOnline.state.value)
     }
 
-    fun draftPlace(paired: Set<String>): NewSessionPlace? {
-        val hostId = selectedHostId?.takeIf { it in paired && !agentNeedsChoice } ?: return null
+    /** Null only without a computer, or once it is removed. One [saved] but not [visible] now keeps its draft. */
+    fun draftPlace(visible: Set<String>, saved: Set<String> = emptySet()): NewSessionPlace? {
+        val hostId = selectedHostId?.takeIf { it in visible || it in saved } ?: return null
         return NewSessionPlace(hostId = hostId, projectPath = effectiveProjectPath, noProject = noProject,
-            agentId = effectiveAgentId?.takeIf { agentUserSelected }, accountId = accountChoice?.accountId)
+            agentId = effectiveAgentId?.takeIf { agentUserSelected }, accountId = accountChoice?.accountId,
+            agentNeedsChoice = agentNeedsChoice)
+    }
+
+    /** What a reopened page picks up again, or still waits to pick up. */
+    fun draftMode(): NewSessionMode? {
+        val (optionId, value) = manualMode ?: return keptMode
+        return NewSessionMode(selectedHostId ?: return null, effectiveAgentId ?: return null, optionId, value)
+    }
+
+    /**
+     * Picks the draft's permission again once the computer offers it. It is forgotten on another
+     * computer or agent. When what it offers is [settled] without it, or it is full access and that is
+     * [verified] before it is picked, the user has to pick again; no other one stands in for it.
+     */
+    fun restoreMode(
+        state: HostUiState?, options: List<ConfigOption>, settled: Boolean, verified: Boolean = false,
+    ): Pair<String, ConfigValue>? {
+        val kept = keptMode ?: return null
+        val agentId = startAgent(state)
+        if (submitting || state == null || agentId == null || options.isEmpty()) return null
+        val modes = options.filter { it.category == ConfigOption.Category.MODE }
+        val offered = modes.firstOrNull { it.id == kept.optionId && it.takes(kept.value) }
+        if (offered == null && !settled) return null
+        if (state.id != kept.hostId || agentId != kept.agentId) {
+            keptMode = null
+            return null
+        }
+        // With no permission left to pick, sending says once that it is gone.
+        if (modes.isEmpty()) return null
+        keptMode = null
+        val choice = offered?.choices?.firstOrNull { ConfigValue.Text(it.value) == kept.value }
+        if (offered == null ||
+            verified && choice != null && BotPermissionMode.isFullAccess(choice.value, agentId, choice.name)
+        ) {
+            manualMode = kept.optionId to kept.value
+            modeLapsed = true
+            return null
+        }
+        val shown = state.agents.firstOrNull { it.id == agentId } ?: return null
+        return if (selectMode(state, shown, kept.optionId, kept.value)) manualMode else null
     }
 
     var noProject by mutableStateOf(initialNoProject)
@@ -336,7 +380,12 @@ internal class NewSessionFormState(
         private set
     val agentUserSelected: Boolean get() = accountChoice != null
     // Acknowledging or dropping a prepared option must not change what the user chose.
-    var manualMode: Pair<String, ConfigValue>? = null
+    var manualMode by mutableStateOf<Pair<String, ConfigValue>?>(null)
+        private set
+    private var keptMode by mutableStateOf(initialMode)
+
+    /** [manualMode] came back with a draft and has to be picked again by hand. */
+    var modeLapsed by mutableStateOf(false)
         private set
     var draftProvider by mutableStateOf<SessionProviderArg?>(null)
 
@@ -420,6 +469,7 @@ internal class NewSessionFormState(
         if (submitting) return
         if (status.id != selectedAgentId || agentNeedsChoice || accountChoice?.matches(status) == false) {
             manualMode = null
+            keptMode = null
             if (error is NewSessionError.UnavailableMode) error = null
             selectedAgentId = status.id
             draftProvider = null
@@ -443,15 +493,23 @@ internal class NewSessionFormState(
         markAgentUserSelected(state.agents)
         if (!agentUserSelected) return false
         manualMode = key to value
+        modeLapsed = false
+        keptMode = null
         if (error is NewSessionError.UnavailableMode) error = null
         return true
     }
+
+    /** The permission picked by hand lapsed or is gone from [mode], so nothing is sent until one is picked. */
+    fun modeNeedsChoice(mode: ConfigOption?): Boolean =
+        mode != null && manualMode?.let { (id, value) -> modeLapsed || id != mode.id || !mode.takes(value) } == true
 
     fun errorSheet(pills: NewSessionComposerPillsState): NewSessionSheetKind? =
         (error as? NewSessionError.UnavailableMode)?.let { pills.permissionSheet(it.pick) }
 
     fun showUnavailableMode(pills: NewSessionComposerPillsState) {
-        val pick = manualMode?.second
+        val pick = draftMode()?.value
+        // One the computer never offered has nothing to pick again, so it is asked for only once.
+        keptMode = null
         // A switch cannot reselect its current value. After the warning, another send accepts it.
         if (pills.usesPermissionSwitch(pick)) manualMode = null
         error = NewSessionError.UnavailableMode(pick)
@@ -557,6 +615,7 @@ internal class NewSessionFormState(
                 (prevHostState == null || sessionStartAgent(prevHostState, prevAid, accountChoice) == null)),
         )
         manualMode = null
+        keptMode = null
         selectedHostId = nextHost.id
         selectedProjectPath = resolved.projectPath
         noProject = resolved.noProject
@@ -646,7 +705,8 @@ fun NewSessionScreen(
             initialDraft = opened.draft.text,
             initialPluginMentions = opened.draft.pluginMentions,
             initialDocuments = opened.draft.documents,
-        )
+            initialMode = opened.draft.mode,
+        ).apply { agentNeedsChoice = draftPlace?.agentNeedsChoice == true }
     }
 
     LaunchedEffect(Unit) {
@@ -805,6 +865,15 @@ fun NewSessionScreen(
             selectedHostState, preparedState, startKey, effectiveAgentId, startProvider, hints,
         ).config
     }
+    LaunchedEffect(
+        form, selectedHost, effectiveAgentId, activeOptions, isOnline, preparedState.optionsSettled, form.submitting,
+    ) {
+        val settled = isOnline && preparedController.state.value.optionsSettled
+        val verified = app.lock.confirmFullAccess.value
+        form.restoreMode(selectedHostState, activeOptions, settled, verified)?.let { (optionId, value) ->
+            preparedController.pickOption(selectedHost, effectiveAgentId, optionId, value)
+        }
+    }
 
     // Attachment previews and pickers
     val attachmentsState by attachmentsController.state.collectAsState()
@@ -844,14 +913,17 @@ fun NewSessionScreen(
 
     // Keep the draft with the place it is written for
     val draftText = form.draftFieldValue.text
-    val draftPlace = form.draftPlace(hostStates.keys)
+    val savedHosts by app.knownHostStore.hostsFlow.collectAsState()
+    val draftPlace = form.draftPlace(hostStates.keys, savedHosts.mapTo(HashSet()) { it.id })
+    val draftMode = form.draftMode()
     val adding = attachmentsState.isBusy || attachmentsState.isNotEmpty
     fun keepDraft() {
         drafts.keep(
             opened.draft.id, target, form.draftFieldValue.text, form.pendingPluginMentions, form.documents, draftPlace, adding,
+            draftMode,
         )
     }
-    LaunchedEffect(opened, draftText, form.pendingPluginMentions, form.documents, draftPlace, adding) {
+    LaunchedEffect(opened, draftText, form.pendingPluginMentions, form.documents, draftPlace, adding, draftMode) {
         keepDraft()
     }
     DisposableEffect(drafts) { onDispose { drafts.store.flush() } }
@@ -1232,6 +1304,7 @@ fun NewSessionScreen(
                     noAgent = noAgent,
                     readyToSend = readyToSend,
                     pillsState = pillsState,
+                    modeNeedsChoice = isOnline && preparedState.optionsSettled && form.modeNeedsChoice(pillsState.mode),
                     attachmentsState = attachmentsState,
                     availableSlashCommands = availableSlashCommands,
                     activeSlashTrigger = activeSlashTrigger,
@@ -1261,6 +1334,10 @@ fun NewSessionScreen(
                         )
                     },
                     onDismissAttachmentErrors = { attachmentsController.dismissErrors() },
+                    onRetryPreparing = {
+                        form.errorText = null
+                        preparedController.retry()
+                    }.takeIf { isOnline && preparedState.outOfTime && form.errorText == preparedState.error },
                     asWritten = target.carried != null && draftText.isNotEmpty() && draftText == target.draft,
                     onOpenDocument = { selectedHost?.let { host -> onNavigate(AppRoute.Artifact(host.id, it.id)) } },
                     onSubmit = onSubmit,
@@ -1451,11 +1528,17 @@ internal fun submitNewSession(
     form.errorText = null
     scope.launch {
         val latestKey = newSessionStartKey(h.id, agentId, effectiveProjectPath, selectedAgent.sessionLoginId())
-        val (startOpts, candidateId, pickedOpts, usedConfig) = preparedController.optionsForStart(
-            h, latestKey, agentId, draftProvider, roleRef, hints,
-        )
-        val mode = form.manualMode
-        if (composeKind == ComposeKind.Session && mode != null && startOpts[mode.first] != mode.second) {
+        val start = preparedController.optionsForStart(h, latestKey, agentId, draftProvider, roleRef, hints)
+        if (start == null) {
+            form.errorText = YuyuStrings.t("Could not prepare session")
+            form.submitting = false
+            return@launch
+        }
+        val (startOpts, candidateId, pickedOpts, usedConfig) = start
+        val mode = form.draftMode()?.takeIf { it.agentId == agentId }
+        if (composeKind == ComposeKind.Session && mode != null &&
+            (form.modeLapsed || startOpts[mode.optionId] != mode.value)
+        ) {
             form.showUnavailableMode(resolveNewSessionComposerPills(usedConfig, agentId, selectedAgent.name))
             form.submitting = false
             return@launch
@@ -2002,6 +2085,7 @@ private fun NewSessionComposerBar(
     noAgent: Boolean,
     readyToSend: Boolean,
     pillsState: NewSessionComposerPillsState,
+    modeNeedsChoice: Boolean,
     attachmentsState: NewSessionAttachmentsState,
     availableSlashCommands: List<SlashCommand>,
     activeSlashTrigger: SlashTrigger?,
@@ -2012,6 +2096,7 @@ private fun NewSessionComposerBar(
     onOpenAttachmentImage: ((ComposerImagePreviewSelection) -> Unit)? = null,
     onRemoveAttachment: (String) -> Unit,
     onDismissAttachmentErrors: () -> Unit,
+    onRetryPreparing: (() -> Unit)?,
     /** The draft is still what the app wrote for the user to send. */
     asWritten: Boolean,
     onOpenDocument: (NewSessionDraftDocument) -> Unit,
@@ -2080,6 +2165,14 @@ private fun NewSessionComposerBar(
                 YuyuIconView(icon = YuyuIcon.AlertCircle, size = 15.dp, tint = colors.dangerStrong)
                 SelectionContainer(modifier = Modifier.weight(1f)) {
                     Text(text = err, style = YuyuType.facts, color = colors.dangerStrong)
+                }
+                if (onRetryPreparing != null) {
+                    YuyuButton(
+                        text = YuyuStrings.t("Retry"),
+                        style = YuyuButtonStyle.Subtle,
+                        compact = true,
+                        onClick = onRetryPreparing,
+                    )
                 }
             }
         }
@@ -2362,7 +2455,18 @@ private fun NewSessionComposerBar(
                     ComposerModeAndModel(
                         modifier = Modifier.weight(1f),
                         mode = { showLabel ->
-                            pillsState.mode?.let { modePill ->
+                            if (modeNeedsChoice) {
+                                Text(
+                                    text = YuyuStrings.t("Choose permission"),
+                                    style = YuyuType.buttonSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                                    color = colors.control,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !form.submitting) { form.activeSheet = NewSessionSheetKind.Mode }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            } else pillsState.mode?.let { modePill ->
                                 ComposerModeIconButton(
                                     agentId = effectiveAgentId,
                                     option = modePill,

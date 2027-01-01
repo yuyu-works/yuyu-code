@@ -122,7 +122,8 @@ class RemoteDesktopClipboardShare(
     private val active: () -> Boolean = { true },
     progress: (Int?) -> Unit = {},
 ) {
-    enum class Notice { TOO_LONG, NOT_TAKEN, IMAGE_LARGE, IMAGE_STORED, IMAGE_FAILED }
+    /** [NOT_TAKEN] is a text the phone refused, [DROPPED] one it took and did not keep. */
+    enum class Notice { TOO_LONG, NOT_TAKEN, DROPPED, IMAGE_LARGE, IMAGE_STORED, IMAGE_FAILED }
 
     private val owner = scope?.coroutineContext?.minusKey(Job)
     private var interval = 0L
@@ -130,9 +131,12 @@ class RemoteDesktopClipboardShare(
     private var pendingText: MuxStream.Frame? = null
 
     private val images = scope?.let {
-        RemoteDesktopClipTransfer(it, phone, { !screenLocked && active() }, say, progress) { stamp ->
+        RemoteDesktopClipTransfer(
+            it, phone, { !screenLocked && active() }, say, progress, missed = { stamp -> older = stamp },
+        ) { stamp ->
             clearComing()
             both = stamp
+            sameText = null
         }
     }
 
@@ -147,10 +151,13 @@ class RemoteDesktopClipboardShare(
     fun imageStatus(message: RemoteDesktopHostToViewerControl.ClipboardImage) { images?.status(message) }
     fun noteInput(event: RemoteDesktopInputEvent) {
         images?.noteInput(event)
-        // Includes a synchronous fallback (no clipboard access) and a late unreadable URI.
-        if (canPasteImages && event is RemoteDesktopInputEvent.Key && event.action == RemoteDesktopKeyAction.PRESS &&
-            event.code == "KeyV" && (RemoteDesktopModifier.CTRL in event.modifiers || RemoteDesktopModifier.META in event.modifiers)
-        ) event.pasteDelivery = delivery()
+        if (!canPasteImages || event !is RemoteDesktopInputEvent.Key || event.action == RemoteDesktopKeyAction.UP) return
+        if (RemoteDesktopModifier.CTRL !in event.modifiers && RemoteDesktopModifier.META !in event.modifiers) return
+        when (event.code) {
+            // Includes a synchronous fallback (no clipboard access) and a late unreadable URI.
+            "KeyV" -> if (event.action == RemoteDesktopKeyAction.PRESS) event.pasteDelivery = delivery()
+            "KeyC", "KeyX" -> outdated = phone.stamp
+        }
     }
 
     fun loseFocus() {
@@ -164,8 +171,14 @@ class RemoteDesktopClipboardShare(
 
     fun cancelImage() { images?.cancel() }
 
+    /** False while the last text pasted from here has not left whole, and when it never will. */
+    private fun textSent(): Boolean = pendingText?.written?.let { it.isCompleted && !it.isCancelled } ?: true
+
     private fun forgetPendingText() {
-        pendingText?.let { if (!it.written.isCompleted || it.written.isCancelled) both = null }
+        if (!textSent()) {
+            both = null
+            sameText = null
+        }
         pendingText = null
     }
 
@@ -179,8 +192,23 @@ class RemoteDesktopClipboardShare(
     private var nextId = 0L
     private var screenLocked = false
 
-    /** The [RemoteDesktopPhoneClipboard.stamp] of what the computer's clipboard has too. */
+    /** The [RemoteDesktopPhoneClipboard.stamp] of the image that the computer's clipboard has too. */
     private var both: Long? = null
+
+    /** The same of a text. Apart from [both], since a copy can hold an image and a text. */
+    private var sameText: Long? = null
+
+    /**
+     * What a hardware keyboard leaves to the computer: what was here when it was last told to copy
+     * or cut, a text that came from there, or what [reset] kept.
+     */
+    private var outdated: Long? = null
+
+    /**
+     * What was here when a copy from there could not be put here. The computer's own stays newer until
+     * something else is copied here, whatever happens to the connection in between.
+     */
+    private var older: Long? = null
 
     private var comingId = -1L
     private var comingParts = 0
@@ -197,11 +225,18 @@ class RemoteDesktopClipboardShare(
         comingChars = 0
     }
 
-    /** A new connection, whose computer may hold something else by now. */
+    /**
+     * A new connection, whose computer may hold something else by now. What it surely had, or had made
+     * the older one, is still nothing new here, so a hardware keyboard keeps to the computer's own copy.
+     * A text sent from here is not sure: what the transport took can be lost with the connection.
+     * One drop can reset more than once.
+     */
     fun reset() {
+        val known = listOfNotNull(both, outdated).maxOrNull()
         attach(null)
         screenLocked = false
         forgetCopies()
+        outdated = known
     }
 
     /** A lock interrupts both directions, even if another notice replaces it on screen. */
@@ -218,6 +253,8 @@ class RemoteDesktopClipboardShare(
     /** Also for lost control: whoever has it next may copy something else there. */
     fun forgetCopies() {
         both = null
+        sameText = null
+        outdated = null
         interrupt()
     }
 
@@ -245,6 +282,8 @@ class RemoteDesktopClipboardShare(
         val here = target == focus
         if (held == null || physical && held.sensitive) return !here
         val stamp = held.stamp
+        // A lock screen still takes what is here, since it is typed and replaces nothing there.
+        if (!screenLocked && stamp == older || physical && stamp == outdated) return !here
         if (held.text.isEmpty()) {
             if (held.sensitive || !canPasteImages || stamp == both) return !here
             val load = held.image ?: return !here
@@ -253,7 +292,8 @@ class RemoteDesktopClipboardShare(
             return true
         }
         if (!here) return true
-        if (!imagesNegotiated && stamp == both && !held.sensitive) return false
+        // The computer's own copy may have a format, or be something newer that never came here.
+        if (stamp == sameText && !held.sensitive && textSent()) return false
         cancelImage()
         if (held.text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS) {
             say(Notice.TOO_LONG)
@@ -262,8 +302,8 @@ class RemoteDesktopClipboardShare(
                 input(RemoteDesktopInputEvent.Text(piece).also { it.pasteDelivery = delivery() })
             }
         } else {
-            // Legacy text-only viewers retain the original host-shortcut optimization.
-            both = stamp.takeUnless { imagesNegotiated }
+            both = null
+            sameText = stamp
             for (part in RemoteDesktopClipboardPart.of(nextId++, held.text, paste = true)) {
                 part.delivery = delivery()
                 pendingText = part.delivery
@@ -299,10 +339,19 @@ class RemoteDesktopClipboardShare(
         if (coming.size < comingParts) return
         val text = coming.joinToString("")
         clearComing()
-        if (phone.write(text)) {
-            both = if (imagesNegotiated) null else phone.stamp
+        val before = phone.stamp
+        val taken = phone.write(text)
+        val stamp = phone.stamp
+        // Some systems drop a write without a word. A stamp that cannot be read, as without focus, tells nothing.
+        if (taken && (stamp == null || stamp != before)) {
+            both = null
+            sameText = stamp
+            // A text still on its way there would replace this one.
+            forgetPendingText()
+            sameText?.let { outdated = it }
         } else {
-            say(Notice.NOT_TAKEN)
+            stamp?.let { older = it }
+            say(if (taken) Notice.DROPPED else Notice.NOT_TAKEN)
         }
     }
 }
