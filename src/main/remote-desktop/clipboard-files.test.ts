@@ -3,7 +3,8 @@ import { mkdtemp, readFile, writeFile, mkdir, symlink, readdir, utimes, rm } fro
 import { rename, lstat } from 'node:fs/promises'
 import { join, basename, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
-import { ClipboardShare } from './clipboard'
+import { ClipboardShare, ownClipboard } from './clipboard'
+import { ownClipboard as windowClipboard } from '../../preload/rd-viewer'
 import { FileShelf, HostClipboardFiles, PageFiles } from './clipboard-files'
 import { ViewerClipboard, type ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
 import { CLIP_CHANNEL, CLIP_WINDOW, ClipTransfer } from '@shared/remote-desktop-clip'
@@ -25,6 +26,12 @@ import { grantFiles, resolveFiles, fileStillSelected } from '../../remote-host/c
 import type { RemoteHost } from '../remote-host'
 import type { RemoteTransferItem } from '@shared/remote/transfers'
 import { clipboardTransferEvent, reportClipboardTransfer } from './clipboard-transfers'
+
+const invoke = vi.hoisted(() => vi.fn())
+vi.mock('electron', () => ({
+  ipcRenderer: { on: vi.fn(), invoke },
+  webUtils: { getPathForFile: () => '' },
+}))
 
 const disk = vi.hoisted(() => ({
   linkError: '',
@@ -236,7 +243,7 @@ describe('desktop clipboard files', () => {
       expect(result).toMatchObject({ failure: 'changed' })
     },
   )
-  it.each(['same', 'other', 'same name', 'private', 'no path'])(
+  it.each(['same', 'other', 'same name', 'private', 'no path', 'no path or list'])(
     'matches paste event paths to the current system list (%s)',
     async (mode) => {
       const f = await fixture()
@@ -253,14 +260,96 @@ describe('desktop clipboard files', () => {
       const lookup = page.request(
         1,
         { op: 'inspect', hostId: 'h', paste: true },
-        mode === 'no path' ? undefined : [a],
+        mode.startsWith('no path') ? undefined : [a],
       )
-      list.resolve(mode === 'private' ? [] : [b])
+      list.resolve(mode === 'private' || mode === 'no path or list' ? [] : [b])
       const result = await lookup
       expect.soft(f.system.read).toHaveBeenCalledOnce()
-      if (mode === 'same' || mode === 'no path')
-        expect(result).toMatchObject({ offer: { names: [basename(b)] } })
+      if (mode === 'same') expect(result).toMatchObject({ offer: { names: [basename(b)] } })
+      else if (mode === 'no path or list') expect(result).toBeNull()
       else expect(result).toBe('pasteAgain')
+    },
+  )
+
+  it.each(['image/png', 'image/jpeg', 'private', 'file', 'empty'])(
+    'uses the pathless item pasted in the window (%s)',
+    async (mode) => {
+      const f = await fixture()
+      const name = 'second-note.txt'
+      const content = 'only on the local computer'
+      const path = join(f.root, name)
+      await writeFile(path, content)
+      f.system.read = vi.fn(async () => (mode === 'empty' ? [] : [path]))
+      const startFileTransfer = vi.fn()
+      const page = new PageFiles(f.shelf, { startFileTransfer, cancelFileTransfer: vi.fn() })
+      const read = vi.fn(async () => [])
+      const board = ownClipboard(
+        {
+          has: async (format) => format === 'text/uri-list' || mode === 'private',
+          readText: async () => path,
+          writeText: vi.fn(),
+          read,
+        },
+        'darwin',
+      )
+      invoke.mockImplementation(async (channel, request, paths) => {
+        if (channel === 'remote-desktop:read-clipboard') return board.read(request)
+        if (channel === 'remote-desktop:clip-files') return page.request(1, request, paths)
+        throw new Error(channel)
+      })
+      const say = vi.fn()
+      const other = vi.fn()
+      const client = new ViewerClipboard({
+        own: windowClipboard,
+        hostId: 'host',
+        send: other,
+        type: other,
+        fileAction: other,
+        say,
+      })
+      const received: Uint8Array[] = []
+      const frames: Uint8Array[] = []
+      const peer = new ClipTransfer({
+        image: async (bytes) => void received.push(bytes),
+        write: async (data) => client.lane({ type: 'clip', viewerId: 'v', data }, send),
+      })
+      const send = async (_: string, data: Uint8Array) => {
+        frames.push(data)
+        peer.read(data)
+      }
+      onTestFinished(() => {
+        client.reset()
+        peer.close()
+        invoke.mockReset()
+      })
+      client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, send)
+      const image = mode !== 'file' && mode !== 'empty'
+      const bytes = Uint8Array.from(
+        mode === 'image/jpeg'
+          ? Buffer.from('ffd8ffc0000b080001000201011100ffd9', 'hex')
+          : Buffer.from(
+              'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+              'base64',
+            ),
+      )
+      const file = image
+        ? new File([bytes], 'screenshot', { type: mode === 'private' ? 'image/png' : mode })
+        : new File(['note'], 'first.txt', { type: 'text/plain' })
+      await client.paste('', true, [file], image ? file : undefined)
+      if (image) expect(f.system.read).not.toHaveBeenCalled()
+      else expect(f.system.read).toHaveBeenCalledOnce()
+      if (image && mode !== 'private') {
+        await vi.waitFor(() => expect(received).toEqual([bytes]))
+        const messages = Buffer.concat(frames)
+        expect(messages.includes(name)).toBe(false)
+        expect(messages.includes(content)).toBe(false)
+      } else {
+        expect(frames).toEqual([])
+        if (mode === 'file') expect(say).toHaveBeenCalledWith({ kind: 'pasteAgain' })
+      }
+      expect(read).not.toHaveBeenCalled()
+      expect(other).not.toHaveBeenCalled()
+      expect(startFileTransfer).not.toHaveBeenCalled()
     },
   )
 

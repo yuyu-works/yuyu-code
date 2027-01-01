@@ -107,9 +107,10 @@ export function ownClipboard(
   return {
     ...images,
     sequence: clipboardSequence,
-    async read(): Promise<ClipboardText> {
+    async read(purpose): Promise<ClipboardText> {
       const held = await readOpenText(platform, clipboard)
       if (held === null) return { kind: 'private' }
+      if (purpose === 'image') return { kind: 'none' }
       const text = held.replaceAll('\r\n', '\n')
       if (!text) return { kind: 'none' }
       try {
@@ -134,7 +135,9 @@ export function ownClipboard(
 export function registerPageClipboardIpc(handle: SafeIpcHandle, clipboard: TextClipboard): void {
   const own = ownClipboard(clipboard)
   const write = clipboardWriter(own)
-  handle('remote-desktop:read-clipboard', 0, () => own.read())
+  handle('remote-desktop:read-clipboard', 1, (_, purpose) =>
+    own.read(purpose === 'image' ? purpose : undefined),
+  )
   handle('remote-desktop:clipboard-sequence', 0, clipboardSequence)
   const pending = new Map<unknown, { token: string; stop: AbortController }>()
   handle('remote-desktop:write-clipboard', 1, async (caller, value) => {

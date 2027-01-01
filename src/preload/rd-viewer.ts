@@ -10,7 +10,7 @@ import type {
   RemoteDesktopViewerToHostControl,
   SystemKeys,
 } from '@shared/remote-desktop'
-import type { PageClipboard } from '@shared/remote-desktop-clipboard'
+import { isClipboardImage, type PageClipboard } from '@shared/remote-desktop-clipboard'
 import { invoke, send, subscribe } from './ipc'
 import type { ClientPort } from './port-client'
 
@@ -31,18 +31,22 @@ export const ownClipboard: PageClipboard = {
     if (drop === undefined) return invoke('remote-desktop:clip-files', request, undefined)
     if (!Array.isArray(drop) || drop.length > 128) return 'failed'
     const paths: string[] = []
+    let image = false
     for (let i = 0; i < drop.length; i++) {
       const file = drop[i]
       if (!(file instanceof File)) return 'failed'
       const path = webUtils.getPathForFile(file)
       if (path) paths.push(path)
+      else if (isClipboardImage(file)) image = true
     }
-    if (request.op === 'inspect' && request.paste && !paths.length)
+    if (request.op === 'inspect' && request.paste && !paths.length) {
+      if (image) return null
       return invoke('remote-desktop:clip-files', request, undefined)
+    }
     if (paths.length !== drop.length) return 'failed'
     return invoke('remote-desktop:clip-files', request, paths)
   },
-  read: () => invoke('remote-desktop:read-clipboard'),
+  read: (purpose) => invoke('remote-desktop:read-clipboard', purpose),
   sequence: () => invoke('remote-desktop:clipboard-sequence'),
   image: (request) => invoke('remote-desktop:write-clipboard', request),
   write: (text) => invoke('remote-desktop:write-clipboard', text),

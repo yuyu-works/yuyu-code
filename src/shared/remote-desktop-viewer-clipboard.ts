@@ -19,7 +19,7 @@ import {
 /** What the viewer has to say about it: a text too long, or one a browser lets nobody write yet. */
 export type ClipboardNotice =
   | FileNotice
-  | { kind: 'long' | 'large' | 'stored' | 'imageUnavailable' }
+  | { kind: 'long' | 'large' | 'stored' | 'imageUnavailable' | 'sharingOff' }
   | { kind: 'blocked'; text: string }
   | { kind: 'imageBlocked'; retry(): Promise<void> }
   | { kind: 'progress'; percent: number; cancel(): void }
@@ -245,16 +245,20 @@ export class ViewerClipboard {
     const previous = this.offeredFocus === this.focus ? link.sending : undefined
     this.files?.dismiss()
     const turn = ++this.reading
-    if ((await this.held()).kind !== 'none' || turn !== this.reading) return
-    if (blob.size > MAX_IMAGE_BYTES) return this.deps.say({ kind: 'large' })
+    const desktop = !!this.deps.own.files
     try {
+      // A desktop paste already supplied the image. Only check for private marks.
+      const held = desktop ? await this.deps.own.read('image') : await this.held()
+      if (turn !== this.reading || held.kind === 'private') return
+      if (!desktop && held.kind !== 'none') return
+      if (blob.size > MAX_IMAGE_BYTES) return this.deps.say({ kind: 'large' })
       const bytes = new Uint8Array(await blob.arrayBuffer())
       if (turn !== this.reading || link !== this.link) return
       if (previous?.length === bytes.length && sameImage(previous, bytes)) return
       this.offeredFocus = focus
       this.offered = link.offer(bytes, focus === this.focus)
     } catch {
-      // An item the browser withdrew is not available to share.
+      if (desktop && turn === this.reading) this.deps.say({ kind: 'imageUnavailable' })
     }
   }
   private readonly assembler = new ClipboardAssembler()
@@ -308,7 +312,8 @@ export class ViewerClipboard {
     }
     const before = this.pasting
     const files = eventFiles && this.files
-    const inspected = files?.inspect(eventFiles, true)
+    // Only a paste with no event items can use the system file list on its own.
+    const inspected = eventFiles?.length ? files?.inspect(eventFiles, true) : files?.inspect()
     let sending: Promise<void> | undefined
     const pasting = (async () => {
       await before

@@ -33,6 +33,7 @@ import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
 import { formatRemoteDesktopRequestError, formatRemoteDesktopViewerError } from './viewer-error'
 import {
   attachRemoteDesktopViewer,
+  canDropRemoteDesktopFiles,
   changeRemoteDesktopQuality,
   attachRemoteDesktopWheel,
   connectRemoteDesktopSession,
@@ -3556,6 +3557,34 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     capabilities: ['clipboard.image'],
   }
 
+  it.each(['image', 'drop', 'text'])(
+    'handles %s at the viewer when clipboard sharing is off for this connection',
+    async (kind) => {
+      const clipboard = { read: vi.fn(), write: vi.fn(), files: vi.fn() }
+      vi.stubGlobal('window', { kettu: { remoteDesktop: { clipboard } } })
+      const t = await paintedSession()
+      t.control({ ...imageSharing, clipboard: false })
+      const before = t.fake.sent.length
+      if (kind === 'text') pasteIntoRemoteDesktop('pointer', 'hello')
+      else {
+        const drop = kind === 'drop'
+        if (drop) expect(canDropRemoteDesktopFiles('pointer')).toBe(true)
+        const file = new File(['item'], 'item', { type: drop ? 'text/plain' : 'image/png' })
+        pasteIntoRemoteDesktop('pointer', '', [file], drop)
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      if (kind === 'text') {
+        expect(t.inputs()).toEqual([{ kind: 'text', text: 'hello' }])
+        expect(t.snapshot().clipboardNotice).toBeNull()
+      } else {
+        expect(t.snapshot().clipboardNotice).toEqual({ kind: 'sharingOff' })
+        expect(t.fake.sent.slice(before)).toEqual([])
+      }
+      expect(clipboard.read).not.toHaveBeenCalled()
+      expect(clipboard.files).not.toHaveBeenCalled()
+    },
+  )
+
   async function fileSession() {
     const selection: FileSelection = {
       source: 'local',
@@ -3594,6 +3623,31 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     }
     return { ...t, selection, files, sent, lock, paste, offer, accept, transfers }
   }
+
+  it('pastes the event image at the session entry and stops on a file mismatch', async () => {
+    const t = await fileSession()
+    const bytes = Uint8Array.from(Buffer.from('ffd8ffc0000b080001000201011100ffd9', 'hex'))
+    const image = new File([bytes], 'shot.jpg', { type: 'image/jpeg' })
+    t.files.mockResolvedValueOnce('pasteAgain')
+    t.paste()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.snapshot().clipboardNotice?.kind).toBe('pasteAgain')
+    expect(t.sent).toEqual([])
+    t.files.mockResolvedValueOnce(null)
+    t.paste(false, image)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.files).toHaveBeenLastCalledWith({ op: 'inspect', hostId: 'pointer', paste: true }, [
+      image,
+    ])
+    expect(JSON.parse(new TextDecoder().decode(t.sent[0]!.subarray(16)))).toMatchObject({
+      kind: 'image',
+      mime: 'image/jpeg',
+    })
+    t.fake.emit({ type: 'clip', viewerId: 'v', data: clipFrame(2, 1) })
+    await vi.advanceTimersByTimeAsync(2) // First send allowed by ClipPace.
+    expect(t.sent[1]?.subarray(16)).toEqual(bytes)
+    expect(t.inputs()).toEqual([])
+  })
 
   it.each(['paste', 'drop'])('forgets an unconfirmed %s across a screen lock', async (way) => {
     const t = await fileSession()
