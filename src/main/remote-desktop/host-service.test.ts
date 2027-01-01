@@ -668,6 +668,17 @@ describe('what the owner did to a viewer whose line broke', () => {
     expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: ['audio.listen'] })
   })
 
+  it('output mute requires both capabilities in open', async () => {
+    const { service, bridge, rpc } = setupOwner()
+    onTestFinished(() => service.dispose())
+    bridge.state.capabilities = ['audio.mute']
+    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: [] })
+    bridge.state.capabilities = ['audio.capture', 'audio.mute']
+    expect(await rpc({ mode: 'view' })).toMatchObject({
+      capabilities: ['audio.listen', 'audio.mute'],
+    })
+  })
+
   const refusal = {
     code: 'forbidden',
     data: { reason: 'rd_owner_disconnected', errorReason: 'owner_disconnected' },
@@ -1861,6 +1872,9 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     let pluginSocket: net.Socket | null = null
     const controls = new Map<string, number>()
     const taps: number[] = []
+    const mute: boolean[] = []
+    let crash = () => {}
+    let report: (state: string) => void = () => {}
     const cancelled: number[] = []
     const videos = new Map<string, number>()
     const keys: [number, string, string][] = []
@@ -1898,7 +1912,16 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       return {
         write: (line: string) => {
           const msg = JSON.parse(line.trim()) as Record<string, unknown>
+          if (msg.type === 'rd.audio.mute') {
+            mute.push(msg.on as boolean)
+            report(msg.on ? 'on' : 'off')
+          }
           if (msg.type === 'kettu.handshake') {
+            crash = () => {
+              pluginSocket?.destroy()
+              for (const listener of exitListeners) listener(1, null)
+            }
+            report = (state) => emitStdout({ type: 'rd.audio.mute.state', state })
             expect(msg.protocolVersion).toBe(REMOTE_DESKTOP_IPC_PROTOCOL_VERSION)
             const sb = msg.streamBus as {
               socketPath: string
@@ -2014,7 +2037,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
         socketPathFromHandshake,
       }
     }
-    const connect = async (viewerId: string, channel: string) => {
+    const connect = async (viewerId: string, channel: string, mode = 'view', replaces?: string) => {
       const { client, host } = createMemoryPortPair()
       const messages: unknown[] = []
       const ack = new Promise<unknown>((resolve) =>
@@ -2026,14 +2049,185 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       service.connectDataLanePort(
         { deviceId: '6'.repeat(32), deviceName: 'Reader', via: 'direct', role: 'owner' },
         channel,
-        { viewerId, mode: 'view', v: 1 },
+        { viewerId, mode, v: 1, replaces },
         host as never,
       )
       expect(await ack).toMatchObject({ ok: true })
       return { client, messages }
     }
-    return { service, open, send, videoPacket, keys, taps, videos, cancelled, connect }
+    return {
+      service,
+      open,
+      send,
+      videoPacket,
+      keys,
+      taps,
+      videos,
+      cancelled,
+      connect,
+      mute,
+      report: (s: string) => report(s),
+      crash: () => crash(),
+    }
   }
+
+  async function muteHost(capabilities = ['audio.capture', 'audio.mute'], hold = false) {
+    const h = await socketHost(capabilities, hold)
+    const viewer = async (id: string, mode = 'control', replaces?: string) => {
+      const control = await h.connect(id, 'rd/control', mode, replaces)
+      await h.connect(id, 'rd/video')
+      const messages = () =>
+        control.messages.flatMap((msg) => {
+          const item = msg as { type: string; data: Uint8Array }
+          if (item.type !== 'lane.data') return []
+          const decoded = new RemoteDesktopControlDecoder().push(item.data)
+          return decoded.ok ? (decoded.messages as { type: string; state?: string }[]) : []
+        })
+      return {
+        ready: messages().find((m) => m.type === 'session.ready'),
+        states: () => messages().filter((m) => m.type === 'audio.mute.state'),
+        request: (on: unknown) =>
+          control.client.send({
+            type: 'lane.data',
+            data: encodeRemoteDesktopControlMessage({ type: 'audio.mute', on }),
+          }),
+        listen: () => h.connect(id, 'rd/audio'),
+        close: () => control.client.close(),
+      }
+    }
+    return { ...h, viewer }
+  }
+
+  it('output mute requires listening and control and broadcasts local takeover', async () => {
+    const h = await muteHost()
+    const owner = await h.viewer('speaker')
+    const reader = await h.viewer('reader', 'view')
+    expect(owner.ready).toMatchObject({ capabilities: ['audio.listen', 'audio.mute'] })
+    owner.request(true)
+    expect(owner.states().at(-1)).toMatchObject({ denied: true, requested: false })
+    await reader.listen()
+    reader.request(true)
+    expect(reader.states().at(-1)).toMatchObject({ denied: true, requested: false })
+    await owner.listen()
+    owner.request('true')
+    expect(h.mute).toEqual([])
+    owner.request(true)
+    await vi.waitFor(() => expect(h.mute).toEqual([true]))
+    expect(owner.states().at(-1)).toMatchObject({ state: 'on', requested: true })
+    expect(reader.states().at(-1)).toMatchObject({ state: 'on', requested: false })
+    h.report('unknown')
+    expect(owner.states().at(-1)).toMatchObject({ state: 'on' })
+    h.report('local')
+    expect(reader.states().at(-1)).toMatchObject({ state: 'local', requested: false })
+    expect(owner.states().at(-1)).toMatchObject({ state: 'local', requested: false })
+    owner.request(false)
+    expect(h.mute).toEqual([true])
+    owner.request(true)
+    expect(h.mute).toEqual([true, true])
+    h.report('unsupported')
+    expect(owner.states().at(-1)).toMatchObject({ state: 'unsupported', requested: false })
+  })
+
+  it.each(['listen', 'demote', 'close', 'off'])(
+    'output mute ends on %s while another viewer listens',
+    async (end) => {
+      const h = await muteHost()
+      const owner = await h.viewer('speaker')
+      const other = await h.viewer('reader', 'view')
+      const sound = await owner.listen()
+      await other.listen()
+      owner.request(true)
+      await vi.waitFor(() => expect(h.mute).toEqual([true]))
+      if (end === 'listen') sound.client.close()
+      if (end === 'demote') await h.service.demoteActiveControllerToReadOnly()
+      if (end === 'close') owner.close()
+      if (end === 'off') owner.request(false)
+      await vi.waitFor(() => expect(h.mute).toEqual([true, false]))
+      expect(other.states().at(-1)).toMatchObject({ state: 'off', requested: false })
+    },
+  )
+
+  it('output mute waits for the tap and cancels a pending request on demotion', async () => {
+    const h = await muteHost(undefined, true)
+    const owner = await h.viewer('pending')
+    await owner.listen()
+    owner.request(true)
+    await vi.waitFor(() => expect(h.taps.length).toBe(1))
+    expect(h.mute).toEqual([])
+    await h.service.demoteActiveControllerToReadOnly()
+    h.send(
+      PluginStreamFrameType.ACK,
+      h.taps[0]!,
+      encodeAckPayload({ ok: true, initWindow: 262144 }),
+    )
+    expect(owner.states().at(-1)).toMatchObject({ requested: false })
+    expect(h.mute).toEqual([])
+  })
+
+  it('output mute is not advertised or sent to an older helper', async () => {
+    const h = await muteHost(['audio.capture'])
+    const owner = await h.viewer('old')
+    expect(owner.ready).toMatchObject({ capabilities: ['audio.listen'] })
+    await owner.listen()
+    owner.request(true)
+    expect(owner.states().at(-1)).toMatchObject({ state: 'unsupported', requested: false })
+    expect(h.mute).toEqual([])
+  })
+
+  it.each(['exit', 'disconnectAll'])(
+    'output mute reopens once for the same controller listening after helper restart (%s)',
+    async (reason) => {
+      const h = await muteHost()
+      const other = await h.viewer('reader', 'view')
+      await other.listen()
+      const owner = await h.viewer('before')
+      await owner.listen()
+      owner.request(true)
+      await vi.waitFor(() => expect(h.mute).toEqual([true]))
+      if (reason === 'exit') h.crash()
+      else await h.service.disconnectAll('plugin_stopped')
+      const next = await h.viewer('after', 'control', 'before')
+      expect(h.mute.filter(Boolean)).toHaveLength(1)
+      await next.listen()
+      await vi.waitFor(() => expect(h.mute.filter(Boolean)).toHaveLength(2))
+      expect(next.states().at(-1)).toMatchObject({ state: 'on', requested: true })
+    },
+  )
+
+  it('output mute never follows a normal replacement or a withdrawn request', async () => {
+    for (const action of ['disconnect', 'cancel', 'local']) {
+      const h = await muteHost()
+      const owner = await h.viewer('before')
+      await owner.listen()
+      owner.request(true)
+      await vi.waitFor(() => expect(h.mute).toEqual([true]))
+      if (action === 'disconnect') owner.close()
+      else {
+        if (action === 'cancel') owner.request(false)
+        else h.report('local')
+        h.crash()
+      }
+      const next = await h.viewer('after', 'control', 'before')
+      await next.listen()
+      await vi.waitFor(() => expect(h.taps).toHaveLength(2))
+      expect(h.mute.filter(Boolean)).toHaveLength(1)
+      expect(next.states().at(-1)).toMatchObject({ requested: false })
+    }
+  })
+
+  it('output mute cannot resume later if a returning viewer did not listen', async () => {
+    const h = await muteHost()
+    const owner = await h.viewer('before')
+    await owner.listen()
+    owner.request(true)
+    await vi.waitFor(() => expect(h.mute).toEqual([true]))
+    h.crash()
+    const abandoned = await h.viewer('abandoned', 'control', 'before')
+    abandoned.close()
+    const next = await h.viewer('after', 'control', 'before')
+    await next.listen()
+    expect(next.states().at(-1)).toMatchObject({ requested: false })
+  })
 
   it('cancels a pending native audio open before its ack without retiring the next listener', async () => {
     const { connect, send, taps, cancelled, videos, videoPacket } = await socketHost(

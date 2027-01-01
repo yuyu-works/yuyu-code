@@ -202,7 +202,7 @@ export class RemoteDesktopHostService {
   private readonly wakeRetryDelaysMs: readonly number[]
 
   private readonly ports = new Set<ClientPortEntry>()
-  private readonly sound = new DesktopSound()
+  private readonly sound: DesktopSound
   private readonly viewers = new Map<string, ViewerRecord>()
   private readonly openingViewerIds = new Set<string>()
   private readonly agentSessions = new Map<string, AgentVisionSession>()
@@ -302,10 +302,17 @@ export class RemoteDesktopHostService {
       this.bridge = new LocalRemoteDesktopPluginBridge({
         platform: this.platform,
         socketDir: deps.socketDir,
+        dataDir: deps.dataDir,
         log: this.log,
       })
       this.ownsBridge = true
     }
+
+    this.sound = new DesktopSound(
+      this.bridge,
+      (viewer) => this.activeControllerId === viewer.viewerId && !this.windowController,
+      (viewer, status) => this.sendDataLaneControl(viewer, status),
+    )
 
     const privacyEnabled = offersPrivacyScreen(this.platform)
     this.privacy = new PrivacyScreen<ViewerRecord>(
@@ -389,6 +396,8 @@ export class RemoteDesktopHostService {
   /** Reads the permissions and displays once at the start, when Remote Desktop is on. */
   async start(): Promise<void> {
     if (this.deps.supported) void this.deps.cleanPrivacyPictures?.().catch(() => {})
+    if (!this.isTurnedOn() && this.deps.supported && this.deps.program)
+      await this.bridge.recoverAudio?.(this.deps.program)
     await this.ensureInitialStatusProbed()
     this.broadcastStatus()
   }
@@ -1328,6 +1337,7 @@ export class RemoteDesktopHostService {
     if (controller) {
       this.recordReadOnly(controller)
       controller.mode = 'view'
+      this.sound.mute.sync()
       this.privacy.cover.sync()
       const agentSession = this.agentByViewerId.get(controller.viewerId)
       if (agentSession) {
@@ -1417,6 +1427,7 @@ export class RemoteDesktopHostService {
 
   /** Immediately disconnects all active remote desktop viewers and stops capture. */
   async disconnectAll(reason: RemoteDesktopCloseReason = 'host_disconnected'): Promise<void> {
+    if (reason !== 'plugin_stopped') this.sound.mute.reset()
     this.revokeComputerLive(
       reason === 'plugin_stopped' || reason === 'disabled' ? 'remote_disabled' : 'idle',
     )
@@ -1471,7 +1482,7 @@ export class RemoteDesktopHostService {
       })
       viewer.portEntry?.viewerIds.delete(viewer.viewerId)
       // Viewers read the reason in these words when the goodbye got lost on a full line.
-      this.sound.stop(viewer)
+      this.sound.stop(viewer, reason === 'plugin_stopped')
       viewer.dataLaneVideo?.close({ code: 'unavailable', message: `Closed: ${reason}` })
       viewer.clip?.close()
       viewer.dataLaneControl?.close({ code: 'unavailable', message: `Closed: ${reason}` })
@@ -1507,6 +1518,7 @@ export class RemoteDesktopHostService {
     this.clearNoActiveDisplayTimer()
     await this.disconnectAll('plugin_stopped')
     this.syncDisplaySleepBlocker()
+    this.sound.mute.dispose()
     this.unsubBridgeState?.()
     this.unsubBridgeRunState?.()
     if (this.ownsBridge && this.bridge instanceof LocalRemoteDesktopPluginBridge) {
@@ -2035,7 +2047,6 @@ export class RemoteDesktopHostService {
         this.requireOwnedViewer(caller, requestedViewerId ?? ''),
         meta?.v,
         sink,
-        this.bridge,
         onClose,
         onData,
       )
@@ -2367,6 +2378,8 @@ export class RemoteDesktopHostService {
     }
 
     switch (parsed.type) {
+      case 'audio.mute':
+        return this.sound.mute.request(viewer, parsed.on)
       case 'session.setPrivacy':
         this.privacy.cover.request(
           viewer,
@@ -2699,12 +2712,14 @@ export class RemoteDesktopHostService {
     }
 
     this.viewers.set(viewerId, viewer)
+    this.sound.mute.opened(viewer)
     if (decision === 'read-only') this.recordDecision(viewer, decision)
     portEntry?.viewerIds.add(viewerId)
     this.syncDisplaySleepBlocker()
 
     if (demotedPrevious) {
       demotedPrevious.mode = 'view'
+      this.sound.mute.sync()
       const demotedAgent = this.agentByViewerId.get(demotedPrevious.viewerId)
       if (demotedAgent) {
         this.agentControls.takeOver(demotedAgent.key)
@@ -2804,6 +2819,7 @@ export class RemoteDesktopHostService {
       let previousWrite: Promise<void> | undefined
       if (previous) {
         previous.mode = 'view'
+        this.sound.mute.sync()
         const previousAgent = this.agentByViewerId.get(previous.viewerId)
         if (previousAgent) {
           this.agentControls.takeOver(previousAgent.key)
@@ -2853,6 +2869,7 @@ export class RemoteDesktopHostService {
       }
       if (viewer.mode !== 'view') {
         viewer.mode = 'view'
+        this.sound.mute.sync()
         this.privacy.cover.sync()
         const release = this.releaseTrackedKeys(viewer)
         const modeWrite = this.sendPluginControl(viewer, {
@@ -3234,7 +3251,7 @@ export class RemoteDesktopHostService {
       })
     }
 
-    this.sound.stop(viewer)
+    this.sound.stop(viewer, reason === 'plugin_stopped')
     viewer.dataLaneVideo?.close()
     viewer.clip?.close()
     viewer.dataLaneControl?.close()
@@ -3912,6 +3929,7 @@ export class RemoteDesktopHostService {
     }
     if (viewer.mode !== 'view') {
       viewer.mode = 'view'
+      this.sound.mute.sync()
       await this.sendPluginControl(viewer, { type: 'session.setMode', mode: 'view' }).catch(
         () => {},
       )

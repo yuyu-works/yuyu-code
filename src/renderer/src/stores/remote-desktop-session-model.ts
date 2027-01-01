@@ -100,7 +100,12 @@ export interface RemoteDesktopSessionSnapshot {
 }
 
 export interface RemoteDesktopCanvasSink {
-  audio?: Pick<import('../features/remote-desktop/viewer-sound').ViewerSound, 'attach' | 'receive'>
+  audio?: Pick<
+    import('../features/remote-desktop/viewer-sound').ViewerSound,
+    'attach' | 'receive'
+  > & {
+    output?(capabilities: string[] | undefined): void
+  }
   canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
   interactive?: boolean
   cover?(): void

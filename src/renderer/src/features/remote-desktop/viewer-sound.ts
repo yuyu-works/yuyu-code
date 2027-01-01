@@ -1,3 +1,4 @@
+import { AUDIO_MUTE, isMuteStatus, type MuteStatus } from '@shared/remote-desktop-mute'
 import type {
   RemoteDesktopBinaryViewerHandle,
   RemoteDesktopViewerInbound,
@@ -61,6 +62,7 @@ interface Status {
   pending?: true
   reconnecting?: true
   error?: AudioFailure
+  mute?: MuteStatus
 }
 
 // Shared across replacement canvases using the same viewer port. Local to this renderer.
@@ -74,6 +76,7 @@ export class ViewerSound {
   private player: Player | null = null
   private retry?: ReturnType<typeof setTimeout> | undefined
   private supported = false
+  private canMute = false
   private wanted = false
   private retried = false
   private readonly key: string
@@ -103,6 +106,7 @@ export class ViewerSound {
     if (this.handle === handle) return
     this.release()
     this.handle = handle
+    this.canMute = false
     this.retried = false
     // A clean audio end silences only this session. Re-read the choice for each new viewer.
     this.wanted = false
@@ -125,6 +129,16 @@ export class ViewerSound {
       /* storage is optional */
     }
     this.start()
+  }
+  output(capabilities: string[] | undefined) {
+    this.canMute =
+      Array.isArray(capabilities) &&
+      capabilities.includes(AUDIO_MUTE) &&
+      capabilities.includes('audio.listen')
+    if (!this.canMute && this.status.mute) this.update({ on: this.status.on })
+  }
+  mute(on: boolean) {
+    if (this.canMute && this.player) this.handle?.send({ type: AUDIO_MUTE, on })
   }
   available(supported: boolean) {
     if (this.supported === supported) return
@@ -174,8 +188,15 @@ export class ViewerSound {
   }
 
   receive(
-    message: Extract<RemoteDesktopViewerInbound, { type: 'audio' | 'audio-error' | 'audio-ended' }>,
+    message:
+      | Extract<RemoteDesktopViewerInbound, { type: 'audio' | 'audio-error' | 'audio-ended' }>
+      | MuteStatus,
   ) {
+    if (message.type === 'audio.mute.state') {
+      if (this.canMute && this.player && isMuteStatus(message))
+        this.update({ ...this.status, mute: message })
+      return
+    }
     if (!this.player || (message.requestId !== undefined && message.requestId !== this.requestId))
       return
     if (message.type === 'audio') this.player.push(message.packet)

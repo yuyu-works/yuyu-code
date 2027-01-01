@@ -1226,6 +1226,51 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(open.mock.calls[1]![1]).not.toHaveProperty('quality')
   })
 
+  it.each([false, true])('output mute follows the negotiated viewer connection (web %s)', (web) => {
+    const fake = createFakeBinaryHandle()
+    fake.handle.listen = vi.fn()
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+    })
+    vi.stubGlobal('localStorage', { getItem: () => '1' })
+    const audio = new ViewerSound('muted', () => ({ push: vi.fn(), close: vi.fn() }), web)
+    attachRemoteDesktopViewer('muted', 'Studio', { ...noopCanvasSink, audio })
+    readyForQuality(fake)
+    audio.available(true)
+    audio.mute(true)
+    expect(fake.sent).not.toContainEqual({ type: 'audio.mute', on: true })
+    fake.emit({
+      type: 'control',
+      message: {
+        type: 'session.ready',
+        viewerId: 'viewer',
+        mode: 'control',
+        displays: [],
+        activeDisplayIndex: 0,
+        width: 300,
+        height: 150,
+        hardware: false,
+        codec: 'jpeg',
+        capabilities: ['audio.listen', 'audio.mute'],
+      },
+    })
+    audio.mute(true)
+    expect(fake.sent).toContainEqual({ type: 'audio.mute', on: true })
+    const message = { type: 'audio.mute.state', state: 'on', requested: true } as const
+    fake.emit({ type: 'control', message })
+    expect(audio.snapshot().mute).toEqual(message)
+    fake.emit({ type: 'control', message: { ...message, state: 'bogus' } as never })
+    expect(audio.snapshot().mute).toEqual(message)
+    audio.mute(false)
+    expect(fake.sent.at(-1)).toEqual({ type: 'audio.mute', on: false })
+    detachRemoteDesktopViewer('muted')
+    expect(audio.snapshot().mute).toBeUndefined()
+  })
   it('pauses just the picture on a hidden connection, move and listening retry', () => {
     const fake = createFakeBinaryHandle()
     const listen = vi.fn()

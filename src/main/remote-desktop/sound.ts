@@ -1,3 +1,5 @@
+import { OutputMute } from './sound-mute'
+import type { MuteStatus } from '@shared/remote-desktop-mute'
 import {
   AUDIO_CAPTURE,
   AUDIO_VERSION,
@@ -20,15 +22,24 @@ interface Listener {
 export class DesktopSound {
   private listeners = new Map<ViewerRecord, Listener>()
   private capture: AbortController | undefined
+  readonly mute: OutputMute
+
+  constructor(
+    private readonly bridge: RemoteDesktopPluginBridge,
+    controls: (viewer: ViewerRecord) => boolean,
+    send: (viewer: ViewerRecord, message: MuteStatus) => void,
+  ) {
+    this.mute = new OutputMute(bridge, this.listeners, controls, send)
+  }
 
   attach(
     viewer: ViewerRecord,
     version: unknown,
     sink: DataLaneOutputSink,
-    bridge: RemoteDesktopPluginBridge,
     onClose: (cb: () => void) => void,
     onData: (cb: () => void) => void,
   ) {
+    const { bridge } = this
     if (!bridge.state.capabilities.includes(AUDIO_CAPTURE) || !bridge.openAudio)
       throw new PortRequestError({
         code: 'audio_unsupported',
@@ -62,19 +73,25 @@ export class DesktopSound {
         const old = this.listeners.get(viewer)
         this.listeners.set(viewer, { sink, seq: 0, pending: 0, gap: false })
         old?.sink.close()
+        this.mute.listen(viewer)
         if (!this.capture) {
           this.capture = new AbortController()
-          void this.start(viewer, bridge, this.capture.signal)
+          void this.start(viewer, this.capture.signal)
         }
       },
     }
   }
 
-  stop(viewer: ViewerRecord): void {
+  stop(viewer: ViewerRecord, restart = false): void {
     const listener = this.listeners.get(viewer)
-    if (!listener) return
+    if (!listener) {
+      if (viewer.closing) this.mute.stop(viewer, restart)
+      return
+    }
     this.listeners.delete(viewer)
+    this.mute.stop(viewer, restart)
     if (!this.listeners.size) {
+      this.mute.capture(false)
       const old = this.capture
       this.capture = undefined
       old?.abort()
@@ -82,11 +99,8 @@ export class DesktopSound {
     listener.sink.close()
   }
 
-  private async start(
-    viewer: ViewerRecord,
-    bridge: RemoteDesktopPluginBridge,
-    signal: AbortSignal,
-  ) {
+  private async start(viewer: ViewerRecord, signal: AbortSignal) {
+    const { bridge } = this
     const finish = (reason?: unknown, clean = false) => {
       if (signal.aborted) return
       const code =
@@ -96,6 +110,7 @@ export class DesktopSound {
           : 'audio_failed'
       const current = [...this.listeners.values()]
       this.listeners.clear()
+      this.mute.ended(isPortError(reason) && reason.code === 'unavailable')
       this.capture?.abort()
       this.capture = undefined
       for (const { sink } of current) sink.close(clean ? undefined : { code, message: code })
@@ -117,6 +132,7 @@ export class DesktopSound {
       const decoder = new RemoteDesktopAudioStreamDecoder()
       stream.onClose((error) => finish(error, !error))
       stream.onEnd(() => finish(undefined, true))
+      if (!signal.aborted) this.mute.capture(true)
       stream.onData((chunk) => {
         if (signal.aborted) return
         stream.consume(chunk.length)

@@ -1,7 +1,7 @@
-// While Remote Desktop is off, nothing starts its program. The program is made up: no real helper
-// runs and no system permission is asked for.
+// While Remote Desktop is off only an outstanding audio recovery may run.
+// The program is made up and no system permission is asked for.
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -95,6 +95,7 @@ async function setUp(
   const bridge = new LocalRemoteDesktopPluginBridge({
     platform: 'darwin',
     socketDir,
+    dataDir: socketDir,
     spawnProcess,
     streamBus,
   })
@@ -110,7 +111,7 @@ async function setUp(
     await service.dispose()
     await bridge.dispose()
   })
-  return { service, bridge, settings, spawnProcess, preparing, received }
+  return { service, bridge, settings, spawnProcess, preparing, received, socketDir }
 }
 
 describe('permissions while Remote Desktop is off', () => {
@@ -131,6 +132,20 @@ describe('permissions while Remote Desktop is off', () => {
     })
     expect(guide).toHaveBeenCalledOnce()
     expect(h.spawnProcess).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses only the output mute recovery path when disabled with an outstanding record', async () => {
+    const h = await setUp(false)
+    await h.service.start()
+    expect(h.spawnProcess).not.toHaveBeenCalled()
+    await writeFile(join(h.socketDir, 'audio-mute.json'), '{}')
+    await h.service.start()
+    expect(h.spawnProcess).toHaveBeenCalledExactlyOnceWith(
+      BINARY,
+      expect.objectContaining({ YUYU_RD_DATA_DIR: h.socketDir, YUYU_RD_RESTORE_ONLY: '1' }),
+    )
+    expect(h.received).toEqual(['quit'])
+    expect(h.preparing).not.toHaveBeenCalled()
   })
 
   it('checks without starting the program', async () => {

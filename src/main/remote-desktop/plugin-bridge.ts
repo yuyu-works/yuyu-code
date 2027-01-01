@@ -5,6 +5,8 @@
 // `rd/video` streams per viewer.
 
 import { desktopReason } from '@shared/message-templates'
+import { AUDIO_MUTE, isMuteState, type MuteState } from '@shared/remote-desktop-mute'
+import { stat } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -133,6 +135,9 @@ export interface RemoteDesktopPluginBridge {
   ensureStarted(binaryPath: string, assertAllowed?: () => void): Promise<RemoteDesktopPluginState>
   probe(): Promise<RemoteDesktopPluginState>
   requestPermission(permission: RemoteDesktopPermissionKind): Promise<RemoteDesktopPluginState>
+  recoverAudio?(binaryPath: string): Promise<void>
+  setMute?(on: boolean): boolean
+  onMuteState?(listener: (state: MuteState) => void): () => void
   openAudio?(
     params: Parameters<RemoteDesktopPluginBridge['openViewerStreams']>[0],
     signal?: AbortSignal,
@@ -149,6 +154,7 @@ export interface RemoteDesktopPluginBridge {
 
 export interface LocalRemoteDesktopPluginBridgeOptions {
   platform?: NodeJS.Platform
+  dataDir?: string | undefined
   socketDir?: string
   spawnProcess?: NativeProcessSpawner
   /** Optional external PluginStreamBus (defaults to an isolated local bus for this plugin). */
@@ -550,10 +556,65 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     }
   }
 
+  private recovery?: Promise<void> | undefined
+
+  async recoverAudio(binaryPath: string): Promise<void> {
+    const dir = this.options.dataDir
+    if (!dir || this.proc || this.starting || this.recovery) return
+    this.recovery = this.restoreOutput(binaryPath, dir).finally(() => {
+      this.recovery = undefined
+    })
+    return this.recovery
+  }
+
+  private async restoreOutput(binaryPath: string, dir: string) {
+    try {
+      if (!(await stat(join(dir, 'audio-mute.json'))).isFile()) return
+      const spawn = this.options.spawnProcess ?? spawnManagedNativeProcess
+      const child = await spawn(binaryPath, {
+        ...sanitizedNativeEnv({ platform: this.platform }),
+        YUYU_RD_DATA_DIR: dir,
+        YUYU_RD_RESTORE_ONLY: '1',
+      })
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          child.kill('SIGKILL')
+          resolve()
+        }, this.readyTimeoutMs)
+        child.onExit(() => {
+          clearTimeout(timer)
+          resolve()
+        })
+        // Older binaries ignore the environment flag. Never give them a stream bus.
+        child.write('{"type":"quit"}\n')
+      })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.log.warn('Audio recovery failed')
+    }
+  }
+
+  setMute(on: boolean): boolean {
+    if (!this.proc || !this.state.capabilities.includes(AUDIO_MUTE)) return false
+    try {
+      this.proc.write(JSON.stringify({ type: 'rd.audio.mute', on }) + '\n')
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  onMuteState(listener: (state: MuteState) => void) {
+    this.events.on('mute', listener)
+    return () => {
+      this.events.off('mute', listener)
+    }
+  }
+
   async ensureStarted(
     binaryPath: string,
     assertAllowed?: () => void,
   ): Promise<RemoteDesktopPluginState> {
+    if (this.recovery) await this.recovery
     if (this.proc && this.startedBinary === binaryPath && this._runState.state === 'running') {
       return this.state
     }
@@ -883,6 +944,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
 
     const spawnFn = this.options.spawnProcess ?? spawnManagedNativeProcess
     const env = sanitizedNativeEnv({ platform: this.platform })
+    if (this.options.dataDir) env.YUYU_RD_DATA_DIR = this.options.dataDir
 
     let child: ManagedNativeProcess
     try {
@@ -1025,6 +1087,10 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     }
     if (msg.type === 'rd.state') {
       this.applyStateFields(msg)
+      return
+    }
+    if (msg.type === 'rd.audio.mute.state' && this._state.capabilities.includes(AUDIO_MUTE)) {
+      if (isMuteState(msg.state)) this.events.emit('mute', msg.state)
       return
     }
     if (msg.type === 'rd.cover.state' && this.currentCover) {

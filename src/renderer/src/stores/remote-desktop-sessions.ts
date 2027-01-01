@@ -1161,6 +1161,7 @@ function openViewer(entry: ManagedSession, epoch: number, options?: ConnectionOp
     switch (msg.type) {
       case 'session.ready': {
         pictureViewer(source ?? msg.viewerId)
+        entry.sink?.audio?.output?.(msg.capabilities)
         if (msg.agentOperator !== undefined) entry.access.probe = undefined
         entry.clipboard.supportsImages =
           msg.clipboard === true && !!msg.capabilities?.includes('clipboard.image')
@@ -1197,6 +1198,9 @@ function openViewer(entry: ManagedSession, epoch: number, options?: ConnectionOp
         if (entry.snapshot.viewerId && msg.viewerId !== entry.snapshot.viewerId) return
         commitSnapshot(entry, entry.access.changed(entry.snapshot, msg))
         applyHandoff(entry)
+        break
+      case 'audio.mute.state':
+        entry.sink?.audio?.receive(msg)
         break
       case 'privacy.changed':
         if (entry.snapshot.viewerId) commitSnapshot(entry, updatePrivacy(entry, msg))
@@ -1441,6 +1445,7 @@ export function attachRemoteDesktopViewer(
   entry.sink = sink
   if (changed && entry.snapshot.clipboardNotice?.kind === 'files') entry.clipboard.rebindOffer()
   sink.audio?.attach(entry.binary)
+  sink.audio?.output?.(entry.snapshot.capabilities)
   entry.pendingIntent = false
   clearIdleTimer(entry)
   const phase = entry.snapshot.phase
