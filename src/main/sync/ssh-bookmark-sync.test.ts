@@ -651,9 +651,15 @@ describe('a synced SSH bookmark and its named credential', () => {
     },
   )
 
-  it.each(['hosts-network', 'optional'] as const)(
-    'keeps the last bookmark for a local key file with a saved passphrase in %s',
-    async (domain) => {
+  const localKeyCases = [
+    ['hosts-network', true],
+    ['hosts-network', false],
+    ['optional', true],
+    ['optional', false],
+  ] as const
+  it.each(localKeyCases)(
+    'keeps the last bookmark for a local key file in %s (saved passphrase: %s)',
+    async (domain, saved) => {
       const b = await createDevice(
         'b',
         {
@@ -672,7 +678,7 @@ describe('a synced SSH bookmark and its named credential', () => {
         itemCount: 0,
         state: exportPortableWorkspace(await b.adapter.readLocalInput()),
       })
-      const passphrase = 'synthetic-file-passphrase'
+      const passphrase = saved ? 'synthetic-file-passphrase' : undefined
       const { keyFilePath } = await localKeyFile(b, passphrase)
       const login = await b.ssh.upsertCredential({
         name: 'Local key',
@@ -689,7 +695,7 @@ describe('a synced SSH bookmark and its named credential', () => {
       const checkLogin = () => {
         const { servers, credentials } = b.ssh.snapshot()
         expect(servers).toContainEqual(expect.objectContaining({ id, credentialId: login.id }))
-        expect(credentials).toContainEqual(login)
+        expect(credentials).toContainEqual({ ...login, keyFilePath })
         expect(b.secrets.get(login.id)?.passphrase).toBe(passphrase)
       }
       await b.sync()
@@ -704,7 +710,9 @@ describe('a synced SSH bookmark and its named credential', () => {
       })
       checkLogin()
       const [copy] = await backups.listBackups()
-      expect(JSON.stringify(await backups.readBackup(copy!.id))).not.toContain(passphrase)
+      const snapshot = JSON.stringify(await backups.readBackup(copy!.id))
+      expect(snapshot).not.toContain(keyFilePath)
+      if (passphrase) expect(snapshot).not.toContain(passphrase)
       await b.manager.rollback(copy!.id)
       checkLogin()
       expect(b.ssh.snapshot().servers).toContainEqual(expect.objectContaining({ id: plain.id }))

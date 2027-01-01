@@ -113,12 +113,19 @@ export async function readForRollback(
   for (const domain of ['hosts-network', 'optional'] as const) {
     const local = domain === 'hosts-network' ? input.hostsNetwork : input.optional
     const bindings = new Map(local?.sshBookmarks?.map((s) => [s.id, s.credentialId]))
+    const authTypes = new Map(local?.sshCredentials?.map((c) => [c.id, c.authType]))
     for (const [id, value] of Object.entries(current[domain])) {
       if (value.kind !== 'ssh_bookmark' && value.kind !== 'ssh_credential') continue
       const deleting = !snapshotState[domain]?.[id]
       let login = value.kind === 'ssh_bookmark' ? value.credentialId : value.id
       // Portable bookmarks omit local key files, but deleting the last bookmark removes its login.
-      if (deleting && value.kind === 'ssh_bookmark') login = bindings.get(value.id) ?? login
+      if (deleting && value.kind === 'ssh_bookmark') {
+        login = bindings.get(value.id) ?? login
+        if (login && authTypes.get(login) === 'key_file') {
+          omit(domain, id)
+          continue
+        }
+      }
       if (login && protectKey('ssh-secret:' + login, deleting)) omit(domain, id)
     }
   }
