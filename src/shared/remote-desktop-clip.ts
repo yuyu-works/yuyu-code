@@ -170,6 +170,7 @@ export class ClipTransfer {
   private readonly decoder = new ClipDecoder()
   private incoming?: Transfer
   private outgoing?: Transfer
+  private following?: Transfer
   private files?: { id: number; incoming: boolean }
   private next = 0
   private idle?: ReturnType<typeof setTimeout>
@@ -207,25 +208,39 @@ export class ClipTransfer {
     return this.options.nextId?.() ?? (this.next = (this.next + 2) >>> 0 || 2)
   }
   get sending(): Uint8Array | undefined {
-    return this.outgoing?.bytes
+    return this.following?.bytes ?? this.outgoing?.bytes
   }
-  offer(bytes: Uint8Array, paste = false): number | undefined {
+  offer(bytes: Uint8Array, paste = false, consecutive = false): number | undefined {
     if (!this.active()) return
     const image = imageInfo(bytes)
     if (!image || image === 'large') {
       if (image === 'large') this.options.large?.()
       return
     }
-    this.cancel()
+    // Mark the next paste on the control stream now. The other end can only receive
+    // one image at a time, so do not replace its unfinished write with another offer.
+    const defer = consecutive && paste && this.outgoing?.paste && this.options.waitForReceipt
+    if (!defer) this.cancel()
     const id = this.nextId()
-    this.outgoing = { id, bytes, offset: 0, paste, image }
+    const item = { id, bytes, offset: 0, paste, image }
+    if (defer) {
+      if (this.following) this.send(clipFrame(CANCEL, this.following.id))
+      this.following = item
+      this.options.aim?.(id)
+      return id
+    }
+    this.startImage(item, true)
+    return this.outgoing === item ? id : undefined
+  }
+  private startImage(item: Transfer, aim: boolean): void {
+    const { id, bytes, paste, image } = item
+    this.outgoing = item
     this.progress(0)
     if (this.outgoing?.id !== id || !this.active()) return
-    this.options.aim?.(id)
+    if (aim) this.options.aim?.(id)
     this.send(
       clipFrame(OFFER, id, bytes.length, new TextEncoder().encode(JSON.stringify(image)), paste),
     )
-    return id
   }
   read(chunk: Uint8Array): void {
     if (this.closed) return
@@ -362,8 +377,13 @@ export class ClipTransfer {
     }
     if (current() && !this.options.waitForReceipt) this.clear()
   }
-  receipt(id: number): void {
-    if (this.outgoing?.id === id) this.clear()
+  receipt(id: number): boolean {
+    if (this.outgoing?.id !== id) return false
+    const next = this.following
+    this.following = undefined
+    this.clear()
+    if (next && this.active()) this.startImage(next, false)
+    return true
   }
   private readonly unpaced = new ClipPace()
   private send(bytes: Uint8Array): void {
@@ -378,6 +398,8 @@ export class ClipTransfer {
     this.options.progress?.(fraction)
   }
   private clear(): void {
+    if (this.following && !this.closed) this.send(clipFrame(CANCEL, this.following.id))
+    this.following = undefined
     const notify = this.incoming || this.outgoing
     if (this.incoming) this.options.ended?.(this.incoming.id)
     this.incoming = this.outgoing = undefined

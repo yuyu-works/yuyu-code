@@ -413,10 +413,7 @@ function sendInputToEntry(entry: ManagedSession, event: RemoteDesktopInputEvent)
     )
       return sendInputNow(entry, roundedPosition(event))
   }
-  const write = () => {
-    const paste = entry.clipboard.pending
-    return paste ? paste.then(send) : send()
-  }
+  const write = () => entry.clipboard.afterPaste(event, send)
   if (event.kind === 'mouseMove') return entry.moves.move(write)
   entry.moves.flush()
   void write()

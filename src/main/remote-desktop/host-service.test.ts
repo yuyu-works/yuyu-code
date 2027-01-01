@@ -10869,6 +10869,23 @@ describe('input and cursor copies across the desktop bridge', () => {
     await vi.waitFor(() => expect(s.images).toEqual([sample()]))
     expect(pasteKeys(s)).toHaveLength(1)
   })
+  it('pastes two different pictures in order before Enter', async () => {
+    const s = await setup()
+    const hold = await holdChunk(s)
+    const second = sample()
+    second[40] = 42
+    await s.client.pasteImage(new Blob([sample()]))
+    await hold.stopped
+    await s.client.pasteImage(new Blob([second]))
+    s.viewer.write(key)
+    await s.viewer.readUp(1000)
+    expect(s.inputs()).toEqual([])
+    hold.resume()
+    await vi.waitFor(() => expect(s.inputs()).toContainEqual(key), { timeout: 2_000 })
+    expect(s.images).toEqual([sample(), second])
+    expect(pasteKeys(s)).toHaveLength(2)
+    expect(s.inputs()).toEqual([...pasteKeys(s), key])
+  })
   it('coalesces a repeated paste until its receipt and accepts a later explicit paste', async () => {
     const s = await setup()
     const hold = await holdChunk(s)

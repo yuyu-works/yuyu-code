@@ -3781,6 +3781,95 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     return { ...t, selection, files, sent, lock, paste, offer, accept, transfers }
   }
 
+  async function readingPicture(desktop: boolean) {
+    const t = desktop ? await fileSession() : await paintedSession()
+    if ('files' in t) t.files.mockResolvedValueOnce(null)
+    else {
+      t.control(imageSharing)
+      t.fake.handle.writeClip = async () => {}
+      t.fake.emit({ type: 'clip', viewerId: 'v', open: true })
+    }
+    const read = Promise.withResolvers<ArrayBuffer>()
+    const bytes = Uint8Array.from(Buffer.from('ffd8ffc0000b080001000201011100ffd9', 'hex'))
+    const file = new File([bytes], 'shot.jpg', { type: 'image/jpeg' })
+    vi.spyOn(file, 'arrayBuffer').mockReturnValue(read.promise)
+    pasteIntoRemoteDesktop('pointer', '', [file])
+    const sent = () =>
+      t.fake.sent.filter((m) => m.type === 'clipboard.target' || m.type === 'input')
+    return {
+      ...t,
+      sent,
+      finish: () => read.resolve(bytes.buffer),
+      fail: () => read.reject(Error('read')),
+    }
+  }
+
+  it.each(['desktop', 'web'])(
+    'sends the image marker before keys during a slow %s read',
+    async (where) => {
+      const t = await readingPicture(where === 'desktop')
+      await vi.advanceTimersByTimeAsync(100)
+      const caption = { kind: 'text', text: 'note' } as const
+      sendRemoteDesktopInput('pointer', caption)
+      sendRemoteDesktopInput('pointer', enter)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(t.sent()).toEqual([])
+      t.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.sent()).toEqual([
+        { type: 'clipboard.target', id: 1 },
+        { type: 'input', event: caption },
+        { type: 'input', event: enter },
+      ])
+      sendRemoteDesktopInput('pointer', enter)
+      sendRemoteDesktopInput('pointer', click)
+      expect(t.inputs()).toEqual([caption, enter, enter, click])
+    },
+  )
+
+  it.each(['timeout', 'error', 'click', 'display', 'disconnect'])(
+    'ends the local image wait on %s',
+    async (why) => {
+      const t = await readingPicture(false)
+      const text = { kind: 'text', text: 'note' } as const
+      const down = { ...enter, action: 'down', code: 'ShiftLeft' } as const
+      const up = { ...down, action: 'up' } as const
+      for (const event of [down, text, { ...enter, code: 'NumpadEnter' }, text, up])
+        sendRemoteDesktopInput('pointer', event)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(t.sent()).toEqual([])
+      if (why === 'click') sendRemoteDesktopInput('pointer', click)
+      if (why === 'display') await selectRemoteDesktopDisplay('pointer', 1)
+      if (why === 'disconnect')
+        t.fake.emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' })
+      if (why === 'error') t.fail()
+      await vi.advanceTimersByTimeAsync(why === 'timeout' ? 1 : 0)
+      const expected =
+        why === 'display' || why === 'disconnect'
+          ? []
+          : [down, text, up, ...(why === 'click' ? [click] : [])]
+      expect(t.inputs()).toEqual(expected)
+      t.finish()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(t.sent().some((m) => m.type === 'clipboard.target')).toBe(false)
+      if (expected.length) {
+        sendRemoteDesktopInput('pointer', enter)
+        expect(t.inputs()).toEqual([...expected, enter])
+      }
+    },
+  )
+
+  it('passes a wheel and a click immediately during a local image read', async () => {
+    const t = await readingPicture(false)
+    const wheel = { kind: 'wheel', deltaX: 0, deltaY: 1 } as const
+    sendRemoteDesktopInput('pointer', wheel)
+    sendRemoteDesktopInput('pointer', click)
+    expect(t.inputs()).toEqual([wheel, click])
+    t.finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.sent().some((m) => m.type === 'clipboard.target')).toBe(false)
+  })
+
   it('pastes the event image at the session entry and stops on a file mismatch', async () => {
     const t = await fileSession()
     const bytes = Uint8Array.from(Buffer.from('ffd8ffc0000b080001000201011100ffd9', 'hex'))
@@ -9588,39 +9677,46 @@ describe('clipboard files on the viewing device', () => {
     expect(write).not.toHaveBeenCalled()
     client.reset()
   })
-  it('preserves the original image target while checking for files', async () => {
-    const check = Promise.withResolvers<null>()
-    const client = new ViewerClipboard({
-      own: {
-        read: async () => ({ kind: 'none' }),
-        write: async () => {},
-        files: async () => check.promise,
-      },
-      hostId: 'h',
-      send() {},
-      type() {},
-      fileAction() {},
-      say() {},
-    })
-    const sent: Uint8Array[] = []
-    client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, async (_, data) => {
-      sent.push(data)
-    })
-    const png = Uint8Array.from(
-      Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-        'base64',
-      ),
-    )
-    const task = pasteOnDevice(client, true, '', [
-      new File([png], 'image.png', { type: 'image/png' }),
-    ])
-    client.noteInput({ kind: 'key', code: 'KeyA', action: 'down' })
-    check.resolve(null)
-    await task
-    expect(sent[0]?.[3]).toBe(0)
-    client.reset()
-  })
+  it.each(['key', 'mouseButton'] as const)(
+    'preserves the original image target while checking for files (%s)',
+    async (kind) => {
+      const check = Promise.withResolvers<null>()
+      const client = new ViewerClipboard({
+        own: {
+          read: async () => ({ kind: 'none' }),
+          write: async () => {},
+          files: async () => check.promise,
+        },
+        hostId: 'h',
+        send() {},
+        type() {},
+        fileAction() {},
+        say() {},
+      })
+      const sent: Uint8Array[] = []
+      client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, async (_, data) => {
+        sent.push(data)
+      })
+      const png = Uint8Array.from(
+        Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+          'base64',
+        ),
+      )
+      const task = pasteOnDevice(client, true, '', [
+        new File([png], 'image.png', { type: 'image/png' }),
+      ])
+      client.noteInput(
+        kind === 'key'
+          ? { kind, code: 'KeyA', action: 'down' }
+          : { kind, button: 'left', action: 'down' },
+      )
+      check.resolve(null)
+      await task
+      expect(sent[0]?.[3]).toBe(kind === 'key' ? 1 : 0)
+      client.reset()
+    },
+  )
 })
 
 it('retries screen window loads and caches success', async ({ onTestFinished }) => {
