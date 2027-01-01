@@ -1024,7 +1024,9 @@ export struct FilesPage {
       } else if (this.changesOnly) {
         if (this.changesMap === null) {
           Text(projectFilesText(this.language).changesFailed).fontColor(this.palette.ink2);
-          Button(projectFilesText(this.language).retry).onClick((): void => { void this.reload(); });
+          Button(projectFilesText(this.language).retry).constraintSize({ minHeight: 36 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .responseRegion(minTouchRegion(36)).fontSize(14).fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint).enabled(this.store.hostOnline(this.hostId)).onClick((): void => { void this.reload(); });
         } else if (this.changesMap.size === 0) {
           Text(this.copy().noUncommitted).fontColor(this.palette.ink2);
         } else {

@@ -1274,6 +1274,9 @@ describe('mayUse', () => {
       'remote-desktop:recording',
       'remote-desktop:open-accessibility',
       'screen-window:target',
+      'screen-window:select',
+      'screen-window:small',
+      'screen-window:display',
       'screen-window:shortcuts',
       'screen-window:shortcut-account',
       'screen-window:sound',
@@ -2308,3 +2311,15 @@ describe('restart IPC boundaries', () => {
     expect(restart).toHaveBeenCalledTimes(1)
   })
 })
+
+it.each(['remote:check-firewall', 'remote:allow-firewall', 'remote:open-firewall'])(
+  'rejects arguments to %s',
+  async (channel) => {
+    const contents = new FakeContents()
+    watch(contents)
+    registerIpcHandlers({} as Parameters<typeof registerIpcHandlers>[0])
+    const handler = ipcHandlers.get(channel)
+    expect(handler).toBeDefined()
+    await expect(handler!(eventFrom(contents), 'other.exe')).rejects.toThrow()
+  },
+)

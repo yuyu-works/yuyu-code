@@ -173,6 +173,7 @@ it.each([
         capabilities: [
           ...(offered ? ['privacy.screen'] : []),
           ...(platform === 'darwin' ? ['input.literal'] : []),
+          'session.controlFrom',
         ],
       })
       const on = { type: 'privacy.changed', state: 'on', removable: true }

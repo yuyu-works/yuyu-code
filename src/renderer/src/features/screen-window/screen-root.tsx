@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PictureInPictureExitIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ScreenHandover } from '@shared/screen-window'
@@ -7,16 +7,20 @@ import { hasCaptionButtons, isMac } from '@renderer/lib/platform'
 import { registerScreenWindowHost } from '@renderer/stores/remote-desktop-return'
 import {
   markHandBack,
+  mergeWindowChoice,
   remoteDesktopHandover,
   remoteDesktopSessionKey,
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
 import { screenApi } from './api'
+import { useSmallScreen } from '@renderer/stores/screen-window-list'
 
 export function ScreenRoot({ target }: { target: ScreenHandover }) {
   const { t } = useTranslation('remoteDesktop')
   const { hostId, hostName } = target
   const key = remoteDesktopSessionKey(hostId)
+  const small = useSmallScreen(hostId)
+  const [closing, setClosing] = useState(false)
   const phase = useRemoteDesktopSessionsStore((s) => s.byKey[key]?.phase ?? null)
   const watchOnly = useRemoteDesktopSessionsStore((s) => s.byKey[key]?.watchOnly)
   const choiceAt = useRemoteDesktopSessionsStore((s) => s.byKey[key]?.choiceAt)
@@ -74,17 +78,27 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
       ...(session
         ? remoteDesktopHandover(session)
         : { mode: target.mode, watchOnly: target.watchOnly, choiceAt: target.choiceAt }),
+      displayIndex: session?.activeDisplayIndex,
       ...(quality ? { quality } : {}),
       routeKind: session?.routeKind ?? target.routeKind,
     })
   }, [hostId, hostName, key, target])
+  useEffect(() => screenApi.screen.onAskedBack(small?.restore ?? giveBack), [small, giveBack])
+  useEffect(
+    () =>
+      screenApi.screen.onOwner((choiceAt) =>
+        mergeWindowChoice(hostId, { watchOnly: 'owner', choiceAt }),
+      ),
+    [hostId],
+  )
   useEffect(() => registerScreenWindowHost(hostId, screenApi.screen.onHostOnline), [hostId])
-  useEffect(() => screenApi.screen.onAskedBack(giveBack), [giveBack])
   useEffect(() => screenApi.screen.onHandBack((intent) => markHandBack(hostId, intent)), [hostId])
 
   const attach = useMemo(
     () => ({
       initialMode: target.mode,
+      displayIndex: target.displayIndex,
+      additional: target.additional,
       ...(target.quality ? { quality: target.quality } : {}),
       handover: true,
       watchOnly: target.watchOnly,
@@ -93,6 +107,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
     }),
     [target],
   )
+  if (small || closing) return null
   return (
     <div className="k-screen-window">
       <RemoteDesktopViewer
@@ -104,6 +119,13 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
         attach={attach}
         cornered={isMac}
         hideRouteTools
+        smallWindow={{
+          restore: (show) => show(),
+          close: () => {
+            setClosing(true)
+            screenApi.screen.close()
+          },
+        }}
         reconnectHint="automatic"
         onThumbnail={sendLastFrame}
         barEnd={

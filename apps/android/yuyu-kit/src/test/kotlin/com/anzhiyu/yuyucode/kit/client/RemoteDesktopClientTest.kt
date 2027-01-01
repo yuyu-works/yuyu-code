@@ -36,6 +36,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameGate
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostStatus
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
+import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_LITERAL_CAPABILITY
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
@@ -377,7 +378,7 @@ class RemoteDesktopClientTest {
         for ((message, read) in ways) {
             fun of(capabilities: JsonElement) = read(JsonObject(message + ("capabilities" to capabilities)))
             assertEquals(emptyList<String>(), read(message), "an older one names nothing")
-            assertEquals(listOf("input.clicks", "later"), of(names("input.clicks", "later")))
+            assertEquals(listOf("input.clicks", REMOTE_DESKTOP_LITERAL_CAPABILITY, "later"), of(names("input.clicks", REMOTE_DESKTOP_LITERAL_CAPABILITY, "later")))
             assertEquals(emptyList<String>(), of(names()))
 
             // Nothing a computer gets wrong here keeps the session from opening.
@@ -387,6 +388,14 @@ class RemoteDesktopClientTest {
             val mixed = JsonArray(listOf(JsonPrimitive(7), JsonNull, buildJsonObject {}, JsonPrimitive("input.clicks")))
             assertEquals(listOf("input.clicks"), of(mixed))
         }
+        val literalKey = RemoteDesktopInputEvent.Key(
+            code = "ArrowUp",
+            action = RemoteDesktopKeyAction.DOWN,
+            modifiers = listOf(RemoteDesktopModifier.CTRL),
+            literal = true,
+        )
+        assertEquals(JsonPrimitive(true), literalKey.toJson()["literal"])
+        assertFalse("literal" in literalKey.copy(literal = false).toJson())
     }
 
     private fun names(vararg names: String) = JsonArray(names.map(::JsonPrimitive))

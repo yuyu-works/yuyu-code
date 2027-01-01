@@ -26,6 +26,8 @@ import {
   agentSessionKey,
   agentStoppedFailure,
   EMPTY_U8,
+  MODIFIER_KEY_CODES,
+  NO_PROGRAM_MESSAGE,
   nextAgentTurn,
   SILENT_LOG,
   sleep,
@@ -52,7 +54,6 @@ import type {
 } from '@shared/computer-use'
 import { CONTROL_WAIT_MS, ControlWait, SurfaceControls } from '@shared/control'
 import { portError } from '@shared/hosts-text'
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type ToPort } from '@shared/port-rpc'
 import type { ComputerLiveReason } from '@shared/remote/computer-live'
@@ -71,6 +72,7 @@ import {
   parseRemoteDesktopViewerControl,
   pluginSupportsRemoteDesktopInputReleaseAll,
   REMOTE_DESKTOP_CLICKS_CAPABILITY,
+  REMOTE_DESKTOP_CONTROL_FROM,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
   RemoteDesktopControlDecoder,
   RemoteDesktopVideoStreamDecoder,
@@ -159,20 +161,6 @@ const DEFAULT_MAC_WAKE_RETRY_DELAYS_MS: readonly number[] = [150, 250, 400, 500,
 // The Windows helper reports display changes every 3 s, so an empty list that outlives one report is
 // not just a display mode switch.
 const NO_ACTIVE_DISPLAY_CONFIRM_MS = 3_500
-/** Modifier key codes released after regular keys during synthetic key-up flushes. */
-const MODIFIER_KEY_CODES = new Set([
-  'ShiftLeft',
-  'ShiftRight',
-  'ControlLeft',
-  'ControlRight',
-  'AltLeft',
-  'AltRight',
-  'MetaLeft',
-  'MetaRight',
-  'OSLeft',
-  'OSRight',
-])
-
 interface MacDisplayWakeResult {
   displays: RemoteDesktopDisplay[]
   displayState: MacDisplayPowerState
@@ -181,8 +169,6 @@ interface MacDisplayWakeResult {
 function agentWindowBusy(): RemoteComputerCallResult {
   return agentFailure('busy', 'The user holds a window on this computer. Wait for hand-back.')
 }
-
-const NO_PROGRAM_MESSAGE = `This build of ${PRODUCT_NAME} cannot share this computer’s screen`
 
 /** Most viewers the owner's decisions are kept for; the oldest go first. */
 const MAX_OWNER_DECISIONS = 128
@@ -2319,13 +2305,7 @@ export class RemoteDesktopHostService {
         height: targetViewer.height,
         activeController: this.activeControllerInfo(),
         agentOperator: this.currentAgentOperator(),
-        capabilities: viewerCapabilities(
-          this.pluginState.capabilities,
-          sink,
-          this.privacy.cover.supported,
-          this.platform === 'darwin',
-          this.clipboard?.images,
-        ),
+        capabilities: this.laneCapabilities(sink),
         clipboard: targetViewer.clipboard && this.sharesClipboard(),
       })
       this.privacy.cover.ready(targetViewer)
@@ -2521,7 +2501,7 @@ export class RemoteDesktopHostService {
         break
       }
       case 'session.setMode': {
-        await this.handleSetMode(viewer, parsed.mode).catch(() => {})
+        await this.handleSetMode(viewer, parsed.mode, parsed.from).catch(() => {})
         break
       }
       case 'session.setLocalCursor': {
@@ -2904,9 +2884,21 @@ export class RemoteDesktopHostService {
     return result()
   }
 
+  private laneCapabilities(sink: DataLaneOutputSink | null): string[] {
+    const offered = viewerCapabilities(
+      this.pluginState.capabilities,
+      sink,
+      this.privacy.cover.supported,
+      this.platform === 'darwin',
+      this.clipboard?.images,
+    )
+    return [...offered, REMOTE_DESKTOP_CONTROL_FROM]
+  }
+
   private async handleSetMode(
     viewer: ViewerRecord,
     mode: RemoteDesktopMode,
+    from?: string,
   ): Promise<{ mode: RemoteDesktopMode; activeController: RemoteDesktopControllerInfo | null }> {
     if (viewer.closing || this.viewers.get(viewer.viewerId) !== viewer) {
       return { mode: viewer.mode, activeController: this.activeControllerInfo() }
@@ -2944,19 +2936,30 @@ export class RemoteDesktopHostService {
       return { mode: viewer.mode, activeController: this.activeControllerInfo() }
     }
 
-    // Requesting `control` via `setMode` only succeeds when no other viewer holds control;
-    // taking over from another controller requires explicit `remoteDesktop.takeOver`.
+    // Moving between displays requires the current id, never a reconnect alias.
+    const sameDevice =
+      from &&
+      from === this.activeControllerId &&
+      viewer.caller.kind !== 'agent' &&
+      this.holdsControlFor(viewer.caller, from)
     if (
       !this.windowController &&
-      (this.activeControllerId === null || this.activeControllerId === viewer.viewerId)
+      (!from || this.decisionOn(viewer.caller, from) !== 'read-only') &&
+      ((!from && this.activeControllerId === null) ||
+        this.activeControllerId === viewer.viewerId ||
+        sameDevice)
     ) {
       return this.promoteToController(viewer)
     }
 
-    return {
-      mode: viewer.mode,
-      activeController: this.activeControllerInfo(),
-    }
+    const result = { mode: viewer.mode, activeController: this.activeControllerInfo() }
+    if (from)
+      this.emitToViewer(viewer, {
+        type: 'remoteDesktop.modeChanged',
+        viewerId: viewer.viewerId,
+        ...result,
+      })
+    return result
   }
 
   private reportDisplays(viewer: ViewerRecord, displays: RemoteDesktopDisplay[]): void {
@@ -3136,13 +3139,7 @@ export class RemoteDesktopHostService {
             mode: viewer.mode,
             activeController: this.activeControllerInfo(),
             agentOperator: this.currentAgentOperator(),
-            capabilities: viewerCapabilities(
-              this.pluginState.capabilities,
-              viewer.dataLaneControl,
-              this.privacy.cover.supported,
-              this.platform === 'darwin',
-              this.clipboard?.images,
-            ),
+            capabilities: this.laneCapabilities(viewer.dataLaneControl),
             clipboard: viewer.clipboard && this.sharesClipboard(),
           })
           if (viewer.dataLaneControl) this.privacy.cover.ready(viewer)

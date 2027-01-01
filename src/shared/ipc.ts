@@ -499,6 +499,13 @@ export type AppIconDockStatus = 'unsupported' | 'not-pinned' | 'active' | 'legac
 export type AppIconBundleStatus =
   'unsupported' | 'idle' | 'applied' | 'reset' | 'unwritable' | 'not-packaged' | 'failed'
 
+export type FirewallStatus =
+  | { state: 'unknown' | 'clear' | 'settings' }
+  | { state: 'blocked' }
+  | { state: 'pending'; retryAfterMs: number }
+
+export type FirewallChange = 'clear' | 'cancelled' | 'failed' | 'unknown'
+
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract
   extends
@@ -1115,6 +1122,9 @@ export interface IpcInvokeContract
   'remote:disconnect-device': { args: [id: string]; result: 'not_disconnected' | null }
   'remote:activity': { args: [id: string]; result: DeviceActivity[] }
   'remote:reset': { args: []; result: void }
+  'remote:check-firewall': { args: []; result: FirewallStatus }
+  'remote:allow-firewall': { args: []; result: FirewallChange }
+  'remote:open-firewall': { args: []; result: void }
   // Listens for direct connections again on the same port, as after the port was in use.
   'remote:retry-direct': { args: []; result: void }
   // This computer's interfaces and addresses, to pick where direct connections listen.
@@ -1998,6 +2008,12 @@ export interface YuyuApi
     reset(): Promise<void>
     /** Tries the direct connections' port again. */
     retryDirect(): Promise<void>
+    /** Only available to the local desktop window. */
+    firewall?: {
+      check(): Promise<FirewallStatus>
+      allow(): Promise<FirewallChange>
+      open(): Promise<void>
+    }
     /** This computer's interfaces with the addresses direct connections can listen on. */
     listenChoices(): Promise<ListenChoice[]>
     /** Tries every relay again. */

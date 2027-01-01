@@ -130,6 +130,15 @@
     "more": "More",
     "fullscreen": "Full screen",
     "exitFullscreen": "Exit full screen",
+    "smallWindow": {
+      "shrink": "Shrink to a small window",
+      "enlarge": "Click to enlarge and interact",
+      "restore": "Back to large window",
+      "title": "Watching in a small window",
+      "back": "Bring back",
+      "password": "Sign in on the other computer",
+      "taken": "Another device is in control"
+    },
     "ownWindow": {
       "open": "Open in its own window",
       "opening": "Opening in its own window…",
@@ -139,6 +148,8 @@
       "summary": "{{host}} stays connected there. Closing that window disconnects."
     },
     "display": "Display",
+    "windows": "Window options",
+    "twoWindows": "Open two displays in separate windows",
     "displayIndex": "Display {{index}}",
     "quality": {
       "label": "Quality",

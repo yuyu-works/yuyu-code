@@ -11,6 +11,7 @@
 // - Shared projection avoids redundant rebuilds across consumers and handles 300 messages smoothly
 // - `agentInboxSenderKey` (1-arg host signature) vs `inboxSenderHostKey` (host-scoped)
 
+import { EditorView } from '@codemirror/view'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as sharedAgentInbox from '@shared/agent-inbox'
@@ -22,12 +23,15 @@ import type { TaskSummary } from '@shared/workflow'
 import * as toastMod from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { dismissAllAttentionNotices, noticeOf } from '@renderer/app/attention-notices'
+import { RequestCard } from '@renderer/features/inbox/request-card'
+import { useRevealStore } from '@renderer/stores/reveal'
 import InboxPage from '@renderer/features/inbox/inbox-page'
 import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import {
   inboxSenderHostKey,
   inboxUndoQueue,
+  openInboxRequest,
   openInboxSender,
   useInboxUiStore,
 } from '@renderer/features/inbox/inbox-store'
@@ -38,14 +42,18 @@ import {
   useInboxBadge,
   useInboxSenders,
 } from '@renderer/features/inbox/senders-model'
+import { clearDraft, readDraft } from '@renderer/features/session/composer/drafts'
 import { useTimeAsk } from '@renderer/features/reminders/model'
 import OverviewPage from '@renderer/features/overview/overview-page'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { botKey, routineKey } from '@renderer/lib/host'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
-import { useBotsStore } from '@renderer/stores/bots'
+import { botChats } from '@shared/bots'
+import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
+import { useThreadsStore } from '@renderer/stores/threads'
+import * as sessions from '@renderer/stores/sessions'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openOverview, shownBotId, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
@@ -68,6 +76,22 @@ function makeItem(overrides: Partial<AgentInboxItem> = {}): AgentInboxItem {
     status: overrides.status ?? 'open',
     ...overrides,
   }
+}
+
+function seedTwoBotChats() {
+  const bot = useBotsStore.getState().byId['release-bot']!
+  const main = botChats(bot)[0]!
+  const second = { ...main, id: 'second', sessionId: 'second', kind: 'user' as const }
+  useBotsStore.setState({
+    byId: { [bot.id]: { ...bot, chats: [main, second] } },
+    chatShown: { [bot.id]: main.id },
+  })
+  const first = {
+    ...useSessionsStore.getState().byId['bot-main']!,
+    attention: 'unread' as const,
+  }
+  useSessionsStore.setState({ byId: { 'bot-main': first, second: { ...first, id: 'second' } } })
+  return { bot, main, second }
 }
 
 beforeEach(() => {
@@ -111,6 +135,7 @@ afterEach(() => {
   inboxUndoQueue.clearForTest()
   vi.restoreAllMocks()
   cleanup()
+  useThreadsStore.setState({ replicas: {} })
 })
 
 describe('Inbox review fixes (items 2–13)', () => {
@@ -239,6 +264,298 @@ describe('Inbox review fixes (items 2–13)', () => {
     await settle()
     expect(container.querySelector('.k-ib-dot')).toBeNull()
   })
+
+  it.each([null, REMOTE_HOST])(
+    'shows the dispatched message on %s without showing the Bot chat',
+    async (hostId) => {
+      const sessionId = hostId ? `kettu-host:${hostId}:work` : 'work'
+      const botId = 'release-bot'
+      const item = makeItem({
+        sessionId,
+        botId: botKey(hostId, botId),
+        sender: { kind: 'bot', id: botId },
+      })
+      const session = {
+        ...useSessionsStore.getState().byId.running!,
+        id: sessionId,
+        origin: 'bot_work' as const,
+        bot: { botId, role: 'work' as const },
+      }
+      useSessionsStore.setState((s) => ({ byId: { ...s.byId, [sessionId]: session } }))
+      useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: hostId } })
+      const { container } = render(
+        <TooltipProvider>
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(container.querySelector('.k-ib-read')?.textContent).toContain(item.title)
+      expect(container.querySelector('.k-ib-open')).not.toBeNull()
+      expect(shownBotId(useViewStore.getState())).toBeNull()
+    },
+  )
+
+  it('does not borrow a local Bot for a remote sender with no session', () => {
+    const item = makeItem({ botId: botKey(REMOTE_HOST, 'release-bot') })
+    const { senders } = buildInboxSenders({
+      byId: { [item.id]: item },
+      hosts: { [item.id]: REMOTE_HOST },
+      sessionsById: {},
+      botsById: useBotsStore.getState().byId,
+      botRequestsById: {},
+      routinesById: {},
+      tasksById: {},
+      remindersById: {},
+      now: Date.now(),
+    })
+    expect(senders[0]?.bot).toBeNull()
+  })
+
+  it.each(['chat', 'session', 'snapshot'])(
+    'shows the message when the sending chat is archived (%s)',
+    async (source) => {
+      await settle()
+      const { bot, main, second } = seedTwoBotChats()
+      if (source === 'chat') {
+        useBotsStore.setState({
+          byId: { [bot.id]: { ...bot, chats: [main, { ...second, archived: true }] } },
+        })
+      } else {
+        // A read session stays in the list. Marking one read can evict its archived summary.
+        const sessions = useSessionsStore.getState().byId
+        useSessionsStore.setState({
+          byId:
+            source === 'session'
+              ? { ...sessions, second: { ...sessions.second!, archivedAt: 1, attention: 'none' } }
+              : { 'bot-main': sessions['bot-main']! },
+        })
+      }
+      const item = makeItem({
+        sessionId: second.sessionId,
+        botId: bot.id,
+        autoArchiveSummary: true,
+        sessionArchived: source === 'snapshot',
+      })
+      useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+      openInboxSender('local:bot:release-bot')
+      const { container } = render(
+        <TooltipProvider>
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      if (source === 'session') expect(useSessionsStore.getState().byId.second?.archivedAt).toBe(1)
+      expect(container.querySelector('.k-ib-read')?.textContent).toContain(item.title)
+      expect(shownBotId(useViewStore.getState())).toBeNull()
+    },
+  )
+
+  it('shows the message until the sending chat is listed', async () => {
+    const chat = { ...useSessionsStore.getState().byId['bot-main']!, id: 'second' }
+    useSessionsStore.setState((s) => ({ byId: { ...s.byId, second: chat } }))
+    const item = makeItem({ sessionId: chat.id, botId: 'release-bot' })
+    useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+    const { container } = render(
+      <TooltipProvider>
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(container.querySelector('.k-ib-read')?.textContent).toContain(item.title)
+    expect(shownBotId(useViewStore.getState())).toBeNull()
+  })
+
+  it.each(['Inbox', 'Overview'])(
+    'selects the sending chat once before %s reports it visible',
+    async (page) => {
+      const { bot, main } = seedTwoBotChats()
+      const item = makeItem({ sessionId: 'second', botId: bot.id })
+      useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+      openInboxSender('local:bot:release-bot')
+      const shown = () => shownBotChatSession(shownBotId(useViewStore.getState()))
+      const opened: string[] = []
+      const stop = useViewStore.subscribe(() => {
+        const id = shown()
+        if (id) opened.push(id)
+      })
+      const { container } = render(
+        <TooltipProvider>{page === 'Inbox' ? <InboxPage /> : <OverviewPage />}</TooltipProvider>,
+      )
+      await settle()
+      stop()
+      const visible = () =>
+        container.querySelector('[data-card-session]')?.getAttribute('data-card-session')
+      expect(visible()).toBe('second')
+      expect(shown()).toBe('second')
+      expect(opened[0]).toBe('second')
+      expect(useSessionsStore.getState().byId['bot-main']?.attention).toBe('unread')
+      expect(container.querySelector('.k-ib-top__sub')?.textContent ?? '').not.toContain('From ')
+      act(() => useBotsStore.getState().showChat(bot.id, main.id))
+      await settle()
+      expect(visible()).toBe('bot-main')
+      expect(shown()).toBe('bot-main')
+    },
+  )
+
+  it.each(['Inbox', 'Overview'])('keeps the current chat while typing in %s', async (page) => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const markItem = vi
+      .spyOn(useAgentInboxStore.getState(), 'markRead')
+      .mockResolvedValue(undefined)
+    const markSession = vi.spyOn(sessions, 'markSessionUnread').mockResolvedValue(undefined)
+    const { bot, main, second } = seedTwoBotChats()
+    const summary = useSessionsStore.getState().byId['bot-main']!
+    useThreadsStore.setState({
+      replicas: {
+        'bot-main': {
+          status: 'ready',
+          seq: 1,
+          error: null,
+          older: null,
+          loadingOlder: false,
+          olderFailure: null,
+          gap: null,
+          plan: null,
+          writingStalled: false,
+          state: {
+            order: [],
+            byId: {},
+            session: {
+              ...summary,
+              swarm: null,
+              config: [],
+              commands: [],
+              queue: [],
+              queuePaused: false,
+              usage: null,
+              error: null,
+              turnStartedAt: null,
+              turnStartUsed: null,
+              subagent: null,
+            },
+          },
+        },
+      },
+    })
+    const item = makeItem({ sessionId: 'bot-main', botId: bot.id, unread: false })
+    useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+    openInboxSender('local:bot:release-bot')
+    const { container } = render(
+      <TooltipProvider>
+        {page === 'Inbox' ? (
+          <>
+            <InboxSenderList variant="activity" />
+            <InboxPage />
+          </>
+        ) : (
+          <OverviewPage />
+        )}
+      </TooltipProvider>,
+    )
+    await settle()
+    const composer = container.querySelector<HTMLElement>('.cm-content')!
+    const draft = 'Keep this in the first chat'
+    const editor = EditorView.findFromDOM(composer)!
+    act(() => {
+      editor.focus()
+      editor.dispatch({ changes: { from: 0, insert: draft }, userEvent: 'input.type' })
+    })
+    expect(document.activeElement).toBe(composer)
+    const next = makeItem({
+      id: 'new-message',
+      sessionId: second.sessionId,
+      botId: bot.id,
+      createdAt: item.createdAt + 1,
+      updatedAt: item.updatedAt + 1,
+    })
+    // Include the Overview reader's 600 ms mark-read delay on either side of the switch.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const advance = () =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(650)
+      })
+    try {
+      act(() =>
+        useAgentInboxStore.setState({
+          byId: { [item.id]: { ...item, unread: true }, [next.id]: next },
+          hosts: { [item.id]: null, [next.id]: null },
+        }),
+      )
+      await advance()
+      expect(shownBotChatSession(shownBotId(useViewStore.getState()))).toBe(main.sessionId)
+      expect(container.querySelector('.cm-content')).toBe(composer)
+      expect(document.activeElement).toBe(composer)
+      if (page === 'Inbox') expect(markItem).toHaveBeenCalledWith(item.id, false)
+      expect(markItem).not.toHaveBeenCalledWith(next.id, false)
+      expect(markSession).not.toHaveBeenCalledWith(second.sessionId, false)
+
+      fireEvent.keyDown(composer, { key: 'ArrowDown' })
+      const current = container.querySelector<HTMLButtonElement>(
+        '[data-inbox-sender="local:bot:release-bot"][aria-current="true"]',
+      )!
+      act(() => current.focus())
+      await advance()
+      expect(shownBotChatSession(bot.id)).toBe(main.sessionId)
+      expect(markItem).not.toHaveBeenCalledWith(next.id, false)
+      expect(markSession).not.toHaveBeenCalledWith(second.sessionId, false)
+
+      fireEvent.click(current)
+      expect(shownBotChatSession(shownBotId(useViewStore.getState()))).toBe(second.sessionId)
+      expect(
+        container.querySelector('[data-card-session]')?.getAttribute('data-card-session'),
+      ).toBe(second.sessionId)
+      await advance()
+      expect(markItem).toHaveBeenCalledWith(next.id, false)
+      expect(markSession).toHaveBeenCalledWith(second.sessionId, false)
+      expect(readDraft('bot-main')).toBe(draft)
+      expect(readDraft(second.sessionId)).toBe('')
+    } finally {
+      vi.useRealTimers()
+      clearDraft('bot-main')
+    }
+  })
+
+  it('notifies for dispatched work and remote namesakes while viewing a Bot', () => {
+    const botId = 'release-bot'
+    useViewStore.setState({ inboxBotId: botId })
+    notifyInboxMessageArrived(makeItem({ sessionId: 'bot-main', botId }), null)
+    expect(useInboxUiStore.getState().inboxToast).toBeNull()
+    notifyInboxMessageArrived(makeItem({ id: 'local-work', sessionId: 'running', botId }), null)
+    expect(useInboxUiStore.getState().inboxToast?.itemId).toBe('local-work')
+    notifyInboxMessageArrived(
+      makeItem({
+        id: 'remote',
+        sessionId: `kettu-host:${REMOTE_HOST}:task`,
+        botId: botKey(REMOTE_HOST, botId),
+      }),
+      REMOTE_HOST,
+    )
+    expect(useInboxUiStore.getState().inboxToast).toMatchObject({
+      itemId: 'remote',
+      senderName: 'Task title',
+      botId: undefined,
+    })
+    useViewStore.setState({ inboxBotId: null })
+  })
+
+  it.each(['bot-main', 'kettu-host:studio:absent'])(
+    'opens a request missing from the card in %s',
+    async (sessionId) => {
+      openInboxRequest(sessionId, 'answer')
+      render(
+        <TooltipProvider>
+          <RequestCard requests={[]} anchorRef={{ current: null }} />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(useViewStore.getState().main).toEqual(
+        sessionId === 'bot-main'
+          ? { kind: 'bot', botId: 'release-bot' }
+          : { kind: 'session', sessionId },
+      )
+      expect(useRevealStore.getState().target).toMatchObject({ sessionId, entryId: 'answer' })
+    },
+  )
 
   it('item 2: reports a Bot shown inside Inbox through shownBotId (wide vs narrow drill-in)', async () => {
     const bot = useBotsStore.getState().byId['release-bot']!
@@ -2014,5 +2331,247 @@ describe('Inbox review fixes (items 2–13)', () => {
       now: Date.now(),
     }
     expect(computeInboxBadge(parityInput).badge).toEqual(buildInboxSenders(parityInput).badge)
+  })
+
+  it.each(['one-host', 'two-hosts', 'three-hosts'] as const)(
+    'does not light a dispatched bot_work row when the Bot main chat turns unread (%s)',
+    async (topology) => {
+      const THIRD_HOST = 'c'.repeat(32)
+      const botRawId = 'release-bot'
+      const localBot = useBotsStore.getState().byId[botRawId]!
+      const baseMain = useSessionsStore.getState().byId['bot-main']!
+      const baseRunning = useSessionsStore.getState().byId.running!
+
+      const botHostId = topology === 'three-hosts' ? THIRD_HOST : null
+      const workHostId = topology === 'one-host' ? null : REMOTE_HOST
+      const homeBotId = botKey(botHostId, botRawId)
+      const mainSessionId = botHostId ? `kettu-host:${botHostId}:bot-main` : 'bot-main'
+      const workSessionId = workHostId ? `kettu-host:${workHostId}:work-1` : 'work-1'
+
+      const homeBot: BotView = {
+        ...localBot,
+        id: homeBotId,
+        mainSessionId,
+        chats: [{ ...botChats(localBot)[0]!, sessionId: mainSessionId }],
+        unread: false,
+      }
+      const mainSession = {
+        ...baseMain,
+        id: mainSessionId,
+        origin: 'bot_main' as const,
+        bot: { botId: homeBotId, role: 'main' as const },
+        attention: 'none' as const,
+      }
+      const workSession = {
+        ...baseRunning,
+        id: workSessionId,
+        origin: 'bot_work' as const,
+        bot: { botId: homeBotId, role: 'work' as const },
+        attention: 'none' as const,
+      }
+
+      useBotsStore.setState({
+        byId: { [homeBotId]: homeBot },
+        homes: { [homeBotId]: botHostId },
+      })
+      useSessionsStore.setState({
+        byId: { [mainSessionId]: mainSession, [workSessionId]: workSession },
+      })
+
+      const workItem = makeItem({
+        id: 'work-read',
+        sessionId: workSessionId,
+        botId: botKey(workHostId, botRawId),
+        sender: { kind: 'bot', id: botRawId },
+        title: 'Dispatched task finished',
+        unread: false,
+        createdAt: 2_000,
+        updatedAt: 2_000,
+      })
+      const homeItem = makeItem({
+        id: 'home-read',
+        sessionId: mainSessionId,
+        botId: homeBotId,
+        sender: { kind: 'bot', id: botRawId },
+        title: 'Main chat report',
+        unread: false,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      })
+
+      const byId: Record<string, AgentInboxItem> =
+        topology === 'one-host'
+          ? { [workItem.id]: workItem }
+          : { [workItem.id]: workItem, [homeItem.id]: homeItem }
+      const hosts: Record<string, string | null> =
+        topology === 'one-host'
+          ? { [workItem.id]: workHostId }
+          : { [workItem.id]: workHostId, [homeItem.id]: botHostId }
+
+      useAgentInboxStore.setState({
+        byId,
+        hosts,
+        mutedByHost: {},
+        supportsV2ByHost: { local: true },
+        loadedHosts: { local: true },
+        loaded: true,
+      })
+
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      const markSession = vi
+        .spyOn(sessions, 'markSessionUnread')
+        .mockImplementation(async (id, unread) => {
+          if (!unread && id === mainSessionId) {
+            useBotsStore.setState((s) => ({
+              byId: { ...s.byId, [homeBotId]: { ...s.byId[homeBotId]!, unread: false } },
+            }))
+            useSessionsStore.setState((s) => ({
+              byId: {
+                ...s.byId,
+                [mainSessionId]: { ...s.byId[mainSessionId]!, attention: 'none' },
+              },
+            }))
+          }
+        })
+
+      // Keep Inbox selection off the Bot's own row until we click it.
+      const workRowKey = inboxSenderHostKey(workHostId, { kind: 'bot', id: botRawId })
+      const homeRowKey = inboxSenderHostKey(botHostId, { kind: 'bot', id: botRawId })
+      useInboxUiStore.getState().selectSender(workRowKey)
+
+      function Badge() {
+        const badge = useInboxBadge()
+        return <span data-testid="badge">{`${badge.handOffs}:${badge.unread}`}</span>
+      }
+
+      const { container } = render(
+        <TooltipProvider>
+          <Badge />
+          <InboxSenderList variant="activity" />
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(screen.getByTestId('badge').textContent).toBe('0:0')
+
+      // Now the Bot's main chat becomes unread.
+      act(() => {
+        useBotsStore.setState((s) => ({
+          byId: { ...s.byId, [homeBotId]: { ...s.byId[homeBotId]!, unread: true } },
+        }))
+        useSessionsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [mainSessionId]: { ...s.byId[mainSessionId]!, attention: 'unread' },
+          },
+        }))
+      })
+      await settle()
+
+      const workRow = container.querySelector(`[data-inbox-sender="${workRowKey}"]`)!
+      expect(workRow.closest('[data-group]')?.getAttribute('data-group')).toBe('seen')
+      expect(workRow.querySelector('.k-ib-dot')).toBeNull()
+
+      if (topology === 'one-host') {
+        expect(screen.getByTestId('badge').textContent).toBe('0:0')
+        // Switching the row's latest message to the Bot's own chat lights it, and clicking clears it.
+        act(() => {
+          useAgentInboxStore.setState({
+            byId: { [homeItem.id]: homeItem },
+            hosts: { [homeItem.id]: null },
+          })
+          useInboxUiStore.getState().selectSender(null)
+          useInboxUiStore.setState({ allClearShown: true })
+        })
+        await settle()
+        const ownRow = container.querySelector(`[data-inbox-sender="${homeRowKey}"]`)!
+        expect(ownRow.querySelector('.k-ib-dot')).not.toBeNull()
+        expect(screen.getByTestId('badge').textContent).toBe('0:1')
+        fireEvent.click(ownRow)
+        await settle()
+        expect(shownBotId(useViewStore.getState())).toBe(homeBotId)
+        expect(markSession).toHaveBeenCalledWith(mainSessionId, false)
+        expect(screen.getByTestId('badge').textContent).toBe('0:0')
+        expect(container.querySelector(`[data-inbox-sender="${homeRowKey}"] .k-ib-dot`)).toBeNull()
+      } else {
+        // Two-host and three-host: Bot's own row lights up, work row does not, badge counts once.
+        const ownRow = container.querySelector(`[data-inbox-sender="${homeRowKey}"]`)!
+        expect(ownRow.closest('[data-group]')?.getAttribute('data-group')).toBe('news')
+        expect(ownRow.querySelector('.k-ib-dot')).not.toBeNull()
+        expect(screen.getByTestId('badge').textContent).toBe('0:1')
+
+        fireEvent.click(ownRow)
+        await settle()
+        expect(shownBotId(useViewStore.getState())).toBe(homeBotId)
+        expect(markSession).toHaveBeenCalledWith(mainSessionId, false)
+        expect(screen.getByTestId('badge').textContent).toBe('0:0')
+        expect(container.querySelector(`[data-inbox-sender="${homeRowKey}"] .k-ib-dot`)).toBeNull()
+      }
+    },
+  )
+
+  it('recomputes useInboxBadge when a watched session changes origin or a Bot chat is archived', async () => {
+    const bot = useBotsStore.getState().byId['release-bot']!
+    const baseMain = useSessionsStore.getState().byId['bot-main']!
+    useBotsStore.setState({
+      byId: { [bot.id]: { ...bot, unread: true } },
+    })
+    useSessionsStore.setState({
+      byId: {
+        'bot-main': { ...baseMain, origin: 'bot_main', bot: { botId: bot.id, role: 'main' } },
+      },
+    })
+    const item = makeItem({
+      id: 'watch-origin',
+      sessionId: 'bot-main',
+      botId: bot.id,
+      sender: { kind: 'bot', id: bot.id },
+      unread: false,
+    })
+    useAgentInboxStore.setState({
+      byId: { [item.id]: item },
+      hosts: { [item.id]: null },
+      loaded: true,
+    })
+
+    function Badge() {
+      const badge = useInboxBadge()
+      return <span data-testid="badge-watch">{`${badge.handOffs}:${badge.unread}`}</span>
+    }
+
+    render(<Badge />)
+    await settle()
+    expect(screen.getByTestId('badge-watch').textContent).toBe('0:1')
+
+    // Changing the watched session's origin to bot_work must recompute the badge to 0:0.
+    act(() => {
+      useSessionsStore.setState({
+        byId: {
+          'bot-main': { ...baseMain, origin: 'bot_work', bot: { botId: bot.id, role: 'work' } },
+        },
+      })
+    })
+    await settle()
+    expect(screen.getByTestId('badge-watch').textContent).toBe('0:0')
+
+    // Restoring bot_main lights it again; archiving the chat clears it again.
+    act(() => {
+      useSessionsStore.setState({
+        byId: {
+          'bot-main': { ...baseMain, origin: 'bot_main', bot: { botId: bot.id, role: 'main' } },
+        },
+      })
+    })
+    await settle()
+    expect(screen.getByTestId('badge-watch').textContent).toBe('0:1')
+
+    act(() => {
+      const mainChat = botChats(bot)[0]!
+      useBotsStore.setState({
+        byId: { [bot.id]: { ...bot, unread: true, chats: [{ ...mainChat, archived: true }] } },
+      })
+    })
+    await settle()
+    expect(screen.getByTestId('badge-watch').textContent).toBe('0:0')
   })
 })

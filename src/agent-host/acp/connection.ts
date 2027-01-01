@@ -11,7 +11,6 @@ import {
   RequestError,
   type AgentApp,
   type AnyMessage,
-  type AuthMethod,
   type AvailableCommand,
   type ClientConnection,
   type CreateElicitationResponse,
@@ -50,7 +49,6 @@ import {
   optionAnswer,
   type AgentConnection,
   type AgentInit,
-  type AuthMethodInfo,
   type CollectedTurn,
   type CollectOptions,
   type ConnectionHooks,
@@ -428,7 +426,13 @@ import { ownTitles } from './own-titles'
 import { applyOpenedProviderModel } from './provider-model'
 import { formatRpcErrorMessage } from './rpc-error'
 import { devecoSignedOut } from './deveco'
-import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from './sign-in'
+import { ReplayedHistoryFilter } from './replayed-history'
+import {
+  DELEGATED_SIGN_IN,
+  authMethod,
+  delegatedSignInStart,
+  requestUrlElicitation,
+} from './sign-in'
 import { contentBlocks } from './prompt-content'
 
 /** A message-level stream to an agent, from a process's stdio or an in-process agent. */
@@ -685,41 +689,6 @@ export function v1ClientCapabilities(agentId?: AgentId): Record<string, unknown>
   return CLIENT_CAPABILITIES
 }
 
-type AuthMethodMeta = {
-  type?: unknown
-  args?: unknown
-  env?: unknown
-  vars?: unknown
-  'env-var'?: unknown
-  'terminal-auth'?: { command?: unknown; args?: unknown } | null
-}
-
-function stringList(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === 'string')
-    : []
-}
-
-function stringMap(value: unknown): Record<string, string> {
-  if (typeof value !== 'object' || value === null) return {}
-  return Object.fromEntries(
-    Object.entries(value).filter(
-      (entry): entry is [string, string] => typeof entry[1] === 'string',
-    ),
-  )
-}
-
-/** `_meta["terminal-auth"]`'s command, which runs as given rather than after the launch command. */
-function namedCommand(meta: AuthMethodMeta | null | undefined): {
-  command: string
-  args: string[]
-} | null {
-  const named = meta?.['terminal-auth']
-  if (typeof named !== 'object' || named === null) return null
-  if (typeof named.command !== 'string' || named.command === '') return null
-  return { command: named.command, args: stringList(named.args) }
-}
-
 // Agents that take HTTP MCP servers in `session/new` without declaring `mcpCapabilities`, from
 // the version checked: agy 1.5.9 discovers, initializes and lists tools with the given headers.
 const UNDECLARED_HTTP: Partial<Record<AgentId, string>> = {
@@ -730,59 +699,6 @@ function takesHttpUndeclared(agentId: AgentId | undefined, init: InitializeRespo
   const since = agentId ? UNDECLARED_HTTP[agentId] : undefined
   const version = init.agentInfo?.version
   return since !== undefined && typeof version === 'string' && compareVersions(version, since) >= 0
-}
-
-/** Extracts env-var declarations from ACP `vars` arrays or legacy `env` string maps. */
-function authEnvVars(
-  method: AuthMethod,
-  meta: AuthMethodMeta | null | undefined,
-): { name: string; optional: boolean }[] {
-  const seen = new Set<string>()
-  const result: { name: string; optional: boolean }[] = []
-  const rawVars = (method as { vars?: unknown }).vars ?? meta?.vars
-  if (Array.isArray(rawVars)) {
-    for (const item of rawVars) {
-      if (typeof item !== 'object' || item === null) continue
-      const { name, optional } = item as { name?: unknown; optional?: unknown }
-      if (typeof name !== 'string' || name === '' || seen.has(name)) continue
-      seen.add(name)
-      result.push({ name, optional: optional === true })
-    }
-  }
-  for (const [name, value] of Object.entries(
-    stringMap(meta?.env ?? (method as { env?: unknown }).env),
-  )) {
-    if (name === '' || seen.has(name)) continue
-    seen.add(name)
-    result.push({ name, optional: value === 'optional' })
-  }
-  return result
-}
-
-/** One of `init.authMethods`, reading the metadata forms agents publish a terminal sign-in in. */
-function authMethod(method: AuthMethod): AuthMethodInfo {
-  const meta = method._meta as AuthMethodMeta | null | undefined
-  const named = namedCommand(meta)
-  const declaredType = (method as AuthMethod & { type?: unknown }).type
-  const declared = declaredType === 'terminal'
-  const envDeclared =
-    declaredType === 'env_var' || meta?.type === 'env_var' || meta?.type === 'env-var'
-  const terminal = declared || named !== null || meta?.type === 'terminal'
-  const declaredArgs = (method as { args?: string[] }).args ?? []
-  const args = named?.args ?? (declared ? declaredArgs : stringList(meta?.args))
-  const env = declared
-    ? { ...((method as { env?: Record<string, string> }).env ?? {}) }
-    : stringMap(meta?.env)
-  return {
-    id: method.id,
-    name: method.name,
-    ...(method.description ? { description: method.description } : {}),
-    type: terminal ? 'terminal' : envDeclared ? 'env' : 'agent',
-    ...(named ? { command: named.command } : {}),
-    args: terminal ? args : [],
-    env: terminal ? env : {},
-    ...(envDeclared ? { envVars: authEnvVars(method, meta) } : {}),
-  }
 }
 
 // Buffer early updates until the session returned by session/new is registered.
@@ -956,6 +872,7 @@ export class AcpConnection implements AgentConnection {
   private readonly targets = new Map<string, SessionTarget>()
   private readonly ownBridge = new OwnBridge((level, message) => this.hooks.log(level, message))
   private readonly pending = new Map<string, { at: number; updates: SessionUpdate[] }>()
+  private readonly replayedHistory: ReplayedHistoryFilter
   private readonly unregistered = new Set<string>()
   /** Sessions Kettu runs a report in, which no thread shows. */
   private readonly collectors = new Map<string, HiddenCollector>()
@@ -1213,6 +1130,7 @@ export class AcpConnection implements AgentConnection {
     private readonly transport: AcpTransport,
     private readonly hooks: AcpHooks,
   ) {
+    this.replayedHistory = new ReplayedHistoryFilter(hooks.agentId)
     this.openclaw = !!hooks.agentId && harnessOf(hooks.agentId) === 'openclaw'
     if (hooks.agentId && harnessOf(hooks.agentId) === 'profer') this.profer = new ProferSessions()
     if (this.openclaw && hooks.spec?.args.at(-1) === 'acp') {
@@ -2752,6 +2670,7 @@ export class AcpConnection implements AgentConnection {
 
   private deliver(sessionId: string, update: SessionUpdate): void {
     if (this.muted.has(sessionId)) return
+    if (this.replayedHistory.drops(sessionId, update)) return
     this.learnChild(sessionId, update)
     const target = this.targets.get(sessionId)
     this.countChunk(sessionId, update, target)
@@ -4074,13 +3993,15 @@ export class AcpConnection implements AgentConnection {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
       return this.withCursorWorkspaceTrust(cwd, options, () =>
         this.withServers(options, (servers) =>
-          this.connection.agent.request(methods.agent.session.resume, {
-            sessionId,
-            cwd,
-            ...this.extraDirectories(options),
-            mcpServers: servers,
-            ...(sent ? { _meta: sent } : {}),
-          }),
+          this.replayedHistory.duringResume(sessionId, () =>
+            this.connection.agent.request(methods.agent.session.resume, {
+              sessionId,
+              cwd,
+              ...this.extraDirectories(options),
+              mcpServers: servers,
+              ...(sent ? { _meta: sent } : {}),
+            }),
+          ),
         ),
       )
     }
@@ -4414,13 +4335,15 @@ export class AcpConnection implements AgentConnection {
       const sent = flagged ? { ...(forkMeta ?? {}), [SESSION_FLAG_META]: true } : forkMeta
       return this.withCursorWorkspaceTrust(cwd, options, () =>
         this.withServers(options, (servers) =>
-          this.connection.agent.request(methods.agent.session.fork, {
-            sessionId,
-            cwd,
-            ...this.extraDirectories(options),
-            mcpServers: servers,
-            ...(sent ? { _meta: sent } : {}),
-          }),
+          this.replayedHistory.afterFork(this.pending, () =>
+            this.connection.agent.request(methods.agent.session.fork, {
+              sessionId,
+              cwd,
+              ...this.extraDirectories(options),
+              mcpServers: servers,
+              ...(sent ? { _meta: sent } : {}),
+            }),
+          ),
         ),
       )
     }

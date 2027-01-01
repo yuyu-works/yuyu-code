@@ -28,6 +28,7 @@ function store(hosts = []) {
     hostSettings: () => ({}), hostUpdateSupportedByHost: { a: true }, hostLoadState: () => undefined,
     hostUpdateBusy: () => false, fleetUpdateAction: () => () => {}, hostUpdateErrorByHost: {}, fleetSkippedHosts: {},
     hostOnline: id => hosts.some(h => h.id === id && h.signal === 'connected'),
+    isDirectOnlyUnreachableHost: () => false, isPhoneDevice: () => true,
     hostPairingKey: id => id, agentUpdates() { return new AgentUpdates(this, () => 'here', () => {}); },
     fleetUpdateSummary() {
       return kit.summarizeFleetUpdates(this.hosts.map(h => ({

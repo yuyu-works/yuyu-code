@@ -576,13 +576,14 @@ describe('server startup and cleanup', () => {
       vi.useFakeTimers()
       const { context, child } = stuckServer()
       if (!spawned) Object.assign(child, { pid: undefined })
-      const before = new Set(logSecrets())
+      const previous = new Set(logSecrets())
+      const registered = () => [...logSecrets()].filter((secret) => !previous.has(secret))
       const starting = startAccountServer(context)
       child.emit('error', new Error('process error'))
       await expect(starting).rejects.toThrow('process error')
-      expect([...logSecrets()]).toHaveLength(before.size + (spawned ? 1 : 0))
+      expect(registered()).toHaveLength(spawned ? 1 : 0)
       child.emit('close', -1, null)
-      expect(new Set(logSecrets())).toEqual(before)
+      expect(registered()).toEqual([])
     },
   )
 
