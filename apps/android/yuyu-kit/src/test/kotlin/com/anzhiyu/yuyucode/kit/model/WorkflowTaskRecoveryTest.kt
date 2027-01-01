@@ -815,6 +815,46 @@ class WorkflowTaskRecoveryTest {
     }
 
     @Test
+    fun summaryOnlyStepNamesPreferShownNameAndFallBackToId() {
+        fun taskWith(name: String, displayName: String?, state: StepState, held: HeldByUser?, error: Boolean) =
+            sampleSummary(
+                status = TaskStatus.RUNNING,
+                error = error,
+                steps = listOf(
+                    TaskStepSummary(
+                        id = "review",
+                        name = name,
+                        displayName = displayName,
+                        state = state,
+                        heldByUser = held,
+                        rounds = 1,
+                        sessionId = "sess-review",
+                    ),
+                ),
+            )
+
+        val held = taskWith("raw_review", "Code review", StepState.WAITING, HeldByUser.TALKING, error = false)
+        assertEquals(
+            "Code review",
+            resolveWorkflowStepTrayState(held, "sess-review", view = null)?.stepName,
+        )
+        assertEquals("Code review", resolveActiveWorkflowStepName(held, view = null))
+
+        val heldBlank = taskWith("", "   ", StepState.WAITING, HeldByUser.TALKING, error = false)
+        assertEquals(
+            "review",
+            resolveWorkflowStepTrayState(heldBlank, "sess-review", view = null)?.stepName,
+        )
+        assertEquals("review", resolveActiveWorkflowStepName(heldBlank, view = null))
+
+        val failed = taskWith("raw_review", "Code review", StepState.ERROR, held = null, error = true)
+        assertEquals("Code review", resolveWorkflowTaskInterruption(failed, view = null)?.stepName)
+
+        val failedBlank = taskWith("", "   ", StepState.ERROR, held = null, error = true)
+        assertEquals("review", resolveWorkflowTaskInterruption(failedBlank, view = null)?.stepName)
+    }
+
+    @Test
     fun `historical stuck round does not raise interruption card when a newer round is running`() {
         val summary = sampleSummary(
             status = TaskStatus.RUNNING,

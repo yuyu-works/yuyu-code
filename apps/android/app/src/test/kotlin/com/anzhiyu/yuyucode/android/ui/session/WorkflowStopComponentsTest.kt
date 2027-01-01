@@ -6,6 +6,11 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest
+import com.anzhiyu.yuyucode.kit.model.HeldByUser
+import com.anzhiyu.yuyucode.kit.model.StepState
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
+import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
+import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.WorkflowStepTrayKind
 import com.anzhiyu.yuyucode.kit.model.WorkflowStepTrayState
 import org.junit.Assert.assertEquals
@@ -55,6 +60,75 @@ class WorkflowStopComponentsTest {
                 }
                 assertEquals("$kind width=$widthDp Stop workflow click", 1, stopClicks)
             }
+        }
+    }
+
+    @Test
+    fun originWorkflowStatusRowUsesShownNameInStoppedHeldAndRunningStates() {
+        fun task(status: TaskStatus, steps: List<TaskStepSummary>) = TaskSummary(
+            id = "task-1",
+            projectPath = "/work/app",
+            title = "Ship release",
+            workflowId = "wf-1",
+            workflowName = "Release",
+            status = status,
+            steps = steps,
+            createdAt = 1_000.0,
+            updatedAt = 2_000.0,
+        )
+
+        val stoppedTask = task(
+            status = TaskStatus.CANCELLED,
+            steps = listOf(
+                TaskStepSummary(id = "step-a", name = "raw_a", displayName = "Design review", state = StepState.DONE),
+                TaskStepSummary(id = "step-b", name = "", displayName = "   ", state = StepState.DONE),
+            ),
+        )
+        LargeTextAndNarrowLayoutTest().withScene(411, 891, 1f, content = {
+            OriginWorkflowStatusRow(task = stoppedTask, isOnline = true, onOpenWorkflow = {}, onStopWorkflow = {}, onViewChanges = {})
+        }) {
+            val expected = YuyuStrings.tf(
+                "Finished %@ (workflow)",
+                formatWorkflowStepNameList(listOf("Design review", "step-b")),
+            )
+            assertTrue("Expected stopped row text '$expected'", hasText(expected))
+        }
+
+        val heldTask = task(
+            status = TaskStatus.RUNNING,
+            steps = listOf(
+                TaskStepSummary(
+                    id = "review",
+                    name = "raw_review",
+                    displayName = "Code review",
+                    state = StepState.WAITING,
+                    heldByUser = HeldByUser.STOPPED,
+                ),
+            ),
+        )
+        LargeTextAndNarrowLayoutTest().withScene(411, 891, 1f, content = {
+            OriginWorkflowStatusRow(task = heldTask, isOnline = true, onOpenWorkflow = {}, onStopWorkflow = {}, onViewChanges = {})
+        }) {
+            val expected = YuyuStrings.tf("Step %1\$lld, “%2\$@”, has stopped", 1, "Code review")
+            assertTrue("Expected held row text '$expected'", hasText(expected))
+        }
+
+        val runningTask = task(
+            status = TaskStatus.RUNNING,
+            steps = listOf(
+                TaskStepSummary(
+                    id = "deploy",
+                    name = "raw_deploy",
+                    displayName = "Deploy build",
+                    state = StepState.RUNNING,
+                ),
+            ),
+        )
+        LargeTextAndNarrowLayoutTest().withScene(411, 891, 1f, content = {
+            OriginWorkflowStatusRow(task = runningTask, isOnline = true, onOpenWorkflow = {}, onStopWorkflow = {}, onViewChanges = {})
+        }) {
+            val expected = YuyuStrings.tf("On step %1\$lld of %2\$lld: %3\$@", 1, 1, "Deploy build")
+            assertTrue("Expected running row text '$expected'", hasText(expected))
         }
     }
 }

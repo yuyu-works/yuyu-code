@@ -575,7 +575,7 @@ internal fun OriginWorkflowStatusRow(
         isStopped -> {
             val doneNames = task.steps
                 .filter { it.state == StepState.DONE }
-                .map { it.name.ifBlank { it.id } }
+                .map { it.shownName.ifBlank { it.id } }
             if (doneNames.isNotEmpty()) {
                 YuyuStrings.tf("Finished %@ (workflow)", formatWorkflowStepNameList(doneNames))
             } else {
@@ -584,7 +584,7 @@ internal fun OriginWorkflowStatusRow(
         }
         heldStep != null -> {
             val idx = task.steps.indexOfFirst { it.id == heldStep.id }
-            val name = heldStep.name.ifBlank { heldStep.id }
+            val name = heldStep.shownName.ifBlank { heldStep.id }
             if (idx >= 0) {
                 YuyuStrings.tf("Step %1\$lld, “%2\$@”, has stopped", idx + 1, name)
             } else {
@@ -604,7 +604,7 @@ internal fun OriginWorkflowStatusRow(
                     "On step %1\$lld of %2\$lld: %3\$@",
                     activeIdx + 1,
                     task.steps.size,
-                    step.name.ifBlank { step.id },
+                    step.shownName.ifBlank { step.id },
                 )
             } else {
                 task.title.ifBlank { task.workflowName }
