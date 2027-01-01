@@ -71,14 +71,20 @@ export class WindowsFirewall {
     )
       return this.cached.result
     const grace = since + 60_000
-    this.cached = {
+    const entry: NonNullable<WindowsFirewall['cached']> = {
       port,
       since,
       ips,
       expires: Math.min(now + 30_000, grace > now ? grace : Infinity),
-      result: this.read(current, ips),
+      result: this.read(current, ips).then((policy) => {
+        if (policy.state === 'blocked' && this.cached === entry) {
+          entry.expires = Math.min(entry.expires, Date.now() + 3_000)
+        }
+        return policy
+      }),
     }
-    return this.cached.result
+    this.cached = entry
+    return entry.result
   }
 
   async check(): Promise<FirewallStatus> {

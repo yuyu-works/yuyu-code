@@ -83,3 +83,22 @@ it('passes only advertised listener IPs, even when the port stays the same', asy
   expect(await fw.allow()).toBe('unknown')
   expect(run).toHaveBeenCalledTimes(2)
 })
+
+it('caches blocked for 3 seconds and clear for 30 seconds', async () => {
+  let now = 100_000
+  const spy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+  try {
+    const run = vi.fn().mockResolvedValueOnce(blocked).mockResolvedValueOnce(clear)
+    const fw = new WindowsFirewall(() => ({ port: 443, since: 1 }), vi.fn(), run, interfaces)
+    expect(await fw.check()).toEqual({ state: 'blocked' })
+    expect(run).toHaveBeenCalledTimes(1)
+    now += 4_000
+    expect(await fw.check()).toEqual({ state: 'clear' })
+    expect(run).toHaveBeenCalledTimes(2)
+    now += 4_000
+    expect(await fw.check()).toEqual({ state: 'clear' })
+    expect(run).toHaveBeenCalledTimes(2)
+  } finally {
+    spy.mockRestore()
+  }
+})
