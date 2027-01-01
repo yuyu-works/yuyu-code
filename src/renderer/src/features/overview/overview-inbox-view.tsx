@@ -40,7 +40,7 @@ import { PausedTitle } from '@renderer/components/paused-title'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { inboxBotChat } from '@renderer/features/inbox/senders-model'
+import { useInboxBotChat } from '@renderer/features/inbox/use-inbox-bot-chat'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import {
   InboxMessageView,
@@ -80,13 +80,12 @@ import { rowGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { agentName } from '@renderer/stores/agents'
-import { useBotsStore } from '@renderer/stores/bots'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import { markSessionsRead, markSessionUnread } from '@renderer/stores/sessions'
 import { openTaskOn } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
-import { openArtifact, openRoutine, openSession, setInboxShownBot } from '@renderer/stores/view'
+import { openArtifact, openRoutine, openSession } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import type { OverviewInboxItem, OverviewInboxModel } from './overview-inbox-model'
 import { canReadOverview, useOverviewForeground } from './use-overview-foreground'
@@ -171,7 +170,6 @@ export function OverviewInboxView({
   const undoPendingCommit = useInboxUiStore((s) => s.undoPendingCommit)
   const setReadingPaneState = useInboxUiStore((s) => s.setReadingPaneState)
   const openDecisionCompare = useInboxUiStore((s) => s.openDecisionCompare)
-  const botChatShown = useBotsStore((s) => s.chatShown)
 
   const replyInputRef = useRef<HTMLInputElement>(null)
   const emptyWrapRef = useRef<HTMLDivElement>(null)
@@ -327,19 +325,16 @@ export function OverviewInboxView({
     readingVisible && selectedItem?.readerKind === 'inbox'
       ? (selectedItem?.senderKey ?? null)
       : null
-  const botChat = pendingMessage ? null : inboxBotChat(selectedItem?.sender, botChatShown)
-  const visibleBotId =
-    readingVisible && selectedItem?.readerKind === 'inbox' ? (botChat?.bot.id ?? null) : null
+  const botChat = useInboxBotChat(
+    readingVisible && selectedItem.readerKind === 'inbox' && !pendingMessage
+      ? selectedItem.sender
+      : null,
+  )
 
   useLayoutEffect(() => {
     setReadingPaneState(true, visibleSenderKey)
     return () => setReadingPaneState(false, null)
   }, [visibleSenderKey, setReadingPaneState])
-
-  useLayoutEffect(() => {
-    setInboxShownBot(visibleBotId)
-    return () => setInboxShownBot(null)
-  }, [visibleBotId])
 
   // Foreground-only auto-mark-read for the opened Inbox sender (respects manual Mark as unread
   // and guards against infinite retry loops if `agentInbox.markRead` fails on a remote host).

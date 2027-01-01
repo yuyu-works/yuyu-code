@@ -43,7 +43,8 @@ import OverviewPage from '@renderer/features/overview/overview-page'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { botKey, routineKey } from '@renderer/lib/host'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
-import { useBotsStore } from '@renderer/stores/bots'
+import { botChats } from '@shared/bots'
+import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -286,7 +287,7 @@ describe('Inbox review fixes (items 2–13)', () => {
     expect(senders[0]?.bot).toBeNull()
   })
 
-  it('shows the sending chat even before the Bot chat page is loaded', async () => {
+  it('shows the message until the sending chat is listed', async () => {
     const chat = { ...useSessionsStore.getState().byId['bot-main']!, id: 'second' }
     useSessionsStore.setState((s) => ({ byId: { ...s.byId, second: chat } }))
     const item = makeItem({ sessionId: chat.id, botId: 'release-bot' })
@@ -297,9 +298,74 @@ describe('Inbox review fixes (items 2–13)', () => {
       </TooltipProvider>,
     )
     await settle()
-    expect(container.querySelector('[data-card-session]')?.getAttribute('data-card-session')).toBe(
-      chat.id,
+    expect(container.querySelector('.k-ib-read')?.textContent).toContain(item.title)
+    expect(shownBotId(useViewStore.getState())).toBeNull()
+  })
+
+  it.each(['Inbox', 'Overview'])(
+    'selects the sending chat once before %s reports it visible',
+    async (page) => {
+      const bot = useBotsStore.getState().byId['release-bot']!
+      const main = botChats(bot)[0]!
+      const second = { ...main, id: 'second', sessionId: 'second', kind: 'user' as const }
+      useBotsStore.setState({
+        byId: { [bot.id]: { ...bot, chats: [main, second] } },
+        chatShown: { [bot.id]: main.id },
+      })
+      const first = {
+        ...useSessionsStore.getState().byId['bot-main']!,
+        attention: 'unread' as const,
+      }
+      useSessionsStore.setState({ byId: { 'bot-main': first, second: { ...first, id: 'second' } } })
+      const item = makeItem({ sessionId: 'second', botId: bot.id })
+      useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+      openInboxSender('local:bot:release-bot')
+      const shown = () => shownBotChatSession(shownBotId(useViewStore.getState()))
+      const opened: string[] = []
+      const stop = useViewStore.subscribe(() => {
+        const id = shown()
+        if (id) opened.push(id)
+      })
+      const { container } = render(
+        <TooltipProvider>{page === 'Inbox' ? <InboxPage /> : <OverviewPage />}</TooltipProvider>,
+      )
+      await settle()
+      stop()
+      const visible = () =>
+        container.querySelector('[data-card-session]')?.getAttribute('data-card-session')
+      expect(visible()).toBe('second')
+      expect(shown()).toBe('second')
+      expect(opened[0]).toBe('second')
+      expect(useSessionsStore.getState().byId['bot-main']?.attention).toBe('unread')
+      expect(container.querySelector('.k-ib-top__sub')?.textContent ?? '').not.toContain('From ')
+      act(() => useBotsStore.getState().showChat(bot.id, main.id))
+      await settle()
+      expect(visible()).toBe('bot-main')
+      expect(shown()).toBe('bot-main')
+    },
+  )
+
+  it('notifies for dispatched work and remote namesakes while viewing a Bot', () => {
+    const botId = 'release-bot'
+    useViewStore.setState({ inboxBotId: botId })
+    notifyInboxMessageArrived(makeItem({ sessionId: 'bot-main', botId }), null)
+    expect(useInboxUiStore.getState().inboxToast).toBeNull()
+    notifyInboxMessageArrived(makeItem({ id: 'local-work', sessionId: 'running', botId }), null)
+    expect(useInboxUiStore.getState().inboxToast?.itemId).toBe('local-work')
+    notifyInboxMessageArrived(
+      makeItem({
+        id: 'remote',
+        sessionId: `kettu-host:${REMOTE_HOST}:task`,
+        botId: botKey(REMOTE_HOST, botId),
+      }),
+      REMOTE_HOST,
     )
+    expect(useInboxUiStore.getState().inboxToast).toMatchObject({
+      itemId: 'remote',
+      senderName: 'Task title',
+      botId: undefined,
+    })
+    useViewStore.setState({ inboxBotId: null })
   })
 
   it('item 2: reports a Bot shown inside Inbox through shownBotId (wide vs narrow drill-in)', async () => {

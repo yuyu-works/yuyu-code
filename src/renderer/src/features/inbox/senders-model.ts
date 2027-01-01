@@ -13,12 +13,7 @@ import {
   type AgentInboxItem,
   type AgentInboxSender,
 } from '@shared/agent-inbox'
-import {
-  botChatOfSession,
-  resolveShownBotChatSession,
-  type BotRequest,
-  type BotView,
-} from '@shared/bots'
+import type { BotRequest, BotView } from '@shared/bots'
 import { agentInboxHostKey, isPendingBotWorktreeDelivery } from '@shared/home-inbox'
 import {
   resolveSenderDisplayState,
@@ -318,21 +313,6 @@ function applyOptimisticCommits(
   }
 
   return { byId: nextById, remindersById: nextReminders, snoozedReminderBySender }
-}
-
-export function inboxBotChat(
-  sender: InboxSenderRow | null | undefined,
-  shown: Readonly<Record<string, string>>,
-) {
-  if (sender?.sender.kind !== 'bot' || !sender.bot) return null
-  const { bot, sessionId, session, latest, pendingDeliveries } = sender
-  const chat = botChatOfSession(bot, sessionId)
-  if (latest ? session?.origin !== 'bot_main' && !chat : !pendingDeliveries.length) return null
-  const sendingChat = latest && !chat?.archived && !session?.archivedAt ? sessionId : null
-  return {
-    bot,
-    shownSessionId: sendingChat ?? resolveShownBotChatSession(bot, shown) ?? bot.mainSessionId,
-  }
 }
 
 export interface BuildInboxSendersInput {

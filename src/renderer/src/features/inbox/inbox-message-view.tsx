@@ -252,10 +252,10 @@ export function InboxSenderTopBar({
   const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
   const [menuOpen, setMenuOpen] = useState(false)
 
+  const sessionBotName =
+    sender.session?.bot?.role === 'work' ? (sender.bot?.name ?? sender.session.bot.botName) : null
   const subtitle = useMemo(() => {
     const parts: string[] = []
-    const sessionBotName =
-      (sender.session?.bot ? sender.bot?.name : null) ?? sender.session?.bot?.botName ?? null
     if (sessionBotName) {
       parts.push(
         formatCjkBoundaries((slot) => t('inbox.meta.botWork', { name: slot(sessionBotName) })),
@@ -274,8 +274,7 @@ export function InboxSenderTopBar({
     }
     return parts.filter(Boolean).join(t('inbox.meta.sep'))
   }, [
-    sender.bot?.name,
-    sender.session?.bot,
+    sessionBotName,
     sender.placeLabel,
     sender.projectPath,
     sender.hostId,

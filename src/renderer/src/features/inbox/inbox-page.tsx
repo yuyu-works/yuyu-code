@@ -20,18 +20,13 @@ import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
 import { markSessionUnread, useSessionsStore } from '@renderer/stores/sessions'
-import {
-  openBot,
-  openNewSession,
-  openSession,
-  setInboxShownBot,
-  useViewStore,
-} from '@renderer/stores/view'
+import { openBot, openNewSession, openSession, useViewStore } from '@renderer/stores/view'
 import { InboxMessageView, InboxSenderTopBar } from './inbox-message-view'
 import { InboxSenderList, InboxUndoBannerBar } from './inbox-sidebar-list'
 import { useInboxUiStore } from './inbox-store'
 import { RequestBar } from './request-bar'
-import { inboxBotChat, useInboxSenders } from './senders-model'
+import { useInboxSenders } from './senders-model'
+import { useInboxBotChat } from './use-inbox-bot-chat'
 import './inbox.css'
 
 const BotWorkbench = lazyPart(() => import('@renderer/features/bots/bot-workbench'))
@@ -103,7 +98,6 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
   const selectSender = useInboxUiStore((s) => s.selectSender)
   const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
   const setReadingPaneState = useInboxUiStore((s) => s.setReadingPaneState)
-  const botChatShown = useBotsStore((s) => s.chatShown)
   const replyInputRef = useRef<HTMLInputElement>(null)
   const hadSendersRef = useRef(false)
 
@@ -172,12 +166,7 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
   )
 
   // Tell `view` whenever a Bot is visibly open inside Inbox; in a narrow window, only after drilling in.
-  const botChat = inboxBotChat(selectedSender, botChatShown)
-  const visibleInboxBotId = !narrow || narrowOpened ? (botChat?.bot.id ?? null) : null
-  useLayoutEffect(() => {
-    setInboxShownBot(visibleInboxBotId)
-    return () => setInboxShownBot(null)
-  }, [visibleInboxBotId])
+  const botChat = useInboxBotChat(!narrow || narrowOpened ? selectedSender : null)
 
   // Sync default selection on wide windows so the sidebar row highlights the displayed sender.
   useEffect(() => {
