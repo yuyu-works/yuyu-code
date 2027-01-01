@@ -331,17 +331,26 @@ final class MarketRemoteIconStore {
     return !url.pathExtension.lowercased().hasPrefix("svg")
   }
 
-  private static func cacheKey(for urlString: String, fitting size: CGSize, scale: CGFloat) -> String {
+  nonisolated enum ContentMode: String, Sendable {
+    case fit
+    case fill
+  }
+
+  private static func cacheKey(
+    for urlString: String, fitting size: CGSize, scale: CGFloat, contentMode: ContentMode
+  ) -> String {
     let w = max(1, Int((size.width * scale).rounded(.up)))
     let h = max(1, Int((size.height * scale).rounded(.up)))
-    return "\(urlString)#\(w)x\(h)"
+    return "\(urlString)#\(contentMode.rawValue)-\(w)x\(h)"
   }
 
   /// 同步读取内存缓存中的已解码位图，命中后可直接无闪烁绘制。
-  func cached(for urlString: String, fitting size: CGSize, scale: CGFloat) -> UIImage? {
+  func cached(
+    for urlString: String, fitting size: CGSize, scale: CGFloat, contentMode: ContentMode = .fit
+  ) -> UIImage? {
     guard remoteFetchAllowed else { return nil }
     let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-    let key = Self.cacheKey(for: trimmed, fitting: size, scale: scale)
+    let key = Self.cacheKey(for: trimmed, fitting: size, scale: scale, contentMode: contentMode)
     return cache.object(forKey: key as NSString)
   }
 
@@ -355,16 +364,20 @@ final class MarketRemoteIconStore {
   }
 
   /// 异步拉取并解码远程图标；同一地址与尺寸的并发请求自动合并，失败地址记录防抖。
-  func load(_ urlString: String, fitting size: CGSize, scale: CGFloat) async -> UIImage? {
+  func load(
+    _ urlString: String, fitting size: CGSize, scale: CGFloat, contentMode: ContentMode = .fit
+  ) async -> UIImage? {
     guard remoteFetchAllowed else { return nil }
     let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-    let key = Self.cacheKey(for: trimmed, fitting: size, scale: scale)
+    let key = Self.cacheKey(for: trimmed, fitting: size, scale: scale, contentMode: contentMode)
     if let hit = cache.object(forKey: key as NSString) { return hit }
     if failed.contains(trimmed) { return nil }
     guard Self.isRemoteURL(trimmed), let url = URL(string: trimmed) else { return nil }
 
     if let running = inFlight[key] {
-      return await running.value
+      let image = await running.value
+      guard !running.isCancelled else { return nil }
+      return image
     }
 
     let urlSession = session
@@ -375,7 +388,12 @@ final class MarketRemoteIconStore {
       if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) { return nil }
       if let mime = response.mimeType?.lowercased(), mime.contains("svg") || mime.hasPrefix("text/") { return nil }
       guard !data.isEmpty, data.count <= 2 * 1024 * 1024 else { return nil }
-      return MediaLoading.downsampled(data, fitting: size, scale: scale)
+      switch contentMode {
+      case .fit:
+        return MediaLoading.downsampled(data, fitting: size, scale: scale)
+      case .fill:
+        return MediaLoading.downsampled(data, filling: size, scale: scale)
+      }
     }
     inFlight[key] = task
     let image = await task.value

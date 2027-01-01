@@ -89,13 +89,15 @@ struct InboxOptionPreviewView: View {
   let option: AgentInboxOption
   let sessionId: String
   let host: HostModel?
-  var targetSize: CGSize = CGSize(width: 240, height: 86)
+  // Max column width 640 pt - 40 pt outer padding = 600 pt; 2 cols (10 pt gap) = 295 pt - 16 pt card padding = 279 pt.
+  var targetSize: CGSize = CGSize(width: 280, height: 86)
 
   @Environment(\.displayScale) private var displayScale
   @State private var image: UIImage?
   @State private var artifact: ArtifactSummary?
   @State private var loadedHTML: String?
   @State private var loading = false
+  @State private var loadToken = 0
 
   private var pixelBounds: (width: Int, height: Int) {
     (
@@ -147,6 +149,9 @@ struct InboxOptionPreviewView: View {
   }
 
   private func loadPreview() async {
+    loadToken += 1
+    let token = loadToken
+    loading = false
     guard let host, host.state.isConnected else { return }
     if let blobHash {
       let fitSize = targetSize
@@ -158,14 +163,14 @@ struct InboxOptionPreviewView: View {
         return
       }
       loading = true
-      defer { if !Task.isCancelled { loading = false } }
+      defer { if loadToken == token { loading = false } }
       if let loaded = try? await host.client.blob(sessionId, hash: blobHash) {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, loadToken == token else { return }
         let bytes = loaded.bytes
         let decoded = await Task.detached(priority: .userInitiated) {
           MediaLoading.downsampled(bytes, fitting: fitSize, scale: scale)
         }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, loadToken == token else { return }
         if let decoded {
           InboxPreviewImageCache.shared.store(decoded, for: cacheKey)
           image = decoded
@@ -175,17 +180,17 @@ struct InboxOptionPreviewView: View {
     }
     if let artifactId {
       loading = true
-      defer { if !Task.isCancelled { loading = false } }
-      if let list = try? await host.client.artifacts(), !Task.isCancelled {
+      defer { if loadToken == token { loading = false } }
+      if let list = try? await host.client.artifacts(), !Task.isCancelled, loadToken == token {
         artifact = list.first { $0.id == artifactId }
       }
       return
     }
     if let htmlBlobHash, directHTML == nil {
       loading = true
-      defer { if !Task.isCancelled { loading = false } }
+      defer { if loadToken == token { loading = false } }
       if let loaded = try? await host.client.blob(sessionId, hash: htmlBlobHash),
-        !Task.isCancelled,
+        !Task.isCancelled, loadToken == token,
         let text = String(data: loaded.bytes, encoding: .utf8)
       {
         loadedHTML = text

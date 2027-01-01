@@ -42,6 +42,7 @@ struct DecisionPreviewView: View {
   @State private var loadedHTML: String?
   @State private var artifact: ArtifactSummary?
   @State private var loading = false
+  @State private var loadToken = 0
 
   private var effectiveSize: CGSize {
     targetSize ?? (compact ? CGSize(width: 34, height: 26) : CGSize(width: 112, height: 74))
@@ -109,6 +110,9 @@ struct DecisionPreviewView: View {
   }
 
   private func loadPreview() async {
+    loadToken += 1
+    let token = loadToken
+    loading = false
     let fitSize = effectiveSize
     let scale = displayScale
     let bounds = pixelBounds
@@ -116,7 +120,7 @@ struct DecisionPreviewView: View {
       let decoded = await Task.detached(priority: .userInitiated) {
         MediaLoading.downsampled(inlineData, fitting: fitSize, scale: scale)
       }.value
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, loadToken == token else { return }
       if let decoded {
         image = decoded
         return
@@ -129,14 +133,14 @@ struct DecisionPreviewView: View {
         return
       }
       loading = true
-      defer { if !Task.isCancelled { loading = false } }
+      defer { if loadToken == token { loading = false } }
       if let loaded = try? await host.client.blob(sessionId, hash: blobId) {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, loadToken == token else { return }
         let bytes = loaded.bytes
         let decoded = await Task.detached(priority: .userInitiated) {
           MediaLoading.downsampled(bytes, fitting: fitSize, scale: scale)
         }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, loadToken == token else { return }
         if let decoded {
           DecisionImageCache.shared.store(decoded, for: cacheKey)
           image = decoded
@@ -144,23 +148,23 @@ struct DecisionPreviewView: View {
         }
       }
     }
-    guard !Task.isCancelled else { return }
+    guard !Task.isCancelled, loadToken == token else { return }
     if let htmlBlobId, option.preview?.inlineHTML == nil {
       loading = true
-      defer { if !Task.isCancelled { loading = false } }
+      defer { if loadToken == token { loading = false } }
       if let loaded = try? await host.client.blob(sessionId, hash: htmlBlobId),
-        !Task.isCancelled,
+        !Task.isCancelled, loadToken == token,
         let html = String(data: loaded.bytes, encoding: .utf8), !html.isEmpty
       {
         loadedHTML = html
         return
       }
     }
-    guard !Task.isCancelled else { return }
+    guard !Task.isCancelled, loadToken == token else { return }
     if let artifactId {
       loading = true
-      defer { if !Task.isCancelled { loading = false } }
-      if let list = try? await host.client.artifacts(), !Task.isCancelled {
+      defer { if loadToken == token { loading = false } }
+      if let list = try? await host.client.artifacts(), !Task.isCancelled, loadToken == token {
         artifact = list.first { $0.id == artifactId }
       }
     }

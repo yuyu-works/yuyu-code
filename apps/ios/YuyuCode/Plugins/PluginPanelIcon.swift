@@ -53,10 +53,13 @@ struct PluginPanelMark: View {
     .overlay(shape.strokeBorder(Palette.lineSubtle, lineWidth: 0.5))
     .task(id: "\(plugin.contents.icon ?? "")#\(Int((size * displayScale).rounded(.up)))") {
       guard let icon = plugin.contents.icon, MarketRemoteIconStore.isRemoteURL(icon) else { return }
-      if let cached = MarketRemoteIconStore.shared.cached(for: icon, fitting: targetSize, scale: displayScale) {
+      if let cached = MarketRemoteIconStore.shared.cached(
+        for: icon, fitting: targetSize, scale: displayScale, contentMode: .fill
+      ) {
         remoteImage = cached
       } else {
-        let image = await MarketRemoteIconStore.shared.load(icon, fitting: targetSize, scale: displayScale)
+        let image = await MarketRemoteIconStore.shared.load(
+          icon, fitting: targetSize, scale: displayScale, contentMode: .fill)
         guard !Task.isCancelled else { return }
         remoteImage = image
       }
