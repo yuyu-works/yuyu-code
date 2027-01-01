@@ -104,6 +104,7 @@ import {
   markSessionLocal,
   rawSessionId,
   relinkBotWork,
+  resolveBotHomeHost,
   resolveRecordTargetHost,
 } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
@@ -692,7 +693,7 @@ export function followBotOrders(take: typeof takesOrder): void {
  * terms, null being the home host itself, and this computer by its id.
  */
 function seenFrom(home: string | null, request: BotRequest): BotRequest {
-  return scopeBotRequestForWindow(home, request, connectsTo)
+  return scopeBotRequestForWindow(home, request, resolveBotHomeHost)
 }
 
 // An action answer can overtake queued pushes. A full list starts a new baseline.

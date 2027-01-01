@@ -118,6 +118,19 @@ describe('SessionView missing and unknown-host recovery (#11158)', () => {
     },
   )
 
+  it('explains an unpaired session without probing another computer', async () => {
+    render(
+      <TooltipProvider>
+        <SessionView sessionId="kettu-host:other:job" embedded />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    expect(screen.getByRole('alert').textContent).toContain('not paired')
+    expect(remoteRequest).not.toHaveBeenCalled()
+    expect(localRequest).not.toHaveBeenCalled()
+  })
+
   it('shows a clear alert with Retry instead of a blank screen on not_found and never blocks immediate retry', async () => {
     const scopedId = `kettu-host:${HOST_A}:missing-sess-1`
     render(

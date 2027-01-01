@@ -342,7 +342,7 @@ export function useOtherHosts(): OtherHost[] {
 /** Null until the pairing list is known. A disconnected computer can still be paired. */
 export function hostPaired(state: HostsStore, hostId: string | null): boolean | null {
   if (hostId === null) return true
-  if (!state.status || state.status.keyFailed) return null
+  if (!state.status?.hosts || state.status.keyFailed) return null
   return state.status.hosts.some((host) => host.id === hostId && !host.removed)
 }
 
