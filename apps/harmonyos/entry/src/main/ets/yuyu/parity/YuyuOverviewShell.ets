@@ -95,18 +95,18 @@ export struct YuyuOverviewShell {
     const slash = id.indexOf('/');
     if (slash <= 0 || slash === id.length - 1) return;
     const host = id.substring(0, slash);
-    if (!this.inbox) {
-      const session = this.store.findSession(id);
-      const chat = session === undefined ? undefined : resolveThreadRefBotChat(this.store, session);
-      if (chat !== undefined) {
-        this.nav.openBotChat(chat.hostId, chat.botId, chat.chatId);
-        return;
-      }
+    const entryId = this.inbox && this.route.entryId && this.route.hostId === host &&
+      this.route.targetId === this.detail && this.detail.startsWith(id + '::')
+      ? this.route.entryId : '';
+    const session = this.store.findSession(id);
+    const chat = session === undefined ? undefined : resolveThreadRefBotChat(this.store, session);
+    if (chat !== undefined) {
+      if (entryId) this.nav.openBotChat(chat.hostId, chat.botId, chat.chatId, entryId);
+      else this.nav.openBotChat(chat.hostId, chat.botId, chat.chatId);
+      return;
     }
-    if (this.inbox && this.route.entryId && this.route.hostId === host && this.route.targetId === this.detail &&
-      this.detail.startsWith(id + '::')) {
-      this.nav.openSession(host, id, this.route.entryId);
-    } else this.nav.openSession(host, id);
+    if (entryId) this.nav.openSession(host, id, entryId);
+    else this.nav.openSession(host, id);
   }
 
   private inboxLabel(): string {

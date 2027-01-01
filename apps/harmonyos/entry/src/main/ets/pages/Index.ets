@@ -1177,8 +1177,11 @@ struct Index {
     nav.openRoutine = (host, id) => run(() => this.openRoutine(host, id));
 
     nav.openBot = (host, bot) => run(() => this.openBot(host, bot));
-    nav.openBotChat = (host, bot, chat, hit) => run(() =>
-      this.openBotChat(host, bot, chat, '', hit?.entryId, !!hit?.entryId && this.topRoute()?.parity?.kind === 'search'));
+    nav.openBotChat = (host, bot, chat, hit) => run(() => {
+      const entryId = typeof hit === 'string' ? hit : (hit?.entryId ?? '');
+      const fromSearch = typeof hit !== 'string' && !!hit?.entryId && this.topRoute()?.parity?.kind === 'search';
+      this.openBotChat(host, bot, chat, '', entryId, fromSearch);
+    });
     nav.newBotChat = (host, bot) => run(() => { void this.handleHomeBotAction(host, bot, 'new_chat'); });
     nav.dispatchBot = (host, bot) => run(() => this.openBot(host, bot, 'dispatch'));
     nav.openBotPanel = (host, bot, panel) => run(() => this.openBotPanel(host, bot, panel));

@@ -74,7 +74,7 @@ test('only pending work and unresolved failures mark their tab, with waiting tak
 function store() {
   return {
     hosts: [], hostsUnread: true, tasks: [], routines: [], textSizeIndex: 3, reduceMotion: true,
-    requestBarHeight: 44, inboxThreads: () => [], globalNeedItems: () => [], requests: 0, subscriptions: 0,
+    requestBarHeight: 44, inboxThreads: () => [], globalNeedItems: () => [], findSession: () => undefined, requests: 0, subscriptions: 0,
     checkRoutineCopies() {},
     onHostConnectionChange() { this.subscriptions++; return () => this.subscriptions--; },
     onHostEvent() { return () => {}; },

@@ -3667,3 +3667,13 @@ test('unlock consumes a child receipt only for the same submission and account',
     assert.equal(store.activeSessionId === 'a/child', change === 'none', change);
   }
 });
+
+test('ShellNav openBotChat forwards string entryId from inbox without marking fromParitySearch', () => {
+  const { page } = phone();
+  page.pushShell({ kind: 'need', hostId: 'b', targetId: 'b/s::q', entryId: 'e1' });
+  const nav = page.shellNav();
+  nav.openBotChat('b', 'helper', 'side', 'e1');
+  const route = page.topRoute();
+  assert.deepEqual([route.kind, route.hostId, route.botId, route.chatId, route.entryId, route.fromParitySearch],
+    ['bot_chat', 'b', 'helper', 'side', 'e1', false]);
+});
