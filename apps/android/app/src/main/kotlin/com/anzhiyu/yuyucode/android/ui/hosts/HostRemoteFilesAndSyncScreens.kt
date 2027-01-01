@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -97,6 +98,7 @@ import com.anzhiyu.yuyucode.kit.client.setSyncEnabled
 import com.anzhiyu.yuyucode.kit.client.setSyncRequireExecutableGate
 import com.anzhiyu.yuyucode.kit.client.syncNow
 import com.anzhiyu.yuyucode.kit.client.syncStatus
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.FileContent
 import com.anzhiyu.yuyucode.kit.model.HostAdminEvent
 import com.anzhiyu.yuyucode.kit.model.HostConfigSyncState
@@ -170,9 +172,17 @@ internal data class NewFolderTarget(val hostId: String, val path: String) {
         ready && hostId == currentHostId && directory.listing?.path == path
 }
 
+/** What was asked for from the directory page: [open] the item or share it. */
+internal data class HostFileDownload(val path: String, val open: Boolean)
+
 /** One directory visit owns its work and the action, if any, attached to its current error. */
-internal class HostFileActions(private val scope: CoroutineScope, private val current: () -> Boolean) {
-    class Issue(val text: String, val retry: (suspend () -> Unit)? = null)
+internal class HostFileActions(
+    private val scope: CoroutineScope,
+    /** Kept by the page, because a new connection starts a new visit that offers it again. */
+    private val unfinished: MutableState<HostFileDownload?> = mutableStateOf(null),
+    private val current: () -> Boolean,
+) {
+    class Issue(val text: String, val file: HostFileDownload? = null, val retry: (suspend () -> Unit)? = null)
 
     var busy by mutableStateOf(false)
         private set
@@ -180,26 +190,45 @@ internal class HostFileActions(private val scope: CoroutineScope, private val cu
         private set
 
     fun active() = scope.isActive && current()
-    fun clear() { issue = null }
+    fun clear() {
+        issue = null
+        unfinished.value = null
+    }
 
     fun retry(shown: Issue): Job? {
         if (shown !== issue) return null
-        return perform(download = true, action = shown.retry ?: return null)
+        return perform(download = true, file = shown.file, action = shown.retry ?: return null)
     }
 
-    fun perform(download: Boolean = false, fallback: String? = null, action: suspend () -> Unit): Job? {
+    /** Once the folder is here again, says that the last connection cut a download short. */
+    fun offerUnfinished(fetch: suspend (HostFileDownload) -> Unit) {
+        val file = unfinished.value ?: return
+        issue = Issue(YuyuStrings.t("The connection dropped, so the download didn’t finish."), file) { fetch(file) }
+    }
+
+    fun perform(
+        download: Boolean = false,
+        fallback: String? = null,
+        file: HostFileDownload? = null,
+        action: suspend () -> Unit,
+    ): Job? {
         if (busy || !active()) return null
         busy = true
         clear()
+        unfinished.value = file
         return scope.launch {
             try {
                 if (active()) action()
+                if (active()) unfinished.value = null
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 if (!active()) return@launch
+                // The request can fail before the computer's state says that it is offline.
+                val lost = (failure as? HostRpcException)?.code.let { it == "offline" || it == "host_restarted" }
+                if (!lost) unfinished.value = null
                 issue = if (download && failure is RemoteFileChangedException) {
-                    Issue(YuyuStrings.t("The file changed during download. Try again."), action)
+                    Issue(YuyuStrings.t("The file changed during download. Try again."), file, action)
                 } else {
                     (failure.message ?: fallback)?.let { Issue(it) }
                 }
@@ -230,9 +259,12 @@ internal fun HostFileBrowserScreen(
     val currentDir = directory.listing.takeUnless { loading || epoch == null }
     val roots = directory.roots?.roots.orEmpty()
     val scope = key(host, startPath, epoch, revision) { rememberCoroutineScope() }
+    val unfinished = remember(host, startPath) { mutableStateOf<HostFileDownload?>(null) }
     val actions = remember(scope) {
         val visit = revision
-        HostFileActions(scope) { revision == visit && epoch != null && host.state.value.onlineEpoch == epoch }
+        HostFileActions(scope, unfinished) {
+            revision == visit && epoch != null && host.state.value.onlineEpoch == epoch
+        }
     }
     val busy = actions.busy
     val issue = actions.issue
@@ -248,6 +280,47 @@ internal fun HostFileBrowserScreen(
         revision++
     }
 
+    val directoryError = when {
+        epoch == null -> YuyuStrings.t("This computer is offline.")
+        loading || currentDir != null -> null
+        else -> directory.error?.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Could not open folder")
+    }
+
+    suspend fun fetch(entry: HostFsEntry, preferOpen: Boolean) {
+        if (entry.isDirectory) {
+            val zip = host.client.archiveFiles(paths = listOf(entry.path), filename = "${entry.name}.zip")
+            if (actions.active()) shareArchiveBytes(context, zip.filename, zip.bytes)
+            return
+        }
+        if (preferOpen) {
+            val content = host.client.fsRead(entry.path)
+            if (!actions.active()) return
+            if (content is FileContent.Text) {
+                viewingTextFile = entry.name to content.text
+                return
+            }
+        }
+        val (file, _, mime) = host.client.downloadFileToDir(
+            cacheRoot = context.serverCacheDir,
+            path = entry.path,
+            hostId = host.id,
+            expectedSize = entry.size,
+            expectedMtimeMs = entry.mtimeMs,
+        )
+        if (!actions.active()) return
+        if (ApkInstaller.isApkFile(file.name, mime)) {
+            app.apkInstaller.presentDownloadedApk(file = file, displayName = entry.name, mimeType = mime)
+        } else {
+            shareOrOpenExportedFile(context, file, mime, preferOpen = preferOpen)
+        }
+    }
+
+    fun download(entry: HostFsEntry, preferOpen: Boolean) {
+        actions.perform(download = !entry.isDirectory, file = HostFileDownload(entry.path, preferOpen)) {
+            fetch(entry, preferOpen)
+        }
+    }
+
     LaunchedEffect(host, startPath, epoch, revision) {
         if (epoch == null) return@LaunchedEffect
         val requested = revision
@@ -255,42 +328,10 @@ internal fun HostFileBrowserScreen(
         directory = result.finishIfCurrent(requested, revision, sameConnection = host.state.value.onlineEpoch == epoch)
             ?: return@LaunchedEffect
         loading = false
-    }
-
-    val directoryError = when {
-        epoch == null -> YuyuStrings.t("This computer is offline.")
-        loading || currentDir != null -> null
-        else -> directory.error?.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Could not open folder")
-    }
-
-    fun download(entry: HostFsEntry, preferOpen: Boolean) {
-        actions.perform(download = !entry.isDirectory) {
-            if (entry.isDirectory) {
-                val zip = host.client.archiveFiles(paths = listOf(entry.path), filename = "${entry.name}.zip")
-                if (actions.active()) shareArchiveBytes(context, zip.filename, zip.bytes)
-                return@perform
-            }
-            if (preferOpen) {
-                val content = host.client.fsRead(entry.path)
-                if (!actions.active()) return@perform
-                if (content is FileContent.Text) {
-                    viewingTextFile = entry.name to content.text
-                    return@perform
-                }
-            }
-            val (file, _, mime) = host.client.downloadFileToDir(
-                cacheRoot = context.serverCacheDir,
-                path = entry.path,
-                hostId = host.id,
-                expectedSize = entry.size,
-                expectedMtimeMs = entry.mtimeMs,
-            )
-            if (!actions.active()) return@perform
-            if (ApkInstaller.isApkFile(file.name, mime)) {
-                app.apkInstaller.presentDownloadedApk(file = file, displayName = entry.name, mimeType = mime)
-            } else {
-                shareOrOpenExportedFile(context, file, mime, preferOpen = preferOpen)
-            }
+        if (directory.listing != null) actions.offerUnfinished { file ->
+            val entry = directory.listing?.entries?.firstOrNull { it.path == file.path }
+                ?: throw HostRpcException("not_found", YuyuStrings.t("File not found on the host."))
+            fetch(entry, file.open)
         }
     }
 
@@ -361,7 +402,13 @@ internal fun HostFileBrowserScreen(
                 item { HostBanner(text = directoryError, tone = "danger") }
                 if (epoch != null) {
                     item {
-                        TextButton(onClick = { openDir(directory.path) }) { Text(YuyuStrings.t("Try again")) }
+                        TextButton(
+                            onClick = {
+                                // Unlike opening a folder, this keeps the unfinished download.
+                                directory = HostDirectoryRead(directory.path, directory.roots)
+                                revision++
+                            },
+                        ) { Text(YuyuStrings.t("Try again")) }
                     }
                 }
             } else if (issue != null) {
