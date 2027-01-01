@@ -148,8 +148,8 @@ struct BotAboutView: View {
           .multilineTextAlignment(.center)
           .padding(.top, 6)
       }
-      if let spend = displayedSpend, let segments = BotDisplay.spendLineSegments(for: spend) {
-        BotSpendLine(segments: segments, hasMissingHosts: !spend.missingHosts.isEmpty)
+      if let spend = displayedSpend, let display = BotDisplay.spendDisplay(for: spend) {
+        BotSpendBlock(display: display)
           .padding(.top, 6)
       }
       if let calls = bot.pausedCalls?.count, calls > 0 {
@@ -431,51 +431,61 @@ struct BotAboutView: View {
   }
 }
 
-/// Today's spend beneath the Bot's profile summary: stays on one line when it fits,
-/// otherwise wraps cleanly into two lines without truncating.
-private struct BotSpendLine: View {
-  let segments: [String]
-  let hasMissingHosts: Bool
+/// Today's spend beneath the Bot's profile summary, with any missing-hosts notice on its own
+/// smaller secondary line underneath (or shown alone when there is no spend).
+private struct BotSpendBlock: View {
+  let display: BotDisplay.SpendDisplay
 
   private var singleLine: String {
-    segments.joined(separator: " · ")
+    display.spendSegments.joined(separator: " · ")
   }
 
   private var splitLines: (String, String)? {
-    guard segments.count >= 2 else { return nil }
-    if hasMissingHosts, segments.count >= 3 {
-      return (segments.dropLast().joined(separator: " · "), segments.last ?? "")
-    }
-    return (segments[0], segments.dropFirst().joined(separator: " · "))
+    guard display.spendSegments.count >= 2 else { return nil }
+    return (display.spendSegments[0], display.spendSegments.dropFirst().joined(separator: " · "))
   }
 
   var body: some View {
-    Group {
-      if let (first, second) = splitLines {
-        ViewThatFits(in: .horizontal) {
-          Text(verbatim: singleLine)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: true)
-          VStack(spacing: 2) {
-            Text(verbatim: first)
-              .lineLimit(nil)
-              .fixedSize(horizontal: false, vertical: true)
-            Text(verbatim: second)
+    VStack(spacing: 3) {
+      if !display.spendSegments.isEmpty {
+        Group {
+          if let (first, second) = splitLines {
+            ViewThatFits(in: .horizontal) {
+              Text(verbatim: singleLine)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: true)
+              VStack(spacing: 2) {
+                Text(verbatim: first)
+                  .lineLimit(nil)
+                  .fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: second)
+                  .lineLimit(nil)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+            }
+          } else {
+            Text(verbatim: singleLine)
               .lineLimit(nil)
               .fixedSize(horizontal: false, vertical: true)
           }
         }
-      } else {
-        Text(verbatim: singleLine)
+        .font(Typography.facts)
+        .foregroundStyle(Palette.ink3)
+        .monospacedDigit()
+        .lineSpacing(2)
+        .multilineTextAlignment(.center)
+        .accessibilityElement(children: .combine)
+      }
+
+      if let note = display.missingHostsNote {
+        Text(verbatim: note)
+          .font(Typography.scaled(12, relativeTo: .caption))
+          .foregroundStyle(Palette.ink3)
+          .lineSpacing(2)
           .lineLimit(nil)
           .fixedSize(horizontal: false, vertical: true)
+          .multilineTextAlignment(.center)
       }
     }
-    .font(Typography.facts)
-    .foregroundStyle(Palette.ink3)
-    .monospacedDigit()
-    .lineSpacing(2)
-    .multilineTextAlignment(.center)
-    .accessibilityElement(children: .combine)
   }
 }

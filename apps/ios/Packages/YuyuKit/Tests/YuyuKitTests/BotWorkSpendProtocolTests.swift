@@ -248,20 +248,64 @@ import Testing
     // 5. No usage and no missing hosts hides the entire spend line.
     let empty = BotSpend(chat: .zero, work: .zero, missingHosts: [])
     #expect(!empty.shouldDisplay)
+    #expect(empty.missingHostsNote == nil)
     #expect(empty.displayParts(formatCost: formatCost, formatTokens: formatTokens) == nil)
 
-    // 6. Missing hosts with zero local usage still shows the line and NEVER treats it as 0.
-    let missingOnly = try JSONValue.object([
+    // 6. One missing computer alongside local spend keeps spend separate from the one-host note.
+    let oneMissingWithSpend = try JSONValue.object([
+      "chat": ["costs": ["USD": 8.1], "tokens": 100_000, "unpricedTokens": 0],
+      "work": ["costs": [:], "tokens": 0, "unpricedTokens": 0],
+      "missingHosts": ["build-box"],
+    ]).decode(as: BotSpend.self)
+    let oneMissingParts = try #require(
+      oneMissingWithSpend.displayParts(formatCost: formatCost, formatTokens: formatTokens))
+    #expect(oneMissingParts.total == "$8.10")
+    #expect(oneMissingParts.chat == "$8.10")
+    #expect(oneMissingParts.work == nil)
+    #expect(oneMissingParts.missingHosts == ["build-box"])
+    #expect(oneMissingParts.missingNote == .one(host: "build-box"))
+
+    // 7. Multiple missing computers alongside spend report the first name and deduplicated total count.
+    let manyMissingWithSpend = try JSONValue.object([
+      "chat": ["costs": ["USD": 8.1], "tokens": 100_000, "unpricedTokens": 0],
+      "work": ["costs": ["USD": 4.2], "tokens": 50_000, "unpricedTokens": 0],
+      "missingHosts": ["build-box", "build-box", "  ", "Studio PC", "mac-mini"],
+    ]).decode(as: BotSpend.self)
+    let manyMissingParts = try #require(
+      manyMissingWithSpend.displayParts(formatCost: formatCost, formatTokens: formatTokens))
+    #expect(manyMissingParts.total == "$12.30")
+    #expect(manyMissingParts.chat == "$8.10")
+    #expect(manyMissingParts.work == "$4.20")
+    #expect(manyMissingParts.missingHosts == ["build-box", "Studio PC", "mac-mini"])
+    #expect(manyMissingParts.missingNote == .many(firstHost: "build-box", count: 3))
+
+    // 8. Missing hosts with zero local spend show only the missing-hosts note and NEVER treat it as 0.
+    let missingOnlyOne = try JSONValue.object([
+      "chat": ["costs": [:], "tokens": 0, "unpricedTokens": 0],
+      "work": ["costs": [:], "tokens": 0, "unpricedTokens": 0],
+      "missingHosts": ["build-box"],
+    ]).decode(as: BotSpend.self)
+    #expect(missingOnlyOne.shouldDisplay)
+    let missingOnlyOneParts = try #require(
+      missingOnlyOne.displayParts(formatCost: formatCost, formatTokens: formatTokens))
+    #expect(missingOnlyOneParts.total == nil)
+    #expect(missingOnlyOneParts.chat == nil)
+    #expect(missingOnlyOneParts.work == nil)
+    #expect(missingOnlyOneParts.missingNote == .one(host: "build-box"))
+
+    let missingOnlyMany = try JSONValue.object([
       "chat": ["costs": [:], "tokens": 0, "unpricedTokens": 0],
       "work": ["costs": [:], "tokens": 0, "unpricedTokens": 0],
       "missingHosts": ["build-box", "build-box", "  ", "Studio PC"],
     ]).decode(as: BotSpend.self)
-    #expect(missingOnly.shouldDisplay)
-    let missingParts = try #require(missingOnly.displayParts(formatCost: formatCost, formatTokens: formatTokens))
-    #expect(missingParts.total == nil)
-    #expect(missingParts.chat == nil)
-    #expect(missingParts.work == nil)
-    #expect(missingParts.missingHosts == ["build-box", "Studio PC"])
+    #expect(missingOnlyMany.shouldDisplay)
+    let missingOnlyManyParts = try #require(
+      missingOnlyMany.displayParts(formatCost: formatCost, formatTokens: formatTokens))
+    #expect(missingOnlyManyParts.total == nil)
+    #expect(missingOnlyManyParts.chat == nil)
+    #expect(missingOnlyManyParts.work == nil)
+    #expect(missingOnlyManyParts.missingHosts == ["build-box", "Studio PC"])
+    #expect(missingOnlyManyParts.missingNote == .many(firstHost: "build-box", count: 2))
   }
 
   // MARK: - Stale response, host/Bot switch, disconnect, and polling guard
@@ -331,7 +375,16 @@ import Testing
       struct Entry: Decodable {
         struct Localization: Decodable {
           struct Unit: Decodable { let value: String }
+          struct Substitution: Decodable {
+            struct Variations: Decodable {
+              let plural: [String: Localization]?
+            }
+            let argNum: Int?
+            let formatSpecifier: String?
+            let variations: Variations?
+          }
           let stringUnit: Unit?
+          let substitutions: [String: Substitution]?
         }
         let localizations: [String: Localization]?
       }
@@ -349,6 +402,8 @@ import Testing
       from: Data(contentsOf: iosRoot.appendingPathComponent("YuyuCode/Resources/Yuyu.xcstrings"))
     )
 
+    #expect(catalog.strings["Excludes %@"] == nil)
+
     let expected: [(key: String, zh: String)] = [
       ("Dispatched work", "派出去的活"),
       ("Same as main chat", "跟主对话一样"),
@@ -361,7 +416,7 @@ import Testing
       ("Today %@", "今天 %@"),
       ("Chat %@", "对话 %@"),
       ("Work %@", "派出去的活 %@"),
-      ("Excludes %@", "没算 %@"),
+      ("Spend on %@ isn’t included", "%@ 那边花的没算进来"),
     ]
 
     for item in expected {
@@ -369,6 +424,26 @@ import Testing
       #expect(entry.localizations?["en"]?.stringUnit?.value == item.key)
       #expect(entry.localizations?["zh-Hans"]?.stringUnit?.value == item.zh)
     }
+
+    let manyKey = "Spend on %lld computers, including %@, isn’t included"
+    let manyEntry = try #require(catalog.strings[manyKey], "Missing catalog entry for \(manyKey)")
+    #expect(manyEntry.localizations?["zh-Hans"]?.stringUnit?.value == "%2$@ 等 %1$lld 台电脑那边花的没算进来")
+    let manyEn = try #require(manyEntry.localizations?["en"])
+    #expect(manyEn.stringUnit?.value == "Spend on %#@n@, including %2$@, isn’t included")
+    let subN = try #require(manyEn.substitutions?["n"])
+    #expect(subN.argNum == 1)
+    #expect(subN.formatSpecifier == "lld")
+    #expect(subN.variations?.plural?["one"]?.stringUnit?.value == "%arg computer")
+    #expect(subN.variations?.plural?["other"]?.stringUnit?.value == "%arg computers")
+
+    // Verify rendered copy for 1 computer and N computers matches desktop #2759 wording.
+    let badgesSource = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Bots/BotBadges.swift"), encoding: .utf8)
+    #expect(!badgesSource.contains("Excludes"))
+    #expect(badgesSource.contains(#"String(localized: "Spend on \(host) isn’t included", table: "Yuyu")"#))
+    #expect(
+      badgesSource.contains(
+        #"String(localized: "Spend on \(count) computers, including \(firstHost), isn’t included", table: "Yuyu")"#))
   }
 }
 

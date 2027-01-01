@@ -27273,19 +27273,58 @@
         }
       }
     },
-    "Excludes %@": {
+    "Spend on %@ isn’t included": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Excludes %@"
+            "value": "Spend on %@ isn’t included"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "没算 %@"
+            "value": "%@ 那边花的没算进来"
+          }
+        }
+      }
+    },
+    "Spend on %lld computers, including %@, isn’t included": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spend on %#@n@, including %2$@, isn’t included"
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg computer"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg computers"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@ 等 %1$lld 台电脑那边花的没算进来"
           }
         }
       }

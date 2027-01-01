@@ -211,7 +211,13 @@
           return [
             "chat": ["costs": [:], "tokens": 48_200, "unpricedTokens": 48_200],
             "work": ["costs": [:], "tokens": 12_000, "unpricedTokens": 12_000],
-            "missingHosts": [],
+            "missingHosts": ["build-box", "Studio PC"],
+          ]
+        case "b-nova":
+          return [
+            "chat": ["costs": [:], "tokens": 0, "unpricedTokens": 0],
+            "work": ["costs": [:], "tokens": 0, "unpricedTokens": 0],
+            "missingHosts": ["build-box"],
           ]
         default:
           return [

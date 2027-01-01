@@ -310,8 +310,14 @@ enum BotDisplay {
       .joined(separator: " · ")
   }
 
-  /// Localized spend segments for a Bot's header line, or `nil` when there is neither usage nor missing hosts.
-  static func spendLineSegments(for spend: BotSpend) -> [String]? {
+  /// Formatted spend line and separate missing-hosts note shown under a Bot's profile header.
+  struct SpendDisplay: Equatable {
+    var spendSegments: [String]
+    var missingHostsNote: String?
+  }
+
+  /// Localized spend header content for a Bot, or `nil` when there is neither usage nor missing hosts.
+  static func spendDisplay(for spend: BotSpend) -> SpendDisplay? {
     let symbols = UsageCurrencySymbols(spend.currencies)
     guard
       let parts = spend.displayParts(
@@ -323,21 +329,26 @@ enum BotDisplay {
     var segments: [String] = []
     if let total = parts.total {
       segments.append(String(localized: "Today \(total)", table: "Yuyu"))
-    } else {
-      segments.append(String(localized: "Today"))
+      if let chat = parts.chat {
+        segments.append(String(localized: "Chat \(chat)", table: "Yuyu"))
+      }
+      if let work = parts.work {
+        segments.append(String(localized: "Work \(work)", table: "Yuyu"))
+      }
     }
-    if let chat = parts.chat {
-      segments.append(String(localized: "Chat \(chat)", table: "Yuyu"))
-    }
-    if let work = parts.work {
-      segments.append(String(localized: "Work \(work)", table: "Yuyu"))
-    }
-    if !parts.missingHosts.isEmpty {
-      let separator = ShownLanguage.locale.language.languageCode?.identifier == "zh" ? "、" : ", "
-      let names = parts.missingHosts.joined(separator: separator)
-      segments.append(String(localized: "Excludes \(names)", table: "Yuyu"))
-    }
-    return segments
+
+    let missingNote: String? =
+      switch parts.missingNote {
+      case .one(let host):
+        String(localized: "Spend on \(host) isn’t included", table: "Yuyu")
+      case .many(let firstHost, let count):
+        String(localized: "Spend on \(count) computers, including \(firstHost), isn’t included", table: "Yuyu")
+      case nil:
+        nil
+      }
+
+    guard !segments.isEmpty || missingNote != nil else { return nil }
+    return SpendDisplay(spendSegments: segments, missingHostsNote: missingNote)
   }
 
   /// Combines `host.botTargets` with locally cached `app.hosts` so local and paired remote hosts

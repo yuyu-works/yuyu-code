@@ -111,17 +111,35 @@ public struct SessionSpend: Codable, Hashable, Sendable {
 
 /// Today's spend for one Bot, split between its chats and its dispatched work.
 public struct BotSpend: Codable, Hashable, Sendable {
+  /// Missing-computer notice rendered beneath the spend line (or alone when no spend was recorded).
+  public enum MissingHostsNote: Equatable, Sendable {
+    case one(host: String)
+    case many(firstHost: String, count: Int)
+  }
+
   public struct DisplayParts: Equatable, Sendable {
     public var total: String?
     public var chat: String?
     public var work: String?
     public var missingHosts: [String]
+    public var missingNote: MissingHostsNote?
 
-    public init(total: String?, chat: String?, work: String?, missingHosts: [String]) {
+    public init(
+      total: String?, chat: String?, work: String?, missingHosts: [String],
+      missingNote: MissingHostsNote? = nil
+    ) {
       self.total = total
       self.chat = chat
       self.work = work
       self.missingHosts = missingHosts
+      if let missingNote {
+        self.missingNote = missingNote
+      } else if let first = missingHosts.first {
+        self.missingNote =
+          missingHosts.count == 1 ? .one(host: first) : .many(firstHost: first, count: missingHosts.count)
+      } else {
+        self.missingNote = nil
+      }
     }
   }
 
@@ -159,6 +177,12 @@ public struct BotSpend: Codable, Hashable, Sendable {
   /// All currencies present across chats and dispatched work, ordered for symbol resolution.
   public var currencies: [String] { total.orderedCosts.map(\.currency) }
 
+  /// Structured missing-computer notice (`nil` when no hosts were missing).
+  public var missingHostsNote: MissingHostsNote? {
+    guard let first = missingHosts.first else { return nil }
+    return missingHosts.count == 1 ? .one(host: first) : .many(firstHost: first, count: missingHosts.count)
+  }
+
   /// Local `[from, to)` epoch millisecond bounds for "today", matching the Usage page's Today range.
   public static func todayRange(now: Double, calendar: UsageCalendar = UsageCalendar()) -> DayRange {
     let today = calendar.day(of: now)
@@ -192,7 +216,8 @@ public struct BotSpend: Codable, Hashable, Sendable {
       total: Self.formatBucket(total, formatCost: formatCost, formatTokens: formatTokens),
       chat: Self.formatBucket(chat, formatCost: formatCost, formatTokens: formatTokens),
       work: Self.formatBucket(work, formatCost: formatCost, formatTokens: formatTokens),
-      missingHosts: missingHosts
+      missingHosts: missingHosts,
+      missingNote: missingHostsNote
     )
   }
 
