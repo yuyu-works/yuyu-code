@@ -133,6 +133,7 @@ import com.anzhiyu.yuyucode.android.ui.hosts.shareOrOpenExportedFile
 import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.main.TabletWorkbenchHeaderAction
+import com.anzhiyu.yuyucode.android.ui.workflow.rememberOnline
 import com.anzhiyu.yuyucode.kit.client.archiveFiles
 import com.anzhiyu.yuyucode.kit.client.createFile
 import com.anzhiyu.yuyucode.kit.client.deleteFiles
@@ -1496,6 +1497,7 @@ fun FileViewerScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    val isOnline = rememberOnline(host)
 
     val viewerTarget = remember(projectPath, filePath) {
         resolveFileViewerTarget(projectPath = projectPath, filePath = filePath)
@@ -2027,7 +2029,12 @@ fun FileViewerScreen(
                             SelectionContainer {
                                 Text(text = errorText.orEmpty(), style = YuyuType.body, color = colors.ink3)
                             }
-                            YuyuButton(text = YuyuStrings.t("Try again"), compact = true, onClick = { loadFile() })
+                            YuyuButton(
+                                text = YuyuStrings.t("Try again"),
+                                compact = true,
+                                enabled = !loading && isOnline,
+                                onClick = { loadFile(silent = false) },
+                            )
                         }
                     }
                 }
