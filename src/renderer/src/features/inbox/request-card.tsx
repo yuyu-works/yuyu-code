@@ -41,6 +41,7 @@ import {
   type ToolEntry,
   type BotWorkRequestEntry,
 } from '@shared/thread'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PausedTitle } from '@renderer/components/paused-title'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
@@ -250,9 +251,9 @@ export function RequestCard({
     }
     closeCard()
     const session = useSessionsStore.getState().byId[target.sessionId]
-    if (!session) return
-    openSession(target.sessionId, session.projectPath)
     revealMessage({ ...target, pos: null })
+    if (session) openSessionHome(session)
+    else openSession(target.sessionId, '')
   }, [currentIndex, requests, target, open, setActiveKey, closeCard])
 
   const current = disconnected ?? (currentIndex >= 0 ? requests[currentIndex]! : null)

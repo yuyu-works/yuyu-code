@@ -22,12 +22,15 @@ import type { TaskSummary } from '@shared/workflow'
 import * as toastMod from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { dismissAllAttentionNotices, noticeOf } from '@renderer/app/attention-notices'
+import { RequestCard } from '@renderer/features/inbox/request-card'
+import { useRevealStore } from '@renderer/stores/reveal'
 import InboxPage from '@renderer/features/inbox/inbox-page'
 import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import {
   inboxSenderHostKey,
   inboxUndoQueue,
+  openInboxRequest,
   openInboxSender,
   useInboxUiStore,
 } from '@renderer/features/inbox/inbox-store'
@@ -367,6 +370,25 @@ describe('Inbox review fixes (items 2–13)', () => {
     })
     useViewStore.setState({ inboxBotId: null })
   })
+
+  it.each(['bot-main', 'kettu-host:studio:absent'])(
+    'opens a request missing from the card in %s',
+    async (sessionId) => {
+      openInboxRequest(sessionId, 'answer')
+      render(
+        <TooltipProvider>
+          <RequestCard requests={[]} anchorRef={{ current: null }} />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(useViewStore.getState().main).toEqual(
+        sessionId === 'bot-main'
+          ? { kind: 'bot', botId: 'release-bot' }
+          : { kind: 'session', sessionId },
+      )
+      expect(useRevealStore.getState().target).toMatchObject({ sessionId, entryId: 'answer' })
+    },
+  )
 
   it('item 2: reports a Bot shown inside Inbox through shownBotId (wide vs narrow drill-in)', async () => {
     const bot = useBotsStore.getState().byId['release-bot']!

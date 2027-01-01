@@ -1,12 +1,12 @@
 import { ArrowMoveDownRightIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { Trans } from '@renderer/components/trans'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { choiceWords } from '@renderer/lib/host-words'
 import { cn } from '@renderer/lib/utils'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
-import { openSession } from '@renderer/stores/view'
 import { MODE_GLYPH, modeLook } from '../composer/modes'
 import { useSessionView } from '../use-thread'
 
@@ -49,7 +49,7 @@ export function SubSessionStart({ sessionId }: { sessionId: string }) {
               <button
                 type="button"
                 className="rounded-sm font-medium text-primary decoration-border-strong underline-offset-3 outline-none hover:underline focus-ring"
-                onClick={() => openSession(parent.id, parent.projectPath)}
+                onClick={() => openSessionHome(parent)}
               />
             ),
           }}

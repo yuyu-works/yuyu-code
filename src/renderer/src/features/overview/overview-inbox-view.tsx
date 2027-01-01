@@ -34,6 +34,7 @@ import { useTranslation } from 'react-i18next'
 import { createImeCompositionGuard, shouldSubmitOnEnterKeyDown } from '@shared/ime-guard'
 import { formatCjkBoundaries } from '@shared/overview-flow'
 import type { RoutineRun } from '@shared/routines'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PausedTitle } from '@renderer/components/paused-title'
@@ -1566,7 +1567,7 @@ function WaitingSessionFallbackReader({
                 <button
                   type="button"
                   className="k-ib-att"
-                  onClick={() => openSession(item.session!.id, item.session!.projectPath)}
+                  onClick={() => openSessionHome(item.session!)}
                 >
                   <span className="k-ib-att__icon" aria-hidden="true">
                     <Icon icon={BubbleChatIcon} size={17} stroke={1.6} />
