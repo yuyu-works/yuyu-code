@@ -341,6 +341,7 @@
   display: none;
 }
 
+.k-rd-header[data-more] .k-rd-bar-more,
 .k-rd-header[data-fold~='quality'] .k-rd-bar-more {
   display: inline-flex;
 }

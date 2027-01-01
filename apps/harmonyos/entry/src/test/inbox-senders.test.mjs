@@ -496,3 +496,74 @@ for (const skew of [-7200000, 7200000]) {
     check(false);
   });
 }
+
+test('changeInboxSender succeeds when mute broadcast or new message arrives before reply, or reply drops after broadcast', async () => {
+  // 1. Broadcast arrives before RPC reply -> still succeeds
+  {
+    const { store } = inbox();
+    const thread = store.inboxThreads()[0];
+    assert.equal(thread.isMuted, false);
+    const pending = Promise.withResolvers();
+    store.requestHost = async (_id, method, _params, _upload, canSend, mode) => {
+      assert.equal(method, 'agentInbox.mute');
+      assert.equal(mode, 'noReplay');
+      assert.equal(canSend(), true);
+      return pending.promise;
+    };
+    const work = store.changeInboxSender(thread, 'mute');
+    store.agentInboxState = kit.applyAgentInboxEvent(store.agentInboxState, 'h1', { muted: [thread.sender] });
+    pending.resolve({ muted: [thread.sender] });
+    assert.equal(await work, true);
+    assert.equal(store.inboxThreads()[0].isMuted, true);
+  }
+
+  // 2. A newer message arrives for the same sender while waiting for reply -> still succeeds
+  {
+    const { store } = inbox();
+    const thread = store.inboxThreads()[0];
+    const pending = Promise.withResolvers();
+    store.requestHost = async () => pending.promise;
+    const work = store.changeInboxSender(thread, 'mute');
+    store.agentInboxState = kit.applyAgentInboxEvent(store.agentInboxState, 'h1', { item: item('c', { createdAt: 3 }) });
+    pending.resolve({ muted: [thread.sender] });
+    assert.equal(await work, true);
+    assert.equal(store.inboxThreads()[0].isMuted, true);
+  }
+
+  // 3. Reply drops (disconnect) after broadcast already arrived -> still succeeds
+  {
+    const { store } = inbox();
+    const thread = store.inboxThreads()[0];
+    const pending = Promise.withResolvers();
+    store.requestHost = async () => pending.promise;
+    const work = store.changeInboxSender(thread, 'mute');
+    store.agentInboxState = kit.applyAgentInboxEvent(store.agentInboxState, 'h1', { muted: [thread.sender] });
+    store.hostOnline = () => false;
+    store.connections.get('h1').connectionGeneration = 2;
+    pending.reject(new Error('host_restarted'));
+    assert.equal(await work, true);
+  }
+
+  // 4. Account changes while waiting -> returns false and does not overwrite state
+  {
+    const { store } = inbox();
+    const thread = store.inboxThreads()[0];
+    const pending = Promise.withResolvers();
+    store.requestHost = async () => pending.promise;
+    const work = store.changeInboxSender(thread, 'mute');
+    const before = store.agentInboxState;
+    store.workflowOwner = () => 'two';
+    pending.resolve({ muted: [thread.sender] });
+    assert.equal(await work, false);
+    assert.equal(store.agentInboxState, before);
+  }
+
+  // 5. Explicit refusal with unchanged state -> returns false
+  {
+    const { store } = inbox();
+    const thread = store.inboxThreads()[0];
+    store.requestHost = async () => { throw new HostCallError('restricted', 'Refused'); };
+    assert.equal(await store.changeInboxSender(thread, 'mute'), false);
+    assert.equal(store.inboxThreads()[0].isMuted, false);
+  }
+});

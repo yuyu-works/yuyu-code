@@ -459,8 +459,11 @@ suspend fun HostClient.answerWorkflowSuggestion(
 
 suspend fun HostClient.routines(): RoutineList = call("routines.list")
 
-suspend fun HostClient.createRoutine(draft: RoutineDraft): Routine =
-    call("routines.create", draft.toJson())
+suspend fun HostClient.createRoutine(draft: RoutineDraft, requestId: String? = null): Routine =
+    call(
+        "routines.create",
+        if (requestId != null) JsonObject(draft.toJson() + ("requestId" to JsonPrimitive(requestId))) else draft.toJson(),
+    )
 
 suspend fun HostClient.updateRoutine(routineId: String, changes: List<RoutineChange>): Routine {
     val merged = linkedMapOf<String, JsonElement>()

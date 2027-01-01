@@ -91,7 +91,7 @@ for (const outcome of ['cancelled', 'refused', 'two unreadable replies']) {
     const answer = (request, result) => client.receive({ type: 'response', id: request.id, result });
     const rows = [{ id: 's', agentId: 'codex', title: 'Home', status: 'ready', updatedAt: 5 }];
     if (outcome === 'two unreadable replies') {
-      const broken = { revision: 8, full: false, changed: [{ id: 's' }], removed: [] };
+      const broken = { revision: 8, full: false, changed: 'not-a-list', removed: [] };
       answer(sent[0], broken);
       answer(sent[1], broken);
       await assert.rejects(page);
@@ -114,13 +114,17 @@ for (const outcome of ['cancelled', 'refused', 'two unreadable replies']) {
   });
 }
 
-test('one unreadable delta row keeps the board stale until a full list survives resume', () => {
+test('unreadable non-list session replies keep the board stale until a full list survives resume, while bad rows are skipped', () => {
   const { wire, work } = boardApp();
   const answer = (request, result) => wire.receive({ type: 'response', id: request.id, result });
   const row = { id: 'p', agentId: 'claude', status: 'ready', updatedAt: 100 };
   const full = { revision: 7, full: true, changed: [row], removed: [] };
-  const broken = { revision: 8, full: false, changed: [{ id: 'p' }], removed: [] };
+  const broken = { revision: 8, full: false, changed: 'not-a-list', removed: [] };
   answer(wire.listSessions(), full);
+  assert.equal(work().status, 'live');
+  // A single malformed delta row is skipped without stalling the board.
+  const skipped = answer(wire.listSessions(7), { revision: 7, full: false, changed: [{ id: 'p' }], removed: [] });
+  assert.equal(skipped.error, undefined);
   assert.equal(work().status, 'live');
   const oldSuccess = wire.listSessions(7);
   const request = wire.listSessions(wire.listRevision);
@@ -133,7 +137,7 @@ test('one unreadable delta row keeps the board stale until a full list survives 
   assert.equal(wire.listRevision, undefined);
   const again = wire.listSessions(wire.listRevision);
   assert.deepEqual(again.params, {});
-  assert.equal(answer(again, [{ id: 'p' }]).error.unreadable, true);
+  assert.equal(answer(again, 'not-a-list').error.unreadable, true);
   assert.equal(work().status, 'updating');
   const oldFailure = wire.listSessions();
   answer(wire.listSessions(), { ...full, revision: 9 });

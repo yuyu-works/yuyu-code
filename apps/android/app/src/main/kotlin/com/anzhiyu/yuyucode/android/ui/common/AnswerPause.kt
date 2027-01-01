@@ -343,9 +343,9 @@ internal fun answerPauseAlpha(): Float {
 /**
  * Drops the taps and key presses that fall in a pause, and lets scrolling and swiping through. It
  * has to stand on the answers before the pause too, for a finger that is already down when the item
- * changes.
+ * changes. [onMoved] hears of a tap dropped because another item took the place of the one meant.
  */
-internal fun Modifier.dropsPausedTaps(pause: AnswerPause?): Modifier = if (pause == null) {
+internal fun Modifier.dropsPausedTaps(pause: AnswerPause?, onMoved: () -> Unit = {}): Modifier = if (pause == null) {
     this
 } else {
     onPreviewKeyEvent { event ->
@@ -363,7 +363,9 @@ internal fun Modifier.dropsPausedTaps(pause: AnswerPause?): Modifier = if (pause
                     press = pause.press()
                 }
                 if (press?.dropped == true) {
-                    event.changes.forEach { if (it.changedToUpIgnoreConsumed()) it.consume() }
+                    val lifted = event.changes.filter { it.changedToUpIgnoreConsumed() }
+                    lifted.forEach { it.consume() }
+                    if (lifted.isNotEmpty() && !pause.isOpening) onMoved()
                 }
                 if (pressedCount == 0) press = null
             }

@@ -455,3 +455,197 @@ test('closing the keyboard restores the pan limits after chasing the bottom edge
   assert.deepEqual(g.cursor(), edge);
   assert.equal(g.zoomed().y + g.zoomed().height, 400);
 });
+
+
+test('narrowing then widening a window restores an unmoved mouse at the new picture rect', t => {
+  const { g, sent, buttons } = fixture(t);
+  const pos = { x: 350, y: 200 };
+  g.mouse(pos, undefined, undefined, 7);
+  assert.equal(g.mouseOver, true);
+  assert.deepEqual(sent.at(-1), { kind: 'mouseMove', x: 0.875, y: 0.5 });
+
+  // Narrowing pushes (350, 200) outside the 200-wide picture without sending extra moves or clicks.
+  const beforeNarrow = sent.length;
+  g.layout(200, 400, 800, 800);
+  assert.equal(g.mouseOver, false);
+  assert.equal(sent.length, beforeNarrow);
+
+  // Wheel while out of bounds is ignored and does not revive the parked mouse.
+  g.wheel(pos, 0, 40, 7);
+  assert.equal(sent.length, beforeNarrow);
+  assert.equal(g.mouseOver, false);
+
+  // Widening to 600x400 centers the 400x400 picture at x=100..500; (350, 200) maps to (0.625, 0.5).
+  g.layout(600, 400, 800, 800);
+  assert.equal(g.mouseOver, true);
+  assert.deepEqual(g.cursor(), pos);
+  assert.deepEqual(sent.slice(beforeNarrow), [{ kind: 'mouseMove', x: 0.625, y: 0.5 }]);
+
+  // Clicking without moving lands on the new picture rect coordinate.
+  g.mouse(pos, 'left', true, 7);
+  g.mouse(pos, 'left', false, 7);
+  assert.deepEqual(
+    buttons().map(e => [e.action, e.x, e.y]),
+    [['down', 0.625, 0.5], ['up', 0.625, 0.5]],
+  );
+});
+
+test('narrowing then widening resumes edge panning for a stationary mouse near the edge', t => {
+  const { g, sent, wait } = fixture(t);
+  const edge = { x: 395, y: 200 };
+  g.pinch(center, 2);
+  g.mouse(edge, undefined, undefined, 7);
+  wait(16);
+  const pannedBefore = g.viewport.panX;
+  assert.ok(pannedBefore > 0.5);
+
+  // Narrowing pushes the edge point out of bounds and stops edge panning.
+  g.layout(200, 400, 800, 800);
+  assert.equal(g.mouseOver, false);
+  const afterNarrowCount = sent.length;
+  const panWhileNarrow = g.viewport.panX;
+  wait(64);
+  assert.equal(sent.length, afterNarrowCount);
+  assert.equal(g.viewport.panX, panWhileNarrow);
+
+  // Widening back restores the parked edge point and resumes edge panning automatically.
+  g.layout(400, 400, 800, 800);
+  assert.equal(g.mouseOver, true);
+  assert.equal(sent.length, afterNarrowCount + 1);
+  assert.equal(sent.at(-1).kind, 'mouseMove');
+  const panOnReturn = g.viewport.panX;
+  wait(16);
+  assert.ok(g.viewport.panX > panOnReturn);
+  assert.ok(sent.length > afterNarrowCount + 1);
+});
+
+for (const reason of [
+  'hover-leave', 'window-leave', 'moved-outside', 'touch', 'screen-button',
+  'display-lost', 'reset', 'control-lost', 'disconnect', 'blur',
+]) {
+  test('real leave while out of bounds prevents recovery on widen: ' + reason, t => {
+    const { g, sent } = fixture(t);
+    const pos = { x: 350, y: 200 };
+    g.mouse(pos, undefined, undefined, 7);
+    g.layout(200, 400, 800, 800);
+    assert.equal(g.mouseOver, false);
+
+    if (reason === 'hover-leave') g.mouseLeave();
+    else if (reason === 'window-leave') g.mouseCancelled(7);
+    else if (reason === 'moved-outside') g.mouse({ x: 360, y: 200 }, undefined, undefined, 7);
+    else if (reason === 'touch') {
+      g.touch([{ x: 100, y: 200 }], true);
+      g.touch([], false, { x: 100, y: 200 });
+    } else if (reason === 'screen-button') {
+      g.press('left', true);
+      g.press('left', false);
+    } else if (reason === 'display-lost') g.displayLost();
+    else if (reason === 'reset') g.reset();
+    else if (reason === 'control-lost') {
+      g.mode(false, false, false, false, true);
+      g.mode(false, true, false, false, true);
+    } else if (reason === 'disconnect') g.mouseGone();
+    else if (reason === 'blur') g.cancel(true);
+
+    const beforeWiden = sent.length;
+    g.layout(400, 400, 800, 800);
+    assert.equal(g.mouseOver, false, reason);
+    assert.equal(sent.length, beforeWiden, reason);
+  });
+}
+
+test('dragging while the window narrows releases once at the visible point', t => {
+  // 1. Window resize narrows past the held mouse -> cancel sends one release at the visible point; late up is ignored.
+  {
+    const { g, buttons } = fixture(t);
+    const pos = { x: 350, y: 200 };
+    g.mouse(pos, 'left', true, 7);
+    g.layout(200, 400, 800, 800);
+    assert.equal(g.dragging, false);
+    assert.equal(g.mouseOver, false);
+    g.mouse(pos, 'left', false, 7);
+    assert.deepEqual(
+      buttons().map(e => [e.action, e.x, e.y]),
+      [['down', 0.875, 0.5], ['up', 0.875, 0.5]],
+    );
+  }
+
+  // 2. Narrowing only mouseArea while dragging parks mousePoint but keeps the drag until one visible release.
+  t.mock.timers.reset();
+  {
+    const { g, buttons } = fixture(t);
+    const pos = { x: 350, y: 200 };
+    const full = { x: 0, y: 0, width: 400, height: 400 };
+    g.mouse(pos, 'left', true, 7);
+    g.layout(400, 400, 800, 800, full, { x: 0, y: 0, width: 200, height: 400 });
+    assert.equal(g.mouseOver, false);
+    assert.equal(g.dragging, true);
+    g.mouse(pos, 'left', false, 7);
+    assert.equal(g.dragging, false);
+    assert.deepEqual(
+      buttons().map(e => [e.action, e.x, e.y]),
+      [['down', 0.875, 0.5], ['up', 0.875, 0.5]],
+    );
+  }
+});
+
+test('zoom and keyboard reflows interleave cleanly with parked external mouse recovery', t => {
+  // 1. Zooming out a letterboxed 16:9 desktop parks a pointer in the black bar, zooming back in restores it.
+  {
+    const { g, sent } = fixture(t);
+    g.layout(400, 400, 1600, 900); // 1x picture is y=87.5..312.5
+    g.pinch(center, 2);            // 2x picture covers y=-25..425
+    const top = { x: 200, y: 40 };
+    g.mouse(top, undefined, undefined, 7);
+    assert.equal(g.mouseOver, true);
+    const beforeZoomOut = sent.length;
+    g.pinch(center, 0.5);          // Back to 1x -> (200, 40) falls into the top black bar
+    assert.equal(g.mouseOver, false);
+    assert.equal(sent.length, beforeZoomOut);
+    g.wheel(top, 0, 20, 7);
+    assert.equal(sent.length, beforeZoomOut);
+    g.pinch(center, 2);            // Zoom back in -> (200, 40) re-enters the picture
+    assert.equal(g.mouseOver, true);
+    assert.equal(sent.length, beforeZoomOut + 1);
+    assert.equal(sent.at(-1).kind, 'mouseMove');
+  }
+
+  // 2. Keyboard popping up over the mouse parks it; closing the keyboard restores it.
+  t.mock.timers.reset();
+  {
+    const { g, sent } = fixture(t);
+    const lower = { x: 200, y: 350 };
+    g.mouse(lower, undefined, undefined, 7);
+    assert.equal(g.mouseOver, true);
+    const beforeIme = sent.length;
+    g.mode(false, true, true, false, true);
+    g.keyboardArea(336); // keyboardBottom = 280 < 350
+    assert.equal(g.mouseOver, false);
+    assert.equal(sent.length, beforeIme);
+    g.wheel(lower, 0, 20, 7);
+    assert.equal(sent.length, beforeIme);
+    g.mode(false, true, false, false, true);
+    g.keyboardArea(400);
+    assert.equal(g.mouseOver, true);
+    assert.deepEqual(sent.slice(beforeIme), [{ kind: 'mouseMove', x: 0.5, y: 0.875 }]);
+  }
+
+  // 3. Keyboard opening and closing while narrowed does not erase the parked mouse before widening.
+  t.mock.timers.reset();
+  {
+    const { g, sent } = fixture(t);
+    const pos = { x: 350, y: 200 };
+    g.mouse(pos, undefined, undefined, 7);
+    g.layout(200, 400, 800, 800);
+    assert.equal(g.mouseOver, false);
+    g.mode(false, true, true, false, true);
+    g.keyboardArea(336);
+    g.mode(false, true, false, false, true);
+    g.keyboardArea(400);
+    assert.equal(g.mouseOver, false);
+    const beforeWiden = sent.length;
+    g.layout(400, 400, 800, 800);
+    assert.equal(g.mouseOver, true);
+    assert.deepEqual(sent.slice(beforeWiden), [{ kind: 'mouseMove', x: 0.875, y: 0.5 }]);
+  }
+});

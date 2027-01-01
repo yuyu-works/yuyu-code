@@ -69,6 +69,7 @@ import {
   type RemoteDesktopVideoPacket,
   type RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
+import { createShortcutSender, forgetShortcutFrame } from './remote-desktop-shortcut-input'
 import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
 import { deviceClipboard, DesktopClipboard } from './remote-desktop-clipboard'
 import { isClipboardImage } from '@shared/remote-desktop-clipboard'
@@ -249,6 +250,7 @@ function commitSnapshot(
     const cursor = patch.mode === 'view' ? entry.pointer.watched() : undefined
     patch.cursor = cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' }
   }
+  if (patch.hasFirstFrame === false || patch.attached === false) patch.shortcutFrame = false
   if ('locked' in patch) patch.lockAfterSeq = patch.locked ? entry.afterSeq : undefined
   entry.snapshot = { ...entry.snapshot, ...patch }
   if (reset && (wasPainted || restored || changedDisplay)) recoverDisplay(entry)
@@ -413,10 +415,7 @@ function sendInputToEntry(entry: ManagedSession, event: RemoteDesktopInputEvent)
     )
       return sendInputNow(entry, roundedPosition(event))
   }
-  const write = () => {
-    const paste = entry.clipboard.pending
-    return paste ? paste.then(send) : send()
-  }
+  const write = () => entry.clipboard.afterPaste(event, send)
   if (event.kind === 'mouseMove') return entry.moves.move(write)
   entry.moves.flush()
   void write()
@@ -600,6 +599,7 @@ function recordFrameMetrics(
   if (
     !metrics &&
     entry.snapshot.hasFirstFrame &&
+    entry.snapshot.shortcutFrame &&
     !entry.snapshot.heldFrame &&
     !awake &&
     !pictured &&
@@ -608,6 +608,7 @@ function recordFrameMetrics(
     return
   commitSnapshot(entry, {
     hasFirstFrame: true,
+    shortcutFrame: !entry.documentHidden,
     resumingPreview: false,
     heldFrame: false,
     lastFrameDataUrl: null,
@@ -1162,6 +1163,7 @@ function openViewer(entry: ManagedSession, epoch: number, options?: ConnectionOp
     switch (msg.type) {
       case 'session.ready': {
         pictureViewer(source ?? msg.viewerId)
+        entry.sink?.audio?.output?.(msg.capabilities)
         if (msg.agentOperator !== undefined) entry.access.probe = undefined
         entry.clipboard.supportsImages =
           msg.clipboard === true && !!msg.capabilities?.includes('clipboard.image')
@@ -1198,6 +1200,9 @@ function openViewer(entry: ManagedSession, epoch: number, options?: ConnectionOp
         if (entry.snapshot.viewerId && msg.viewerId !== entry.snapshot.viewerId) return
         commitSnapshot(entry, entry.access.changed(entry.snapshot, msg))
         applyHandoff(entry)
+        break
+      case 'audio.mute.state':
+        entry.sink?.audio?.receive(msg)
         break
       case 'privacy.changed':
         if (entry.snapshot.viewerId) commitSnapshot(entry, updatePrivacy(entry, msg))
@@ -1291,6 +1296,7 @@ function openViewer(entry: ManagedSession, epoch: number, options?: ConnectionOp
             const keepLive = entry.snapshot.attached || entry.pendingIntent
             const moved = entry.snapshot.phase === 'live' || entry.snapshot.phase === 'paused'
             if (moved && viewerId && viewerId !== entry.comeback.params().replaces) {
+              entry.sink?.audio?.moved?.()
               entry.access.handBack?.cancel()
               entry.access.cancelRequest()
               if (waitingForPicture(entry) && !entry.snapshot.locked && !pictureSuspended(entry))
@@ -1436,12 +1442,12 @@ export function attachRemoteDesktopViewer(
     if (entry.sink) releaseEntryInputs(entry)
     entry.sink?.audio?.attach(null)
     entry.access.cancelRequest()
-    entry.jpeg = null
-    entry.decodeStartByTs.clear()
+    forgetShortcutFrame(entry)
   }
   entry.sink = sink
   if (changed && entry.snapshot.clipboardNotice?.kind === 'files') entry.clipboard.rebindOffer()
   sink.audio?.attach(entry.binary)
+  sink.audio?.output?.(entry.snapshot.capabilities)
   entry.pendingIntent = false
   clearIdleTimer(entry)
   const phase = entry.snapshot.phase
@@ -1752,6 +1758,10 @@ export function setRemoteDesktopDocumentHidden(
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry || (expectedSink && entry.sink !== expectedSink)) return
   if (entry.documentHidden === hidden && entry.cancelReturn === null) return
+  if (entry.documentHidden !== hidden) {
+    forgetShortcutFrame(entry)
+    commitSnapshot(entry, { shortcutFrame: false })
+  }
   entry.documentHidden = hidden
   // Somebody looks again: the next try need not wait for its turn.
   if (!hidden && entry.cancelReturn) startConnection(entry, { automatic: true })
@@ -1807,6 +1817,8 @@ export function attachRemoteDesktopWheel(
     entry.wheel = undefined
   }
 }
+
+export const sendRemoteDesktopShortcut = createShortcutSender(controlled, sendRemoteDesktopInput)
 
 export function sendRemoteDesktopInput(
   hostId: string | null,

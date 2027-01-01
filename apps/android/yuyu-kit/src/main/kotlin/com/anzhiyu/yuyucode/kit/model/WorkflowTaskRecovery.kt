@@ -319,7 +319,7 @@ fun resolveWorkflowStepTrayState(
     val stepId = sessionTaskRef?.stepId?.takeIf { it.isNotBlank() } ?: stepSummary?.id ?: ""
     val stepName = if (stepId.isNotBlank()) {
         matchingView?.workflow?.stepName(stepId, localeKey)
-            ?: stepSummary?.name?.takeIf { it.isNotBlank() }
+            ?: stepSummary?.shownName?.takeIf { it.isNotBlank() }
             ?: stepId
     } else {
         ""
@@ -398,7 +398,7 @@ fun resolveActiveWorkflowStepName(
 
     fun nameOf(stepId: String): String =
         matchingView?.workflow?.stepName(stepId, localeKey)
-            ?: stepsById[stepId]?.name?.takeIf { it.isNotBlank() }
+            ?: stepsById[stepId]?.shownName?.takeIf { it.isNotBlank() }
             ?: stepId
 
     val activeStep = summary.steps.firstOrNull { it.heldByUser != null }
@@ -501,7 +501,7 @@ fun resolveWorkflowTaskInterruption(
 
     fun stepNameOf(stepId: String): String =
         view?.workflow?.stepName(stepId, localeKey)
-            ?: stepsById[stepId]?.name?.takeIf { it.isNotBlank() }
+            ?: stepsById[stepId]?.shownName?.takeIf { it.isNotBlank() }
             ?: stepId
 
     fun roundFor(stepId: String, roundId: String? = null): RoundView? {
@@ -749,7 +749,7 @@ fun resolveWorkflowTaskInterruption(
             taskTitle = taskTitle,
             kind = WorkflowInterruptionKind.STUCK,
             stepId = failedStep.id,
-            stepName = failedStep.name.ifBlank { failedStep.id },
+            stepName = failedStep.shownName.ifBlank { failedStep.id },
             roundId = null,
             stepSessionId = sessionIdFor(failedStep.id, null),
             stepHostId = failedStep.hostId,

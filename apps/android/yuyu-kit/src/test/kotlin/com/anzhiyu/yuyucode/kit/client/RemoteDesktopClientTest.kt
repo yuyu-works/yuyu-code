@@ -190,6 +190,7 @@ class RemoteDesktopClientTest {
         assertEquals("h264", openParams.str("codec"))
         assertEquals(0, openParams.int("displayIndex"))
         assertEquals(false, openParams.bool("mapPrimaryModifier"))
+        assertFalse("cursorImages" in openParams)
 
         client.open(mode = RemoteDesktopMode.VIEW)
         assertEquals("auto", channel.calls.last().second.str("quality"))

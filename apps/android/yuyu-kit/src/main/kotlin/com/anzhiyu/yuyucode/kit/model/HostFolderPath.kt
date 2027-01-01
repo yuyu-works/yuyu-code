@@ -84,6 +84,22 @@ object HostFolderPath {
         name.any { it != '.' && !it.isWhitespace() } &&
             '/' !in name && '\\' !in name && '\u0000' !in name
 
+    enum class WindowsNameProblem { CHARACTERS, ENDING, RESERVED }
+
+    private val WINDOWS_RESERVED_NAME = Regex(
+        """^(?:con|prn|aux|nul|conin\$|conout\$|clock\$|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3]) *(?:\.|$)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Why Windows takes no folder called [name], by the desktop's own rules. Null on every other system. */
+    fun windowsNameProblem(name: String, platform: HostFolderPlatform): WindowsNameProblem? = when {
+        platform != HostFolderPlatform.WINDOWS -> null
+        name.any { it in "<>:\"/\\|?*" } -> WindowsNameProblem.CHARACTERS
+        name.endsWith('.') || name.endsWith(' ') -> WindowsNameProblem.ENDING
+        WINDOWS_RESERVED_NAME.containsMatchIn(name) -> WindowsNameProblem.RESERVED
+        else -> null
+    }
+
     /** Virtual location above a Windows host's drive roots, matching desktop's `DRIVES`. */
     const val DRIVES_SENTINEL: String = "drives:"
 

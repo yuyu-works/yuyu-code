@@ -615,3 +615,132 @@ test('overview routine detail shows the agent display name instead of its raw id
     }
   }
 });
+
+test('remote step and step-subagent requests on host B roll up to the owning task on host A while local steps stay unchanged', () => {
+  // Remote step on host b rolls up to task on host a.
+  {
+    const { store, view } = fixture();
+    store.tasks = [{
+      id: 't1', hostId: 'a', hostName: 'Mac', title: 'Cross-host deploy', workflowName: 'Deploy',
+      projectPath: '/repo', projectName: 'repo', status: 'running', running: true, needsYou: true,
+      unread: false, createdAt: 100, updatedAt: 500,
+      steps: [
+        { id: 'prep', name: 'Prep', state: 'done', rounds: 1, startedAt: 101, sessionId: 's-local' },
+        { id: 'ship', name: 'Ship', state: 'needs_you', rounds: 1, startedAt: 105, sessionId: 'b/s-remote' },
+      ],
+    }];
+    store.taskSessions = [
+      session('b', 's-remote', { phase: 'needs_you', status: 'awaiting_permission', pendingRequestCount: 1 }),
+    ];
+    store.needs = [{
+      id: 'n-remote', hostId: 'b', sessionId: 'b/s-remote', title: 'Approve deploy on Linux',
+      request: { kind: 'permission' },
+    }];
+    const projected = view();
+    const taskItem = projected.active.find(item => item.task?.id === 't1');
+    assert.ok(taskItem);
+    assert.equal(taskItem.hostId, 'a');
+    assert.equal(taskItem.request?.id, 'n-remote');
+    assert.equal(taskItem.activity, 'Approve deploy on Linux');
+    assert.equal(projected.waitingIds.includes(kit.overviewWaitingKey('a', 'task', 't1')), true);
+    assert.equal(projected.waitingIds.includes(kit.overviewWaitingKey('b', 'session', 's-remote')), false);
+  }
+
+  // Local step on host a still rolls up to task on host a.
+  {
+    const { store, view } = fixture();
+    store.tasks = [{
+      id: 't2', hostId: 'a', hostName: 'Mac', title: 'Local deploy', workflowName: 'Deploy',
+      projectPath: '/repo', projectName: 'repo', status: 'running', running: true, needsYou: true,
+      unread: false, createdAt: 100, updatedAt: 500,
+      steps: [
+        { id: 'build', name: 'Build', state: 'needs_you', rounds: 1, startedAt: 101, sessionId: 's-local' },
+      ],
+    }];
+    store.needs = [{
+      id: 'n-local', hostId: 'a', sessionId: 'a/s-local', title: 'Approve build on Mac',
+      request: { kind: 'permission' },
+    }];
+    const projected = view();
+    const taskItem = projected.active.find(item => item.task?.id === 't2');
+    assert.ok(taskItem);
+    assert.equal(taskItem.request?.id, 'n-local');
+    assert.equal(projected.waitingIds.includes(kit.overviewWaitingKey('a', 'task', 't2')), true);
+  }
+
+  // Subagent under a remote step on host b also rolls up to task on host a.
+  {
+    const { store, scope } = fixture();
+    const parents = scope.parentsBySession([{
+      id: 'a/task/t3', hostId: 'a', task: { id: 't3', hostId: 'a' }, subagents: [],
+      children: [{
+        id: 'ship', kind: 'step', sessionId: 'b/s-remote',
+        subagents: [session('b', 'sub-1')],
+      }],
+    }]);
+    const owner = kit.overviewWaitingKey('a', 'task', 't3');
+    assert.equal(parents.get(kit.overviewWaitingKey('b', 'session', 's-remote')), owner);
+    assert.equal(parents.get(kit.overviewWaitingKey('b', 'session', 'sub-1')), owner);
+  }
+});
+
+
+test('YuyuOverviewDetailPage opens a step request on its own computer while keeping local requests and handOffs on the item host', () => {
+  // Remote step request on host b rolled up to task on host a -> onOpenRequest receives (b, reqId).
+  {
+    const { store, scope, view } = fixture();
+    store.loadTaskView = async () => null;
+    store.taskViewFor = () => undefined;
+    store.tasks = [{
+      id: 't-remote', hostId: 'a', hostName: 'Mac', title: 'Remote deploy', workflowName: 'Deploy',
+      projectPath: '/repo', projectName: 'repo', status: 'running', running: true, needsYou: true,
+      unread: false, agents: ['codex'], createdAt: 100, updatedAt: 500,
+      steps: [{ id: 'ship', name: 'Ship', state: 'needs_you', rounds: 1, startedAt: 105, sessionId: 'b/s-remote' }],
+    }];
+    store.needs = [{
+      id: 'req-b', hostId: 'b', sessionId: 'b/s-remote', title: 'Approve deploy',
+      request: { kind: 'permission' },
+    }];
+    const taskItem = view().active.find(item => item.task?.id === 't-remote');
+    assert.ok(taskItem);
+    assert.equal(taskItem.hostId, 'a');
+    assert.equal(taskItem.request?.hostId, 'b');
+    const openedRequests = [];
+    const detail = open(scope.YuyuOverviewDetailPage, {
+      store, item: taskItem, palette: {}, language: 'en',
+      onOpenRequest: (hostId, id) => openedRequests.push([hostId, id]),
+    });
+    const review = button(detail, 'Review · Approve deploy');
+    assert.ok(review);
+    review.press();
+    assert.deepEqual(openedRequests, [['b', 'req-b']]);
+  }
+
+  // Local request on host a -> onOpenRequest receives (a, reqId).
+  {
+    const { store, scope, view } = fixture();
+    store.loadTaskView = async () => null;
+    store.taskViewFor = () => undefined;
+    store.tasks = [{
+      id: 't-local', hostId: 'a', hostName: 'Mac', title: 'Local build', workflowName: 'Build',
+      projectPath: '/repo', projectName: 'repo', status: 'running', running: true, needsYou: true,
+      unread: false, agents: ['codex'], createdAt: 100, updatedAt: 500,
+      steps: [{ id: 'build', name: 'Build', state: 'needs_you', rounds: 1, startedAt: 101, sessionId: 's-local' }],
+    }];
+    store.needs = [{
+      id: 'req-a', hostId: 'a', sessionId: 'a/s-local', title: 'Approve build',
+      request: { kind: 'permission' },
+    }];
+    const taskItem = view().active.find(item => item.task?.id === 't-local');
+    assert.ok(taskItem);
+    const openedRequests = [];
+    const detail = open(scope.YuyuOverviewDetailPage, {
+      store, item: taskItem, palette: {}, language: 'en',
+      onOpenRequest: (hostId, id) => openedRequests.push([hostId, id]),
+    });
+    const review = button(detail, 'Review · Approve build');
+    assert.ok(review);
+    review.press();
+    assert.deepEqual(openedRequests, [['a', 'req-a']]);
+  }
+});

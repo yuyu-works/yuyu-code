@@ -7,7 +7,7 @@ import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { localizedRegionName, sameRdNode, hostMessage, hostMessageText, REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
   DesktopMediaEvent, DesktopMediaPeer, DesktopAudioError, DesktopEnd, DesktopEvent, InstalledYuyuPlugin, RemoteDesktopInputEvent, RemoteDesktopMouseButton, RemoteDesktopQuality,
-  RdNode, RelayPreference, RemoteDesktopModifier, RemoteDesktopVideoPacket, ViewerNetwork,
+  RdNode, RelayPreference, RemoteDesktopCursorImage, RemoteDesktopModifier, RemoteDesktopVideoPacket, ViewerNetwork,
 } from '@yuyu/kit';
 import { RemoteDesktopCanvas } from '../components/RemoteDesktopCanvas';
 import { desktopHaptic, RemoteDesktopControls } from '../components/RemoteDesktopControls';
@@ -30,6 +30,8 @@ import {
 import type { AppStore } from '../state/AppStore';
 import { backSteps } from '../state/BackSteps';
 import { createMediaPeer } from '../state/LibDataChannelPeerSystem';
+import { DesktopCursorPictures } from '../state/DesktopCursorPictures';
+import type { DesktopCursorPicture } from '../state/DesktopCursorPictures';
 import { DesktopMouseDevices } from '../state/DesktopMouseDevices';
 import { bindDesktopQuality } from '../state/DesktopQuality';
 import { DesktopSound } from '../state/DesktopSound';
@@ -47,7 +49,7 @@ import type { ToolbarView } from '../state/RemoteDesktopToolbarInput';
 import {
   DesktopChoices, DesktopOutput, DesktopReconnect, DesktopViewState, RemoteDesktopViewer,
 } from '../state/RemoteDesktopViewer';
-import type { DesktopClipboardNotice, DesktopPasteReader } from '../state/RemoteDesktopViewer';
+import type { DesktopClipboardNotice, DesktopMuteNotice, DesktopPasteReader } from '../state/RemoteDesktopViewer';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { supportsVoiceInput } from '../state/SystemVoiceInput';
 import type { VoiceDraft } from '../state/VoiceInputController';
@@ -324,6 +326,9 @@ struct DesktopStage {
   @State private cursorY: number = -1;
   @State private cursorVisible: boolean = true;
   @State private cursorShape: DesktopCursorShape = 'arrow';
+  @State private cursorPictureRev: number = 0;
+  private shownCursorPicture?: DesktopCursorPicture;
+  private cursorPictures?: DesktopCursorPictures;
   private sticky: RemoteDesktopStickyModifiers = new RemoteDesktopStickyModifiers();
   private video: RemoteDesktopVideoController = new RemoteDesktopVideoController();
   private desktopOutput?: DesktopOutput;
@@ -384,6 +389,7 @@ struct DesktopStage {
     this.imageProgress();
     this.streamed = false;
     this.cursorShape = 'arrow';
+    this.resetCursorPictures();
     const hostId = this.hostId;
     const output: DesktopOutput = {
       network: desktopNetwork(),
@@ -422,6 +428,12 @@ struct DesktopStage {
         else if (notice === 'imageFailed') showAppToast(copy.imageFailed);
         else showAppToast(notice === 'tooLong' ? copy.clipboardTooLong : copy.clipboardWriteFailed);
       },
+      muteNotice: (notice: DesktopMuteNotice): void => {
+        if (!this.visible || this.desktopOutput !== output) return;
+        const copy = desktopControlsStrings(this.language);
+        showAppToast(notice === 'local' ? copy.muteLocal :
+          notice === 'unsupported' ? copy.muteUnsupported : copy.muteDenied);
+      },
       log: (line: string): void => { hilog.info(0x0000, 'YuyuCode', '%{public}s', line); },
       language: this.language,
       update: (state: DesktopViewState): void => {
@@ -444,6 +456,8 @@ struct DesktopStage {
           this.cursorX = -1;
           this.cursorY = -1;
           this.cursorShape = 'arrow';
+          this.cursorPictures?.clearSelection();
+          this.syncCursorPicture();
         }
         if (state.phase !== 'live') this.answerSwitch?.(false);
         if (this.info.media !== state.media) {
@@ -472,11 +486,27 @@ struct DesktopStage {
           else this.video.close();
         }
       },
-      cursor: (x: number, y: number, visible: boolean, shape: DesktopCursorShape): void => {
+      cursor: (x: number, y: number, visible: boolean, shape: DesktopCursorShape, imageId?: string): void => {
+        if (!this.visible || this.desktopOutput !== output) return;
         this.cursorX = x;
         this.cursorY = y;
         this.cursorVisible = visible;
         this.cursorShape = shape;
+        this.cursorPictures?.select(visible, imageId);
+        this.syncCursorPicture();
+      },
+      cursorImagesReady: (viewerId: string, supported: boolean): void => {
+        if (!this.visible || this.desktopOutput !== output) return;
+        this.ensureCursorPictures().ready(viewerId, supported);
+        this.syncCursorPicture();
+      },
+      cursorImage: (picture: RemoteDesktopCursorImage): void => {
+        if (!this.visible || this.desktopOutput !== output) return;
+        void this.ensureCursorPictures().add(picture);
+      },
+      cursorImagesReset: (): void => {
+        if (this.desktopOutput !== output) return;
+        this.resetCursorPictures();
       },
       video: (packet: RemoteDesktopVideoPacket): void => this.video.submit(packet),
       resetDisplay: (presented: () => void, waking?: boolean): void => this.video.resetDisplay(presented, waking),
@@ -537,7 +567,30 @@ struct DesktopStage {
     this.unwatch?.();
     this.choices.reopen = undefined;
     this.viewer?.close('paused');
+    this.resetCursorPictures();
     this.video.close();
+  }
+
+  private ensureCursorPictures(): DesktopCursorPictures {
+    if (this.cursorPictures === undefined) {
+      this.cursorPictures = new DesktopCursorPictures((): void => this.syncCursorPicture());
+    }
+    return this.cursorPictures;
+  }
+
+  private syncCursorPicture(): void {
+    const next = this.cursorPictures?.current();
+    if (next === this.shownCursorPicture) return;
+    this.shownCursorPicture = next;
+    this.cursorPictureRev++;
+  }
+
+  private resetCursorPictures(): void {
+    this.cursorPictures?.reset();
+    if (this.shownCursorPicture !== undefined) {
+      this.shownCursorPicture = undefined;
+      this.cursorPictureRev++;
+    }
   }
 
   private pause(): void {
@@ -552,6 +605,7 @@ struct DesktopStage {
     }
     this.reconnect?.stop();
     this.viewer?.close('paused');
+    this.resetCursorPictures();
     this.video.close();
   }
 
@@ -664,10 +718,13 @@ struct DesktopStage {
       !this.inactive && !this.security.locked && !this.switchPrompt;
   }
 
-  private input(event: RemoteDesktopInputEvent, canvas: boolean, releaseOnly = false): void {
+  private input(event: RemoteDesktopInputEvent, canvas: boolean, releaseOnly = false, repeated = false): void {
     if (this.voiceStep || !this.canSendInput()) return;
-    // Typing ends a glide and follows the last tap. The system keyboard does not tell of its touches.
-    if (!canvas) this.gestures?.finishClicks();
+    // Typing ends a glide and follows the last tap. A held repeat only stops glide so a double tap stays intact.
+    if (!canvas) {
+      if (repeated) this.gestures?.stopGlide();
+      else this.gestures?.finishClicks();
+    }
     if (canvas && this.sticky.attach(event)) this.stickyRevision++;
     this.viewer?.input(event, releaseOnly);
   }
@@ -1462,7 +1519,7 @@ struct DesktopStage {
         sticky: this.sticky, stickyRevision: $stickyRevision,
         onBeforeKey: (): void => this.gestures?.finishClicks(),
         onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
-        onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
+        onInput: (event: RemoteDesktopInputEvent, repeated?: boolean): void => this.input(event, false, false, repeated === true),
         onClose: (): void => { this.ime = false; },
       });
     }.position({ x: 0, y: '100%' }).markAnchor({ y: '100%' }).width('100%');
@@ -1485,8 +1542,10 @@ struct DesktopStage {
       zoomed: this.zoomed, canRotate: this.phone, canSwitch: this.info.canSwitchDisplay,
       canSpeak: this.canSpeak(), onVoice: (): void => this.speak(),
       canListen: this.info.canListen, listening: this.info.listening,
+      canMuteThere: this.info.canMuteThere, mutedThere: this.info.mutedThere,
       canPasteImage: this.info.canPasteImage,
       onSound: (): void => this.viewer?.toggleAudio(),
+      onMuteThere: (): void => this.viewer?.toggleMuteThere(),
       onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
       onPaste: (read: DesktopPasteReader): void => {
         if (!this.canSendInput()) return;
@@ -1585,8 +1644,12 @@ struct DesktopStage {
           mouseEpoch: this.mouseEpoch,
           onMouseDetected: (deviceId: number): void => this.mouseDevices.detected(deviceId),
           mac: toolbarIsMac(this.platform()), screenWidth: this.info.screenWidth,
+          hasPicture: this.info.hasPicture && !this.lockCover,
           cursorX: this.cursorX, cursorY: this.cursorY, rtt: this.info.rtt, controlling: this.info.control,
-          cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, cursorShape: this.cursorShape, resetId: this.resetId,
+          cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, cursorShape: this.cursorShape,
+          cursorPictureRev: this.cursorPictureRev,
+          cursorPictureOf: (): DesktopCursorPicture | undefined => this.shownCursorPicture,
+          resetId: this.resetId,
           fullHeight: this.fullHeight, visibleHeight: this.areaHeight, motion: this.motion(),
           onInput: (event: RemoteDesktopInputEvent, releaseOnly: boolean): void => this.input(event, true, releaseOnly),
           onPendingTap: (): void => {

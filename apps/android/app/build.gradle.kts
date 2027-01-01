@@ -36,8 +36,6 @@ android {
         // Keep the application id in sync with YuyuBrand.APPLICATION_ID.
         applicationId = "com.anzhiyu.yuyucode.android"
         minSdk = 26
-        // Match the ABIs shipped by the existing data-channel library.
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") }
         externalNativeBuild {
             cmake {
                 arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
@@ -88,6 +86,7 @@ android {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
                 "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                "org/bouncycastle/pqc/**",
             )
         }
     }
@@ -156,6 +155,14 @@ val writeThirdPartyNotices = tasks.register<WriteThirdPartyNotices>("writeThirdP
 }
 
 androidComponents {
+    // The Baseline Profile plugin derives emulator builds from release.
+    finalizeDsl { extension ->
+        extension.buildTypes.forEach { type ->
+            type.ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            if (type.name != "release") type.ndk.abiFilters += listOf("x86", "x86_64")
+        }
+    }
+
     onVariants { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(writeThirdPartyNotices, WriteThirdPartyNotices::outputDir)
     }

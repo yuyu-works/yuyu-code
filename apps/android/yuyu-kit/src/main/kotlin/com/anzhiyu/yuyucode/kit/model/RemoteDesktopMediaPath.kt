@@ -164,7 +164,8 @@ internal class RemoteDesktopMediaPath(
                 return false
             }
             is Message.CursorState -> return cursor.reliable(json)
-            else -> if (json.str("type") == "cursor.image") json.str("id")?.let(cursor::image)
+            is Message.CursorImage -> cursor.image(message.image.id)
+            else -> Unit
         }
         return true
     }

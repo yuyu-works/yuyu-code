@@ -1,7 +1,8 @@
-import type {
-  RemoteDesktopPluginToHostControl,
-  RemoteDesktopVideoPacket,
-  RemoteDesktopViewerToHostControl as Control,
+import {
+  sanitizeRemoteDesktopInputEvent,
+  type RemoteDesktopPluginToHostControl,
+  type RemoteDesktopVideoPacket,
+  type RemoteDesktopViewerToHostControl as Control,
 } from '@shared/remote-desktop'
 import { matchesConfig, VideoPackets } from '../../remote-host/rd-media/picture'
 import type { ViewerRecord } from './host-viewer'
@@ -13,7 +14,7 @@ type Output = (packet: RemoteDesktopVideoPacket, bytes: Uint8Array) => void
 const MAX_WAIT_MS = 1_000
 const MAX_INPUTS = 256
 type Handover = {
-  queue: Control[]
+  queue: (Control | (() => void))[]
   send: (message: Control) => Promise<void>
   release: () => void
   releasesOnly?: boolean
@@ -56,6 +57,18 @@ export class CaptureGate {
 
   get canInput(): boolean {
     return this.live && this.acknowledged
+  }
+
+  get awaitingHandoverAck(): boolean {
+    return !!this.handover && !this.acknowledged
+  }
+
+  /** Watch the transfer immediately, but let earlier input reach its target first. */
+  placePaste(attach: () => void): void {
+    const handover = this.handover
+    if (!handover?.queue.length) attach()
+    else if (handover.queue.length >= MAX_INPUTS) this.cancelHandover(handover)
+    else handover.queue.push(attach)
   }
 
   resetInput(): void {
@@ -119,19 +132,34 @@ export class CaptureGate {
       handover.deadline = performance.now() + MAX_WAIT_MS
       handover.timer = setTimeout(() => this.cancelHandover(handover), MAX_WAIT_MS)
     }
-    const { queue } = handover
-    const move = (item?: Control) =>
-      item?.type === 'input' &&
-      (item.event.kind === 'mouseMove' ||
-        (!this.acknowledged && item.event.kind === 'mouseMoveRel'))
-    if (move(message) && move(queue.at(-1))) queue.pop()
-    if (
-      queue.length >= MAX_INPUTS ||
-      (handover.deadline !== undefined && performance.now() >= handover.deadline)
-    )
+    if (handover.deadline !== undefined && performance.now() >= handover.deadline) {
       this.cancelHandover(handover)
+      return true
+    }
+    const { queue } = handover
+    const last = queue.at(-1)
+    // A paste has its own position in the queue, even while its bytes are in flight.
+    const merged = typeof last === 'function' ? undefined : this.mergeMoves(last, message)
+    if (merged) queue[queue.length - 1] = merged
+    else if (queue.length >= MAX_INPUTS) this.cancelHandover(handover)
     else queue.push(message)
     return true
+  }
+
+  /** One message for two moves in a row: the newer position, or the whole relative distance. */
+  private mergeMoves(last: Control | undefined, next: Control): Control | undefined {
+    if (last?.type !== 'input' || next.type !== 'input') return
+    const { event: from } = last
+    const { event: to } = next
+    if (from.kind === 'mouseMove' && to.kind === 'mouseMove') return next
+    if (this.acknowledged || from.kind !== 'mouseMoveRel' || to.kind !== 'mouseMoveRel') return
+    // Null when the sum is further than one message may move.
+    const event = sanitizeRemoteDesktopInputEvent({
+      kind: 'mouseMoveRel',
+      dx: from.dx + to.dx,
+      dy: from.dy + to.dy,
+    })
+    return event ? { ...next, event } : undefined
   }
 
   private async flush(handover: Handover): Promise<void> {
@@ -140,7 +168,14 @@ export class CaptureGate {
       // A write can finish after the deadline but before the timer gets a turn.
       if (handover.deadline !== undefined && performance.now() >= handover.deadline)
         return this.cancelHandover(handover)
-      await handover.send(handover.queue.shift()!).catch(() => this.cancelHandover(handover))
+      const next = handover.queue.shift()!
+      if (typeof next === 'function') next()
+      else {
+        const sent = handover.send(next).catch(() => this.cancelHandover(handover))
+        // Once the marker owns input ordering, the image has its own deadline.
+        // Let later clicks reach it without waiting on a key held for the image.
+        if (!this.viewer.inputTarget.image) await sent
+      }
     }
     if (this.handover === handover) {
       clearTimeout(handover.timer)

@@ -247,6 +247,7 @@ fun RemoteDesktopScreen(
             onToast = { message -> app.showToast(message) },
             confirmRdRelay = confirmNode,
             sound = sound,
+            muteChoice = DesktopMuteChoice({ prefs.muteRemote(host.id) }, { prefs.setMuteRemote(host.id, it) }),
             media = DesktopMediaPeer.factory(app),
             mediaCostChanges = app.desktopCostChanges,
             metered = {
@@ -269,6 +270,7 @@ fun RemoteDesktopScreen(
         controller.checkOwner(owner)
     }
     WatchDesktopSound(sound, app.lock, controller)
+    SideEffect { controller.clipboardAccess.macHost = isMacHost }
     controller.clipboardAccess.WatchFocus(view)
     val session by controller.uiState.collectAsState()
     val zoomed by remember(place) { derivedStateOf { viewport.zoom > ZOOMED } }
@@ -499,7 +501,7 @@ fun RemoteDesktopScreen(
             controller = controller,
             hostName = hostUi.name,
             videoRect = videoRect,
-            viewport = { viewport },
+            viewport = remember(place) { { place.viewport.value } },
             showsPointer = drawsPointer(
                 hasPicture = session.hasCurrentPicture && session.phase is RemoteDesktopSessionUiState.Phase.Live,
                 mode = touchMode,
@@ -736,6 +738,7 @@ fun RemoteDesktopScreen(
                     mouseKeysShown = mouseKeysShown,
                     showsLatency = showsLatency,
                     sound = soundSelected,
+                    muteRemote = session.muteRemote,
                     zoomed = zoomed,
                 ),
                 actions = RemoteDesktopPanelActions(
@@ -753,6 +756,7 @@ fun RemoteDesktopScreen(
                         if (otherController != null) controller.takeOver() else controller.requestControl()
                     },
                     onSound = sound::toggle,
+                    onMuteRemote = controller::toggleMuteRemote,
                     onVoice = {
                         panelOpen = false
                         voice.startOrAsk(context)
@@ -858,9 +862,12 @@ internal fun RemoteDesktopPicture(
     showsPointer: Boolean,
 ) {
     val density = LocalDensity.current
-    val shown = viewport()
-    val translateX = (0.5f - shown.panX) * videoRect.width * shown.zoom
-    val translateY = (0.5f - shown.panY) * videoRect.height * shown.zoom
+    val camera by remember(viewport) {
+        derivedStateOf { viewport().let { Triple(it.zoom, it.panX, it.panY) } }
+    }
+    val (zoom, panX, panY) = camera
+    val translateX = (0.5f - panX) * videoRect.width * zoom
+    val translateY = (0.5f - panY) * videoRect.height * zoom
     Box(
         modifier = Modifier
             .absoluteOffset { IntOffset(videoRect.left.roundToInt(), videoRect.top.roundToInt()) }
@@ -895,8 +902,8 @@ internal fun RemoteDesktopPicture(
                     }
                 },
                 update = { view ->
-                    view.scaleX = shown.zoom
-                    view.scaleY = shown.zoom
+                    view.scaleX = zoom
+                    view.scaleY = zoom
                     view.translationX = translateX
                     view.translationY = translateY
                 },
@@ -913,8 +920,8 @@ internal fun RemoteDesktopPicture(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = shown.zoom
-                        scaleY = shown.zoom
+                        scaleX = zoom
+                        scaleY = zoom
                         translationX = translateX
                         translationY = translateY
                     },
@@ -922,7 +929,12 @@ internal fun RemoteDesktopPicture(
         }
     }
     if (showsPointer) {
-        RemoteDesktopCursorOverlay(viewport = shown, videoRect = videoRect, shape = session.cursorShape)
+        RemoteDesktopCursorOverlay(
+            viewport = viewport,
+            videoRect = videoRect,
+            shape = session.cursorShape,
+            picture = session.cursorPicture,
+        )
     }
 }
 
@@ -962,6 +974,10 @@ internal class RemoteDesktopPrefs(private val prefs: SharedPreferences, private 
     fun sound(hostId: String): Boolean = prefs.getBoolean("sound-$hostId", false)
 
     fun setSound(hostId: String, enabled: Boolean) = prefs.edit { putBoolean("sound-$hostId", enabled) }
+
+    fun muteRemote(hostId: String): Boolean = prefs.getBoolean("mute-remote-$hostId", false)
+
+    fun setMuteRemote(hostId: String, enabled: Boolean) = prefs.edit { putBoolean("mute-remote-$hostId", enabled) }
 
     fun qualityChoice(server: String, owner: DesktopOwner, current: () -> Boolean) =
         DesktopQualityChoice(prefs, server, owner, current)

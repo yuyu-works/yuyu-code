@@ -5168,7 +5168,8 @@ private fun ContentRefPreview(
                     icon = if (att.isImageAttachment()) YuyuIcon.Image else YuyuIcon.Attach,
                     label = att.name,
                     onClick = sentFiles?.action(host, sessionId, att, onOpenFile)
-                        ?: att.sentFileTarget()?.let { path -> { onOpenFile(path) } },
+                        ?: att.sentFileTarget()?.let { path -> { onOpenFile(path) } }
+                        ?: { host.app?.showToast(YuyuStrings.t("This attachment can’t be opened right now")) },
                 )
             }
         }
@@ -5429,9 +5430,15 @@ private fun SmallRefChip(
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(colors.card)
-            .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            // Only a chip that opens something looks like a button.
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .background(colors.card)
+                        .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
+                        .clickable(onClick = onClick)
+                } else Modifier.background(colors.subtle),
+            )
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -5450,7 +5457,7 @@ private fun SmallRefChip(
         Text(
             text = label,
             style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-            color = colors.ink,
+            color = if (onClick != null) colors.ink else colors.ink2,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

@@ -33,6 +33,7 @@ import { createHash } from 'node:crypto'
 import { createReadStream, realpathSync } from 'node:fs'
 import {
   copyFile,
+  link,
   lstat,
   mkdir,
   open,
@@ -507,6 +508,52 @@ async function packageApp(app, arch, out, version) {
 }
 
 /**
+ * Stage the smaller image and its manifest together so a failed conversion leaves the original
+ * pair intact. Both folders live in the signing job's temporary directory.
+ * @param {string} folder
+ * @param {string} version
+ * @param {string} arch
+ */
+async function compressDmg(folder, version, arch) {
+  const name = dmgName(version, arch)
+  const original = path.join(folder, name)
+  const zip = zipName(version, arch)
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const target = `${folder}-ulmo-${attempt}`
+    const image = path.join(target, name)
+    try {
+      await mkdir(target)
+      const before = (await stat(original)).size
+      const start = Date.now()
+      await run('hdiutil', ['convert', original, '-format', 'ULMO', '-o', image])
+      const seconds = (Date.now() - start) / 1000
+      const { stdout } = await run('hdiutil', ['imageinfo', '-plist', image])
+      const info = /** @type {{ Format: string }} */ (plist.parse(stdout))
+      if (info.Format !== 'ULMO') throw new Error(`unexpected format ${info.Format}`)
+      await run('hdiutil', ['verify', image])
+      const size = (await stat(image)).size
+      if (size >= before) throw new Error('the converted image is no smaller')
+
+      const manifest = parse(await readFile(path.join(folder, MANIFEST), 'utf8'))
+      const entry = manifest.files.find((/** @type {ManifestFile} */ file) => file.url === name)
+      if (!entry) throw new Error(`${MANIFEST} has no ${name}`)
+      entry.size = size
+      entry.sha512 = await hashOf(image, 'sha512', 'base64')
+      await writeFile(path.join(target, MANIFEST), stringify(manifest, { lineWidth: 0 }))
+      for (const file of [zip, `${zip}.blockmap`]) {
+        await link(path.join(folder, file), path.join(target, file))
+      }
+      console.log(`${name}: ULMO conversion took ${seconds}s, ${before} -> ${size} bytes`)
+      return target
+    } catch (error) {
+      const action = attempt === 1 ? 'retrying' : 'keeping the original dmg'
+      console.warn(`::warning::ULMO conversion failed for ${name}, ${action}: ${error}`)
+    }
+  }
+  return folder
+}
+
+/**
  * What latest-mac.yml must say of a folder's installers, read from the files themselves. Both
  * architectures read the one file and pick theirs by name; the zips come first, and the first is
  * also the top-level one for old updaters, as electron-builder writes a build of both.
@@ -650,8 +697,9 @@ export async function signBuild(app, arch, signing) {
  */
 export async function packageBuild(app, arch, work, signing) {
   const { version, identity } = signing
-  const out = path.join(work, 'installers')
-  await packageApp(app, arch, out, version)
+  const original = path.join(work, 'installers')
+  await packageApp(app, arch, original, version)
+  const out = await compressDmg(original, version, arch)
   const name = path.basename(app)
   const checkPackaged = async (/** @type {string} */ packaged) => {
     await checkSigned(packaged, arch, signing)

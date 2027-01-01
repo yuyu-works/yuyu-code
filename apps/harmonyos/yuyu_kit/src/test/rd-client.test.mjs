@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY,
   RemoteDesktopBinarySession, RemoteDesktopClient, RemoteDesktopControlDecoder, RemoteDesktopDisabled,
+  concatBytes, encodeBase64,
   RemoteDesktopKeyTracker, StreamMux, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
   harmonyKeyCodeToW3C, sanitizeRemoteDesktopInputEvent, pluginSupportsRemoteDesktopInputReleaseAll,
   currentCryptoPrimitives, encodeBase64Url, DataLaneFailure, CancelController,
@@ -15,8 +17,8 @@ function video(kind, seq, displayIndex = 0, payload = kind === 'config' ? config
   });
 }
 
-async function pair(t, version = '1.1.1', rejectVideo = false, signal) {
-  const opens = [], controls = [], frames = [], closed = [];
+async function pair(t, version = '1.1.1', rejectVideo = false, signal, capabilities) {
+  const opens = [], controls = [], incoming = [], frames = [], closed = [];
   const decoder = new RemoteDesktopControlDecoder();
   const state = { now: 5000, depth: 0 };
   const viewer = new StreamMux({ role: 'initiator', transport: { async send(frame) { host.receive(frame); } } });
@@ -34,6 +36,7 @@ async function pair(t, version = '1.1.1', rejectVideo = false, signal) {
         });
         void state.control.write(encodeRemoteDesktopControlMessage({
           type: 'session.ready', viewerId: open.meta.viewerId, activeDisplayIndex: 0, mode: 'control',
+          ...(capabilities !== undefined ? { capabilities } : {}),
         }));
       } else if (rejectVideo) reject({ code: 'busy', message: 'Unavailable' });
       else state.video = accept();
@@ -42,7 +45,7 @@ async function pair(t, version = '1.1.1', rejectVideo = false, signal) {
   t.after(() => { viewer.close(); host.close(); });
   const pending = RemoteDesktopBinarySession.attach(viewer, { mode: 'control' }, {
     nowUs: () => state.now, decoderQueueDepth: () => state.depth, pluginVersion: version,
-    onControl() {}, onVideo(frame) { frames.push(frame); }, onClose(error) { closed.push(error); },
+    onControl(msg) { incoming.push(msg); }, onVideo(frame) { frames.push(frame); }, onClose(error) { closed.push(error); },
   }, signal);
   if (rejectVideo) {
     await assert.rejects(pending, /Unavailable/);
@@ -51,7 +54,7 @@ async function pair(t, version = '1.1.1', rejectVideo = false, signal) {
     assert.equal(closed.length, 1);
     return;
   }
-  return { session: await pending, state, opens, controls, frames, closed, viewer };
+  return { session: await pending, state, opens, controls, incoming, frames, closed, viewer };
 }
 
 test('control and video share the viewer, return credit per chunk, and acknowledge before decode', async t => {
@@ -150,7 +153,9 @@ test('legacy open omits an unchosen quality before serialization and preserves e
   await client.openLegacy({ mode: 'control', quality: 'auto' });
   assert.deepEqual(calls.map(([method]) => method), ['remoteDesktop.open', 'remoteDesktop.open']);
   assert.equal(Object.hasOwn(calls[0][1], 'quality'), false);
+  assert.equal(Object.hasOwn(calls[0][1], 'cursorImages'), false);
   assert.equal(calls[1][1].quality, 'auto');
+  assert.equal(Object.hasOwn(calls[1][1], 'cursorImages'), false);
 });
 
 test('legacy input requires confirmed control of that viewer and stops on demotion or close', async () => {
@@ -264,4 +269,67 @@ test('clipboard parts stop at the input gate when control ends', async t => {
   await session.setMode('view');
   await assert.rejects(session.clipboard(part), /view-only/);
   assert.deepEqual(controls.filter(message => message.type === 'clipboard'), [part]);
+});
+
+function sampleCursorPng(pixelWidth = 8, pixelHeight = 8) {
+  const crc32 = bytes => {
+    let crc = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) {
+      crc ^= bytes[i];
+      for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) !== 0 ? 0xedb88320 : 0);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (tag, data = new Uint8Array(0)) => {
+    const out = new Uint8Array(12 + data.length);
+    const view = new DataView(out.buffer);
+    view.setUint32(0, data.length);
+    for (let i = 0; i < 4; i++) out[4 + i] = tag.charCodeAt(i);
+    out.set(data, 8);
+    view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+    return out;
+  };
+  const ihdr = new Uint8Array(13);
+  const view = new DataView(ihdr.buffer);
+  view.setUint32(0, pixelWidth);
+  view.setUint32(4, pixelHeight);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return encodeBase64(concatBytes([
+    Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', Uint8Array.of(0x78, 0x9c, 0x63, 0x60, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01)),
+    chunk('IEND'),
+  ]));
+}
+
+test('only the binary control stream requests cursorImages and gates cursor pictures on capability', async t => {
+  const validImage = {
+    type: 'cursor.image', id: '1234567890abcdef', width: 4, height: 4, hotX: 1, hotY: 2, png: sampleCursorPng(8, 8),
+  };
+  const cursorState = {
+    type: 'cursor.state', x: 0.4, y: 0.6, visible: true, shape: 'ibeam', image: '1234567890abcdef',
+  };
+
+  // Host without cursor.image capability: binary control still requests cursorImages, but ignores images & strips image id.
+  const legacyHost = await pair(t, '1.1.1', false, undefined, []);
+  assert.equal(legacyHost.opens[0].meta.cursorImages, true);
+  assert.equal(legacyHost.opens[1].meta.cursorImages, undefined);
+  await legacyHost.state.control.write(encodeRemoteDesktopControlMessage(validImage));
+  await legacyHost.state.control.write(encodeRemoteDesktopControlMessage(cursorState));
+  assert.equal(legacyHost.incoming.filter(m => m.type === 'cursor.image').length, 0);
+  const stripped = legacyHost.incoming.find(m => m.type === 'cursor.state');
+  assert.deepEqual(stripped, { type: 'cursor.state', x: 0.4, y: 0.6, visible: true, shape: 'ibeam' });
+  assert.equal(Object.hasOwn(stripped, 'image'), false);
+
+  // Host with cursor.image capability: forwards valid cursor.image and cursor.state.image, drops invalid image quietly.
+  const capable = await pair(t, '1.1.1', false, undefined, [REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY]);
+  assert.equal(capable.opens[0].meta.cursorImages, true);
+  assert.equal(capable.opens[1].meta.cursorImages, undefined);
+  const invalidImage = { ...validImage, id: '1234567890abcdeF' };
+  await capable.state.control.write(encodeRemoteDesktopControlMessage(invalidImage));
+  await capable.state.control.write(encodeRemoteDesktopControlMessage(validImage));
+  await capable.state.control.write(encodeRemoteDesktopControlMessage(cursorState));
+  assert.deepEqual(capable.incoming.filter(m => m.type === 'cursor.image'), [validImage]);
+  assert.deepEqual(capable.incoming.find(m => m.type === 'cursor.state'), cursorState);
 });

@@ -120,6 +120,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -417,6 +421,7 @@ fun BotChatScreen(
     val bot = remember(hostState.bots, botId) { hostState.bots.firstOrNull { it.id == botId } }
 
     if (bot == null) {
+        LaunchedEffect(host, botId) { app.botRename.clearBot(host, botId) }
         BotMissingView(onBack = onBack)
         return
     }
@@ -710,7 +715,16 @@ fun BotChatScreen(
     var showQuickDispatch by remember(bot.id) { mutableStateOf(false) }
     var reassignRequest by remember(bot.id) { mutableStateOf<ReassignSheetRequest?>(null) }
     var creatingChat by remember(bot.id) { mutableStateOf(false) }
-    var rename by remember(host, bot.id, activeChatId) { mutableStateOf<BotRename?>(null) }
+    LaunchedEffect(host, bot.id, currentChat?.id) {
+        val cid = currentChat?.id
+        if (cid == null) {
+            app.botRename.clearBot(host, bot.id)
+        } else {
+            app.botRename.clearUnless(host, bot.id, cid)
+        }
+    }
+    val activeRename by app.botRename.active.collectAsState()
+    val rename = app.botRename.forEntry(activeRename, host, bot.id, currentChat?.id)
     var deleteChatConfirm by remember(bot.id, activeChatId) { mutableStateOf(false) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     val workflows = if (sessionModel == null || sessionState == null) null else {
@@ -3505,7 +3519,7 @@ fun BotChatScreen(
     val editing = rename
     if (editing != null && currentChat != null) {
         AlertDialog(
-            onDismissRequest = { rename = null },
+            onDismissRequest = { app.botRename.clear(editing) },
             containerColor = colors.card,
             title = { Text(YuyuStrings.t("Rename chat"), style = YuyuType.navTitle, color = colors.ink) },
             text = {
@@ -3521,7 +3535,7 @@ fun BotChatScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { rename = null }) {
+                TextButton(onClick = { app.botRename.clear(editing) }) {
                     Text(YuyuStrings.t("Cancel"), color = colors.ink2)
                 }
             },
@@ -3529,14 +3543,23 @@ fun BotChatScreen(
                 TextButton(
                     enabled = !editing.saving && editing.text.isNotBlank(),
                     onClick = {
-                        scope.launch {
-                            val saved = editing.save { host.renameBotChat(bot.id, currentChat.id, it) }
-                            if (rename !== editing) {
-                                editing.error?.let { app.showToast(it) }
-                            } else if (saved && app.hostById(host.id) === host) {
-                                rename = null
-                            }
-                        }
+                        val chatIdToRename = currentChat.id
+                        app.botRename.submit(
+                            host = host,
+                            botId = bot.id,
+                            chatId = chatIdToRename,
+                            editing = editing,
+                            launch = app::launchPersistentAction,
+                            write = { host.renameBotChat(bot.id, chatIdToRename, it) },
+                            onClosedError = { message ->
+                                if (
+                                    app.hostById(host.id) === host &&
+                                    host.state.value.bot(bot.id)?.chat(chatIdToRename) != null
+                                ) {
+                                    app.showToast(message)
+                                }
+                            },
+                        )
                     },
                 ) {
                     Text(YuyuStrings.t("Save"), color = colors.control)
@@ -3635,6 +3658,7 @@ fun BotChatScreen(
             canDeleteCurrent = canDeleteCurrentChat,
             isEmptyCurrent = mainSessionId == null,
             onSelectChat = { nextId ->
+                if (nextId != activeChatId) app.botRename.clearUnless(host, bot.id, nextId)
                 selectedChatId = nextId
             },
             onNewChat = {
@@ -3644,6 +3668,7 @@ fun BotChatScreen(
                     host.newBotChat(bot.id)
                         .onSuccess { res ->
                             creatingChat = false
+                            app.botRename.clearUnless(host, bot.id, res.chatId)
                             selectedChatId = res.chatId
                         }
                         .onFailure { err ->
@@ -3665,7 +3690,8 @@ fun BotChatScreen(
                 }
             },
             onRenameCurrent = {
-                rename = BotRename(currentChat?.title.orEmpty())
+                val chat = currentChat ?: return@BotChatSwitcherSheet
+                app.botRename.open(host, bot.id, chat.id, chat.title.orEmpty())
             },
             onSetDefaultCurrent = {
                 val cid = currentChat?.id ?: return@BotChatSwitcherSheet
@@ -5501,6 +5527,114 @@ internal class BotRename(title: String) {
             result.isSuccess
         } finally {
             saving = false
+        }
+    }
+}
+
+internal data class BotRenameKey(
+    val host: Any,
+    val botId: String,
+    val chatId: String,
+)
+
+/** Holds the active Bot chat rename outside composition so layout switches keep the draft and save. */
+internal class BotRenameStore {
+    private val _active = MutableStateFlow<Pair<BotRenameKey, BotRename>?>(null)
+    val active: StateFlow<Pair<BotRenameKey, BotRename>?> = _active.asStateFlow()
+
+    fun current(host: Any, botId: String, chatId: String): BotRename? =
+        forEntry(_active.value, host, botId, chatId)
+
+    fun forEntry(
+        entry: Pair<BotRenameKey, BotRename>?,
+        host: Any,
+        botId: String,
+        chatId: String?,
+    ): BotRename? {
+        if (entry == null || chatId == null) return null
+        return entry.second.takeIf { entry.first == BotRenameKey(host, botId, chatId) }
+    }
+
+    fun open(host: Any, botId: String, chatId: String, title: String): BotRename {
+        val next = BotRename(title)
+        _active.value = BotRenameKey(host, botId, chatId) to next
+        return next
+    }
+
+    fun clear(editing: BotRename? = null) {
+        _active.update { held ->
+            if (held == null || (editing != null && held.second !== editing)) held else null
+        }
+    }
+
+    fun clearUnless(host: Any, botId: String, chatId: String) {
+        val keep = BotRenameKey(host, botId, chatId)
+        _active.update { held -> if (held != null && held.first == keep) held else null }
+    }
+
+    fun clearChat(host: Any, botId: String, chatId: String) {
+        val drop = BotRenameKey(host, botId, chatId)
+        _active.update { held -> if (held != null && held.first == drop) null else held }
+    }
+
+    fun clearUnlessChatExists(host: Any, botId: String, exists: (String) -> Boolean) {
+        _active.update { held ->
+            if (held != null && held.first.host == host && held.first.botId == botId && !exists(held.first.chatId)) {
+                null
+            } else {
+                held
+            }
+        }
+    }
+
+    fun clearBot(host: Any, botId: String) {
+        _active.update { held ->
+            if (held != null && held.first.host == host && held.first.botId == botId) null else held
+        }
+    }
+
+    fun pruneForHost(host: Any, exists: (botId: String, chatId: String) -> Boolean) {
+        _active.update { held ->
+            if (held != null && held.first.host == host && !exists(held.first.botId, held.first.chatId)) {
+                null
+            } else {
+                held
+            }
+        }
+    }
+
+    fun clearHost(host: Any) {
+        _active.update { held ->
+            if (held != null && held.first.host == host) null else held
+        }
+    }
+
+    fun clearAll() {
+        _active.value = null
+    }
+
+    fun submit(
+        host: Any,
+        botId: String,
+        chatId: String,
+        editing: BotRename,
+        launch: (suspend () -> Unit) -> Job,
+        write: suspend (String) -> Result<*>,
+        onClosedError: (String) -> Unit,
+    ): Job? {
+        if (editing.saving || editing.text.isBlank()) return null
+        return launch {
+            var attempted = false
+            val saved = editing.save { title ->
+                attempted = true
+                write(title)
+            }
+            if (!attempted) return@launch
+            if (current(host, botId, chatId) !== editing) {
+                editing.error?.let(onClosedError)
+            } else if (saved) {
+                clear(editing)
+            }
         }
     }
 }

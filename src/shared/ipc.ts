@@ -2152,7 +2152,8 @@ export interface YuyuApi
     onSession(listener: (hostId: string, change: HostSessionChange) => void): () => void
   }
   settings: {
-    get(): Promise<SettingsFile>
+    /** On the web, startup can use defaults while a fresh read must come from the host. */
+    get(mode?: 'initial' | 'fresh'): Promise<SettingsFile>
     testProxy(url: string): Promise<ProxyTestResult>
     update(patch: SettingsUpdate): Promise<SettingsFile>
     onChanged(listener: (settings: SettingsFile) => void): () => void
