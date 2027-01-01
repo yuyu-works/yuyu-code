@@ -64,6 +64,7 @@ import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.app.canOpenBotOnHost
 import com.anzhiyu.yuyucode.android.app.isUnpairedTaskQuestionReply
 import com.anzhiyu.yuyucode.android.app.permissionOptionId
 import com.anzhiyu.yuyucode.android.app.work
@@ -401,7 +402,7 @@ internal fun OverviewDecisionStage(
                             if (isQuestionReply) YuyuStrings.t("Open session to reply") else YuyuStrings.t("Open task")
                         }
                         is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
-                        else -> if (item.entry.needItem.bot(allHostStates)?.let { allHostStates[it.hostId]?.isPairedBotHomeHost == true } == true) {
+                        else -> if (item.entry.needItem.bot(allHostStates)?.let { allHostStates[it.hostId].canOpenBotOnHost(it.botId) } == true) {
                             YuyuStrings.t("Open Bot")
                         } else {
                             YuyuStrings.t("Open session")
@@ -1653,7 +1654,7 @@ private fun BlockingStageBody(
 private fun openSourceLabel(needItem: NeedItem, allHostStates: Map<String, HostUiState>): String = when (needItem.kind) {
     is NeedItem.Kind.Task -> YuyuStrings.t("Open task")
     is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
-    else -> if (needItem.bot(allHostStates)?.let { allHostStates[it.hostId]?.isPairedBotHomeHost == true } == true) YuyuStrings.t("Open Bot") else YuyuStrings.t("Open session")
+    else -> if (needItem.bot(allHostStates)?.let { allHostStates[it.hostId].canOpenBotOnHost(it.botId) } == true) YuyuStrings.t("Open Bot") else YuyuStrings.t("Open session")
 }
 
 @Composable

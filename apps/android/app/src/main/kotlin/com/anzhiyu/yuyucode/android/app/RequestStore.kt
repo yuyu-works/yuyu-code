@@ -174,7 +174,7 @@ internal data class NeedItem(
         )
         is Kind.Session -> {
             val needBot = bot(hostStatesById)
-            val canOpenHome = needBot != null && hostStatesById[needBot.hostId]?.isPairedBotHomeHost == true
+            val canOpenHome = needBot != null && hostStatesById[needBot.hostId].canOpenBotOnHost(needBot.botId)
             when {
                 kind.summary.isBotMain && canOpenHome -> AppRoute.BotChat(
                     hostId = needBot!!.hostId,

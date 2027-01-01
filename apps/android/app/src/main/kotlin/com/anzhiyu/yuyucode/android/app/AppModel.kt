@@ -5616,7 +5616,7 @@ internal fun resolveBotDeliveryDeepLinkTarget(
                 bot.chatForSessionId(sid) != null || bot.mainSessionId == sid
             }
         }
-    val resolvedBotId = resolvedBot?.id ?: botId?.takeIf { it.isNotBlank() }
+    val resolvedBotId = resolvedBot?.id ?: botId?.takeIf { it.isNotBlank() && hostState?.isBotConfirmedMissing(it) != true }
 
     if (openArtifactDirectly && !artifactId.isNullOrBlank()) {
         val inferredHostId = deliverableHostId?.trim()?.takeIf { it.isNotEmpty() }
