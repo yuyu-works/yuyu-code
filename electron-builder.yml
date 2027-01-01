@@ -60,6 +60,7 @@ asarUnpack:
 # The postinstall step (tools/install/app-deps.mjs) already readied node-pty for Electron: its
 # prebuilt binaries on Windows, a build from source on macOS and Linux.
 npmRebuild: false
+electronLanguages: [en, zh, ja, ko, de, fr, es, pt, ru, it]
 # Only the desktop package uses the shared asset indexes.
 files:
   - from: out/desktop-assets
