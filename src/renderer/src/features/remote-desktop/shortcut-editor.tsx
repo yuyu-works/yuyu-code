@@ -1,7 +1,12 @@
 import { useState, type RefObject } from 'react'
 import { DragDropProvider } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
-import { Add01Icon, MinusSignIcon, DragDropVerticalIcon } from '@hugeicons/core-free-icons'
+import {
+  Add01Icon,
+  PlusSignCircleIcon,
+  MinusSignCircleIcon,
+  DragDropVerticalIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   MAX_SHORTCUT_NAME,
@@ -26,7 +31,6 @@ const emptyShortcut: ShortcutFormValue = {
   name: '',
   nameChanged: false,
   key: { code: '', modifiers: [] },
-  hand: false,
 }
 
 function Row({
@@ -54,19 +58,19 @@ function Row({
       <Button
         size="icon-sm"
         variant="ghost"
-        className={item.hand ? 'text-destructive' : 'text-primary'}
+        className="text-muted-foreground"
         disabled={disabled}
         onClick={toggle}
         aria-description={item.hand ? undefined : t('shortcuts.keep')}
         title={item.hand ? t('shortcuts.remove', { name: name ?? symbol }) : t('shortcuts.keep')}
         aria-label={item.hand ? t('shortcuts.remove', { name: name ?? symbol }) : (name ?? symbol)}
       >
-        <Icon icon={item.hand ? MinusSignIcon : Add01Icon} size={15} />
+        <Icon icon={item.hand ? MinusSignCircleIcon : PlusSignCircleIcon} size={15} />
       </Button>
       <Button
         variant="ghost"
         size="md"
-        className="min-w-0 flex-1 justify-between px-1.5 font-normal"
+        className="min-w-0 flex-1 justify-between px-1.5 font-normal text-foreground"
         disabled={disabled}
         onClick={edit}
       >
@@ -141,7 +145,7 @@ export function ShortcutEditor({
       toggle={() => update({ kind: item.hand ? 'unpin' : 'pin', id: item.id })}
       edit={() => {
         const { name, key } = shortcutText(item, os, t)
-        setForm({ id: item.id, name: name ?? '', nameChanged: !!item.key, key, hand: !!item.hand })
+        setForm({ id: item.id, name: name ?? '', nameChanged: !!item.key, key })
       }}
       move={(to) => move(index, to)}
     />
@@ -207,11 +211,10 @@ export function ShortcutEditor({
                 id: newShortcutId(),
                 key: form.key,
                 ...(name ? { name } : {}),
-                ...(form.hand ? { hand: true as const } : {}),
               }
               apply(
                 form.id
-                  ? { kind: 'edit', id: form.id, item }
+                  ? { kind: 'edit', id: form.id, item, nameChanged: form.nameChanged }
                   : { kind: 'add', item, nameChanged: form.nameChanged },
               )
             }}

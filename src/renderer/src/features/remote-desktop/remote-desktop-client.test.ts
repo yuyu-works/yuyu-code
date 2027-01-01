@@ -2770,9 +2770,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       const key = sample.key as ShortcutKey
       sendRemoteDesktopShortcut('pointer', key, os)
       await flushMicrotasks()
-      const literal = os === 'mac' && key.modifiers.includes('ctrl')
       expect(t.inputs(), sample.nameEn).toEqual(
-        sample.events.map((e) => (literal ? { ...e, literal: true } : e)),
+        sample.events.map((e) => (sample.literal ? { ...e, literal: true } : e)),
       )
       t.fake.sent.length = 0
     }

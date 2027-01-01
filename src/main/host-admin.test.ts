@@ -2149,21 +2149,43 @@ describe('host-admin-remote', () => {
       })
     })
 
-    it('rejects foreign and view-only devices on shortcut and ordinary settings writes', async () => {
+    it('allows ordinary settings updates while viewing a remote desktop', async () => {
+      const settings = await SettingsStore.load(dir)
+      const canChangeSettings = vi.fn(() => false)
+      const { admin } = createAdmin(settings, {}, { canChangeSettings })
+      const remoteDesktop = { defaultQuality: 'smooth' }
+      expect(
+        await admin.answer(OTHER_ID, 'settings.update', { patch: { remoteDesktop } }),
+      ).toMatchObject({ result: { remoteDesktop } })
+      expect(settings.get().remoteDesktop.defaultQuality).toBe('smooth')
+      expect(canChangeSettings).not.toHaveBeenCalled()
+    })
+
+    it('rejects shortcut writes by view-only and unpaired devices', async () => {
       const settings = await SettingsStore.load(dir)
       const { admin } = createAdmin(settings, {}, { canChangeSettings: (id) => id !== OTHER_ID })
       const before = structuredClone(settings.get())
+      const shortcuts = { mac: [{ id: 'copy', hand: true }] }
       for (const device of [OTHER_ID, 'c'.repeat(32)]) {
-        for (const remoteDesktop of [
-          { shortcuts: { mac: [{ id: 'copy', hand: true }] } },
-          { defaultQuality: 'smooth' },
-        ]) {
-          expect(
-            await admin.answer(device, 'settings.update', { patch: { remoteDesktop } }),
-          ).toHaveProperty('error.code', 'forbidden')
-        }
+        expect(
+          await admin.answer(device, 'settings.update', {
+            patch: { remoteDesktop: { shortcuts } },
+          }),
+        ).toHaveProperty('error.code', 'forbidden')
       }
       expect(settings.get()).toEqual(before)
+    })
+
+    it('allows shortcut writes by a paired device with control', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings, {}, { canChangeSettings: (id) => id === OTHER_ID })
+      const shortcuts = { mac: [{ id: 'copy', hand: true }] }
+      expect(
+        await admin.answer(OTHER_ID, 'settings.update', {
+          patch: { remoteDesktop: { shortcuts } },
+        }),
+      ).toMatchObject({ result: { remoteDesktop: { shortcuts } } })
+      expect(settings.get().remoteDesktop.shortcuts).toEqual(shortcuts)
     })
 
     it('accepts only a shortcut edit in a remote shortcut patch', async () => {

@@ -803,15 +803,17 @@ export class HostAdmin {
       case 'settings.get':
         return this.hostPart()
       case 'settings.update': {
-        const checkOwner = () => {
-          if (!this.deviceOf(deviceId) || this.deps.canChangeSettings?.(deviceId) === false)
-            throw new AdminError('forbidden', t('hostAdmin.settingLocalOnly'))
-        }
-        checkOwner()
         const { patch, disabledAgentIds: targets } = fields(params)
         const record = withKeptBrowserProxy(fields(patch), settings.get(), () =>
           this.deviceOf(deviceId),
         )
+        const rd = record.remoteDesktop
+        const checkShortcutOwner = () => {
+          if (!rd || typeof rd !== 'object' || !('shortcuts' in rd)) return
+          if (!this.deviceOf(deviceId) || this.deps.canChangeSettings?.(deviceId) === false)
+            throw new AdminError('forbidden', t('hostAdmin.settingLocalOnly'))
+        }
+        checkShortcutOwner()
         const webRemoteAdmin = this.canWebAdminDevice(deviceId)
         const readOnly = readOnlyHostKeys(record, { webRemoteAdmin })
         if (readOnly.length > 0) {
@@ -841,7 +843,7 @@ export class HostAdmin {
         const merged = mergeSettings(settings.get(), validated, { versions })
         const userDataPath = settings.dataPath
         await assertSafeScratchSettingsOnDisk(merged, validated, { userDataPath })
-        checkOwner()
+        checkShortcutOwner()
         await applyRemoteSettingsChange(settings, record, marketKeys, deviceId, platform, targets)
         return this.hostPart()
       }

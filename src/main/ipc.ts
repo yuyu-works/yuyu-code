@@ -3184,16 +3184,20 @@ export function registerIpcHandlers({
     const contents = event.sender
     if (enabled !== true) return recording.get(contents)?.()
     if (recording.has(contents) || !contents.isFocused()) return
+    // Loading a subframe must not re-enable Quit while the recorder still has focus.
+    const navigate = (event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
+      if (event.isMainFrame && !event.isSameDocument) reset()
+    }
     const reset = () => {
       recording.delete(contents)
       contents.off('blur', reset)
-      contents.off('did-start-loading', reset)
+      contents.off('did-start-navigation', navigate)
       contents.off('render-process-gone', reset)
       if (!contents.isDestroyed()) contents.setIgnoreMenuShortcuts(false)
     }
     recording.set(contents, reset)
     contents.once('blur', reset)
-    contents.once('did-start-loading', reset)
+    contents.on('did-start-navigation', navigate)
     contents.once('render-process-gone', reset)
     contents.setIgnoreMenuShortcuts(true)
   })

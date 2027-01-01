@@ -84,8 +84,11 @@ export function createShortcutList(
         return store.setState({ items: base, local, saving: false, error: result.error })
       }
       const next = result.items
-      if (local) localStorage.setItem(key, JSON.stringify({ [os]: next }))
-      const saved = local ? undefined : await source.set(next)
+      let saved: RemoteDesktopShortcuts | undefined
+      if (next !== base) {
+        if (local) localStorage.setItem(key, JSON.stringify({ [os]: next }))
+        else saved = await source.set(next)
+      }
       if (id === revision) {
         store.setState({ items: saved ? read(saved, key) : next, local, saving: false })
         done?.()
@@ -110,11 +113,11 @@ export function createShortcutList(
   }
   function watch() {
     void load()
-    window.addEventListener('focus', reload)
+    globalThis.window?.addEventListener('focus', reload)
     const stop = source.subscribe?.(reload)
     return () => {
       revision++
-      window.removeEventListener('focus', reload)
+      globalThis.window?.removeEventListener('focus', reload)
       stop?.()
       store.setState({}, true)
     }

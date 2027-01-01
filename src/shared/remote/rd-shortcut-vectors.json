@@ -1,6 +1,6 @@
 {
-  "version": 2,
-  "about": "Linux uses windows. Missing shortcuts means a legacy host. Missing OS or [] means nothing at hand. normalize and edits use OS arrays. Names have at most 24 Unicode code points after trimming. A longer name invalidates the item. groups gives ordered IDs. An edit.item has its generated ID and final name. nameChanged means the user edited the name. Errors leave input unchanged. cases includes every preset and two custom examples per OS. Match presets before recognized, ignoring modifier order. Names and symbols are zh-CN unless suffixed En. Events show held modifiers after each transition, before literal tagging.",
+  "version": 3,
+  "about": "Linux uses windows. Missing shortcuts means a legacy host. Missing OS or [] means nothing at hand. normalize.input is shared: expected is for mac and expectedWindows is for windows. Only windows accepts MetaLeft with no modifiers as a standalone shortcut. Names have at most 24 Unicode code points after trimming. A longer name invalidates the item. groups gives ordered IDs. An edit.item has its generated ID and final name. For add and edit, nameChanged means the user edited the name. Errors leave input unchanged. noWrite means keep the original list without saving it. cases includes every preset and two custom examples per OS. Match presets before recognized, ignoring modifier order. Names and symbols are zh-CN unless suffixed En. Events show held modifiers after each transition. When literal is true (mac with ctrl), tag every down and up with literal: true if supported, otherwise disable sending. Omit the tag for false.",
   "systems": {
     "mac": {
       "presets": [
@@ -245,6 +245,22 @@
           "code": "F24",
           "modifiers": []
         }
+      },
+      {
+        "id": "u-name0004",
+        "name": "🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨",
+        "key": {
+          "code": "F19",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0005",
+        "name": "🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨",
+        "key": {
+          "code": "F20",
+          "modifiers": []
+        }
       }
     ],
     "expected": [
@@ -304,6 +320,90 @@
         "name": "Switch to previous input",
         "key": {
           "code": "F23",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0004",
+        "name": "🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨",
+        "key": {
+          "code": "F19",
+          "modifiers": []
+        }
+      }
+    ],
+    "expectedWindows": [
+      {
+        "id": "paste",
+        "hand": true
+      },
+      {
+        "id": "copy",
+        "hand": true
+      },
+      {
+        "id": "u-24abcd89",
+        "name": "提交代码",
+        "key": {
+          "code": "KeyK",
+          "modifiers": ["shift", "meta"]
+        }
+      },
+      {
+        "id": "u-0az19t5k",
+        "key": {
+          "code": "ArrowUp",
+          "modifiers": ["ctrl", "alt"]
+        }
+      },
+      {
+        "id": "screenshot",
+        "hand": true
+      },
+      {
+        "id": "startMenu",
+        "hand": true
+      },
+      {
+        "id": "undo",
+        "off": true
+      },
+      {
+        "id": "u-00000005",
+        "key": {
+          "code": "MetaLeft",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-00000007",
+        "key": {
+          "code": "KeyA",
+          "modifiers": []
+        },
+        "name": "A"
+      },
+      {
+        "id": "u-name0000",
+        "name": "重新打开上一次关闭的所有浏览器窗口和全部的标签页",
+        "key": {
+          "code": "F21",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0002",
+        "name": "Switch to previous input",
+        "key": {
+          "code": "F23",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0004",
+        "name": "🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨",
+        "key": {
+          "code": "F19",
           "modifiers": []
         }
       }
@@ -1187,7 +1287,8 @@
             "modifiers": ["meta"]
           },
           "name": "Store"
-        }
+        },
+        "nameChanged": true
       },
       "expected": [
         {
@@ -1271,7 +1372,8 @@
             "modifiers": ["alt"]
           },
           "name": "Other"
-        }
+        },
+        "nameChanged": true
       },
       "expected": [
         {
@@ -1735,6 +1837,219 @@
         "nameChanged": false
       },
       "error": "full"
+    },
+    {
+      "os": "windows",
+      "input": [],
+      "edit": {
+        "kind": "delete",
+        "id": "startMenu"
+      },
+      "expected": [
+        {
+          "id": "startMenu",
+          "off": true
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "input": [
+        {
+          "id": "startMenu",
+          "off": true
+        }
+      ],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000060",
+          "key": {
+            "code": "MetaLeft",
+            "modifiers": []
+          },
+          "name": "Start menu"
+        },
+        "nameChanged": false
+      },
+      "expected": []
+    },
+    {
+      "os": "windows",
+      "input": [
+        {
+          "id": "startMenu",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "edit",
+        "id": "startMenu",
+        "item": {
+          "id": "u-00000060",
+          "key": {
+            "code": "MetaLeft",
+            "modifiers": []
+          },
+          "name": "我的菜单"
+        },
+        "nameChanged": true
+      },
+      "expected": [
+        {
+          "id": "u-00000060",
+          "key": {
+            "code": "MetaLeft",
+            "modifiers": []
+          },
+          "name": "我的菜单",
+          "hand": true
+        },
+        {
+          "id": "startMenu",
+          "off": true
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "input": [
+        {
+          "id": "startMenu",
+          "off": true
+        }
+      ],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000060",
+          "key": {
+            "code": "MetaLeft",
+            "modifiers": []
+          },
+          "name": "我的菜单"
+        },
+        "nameChanged": true
+      },
+      "expected": [
+        {
+          "id": "startMenu",
+          "off": true
+        },
+        {
+          "id": "u-00000060",
+          "key": {
+            "code": "MetaLeft",
+            "modifiers": []
+          },
+          "name": "我的菜单"
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000060",
+          "key": {
+            "code": "MetaLeft",
+            "modifiers": []
+          },
+          "name": "我的菜单"
+        },
+        "nameChanged": true
+      },
+      "error": "invalid"
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "paste",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyV",
+            "modifiers": ["meta"]
+          },
+          "name": "Paste",
+          "hand": true
+        },
+        "nameChanged": false
+      },
+      "error": "duplicate"
+    },
+    {
+      "os": "mac",
+      "input": [],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyV",
+            "modifiers": ["meta"]
+          },
+          "name": "Paste"
+        },
+        "nameChanged": false
+      },
+      "error": "duplicate"
+    },
+    {
+      "os": "windows",
+      "input": [
+        {
+          "id": "startMenu",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "edit",
+        "id": "startMenu",
+        "item": {
+          "id": "u-00000060",
+          "key": {
+            "code": "MetaLeft",
+            "modifiers": []
+          },
+          "name": "Start menu"
+        },
+        "nameChanged": false
+      },
+      "noWrite": true,
+      "expected": [
+        {
+          "id": "startMenu",
+          "hand": true
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [],
+      "edit": {
+        "kind": "edit",
+        "id": "paste",
+        "item": {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyV",
+            "modifiers": ["meta"]
+          },
+          "name": "Paste"
+        },
+        "nameChanged": false
+      },
+      "noWrite": true,
+      "expected": []
     }
   ],
   "recognized": [
@@ -2014,6 +2329,7 @@
       },
       "symbol": "⌘C",
       "symbolEn": "⌘C",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2055,6 +2371,7 @@
       },
       "symbol": "⌘V",
       "symbolEn": "⌘V",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2096,6 +2413,7 @@
       },
       "symbol": "⌘Z",
       "symbolEn": "⌘Z",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2137,6 +2455,7 @@
       },
       "symbol": "⌘⇥",
       "symbolEn": "⌘⇥",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2178,6 +2497,7 @@
       },
       "symbol": "⌘空格",
       "symbolEn": "⌘Space",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2219,6 +2539,7 @@
       },
       "symbol": "⌃↑",
       "symbolEn": "⌃↑",
+      "literal": true,
       "events": [
         {
           "kind": "key",
@@ -2260,6 +2581,7 @@
       },
       "symbol": "F11",
       "symbolEn": "F11",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2289,6 +2611,7 @@
       },
       "symbol": "⇧⌘4",
       "symbolEn": "⇧⌘4",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2340,8 +2663,9 @@
         "code": "Escape",
         "modifiers": ["alt", "meta"]
       },
-      "symbol": "⌥⌘⎋",
-      "symbolEn": "⌥⌘⎋",
+      "symbol": "⌥⌘Esc",
+      "symbolEn": "⌥⌘Esc",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2395,6 +2719,7 @@
       },
       "symbol": "⌃⌘Q",
       "symbolEn": "⌃⌘Q",
+      "literal": true,
       "events": [
         {
           "kind": "key",
@@ -2448,6 +2773,7 @@
       },
       "symbol": "⌘A",
       "symbolEn": "⌘A",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2489,6 +2815,7 @@
       },
       "symbol": "⌘S",
       "symbolEn": "⌘S",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2534,6 +2861,7 @@
       },
       "symbol": "⇧⌘K",
       "symbolEn": "⇧⌘K",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2590,6 +2918,7 @@
       },
       "symbol": "⌃⌥↑",
       "symbolEn": "⌃⌥↑",
+      "literal": true,
       "events": [
         {
           "kind": "key",
@@ -2643,6 +2972,7 @@
       },
       "symbol": "Ctrl+C",
       "symbolEn": "Ctrl+C",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2684,6 +3014,7 @@
       },
       "symbol": "Ctrl+V",
       "symbolEn": "Ctrl+V",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2725,6 +3056,7 @@
       },
       "symbol": "Ctrl+Z",
       "symbolEn": "Ctrl+Z",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2766,6 +3098,7 @@
       },
       "symbol": "Alt+Tab",
       "symbolEn": "Alt+Tab",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2807,6 +3140,7 @@
       },
       "symbol": "Win",
       "symbolEn": "Win",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2836,6 +3170,7 @@
       },
       "symbol": "Win+Tab",
       "symbolEn": "Win+Tab",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2877,6 +3212,7 @@
       },
       "symbol": "Win+D",
       "symbolEn": "Win+D",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2918,6 +3254,7 @@
       },
       "symbol": "Win+Shift+S",
       "symbolEn": "Win+Shift+S",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -2971,6 +3308,7 @@
       },
       "symbol": "Ctrl+Shift+Esc",
       "symbolEn": "Ctrl+Shift+Esc",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -3024,6 +3362,7 @@
       },
       "symbol": "Ctrl+A",
       "symbolEn": "Ctrl+A",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -3065,6 +3404,7 @@
       },
       "symbol": "Ctrl+S",
       "symbolEn": "Ctrl+S",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -3110,6 +3450,7 @@
       },
       "symbol": "Shift+Win+K",
       "symbolEn": "Shift+Win+K",
+      "literal": false,
       "events": [
         {
           "kind": "key",
@@ -3166,6 +3507,7 @@
       },
       "symbol": "Ctrl+Alt+↑",
       "symbolEn": "Ctrl+Alt+↑",
+      "literal": false,
       "events": [
         {
           "kind": "key",

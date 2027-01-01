@@ -4,15 +4,17 @@ import { useTranslation } from 'react-i18next'
 import type { RemoteDesktopModifier } from '@shared/remote-desktop'
 import {
   isShortcutCode,
+  isShortcutKey,
   MAX_SHORTCUT_NAME,
   recognizedShortcut,
   shortcutSymbol,
   type ShortcutOS,
   type ShortcutKey,
 } from '@shared/remote-desktop-shortcuts'
+import { SegmentedControl } from '@renderer/components/segmented-control'
+import { Kbd } from '@renderer/components/ui/kbd'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
-import { Switch } from '@renderer/components/ui/switch'
 import { needsLiteralControl } from '@renderer/stores/remote-desktop-shortcut-input'
 import { isMac } from '@renderer/lib/platform'
 
@@ -22,40 +24,22 @@ const faces = {
   windows: { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', meta: 'Win' },
 }
 const pages = {
-  letters: [
-    ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', (c) => 'Key' + c),
-    ...Array.from('1234567890', (c) => 'Digit' + c),
-  ],
-  functions: Array.from({ length: 24 }, (_, i) => 'F' + (i + 1)),
+  letters: ['1234567890', 'QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'].map((row, i) =>
+    Array.from(row, (c) => (i ? 'Key' : 'Digit') + c),
+  ),
+  functions: Array.from({ length: 4 }, (_, row) =>
+    Array.from({ length: 6 }, (_, i) => 'F' + (row * 6 + i + 1)),
+  ),
   special: [
-    'ArrowUp',
-    'ArrowDown',
-    'ArrowLeft',
-    'ArrowRight',
-    'Space',
-    'Tab',
-    'Escape',
-    'Enter',
-    'Backspace',
-    'Delete',
-    'Home',
-    'End',
-    'PageUp',
-    'PageDown',
-    'Insert',
-    'Backquote',
-    'Minus',
-    'Equal',
-    'BracketLeft',
-    'BracketRight',
-    'Backslash',
-    'Semicolon',
-    'Quote',
-    'Comma',
-    'Period',
-    'Slash',
+    ['ArrowLeft', 'ArrowUp', 'ArrowDown', 'ArrowRight', 'Tab', 'Escape'],
+    ['Space', 'Enter', 'Backspace', 'Delete'],
+    ['Home', 'End', 'PageUp', 'PageDown', 'Insert'],
+    ['Backquote', 'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash'],
+    ['Semicolon', 'Quote', 'Comma', 'Period', 'Slash'],
   ],
 }
+const keycap =
+  'h-9 min-w-9 shrink-0 rounded-lg bg-surface px-2 text-base font-medium text-foreground shadow-outline'
 type Page = keyof typeof pages
 
 export type ShortcutFormValue = {
@@ -63,7 +47,6 @@ export type ShortcutFormValue = {
   name: string
   nameChanged: boolean
   key: ShortcutKey
-  hand: boolean
 }
 export function ShortcutForm({
   form,
@@ -88,12 +71,16 @@ export function ShortcutForm({
 }) {
   const { t } = useTranslation('remoteDesktop')
   const { t: common } = useTranslation('common')
-  const { name, key, hand } = form
-  const { code, modifiers: held } = key
+  const { name, key } = form
+  // In the picker, a standalone Win is also the first step of a Win chord.
+  const win = key.code === 'MetaLeft'
+  const code = win ? '' : key.code
+  const held: RemoteDesktopModifier[] = win ? ['meta'] : key.modifiers
   const [manual, setManual] = useState(false)
   const [page, setPage] = useState<Page>('letters')
-  const [draft, setDraft] = useState<RemoteDesktopModifier[] | null>(code ? null : [])
+  const [draft, setDraft] = useState<RemoteDesktopModifier[] | null>(key.code ? null : [])
   const partial = useRef<RemoteDesktopModifier[]>([])
+  const pendingWin = useRef<string | null>(null)
   const recorder = useRef<HTMLButtonElement>(null)
   const recording = draft !== null
   const description = useId()
@@ -114,7 +101,7 @@ export function ShortcutForm({
   ].join(' + ')
 
   useLayoutEffect(() => {
-    if (!recording) return
+    if (!recording || typeof window === 'undefined') return
     recorder.current?.focus()
     const system = window.kettu.remoteDesktop.systemKeys
     system?.recording?.(true)
@@ -126,8 +113,13 @@ export function ShortcutForm({
     }
   }, [recording])
 
-  const choose = (key: ShortcutKey) => {
+  const choose = (next: ShortcutKey) => {
+    const key =
+      os === 'windows' && !next.code && next.modifiers.length === 1 && next.modifiers[0] === 'meta'
+        ? { code: 'MetaLeft', modifiers: [] }
+        : next
     partial.current = []
+    pendingWin.current = null
     const known = recognizedShortcut(key, os)
     change({ ...form, key, name: form.nameChanged ? name : known ? t(`shortcuts.${known}`) : '' })
     setDraft(null)
@@ -141,7 +133,9 @@ export function ShortcutForm({
       return
     }
     event.preventDefault()
-    if (event.repeat || event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.repeat) return
+    pendingWin.current = null
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (plain && event.key === 'Escape') {
       partial.current = []
       setDraft(null)
@@ -149,18 +143,37 @@ export function ShortcutForm({
     }
     const next = modifiers.filter((m) => event[`${m}Key`])
     if (!isShortcutCode(event.code)) {
+      if (
+        os === 'windows' &&
+        (event.code === 'MetaLeft' || event.code === 'MetaRight') &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey
+      ) {
+        pendingWin.current = event.code
+      }
       partial.current = next
       setDraft(next)
       return
     }
     choose({ code: event.code, modifiers: next })
   }
+  const release = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (!recording || event.code !== pendingWin.current) return
+    event.stopPropagation()
+    event.preventDefault()
+    choose({ code: 'MetaLeft', modifiers: [] })
+  }
   const pick = () => {
     if (partial.current.length) choose({ code: '', modifiers: partial.current })
     setDraft(null)
     setManual(true)
     setPage(
-      code.startsWith('F') ? 'functions' : pages.special.includes(code) ? 'special' : 'letters',
+      code.startsWith('F')
+        ? 'functions'
+        : pages.special.some((row) => row.includes(code))
+          ? 'special'
+          : 'letters',
     )
   }
   const label = t('shortcuts.pressKeys')
@@ -180,24 +193,19 @@ export function ShortcutForm({
           onClick={() => {
             setManual(false)
             partial.current = []
+            pendingWin.current = null
             setDraft([])
           }}
           onBlur={() => setDraft(null)}
           onKeyDown={record}
+          onKeyUp={release}
         >
           {(draft ?? held).map((m) => (
-            <kbd
-              key={m}
-              className="grid h-9 min-w-9 shrink-0 place-items-center rounded-lg border bg-surface px-2 font-sans text-base font-medium shadow-xs"
-            >
+            <Kbd key={m} className={keycap}>
               {faces[os][m]}
-            </kbd>
+            </Kbd>
           ))}
-          {!recording && code && (
-            <kbd className="grid h-9 min-w-9 shrink-0 place-items-center rounded-lg border bg-surface px-2 font-sans text-base font-medium shadow-xs">
-              {symbol({ code, modifiers: [] })}
-            </kbd>
-          )}
+          {!recording && code && <Kbd className={keycap}>{symbol({ code, modifiers: [] })}</Kbd>}
           {!code && !draft?.length && !held.length && (
             <span className="text-muted-foreground">{t('shortcuts.record')}</span>
           )}
@@ -205,7 +213,7 @@ export function ShortcutForm({
         <span id={description} className="sr-only" aria-live="polite">
           {recording
             ? t('shortcuts.recording', { keys })
-            : code
+            : key.code
               ? t('shortcuts.recorded', { keys })
               : label}
         </span>
@@ -224,51 +232,59 @@ export function ShortcutForm({
         <div className="grid gap-2">
           <span className="text-ui text-muted-foreground">{t('shortcuts.hold')}</span>
           <div className="grid grid-cols-4 gap-1.5">
-            {(os === 'mac' ? modifiers : (['meta', 'alt', 'ctrl', 'shift'] as const)).map((mod) => (
+            {(['meta', 'alt', 'ctrl', 'shift'] as const).map((mod) => (
               <Button
                 key={mod}
                 size="sm"
                 variant={held.includes(mod) ? 'default' : 'outline'}
+                className={os === 'mac' ? 'h-12 flex-col gap-1 px-1' : undefined}
+                aria-label={spoken[mod]}
                 disabled={saving}
                 aria-pressed={held.includes(mod)}
                 onClick={() =>
                   choose({
-                    code: code === 'MetaLeft' ? '' : code,
+                    code,
                     modifiers: modifiers.filter((m) => held.includes(m) !== (m === mod)),
                   })
                 }
               >
-                {faces[os][mod]}
+                <span>{faces[os][mod]}</span>
+                {os === 'mac' && <span className="text-small">{spoken[mod]}</span>}
               </Button>
             ))}
           </div>
           <span className="text-ui text-muted-foreground">{t('shortcuts.press')}</span>
-          <div className="flex flex-wrap gap-1">
-            {(Object.keys(pages) as Page[]).map((tab) => (
-              <Button
-                key={tab}
-                size="sm"
-                variant={page === tab ? 'secondary' : 'ghost'}
-                aria-pressed={page === tab}
-                onClick={() => setPage(tab)}
-              >
-                {t(`shortcuts.${tab}`)}
-              </Button>
-            ))}
-          </div>
-          <div className="flex flex-wrap gap-1">
-            {pages[page].map((value) => (
-              <Button
-                key={value}
-                size="sm"
-                className="min-w-8 grow px-2"
-                variant={code === value ? 'default' : 'outline'}
-                disabled={saving}
-                aria-pressed={code === value}
-                onClick={() => choose({ code: value, modifiers: held })}
-              >
-                {symbol({ code: value, modifiers: [] })}
-              </Button>
+          <SegmentedControl
+            aria-label={t('shortcuts.press')}
+            value={page}
+            onChange={setPage}
+            wrap
+            className="w-full"
+            segments={(Object.keys(pages) as Page[]).map((value) => ({
+              value,
+              label: t(`shortcuts.${value}`),
+              disabled: saving,
+            }))}
+          />
+          <div className="grid gap-1">
+            {pages[page].map((row) => (
+              <div key={row[0]} className="flex justify-center gap-1">
+                {row.map((value) => (
+                  <Button
+                    key={value}
+                    size="sm"
+                    className={
+                      page === 'letters' ? 'min-w-0 max-w-8 flex-1 px-0' : 'min-w-0 grow px-1'
+                    }
+                    variant={code === value ? 'default' : 'outline'}
+                    disabled={saving}
+                    aria-pressed={code === value}
+                    onClick={() => choose({ code: value, modifiers: held })}
+                  >
+                    {symbol({ code: value, modifiers: [] })}
+                  </Button>
+                ))}
+              </div>
             ))}
           </div>
         </div>
@@ -291,17 +307,6 @@ export function ShortcutForm({
           }
         />
       </div>
-      {!form.id && (
-        <div className="flex items-center justify-between text-ui text-muted-foreground">
-          {t('shortcuts.keep')}
-          <Switch
-            aria-label={t('shortcuts.keep')}
-            checked={hand}
-            disabled={saving}
-            onCheckedChange={(value) => change({ ...form, hand: value })}
-          />
-        </div>
-      )}
       {blocked && !recording && (
         <p className="text-small text-muted-foreground">{t('shortcuts.oldControl')}</p>
       )}
@@ -320,7 +325,11 @@ export function ShortcutForm({
         <Button variant="outline" size="md" onClick={cancel}>
           {common('actions.cancel')}
         </Button>
-        <Button size="md" disabled={disabled || recording || !isShortcutCode(code)} onClick={save}>
+        <Button
+          size="md"
+          disabled={disabled || recording || !isShortcutKey(key, os)}
+          onClick={save}
+        >
           {t('shortcuts.saveButton')}
         </Button>
       </div>
