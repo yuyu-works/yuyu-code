@@ -176,6 +176,7 @@ export const SessionRowTime = memo(function SessionRowTime({ updatedAt }: { upda
 })
 
 export const SessionRow = memo(function SessionRow({
+  observe,
   node,
   tabStopDisabled = false,
   showHost = false,
@@ -192,6 +193,7 @@ export const SessionRow = memo(function SessionRow({
   pastLimit = false,
   pickKey,
 }: {
+  observe?: (row: HTMLElement) => (() => void) | undefined
   node: SessionNode
   /** Prevents this duplicate row (e.g. Needs you) from claiming the list's single Tab stop. */
   tabStopDisabled?: boolean
@@ -1339,6 +1341,10 @@ export const SessionRow = memo(function SessionRow({
     !marked &&
     isPresent &&
     !returning
+
+  useLayoutEffect(() => {
+    if (deferPaint && row.current) return observe?.(row.current)
+  }, [deferPaint, observe])
 
   return (
     <motion.li

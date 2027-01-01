@@ -246,7 +246,7 @@ import { RenameScope } from './rename-scope'
 import { collapsedFolderStatus, folderStatusText } from './folder-status'
 import { MIN_HIDDEN_ROWS, resolveGroupRows, ROWS_SHOWN } from './row-limit'
 import { RowEnd, SessionIndicator } from './session-indicator'
-import { SessionRow } from './session-row'
+import { ProjectSessionRow } from './project-session-row'
 import {
   readRememberedSidebarScrollTop,
   rememberSidebarScrollTop,
@@ -2315,6 +2315,7 @@ export const ProjectGroup = memo(function ProjectGroup({
   }
   const showingAllRows = open && allShown && collapsible
   const themed = useThemeComponent('sidebar.project')
+  const customRow = useThemeComponent('sidebar.session')
   const moreRef = useRef<HTMLElement>(null)
   const folderRowRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -2612,6 +2613,7 @@ export const ProjectGroup = memo(function ProjectGroup({
             <AnimatePresence initial={false}>
               {limited.rows.map((row, index) => (
                 <GroupRow
+                  defer={!isWeb && !customRow && limited.rows.length > 100 && index >= 32}
                   key={row.id}
                   row={row}
                   indent
@@ -2648,6 +2650,7 @@ export const ProjectGroup = memo(function ProjectGroup({
 
 /** A session's row or a task's, as a group lists it. */
 const GroupRow = memo(function GroupRow({
+  defer,
   row,
   indent,
   tabStopDisabled,
@@ -2655,6 +2658,7 @@ const GroupRow = memo(function GroupRow({
   sortGroupKey,
   pastLimit,
 }: {
+  defer: boolean
   row: SidebarRow
   indent?: boolean
   tabStopDisabled?: boolean
@@ -2664,7 +2668,8 @@ const GroupRow = memo(function GroupRow({
 }) {
   if (row.kind === 'session') {
     return (
-      <SessionRow
+      <ProjectSessionRow
+        defer={defer}
         node={row.node}
         indent={indent}
         tabStopDisabled={tabStopDisabled}
