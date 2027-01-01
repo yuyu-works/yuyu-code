@@ -93,6 +93,8 @@ internal class RemoteDesktopSessionController(
     val place: RemoteDesktopReturn = RemoteDesktopReturn(),
     private val qualityChoice: DesktopQualityChoice? = null,
     private val newTrace: (Boolean) -> RdDesktopTrace? = { null },
+    cursorPicturesFactory: (CoroutineScope, MutableStateFlow<RemoteDesktopSessionUiState>) -> RemoteDesktopCursorPictures =
+        { s, u -> RemoteDesktopCursorPictures(s, u) },
 ) {
     private val postToMain: (() -> Unit) -> Unit = mainExecutor ?: run {
         val handler = Handler(Looper.getMainLooper())
@@ -156,6 +158,7 @@ internal class RemoteDesktopSessionController(
     private var nextPingId: Int = 1
 
     private val receipts = RemoteDesktopVideoReceipts(_uiState)
+    private val cursorPictures = cursorPicturesFactory(scope, _uiState)
     private val legacyAckCoalescer = RemoteDesktopAckCoalescer()
     private val inputCoalescer = RemoteDesktopInputCoalescer()
     private val clipboard = phoneClipboard?.let { phone ->
@@ -958,6 +961,7 @@ internal class RemoteDesktopSessionController(
             fun enterViewer(id: String?) {
                 if (candidate != null && candidate != id) {
                     if (id != null) clipboard?.reset()
+                    cursorPictures.reset()
                     resetViewerWait()
                     _uiState.update { it.withoutViewer() }
                 }
@@ -1082,6 +1086,7 @@ internal class RemoteDesktopSessionController(
                     RemoteDesktopBinaryInbound.Asking -> {
                         sound?.attach(null)
                         clipboard?.reset()
+                        cursorPictures.reset()
                         releaseHeldInputs()
                         decoder.reset()
                         pausePrivacy()
@@ -1162,6 +1167,7 @@ internal class RemoteDesktopSessionController(
                         sharesClipboard = message.clipboard,
                     )
                 }
+                cursorPictures.ready(message.viewerId, message.capabilities)
                 clipboard?.attach(binarySession?.clipPath)
                 checkClipboard()
             }
@@ -1170,15 +1176,10 @@ internal class RemoteDesktopSessionController(
                 updateDisplays(message.displays, message.activeDisplayIndex)
             }
 
-            is RemoteDesktopHostToViewerControl.CursorImage -> Unit
+            is RemoteDesktopHostToViewerControl.CursorImage -> cursorPictures.add(message.image)
 
             is RemoteDesktopHostToViewerControl.CursorState -> {
-                _uiState.update { cur ->
-                    cur.copy(
-                        cursorShape = message.cursor.shape,
-                        cursorVisible = message.cursor.visible,
-                    )
-                }
+                cursorPictures.cursor(message.cursor)
                 onRemoteCursorUpdate(message.cursor)
             }
 
@@ -1901,6 +1902,7 @@ internal class RemoteDesktopSessionController(
         val session = binarySession ?: return null
         sound?.attach(null)
         clipboard?.reset()
+        cursorPictures.reset()
         session.close()
         claim.left(session.viewerToReplace)
         if (session.pendingMode == RemoteDesktopMode.VIEW) claim.granted(RemoteDesktopMode.VIEW, null, false)
@@ -1915,6 +1917,7 @@ internal class RemoteDesktopSessionController(
         releaseHeldInputs()
         pausePrivacy()
         val ended = releaseBinarySession()
+        cursorPictures.reset()
         trace?.finish(RdDesktopTrace.Result.CANCELLED)
         trace = null
         sessionJob?.cancel()

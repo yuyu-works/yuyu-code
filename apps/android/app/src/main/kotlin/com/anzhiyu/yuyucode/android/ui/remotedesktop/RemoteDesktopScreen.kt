@@ -499,7 +499,7 @@ fun RemoteDesktopScreen(
             controller = controller,
             hostName = hostUi.name,
             videoRect = videoRect,
-            viewport = { viewport },
+            viewport = remember(place) { { place.viewport.value } },
             showsPointer = drawsPointer(
                 hasPicture = session.hasCurrentPicture && session.phase is RemoteDesktopSessionUiState.Phase.Live,
                 mode = touchMode,
@@ -508,6 +508,7 @@ fun RemoteDesktopScreen(
                 mouseOver = mouse.overPicture,
                 hostShowsPointer = session.cursorVisible,
                 pointerInPicture = session.cursorIncluded,
+                cursorImages = session.supportsCursorImages,
             ),
         )
 
@@ -858,9 +859,12 @@ internal fun RemoteDesktopPicture(
     showsPointer: Boolean,
 ) {
     val density = LocalDensity.current
-    val shown = viewport()
-    val translateX = (0.5f - shown.panX) * videoRect.width * shown.zoom
-    val translateY = (0.5f - shown.panY) * videoRect.height * shown.zoom
+    val camera by remember(viewport) {
+        derivedStateOf { viewport().let { Triple(it.zoom, it.panX, it.panY) } }
+    }
+    val (zoom, panX, panY) = camera
+    val translateX = (0.5f - panX) * videoRect.width * zoom
+    val translateY = (0.5f - panY) * videoRect.height * zoom
     Box(
         modifier = Modifier
             .absoluteOffset { IntOffset(videoRect.left.roundToInt(), videoRect.top.roundToInt()) }
@@ -895,8 +899,8 @@ internal fun RemoteDesktopPicture(
                     }
                 },
                 update = { view ->
-                    view.scaleX = shown.zoom
-                    view.scaleY = shown.zoom
+                    view.scaleX = zoom
+                    view.scaleY = zoom
                     view.translationX = translateX
                     view.translationY = translateY
                 },
@@ -913,8 +917,8 @@ internal fun RemoteDesktopPicture(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = shown.zoom
-                        scaleY = shown.zoom
+                        scaleX = zoom
+                        scaleY = zoom
                         translationX = translateX
                         translationY = translateY
                     },
@@ -922,7 +926,12 @@ internal fun RemoteDesktopPicture(
         }
     }
     if (showsPointer) {
-        RemoteDesktopCursorOverlay(viewport = shown, videoRect = videoRect, shape = session.cursorShape)
+        RemoteDesktopCursorOverlay(
+            viewport = viewport,
+            videoRect = videoRect,
+            shape = session.cursorShape,
+            picture = session.cursorPicture,
+        )
     }
 }
 

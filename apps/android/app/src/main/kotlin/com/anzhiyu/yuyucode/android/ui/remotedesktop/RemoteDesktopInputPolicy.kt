@@ -64,8 +64,10 @@ internal fun drawsPointer(
     hostShowsPointer: Boolean,
     pointerInPicture: Boolean,
     mouseOver: Boolean = false,
+    cursorImages: Boolean = false,
 ): Boolean = when {
     !hasPicture -> false
+    cursorImages && (!hostShowsPointer || pointerInPicture) -> false
     // Never draw a second pointer when the frame already contains a visible one.
     pointerInPicture && hostShowsPointer -> false
     canControl && mouseOver -> true

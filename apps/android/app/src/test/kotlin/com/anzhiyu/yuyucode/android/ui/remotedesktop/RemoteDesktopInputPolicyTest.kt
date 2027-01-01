@@ -80,6 +80,74 @@ class RemoteDesktopInputPolicyTest {
     }
 
     @Test
+    fun `cursor image capable hosts hide the overlay when host hides cursor or embeds it in video`() {
+        for (mode in RemoteDesktopTouchMode.entries) {
+            for (control in listOf(true, false)) {
+                for (mouseOver in listOf(false, true)) {
+                    assertFalse(
+                        drawsPointer(
+                            hasPicture = true,
+                            mode = mode,
+                            canControl = control,
+                            mouseKeysShown = true,
+                            hostShowsPointer = false,
+                            pointerInPicture = false,
+                            mouseOver = mouseOver,
+                            cursorImages = true,
+                        ),
+                    )
+                    assertFalse(
+                        drawsPointer(
+                            hasPicture = true,
+                            mode = mode,
+                            canControl = control,
+                            mouseKeysShown = true,
+                            hostShowsPointer = true,
+                            pointerInPicture = true,
+                            mouseOver = mouseOver,
+                            cursorImages = true,
+                        ),
+                    )
+                    assertFalse(
+                        drawsPointer(
+                            hasPicture = false,
+                            mode = mode,
+                            canControl = control,
+                            mouseKeysShown = true,
+                            hostShowsPointer = true,
+                            pointerInPicture = false,
+                            mouseOver = mouseOver,
+                            cursorImages = true,
+                        ),
+                    )
+                }
+            }
+        }
+        assertTrue(
+            drawsPointer(
+                hasPicture = true,
+                mode = TRACKPAD,
+                canControl = true,
+                mouseKeysShown = false,
+                hostShowsPointer = true,
+                pointerInPicture = false,
+                cursorImages = true,
+            ),
+        )
+        assertTrue(
+            drawsPointer(
+                hasPicture = true,
+                mode = DIRECT,
+                canControl = false,
+                mouseKeysShown = false,
+                hostShowsPointer = true,
+                pointerInPicture = false,
+                cursorImages = true,
+            ),
+        )
+    }
+
+    @Test
     fun `what a key holds moves by as much as the finger`() {
         val picture = VideoCanvasRect(left = 0f, top = 100f, width = 400f, height = 200f)
         val start = TrackpadViewportState(cursorX = 0.5f, cursorY = 0.5f)
