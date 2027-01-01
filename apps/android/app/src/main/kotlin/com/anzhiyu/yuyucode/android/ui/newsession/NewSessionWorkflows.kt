@@ -1,6 +1,10 @@
 package com.anzhiyu.yuyucode.android.ui.newsession
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
+import com.anzhiyu.yuyucode.kit.client.workflows
 import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 
 /** What [hostId] answered when asked for its workflows; [entries] is null when it could not be read. */
@@ -42,5 +46,34 @@ internal suspend fun loadNewSessionWorkflows(
                 ),
             )
         }
+    }
+}
+
+@Composable
+internal fun SyncNewSessionWorkflowsEffect(
+    composeKind: ComposeKind,
+    selectedHost: HostModel?,
+    isOnline: Boolean,
+    onlineEpoch: Long?,
+    reloadToken: Int,
+    currentComposeKind: () -> ComposeKind,
+    currentSelectedHostId: () -> String?,
+    currentWorkflows: () -> NewSessionWorkflows?,
+    currentSelectedWorkflowId: () -> String?,
+    onWorkflows: (NewSessionWorkflows) -> Unit,
+    onSelectedWorkflowId: (String?) -> Unit,
+) {
+    LaunchedEffect(composeKind, selectedHost?.id, isOnline, onlineEpoch, reloadToken) {
+        val h = selectedHost ?: return@LaunchedEffect
+        if (composeKind != ComposeKind.Workflow || !isOnline) return@LaunchedEffect
+        loadNewSessionWorkflows(
+            hostId = h.id,
+            isCurrent = { currentComposeKind() == ComposeKind.Workflow && currentSelectedHostId() == h.id },
+            currentWorkflows = currentWorkflows,
+            currentSelectedWorkflowId = currentSelectedWorkflowId,
+            fetch = { h.client.workflows() },
+            onWorkflows = onWorkflows,
+            onSelectedWorkflowId = onSelectedWorkflowId,
+        )
     }
 }

@@ -1136,25 +1136,19 @@ private fun NewSessionEditor(
     }
 
     var workflowReloadToken by remember { mutableIntStateOf(0) }
-    LaunchedEffect(
-        form.composeKind,
-        selectedHost?.id,
-        isOnline,
-        selectedHostState?.onlineEpoch,
-        workflowReloadToken,
-    ) {
-        val h = selectedHost ?: return@LaunchedEffect
-        if (form.composeKind != ComposeKind.Workflow || !isOnline) return@LaunchedEffect
-        loadNewSessionWorkflows(
-            hostId = h.id,
-            isCurrent = { form.composeKind == ComposeKind.Workflow && form.selectedHostId == h.id },
-            currentWorkflows = { form.workflows },
-            currentSelectedWorkflowId = { form.selectedWorkflowId },
-            fetch = { h.client.workflows() },
-            onWorkflows = { form.workflows = it },
-            onSelectedWorkflowId = { form.selectedWorkflowId = it },
-        )
-    }
+    SyncNewSessionWorkflowsEffect(
+        composeKind = form.composeKind,
+        selectedHost = selectedHost,
+        isOnline = isOnline,
+        onlineEpoch = selectedHostState?.onlineEpoch,
+        reloadToken = workflowReloadToken,
+        currentComposeKind = { form.composeKind },
+        currentSelectedHostId = { form.selectedHostId },
+        currentWorkflows = { form.workflows },
+        currentSelectedWorkflowId = { form.selectedWorkflowId },
+        onWorkflows = { form.workflows = it },
+        onSelectedWorkflowId = { form.selectedWorkflowId = it },
+    )
 
     LaunchedEffect(selectedHost?.id, isOnline, ui.starDismissed) {
         val h = selectedHost ?: return@LaunchedEffect
@@ -1336,6 +1330,7 @@ private fun NewSessionEditor(
                     hostStates = hostStates,
                     selectedHost = selectedHost,
                     selectedHostState = selectedHostState,
+                    isOnline = isOnline,
                     usableAgents = pickerAgents.usable,
                     allVisibleAgentsCount = pickerAgents.all.size,
                     noAgent = noAgent,
@@ -1918,6 +1913,7 @@ private fun NewSessionBodyList(
     hostStates: Map<String, HostUiState>,
     selectedHost: HostModel?,
     selectedHostState: HostUiState?,
+    isOnline: Boolean,
     usableAgents: List<AgentStatus>,
     allVisibleAgentsCount: Int,
     noAgent: Boolean,
@@ -2083,6 +2079,7 @@ private fun NewSessionBodyList(
                         WorkflowTaskConfigSection(
                             host = selectedHost,
                             hostUi = selectedHostState,
+                            isOnline = isOnline,
                             workflows = form.workflows.forHost(selectedHost.id),
                             selectedWorkflowId = form.selectedWorkflowId,
                             onSelectWorkflow = { form.selectedWorkflowId = it },
@@ -3123,9 +3120,10 @@ internal fun newSessionStepPin(agentId: String, workflowPin: StepPick?): StepPic
         ?: StepPick(agentId = agentId)
 
 @Composable
-private fun WorkflowTaskConfigSection(
+internal fun WorkflowTaskConfigSection(
     host: HostModel?,
     hostUi: HostUiState?,
+    isOnline: Boolean,
     workflows: NewSessionWorkflows?,
     selectedWorkflowId: String?,
     onSelectWorkflow: (String) -> Unit,
@@ -3154,7 +3152,16 @@ private fun WorkflowTaskConfigSection(
             modifier = Modifier.padding(horizontal = 2.dp),
         )
 
-        if (workflows == null) {
+        if (workflows == null && !isOnline) {
+            val hostName = hostUi?.name?.takeIf { it.isNotBlank() }
+                ?: host?.state?.value?.name?.takeIf { it.isNotBlank() }
+            Text(
+                text = if (hostName != null) YuyuStrings.tf("%@ is offline", hostName) else YuyuStrings.t("Offline"),
+                style = YuyuType.facts,
+                color = colors.ink3,
+                modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
+            )
+        } else if (workflows == null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3183,6 +3190,7 @@ private fun WorkflowTaskConfigSection(
                 YuyuButton(
                     text = YuyuStrings.t("Try again"),
                     style = YuyuButtonStyle.Subtle,
+                    enabled = isOnline,
                     onClick = onRetryWorkflows,
                     modifier = Modifier.fillMaxWidth(),
                 )
