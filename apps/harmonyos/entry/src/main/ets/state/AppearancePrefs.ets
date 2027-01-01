@@ -38,8 +38,6 @@ export const APPEARANCE_KEY_TERMINAL_LEFT: string = 'terminal.leftAt';
 export const APPEARANCE_KEY_FILES_HIDDEN: string = 'files.showHidden';
 export const APPEARANCE_KEY_FILES_IGNORED: string = 'files.showIgnored';
 export const APPEARANCE_KEY_DESKTOP_LATENCY: string = 'desktopLatency';
-export const APPEARANCE_KEY_DESKTOP_SHORTCUTS: string = 'desktopShortcuts';
-export const APPEARANCE_KEY_DESKTOP_SHORTCUTS_WIDE: string = 'desktopShortcutsWide';
 export const APPEARANCE_KEY_DESKTOP_POINTER: string = 'desktopPointer';
 // Only for pointer mode, since direct touch has a key of its own.
 export const APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS: string = 'desktopMouseButtons';

@@ -66,6 +66,8 @@ export class DesktopViewState {
   cursorIncluded = false;
   /** The computer takes which click in a row one is, so that none has to wait for the next. */
   countsClicks = false;
+  /** The computer keeps Ctrl literal on key events marked literal. */
+  literalKeys = false;
 }
 
 export interface DesktopPaste {

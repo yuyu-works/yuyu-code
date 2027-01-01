@@ -1,8 +1,12 @@
+import { shortcutCanSend } from '@yuyu/kit';
 import type { RemoteDesktopShortcut, ShortcutOS } from '@yuyu/kit';
 import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
-import { shortcutWidths } from '../state/RemoteDesktopLayout';
-import { desktopShortcutA11y, desktopShortcutName, desktopShortcutStrings } from '../yuyu/DesktopShortcutStrings';
-import { YuyuIcon } from './YuyuIcon';
+import { DESKTOP_HAND_HEIGHT, DESKTOP_HAND_SIDE_WIDTH, shortcutWidths } from '../state/RemoteDesktopLayout';
+import { desktopShortcutA11y, desktopShortcutName } from '../yuyu/DesktopShortcutStrings';
+
+const CAP_BG: string = '#1FFFFFFF';
+const CAP_BORDER: string = '#24FFFFFF';
+const CAP_PRESSED: string = '#4D8DFF';
 
 @Component
 export struct DesktopShortcutStrip {
@@ -11,58 +15,103 @@ export struct DesktopShortcutStrip {
   @Prop items: RemoteDesktopShortcut[];
   @Prop vertical: boolean;
   @Prop room: number;
+  @Prop supportsLiteral: boolean = false;
   @StorageProp(SYSTEM_FONT_SCALE_KEY) textScale: number = 1;
   onPress: (item: RemoteDesktopShortcut) => void = () => {};
-  onEdit: () => void = () => {};
-  private held: boolean = false;
+  @State private pressedId: string = '';
+  private cancelled: boolean = false;
+  private cancelledAt: number = 0;
+
+  aboutToDisappear(): void {
+    this.pressedId = '';
+    this.cancelled = false;
+  }
 
   private widths(): number[] {
     return shortcutWidths(this.items.map((item: RemoteDesktopShortcut): string =>
-      desktopShortcutName(this.language, this.os, item)), this.room, this.textScale);
+      desktopShortcutName(this.language, this.os, item)), Math.max(60, this.room - 8), this.textScale);
   }
 
   private caption(item: RemoteDesktopShortcut): string {
     const name = desktopShortcutName(this.language, this.os, item);
     if (this.vertical && /^[\u3400-\u9fff]{3,4}$/.test(name)) return name.slice(0, 2) + '\n' + name.slice(2);
+    if (this.vertical && /^[\u3400-\u9fff]{5,8}$/.test(name)) {
+      const split = Math.ceil(name.length / 2);
+      return name.slice(0, split) + '\n' + name.slice(split);
+    }
     return name;
   }
 
+  private handleTouch(item: RemoteDesktopShortcut, event: TouchEvent, width: number): void {
+    if (event.type === TouchType.Down) {
+      this.pressedId = item.id;
+      this.cancelled = false;
+    } else if (event.type === TouchType.Move) {
+      const finger = event.changedTouches[0];
+      const boxW = Number(event.target?.area?.width) || width;
+      const boxH = Number(event.target?.area?.height) || DESKTOP_HAND_HEIGHT;
+      if (finger && (finger.x < 0 || finger.y < 0 || finger.x > boxW || finger.y > boxH)) {
+        if (this.pressedId === item.id) this.pressedId = '';
+        this.cancelled = true;
+        this.cancelledAt = Date.now();
+      }
+    } else if (event.type === TouchType.Cancel) {
+      if (this.pressedId === item.id) this.pressedId = '';
+      this.cancelled = true;
+      this.cancelledAt = Date.now();
+    } else if (event.type === TouchType.Up) {
+      if (this.pressedId === item.id) this.pressedId = '';
+      if (this.cancelled) this.cancelledAt = Date.now();
+    }
+  }
+
+  private canSend(item: RemoteDesktopShortcut): boolean {
+    return shortcutCanSend(item, this.os, this.supportsLiteral);
+  }
+
   @Builder
-  private Key(item: RemoteDesktopShortcut, size: number) {
+  private Key(item: RemoteDesktopShortcut, width: number) {
     Stack() {
-      if (this.vertical && this.caption(item).includes('\n')) {
-        Text(this.caption(item)).fontSize(14.5).maxFontScale(1.35).lineHeight(21)
-          .fontColor(Color.White).fontWeight(FontWeight.Medium).textAlign(TextAlign.Center);
+      if (this.vertical) {
+        Text(this.caption(item)).fontSize(12.5).maxFontScale(1.35).lineHeight(15)
+          .fontColor(Color.White).fontWeight(FontWeight.Medium).textAlign(TextAlign.Center)
+          .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis });
       } else {
-        Text(this.caption(item)).fontSize(14.5).maxFontScale(1.5).fontColor(Color.White)
+        Text(this.caption(item)).fontSize(14).maxFontScale(1.5).fontColor(Color.White)
           .fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.MARQUEE });
       }
     }
-    .width(size).height(this.vertical ? 48 : 44).padding({ left: 4, right: 4 }).borderRadius(11)
-    .stateStyles({ normal: { .backgroundColor('#21FFFFFF') }, pressed: { .backgroundColor('#4D8DFF') } })
+    .width(width)
+    .constraintSize({ minHeight: DESKTOP_HAND_HEIGHT, minWidth: 44 })
+    .height(this.vertical ? 'auto' : DESKTOP_HAND_HEIGHT)
+    .padding(this.vertical ? { left: 3, right: 3, top: 4, bottom: 4 } : { left: 13, right: 13 })
+    .borderRadius(10)
+    .border({ width: 0.75, color: CAP_BORDER })
+    .backgroundColor(this.pressedId === item.id ? CAP_PRESSED : CAP_BG)
+    .enabled(this.canSend(item))
+    .opacity(this.canSend(item) ? 1 : 0.4)
+    .stateStyles({ normal: { .backgroundColor(CAP_BG) }, pressed: { .backgroundColor(CAP_PRESSED) } })
     .accessibilityGroup(true).accessibilityText(desktopShortcutA11y(this.language, this.os, item))
-    .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) this.held = false; })
-    .onClick((): void => { if (!this.held) this.onPress(item); })
-    .gesture(LongPressGesture({ duration: 400, repeat: false }).onAction((): void => {
-      this.held = true;
-      this.onEdit();
-    }));
+    .onTouch((event: TouchEvent): void => {
+      if (this.canSend(item)) this.handleTouch(item, event, width);
+    })
+    .onClick((): void => {
+      if (!this.canSend(item)) return;
+      if (this.cancelled) {
+        const recent = Date.now() - this.cancelledAt < 500;
+        this.cancelled = false;
+        if (recent) return;
+      }
+      this.onPress(item);
+    });
   }
 
   @Builder
   private Keys() {
     ForEach(this.items, (item: RemoteDesktopShortcut, index: number) => {
-      this.Key(item, this.vertical ? 58 : this.widths()[index]);
+      this.Key(item, this.vertical ? DESKTOP_HAND_SIDE_WIDTH : this.widths()[index]);
     }, (item: RemoteDesktopShortcut, index: number): string =>
-      this.language + this.os + this.vertical + this.widths()[index] + JSON.stringify(item));
-    Stack() {
-      YuyuIcon({ icon: 'plus', iconSize: 22, tint: '#CFFFFFFF' });
-    }
-    .width(this.vertical ? 58 : 48).height(this.vertical ? 48 : 44).borderRadius(11)
-    .border({ width: 1, color: '#61FFFFFF', style: BorderStyle.Dashed })
-    .stateStyles({ normal: { .backgroundColor(Color.Transparent) }, pressed: { .backgroundColor('#4D8DFF') } })
-    .accessibilityGroup(true).accessibilityText(desktopShortcutStrings(this.language).edit)
-    .onClick((): void => this.onEdit());
+      this.language + this.os + this.supportsLiteral + this.vertical + (this.vertical ? DESKTOP_HAND_SIDE_WIDTH : this.widths()[index]) + JSON.stringify(item));
   }
 
   build() {
@@ -70,7 +119,7 @@ export struct DesktopShortcutStrip {
       if (this.vertical) {
         Column({ space: 6 }) { this.Keys(); }
       } else {
-        Row({ space: 6 }) { this.Keys(); }
+        Row({ space: 6 }) { this.Keys(); }.padding({ left: 8, right: 8 })
       }
     }.width('100%').height('100%').scrollable(this.vertical ? ScrollDirection.Vertical : ScrollDirection.Horizontal)
     .align(this.vertical ? Alignment.Top : Alignment.Start).scrollBar(BarState.Off).clip(true);

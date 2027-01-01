@@ -10,6 +10,8 @@ export interface ShortcutKey {
 
 export interface RemoteDesktopShortcut {
   id: string;
+  hand?: true;
+  off?: true;
   name?: string;
   key?: ShortcutKey;
 }
@@ -20,37 +22,59 @@ export interface RemoteDesktopShortcuts {
 }
 
 interface Binding {
-  mac: ShortcutKey;
-  windows: ShortcutKey;
+  mac?: ShortcutKey;
+  windows?: ShortcutKey;
 }
 
-function key(code: string, first: RemoteDesktopModifier, second?: RemoteDesktopModifier): ShortcutKey {
-  return { code, modifiers: second ? [first, second] : [first] };
+function key(code: string, first?: RemoteDesktopModifier, second?: RemoteDesktopModifier): ShortcutKey {
+  if (first !== undefined && second !== undefined) return { code, modifiers: [first, second] };
+  if (first !== undefined) return { code, modifiers: [first] };
+  return { code, modifiers: [] };
 }
 
 function primary(code: string): Binding {
   return { mac: key(code, 'meta'), windows: key(code, 'ctrl') };
 }
 
-// Presets store only an ID. Resolve their keys for the controlled computer.
+// Presets store only an ID plus hand/off delta flags. Their order is the factory order in Others.
 const PRESETS = new Map<string, Binding>([
   ['copy', primary('KeyC')],
   ['paste', primary('KeyV')],
   ['undo', primary('KeyZ')],
   ['switchApp', { mac: key('Tab', 'meta'), windows: key('Tab', 'alt') }],
+  ['search', { mac: key('Space', 'meta') }],
+  ['startMenu', { windows: key('MetaLeft') }],
+  ['allWindows', { mac: key('ArrowUp', 'ctrl') }],
+  ['taskView', { windows: key('Tab', 'meta') }],
+  ['showDesktop', { mac: key('F11'), windows: key('KeyD', 'meta') }],
   ['screenshot', { mac: key('Digit4', 'shift', 'meta'), windows: key('KeyS', 'meta', 'shift') }],
+  ['forceQuit', { mac: key('Escape', 'alt', 'meta') }],
+  ['taskManager', { windows: key('Escape', 'ctrl', 'shift') }],
+  ['lockScreen', { mac: key('KeyQ', 'ctrl', 'meta') }],
   ['selectAll', primary('KeyA')],
   ['save', primary('KeyS')],
-  ['closeWindow', { mac: key('KeyW', 'meta'), windows: key('F4', 'alt') }],
-  ['newTab', primary('KeyT')],
-  ['search', { mac: key('Space', 'meta'), windows: key('KeyS', 'meta') }],
-  ['inputSource', { mac: key('Space', 'ctrl'), windows: key('Space', 'meta') }],
-  ['forceQuit', { mac: key('Escape', 'alt', 'meta'), windows: key('Escape', 'ctrl', 'shift') }],
 ]);
 
 export const SHORTCUT_IDS: string[] = Array.from(PRESETS.keys());
-export const MAX_SHORTCUTS = 24;
-export const MAX_SHORTCUT_NAME = 16;
+export const MAX_SHORTCUTS = 50;
+export const MAX_SHORTCUT_NAME = 24;
+
+export function presetIdsFor(os: ShortcutOS): string[] {
+  const out: string[] = [];
+  for (const id of SHORTCUT_IDS) {
+    const binding = PRESETS.get(id);
+    if (binding && (os === 'mac' ? binding.mac !== undefined : binding.windows !== undefined)) {
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+export function isPresetFor(id: string, os: ShortcutOS): boolean {
+  const binding = PRESETS.get(id);
+  if (!binding) return false;
+  return os === 'mac' ? binding.mac !== undefined : binding.windows !== undefined;
+}
 
 export function shortcutOS(platform: string): ShortcutOS {
   const lower = platform.trim().toLowerCase();
@@ -105,7 +129,12 @@ export function isShortcutCode(code: string): boolean {
   return typeof code === 'string' && (code === 'Space' || COMMON.has(code) || SPECIAL.has(code) || KEY_CODE.test(code));
 }
 
-function validKey(value: ShortcutKey): boolean {
+function isStandaloneWinKey(value: ShortcutKey): boolean {
+  return !!value && typeof value === 'object' && !Array.isArray(value) &&
+    value.code === 'MetaLeft' && Array.isArray(value.modifiers) && value.modifiers.length === 0;
+}
+
+export function isValidCustomKey(value: ShortcutKey): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !isShortcutCode(value.code)) return false;
   const held = value.modifiers;
   if (!Array.isArray(held) || held.length > MODIFIERS.size) return false;
@@ -115,32 +144,55 @@ function validKey(value: ShortcutKey): boolean {
   return true;
 }
 
-export function readShortcut(raw: RemoteDesktopShortcut): RemoteDesktopShortcut | undefined {
+export function cleanShortcutName(raw: string | undefined): { ok: boolean; name?: string } {
+  if (raw === undefined) return { ok: true };
+  if (typeof raw !== 'string') return { ok: false };
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(raw)) return { ok: false };
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true };
+  if (trimmed.length > MAX_SHORTCUT_NAME * 2 || Array.from(trimmed).length > MAX_SHORTCUT_NAME) {
+    return { ok: false };
+  }
+  return { ok: true, name: trimmed };
+}
+
+export function readShortcut(raw: RemoteDesktopShortcut, os?: ShortcutOS): RemoteDesktopShortcut | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || typeof raw.id !== 'string') return undefined;
   const id = raw.id;
+  const isOff = raw.off === true;
+  const isHand = raw.hand === true;
   if (PRESETS.has(id)) {
+    if (os !== undefined && !isPresetFor(id, os)) return undefined;
     if (raw.name !== undefined || raw.key !== undefined) return undefined;
-    return { id };
+    if (isOff) return { id, off: true };
+    if (isHand) return { id, hand: true };
+    return undefined;
   }
-  if (!/^u-[a-z0-9]{8}$/.test(id) || !raw.key || !validKey(raw.key)) return undefined;
-  if (raw.name !== undefined && typeof raw.name !== 'string') return undefined;
-  const name = raw.name?.trim();
-  if (name && (name.length > MAX_SHORTCUT_NAME * 2 || Array.from(name).length > MAX_SHORTCUT_NAME ||
-      /[\u0000-\u001f\u007f-\u009f]/.test(name))) return undefined;
-  const clean: RemoteDesktopShortcut = { id, key: { code: raw.key.code, modifiers: raw.key.modifiers.slice() } };
-  if (name) clean.name = name;
+  if (!/^u-[a-z0-9]{8}$/.test(id) || !raw.key || !isValidCustomKey(raw.key)) return undefined;
+  const checked = cleanShortcutName(raw.name);
+  if (!checked.ok) return undefined;
+  const clean: RemoteDesktopShortcut = {
+    id,
+    key: { code: raw.key.code, modifiers: raw.key.modifiers.slice() },
+  };
+  if (checked.name !== undefined) clean.name = checked.name;
+  if (isHand) clean.hand = true;
   return clean;
 }
 
-function readList(list: RemoteDesktopShortcut[]): RemoteDesktopShortcut[] {
+function readList(list: RemoteDesktopShortcut[], os: ShortcutOS): RemoteDesktopShortcut[] {
   const items: RemoteDesktopShortcut[] = [];
   const seen = new Set<string>();
+  let customCount = 0;
   for (const raw of list) {
-    const item = readShortcut(raw);
+    const item = readShortcut(raw, os);
     if (!item || seen.has(item.id)) continue;
+    if (item.key !== undefined) {
+      if (customCount >= MAX_SHORTCUTS) continue;
+      customCount++;
+    }
     seen.add(item.id);
     items.push(item);
-    if (items.length === MAX_SHORTCUTS) break;
   }
   return items;
 }
@@ -149,32 +201,36 @@ export function readRemoteDesktopShortcuts(raw: Object | null | undefined): Remo
   const clean: RemoteDesktopShortcuts = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return clean;
   const settings = raw as RemoteDesktopShortcuts;
-  if (Array.isArray(settings.mac)) clean.mac = readList(settings.mac);
-  if (Array.isArray(settings.windows)) clean.windows = readList(settings.windows);
+  if (Array.isArray(settings.mac)) clean.mac = readList(settings.mac, 'mac');
+  if (Array.isArray(settings.windows)) clean.windows = readList(settings.windows, 'windows');
   return clean;
 }
 
+// Nothing saved means an empty hand strip and factory presets in Others.
 export function shortcutsFor(settings: RemoteDesktopShortcuts | undefined, os: ShortcutOS): RemoteDesktopShortcut[] {
   const saved = os === 'mac' ? settings?.mac : settings?.windows;
-  // An empty list is an explicit choice.
-  return saved ?? SHORTCUT_IDS.slice(0, 5).map((id): RemoteDesktopShortcut => ({ id }));
-}
-
-export function shortcutLabelKey(id: string, os: ShortcutOS): string {
-  if (os === 'windows' && id === 'search') return 'searchWindows';
-  if (os === 'windows' && id === 'forceQuit') return 'taskManager';
-  return id;
+  if (!saved) return [];
+  return readList(saved, os);
 }
 
 export function shortcutKey(item: RemoteDesktopShortcut, os: ShortcutOS): ShortcutKey {
-  if (item.key) return item.key;
+  if (item.key) return { code: item.key.code, modifiers: item.key.modifiers.slice() };
   const preset = PRESETS.get(item.id);
-  if (!preset) throw new RangeError('Invalid desktop shortcut');
-  const binding = os === 'mac' ? preset.mac : preset.windows;
+  const binding = preset ? (os === 'mac' ? preset.mac : preset.windows) : undefined;
+  if (!binding) throw new RangeError('Invalid desktop shortcut');
   return { code: binding.code, modifiers: binding.modifiers.slice() };
 }
 
+export function needsLiteralControl(os: ShortcutOS, value: ShortcutKey): boolean {
+  return os === 'mac' && value.modifiers.includes('ctrl');
+}
+
+export function shortcutCanSend(item: RemoteDesktopShortcut, os: ShortcutOS, supportsLiteral: boolean): boolean {
+  return !needsLiteralControl(os, shortcutKey(item, os)) || supportsLiteral;
+}
+
 export function shortcutSymbol(value: ShortcutKey, os: ShortcutOS, space: string): string {
+  if (isStandaloneWinKey(value)) return os === 'mac' ? '⌘' : 'Win';
   const parts: string[] = [];
   for (const mod of value.modifiers) {
     const label = MODIFIERS.get(mod);
@@ -188,12 +244,23 @@ export function shortcutSymbol(value: ShortcutKey, os: ShortcutOS, space: string
 }
 
 // Each transition reports the modifiers held after the key goes down or up.
-export function shortcutEvents(value: ShortcutKey): RemoteDesktopKeyInputEvent[] {
-  if (!validKey(value)) return [];
+export function shortcutEvents(value: ShortcutKey, literal: boolean = false): RemoteDesktopKeyInputEvent[] {
+  if (isStandaloneWinKey(value)) {
+    const down: RemoteDesktopKeyInputEvent = { kind: 'key', code: 'MetaLeft', action: 'down', modifiers: ['meta'] };
+    const up: RemoteDesktopKeyInputEvent = { kind: 'key', code: 'MetaLeft', action: 'up', modifiers: [] };
+    if (literal) {
+      down.literal = true;
+      up.literal = true;
+    }
+    return [down, up];
+  }
+  if (!isValidCustomKey(value)) return [];
   const events: RemoteDesktopKeyInputEvent[] = [];
   const held: RemoteDesktopModifier[] = [];
   const emit = (code: string, action: 'down' | 'up'): void => {
-    events.push({ kind: 'key', code, action, modifiers: held.slice() });
+    const ev: RemoteDesktopKeyInputEvent = { kind: 'key', code, action, modifiers: held.slice() };
+    if (literal) ev.literal = true;
+    events.push(ev);
   };
   for (const mod of value.modifiers) {
     held.push(mod);

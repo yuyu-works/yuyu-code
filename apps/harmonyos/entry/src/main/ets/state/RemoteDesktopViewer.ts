@@ -1,7 +1,7 @@
 import {
   sameRdNode, ViewerTrace, RemoteDesktopClipboardShare, DataLaneForbidden, LaneRequestError, REMOTE_DESKTOP_REPLACES,
   DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopClient, RemoteDesktopDisabled, RemoteDesktopKeyTracker,
-  RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
+  RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_LITERAL_CAPABILITY, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
   decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll, RemoteDesktopDisplayTarget,
   REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY, parseRemoteDesktopCursorImage, parseRemoteDesktopCursorState, parseRemoteDesktopMuteStatus,
 } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -582,6 +582,8 @@ export class RemoteDesktopViewer {
         // Older computers leave the list out, and one whose plugin changed names what the new one takes.
         this.state.countsClicks = Array.isArray(e.capabilities) &&
           e.capabilities.includes(REMOTE_DESKTOP_CLICKS_CAPABILITY);
+        this.state.literalKeys = !this.legacy && Array.isArray(e.capabilities) &&
+          e.capabilities.includes(REMOTE_DESKTOP_LITERAL_CAPABILITY);
         this.supportsCursorImages = !this.legacy && Array.isArray(e.capabilities) &&
           e.capabilities.includes(REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY);
         this.output.cursorImagesReady?.(this.id, this.supportsCursorImages);
@@ -1291,6 +1293,8 @@ export class RemoteDesktopViewer {
 
   shortcut(events: RemoteDesktopKeyInputEvent[]): void {
     if (!this.canShortcut()) return;
+    if (events.some((event: RemoteDesktopKeyInputEvent): boolean => event.literal === true) &&
+      !this.state.literalKeys) return;
     if (this.pasting) {
       for (const event of events) this.images.note(event, true);
       this.pasting.shortcut(events);

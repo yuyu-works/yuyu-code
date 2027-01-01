@@ -1,91 +1,122 @@
-import { shortcutKey, shortcutLabelKey, shortcutSymbol } from '@yuyu/kit';
-import type { RemoteDesktopShortcut, ShortcutOS } from '@yuyu/kit';
+import { matchingPresetId, recognizedExtraName, shortcutKey, shortcutSymbol } from '@yuyu/kit';
+import type { RemoteDesktopShortcut, ShortcutKey, ShortcutOS } from '@yuyu/kit';
+import { desktopControlsStrings } from './RemoteDesktopStrings';
 
 export interface DesktopShortcutStrings {
   title: string;
+  done: string;
+  manage: string;
+  add: string;
+  addTitle: string;
+  cancel: string;
+  save: string;
+  remove: string;
+  atHand: string;
+  keepAtHand: string;
+  others: string;
+  hold: string;
+  thenPress: string;
+  lettersAndNumbers: string;
+  functionKeys: string;
+  otherKeys: string;
+  name: string;
+  limitReached: string;
+  duplicate: string;
   failed: string;
   notSaved: string;
-  edit: string;
-  done: string;
-  back: string;
-  remove: string;
+  pin: string;
+  unpin: string;
   reorder: string;
   moveUp: string;
   moveDown: string;
-  tapToAdd: string;
-  make: string;
-  add: string;
-  pressKey: string;
-  invalidKey: string;
-  name: string;
-  optional: string;
-  tryOnComputer: string;
   space: string;
   enter: string;
   deleteKey: string;
+  backspace: string;
   up: string;
   down: string;
   left: string;
   right: string;
   shortcut: string;
+  pickKey: string;
 }
 
 const EN_SHORTCUTS: DesktopShortcutStrings = {
   title: 'Shortcuts',
-  failed: 'Could not load shortcuts. Try again.',
-  notSaved: 'Could not save shortcuts. Try again.',
-  edit: 'Edit shortcuts',
   done: 'Done',
-  back: 'Back',
-  remove: 'Remove ',
+  manage: 'Manage',
+  add: 'Add',
+  addTitle: 'Add a shortcut',
+  cancel: 'Cancel',
+  save: 'Save',
+  remove: 'Delete',
+  atHand: 'At hand',
+  keepAtHand: 'Keep at hand',
+  others: 'Others',
+  hold: 'Hold',
+  thenPress: 'Then press',
+  lettersAndNumbers: 'Letters and numbers',
+  functionKeys: 'Function keys',
+  otherKeys: 'Other',
+  name: 'Name',
+  limitReached: '50 at most',
+  duplicate: 'You already have this one',
+  failed: 'Couldn’t load. Try again.',
+  notSaved: 'Couldn’t save. Try again.',
+  pin: 'Add to hand, ',
+  unpin: 'Move to others, ',
   reorder: 'Reorder ',
   moveUp: 'Move up',
   moveDown: 'Move down',
-  tapToAdd: 'Tap to add',
-  make: 'Create a shortcut',
-  add: 'Add',
-  pressKey: 'Press a key',
-  invalidKey: 'Unsupported key. Choose another key.',
-  name: 'Name',
-  optional: 'Optional',
-  tryOnComputer: 'Try on computer',
   space: 'Space',
   enter: 'Enter',
   deleteKey: 'Delete',
+  backspace: 'Backspace',
   up: 'Up arrow',
   down: 'Down arrow',
   left: 'Left arrow',
   right: 'Right arrow',
   shortcut: 'Shortcut, ',
+  pickKey: 'Choose keys below',
 };
 
 const ZH_SHORTCUTS: DesktopShortcutStrings = {
   title: '快捷键',
+  done: '完成',
+  manage: '管理',
+  add: '加一个',
+  addTitle: '加一个快捷键',
+  cancel: '取消',
+  save: '存好',
+  remove: '删掉',
+  atHand: '放在手边',
+  keepAtHand: '放在手边',
+  others: '其他',
+  hold: '按住',
+  thenPress: '再按',
+  lettersAndNumbers: '字母和数字',
+  functionKeys: '功能键',
+  otherKeys: '其他',
+  name: '名字',
+  limitReached: '最多 50 个',
+  duplicate: '已经有这一个了',
   failed: '读不到，再试一次',
   notSaved: '没存上，再试一次',
-  edit: '编辑快捷键',
-  done: '完成',
-  back: '返回',
-  remove: '去掉',
+  pin: '放到手边，',
+  unpin: '移到其他，',
   reorder: '调整顺序，',
   moveUp: '上移',
   moveDown: '下移',
-  tapToAdd: '点一下加上',
-  make: '自己拼一个',
-  add: '加上',
-  pressKey: '按一个键',
-  invalidKey: '不支持这个按键，请换一个。',
-  name: '名字',
-  optional: '选填',
-  tryOnComputer: '在电脑上试一下',
   space: '空格',
   enter: '回车',
   deleteKey: '删除',
+  backspace: '退格',
   up: '上方向键',
   down: '下方向键',
   left: '左方向键',
   right: '右方向键',
   shortcut: '快捷键，',
+  pickKey: '点下面选按键',
 };
 
 export function desktopShortcutStrings(language: string): DesktopShortcutStrings {
@@ -96,26 +127,38 @@ export function desktopShortcutSymbol(language: string, os: ShortcutOS, item: Re
   return shortcutSymbol(shortcutKey(item, os), os, desktopShortcutStrings(language).space);
 }
 
-export function desktopShortcutName(language: string, os: ShortcutOS, item: RemoteDesktopShortcut): string {
-  if (item.key) return item.name || desktopShortcutSymbol(language, os, item);
+export function desktopShortcutPresetName(language: string, id: string): string {
   const zh = language.toLowerCase().startsWith('zh');
-  switch (shortcutLabelKey(item.id, os)) {
+  const controls = desktopControlsStrings(language);
+  switch (id) {
     case 'copy': return zh ? '复制' : 'Copy';
     case 'paste': return zh ? '粘贴' : 'Paste';
     case 'undo': return zh ? '撤销' : 'Undo';
     case 'switchApp': return zh ? '切换应用' : 'Switch app';
-    case 'screenshot': return zh ? '截图' : 'Screenshot';
+    case 'search': return zh ? '聚焦搜索' : 'Spotlight';
+    case 'startMenu': return zh ? '开始菜单' : 'Start menu';
+    case 'allWindows': return controls.windows.replace(/\u2060/g, '');
+    case 'taskView': return zh ? '任务视图' : 'Task view';
+    case 'showDesktop': return controls.desktop;
+    case 'screenshot': return zh ? '截取选定区域' : 'Capture a selection';
+    case 'forceQuit': return zh ? '强制退出应用' : 'Force quit';
+    case 'taskManager': return zh ? '任务管理器' : 'Task Manager';
+    case 'lockScreen': return zh ? '锁定屏幕' : 'Lock screen';
     case 'selectAll': return zh ? '全选' : 'Select all';
     case 'save': return zh ? '保存' : 'Save';
-    case 'closeWindow': return zh ? '关窗口' : 'Close window';
-    case 'newTab': return zh ? '新标签页' : 'New tab';
-    case 'search': return zh ? '聚焦搜索' : 'Search';
-    case 'searchWindows': return zh ? '搜索' : 'Search';
-    case 'inputSource': return zh ? '切输入法' : 'Input source';
-    case 'forceQuit': return zh ? '强制退出' : 'Force quit';
-    case 'taskManager': return zh ? '任务管理器' : 'Task Manager';
     default: return '';
   }
+}
+
+export function desktopShortcutName(language: string, os: ShortcutOS, item: RemoteDesktopShortcut): string {
+  if (item.key) return item.name || desktopShortcutSymbol(language, os, item);
+  return desktopShortcutPresetName(language, item.id);
+}
+
+export function desktopShortcutRecognizedName(language: string, os: ShortcutOS, value: ShortcutKey): string | undefined {
+  const preset = matchingPresetId(value, os);
+  if (preset !== undefined) return desktopShortcutPresetName(language, preset);
+  return recognizedExtraName(value, os, language.toLowerCase().startsWith('zh'));
 }
 
 export function desktopShortcutA11y(language: string, os: ShortcutOS, item: RemoteDesktopShortcut): string {

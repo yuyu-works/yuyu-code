@@ -1,0 +1,477 @@
+import { LengthMetrics } from '@kit.ArkUI';
+import {
+  MAX_SHORTCUT_NAME, canonicalModifiers, cleanShortcutName, harmonyKeyCodeToW3C,
+  hasDuplicateShortcutKey, isPresetFor, isShortcutCode, isValidCustomKey, newShortcutId,
+  sameShortcutKey, shortcutKey,
+} from '@yuyu/kit';
+import type { RemoteDesktopModifier, RemoteDesktopShortcut, ShortcutDraft, ShortcutOS } from '@yuyu/kit';
+import type { ThemePalette } from '../theme/Palette';
+import {
+  desktopShortcutRecognizedName, desktopShortcutStrings,
+} from '../yuyu/DesktopShortcutStrings';
+import type { DesktopShortcutStrings } from '../yuyu/DesktopShortcutStrings';
+import { YuyuIcon } from './YuyuIcon';
+
+interface ModifierOption {
+  value: RemoteDesktopModifier;
+  caption: string;
+}
+
+const MAC_MODS: ModifierOption[] = [
+  { value: 'meta', caption: 'Command' },
+  { value: 'alt', caption: 'Option' },
+  { value: 'ctrl', caption: 'Control' },
+  { value: 'shift', caption: 'Shift' },
+];
+
+const WIN_MODS: ModifierOption[] = [
+  { value: 'meta', caption: 'Win' },
+  { value: 'alt', caption: 'Alt' },
+  { value: 'ctrl', caption: 'Ctrl' },
+  { value: 'shift', caption: 'Shift' },
+];
+
+const ROW_DIGITS: string[] = [
+  'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0',
+];
+const ROW_TOP: string[] = [
+  'KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY', 'KeyU', 'KeyI', 'KeyO', 'KeyP',
+];
+const ROW_MID: string[] = [
+  'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'KeyH', 'KeyJ', 'KeyK', 'KeyL',
+];
+const ROW_BOT: string[] = [
+  'KeyZ', 'KeyX', 'KeyC', 'KeyV', 'KeyB', 'KeyN', 'KeyM',
+];
+
+const FN_ROWS: string[][] = [
+  ['F1', 'F2', 'F3', 'F4', 'F5', 'F6'],
+  ['F7', 'F8', 'F9', 'F10', 'F11', 'F12'],
+  ['F13', 'F14', 'F15', 'F16', 'F17', 'F18'],
+  ['F19', 'F20', 'F21', 'F22', 'F23', 'F24'],
+];
+
+const OTHER_KEYS: string[] = [
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+  'Space', 'Tab', 'Escape', 'Enter', 'Backspace', 'Delete',
+  'Home', 'End', 'PageUp', 'PageDown',
+  'Backquote', 'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash',
+  'Semicolon', 'Quote', 'Comma', 'Period', 'Slash',
+];
+
+const PUNCTUATION_FACE = new Map<string, string>([
+  ['Backquote', '\u0060'], ['Minus', '-'], ['Equal', '='], ['BracketLeft', '['],
+  ['BracketRight', ']'], ['Backslash', '\\'], ['Semicolon', ';'], ['Quote', "'"],
+  ['Comma', ','], ['Period', '.'], ['Slash', '/'],
+]);
+
+function keyTabOf(code: string): number {
+  if (!code || /^(Key[A-Z]|Digit[0-9])$/.test(code)) return 0;
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return 1;
+  return 2;
+}
+
+function physicalModifier(event: KeyEvent, name: string): boolean {
+  try {
+    return event.getModifierKeyState !== undefined && event.getModifierKeyState([name]);
+  } catch {
+    return false;
+  }
+}
+
+@Component
+export struct DesktopShortcutEditor {
+  @Prop language: string;
+  @Prop os: ShortcutOS;
+  @Prop stored: RemoteDesktopShortcut[];
+  @Prop targetId: string = '';
+  @Prop initialCode: string = '';
+  @Prop initialModifiers: RemoteDesktopModifier[] = [];
+  @Prop initialName: string = '';
+  @Prop initialHand: boolean = true;
+  @Prop initialNameEdited: boolean = false;
+  @Prop bottom: number;
+  @Prop palette: ThemePalette;
+  @Prop busy: boolean = false;
+  onCancel: () => void = () => {};
+  onSave: (draft: ShortcutDraft) => void = () => {};
+  onDelete: () => void = () => {};
+
+  @State private code: string = '';
+  @State private modifiers: RemoteDesktopModifier[] = [];
+  @State private label: string = '';
+  @State private atHand: boolean = true;
+  @State private tab: number = 0;
+  @State private nameEdited: boolean = false;
+  private draftId: string = '';
+  private nameFocused: boolean = false;
+  private settingLabel: boolean = false;
+
+  aboutToAppear(): void {
+    this.draftId = this.targetId && !isPresetFor(this.targetId, this.os) ? this.targetId : newShortcutId();
+    this.code = this.initialCode;
+    this.modifiers = canonicalModifiers(this.initialModifiers, this.os);
+    this.label = this.initialName;
+    this.atHand = this.initialHand;
+    this.nameEdited = this.initialNameEdited;
+    this.tab = keyTabOf(this.code);
+  }
+
+  private words(): DesktopShortcutStrings {
+    return desktopShortcutStrings(this.language);
+  }
+
+  private isEditing(): boolean {
+    return this.targetId.length > 0;
+  }
+
+  private modOptions(): ModifierOption[] {
+    return this.os === 'mac' ? MAC_MODS : WIN_MODS;
+  }
+
+  private modText(mod: RemoteDesktopModifier): string {
+    if (this.os === 'mac') {
+      if (mod === 'meta') return '⌘';
+      if (mod === 'alt') return '⌥';
+      if (mod === 'ctrl') return '⌃';
+      return '⇧';
+    }
+    if (mod === 'meta') return 'Win';
+    if (mod === 'alt') return 'Alt';
+    if (mod === 'ctrl') return 'Ctrl';
+    return 'Shift';
+  }
+
+  private keyFace(code: string, spoken: boolean = false): string {
+    switch (code) {
+      case 'MetaLeft': return this.os === 'mac' ? '⌘' : 'Win';
+      case 'Space': return this.words().space;
+      case 'Escape': return 'Esc';
+      case 'Tab': return 'Tab';
+      case 'Enter': return this.words().enter;
+      case 'Backspace': return this.words().backspace;
+      case 'Delete': return this.words().deleteKey;
+      case 'ArrowUp': return spoken ? this.words().up : '↑';
+      case 'ArrowDown': return spoken ? this.words().down : '↓';
+      case 'ArrowLeft': return spoken ? this.words().left : '←';
+      case 'ArrowRight': return spoken ? this.words().right : '→';
+      case 'PageUp': return spoken ? 'Page Up' : 'PgUp';
+      case 'PageDown': return spoken ? 'Page Down' : 'PgDn';
+      default: {
+        const punct = PUNCTUATION_FACE.get(code);
+        if (punct !== undefined) return punct;
+        return code.replace(/^(Key|Digit)/, '');
+      }
+    }
+  }
+
+  private setLabelQuietly(value: string): void {
+    this.settingLabel = true;
+    this.label = value;
+    this.settingLabel = false;
+  }
+
+  private syncAutoName(): void {
+    if (this.nameEdited) return;
+    if (!this.code) {
+      this.setLabelQuietly('');
+      return;
+    }
+    const recognized = desktopShortcutRecognizedName(
+      this.language, this.os, { code: this.code, modifiers: this.modifiers },
+    );
+    this.setLabelQuietly(recognized ?? '');
+  }
+
+  private toggleModifier(mod: RemoteDesktopModifier): void {
+    const next = this.modifiers.includes(mod)
+      ? this.modifiers.filter((item: RemoteDesktopModifier): boolean => item !== mod)
+      : this.modifiers.concat([mod]);
+    this.modifiers = canonicalModifiers(next, this.os);
+    this.syncAutoName();
+  }
+
+  private chooseKey(code: string): void {
+    this.code = this.code === code ? '' : code;
+    this.syncAutoName();
+  }
+
+  private unchangedPresetKey(): boolean {
+    if (!this.targetId || !isPresetFor(this.targetId, this.os) || !this.code) return false;
+    return sameShortcutKey(shortcutKey({ id: this.targetId }, this.os), { code: this.code, modifiers: this.modifiers });
+  }
+
+  private isDuplicate(): boolean {
+    if (!this.code) return false;
+    if (this.unchangedPresetKey()) return false;
+    const allowRestore = !this.isEditing() && !this.nameEdited && this.atHand;
+    return hasDuplicateShortcutKey(
+      this.stored, this.os, { code: this.code, modifiers: this.modifiers }, this.targetId || undefined, allowRestore,
+    );
+  }
+
+  private canSave(): boolean {
+    if (this.busy || !this.code) return false;
+    if (!cleanShortcutName(this.label).ok) return false;
+    if (this.isDuplicate()) return false;
+    if (this.unchangedPresetKey() && !this.nameEdited) return true;
+    return isValidCustomKey({ code: this.code, modifiers: this.modifiers });
+  }
+
+  private submit(): void {
+    if (!this.canSave()) return;
+    this.onSave({
+      id: this.draftId,
+      key: { code: this.code, modifiers: canonicalModifiers(this.modifiers, this.os) },
+      name: this.label,
+      hand: this.atHand,
+      nameEdited: this.nameEdited,
+    });
+  }
+
+  private handleHardwareKey(event: KeyEvent): boolean {
+    if (this.nameFocused || this.busy || event.type !== KeyType.Down) return false;
+    const mapped = harmonyKeyCodeToW3C(event.keyCode);
+    if (!mapped || !isShortcutCode(mapped)) return false;
+    const held: RemoteDesktopModifier[] = [];
+    if (physicalModifier(event, 'Ctrl')) held.push('ctrl');
+    if (physicalModifier(event, 'Alt')) held.push('alt');
+    if (physicalModifier(event, 'Shift')) held.push('shift');
+    if (event.metaKey === 1) held.push('meta');
+    this.modifiers = canonicalModifiers(held, this.os);
+    this.code = mapped;
+    this.tab = keyTabOf(mapped);
+    this.syncAutoName();
+    return true;
+  }
+
+  @Builder
+  private Header() {
+    Row() {
+      Text(this.words().cancel)
+        .width('24%').constraintSize({ minHeight: 44, minWidth: 48 }).padding({ left: 12 })
+        .fontSize(16).fontColor(this.palette.control).textAlign(TextAlign.Start)
+        .onClick((): void => this.onCancel());
+      Text(this.isEditing() ? this.words().title : this.words().addTitle)
+        .layoutWeight(1).fontSize(17).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
+        .fontColor(this.palette.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+      Text(this.words().save)
+        .width('24%').constraintSize({ minHeight: 44, minWidth: 48 }).padding({ right: 12 })
+        .fontSize(16).fontWeight(FontWeight.Bold).textAlign(TextAlign.End)
+        .fontColor(this.canSave() ? this.palette.control : this.palette.disabled)
+        .enabled(this.canSave())
+        .onClick((): void => this.submit());
+    }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 4, right: 4 });
+  }
+
+  @Builder
+  private Preview() {
+    Column({ space: 6 }) {
+      Flex({
+        wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center, alignItems: ItemAlign.Center,
+        alignContent: FlexAlign.Center, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) },
+      }) {
+        if (!this.code && this.modifiers.length === 0) {
+          Text(this.words().pickKey).fontSize(14).fontColor(this.palette.ink3);
+        } else {
+          ForEach(canonicalModifiers(this.modifiers, this.os), (mod: RemoteDesktopModifier) => {
+            Stack() {
+              if (this.os === 'mac') {
+                YuyuIcon({ icon: 'mac-' + mod, iconSize: 26, tint: this.palette.ink });
+              } else {
+                Text(this.modText(mod)).fontSize(20).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+              }
+            }
+            .constraintSize({ minWidth: 56, minHeight: 56 }).padding({ left: 12, right: 12 })
+            .borderRadius(12).backgroundColor(this.palette.raised)
+            .border({ width: 0.75, color: this.palette.lineStrong })
+            .accessibilityLevel('no');
+          }, (mod: RemoteDesktopModifier): string => mod);
+          if (this.code) {
+            Stack() {
+              Text(this.keyFace(this.code)).fontSize(24).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+            }
+            .constraintSize({ minWidth: 56, minHeight: 56 }).padding({ left: 12, right: 12 })
+            .borderRadius(12).backgroundColor(this.palette.raised)
+            .border({ width: 0.75, color: this.palette.lineStrong })
+            .accessibilityLevel('no');
+          }
+        }
+      }
+      .width('100%').constraintSize({ minHeight: 104 }).padding(12)
+      .borderRadius(16).backgroundColor(this.palette.hover)
+      .border({ width: 0.75, color: this.palette.lineSubtle });
+      if (this.isDuplicate()) {
+        Text(this.words().duplicate).fontSize(13).fontColor(this.palette.danger).width('100%').padding({ left: 4 });
+      }
+    }.width('100%');
+  }
+
+  @Builder
+  private Modifiers() {
+    Text(this.words().hold).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.palette.ink2)
+      .width('100%').padding({ left: 4, top: 12, bottom: 8 });
+    Row({ space: 8 }) {
+      ForEach(this.modOptions(), (option: ModifierOption) => {
+        Column({ space: 3 }) {
+          if (this.os === 'mac') {
+            YuyuIcon({
+              icon: 'mac-' + option.value, iconSize: 20,
+              tint: this.modifiers.includes(option.value) ? this.palette.onFill : this.palette.ink,
+            });
+            Text(option.caption).fontSize(11.5).maxFontScale(1.3).textAlign(TextAlign.Center)
+              .fontColor(this.modifiers.includes(option.value) ? this.palette.onFill : this.palette.ink2)
+              .fontWeight(this.modifiers.includes(option.value) ? FontWeight.Bold : FontWeight.Normal);
+          } else {
+            Text(option.caption).fontSize(15).maxFontScale(1.3).textAlign(TextAlign.Center)
+              .fontColor(this.modifiers.includes(option.value) ? this.palette.onFill : this.palette.ink)
+              .fontWeight(FontWeight.Medium);
+          }
+        }
+        .layoutWeight(1).constraintSize({ minHeight: 56, minWidth: 44 }).padding(4)
+        .justifyContent(FlexAlign.Center).borderRadius(12)
+        .backgroundColor(this.modifiers.includes(option.value) ? this.palette.switchOn : this.palette.raised)
+        .accessibilityGroup(true).accessibilitySelected(this.modifiers.includes(option.value))
+        .accessibilityText(option.caption)
+        .onClick((): void => this.toggleModifier(option.value));
+      }, (option: ModifierOption): string => this.os + option.value);
+    }.width('100%');
+  }
+
+  @Builder
+  private KeyTab(index: number, label: string) {
+    Column() {
+      Text(label).fontSize(13.5).maxFontScale(1.25).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .fontWeight(this.tab === index ? FontWeight.Bold : FontWeight.Normal)
+        .fontColor(this.tab === index ? this.palette.ink : this.palette.ink2)
+        .width('100%').height('100%').textAlign(TextAlign.Center)
+        .borderRadius(11)
+        .backgroundColor(this.tab === index ? this.palette.raised : Color.Transparent);
+    }
+    .layoutWeight(1).height('100%').padding(3)
+    .accessibilityGroup(true).accessibilityText(label).accessibilitySelected(this.tab === index)
+    .onClick((): void => { this.tab = index; });
+  }
+
+  @Builder
+  private KeyCap(code: string, flex: boolean) {
+    Text(this.keyFace(code))
+      .fontSize(flex ? 18 : 15).maxFontScale(1.3).fontWeight(this.code === code ? FontWeight.Bold : FontWeight.Medium)
+      .fontColor(this.code === code ? this.palette.onFill : this.palette.ink)
+      .textAlign(TextAlign.Center)
+      .layoutWeight(flex ? 1 : 0)
+      .constraintSize({ minHeight: 44, minWidth: flex ? 28 : 44 })
+      .padding(flex ? { left: 2, right: 2 } : { left: 12, right: 12 })
+      .borderRadius(8)
+      .backgroundColor(this.code === code ? this.palette.switchOn : this.palette.raised)
+      .accessibilityText(this.keyFace(code, true))
+      .accessibilitySelected(this.code === code)
+      .onClick((): void => this.chooseKey(code));
+  }
+
+  @Builder
+  private LettersGrid() {
+    Column({ space: 8 }) {
+      Row({ space: 5 }) {
+        ForEach(ROW_DIGITS, (code: string) => { this.KeyCap(code, true); }, (code: string): string => code);
+      }.width('100%');
+      Row({ space: 5 }) {
+        ForEach(ROW_TOP, (code: string) => { this.KeyCap(code, true); }, (code: string): string => code);
+      }.width('100%');
+      Row({ space: 5 }) {
+        ForEach(ROW_MID, (code: string) => { this.KeyCap(code, true); }, (code: string): string => code);
+      }.width('90%');
+      Row({ space: 5 }) {
+        ForEach(ROW_BOT, (code: string) => { this.KeyCap(code, true); }, (code: string): string => code);
+      }.width('70%');
+    }.width('100%').alignItems(HorizontalAlign.Center).margin({ top: 10 });
+  }
+
+  @Builder
+  private FunctionGrid() {
+    Column({ space: 8 }) {
+      ForEach(FN_ROWS, (row: string[], rowIndex: number) => {
+        Row({ space: 6 }) {
+          ForEach(row, (code: string) => { this.KeyCap(code, true); }, (code: string): string => code);
+        }.width('100%');
+      }, (_row: string[], rowIndex: number): string => rowIndex.toString());
+    }.width('100%').margin({ top: 10 });
+  }
+
+  @Builder
+  private OtherGrid() {
+    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(8) } }) {
+      ForEach(OTHER_KEYS, (code: string) => {
+        this.KeyCap(code, false);
+      }, (code: string): string => code);
+    }.width('100%').margin({ top: 10 });
+  }
+
+  build() {
+    Column() {
+      this.Header();
+      Scroll() {
+        Column() {
+          this.Preview();
+          this.Modifiers();
+          Text(this.words().thenPress).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.palette.ink2)
+            .width('100%').padding({ left: 4, top: 14, bottom: 8 });
+          Row() {
+            this.KeyTab(0, this.words().lettersAndNumbers);
+            this.KeyTab(1, this.words().functionKeys);
+            this.KeyTab(2, this.words().otherKeys);
+          }.width('100%').height(48).borderRadius(14).backgroundColor(this.palette.hover);
+          if (this.tab === 0) {
+            this.LettersGrid();
+          } else if (this.tab === 1) {
+            this.FunctionGrid();
+          } else {
+            this.OtherGrid();
+          }
+          Row({ space: 14 }) {
+            Text(this.words().name).fontSize(15).fontColor(this.palette.ink2)
+              .constraintSize({ minWidth: 44, maxWidth: '35%' });
+            TextInput({ text: this.label })
+              .layoutWeight(1).constraintSize({ minHeight: 44, minWidth: 44 }).padding(0)
+              .enableAutoFill(false).enterKeyType(EnterKeyType.Done).maxLength(MAX_SHORTCUT_NAME)
+              .fontSize(16).fontColor(this.palette.ink).backgroundColor(Color.Transparent)
+              .accessibilityText(this.words().name)
+              .onFocus((): void => { this.nameFocused = true; })
+              .onBlur((): void => { this.nameFocused = false; })
+              .onChange((text: string): void => {
+                if (this.settingLabel) return;
+                if (text !== this.label) {
+                  this.label = text;
+                  this.nameEdited = true;
+                }
+              });
+          }
+          .width('100%').constraintSize({ minHeight: 52 }).margin({ top: 14 }).padding({ left: 14, right: 14 })
+          .borderRadius(14).backgroundColor(this.palette.raised);
+          Row() {
+            Text(this.words().keepAtHand).layoutWeight(1).fontSize(15).maxFontScale(1.4).fontColor(this.palette.ink);
+            Toggle({ type: ToggleType.Switch, isOn: this.atHand })
+              .selectedColor(this.palette.switchOn).hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
+          }
+          .width('100%').constraintSize({ minHeight: 52 }).margin({ top: 10 }).padding({ left: 14, right: 10 })
+          .borderRadius(14).backgroundColor(this.palette.raised)
+          .accessibilityGroup(true).accessibilityText(this.words().keepAtHand).accessibilityChecked(this.atHand)
+          .onClick((): void => { this.atHand = !this.atHand; });
+          if (this.isEditing()) {
+            Text(this.words().remove)
+              .width('100%').constraintSize({ minHeight: 52 }).margin({ top: 14 })
+              .fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette.danger)
+              .textAlign(TextAlign.Center).borderRadius(14).backgroundColor(this.palette.dangerTint)
+              .enabled(!this.busy).opacity(this.busy ? 0.45 : 1)
+              .onClick((): void => this.onDelete());
+          }
+        }.width('100%').padding({ left: 16, right: 16, top: 4, bottom: this.bottom + 16 });
+      }
+      .width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+      .enabled(!this.busy).opacity(this.busy ? 0.55 : 1);
+    }
+    .width('100%').height('100%')
+    .focusable(true)
+    .onKeyEvent((event: KeyEvent): boolean => this.handleHardwareKey(event));
+  }
+}

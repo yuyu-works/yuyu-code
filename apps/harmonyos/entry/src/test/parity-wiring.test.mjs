@@ -1281,6 +1281,7 @@ test('computer shortcuts reach their own panels without changing the home comput
 test('screen setup only shows the permission guide until the user retries', () => {
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
     ...load('yuyu/RemoteDesktopStrings.ets'), yuyuShownName: kit.yuyuShownName,
+    shortcutOS: kit.shortcutOS, shortcutGroups: kit.shortcutGroups,
     loadStoredBooleanPref: (_key, value) => value, loadStoredNumberPref: (_key, value) => value,
   });
   const stage = Object.assign(Object.create(DesktopStage.struct.prototype), {

@@ -18,10 +18,8 @@ export interface DesktopSpace {
   side: number;
   aspect: number;
   showsLatency?: boolean;
-  shortcutToolbar?: boolean;
   shortcuts?: boolean;
   buttons?: boolean;
-  shortcutCount?: number;
 }
 
 export interface DesktopLayout {
@@ -50,6 +48,10 @@ export const DESKTOP_WHEEL_THUMB = 32;
 export const DESKTOP_KEY_ROW = 56;
 export const DESKTOP_PANEL_SIDE = 14;
 export const DESKTOP_TILE_GAP = 10;
+export const DESKTOP_HAND_HEIGHT = 44;
+export const DESKTOP_HAND_GAP = 8;
+export const DESKTOP_HAND_LIFT = 52;
+export const DESKTOP_HAND_SIDE_WIDTH = 64;
 
 const TARGET = 64;
 const WHEEL_WIDTH = 48;
@@ -124,7 +126,6 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
   const height = Math.max(1, space.height);
   const phone = isPhone(width, height);
   const sideways = phone && width > height;
-  const fixedToolbar = space.shortcutToolbar || space.shortcuts;
   const cells: DesktopRect[] = [];
   let free: DesktopRect;
   let picture: DesktopRect;
@@ -135,25 +136,18 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
   let wheel: DesktopRect;
   let step = BUTTON_STEP;
   if (sideways) {
-    // Reserve the same toolbar before and after the first frame, even with latency hidden.
-    const room = height - space.bottom;
-    const slot = Math.max(8, space.side / 2) + 44;
-    const reserveLabel = fixedToolbar ? room >= slot + 4 * 44 : space.showsLatency;
-    const barWidth = clamp(desktopPicture(width, height, fixedToolbar ? 0 : space.aspect).x - space.side,
-      BAR_NARROW, BAR_WIDTH);
+    const barWidth = clamp(desktopPicture(width, height, space.aspect).x - space.side, BAR_NARROW, BAR_WIDTH);
     bar = rect(width - barWidth - space.side, 0, barWidth + space.side, height);
     // The status bar is hidden, and the camera is at one of the sides.
     free = rect(space.side, 0, bar.x - space.side, height - space.bottom);
     picture = desktopPicture(width, height, space.aspect, free);
-    const top = reserveLabel ? slot : 0;
+    const top = space.showsLatency ? Math.max(8, space.side / 2) + 44 : 0;
     latency = rect(bar.x, 0, barWidth, top);
-    let bottom = reserveLabel ? space.bottom / 2 : space.bottom;
-    // If half the inset would cover part of the last 44 vp, divide only the safe height.
-    if (fixedToolbar && reserveLabel && (height - top - bottom) / 4 - bottom < 44) bottom = space.bottom;
+    const bottom = space.showsLatency ? space.bottom / 2 : space.bottom;
     const cell = (height - top - bottom) / 4;
     // Turning the phone puts what was at the right end at the top.
     for (let i = 3; i >= 0; i--) {
-      const extra = i === 3 && reserveLabel ? bottom : 0;
+      const extra = i === 3 && space.showsLatency ? bottom : 0;
       cells.push(rect(bar.x, top + cell * i, barWidth, cell + extra));
     }
     left = around(width / 2 - step / 2, height - Math.max(64, space.bottom + TARGET / 2 + 4), TARGET, TARGET);
@@ -202,94 +196,93 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
   const layout: DesktopLayout = {
     sideways, free, picture, bar, latency, cells, left, right, middle, wheel, panel, aside: !phone || sideways,
   };
-  if (space.shortcuts) reserveShortcuts(layout, space);
-  if (fixedToolbar && !sideways && space.showsLatency) {
-    // The label starts 8 vp inside this slot and can grow to its full width on a poor connection.
-    const hit = rect(latency.x + 8, latency.y, latency.width, latency.height);
-    if (overlaps(hit, layout.picture) || overlaps(hit, bar) ||
-      (layout.shortcuts && overlaps(hit, layout.shortcuts)) ||
-      (space.buttons !== false && [left, right, middle, wheel].some((spot: DesktopRect): boolean => overlaps(hit, spot)))) {
-      latency.height = 0;
-    }
-  }
+  if (space.shortcuts) placeHandShortcuts(layout, space);
   return layout;
 }
 
-function reserveShortcuts(plan: DesktopLayout, space: DesktopSpace): void {
-  const width = space.width;
-  const height = space.height;
+// The four toolbar buttons never move. Hand shortcuts sit above the bottom bar (portrait/tablet)
+// or inside the left gutter (landscape, mirroring the right toolbar when the gutter is tight).
+function placeHandShortcuts(plan: DesktopLayout, space: DesktopSpace): void {
+  const width = Math.max(1, space.width);
+  const height = Math.max(1, space.height);
   const side = space.side;
   const bar = plan.bar;
   const free = plan.free;
   if (plan.sideways) {
-    // Measure the original gutter, before reserving space for either column.
-    if (desktopPicture(width, height, space.aspect).x - side < 66) return;
-    const room = height - space.bottom;
-    if (!plan.latency.height || (space.buttons !== false && room < WHEEL_HEIGHT + 3 * DESKTOP_DISC)) return;
-    const count = (space.shortcutCount ?? 5) + 1;
-    const stripHeight = Math.min(room - 12, count * 54 - 6);
-    if (stripHeight < 48 || bar.x - side < 200) return;
-    free.x = side + 66;
-    free.width = bar.x - free.x;
-    if (space.buttons !== false) {
-      // Keep the full height of the picture. The two thumbs can reach the
-      // keys and the mouse independently, including on a short phone.
-      const size = clamp((room - WHEEL_HEIGHT - 12) / 3, DESKTOP_DISC, TARGET);
-      const gap = Math.min(8, Math.max(0, (room - WHEEL_HEIGHT - 3 * size) / 3));
-      const x = bar.x - TARGET / 2;
-      const y = (room - WHEEL_HEIGHT - 3 * (size + gap)) / 2;
-      plan.wheel = rect(x - WHEEL_WIDTH / 2, y, WHEEL_WIDTH, WHEEL_HEIGHT);
-      const first = y + WHEEL_HEIGHT + gap + size / 2;
-      plan.middle = around(x, first, size, size);
-      plan.left = around(x, first + size + gap, size, size);
-      plan.right = around(x, first + 2 * (size + gap), size, size);
-      free.width -= TARGET + 4;
+    const room = Math.max(DESKTOP_HAND_HEIGHT, height - space.bottom);
+    const pad = Math.min(24, Math.max(8, Math.floor((room - DESKTOP_HAND_HEIGHT) / 2)));
+    const stripHeight = Math.max(DESKTOP_HAND_HEIGHT, room - 2 * pad);
+    const gutter = plan.picture.x - side;
+    if (gutter >= DESKTOP_HAND_SIDE_WIDTH + 5) {
+      const stripX = Math.max(side, plan.picture.x - DESKTOP_HAND_SIDE_WIDTH - 5);
+      plan.shortcuts = rect(stripX, pad, DESKTOP_HAND_SIDE_WIDTH, stripHeight);
+      free.x = stripX + DESKTOP_HAND_SIDE_WIDTH;
+      free.width = Math.max(1, bar.x - free.x);
+    } else {
+      plan.shortcuts = rect(side, pad, DESKTOP_HAND_SIDE_WIDTH, stripHeight);
+      free.x = side + DESKTOP_HAND_SIDE_WIDTH;
+      free.width = Math.max(1, bar.x - free.x);
+      plan.picture = desktopPicture(width, height, space.aspect, free);
     }
-    free.fit = true;
-    plan.picture = desktopPicture(width, height, space.aspect, free);
-    plan.shortcuts = rect(plan.picture.x - 62, Math.floor((room - stripHeight) / 2), 58, stripHeight);
     return;
   }
-  if (plan.aside) {
-    // Narrow tablets still leave a scrollable strip and four full toolbar targets.
-    if (bar.x - side < 160) {
-      bar.x = side + 160;
-      bar.width = Math.min(BAR_MAX, width - side - bar.x);
-      for (let i = 0; i < 4; i++) plan.cells[i] = rect(bar.x + bar.width * i / 4, bar.y, bar.width / 4, bar.height);
+
+  // Portrait phone, unfolded foldable, and tablet: 44 high, 8 vp above the four bottom buttons.
+  const stripY = bar.y - DESKTOP_HAND_LIFT;
+  let stripWidth = Math.max(1, width - 2 * side);
+  const strip = rect(side, stripY, stripWidth, DESKTOP_HAND_HEIGHT);
+  const buttonsBesideBar = plan.left.y >= bar.y;
+  if (buttonsBesideBar) {
+    // Wide tablet: mouse buttons sit beside the bottom bar; keep clear of the tall scroll wheel.
+    if (space.buttons !== false && overlaps(strip, plan.wheel)) {
+      stripWidth = Math.max(120, plan.wheel.x - side - 8);
+      strip.width = stripWidth;
     }
-    plan.shortcuts = rect(side + 8, bar.y + 10, bar.x - side - 16, 44);
-    plan.latency.y = space.top;
   } else {
-    const strip = rect(side + 8, bar.y - 54, width - 2 * side - 16, 44);
-    plan.shortcuts = strip;
-    plan.left.y -= 52;
-    plan.right.y -= 52;
-    if (overlaps(plan.right, plan.middle)) plan.middle.y = plan.right.y - TARGET;
-    plan.wheel.y = Math.min(plan.wheel.y, strip.y - WHEEL_HEIGHT - 4);
-    free.height = strip.y - free.y;
+    // Lift mouse buttons above the hand strip so left, right, middle and wheel stay clear.
+    const oldLeftY = plan.left.y;
+    plan.left.y -= DESKTOP_HAND_LIFT;
+    plan.right.y -= DESKTOP_HAND_LIFT;
+    if (plan.middle.y === oldLeftY) {
+      plan.middle.y = Math.max(space.top, plan.middle.y - DESKTOP_HAND_LIFT);
+    } else if (overlaps(plan.right, plan.middle)) {
+      plan.middle.y = Math.max(space.top, plan.right.y - TARGET);
+    } else if (overlaps(strip, plan.middle)) {
+      plan.middle.y = Math.max(space.top, strip.y - TARGET);
+    }
+    plan.wheel.y = Math.min(plan.wheel.y, strip.y - WHEEL_HEIGHT - DESKTOP_HAND_GAP);
+    if (plan.wheel.y < space.top) plan.wheel.y = Math.max(0, space.top);
   }
-  if (space.buttons !== false) {
-    const bottom = Math.min(plan.left.y, plan.middle.y, plan.wheel.y);
-    free.height = Math.min(free.height, Math.max(1, bottom - free.y - 4));
+  plan.shortcuts = strip;
+
+  const phone = isPhone(width, height);
+  if (!phone) {
+    const ceiling = space.buttons !== false && !buttonsBesideBar
+      ? Math.min(strip.y, plan.left.y, plan.middle.y)
+      : strip.y;
+    free.height = Math.max(1, Math.min(free.height, ceiling - free.y));
+    plan.picture = desktopPicture(width, height, space.aspect, free);
+  } else {
+    free.height = Math.max(1, strip.y - free.y);
+    plan.picture = desktopPicture(width, height, space.aspect, free);
   }
-  free.fit = true;
-  plan.picture = desktopPicture(width, height, space.aspect, free);
 }
 
-// Widen complete buttons just enough to show half of the next one. A long
-// custom name can scroll by itself. It must not squeeze another key.
+// Widen complete buttons just enough to show half of the next one. A long custom name can scroll
+// inside its own key without squeezing another key.
 export function shortcutWidths(labels: string[], room: number, textScale: number): number[] {
+  if (labels.length === 0) return [];
   const scale = clamp(textScale, 1, 1.5);
-  const widths = labels.map(label => {
+  const widths = labels.map((label: string): number => {
     let ems = 0;
     for (const ch of label) ems += /[a-z0-9 ]/.test(ch) ? 0.66 : 1;
-    return Math.max(52, Math.ceil(24 + ems * 14.5 * scale));
+    return Math.max(60, Math.ceil(26 + ems * 14 * scale));
   });
-  widths.push(48);
-  if (widths.reduce((sum, value) => sum + value + 6, -6) <= room) return widths;
+  const total = widths.reduce((sum: number, value: number): number => sum + value + 6, -6);
+  if (total <= room) return widths;
   if (widths.length > 1) {
-    widths[1] = Math.min(widths[1], Math.max(52, (room - 52 - 6) * 2));
-    widths[0] = Math.min(widths[0], Math.max(52, room - 6 - widths[1] / 2));
+    widths[1] = Math.min(widths[1], Math.max(60, (room - 60 - 6) * 2));
+    widths[0] = Math.min(widths[0], Math.max(60, room - 6 - widths[1] / 2));
   }
   let used = 0;
   let last = -1;

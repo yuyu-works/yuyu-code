@@ -15,7 +15,12 @@ import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import { DesktopChoices, DesktopReconnect, DesktopViewState, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
 import { createHash } from 'node:crypto';
 
-const parts = { ...kit, ...gestures, ...pointer, ...layout, ...toolbar, desktopHaptic() {}, supportsVoiceInput: () => true, $r: s => s };
+const rdStrings = load('yuyu/RemoteDesktopStrings.ets');
+const shortcutStrings = load('yuyu/DesktopShortcutStrings.ets', { ...kit, ...rdStrings });
+const parts = {
+  ...kit, ...gestures, ...pointer, ...layout, ...toolbar, ...rdStrings, ...shortcutStrings,
+  desktopHaptic() {}, supportsVoiceInput: () => true, $r: s => s,
+};
 const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', {
   ...parts, DesktopMouseAxis, DesktopMouseCursor: class { update() { return true; } restore() {} },
 });
@@ -45,7 +50,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
       sameConnection() { return true; }
       suspend() { this.suspended = true; }
       resume() { this.suspended = false; this.start(); }
-      start() { this.update(kit.shortcutsFor(undefined, this.os)); }
+      start() { this.update(system.initialShortcuts ?? kit.shortcutsFor(undefined, this.os)); }
       close() {}
     },
     ...load('state/DesktopCursorPictures.ets', { ...kit }),
@@ -106,83 +111,151 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
   };
 }
 
-test('the shortcut switch remembers both orientations and reserves room only for a visible strip', () => {
-  const kept = {};
-  const f = desktop(kept);
-  const resize = (w, h, aspect) => {
-    Object.assign(f.stage, { areaWidth: w, areaHeight: h, windowWidth: w, windowHeight: h });
-    f.stage.videoSize = { width: aspect, height: 1 };
-    f.stage.arrange();
+test('empty hand matches trunk; hand strip appears for 1/3/12 items, stays shaded when zoomed, and hides when blocked', () => {
+  const resize = (stage, w, h, aspect) => {
+    Object.assign(stage, { areaWidth: w, areaHeight: h, windowWidth: w, windowHeight: h });
+    stage.videoSize = { width: aspect, height: 1 };
+    stage.arrange();
   };
-  const reserved = () => !!f.see().controls.plan.shortcuts;
-  assert.equal(reserved(), false);
+
+  // Empty hand: layout & displayedPlan match trunk identically.
+  const empty = desktop();
+  empty.live({ hasPicture: true });
+  resize(empty.stage, 390, 844, 16 / 9);
+  assert.equal(empty.see().controls.plan.shortcuts, undefined);
+  assert.deepEqual(empty.stage.displayedPlan(), layout.desktopLayout({
+    width: 390, height: 844, top: 0, bottom: 0, side: 0, aspect: 16 / 9, showsLatency: true, buttons: true,
+  }));
+
+  // 1, 3, and 12 hand items (named presets + unnamed custom symbol) on portrait, landscape, and tablet.
+  const named = { id: 'switchApp', hand: true };
+  const unnamed = { id: 'u-0az19t5k', key: { code: 'KeyT', modifiers: ['shift', 'meta'] }, hand: true };
+  const many = [
+    named, unnamed,
+    { id: 'screenshot', hand: true }, { id: 'lockScreen', hand: true },
+    { id: 'search', hand: true }, { id: 'copy', hand: true },
+    { id: 'paste', hand: true }, { id: 'undo', hand: true },
+    { id: 'allWindows', hand: true }, { id: 'showDesktop', hand: true },
+    { id: 'selectAll', hand: true }, { id: 'save', hand: true },
+  ];
+  for (const list of [[named], [named, unnamed, { id: 'save', hand: true }], many]) {
+    const f = desktop({}, true, { initialShortcuts: list });
+    f.live({ hasPicture: true });
+    // Portrait phone with mouse buttons on: lifted by 52
+    resize(f.stage, 402, 874, 1512 / 982);
+    assert.ok(f.see().controls.plan.shortcuts);
+    assert.equal(f.see().strip.items.length, list.length);
+    assert.equal(f.see().strip.vertical, false);
+    assert.equal(f.see().controls.plan.left.y, f.stage.plan.left.y - 52);
+    assert.equal(f.stage.stripShaded, false);
+
+    // Zoomed covering the hand strip: strip STAYS visible and turns on dark backing (stripShaded)
+    const strip = f.see().controls.plan.shortcuts;
+    f.see().canvas.onView(2.5, { x: 0, y: 0, width: 402, height: 874 });
+    assert.equal(f.stage.zoomed, true);
+    assert.ok(f.stage.displayedPlan().shortcuts);
+    assert.equal(f.stage.stripShaded, true);
+    assert.ok(layout.overlaps({ x: 0, y: 0, width: 402, height: 874 }, strip));
+    f.see().canvas.onView(1, f.stage.displayedPlan().picture);
+    assert.equal(f.stage.stripShaded, false);
+
+    // Landscape phone: vertical 64-wide strip on left
+    resize(f.stage, 874, 402, 1512 / 982);
+    assert.equal(f.see().strip.vertical, true);
+    assert.equal(f.see().controls.plan.shortcuts.width, 64);
+
+    // Tablet: horizontal strip above centered bottom bar
+    resize(f.stage, 1024, 768, 16 / 10);
+    assert.equal(f.see().strip.vertical, false);
+    assert.equal(f.see().controls.plan.shortcuts.y, f.stage.plan.bar.y - 52);
+  }
+
+  // Hiding rules: typing, panel, reconnecting, voice, view-only, lockCover, screenLocked, no picture, opening.
+  const f = desktop({}, true, { initialShortcuts: [named, unnamed] });
   f.live({ hasPicture: true });
-  resize(390, 844, 16 / 9);
-  assert.equal(reserved(), true);
-  f.choose('onShortcuts', false);
-  assert.equal(reserved(), false);
-  resize(844, 390, 4 / 3);
-  assert.equal(reserved(), true);
-  assert.equal(f.see().strip.vertical, true);
-  resize(844, 390, 21 / 9);
-  assert.equal(reserved(), false);
-  f.choose('onShortcuts', true);
-  assert.equal(reserved(), false);
-  resize(844, 390, 4 / 3);
-  assert.equal(reserved(), true);
-  assert.equal(kept.desktopShortcuts, false);
-  assert.equal(kept.desktopShortcutsWide, true);
-  resize(390, 844, 16 / 9);
-  assert.equal(reserved(), false);
-  f.choose('onShortcuts', true);
-  const later = desktop(kept);
-  later.live({ hasPicture: true });
-  assert.ok(later.see().controls.plan.shortcuts);
-  for (const name of ['ime', 'panel', 'reconnecting', 'zoomed', 'voiceStep']) {
-    later.stage[name] = true;
-    assert.equal(later.stage.displayedPlan(), later.stage.plan, name);
-    later.stage[name] = false;
+  resize(f.stage, 390, 844, 16 / 9);
+  assert.ok(f.stage.displayedPlan().shortcuts);
+  for (const name of ['ime', 'panel', 'reconnecting', 'voiceStep', 'lockCover']) {
+    f.stage[name] = name === 'voiceStep' ? 1 : true;
+    assert.equal(f.stage.displayedPlan(), f.stage.plan, name);
+    f.stage[name] = name === 'voiceStep' ? 0 : false;
   }
   for (const flag of [{ control: false }, { screenLocked: true }, { hasPicture: false }, { phase: 'opening' }]) {
-    later.live({ hasPicture: true, ...flag });
-    assert.equal(later.stage.displayedPlan(), later.stage.plan);
-    assert.equal(later.stage.shortcutSettings, undefined);
+    f.live({ hasPicture: true, ...flag });
+    assert.equal(f.stage.displayedPlan(), f.stage.plan);
+    assert.equal(f.stage.shortcutSettings, undefined);
   }
 });
 
-test('long press opens the shortcut editor without sending and revocation invalidates the draft', () => {
+test('hand strip taps once with haptic, cancels on slide-off, omits plus/long-press, and panel opens Manage', () => {
+  const haptics = [];
   const { DesktopShortcutStrip } = load('components/DesktopShortcutStrip.ets', {
-    ...parts, ...load('yuyu/DesktopShortcutStrings.ets', kit),
+    ...parts,
   });
-  const f = desktop();
+  const unnamed = { id: 'u-0az19t5k', key: { code: 'KeyT', modifiers: ['shift', 'meta'] }, hand: true };
+  const f = desktop({}, true, {
+    initialShortcuts: [{ id: 'switchApp', hand: true }, unnamed],
+    desktopHaptic: () => haptics.push(1),
+  });
   f.stage.language = 'zh-CN';
   f.live({ hasPicture: true });
+  const chords = [];
+  f.stage.viewer.shortcut = events => chords.push(events);
+
   const strip = open(DesktopShortcutStrip, f.see().strip);
   const stacks = all(strip, 'Stack');
-  assert.equal(stacks[0].accessibilityText[0], '快捷键，复制');
-  assert.ok(stacks.every(key => key.width[0] >= 44 && key.height[0] >= 44));
-  const copy = controls(strip)[0];
-  copy.hold();
-  copy.press();
-  assert.equal(f.sent.length, 0);
-  const editor = f.see().editor;
-  assert.equal(f.see().canvas.canControl, false);
-  editor.onEdit([{ id: 'undo' }]);
-  editor.onClose();
-  assert.deepEqual(f.see().strip.items, [{ id: 'undo' }]);
-  stacks.at(-1).onClick[0]();
-  assert.ok(f.stage.shortcutStep);
-  const again = f.see().editor;
-  editor.onTry({ id: 'paste' });
-  f.live({ hasPicture: true, control: false });
-  again.onTry({ id: 'copy' });
-  again.onEdit([{ id: 'paste' }]);
-  assert.equal(f.stage.shortcutStep, 0);
-  assert.deepEqual(f.sent, []);
-  assert.deepEqual(f.stage.shortcutItems, []);
+  // Exactly 2 items — no trailing '+' button and no LongPressGesture
+  assert.equal(stacks.length, 2);
+  assert.equal(stacks[0].accessibilityText[0], '快捷键，切换应用');
+  assert.equal(stacks[1].accessibilityText[0], '快捷键，⇧⌘T');
+  assert.ok(stacks.every(key => key.width[0] >= 44 && key.constraintSize[0].minHeight >= 44 && !key.gesture));
+
+  // Normal tap sends once + haptic
+  stacks[0].onTouch[0]({ type: 'TouchType.Down', changedTouches: [{ x: 10, y: 10 }], target: { area: { width: 80, height: 44 } } });
+  stacks[0].onTouch[0]({ type: 'TouchType.Up', changedTouches: [{ x: 10, y: 10 }], target: { area: { width: 80, height: 44 } } });
+  stacks[0].onClick[0]();
+  assert.equal(chords.length, 1);
+  assert.equal(haptics.length, 1);
+
+  // Slide-off outside key bounds cancels send
+  stacks[1].onTouch[0]({ type: 'TouchType.Down', changedTouches: [{ x: 10, y: 10 }], target: { area: { width: 80, height: 44 } } });
+  stacks[1].onTouch[0]({ type: 'TouchType.Move', changedTouches: [{ x: 120, y: 10 }], target: { area: { width: 80, height: 44 } } });
+  stacks[1].onTouch[0]({ type: 'TouchType.Up', changedTouches: [{ x: 120, y: 10 }], target: { area: { width: 80, height: 44 } } });
+  stacks[1].onClick[0]();
+  assert.equal(chords.length, 1);
+
+  // TouchType.Cancel cancels send
+  stacks[1].onTouch[0]({ type: 'TouchType.Down', changedTouches: [{ x: 10, y: 10 }], target: { area: { width: 80, height: 44 } } });
+  stacks[1].onTouch[0]({ type: 'TouchType.Cancel', changedTouches: [{ x: 10, y: 10 }], target: { area: { width: 80, height: 44 } } });
+  stacks[1].onClick[0]();
+  assert.equal(chords.length, 1);
+
+  // Vertical layout wraps 4-char CJK cleanly and uses width 64
   strip.vertical = true;
   assert.ok(textOn(strip).includes('切换\n应用'));
-  assert.ok(all(strip, 'Stack').every(key => key.width[0] === 58 && key.height[0] === 48));
+  assert.ok(all(strip, 'Stack').every(key => key.width[0] === 64 && key.constraintSize[0].minHeight >= 44));
+
+  // Open Manage from Operation Panel: closes panel, opens sheet, blocks canvas control, revocation discards
+  f.see().controls.onPanel();
+  assert.equal(f.stage.panel, true);
+  assert.equal(f.see().panel.canManageShortcuts, true);
+  f.see().panel.onManageShortcuts();
+  assert.equal(f.stage.panel, false);
+  assert.ok(f.stage.shortcutStep);
+  assert.equal(f.see().canvas.canControl, false);
+  const editor = f.see().editor;
+  editor.onEdit([{ id: 'undo', hand: true }]);
+  editor.onClose();
+  assert.deepEqual(f.see().strip.items, [{ id: 'undo', hand: true }]);
+
+  // Losing control closes Manage and ignores stale callbacks
+  f.see().controls.onPanel();
+  f.see().panel.onManageShortcuts();
+  const again = f.see().editor;
+  f.live({ hasPicture: true, control: false });
+  again.onEdit([{ id: 'paste', hand: true }]);
+  assert.equal(f.stage.shortcutStep, 0);
+  assert.deepEqual(f.stage.shortcutItems, []);
 });
 
 test('the quality menu has no selected row until the first Auto tap', () => {
@@ -1680,7 +1753,7 @@ function pastePanel(images = false) {
 test('system paste prefers text, respects the private scope and defers reading the photo', async () => {
   const { panel, phone, pastes } = pastePanel(true);
   const buttons = all(panel, 'PasteButton');
-  assert.equal(buttons.length, 1);
+  assert.equal(buttons.length, 2);
   for (const button of buttons) {
     button.onClick[0]({}, 0);
     assert.equal(phone.reads, pastes.length);
@@ -2173,95 +2246,114 @@ test('connection details show an em dash instead of 0 ms when latency has not be
   assert.deepEqual(measured.facts.find(item => item.label === 'Latency'), { label: 'Latency', value: '38 ms' });
 });
 
-test('hidden directions do not subscribe, load or surface a late shortcut error', () => {
-  const calls = [];
-  const errors = [];
-  let reject;
-  class Settings {
-    constructor(store, hostId, platform, changed, failed) { reject = () => failed('read'); }
-    sameConnection() { return true; }
-    start() { calls.push('read'); }
-    close() { calls.push('close'); }
-  }
-  const f = desktop({ desktopShortcuts: false, desktopShortcutsWide: false }, false, {
-    DesktopShortcutSettings: Settings, ...load('yuyu/DesktopShortcutStrings.ets', kit),
-    showAppToast: text => errors.push(text),
+test('strip and panel shortcut taps send each chord as one group and panel orders shortcuts without duplicates', () => {
+  const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', { ...parts });
+  const customHand = { id: 'u-11111111', name: 'Build', key: { code: 'KeyB', modifiers: ['shift', 'meta'] }, hand: true };
+  const customOther = { id: 'u-22222222', name: 'Run', key: { code: 'KeyR', modifiers: ['shift', 'meta'] } };
+  const f = desktop({}, true, {
+    initialShortcuts: [{ id: 'switchApp', hand: true }, { id: 'screenshot', hand: true }, customHand, customOther],
   });
-  let listeners = 0;
-  f.stage.store.onHostConnectionChange = () => { listeners++; return () => listeners--; };
-  f.live({ hasPicture: true });
-  f.stage.arrange();
-  assert.deepEqual(calls, []);
-  assert.equal(listeners, 0);
-  f.stage.showShortcuts(true);
-  f.live({ hasPicture: true });
-  assert.deepEqual(calls, ['read']);
-  assert.equal(listeners, 1);
-  f.stage.showShortcuts(false);
-  reject();
-  assert.deepEqual(errors, []);
-  assert.equal(listeners, 0);
-  assert.deepEqual(calls, ['read', 'close']);
-  f.stage.showShortcuts(true);
-  Object.assign(f.stage, { areaWidth: 874, areaHeight: 402, windowWidth: 874, windowHeight: 402 });
-  f.stage.arrange();
-  assert.equal(listeners, 0);
-  f.stage.showShortcuts(true);
-  assert.equal(listeners, 1);
-  f.stage.videoSize = { width: 21, height: 9 };
-  f.stage.arrange();
-  assert.equal(listeners, 0);
-  reject();
-  assert.deepEqual(errors, []);
-  assert.deepEqual(calls, ['read', 'close', 'read', 'close', 'read', 'close']);
-});
-
-test('latency taps avoid the fitted desktop and the disabled switch keeps the original hit targets', () => {
-  for (const [width, height, aspect, buttons] of [
-    [320, 568, 5 / 4, true], [360, 400, 3 / 2, false], [1152, 800, 16 / 9, true],
-  ]) {
-    const f = desktop({ desktopMouseButtons: buttons, desktopTouchMouseButtons: buttons });
-    Object.assign(f.stage, { areaWidth: width, windowWidth: width, areaHeight: height, windowHeight: height,
-      top: 0, bottom: 28, videoSize: { width: aspect, height: 1 } });
-    f.stage.arrange();
-    f.live({ hasPicture: true, rtt: 320, poor: true });
-    assert.ok(f.stage.displayedPlan().shortcuts);
-    assert.equal(f.stage.latencyWords(), '');
-    assert.ok(!controls(f.stage).some(item => item.label.includes('320 ms')));
-    f.stage.showShortcuts(false);
-    assert.deepEqual(f.stage.displayedPlan(), layout.desktopLayout({
-      width, height, aspect, top: 0, bottom: 28, side: 0, showsLatency: true,
-    }));
-    assert.equal(f.stage.displayedPlan().latency.height, 48);
-    controls(f.stage).find(item => item.label.includes('320 ms')).press();
-    assert.equal(f.stage.panel, true);
-    f.see().controls.onPanel();
-    f.stage.reconnecting = true;
-    assert.match(f.stage.latencyWords(), /Reconnecting/);
-  }
-});
-
-test('strip taps and Try send each chord to the viewer as one group', () => {
-  const f = desktop();
   f.live({ hasPicture: true });
   const chords = [];
   f.stage.viewer.shortcut = events => chords.push(events);
-  const item = { id: 'copy' };
-  const expected = kit.shortcutEvents(kit.shortcutKey(item, 'mac'));
-  f.see().strip.onPress(item);
-  f.see().strip.onEdit();
-  f.see().editor.onTry(item);
-  assert.deepEqual(chords, [expected, expected]);
+
+  // Hand strip tap sends chord
+  f.see().strip.onPress({ id: 'screenshot', hand: true });
+  assert.deepEqual(chords, [kit.shortcutEvents(kit.shortcutKey({ id: 'screenshot' }, 'mac'))]);
+
+  // Panel Shortcuts section sits below Touch/Pointer, orders fixed 4 + hand + unpinned custom without duplicates
+  f.see().controls.onPanel();
+  const panelProps = f.see().panel;
+  assert.equal(panelProps.canManageShortcuts, true);
+  const panel = open(RemoteDesktopPanel, panelProps);
+  assert.deepEqual(panel.shortcutRowItems().map(i => i.id), [
+    'copy', 'paste', 'undo', 'switchApp', 'screenshot', 'u-11111111', 'u-22222222',
+  ]);
+  const text = textOn(panel);
+  assert.ok(text.indexOf('Pointer') < text.indexOf('Shortcuts'));
+  assert.ok(text.includes('Manage'));
+  assert.ok(!text.includes('Show shortcuts'));
+
+  // Panel shortcut tap sends chord
+  f.see().panel.onShortcut(customOther);
+  assert.equal(chords.length, 2);
+  assert.deepEqual(chords[1], kit.shortcutEvents(customOther.key));
+
+  // Offline / view-only hides Manage; view-only hides whole Shortcuts section
+  f.stage.store.hostOnline = () => false;
+  assert.equal(f.see().panel.canManageShortcuts, false);
+  const offlinePanel = open(RemoteDesktopPanel, f.see().panel);
+  assert.ok(!textOn(offlinePanel).includes('Manage'));
+
+  f.stage.store.hostOnline = () => true;
+  f.live({ hasPicture: true, control: false });
+  const viewPanel = open(RemoteDesktopPanel, f.see().panel);
+  assert.ok(!textOn(viewPanel).includes('Shortcuts'));
+  assert.ok(!textOn(viewPanel).includes('Manage'));
   assert.deepEqual(f.sent, []);
+});
+
+test('strip and panel grey out Mac Ctrl shortcuts without input.literal and enable them once supported', () => {
+  const { DesktopShortcutStrip } = load('components/DesktopShortcutStrip.ets', { ...parts });
+  const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', { ...parts });
+  const ctrlCustom = { id: 'u-0az19t5k', key: { code: 'ArrowUp', modifiers: ['ctrl', 'alt'] }, hand: true };
+  const f = desktop({}, true, {
+    initialShortcuts: [{ id: 'allWindows', hand: true }, { id: 'lockScreen', hand: true }, ctrlCustom, { id: 'screenshot', hand: true }],
+  });
+  const chords = [];
+  f.stage.viewer.shortcut = events => chords.push(events);
+
+  // Without input.literal: all three Mac Ctrl shortcuts are disabled & dimmed in strip and panel, and clicks do nothing.
+  f.live({ hasPicture: true, literalKeys: false });
+  const stripOff = open(DesktopShortcutStrip, f.see().strip);
+  const stacksOff = all(stripOff, 'Stack');
+  assert.deepEqual(stacksOff.map(s => s.enabled[0]), [false, false, false, true]);
+  assert.deepEqual(stacksOff.map(s => s.opacity[0]), [0.4, 0.4, 0.4, 1]);
+  stacksOff[0].onClick[0]();
+  stacksOff[1].onClick[0]();
+  stacksOff[2].onClick[0]();
+  assert.equal(chords.length, 0);
+  stacksOff[3].onClick[0]();
+  assert.equal(chords.length, 1);
+  assert.equal(chords[0].some(ev => 'literal' in ev), false);
+
+  f.see().controls.onPanel();
+  const panelOff = open(RemoteDesktopPanel, f.see().panel);
+  const lockChipOff = all(panelOff, 'Text').find(t => t.accessibilityText?.[0] === 'Shortcut, Lock screen');
+  const copyChipOff = all(panelOff, 'Text').find(t => t.accessibilityText?.[0] === 'Shortcut, Copy');
+  assert.equal(lockChipOff.enabled[0], false);
+  assert.equal(lockChipOff.opacity[0], 0.4);
+  assert.equal(copyChipOff.enabled[0], true);
+  lockChipOff.onClick[0]();
+  assert.equal(chords.length, 1);
+
+  // With input.literal: all shortcuts enable and Mac Ctrl shortcuts emit literal: true on every event.
+  f.see().controls.onPanel();
+  f.live({ hasPicture: true, literalKeys: true });
+  const stripOn = open(DesktopShortcutStrip, f.see().strip);
+  const stacksOn = all(stripOn, 'Stack');
+  assert.deepEqual(stacksOn.map(s => s.enabled[0]), [true, true, true, true]);
+  assert.deepEqual(stacksOn.map(s => s.opacity[0]), [1, 1, 1, 1]);
+  stacksOn[0].onClick[0]();
+  assert.equal(chords.length, 2);
+  assert.equal(chords[1].every(ev => ev.literal === true), true);
+
+  f.see().controls.onPanel();
+  const panelOn = open(RemoteDesktopPanel, f.see().panel);
+  const lockChipOn = all(panelOn, 'Text').find(t => t.accessibilityText?.[0] === 'Shortcut, Lock screen');
+  assert.equal(lockChipOn.enabled[0], true);
+  lockChipOn.onClick[0]();
+  assert.equal(chords.length, 3);
+  assert.equal(chords[2].every(ev => ev.literal === true), true);
 });
 
 test('opening Controls keeps all four toolbar hit targets on phones, folds, tablets and square windows', () => {
   const { RemoteDesktopControls } = load('components/RemoteDesktopControls.ets', {
-    ...parts, ...load('yuyu/RemoteDesktopStrings.ets'), resolveProtectedPalette: () => ({}),
+    ...parts, resolveProtectedPalette: () => ({}),
   });
   for (const [width, height] of [[640, 700], [600, 700], [683, 768], [744, 1024], [640, 640], [874, 402]]) {
-    for (const shown of [true, false]) {
-      const f = desktop({ desktopShortcuts: shown, desktopShortcutsWide: shown });
+    for (const initialShortcuts of [[], [{ id: 'save', hand: true }]]) {
+      const f = desktop({}, true, { initialShortcuts });
       Object.assign(f.stage, { areaWidth: width, windowWidth: width, areaHeight: height, windowHeight: height,
         videoSize: { width: 1920, height: 1080 } });
       f.stage.arrange();
@@ -2275,9 +2367,9 @@ test('opening Controls keeps all four toolbar hit targets on phones, folds, tabl
       assert.equal(initial.length, 4);
       const { x, y, width: w, height: h } = initial[3];
       const hit = (keys, x, y) => keys.find(k => x >= k.x && y >= k.y && x < k.x + k.width && y < k.y + k.height);
-      for (const open of [true, false, true, false]) {
+      for (const isOpen of [true, false, true, false]) {
         hit(keys(), x + w / 2, y + h / 2).tap();
-        assert.equal(f.stage.panel, open);
+        assert.equal(f.stage.panel, isOpen);
         assert.equal(f.stage.ime, false);
         const now = keys();
         for (const key of initial) {
@@ -2290,77 +2382,6 @@ test('opening Controls keeps all four toolbar hit targets on phones, folds, tabl
       }
     }
   }
-});
-
-for (const [width, height] of [[390, 844], [874, 402]]) {
-  for (const trackpad of [true, false]) {
-    test('a continuous pinch keeps its focus through strip layout changes ' + width + ' pad=' + trackpad, () => {
-      const f = desktop({ desktopMouseButtons: true, desktopTouchMouseButtons: true });
-      Object.assign(f.stage, { areaWidth: width, windowWidth: width, areaHeight: height, windowHeight: height,
-        trackpad, bottom: 28, videoSize: { width: 1920, height: 1080 } });
-      f.stage.arrange();
-      f.live({ hasPicture: true });
-      const initial = f.see().canvas.free;
-      assert.ok(f.stage.displayedPlan().shortcuts);
-      let releases = 0;
-      const canvas = open(RemoteDesktopCanvas, { ...f.see().canvas, onRelease: () => releases++,
-        getUIContext: () => ({ animateTo: (_, change) => change() }) });
-      const stack = all(canvas, 'Stack')[0];
-      stack.onAreaChange[0]({}, { width, height });
-      function pinch(type, distance) {
-        const fingers = [0, 1].map(id => ({ id, x: width / 2 + (id - 0.5) * distance, y: height === 844 ? 360 : 200 }));
-        stack.onTouch[0]({ type: 'TouchType.' + type, changedTouches: fingers,
-          touches: type === 'Up' ? [] : fingers, stopPropagation() {} });
-        canvas.free = f.see().canvas.free;
-        canvas.layoutVideo();
-      }
-      pinch('Down', 100);
-      pinch('Move', 121);
-      assert.ok(Math.abs(f.stage.zoom - 1.1) < 0.001);
-      assert.equal(f.stage.displayedPlan().shortcuts, undefined);
-      pinch('Move', 220);
-      assert.ok(Math.abs(f.stage.zoom - 2) < 0.001, 'zoom=' + f.stage.zoom);
-      assert.equal(releases, 0);
-      pinch('Up', 220);
-      assert.deepEqual(canvas.free, f.stage.plan.free);
-      pinch('Down', 220);
-      pinch('Move', 150);
-      assert.ok(f.stage.zoom > 1 && f.stage.zoom < 2);
-      pinch('Move', 100);
-      assert.equal(f.stage.zoom, 1);
-      pinch('Move', 150);
-      assert.ok(f.stage.zoom > 1);
-      pinch('Move', 80);
-      pinch('Up', 80);
-      assert.deepEqual(canvas.free, initial);
-      assert.ok(f.stage.displayedPlan().shortcuts);
-      assert.equal(releases, 0);
-      pinch('Down', 100);
-      pinch('Move', 121);
-      assert.deepEqual(canvas.free, initial);
-      pinch('Cancel', 121);
-      assert.deepEqual(canvas.free, f.stage.plan.free);
-      canvas.aboutToDisappear();
-    });
-  }
-}
-
-test('a tall picture keeps a hidden strip from exposing a latency tap over the desktop', () => {
-  const f = desktop();
-  Object.assign(f.stage, { areaWidth: 390, windowWidth: 390, areaHeight: 844, windowHeight: 844, bottom: 28,
-    videoSize: { width: 9, height: 20 } });
-  f.stage.arrange();
-  f.live({ hasPicture: true, rtt: 320, poor: true });
-  const label = () => controls(f.stage).find(item => item.label.includes('320 ms'));
-  assert.equal(label(), undefined);
-  f.stage.chrome = false;
-  assert.equal(label(), undefined);
-  f.live({ hasPicture: true, askingHost: true });
-  assert.match(textOn(f.stage), /Reconnecting/);
-  assert.ok(!controls(f.stage).some(item => item.label.includes('Reconnecting')));
-  f.stage.showShortcuts(false);
-  controls(f.stage).find(item => item.label.includes('Reconnecting')).press();
-  assert.equal(f.stage.panel, true);
 });
 
 test('each editor reads again, retries inline, and ignores callbacks while saving or after close', () => {
@@ -2376,17 +2397,20 @@ test('each editor reads again, retries inline, and ignores callbacks while savin
     }
     sameConnection() { return true; }
     start() {
-      if (++reads === 1) this.changed([{ id: 'copy' }]);
+      if (++reads === 1) this.changed([{ id: 'copy', hand: true }]);
       else this.onBusy?.(false);
     }
     update() { writes++; this.onBusy(true); }
     close() {}
   }
-  const f = desktop({}, false, { DesktopShortcutSettings: Settings, ...load('yuyu/DesktopShortcutStrings.ets', kit),
-    showAppToast: text => errors.push(text) });
+  const f = desktop({}, false, { DesktopShortcutSettings: Settings, showAppToast: text => errors.push(text) });
   f.stage.language = 'zh-CN';
   f.live({ hasPicture: true });
-  f.see().strip.onEdit();
+  const openManage = () => {
+    f.see().controls.onPanel();
+    f.see().panel.onManageShortcuts();
+  };
+  openManage();
   assert.equal(reads, 2);
   assert.equal(f.see().editor.status, 'reading');
   f.see().editor.onEdit([]);
@@ -2398,27 +2422,26 @@ test('each editor reads again, retries inline, and ignores callbacks while savin
   f.see().editor.onRetry();
   assert.equal(reads, 3);
   assert.equal(f.see().editor.status, 'reading');
-  settings.changed([{ id: 'paste' }]);
+  settings.changed([{ id: 'paste', hand: true }]);
   const editor = f.see().editor;
   assert.equal(editor.status, 'ready');
-  assert.deepEqual(editor.items, [{ id: 'paste' }]);
+  assert.deepEqual(editor.items, [{ id: 'paste', hand: true }]);
   editor.onEdit([]);
   assert.equal(f.see().editor.status, 'saving');
   editor.onEdit([]);
-  editor.onTry({ id: 'copy' });
   assert.equal(writes, 1);
   settings.failed('write');
   assert.deepEqual(errors, ['没存上，再试一次']);
-  settings.changed([{ id: 'paste' }]);
+  settings.changed([{ id: 'paste', hand: true }]);
   editor.onClose();
-  f.see().strip.onEdit();
+  openManage();
   assert.equal(reads, 4);
   editor.onRetry();
   assert.equal(reads, 4);
   settings.changed([]);
-  f.see().editor.onEdit([{ id: 'copy' }]);
+  f.see().editor.onEdit([{ id: 'copy', hand: true }]);
   f.see().editor.onClose();
-  f.see().strip.onEdit();
+  openManage();
   settings.failed('write');
   assert.deepEqual(errors, ['没存上，再试一次']);
 });
@@ -2426,7 +2449,8 @@ test('each editor reads again, retries inline, and ignores callbacks while savin
 test('switching computers closes the open shortcut editor immediately', () => {
   const f = desktop();
   f.live({ hasPicture: true });
-  f.see().strip.onEdit();
+  f.see().controls.onPanel();
+  f.see().panel.onManageShortcuts();
   assert.ok(f.stage.shortcutStep);
   f.stage.hostId = 'other';
   f.see();
@@ -2436,34 +2460,21 @@ test('switching computers closes the open shortcut editor immediately', () => {
 
 for (const [width, height, side] of [[874, 402, 0], [844, 390, 38], [640, 700, 0],
   [744, 1024, 0], [640, 640, 0], [1152, 800, 0]]) {
-  test('toolbar depends on window and switch, including changes inside Controls ' + width + 'x' + height, () => {
-    const f = desktop({ desktopLatency: false });
+  test('toolbar cells never shift when hand shortcuts appear or disappear ' + width + 'x' + height, () => {
+    const f = desktop({ desktopLatency: false }, true, { initialShortcuts: [{ id: 'save', hand: true }] });
     Object.assign(f.stage, { areaWidth: width, windowWidth: width, areaHeight: height, windowHeight: height,
       videoSize: { width: 0, height: 0 }, showsLatency: false, side, bottom: 14 });
     f.stage.arrange();
     const cells = () => f.see().controls.plan.cells;
-    const first = cells();
-    if (width > height && height < 600) assert.ok(first[3].y >= 44);
     f.live({ hasPicture: true, poor: true, rtt: 320 });
     for (const aspect of [4 / 3, 21 / 9, 16 / 9]) {
       f.stage.video.onVideoSizeChanged(aspect, 1);
-      assert.deepEqual(cells(), first);
+      const plain = layout.desktopLayout({ width, height, side, aspect, top: 0, bottom: 14, showsLatency: false });
+      assert.deepEqual(cells(), plain.cells);
       f.see().controls.onPanel();
-      assert.equal(f.see().panel.showsShortcuts, true);
-      f.see().panel.onLatency(true);
-      assert.deepEqual(cells(), first);
-      f.see().panel.onLatency(false);
-      assert.deepEqual(cells(), first);
-      f.see().panel.onShortcuts(false);
-      const off = layout.desktopLayout({ width, height, side, aspect, top: 0, bottom: 14, showsLatency: false });
-      assert.deepEqual(f.see().controls.plan, off);
+      assert.deepEqual(cells(), plain.cells);
       f.see().controls.onPanel();
-      assert.deepEqual(f.see().controls.plan, off);
-      f.see().controls.onPanel();
-      f.see().panel.onShortcuts(true);
-      assert.deepEqual(cells(), first);
-      f.see().controls.onPanel();
-      assert.deepEqual(cells(), first);
+      assert.deepEqual(cells(), plain.cells);
     }
   });
 }
@@ -2479,12 +2490,11 @@ for (const transition of ['window', 'app']) {
       const calls = [];
       const reply = Promise.withResolvers();
       const settle = () => new Promise(resolve => setImmediate(resolve));
-      const f = desktop({}, false, { DesktopShortcutSettings, ...load('yuyu/DesktopShortcutStrings.ets', kit),
-        showAppToast: message => warnings.push(message) });
+      const f = desktop({}, false, { DesktopShortcutSettings, showAppToast: message => warnings.push(message) });
       const { stage } = f;
       stage.language = 'zh-CN';
       let notice;
-      let items = [{ id: 'copy' }];
+      let items = [{ id: 'copy', hand: true }];
       let readable = true;
       Object.assign(stage.store, {
         hostPairingKey: () => 'pair', hostConnectionGeneration: () => 1,
@@ -2505,16 +2515,17 @@ for (const transition of ['window', 'app']) {
       t.after(() => { reply.resolve(); stage.aboutToDisappear(); });
       f.live({ hasPicture: true });
       await settle();
-      f.see().strip.onEdit();
+      f.see().controls.onPanel();
+      f.see().panel.onManageShortcuts();
       await settle();
       assert.equal(stage.shortcutStatus, 'ready');
       calls.length = 0;
       const writing = outcome !== 'idle';
-      if (writing) f.see().editor.onEdit([{ id: 'undo' }]);
+      if (writing) f.see().editor.onEdit([{ id: 'undo', hand: true }]);
       if (transition === 'app') stage.foreground = false;
       stage.inactive = true;
       stage.checkVisibility();
-      items = [{ id: 'save' }];
+      items = [{ id: 'save', hand: true }];
       notice?.('h1', { type: 'settings.changed', raw: { settings: {} } });
       if (outcome === 'denied while away') reply.resolve();
       await settle();
@@ -2541,7 +2552,7 @@ for (const transition of ['window', 'app']) {
 }
 
 test('a window that receives its first picture while inactive starts the strip on focus', () => {
-  const f = desktop();
+  const f = desktop({}, true, { initialShortcuts: [{ id: 'save', hand: true }] });
   f.stage.inactive = true;
   f.stage.checkVisibility();
   f.live({ hasPicture: true });
@@ -2552,123 +2563,49 @@ test('a window that receives its first picture while inactive starts the strip o
 });
 
 test('the same editor keeps a named chord through focus and surface changes and discards it on close', () => {
+  const paletteMod = load('theme/Palette.ets', { ...kit });
+  const shared = {
+    ...parts, LengthMetrics: { vp: value => value }, newShortcutId: () => 'u-12345678',
+  };
+  const { DesktopShortcutEditor } = load('components/DesktopShortcutEditor.ets', shared);
   const { DesktopShortcutSheet } = load('components/DesktopShortcutSheet.ets', {
-    ...kit, ...load('yuyu/DesktopShortcutStrings.ets', kit), LengthMetrics: { vp: value => value },
-    newShortcutId: () => 'u-12345678',
+    ...shared, DesktopShortcutEditor,
   });
   const f = desktop({}, true, { DesktopShortcutSheet });
   const stage = f.stage;
-  stage.getUIContext = () => ({ getFocusController: () => ({ requestFocus() {} }) });
+  stage.palette = paletteMod.LIGHT_PALETTE;
   stage.language = 'zh-CN';
   const press = label => controls(stage).find(c => c.label === label).press();
-  const tried = [];
-  stage.viewer.shortcut = events => tried.push(events);
+  const tagged = (kind, label) => all(stage, kind).find(node => node.accessibilityText?.[0] === label);
   f.live({ hasPicture: true });
-  f.see().strip.onEdit();
+  f.see().controls.onPanel();
+  f.see().panel.onManageShortcuts();
   const step = stage.shortcutStep;
-  press('自己拼一个');
-  press('⌘ Command');
-  press('⇧ Shift');
-  const [key, name] = all(stage, 'TextInput');
-  key.onWillInsert[0]({ insertValue: 'k' });
+  assert.ok(all(stage, 'Column').some(c => c.backgroundColor?.[0] === paletteMod.LIGHT_PALETTE.tray));
+  press('加一个');
+  tagged('Column', 'Command').onClick[0]();
+  tagged('Column', 'Shift').onClick[0]();
+  tagged('Text', 'K').onClick[0]();
+  const [name] = all(stage, 'TextInput');
   name.onChange[0]('提交代码');
-  const tryDraft = controls(stage).find(c => c.label === '在电脑上试一下').press;
   stage.inactive = true;
   f.see();
-  assert.equal(all(stage, 'TextInput').length, 2, 'the hidden maker must stay mounted');
+  assert.equal(all(stage, 'TextInput').length, 1, 'the hidden editor must stay mounted');
   assert.ok(all(stage, 'Stack').some(s => s.visibility?.[0] === 'Visibility.Hidden' && s.enabled?.[0] === false));
-  assert.ok(!controls(stage).some(c => c.label === '加上'));
-  tryDraft();
+  assert.ok(!controls(stage).some(c => c.label === '存好'));
   f.live({ hasPicture: false, waitingForSurface: true });
   stage.inactive = false;
   f.see();
   assert.equal(stage.shortcutStep, step);
-  assert.ok(!controls(stage).some(c => c.label === '加上'));
-  tryDraft();
-  assert.deepEqual(tried, []);
+  assert.ok(!controls(stage).some(c => c.label === '存好'));
   f.live({ hasPicture: true });
-  press('在电脑上试一下');
-  assert.deepEqual(tried, [kit.shortcutEvents({ code: 'KeyK', modifiers: ['shift', 'meta'] })]);
-  press('加上');
+  press('存好');
   assert.equal(stage.shortcutItems.at(-1).name, '提交代码');
-  press('自己拼一个');
+  press('加一个');
   stage.closeShortcuts();
-  f.see().strip.onEdit();
+  f.see().controls.onPanel();
+  f.see().panel.onManageShortcuts();
   assert.equal(all(stage, 'TextInput').length, 0);
-});
-
-for (const chrome of [true, false]) {
-  test('the sideways latency label leaves a wide desktop tap alone, chrome=' + chrome, () => {
-    const f = desktop();
-    Object.assign(f.stage, { areaWidth: 874, windowWidth: 874, areaHeight: 402, windowHeight: 402,
-      top: 0, side: 0, bottom: 14, trackpad: false, chrome, videoSize: { width: 21, height: 9 } });
-    f.stage.arrange();
-    f.live({ hasPicture: true, rtt: 45, countsClicks: true });
-    const canvas = open(RemoteDesktopCanvas, { ...f.see().canvas,
-      getUIContext: () => ({ animateTo: (_, change) => change() }) });
-    all(canvas, 'Stack')[0].onAreaChange[0]({}, { width: 874, height: 402 });
-    const label = () => all(f.stage, 'Text').find(t => t.onClick && t.markAnchor);
-    const tap = { x: 805, y: 28 };
-    const hit = label();
-    if (hit && Math.abs(tap.y - hit.position[0].y) <= 11 &&
-      tap.x >= hit.position[0].x && tap.x < hit.position[0].x + hit.width[0]) {
-      hit.onClick[0]();
-    } else {
-      f.stage.gestures.touch([tap], true);
-      f.stage.gestures.touch([], false);
-    }
-    assert.equal(f.stage.panel, false);
-    assert.deepEqual(f.sent.filter(e => e.kind === 'mouseButton').map(e => [e.button, e.action]), [['left', 'click']]);
-    assert.equal(hit, undefined);
-    f.live({ hasPicture: true, askingHost: true });
-    assert.match(textOn(f.stage), /Reconnecting/);
-    assert.ok(!controls(f.stage).some(c => c.label.includes('Reconnecting')));
-    f.live({ hasPicture: true, rtt: 45 });
-    f.stage.showShortcuts(false);
-    assert.deepEqual(label().position[0], { x: 812, y: 28 });
-    label().onClick[0]();
-    assert.equal(f.stage.panel, true);
-    f.see().controls.onPanel();
-    f.stage.showShortcuts(true);
-    f.stage.video.onVideoSizeChanged(16, 9);
-    assert.deepEqual(label().position[0], { x: 800, y: 28 });
-    f.see().canvas.onView(2, { x: -100, y: -100, width: 1250, height: 700 });
-    assert.equal(label(), undefined);
-    canvas.aboutToDisappear();
-  });
-}
-
-test('a short toolbar keeps all four taps in the safe area before and after the first frame', () => {
-  for (const side of [0, 38]) {
-    const f = desktop({ desktopLatency: false });
-    Object.assign(f.stage, { areaWidth: 640, windowWidth: 640, areaHeight: 240, windowHeight: 240,
-      top: 0, bottom: 14, side, videoSize: { width: 0, height: 0 } });
-    f.stage.arrange();
-    const initial = f.see().controls.plan.cells;
-    assert.ok(initial.every(c => Math.min(226, c.y + c.height) - c.y >= 44));
-    const x = initial[3].x + 22;
-    const y = initial[3].y + 22;
-    const press = () => {
-      const toolbar = f.see().controls;
-      assert.deepEqual(toolbar.plan.cells, initial);
-      assert.equal(toolbar.plan.cells.findIndex(c => x >= c.x && x < c.x + c.width && y >= c.y && y < c.y + c.height), 3);
-      toolbar.onPanel();
-    };
-    for (const hasPicture of [false, true]) {
-      if (hasPicture) f.stage.video.onVideoSizeChanged(16, 9);
-      f.live({ hasPicture, rtt: 45 });
-      for (const shown of [true, false]) {
-        press();
-        assert.equal(f.stage.panel, true);
-        f.see().panel.onLatency(shown);
-        assert.equal(f.stage.latencyWords(), '');
-        press();
-        assert.equal(f.stage.panel, false);
-        assert.deepEqual(f.see().controls.plan.cells, initial);
-        assert.doesNotMatch(textOn(f.stage), /45 ms/);
-      }
-    }
-  }
 });
 
 test('explicit release, losing control or losing image support clears a held paste key', async () => {
@@ -2689,11 +2626,11 @@ test('explicit release, losing control or losing image support clears a held pas
 test('both image buttons report a denied grant without reading or typing', () => {
   const { panel, phone, pastes, notices } = pastePanel(true);
   const buttons = all(panel, 'PasteButton');
-  assert.equal(buttons.length, 1);
+  assert.equal(buttons.length, 2);
   for (const button of buttons) button.onClick[0]({}, 0);
   assert.equal(phone.reads, 0);
   assert.equal(pastes.length, 0);
-  assert.equal(notices.length, 1);
+  assert.equal(notices.length, 2);
 });
 
 test('image progress and its cancel action return after normal toasts unless finished or gone', t => {

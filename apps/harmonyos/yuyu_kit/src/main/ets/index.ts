@@ -224,6 +224,7 @@ export * from './remote-desktop/RemoteDesktopInput';
 export * from './remote-desktop/TrackpadViewport';
 export * from './remote-desktop/RemoteDesktopClipboard';
 export * from './remote-desktop/RemoteDesktopShortcuts';
+export * from './remote-desktop/RemoteDesktopShortcutList';
 export * from './remote-desktop/RemoteDesktopClient';
 export type { DesktopMediaEvent, DesktopMediaOptions, DesktopMediaPeer } from './remote-desktop/DesktopMediaLine';
 export * from './remote-desktop/RemoteDesktopPrivacy';

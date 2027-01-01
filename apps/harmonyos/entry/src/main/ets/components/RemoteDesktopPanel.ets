@@ -1,12 +1,18 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { desktopPaste } from '../state/DesktopPasteboard';
-import type { RdNode, RemoteDesktopInputEvent, RemoteDesktopQuality } from '@yuyu/kit';
+import { panelShortcuts, shortcutCanSend } from '@yuyu/kit';
+import type {
+  RdNode, RemoteDesktopInputEvent, RemoteDesktopQuality, RemoteDesktopShortcut, ShortcutOS,
+} from '@yuyu/kit';
 import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import {
   DESKTOP_PANEL_SIDE, DESKTOP_TILE_GAP, desktopTileWidth,
 } from '../state/RemoteDesktopLayout';
 import type { DesktopPaste, DesktopPasteReader } from '../state/RemoteDesktopViewer';
 import type { ThemePalette } from '../theme/Palette';
+import {
+  desktopShortcutA11y, desktopShortcutName, desktopShortcutStrings,
+} from '../yuyu/DesktopShortcutStrings';
 import { desktopControlsStrings, desktopStrings } from '../yuyu/RemoteDesktopStrings';
 import type { DesktopControlsStrings } from '../yuyu/RemoteDesktopStrings';
 import { showAppToast } from './ToastOverlay';
@@ -26,6 +32,7 @@ export interface DesktopFact {
 
 const QUALITIES: RemoteDesktopQuality[] = ['smooth', 'auto', 'crisp', 'native'];
 const PULL_TO_CLOSE: number = 56;
+const SHORTCUT_GAP: number = 8;
 
 @Component
 struct DesktopTile {
@@ -107,7 +114,10 @@ struct DesktopSegments {
 export struct RemoteDesktopPanel {
   @Prop palette: ThemePalette;
   @Prop language: string;
-  @Prop showsShortcuts: boolean = true;
+  @Prop shortcutOS: ShortcutOS = 'windows';
+  @Prop shortcuts: RemoteDesktopShortcut[] = [];
+  @Prop canManageShortcuts: boolean = false;
+  @Prop supportsLiteral: boolean = false;
   @Prop aside: boolean;
   @Prop room: number;
   @Prop bottom: number;
@@ -147,7 +157,8 @@ export struct RemoteDesktopPanel {
   onPaste: (read: DesktopPasteReader) => void = () => {};
   @Prop canPasteImage: boolean = false;
   onInput: (event: RemoteDesktopInputEvent) => void = () => {};
-  onShortcuts: (shown: boolean) => void = () => {};
+  onShortcut: (item: RemoteDesktopShortcut) => void = () => {};
+  onManageShortcuts: () => void = () => {};
   onLeave: () => void = () => {};
   onRotate: () => void = () => {};
   // Also asks for control, and takes it from someone else.
@@ -181,6 +192,10 @@ export struct RemoteDesktopPanel {
   private qualities(): string[] {
     const copy = this.copy();
     return [copy.smooth, copy.auto, copy.crisp, copy.native];
+  }
+
+  private shortcutRowItems(): RemoteDesktopShortcut[] {
+    return panelShortcuts(this.shortcuts, this.shortcutOS);
   }
 
   private tileWidth(): number {
@@ -377,16 +392,54 @@ export struct RemoteDesktopPanel {
   }
 
   @Builder
-  private Shortcuts() {
-    Row() {
-      Text(this.copy().showShortcuts).layoutWeight(1).fontSize(14).maxFontScale(1.5).fontColor(this.palette.ink);
-      Toggle({ type: ToggleType.Switch, isOn: this.showsShortcuts })
-        .selectedColor(this.palette.switchOn).hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
-    }
-    .width('100%').constraintSize({ minHeight: 52 }).padding({ left: 14, right: 10 })
-    .borderRadius(13).backgroundColor(this.palette.raised)
-    .accessibilityGroup(true).accessibilityText(this.copy().showShortcuts).accessibilityChecked(this.showsShortcuts)
-    .onClick((): void => this.onShortcuts(!this.showsShortcuts));
+  private ShortcutsSection() {
+    Column() {
+      Row() {
+        Text(this.copy().shortcuts).fontSize(12.5).maxFontScale(1.3).fontColor(this.palette.ink3)
+          .layoutWeight(1).padding({ left: 2 });
+        if (this.canManageShortcuts) {
+          Text(desktopShortcutStrings(this.language).manage)
+            .fontSize(13.5).maxFontScale(1.3).fontWeight(FontWeight.Medium).fontColor(this.palette.control)
+            .constraintSize({ minHeight: 44, minWidth: 44 }).padding({ left: 8, right: 2 })
+            .textAlign(TextAlign.End)
+            .onClick((): void => this.onManageShortcuts());
+        }
+      }.width('100%').padding({ left: DESKTOP_PANEL_SIDE, right: DESKTOP_PANEL_SIDE, top: 6, bottom: 2 });
+      Scroll() {
+        Row({ space: SHORTCUT_GAP }) {
+          ForEach(this.shortcutRowItems(), (item: RemoteDesktopShortcut) => {
+            if (item.id === 'paste' && this.canPasteImage) {
+              PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
+                .constraintSize({ minWidth: 81, minHeight: 48 }).height(48).padding({ left: 13, right: 13 })
+                .fontSize(13.5).maxFontScale(1.3).fontColor(this.palette.ink)
+                .borderRadius(12).backgroundColor(this.palette.raised)
+                .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
+                  this.pasteResult(result);
+                });
+            } else {
+              Text(desktopShortcutName(this.language, this.shortcutOS, item))
+                .constraintSize({ minWidth: 81, minHeight: 48 }).height(48).padding({ left: 13, right: 13 })
+                .fontSize(13.5).maxFontScale(1.4).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
+                .textAlign(TextAlign.Center).borderRadius(12).backgroundColor(this.palette.raised)
+                .enabled(shortcutCanSend(item, this.shortcutOS, this.supportsLiteral))
+                .opacity(shortcutCanSend(item, this.shortcutOS, this.supportsLiteral) ? 1 : 0.4)
+                .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.6) }, disabled: { .opacity(0.4) } })
+                .accessibilityText(desktopShortcutA11y(this.language, this.shortcutOS, item))
+                .onClick((): void => {
+                  if (shortcutCanSend(item, this.shortcutOS, this.supportsLiteral)) this.onShortcut(item);
+                });
+            }
+          }, (item: RemoteDesktopShortcut): string =>
+            this.language + this.shortcutOS + this.canPasteImage + this.supportsLiteral + JSON.stringify(item));
+        }.padding({ left: DESKTOP_PANEL_SIDE, right: DESKTOP_PANEL_SIDE });
+      }
+      .width('100%').align(Alignment.Start)
+      .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off);
+    }.width('100%').margin({ top: 6 });
+  }
+
+  @Builder
+  private Actions() {
     Column() {
       Row({ space: 10 }) {
         Text(this.canPasteImage ? this.copy().pastePhoneContent : this.copy().pastePhone)
@@ -406,15 +459,11 @@ export struct RemoteDesktopPanel {
           this.onRelease();
           showAppToast(this.copy().released);
         });
-    }.width('100%').margin({ top: 8 }).borderRadius(13).backgroundColor(this.palette.raised);
+    }.width('100%').margin({ top: 12 }).borderRadius(13).backgroundColor(this.palette.raised);
   }
 
   @Builder
-  private Mode() {
-    DesktopSegments({
-      palette: this.palette, icons: ['touch', 'pointer'], labels: [this.copy().touch, this.copy().pointer],
-      chosen: this.pointer ? 1 : 0, onChoose: (index: number): void => this.onPointer(index === 1),
-    });
+  private ModeOptions() {
     Row({ space: 10 }) {
       Text(this.copy().pointerSpeed).fontSize(14).maxFontScale(1.3).fontColor(this.palette.ink)
         .accessibilityLevel('no');
@@ -431,7 +480,7 @@ export struct RemoteDesktopPanel {
         .constraintSize({ minWidth: 36 * Math.min(1.3, this.textScale) }).textAlign(TextAlign.End)
         .accessibilityLevel('no');
     }
-    .width('100%').height(52).margin({ top: 8 }).padding({ left: 14, right: 14 })
+    .width('100%').height(52).margin({ top: 10 }).padding({ left: 14, right: 14 })
     .borderRadius(13).backgroundColor(this.palette.raised)
     .enabled(this.pointer).opacity(this.pointer ? 1 : 0.45);
     Row() {
@@ -486,11 +535,19 @@ export struct RemoteDesktopPanel {
               this.Nodes();
             }
             Column() {
-              this.Mode();
+              DesktopSegments({
+                palette: this.palette, icons: ['touch', 'pointer'], labels: [this.copy().touch, this.copy().pointer],
+                chosen: this.pointer ? 1 : 0, onChoose: (index: number): void => this.onPointer(index === 1),
+              });
             }.width('100%').margin({ top: 14 });
+          }.width('100%').padding({ left: DESKTOP_PANEL_SIDE, right: DESKTOP_PANEL_SIDE });
+          if (this.control) {
+            this.ShortcutsSection();
+          }
+          Column() {
+            this.ModeOptions();
             if (this.control) {
-              this.Heading(this.copy().shortcuts);
-              this.Shortcuts();
+              this.Actions();
             }
             if (this.live) {
               this.Heading(this.copy().quality);

@@ -6,8 +6,8 @@ import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { openApp } from './app-store.mjs';
 
-const list = (...ids) => ids.map(id => ({ id }));
-const defaults = list('copy', 'paste', 'undo', 'switchApp', 'screenshot');
+const list = (...ids) => ids.map(id => ({ id, hand: true }));
+const defaults = [];
 const protections = { enabled: false, shareClipboard: false, privacyScreen: true, autoLockOnDisconnect: true };
 const combo = { id: 'u-42abcxyz', name: 'Launch', key: { code: 'F3', modifiers: ['shift', 'meta'] } };
 
@@ -98,13 +98,13 @@ function phone(t, host, { id = 'h1', disk = new Map(), scope = 'official', pairi
 }
 
 test('a second phone reads the edited list and only the target OS is ever written', async t => {
-  const host = computer({ windows: list('closeWindow') });
+  const host = computer({ windows: list('taskView') });
   const a = phone(t, host);
   const first = await a.open();
   assert.deepEqual(first.items, defaults);
   assert.equal(first.local, false);
-  first.settings.update([combo, { id: 'save', enabled: true }, { id: 'save' }, { id: 'unknown' }]);
-  const expected = [combo, { id: 'save' }];
+  first.settings.update([combo, { id: 'save', hand: true, enabled: true }, { id: 'save', hand: true }, { id: 'unknown', hand: true }]);
+  const expected = [combo, { id: 'save', hand: true }];
   assert.deepEqual(first.items, defaults);
   await setImmediate();
   assert.deepEqual(first.items, expected);
@@ -115,7 +115,7 @@ test('a second phone reads the edited list and only the target OS is ever writte
   assert.deepEqual((await b.open()).items, expected);
   const linux = await b.open('linux');
   assert.equal(linux.settings.os, 'windows');
-  assert.deepEqual(linux.items, list('closeWindow'));
+  assert.deepEqual(linux.items, list('taskView'));
   linux.settings.update([]);
   await setImmediate();
   assert.deepEqual(b.writes, [{
@@ -176,7 +176,7 @@ test('a settings notice only invalidates the snapshot, including during a read',
   const delayed = gate(t);
   device.read = delayed.promise;
   const view = await device.open();
-  host.settings.remoteDesktop.shortcuts.mac = list('copy', 'copy', 'broken', 'save');
+  host.settings.remoteDesktop.shortcuts.mac = [...list('copy', 'copy'), { id: 'broken', hand: true }, { id: 'save', hand: true }];
   device.read = undefined;
   host.publish({ remoteDesktop: { shortcuts: { mac: list('search') } } });
   await setImmediate();
@@ -286,7 +286,7 @@ test('paired phone lists stay with their signed-in account or guest across resta
     view.settings.update(items);
     await setImmediate();
     device.accountSession.state = { status: 'signedIn', reading: { account: { id: 'changed' } } };
-    view.settings.update(list('newTab'));
+    view.settings.update(list('lockScreen'));
     await setImmediate();
     phones.push(device);
   }
@@ -378,7 +378,7 @@ test('edits wait for a successful read on this opening even after a previous suc
   await setImmediate();
   assert.deepEqual(device.writes, []);
   assert.deepEqual(view.errors, ['read']);
-  const { desktopShortcutStrings } = load('yuyu/DesktopShortcutStrings.ets', kit);
+  const { desktopShortcutStrings } = load('yuyu/DesktopShortcutStrings.ets', { ...kit, ...load('yuyu/RemoteDesktopStrings.ets') });
   assert.equal(desktopShortcutStrings('zh-CN').failed, '读不到，再试一次');
   assert.equal(desktopShortcutStrings('zh-CN').notSaved, '没存上，再试一次');
 });
@@ -408,7 +408,7 @@ for (const duringRead of [true, false]) {
     const stage = Object.assign(Object.create(DesktopStage.struct.prototype), {
       store, hostId: 'h1', visible: true, foreground: true, security: {}, choices: binding,
       info: { phase: 'live', control: true, hasPicture: true }, platform: () => 'darwin',
-      arrange() {}, showsShortcuts: () => true, shortcutPlan: { shortcuts: {} },
+      arrange() {}, shortcutItems: [], shortcutOS: 'mac', shortcutPlan: { shortcuts: {} },
     });
     t.after(() => stage.stopShortcuts());
     const delayed = gate(t);
@@ -428,11 +428,11 @@ for (const duringRead of [true, false]) {
     await setImmediate();
     assert.deepEqual(stage.shortcutItems, list('search'));
     assert.equal(device.writes.length, 0);
-    host.settings.remoteDesktop.shortcuts.mac = list('newTab');
+    host.settings.remoteDesktop.shortcuts.mac = list('lockScreen');
     host.publish();
     await setImmediate();
-    assert.deepEqual(stage.shortcutItems, list('newTab'));
-    stage.shortcutSettings.update(list('newTab', 'save'));
+    assert.deepEqual(stage.shortcutItems, list('lockScreen'));
+    stage.shortcutSettings.update(list('lockScreen', 'save'));
     await setImmediate();
     assert.equal(device.writes.length, 1);
     assert.equal(store.hostEventListeners.size, 1);
@@ -453,7 +453,7 @@ for (const reason of ['account', 'pairing', 'offline', 'reconnect']) {
     const stage = Object.assign(Object.create(DesktopStage.struct.prototype), {
       store, hostId: 'h1', visible: true, foreground: true, security: {}, choices: {}, chrome: true,
       info: { phase: 'live', control: true, hasPicture: true }, platform: () => 'darwin',
-      arrange() {}, showsShortcuts: () => true, shortcutPlan: { shortcuts: {} },
+      arrange() {}, shortcutItems: [], shortcutOS: 'mac', shortcutPlan: { shortcuts: {} },
     });
     t.after(() => stage.stopShortcuts());
     stage.syncShortcuts();

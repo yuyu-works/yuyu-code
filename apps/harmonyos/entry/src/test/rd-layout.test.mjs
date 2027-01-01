@@ -26,129 +26,103 @@ function spaces(sizes) {
 const targets = l => [['windows', l.cells[0]], ['desktop', l.cells[1]], ['keyboard', l.cells[2]],
   ['controls', l.cells[3]], ['left', l.left], ['right', l.right], ['middle', l.middle], ['wheel', l.wheel]];
 
-test('shortcut targets clear the fitted picture, toolbar and mouse on SE, phones, folds and tablets', () => {
+test('empty hand strip produces the exact same layout as trunk across phones, SE, folds and tablets', () => {
   const sizes = [[320, 568], [402, 874], ...PHONES, ...TABLETS, [640, 700], [1280, 800]];
   for (const space of spaces(sizes)) {
-    const base = desktopLayout(space);
+    for (const showsLatency of [false, true]) {
+      for (const buttons of [false, true]) {
+        const plain = desktopLayout({ ...space, showsLatency, buttons });
+        const empty = desktopLayout({ ...space, showsLatency, buttons, shortcuts: false });
+        assert.deepEqual(empty, plain, JSON.stringify({ space, showsLatency, buttons }));
+        assert.equal(empty.shortcuts, undefined);
+      }
+    }
+  }
+});
+
+test('hand strip never moves the four toolbar buttons and follows spec geometry on phones, folds and tablets', () => {
+  const sizes = [[320, 568], [402, 874], ...PHONES, ...TABLETS, [640, 700], [1280, 800]];
+  for (const space of spaces(sizes)) {
+    const base = desktopLayout({ ...space, showsLatency: true });
     const plan = desktopLayout({ ...space, shortcuts: true, showsLatency: true });
     const strip = plan.shortcuts;
-    if (base.sideways && base.picture.x - space.side < 66) {
-      assert.equal(strip, undefined);
-      continue;
-    }
     const where = JSON.stringify(space);
     assert.ok(strip, where);
+    // The four toolbar buttons and latency slot NEVER move.
+    assert.deepEqual(plan.bar, base.bar, where);
+    assert.deepEqual(plan.cells, base.cells, where);
+    assert.deepEqual(plan.latency, base.latency, where);
+    assert.ok(within(strip, { ...space, x: 0, y: 0 }), where);
+    assert.ok(strip.width >= 44 && strip.height >= 44, where);
     if (plan.sideways) {
-      assert.equal(strip.width, 58);
-      assert.ok(strip.x >= space.side && strip.x + 58 <= plan.picture.x, where);
-    } else if (plan.aside) {
-      assert.ok(strip.x + strip.width <= plan.bar.x, where);
-      assert.equal(strip.y + 22, plan.bar.y + 32);
+      assert.equal(strip.width, 64, where);
+      assert.ok(strip.x >= space.side, where);
+      if (base.picture.x - space.side >= 69) {
+        // Fits in the left gutter: 5 vp left of picture, no overlap.
+        assert.equal(strip.x, Math.max(space.side, base.picture.x - 64 - 5), where);
+        assert.deepEqual(plan.picture, base.picture, where);
+        assert.ok(!overlaps(strip, plan.picture), where);
+      } else {
+        // Tight gutter mirrors right toolbar: sits at left safe inset; picture shifts or runs under it.
+        assert.equal(strip.x, space.side, where);
+      }
     } else {
-      assert.equal(strip.x, 8);
-      assert.equal(strip.height, 44);
-      assert.equal(plan.left.y, base.left.y - 52);
-      assert.equal(plan.right.y, base.right.y - 52);
-    }
-    assert.deepEqual(plan.picture, desktopPicture(space.width, space.height, space.aspect, plan.free));
-    const boxes = [...targets(plan), ['shortcuts', strip], ['picture', plan.picture]];
-    for (const [name, spot] of boxes) {
-      if (name !== 'picture') assert.ok(spot.width >= 44 && spot.height >= 44, where + name);
-      assert.ok(within(spot, { ...space, x: 0, y: 0 }), where + name);
-      for (const [other, rest] of boxes) {
-        if (other !== name) assert.ok(!overlaps(spot, rest), where + name + other);
+      // Portrait phone, unfolded foldable, and tablet: 44 high, 8 vp above bottom bar.
+      assert.equal(strip.y, plan.bar.y - 52, where);
+      assert.equal(strip.height, 44, where);
+      assert.equal(strip.x, space.side, where);
+      assert.ok(!overlaps(strip, plan.bar), where);
+      if (base.left.y < base.bar.y) {
+        // Mouse buttons lifted by 52 vp to clear the hand strip.
+        assert.equal(plan.left.y, base.left.y - 52, where);
+        assert.equal(plan.right.y, base.right.y - 52, where);
+        assert.ok(!overlaps(strip, plan.left), where);
+        assert.ok(!overlaps(strip, plan.right), where);
+        assert.ok(!overlaps(strip, plan.middle), where);
+        assert.ok(!overlaps(strip, plan.wheel), where);
+      } else {
+        // Wide tablet: mouse buttons sit beside bar; strip clears tall wheel.
+        assert.equal(plan.left.y, base.left.y, where);
+        assert.ok(!overlaps(strip, plan.wheel), where);
       }
     }
   }
 });
 
-test('latency fits its whole tappable label clear of the desktop and controls', () => {
-  for (const [width, height, aspect, buttons, visible] of [
-    [320, 568, 5 / 4, true, false],
-    [360, 400, 3 / 2, false, false],
-    [1152, 800, 16 / 9, true, false],
-    [390, 844, 16 / 9, true, true],
-    [874, 402, 16 / 9, true, true],
-  ]) {
-    for (const top of [0, 38]) {
-      const space = { width, height, aspect, buttons, top, bottom: 28, side: 0, showsLatency: true, shortcuts: true };
-      const plan = desktopLayout(space);
-      const { latency, sideways, shortcuts, picture } = plan;
-      const where = JSON.stringify(space);
-      assert.ok(shortcuts, where);
-      assert.equal(latency.height > 0, visible, where);
-      if (!visible) continue;
-      // The label can grow to its width constraint and 40 vp high at the largest text scale.
-      const hit = { x: latency.x + (sideways ? 2 : 8), y: latency.y + (sideways ? latency.height - 44 : 4),
-        width: latency.width - (sideways ? 4 : 0), height: 40 };
-      assert.ok(within(hit, { ...space, x: 0, y: 0 }), where);
-      for (const [name, target] of [...targets(plan), ['picture', picture], ['shortcuts', shortcuts]]) {
-        assert.ok(!overlaps(hit, target), where + name);
-      }
-    }
-  }
+test('portrait and landscape mock references match ph-strip and ph-side dimensions', () => {
+  // Portrait reference (ph-strip: 402x874, pic 402x261, bar at 776, strip at 724)
+  const portrait = desktopLayout({ width: 402, height: 874, top: 59, bottom: 34, side: 0, aspect: 1512 / 982, shortcuts: true });
+  assert.deepEqual(portrait.bar, { x: 0, y: 776, width: 402, height: 64 });
+  assert.deepEqual(portrait.shortcuts, { x: 0, y: 724, width: 402, height: 44 });
+  assert.ok(Math.abs(portrait.picture.y - 306.5) < 1);
+  assert.equal(portrait.left.y, desktopLayout({ width: 402, height: 874, top: 59, bottom: 34, side: 0, aspect: 1512 / 982 }).left.y - 52);
+
+  // Landscape reference (ph-side: 874x402, pic 619x402 at x=127.5, left strip width=64 at x=58.5)
+  const side = desktopLayout({ width: 874, height: 402, top: 0, bottom: 0, side: 40, aspect: 1512 / 982, shortcuts: true });
+  assert.equal(side.sideways, true);
+  assert.equal(side.shortcuts.width, 64);
+  assert.ok(Math.abs(side.shortcuts.x - (side.picture.x - 69)) < 0.01);
+  assert.ok(!overlaps(side.shortcuts, side.picture));
+
+  // Landscape tight gutter (21:9 ultrawide): picture goes under left strip, mirroring right toolbar
+  const ultra = desktopLayout({ width: 874, height: 402, top: 0, bottom: 0, side: 40, aspect: 21 / 9, shortcuts: true });
+  assert.equal(ultra.shortcuts.x, 40);
+  assert.equal(ultra.shortcuts.width, 64);
+  assert.equal(overlaps(ultra.picture, ultra.shortcuts), true);
 });
 
-test('short landscape panes only reserve columns that fit inside the usable height', () => {
-  for (const [room, side] of [[226, 0], [226, 38], [267, 0], [267, 38], [268, 0], [268, 38]]) {
-    for (const buttons of [true, false]) {
-      for (const showsLatency of [true, false]) {
-        const space = { width: 640, height: room + 14, top: 0, side, bottom: 14, aspect: 16 / 9, buttons, showsLatency };
-        const plain = desktopLayout({ ...space, showsLatency: room !== 226 });
-        const plan = desktopLayout({ ...space, shortcuts: true });
-        const where = JSON.stringify(space);
-        for (const cell of plan.cells) {
-          const usable = Math.min(room, cell.y + cell.height) - cell.y;
-          assert.ok(cell.width >= 44 && cell.y >= 0 && usable >= 44, where + ' usable=' + usable);
-        }
-        assert.equal(plan.latency.height > 0, room !== 226, where);
-        if ((buttons && room < 268) || room === 226 || side === 38) {
-          assert.deepEqual(plan, plain, where);
-          continue;
-        }
-        assert.ok(plan.shortcuts, where);
-        const boxes = [...targets(plan).slice(0, buttons ? 8 : 4), ['shortcuts', plan.shortcuts], ['picture', plan.picture]];
-        for (const [name, box] of boxes) {
-          assert.ok(box.width >= 44 && box.height >= 44 && box.y >= 0 && box.y + 44 <= room, where + name);
-          if (!plan.cells.includes(box)) assert.ok(box.y + box.height <= room + 0.001, where + name);
-          for (const [other, rest] of boxes) {
-            if (name !== other) assert.ok(!overlaps(box, rest), where + name + other);
-          }
-        }
-      }
-    }
-  }
-});
-
-test('a saved landscape preference uses the current 66 vp gutter, including side insets', () => {
-  for (const side of [0, 38]) {
-    const space = { width: 640, height: 360, top: 0, bottom: 0, side, aspect: 16 / 9, shortcuts: true,
-      forceSideColumn: true };
-    assert.equal(desktopLayout(space).shortcuts, undefined);
-    assert.equal(desktopLayout({ ...space, width: 770 + 2 * side }).shortcuts, undefined);
-    assert.ok(desktopLayout({ ...space, width: 772 + 2 * side }).shortcuts);
-  }
-});
-
-test('the portrait reference keeps the middle button and wheel and puts shortcuts 10 vp above controls', () => {
-  const space = { width: 402, height: 874, top: 54, bottom: 34, side: 0, aspect: 402 / 261 };
-  const base = desktopLayout(space);
-  const plan = desktopLayout({ ...space, shortcuts: true });
-  assert.deepEqual(plan.shortcuts, { x: 8, y: 722, width: 386, height: 44 });
-  assert.deepEqual(plan.middle, base.middle);
-  assert.deepEqual(plan.wheel, base.wheel);
-  assert.equal(plan.left.y + 32, 664);
-});
-
-test('large shortcut labels keep their width and the last visible key peeks halfway into the strip', () => {
-  const labels = ['复制', '粘贴', '撤销', '切换应用', '截图'];
-  assert.deepEqual(shortcutWidths(labels, 386, 1), [53, 53, 53, 82, 53, 48]);
+test('shortcutWidths omits any trailing plus button, handles 0/1/3/12 items, and peeks halfway when overflowing', () => {
+  assert.deepEqual(shortcutWidths([], 386, 1), []);
+  assert.equal(shortcutWidths(['复制'], 386, 1).length, 1);
+  assert.equal(shortcutWidths(['复制', '粘贴', '撤销'], 386, 1).length, 3);
+  const labels = ['切换应用', '截取选定区域', '⇧⌘T', '锁定屏幕', '聚焦搜索', '全选', '保存', '复制', '粘贴', '撤销', '展开所有窗口', '显示桌面'];
+  assert.equal(shortcutWidths(labels, 386, 1).length, 12);
   for (const room of [304, 360, 386, 430]) {
     for (const scale of [1, 1.3, 2]) {
-      const widths = shortcutWidths([...labels, '提交代码', '保存', '搜索'], room, scale);
+      const widths = shortcutWidths(labels, room, scale);
       let used = 0;
       for (const width of widths) {
-        assert.ok(width >= 44);
+        assert.ok(width >= 60);
         if (used + width > room) {
           assert.ok(Math.abs(used + width / 2 - room) < 0.01);
           break;
@@ -160,11 +134,11 @@ test('large shortcut labels keep their width and the last visible key peeks half
 });
 
 test('a long first shortcut scrolls inside its key and leaves half the next one visible', () => {
-  for (const room of [144, 304]) {
+  for (const room of [200, 304]) {
     for (const length of [12, 16]) {
       for (const next of ['复制', '移'.repeat(16)]) {
         const [first, second] = shortcutWidths(['长'.repeat(length), next, '保存'], room, 1.5);
-        assert.ok(first >= 44 && second >= 44);
+        assert.ok(first >= 60 && second >= 60);
         assert.equal(first + 6 + second / 2, room);
       }
     }
@@ -405,35 +379,11 @@ test('latency reserves the top of the landscape toolbar even without a reading',
   }
 });
 
-test('the ordinary desktop keeps the original latency slot when shortcut display is off', () => {
+test('the ordinary desktop keeps the original latency slot regardless of hand shortcuts', () => {
   const wide = desktopLayout({ width: 640, height: 640, top: 0, bottom: 28, side: 0, aspect: 1, showsLatency: true });
+  const withHand = desktopLayout({ width: 640, height: 640, top: 0, bottom: 28, side: 0, aspect: 1, showsLatency: true, shortcuts: true });
   assert.deepEqual(wide.latency, { x: 4, y: 0, width: 212, height: 48 });
-});
-
-test('an enabled sideways toolbar keeps its latency slot and width for every picture', () => {
-  for (const side of [0, 38]) {
-    const space = { width: 874, height: 402, top: 0, side, bottom: 14, shortcuts: true };
-    const first = desktopLayout({ ...space, aspect: 0, showsLatency: true });
-    for (const aspect of [4 / 3, 16 / 9, 21 / 9]) {
-      for (const showsLatency of [false, true]) {
-        const next = desktopLayout({ ...space, aspect, showsLatency });
-        assert.deepEqual(next.cells, first.cells);
-        assert.deepEqual(next.latency, first.latency);
-        assert.deepEqual(next.bar, first.bar);
-      }
-    }
-  }
-});
-
-test('the side label needs room beyond four full toolbar targets', () => {
-  for (const side of [0, 38]) {
-    const slot = Math.max(8, side / 2) + 44;
-    for (const room of [176, 176 + slot - 1, 176 + slot, 176 + slot + 1]) {
-      const space = { width: 640, height: room + 14, side, top: 0, bottom: 14, aspect: 16 / 9, shortcutToolbar: true };
-      const plan = desktopLayout({ ...space, showsLatency: true });
-      assert.equal(plan.latency.height, room < 176 + slot ? 0 : slot);
-      assert.deepEqual(plan.cells, desktopLayout({ ...space, showsLatency: false }).cells);
-      assert.ok(plan.cells.every(c => Math.min(room, c.y + c.height) - c.y >= 44));
-    }
-  }
+  assert.deepEqual(withHand.latency, wide.latency);
+  assert.deepEqual(withHand.bar, wide.bar);
+  assert.deepEqual(withHand.cells, wide.cells);
 });
