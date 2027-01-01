@@ -4324,6 +4324,8 @@ class HostModel(
 
     private fun botDraftKey(botId: String, chatId: String): String = "bot-chat:$botId:$chatId"
 
+    internal fun subSessionDraftKey(parentSessionId: String): String = "sub-session:$parentSessionId"
+
     private fun forgetBotComposer(botId: String, chatId: String) {
         val key = botDraftKey(botId, chatId)
         botComposers.remove(key)?.dispose() ?: saveDraft(key, SessionDraft())
@@ -4417,6 +4419,7 @@ class HostModel(
             }
             genUiDrafts.removeSession(id, sessionId)
             saveDraft(sessionId, SessionDraft())
+            saveDraft(subSessionDraftKey(sessionId), SessionDraft())
         }
     }
 

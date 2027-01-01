@@ -354,13 +354,44 @@ class RemoteDesktopMouseTest {
         assertTrue(mouse.pointing)
         assertTrue(mouse.overPicture)
         assertEquals(0.6f, viewport.cursorX, 0.0001f)
-        assertEquals(MouseMove(0.6, 0.5), sent.last())
+        val move = sent.last() as MouseMove
+        assertEquals(0.6, move.x, 0.0001)
+        assertEquals(0.5, move.y, 0.0001)
         assertEquals(beforeWheel + 1, sent.size)
 
-        // A real exit, moving outside, touch(), cancel(), or reset() clears recovery permanently.
+        // Synthesized stationary ENTER or MOVE without buttons after relayout keeps layout recovery.
+        val original = DesktopMouseArea(100f, 50f, 800f, 400f, 0f, 0f, 1000f, 500f)
+        for (synthKind in listOf(Kind.ENTER, Kind.MOVE)) {
+            area = original
+            point(Kind.MOVE, x = 700f, y = 250f)
+            assertEquals(MouseMove(0.75, 0.5), sent.last())
+            assertTrue(mouse.pointing)
+
+            area = narrow
+            viewport = mouse.relayout(700f, 250f, viewport, narrow)
+            assertFalse(mouse.pointing)
+
+            val beforeSynth = sent.size
+            point(synthKind, x = 700f, y = 250f)
+            assertFalse(mouse.pointing)
+            assertEquals(beforeSynth, sent.size)
+
+            area = wide
+            viewport = mouse.relayout(700f, 250f, viewport, wide)
+            assertTrue(mouse.pointing)
+            assertTrue(mouse.overPicture)
+            assertEquals(0.6f, viewport.cursorX, 0.0001f)
+            val synthMove = sent.last() as MouseMove
+            assertEquals(0.6, synthMove.x, 0.0001)
+            assertEquals(0.5, synthMove.y, 0.0001)
+            assertEquals(beforeSynth + 1, sent.size)
+        }
+
+        // A real exit, moving outside, stationary move with a button pressed, touch(), cancel(), or reset() clears recovery permanently.
         for ((index, realLeave) in listOf<(Float) -> Unit>(
             { px -> point(Kind.EXIT, x = px, y = 250f) },
             { px -> point(Kind.MOVE, x = px + 20f, y = 250f) },
+            { px -> point(Kind.MOVE, mask = RemoteDesktopMouse.LEFT, x = px, y = 250f) },
             { mouse.touch() },
             { mouse.cancel() },
             { mouse.reset() },
