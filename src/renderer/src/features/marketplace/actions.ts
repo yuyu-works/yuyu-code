@@ -55,7 +55,7 @@ import type { InstalledYuyuPlugin } from '@shared/plugins'
 import { applyListEdit, type ListEdit } from '@shared/settings'
 import { botToolOf, type BotToolItem } from '@shared/bot-tools'
 import { toast } from '@renderer/components/ui/toast'
-import { errorMessage } from '@renderer/lib/host'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { isAnswerLost } from '@renderer/lib/host-errors'
 import { i18n } from '@renderer/lib/i18n'
 import { olderHostMessage } from '@renderer/lib/older-host'
@@ -70,7 +70,7 @@ import {
 import type { HostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, useViewStore } from '@renderer/stores/view'
 import { installedTextOf } from './installed-text'
-import { oauthFlow } from './model'
+import { oauthFlow, skillVersion } from './model'
 import { giveToBot, readyForBot, takeFromBots } from './for-bot'
 import { agentItemReady, readyToast, readyWho, tryAction } from './ready'
 
@@ -500,6 +500,7 @@ export async function installSkill(
       : { ...skill, agents: scope.forBot ? [] : agents, on: true }
     if (had && !scope.forBot && options?.agentsPicked) entry.agents = agents
     await editSkills(scope, { put: [entry] })
+    if (had) void market.getState().loadSkillUsage()
     if (scope.forBot) {
       const own = botToolOf('skill', entry)
       await giveToBot(scope, [own])
@@ -609,7 +610,7 @@ export async function rollBackSkill(
     const restored = await scope.request('market.rollBackSkill', { id })
     void market.getState().loadSkillUsage()
     void market.getState().checkSkillUpdates([id])
-    const restoredVer = restored.version?.slice(0, 7) ?? ''
+    const restoredVer = skillVersion(restored.version)
     toast(
       restoredVer
         ? t('updatesPage.rolledBack', {
@@ -624,6 +625,11 @@ export async function rollBackSkill(
     )
     return true
   } catch (e) {
+    if (errorCode(e) === 'not_found') {
+      void market.getState().loadSkillUsage()
+      warn(t('updatesPage.earlierCopyGone'))
+      return false
+    }
     warn(
       t('toast.changeFailed', {
         name: title ?? id,
@@ -987,7 +993,7 @@ export async function updateManagedSkill(
       toast(
         t('toast.updated', {
           name: fresh.displayName ?? fresh.name,
-          version: fresh.version?.slice(0, 7) ?? '',
+          version: skillVersion(fresh.version),
         }),
         undefined,
         {
