@@ -11,7 +11,7 @@ const networkCostKey = 'test-network-cost';
 const avcConfig = Uint8Array.of(1, 0x42, 0xe0, 30, 0xff, 0xe1, 0, 2, 0x67, 1, 1, 0, 2, 0x68, 1);
 
 // Keep both the page and the binary viewer real. Only the transport and the phone services are fakes.
-function desktop(t, cost = 'free', { beforeActivate, videoController, createMediaPeer, now } = {}) {
+function desktop(t, cost = 'free', { beforeActivate, videoController, createMediaPeer, now, connection } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const clientOpen = t.mock.method(kit.RemoteDesktopClient.prototype, 'open');
   const lines = [];
@@ -31,6 +31,7 @@ function desktop(t, cost = 'free', { beforeActivate, videoController, createMedi
       role: 'responder', transport: { async send(frame) { line.phone.receive(frame); } },
       onIncoming({ open, accept }) {
         if (open.target.channel === 'rd/control') {
+          line.controlMeta = open.meta;
           line.control = accept();
           const decoder = new kit.RemoteDesktopControlDecoder();
           line.control.onData(bytes => {
@@ -59,7 +60,8 @@ function desktop(t, cost = 'free', { beforeActivate, videoController, createMedi
     RemoteDesktopPanel: props => { panel = props; },
     ...load('state/DesktopMouseDevices.ets', { canIUse: () => false }),
     ...kit, ...layout, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState, RemoteDesktopViewer,
-    HOST_NETWORK_COST_KEY: networkCostKey, AppStorage: { get: key => key === networkCostKey ? network.cost : undefined },
+    connection, HOST_NETWORK_COST_KEY: networkCostKey,
+    AppStorage: { get: key => key === networkCostKey ? network.cost : undefined },
     desktopChange: () => 0,
     relayRegions: { stunServers: () => [] }, createMediaPeer: createMediaPeer ?? assert.fail,
     DesktopSound: class { supported() { return false; } },
@@ -128,11 +130,11 @@ function desktop(t, cost = 'free', { beforeActivate, videoController, createMedi
   };
 }
 
-test('the route reports RTP only while media supplies pictures, then returns to the existing route', async t => {
+test('the media route uses the existing P2P label and restores the direct route on fallback', async t => {
   const f = desktop(t);
   await f.picture();
   const direct = f.stage.route();
-  assert.ok(direct && direct !== 'RTP');
+  assert.ok(direct && direct !== 'P2P');
   const sink = f.sink();
   assert.equal(typeof sink.media.create, 'function');
   assert.equal(sink.media.metered(), false);
@@ -140,7 +142,7 @@ test('the route reports RTP only while media supplies pictures, then returns to 
   assert.equal(sink.media.metered(), true);
   sink.onMedia(true);
   assert.equal(f.stage.info.media, true);
-  assert.equal(f.stage.route(), 'RTP');
+  assert.equal(f.stage.route(), 'P2P');
   const samples = t.mock.method(kit.RemoteDesktopBinarySession.prototype, 'decoded');
   f.stage.video.onDecoded(15, 6);
   assert.deepEqual(samples.mock.calls[0].arguments, [15, 6]);
@@ -148,6 +150,31 @@ test('the route reports RTP only while media supplies pictures, then returns to 
   assert.equal(f.stage.video.onDecoded, undefined);
   assert.equal(f.stage.info.media, false);
   assert.equal(f.stage.route(), direct);
+});
+
+test('Auto rechecks metering on the same Wi-Fi before using video, even with a stale network event', async t => {
+  let metered = false;
+  const f = desktop(t, 'free', {
+    connection: {
+      getDefaultNetSync: () => ({ netId: 7 }),
+      getNetCapabilitiesSync: () => ({ bearerTypes: [1] }),
+      NetBearType: { BEARER_WIFI: 1 },
+      isDefaultNetMeteredSync: () => metered,
+    },
+    beforeActivate() { metered = true; },
+  });
+  const first = await f.picture();
+  assert.equal(first.videos.length, 2);
+  assert.equal(first.videos[0].closed, true);
+  assert.equal(first.meta.maxBitrateBps, 4000000);
+  assert.equal(f.lines.length, 1);
+  f.network.cost = 'metered';
+  metered = false;
+  f.stage.viewer.setQuality('auto');
+  await setImmediate();
+  assert.equal(first.videos.length, 3);
+  assert.ok(!('maxBitrateBps' in first.meta));
+  assert.equal(first.control.closed, false);
 });
 
 test('background closes the viewer, foreground opens video first and rechecks the cost for auto quality', async t => {
@@ -168,9 +195,9 @@ test('background closes the viewer, foreground opens video first and rechecks th
   assert.equal(next.meta.maxBitrateBps, 4000000);
   old.onMedia(true);
   assert.equal(f.stage.info.media, false);
-  assert.notEqual(f.stage.route(), 'RTP');
+  assert.notEqual(f.stage.route(), 'P2P');
   f.sink().onMedia(true);
-  assert.equal(f.stage.route(), 'RTP');
+  assert.equal(f.stage.route(), 'P2P');
 });
 
 for (const early of [0, 1]) {
@@ -350,6 +377,29 @@ for (const limit of ['frames', 'bytes']) {
     assert.deepEqual(reliable, [1000, 2000, 102000, 103000]);
   });
 }
+
+test('metered Auto is explicit on the next connection without reopening media on the first tap', async t => {
+  const f = desktop(t, 'metered');
+  const first = await f.picture();
+  assert.equal(Object.hasOwn(first.controlMeta, 'quality'), false);
+  assert.equal(first.meta.maxBitrateBps, 4000000);
+  assert.equal(f.panel().quality, undefined);
+  f.panel().onQuality('auto');
+  f.panel().onQuality('auto');
+  await setImmediate();
+  assert.deepEqual(first.controls.filter(m => m.type === 'session.setQuality').map(m => m.quality), ['auto']);
+  assert.equal(first.videos.length, 1);
+  assert.equal(f.lines.length, 1);
+  f.visibility(false);
+  f.visibility(true);
+  const next = await f.picture();
+  assert.equal(next.controlMeta.quality, 'auto');
+  assert.equal(next.meta.maxBitrateBps, 4000000);
+  assert.equal(f.panel().quality, 'auto');
+  assert.equal(f.lines.length, 2);
+  assert.equal(next.videos.length, 1);
+  assert.ok(!next.controls.some(m => m.type === 'session.setQuality' || m.type === 'session.takeOver'));
+});
 
 test('a metered quality switch replaces video only when its bitrate ceiling changes', async t => {
   const f = desktop(t, 'metered');

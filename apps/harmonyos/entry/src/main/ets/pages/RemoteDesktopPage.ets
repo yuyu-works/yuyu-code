@@ -31,6 +31,7 @@ import type { AppStore } from '../state/AppStore';
 import { backSteps } from '../state/BackSteps';
 import { createMediaPeer } from '../state/LibDataChannelPeerSystem';
 import { DesktopMouseDevices } from '../state/DesktopMouseDevices';
+import { bindDesktopQuality } from '../state/DesktopQuality';
 import { DesktopSound } from '../state/DesktopSound';
 import { sessionStrings } from '../theme/SessionStrings';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
@@ -75,6 +76,15 @@ function desktopNetwork(): ViewerNetwork {
   return 'unknown';
 }
 
+// Network notifications can lag behind the opening of a replacement video stream.
+function desktopMetered(): boolean {
+  try {
+    return connection.isDefaultNetMeteredSync();
+  } catch {
+    return AppStorage.get<string>(HOST_NETWORK_COST_KEY) === 'metered';
+  }
+}
+
 function showStatusBar(shown: boolean): void {
   AppStorage.setOrCreate<boolean>(STATUS_BAR_HIDDEN_KEY, !shown);
   const win = AppStorage.get<window.Window>(MAIN_WINDOW_KEY);
@@ -93,7 +103,6 @@ interface DesktopReturn {
   screen: number;
   listed: boolean;
   displayId?: number;
-  quality: RemoteDesktopQuality;
   view?: DesktopView;
 }
 let lastDesktop: DesktopReturn | undefined;
@@ -130,7 +139,7 @@ export struct RemoteDesktopPage {
         this.reconnect.stop();
         return false;
       }
-      this.choices.scope = scope;
+      if (!this.choices.scope) this.bindQuality(scope);
       return !this.inactive && !this.security.authenticating && this.store.desktopReachable(this.hostId);
     },
     (): void => { this.choices.reopen?.(); },
@@ -145,16 +154,23 @@ export struct RemoteDesktopPage {
   });
   private statusBar: RemoteDesktopStatusBar = new RemoteDesktopStatusBar(showStatusBar);
 
+  private bindQuality(scope: string): void {
+    const hostId = this.hostId;
+    const visit = this.visit;
+    this.choices.scope = scope;
+    bindDesktopQuality(this.choices, this.store, hostId,
+      (): boolean => this.visit === visit && visit === latestVisit && this.hostId === hostId);
+  }
+
   aboutToAppear(): void {
     this.syncOrientation();
     this.visit = ++latestVisit;
-    this.choices.scope = this.store.overviewResolutionScope(this.hostId);
+    this.bindQuality(this.store.overviewResolutionScope(this.hostId));
     const saved = lastDesktop;
     if (saved && saved.scope === this.choices.scope && systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) < saved.until) {
       this.choices.screen = saved.screen;
       this.choices.listed = saved.listed;
       this.choices.displayId = saved.displayId;
-      this.choices.quality = saved.quality;
       this.choices.view = saved.view;
     } else lastDesktop = undefined;
     this.unwatchHost = this.store.onHostConnectionChange((id: string): void => {
@@ -192,9 +208,10 @@ export struct RemoteDesktopPage {
       shown.scope === this.store.overviewResolutionScope(this.hostId)) {
       lastDesktop = {
         scope: shown.scope, until: systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) + 300000,
-        screen: shown.screen, listed: shown.listed, displayId: shown.displayId, quality: shown.quality, view: shown.view,
+        screen: shown.screen, listed: shown.listed, displayId: shown.displayId, view: shown.view,
       };
     }
+    this.visit = 0;
     this.reconnect.stop();
     this.orientation.leave();
     this.statusBar.hide(false);
@@ -319,6 +336,8 @@ struct DesktopStage {
   private streamed: boolean = false;
   private paused: boolean = false;
   private resumeTimer: number = -1;
+  @State private wakeTimer: number = -1;
+  @State private retryWake: boolean = false;
   private unwatch?: () => void;
   // Always over the black stage, whatever the theme.
   private dark: ThemePalette = resolveProtectedPalette(true);
@@ -373,7 +392,7 @@ struct DesktopStage {
       media: {
         create: (receive: (event: DesktopMediaEvent) => void): DesktopMediaPeer =>
           createMediaPeer(relayRegions.stunServers(), receive),
-        metered: (): boolean => AppStorage.get<string>(HOST_NETWORK_COST_KEY) === 'metered',
+        metered: desktopMetered,
       },
       audio: new DesktopSound((code: DesktopAudioError): void => {
         if (!this.visible || this.desktopOutput !== output) return;
@@ -410,8 +429,9 @@ struct DesktopStage {
         // A quick unlock or a reconnect is not a draw on this canvas.
         if (state.hasPicture) this.lockCover = false;
         else if (state.lockCover) this.lockCover = true;
-        if (!state.control || state.phase !== 'live' || state.screenLocked || state.askingHost || state.approval ||
-          this.info.screen !== state.screen || this.info.route !== state.route || this.info.nodeName !== state.nodeName) {
+        if (!state.control || state.checkingPermission || state.phase !== 'live' || state.screenLocked ||
+          state.askingHost || state.approval || this.info.screen !== state.screen ||
+          this.info.route !== state.route || this.info.nodeName !== state.nodeName) {
           this.closeVoice();
         }
         if (!state.control || state.phase !== 'live' || state.screenLocked || this.info.screen !== state.screen ||
@@ -434,7 +454,11 @@ struct DesktopStage {
           this.imageProgress(state.imagePercent, state.imageRevision);
         }
         // Edge pan and tap timers can fire before the canvas receives its new props.
-        if (this.info.hasPicture && !state.hasPicture) this.gestures?.displayLost();
+        if ((this.info.hasPicture && !state.hasPicture) || (!this.info.checkingPermission && state.checkingPermission)) {
+          this.gestures?.displayLost();
+        }
+        if (state.hasPicture || state.phase === 'stopped' ||
+          (state.notice !== 'display_asleep' && state.notice !== 'screen_locked')) this.resetWake();
         if (!this.info.hasPicture && state.hasPicture) this.viewId++;
         this.info = state;
         if (state.phase === 'live' && !this.streamed) {
@@ -504,6 +528,7 @@ struct DesktopStage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.resetWake();
     this.mouseDevices.stop();
     this.imageProgress();
     this.closeVoice();
@@ -628,14 +653,15 @@ struct DesktopStage {
 
   private mouseAvailable(wake: boolean = false): boolean {
     const ready = wake ? this.info.control && this.info.awaitingWake : this.info.phase === 'live' && this.info.hasPicture;
-    return ready && this.visible && !this.reconnecting && !this.info.askingHost &&
+    const connected = wake ? !this.showsReconnect() : !this.reconnecting && !this.info.askingHost;
+    return ready && !this.info.checkingPermission && this.visible && connected &&
       !this.info.approval && !this.panel && !this.switchPrompt && !this.voiceStep &&
       !this.security.locked && this.foreground && !this.inactive;
   }
 
   private canSendInput(): boolean {
-    return !this.lockCover && this.visible && this.foreground && !this.inactive && !this.security.locked && !this.switchPrompt &&
-      this.info.phase === 'live' && this.info.control;
+    return this.ready() && !this.lockCover && this.visible && this.foreground &&
+      !this.inactive && !this.security.locked && !this.switchPrompt;
   }
 
   private input(event: RemoteDesktopInputEvent, canvas: boolean, releaseOnly = false): void {
@@ -646,7 +672,7 @@ struct DesktopStage {
     this.viewer?.input(event, releaseOnly);
   }
 
-  private ready(): boolean { return this.info.phase === 'live' && this.info.control; }
+  private ready(): boolean { return this.info.phase === 'live' && this.info.control && !this.info.checkingPermission; }
 
   private imageProgress(percent?: number, revision?: number): void {
     if (percent === undefined) {
@@ -806,7 +832,7 @@ struct DesktopStage {
   private blocked(): boolean {
     if (this.ready()) return false;
     const copy = desktopControlsStrings(this.language);
-    if (this.info.phase !== 'live') showAppToast(copy.waiting);
+    if (this.info.phase !== 'live' || this.info.checkingPermission) showAppToast(copy.waiting);
     else if (this.info.owner) showAppToast(copy.taken.replace('%s', () => this.info.owner));
     else showAppToast(this.info.operator ? copy.takenByAgent : copy.viewing);
     return true;
@@ -978,8 +1004,19 @@ struct DesktopStage {
     ];
   }
 
+  // A resumed session can already explain the missing picture before its first draw.
+  private showsReconnect(): boolean {
+    if (this.info.askingHost) return true;
+    if (!this.reconnecting) return false;
+    if (!this.info.sessionReady || this.info.hasPicture) return true;
+    const notice = this.info.notice;
+    return !this.info.lockCover && notice !== 'display_waiting' && notice !== 'display_asleep' &&
+      notice !== 'no_active_display' && notice !== 'capture_failed';
+  }
+
   private waiting(): string {
-    if (this.reconnecting || this.info.askingHost) return this.copy().reconnecting;
+    if (this.showsReconnect()) return this.copy().reconnecting;
+    if (this.reconnecting) return this.notice();
     return this.info.phase === 'checking' ? this.copy().checking : this.copy().opening;
   }
 
@@ -991,8 +1028,7 @@ struct DesktopStage {
   }
 
   private route(): string {
-    if (this.info.media) return 'RTP';
-    if (this.info.route === 'p2p') return 'P2P';
+    if (this.info.media || this.info.route === 'p2p') return 'P2P';
     if (this.info.route === 'direct') return this.copy().direct;
     if (this.info.route === 'rdRelay') return this.copy().rdVia.replace('%s', () => this.info.nodeName);
     if (this.info.route === 'ownRelay') return this.copy().own;
@@ -1020,7 +1056,7 @@ struct DesktopStage {
     if (issue === 'install') return copy.install;
     if (issue === 'enable') return copy.enable;
     if (issue === 'unsupported') return copy.unsupported.replace('%s', brand);
-    if (issue === 'permission') return copy.permission.replace('%s', brand);
+    if (issue === 'permission') return this.permissionText();
     if (issue === 'timeout') return copy.timeout;
     if (issue === 'resolution') return copy.resolution;
     if (issue === 'paused') return copy.paused;
@@ -1099,17 +1135,56 @@ struct DesktopStage {
     return this.store.hostById(this.hostId)?.name || this.copy().title;
   }
 
+  private resetWake(): void {
+    if (this.wakeTimer === -1 && !this.retryWake) return;
+    clearTimeout(this.wakeTimer);
+    this.wakeTimer = -1;
+    this.retryWake = false;
+  }
+
+  private showsWake(): boolean {
+    return this.info.notice === 'display_asleep' && this.info.control && this.info.awaitingWake && !this.info.checkingPermission;
+  }
+
+  private wakeDisplay(): void {
+    if (this.wakeTimer !== -1 || !this.showsWake() || !this.mouseAvailable(true)) return;
+    this.wakeTimer = setTimeout((): void => {
+      this.wakeTimer = -1;
+      this.retryWake = true;
+    }, 5000);
+    this.viewer?.input({ kind: 'key', action: 'press', code: 'ShiftLeft' });
+  }
+
+  private permissionText(): string {
+    return this.copy().permission.replace('%s', yuyuShownName(this.language.toLowerCase().startsWith('zh')));
+  }
+
+  private permissionWait(): boolean {
+    return this.info.checkingPermission && !this.info.hasPicture && !this.info.lockCover &&
+      (!this.info.notice || this.info.notice === 'permission_lost');
+  }
+
+  private retryPicture(): boolean {
+    return this.permissionWait() || this.info.notice === 'capture_failed' || this.info.notice === 'no_active_display' ||
+      (this.info.lockCover && !this.info.screenLocked && this.info.notice !== 'display_asleep') ||
+      (this.info.notice === 'display_asleep' && (this.info.checkingPermission || (this.info.control && this.retryWake)));
+  }
+
   private notice(): string {
-    if (this.info.lockCover) return desktopControlsStrings(this.language).locked;
     const copy = this.copy();
+    if (this.permissionWait()) return this.permissionText();
+    if (this.info.notice === 'display_asleep') return this.info.control ? copy.asleep : copy.asleepViewOnly;
+    if (this.info.notice === 'capture_failed') return copy.captureFailed;
+    if (this.info.notice === 'no_active_display') return copy.noActiveDisplay;
+    if (this.info.notice === 'screen_locked') {
+      return (this.info.numberedLock ? copy.numberedLock : copy.screenLocked).replace('%s', () => this.computerName());
+    }
+    if (this.info.lockCover) return this.info.screenLocked ? desktopControlsStrings(this.language).locked : copy.displayWaiting;
     if (this.info.notice === 'display_waiting') {
-      return this.reconnecting || this.info.askingHost ? '' : copy.displayWaiting;
+      return this.showsReconnect() ? '' : copy.displayWaiting;
     }
     if (this.info.notice === 'encoder_fallback') return copy.compatibility;
     if (this.info.notice === 'uipi_blocked') return copy.limited;
-    if (this.info.notice === 'display_asleep') return copy.asleep;
-    if (this.info.notice === 'no_active_display') return copy.noActiveDisplay;
-    if (this.info.notice === 'screen_locked') return copy.screenLocked.replace('%s', () => this.computerName());
     const brand = yuyuShownName(this.language.toLowerCase().startsWith('zh'));
     if (this.info.notice === 'screen_saver_view_only') {
       return copy.screenSaverViewOnly.replace('%1$s', () => this.computerName()).replace('%2$s', () => brand);
@@ -1196,7 +1271,7 @@ struct DesktopStage {
           Button(this.info.issue === 'resolution' ? this.copy().smooth : this.copy().retry)
             .backgroundColor(this.palette.primaryBg).fontColor(this.palette.primaryInk).height(48).layoutWeight(1)
             .onClick((): void => {
-              if (this.info.issue === 'resolution') this.choices.quality = 'smooth';
+              this.choices.smoothOnce = this.info.issue === 'resolution';
               this.onRetry();
             });
         }.width('100%');
@@ -1207,7 +1282,7 @@ struct DesktopStage {
 
   private latencyWords(): string {
     if (!this.showsLatency) return '';
-    if (this.reconnecting || this.info.askingHost) return this.copy().reconnecting;
+    if (this.showsReconnect()) return this.copy().reconnecting;
     if (this.info.phase !== 'live' || !this.info.rtt) return '';
     const format = this.info.poor ? this.copy().poorNetwork : this.copy().milliseconds;
     const words = format.replace('%s', this.info.rtt.toString());
@@ -1248,7 +1323,7 @@ struct DesktopStage {
             .fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
         }.padding(11).borderRadius(15).backgroundColor(this.dark.warningTint).hitTestBehavior(HitTestMode.None);
       }
-      if (this.reconnecting || this.info.askingHost) {
+      if (this.showsReconnect()) {
         if (!this.showsLatency || this.waitReason) {
           Column({ space: 4 }) {
             if (!this.showsLatency) {
@@ -1259,9 +1334,35 @@ struct DesktopStage {
             }
           }.backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
         }
+      } else if (this.permissionWait() || (this.info.notice === 'permission_lost' && this.info.hasPicture)) {
+        Column({ space: 8 }) {
+          // Keep the action within reach even when the system setting names wrap at large text sizes.
+          Scroll() {
+            Text(this.permissionText()).fontColor(this.info.hasPicture ? this.dark.ink : Color.White)
+              .fontSize(13).maxFontScale(1.45).textAlign(TextAlign.Center).width('100%');
+          }.width('100%').constraintSize({ maxHeight: this.plan.free.height * 0.4 }).scrollBar(BarState.Auto);
+          if (this.info.hasPicture) {
+            Button(this.copy().leave).height(44).onClick((): void => this.viewer?.dismissPermission());
+          } else {
+            Button(this.copy().retry).height(44).onClick((): void => { if (this.retryPicture()) this.onRetry(); });
+          }
+        }.width('100%').padding(11).borderRadius(15)
+          .backgroundColor(this.info.hasPicture ? this.dark.warningTint : '#B3000000');
       } else if (this.notice()) {
-        Text(this.notice()).fontColor(Color.White).fontSize(13).maxFontScale(1.3)
-          .backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
+        Column({ space: 8 }) {
+          Text(this.notice()).fontColor(Color.White).fontSize(13).maxFontScale(1.3).textAlign(TextAlign.Center);
+          if (this.showsWake() || this.retryPicture()) {
+            Row({ space: 8 }) {
+              if (this.showsWake()) {
+                Button(this.copy().wake).height(44).enabled(this.wakeTimer === -1)
+                  .onClick((): void => this.wakeDisplay());
+              }
+              if (this.retryPicture()) {
+                Button(this.copy().retry).height(44).onClick((): void => { if (this.retryPicture()) this.onRetry(); });
+              }
+            }
+          }
+        }.backgroundColor('#B3000000').padding(11).borderRadius(15);
       }
     }
     .width(desktopNoticeBounds(this.plan, this.panel).width).height('100%')
@@ -1270,7 +1371,7 @@ struct DesktopStage {
       top: this.top + (this.latencyWords() && !this.plan.sideways && this.plan.latency.y === this.top ? 48 : 10),
     })
     .hitTestBehavior(HitTestMode.None);
-    if (this.info.phase !== 'live' && !this.reconnecting && !this.info.askingHost) {
+    if (this.info.phase !== 'live' && !this.reconnecting && !this.info.askingHost && !this.retryPicture()) {
       Column() {
         Column({ space: 14 }) {
           TurnDots({ phase: 'chase', color: '#FFFFFF', dotGridSize: 22, reduceMotion: this.store.reduceMotion });
