@@ -373,9 +373,15 @@ async function createDevEcoHarness() {
         if (summary.status === 'ready') {
           summaryListeners.delete(listener)
           resolve()
-        } else if (summary.status === 'error') {
+        } else if (
+          summary.status === 'failed' ||
+          summary.status === 'closed' ||
+          summary.status === 'auth_required'
+        ) {
           summaryListeners.delete(listener)
-          reject(new Error(`Session entered error state: ${summary.error?.message ?? 'unknown'}`))
+          reject(
+            new Error(`Session entered ${summary.status} state: ${summary.error ?? 'unknown'}`),
+          )
         }
       }
       summaryListeners.add(listener)
