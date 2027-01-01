@@ -2641,7 +2641,10 @@ export struct SessionDetailPage {
 
   private canOpenActiveBot(): boolean {
     const botRef = this.store.activeSummary?.bot;
-    return botRef !== undefined && botRef.botId.length > 0 && this.store.hasPairedHost(this.activeBotHomeHostId());
+    if (botRef === undefined || botRef.botId.length === 0) return false;
+    const homeHostId = this.activeBotHomeHostId();
+    if (!this.store.hasPairedHost(homeHostId)) return false;
+    return this.store.botById(homeHostId, botRef.botId) !== undefined || !this.store.hasCurrentBotList(homeHostId);
   }
 
   private activeBotName(): string {
@@ -2893,6 +2896,7 @@ export struct SessionDetailPage {
     const homeHostId = this.activeBotHomeHostId();
     if (!this.store.hasPairedHost(homeHostId)) return;
     const bot = this.store.botById(homeHostId, botRef.botId);
+    if (bot === undefined && this.store.hasCurrentBotList(homeHostId)) return;
     let chatId: string | undefined;
     if (bot !== undefined) {
       const jobs = this.store.requestsForBot(homeHostId, bot.id);
