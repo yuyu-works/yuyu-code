@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipboardPart
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
@@ -94,6 +95,40 @@ class RemoteDesktopClipboardControllerTest {
             } finally {
                 h.tearDown()
             }
+        }
+    }
+
+    @Test
+    fun aStatusNamingTheNewViewerBeforeItIsReadyKeepsWhatIsOlderHere() = runTest {
+        val h = createHarness(phoneClipboard = Phone())
+        try {
+            h.controller.start()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            fun live(session: FakeBinarySession) {
+                val ready = sampleSessionReady(session.viewerId).copy(clipboard = true)
+                bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = ready)
+                renderVideo(session)
+            }
+            val first = sessions.single()
+            live(first)
+            first.emit(RemoteDesktopBinaryInbound.Control(
+                RemoteDesktopHostToViewerControl.Clipboard(RemoteDesktopClipboardPart(1, 0, 1, "words")),
+            ))
+            first.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+            runCurrent()
+            assertEquals(2, sessions.size)
+            val next = sessions.last()
+            h.channel.emit(jsonObj(
+                "type" to "remoteDesktop.status",
+                "status" to jsonObj("activeController" to jsonObj("viewerId" to next.viewerId)),
+            ))
+            runCurrent()
+            live(next)
+            assertFalse(h.controller.pasteFromPhone(physical = true))
+            assertTrue(h.controller.pasteFromPhone())
+        } finally {
+            h.tearDown()
         }
     }
 

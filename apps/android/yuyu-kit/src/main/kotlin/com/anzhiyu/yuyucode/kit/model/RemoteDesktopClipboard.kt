@@ -195,7 +195,7 @@ class RemoteDesktopClipboardShare(
     /** The same of a text. Apart from [both], since a copy can hold an image and a text. */
     private var sameText: Long? = null
 
-    /** What was here when the computer was last told to copy or cut, which made it the older one. */
+    /** What was here when the computer was last told to copy or cut, or what [reset] kept as the older one. */
     private var outdated: Long? = null
 
     private var comingId = -1L
@@ -213,11 +213,17 @@ class RemoteDesktopClipboardShare(
         comingChars = 0
     }
 
-    /** A new connection, whose computer may hold something else by now. */
+    /**
+     * A new connection, whose computer may hold something else by now. What it had too, or had made
+     * the older one, is still nothing new here, so a hardware keyboard keeps to the computer's own copy.
+     * One drop can reset more than once.
+     */
     fun reset() {
+        val known = listOfNotNull(sameText.takeIf { textSent() }, both, outdated).maxOrNull()
         attach(null)
         screenLocked = false
         forgetCopies()
+        outdated = known
     }
 
     /** A lock interrupts both directions, even if another notice replaces it on screen. */

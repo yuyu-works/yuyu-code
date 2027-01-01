@@ -791,6 +791,74 @@ class RemoteDesktopClipTransferTest {
         assertTrue(notices.isEmpty())
     }
 
+    /** The same computer again. One drop can reset more than once. */
+    private suspend fun reconnect() {
+        repeat(2) { share.reset() }
+        session.close()
+        connect()
+    }
+
+    @Test
+    fun theKeyboardKeepsToTheComputersOwnCopyAfterAReconnect() = exercise {
+        val ways = listOf<suspend () -> Unit>(
+            { share.receive(RemoteDesktopClipboardPart(1, 0, 1, "words")) },
+            {
+                assertTrue(share.paste(physical = true))
+                expectText("words")
+            },
+            { share.noteInput(RemoteDesktopInputEvent.Key("KeyC", modifiers = listOf(RemoteDesktopModifier.CTRL))) },
+        )
+        for (way in ways) {
+            text = "words"
+            phone.stamp++
+            way()
+            reconnect()
+            assertFalse(share.paste(physical = true))
+            assertTrue(share.paste())
+            expectText("words")
+            reconnect()
+            text = "newer"
+            phone.stamp++
+            assertTrue(share.paste(physical = true))
+            expectText("newer")
+        }
+    }
+
+    @Test
+    fun aTextCutOffByAReconnectGoesAgainFromTheKeyboard() = exercise {
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        drain = { blocked.complete(Unit); release.await() }
+        text = "words"
+        assertTrue(share.paste(physical = true))
+        blocked.await()
+        share.reset()
+        release.complete(Unit)
+        reconnect()
+        assertTrue(share.paste(physical = true))
+        expectText("words")
+        assertFalse(share.paste(physical = true))
+        text = "newer"
+        phone.stamp++
+        assertTrue(share.paste(physical = true))
+        expectText("newer")
+    }
+
+    @Test
+    fun theKeyboardDoesNotSendASharedImageAgainAfterAReconnect() = exercise {
+        startSingleFrame()
+        clip.write(ClipFrame(ClipFrame.WANT, 1).encode())
+        assertArrayEquals(png, next(ClipFrame.CONTENT, 1).data)
+        receipt(1, "pasted")
+        reconnect()
+        assertFalse(share.paste(physical = true))
+        assertEquals(1, reads)
+        phone.stamp++
+        assertTrue(share.paste(physical = true))
+        assertEquals(JsonPrimitive("clipboard.target"), controlMessage()["type"])
+        assertTrue(next(ClipFrame.OFFER, 3).paste)
+    }
+
     @Test
     fun reconnectAndRouteSwitchCannotCommitAnOldWrite() = exercise {
         repeat(2) { index ->
