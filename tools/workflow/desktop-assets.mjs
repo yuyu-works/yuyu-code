@@ -67,7 +67,9 @@ export async function verifyAssets(out, extract) {
       }
       count++
     }
-    if (!count || count !== Object.keys(index).length) throw new Error(`Invalid ${root} asset index`)
+    if (!count || count !== Object.keys(index).length) {
+      throw new Error(`Invalid ${root} asset index`)
+    }
     console.log(`  • verified ${count} ${root} files in app.asar`)
   }
 }
@@ -87,6 +89,7 @@ export async function afterPack(context) {
   const archive = path.join(packager.getResourcesDir(appOutDir), 'app.asar')
   const builder = createRequire(createRequire(import.meta.url).resolve('electron-builder'))
   const asar = createRequire(builder.resolve('app-builder-lib'))('@electron/asar')
-  await verifyAssets(path.join(packager.info.appDir, 'out'), (file) => asar.extractFile(archive, file))
+  const out = path.join(packager.info.appDir, 'out')
+  await verifyAssets(out, (file) => asar.extractFile(archive, file))
   await namePrograms(context)
 }

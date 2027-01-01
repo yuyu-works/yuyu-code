@@ -32,7 +32,9 @@ it.each(['linux', 'darwin'] as const)('packs the %s clients and runtime', async 
       'node_modules/@expo/serve-sim/dist/serve-sim.js',
       'node_modules/@expo/serve-sim/Sources/build.sh',
       'node_modules/@expo/serve-sim/src/index.ts',
-    ]) write(file)
+    ]) {
+      write(file)
+    }
     for (const name of ['node-pty', 'agent-device', 'node-datachannel', '@expo/serve-sim']) {
       write(`node_modules/${name}/package.json`)
     }
