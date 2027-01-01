@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 extension EnvironmentValues {
   /// The task whose page is right under this screen, so going back to it pops instead of pushing.
@@ -13,19 +13,41 @@ extension EnvironmentValues {
 @Observable
 final class StepSessionModel {
   let session: SessionModel
+  let taskHost: HostModel
   private(set) var ref: SessionTaskRef?
   private(set) var task: TaskPageModel?
   let holdActions = StepHoldActions()
 
-  init(session: SessionModel) {
+  init(session: SessionModel, taskHost: HostModel? = nil, ref: SessionTaskRef? = nil) {
     self.session = session
+    self.taskHost = taskHost ?? session.host
+    self.ref = ref
   }
 
-  private var host: HostModel { session.host }
+  private var sessionHost: HostModel { session.host }
+  var isRemote: Bool { taskHost.id != sessionHost.id }
 
   var view: TaskView? { task?.view }
 
-  var summary: TaskSummary? { ref.flatMap { host.tasks[$0.taskId] } ?? view?.summary }
+  var summary: TaskSummary? { ref.flatMap { taskHost.tasks[$0.taskId] } ?? view?.summary }
+
+  func updateRemoteRef(_ next: SessionTaskRef) {
+    guard isRemote, ref?.taskId == next.taskId else { return }
+    if ref != next { ref = next }
+  }
+
+  private var resolvedRef: SessionTaskRef? {
+    guard var ref else { return nil }
+    if !isRemote, let current = sessionHost.summary(session.id)?.task {
+      return current
+    }
+    if ref.roundId.isEmpty,
+      let roundId = view?.rounds.last(where: { $0.stepId == ref.stepId && $0.sessionId == session.id })?.id
+    {
+      ref.roundId = roundId
+    }
+    return ref
+  }
 
   /// The round its session works on now: the latest that names it, as a resumed one does.
   var round: RoundView? {
@@ -66,58 +88,74 @@ final class StepSessionModel {
     return nil
   }
 
+  var canKeepGoing: Bool {
+    if isRemote {
+      guard sessionHost.state.isConnected, session.cachedAt == nil,
+        let live = session.session, !live.isActivelyRunning
+      else { return false }
+    }
+    return true
+  }
+
   var hold: StepHoldTarget? {
-    guard let ref, let task, !task.removed, let view, let summary,
+    guard let ref, let current = resolvedRef, let task, !task.removed, let view, let summary,
       summary.archivedAt == nil, summary.status == view.status, summary.createdAt == view.createdAt,
       summary.workflowId == view.workflowId, summary.updatedAt <= view.updatedAt,
-      let live = session.session, session.cachedAt == nil, !host.isArchived(session.id),
-      host.archivedProject(for: session.summary) == nil
+      !sessionHost.isArchived(session.id),
+      sessionHost.archivedProject(for: session.summary) == nil
     else { return nil }
-    let current = host.summary(session.id)?.task ?? ref
+    let running: Bool
+    if isRemote {
+      running = sessionHost.state.isConnected && session.cachedAt == nil && session.session?.isActivelyRunning == true
+    } else {
+      guard let live = session.session, session.cachedAt == nil else { return nil }
+      running = live.isActivelyRunning
+    }
     guard current.taskId == ref.taskId, current.stepId == ref.stepId,
       view.status == .cancelled || heldByUser != nil
     else { return nil }
     return StepHoldTarget(
-      view: view, ref: current, taskHostId: task.host.id, sessionHostId: host.id, sessionId: session.id,
-      connected: host.state.isConnected, isActivelyRunning: live.isActivelyRunning, stepName: stepName ?? ref.stepId)
+      view: view, ref: current, taskHostId: taskHost.id, sessionHostId: sessionHost.id, sessionId: session.id,
+      connected: taskHost.state.isConnected, isActivelyRunning: running, stepName: stepName ?? ref.stepId)
   }
 
   func act(on shown: StepHoldTarget, stop: Bool, generation: Int) async {
-    guard let task, let app = host.app else { return }
+    guard let task, let app = taskHost.app else { return }
     func connected() -> Bool {
-      host.welcomeGeneration == generation && host.state.isConnected && app.host(host.id) === host
+      taskHost.welcomeGeneration == generation && taskHost.state.isConnected && app.host(taskHost.id) === taskHost
     }
     do {
       let next = try await holdActions.send(
-        shown, stop: stop, client: host.client,
+        shown, stop: stop, client: taskHost.client,
         canSend: {
           connected() && !app.lock.locked && !app.lock.unlocking && self.task === task
-            && !task.busy && !self.host.stoppingWorkflows.contains(shown.taskId) && self.hold == shown
+            && !task.busy && !self.taskHost.stoppingWorkflows.contains(shown.taskId) && self.hold == shown
+            && (stop || self.canKeepGoing)
         },
         verify: { await AppLock.mayAllow() },
-        stopWorkflow: { try await self.host.stopWorkflowView($0) })
+        stopWorkflow: { try await self.taskHost.stopWorkflowView($0) })
       if let next, connected(), self.task === task { task.applyStepResponse(next) }
     } catch {
-      if !Task.isCancelled, app.host(host.id) === host { task.actionError = host.words(for: error) }
+      if !Task.isCancelled, app.host(taskHost.id) === taskHost { task.actionError = taskHost.words(for: error) }
     }
   }
 
   /// Finds the task, then reads and follows it while the page shows.
   func start() async {
-    if ref == nil { ref = await find() }
+    if !isRemote, ref == nil { ref = await find() }
     guard !Task.isCancelled, let ref else { return }
-    let task = TaskPageModel(host: host, taskId: ref.taskId)
+    let task = TaskPageModel(host: taskHost, taskId: ref.taskId)
     self.task = task
     await task.start()
   }
 
   private func find() async -> SessionTaskRef? {
     let id = session.id
-    if let ref = host.summary(id)?.task { return ref }
+    if let ref = taskHost.summary(id)?.task { return ref }
     return await StepSessionLookup.find(
-      session: id, project: session.session?.projectPath, tasks: { host.tasks },
-      generation: { host.state.isConnected ? host.welcomeGeneration : nil },
-      reference: { host.summary(id)?.task }, load: { await host.loadTaskSessions($0) })
+      session: id, project: session.session?.projectPath, tasks: { taskHost.tasks },
+      generation: { taskHost.state.isConnected ? taskHost.welcomeGeneration : nil },
+      reference: { taskHost.summary(id)?.task }, load: { await taskHost.loadTaskSessions($0) })
   }
 }
 

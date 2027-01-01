@@ -14,24 +14,25 @@ struct StepWaitDock<Composer: View>: View {
       let needs = waits.needs
       let view = waits.view
       let model = waits.model
+      let taskHost = step?.taskHost ?? session.host
       let heldByUser = step?.heldByUser != nil
       VStack(spacing: 8) {
-        TaskLeftNotes(view: view, host: session.host)
+        TaskLeftNotes(view: view, host: taskHost)
         if needs.isEmpty {
           composer
         } else if heldByUser {
-          TaskWaitPill(title: TaskDockWords.title(needs[0], view: view, host: session.host)) {
-            app.open(TaskRef(hostId: session.host.id, taskId: view.id))
+          TaskWaitPill(title: TaskDockWords.title(needs[0], view: view, host: taskHost)) {
+            app.open(TaskRef(hostId: taskHost.id, taskId: view.id))
           }
           composer
         } else if session.stepDock.isFolded(replying: session.replyingInstead) {
-          TaskWaitPill(title: TaskDockWords.title(needs[0], view: view, host: session.host)) {
+          TaskWaitPill(title: TaskDockWords.title(needs[0], view: view, host: taskHost)) {
             withAnimation(.snappy(duration: 0.3)) { session.stepDock.open() }
           }
           composer
         } else {
           TaskDock(
-            view: view, model: model, actions: actions(view), shown: selection(waits),
+            view: view, model: model, actions: actions(view, on: taskHost), shown: selection(waits),
             fold: { withAnimation(.snappy(duration: 0.3)) { session.stepDock.fold() } }
           )
           .padding(.bottom, 4)
@@ -54,13 +55,13 @@ struct StepWaitDock<Composer: View>: View {
     Binding(get: { waits.shownKey }, set: { session.stepDock.turn(to: $0) })
   }
 
-  private func actions(_ view: TaskView) -> TaskActions {
-    let task = TaskRef(hostId: session.host.id, taskId: step?.ref?.taskId ?? "")
+  private func actions(_ view: TaskView, on taskHost: HostModel) -> TaskActions {
+    let task = TaskRef(hostId: taskHost.id, taskId: step?.ref?.taskId ?? "")
     return TaskActions(
       openSession: { id in
         if id == session.id {
           session.stepDock.fold()
-        } else if let target = app.stepHost(for: id, in: view, from: session.host) {
+        } else if let target = app.stepHost(for: id, in: view, from: taskHost) {
           app.open(SessionRef(hostId: target.id, sessionId: id), regular: app.usesSplitSelection)
         } else {
           app.showComputerNotPaired()
@@ -106,6 +107,6 @@ struct StepWaitAnswers {
       let need = waits.needs.first(where: { TaskDockWords.key($0) == key })
     else { return nil }
     id = key
-    title = TaskDockWords.title(need, view: waits.view, host: session.host)
+    title = TaskDockWords.title(need, view: waits.view, host: step?.taskHost ?? session.host)
   }
 }

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 struct StepHoldControls: View {
   let step: StepSessionModel
@@ -8,12 +8,12 @@ struct StepHoldControls: View {
   let returnToOrigin: (String) -> Void
   @State private var confirming = false
 
-  private var host: HostModel { step.session.host }
+  private var host: HostModel { step.taskHost }
 
   var body: some View {
     let busy = step.holdActions.busy || step.task?.busy == true || host.stoppingWorkflows.contains(shown.taskId)
     StepHoldRow(
-      state: shown.state, busy: busy, connected: host.state.isConnected,
+      state: shown.state, busy: busy, connected: host.state.isConnected, canKeepGoing: step.canKeepGoing,
       onKeepGoing: { submit(stop: false) },
       onStopWorkflow: {
         if case .talking = shown.state { confirming = true } else { submit(stop: true) }
@@ -47,6 +47,7 @@ struct StepHoldRow: View {
   let state: StepHoldBarState
   let busy: Bool
   let connected: Bool
+  var canKeepGoing: Bool = true
   let onKeepGoing: () -> Void
   let onStopWorkflow: () -> Void
   let onReturnToOrigin: () -> Void
@@ -82,16 +83,17 @@ struct StepHoldRow: View {
       localized: LocalizedStringResource("workflow.hold.keepGoing", defaultValue: "Keep going"))
     let stopLabel = String(localized: "Stop workflow")
     let rpcEnabled = connected && !busy
+    let keepGoingEnabled = rpcEnabled && canKeepGoing
     switch state {
     case .stopped:
       return [
-        ActionItem(id: "go", title: keepGoingLabel, primary: false, enabled: rpcEnabled, run: onKeepGoing),
+        ActionItem(id: "go", title: keepGoingLabel, primary: false, enabled: keepGoingEnabled, run: onKeepGoing),
         ActionItem(id: "stop", title: stopLabel, primary: true, enabled: rpcEnabled, run: onStopWorkflow),
       ]
     case .talking:
       return [
         ActionItem(id: "stop", title: stopLabel, primary: false, enabled: rpcEnabled, run: onStopWorkflow),
-        ActionItem(id: "go", title: keepGoingLabel, primary: true, enabled: rpcEnabled, run: onKeepGoing),
+        ActionItem(id: "go", title: keepGoingLabel, primary: true, enabled: keepGoingEnabled, run: onKeepGoing),
       ]
     case .workflowStopped(let canReturnToOrigin):
       guard canReturnToOrigin else { return [] }

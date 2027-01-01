@@ -7,7 +7,8 @@ public struct StepHoldTarget: Equatable, Sendable {
   public let stepId: String
   public let roundId: String
   public let origin: String?
-  private let hostId: String
+  private let taskHostId: String
+  private let sessionHostId: String
   private let sessionId: String
   private let workflowId: String
   private let workflowHash: String
@@ -17,7 +18,7 @@ public struct StepHoldTarget: Equatable, Sendable {
     view: TaskView, ref: SessionTaskRef, taskHostId: String, sessionHostId: String, sessionId: String,
     connected: Bool, isActivelyRunning: Bool, stepName: String
   ) {
-    guard connected, taskHostId == sessionHostId, view.id == ref.taskId, view.archivedAt == nil,
+    guard connected, view.id == ref.taskId, view.archivedAt == nil,
       view.status == .running || view.status == .cancelled,
       let step = view.steps.first(where: { $0.id == ref.stepId }),
       let round = view.rounds.last(where: { $0.stepId == ref.stepId && $0.sessionId == sessionId }),
@@ -25,10 +26,11 @@ public struct StepHoldTarget: Equatable, Sendable {
     else { return nil }
     if view.status == .running {
       // A session reference can still name a previous round when the computer reused it.
-      guard ref.roundId == round.id
-        || view.rounds.contains(where: {
-          $0.id == ref.roundId && $0.stepId == ref.stepId && $0.sessionId == sessionId && $0.n < round.n
-        })
+      guard
+        ref.roundId == round.id
+          || view.rounds.contains(where: {
+            $0.id == ref.roundId && $0.stepId == ref.stepId && $0.sessionId == sessionId && $0.n < round.n
+          })
       else { return nil }
       guard step.sessionId == sessionId, (step.hostId ?? taskHostId) == sessionHostId,
         view.rounds.last(where: { $0.stepId == ref.stepId })?.id == round.id,
@@ -46,7 +48,8 @@ public struct StepHoldTarget: Equatable, Sendable {
     stepId = step.id
     roundId = round.id
     origin = source
-    hostId = taskHostId
+    self.taskHostId = taskHostId
+    self.sessionHostId = sessionHostId
     self.sessionId = sessionId
     workflowId = view.workflowId
     workflowHash = view.workflowHash
@@ -57,7 +60,7 @@ public struct StepHoldTarget: Equatable, Sendable {
     let name = if case .talking(let name) = state { name } else { "" }
     return StepHoldTarget(
       view: fresh, ref: SessionTaskRef(taskId: taskId, stepId: stepId, roundId: roundId),
-      taskHostId: hostId, sessionHostId: hostId, sessionId: sessionId, connected: true,
+      taskHostId: taskHostId, sessionHostId: sessionHostId, sessionId: sessionId, connected: true,
       isActivelyRunning: false, stepName: name) == self
   }
 }

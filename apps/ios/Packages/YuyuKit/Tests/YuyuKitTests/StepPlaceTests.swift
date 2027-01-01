@@ -241,4 +241,60 @@ import Testing
     #expect(legacyMatch.task.id == "t-old-cache" && legacyMatch.ref.roundId.isEmpty)
     #expect(remoteStep(in: [missingN], sessionHostId: "host-b", sessionId: "s-prev") == nil)
   }
+
+  @Test func stepHoldTargetRequiresMatchingTaskAndSessionHostIds() throws {
+    func heldView(
+      status: String = "running",
+      stepHostId: String? = "host-b",
+      roundHostId: String? = "host-b",
+      heldByUser: String? = "stopped"
+    ) throws -> TaskView {
+      var step = try #require(makeStep(rounds: 1, sessionId: "s-remote", hostId: stepHostId).objectValue)
+      if let heldByUser { step["heldByUser"] = .string(heldByUser) }
+      var round = try #require(
+        makeRound(id: "r1", n: 1, state: "working", sessionId: "s-remote", hostId: roundHostId).objectValue)
+      if let heldByUser { round["heldByUser"] = .string(heldByUser) }
+      return try makeView(status: status, steps: [.object(step)], rounds: [.object(round)])
+    }
+
+    let ref = SessionTaskRef(taskId: "t-1", stepId: "build", roundId: "r1")
+    let remote = try heldView()
+    let target = try #require(
+      StepHoldTarget(
+        view: remote, ref: ref, taskHostId: "host-a", sessionHostId: "host-b", sessionId: "s-remote",
+        connected: true, isActivelyRunning: false, stepName: "Build"))
+    #expect(target.state == .stopped && target.roundId == "r1")
+
+    // Wrong session host or step/round host mismatches must not resolve.
+    #expect(
+      StepHoldTarget(
+        view: remote, ref: ref, taskHostId: "host-a", sessionHostId: "host-c", sessionId: "s-remote",
+        connected: true, isActivelyRunning: false, stepName: "Build") == nil)
+    let localStep = try heldView(stepHostId: nil, roundHostId: nil)
+    #expect(
+      StepHoldTarget(
+        view: localStep, ref: ref, taskHostId: "host-a", sessionHostId: "host-b", sessionId: "s-remote",
+        connected: true, isActivelyRunning: false, stepName: "Build") == nil)
+    let wrongStepHost = try heldView(stepHostId: "host-c", roundHostId: "host-b")
+    #expect(
+      StepHoldTarget(
+        view: wrongStepHost, ref: ref, taskHostId: "host-a", sessionHostId: "host-b", sessionId: "s-remote",
+        connected: true, isActivelyRunning: false, stepName: "Build") == nil)
+
+    // matches() compares both taskHostId and sessionHostId against the fresh task view.
+    #expect(target.matches(remote))
+    #expect(!target.matches(localStep))
+    #expect(!target.matches(try heldView(stepHostId: "host-c", roundHostId: "host-c")))
+
+    // Cancelled remote workflow still resolves when its round ran on sessionHostId.
+    let cancelled = try heldView(status: "cancelled", heldByUser: nil)
+    let stopped = try #require(
+      StepHoldTarget(
+        view: cancelled, ref: ref, taskHostId: "host-a", sessionHostId: "host-b", sessionId: "s-remote",
+        connected: true, isActivelyRunning: true, stepName: "Build"))
+    #expect(stopped.state == .workflowStopped(canReturnToOrigin: false))
+    #expect(stopped.matches(cancelled))
+    #expect(
+      !stopped.matches(try heldView(status: "cancelled", stepHostId: "host-c", roundHostId: "host-c", heldByUser: nil)))
+  }
 }
