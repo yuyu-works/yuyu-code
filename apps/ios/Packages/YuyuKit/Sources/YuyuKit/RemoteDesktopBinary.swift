@@ -1450,6 +1450,8 @@ public final class RemoteDesktopBinarySession: Sendable {
       guard !state.closed else { return false }
       state.quality = state.quality ?? params.quality
       params.quality = state.quality
+      // The opening carries the latest preset. Later taps still need a control message.
+      state.early.removeAll { if case .sessionSetQuality = $0 { true } else { false } }
       params.mode = state.mode ?? params.mode
       params.replaces = state.readsReplaces ? state.toReplace : nil
       if params.replaces != nil {
@@ -1523,7 +1525,7 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   private func binding(_ state: State) -> VideoBinding {
     let cost = networkCost()
-    let limited = state.viewer?.media != nil && state.quality == .auto && (cost.isExpensive || cost.isConstrained)
+    let limited = state.viewer?.media != nil && (state.quality ?? .auto) == .auto && (cost.isExpensive || cost.isConstrained)
     return VideoBinding(limited: limited, displayGeneration: state.viewer?.displayGeneration ?? 0)
   }
 

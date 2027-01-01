@@ -1378,6 +1378,24 @@ private let png = Data(
     #expect(fresh.board.textReads == reads + 1)
   }
 
+  @Test(arguments: [false, true])
+  func sharingWaitsForBothUnlockAndPicture(pictureFirst: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.phone.pictureCovered = { [weak host] in host?.screen.coveredUntilPicture ?? true }
+    try await host.open()
+    host.board.text = "local"
+    try await host.say(["type": "notice", "code": "screen_locked", "afterSeq": 0])
+    if pictureFirst { try await host.exchange() }
+    else { try await host.say(["type": "notice", "code": "screen_unlocked"]) }
+    try await host.say(["type": "clipboard", "id": 2, "part": 0, "parts": 1, "text": "early"])
+    #expect(host.board.text == "local" && !host.phone.handlesKeyboardPaste)
+    if pictureFirst { try await host.say(["type": "notice", "code": "screen_unlocked"]) }
+    else { try await host.exchange() }
+    try await host.say(["type": "clipboard", "id": 4, "part": 0, "parts": 1, "text": "after"])
+    #expect(host.board.text == "after" && host.phone.handlesKeyboardPaste)
+  }
+
   @Test func lockedPanelPasteReadsOnceAndTypesWithoutSharing() async throws {
     let host = try ClipDesktop()
     defer { host.close() }

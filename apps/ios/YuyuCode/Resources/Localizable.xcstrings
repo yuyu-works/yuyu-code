@@ -120704,6 +120704,16 @@
         }
       }
     },
+    "%@ is locked": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已锁屏"
+          }
+        }
+      }
+    },
     "Only the first %lld of %lld items are shown.": {
       "localizations": {
         "zh-Hans": {

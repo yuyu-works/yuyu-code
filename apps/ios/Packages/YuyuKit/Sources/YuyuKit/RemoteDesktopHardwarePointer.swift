@@ -247,10 +247,12 @@ public struct RemoteDesktopHardwarePointer: Sendable {
         return []
       }
       guard taps != nil || !mask.isEmpty else { return [] }
-      scrolling = false
-      scroll.stop()
       let previous = mask
       mask = next
+      if previous != next {
+        scrolling = false
+        scroll.stop()
+      }
       if next.isEmpty, context.isMac, !countsClicks, let click, time > click.downAt + RemoteDesktopTrackpadTouch.tapTime {
         endClicks()
       }
