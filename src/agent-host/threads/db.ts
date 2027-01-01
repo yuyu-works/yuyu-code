@@ -1197,10 +1197,10 @@ function prepareAll(db: DatabaseSync) {
 
 type Statements = ReturnType<typeof prepareAll>
 
-// Both the reader opening recent turns and the writer indexing history scan this file.
-// Each connection gets its own 8 MiB page cache and 8 MiB read mapping.
+// Bound the private page cache on both reader and writer connections.
 const THREAD_DB_CACHE_PRAGMAS = 'PRAGMA cache_size = -8192; PRAGMA temp_store = MEMORY;'
-const THREAD_DB_MMAP_PRAGMA = 'PRAGMA mmap_size = 8388608;'
+// Keep the 256 MiB read mapping for long histories. The OS can reclaim clean file pages.
+const THREAD_DB_MMAP_PRAGMA = 'PRAGMA mmap_size = 268435456;'
 /** Bounded LRU capacity for `outputs()` link scans keyed by `(sessionId, updated_at)`. */
 const OUTPUTS_REF_CACHE_MAX = 128
 
