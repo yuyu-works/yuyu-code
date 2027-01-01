@@ -197,6 +197,7 @@ internal class RemoteDesktopSessionController(
     private val recentIdrTimesMs = ArrayDeque<Long>()
     private var localDroppedFrames: Int = 0
 
+    @Volatile private var surfaceEpoch = 0
     val decoder: RemoteDesktopVideoDecoder = createDecoder(decoderExecutor, codecFactory)
 
     private fun createDecoder(decoderExecutor: DecoderExecutor?, codecFactory: VideoCodecFactory): RemoteDesktopVideoDecoder {
@@ -207,8 +208,10 @@ internal class RemoteDesktopSessionController(
             }
         }
         val onPicture: (DecodedPicture) -> Unit = { picture ->
+            val epoch = surfaceEpoch
             postToMain {
                 if (stopped || !picture.valid || decoder.currentResetGeneration != picture.generation) return@postToMain
+                if (picture.jpeg == null && epoch != surfaceEpoch) return@postToMain
                 pictureCame(picture)
             }
         }
@@ -254,9 +257,11 @@ internal class RemoteDesktopSessionController(
         if (stopped || _uiState.value.phase !is RemoteDesktopSessionUiState.Phase.Live) return
         if (watching) binarySession?.pictureShown()
         pictureGeneration++
-        val first = !_uiState.value.hasCurrentPicture
+        val before = _uiState.value
+        val first = !before.hasCurrentPicture
         if (first) {
-            place.displayed(_uiState.value)
+            // A new surface alone goes on with the same screen, and its zoom stays.
+            if (!before.hasRenderedVideo || before.reconnecting) place.displayed(before)
             nodeChange?.let { change ->
                 nodeChange = null
                 if (change.target.sameRoute(lastNode) && allowsNodes()) change.save()
@@ -317,6 +322,12 @@ internal class RemoteDesktopSessionController(
 
     fun detachSurfaceBlocking() {
         decoder.detachSurfaceBlocking()
+        surfaceEpoch++
+        val shown = _uiState.value.hasCurrentPicture
+        _uiState.update { it.withoutSurface() }
+        if (stopped || !shown || _uiState.value.hasCurrentPicture) return
+        releaseHeldInputs()
+        startFirstFrameWatchdog(generation, immediate = false)
     }
 
     /** Keep the old picture until consent. A preference alone never authorizes a video route. */
