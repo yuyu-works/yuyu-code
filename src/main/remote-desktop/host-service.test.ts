@@ -8285,6 +8285,7 @@ describe('media controls on the video port', () => {
     maxBitrateBps?: unknown,
     capturePause = false,
     isScreenLocked?: () => Promise<boolean>,
+    observer?: { write(text: string): Promise<void> },
   ) {
     const bridge = new MockPluginBridge()
     Object.assign(bridge, { capturePause })
@@ -8298,6 +8299,7 @@ describe('media controls on the video port', () => {
       program: '/mock/bin',
       bridge,
       isScreenLocked,
+      clipboard: observer && { read: async () => ({ kind: 'none' }), write: observer.write },
       getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
     })
     const viewerId = 'rd_media'
@@ -8316,7 +8318,8 @@ describe('media controls on the video port', () => {
           channel,
           {
             viewerId: id,
-            mode: capturePause ? 'control' : 'view',
+            mode: capturePause && !observer ? 'control' : 'view',
+            clipboard: !!observer,
             quality: 'auto',
             ...(media ? { media: true } : {}),
             ...(channel === 'rd/video' && maxBitrateBps !== undefined ? { maxBitrateBps } : {}),
@@ -9044,6 +9047,7 @@ describe('media controls on the video port', () => {
       media.connect(stream.host, connection)
       void viewer.openMedia(vi.fn())
       await vi.advanceTimersByTimeAsync(150)
+      let presses = 0
       for (const seq of [2, 4, 6, 8]) {
         if (seq === 6) {
           send({ type: 'session.setMode', mode: 'view' })
@@ -9054,11 +9058,12 @@ describe('media controls on the video port', () => {
           send({ type: 'video.pause', paused: false })
         } else restart(seq)
         await vi.advanceTimersByTimeAsync(0)
-        expect(click()).toBe(seen.length)
+        expect(click()).toBe(presses)
         deliver(seq)
         await vi.advanceTimersByTimeAsync(120)
         expect(seen.at(-1)).toBe(seq)
-        expect(click()).toBe(seen.length)
+        if (seq === 6) presses++
+        expect(click()).toBe(++presses)
       }
     } finally {
       viewer.close()
@@ -9460,6 +9465,258 @@ describe('media controls on the video port', () => {
   const copy = (n: number) => ({
     type: 'lane.side',
     data: Buffer.from(JSON.stringify([{ n, after: n - 1, event: enter }])),
+  })
+
+  async function switchRoute(capturePause = true) {
+    const paste = Promise.withResolvers<void>()
+    const write = vi.fn(() => paste.promise)
+    const t = await start(true, true, 'direct', undefined, capturePause, undefined, { write })
+    const { service, bridge, handle, send } = t
+    onTestFinished(async () => {
+      vi.useRealTimers()
+      paste.resolve()
+      await service.dispose()
+    })
+    bridge.state.version = '1.1.7'
+    const relay = createMemoryPortPair()
+    service.connectRemotePort(
+      { deviceId: 'rd_media', deviceName: 'Viewer', via: 'relay' },
+      relay.host,
+    )
+    const { viewerId } = (await relay.rpc('remoteDesktop.open', { mode: 'control' })) as {
+      viewerId: string
+    }
+    expect(service.getStatus().activeController?.viewerId).toBe(viewerId)
+    const restart = (seq: number, displayIndex = 0) => {
+      handle.emitControl({ type: 'capture.paused', reason: 'unlocked' })
+      handle.emitControl({ type: 'capture.resumed', seq, locked: false })
+      handle.emitVideo(picture('jpeg', seq, displayIndex))
+    }
+    const confirm = (seq: number) => send({ type: 'video.ack', seq })
+    if (capturePause) restart(1)
+    else handle.emitVideo(picture('jpeg', 1))
+    confirm(1)
+    vi.useFakeTimers()
+    send({ type: 'session.takeOver', n: 1 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(service.getStatus().activeController?.viewerId).toBe('rd_media')
+    const key = (code: string, n?: number) => send({ type: 'input', event: { ...enter, code }, n })
+    const inputs = () => handle.sentControls.flatMap((m) => (m.type === 'input' ? [m.event] : []))
+    const keys = () => inputs().map((event) => (event.kind === 'key' ? event.code : event.kind))
+    const releases = () => handle.sentControls.filter((m) => m.type === 'input.releaseAll').length
+    return {
+      ...t,
+      key,
+      inputs,
+      keys,
+      releases,
+      restart,
+      confirm,
+      paste,
+      write,
+      relay,
+      viewerId,
+      back: () => relay.rpc('remoteDesktop.takeOver', { viewerId }),
+    }
+  }
+
+  it('delivers keys in order when switching routes (1)', async () => {
+    const t = await switchRoute()
+    t.key('KeyA')
+    t.confirm(1)
+    t.handle.emitVideo(picture('jpeg', 2))
+    t.key('KeyB')
+    t.key('KeyC')
+    await vi.advanceTimersByTimeAsync(80)
+    expect(t.inputs()).toEqual([])
+    t.confirm(2)
+    t.key('KeyD')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.keys()).toEqual(['KeyA', 'KeyB', 'KeyC', 'KeyD'])
+  })
+
+  it.each(['lock', 'display', 'pause', 'capture', 'takeover', 'close', 'video', 'privacy'])(
+    'delivers keys in order when switching routes (2.%#)',
+    async (change) => {
+      const t = await switchRoute()
+      t.handle.emitVideo(picture('jpeg', 2))
+      t.key('KeyA')
+      t.send({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'abc', paste: true })
+      if (change === 'lock') {
+        t.service.onScreenLockChanged(true)
+        t.confirm(2)
+        t.service.onScreenLockChanged(false)
+        t.restart(3)
+      } else if (change === 'display') {
+        t.send({ type: 'session.selectDisplay', displayIndex: 1 })
+        t.restart(3, 1)
+      } else if (change === 'capture') {
+        t.handle.emitControl({ type: 'capture.paused', reason: 'interrupted' })
+        t.handle.emitControl({ type: 'capture.resumed', seq: 3, locked: false })
+        t.handle.emitVideo(picture('jpeg', 3))
+      } else if (change === 'close') {
+        t.control.close()
+      } else {
+        if (change === 'video') await t.replace()
+        if (change === 'pause') {
+          t.send({ type: 'video.pause', paused: true })
+          t.send({ type: 'video.pause', paused: false })
+        }
+        if (change === 'takeover') {
+          await t.back()
+          t.send({ type: 'session.takeOver' })
+        }
+        if (change === 'privacy') {
+          const cover = t.service['privacy'].cover
+          cover['host']!.channel = () => ({
+            set: async () => ({ ok: true, displays: [1], inputBlocked: true, imageFailed: false }),
+            terminate: vi.fn(),
+            onLocalInput: () => () => {},
+            onState: () => () => {},
+          })
+          Object.assign(cover, { pictures: async () => ({ locale: 'en' }) })
+          t.send({ type: 'session.setPrivacy', on: true })
+          expect(cover.canOperate).toBe(false)
+          await vi.advanceTimersByTimeAsync(0)
+          expect(cover.canOperate).toBe(true)
+        }
+        t.handle.emitVideo(picture('jpeg', 3))
+      }
+      t.confirm(2)
+      t.confirm(3)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.inputs()).toEqual([])
+      expect(t.write).not.toHaveBeenCalled()
+      if (change !== 'close') {
+        t.key('KeyB')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(t.keys()).toEqual(['KeyB'])
+      }
+    },
+  )
+
+  it.each(['time', 'count'])(
+    'delivers keys in order when switching routes (3.%#)',
+    async (limit) => {
+      const t = await switchRoute()
+      const before = t.releases()
+      t.key('KeyA')
+      if (limit === 'time') await vi.advanceTimersByTimeAsync(1_000)
+      else for (let n = 0; n < 256; n++) t.key('KeyB')
+      t.key('KeyC')
+      expect(t.releases()).toBe(before + 1)
+      t.handle.emitVideo(picture('jpeg', 2))
+      t.confirm(2)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(t.inputs()).toEqual([])
+      expect(t.releases()).toBe(before + 1)
+      t.key('KeyD')
+      expect(t.keys()).toEqual(['KeyD'])
+    },
+  )
+
+  it('delivers keys in order when switching routes (4)', async () => {
+    const t = await switchRoute(false)
+    for (const code of ['KeyA', 'KeyB', 'KeyC']) t.key(code)
+    expect(t.keys()).toEqual(['KeyA', 'KeyB', 'KeyC'])
+  })
+
+  it('delivers keys in order when switching routes (5)', async () => {
+    const t = await switchRoute()
+    t.video.receive(rate)
+    t.video.receive(copy(2))
+    t.key('Enter', 2)
+    t.video.receive(copy(3))
+    t.handle.emitVideo(picture('jpeg', 2))
+    t.confirm(2)
+    t.video.receive(copy(2))
+    t.key('Enter', 3)
+    t.video.receive(copy(4))
+    t.key('Enter', 4)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.keys()).toEqual(['Enter', 'Enter', 'Enter'])
+  })
+
+  it('delivers keys in order when switching routes (6)', async () => {
+    const t = await switchRoute()
+    t.key('KeyA')
+    t.send({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'abc', paste: true })
+    t.key('KeyB')
+    t.handle.emitVideo(picture('jpeg', 2))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.write).not.toHaveBeenCalled()
+    t.confirm(2)
+    t.key('KeyC')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.keys()).toEqual(['KeyA'])
+    expect(t.write).toHaveBeenCalledOnce()
+    t.paste.resolve()
+    await vi.advanceTimersByTimeAsync(250)
+    expect(t.keys()).toEqual(['KeyA', 'KeyV', 'KeyB', 'KeyC'])
+  })
+
+  it('delivers keys in order when switching routes (7)', async () => {
+    const t = await switchRoute()
+    for (let i = 0; i <= 300; i++) {
+      t.send({ type: 'input', event: { kind: 'mouseMove', x: i / 300, y: 0 } })
+    }
+    for (let i = 0; i < 255; i++) t.key('KeyA')
+    t.handle.emitVideo(picture('jpeg', 2))
+    t.confirm(2)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.inputs()[0]).toEqual({ kind: 'mouseMove', x: 1, y: 0 })
+    expect(t.inputs()).toHaveLength(256)
+  })
+
+  it('delivers keys in order when switching routes (8)', async () => {
+    const t = await switchRoute()
+    const before = t.releases()
+    t.send({ type: 'input', event: { kind: 'key', code: 'ShiftLeft', action: 'down' } })
+    t.send({ type: 'input.releaseAll' })
+    expect(t.releases()).toBe(before)
+    t.handle.emitVideo(picture('jpeg', 2))
+    t.confirm(2)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.inputs()).toMatchObject([
+      { code: 'ShiftLeft', action: 'down' },
+      { code: 'ShiftLeft', action: 'up' },
+    ])
+    expect(t.releases()).toBe(before + 1)
+  })
+
+  it('delivers keys in order when switching routes (9)', async () => {
+    const { relay, viewerId, bridge, back } = await switchRoute()
+    const handle = bridge.viewerHandles.get(viewerId)!
+    handle.emitControl({ type: 'capture.paused', reason: 'unlocked' })
+    handle.emitControl({ type: 'capture.resumed', seq: 1, locked: false })
+    handle.emitVideo(picture('jpeg', 1))
+    await back()
+    const key = (code: string) =>
+      relay.rpc('remoteDesktop.input', { viewerId, event: { ...enter, code } })
+    const inputs = () => handle.sentControls.filter((m) => m.type === 'input')
+    await key('KeyA')
+    expect(inputs()).toEqual([])
+    handle.emitVideo(picture('jpeg', 2))
+    await relay.rpc('remoteDesktop.ack', { viewerId, seq: 2 })
+    await key('KeyB')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inputs()).toMatchObject([{ event: { code: 'KeyA' } }, { event: { code: 'KeyB' } }])
+  })
+
+  it('delivers keys in order when switching routes (10)', async () => {
+    const t = await switchRoute()
+    t.send({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'abc', paste: true })
+    t.key('KeyA')
+    t.handle.emitVideo(picture('jpeg', 2))
+    t.confirm(2)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.write).toHaveBeenCalledOnce()
+    await t.replace()
+    t.handle.emitVideo(picture('jpeg', 3))
+    t.confirm(3)
+    t.paste.resolve()
+    await vi.advanceTimersByTimeAsync(250)
+    expect(t.inputs()).toEqual([])
   })
 
   it('keeps the old video alive without pairing it to a replacement control stream', async () => {
