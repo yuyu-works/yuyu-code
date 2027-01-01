@@ -509,33 +509,16 @@ export interface DirectOnlyUnreachableInput {
   host: HostSummary | undefined;
   recordKnown: boolean;
   relay: HostRelay | undefined;
-  liveStatus?: HostLiveRelayStatus | null;
   hasDirectAddress?: boolean;
+  restarting?: boolean;
 }
 
-/** Whether a computer's stored or live relay metadata still offers at least one usable relay. */
-export function hasUsableHostRelay(
-  relay: HostRelay | undefined,
-  liveStatus: HostLiveRelayStatus | null = null,
-): boolean {
-  if (relay !== undefined) {
-    if (relay.urls.length > 0) return true;
-    if (relay.groups !== undefined && relay.groups.length > 0) return true;
-    if (relay.own !== undefined && relay.own.url.length > 0) return true;
-    if (relay.owns !== undefined && relay.owns.some((ep: OwnRelayEndpoint): boolean => ep.url.length > 0)) {
-      return true;
-    }
-  }
-  if (liveStatus !== null) {
-    if (liveStatus.usesOfficial) return true;
-    if (liveStatus.groups !== undefined && liveStatus.groups.length > 0) return true;
-    if (liveStatus.ownOrigin !== null && liveStatus.ownOrigin.length > 0) return true;
-    if (liveStatus.ownRelays !== undefined &&
-      liveStatus.ownRelays.some((ep: OwnRelayEndpoint): boolean => ep.url.length > 0)) {
-      return true;
-    }
-  }
-  return false;
+/** Whether a computer's stored relay metadata still offers at least one usable relay. */
+export function hasUsableHostRelay(relay: HostRelay | undefined): boolean {
+  if (relay === undefined) return false;
+  if (relay.groups === undefined) return true;
+  if (relay.groups.length > 0) return true;
+  return hostOwnRelays(relay, RELAY_URL).some((ep: OwnRelayEndpoint): boolean => ep.url.length > 0);
 }
 
 /**
@@ -545,6 +528,7 @@ export function hasUsableHostRelay(
 export function isDirectOnlyUnreachableHost(input: DirectOnlyUnreachableInput): boolean {
   const host = input.host;
   if (host === undefined || !input.recordKnown) return false;
+  if (input.restarting === true) return false;
   if (host.connection !== 'offline') return false;
   if (resolveSignalOf(host) !== 'unreachable') return false;
   if (host.connectionReason !== undefined && host.connectionReason.length > 0) return false;
@@ -552,7 +536,7 @@ export function isDirectOnlyUnreachableHost(input: DirectOnlyUnreachableInput): 
     ? input.hasDirectAddress
     : host.addresses.length > 0;
   if (!hasDirect) return false;
-  return !hasUsableHostRelay(input.relay, input.liveStatus ?? null);
+  return !hasUsableHostRelay(input.relay);
 }
 
 /** True only when `deviceInfo.deviceType` explicitly reports a phone; tablets and unknown devices use "this device". */
