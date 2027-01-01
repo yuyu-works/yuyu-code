@@ -356,7 +356,7 @@ private fun PanelContent(
             add(PanelTile(YuyuIcon.Volume, YuyuStrings.t("Sound"), on = selected, onClick = actions.onSound))
         }
         state.muteRemote?.let { selected ->
-            add(PanelTile(YuyuIcon.VolumeDown, YuyuStrings.t("Mute remote"), on = selected, onClick = actions.onMuteRemote))
+            add(PanelTile(YuyuIcon.VolumeOff, YuyuStrings.t("Mute remote"), on = selected, onClick = actions.onMuteRemote))
         }
         if (session.hasOtherDisplay) {
             add(
