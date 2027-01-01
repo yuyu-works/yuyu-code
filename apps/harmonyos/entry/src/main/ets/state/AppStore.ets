@@ -18075,16 +18075,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   isDirectOnlyUnreachableHost(hostId: string): boolean {
     if (this.demoOnly || this.demoHosts.has(hostId)) return false;
     if (!this.hostsRead || this.hostsUnread || this.unreadableHostIds.includes(hostId)) return false;
+    void this.hostUpdatesRevision;
+    const tracker = this.hostUpdateTrackersByHost[hostId];
+    const restarting = tracker !== undefined && trackerIsRestarting(tracker) && !trackerIsRestartTimedOut(tracker);
     const saved = this.savedHosts.get(hostId);
-    const live = typeof relayRegions.hostRelayStatus === 'function'
-      ? relayRegions.hostRelayStatus(hostId)
-      : null;
     return isDirectOnlyUnreachableHost({
       host: this.hostById(hostId),
       recordKnown: saved !== undefined,
       relay: saved?.relay,
-      liveStatus: live,
       hasDirectAddress: saved !== undefined && saved.addresses.length > 0,
+      restarting,
     });
   }
 

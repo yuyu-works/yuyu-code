@@ -190,7 +190,7 @@ export class HomeSource {
       accountScopeKey(), accountSession.sessionGeneration, accountSession.state.status, accountSession.state.error === 'storage',
       store.workflowOwner(),
       store.demoOnly, store.sessionCardHostsReady, selected, language, cards,
-      store.hosts, store.hostsUnread, store.unreadableHostIds, store.hostOfflineSince, store.failedListHosts,
+      store.hosts, store.hostsUnread, store.unreadableHostIds, store.hostOfflineSince, store.hostUpdatesRevision, store.failedListHosts,
       store.sessionListReads, store.homeListReads, store.projectsLoadedHosts, store.hostProjectsByHost, store.noProjectByHost,
       store.hostAgentsByHost, store.sessions, store.subSessions, store.archivedSessions, store.tasks, store.taskSessions,
       store.botPinsByHost, store.localBotPinnedKeys, store.bots, store.botChannels, store.botSessions, store.homeBotOrder, store.botOrderByHost,
