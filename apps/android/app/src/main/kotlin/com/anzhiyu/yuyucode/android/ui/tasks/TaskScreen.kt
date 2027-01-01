@@ -930,7 +930,7 @@ fun TaskScreen(
                 stopping = false
                 busy = true
                 // Not held up by another request of this page.
-                scope.launch { finish(null, origin?.let { { openSource(it) } }) { host.stopWorkflow(task.id) } }
+                scope.launch { finish(null, origin?.let { { openSource(it) } }, null) { host.stopWorkflow(task.id) } }
             },
             onDismiss = { stopping = false },
             back = origin?.let {

@@ -1548,6 +1548,7 @@ class AppModel(val context: Context) {
                     }
                     if (transition.notifyAccountChanged) {
                         targetScope.clearRoutineDrafts()
+                        botRename.clearAll()
                     }
                     val signedIn = status is AccountStatus.SignedIn
                     val clearBotAvatars = shouldClearBotAvatarsOnAccountChange(
