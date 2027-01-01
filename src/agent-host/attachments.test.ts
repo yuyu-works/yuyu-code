@@ -973,7 +973,7 @@ describe('animated GIF preservation and link delivery (#6688)', () => {
     expect(updated.size).toBe(animatedGif.byteLength)
     expect(updated.animated).toBe(true)
     expect(updated.uri).toBe(initial.uri)
-    expect(Buffer.from((await store.read(initial.id)).bytes)).toEqual(animatedGif)
+    expect(Buffer.from((await store.read(initial.id)).bytes).equals(animatedGif)).toBe(true)
 
     const sent = await sendAttachment(store, store.get(initial.id), fullPrompt)
     expect(sent.block).toEqual({
@@ -992,7 +992,7 @@ describe('animated GIF preservation and link delivery (#6688)', () => {
     })
     expect(sent.blob).not.toBeNull()
     expect(sent.blob?.mime).toBe('image/gif')
-    expect(Buffer.from(sent.blob!.data)).toEqual(animatedGif)
+    expect(Buffer.from(sent.blob!.data).equals(animatedGif)).toBe(true)
 
     // Verify agent prompt payload formatting preserves the GIF path/URI across adapters.
     const blocks = [{ type: 'text' as const, text: 'Inspect this GIF' }, sent.block]
