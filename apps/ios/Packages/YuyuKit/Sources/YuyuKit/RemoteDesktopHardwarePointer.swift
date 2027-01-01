@@ -32,7 +32,8 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     public var viewport: RemoteDesktopViewport
     public var video: Size
     public var container: Size
-    public var windowOrigin = Point(x: 0, y: 0)
+    /// Where the view starts on the screen, so moving a split view keeps a stationary mouse placed.
+    public var screenOrigin = Point(x: 0, y: 0)
     public var lift: Double
     public var keyboardTop: Double?
     /// Hit testing can expose a hidden toolbar without moving the picture underneath it.
@@ -99,7 +100,8 @@ public struct RemoteDesktopHardwarePointer: Sendable {
   }
 
   public private(set) var location: Point?
-  private var windowLocation: Point?
+  /// Last mouse position in screen coordinates, so a window move or resize can re-project it.
+  private var screenLocation: Point?
   public var countsClicks = false {
     didSet {
       fingers.countsClicks = countsClicks
@@ -145,17 +147,17 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     fingers.endRow()
     lastMoveWasMouse = true
     location = point
-    windowLocation = Point(x: point.x + context.windowOrigin.x, y: point.y + context.windowOrigin.y)
+    screenLocation = Point(x: point.x + context.screenOrigin.x, y: point.y + context.screenOrigin.y)
   }
 
-  /// A split view can temporarily put the picture out of reach without a physical mouse exit.
+  /// A split view can move the window or temporarily put the picture out of reach without a physical mouse exit.
   public mutating func relayout(in context: Context) -> Point? {
-    guard let windowLocation else { return nil }
+    guard let screenLocation else { return nil }
     guard context.canControl, context.hasPicture, context.live else {
       leave()
       return nil
     }
-    let point = Point(x: windowLocation.x - context.windowOrigin.x, y: windowLocation.y - context.windowOrigin.y)
+    let point = Point(x: screenLocation.x - context.screenOrigin.x, y: screenLocation.y - context.screenOrigin.y)
     let target = context.target(at: point)
     location = target == nil ? nil : point
     if let click, click.picture != context.displayedPicture { endClicks() }
@@ -180,7 +182,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
 
   /// A finger may take over motion while another device still holds a button.
   public mutating func leave() {
-    windowLocation = nil
+    screenLocation = nil
     location = nil
     scrolling = false
     scroll.stop()
@@ -227,11 +229,12 @@ public struct RemoteDesktopHardwarePointer: Sendable {
 
   public func prepare(_ action: Action, at point: Point, in context: Context) -> Sample {
     let target = context.target(at: point)
-    let active = switch action {
-    case .hover: true
-    case .buttons(let next, let taps, _): taps != nil || (!mask.isEmpty && !next.isStrictSubset(of: mask))
-    case .scroll(_, _, _, let began): began || scrolling
-    }
+    let active =
+      switch action {
+      case .hover: true
+      case .buttons(let next, let taps, _): taps != nil || (!mask.isEmpty && !next.isStrictSubset(of: mask))
+      case .scroll(_, _, _, let began): began || scrolling
+      }
     return Sample(action: action, point: point, context: context, target: target, takesOver: active && target != nil)
   }
 
@@ -243,8 +246,9 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     guard context.region != nil else { return release() }
     var target = sample.target
     // UIKit counts taps in the view. The desktop underneath may have moved between them.
-    if let click, click.picture != context.displayedPicture
-      || (!mask.isEmpty && hypot(point.x - click.origin.x, point.y - click.origin.y) > Self.dragTolerance)
+    if let click,
+      click.picture != context.displayedPicture
+        || (!mask.isEmpty && hypot(point.x - click.origin.x, point.y - click.origin.y) > Self.dragTolerance)
     {
       endClicks()
     }
@@ -273,7 +277,8 @@ public struct RemoteDesktopHardwarePointer: Sendable {
         scrolling = false
         scroll.stop()
       }
-      if next.isEmpty, context.isMac, !countsClicks, let click, time > click.downAt + RemoteDesktopTrackpadTouch.tapTime {
+      if next.isEmpty, context.isMac, !countsClicks, let click, time > click.downAt + RemoteDesktopTrackpadTouch.tapTime
+      {
         endClicks()
       }
       if next.count > 1 || target == nil { endClicks() }
@@ -288,7 +293,8 @@ public struct RemoteDesktopHardwarePointer: Sendable {
           events.append(up)
           if button == .left, next.isEmpty, case .doubleOnUp(let screenKeys) = legacyClick, let target {
             let combined = screenKeys + keys.filter { !screenKeys.contains($0) }
-            events.append(.mouseButton(button: .left, action: .doubleClick, x: target.x, y: target.y, modifiers: combined))
+            events.append(
+              .mouseButton(button: .left, action: .doubleClick, x: target.x, y: target.y, modifiers: combined))
             legacyClick = .ready
           }
         }
@@ -383,8 +389,9 @@ public struct RemoteDesktopHardwarePointer: Sendable {
       mouseLayout = pointer.location == nil ? nil : context
       guard let top = keyboardTop else { return 0 }
       if !changed, pointer.location != nil {
-        guard let last, last.container != context.container || last.video != context.video
-          || last.viewport.scale != context.viewport.scale || last.viewport.covers != context.viewport.covers
+        guard let last,
+          last.container != context.container || last.video != context.video
+            || last.viewport.scale != context.viewport.scale || last.viewport.covers != context.viewport.covers
         else { return context.lift }
         let picture = context.picture
         return max(0, min(context.lift, picture.y + picture.height - top))

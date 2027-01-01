@@ -383,12 +383,18 @@ final class RemoteDesktopCanvasUIView: UIView {
     RemoteDesktopViewport.Size(width: Double(videoSize.width), height: Double(videoSize.height))
   }
 
+  /// Where the picture's view starts on the screen. A split view can move the window itself.
+  private var screenOrigin: CGPoint {
+    guard let window else { return convert(CGPoint.zero, to: nil) }
+    return convert(CGPoint.zero, to: window.screen.coordinateSpace)
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     if lastBoundsSize != .zero, bounds.size != lastBoundsSize {
       stopScrollGlide()
     }
-    let origin = convert(CGPoint.zero, to: nil)
+    let origin = screenOrigin
     if lastBoundsSize != bounds.size || lastOrigin != origin { panningAfterResize = true }
     lastOrigin = origin
     lastBoundsSize = bounds.size
@@ -457,8 +463,8 @@ final class RemoteDesktopCanvasUIView: UIView {
       canControl: canControl && stream.canControl, hasPicture: hasPicture && !stream.isSwitchingDisplay,
       live: pointerEnabled && stream.pointerLive && window != nil, isMac: hostIsMacOS,
       screenWidth: activeDisplayScrollWidth, controls: pointerControls)
-    let origin = convert(CGPoint.zero, to: nil)
-    context.windowOrigin = .init(x: origin.x, y: origin.y)
+    let origin = screenOrigin
+    context.screenOrigin = .init(x: origin.x, y: origin.y)
     return context
   }
 
@@ -678,7 +684,8 @@ final class RemoteDesktopCanvasUIView: UIView {
     case .trackpad:
       stream.sendTrackpadMouseButton(button, action: action, order: order)
     case .direct:
-      guard let point, let norm = surfaceGesture.engine.picturePoint(at: .init(x: point.x, y: point.y), in: touchContext())
+      guard let point,
+        let norm = surfaceGesture.engine.picturePoint(at: .init(x: point.x, y: point.y), in: touchContext())
       else {
         if button == .left { stream.missedClick() }
         return
@@ -1091,7 +1098,8 @@ private final class RemoteDesktopCursorOverlayView: UIView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     edgeLayer.path = scaledPath
-    edgeLayer.lineWidth = CGFloat(RemoteDesktopCursorMetrics.lineWidth(base: pointer.solid ? 3.2 : 4.4, scale: currentScale))
+    edgeLayer.lineWidth = CGFloat(
+      RemoteDesktopCursorMetrics.lineWidth(base: pointer.solid ? 3.2 : 4.4, scale: currentScale))
     edgeLayer.shadowRadius = 3 * factor
     edgeLayer.shadowOffset = CGSize(width: 0, height: 1.5 * factor)
     inkLayer.path = scaledPath
