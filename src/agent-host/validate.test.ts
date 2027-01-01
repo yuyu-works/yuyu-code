@@ -882,6 +882,18 @@ describe('createValidators', () => {
     rejects(() => detect({ url, headers: many }))
   })
 
+  it('checks the optional time of a confirmed skill backup', () => {
+    const rollBack = posix['market.rollBackSkill']
+    const id = 'github:example/notes'
+    expect(rollBack({ id })).toStrictEqual({ id })
+    for (const updatedAt of [0, 1700000000000, Number.MAX_SAFE_INTEGER]) {
+      expect(rollBack({ id, updatedAt })).toEqual({ id, updatedAt })
+    }
+    for (const updatedAt of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, NaN, '1', null]) {
+      rejects(() => rollBack({ id, updatedAt }))
+    }
+  })
+
   it('checks which local skills are compared and synced', () => {
     const digest = 'a'.repeat(64)
     expect(posix['market.localSkillSources'](undefined)).toEqual({})

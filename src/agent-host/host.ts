@@ -12343,7 +12343,8 @@ export class AgentHost {
         })
         return restored
       },
-      'market.rollBackSkill': ({ id }) => this.marketSkills.rollBackSkill(id, this.saveSkill),
+      'market.rollBackSkill': ({ id, updatedAt }) =>
+        this.marketSkills.rollBackSkill(id, this.saveSkill, updatedAt),
       'market.builtinSkills': () => this.marketSkills.builtinSkills(),
       'market.skillTerminal': () => this.skillTerminal.rows(),
       'market.setSkillTerminal': async ({ agentId, on }) => {

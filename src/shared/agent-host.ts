@@ -2789,7 +2789,7 @@ export interface HostContract
   // Returns tracked Skill last-used timestamps and recent 7-day rollbackable Skill updates.
   'market.skillUsage': { params: void; result: MarketSkillUsageResult }
   // Rolls back a recently updated Skill to its previous version on disk.
-  'market.rollBackSkill': { params: { id: string }; result: MarketSkill }
+  'market.rollBackSkill': { params: { id: string; updatedAt?: number }; result: MarketSkill }
   /** Takes back a skill removed in the last minutes, as it was, while its files are kept. */
   'market.restoreSkill': { params: { id: string }; result: MarketSkill }
   // 读取 Kettu 内置 kettu-* 技能列表、启停状态及文件内容。

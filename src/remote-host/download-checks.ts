@@ -42,7 +42,7 @@ interface FilePart {
   close(sent: boolean): void
 }
 
-/** One device may read several files, or even the same file twice, in separate range requests. */
+/** Keep the latest download of each path across a device's separate range requests. */
 export class DownloadChecks {
   private readonly files = new Set<PendingFile>()
 
@@ -61,6 +61,8 @@ export class DownloadChecks {
     if (start === 0) {
       // A phone may resample the beginning between two parts of an already open download.
       if (length <= SAMPLE_BYTES && length !== info.size) return
+      // A phone that stopped between parts had no active stream to cancel.
+      for (const old of this.files) if (old.path === path) this.files.delete(old)
       if (this.files.size >= 8) this.files.delete(this.files.values().next().value!)
       file = { path, initial: info, hash: createHash('sha256'), next: null }
       this.files.add(file)

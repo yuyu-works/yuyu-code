@@ -622,6 +622,11 @@ export class ViewerSession {
         return this.toWindow({ ...message, afterSeq })
       }
     }
+    // The sound stays on the old line until the control has moved as well.
+    if (message.type === 'audio.mute.state') {
+      if (carrier === this.announced) this.toWindow(message)
+      return
+    }
     // Clipboard changes follow control, which can lag behind the picture.
     if (message.type === 'clipboard.image' || message.type === 'clipboard.files') {
       if (carrier === this.hands) this.toWindow(message)
