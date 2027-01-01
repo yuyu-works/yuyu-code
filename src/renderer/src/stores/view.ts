@@ -115,6 +115,7 @@ import {
 } from '@renderer/features/session/composer/drafts'
 import { draftAttachments } from '@renderer/stores/attachments'
 import { isFolderMissing, useProjectsStore } from '@renderer/stores/projects'
+import { smallScreens, useScreenWindowsStore } from './screen-window-list'
 import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desktop-session-store'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
@@ -3495,6 +3496,13 @@ export function openWorkflowEditor(workflowId: string | null, hostId?: string | 
 
 /** Opens the built-in Remote Desktop viewer targeting `hostId` (`null` on web client). */
 export function openRemoteDesktop(hostId: string | null, hostName?: string): void {
+  if (hostId) {
+    const { windows, returning } = useScreenWindowsStore.getState()
+    const small = smallScreens.getState()[hostId]
+    if (small) return small.focus()
+    if (!returning[hostId] && windows.some((w) => w.hostId === hostId && w.taken))
+      return window.kettu.screenWindows?.focus(hostId)
+  }
   guardViewChange(() => {
     useViewStore.setState((s) => ({
       main:
