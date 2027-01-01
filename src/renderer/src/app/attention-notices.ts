@@ -183,13 +183,8 @@ const controller = createAttentionToastController({
           const opened = openNoticeTarget(payload.latest)
           if (payload.hasMultiple) {
             if (opened) controller.pruneVisible()
-            // An old side link may only open the parent. Don't strand the other notices.
-            if (
-              !opened ||
-              (!isTaskAttentionNotice(payload.latest) && payload.latest.sideSessionId)
-            ) {
-              controller.removeKey(attentionNoticeKey(payload.latest))
-            }
+            // A failed or deferred open must not block the remaining notices.
+            controller.removeKey(attentionNoticeKey(payload.latest))
           }
         },
       },

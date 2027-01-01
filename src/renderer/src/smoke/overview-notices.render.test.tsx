@@ -82,6 +82,25 @@ it('explains an unpaired target when opening a notice without a session summary'
   expect(warning.mock.calls.at(-1)?.[0]).toContain('not paired')
 })
 
+it('moves past an unpaired computer in a merged notification', () => {
+  const warning = vi.spyOn(toast, 'toast').mockImplementation(() => {})
+  const { shown, openLatest } = watchNotices()
+  noticeOf({ kind: 'permission', sessionId: 'pinned', title: 'First', body: 'Check' })
+  noticeOf({
+    kind: 'permission',
+    sessionId: 'missing',
+    hostId: 'gone',
+    title: 'Latest',
+    body: 'Check',
+  })
+  expect(shown.mock.calls.at(-1)?.[1]?.keepOpen).toBe(true)
+  openLatest()
+  expect(warning.mock.calls.at(-1)?.[0]).toContain('not paired')
+  expect(shown.mock.calls.at(-1)?.[0]).toMatchObject({ title: 'First' })
+  openLatest()
+  expect(useViewStore.getState().main).toEqual({ kind: 'session', sessionId: 'pinned' })
+})
+
 it('moves past a detached side chat in a merged notification', () => {
   const sessions = useSessionsStore.getState()
   const base = sessions.byId.pinned!
