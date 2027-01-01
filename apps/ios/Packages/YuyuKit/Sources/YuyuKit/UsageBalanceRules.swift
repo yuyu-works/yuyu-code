@@ -156,7 +156,7 @@ extension UsagePageRules {
     func title() -> BalanceTitle {
       let balances = sums { $0.amount }
       let hasWallet = pairs.contains { $0.scope == .account }
-      let limits = hasWallet ? [] : sums { $0.kind == "quota" ? $0.left : nil }
+      let limits = hasWallet ? [] : sums { $0.left }
       if out + keys > 0 {
         let amounts = balances.isEmpty ? limits : balances
         return BalanceTitle(

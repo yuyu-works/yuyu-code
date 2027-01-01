@@ -1140,7 +1140,7 @@ export struct YuyuUsagePage {
           .fontColor(this.palette.dangerStrong).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       }
       if (this.board.page && this.board.stats === 'ready') {
-        UsageDashboard({ page: this.board.page!, metric: this.metric, agentId: this.agent || null,
+        UsageDashboard({ loading: this.usage()?.loading === true, page: this.board.page!, metric: this.metric, agentId: this.agent || null,
           agentNames: this.dashboardNames(), agentOrder: Array.from(this.board.names.keys()), palette: this.palette,
           language: this.language, textSizeIndex: this.textSizeIndex });
       } else {

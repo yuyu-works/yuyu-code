@@ -272,7 +272,8 @@ import com.anzhiyu.yuyucode.kit.model.SideChatEntry
 import com.anzhiyu.yuyucode.kit.model.SideChatView
 import com.anzhiyu.yuyucode.kit.model.SshAccessOutcome
 import com.anzhiyu.yuyucode.kit.model.SshExecPhase
-import com.anzhiyu.yuyucode.kit.model.TaskStatus
+import com.anzhiyu.yuyucode.kit.model.WorkflowStepBar
+import com.anzhiyu.yuyucode.kit.model.WorkflowTaskInterruption
 import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
@@ -282,7 +283,7 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
 import com.anzhiyu.yuyucode.kit.model.WorkflowInterruptionKind
 import com.anzhiyu.yuyucode.kit.model.workflowForStepSession
 import com.anzhiyu.yuyucode.kit.model.resolveSessionInterruptedBanner
-import com.anzhiyu.yuyucode.kit.model.resolveWorkflowTaskInterruption
+import com.anzhiyu.yuyucode.kit.model.resolveWorkflowStepPrompt
 import com.anzhiyu.yuyucode.kit.model.shouldFetchOwningWorkflowTaskView
 import com.anzhiyu.yuyucode.kit.model.computeEditFromFacts
 import com.anzhiyu.yuyucode.kit.model.editableUserEntryIds
@@ -520,9 +521,10 @@ fun SessionScreen(
         owningTaskView = synced
         if (synced != null) workflowContinueError = null
     }
-    val workflowInterruption = remember(
+    val workflowPrompt = remember(
         owningWorkflowTask,
         owningTaskView,
+        sessionRef, summary?.task, sessionState.isRunning, workflowEpoch, stoppedDismissed,
         shouldLoadOwningTaskView,
         hostState.effectiveVersion,
         localeKey,
@@ -534,16 +536,23 @@ fun SessionScreen(
             null
         } else {
             val freshView = owningTaskView?.takeIf { shouldLoadOwningTaskView && it.id == taskSummary.id }
-            resolveWorkflowTaskInterruption(
+            resolveWorkflowStepPrompt(
                 summary = taskSummary,
                 view = freshView,
+                taskHostId = host.id,
+                sessionHostId = sessionRef.hostId,
+                sessionId = sessionRef.sessionId,
+                ref = summary?.task,
+                isOnline = isOnline && workflowEpoch != null,
+                isTurnRunning = sessionState.isRunning,
+                stoppedDismissed = stoppedDismissed,
                 hostVersion = hostState.effectiveVersion,
                 localeKey = localeKey,
                 unsupportedMethods = hostState.unsupportedTaskMethods,
-                allowStopped = taskSummary.status == TaskStatus.CANCELLED,
             )
         }
     }
+    val stepBar = workflowPrompt as? WorkflowStepBar
 
     // Standalone interrupted-by-restart session banner (desktop `InterruptedRow` parity).
     var sessionInterruptedDismissed by remember(host.id, sessionRef.sessionId) { mutableStateOf(false) }
@@ -2633,7 +2642,7 @@ fun SessionScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     // Workflow interruption / stopped recovery card (states stopped step + Continue + Open step session)
-                    val wfInterruption = workflowInterruption
+                    val wfInterruption = workflowPrompt as? WorkflowTaskInterruption
                     if (wfInterruption != null &&
                         openFailure == null &&
                         !isArchived &&
@@ -3049,6 +3058,18 @@ fun SessionScreen(
                                             hostState = hostState,
                                             sessionId = sessionRef.sessionId,
                                             host = host,
+                                        )
+                                    }
+                                } else if (stepBar != null && workflowEpoch != null) {
+                                    {
+                                        WorkflowStepControls(
+                                            app, host, sessionModel, stepBar, workflowEpoch, workflowContinueBusy,
+                                            currentView = { owningTaskView.takeIf { shouldLoadOwningTaskView } },
+                                            onUpdate = { next ->
+                                                owningTaskTracker.applyFreshView(next)
+                                                owningTaskView = next
+                                                app.stoppedWorkflowBanners.onTaskChanged(host.id, next.summary)
+                                            },
                                         )
                                     }
                                 } else {

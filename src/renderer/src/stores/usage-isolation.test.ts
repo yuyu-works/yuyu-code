@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UsagePages } from './usage-pages'
 import type { HostEvent, HostParams } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
+import { ONLINE_HOSTS_FILTER, resolveShownHostIds } from '@shared/host-workspaces'
 import type { TrayPanelApi } from '@shared/tray'
 import type { TokenParts, UsageSummary } from '@shared/usage'
 
@@ -62,12 +63,15 @@ vi.mock('./hosts', () => ({
       ? []
       : [{ id: 'second', connection: { state: second ? 'offline' : 'online' } }]),
   ],
-  shownHosts: (hosts: { id: string }[], filter: string | null) =>
-    filter === 'this'
-      ? [null]
-      : hosts.some((h) => h.id === filter)
-        ? [filter]
-        : [null, ...hosts.map((h) => h.id)],
+  shownHosts: (hosts: { id: string; connection: { state: string } }[], filter: string | null) =>
+    resolveShownHostIds({
+      orderedAll: [null, ...hosts.map((h) => h.id)],
+      onlineRemoteIds: new Set(
+        hosts.filter((h) => h.connection.state === 'online').map((h) => h.id),
+      ),
+      filter: filter === 'this' ? 'this-computer' : filter,
+      workspaces: [],
+    }),
   useHostsStore: {
     getState: () => ({ status: away }),
     subscribe: (listener: (state: Connection, previous: Connection) => void) => {
@@ -602,11 +606,21 @@ describe('usage changes across computers', () => {
     expect(useUsageStore.getState().page?.today).toBe(dayOf(Date.now()))
   })
 
+  it('uses a stale full read only for individual hosts, even for an unchanged page', () => {
+    const page = useUsageStore.getState().page!
+    const { filters } = useUsageStore.getState()
+    const cache = new UsagePages()
+    cache.put('both', page)
+    cache.put('both', page, 'stale')
+    expect(cache.get('both', filters, page.generation)).toBeNull()
+    expect(cache.lastFor('remote', filters, page.today, page.firstDay, null)).toBe(page)
+  })
+
   it('bounds retained pages by count and size, preferring visited ranges over idle reads', () => {
     const { page, filters } = useUsageStore.getState()
     const cache = new UsagePages()
     for (let i = 0; i < 8; i++) cache.put(String(i), page!)
-    cache.put('idle', page!, true)
+    cache.put('idle', page!, 'idle')
     expect(cache.has('idle')).toBe(false)
     cache.put('new', page!)
     expect(cache.has('0')).toBe(false)
@@ -1195,6 +1209,254 @@ describe('usage changes across computers', () => {
       } finally {
         off()
       }
+    },
+  )
+
+  it('keeps offline details when a different computer leaves and rejoins', async () => {
+    record(null, 10)
+    record('remote', 71)
+    used.set('second', [
+      { at: Date.now() - 25 * HOUR, agentId: 'codex', tokens: 5 },
+      { at: Date.now(), agentId: 'codex', tokens: 11 },
+    ])
+    setOffline(false, false)
+    setUsageFilters({ range: { kind: '1' } })
+    const check = async (remote: number | undefined, missing: string[]) => {
+      await vi.advanceTimersByTimeAsync(0)
+      const { tile, page } = useUsageStore.getState()
+      const total = 21 + (remote ?? 0)
+      expect(tile?.todayTokens).toBe(total)
+      expect(page?.summary.models[0]?.input).toBe(total)
+      expect(page?.byHost.summaries.get('remote')?.models[0]?.input).toBe(remote)
+      expect(page?.byHost.summaries.get('second')?.models[0]?.input).toBe(11)
+      expect(page?.hours?.summary.days[0]?.input).toBe(total)
+      expect(page?.sameTime?.days[0]?.input).toBe(5)
+      expect(page?.missing).toEqual(missing)
+    }
+    await check(71, [])
+    setOffline(false, true)
+    await check(71, ['second'])
+    setOffline(true, true, 'absent')
+    await check(undefined, ['second'])
+    setOffline(true, true)
+    await check(undefined, ['remote', 'second'])
+    record('remote', 89)
+    setOffline(false, true)
+    await check(89, ['second'])
+  })
+
+  function useRecordedTotals() {
+    const normal = hostAt.getMockImplementation()!
+    hostAt.mockImplementation((...args) => {
+      if (args[1] !== 'usage.total') return normal(...args)
+      const total = used.get(args[0])?.[0]?.tokens ?? 0
+      return Promise.resolve({ ...parts(total), total, cost: total / 2, byAgent: {} })
+    })
+  }
+
+  function checkSidebar(total: number) {
+    expect(useUsageStore.getState()).toMatchObject({
+      today: total,
+      todayCosts: [{ currency: 'USD', amount: total / 2 }],
+    })
+  }
+
+  it.each([0, 19])('keeps only the replacement offline in the sidebar (%i)', async (tokens) => {
+    record(null, 10)
+    record('remote', 71)
+    useRecordedTotals()
+    await loadToday()
+    checkSidebar(81)
+    sidebar.hostFilter = 'this'
+    useUsageStore.setState({ hostFilter: 'this' })
+    await loadToday()
+    checkSidebar(10)
+    record('remote', tokens)
+    usageChanged('remote')
+    if (tokens) await reimportUsage('codex', 'remote')
+    else await clearUsageRecord('remote')
+    await vi.advanceTimersByTimeAsync(0)
+    checkSidebar(10)
+    setOffline(true)
+    sidebar.hostFilter = null
+    await loadToday()
+    checkSidebar(10 + tokens)
+  })
+
+  it.each(['before', 'during', 'failed'])(
+    'discards the old sidebar total on replacement despite a late or failed read (%s)',
+    async (order) => {
+      record(null, 10)
+      record('remote', 71)
+      record('second', 11)
+      useRecordedTotals()
+      setOffline(false, false)
+      await loadToday()
+      setOffline(false, true)
+      await vi.advanceTimersByTimeAsync(0)
+      checkSidebar(92)
+      hostAt.mockClear()
+      const normal = hostAt.getMockImplementation()!
+      const change = Promise.withResolvers<void>()
+      const late = Promise.withResolvers<void>()
+      let replaced = false
+      hostAt.mockImplementation((...args) => {
+        if (args[1] === 'usage.clearRecord') return change.promise
+        if (args[0] !== 'remote' || args[1] !== 'usage.total') return normal(...args)
+        if (replaced) return Promise.reject(new Error('read failed'))
+        const old = normal(...args)
+        return late.promise.then(() => old)
+      })
+      if (order === 'before') usageChanged('remote')
+      const clearing = clearUsageRecord('remote')
+      if (order === 'during') usageChanged('remote')
+      expect(reads('usage.total')).toEqual(order === 'failed' ? [] : ['remote'])
+      record('remote', 0)
+      replaced = true
+      change.resolve()
+      await clearing
+      checkSidebar(21)
+      late.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      checkSidebar(21)
+      expect(reads('usage.total')).toEqual(order === 'failed' ? ['remote'] : ['remote', 'remote'])
+      setOffline(true)
+      await vi.advanceTimersByTimeAsync(0)
+      checkSidebar(21)
+    },
+  )
+
+  it.each([false, true])(
+    'keeps offline details after a change during the full read (remove peer: %s)',
+    async (remove) => {
+      record(null, 10)
+      record('remote', remove ? 71 : 11)
+      useRecordedTotals()
+      if (remove) {
+        record('second', 11)
+        setOffline(false, false)
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      await loadToday()
+      const normal = hostAt.getMockImplementation()!
+      let fullReads = 0
+      hostAt.mockImplementation((...args) => {
+        if (args[0] === 'remote' && args[1] === 'usage.summary' && args[2].dayStarts.length > 31) {
+          if (++fullReads === 1) {
+            record('remote', remove ? 79 : 17)
+            usageChanged('remote')
+          }
+        }
+        return normal(...args)
+      })
+      const check = (total: number) => {
+        const { tile, page } = useUsageStore.getState()
+        checkSidebar(total)
+        expect(tile?.todayTokens).toBe(total)
+        expect(page?.summary.models[0]?.input).toBe(total)
+        expect(page?.summary.projects[0]?.input).toBe(total)
+        expect(page?.hours?.summary.days[0]?.input).toBe(total)
+      }
+      setUsageFilters({ range: { kind: '1' } })
+      await vi.advanceTimersByTimeAsync(11_000)
+      expect(fullReads).toBe(2)
+      check(remove ? 100 : 27)
+      usagePageShown(false)
+      if (remove) {
+        setOffline(false, true)
+        setOffline(true, true, 'absent')
+      } else setOffline(true)
+      usagePageShown(true)
+      await vi.advanceTimersByTimeAsync(0)
+      check(remove ? 21 : 27)
+    },
+  )
+
+  it('keeps offline details when a scan changes both the full read and its follow-up', async () => {
+    record(null, 10)
+    record('remote', 11)
+    useRecordedTotals()
+    await loadToday()
+    const normal = hostAt.getMockImplementation()!
+    const full = Promise.withResolvers<void>()
+    const followUp = Promise.withResolvers<void>()
+    let detailReads = 0
+    hostAt.mockImplementation((...args) => {
+      if (args[0] === 'remote' && args[1] === 'usage.summary' && args[2].dayStarts.length > 31) {
+        if (++detailReads === 1) {
+          const old = normal(...args)
+          return full.promise.then(() => old)
+        }
+        if (detailReads === 2) return followUp.promise.then(() => normal(...args))
+      }
+      return normal(...args)
+    })
+    setUsageFilters({ range: { kind: '1' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(detailReads).toBe(1)
+    // The first batch arrives after the full read took its snapshot.
+    record('remote', 17)
+    usageChanged('remote')
+    full.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(detailReads).toBe(2)
+    // The scan finishes before the follow-up takes its snapshot. The next read is identical.
+    record('remote', 2300)
+    usageChanged('remote')
+    followUp.resolve()
+    await vi.advanceTimersByTimeAsync(11_000)
+    expect(detailReads).toBe(3)
+    const check = () => {
+      const { tile, page } = useUsageStore.getState()
+      checkSidebar(2310)
+      expect(tile?.todayTokens).toBe(2310)
+      expect(page?.summary.models[0]?.input).toBe(2310)
+      expect(page?.summary.projects[0]?.input).toBe(2310)
+      expect(page?.hours?.summary.days[0]?.input).toBe(2310)
+    }
+    check()
+    usagePageShown(false)
+    setOffline(true)
+    usagePageShown(true)
+    await vi.advanceTimersByTimeAsync(0)
+    check()
+  })
+
+  it.each(['remove', 'online', 'midnight'])(
+    'counts offline tokens and costs in the sidebar until excluded (%s)',
+    async (change) => {
+      const normal = hostAt.getMockImplementation()!
+      hostAt.mockImplementation((...args) => {
+        if (args[1] !== 'usage.total') return normal(...args)
+        const total = args[0] === null ? 10 : 11
+        return Promise.resolve({ ...parts(total), total, cost: total / 2, byAgent: {} })
+      })
+      const check = (total: number) => {
+        expect(useUsageStore.getState()).toMatchObject({
+          today: total,
+          todayCosts: [{ currency: 'USD', amount: total / 2 }],
+        })
+      }
+      await loadToday()
+      check(21)
+      const readAt = Date.now()
+      hostAt.mockClear()
+      await vi.advanceTimersByTimeAsync(1000)
+      setOffline(true)
+      await vi.advanceTimersByTimeAsync(0)
+      check(21)
+      expect(useUsageStore.getState().todayCached).toEqual([{ hostId: 'remote', readAt }])
+      if (change === 'remove') setOffline(true, undefined, 'absent')
+      if (change === 'online') sidebar.hostFilter = ONLINE_HOSTS_FILTER
+      if (change === 'midnight') vi.setSystemTime(Date.now() + 24 * HOUR)
+      await loadToday()
+      check(10)
+      expect(useUsageStore.getState().todayCached).toEqual([])
+      if (change === 'online') sidebar.hostFilter = null
+      if (change === 'remove') setOffline(true)
+      await loadToday()
+      check(change === 'online' ? 21 : 10)
+      expect(reads('usage.total')).not.toContain('remote')
     },
   )
 
@@ -2044,6 +2306,26 @@ describe('usage changes across computers', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(useUsageStore.getState().page?.missing).toEqual(['remote', 'second'])
     expect(detailTotal()).toBe(92)
+  })
+
+  it('keeps earlier answers when the only responder on a partial page is removed', () => {
+    const { filters, page } = useUsageStore.getState()
+    const cache = new UsagePages()
+    const full = page!
+    const remote = full.byHost.summaries.get('remote')!
+    cache.noteAnswers(full, [null, 'remote'])
+    cache.put('both', full)
+    const summaries = new Map(full.byHost.summaries)
+    summaries.delete('remote')
+    cache.put('both', { ...full, byHost: { ...full.byHost, summaries }, missing: ['remote'] })
+    cache.clear(null)
+    expect(cache.get('both', filters, 1)).toBeNull()
+    const last = cache.lastFor('remote', filters, full.today, full.firstDay, null)
+    expect(last?.byHost.summaries.get('remote')).toBe(remote)
+    expect(last?.byHost.summaries.has(null)).toBe(false)
+    expect(cache.lastFor(null, filters, full.today, full.firstDay, null)).toBeNull()
+    cache.clear('remote')
+    expect(cache.lastFor('remote', filters, full.today, full.firstDay, null)).toBeNull()
   })
 
   it('keeps offline details through idle cleanup only within the cache budget', () => {

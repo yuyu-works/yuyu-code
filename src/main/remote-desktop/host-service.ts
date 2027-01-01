@@ -4426,8 +4426,12 @@ export class RemoteDesktopHostService {
     })
     this.sendDataLaneControl(viewer, { type: 'notice', ...notice })
     viewer.noPicture?.notice(code, message, !!viewer.capture)
-    if (['display_asleep', 'no_active_display', 'permission_lost', 'capture_failed'].includes(code))
+    if (
+      ['display_asleep', 'no_active_display', 'permission_lost', 'capture_failed'].includes(code)
+    ) {
+      viewer.capture?.discardInput()
       this.rejectAgentFrameWaiters(viewer.viewerId, message || 'Screen capture is unavailable.')
+    }
   }
 
   private rejectAgentFrameWaiters(viewerId: string, message: string): void {

@@ -1711,6 +1711,7 @@ describe('moving a picture from a relay to a better way', () => {
       }
       // Start a paste whose WANT will arrive only after the old route has been withdrawn.
       if (way === 'click') await passed(550)
+      const received = vi.spyOn(t.direct, 'read')
       await t.paste()
       await until(() => old.read.some((m) => m.type === 'clipboard.cancel'))
       expect(t.notices()).toEqual([[old.id, true]])
@@ -1720,7 +1721,7 @@ describe('moving a picture from a relay to a better way', () => {
       await expect(t.session.writeClip(old.id, clipFrame(2, 99))).rejects.toThrow()
       expect(old.read).not.toContainEqual({ type: 'clipboard.target', id: 99 })
       expect(old.read.filter((m) => m.type === 'clipboard.cancel')).toHaveLength(1)
-      expect(next.read.some((m) => m.type === 'clipboard.target')).toBe(false)
+      expect(received).not.toHaveBeenCalled()
       expect(t.notices()).toEqual([
         [old.id, true],
         [old.id, false],
@@ -1730,6 +1731,30 @@ describe('moving a picture from a relay to a better way', () => {
       await t.paste()
       await passed(300)
       expect(t.pasted).toEqual([old.id, next.id])
+    },
+  )
+
+  it.each(['move', 'rollback', 'display', 'takeover', 'pause'])(
+    'delivers keys in order when switching routes (1.%#)',
+    async (way) => {
+      const t = await movingImages()
+      t.host.samples.push(800)
+      await until(() => t.old.read.some((m) => m.type === 'clipboard.cancel'))
+      const target = { type: 'clipboard.target', id: 99 } as const
+      const key = { type: 'input', event: { kind: 'key', code: 'Enter', action: 'press' } } as const
+      t.session.control(target)
+      t.session.control(key)
+      if (way === 'rollback') t.line('p2p')!.drop()
+      if (way === 'display') t.session.control({ type: 'session.selectDisplay', displayIndex: 1 })
+      if (way === 'takeover') t.host.taken('another')
+      if (way === 'pause') t.session.control({ type: 'video.pause', paused: true })
+      await passed(2_000)
+      const messages = (viewer: typeof t.old) =>
+        viewer.read.filter(
+          (m) => m.type === 'clipboard.target' || (m.type === 'input' && m.event.kind === 'key'),
+        )
+      expect(messages(t.old)).toEqual(way === 'rollback' ? [target, key] : [])
+      expect(messages(t.next)).toEqual(way === 'move' ? [target, key] : [])
     },
   )
 
@@ -1958,6 +1983,7 @@ describe('moving a picture from a relay to a better way', () => {
         if (reply === 'no receipt' && v === t.old && message.type === 'clipboard.image') return
         say(v, message)
       })
+      const received = vi.spyOn(t.direct, 'read')
       await t.paste()
       await passed(550)
       expect(stored).toHaveBeenCalledWith(t.old, {
@@ -1974,7 +2000,10 @@ describe('moving a picture from a relay to a better way', () => {
       )
       await passed(400)
       expect(t.panel.say).toHaveBeenLastCalledWith(null)
-      expect(t.next.read.some((m) => m.type === 'clipboard.target')).toBe(false)
+      expect(t.next.read.filter((m) => m.type === 'clipboard.target')).toEqual([
+        { type: 'clipboard.target', id: 1 },
+      ])
+      expect(received).not.toHaveBeenCalled()
       await checkBothWays(t, t.direct, t.next.id, 3)
     },
   )

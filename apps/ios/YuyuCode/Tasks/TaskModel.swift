@@ -29,6 +29,14 @@ final class TaskPageModel {
   /// The task's row, which the list keeps current, else the view's.
   var summary: TaskSummary? { removed ? nil : host.tasks[taskId] ?? view?.summary }
 
+  func applyStepResponse(_ next: TaskView) {
+    guard !removed, next.id == taskId, (view?.updatedAt ?? 0) <= next.updatedAt,
+      (summary?.updatedAt ?? 0) <= next.updatedAt
+    else { return }
+    view = next
+    host.applyTaskSummary(next.summary)
+  }
+
   /// Reads the task, then follows its events and the connection while the page shows.
   func start() async {
     let events = host.events()

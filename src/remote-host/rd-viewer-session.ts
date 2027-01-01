@@ -331,8 +331,8 @@ export class ViewerSession {
       case 'clipboard.cancel':
         return this.hands?.viewer.write(message)
       case 'clipboard.target':
-        if (!this.inputReady || this.selectingDisplay || this.waiting) return
-        return this.hands?.viewer.write(message)
+        if (!this.inputReady || this.selectingDisplay) return
+        break
       case 'video.ack': {
         if (message.seq <= this.seqFloor || this.seqBase === null) return
         return this.shown.viewer.write({ ...message, seq: message.seq - this.seqBase })
@@ -405,6 +405,8 @@ export class ViewerSession {
     } else if (message.type === 'input.releaseAll') {
       this.pressed.clear()
       this.quietWait?.abort()
+    } else if (message.type === 'clipboard.target') {
+      if (stale) return
     } else if (message.type === 'clipboard') {
       // Sync belongs to the computer. Only an explicit paste targets a display.
       if (this.paused || this.mode === 'view' || (message.paste && stale)) return

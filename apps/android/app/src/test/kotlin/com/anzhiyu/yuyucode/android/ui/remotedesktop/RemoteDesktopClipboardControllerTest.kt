@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipboardPart
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
@@ -91,6 +92,82 @@ class RemoteDesktopClipboardControllerTest {
                 runCurrent()
                 assertEquals(1, phone.writes)
                 assertEquals("second copy", phone.lastWritten)
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
+    fun aStatusNamingTheNewViewerBeforeItIsReadyKeepsWhatIsOlderHere() = runTest {
+        val h = createHarness(phoneClipboard = Phone())
+        try {
+            h.controller.start()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            fun live(session: FakeBinarySession) {
+                val ready = sampleSessionReady(session.viewerId).copy(clipboard = true)
+                bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = ready)
+                renderVideo(session)
+            }
+            val first = sessions.single()
+            live(first)
+            first.emit(RemoteDesktopBinaryInbound.Control(
+                RemoteDesktopHostToViewerControl.Clipboard(RemoteDesktopClipboardPart(1, 0, 1, "words")),
+            ))
+            first.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+            runCurrent()
+            assertEquals(2, sessions.size)
+            val next = sessions.last()
+            h.channel.emit(jsonObj(
+                "type" to "remoteDesktop.status",
+                "status" to jsonObj("activeController" to jsonObj("viewerId" to next.viewerId)),
+            ))
+            runCurrent()
+            live(next)
+            assertFalse(h.controller.pasteFromPhone(physical = true))
+            assertTrue(h.controller.pasteFromPhone())
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun anotherDeviceStillInControlWhenTheNewViewerIsReadyForgetsWhatIsOlderHere() = runTest {
+        // An older host may leave out the mode.
+        for (mode in listOf(RemoteDesktopMode.VIEW, null)) {
+            val h = createHarness(phoneClipboard = Phone())
+            try {
+                h.controller.start()
+                runCurrent()
+                val sessions = requireNotNull(h.transport).openedSessions
+                val first = sessions.single()
+                fun ready(session: FakeBinarySession) = sampleSessionReady(session.viewerId).copy(clipboard = true)
+                bringToLive(first, RemoteDesktopRouteKind.DIRECT, ready = ready(first))
+                renderVideo(first)
+                first.emit(RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.Clipboard(RemoteDesktopClipboardPart(1, 0, 1, "words")),
+                ))
+                first.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+                runCurrent()
+                assertEquals(2, sessions.size)
+                val next = sessions.last()
+                h.channel.emit(jsonObj(
+                    "type" to "remoteDesktop.status",
+                    "status" to jsonObj("activeController" to jsonObj("viewerId" to "other")),
+                ))
+                runCurrent()
+                val taken = ready(next).copy(mode = mode, activeController = RemoteDesktopControllerInfo("other", "device", "name"))
+                bringToLive(next, RemoteDesktopRouteKind.DIRECT, ready = taken)
+                renderVideo(next)
+                assertEquals("other", h.controller.uiState.value.activeController?.viewerId)
+                next.emit(RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.ModeChanged(next.viewerId, RemoteDesktopMode.CONTROL, null),
+                ))
+                runCurrent()
+                assertTrue(h.controller.uiState.value.canControl)
+                assertTrue(h.controller.pasteFromPhone(physical = true))
+                assertEquals(1, next.sentMessages.count { it is RemoteDesktopViewerToHostControl.Clipboard })
             } finally {
                 h.tearDown()
             }
