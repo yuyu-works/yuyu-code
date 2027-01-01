@@ -11,6 +11,7 @@ import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.SignedInAccount
 import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_LITERAL_CAPABILITY
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipboardPart
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
@@ -723,8 +724,11 @@ class RemoteDesktopShortcutsTest {
     fun presetAndCustomPasteSendThePhoneContentOrOneRemoteCombination() = runTest {
         val phone = object : RemoteDesktopPhoneClipboard {
             override var stamp = 1L
-            override fun read() = RemoteDesktopPhoneClipboard.Held("words", false)
-            override fun write(text: String) = true
+            override fun read(images: Boolean, physical: Boolean) = RemoteDesktopPhoneClipboard.Held(stamp, "words", false)
+            override fun write(text: String): Boolean {
+                stamp++
+                return true
+            }
         }
         val h = createHarness(phoneClipboard = phone)
         try {
@@ -738,10 +742,18 @@ class RemoteDesktopShortcutsTest {
             val custom = RemoteShortcutItem("u-00000009", preset = false, name = null, key = paste.key, hand = true)
             fun localPastes() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Clipboard>().size
             fun keys() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
+            // When both sides already hold the same copy, paste falls back to one remote key combination.
+            session.emit(RemoteDesktopBinaryInbound.Control(
+                RemoteDesktopHostToViewerControl.Clipboard(RemoteDesktopClipboardPart(1, 0, 1, "words")),
+            ))
+            runCurrent()
+            assertTrue(h.controller.sendShortcut(input, custom, mac = false, locked = false))
+            assertEquals(0, localPastes())
+            assertEquals(paste.key.events(), keys())
+            // A newer phone copy sends the phone clipboard for both the paste preset and a custom paste combo.
+            phone.stamp++
             assertTrue(h.controller.sendShortcut(input, paste, mac = false, locked = false))
             assertEquals(1, localPastes())
-            assertTrue(keys().isEmpty())
-            assertTrue(h.controller.sendShortcut(input, custom, mac = false, locked = false))
             assertEquals(paste.key.events(), keys())
             phone.stamp++
             assertTrue(h.controller.sendShortcut(input, custom, mac = false, locked = false))
@@ -756,7 +768,7 @@ class RemoteDesktopShortcutsTest {
     fun hostLockBlocksShortcutsAndPasteEvenAfterAnotherFrame() = runTest {
         val phone = object : RemoteDesktopPhoneClipboard {
             override var stamp = 1L
-            override fun read() = RemoteDesktopPhoneClipboard.Held("words", false)
+            override fun read(images: Boolean, physical: Boolean) = RemoteDesktopPhoneClipboard.Held(stamp, "words", false)
             override fun write(text: String) = true
         }
         val h = createHarness(phoneClipboard = phone)
@@ -810,7 +822,7 @@ class RemoteDesktopShortcutsTest {
         val phone = object : RemoteDesktopPhoneClipboard {
             override var stamp = 1L
             var reads = 0
-            override fun read() = RemoteDesktopPhoneClipboard.Held("words", false).also { reads++ }
+            override fun read(images: Boolean, physical: Boolean) = RemoteDesktopPhoneClipboard.Held(stamp, "words", false).also { reads++ }
             override fun write(text: String) = true
         }
         lateinit var codec: RemoteDesktopVideoDecoderTest.FakeCodecInstance
