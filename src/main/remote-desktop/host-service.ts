@@ -329,7 +329,7 @@ export class RemoteDesktopHostService {
         idle: () => this.permissions.idle(),
         changed: () => {
           if (this.activeControllerId && !this.privacy.cover.canOperate)
-            this.viewers.get(this.activeControllerId)?.capture?.cancelHandover()
+            this.viewers.get(this.activeControllerId)?.capture?.discardInput()
           this.syncIndicator()
         },
         reveal: () => deps.onPrivacyInput?.(),
@@ -2833,7 +2833,7 @@ export class RemoteDesktopHostService {
       }
 
       this.privacy.cover.sync()
-      if (viewer.capture && !this.privacy.cover.canOperate) viewer.capture.cancelHandover()
+      if (viewer.capture && !this.privacy.cover.canOperate) viewer.capture.discardInput()
       const controlWrite = this.sendPluginControl(
         viewer,
         { type: 'session.setMode', mode: 'control' },

@@ -54,6 +54,7 @@ import {
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
 import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
+import { InputCopies } from '@shared/remote-desktop-copies'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { DataLaneRouter } from '../../remote-host/data-lane'
 import { bridgeRemoteDesktopDataLane } from '../../remote-host/device-remote-desktop'
@@ -9467,6 +9468,32 @@ describe('media controls on the video port', () => {
     data: Buffer.from(JSON.stringify([{ n, after: n - 1, event: { ...enter, code } }])),
   })
 
+  const pastePart = {
+    type: 'clipboard',
+    id: 1,
+    part: 0,
+    parts: 1,
+    text: 'abc',
+    paste: true,
+  } as const
+  const covered = { ok: true, displays: [1], inputBlocked: true, imageFailed: false }
+  const uncovered = { ok: true, displays: [], inputBlocked: false, imageFailed: false }
+
+  function mockCover(
+    service: RemoteDesktopHostService,
+    set: ScreenCover['set'] = async () => covered,
+  ) {
+    const cover = service['privacy'].cover
+    cover['host']!.channel = () => ({
+      set,
+      terminate: vi.fn(),
+      onLocalInput: () => () => {},
+      onState: () => () => {},
+    })
+    Object.assign(cover, { pictures: async () => ({ locale: 'en' }) })
+    return cover
+  }
+
   async function switchRoute(capturePause = true) {
     const paste = Promise.withResolvers<void>()
     const write = vi.fn(() => paste.promise)
@@ -9497,22 +9524,39 @@ describe('media controls on the video port', () => {
     else handle.emitVideo(picture('jpeg', 1))
     confirm(1)
     vi.useFakeTimers()
-    send({ type: 'session.takeOver', n: 1 })
+    const copies = new InputCopies(systemClock, (data) =>
+      t.video.receive({ type: 'lane.side', data }),
+    )
+    copies.setOpen(true)
+    send({ ...copies.take({ type: 'session.takeOver' }) })
     await vi.advanceTimersByTimeAsync(0)
     expect(service.getStatus().activeController?.viewerId).toBe('rd_media')
     const key = (code: string, n?: number) => send({ type: 'input', event: { ...enter, code }, n })
     const inputs = () => handle.sentControls.flatMap((m) => (m.type === 'input' ? [m.event] : []))
     const keys = () => inputs().map((event) => (event.kind === 'key' ? event.code : event.kind))
     const releases = () => handle.sentControls.filter((m) => m.type === 'input.releaseAll').length
+    const startPaste = async () => {
+      handle.emitVideo(picture('jpeg', 2))
+      confirm(2)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(write).toHaveBeenCalledOnce()
+    }
+    const finishPaste = async () => {
+      paste.resolve()
+      await service['clipboardWork']
+      await vi.advanceTimersByTimeAsync(0)
+    }
     return {
       ...t,
+      copies,
+      startPaste,
+      finishPaste,
       key,
       inputs,
       keys,
       releases,
       restart,
       confirm,
-      paste,
       write,
       relay,
       viewerId,
@@ -9541,7 +9585,7 @@ describe('media controls on the video port', () => {
       const t = await switchRoute()
       t.handle.emitVideo(picture('jpeg', 2))
       t.key('KeyA')
-      t.send({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'abc', paste: true })
+      t.send(pastePart)
       if (change === 'lock') {
         t.service.onScreenLockChanged(true)
         t.confirm(2)
@@ -9567,14 +9611,7 @@ describe('media controls on the video port', () => {
           t.send({ type: 'session.takeOver' })
         }
         if (change === 'privacy') {
-          const cover = t.service['privacy'].cover
-          cover['host']!.channel = () => ({
-            set: async () => ({ ok: true, displays: [1], inputBlocked: true, imageFailed: false }),
-            terminate: vi.fn(),
-            onLocalInput: () => () => {},
-            onState: () => () => {},
-          })
-          Object.assign(cover, { pictures: async () => ({ locale: 'en' }) })
+          const cover = mockCover(t.service)
           t.send({ type: 'session.setPrivacy', on: true })
           expect(cover.canOperate).toBe(false)
           await vi.advanceTimersByTimeAsync(0)
@@ -9643,7 +9680,7 @@ describe('media controls on the video port', () => {
   it('delivers keys in order when switching routes (6)', async () => {
     const t = await switchRoute()
     t.key('KeyA')
-    t.send({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'abc', paste: true })
+    t.send(pastePart)
     t.key('KeyB')
     t.handle.emitVideo(picture('jpeg', 2))
     await vi.advanceTimersByTimeAsync(0)
@@ -9653,9 +9690,7 @@ describe('media controls on the video port', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(t.keys()).toEqual(['KeyA'])
     expect(t.write).toHaveBeenCalledOnce()
-    t.paste.resolve()
-    await t.service['clipboardWork']
-    await vi.advanceTimersByTimeAsync(0)
+    await t.finishPaste()
     expect(t.keys()).toEqual(['KeyA', 'KeyV', 'KeyB', 'KeyC'])
   })
 
@@ -9709,19 +9744,161 @@ describe('media controls on the video port', () => {
 
   it('delivers keys in order when switching routes (10)', async () => {
     const t = await switchRoute()
-    t.send({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'abc', paste: true })
+    t.send(pastePart)
     t.key('KeyA')
-    t.handle.emitVideo(picture('jpeg', 2))
-    t.confirm(2)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(t.write).toHaveBeenCalledOnce()
+    await t.startPaste()
     await t.replace()
     t.handle.emitVideo(picture('jpeg', 3))
     t.confirm(3)
-    t.paste.resolve()
-    await t.service['clipboardWork']
+    await t.finishPaste()
+    expect(t.inputs()).toEqual([])
+  })
+
+  it.each([
+    [false, true],
+    [false, false],
+    [true, true],
+    [true, false],
+  ])('delivers keys in order when switching routes (11.%#)', async (firstOK, early) => {
+    const t = await switchRoute()
+    const closing = Promise.withResolvers<CoverResult>()
+    let opens = 0
+    const cover = mockCover(t.service, async ({ on }) => {
+      if (!on) return closing.promise
+      return ++opens === 1 && !firstOK ? { ...uncovered, ok: false } : covered
+    })
+    const host = cover['host']!
+    const changed = host.changed
+    const blocked = vi.fn()
+    host.changed = () => {
+      if (!cover.canOperate) blocked()
+      changed()
+    }
+    const request = (on: boolean) => t.send({ type: 'session.setPrivacy', on })
+    request(true)
+    expect(blocked).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(cover.canOperate).toBe(firstOK)
+    request(false)
+    t.send({ type: 'session.setMode', mode: 'view' })
+    t.send({ type: 'session.takeOver' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(cover.canOperate).toBe(true)
+    t.key('KeyA')
+    t.send(pastePart)
+    blocked.mockClear()
+    request(true)
+    expect(cover.canOperate).toBe(false)
+    expect.soft(blocked).toHaveBeenCalledOnce()
+    const present = () => {
+      t.handle.emitVideo(picture('jpeg', 2))
+      t.confirm(2)
+    }
+    if (early) present()
+    closing.resolve(uncovered)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(opens).toBe(2)
+    expect(cover.canOperate).toBe(true)
+    if (!early) present()
     await vi.advanceTimersByTimeAsync(0)
     expect(t.inputs()).toEqual([])
+    expect(t.write).not.toHaveBeenCalled()
+    t.key('KeyB')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.keys()).toEqual(['KeyB'])
+  })
+
+  it.each([false, true])('delivers keys in order when switching routes (12.%#)', async (early) => {
+    const t = await switchRoute()
+    const cover = mockCover(t.service)
+    t.video.receive(rate)
+    t.send({ ...t.copies.take(pastePart) })
+    await t.startPaste()
+    const request = t.copies.take({ type: 'session.setPrivacy', on: true })
+    const release = t.copies.take({ type: 'input.releaseAll' })
+    const key = t.copies.take({ type: 'input', event: { ...enter, code: 'KeyD' } })
+    t.copies.setOpen(false)
+    t.send({ ...request })
+    expect(cover.canOperate).toBe(false)
+    if (early) t.send({ ...release })
+    await t.finishPaste()
+    expect(cover.canOperate).toBe(true)
+    t.key('KeyX', 2)
+    if (!early) t.send({ ...release })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.inputs()).toEqual([])
+    t.send({ ...key })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.keys()).toEqual(['KeyD'])
+  })
+
+  it.each([false, true])(
+    'delivers keys in order when switching routes (13.%#)',
+    async (between) => {
+      const t = await switchRoute()
+      const before = t.releases()
+      t.send(pastePart)
+      const count = between ? 1 : 255
+      for (let i = 0; i < count; i++) t.key('KeyB')
+      await t.startPaste()
+      const move = (x: number) => ({ kind: 'mouseMove', x, y: 0.5 })
+      t.send({ type: 'input', event: move(0.1) })
+      t.send({ type: 'input', event: move(0.2) })
+      if (between) {
+        t.key('KeyC')
+        t.send({ type: 'input', event: move(0.3) })
+      }
+      await t.finishPaste()
+      expect(t.releases()).toBe(before)
+      expect(t.inputs()).toMatchObject([
+        { code: 'KeyV', action: 'press', modifiers: ['meta'] },
+        ...Array.from({ length: count }, () => ({ code: 'KeyB' })),
+        move(0.2),
+        ...(between ? [{ code: 'KeyC' }, move(0.3)] : []),
+      ])
+    },
+  )
+
+  it.each([500, 10])('delivers keys in order when switching routes (14.%#)', async (wait) => {
+    const t = await switchRoute()
+    const before = t.releases()
+    t.send(pastePart)
+    t.key('KeyB')
+    await vi.advanceTimersByTimeAsync(600)
+    await t.startPaste()
+    await vi.advanceTimersByTimeAsync(wait)
+    await t.finishPaste()
+    const expired = wait === 500
+    expect(t.keys()).toEqual(expired ? [] : ['KeyV', 'KeyB'])
+    expect(t.releases()).toBe(before + Number(expired))
+    t.send({ type: 'session.setMode', mode: 'view' })
+    t.send({ type: 'session.takeOver' })
+    await vi.advanceTimersByTimeAsync(0)
+    t.key('KeyD')
+    await vi.advanceTimersByTimeAsync(500)
+    t.handle.emitVideo(picture('jpeg', 3))
+    t.confirm(3)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(t.keys()).toEqual(expired ? ['KeyD'] : ['KeyV', 'KeyB', 'KeyD'])
+    expect(t.releases()).toBe(before + Number(expired))
+  })
+
+  it('delivers keys in order when switching routes (15)', async () => {
+    const t = await switchRoute()
+    const before = t.releases()
+    t.key('KeyA')
+    t.key('KeyB')
+    t.handle.emitVideo(picture('jpeg', 2))
+    t.confirm(2)
+    // Advance the clock between writes without running the timer callback.
+    const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1_000)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.keys()).toEqual(['KeyA'])
+      expect(t.releases()).toBe(before + 1)
+    } finally {
+      now.mockRestore()
+    }
   })
 
   it('keeps the old video alive without pairing it to a replacement control stream', async () => {

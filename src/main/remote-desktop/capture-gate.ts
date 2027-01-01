@@ -20,13 +20,6 @@ type Handover = {
   timer?: ReturnType<typeof setTimeout>
 }
 
-function move(message?: Control): boolean {
-  return (
-    message?.type === 'input' &&
-    (message.event.kind === 'mouseMove' || message.event.kind === 'mouseMoveRel')
-  )
-}
-
 // The helper writes a pause before starting a new source. The first complete picture and
 // its resume message can reach different callbacks first. Keep at most one restart pair.
 export class CaptureGate {
@@ -65,12 +58,16 @@ export class CaptureGate {
   }
 
   resetInput(): void {
-    this.cancelHandover()
+    this.discardInput()
     this.viewer.dataLaneVideo?.delivery?.cancelMediaRetry()
     this.paired = false
     this.sent.clear()
     this.acknowledged = false
+  }
+
+  discardInput(): void {
     this.viewer.dataLaneControl?.input.discardPending()
+    this.cancelHandover()
   }
 
   takeControl(send: Handover['send'], release: () => void): void {
@@ -79,7 +76,7 @@ export class CaptureGate {
       this.handover = { queue: [], send, release }
   }
 
-  cancelHandover(expired?: Handover): void {
+  private cancelHandover(expired?: Handover): void {
     const handover = this.handover
     if (!handover || (expired && expired !== handover)) return
     this.handover = undefined
@@ -100,13 +97,15 @@ export class CaptureGate {
       !(message.type === 'clipboard' && (message.paste || this.acknowledged))
     )
       return false
-    if (!this.acknowledged) {
-      if (handover.deadline === undefined) {
-        handover.deadline = performance.now() + MAX_WAIT_MS
-        handover.timer = setTimeout(() => this.cancelHandover(handover), MAX_WAIT_MS)
-      }
-      if (move(message) && move(queue.at(-1))) queue.pop()
+    if (!this.acknowledged && handover.deadline === undefined) {
+      handover.deadline = performance.now() + MAX_WAIT_MS
+      handover.timer = setTimeout(() => this.cancelHandover(handover), MAX_WAIT_MS)
     }
+    const move = (item?: Control) =>
+      item?.type === 'input' &&
+      (item.event.kind === 'mouseMove' ||
+        (!this.acknowledged && item.event.kind === 'mouseMoveRel'))
+    if (move(message) && move(queue.at(-1))) queue.pop()
     if (
       queue.length >= MAX_INPUTS ||
       (handover.deadline !== undefined && performance.now() >= handover.deadline)
@@ -117,16 +116,17 @@ export class CaptureGate {
   }
 
   private async flush(handover: Handover): Promise<void> {
-    clearTimeout(handover.timer)
-    // A late timer must not extend the waiting period.
-    if (handover.deadline !== undefined && performance.now() >= handover.deadline)
-      return this.cancelHandover(handover)
-    handover.deadline = undefined
     // Input arriving during a paste still belongs behind everything already received.
     while (this.handover === handover && handover.queue.length) {
+      // A write can finish after the deadline but before the timer gets a turn.
+      if (handover.deadline !== undefined && performance.now() >= handover.deadline)
+        return this.cancelHandover(handover)
       await handover.send(handover.queue.shift()!).catch(() => this.cancelHandover(handover))
     }
-    if (this.handover === handover) this.handover = undefined
+    if (this.handover === handover) {
+      clearTimeout(handover.timer)
+      this.handover = undefined
+    }
   }
 
   // Clear the sender and every cache that can independently start a new decoding chain.
