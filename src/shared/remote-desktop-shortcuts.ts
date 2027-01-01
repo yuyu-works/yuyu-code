@@ -18,24 +18,72 @@ const presets = {
   paste: primary('KeyV'),
   undo: primary('KeyZ'),
   switchApp: { mac: key('Tab', 'meta'), windows: key('Tab', 'alt') },
+  search: { mac: key('Space', 'meta') },
+  startMenu: { windows: key('MetaLeft') },
+  allWindows: { mac: key('ArrowUp', 'ctrl') },
+  taskView: { windows: key('Tab', 'meta') },
+  showDesktop: { mac: key('F11'), windows: key('KeyD', 'meta') },
   screenshot: { mac: key('Digit4', 'shift', 'meta'), windows: key('KeyS', 'meta', 'shift') },
+  forceQuit: { mac: key('Escape', 'alt', 'meta') },
+  taskManager: { windows: key('Escape', 'ctrl', 'shift') },
+  lockScreen: { mac: key('KeyQ', 'ctrl', 'meta') },
   selectAll: primary('KeyA'),
   save: primary('KeyS'),
+}
+const recognized = {
+  cut: primary('KeyX'),
+  redo: { mac: key('KeyZ', 'shift', 'meta'), windows: key('KeyY', 'ctrl') },
   closeWindow: { mac: key('KeyW', 'meta'), windows: key('F4', 'alt') },
+  quitApp: { mac: key('KeyQ', 'meta') },
   newTab: primary('KeyT'),
-  search: { mac: key('Space', 'meta'), windows: key('KeyS', 'meta') },
+  reopenTab: { mac: key('KeyT', 'shift', 'meta'), windows: key('KeyT', 'ctrl', 'shift') },
+  newWindow: primary('KeyN'),
+  find: primary('KeyF'),
+  reload: { mac: key('KeyR', 'meta'), windows: key('F5') },
+  minimize: { mac: key('KeyM', 'meta') },
+  hide: { mac: key('KeyH', 'meta') },
+  explorer: { windows: key('KeyE', 'meta') },
+  run: { windows: key('KeyR', 'meta') },
+  clipboardHistory: { windows: key('KeyV', 'meta') },
   inputSource: { mac: key('Space', 'ctrl'), windows: key('Space', 'meta') },
-  forceQuit: { mac: key('Escape', 'alt', 'meta'), windows: key('Escape', 'ctrl', 'shift') },
+  captureScreen: { mac: key('Digit3', 'shift', 'meta') },
+  screenshotTools: { mac: key('Digit5', 'shift', 'meta') },
 }
 
 export type ShortcutPreset = keyof typeof presets
+type KnownShortcut = ShortcutPreset | keyof typeof recognized
+const combinations: Record<KnownShortcut, Partial<Record<ShortcutOS, ShortcutKey>>> = {
+  ...presets,
+  ...recognized,
+}
+export function shortcutPresets(os: ShortcutOS) {
+  return (Object.keys(presets) as ShortcutPreset[]).filter((id) => combinations[id][os])
+}
+function sameKeys(a: ShortcutKey, b: ShortcutKey) {
+  return (
+    a.code === b.code &&
+    a.modifiers.length === b.modifiers.length &&
+    a.modifiers.every((m) => b.modifiers.includes(m))
+  )
+}
+export function recognizedShortcut(key: ShortcutKey, os: ShortcutOS) {
+  return (Object.keys(combinations) as KnownShortcut[]).find((id) => {
+    const value = combinations[id][os]
+    return value && sameKeys(value, key)
+  })
+}
+export type CustomShortcut = {
+  id: string
+  name?: string
+  key: ShortcutKey
+  hand?: true
+  off?: never
+}
 export type RemoteDesktopShortcut =
-  | { id: ShortcutPreset; name?: never; key?: never }
-  | { id: string; name?: string; key: ShortcutKey }
+  { id: ShortcutPreset; name?: never; key?: never; hand?: true; off?: true } | CustomShortcut
 export type RemoteDesktopShortcuts = Partial<Record<ShortcutOS, RemoteDesktopShortcut[]>>
-export const SHORTCUT_IDS = Object.keys(presets) as ShortcutPreset[]
-export const MAX_SHORTCUTS = 24
-export const MAX_SHORTCUT_NAME = 16
+export const MAX_SHORTCUTS = 50
+export const MAX_SHORTCUT_NAME = 24
 
 export function shortcutOS(platform: string): ShortcutOS {
   return platformFamily(platform) === 'apple' ? 'mac' : 'windows'
@@ -107,11 +155,16 @@ export function isShortcutCode(code: unknown): code is string {
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
-function readItem(raw: unknown): RemoteDesktopShortcut | null {
+function readItem(raw: unknown, os: ShortcutOS): RemoteDesktopShortcut | null {
   if (!record(raw) || typeof raw.id !== 'string') return null
   const { id, key, name } = raw
-  if (Object.hasOwn(presets, id))
-    return name === undefined && key === undefined ? { id: id as ShortcutPreset } : null
+  const hand = raw.hand === true
+  if (Object.hasOwn(presets, id)) {
+    const preset = id as ShortcutPreset
+    if (!combinations[preset][os] || name !== undefined || key !== undefined) return null
+    if (raw.off === true) return { id: preset, off: true }
+    return hand ? { id: preset, hand } : null
+  }
   if (!/^u-[a-z0-9]{8}$/.test(id) || !record(key) || !isShortcutCode(key.code)) return null
   const held = key.modifiers
   if (
@@ -121,16 +174,16 @@ function readItem(raw: unknown): RemoteDesktopShortcut | null {
     held.some((m) => typeof m !== 'string' || !Object.hasOwn(modifiers, m))
   )
     return null
-  if (name !== undefined && typeof name !== 'string') return null
+  if (name !== undefined && (typeof name !== 'string' || /\p{Cc}/u.test(name))) return null
   const label = name?.trim()
-  if (
-    label &&
-    (label.length > MAX_SHORTCUT_NAME * 2 ||
-      [...label].length > MAX_SHORTCUT_NAME ||
-      /\p{Cc}/u.test(label))
-  )
+  if (label && (label.length > MAX_SHORTCUT_NAME * 2 || [...label].length > MAX_SHORTCUT_NAME))
     return null
-  return { id, ...(label ? { name: label } : {}), key: { code: key.code, modifiers: [...held] } }
+  return {
+    id,
+    ...(hand ? { hand: true as const } : {}),
+    ...(label ? { name: label } : {}),
+    key: { code: key.code, modifiers: [...held] },
+  }
 }
 
 export function readRemoteDesktopShortcuts(raw: unknown): RemoteDesktopShortcuts {
@@ -140,36 +193,127 @@ export function readRemoteDesktopShortcuts(raw: unknown): RemoteDesktopShortcuts
     const list = raw[os]
     if (!Array.isArray(list)) continue
     const items: RemoteDesktopShortcut[] = []
+    let custom = 0
     for (const candidate of list) {
-      const item = readItem(candidate)
+      const item = readItem(candidate, os)
       if (!item || items.some((other) => other.id === item.id)) continue
+      if (item.key && ++custom > MAX_SHORTCUTS) continue
       items.push(item)
-      if (items.length === MAX_SHORTCUTS) break
     }
     clean[os] = items
   }
   return clean
 }
 
-/** Absence uses the five defaults. An empty array is the owner's explicit choice. */
 export function shortcutsFor(
   settings: RemoteDesktopShortcuts | undefined,
   os: ShortcutOS,
 ): RemoteDesktopShortcut[] {
-  return settings?.[os] ?? SHORTCUT_IDS.slice(0, 5).map((id) => ({ id }))
-}
-
-export function shortcutLabelKey(
-  id: ShortcutPreset,
-  os: ShortcutOS,
-): ShortcutPreset | 'searchWindows' | 'taskManager' {
-  if (os === 'windows' && id === 'search') return 'searchWindows'
-  if (os === 'windows' && id === 'forceQuit') return 'taskManager'
-  return id
+  return settings?.[os] ?? []
 }
 
 export function shortcutKey(item: RemoteDesktopShortcut, os: ShortcutOS): ShortcutKey {
-  return item.key ?? presets[item.id as ShortcutPreset][os]
+  return item.key ?? combinations[item.id][os]!
+}
+
+export function shortcutGroups(items: RemoteDesktopShortcut[], os: ShortcutOS) {
+  const hand = items.filter((row) => row.hand).slice(0, MAX_SHORTCUTS)
+  const others: RemoteDesktopShortcut[] = items.filter((row) => row.key && !row.hand)
+  for (const id of shortcutPresets(os)) {
+    if (!items.some((row) => row.id === id)) others.push({ id })
+  }
+  return { hand, others: others.slice(0, MAX_SHORTCUTS - hand.length) }
+}
+const keyboardOnly = new Set<ShortcutPreset>(['copy', 'paste', 'undo', 'selectAll', 'save'])
+export function desktopMenuShortcuts(items: RemoteDesktopShortcut[], os: ShortcutOS) {
+  const { hand, others } = shortcutGroups(items, os)
+  return [
+    ...hand,
+    ...others.filter((item) => !item.key && !keyboardOnly.has(item.id)),
+    ...others.filter((item) => item.key),
+  ]
+}
+
+export type ShortcutEdit =
+  | { kind: 'pin' | 'unpin' | 'delete'; id: string }
+  | { kind: 'move'; id: string; target: string; after: boolean }
+  | { kind: 'add'; item: CustomShortcut; nameChanged: boolean }
+  | { kind: 'edit'; id: string; item: CustomShortcut }
+type EditResult = { items: RemoteDesktopShortcut[] } | { error: 'full' | 'duplicate' | 'invalid' }
+
+// Re-resolve IDs against the last read. A stale dialog must not bring a deleted row back.
+export function applyShortcutEdit(
+  base: RemoteDesktopShortcut[],
+  os: ShortcutOS,
+  edit: ShortcutEdit,
+): EditResult {
+  const { hand, others } = shortcutGroups(base, os)
+  const rows = [...hand, ...others]
+  const items = base.slice()
+  const remove = (id: string) => {
+    const index = items.findIndex((row) => row.id === id)
+    if (index >= 0) items.splice(index, 1)
+  }
+  const replace = (id: string, row: RemoteDesktopShortcut) => {
+    const index = items.findIndex((item) => item.id === id)
+    if (index < 0) items.push(row)
+    else items[index] = row
+  }
+  if (edit.kind === 'add' || edit.kind === 'edit') {
+    const item = readItem(edit.item, os)
+    if (!item?.key) return { error: 'invalid' }
+    const match = rows.find((row) => sameKeys(shortcutKey(row, os), item.key))
+    if (edit.kind === 'add') {
+      if (rows.length >= MAX_SHORTCUTS) return { error: 'full' }
+      const preset = shortcutPresets(os).find((id) => sameKeys(shortcutKey({ id }, os), item.key))
+      if (preset && !edit.nameChanged && !match?.key) {
+        if (!match?.hand) {
+          remove(preset)
+          if (item.hand) items.push({ id: preset, hand: true })
+        }
+        return { items }
+      }
+      if (match) return { error: 'duplicate' }
+      if (items.some((row) => row.id === item.id)) return { error: 'invalid' }
+      items.push(item)
+    } else {
+      const old = rows.find((row) => row.id === edit.id)
+      if (!old) return { error: 'invalid' }
+      if (match && match.id !== edit.id) return { error: 'duplicate' }
+      const updated: CustomShortcut = { ...item }
+      if (old.hand) updated.hand = true
+      else delete updated.hand
+      if (old.key) updated.id = old.id
+      else if (items.some((row) => row.id === updated.id)) return { error: 'invalid' }
+      replace(old.id, updated)
+      if (!old.key) items.push({ id: old.id, off: true })
+    }
+    return { items }
+  }
+  const old = rows.find((row) => row.id === edit.id)
+  if (!old) return { error: 'invalid' }
+  if (edit.kind === 'pin') {
+    if (!old.hand) {
+      remove(old.id)
+      items.push({ ...old, hand: true })
+    }
+  } else if (edit.kind === 'unpin') {
+    if (old.key) {
+      const item = { ...old }
+      delete item.hand
+      replace(old.id, item)
+    } else remove(old.id)
+  } else if (edit.kind === 'delete') {
+    if (old.key) remove(old.id)
+    else replace(old.id, { id: old.id, off: true })
+  } else if (edit.kind === 'move') {
+    if (!old.hand || old.id === edit.target || !hand.some((row) => row.id === edit.target))
+      return { error: 'invalid' }
+    remove(old.id)
+    const index = items.findIndex((row) => row.id === edit.target)
+    items.splice(index + Number(edit.after), 0, old)
+  }
+  return { items }
 }
 
 export function shortcutSymbol(
@@ -177,6 +321,7 @@ export function shortcutSymbol(
   os: ShortcutOS,
   space: string,
 ): string {
+  if (code === 'MetaLeft') return modifiers.meta[os]
   const face =
     code === 'Space'
       ? space
@@ -195,7 +340,9 @@ export function shortcutEvents(key: ShortcutKey): RemoteDesktopKeyInputEvent[] {
     held.push(mod)
     emit(modifiers[mod].code, 'down')
   }
+  if (key.code === 'MetaLeft') held.push('meta')
   emit(key.code, 'down')
+  if (key.code === 'MetaLeft') held.pop()
   emit(key.code, 'up')
   while (held.length) emit(modifiers[held.pop()!].code, 'up')
   return events

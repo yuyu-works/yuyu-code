@@ -1,5 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import vectors from '@shared/remote/rd-shortcut-vectors.json'
+import { shortcutEvents } from '@shared/remote-desktop-shortcuts'
 import type { PortChannel } from '@shared/port-channel'
 import {
   DEFAULT_REMOTE_DESKTOP_SETTINGS,
@@ -928,6 +930,47 @@ describe('clipboard sharing with a privacy screen', () => {
 })
 
 describe('the clipboard of a computer under control', () => {
+  it.each(['darwin', 'win32'] as const)(
+    'delivers every vector in order on %s',
+    async (platform) => {
+      const { service, send, inputs } = await connect({ platform, shareClipboard: false })
+      onTestFinished(() => service.dispose())
+      expect(service.isWatchingOnly('8'.repeat(32))).toBe(false)
+      const os = platform === 'darwin' ? 'mac' : 'windows'
+      const expected = vectors.cases
+        .filter((c) => c.os === os)
+        .flatMap((c) =>
+          c.events.map((event) => ({
+            ...event,
+            ...(os === 'mac' && c.key.modifiers.includes('ctrl') ? { literal: true } : {}),
+          })),
+        )
+      for (const event of expected) send({ type: 'input', event: event as RemoteDesktopInputEvent })
+      await vi.waitFor(() => expect(inputs()).toEqual(expected))
+    },
+  )
+  it('identifies the paired device watching without control', async () => {
+    const { service } = await connect({ meta: { mode: 'view' } })
+    onTestFinished(() => service.dispose())
+    expect(service.isWatchingOnly('8'.repeat(32))).toBe(true)
+    expect(service.isWatchingOnly('9'.repeat(32))).toBe(false)
+  })
+  it('announces literal modifier handling in both Mac ready messages', async () => {
+    const { service, ready, send, inputs } = await connect()
+    try {
+      expect(ready).toMatchObject([
+        { capabilities: ['input.literal'] },
+        { capabilities: ['input.literal'] },
+      ])
+      const events = ['Space', 'KeyW']
+        .flatMap((code) => shortcutEvents({ code, modifiers: ['ctrl'] }))
+        .map((event) => ({ ...event, literal: true as const }))
+      for (const event of events) send({ type: 'input', event })
+      await vi.waitFor(() => expect(inputs()).toEqual(events))
+    } finally {
+      await service.dispose()
+    }
+  })
   it('discards partial pastes across a display switch', async () => {
     const s = await connect()
     try {

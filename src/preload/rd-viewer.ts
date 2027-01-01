@@ -58,6 +58,9 @@ let nextCapture = 1
 export const systemKeys: SystemKeys | undefined =
   process.platform === 'darwin'
     ? {
+        recording(enabled) {
+          void invoke('remote-desktop:recording', enabled).catch(() => {})
+        },
         capture(listener) {
           const id = nextCapture++
           const unsubscribe = onSystemKey((message) => {
