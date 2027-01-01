@@ -11,7 +11,8 @@ export function shortcutText(
   t: TFunction<'remoteDesktop'>,
 ) {
   const key = shortcutKey(item, os)
-  const symbol = shortcutSymbol(key, os, t('shortcuts.space'))
+  // The desktop list spells Escape out, including in the Force Quit chord.
+  const symbol = shortcutSymbol(key, os, t('shortcuts.space')).replace('⎋', 'Esc')
   const name = item.key ? item.name : t(`shortcuts.${item.id}`)
   return { name, key, symbol }
 }

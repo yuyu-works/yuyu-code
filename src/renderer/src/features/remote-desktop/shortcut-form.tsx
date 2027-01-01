@@ -10,6 +10,8 @@ import {
   type ShortcutOS,
   type ShortcutKey,
 } from '@shared/remote-desktop-shortcuts'
+import { SegmentedControl } from '@renderer/components/segmented-control'
+import { Kbd } from '@renderer/components/ui/kbd'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
 import { Switch } from '@renderer/components/ui/switch'
@@ -22,40 +24,22 @@ const faces = {
   windows: { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', meta: 'Win' },
 }
 const pages = {
-  letters: [
-    ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', (c) => 'Key' + c),
-    ...Array.from('1234567890', (c) => 'Digit' + c),
-  ],
-  functions: Array.from({ length: 24 }, (_, i) => 'F' + (i + 1)),
+  letters: ['1234567890', 'QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'].map((row, i) =>
+    Array.from(row, (c) => (i ? 'Key' : 'Digit') + c),
+  ),
+  functions: Array.from({ length: 4 }, (_, row) =>
+    Array.from({ length: 6 }, (_, i) => 'F' + (row * 6 + i + 1)),
+  ),
   special: [
-    'ArrowUp',
-    'ArrowDown',
-    'ArrowLeft',
-    'ArrowRight',
-    'Space',
-    'Tab',
-    'Escape',
-    'Enter',
-    'Backspace',
-    'Delete',
-    'Home',
-    'End',
-    'PageUp',
-    'PageDown',
-    'Insert',
-    'Backquote',
-    'Minus',
-    'Equal',
-    'BracketLeft',
-    'BracketRight',
-    'Backslash',
-    'Semicolon',
-    'Quote',
-    'Comma',
-    'Period',
-    'Slash',
+    ['ArrowLeft', 'ArrowUp', 'ArrowDown', 'ArrowRight', 'Tab', 'Escape'],
+    ['Space', 'Enter', 'Backspace', 'Delete'],
+    ['Home', 'End', 'PageUp', 'PageDown', 'Insert'],
+    ['Backquote', 'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash'],
+    ['Semicolon', 'Quote', 'Comma', 'Period', 'Slash'],
   ],
 }
+const keycap =
+  'h-9 min-w-9 shrink-0 rounded-lg bg-surface px-2 text-base font-medium text-foreground shadow-outline'
 type Page = keyof typeof pages
 
 export type ShortcutFormValue = {
@@ -98,7 +82,8 @@ export function ShortcutForm({
   const recording = draft !== null
   const description = useId()
   const input = useId()
-  const symbol = (value: ShortcutKey) => shortcutSymbol(value, os, t('shortcuts.space'))
+  const symbol = (value: ShortcutKey) =>
+    shortcutSymbol(value, os, t('shortcuts.space')).replace('⎋', 'Esc')
   const blocked = !literal && needsLiteralControl(os, key)
   const spoken = {
     ctrl: 'Control',
@@ -160,7 +145,11 @@ export function ShortcutForm({
     setDraft(null)
     setManual(true)
     setPage(
-      code.startsWith('F') ? 'functions' : pages.special.includes(code) ? 'special' : 'letters',
+      code.startsWith('F')
+        ? 'functions'
+        : pages.special.some((row) => row.includes(code))
+          ? 'special'
+          : 'letters',
     )
   }
   const label = t('shortcuts.pressKeys')
@@ -186,18 +175,11 @@ export function ShortcutForm({
           onKeyDown={record}
         >
           {(draft ?? held).map((m) => (
-            <kbd
-              key={m}
-              className="grid h-9 min-w-9 shrink-0 place-items-center rounded-lg border bg-surface px-2 font-sans text-base font-medium shadow-xs"
-            >
+            <Kbd key={m} className={keycap}>
               {faces[os][m]}
-            </kbd>
+            </Kbd>
           ))}
-          {!recording && code && (
-            <kbd className="grid h-9 min-w-9 shrink-0 place-items-center rounded-lg border bg-surface px-2 font-sans text-base font-medium shadow-xs">
-              {symbol({ code, modifiers: [] })}
-            </kbd>
-          )}
+          {!recording && code && <Kbd className={keycap}>{symbol({ code, modifiers: [] })}</Kbd>}
           {!code && !draft?.length && !held.length && (
             <span className="text-muted-foreground">{t('shortcuts.record')}</span>
           )}
@@ -224,11 +206,13 @@ export function ShortcutForm({
         <div className="grid gap-2">
           <span className="text-ui text-muted-foreground">{t('shortcuts.hold')}</span>
           <div className="grid grid-cols-4 gap-1.5">
-            {(os === 'mac' ? modifiers : (['meta', 'alt', 'ctrl', 'shift'] as const)).map((mod) => (
+            {(['meta', 'alt', 'ctrl', 'shift'] as const).map((mod) => (
               <Button
                 key={mod}
                 size="sm"
                 variant={held.includes(mod) ? 'default' : 'outline'}
+                className={os === 'mac' ? 'h-12 flex-col gap-1 px-1' : undefined}
+                aria-label={spoken[mod]}
                 disabled={saving}
                 aria-pressed={held.includes(mod)}
                 onClick={() =>
@@ -238,37 +222,43 @@ export function ShortcutForm({
                   })
                 }
               >
-                {faces[os][mod]}
+                <span>{faces[os][mod]}</span>
+                {os === 'mac' && <span className="text-small">{spoken[mod]}</span>}
               </Button>
             ))}
           </div>
           <span className="text-ui text-muted-foreground">{t('shortcuts.press')}</span>
-          <div className="flex flex-wrap gap-1">
-            {(Object.keys(pages) as Page[]).map((tab) => (
-              <Button
-                key={tab}
-                size="sm"
-                variant={page === tab ? 'secondary' : 'ghost'}
-                aria-pressed={page === tab}
-                onClick={() => setPage(tab)}
-              >
-                {t(`shortcuts.${tab}`)}
-              </Button>
-            ))}
-          </div>
-          <div className="flex flex-wrap gap-1">
-            {pages[page].map((value) => (
-              <Button
-                key={value}
-                size="sm"
-                className="min-w-8 grow px-2"
-                variant={code === value ? 'default' : 'outline'}
-                disabled={saving}
-                aria-pressed={code === value}
-                onClick={() => choose({ code: value, modifiers: held })}
-              >
-                {symbol({ code: value, modifiers: [] })}
-              </Button>
+          <SegmentedControl
+            aria-label={t('shortcuts.press')}
+            value={page}
+            onChange={setPage}
+            wrap
+            className="w-full"
+            segments={(Object.keys(pages) as Page[]).map((value) => ({
+              value,
+              label: t(`shortcuts.${value}`),
+              disabled: saving,
+            }))}
+          />
+          <div className="grid gap-1">
+            {pages[page].map((row) => (
+              <div key={row[0]} className="flex justify-center gap-1">
+                {row.map((value) => (
+                  <Button
+                    key={value}
+                    size="sm"
+                    className={
+                      page === 'letters' ? 'min-w-0 max-w-8 flex-1 px-0' : 'min-w-0 grow px-1'
+                    }
+                    variant={code === value ? 'default' : 'outline'}
+                    disabled={saving}
+                    aria-pressed={code === value}
+                    onClick={() => choose({ code: value, modifiers: held })}
+                  >
+                    {symbol({ code: value, modifiers: [] })}
+                  </Button>
+                ))}
+              </div>
             ))}
           </div>
         </div>

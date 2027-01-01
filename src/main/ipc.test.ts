@@ -323,7 +323,7 @@ describe.each(['local', 'paired', 'session'])(
   },
 )
 
-it.each(['blur', 'did-start-loading', 'render-process-gone', 'stop'])(
+it.each(['blur', 'did-start-navigation', 'render-process-gone', 'stop'])(
   'restores local menu shortcuts on %s',
   async (end) => {
     const contents = Object.assign(new FakeContents(), {
@@ -336,8 +336,14 @@ it.each(['blur', 'did-start-loading', 'render-process-gone', 'stop'])(
     const event = eventFrom(contents)
     await record(event, true)
     await record(event, true)
+    contents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+    contents.emit('did-start-loading')
+    contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
     expect(contents.setIgnoreMenuShortcuts).toHaveBeenCalledExactlyOnceWith(true)
-    if (end !== 'stop') contents.emit(end)
+    if (end !== 'stop') {
+      contents.emit(end, { isMainFrame: true, isSameDocument: false })
+      expect(contents.setIgnoreMenuShortcuts).toHaveBeenLastCalledWith(false)
+    }
     await record(event, false)
     contents.isFocused.mockReturnValue(false)
     await record(event, true)
