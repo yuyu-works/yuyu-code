@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
@@ -45,6 +46,84 @@ class NewSessionDraftStoreTest {
         assertNull(cold.read("b", "second")?.place)
         assertEquals(listOf(file), cold.latest(ownerId = "first")?.files)
         assertEquals("second", cold.latest(ownerId = "second")?.text)
+    }
+
+    @Test
+    @DisplayName("New-session drafts are kept separately for each account")
+    fun newSessionDraftsPerAccount2() {
+        val index = folder.resolve("drafts.json")
+        index.writeText("{")
+        val current = store()
+        assertTrue(current.claim("first", emptyMap()).isEmpty())
+        current.flushNow()
+        assertEquals("{", index.readText())
+        assertNull(current.referencedFilePaths())
+        current.edit("a", "first") { it.copy(text = "new") }
+        assertEquals("new", current.latest(ownerId = "first")?.text)
+        current.flushNow()
+        assertEquals("new", store().read("a", "first")?.text)
+        assertNull(store().latest(ownerId = "second"))
+    }
+
+    @Test
+    @DisplayName("New-session drafts are kept separately for each account")
+    fun newSessionDraftsPerAccount3() {
+        val photo = folder.resolve("files/copy/a.png")
+        photo.parentFile.mkdirs()
+        photo.writeText("image")
+        val file = NewSessionDraftFile(Attachment(id = "f", type = "image", name = "a.png"), photo.path)
+        val original = store()
+        original.edit("a", "first") { it.copy(text = "old") }
+        original.edit("b", "second") { it.copy(text = "other", files = listOf(file)) }
+        original.edit("c", "first") { it.copy(text = "clear") }
+        original.write("legacy", "older", app)
+        original.flushNow()
+        val index = folder.resolve("drafts.json")
+        val saved = folder.resolve("original")
+        assertTrue(index.renameTo(saved))
+        assertTrue(index.mkdir())
+        val current = store()
+        current.write("local", "local", null)
+        assertEquals(mapOf("local" to "first"), current.claim("first", mapOf("mac" to "second")))
+        current.flushNow()
+        assertTrue(index.isDirectory)
+        assertFalse(folder.resolve("drafts.json.tmp").exists())
+        current.edit("a", "first") { it.copy(text = "edited") }
+        current.edit("c", "first") { it.copy(text = "") }
+        current.edit("d", "first") { it.copy(text = "new") }
+        current.warmUpAsync(now = photo.parentFile.lastModified() + 2 * DAY)
+        current.flushNow()
+        assertTrue(index.isDirectory)
+        assertFalse(folder.resolve("drafts.json.tmp").exists())
+        assertNull(current.referencedFilePaths())
+        assertEquals("image", photo.readText())
+        assertEquals("edited", current.read("a", "first")?.text)
+        assertEquals("new", current.latest(ownerId = "first")?.text)
+        assertNull(current.latest(ownerId = "second"))
+        assertTrue(index.delete())
+        assertTrue(saved.renameTo(index))
+        assertEquals("other", current.read("b", "second")?.text)
+        assertEquals("new", current.latest(ownerId = "first")?.text)
+        current.flushNow()
+        val cold = store()
+        assertEquals("local", cold.read("local", "first")?.text)
+        assertEquals("edited", cold.read("a", "first")?.text)
+        assertEquals("new", cold.latest(ownerId = "first")?.text)
+        assertNull(cold.read("c", "first"))
+        assertEquals("other", cold.read("b", "second")?.text)
+        assertEquals("older", cold.read("legacy", "second")?.text)
+        assertEquals(setOf(photo.path), cold.referencedFilePaths())
+
+        assertTrue(index.renameTo(saved))
+        assertTrue(index.mkdir())
+        val retry = store()
+        retry.edit("d", "first") { it.copy(text = "continued") }
+        retry.flushNow()
+        assertTrue(index.delete())
+        assertTrue(saved.renameTo(index))
+        retry.flushNow()
+        assertEquals("continued", store().read("d", "first")?.text)
+        assertEquals(listOf(file), store().read("b", "second")?.files)
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.kit.model
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.Executors
@@ -79,9 +80,10 @@ class NewSessionDraftStore(
     private val lock = Any()
 
     /** The draft changed last comes last. An emptied one stays while the app runs, so its page can tell. */
-    private var loaded: MutableList<NewSessionDraft>? = null
-    private val drafts: MutableList<NewSessionDraft>?
-        get() = loaded ?: readFromDisk()?.toMutableList()?.also { loaded = it }
+    private val drafts = mutableListOf<NewSessionDraft>()
+    private var loaded = false
+    private var pendingClaim: ((NewSessionDraft) -> NewSessionDraft)? = null
+    private val removedHosts = mutableSetOf<String>()
     private var changed = false
     private var scheduled = false
     private var isStopped = false
@@ -104,26 +106,34 @@ class NewSessionDraftStore(
     }
 
     fun read(id: String, ownerId: String? = null): NewSessionDraft? = synchronized(lock) {
-        drafts?.firstOrNull { it.id == id && it.ownerId == ownerId }
+        load()
+        drafts.firstOrNull { it.id == id && it.ownerId == ownerId }
     }
 
     fun claim(ownerId: String, pairedOwners: Map<String, String>): Map<String, String> = synchronized(lock) {
-        val claimed = mutableMapOf<String, String>()
-        drafts?.replaceAll { draft ->
-            if (draft.ownerId != null) draft else {
-                val owner = draft.place?.hostId?.let(pairedOwners::get) ?: ownerId
-                claimed[draft.id] = owner
-                draft.copy(ownerId = owner)
-            }
+        fun assign(draft: NewSessionDraft): NewSessionDraft {
+            if (draft.ownerId != null) return draft
+            val owner = draft.place?.hostId?.let(pairedOwners::get) ?: ownerId
+            return draft.copy(ownerId = owner)
         }
-        if (claimed.isNotEmpty()) schedule()
+        if (!load() && pendingClaim == null) pendingClaim = ::assign
+        val claimed = mutableMapOf<String, String>()
+        drafts.replaceAll { draft ->
+            val next = assign(draft)
+            if (next !== draft) claimed[draft.id] = requireNotNull(next.ownerId)
+            next
+        }
+        if (loaded && claimed.isNotEmpty()) schedule()
         claimed
     }
 
     /** Protect both saved and pending copies. An unreadable index cannot authorize cleanup. */
     fun referencedFilePaths(): Set<String>? {
         val savedDrafts = readFromDisk() ?: return null
-        val current = synchronized(lock) { drafts?.toList() ?: return null }
+        val current = synchronized(lock) {
+            load(savedDrafts)
+            drafts.toList()
+        }
         return (savedDrafts.asSequence() + current.asSequence())
             .filterNot { it.isEmpty }
             .flatMap { it.files.asSequence() }
@@ -140,7 +150,8 @@ class NewSessionDraftStore(
         hostId: String? = null, projectPath: String? = null, noProject: Boolean = false, ownerId: String? = null,
     ): NewSessionDraft? =
         synchronized(lock) {
-            drafts?.lastOrNull { draft ->
+            load()
+            drafts.lastOrNull { draft ->
                 val place = draft.place
                 when {
                     draft.isEmpty || draft.ownerId != ownerId -> false
@@ -154,7 +165,7 @@ class NewSessionDraftStore(
     /** Changes a draft, or begins it. */
     fun edit(id: String, ownerId: String? = null, change: (NewSessionDraft) -> NewSessionDraft) {
         synchronized(lock) {
-            val drafts = this.drafts ?: return
+            load()
             val before = drafts.firstOrNull { it.id == id }
             if (before != null && before.ownerId != ownerId) return
             val after = change(before ?: NewSessionDraft(id, ownerId = ownerId)).copy(ownerId = ownerId)
@@ -168,10 +179,9 @@ class NewSessionDraftStore(
     /** Keeps what was written for a computer removed from this device, for whichever is picked next. */
     fun removeHost(hostId: String) {
         synchronized(lock) {
-            drafts?.replaceAll {
-                if (it.place?.hostId == hostId) it.copy(place = null, pluginMentions = emptyList(), documents = emptyList())
-                else it
-            }
+            if (!load()) removedHosts.add(hostId)
+            if (drafts.none { it.place?.hostId == hostId }) return
+            drafts.replaceAll { if (it.place?.hostId == hostId) it.withoutHost() else it }
             schedule()
         }
     }
@@ -204,18 +214,49 @@ class NewSessionDraftStore(
         executor.schedule({ write() }, delayMillis, TimeUnit.MILLISECONDS)
     }
 
-    private fun readFromDisk(): List<NewSessionDraft>? {
-        if (Files.notExists(saved.toPath())) return emptyList()
-        val envelope = runCatching { ModelJson.decodeFromString<Envelope>(saved.readText()) }.getOrNull()
-        return envelope?.takeIf { it.version == VERSION }?.drafts
+    private fun NewSessionDraft.withoutHost() = copy(place = null, pluginMentions = emptyList(), documents = emptyList())
+
+    private fun load(savedDrafts: List<NewSessionDraft>? = null, writing: Boolean = false): Boolean {
+        if (loaded) return true
+        val disk = savedDrafts ?: readFromDisk(allowCorrupt = writing) ?: return false
+        val edited = drafts.mapTo(HashSet()) { it.id }
+        val restored = disk.filterNot { it.id in edited }.map { original ->
+            val claimed = pendingClaim?.invoke(original) ?: original
+            val draft = if (claimed.place?.hostId in removedHosts) claimed.withoutHost() else claimed
+            if (draft !== original) changed = true
+            draft
+        }
+        drafts.addAll(0, restored)
+        pendingClaim = null
+        removedHosts.clear()
+        loaded = true
+        if (changed && !writing) schedule()
+        return true
+    }
+
+    private fun readFromDisk(allowCorrupt: Boolean = false): List<NewSessionDraft>? {
+        val text = try {
+            if (Files.notExists(saved.toPath())) return emptyList()
+            saved.readText()
+        } catch (_: IOException) {
+            return null
+        } catch (_: SecurityException) {
+            return null
+        }
+        val envelope = try {
+            ModelJson.decodeFromString<Envelope>(text)
+        } catch (_: IllegalArgumentException) {
+            return if (allowCorrupt) emptyList() else null
+        }
+        return envelope.takeIf { it.version == VERSION }?.drafts
     }
 
     private fun write() {
         val kept = synchronized(lock) {
             scheduled = false
-            if (isStopped || !changed) return
+            if (isStopped || !changed || !load(writing = true)) return
             changed = false
-            drafts?.filterNot { it.isEmpty } ?: return
+            drafts.filterNot { it.isEmpty }
         }
         val written = runCatching {
             saved.parentFile?.mkdirs()
