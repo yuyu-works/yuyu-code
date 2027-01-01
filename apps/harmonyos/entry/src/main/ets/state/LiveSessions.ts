@@ -58,7 +58,7 @@ import {
   parseDeviceJoin, parseMcpToolRef, parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, hasOtherRequestContent, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
   parseWorktreeInspection, parseWorktreeKept, parseWorktreeSaved, permissionCommandOf, questionFirstLine, registerDecisionEntry,
-  parseBotGroupsState, parseContainerPinScope, parseHostAttentionEvent, parseSessionPinScope, parseTaskEndedEvent,
+  parseBotGroupsState, parseContainerPinScope, parseHostAttentionEvent, parseSessionPinScope, parseTaskEndedEvent, rawSessionIdOf,
   registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
   safeReportText, sanitizeOutlineEntries, sessionSwarmOf, sessionWork, sessionWorkPhase, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker, utf8Decode, worktreeExpected,
@@ -4117,7 +4117,7 @@ export class LiveSessions {
       if (task.hostId !== this.hostId || task.status !== 'running') continue;
       for (const step of task.steps) {
         if (step.sessionId && (step.state === 'running' || step.state === 'needs_you')) {
-          addRun(step.sessionId, task.projectPath);
+          addRun(rawSessionIdOf(step.sessionId), task.projectPath);
         }
       }
     }

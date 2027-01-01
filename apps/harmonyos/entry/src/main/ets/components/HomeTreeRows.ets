@@ -11,6 +11,7 @@ import {
   rawSessionIdOf,
   resumeCommandOf,
   startedTaskSteps,
+  stepSessionKey,
   waitingOnBackgroundText,
   workflowLocaleName,
   workflowSourceId,
@@ -600,8 +601,8 @@ export struct HomeTaskNodeCard {
     const started = startedTaskSteps(this.task());
     for (let i = started.length - 1; i >= 0; i--) {
       const sid = started[i].sessionId;
-      if (sid === undefined) continue;
-      const summary = this.store.findSession(`${this.node.hostId}/${sid}`);
+      if (sid === undefined || sid.length === 0) continue;
+      const summary = this.store.findSession(stepSessionKey(this.node.hostId, sid));
       if (summary?.pr !== undefined) return summary.pr;
     }
     return undefined;

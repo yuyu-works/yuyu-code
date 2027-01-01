@@ -3,6 +3,7 @@
 
 import {
   latestWorkflowRound,
+  stepSessionKey,
   workflowLocaleName,
   workflowOutcomeName,
   workflowRounds,
@@ -241,7 +242,7 @@ export interface WorkflowPastRound {
 
 function fullSessionId(hostId: string, id: string | undefined): string {
   if (id === undefined || id.length === 0) return '';
-  return id.startsWith(hostId + '/') ? id : hostId + '/' + id;
+  return stepSessionKey(hostId, id);
 }
 
 /** The session a step works in. What the conversation the workflow came from did is no step's own. */
