@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { sessionKey } from '@shared/session-keys'
-import type { SessionView } from '@shared/thread'
+import type { SessionSnapshot, SessionView } from '@shared/thread'
 import type { HeldByUser, TaskView } from '@shared/workflow'
 import * as notifications from '@renderer/components/ui/toast'
 import { ComposerTray } from '@renderer/features/session/composer-tray'
@@ -11,7 +11,13 @@ import { applyLanguage } from '@renderer/lib/i18n'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { tasksHostClosed, useTasksStore } from '@renderer/stores/tasks'
-import { useThreadsStore, type Replica } from '@renderer/stores/threads'
+import {
+  focusSession,
+  forgetSession,
+  rewatchHost,
+  useThreadsStore,
+  type Replica,
+} from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
@@ -348,6 +354,86 @@ it.each(['connecting', 'offline', 'loading', 'error', 'running'] as const)(
     fireEvent.click(button('Stop workflow'))
     await settle()
     expect(local.mock.calls.map(([method]) => method)).toEqual(['tasks.get', 'tasks.cancel'])
+  },
+)
+
+it.each(['pending', 'failed', 'during get', 'refreshed'])(
+  'waits for a fresh session after the worker reconnects (%s)',
+  async (scenario) => {
+    const page = (seq: number): SessionSnapshot => ({
+      session: {
+        id: 'pinned',
+        status: 'ready',
+        agentId: 'codex',
+        projectPath: '/work',
+      } as SessionView,
+      entries: [],
+      seq,
+      older: null,
+      plan: null,
+    })
+    const refresh = Promise.withResolvers<SessionSnapshot>()
+    const request = window.kettu.hosts.request
+    const requests = vi
+      .spyOn(window.kettu.hosts, 'request')
+      .mockImplementation((id, method, params) => {
+        if (id === worker && method === 'sessions.watch') return Promise.resolve()
+        if (id === worker && method === 'sessions.open') return Promise.resolve(page(1))
+        if (id === worker && method === 'sessions.snapshot') return refresh.promise
+        return request(id, method, params)
+      })
+    const replica = () => useThreadsStore.getState().replicas[sessionId]
+    useThreadsStore.setState({ replicas: {} })
+    try {
+      await focusSession(sessionId)
+      expect(replica()?.status).toBe('ready')
+      useTasksStore.getState().receive(view('stopped'), null)
+      render(tray())
+      const retry = button('Keep going')
+      expect(retry.disabled).toBe(false)
+      if (scenario === 'during get') {
+        fireEvent.click(retry)
+        expect(local.mock.calls).toEqual([['tasks.get', { taskId }]])
+      }
+      act(() => workerConnection('connecting'))
+      act(() => {
+        workerConnection('online')
+        rewatchHost(worker)
+      })
+      await settle()
+      expect(requests).toHaveBeenCalledWith(worker, 'sessions.snapshot', { sessionId: 'pinned' })
+      expect(replica()?.stale).toBe(true)
+      expect(replica()?.kept).toBeFalsy()
+      if (scenario === 'failed') refresh.reject(new Error('Snapshot failed'))
+      if (scenario === 'refreshed') refresh.resolve(page(2))
+      await settle()
+      if (scenario === 'failed') expect(replica()?.status).toBe('error')
+      if (scenario !== 'during get') fireEvent.click(retry)
+      await act(async () => reply.resolve(view('stopped')))
+      const resumed = scenario === 'refreshed'
+      const methods = local.mock.calls.map(([method]) => method)
+      expect(methods.filter((method) => method !== 'tasks.get')).toEqual(
+        resumed ? ['tasks.retry'] : [],
+      )
+      expect(methods.filter((method) => method === 'tasks.get')).toHaveLength(
+        resumed || scenario === 'during get' ? 1 : 0,
+      )
+      expect(retry.disabled).toBe(!resumed)
+      if (!resumed) {
+        local.mockClear()
+        local
+          .mockResolvedValueOnce(view('stopped'))
+          .mockResolvedValueOnce(view(undefined, 'cancelled'))
+        fireEvent.click(button('Stop workflow'))
+        await settle()
+        expect(local.mock.calls.map(([method]) => method)).toEqual(['tasks.get', 'tasks.cancel'])
+      }
+      expect(remote).not.toHaveBeenCalled()
+    } finally {
+      cleanup()
+      forgetSession(sessionId)
+      refresh.resolve(page(2))
+    }
   },
 )
 

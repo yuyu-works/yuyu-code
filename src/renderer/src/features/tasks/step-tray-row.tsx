@@ -66,10 +66,17 @@ function HeldActions({
   const online = (state = useHostsStore.getState()) =>
     worker === null || isHostOnline(otherHosts(state).find((h) => h.id === worker)?.connection)
   const connected = useHostsStore(online)
-  const unavailable = useKeptPageUnavailable(sessionId)
+  // An open session can still look idle while its host reconnects and refreshes it.
+  const stale = useThreadsStore((state) => {
+    const replica = state.replicas[sessionId]
+    return replica?.stale || replica?.status === 'error'
+  })
+  const unavailable = useKeptPageUnavailable(sessionId) || stale
 
   function canResume() {
-    const session = useThreadsStore.getState().replicas[sessionId]?.state?.session
+    const replica = useThreadsStore.getState().replicas[sessionId]
+    if (replica?.status !== 'ready' || replica.stale) return false
+    const session = replica.state?.session
     if (!session || !online() || pageIsKept(sessionId)) return false
     return !composerRunState(session).showStopWhenEmpty
   }
