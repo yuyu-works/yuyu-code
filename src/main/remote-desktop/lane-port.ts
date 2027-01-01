@@ -1,3 +1,4 @@
+import { AUDIO_MUTE } from '@shared/remote-desktop-mute'
 import { REMOTE_DESKTOP_AUDIO_CHANNEL } from '@shared/remote-desktop-audio'
 import { FILE_CAPABILITY, type FileGrant } from '@shared/remote-desktop-files'
 import { CLIP_CHANNEL, CLIP_WINDOW } from '@shared/remote-desktop-clip'
@@ -82,9 +83,13 @@ export function viewerCapabilities(
       name !== 'screen.cover' &&
       name !== 'audio.capture' &&
       name !== 'audio.listen' &&
+      name !== AUDIO_MUTE &&
       (name !== 'video.rate' || sink?.media),
   )
-  if (capabilities.includes('audio.capture')) offered.push('audio.listen')
+  if (capabilities.includes('audio.capture')) {
+    offered.push('audio.listen')
+    if (capabilities.includes(AUDIO_MUTE)) offered.push(AUDIO_MUTE)
+  }
   if (sink?.files && images) offered.push(FILE_CAPABILITY)
   if (sink && images) offered.push('clipboard.image')
   if (sink && privacy) offered.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)

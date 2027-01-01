@@ -357,8 +357,8 @@ it('hands over the last local choice only after release, and waits for the actua
   const invoke = vi.fn()
   registerScreenWindowIpc(invoke, (name, handler) => handlers.set(name, handler), windows)
   const call = invoke.mock.calls.find(([name]) => name === 'screen-window:sound')![2]
-  const sound = (id: string, value: boolean | null = null) =>
-    call({ event: { sender: main } }, id, value) as Promise<boolean | null>
+  const sound = (id: string, value: boolean | null = null, mute = false) =>
+    call({ event: { sender: main } }, id, value, mute) as Promise<boolean | null>
   const send = (sender: EventEmitter, name: string, ...args: unknown[]) =>
     handlers.get(name)!({ sender } as unknown as IpcMainEvent, ...args)
   fake.send.mockImplementation((name, ...args) => send(contents, name, ...args))
@@ -378,6 +378,13 @@ it('hands over the last local choice only after release, and waits for the actua
   expect(await sound('studio')).toBe(false)
   expect(await sound('studio', true)).toBe(true)
   expect(await sound('office')).toBe(false)
+  // Muting that computer is a choice of its own, under the same rules.
+  expect(await sound('studio', null, true)).toBe(false)
+  expect(await sound('studio', true, true)).toBe(true)
+  expect(await sound('office', null, true)).toBe(false)
+  expect(await sound('studio', false)).toBe(false)
+  expect(await sound('studio', null, true)).toBe(true)
+  expect(await sound('studio', true)).toBe(true)
   windows.open(target)
   const started = vi.fn()
   const take = local('studio', null).then(started)
@@ -392,6 +399,9 @@ it('hands over the last local choice only after release, and waits for the actua
   await take
   expect(started).toHaveBeenCalledWith(false)
   expect(await sound('studio', true)).toBeNull()
+  expect(await sound('studio', false, true)).toBeNull()
+  expect(await local('studio', null, true)).toBe(true)
+  expect(await local('studio', false, true)).toBe(false)
   expect(await local('studio', true)).toBe(true)
   const resumed = vi.fn()
   const back = sound('studio').then(resumed)
