@@ -15,6 +15,22 @@ const TEXT = [
     'Windows 下文件夹名称不能以句点或空格结尾。',
   ],
   ['That folder name is reserved on Windows.', '该名称为 Windows 保留名称。'],
+  [
+    'Its relay is off, so your phone needs to be on the same Wi-Fi.',
+    '它没开中继，手机要和它在同一个 Wi-Fi。',
+  ],
+  [
+    'Its relay is off, so this device needs to be on the same Wi-Fi.',
+    '它没开中继，这台设备要和它在同一个 Wi-Fi。',
+  ],
+  [
+    'Its relay is off, so your phone needs to be on the same Wi-Fi. If it already is, check that the computer’s firewall allows Yuyu Code.',
+    '它没开中继，手机要和它在同一个 Wi-Fi。已经在同一个 Wi-Fi 的话，看看那台电脑的防火墙有没有放行鱼鱼 Code。',
+  ],
+  [
+    'Its relay is off, so this device needs to be on the same Wi-Fi. If it already is, check that the computer’s firewall allows Yuyu Code.',
+    '它没开中继，这台设备要和它在同一个 Wi-Fi。已经在同一个 Wi-Fi 的话，看看那台电脑的防火墙有没有放行鱼鱼 Code。',
+  ],
 ]
 
 /** Each key with its English and its Chinese. */

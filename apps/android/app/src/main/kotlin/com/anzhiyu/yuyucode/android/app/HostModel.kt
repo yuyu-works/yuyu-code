@@ -421,6 +421,8 @@ data class HostUiState(
     val relayRoutePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
     /** Direct LAN/VPN addresses last reported by this host. */
     val directAddresses: List<DirectAddress> = emptyList(),
+    /** Whether the saved record for this computer has any usable relay; null when unknown/incomplete. */
+    val hasUsableRelay: Boolean? = null,
     /** 最近一次连接失败或离线时的中继归因。 */
     val missedProblem: RelayProblem? = null,
     /** Structured failure reason for the latest failed connection/reconnection attempt. */
@@ -1691,6 +1693,12 @@ class HostModel(
             officialRelayActive = computeOfficialRelayActive(initialUsesKettu),
             relayRoutePreference = currentKnownHost.relayRoutePreference,
             directAddresses = currentKnownHost.addresses,
+            hasUsableRelay = resolveHasUsableRelay(
+                relay = currentKnownHost.relay,
+                usesOfficialRelay = initialUsesKettu,
+                ownRelays = initialOwnEndpoints,
+                directAddresses = currentKnownHost.addresses,
+            ),
             supportsQueueReorder = channel.hasFeature(QUEUE_REORDER_FEATURE),
             supportsBrowserControl = channel.hasFeature(BROWSER_CONTROL_FEATURE),
         ),
@@ -1936,6 +1944,12 @@ class HostModel(
                         relayPolicy = hostRelay?.policy,
                         usesKettuRelay = usesOfficial,
                         officialRelayActive = computeOfficialRelayActive(usesOfficial),
+                        hasUsableRelay = resolveHasUsableRelay(
+                            relay = hostRelay,
+                            usesOfficialRelay = usesOfficial,
+                            ownRelays = ownEndpoints,
+                            directAddresses = currentKnownHost.addresses,
+                        ),
                     )
                     val nextLabel = updated.displayReachLabel(snapshot, main)
                     val withLabel = updated.copy(reachLabel = nextLabel)
@@ -2386,6 +2400,12 @@ class HostModel(
                         officialRelayActive = computeOfficialRelayActive(usesOfficial),
                         relayRoutePreference = h.relayRoutePreference,
                         directAddresses = h.addresses,
+                        hasUsableRelay = resolveHasUsableRelay(
+                            relay = h.relay,
+                            usesOfficialRelay = usesOfficial,
+                            ownRelays = ownEndpoints,
+                            directAddresses = h.addresses,
+                        ),
                     )
                     updated.copy(reachLabel = updated.displayReachLabel(snapshot, main))
                 }
