@@ -435,3 +435,114 @@ test('DesktopStage swaps in late-arriving cursor images without waiting for move
 
   stage.aboutToDisappear();
 });
+
+test('showsDesktopPointer follows the seven-rule precedence table', () => {
+  // [label, [trackpad, control, cursorIncluded, buttons, cursorVisible, hasPicture, inView, mouseOver, hidingCursor], expected]
+  const table = [
+    // 1. No picture or out of view -> never draw.
+    ['1a. no picture suppresses trackpad', [true, true, false, true, true, false, true, false, false], false],
+    ['1b. no picture suppresses mouse', [false, true, false, false, true, false, true, true, true], false],
+    ['1c. out of view suppresses trackpad', [true, true, false, true, true, true, false, false, false], false],
+    ['1d. out of view suppresses view-only', [false, false, false, false, true, true, false, false, false], false],
+    // 2. Picture already includes a visible cursor -> never stack a second one.
+    ['2a. included + visible suppresses mouse', [false, true, true, false, true, true, true, true, true], false],
+    ['2b. included + visible suppresses trackpad', [true, true, true, true, true, true, true, false, false], false],
+    ['2c. included + visible suppresses direct touch with buttons', [false, true, true, true, true, true, true, false, false], false],
+    ['2d. included + visible suppresses view-only', [false, false, true, false, true, true, true, false, false], false],
+    // 3. Control + hardware mouse over picture -> draw only when system cursor is hidden.
+    ['3a. mouse over + hidden system cursor draws (visible=true)', [false, true, false, false, true, true, true, true, true], true],
+    ['3b. mouse over + hidden system cursor draws (visible=false, included=true)', [false, true, true, false, false, true, true, true, true], true],
+    ['3c. mouse over + unhidden system cursor does not draw even in trackpad', [true, true, false, true, true, true, true, true, false], false],
+    // 4. Control + trackpad -> draw even when host hides cursor or marks cursorIncluded with visible=false.
+    ['4a. control + trackpad draws when visible=true', [true, true, false, false, true, true, true, false, false], true],
+    ['4b. control + trackpad draws when visible=false (headless Windows)', [true, true, false, false, false, true, true, false, false], true],
+    ['4c. control + trackpad draws when included=true & visible=false', [true, true, true, false, false, true, true, false, false], true],
+    // 5. Picture includes cursor (with visible=false, outside mouse/trackpad) -> do not draw.
+    ['5a. direct touch with buttons suppressed when cursorIncluded=true', [false, true, true, true, false, true, true, false, false], false],
+    ['5b. view-only suppressed when cursorIncluded=true & visible=false', [false, false, true, false, false, true, true, false, false], false],
+    // 6. Control + direct touch (not cursorIncluded) -> draw only when on-screen mouse buttons are shown.
+    ['6a. direct touch without buttons does not draw (visible=true)', [false, true, false, false, true, true, true, false, false], false],
+    ['6b. direct touch without buttons does not draw (visible=false)', [false, true, false, false, false, true, true, false, false], false],
+    ['6c. direct touch with buttons draws (visible=true)', [false, true, false, true, true, true, true, false, false], true],
+    ['6d. direct touch with buttons draws (visible=false)', [false, true, false, true, false, true, true, false, false], true],
+    // 7. View-only (not cursorIncluded) -> draw only when host reports cursor visible.
+    ['7a. view-only draws when visible=true (trackpad=false)', [false, false, false, false, true, true, true, false, false], true],
+    ['7b. view-only draws when visible=true (trackpad=true)', [true, false, false, true, true, true, true, false, false], true],
+    ['7c. view-only hides when visible=false (trackpad=false)', [false, false, false, false, false, true, true, false, false], false],
+    ['7d. view-only hides when visible=false (trackpad=true, buttons=true)', [true, false, false, true, false, true, true, true, true], false],
+  ];
+  for (const [label, args, expected] of table) {
+    assert.equal(gestures.showsDesktopPointer(...args), expected, label);
+  }
+});
+
+test('headless Windows reporting visible=false always shows preset arrow in trackpad mode without custom picture', () => {
+  let ctx;
+  class TrackedCtx extends FakeCtx {
+    constructor() { super(); ctx = this; }
+  }
+  const Visibility = { Visible: 'Visible', Hidden: 'Hidden' };
+  const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', {
+    ...parts,
+    DesktopMouseAxis,
+    CanvasRenderingContext2D: TrackedCtx,
+    Visibility,
+    ImageFit: { Fill: 'Fill' },
+    ImageInterpolation: { Medium: 'Medium' },
+    DesktopMouseCursor: class { update() { return true; } restore() {} },
+  });
+
+  // Even if a decoded custom picture exists, host visible=false must draw the preset arrow and never the picture.
+  const brush = { id: '0000000000000001', bitmap: { tag: 'brush' }, width: 32, height: 32, hotX: 16, hotY: 16 };
+  const canvas = open(RemoteDesktopCanvas, {
+    videoSize: { width: 1920, height: 1080 },
+    free: { x: 0, y: 0, width: 400, height: 400 },
+    trackpad: true,
+    canControl: true,
+    controlling: true,
+    hasPicture: true,
+    cursorX: 0.5,
+    cursorY: 0.5,
+    cursorVisible: false,
+    cursorIncluded: false,
+    cursorShape: 'arrow',
+    cursorPictureRev: 1,
+    cursorPictureOf: () => brush,
+    getUIContext: () => ({ animateTo: (_, change) => change(), vp2px: x => x }),
+  });
+
+  all(canvas, 'Stack')[0].onAreaChange[0]({}, { width: 400, height: 400 });
+  all(canvas, 'Canvas')[0].onReady[0]();
+
+  const applyWatch = (prop, value) => {
+    canvas[prop] = value;
+    for (const [name, method] of RemoteDesktopCanvas.struct.watches) {
+      if (name === prop) canvas[method]();
+    }
+  };
+
+  for (const cursorIncluded of [false, true]) {
+    applyWatch('cursorIncluded', cursorIncluded);
+    // Repeated headless Windows cursor.state updates with visible=false keep the preset arrow visible.
+    for (const [x, y] of [[0.2, 0.3], [0.6, 0.4], [0.8, 0.7]]) {
+      applyWatch('cursorX', x);
+      applyWatch('cursorY', y);
+      assert.equal(all(canvas, 'Canvas')[0].visibility[0], Visibility.Visible, 'arrow stays visible (included=' + cursorIncluded + ')');
+      assert.equal(all(canvas, 'Image')[0].visibility[0], Visibility.Hidden, 'custom picture stays hidden when visible=false (included=' + cursorIncluded + ')');
+      assert.ok(ctx.ops.some(op => op.op === 'fill' && op.style === '#11151C'), 'preset arrow is painted');
+    }
+  }
+
+  // Once the host reports visible=true with cursorIncluded=false, the custom picture appears; hiding reverts to preset arrow.
+  applyWatch('cursorIncluded', false);
+  applyWatch('cursorVisible', true);
+  assert.equal(all(canvas, 'Image')[0].visibility[0], Visibility.Visible);
+  assert.equal(ctx.ops.some(op => op.op === 'fill' && op.style === '#11151C'), false);
+
+  applyWatch('cursorVisible', false);
+  assert.equal(all(canvas, 'Canvas')[0].visibility[0], Visibility.Visible);
+  assert.equal(all(canvas, 'Image')[0].visibility[0], Visibility.Hidden);
+  assert.ok(ctx.ops.some(op => op.op === 'fill' && op.style === '#11151C'));
+
+  canvas.aboutToDisappear();
+});

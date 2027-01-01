@@ -49,12 +49,26 @@ interface MouseClickRow {
   count: number;
 }
 
-// With direct touch the finger is the pointer, except for the on-screen mouse buttons, which act at the pointer.
-// A viewer follows the computer's own, unless the picture has it.
+// Matches Android drawsPointer: never stack a second visible pointer, keep trackpad and hidden-system-mouse
+// pointers visible even when the host reports visible=false (e.g. headless Windows).
 export function showsDesktopPointer(
-  trackpad: boolean, control: boolean, cursorIncluded: boolean, buttons: boolean,
+  trackpad: boolean,
+  control: boolean,
+  cursorIncluded: boolean,
+  buttons: boolean,
+  cursorVisible: boolean = true,
+  hasPicture: boolean = true,
+  inView: boolean = true,
+  mouseOver: boolean = false,
+  hidingCursor: boolean = false,
 ): boolean {
-  return trackpad || (control ? buttons : !cursorIncluded);
+  if (!hasPicture || !inView) return false;
+  if (cursorIncluded && cursorVisible) return false;
+  if (control && mouseOver) return hidingCursor;
+  if (control && trackpad) return true;
+  if (cursorIncluded) return false;
+  if (control) return buttons;
+  return cursorVisible;
 }
 
 function distance(a: TrackpadPoint, b: TrackpadPoint): number {
@@ -65,6 +79,21 @@ function alike(a: number, b: number): boolean { return Math.abs(a - b) < b / 100
 
 // All touch and pointer positions are in local vp.
 export class RemoteDesktopGestures {
+  static showsPointer(
+    trackpad: boolean,
+    control: boolean,
+    cursorIncluded: boolean,
+    buttons: boolean,
+    cursorVisible: boolean = true,
+    hasPicture: boolean = true,
+    inView: boolean = true,
+    mouseOver: boolean = false,
+    hidingCursor: boolean = false,
+  ): boolean {
+    return showsDesktopPointer(
+      trackpad, control, cursorIncluded, buttons, cursorVisible, hasPicture, inView, mouseOver, hidingCursor,
+    );
+  }
   viewport = new TrackpadViewport();
   // Where the picture is without zoom.
   picture: DesktopRect = { x: 0, y: 0, width: 1, height: 1 };

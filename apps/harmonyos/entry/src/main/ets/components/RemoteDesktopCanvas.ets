@@ -5,7 +5,7 @@ import type { DesktopAxisSample, DesktopAxisStep } from '../state/DesktopMouseAx
 import { DesktopMouseCursor } from '../state/DesktopMouseCursor';
 import { TrackpadViewport } from '@yuyu/kit';
 import type { RemoteDesktopInputEvent, RemoteDesktopModifier, RemoteDesktopMouseButton, TrackpadPoint } from '@yuyu/kit';
-import { RemoteDesktopGestures, showsDesktopPointer } from '../state/RemoteDesktopGestures';
+import { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
 import type { DesktopRelease } from '../state/RemoteDesktopGestures';
 import type { DesktopCursorPicture } from '../state/DesktopCursorPictures';
 import { DESKTOP_POINTER_CANVAS, DESKTOP_POINTER_HOTSPOT, desktopCursorImagePlacement, desktopPointerSpec } from '../state/RemoteDesktopPointer';
@@ -364,10 +364,17 @@ export struct RemoteDesktopCanvas {
   }
 
   private drawCursor(): boolean {
-    if (!this.hasPicture || !this.inView) return false;
-    if (this.mouseOver) return this.hidingCursor && !(this.cursorIncluded && this.cursorVisible);
-    return this.cursorVisible && !this.cursorIncluded &&
-      showsDesktopPointer(this.trackpad, this.controlling, this.cursorIncluded, this.buttons);
+    return RemoteDesktopGestures.showsPointer(
+      this.trackpad,
+      this.controlling,
+      this.cursorIncluded,
+      this.buttons,
+      this.cursorVisible,
+      this.hasPicture,
+      this.inView,
+      this.mouseOver,
+      this.hidingCursor,
+    );
   }
 
   private drawCursorPicture(): boolean {
