@@ -2552,6 +2552,53 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     return t
   }
 
+  it.each(['reconnect', 'blur', 'display', 'legacy lock', 'unlock', 'wake'])(
+    'intercepts orphaned key repeats after %s until a fresh press',
+    async (change) => {
+      const t = await paintedSession()
+      const key = { ...ctrl, ctrlKey: false, code: 'Backspace' }
+      if (change === 'wake') t.control({ type: 'notice', code: 'display_asleep', message: '' })
+      if (change === 'unlock') {
+        t.control({ type: 'notice', code: 'screen_locked', afterSeq: 1, message: '' })
+        t.frame(2)
+        await flushMicrotasks()
+      }
+      sendRemoteDesktopKeyEvent('pointer', 'down', key)
+      expect(t.inputs()).toMatchObject([{ action: 'down', code: key.code }])
+      if (change === 'reconnect') {
+        t.fake.emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' })
+        vi.advanceTimersByTime(1500)
+        expect(t.open).toHaveBeenCalledTimes(2)
+        t.fake.emit({ type: 'phase', phase: 'live', routeKind: 'p2p' })
+        t.ready()
+      }
+      if (change === 'blur') releaseRemoteDesktopInputs('pointer')
+      if (change === 'display') {
+        await selectRemoteDesktopDisplay('pointer', 1)
+        t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+      }
+      if (change === 'legacy lock')
+        t.control({ type: 'notice', code: 'screen_locked', message: '' })
+      if (change === 'legacy lock' || change === 'unlock')
+        t.control({ type: 'notice', code: 'screen_unlocked', message: '' })
+      t.frame(3, false, change === 'display' ? 1 : 0)
+      await flushMicrotasks()
+      expect(t.snapshot()).toMatchObject({ hasFirstFrame: true, locked: null, notice: null })
+      t.fake.sent.length = 0
+      const repeat = { ...key, repeat: true }
+      for (const ime of [{ isComposing: true }, { keyCode: 229 }])
+        expect(sendRemoteDesktopKeyEvent('pointer', 'down', { ...repeat, ...ime })).toBe(false)
+      for (let i = 0; i < 3; i++)
+        expect(sendRemoteDesktopKeyEvent('pointer', 'down', repeat)).toBe(true)
+      sendRemoteDesktopKeyEvent('pointer', 'up', key)
+      expect(t.inputs()).toEqual([])
+      sendRemoteDesktopKeyEvent('pointer', 'down', key)
+      sendRemoteDesktopKeyEvent('pointer', 'down', repeat)
+      sendRemoteDesktopKeyEvent('pointer', 'up', key)
+      expect(t.inputs()).toMatchObject([{ action: 'down' }, { action: 'down' }, { action: 'up' }])
+    },
+  )
+
   it('sends privacy changes immediately while waiting for the new display', async () => {
     vi.stubGlobal('window', { kettu: { client: 'desktop' } })
     const t = await paintedSession()
@@ -6646,6 +6693,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     const next = capture.mock.calls[2]![0]
     next({ type: 'ready' })
     expect(access).toHaveBeenLastCalledWith(false)
+    next({ ...tab, repeat: true })
+    expect(fake.sent).toEqual([])
     next(tab)
     next({ type: 'stopped' })
     expect(fake.sent.at(-1)).toEqual({ type: 'input.releaseAll' })
