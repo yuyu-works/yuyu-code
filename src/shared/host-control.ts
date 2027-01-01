@@ -1820,6 +1820,8 @@ export type MainToRemoteHost =
       type: 'remote-host:file-transfer-start'
       transferId: string
       hostId: string
+      /** Whether it was started before, and failed. */
+      retry?: boolean
       op:
         | { kind: 'pull-file'; path: string; projectPath?: string; destPath: string; name: string }
         | {
