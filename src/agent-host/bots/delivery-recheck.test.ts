@@ -248,15 +248,15 @@ describe('Bot delivery recheck backoff and coalescing', () => {
     await internal.deliveryActions.cleanUpDelivery(req, { recheckSiblings: false })
     expect(h.cleanCalls()).toHaveLength(1)
 
-    // Verify 15m -> 1h -> 1h cap.
+    // Verify 15m -> 1h -> 1h cap (checking outside the 60s due leeway window).
     const steps = [...DELIVERY_RECHECK_BACKOFF_MS, DELIVERY_RECHECK_BACKOFF_MS[1]]
     let expected = 1
     for (const delay of steps) {
-      h.advance(delay - MINUTE)
+      h.advance(delay - 2 * MINUTE)
       await internal.deliveryActions.sweepDeliveries()
       expect(h.cleanCalls()).toHaveLength(expected)
 
-      h.advance(MINUTE)
+      h.advance(2 * MINUTE)
       await internal.deliveryActions.sweepDeliveries()
       expected += 1
       expect(h.cleanCalls()).toHaveLength(expected)
@@ -590,6 +590,57 @@ describe('Bot delivery recheck backoff and coalescing', () => {
     expect(countsByHour).toEqual([60, 60, 60])
     for (const timestamps of seenAt.values()) {
       // Checks at t=0, +15m, +75m, +135m -> gaps are <= 15m, <= 60m, <= 60m.
+      expect(timestamps).toHaveLength(4)
+      expect(timestamps[1]! - timestamps[0]!).toBeLessThanOrEqual(15 * MINUTE)
+      expect(timestamps[2]! - timestamps[1]!).toBeLessThanOrEqual(HOUR)
+      expect(timestamps[3]! - timestamps[2]!).toBeLessThanOrEqual(HOUR)
+    }
+  })
+
+  it('keeps settled intervals within 60m and 1 check per hour when each 15m sweep arrives 50ms early', async () => {
+    const manager = h.makeManager()
+    await manager.load()
+    const bot = await manager.create({ name: 'Coord', handle: 'coord', agentId: 'codex' })
+    const internal = h.internal(manager)
+
+    const seenAt = new Map<string, number[]>()
+    h.setRemoteHandler((call) => {
+      if (call.kind === 'work_delivery' && call.op === 'clean') {
+        const list = seenAt.get(call.sessionId) ?? []
+        list.push(h.now())
+        seenAt.set(call.sessionId, list)
+      }
+      return { ok: true, data: { result: 'kept' } }
+    })
+
+    const count = 10
+    for (let i = 0; i < count; i++) {
+      const req = makeDeliveredRequest(
+        {
+          id: `req-drift-${i}`,
+          botId: bot.id,
+          sessionId: `sess-drift-${i}`,
+        },
+        h.now(),
+      )
+      internal.requests.set(req.id, req)
+    }
+
+    await internal.deliveryActions.sweepDeliveries()
+    expect(h.cleanCalls()).toHaveLength(count)
+
+    const countsByHour: number[] = []
+    for (let hour = 1; hour <= 3; hour++) {
+      h.remoteCalls.length = 0
+      for (let quarter = 1; quarter <= 4; quarter++) {
+        h.advance(DELIVERY_SWEEP_EVERY_MS - 50)
+        await internal.deliveryActions.sweepDeliveries()
+      }
+      countsByHour.push(h.cleanCalls().length)
+    }
+
+    expect(countsByHour).toEqual([count, count, count])
+    for (const timestamps of seenAt.values()) {
       expect(timestamps).toHaveLength(4)
       expect(timestamps[1]! - timestamps[0]!).toBeLessThanOrEqual(15 * MINUTE)
       expect(timestamps[2]! - timestamps[1]!).toBeLessThanOrEqual(HOUR)

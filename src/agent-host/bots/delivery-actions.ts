@@ -44,6 +44,7 @@ import type {
 import type { BotManagerDeps } from './manager-deps'
 import {
   DELIVERY_RECHECK_BACKOFF_MS,
+  DELIVERY_RECHECK_DUE_LEEWAY_MS,
   DELIVERY_SWEEP_EVERY_MS,
   DELIVERY_WATCH_MS,
   FINISHED_WORK_DELAY_MS,
@@ -196,7 +197,7 @@ export class DeliveryActions {
       this.recheckBackoff.delete(request.id)
       return true
     }
-    return now >= entry.nextAt
+    return now + DELIVERY_RECHECK_DUE_LEEWAY_MS >= entry.nextAt
   }
 
   private recordRecheckBackoff(request: BotRequest, fingerprint: string, checkedAt: number): void {
