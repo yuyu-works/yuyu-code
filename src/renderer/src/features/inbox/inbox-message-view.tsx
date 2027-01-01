@@ -1761,6 +1761,7 @@ export function InboxMessageView({
                 </b>
                 {bodyMarkdown && (
                   <SafeMarkdown
+                    inboxHostId={sender.hostId}
                     markdown={bodyMarkdown}
                     sessionId={latest.sessionId}
                     className="k-ib-err__md k-ib-md"
@@ -1785,6 +1786,7 @@ export function InboxMessageView({
           ) : (
             bodyMarkdown && (
               <SafeMarkdown
+                inboxHostId={sender.hostId}
                 markdown={bodyMarkdown}
                 sessionId={latest?.sessionId ?? sender.sessionId ?? null}
                 className="k-ib-read__body k-ib-md"
@@ -1805,6 +1807,7 @@ export function InboxMessageView({
 
           {latest?.items && latest.items.length > 0 && (
             <InboxSubItemsList
+              hostId={sender.hostId}
               messageKey={selectionSource}
               items={latest.items}
               sessionId={latest.sessionId}
