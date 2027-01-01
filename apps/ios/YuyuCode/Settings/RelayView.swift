@@ -426,7 +426,8 @@ struct ConnectionView: View {
     return SetLink(.host(host.id)) {
       SetRow(
         Text(verbatim: host.displayName), note: summary.detail.map { Text(verbatim: $0) },
-        lead: .view(HostIcon(host.info, size: 20, relativeTo: .callout).opacity(host.signal == .offline ? 0.5 : 1))
+        lead: .view(HostIcon(host.info, size: 20, relativeTo: .callout).opacity(host.signal == .offline ? 0.5 : 1)),
+        noteLines: host.isDirectOnlyUnreachable ? nil : 2
       ) {
         Pill(summary.pillText, tone: summary.pillTone)
       }

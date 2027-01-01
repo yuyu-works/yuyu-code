@@ -1136,4 +1136,75 @@ import Testing
     lane.close()
     await channel.stop()
   }
+
+  @Test func directOnlyUnreachableMatchesOnlyKnownDirectOnlyUnreachableHosts() {
+    let main = "https://relay.yuyu.code"
+    let officialOrigins: Set<String> = [main, "https://jp.relay.yuyu.code"]
+    let hostId = "0123456789abcdef0123456789abcdef"
+
+    func check(
+      hasKnownRecord: Bool = true,
+      hasRemoteChannel: Bool = true,
+      state: ConnectionState = .unreachable,
+      reach: HostReach? = .missed(relay: nil),
+      closing: ClosingReason? = nil,
+      wasRemoved: Bool = false,
+      isRestartingForUpdate: Bool = false,
+      directAddressCount: Int = 1,
+      hostRelay: HostRelay? = nil,
+      fallbackOwnRelay: String? = nil
+    ) -> Bool {
+      HostRelay.isDirectOnlyUnreachable(
+        hasKnownRecord: hasKnownRecord,
+        hasRemoteChannel: hasRemoteChannel,
+        state: state,
+        reach: reach,
+        closing: closing,
+        wasRemoved: wasRemoved,
+        isRestartingForUpdate: isRestartingForUpdate,
+        directAddressCount: directAddressCount,
+        hostRelay: hostRelay,
+        fallbackOwnRelay: fallbackOwnRelay,
+        main: main,
+        officialOrigins: officialOrigins)
+    }
+
+    // All relays turned off (nil relay or empty groups/owns/urls) while unreachable -> true.
+    #expect(check(hostRelay: nil))
+    #expect(check(reach: nil, hostRelay: nil))
+    #expect(check(hostRelay: HostRelay(id: hostId, urls: [], own: nil, owns: nil, groups: [])))
+
+    // Official or community relay enabled (modern or legacy) -> false.
+    #expect(!check(hostRelay: HostRelay(id: hostId, urls: [main])))
+    #expect(!check(hostRelay: HostRelay(id: hostId, urls: [], groups: [.official])))
+    #expect(!check(hostRelay: HostRelay(id: hostId, urls: [], groups: [.community])))
+    #expect(!check(hostRelay: HostRelay(id: hostId, urls: [])))
+
+    // Self-hosted relay enabled (modern `own`/`owns`, legacy own URL, or fallback) -> false.
+    let own = OwnRelayEndpoint(url: "https://my.relay.example")
+    #expect(!check(hostRelay: HostRelay(id: hostId, urls: [], own: own, owns: [own], groups: [])))
+    #expect(!check(hostRelay: HostRelay(id: hostId, urls: ["https://my.relay.example"])))
+    #expect(!check(hostRelay: nil, fallbackOwnRelay: "https://my.relay.example"))
+
+    // Missing/unloaded record or no direct addresses -> false (never treat unknown as relay off).
+    #expect(!check(hasKnownRecord: false))
+    #expect(!check(hasRemoteChannel: false))
+    #expect(!check(directAddressCount: 0))
+
+    // Connecting, reconnecting, connected, or hostOffline -> false.
+    #expect(!check(state: .connecting))
+    #expect(!check(state: .reconnecting))
+    #expect(!check(state: .connected))
+    #expect(!check(state: .hostOffline(since: nil)))
+
+    // Removed, closing reason, update restart, or specific relay problem -> false.
+    #expect(!check(wasRemoved: true))
+    #expect(!check(closing: .removed))
+    #expect(!check(closing: .rejected))
+    #expect(!check(closing: .otherAccount))
+    #expect(!check(closing: .updateHost))
+    #expect(!check(isRestartingForUpdate: true))
+    #expect(!check(reach: .missed(relay: .signedOut)))
+    #expect(!check(reach: .missed(relay: .unreachable)))
+  }
 }
