@@ -845,9 +845,9 @@ fun NewSessionScreen(
         ).config
     }
     LaunchedEffect(
-        form, selectedHost, effectiveAgentId, activeOptions, isOnline, preparedState.isRefreshingOptions, form.submitting,
+        form, selectedHost, effectiveAgentId, activeOptions, isOnline, preparedState.optionsSettled, form.submitting,
     ) {
-        val settled = isOnline && !preparedController.state.value.isRefreshingOptions
+        val settled = isOnline && preparedController.state.value.optionsSettled
         form.restoreMode(selectedHostState, activeOptions, settled)?.let { (optionId, value) ->
             preparedController.pickOption(selectedHost, effectiveAgentId, optionId, value)
         }
@@ -1282,7 +1282,7 @@ fun NewSessionScreen(
                     noAgent = noAgent,
                     readyToSend = readyToSend,
                     pillsState = pillsState,
-                    modeNeedsChoice = isOnline && !preparedState.isRefreshingOptions && form.modeNeedsChoice(pillsState.mode),
+                    modeNeedsChoice = isOnline && preparedState.optionsSettled && form.modeNeedsChoice(pillsState.mode),
                     attachmentsState = attachmentsState,
                     availableSlashCommands = availableSlashCommands,
                     activeSlashTrigger = activeSlashTrigger,
@@ -1312,6 +1312,10 @@ fun NewSessionScreen(
                         )
                     },
                     onDismissAttachmentErrors = { attachmentsController.dismissErrors() },
+                    onRetryPreparing = {
+                        form.errorText = null
+                        preparedController.retry()
+                    }.takeIf { isOnline && preparedState.outOfTime && form.errorText == preparedState.error },
                     asWritten = target.carried != null && draftText.isNotEmpty() && draftText == target.draft,
                     onOpenDocument = { selectedHost?.let { host -> onNavigate(AppRoute.Artifact(host.id, it.id)) } },
                     onSubmit = onSubmit,
@@ -1502,9 +1506,13 @@ internal fun submitNewSession(
     form.errorText = null
     scope.launch {
         val latestKey = newSessionStartKey(h.id, agentId, effectiveProjectPath, selectedAgent.sessionLoginId())
-        val (startOpts, candidateId, pickedOpts, usedConfig) = preparedController.optionsForStart(
-            h, latestKey, agentId, draftProvider, roleRef, hints,
-        )
+        val start = preparedController.optionsForStart(h, latestKey, agentId, draftProvider, roleRef, hints)
+        if (start == null) {
+            form.errorText = YuyuStrings.t("Could not prepare session")
+            form.submitting = false
+            return@launch
+        }
+        val (startOpts, candidateId, pickedOpts, usedConfig) = start
         val mode = form.draftMode()?.takeIf { it.agentId == agentId }
         if (composeKind == ComposeKind.Session && mode != null && startOpts[mode.optionId] != mode.value) {
             form.showUnavailableMode(resolveNewSessionComposerPills(usedConfig, agentId, selectedAgent.name))
@@ -2064,6 +2072,7 @@ private fun NewSessionComposerBar(
     onOpenAttachmentImage: ((ComposerImagePreviewSelection) -> Unit)? = null,
     onRemoveAttachment: (String) -> Unit,
     onDismissAttachmentErrors: () -> Unit,
+    onRetryPreparing: (() -> Unit)?,
     /** The draft is still what the app wrote for the user to send. */
     asWritten: Boolean,
     onOpenDocument: (NewSessionDraftDocument) -> Unit,
@@ -2132,6 +2141,14 @@ private fun NewSessionComposerBar(
                 YuyuIconView(icon = YuyuIcon.AlertCircle, size = 15.dp, tint = colors.dangerStrong)
                 SelectionContainer(modifier = Modifier.weight(1f)) {
                     Text(text = err, style = YuyuType.facts, color = colors.dangerStrong)
+                }
+                if (onRetryPreparing != null) {
+                    YuyuButton(
+                        text = YuyuStrings.t("Retry"),
+                        style = YuyuButtonStyle.Subtle,
+                        compact = true,
+                        onClick = onRetryPreparing,
+                    )
                 }
             }
         }

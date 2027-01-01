@@ -1,9 +1,11 @@
 package com.anzhiyu.yuyucode.android.ui.newsession
 
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,8 +15,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.modelOrigin
 import com.anzhiyu.yuyucode.android.ui.composer.formatModelAccessibilityLabel
@@ -509,10 +513,16 @@ internal data class NewSessionPreparedState(
     val manualPicks: Map<String, ConfigValue> = emptyMap(),
     val draftEffortId: String? = null,
     val error: String? = null,
+    /** The computer left the last preparation unanswered, which can be tried again. */
+    val outOfTime: Boolean = false,
 ) {
     /** True while opening the prepared session or awaiting host options after a model switch. */
     val isRefreshingOptions: Boolean
         get() = preparing || refreshingModelOptions
+
+    /** Whether the options shown are all the computer offers, and not only what it offered before. */
+    val optionsSettled: Boolean
+        get() = !isRefreshingOptions && !outOfTime
 
     /** Returns the active prepared session id only when it still matches [expectedKey]. */
     fun matchedPreparedId(expectedKey: String?): String? =
@@ -527,6 +537,7 @@ internal data class NewSessionPreparedState(
 internal class NewSessionPreparedSessionController(
     private val scope: CoroutineScope,
     private val maxReprepareAttempts: Int = DEFAULT_MAX_REPREPARE_ATTEMPTS,
+    private val limitMs: Long = SessionModel.OPEN_TIMEOUT_MS,
 ) {
     companion object {
         internal const val DEFAULT_MAX_REPREPARE_ATTEMPTS: Int = 2
@@ -566,6 +577,11 @@ internal class NewSessionPreparedSessionController(
     private var selectedProvider: SessionProviderArg? = null
     private var hostObserverJob: Job? = null
     private var prepareJob: Job? = null
+    /** Ends with [prepareJob], or ahead of it once its answer no longer counts. */
+    private var prepareWait: CompletableJob? = null
+    /** Runs once for a preparation, however often the computer takes its session back on the way. */
+    private var prepareLimit: Job? = null
+    private var replacing: Boolean = false
     private var disposed: Boolean = false
 
     /** Synchronizes the prepared session whenever the host, agent, project, or connection changes. */
@@ -606,8 +622,7 @@ internal class NewSessionPreparedSessionController(
             prepareUnsupported = false
         }
         if (scopeChanged) selectedProvider = null
-        prepareJob?.cancel()
-        prepareJob = null
+        dropPreparation()
         claimed = false
 
         currentHost = host
@@ -643,6 +658,7 @@ internal class NewSessionPreparedSessionController(
                 manualPicks = if (scopeChanged) emptyMap() else cur.manualPicks,
                 draftEffortId = if (scopeChanged) null else cur.draftEffortId,
                 error = null,
+                outOfTime = false,
             )
         }
 
@@ -785,7 +801,15 @@ internal class NewSessionPreparedSessionController(
         }
     }
 
-    /** The form holds its selections while sending. Replies can still remove refused picks. */
+    /** Prepares again after the computer left the last try unanswered. */
+    fun retry() {
+        currentHost?.let(::maybeStartRecoveryPrepareForUserAction)
+    }
+
+    /**
+     * The form holds its selections while sending. Replies can still remove refused picks. Null when the
+     * computer did not answer in time: its saved list may lack what was picked, so nothing is sent.
+     */
     suspend fun optionsForStart(
         host: HostModel,
         key: String?,
@@ -793,9 +817,14 @@ internal class NewSessionPreparedSessionController(
         provider: SessionProviderArg?,
         role: String?,
         hints: RoleSuggests?,
-    ): NewSessionStartOptions {
-        if (role != null && _state.value.optionPicks.keys.any { it != draftEffortId }) prepareJob?.join()
-        awaitSettled()
+    ): NewSessionStartOptions? {
+        val picked = _state.value.optionPicks.keys.any { it != draftEffortId }
+        if (_state.value.outOfTime) {
+            _state.update { it.copy(outOfTime = false) }
+            if (picked && (replacing || role != null)) maybeStartRecoveryPrepareForUserAction(host)
+        }
+        if (role != null && picked) prepareWait?.join()
+        if (!awaitSettled()) return null
         val prepared = _state.value
         val sessionId = prepared.matchedPreparedId(key)
         val id = prepared.draftEffortId
@@ -809,10 +838,11 @@ internal class NewSessionPreparedSessionController(
             }
             if (level != null && level.takes(value) && newSessionProvider(provider, live, agentId) == null) {
                 pickOption(host, agentId, id, value)
-                awaitSettled()
+                if (!awaitSettled()) return null
             }
         }
         val latest = _state.value
+        if (latest.outOfTime) return null
         val state = host.state.value
         val draft = resolveDraftOptions(state, latest, key, agentId, newSessionProvider(provider, state, agentId), hints)
         val usedConfig = draft.config.filterNot { it.id == draft.cachedEffortId }
@@ -825,12 +855,15 @@ internal class NewSessionPreparedSessionController(
         return NewSessionStartOptions(options, latest.matchedPreparedId(key), pickedOptions, usedConfig)
     }
 
-    /** Waits until all queued `sessions.setConfigOption` and recovery calls settle. */
-    suspend fun awaitSettled() {
+    /**
+     * Waits until all queued `sessions.setConfigOption` and recovery calls settle. False when those queued
+     * at one time take too long, which is counted apart from the limit of a preparation.
+     */
+    suspend fun awaitSettled(): Boolean {
         while (true) {
             val snapshot = synchronized(inFlightOptionJobs) { inFlightOptionJobs.toList() }
-            if (snapshot.isEmpty()) return
-            snapshot.joinAll()
+            if (snapshot.isEmpty()) return true
+            withTimeoutOrNull(limitMs) { snapshot.joinAll() } ?: return false
         }
     }
 
@@ -853,8 +886,7 @@ internal class NewSessionPreparedSessionController(
         targetGen += 1L
         hostObserverJob?.cancel()
         hostObserverJob = null
-        prepareJob?.cancel()
-        prepareJob = null
+        dropPreparation()
         _state.update {
             it.copy(
                 preparedForKey = null,
@@ -884,16 +916,52 @@ internal class NewSessionPreparedSessionController(
             currentKey != null &&
             !currentAgentId.isNullOrBlank()
 
+    /** Stops waiting for the current request. A session it still opens is discarded. */
+    private fun dropPreparation() {
+        prepareLimit?.cancel()
+        prepareLimit = null
+        prepareJob?.cancel()
+        prepareJob = null
+        prepareWait?.complete()
+        prepareWait = null
+    }
+
+    private fun onLimit() {
+        // Writes may still run, and a session lost with them is then not prepared once more.
+        if (!_state.value.preparing) return
+        targetGen += 1L
+        _state.update {
+            it.copy(preparing = false, error = YuyuStrings.t("Could not prepare session"), outOfTime = true)
+        }
+        dropPreparation()
+    }
+
+    /** A preparation ends once its session is open and what was picked meanwhile is written to it. */
+    private fun endPreparation() {
+        if (_state.value.preparing || synchronized(inFlightOptionJobs) { inFlightOptionJobs.isNotEmpty() }) return
+        prepareLimit?.cancel()
+        prepareLimit = null
+    }
+
+    private fun track(job: Job) {
+        synchronized(inFlightOptionJobs) { inFlightOptionJobs.add(job) }
+        job.invokeOnCompletion {
+            synchronized(inFlightOptionJobs) { inFlightOptionJobs.remove(job) }
+            endPreparation()
+        }
+    }
+
     private fun maybeStartRecoveryPrepareForUserAction(host: HostModel) {
         if (_state.value.preparing || !canAttemptPrepare(host)) return
         val key = currentKey ?: return
         val agentId = currentAgentId ?: return
+        dropPreparation()
         reprepareAttempts = 0
         if (!claimed) {
             host.claimPrepared(key)
             claimed = true
         }
-        _state.update { it.copy(preparing = true, error = null) }
+        _state.update { it.copy(preparing = true, error = null, outOfTime = false) }
         openPrepared(
             host = host,
             agentId = agentId,
@@ -934,9 +1002,11 @@ internal class NewSessionPreparedSessionController(
         val restoredPicks = LinkedHashMap(_state.value.manualPicks).apply {
             putAll(_state.value.optionPicks)
         }
-        val canRetry = canAttemptPrepare(host) && reprepareAttempts < maxReprepareAttempts
+        replacing = true
+        val late = prepareLimit?.isCompleted == true
+        val canRetry = canAttemptPrepare(host) && reprepareAttempts < maxReprepareAttempts && !late
         val surfacedError = if (!canRetry && !prepareUnsupported && currentOnline && (host.remote == null || host.isOnline)) {
-            cause?.message?.takeIf { it.isNotBlank() }
+            cause?.message?.takeIf { !late && it.isNotBlank() }
                 ?: YuyuStrings.t("Could not prepare session")
         } else {
             null
@@ -950,6 +1020,7 @@ internal class NewSessionPreparedSessionController(
                 preparing = canRetry,
                 optionPicks = restoredPicks,
                 error = surfacedError,
+                outOfTime = late,
             )
         }
         host.invalidatePrepared(droppedSessionId)
@@ -983,6 +1054,15 @@ internal class NewSessionPreparedSessionController(
     ) {
         val sent = _state.value.optionPicks.filterKeys { it != draftEffortId }
         val sentProvider = selectedProvider
+        val wait = Job()
+        prepareWait = wait
+        replacing = isRecovery
+        if (prepareLimit == null) {
+            prepareLimit = scope.launch {
+                delay(limitMs)
+                onLimit()
+            }
+        }
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val effectiveProvider = sentProvider
                 ?: host.defaultProviderView(agentId)?.let { SessionProviderArg.Provider(it) }
@@ -1019,7 +1099,10 @@ internal class NewSessionPreparedSessionController(
             }
             if (!current()) {
                 if (gen == targetGen && currentKey == key) _state.update { it.copy(preparing = false) }
-                if (!host.preparedClaimedByOthers(key)) {
+                // The computer holds one session for a target, so a newer request for it gets this one too.
+                val shared = currentKey == key &&
+                    _state.value.let { it.preparing || it.preparedSessionId == summary.id }
+                if (!shared && !host.preparedClaimedByOthers(key)) {
                     withContext(NonCancellable) {
                         runCatching { host.client.discardSession(summary.id) }
                     }
@@ -1102,11 +1185,10 @@ internal class NewSessionPreparedSessionController(
             }
         }
         prepareJob = job
-        if (isRecovery) {
-            synchronized(inFlightOptionJobs) { inFlightOptionJobs.add(job) }
-            job.invokeOnCompletion {
-                synchronized(inFlightOptionJobs) { inFlightOptionJobs.remove(job) }
-            }
+        if (isRecovery) track(wait)
+        job.invokeOnCompletion {
+            wait.complete()
+            endPreparation()
         }
         job.start()
     }
@@ -1202,10 +1284,7 @@ internal class NewSessionPreparedSessionController(
                 }
             }
         }
-        synchronized(inFlightOptionJobs) { inFlightOptionJobs.add(job) }
-        job.invokeOnCompletion {
-            synchronized(inFlightOptionJobs) { inFlightOptionJobs.remove(job) }
-        }
+        track(job)
         job.start()
     }
 
@@ -1246,10 +1325,7 @@ internal class NewSessionPreparedSessionController(
                 }
             }
         }
-        synchronized(inFlightOptionJobs) { inFlightOptionJobs.add(job) }
-        job.invokeOnCompletion {
-            synchronized(inFlightOptionJobs) { inFlightOptionJobs.remove(job) }
-        }
+        track(job)
         job.start()
     }
 }

@@ -727,7 +727,8 @@ class SessionModel(
         /** Maximum live patch batches buffered while a snapshot is in flight before forcing a resync. */
         internal const val MAX_EARLY_PATCHES = 256
         private const val SNAPSHOT_TIMEOUT_MS = 60_000L
-        private const val OPEN_TIMEOUT_MS = 120_000L
+        /** How long a computer may take to open a session, which can have to start its agent first. */
+        internal const val OPEN_TIMEOUT_MS = 120_000L
         /** How long a message may be on its way before the composer says so. */
         private const val LATE_MS = 400L
         /** Characters that show as nothing or reorder what is shown, as the desktop refuses them. */
