@@ -663,6 +663,142 @@ import Testing
     #expect(section.contains("triggerMissingViewRetry(retries)"))
     #expect(section.contains("if removed || view != nil { retries.cancel() }"))
   }
+
+  private func makeSessionSummary(id: String, activityTitle: String? = nil) throws -> SessionSummary {
+    let json: JSONObject = [
+      "id": .string(id),
+      "agentId": "codex",
+      "projectPath": "/repo",
+      "scratch": false,
+      "title": .string("Session \(id)"),
+      "status": "running",
+      "attention": "none",
+      "permissionCount": 0,
+      "createdAt": 1_000,
+      "updatedAt": 2_000,
+      "parentId": .null,
+      "origin": "task",
+      "description": .null,
+      "missing": false,
+      "branch": .null,
+      "pr": .null,
+      "model": .null,
+      "pinnedAt": .null,
+      "archivedAt": .null,
+    ]
+    var summary: SessionSummary = try JSONValue.object(json).decode()
+    if let activityTitle {
+      summary.activity = SessionActivity(
+        entryId: "e-\(id)", toolKind: .execute, title: activityTitle, startedAt: 1_500)
+    }
+    return summary
+  }
+
+  @Test func taskSummaryStepSessionsUsesExecutingHostForLocalRemoteAndUnpairedSteps() throws {
+    let task = try makeSummary(
+      steps: [
+        makeStep(id: "local", rounds: 1, sessionId: "s-local"),
+        makeStep(id: "empty-host", rounds: 1, sessionId: "s-empty-host", hostId: ""),
+        makeStep(
+          id: "remote", rounds: 2, sessionId: "s-remote", hostId: "host-b",
+          roundSessions: [
+            ["roundId": "r1", "n": 1, "sessionId": "s-earlier", "hostId": "host-c"],
+            ["roundId": "r2", "n": 2, "sessionId": "s-remote", "hostId": "host-b"],
+          ]),
+        makeStep(id: "unpaired", rounds: 1, sessionId: "s-unpaired", hostId: "host-unpaired"),
+        makeStep(id: "human", rounds: 0, sessionId: nil),
+      ])
+
+    let sessions = task.stepSessions(on: "host-a")
+    #expect(
+      sessions == [
+        StepSession(hostId: "host-a", sessionId: "s-local"),
+        StepSession(hostId: "host-a", sessionId: "s-empty-host"),
+        StepSession(hostId: "host-b", sessionId: "s-remote"),
+        StepSession(hostId: "host-c", sessionId: "s-earlier"),
+        StepSession(hostId: "host-unpaired", sessionId: "s-unpaired"),
+      ])
+  }
+
+  @Test func homeChildWorkflowRowsFillsRemoteSessionsForExistingAndMissingSteps() throws {
+    let task = try makeSummary(
+      steps: [
+        makeStep(id: "local-done", rounds: 1, sessionId: "s-local"),
+        makeStep(id: "remote-tree", rounds: 1, sessionId: "s-remote-1", hostId: "host-b"),
+        makeStep(id: "remote-missing", rounds: 0, sessionId: "s-remote-2", hostId: "host-b"),
+        makeStep(id: "unpaired", rounds: 1, sessionId: "s-same-id", hostId: "host-unpaired"),
+        makeStep(id: "human", rounds: 0, sessionId: nil),
+      ])
+    let localSession = try makeSessionSummary(id: "s-local", activityTitle: "Local work")
+    let localSameId = try makeSessionSummary(id: "s-same-id", activityTitle: "Wrong local session")
+    let remoteOne = try makeSessionSummary(id: "s-remote-1", activityTitle: "Building on host B")
+    let remoteTwo = try makeSessionSummary(id: "s-remote-2", activityTitle: "Testing on host B")
+    let subagent = try makeSessionSummary(id: "sub-1")
+    let branchSession = try makeSessionSummary(id: "branch-1")
+
+    let hostSummaries: [String: [String: SessionSummary]] = [
+      "host-a": ["s-local": localSession, "s-same-id": localSameId],
+      "host-b": ["s-remote-1": remoteOne, "s-remote-2": remoteTwo],
+    ]
+    let existingChildren: [HomeChild] = [
+      HomeChild(kind: .step(task.steps[0], session: localSession), level: 1),
+      HomeChild(
+        kind: .step(task.steps[1], session: nil), level: 1,
+        subagents: [subagent], allSubagents: [subagent]),
+      HomeChild(kind: .session(branchSession), level: 2),
+      HomeChild(kind: .step(task.steps[3], session: nil), level: 1),
+    ]
+
+    let rows = HomeChild.workflowRows(for: task, children: existingChildren) { step in
+      guard let sid = step.sessionId, !sid.isEmpty else { return nil }
+      let hostId = (step.hostId?.isEmpty == false ? step.hostId : nil) ?? task.otherHost(of: sid) ?? "host-a"
+      return hostSummaries[hostId]?[sid]
+    }
+
+    #expect(
+      rows.map(\.id) == [
+        "step/local-done",
+        "step/remote-tree",
+        "branch-1",
+        "step/remote-missing",
+        "step/unpaired",
+        "step/human",
+      ])
+    #expect(rows[0].session == localSession)
+    #expect(rows[1].session == remoteOne)
+    #expect(rows[1].session?.activity?.title == "Building on host B")
+    #expect(rows[1].subagents == [subagent])
+    #expect(rows[1].allSubagents == [subagent])
+    #expect(rows[2].level == 2 && rows[2].session == branchSession)
+    #expect(rows[3].session == remoteTwo)
+    #expect(rows[3].session?.activity?.title == "Testing on host B")
+    #expect(rows[4].session == nil)
+    #expect(rows[5].session == nil)
+  }
+
+  @Test func overviewAndHomeCardWireRemoteStepDeduplicationAndSessionLookup() throws {
+    let overview = try appSource(
+      "Overview/OverviewStore",
+      from: "func allItems(in app: AppModel)",
+      to: "// 2. Private Bot work sessions")
+    let mainPass = try #require(overview.range(of: "// 1. Workflow tasks and top-level sessions"))
+    let prePass = overview[..<mainPass.lowerBound]
+    let mainBody = overview[mainPass.lowerBound...]
+    #expect(prePass.contains("for host in app.hosts"))
+    #expect(prePass.contains("task.stepSessions(on: host.id)"))
+    #expect(prePass.contains("SessionRef(hostId: stepSession.hostId, sessionId: stepSession.sessionId)"))
+    #expect(!mainBody.contains("SessionRef(hostId: host.id, sessionId: sid)"))
+
+    let workflowRows = try appSource(
+      "Home/HomeFamilyCard", from: "private func workflowRows(", to: "private func childRow(")
+    #expect(workflowRows.contains("HomeChild.workflowRows(for: task, children: node.children)"))
+    #expect(workflowRows.contains("app.stepHost(otherHostId: other, from: host)?.summary(id)"))
+    #expect(!workflowRows.contains("host.summary($0)"))
+
+    let openStep = try appSource(
+      "Home/HomeFamilyCard", from: "private func open(_ id: String)", to: "private func isSelected(")
+    #expect(openStep.contains("app.stepHost(for: id, in: nil, summary: node.task, from: host)"))
+  }
 }
 
 private func suspendUntilCancelled() async throws {

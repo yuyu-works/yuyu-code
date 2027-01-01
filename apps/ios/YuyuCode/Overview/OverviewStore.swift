@@ -556,6 +556,17 @@ final class OverviewStore {
       )
     }
 
+    // Record every workflow task's step sessions under their executing computer before listing
+    // sessions across any host, so remote steps never appear again as standalone rows.
+    for host in app.hosts {
+      for node in host.homeTree {
+        guard case .task(let task) = node.kind, task.archivedAt == nil else { continue }
+        for stepSession in task.stepSessions(on: host.id) {
+          seenSessions.insert(SessionRef(hostId: stepSession.hostId, sessionId: stepSession.sessionId))
+        }
+      }
+    }
+
     for host in app.hosts {
       for project in host.projects where project.archivedAt == nil {
         totalProjectKeys.insert("\(host.id)/\(project.path)")
@@ -566,9 +577,6 @@ final class OverviewStore {
         switch node.kind {
         case .task(let task):
           guard task.archivedAt == nil else { continue }
-          for step in task.steps {
-            if let sid = step.sessionId { seenSessions.insert(SessionRef(hostId: host.id, sessionId: sid)) }
-          }
           let taskKey = OverviewWaitingKey.task(hostId: host.id, taskId: task.id)
           let hasHandOff = waitingHandOffKeys.contains(taskKey)
           let bucket = task.status == .cancelled ? .stopped : (hasHandOff ? .waiting : taskBucket(task, node: node))

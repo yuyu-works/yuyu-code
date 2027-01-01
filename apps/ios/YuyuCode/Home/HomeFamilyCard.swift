@@ -140,17 +140,12 @@ struct HomeFamilyCard: View {
   }
 
   private func workflowRows(_ task: TaskSummary) -> [HomeChild] {
-    // The tree only includes started steps. Fill in future and human steps from the workflow.
-    let branches = Dictionary(grouping: node.children.indices.filter { node.children[$0].level > 1 }) { index in
-      node.children[..<index].last(where: { $0.level == 1 })?.id
-    }
-    let steps = task.steps.map { step in
-      node.children.first { $0.id == "step/\(step.id)" }
-        ?? HomeChild(kind: .step(step, session: step.sessionId.flatMap { host.summary($0) }), level: 1)
-    }
-    // The last visible mark can belong to a descendant of the final step.
-    return steps.flatMap { child in
-      [child] + (branches[child.id] ?? []).map { node.children[$0] }
+    // The tree only includes started steps and local summaries. Fill in missing steps and remote
+    // step sessions from each step's executing computer so the card shows what the step is doing.
+    HomeChild.workflowRows(for: task, children: node.children) { step in
+      guard let id = step.sessionId, !id.isEmpty else { return nil }
+      let other = (step.hostId?.isEmpty == false ? step.hostId : nil) ?? task.otherHost(of: id)
+      return app.stepHost(otherHostId: other, from: host)?.summary(id)
     }
   }
 
