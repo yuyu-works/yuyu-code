@@ -187,6 +187,8 @@ interface UsageStore {
   today: number | null
   /** Today's estimated cost, an amount per currency; none until read, or without a price. */
   todayCosts: readonly Amount[]
+  /** Computers contributing an earlier reading to the sidebar. */
+  todayCached: { hostId: string | null; readAt: number }[]
   /** Active view on the Usage page, remembered across visits. */
   view: UsageViewMode
   /** Active account badge when filtering usage from a plan-quota card. */
@@ -225,6 +227,7 @@ export const useUsageStore = create<UsageStore>()(() => ({
   status: null,
   today: null,
   todayCosts: [],
+  todayCached: [],
   view: readUsageView(),
   accountChip: null,
   awaitedWindow: null,
@@ -1084,7 +1087,8 @@ export async function loadUsagePage(
     firstRecord = { key, scope: filters.scope, at: next.summary.first }
     keptPages.noteAnswers(next, targets)
     parts = { request: id, page: next, cacheKey }
-    if (startedDirty === dirtyEpoch) keptPages.put(cacheKey, next)
+    // A write during the read rules out a whole-page hit. Keep the individual answers.
+    keptPages.put(cacheKey, next, startedDirty === dirtyEpoch ? 'active' : 'stale')
     // One that could not be read is asked again on the next visit.
     const whole = targets.every((hostId) => next.byHost.summaries.has(hostId))
     pageReadAt = whole && startedDirty === dirtyEpoch ? Date.now() : 0
@@ -1279,7 +1283,7 @@ function warmRanges(): void {
               !result.missing.length
             ) {
               keptPages.noteAnswers(result, hosts)
-              keptPages.put(key, result, true)
+              keptPages.put(key, result, 'idle')
             }
           })
           .catch(() => {})
@@ -1387,7 +1391,7 @@ async function readHostPart(hostId: string | null, kind: UsageReadKind): Promise
   if (summary) keptPages.noteAnswers(same ? base.page : next, [hostId])
   if (!same) {
     base.page = next
-    if (startedDirty === dirtyEpoch) keptPages.put(base.cacheKey, next)
+    keptPages.put(base.cacheKey, next, startedDirty === dirtyEpoch ? 'active' : 'stale')
   }
   if (
     pageOpen &&
@@ -1447,14 +1451,15 @@ const tileReads = new UsageRefresh((host) => {
     retryUsageTile([host])
 })
 const todayReads = new UsageRefresh((hostId, kind) => {
-  if (!reachable(hostId) || !sidebarUsageHosts().includes(hostId)) return
+  if (sidebarUsageHosts().includes(hostId)) refreshToday(hostId, kind)
+})
+
+function refreshToday(hostId: string | null, kind: UsageReadKind): void {
   const today = dayOf(Date.now())
   void readToday(hostId, today, kind).then((current) => {
-    if (!current) return
-    const hosts = sidebarUsageHosts()
-    showToday(hosts, hosts.filter(reachable), today)
+    if (current) showToday()
   })
-})
+}
 
 /** The day turned while the page shows: the heatmap ends today, so the figures are read again. */
 export function usageDayTurned(day: number): void {
@@ -1482,21 +1487,20 @@ export async function loadUsageStatus(): Promise<void> {
 }
 
 /** Each host's figures for the sidebar as last read, by the host's id, '' for this computer. */
-const keptToday = new Map<string, { day: number; total: UsageTotal }>()
+const keptToday = new Map<
+  string,
+  { day: number; total: UsageTotal; readAt: number; failed?: boolean }
+>()
 let todayRequest = 0
 
-/**
- * Today's tokens and estimated cost across the agents of the window's hosts, as the sidebar shows
- * them: every host that answers added up, or the one chosen as it was last read while it is away.
- */
+/** Refresh online computers, then include every selected computer last read today. */
 export async function loadToday(): Promise<void> {
   const id = ++todayRequest
   todayReads.clear()
   const today = dayOf(Date.now())
-  const hosts = sidebarUsageHosts()
-  const reached = hosts.filter(reachable)
+  const reached = sidebarUsageHosts().filter(reachable)
   await Promise.all(reached.map((hostId) => readToday(hostId, today, 'manual')))
-  if (id === todayRequest) showToday(hosts, reached, today)
+  if (id === todayRequest) showToday()
 }
 
 /** Reads a host's figure for today; on failure what was last read today stands in. */
@@ -1506,6 +1510,8 @@ async function readToday(
   kind: UsageReadKind,
 ): Promise<boolean> {
   const done = todayReads.start(hostId, kind)
+  // A replacement must supersede earlier reads even if the host has just gone offline.
+  if (!reachable(hostId)) return done()
   let total: UsageTotal | undefined
   try {
     total = await hostAt(hostId, 'usage.total', { from: today, to: addDays(today, 1) })
@@ -1513,23 +1519,28 @@ async function readToday(
     // What was last read today stands in until the host answers.
   }
   if (!done()) return false
-  if (total) keptToday.set(hostId ?? '', { day: today, total })
+  const key = hostId ?? ''
+  if (total) keptToday.set(key, { day: today, total, readAt: Date.now() })
+  else {
+    const kept = keptToday.get(key)
+    if (kept) kept.failed = true
+  }
   return true
 }
 
-function showToday(
-  hosts: readonly (string | null)[],
-  reached: readonly (string | null)[],
-  today: number,
-): void {
-  const read = hosts.flatMap((hostId) => {
+function showToday(): void {
+  const today = dayOf(Date.now())
+  const todayCached: UsageStore['todayCached'] = []
+  const read = sidebarUsageHosts().flatMap((hostId) => {
     const kept = keptToday.get(hostId ?? '')
-    const counts = reached.includes(hostId) || hosts.length === 1
-    return counts && kept?.day === today ? [kept.total] : []
+    if (kept?.day !== today) return []
+    if (kept.failed || !reachable(hostId)) todayCached.push({ hostId, readAt: kept.readAt })
+    return [kept.total]
   })
   useUsageStore.setState({
     today: read.length > 0 ? read.reduce((sum, total) => sum + total.total, 0) : null,
     todayCosts: costsOf(read),
+    todayCached,
   })
 }
 
@@ -1768,6 +1779,10 @@ async function replaceUsageRecord(
   invalidate(true)
   try {
     await replace()
+    // Settings can replace a host outside both the page and the sidebar selection.
+    keptToday.delete(hostId ?? '')
+    showToday()
+    refreshToday(hostId, 'manual')
   } finally {
     invalidate(false)
     if (pageOpen && usageHosts().includes(hostId)) {
