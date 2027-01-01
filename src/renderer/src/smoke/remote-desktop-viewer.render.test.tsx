@@ -432,7 +432,8 @@ it('keeps shortcut capture while tabbing into a confirmation, then releases it a
 it.each([
   ['a missing display', { notice: { code: 'no_active_display', message: '' } }],
   ['a legacy lock', { locked: 'dark' }],
-] as const)('lets go of system keys while %s covers the picture', (_, covered) => {
+  ['a lost permission', { notice: { code: 'permission_lost', message: '' } }],
+] as const)('lets go of system keys while %s covers the picture', (reason, covered) => {
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   const api = window.kettu.remoteDesktop
   const stop = vi.fn()
@@ -448,6 +449,12 @@ it.each([
     expect(store.getState().byKey[key]!.hasFirstFrame).toBe(true)
     expect(stop).toHaveBeenCalledOnce()
     expect(capture).toHaveBeenCalledOnce()
+    if (reason === 'a lost permission') {
+      fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Dismiss' }))
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(document.activeElement).toBe(container.querySelector('textarea'))
+      expect(capture).toHaveBeenCalledOnce()
+    }
     patch({ notice: null, locked: null })
     expect(capture).toHaveBeenCalledTimes(2)
     // A sleeping display still takes the key that wakes it.

@@ -678,7 +678,9 @@ export function RemoteDesktopViewer({
   )
   const showShortcutAccess = useSystemKeys(
     hostId,
-    capturing && (wakesOnInput || (hasFirstFrame && !hasBlankOverlay)),
+    // Without its permission the host takes no input, whether or not the banner was dismissed.
+    capturing &&
+      (wakesOnInput || (hasFirstFrame && !hasBlankOverlay && notice?.code !== 'permission_lost')),
     phase,
     mode,
     fullscreen.active ? 'fullscreen' : pageRef,
