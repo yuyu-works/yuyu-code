@@ -106,6 +106,7 @@ internal class ThreadRefs(
         val route = find(target)?.let(::routeTo)
         if (route == null) {
             val pairedHostIds = computers.value.mapTo(HashSet()) { it.records.hostId }
+            beforeOpen()
             app.showToast(threadRefMissingMessage(target, pairedHostIds))
             return
         }

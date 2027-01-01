@@ -67,6 +67,8 @@ class UnpairedOpenMessageTest {
             try {
                 dispatcher.scheduler.runCurrent()
                 val routes = mutableListOf<AppRoute>()
+                var dismissedBeforeToast = false
+                var dismissCount = 0
                 val refs = ThreadRefs(
                     app = model,
                     threadHostId = "host-a",
@@ -81,11 +83,18 @@ class UnpairedOpenMessageTest {
                     ),
                     navigate = mutableStateOf<(AppRoute) -> Unit>({ route -> routes.add(route) }),
                     details = mutableStateOf<ThreadRefDetails?>(null),
-                )
+                ).opening {
+                    if (dismissCount == 0) {
+                        dismissedBeforeToast = model.state.value.toast == null
+                    }
+                    dismissCount++
+                }
 
                 val unpairedTarget = ThreadRefTarget(ThreadRefTarget.Kind.SESSION, "sess-1", hostId = "unpaired-host")
                 refs.open(unpairedTarget)
                 assertTrue(routes.isEmpty())
+                assertEquals(1, dismissCount)
+                assertTrue(dismissedBeforeToast)
                 assertEquals(
                     "Target computer is not paired on this device.",
                     model.state.value.toast?.message,

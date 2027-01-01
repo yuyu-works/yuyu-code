@@ -605,10 +605,10 @@ internal fun RequestSheetHost(
                                 val taskView = (entry.needItem.kind as? NeedItem.Kind.Task)?.let {
                                     requestSnapshot.taskViewFor(entry.host.id, it.task.id)
                                 }
+                                app.requests.closeSheet()
                                 if (entry.needItem.isUnpairedTaskQuestionReply(hostStates, taskView)) {
                                     app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
                                 } else {
-                                    app.requests.closeSheet()
                                     onNavigate(entry.needItem.openRoute(hostStates, taskView))
                                 }
                             },
