@@ -797,7 +797,8 @@ internal class RemoteDesktopSessionController(
             startFirstFrameWatchdog(generation, immediate = true)
         } else if (captures.interrupted(code)) {
             beginDisplaySwitch(before.activeDisplayIndex)
-        } else if (before.pictureHasDeadline != after.pictureHasDeadline ||
+        } else if ((!before.checkingPermission && after.checkingPermission) ||
+            before.pictureHasDeadline != after.pictureHasDeadline ||
             before.waitingForLockPicture != after.waitingForLockPicture
         ) {
             startFirstFrameWatchdog(generation, immediate = true)

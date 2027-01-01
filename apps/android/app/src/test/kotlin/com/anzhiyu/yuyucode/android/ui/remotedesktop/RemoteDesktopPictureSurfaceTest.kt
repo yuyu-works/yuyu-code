@@ -24,6 +24,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,6 +37,48 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @OptIn(ExperimentalCoroutinesApi::class)
 class RemoteDesktopPictureSurfaceTest {
+    private fun FakeBinarySession.sendStill(seq: UInt) {
+        val bytes = ByteArrayOutputStream()
+        assertTrue(Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 90, bytes))
+        emit(RemoteDesktopBinaryInbound.Video(RemoteDesktopVideoPacket(
+            kind = RemoteDesktopFrameKind.JPEG, displayIndex = 0, cursorIncluded = false,
+            hardwareEncoded = false, seq = seq, timestampUs = 0uL,
+            width = 16, height = 16, payload = bytes.toByteArray(),
+        )))
+    }
+
+    @Test
+    fun anOlderVideoCallbackCannotUncoverTheSurfaceAfterANewerStill() = runTest {
+        lateinit var codec: RemoteDesktopVideoDecoderTest.FakeCodecInstance
+        val h = createHarness(codecFactory = VideoCodecFactory { _, config ->
+            RemoteDesktopVideoDecoderTest.FakeCodecInstance(config).also { codec = it }
+        })
+        try {
+            h.controller.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            renderVideo(session)
+            val state = h.controller.uiState
+            assertTrue(state.value.hasCurrentPicture)
+            codec.deferRendering = true
+            sendVideoPacket(session, RemoteDesktopFrameKind.DELTA, 3u)
+            val earlierDraw = codec.rendered
+            session.sendStill(4u)
+            runCurrent()
+            val still = requireNotNull(state.value.fallbackBitmap)
+            earlierDraw()
+            assertSame(still, state.value.fallbackBitmap)
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 5u)
+            assertSame(still, state.value.fallbackBitmap)
+            codec.rendered()
+            assertNull(state.value.fallbackBitmap)
+            assertTrue(state.value.hasCurrentPicture)
+        } finally {
+            h.tearDown()
+        }
+    }
+
     @Test
     fun videoMountsItsSurfaceUnderTheLastStillAndItsFirstPictureTakesTheStillAway() = runTest {
         val h = createHarness(attachSurface = false)
@@ -45,13 +88,7 @@ class RemoteDesktopPictureSurfaceTest {
             val session = requireNotNull(h.transport).openedSessions.single()
             val ready = sampleSessionReady(session.viewerId)
             bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = ready.copy(codec = RemoteDesktopCodec.JPEG))
-            val bytes = ByteArrayOutputStream()
-            assertTrue(Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 90, bytes))
-            session.emit(RemoteDesktopBinaryInbound.Video(RemoteDesktopVideoPacket(
-                kind = RemoteDesktopFrameKind.JPEG, displayIndex = 0, cursorIncluded = false,
-                hardwareEncoded = false, seq = 1u, timestampUs = 0uL,
-                width = 16, height = 16, payload = bytes.toByteArray(),
-            )))
+            session.sendStill(1u)
             runCurrent()
             val state = h.controller.uiState
             val still = requireNotNull(state.value.fallbackBitmap)
