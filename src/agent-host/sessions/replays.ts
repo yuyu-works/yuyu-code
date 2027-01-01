@@ -554,10 +554,10 @@ export class Replays {
     for (const record of children) {
       const child = host.live.get(record.id)
       if (!child) continue
+      const known = before?.subagents.get(child.id)
       // A parent can finish even when reading a child failed. Check before restoring local
       // entries, which could otherwise make an empty replay look like a replacement history.
       if (before && whole && !isAgy && child.mentioned && child.thread.order.length === 0) {
-        const known = before.subagents.get(child.id)
         if (known && (!known.live || known.live.entries.length > 0)) {
           this.abandonSubagent(child.id, before, unload)
           continue
@@ -586,7 +586,7 @@ export class Replays {
         continue
       }
       if (whole && !isAgy) host.missing.add(child.id)
-      host.dropLive(child, unload && host.records.has(child.id))
+      host.dropLive(child, unload && known?.live === null && host.records.has(child.id))
       if (host.records.has(child.id)) host.touch(child.id)
       else host.forget(child.id)
     }

@@ -12636,6 +12636,67 @@ describe('Codex subagent requests on reopen', () => {
     },
   )
 
+  it('unloads temporary children and settles a live child decision on replay', async () => {
+    const { sessions, host, id, sid, root, server, connection, announce, read, order } =
+      await unloaded()
+    server.history.set(root, [
+      { turnId: 'old', item: { type: 'agentMessage', id: 'prior', text: 'Previous', phase: null } },
+    ])
+    const replay = () =>
+      host.replays.load(host.live.get(id)!, connection, [], true, (signal) =>
+        connection.loadSession(root, dir, { signal }),
+      )
+    const unregister = vi.mocked(connection.unregister)
+    const sizes = () => ({
+      live: host.live.size,
+      records: sessions['records'].size,
+      decisions: sessions['decisionWaits'].size,
+      preparing: sessions['preparingSubagents'].size,
+      effects: sessions['pendingSubagentEffects'].size,
+      targets: connection['targets'].size,
+      threads: connection['threads'].size,
+      parents: connection['parents'].size,
+      queuedParents: connection['queuedParents'].size,
+      approvals: connection['openApprovals'].size,
+      unregistered: connection['unregistered'].size,
+      pending: connection['pending'].size,
+      waiting: connection['waiting'].size,
+    })
+    const before = sizes()
+    for (let i = 0; i < 6; i++) {
+      unregister.mockClear()
+      await replay()
+      expect(unregister).toHaveBeenCalledWith('worker', expect.anything(), { unload: true })
+      expect(host.live.has(sid)).toBe(false)
+      expect(sizes()).toEqual(before)
+    }
+
+    announce('worker')
+    read.resolve(stored)
+    await vi.waitFor(() => expect(order()).toContain('u:old'))
+    const card = sessions.decisionCreated(sid, {
+      title: 'Pick a version',
+      context: 'Compare the drafts',
+      options: ['A', 'B'].map((label) => ({
+        id: label,
+        label,
+        summary: label,
+        then: `Use ${label}`,
+        preview: { kind: 'artifact', artifactId: label, artifactVersion: 1 },
+      })),
+      compare: 'side',
+      blocking: true,
+      fallbackMarkdown: 'A or B?',
+      fallbackImages: [],
+      blobs: [],
+    })!
+    expect(sessions['decisionWaits'].size).toBe(1)
+    await replay()
+    expect(host.live.has(sid)).toBe(false)
+    expect(sessions['decisionWaits'].size).toBe(0)
+    await expect(card.answer).resolves.toEqual({ kind: 'ended' })
+  })
+
   it.each(['before', 'after'])(
     'uses the new connection when registration arrives %s the shared read finishes',
     async (when) => {
