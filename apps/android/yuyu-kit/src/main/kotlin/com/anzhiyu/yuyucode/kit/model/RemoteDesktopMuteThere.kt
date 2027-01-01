@@ -36,7 +36,6 @@ class RemoteDesktopMuteThere(remembered: Boolean = false) {
     private var autoSent: Boolean = false
     private var unsupportedInSession: Boolean = false
     private var unsupportedNotifiedInSession: Boolean = false
-    private var lastState: RemoteDesktopMuteState? = null
 
     val visible: Boolean
         get() = capable && listening && controlling && !reconnecting && !unsupportedInSession
@@ -82,7 +81,6 @@ class RemoteDesktopMuteThere(remembered: Boolean = false) {
             requested = false
             pendingTarget = null
             autoSent = false
-            lastState = null
         }
         if (this.controlling && !controlling) {
             requested = false
@@ -136,7 +134,6 @@ class RemoteDesktopMuteThere(remembered: Boolean = false) {
             requested = status.requested
             pendingTarget = null
             autoSent = true
-            lastState = status.state
             val notice = if (status.state == RemoteDesktopMuteState.UNSUPPORTED) {
                 markUnsupported(notify = affected)
             } else {
@@ -148,31 +145,32 @@ class RemoteDesktopMuteThere(remembered: Boolean = false) {
         if (status.state == RemoteDesktopMuteState.UNSUPPORTED) {
             requested = false
             pendingTarget = null
-            lastState = RemoteDesktopMuteState.UNSUPPORTED
             return Effect(notice = markUnsupported(notify = affected))
         }
 
-        if (status.state == RemoteDesktopMuteState.LOCAL) {
-            val shouldNotify = lastState != RemoteDesktopMuteState.LOCAL && affected
-            requested = status.requested
-            pendingTarget = null
-            autoSent = true
-            lastState = RemoteDesktopMuteState.LOCAL
-            val save = if (affected && remembered) {
-                remembered = false
-                false
-            } else {
-                null
+        if (status.state == RemoteDesktopMuteState.LOCAL && !status.requested) {
+            if (requested) {
+                requested = false
+                pendingTarget = null
+                val save = if (remembered) {
+                    remembered = false
+                    false
+                } else {
+                    null
+                }
+                return Effect(notice = Notice.LOCAL, save = save)
             }
-            return Effect(
-                notice = if (shouldNotify) Notice.LOCAL else null,
-                save = save,
-            )
+            if (pendingTarget == true) {
+                return Effect.NONE
+            }
+            if (pendingTarget == false) {
+                pendingTarget = null
+            }
+            return Effect.NONE
         }
 
         val confirmedOn = pendingTarget == true && status.requested
         requested = status.requested
-        lastState = status.state
         if (pendingTarget == status.requested) {
             pendingTarget = null
         }
@@ -208,7 +206,6 @@ class RemoteDesktopMuteThere(remembered: Boolean = false) {
         autoSent = false
         unsupportedInSession = false
         unsupportedNotifiedInSession = false
-        lastState = null
     }
 
     companion object {

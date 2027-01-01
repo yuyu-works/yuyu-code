@@ -182,7 +182,7 @@ class RemoteDesktopMuteThereTest {
     }
 
     @Test
-    fun `local turns switch off notifies once clears preference and never auto re enables`() {
+    fun `local turns switch off notifies once clears preference and re enabling via local true saves again`() {
         val mute = RemoteDesktopMuteThere(remembered = true)
         assertEquals(
             Effect(send = true),
@@ -191,7 +191,7 @@ class RemoteDesktopMuteThereTest {
         mute.onStatus(AudioMuteState(RemoteDesktopMuteState.ON, requested = true))
         assertTrue(mute.selected)
 
-        // Host reports someone there changed the sound.
+        // Host reports someone there changed the sound; consecutive LOCAL,false toasts only once.
         assertEquals(
             Effect(notice = Notice.LOCAL, save = false),
             mute.onStatus(AudioMuteState(RemoteDesktopMuteState.LOCAL, requested = false)),
@@ -199,11 +199,9 @@ class RemoteDesktopMuteThereTest {
         assertTrue(mute.visible)
         assertFalse(mute.selected)
         assertFalse(mute.savedPreference)
-
-        // Duplicate local report does not toast again.
         assertEquals(Effect.NONE, mute.onStatus(AudioMuteState(RemoteDesktopMuteState.LOCAL, requested = false)))
 
-        // Sound pause/resume or reconnect does not auto-mute after local cleared the preference.
+        // Sound pause/resume or reconnect stays off while preference is cleared.
         assertEquals(Effect.NONE, mute.setListening(false))
         assertEquals(Effect.NONE, mute.setListening(true))
         assertEquals(Effect.NONE, mute.reset())
@@ -213,13 +211,64 @@ class RemoteDesktopMuteThereTest {
         )
         assertFalse(mute.selected)
 
-        // User can manually turn mute back on; a subsequent local notifies once again.
+        // User taps mute on again: host first replies LOCAL,true then ON,true -> lights up, saves, zero extra notices.
         assertEquals(Effect(send = true), mute.toggle())
-        assertEquals(Effect(save = true), mute.onStatus(AudioMuteState(RemoteDesktopMuteState.ON, requested = true)))
+        assertEquals(Effect(save = true), mute.onStatus(AudioMuteState(RemoteDesktopMuteState.LOCAL, requested = true)))
+        assertTrue(mute.selected)
+        assertFalse(mute.pending)
+        assertTrue(mute.savedPreference)
+        assertEquals(Effect.NONE, mute.onStatus(AudioMuteState(RemoteDesktopMuteState.ON, requested = true)))
+        assertTrue(mute.selected)
+        assertTrue(mute.savedPreference)
+
+        // Turning sound off and back on auto-sends once because the re-enabled choice was saved.
+        assertEquals(Effect.NONE, mute.setListening(false))
+        assertEquals(Effect(send = true), mute.setListening(true))
+    }
+
+    @Test
+    fun `stale local false before auto mute reply keeps pending and preference intact`() {
+        val mute = RemoteDesktopMuteThere(remembered = true)
         assertEquals(
-            Effect(notice = Notice.LOCAL, save = false),
-            mute.onStatus(AudioMuteState(RemoteDesktopMuteState.LOCAL, requested = false)),
+            Effect(send = true),
+            mute.update(viewerId = "v1", capabilities = bothCaps, listening = true, controlling = true, reconnecting = false),
         )
+        assertTrue(mute.pending)
+        assertFalse(mute.selected)
+
+        // Stale LOCAL,false from earlier host state does not toast, clear pending, or clear preference.
+        assertEquals(Effect.NONE, mute.onStatus(AudioMuteState(RemoteDesktopMuteState.LOCAL, requested = false)))
+        assertTrue(mute.pending)
+        assertTrue(mute.savedPreference)
+        assertFalse(mute.selected)
+
+        // Host replies LOCAL,true then ON,true -> settles cleanly without any toast.
+        assertEquals(Effect.NONE, mute.onStatus(AudioMuteState(RemoteDesktopMuteState.LOCAL, requested = true)))
+        assertFalse(mute.pending)
+        assertTrue(mute.selected)
+        assertTrue(mute.savedPreference)
+        assertEquals(Effect.NONE, mute.onStatus(AudioMuteState(RemoteDesktopMuteState.ON, requested = true)))
+        assertTrue(mute.selected)
+        assertTrue(mute.savedPreference)
+    }
+
+    @Test
+    fun `local false while view only keeps preference and auto sends on regaining control`() {
+        val mute = RemoteDesktopMuteThere(remembered = true)
+        assertEquals(
+            Effect.NONE,
+            mute.update(viewerId = "v1", capabilities = bothCaps, listening = true, controlling = false, reconnecting = false),
+        )
+        assertFalse(mute.visible)
+
+        // Receiving LOCAL,false while view-only does not toast, clear preference, or block auto-apply.
+        assertEquals(Effect.NONE, mute.onStatus(AudioMuteState(RemoteDesktopMuteState.LOCAL, requested = false)))
+        assertTrue(mute.savedPreference)
+
+        // Taking control triggers auto-send once.
+        assertEquals(Effect(send = true), mute.setControlling(true))
+        assertTrue(mute.visible)
+        assertTrue(mute.pending)
     }
 
     @Test

@@ -266,11 +266,13 @@ class RemoteDesktopMuteControllerTest {
                 toasts,
             )
 
-            // Re-enable, then unsupported hides for this connection, toasts once, and keeps preference.
+            // Re-enable: host first replies LOCAL,true then ON,true -> lights up, saves preference, no extra toast.
             h.controller.toggleMuteRemote()
             runCurrent()
+            first.reportMute(RemoteDesktopMuteState.LOCAL, requested = true)
             first.reportMute(RemoteDesktopMuteState.ON, requested = true)
             runCurrent()
+            assertEquals(true, h.controller.uiState.value.muteRemote)
             assertTrue(prefs.muteRemote("office"))
 
             first.reportMute(RemoteDesktopMuteState.UNSUPPORTED, requested = false)
