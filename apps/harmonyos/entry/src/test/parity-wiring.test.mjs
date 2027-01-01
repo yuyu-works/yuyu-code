@@ -3479,6 +3479,10 @@ function sendingChild(split) {
       const prev = store.draftsMap.get(id) ?? { text: '' };
       store.draftsMap.set(id, { ...prev, options });
     },
+    clearSentDraft(id) {
+      store.setDraft(id, '');
+      store.setDraftOptions(id, undefined);
+    },
     prepareDraftSend: () => true,
     draftGuard(id) {
       const snap = store.draftsMap.get(id);

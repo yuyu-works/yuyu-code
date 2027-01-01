@@ -1469,3 +1469,115 @@ test('interrupted voice dictation on NewSubSessionPage stays in the sub-session 
   assert.equal(reopened.prompt, 'Hello world');
   reopened.aboutToDisappear();
 });
+
+test('leaving and reopening NewSubSessionPage during send clears the reopened page on success, keeps edits, and keeps draft on failure', async () => {
+  const { NewSubSessionPage } = loadNewSubSessionPage();
+  const openFresh = (store) => open(NewSubSessionPage, {
+    store, parentId: 'h1/s1', palette: PALETTE,
+    strings: { language: 'en', nsStartFailed: 'Start failed' },
+  });
+
+  // 1. Close page1 during send, open page2 without editing -> page1 succeeds -> page2 is completely cleared.
+  {
+    let finishCreate;
+    const { store } = makeDelegateHarness({ includeH2: false, onH1(req) {
+      if (req.method === 'sessions.create') {
+        return new Promise(resolve => { finishCreate = () => resolve({ summary: { id: 'created-1', hostId: 'h1' } }); });
+      }
+    } });
+    store.refreshHostAgents = store.refreshHostModelProviders = async () => {};
+    store.refreshAgentOptions = async () => true;
+
+    const page1 = openFresh(store);
+    page1.editPrompt('First message');
+    page1.chooseAgent('codex');
+    await page1.pick('model', 'gpt-5');
+    page1.handlePickProvider(null);
+    page1.draft.addRecord({ id: 'att-1', name: 'a.txt', type: 'text/plain' });
+
+    const sending = page1.send();
+    page1.aboutToDisappear();
+
+    const page2 = openFresh(store);
+    assert.equal(page2.prompt, 'First message');
+    assert.equal(page2.selectedAgent, 'codex');
+    assert.equal(page2.picks.get('model'), 'gpt-5');
+    assert.equal(page2.draftProviderSet, true);
+    assert.deepEqual(page2.items.map(item => item.key), ['att-1']);
+
+    finishCreate();
+    await sending;
+
+    assert.equal(page2.prompt, '');
+    assert.equal(page2.selectedAgent, '');
+    assert.equal(page2.picks.size, 0);
+    assert.equal(page2.draftProviderSet, false);
+    assert.equal(page2.draftProvider, null);
+    assert.deepEqual(page2.items, []);
+    page2.aboutToDisappear();
+  }
+
+  // 2. Edit on page2 during send -> page1 succeeds -> page2 keeps edits and new attachment.
+  {
+    let finishCreate;
+    const { store } = makeDelegateHarness({ includeH2: false, onH1(req) {
+      if (req.method === 'sessions.create') {
+        return new Promise(resolve => { finishCreate = () => resolve({ summary: { id: 'created-2', hostId: 'h1' } }); });
+      }
+    } });
+    store.refreshHostAgents = store.refreshHostModelProviders = async () => {};
+    store.refreshAgentOptions = async () => true;
+
+    const page1 = openFresh(store);
+    page1.editPrompt('First message');
+    page1.chooseAgent('codex');
+    page1.draft.addRecord({ id: 'att-sent', name: 'sent.txt', type: 'text/plain' });
+
+    const sending = page1.send();
+    page1.aboutToDisappear();
+
+    const page2 = openFresh(store);
+    page2.editPrompt('Edited on second page');
+    page2.chooseAgent('claude');
+    page2.draft.addRecord({ id: 'att-new', name: 'new.txt', type: 'text/plain' });
+
+    finishCreate();
+    await sending;
+
+    assert.equal(page2.prompt, 'Edited on second page');
+    assert.equal(page2.selectedAgent, 'claude');
+    assert.deepEqual(page2.items.map(item => item.key), ['att-new']);
+    page2.aboutToDisappear();
+  }
+
+  // 3. First send fails after leaving and reopening -> page2 keeps text, agent, options and attachments.
+  {
+    let failCreate;
+    const { store } = makeDelegateHarness({ includeH2: false, onH1(req) {
+      if (req.method === 'sessions.create') {
+        return new Promise((_resolve, reject) => { failCreate = () => reject(new Error('timeout')); });
+      }
+    } });
+    store.refreshHostAgents = store.refreshHostModelProviders = async () => {};
+    store.refreshAgentOptions = async () => true;
+
+    const page1 = openFresh(store);
+    page1.editPrompt('First message');
+    page1.chooseAgent('codex');
+    await page1.pick('model', 'gpt-5');
+    page1.draft.addRecord({ id: 'att-keep', name: 'keep.txt', type: 'text/plain' });
+
+    const sending = page1.send();
+    page1.aboutToDisappear();
+
+    const page2 = openFresh(store);
+    failCreate();
+    await sending;
+
+    assert.equal(page2.prompt, 'First message');
+    assert.equal(page2.selectedAgent, 'codex');
+    assert.equal(page2.picks.get('model'), 'gpt-5');
+    assert.deepEqual(page2.items.map(item => item.key), ['att-keep']);
+    page2.aboutToDisappear();
+  }
+});

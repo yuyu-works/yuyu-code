@@ -12854,6 +12854,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     await this.persistDraft(id);
   }
 
+  clearSentDraft(id: string): void {
+    this.setDraft(id, '');
+    this.setDraftOptions(id, undefined);
+    this.tileWatchers.get(id)?.('');
+  }
+
   private noteOtherDrafts(draft: SessionDraft): void {
     const others = draft.otherDrafts?.filter((other: SessionDraft): boolean => !!other.attachments?.length) ?? [];
     if (!others.length) return;

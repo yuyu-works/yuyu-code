@@ -73,9 +73,21 @@ export struct NewSubSessionPage {
   private draftId: string = '';
   private draft?: AttachmentDraft;
   private visible: boolean = false;
+  private restoreChoices(): void {
+    if (this.draftId.length === 0) return;
+    const restored = subSessionFromDraftOptions(this.hostId(), this.store.draftOptions(this.draftId));
+    this.selectedAgent = restored.agentId;
+    this.picks = restored.picks;
+    this.draftProviderSet = restored.providerSet;
+    this.draftProvider = restored.provider;
+  }
+
   private readonly tilesChanged: (recoveredText?: string) => void = (recoveredText?: string): void => {
     if (!this.visible || this.draft === undefined) return;
-    if (recoveredText !== undefined) this.prompt = recoveredText;
+    if (recoveredText !== undefined) {
+      this.prompt = recoveredText;
+      this.restoreChoices();
+    }
     this.items = this.draft.items.slice();
   };
 
@@ -263,11 +275,7 @@ export struct NewSubSessionPage {
     this.draft = box;
     form.draft = box;
     this.prompt = this.store.draftText(draftId);
-    const restored = subSessionFromDraftOptions(hostId, this.store.draftOptions(draftId));
-    this.selectedAgent = restored.agentId;
-    this.picks = restored.picks;
-    this.draftProviderSet = restored.providerSet;
-    this.draftProvider = restored.provider;
+    this.restoreChoices();
     this.failure = form.failure;
     this.starting = form.starting;
     this.items = box.items.slice();
@@ -278,11 +286,7 @@ export struct NewSubSessionPage {
         this.starting = false;
         this.failure = form.failure;
         this.prompt = this.store.draftText(this.draftId);
-        const next = subSessionFromDraftOptions(hostId, this.store.draftOptions(this.draftId));
-        this.selectedAgent = next.agentId;
-        this.picks = next.picks;
-        this.draftProviderSet = next.providerSet;
-        this.draftProvider = next.provider;
+        this.restoreChoices();
       }
     };
     void this.store.refreshHostAgents(hostId);
@@ -399,8 +403,7 @@ export struct NewSubSessionPage {
       const taken = draft.take();
       if (!keepEdits) {
         draft.releaseTiles(taken);
-        this.store.setDraft(draftId, '');
-        this.store.setDraftOptions(draftId, undefined);
+        this.store.clearSentDraft(draftId);
       } else {
         const sentTiles: DraftTile[] = [];
         const unsentTiles: DraftTile[] = [];
