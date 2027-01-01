@@ -20,7 +20,7 @@ struct ListAnswers {
   struct Read {
     let key: Data
     let generation: Int
-    let condition: String?
+    let condition: String
     var etag: String?
   }
 
@@ -41,6 +41,7 @@ struct ListAnswers {
   var active: [Data: Int] = [:]
 
   mutating func welcome(_ welcome: Welcome) {
+    active.removeAll()
     let next = welcome.features.contains("list-etag") ? welcome.listEpoch : nil
     if next != epoch || owner != welcome.account || device != welcome.deviceId { clear() }
     epoch = next
@@ -56,13 +57,13 @@ struct ListAnswers {
   }
 
   mutating func begin(_ method: String, _ params: JSONValue) -> Read? {
-    guard Self.methods.contains(method) else { return nil }
+    guard epoch != nil, Self.methods.contains(method) else { return nil }
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys
     guard let key = try? encoder.encode([JSONValue.string(method), params]), key.count <= Self.limit else { return nil }
     tick &+= 1
     entries[key]?.used = tick
-    return Read(key: key, generation: generation, condition: epoch == nil ? nil : (entries[key]?.tag ?? ""))
+    return Read(key: key, generation: generation, condition: entries[key]?.tag ?? "")
   }
 
   func current(_ read: Read) -> Bool { generation == read.generation }
@@ -75,7 +76,7 @@ struct ListAnswers {
   }
 
   mutating func save(_ read: Read, result: JSONValue, raw: Data? = nil) {
-    guard current(read), read.condition != nil, let tag = read.etag, tag.utf8.count == 64,
+    guard current(read), let tag = read.etag, tag.utf8.count == 64,
       tag.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
       let bytes = raw ?? (try? JSONEncoder().encode(result))
     else { return }

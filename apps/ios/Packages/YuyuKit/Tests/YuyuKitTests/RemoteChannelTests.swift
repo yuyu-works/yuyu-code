@@ -303,6 +303,16 @@ actor TestHost {
     try send(value, on: current)
   }
 
+  func startList(_ result: JSONValue) throws {
+    guard let current, let id = requests.last?["id"] else { return }
+    let data = try JSONEncoder().encode(result)
+    let stream = takeStream()
+    try send(["type": "response.stream", "id": id, "stream": .int(Int(stream)), "size": .int(data.count)])
+    hold()
+    try sendResult(stream, data, on: current)
+    try send(["type": "event", "event": ["type": "test.partial"]])
+  }
+
   func sendList(_ result: JSONValue, id: Int, tag: String) throws {
     guard let current else { return }
     let data = try RawDeflate.deflate(JSONEncoder().encode(result))
@@ -1153,6 +1163,99 @@ private var shortSessionTiming: RemoteChannel.Timing {
   return timing
 }
 
+@Suite struct ListRechecks {
+  private let padding = JSONValue.string(String(repeating: "x", count: 2 * RemoteChannel.bytesPerFrame))
+
+  @Test(arguments: [false, true])
+  func routineRecheckRequiresConfirmation(negotiated: Bool) async throws {
+    let setup = await Setup()
+    await setup.host.speak(4)
+    await setup.host.offer(features: negotiated ? ["list-etag"] : [])
+    let channel = setup.channel()
+    let client = HostClient(channel: channel)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    var routine: JSONObject = [
+      "id": "r1", "name": "Review", "prompt": "Original", "agentId": "codex", "options": [],
+      "trigger": ["kind": "schedule", "schedule": ["kind": "every", "minutes": 30, "from": 0]],
+      "botId": "b1", "scope": ["level": "commands", "web": false],
+      "timeLimitMinutes": 60, "enabled": true, "createdAt": 0, "updatedAt": 0, "checkedThrough": 0,
+      "state": "on", "unseen": ["failed": 0, "ended": 0], "sessions": 0,
+    ]
+    let original = try JSONValue.object(routine).decode(as: Routine.self)
+    let tag = JSONValue.string(String(repeating: "a", count: 64))
+    if negotiated {
+      let prime = Task { try await client.routines() }
+      try await waitFor { await setup.host.requests.count == 1 }
+      try await setup.host.send(["type": "response", "id": 1, "result": ["routines": [.object(routine)]], "etag": tag])
+      _ = try await prime.value
+    }
+    let earlier = Task { try await client.routines() }
+    let beforeRecheck = negotiated ? 2 : 1
+    try await waitFor { await setup.host.requests.count == beforeRecheck }
+    try await setup.host.startList(["routines": [.object(routine)], "padding": padding])
+    try await recorder.until { !$0.events.isEmpty }
+    routine["prompt"] = "Desktop edit"
+    let changed: JSONValue = ["routines": [.object(routine)]]
+    await setup.host.onRequest { method, _, _ in method == "routines.list" ? .success(changed) : nil }
+    let recheck = Task { try await client.routines() }
+    try await waitFor { await setup.host.requests.count == beforeRecheck + 1 }
+    let reads = await setup.host.requests
+    #expect(reads.count == beforeRecheck + 1)
+    if negotiated {
+      #expect(reads.last?["ifNoneMatch"] == tag)
+    } else {
+      #expect(reads.last?["ifNoneMatch"] == nil)
+    }
+    try await setup.host.send(["type": "event", "event": ["type": "routine.changed", "routine": .object(routine)]])
+    try await setup.host.release()
+    let first = try await earlier.value
+    #expect(first.routines.first == original)
+    let result = try await recheck.value
+    let saved = try #require(result.routines.first)
+    #expect(RoutineFieldEdit.compare(original: original.prompt, draft: "Phone edit", saved: saved.prompt) == .confirm)
+    let stillMatches = saved.matchesFullAccessConfirmation(original)
+    #expect(stillMatches == false)
+    await channel.stop()
+  }
+
+  @Test(arguments: ["resume", "quietResume", "foreground", "legacy"])
+  func listRefreshStartsANewRead(after boundary: String) async throws {
+    let setup = await Setup()
+    await setup.host.speak(4)
+    if boundary != "legacy" { await setup.host.offer(features: ["list-etag"]) }
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    if boundary == "quietResume" {
+      await channel.setForeground(false)
+      await channel.setForeground(true)
+    }
+    let earlier = Task { try await channel.request("bots.list", [:]) }
+    try await waitFor { await setup.host.requests.count == 1 }
+    try await setup.host.startList(["name": "old", "padding": padding])
+    try await recorder.until { !$0.events.isEmpty }
+    if boundary == "resume" || boundary == "quietResume" {
+      await setup.host.drop()
+      try await recorder.until { $0.features.count == 2 }
+      #expect(recorder.features.last?.contains("list-etag") == true)
+    } else if boundary == "foreground" {
+      await channel.setForeground(false)
+      await channel.setForeground(true)
+    }
+    await setup.host.onRequest { _, _, _ in .success(["name": "new"]) }
+    let refresh = Task { try await channel.request("bots.list", [:]) }
+    try await waitFor { await setup.host.requests.count == 2 }
+    #expect(await setup.host.requests.count == 2)
+    try await setup.host.release()
+    #expect(try await earlier.value["name"] == "old")
+    let refreshed = try await refresh.value
+    #expect(refreshed["name"] == "new")
+    #expect(recorder.resumes == (boundary == "resume" ? 1 : 0))
+    await channel.stop()
+  }
+}
+
 @Suite struct RemoteChannels {
   @Test func revalidatesListsAcrossReconnectAndSeparatesWrites() async throws {
     let setup = await Setup()
@@ -1161,7 +1264,7 @@ private var shortSessionTiming: RemoteChannel.Timing {
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
     let tag = JSONValue.string(String(repeating: "a", count: 64))
-    let pair = Task { await channel.requests([("routines.list", [:]), ("routines.list", [:])]) }
+    let pair = Task { await channel.requests([("bots.list", [:]), ("bots.list", [:])]) }
     try await waitFor { await !setup.host.requests.isEmpty }
     let first = await setup.host.requests
     #expect(first.count == 1)
@@ -1171,16 +1274,16 @@ private var shortSessionTiming: RemoteChannel.Timing {
     #expect(values == [["old"], ["old"]])
     await setup.host.drop()
     try await recorder.until { $0.states.filter { $0 == .connected }.count >= 2 }
-    let reading = Task { try await channel.request("routines.list", [:]) }
+    let reading = Task { try await channel.request("bots.list", [:]) }
     try await waitFor { await setup.host.requests.count == 2 }
     let read = await setup.host.requests[1]
     #expect(read["ifNoneMatch"] == tag)
-    let write = Task { try await channel.request("routines.update", [:]) }
+    let write = Task { try await channel.request("bots.update", [:]) }
     try await waitFor { await setup.host.requests.count == 3 }
     let update = await setup.host.requests[2]
     try await setup.host.send(["type": "response", "id": update["id"]!, "result": true])
     _ = try await write.value
-    let refresh = Task { try await channel.request("routines.list", [:]) }
+    let refresh = Task { try await channel.request("bots.list", [:]) }
     try await waitFor { await setup.host.requests.count == 4 }
     let fresh = await setup.host.requests[3]
     try await setup.host.send(["type": "response", "id": read["id"]!, "etag": tag, "notModified": true])

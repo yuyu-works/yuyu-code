@@ -926,6 +926,7 @@ public actor RemoteChannel: HostChannel {
       closeP2pConnections()
       return sendPace()
     }
+    lists.active.removeAll()
     cameForwardAt = .now
     if isGivenUp { leftAt = .now }
     awaySince = nil
@@ -4535,7 +4536,10 @@ public actor RemoteChannel: HostChannel {
     }
     var request: JSONObject = ["type": "request", "method": .string(call.method), "params": params]
     if let read = lists.begin(call.method, params), !call.unconditional {
-      if call.mark == nil, call.shareGate == nil, call.notificationAnswer == nil, !call.batchAnswer {
+      // Routine edits and Full access confirmations must recheck the host even during a refresh.
+      if call.method != "routines.list", call.mark == nil, call.shareGate == nil,
+        call.notificationAnswer == nil, !call.batchAnswer
+      {
         if call.list == nil, let other = lists.active[read.key], let first = calls[other], !first.cancelled {
           calls[id]?.leader = other
           calls[other]?.followers.insert(id)
@@ -4544,7 +4548,7 @@ public actor RemoteChannel: HostChannel {
         lists.active[read.key] = id
       }
       calls[id]?.list = read
-      if let tag = read.condition { request["ifNoneMatch"] = .string(tag) }
+      request["ifNoneMatch"] = .string(read.condition)
     } else {
       lists.separateWrites(call.method)
     }
