@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
@@ -353,6 +355,104 @@ internal fun fitCompactWindowsKey(
     return FittedKeyText(singleLine, scale, !fits(listOf(singleLine), scale))
 }
 
+internal data class FittedMacKey(
+    val stacked: Boolean,
+    val iconSize: Dp,
+    val textScale: Float,
+)
+
+internal fun fitCompactMacKey(
+    modCount: Int,
+    mainText: String,
+    style: TextStyle,
+    iconSize: Dp,
+    gap: Dp,
+    maxWidth: Dp,
+    density: Density,
+    measurer: TextMeasurer,
+    minIconSize: Dp = 11.dp,
+    minTextScale: Float = 0.75f,
+): FittedMacKey {
+    val roomPx = with(density) { maxWidth.roundToPx().toFloat() }
+    if (roomPx <= 0f) return FittedMacKey(stacked = false, iconSize = iconSize, textScale = 1f)
+    val gapPx = with(density) { gap.roundToPx().toFloat() }
+    val floorIcon = minOf(iconSize, minIconSize)
+
+    fun iconPx(size: Dp): Float = with(density) { size.roundToPx().toFloat() }
+    fun mainWidth(scale: Float): Float = measurer.measure(
+        mainText,
+        style = style.scaledText(scale),
+        softWrap = false,
+        maxLines = 1,
+    ).size.width.toFloat()
+
+    fun bestTextScale(availPx: Float): Float {
+        if (mainWidth(1f) <= availPx) return 1f
+        if (mainWidth(minTextScale) > availPx) return minTextScale
+        var lo = minTextScale
+        var hi = 1f
+        repeat(6) {
+            val mid = (lo + hi) / 2f
+            if (mainWidth(mid) <= availPx) lo = mid else hi = mid
+        }
+        return lo
+    }
+
+    // 1. Single line with full icons and full or scaled key label.
+    val fullModsPx = modCount * (iconPx(iconSize) + gapPx)
+    val textRoom = (roomPx - fullModsPx).coerceAtLeast(0f)
+    if (mainWidth(1f) <= textRoom) {
+        return FittedMacKey(stacked = false, iconSize = iconSize, textScale = 1f)
+    }
+    if (mainWidth(minTextScale) <= textRoom) {
+        return FittedMacKey(stacked = false, iconSize = iconSize, textScale = bestTextScale(textRoom))
+    }
+
+    // 2. Single line scaling icons (>= 11dp) and key label (>= 0.75x) together.
+    if (modCount > 0) {
+        fun singleLineWidth(scale: Float): Float {
+            val scaledIcon = maxOf(floorIcon, iconSize * scale)
+            return modCount * (iconPx(scaledIcon) + gapPx) + mainWidth(scale)
+        }
+        if (singleLineWidth(minTextScale) <= roomPx) {
+            var lo = minTextScale
+            var hi = 1f
+            repeat(6) {
+                val mid = (lo + hi) / 2f
+                if (singleLineWidth(mid) <= roomPx) lo = mid else hi = mid
+            }
+            return FittedMacKey(
+                stacked = false,
+                iconSize = maxOf(floorIcon, iconSize * lo),
+                textScale = lo,
+            )
+        }
+
+        // 3. Doesn't fit on one line: stack modifier icons on top and key label below.
+        fun iconRowWidth(size: Dp): Float = modCount * iconPx(size) + (modCount - 1) * gapPx
+        val stackedIcon = when {
+            iconRowWidth(iconSize) <= roomPx -> iconSize
+            iconRowWidth(floorIcon) > roomPx -> floorIcon
+            else -> {
+                var lo = floorIcon.value
+                var hi = iconSize.value
+                repeat(6) {
+                    val mid = (lo + hi) / 2f
+                    if (iconRowWidth(mid.dp) <= roomPx) lo = mid else hi = mid
+                }
+                lo.dp
+            }
+        }
+        return FittedMacKey(
+            stacked = true,
+            iconSize = stackedIcon,
+            textScale = bestTextScale(roomPx),
+        )
+    }
+
+    return FittedMacKey(stacked = false, iconSize = iconSize, textScale = bestTextScale(roomPx))
+}
+
 /** Draws Mac modifier icons plus key label, or Windows text combo, matching the approved mocks. */
 @Composable
 internal fun ShortcutKeyFace(
@@ -383,7 +483,7 @@ internal fun ShortcutKeyFace(
         val space = YuyuStrings.t("Space")
         val centeredStyle = baseStyle.copy(textAlign = TextAlign.Center)
         val fitted = remember(key, centeredStyle, maxWidth, space, density, measurer) {
-            fitCompactWindowsKey(key, centeredStyle, with(density) { maxWidth.toPx() }, measurer)
+            fitCompactWindowsKey(key, centeredStyle, with(density) { maxWidth.roundToPx().toFloat() }, measurer)
         }
         Text(
             text = fitted.text,
@@ -392,7 +492,7 @@ internal fun ShortcutKeyFace(
             textAlign = TextAlign.Center,
             softWrap = fitted.softWrap,
             maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
+            overflow = if (fitted.softWrap) TextOverflow.Ellipsis else TextOverflow.Clip,
             modifier = modifier,
         )
         return
@@ -419,63 +519,60 @@ internal fun ShortcutKeyFace(
     }
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val (iconScale, textScale) = remember(key, mainText, baseStyle, iconSize, gap, maxWidth, density, measurer) {
-        val roomPx = with(density) { maxWidth.roundToPx().toFloat() }
-        val gapPx = with(density) { gap.roundToPx().toFloat() }
-        val modCount = key.modifiers.size
-        fun iconPx(scale: Float): Float = with(density) { (iconSize * scale).roundToPx().toFloat() }
-        fun mainWidth(scale: Float): Float = measurer.measure(
-            mainText,
-            style = baseStyle.scaledText(scale),
-            softWrap = false,
-            maxLines = 1,
-        ).size.width.toFloat()
-
-        val textRoom = (roomPx - modCount * (iconPx(1f) + gapPx)).coerceAtLeast(0f)
-        when {
-            roomPx <= 0f || mainWidth(1f) <= textRoom -> 1f to 1f
-            mainWidth(0.75f) <= textRoom -> {
-                var lo = 0.75f
-                var hi = 1f
-                repeat(6) {
-                    val mid = (lo + hi) / 2f
-                    if (mainWidth(mid) <= textRoom) lo = mid else hi = mid
-                }
-                1f to lo
-            }
-            else -> {
-                fun totalAt(scale: Float): Float =
-                    modCount * (iconPx(scale) + gapPx) + mainWidth(scale)
-                if (totalAt(0.75f) > roomPx) {
-                    0.75f to 0.75f
-                } else {
-                    var lo = 0.75f
-                    var hi = 1f
-                    repeat(6) {
-                        val mid = (lo + hi) / 2f
-                        if (totalAt(mid) <= roomPx) lo = mid else hi = mid
-                    }
-                    lo to lo
-                }
-            }
-        }
-    }
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(gap),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        for (mod in key.modifiers) {
-            YuyuIconView(icon = mod.keyIcon(), size = iconSize * iconScale, tint = color)
-        }
-        Text(
-            text = mainText,
-            style = baseStyle.scaledText(textScale),
-            color = color,
-            softWrap = false,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+    val fitted = remember(key, mainText, baseStyle, iconSize, gap, maxWidth, density, measurer) {
+        fitCompactMacKey(
+            modCount = key.modifiers.size,
+            mainText = mainText,
+            style = baseStyle,
+            iconSize = iconSize,
+            gap = gap,
+            maxWidth = maxWidth,
+            density = density,
+            measurer = measurer,
         )
+    }
+    if (fitted.stacked) {
+        Column(
+            modifier = modifier,
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(gap),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (mod in key.modifiers) {
+                    YuyuIconView(icon = mod.keyIcon(), size = fitted.iconSize, tint = color)
+                }
+            }
+            Text(
+                text = mainText,
+                style = baseStyle.scaledText(fitted.textScale),
+                color = color,
+                textAlign = TextAlign.Center,
+                softWrap = false,
+                maxLines = 1,
+                overflow = TextOverflow.Clip,
+            )
+        }
+    } else {
+        Row(
+            modifier = modifier,
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (mod in key.modifiers) {
+                YuyuIconView(icon = mod.keyIcon(), size = fitted.iconSize, tint = color)
+            }
+            Text(
+                text = mainText,
+                style = baseStyle.scaledText(fitted.textScale),
+                color = color,
+                softWrap = false,
+                maxLines = 1,
+                overflow = TextOverflow.Clip,
+            )
+        }
     }
 }
 

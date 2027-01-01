@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -71,6 +72,10 @@ private val SheetCardBackground = Color(0xFF1C1C1C)
 internal val ShortcutSheetProperties = ModalBottomSheetProperties(shouldDismissOnBackPress = false)
 
 @OptIn(ExperimentalMaterial3Api::class)
+internal fun allowShortcutSheetStateChange(target: SheetValue, editingDraft: Boolean): Boolean =
+    !(target == SheetValue.Hidden && editingDraft)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RemoteDesktopShortcutSheet(
     mac: Boolean,
@@ -79,9 +84,16 @@ internal fun RemoteDesktopShortcutSheet(
 ) {
     var draft by remember(shortcuts) { mutableStateOf<ShortcutDraft?>(null) }
     var draftError by remember(shortcuts) { mutableStateOf<String?>(null) }
+    val editingDraft = rememberUpdatedState(draft != null)
+    val confirmSheetChange = remember<(SheetValue) -> Boolean> {
+        { target -> allowShortcutSheetStateChange(target, editingDraft.value) }
+    }
     ModalBottomSheet(
         onDismissRequest = onClose,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = confirmSheetChange,
+        ),
         modifier = Modifier.fillMaxHeight(if (draft != null) 1f else 0.92f),
         shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
         containerColor = SheetCardBackground,

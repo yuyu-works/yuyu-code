@@ -13,17 +13,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SheetValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -717,7 +720,10 @@ class RemoteDesktopShortcutMakerTest {
             assertEquals(12.5f * 0.85f, ellipsized.layoutInput.style.fontSize.value, 0.2f)
         }
 
+        val macFourModSpace = RemoteShortcutKey("Space", listOf(CTRL, ALT, SHIFT, META))
         var macFourWidth = 0
+        var macStackedWidth = 0
+        lateinit var macStackedFit: FittedMacKey
         val stripItems = RemoteShortcut.groups(
             listOf(
                 RemoteShortcutEntry.Preset("screenshot", hand = true),
@@ -732,21 +738,47 @@ class RemoteDesktopShortcutMakerTest {
                 fontWeight = FontWeight.Medium,
                 textAlign = TextAlign.Center,
             )
+            val density = LocalDensity.current
+            val measurer = rememberTextMeasurer()
+            macStackedFit = fitCompactMacKey(
+                modCount = macFourModSpace.modifiers.size,
+                mainText = shortcutMainKeyText(macFourModSpace.code, mac = true),
+                style = style,
+                iconSize = 15.dp,
+                gap = 1.5.dp,
+                maxWidth = 58.dp,
+                density = density,
+                measurer = measurer,
+            )
             Box(Modifier.fillMaxSize()) {
-                Box(Modifier.width(200.dp)) {
-                    ShortcutKeyFace(
-                        key = macFourMod,
-                        mac = true,
-                        style = style,
-                        color = HudInk,
-                        iconSize = 15.dp,
-                        gap = 1.5.dp,
-                        maxWidth = 58.dp,
-                        modifier = Modifier.onSizeChanged { macFourWidth = it.width },
-                    )
+                Column {
+                    Box(Modifier.width(200.dp)) {
+                        ShortcutKeyFace(
+                            key = macFourMod,
+                            mac = true,
+                            style = style,
+                            color = HudInk,
+                            iconSize = 15.dp,
+                            gap = 1.5.dp,
+                            maxWidth = 58.dp,
+                            modifier = Modifier.onSizeChanged { macFourWidth = it.width },
+                        )
+                    }
+                    Box(Modifier.width(200.dp)) {
+                        ShortcutKeyFace(
+                            key = macFourModSpace,
+                            mac = true,
+                            style = style,
+                            color = HudInk,
+                            iconSize = 15.dp,
+                            gap = 1.5.dp,
+                            maxWidth = 58.dp,
+                            modifier = Modifier.onSizeChanged { macStackedWidth = it.width },
+                        )
+                    }
                 }
                 RemoteDesktopShortcutStrip(
-                    bounds = Rect(0f, 80f, RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH, 480f),
+                    bounds = Rect(0f, 120f, RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH, 520f),
                     sideways = true,
                     items = stripItems,
                     mac = false,
@@ -754,7 +786,28 @@ class RemoteDesktopShortcutMakerTest {
                 )
             }
         }) {
-            assertTrue("Mac 4-mod row width=$macFourWidth", macFourWidth in 1..58)
+            val layouts = textNodes().values.toList()
+            assertTrue("Mac 4-mod width=$macFourWidth", macFourWidth in 1..58)
+            val macK = layouts.single { it.layoutInput.text.text == "K" }
+            assertEquals(1, macK.lineCount)
+            assertFalse("Mac K ellipsized", macK.isLineEllipsized(0))
+            assertTrue(
+                "Mac K fontSize=${macK.layoutInput.style.fontSize.value}",
+                macK.layoutInput.style.fontSize.value >= 12.5f * 0.75f - 0.1f,
+            )
+
+            assertTrue("4-mod Space should stack into 2 rows", macStackedFit.stacked)
+            assertTrue("Stacked icon size=${macStackedFit.iconSize}", macStackedFit.iconSize >= 11.dp)
+            assertTrue("Stacked text scale=${macStackedFit.textScale}", macStackedFit.textScale >= 0.75f)
+            assertTrue("Mac stacked width=$macStackedWidth", macStackedWidth in 1..58)
+            val macSpace = layouts.single { it.layoutInput.text.text == YuyuStrings.t("Space") }
+            assertEquals(1, macSpace.lineCount)
+            assertFalse("Mac Space ellipsized", macSpace.isLineEllipsized(0))
+            assertTrue(
+                "Mac Space fontSize=${macSpace.layoutInput.style.fontSize.value}",
+                macSpace.layoutInput.style.fontSize.value >= 12.5f * 0.75f - 0.1f,
+            )
+
             for (item in stripItems) {
                 val desc = YuyuStrings.tf("Shortcut, %@", item.label(mac = false))
                 val node = allNodes().single {
@@ -827,6 +880,9 @@ class RemoteDesktopShortcutMakerTest {
             settle()
             assertEquals(RemoteShortcutKey("Space", listOf(CTRL)), draft.value.currentKey(mac = true))
 
+            // Recording Space switched to the Other tab; switch back to Letters and numbers before focusing Name.
+            click(YuyuStrings.t("Letters and numbers"))
+
             // Tapping a keycap also moves focus from the Name box back to capture.
             focusName()
             assertTrue(nameFocused())
@@ -837,5 +893,17 @@ class RemoteDesktopShortcutMakerTest {
             settle()
             assertEquals(RemoteShortcutKey("KeyC", listOf(CTRL)), draft.value.currentKey(mac = true))
         }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Test
+    fun shortcutSheetBlocksDismissWhileEditingDraftAndAllowsAllOtherTransitions() {
+        assertFalse(allowShortcutSheetStateChange(SheetValue.Hidden, editingDraft = true))
+        assertTrue(allowShortcutSheetStateChange(SheetValue.Expanded, editingDraft = true))
+        assertTrue(allowShortcutSheetStateChange(SheetValue.PartiallyExpanded, editingDraft = true))
+
+        assertTrue(allowShortcutSheetStateChange(SheetValue.Hidden, editingDraft = false))
+        assertTrue(allowShortcutSheetStateChange(SheetValue.Expanded, editingDraft = false))
+        assertTrue(allowShortcutSheetStateChange(SheetValue.PartiallyExpanded, editingDraft = false))
     }
 }
