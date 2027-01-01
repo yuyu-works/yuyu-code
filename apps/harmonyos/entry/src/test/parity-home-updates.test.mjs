@@ -50,7 +50,7 @@ const { GlassGroup } = load('components/GlassParts.ets', {
  *   if a field changes without updating rowKey or doing a live lookup
  * - counts group mounts, row rebuilds, onDataReloaded and onDataChange events
  */
-function createHomeHarness() {
+function createHomeHarness({ freshRows = false } = {}) {
   const stats = {
     reloaded: 0,
     itemChanges: [],
@@ -95,13 +95,13 @@ function createHomeHarness() {
   function LazyForEach(rows, draw, keyGen) {
     const state = ensureCache(rows);
     const total = rows.totalCount();
-    if (state.dirtyAll) {
+    if (freshRows || state.dirtyAll) {
       const nextByKey = new Map();
       const nextOrder = [];
       for (let i = 0; i < total; i++) {
         const liveRow = rows.getData(i);
         const k = keyGen ? keyGen(liveRow, i) : String(i);
-        if (state.byKey.has(k)) {
+        if (!freshRows && state.byKey.has(k)) {
           stats.rowReuses++;
           const cached = state.byKey.get(k);
           nextByKey.set(k, cached);
@@ -148,7 +148,16 @@ function createHomeHarness() {
 
   const scope = {
     ...baseParts, ...cards, ...model, ...words, ...botV2, personalAgentCopy,
-    PopEntry: { row: (name, icon, action) => ({ name, icon, action, dangerous() {} }) },
+    YuyuHomeCard: (props) => cards.YuyuHomeCard({
+      onTap: () => {}, onTag: () => {}, onToggle: () => {}, onLongPress: () => {}, childrenContent: undefined,
+      ...props,
+    }),
+    PopEntry: {
+      row: (name, icon, action) => {
+        const entry = { name, icon, action, isDangerous: false, dangerous() { entry.isDangerous = true; return entry; } };
+        return entry;
+      },
+    },
     ListScroller: class {
       closeAllSwipeActions() {}
       scrollToItemInGroup() {}
@@ -1015,7 +1024,7 @@ function randomHomeStep(rng, step) {
 
     if (rng() < 0.55) {
       const botId = 'b0';
-      const chatCount = Math.floor(rng() * 3) + 1;
+      const chatCount = rng() < 0.35 ? 6 + Math.floor(rng() * 4) : Math.floor(rng() * 3) + 1;
       const chats = [];
       for (let c = 0; c < chatCount; c++) {
         chats.push({
@@ -1098,8 +1107,39 @@ function randomHomeStep(rng, step) {
   };
 }
 
+function renderSwipeSide(side, events) {
+  if (!side) return null;
+  const host = open({ struct: Object.assign(class { build() { side.builder(); } }, { watches: [] }) }, {});
+  const text = textOn(host);
+  const spoken = all(host, 'Column').map(s => s.accessibilityText?.[0]).filter(Boolean);
+  const btnEvents = [];
+  for (const c of controls(host)) {
+    events.length = 0;
+    c.press();
+    btnEvents.push([c.label, events.slice()]);
+  }
+  let fullSwipe = null;
+  if (typeof side.onAction === 'function') {
+    events.length = 0;
+    side.onAction();
+    fullSwipe = events.slice();
+  }
+  return { text, spoken, actionAreaDistance: side.actionAreaDistance ?? null, btnEvents, fullSwipe };
+}
+
+function captureSpoken(page) {
+  const out = [];
+  for (const kind of ['Row', 'Column', 'Stack', 'Text', 'Button', 'ListItem']) {
+    for (const s of all(page, kind)) {
+      if (s.accessibilityText?.[0]) out.push(s.accessibilityText[0]);
+    }
+  }
+  return out;
+}
+
 function captureStateAndActions(page, events) {
   const rendered = textOn(page);
+  const spoken = captureSpoken(page);
   const sectionSnapshot = page.lanes.map(lane => ({
     sectionKey: lane.section.key,
     heading: lane.heading,
@@ -1111,12 +1151,35 @@ function captureStateAndActions(page, events) {
     }),
   }));
 
-  // Click every interactive control (excluding ones that mutate modes/expand so both stay in sync,
-  // or trigger them on a read-only pass of open callbacks first, then check navigation controls).
+  const items = all(page, 'ListItem').filter(s => s.id?.[0]?.startsWith('row-'));
+  const transitions = items.map(s => ({
+    id: s.id[0],
+    transition: s.transition?.[0] ?? null,
+    foldOffset: s.transition?.[0]?.disappear ?? s.transition?.[0] ?? null,
+  }));
+  const swipes = items.map(s => ({
+    id: s.id[0],
+    start: renderSwipeSide(s.swipeAction?.[0]?.start, events),
+    end: renderSwipeSide(s.swipeAction?.[0]?.end, events),
+  }));
+
+  // Click every interactive control and open every long-press menu
   const ctrls = controls(page);
+  const menus = [];
   events.length = 0;
   for (const c of ctrls) {
-    // Only press navigation / retry / display / open controls, skip mode/expand toggles here
+    if (c.hold) {
+      page.commands = [];
+      page.menuOpen = false;
+      c.hold();
+      menus.push({
+        label: c.label,
+        open: page.menuOpen,
+        items: page.commands.map(cmd => ({ name: cmd.name, dangerous: Boolean(cmd.isDangerous) })),
+      });
+      page.menuOpen = false;
+      page.commands = [];
+    }
     const beforeModes = new Map(page.modes);
     const beforeExpanded = new Set(page.expanded);
     const beforeMenu = page.menuOpen;
@@ -1132,13 +1195,16 @@ function captureStateAndActions(page, events) {
     page.menuOpen = beforeMenu;
   }
   const clicked = events.slice();
-  return { rendered, sectionSnapshot, clicked };
+  return { rendered, spoken, sectionSnapshot, transitions, swipes, menus, clicked };
 }
 
-test('500 randomized multi-step scenarios match the pre-change reference in headers, rows, and click targets', () => {
-  const oldHarness = createHomeHarness();
+test('500 randomized multi-step scenarios match the pre-change reference in headers, rows, transitions, swipes, menus, a11y, and click targets', () => {
+  // oldHarness uses freshRows: true so every step represents the pre-change full-group redraw truth.
+  const oldHarness = createHomeHarness({ freshRows: true });
+  const freshNewHarness = createHomeHarness({ freshRows: true });
   const newHarness = createHomeHarness();
   const oldEvents = [];
+  const freshNewEvents = [];
   const newEvents = [];
   const makeCallbacks = bucket => ({
     onOpenSession: (...a) => bucket.push(['session', ...a]),
@@ -1157,6 +1223,7 @@ test('500 randomized multi-step scenarios match the pre-change reference in head
     onDisplayOptions: () => bucket.push(['display']),
     onAction: (t, a) => bucket.push(['action', t, a]),
     onArchive: (t, a) => bucket.push(['archive', t, a]),
+    onConfirmDelete: (t) => bucket.push(['confirmDelete', t]),
   });
 
   const rng = mulberry32(20270102);
@@ -1165,44 +1232,74 @@ test('500 randomized multi-step scenarios match the pre-change reference in head
     palette: {},
     language: first.language,
     nowMs: first.nowMs,
-    reduceMotion: true,
+    reduceMotion: false,
     getUIContext: defaultUIContext,
   };
   const firstFrozen = deepFreeze(first.input);
   const newBox = new model.HomeInputBox(firstFrozen);
+  const freshNewBox = new model.HomeInputBox(firstFrozen);
   const oldPage = createOldReferencePage(oldHarness.scope, { ...baseProps, input: first.input, ...makeCallbacks(oldEvents) });
+  const freshNewPage = open(freshNewHarness.YuyuHomePage, { ...baseProps, inputBox: freshNewBox, inputVersion: 1, ...makeCallbacks(freshNewEvents) });
   const newPage = open(newHarness.YuyuHomePage, { ...baseProps, inputBox: newBox, inputVersion: 1, ...makeCallbacks(newEvents) });
 
   for (let step = 0; step < 500; step++) {
     const s = step === 0 ? first : randomHomeStep(rng, step);
     const frozen = step === 0 ? firstFrozen : deepFreeze(s.input);
-    // Simulate pre-change @Prop deep copy on the old reference page, and zero-copy box handoff on the new page.
+    // Occasionally simulate measured row height changes (e.g. large text onSizeChange) identically on all pages
+    if (step > 0 && step % 7 === 0) {
+      const measured = 66 + (step % 4) * 14;
+      for (const p of [oldPage, freshNewPage, newPage]) {
+        for (const col of all(p, 'Column')) {
+          if (col.onSizeChange?.[0]) col.onSizeChange[0]({}, { height: measured });
+        }
+      }
+    }
+    // Simulate pre-change @Prop deep copy on the old reference page, and zero-copy box handoff on the new pages.
     oldPage.input = deepClone(s.input);
     oldPage.language = s.language;
     oldPage.nowMs = s.nowMs;
     oldPage.update();
+    freshNewBox.current = frozen;
+    freshNewPage.inputVersion++;
+    freshNewPage.language = s.language;
+    freshNewPage.nowMs = s.nowMs;
     newBox.current = frozen;
     newPage.inputVersion++;
     newPage.language = s.language;
     newPage.nowMs = s.nowMs;
 
-    // Also occasionally toggle a mode identically on both pages (expand/collapse/shorten)
+    // Also occasionally toggle a mode identically on all pages (expand/collapse/shorten)
     if (s.toggleIndex >= 0 && newPage.lanes.length > 0) {
       const targetLane = newPage.lanes[s.toggleIndex % newPage.lanes.length];
       if (targetLane) {
         const modeKey = targetLane.section.key;
         const nextMode = oldPage.saved(modeKey) === 'closed' ? 'full' : 'closed';
         oldPage.modes.set(modeKey, nextMode);
+        freshNewPage.modes.set(modeKey, nextMode);
         newPage.modes.set(modeKey, nextMode);
       }
     }
 
     const oldOut = captureStateAndActions(oldPage, oldEvents);
+    const freshNewOut = captureStateAndActions(freshNewPage, freshNewEvents);
     const newOut = captureStateAndActions(newPage, newEvents);
 
     assert.equal(newOut.rendered, oldOut.rendered, `rendered text mismatch at step ${step}`);
+    assert.deepEqual(newOut.spoken, oldOut.spoken, `accessibility text mismatch at step ${step}`);
     assert.deepEqual(newOut.sectionSnapshot, oldOut.sectionSnapshot, `section/row snapshot mismatch at step ${step}`);
     assert.deepEqual(newOut.clicked, oldOut.clicked, `click destination mismatch at step ${step}`);
+    assert.deepEqual(newOut.swipes, oldOut.swipes, `swipe buttons mismatch at step ${step}`);
+    assert.deepEqual(newOut.menus, oldOut.menus, `long-press menu mismatch at step ${step}`);
+    assert.deepEqual(
+      newOut.transitions.map(({ id, foldOffset }) => ({ id, foldOffset })),
+      oldOut.transitions.map(({ id, foldOffset }) => ({ id, foldOffset })),
+      `fold transition offset mismatch vs pre-change full redraw at step ${step}`,
+    );
+    assert.deepEqual(
+      newOut.transitions,
+      freshNewOut.transitions,
+      `full transition (appear + fold) mismatch vs uncached redraw at step ${step}`,
+    );
   }
 });
 
@@ -1419,4 +1516,160 @@ test('drag reorder that succeeds reloads the group once for the new order, and u
   setPageInput(page, makeOrdered(true));
   assert.equal(harness.stats.reloaded, 0);
   assert.deepEqual(harness.stats.itemChanges, []);
+});
+
+
+test('tail fold transition follows live lead when a large Bot grows from 2 to 5 visible chats and collapses', () => {
+  const harness = createHomeHarness();
+  const makeLargeBotInput = (extraRunning) => {
+    const chats = [];
+    const botSessions = [];
+    for (let i = 0; i < 9; i++) {
+      const cid = i === 0 ? 'main' : `c${i}`;
+      const sid = `bc-${i}`;
+      chats.push({
+        id: cid, title: i === 0 ? 'Main' : `Chat ${i}`, kind: i === 0 ? 'main' : 'user',
+        sessionId: sid, archived: false, updatedAt: NOW - i * 10_000,
+      });
+      const isRunning = i === 1 || (extraRunning && i >= 6);
+      botSessions.push(makeSession('a', sid, {
+        origin: 'bot_main',
+        phase: isRunning ? 'running' : 'idle',
+        updatedAt: NOW - i * 10_000,
+      }));
+    }
+    return makeInput({
+      bots: [makeBot('a', 'helper', { chats })],
+      botSessions,
+      projectsByHost: { a: [] },
+    });
+  };
+
+  const page = openHome(harness, makeLargeBotInput(false), { reduceMotion: false, onReadMode: () => 'full' });
+  textOn(page);
+  const lane = page.lanes.find(l => l.section.key === 'host:a');
+  const tailKey = 'tail:bot:a/helper';
+  const initialTail = lane.rows.byKey(tailKey);
+  assert.ok(initialTail && initialTail.stack);
+  assert.equal(initialTail.lead, 2 * (66 + 8));
+
+  // Grow visible chats from 2 to 5 without changing the tail card text/marks/count
+  harness.resetStats();
+  setPageInput(page, makeLargeBotInput(true));
+  const updatedTail = lane.rows.byKey(tailKey);
+  assert.ok(updatedTail);
+  assert.equal(updatedTail.lead, 5 * (66 + 8));
+  assert.equal(page.rowKey(initialTail), page.rowKey(updatedTail), 'lead must not be included in rowKey');
+
+  const tailItem = all(page, 'ListItem').find(s => s.id?.[0] === 'row-' + tailKey);
+  assert.ok(tailItem);
+  assert.deepEqual(tailItem.transition[0].disappear, { y: -updatedTail.lead });
+
+  // Collapse the Bot block: even after the tail row leaves lanes, tailEffect(oldRow) still uses the live 370 lead
+  page.setMode('bot:a/helper', 'closed');
+  textOn(page);
+  assert.equal(lane.rows.byKey(tailKey), undefined);
+  assert.deepEqual(page.tailEffect(initialTail).disappear, { y: -updatedTail.lead });
+});
+
+test('tail fold transition follows live lead when Bot dispatched work stays at tail while chats grow 3 to 5', () => {
+  const harness = createHomeHarness();
+  const makeSentTailInput = (chatCount) => {
+    const chats = [];
+    const botSessions = [];
+    for (let i = 0; i < chatCount; i++) {
+      const cid = i === 0 ? 'main' : `c${i}`;
+      const sid = `bc-${i}`;
+      chats.push({
+        id: cid, title: i === 0 ? 'Main' : `Chat ${i}`, kind: i === 0 ? 'main' : 'user',
+        sessionId: sid, archived: false, updatedAt: NOW - i * 10_000,
+      });
+      botSessions.push(makeSession('a', sid, {
+        origin: 'bot_main', phase: 'running', updatedAt: NOW - i * 10_000,
+      }));
+    }
+    for (let w = 0; w < 2; w++) {
+      botSessions.push(makeSession('a', `work-${w}`, {
+        origin: 'bot_work',
+        projectPath: '/outside',
+        projectName: 'Outside',
+        phase: 'idle',
+        bot: { botId: 'helper', role: 'work', visibility: 'bot_private' },
+        updatedAt: NOW - 200_000 - w * 10_000,
+      }));
+    }
+    return makeInput({
+      bots: [makeBot('a', 'helper', { chats })],
+      botSessions,
+      projectsByHost: { a: [] },
+    });
+  };
+
+  const page = openHome(harness, makeSentTailInput(3), { reduceMotion: false, onReadMode: () => 'full' });
+  textOn(page);
+  const lane = page.lanes.find(l => l.section.key === 'host:a');
+  const tailKey = 'tail:bot:a/helper';
+  const initialTail = lane.rows.byKey(tailKey);
+  assert.ok(initialTail && initialTail.stack?.kind === 'sent');
+  assert.equal(initialTail.lead, 3 * (66 + 8));
+
+  setPageInput(page, makeSentTailInput(5));
+  const updatedTail = lane.rows.byKey(tailKey);
+  assert.ok(updatedTail && updatedTail.stack?.kind === 'sent');
+  assert.equal(updatedTail.lead, 5 * (66 + 8));
+  assert.equal(page.rowKey(initialTail), page.rowKey(updatedTail), 'lead must not be included in rowKey');
+
+  const tailItem = all(page, 'ListItem').find(s => s.id?.[0] === 'row-' + tailKey);
+  assert.ok(tailItem);
+  assert.deepEqual(tailItem.transition[0].disappear, { y: -updatedTail.lead });
+
+  page.setMode('bot:a/helper', 'closed');
+  textOn(page);
+  assert.equal(lane.rows.byKey(tailKey), undefined);
+  assert.deepEqual(page.tailEffect(initialTail).disappear, { y: -updatedTail.lead });
+});
+
+test('tail fold transition follows measured large-text row heights after a status change and collapse', () => {
+  const harness = createHomeHarness();
+  const makeLargeProjectInput = (waitingFirst) => makeInput({
+    projectsByHost: { a: [makeProject('Code', '/code')] },
+    sessions: Array.from({ length: 8 }, (_, i) => makeSession('a', `s${i}`, {
+      title: `Session ${i}`,
+      phase: i === 0 ? (waitingFirst ? 'needs_you' : 'running') : 'idle',
+      pendingRequestCount: i === 0 && waitingFirst ? 1 : 0,
+      updatedAt: NOW - i * 10_000,
+    })),
+  });
+
+  const page = openHome(harness, makeLargeProjectInput(false), {
+    reduceMotion: false, textSizeIndex: 4, onReadMode: () => 'full',
+  });
+  textOn(page);
+  const lane = page.lanes.find(l => l.section.key === 'host:a');
+  const tailKey = 'tail:project:a//code';
+  const initialTail = lane.rows.byKey(tailKey);
+  assert.ok(initialTail && initialTail.stack);
+  assert.equal(initialTail.lead, 5 * (66 + 8));
+
+  // Large text reports actual row height = 106vp via onSizeChange for every visible session row
+  for (const col of all(page, 'Column')) {
+    if (col.onSizeChange?.[0]) col.onSizeChange[0]({}, { height: 106 });
+  }
+
+  // Trigger a status change on s0 (running -> needs_you) so update() recomputes lead = 5 * (106 + 8) = 570
+  setPageInput(page, makeLargeProjectInput(true));
+  const updatedTail = lane.rows.byKey(tailKey);
+  assert.ok(updatedTail);
+  assert.equal(updatedTail.lead, 5 * (106 + 8));
+  assert.equal(page.rowKey(initialTail), page.rowKey(updatedTail), 'lead must not be included in rowKey');
+
+  const tailItem = all(page, 'ListItem').find(s => s.id?.[0] === 'row-' + tailKey);
+  assert.ok(tailItem);
+  assert.deepEqual(tailItem.transition[0].disappear, { y: -updatedTail.lead });
+
+  // Collapse the project block and confirm the fold offset stays at the measured 570vp
+  page.setMode('project:a//code', 'closed');
+  textOn(page);
+  assert.equal(lane.rows.byKey(tailKey), undefined);
+  assert.deepEqual(page.tailEffect(initialTail).disappear, { y: -updatedTail.lead });
 });

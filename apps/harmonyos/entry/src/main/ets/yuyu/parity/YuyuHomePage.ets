@@ -25,7 +25,7 @@ import type { WorkflowLine } from '../YuyuWorkflowWords';
 import { homeCardLine, workflowCard, YuyuHomeCard, YuyuHomeHeading, YuyuHomeShorten, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
 import type { HomeCardData, HomeFace, HomeHeadingData } from './YuyuHomeCards';
 import { blockActions, homeAway, homeTarget, HomeInputBox, hostActions, lineActions, homeCan, homeNested, homeOnline, homeRun, homeSelection, homeStack, homeView, retainHomeOrder, toggleHomeMode } from './YuyuHomeModel';
-import type { HomeAction, HomeTarget, HomeBlock, HomeInput, HomeLine, HomeMode, HomeNested, HomeSection, HomeSelection, HomeStack, HomeTab, HomeView } from './YuyuHomeModel';
+import type { HomeAction, HomeTarget, HomeBlock, HomeInput, HomeLine, HomeMode, HomeNested, HomeReading, HomeSection, HomeSelection, HomeStack, HomeTab, HomeView } from './YuyuHomeModel';
 import { homeAll, homeChildren, homeOther, homeRound, homeRunning, homeSent, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
 
 interface HomeRow {
@@ -187,6 +187,7 @@ export struct YuyuHomePage {
   private modes: Map<string, HomeMode> = new Map();
   private lastOrder: Map<string, string[]> = new Map();
   private rowsBySection: Map<string, HomeRows> = new Map();
+  private tailLeads: Map<string, number> = new Map();
 
   resetModes(): void {
     this.modes.clear();
@@ -239,8 +240,10 @@ export struct YuyuHomePage {
     if (this.reduced() || !row.stack) return TransitionEffect.IDENTITY;
     // A newly exposed stack starts just below its own header. A stack that stays
     // visible travels with the next section from its old position.
-    return TransitionEffect.asymmetric(TransitionEffect.translate({ y: row.arrive ?? 0 }),
-      TransitionEffect.translate({ y: -(row.lead ?? 0) }));
+    const live = this.currentRow(row);
+    const lead = this.tailLeads.get(row.key) ?? live.lead ?? 0;
+    return TransitionEffect.asymmetric(TransitionEffect.translate({ y: live.arrive ?? 0 }),
+      TransitionEffect.translate({ y: -lead }));
   }
 
   private setMode(key: string, mode: HomeMode): void {
@@ -489,13 +492,28 @@ export struct YuyuHomePage {
     return rows;
   }
 
-  private computeRowKey(row: HomeRow): string {
-    return row.key + JSON.stringify([
+  private readingJson(reading: HomeReading | undefined, cache?: Map<HomeReading, string>): string {
+    if (reading === undefined) return 'null';
+    if (cache) {
+      const cached = cache.get(reading);
+      if (cached !== undefined) return cached;
+    }
+    const text = JSON.stringify(reading);
+    if (cache) cache.set(reading, text);
+    return text;
+  }
+
+  private computeRowKey(row: HomeRow, readingCache?: Map<HomeReading, string>): string {
+    const head = JSON.stringify([
       row.heading, row.card, row.actions, row.card?.expanded ? row.children : undefined, row.mode, row.shorten,
-      row.block.drilldown, row.block.reading, row.block.host.connection, row.block.project?.project?.path,
+      row.block.drilldown,
+    ]);
+    const tail = JSON.stringify([
+      row.block.host.connection, row.block.project?.project?.path,
       row.stack?.kind, row.line?.hostId, row.line?.bot?.id, row.line?.chat?.id, row.line?.batch,
       row.line?.dispatchedBy?.hostId, row.line?.dispatchedBy?.id, row.line?.session?.id, row.line?.node?.task?.id,
     ]);
+    return row.key + head.slice(0, -1) + ',' + this.readingJson(row.block.reading, readingCache) + ',' + tail.slice(1);
   }
 
   private rowKey(row: HomeRow): string {
@@ -531,6 +549,7 @@ export struct YuyuHomePage {
     const lanes: HomeLane[] = [];
     const next = new Map<string, string[]>();
     const activeSections = new Set<string>();
+    const readingCache = new Map<HomeReading, string>();
     for (const section of this.view.sections) {
       activeSections.add(section.key);
       for (const block of section.blocks) {
@@ -548,7 +567,8 @@ export struct YuyuHomePage {
       }
       const nextRows = this.rows(section);
       const nextKeys = nextRows.map((row: HomeRow): string => {
-        const rowKey = this.computeRowKey(row);
+        if (row.stack) this.tailLeads.set(row.key, row.lead ?? 0);
+        const rowKey = this.computeRowKey(row, readingCache);
         row.renderKey = rowKey;
         return rowKey;
       });
