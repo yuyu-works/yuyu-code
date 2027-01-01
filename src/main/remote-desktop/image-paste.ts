@@ -17,15 +17,19 @@ export class ImagePaste {
   private waiting = false
   private focus?: number
   private previous?: ImagePaste
-  readonly before?: Promise<void>
+  before?: Promise<void>
   pressed = false
 
   constructor(
     private readonly input: ViewerRecord['inputTarget'],
-    focus: () => number,
     private readonly remove: () => void,
-  ) {
+  ) {}
+
+  attach(focus: () => number): void {
+    if (this.settled) return
+    const input = this.input
     this.previous = input.image
+    if (this.previous?.declined) this.previous.finish(false)
     this.before = input.paste
     const aim = () => {
       if (this.previous?.failed) this.failed = true

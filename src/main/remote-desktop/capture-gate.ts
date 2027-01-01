@@ -13,7 +13,7 @@ type Output = (packet: RemoteDesktopVideoPacket, bytes: Uint8Array) => void
 const MAX_WAIT_MS = 1_000
 const MAX_INPUTS = 256
 type Handover = {
-  queue: Control[]
+  queue: (Control | (() => void))[]
   send: (message: Control) => Promise<void>
   release: () => void
   releasesOnly?: boolean
@@ -60,6 +60,14 @@ export class CaptureGate {
 
   get awaitingHandoverAck(): boolean {
     return !!this.handover && !this.acknowledged
+  }
+
+  /** Watch the transfer immediately, but let earlier input reach its target first. */
+  placePaste(attach: () => void): void {
+    const handover = this.handover
+    if (!handover?.queue.length) attach()
+    else if (handover.queue.length >= MAX_INPUTS) this.cancelHandover(handover)
+    else handover.queue.push(attach)
   }
 
   resetInput(): void {
@@ -124,7 +132,8 @@ export class CaptureGate {
       handover.timer = setTimeout(() => this.cancelHandover(handover), MAX_WAIT_MS)
     }
     const { queue } = handover
-    const move = (item?: Control) =>
+    const move = (item?: Control | (() => void)) =>
+      typeof item !== 'function' &&
       item?.type === 'input' &&
       (item.event.kind === 'mouseMove' ||
         (!this.acknowledged && item.event.kind === 'mouseMoveRel'))
@@ -144,7 +153,9 @@ export class CaptureGate {
       // A write can finish after the deadline but before the timer gets a turn.
       if (handover.deadline !== undefined && performance.now() >= handover.deadline)
         return this.cancelHandover(handover)
-      await handover.send(handover.queue.shift()!).catch(() => this.cancelHandover(handover))
+      const next = handover.queue.shift()!
+      if (typeof next === 'function') next()
+      else await handover.send(next).catch(() => this.cancelHandover(handover))
     }
     if (this.handover === handover) {
       clearTimeout(handover.timer)

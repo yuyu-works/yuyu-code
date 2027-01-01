@@ -380,14 +380,11 @@ export class ClipboardShare {
         if (viewer.mode !== 'control' || viewer.paused || images.has(id)) return
         // One transfer and one subsequent offer can be in flight together.
         if (images.size >= 2) images.values().next().value?.finish(false)
-        images.set(
-          id,
-          new ImagePaste(
-            viewer.inputTarget,
-            () => this.focus,
-            () => images.delete(id),
-          ),
-        )
+        const image = new ImagePaste(viewer.inputTarget, () => images.delete(id))
+        images.set(id, image)
+        const attach = () => image.attach(() => this.focus)
+        if (viewer.capture) viewer.capture.placePaste(attach)
+        else attach()
       },
       picture: (bytes) => pace?.picture(bytes),
       start: () => {

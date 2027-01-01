@@ -414,6 +414,22 @@ describe('input following an image paste', () => {
     expect(h.inputs()).toEqual([paste, text, ENTER])
   })
 
+  it('retains the declined image after replaying earlier text at handover', async () => {
+    const h = await ready()
+    h.send({ type: 'session.setMode', mode: 'view' })
+    h.send({ type: 'session.takeOver' })
+    await advance()
+    h.send(pasteOf('earlier'))
+    await h.image(false)
+    h.picture(2, false, false)
+    h.ack(2)
+    await h.service['clipboardWork']
+    await advance(250)
+    h.send({ type: 'input', event: ENTER })
+    await advance()
+    expect(h.inputs()).toEqual([paste])
+  })
+
   it('waits for two markers and both paste shortcuts before Enter', async () => {
     const h = await ready()
     const first = await h.image()
