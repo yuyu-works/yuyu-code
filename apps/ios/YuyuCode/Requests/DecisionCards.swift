@@ -37,7 +37,23 @@ struct DecisionPreviewView: View {
   var compact: Bool = false
   var targetSize: CGSize? = nil
 
+  private nonisolated struct PreviewSource: Equatable {
+    let hostId: String
+    let sessionId: String
+    let blobId: String?
+    let inlineImage: ContentRef?
+    let htmlBlobId: String?
+    let artifactId: String?
+  }
+
+  private nonisolated struct LoadKey: Equatable {
+    let source: PreviewSource
+    let width: Int
+    let height: Int
+  }
+
   @Environment(\.displayScale) private var displayScale
+  @State private var loadedSource: PreviewSource?
   @State private var image: UIImage?
   @State private var loadedHTML: String?
   @State private var artifact: ArtifactSummary?
@@ -67,25 +83,42 @@ struct DecisionPreviewView: View {
     option.preview?.htmlBlobHash
   }
 
-  private var inlineHTML: String? {
-    option.preview?.inlineHTML ?? loadedHTML
+  private var currentSource: PreviewSource {
+    PreviewSource(
+      hostId: host.id, sessionId: sessionId, blobId: blobId,
+      inlineImage: blobId == nil ? fallbackImage?.image : nil,
+      htmlBlobId: htmlBlobId, artifactId: artifactId)
+  }
+
+  private func blobCacheKey(for bounds: (width: Int, height: Int)) -> String? {
+    guard let blobId else { return nil }
+    return "\(host.id):\(sessionId):\(blobId):\(bounds.width)x\(bounds.height)"
   }
 
   var body: some View {
+    let source = currentSource
+    let bounds = pixelBounds
+    let sameSource = loadedSource == source
+    let cachedImage = blobCacheKey(for: bounds).flatMap { DecisionImageCache.shared.image(for: $0) }
+    let shownImage = sameSource ? (cachedImage ?? image) : cachedImage
+    let shownHTML = option.preview?.inlineHTML ?? (sameSource ? loadedHTML : nil)
+    let shownArtifact = sameSource ? artifact : nil
+    let shownLoading = sameSource && loading
+
     ZStack {
       Palette.subtle
-      if let image {
-        Image(uiImage: image)
+      if let shownImage {
+        Image(uiImage: shownImage)
           .resizable()
           .scaledToFit()
           .frame(maxWidth: .infinity, maxHeight: .infinity)
-      } else if let inlineHTML {
-        DecisionHTMLPreview(html: inlineHTML)
+      } else if let shownHTML {
+        DecisionHTMLPreview(html: shownHTML)
           .allowsHitTesting(false)
-      } else if let artifact {
-        ArtifactThumbnail(host: host, artifact: artifact)
+      } else if let shownArtifact {
+        ArtifactThumbnail(host: host, artifact: shownArtifact)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
-      } else if loading {
+      } else if shownLoading {
         ProgressView().controlSize(compact ? .mini : .small)
       } else {
         VStack(spacing: compact ? 2 : 5) {
@@ -104,7 +137,7 @@ struct DecisionPreviewView: View {
       }
     }
     .clipped()
-    .task(id: "\(sessionId):\(blobId ?? ""):\(htmlBlobId ?? ""):\(artifactId ?? ""):\(pixelBounds.width)x\(pixelBounds.height)") {
+    .task(id: LoadKey(source: source, width: bounds.width, height: bounds.height)) {
       await loadPreview()
     }
   }
@@ -113,9 +146,21 @@ struct DecisionPreviewView: View {
     loadToken += 1
     let token = loadToken
     loading = false
+    let source = currentSource
     let fitSize = effectiveSize
     let scale = displayScale
     let bounds = pixelBounds
+    let cacheKey = blobCacheKey(for: bounds)
+    let cached = cacheKey.flatMap { DecisionImageCache.shared.image(for: $0) }
+    if loadedSource != source {
+      loadedSource = source
+      image = cached
+      loadedHTML = nil
+      artifact = nil
+    } else if let cached {
+      image = cached
+    }
+    if cached != nil { return }
     if let inlineData = fallbackImage?.inlineImageData, blobId == nil {
       let decoded = await Task.detached(priority: .userInitiated) {
         MediaLoading.downsampled(inlineData, fitting: fitSize, scale: scale)
@@ -126,12 +171,7 @@ struct DecisionPreviewView: View {
         return
       }
     }
-    if let blobId {
-      let cacheKey = "\(host.id):\(sessionId):\(blobId):\(bounds.width)x\(bounds.height)"
-      if let cached = DecisionImageCache.shared.image(for: cacheKey) {
-        image = cached
-        return
-      }
+    if let blobId, let cacheKey {
       loading = true
       defer { if loadToken == token { loading = false } }
       if let loaded = try? await host.client.blob(sessionId, hash: blobId) {
@@ -150,6 +190,7 @@ struct DecisionPreviewView: View {
     }
     guard !Task.isCancelled, loadToken == token else { return }
     if let htmlBlobId, option.preview?.inlineHTML == nil {
+      guard loadedHTML == nil else { return }
       loading = true
       defer { if loadToken == token { loading = false } }
       if let loaded = try? await host.client.blob(sessionId, hash: htmlBlobId),
@@ -162,6 +203,7 @@ struct DecisionPreviewView: View {
     }
     guard !Task.isCancelled, loadToken == token else { return }
     if let artifactId {
+      guard artifact == nil else { return }
       loading = true
       defer { if loadToken == token { loading = false } }
       if let list = try? await host.client.artifacts(), !Task.isCancelled, loadToken == token {
