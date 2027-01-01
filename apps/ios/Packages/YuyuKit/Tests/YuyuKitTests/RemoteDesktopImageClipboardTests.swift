@@ -2433,4 +2433,32 @@ private let png = Data(
       #expect(!host.offers[0].paste && host.board.imageReads == 1)
     }
   }
+
+  @Test(arguments: [true, false])
+  func controlWonBackSendsTheSameCopyAgain(image: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    if !image { host.board.text = "words" }
+    func copies() -> Int {
+      image ? host.offers.count : host.messages.filter { $0["type"] == "clipboard" }.count
+    }
+    for round in 1...2 {
+      host.pasteFromPanel()
+      try await eventually { copies() == round }
+      if image {
+        let id = host.offers[round - 1].id
+        try await host.send(.init(.want, id))
+        try await eventually { host.frames.contains { $0.kind == .content && $0.id == id } }
+        try await host.say(["type": "clipboard.image", "status": "pasted", "id": .int(id)])
+      }
+      // While control stays here, the computer pastes what it already has.
+      host.pasteFromPanel()
+      try await host.flushInput()
+      #expect(copies() == round && host.keyEvents.count == round)
+      for mode in ["view", "control"] {
+        try await host.say(["type": "mode.changed", "viewerId": host.viewer, "mode": .string(mode)])
+      }
+    }
+  }
 }

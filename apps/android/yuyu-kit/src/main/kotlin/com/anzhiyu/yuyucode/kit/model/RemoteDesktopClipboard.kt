@@ -215,7 +215,8 @@ class RemoteDesktopClipboardShare(
         }
     }
 
-    private fun forgetCopies() {
+    /** Also for lost control: whoever has it next may copy something else there. */
+    fun forgetCopies() {
         both = null
         interrupt()
     }
