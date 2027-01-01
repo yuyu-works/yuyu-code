@@ -480,6 +480,7 @@ function NewRoutineForm({
           ...keptRunFields(effectiveKept),
         },
         targetHostId,
+        submittedDraft.draftId,
       )
       if (botId && deliverTo) {
         // The Routine is made by now: finish wiring delivery even if the user left the form.

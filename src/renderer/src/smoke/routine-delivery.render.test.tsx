@@ -389,6 +389,12 @@ describe('Web routine creation', () => {
     return calls
   }
 
+  function createIds() {
+    return hostAtMock.mock.calls
+      .filter(([, method]) => method === 'routines.create')
+      .map(([, , draft]) => draft.requestId)
+  }
+
   function made(draft: RoutineDraft, id = createdId): RoutineView {
     return {
       ...useRoutinesStore.getState().byId[ROUTINE_ID]!,
@@ -462,6 +468,31 @@ describe('Web routine creation', () => {
     await settle()
     fireEvent.click(screen.getByRole('menuitemradio', { name: /Private chat with Alice/ }))
   }
+
+  it('retries a reopened web routine draft with the lost id and delivers to that routine', async () => {
+    const reply = Promise.withResolvers<void>()
+    const calls = holdCreates(reply.promise)
+    hostMock.mockImplementation(async () => ({
+      ...useRoutinesStore.getState().byId[createdId]!,
+      deliverTo: TARGET,
+    }))
+    await selectDelivery()
+    fireEvent.click(createButton())
+    await act(async () => reply.reject({ code: 'timeout', message: 'Lost reply' }))
+    expect(screen.getByText(lost)).toBeTruthy()
+    expect(hostMock).not.toHaveBeenCalledWith('routines.setDelivery', expect.anything())
+    await leaveAndReturn()
+    await act(async () => fireEvent.click(createButton()))
+    expect(calls).toEqual(['routines.create', 'routines.create'])
+    const [first, retry] = createIds()
+    expect(first).toMatch(/\S/)
+    expect(retry).toBe(first)
+    expect(hostMock).toHaveBeenCalledExactlyOnceWith('routines.setDelivery', {
+      routineId: createdId,
+      to: { botId: BOT_ID, channelKey: TARGET.channelKey, chatId: TARGET.chatId },
+    })
+    expect(useViewStore.getState().main).toMatchObject({ kind: 'routine', routineId: createdId })
+  })
 
   it('keeps the restored form busy through delivery and wires the target only once', async () => {
     const delivery = Promise.withResolvers<void>()
@@ -724,6 +755,8 @@ describe('Web routine creation', () => {
       editPrompt('Check status')
       fireEvent.click(createButton())
       expect(calls).toEqual(['routines.create', 'routines.create'])
+      const [firstId, secondId] = createIds()
+      expect(secondId).not.toBe(firstId)
       await act(async () => first.resolve())
       expect(createButton().getAttribute('aria-busy')).toBe('true')
       expect(getNewRoutineDraft(key, undefined)?.prompt).toBe('Check status')

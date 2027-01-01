@@ -3227,7 +3227,7 @@ export interface HostContract
   }
   // Routines: the saved prompts and their runs. See routines.
   'routines.list': { params: void; result: RoutineList }
-  'routines.create': { params: RoutineDraft; result: RoutineView }
+  'routines.create': { params: RoutineDraft & { requestId?: string }; result: RoutineView }
   'routines.update': {
     params: { routineId: string; changes: RoutineChanges; shown?: ShownPart[] }
     result: RoutineView
