@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.kit.remote
 
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -43,6 +44,22 @@ class DamagedPairingsTest {
     private fun names(store: KnownHostStore = KnownHostStore(file)) = store.hosts.map { it.name }
 
     private fun otherFiles() = folder.listFiles().orEmpty().filter { it != file }
+
+    @Test
+    fun `keep new-session drafts per account`() = runBlocking {
+        assertTrue(file.mkdir())
+        val store = KnownHostStore(file)
+        assertFalse(store.readout.value.complete)
+        val ready = async(Executor { it.run() }.asCoroutineDispatcher()) {
+            store.readout.first { it.complete }
+            store.hosts
+        }
+        val paired = desk.copy(accountId = "first")
+        assertTrue(file.delete())
+        write(YuyuJson.encodeToString(KnownHost.serializer(), paired))
+        assertTrue(store.open())
+        assertEquals(listOf(paired), ready.await())
+    }
 
     @Test
     fun `phone sign-in survives a failed binding write and sign-out without a welcome`() {
