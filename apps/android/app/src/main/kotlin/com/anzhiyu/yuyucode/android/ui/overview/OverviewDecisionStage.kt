@@ -310,7 +310,21 @@ internal fun OverviewDecisionStage(
         is OverviewReviewItem.BotWorktreeDelivery -> item.request.projectPath
         is OverviewReviewItem.InboxMessage -> item.item.projectPath.orEmpty()
     }
-    val sessionOutputs: SessionOutputs? = sessionId?.let { outputsByHost[item.host.id]?.get(it) }
+    val deliveryHost = if (item is OverviewReviewItem.BotWorktreeDelivery) {
+        resolveDeliverySessionHost(item, allHostStates, app::hostById)
+    } else {
+        null
+    }
+    val contextHost: HostModel? = if (deliveryHost != null) deliveryHost.host else item.host
+    val contextHostState: HostUiState? = if (deliveryHost != null) deliveryHost.hostState else item.hostState
+    val extraContextOutputs = if (contextHost != null && contextHost.id !in outputsByHost) {
+        contextHost.sessionOutputs.collectAsState().value
+    } else {
+        null
+    }
+    val sessionOutputs: SessionOutputs? = sessionId?.let { sid ->
+        contextHost?.let { target -> (outputsByHost[target.id] ?: extraContextOutputs)?.get(sid) }
+    }
     val cachedTaskView: TaskView? = taskId?.let { requestSnapshot.taskViewFor(item.host.id, it) }
 
     val contextArtifacts: List<AgentInboxArtifact> = remember(item, sessionOutputs, cachedTaskView) {
@@ -348,10 +362,14 @@ internal fun OverviewDecisionStage(
     }
     val hasThread = sessionId != null || taskId != null
 
-    val contextSubject = remember(item, sessionId, taskId, projectPath, contextArtifacts, deliveryInfo) {
+    val contextSubject: OverviewContextSubject? = remember(
+        item, contextHost, contextHostState, sessionId, taskId, projectPath, contextArtifacts, deliveryInfo,
+    ) {
+        val targetHost = contextHost ?: return@remember null
+        val targetState = contextHostState ?: return@remember null
         OverviewContextSubject(
-            host = item.host,
-            hostState = item.hostState,
+            host = targetHost,
+            hostState = targetState,
             sessionId = sessionId,
             taskId = taskId,
             projectPath = projectPath,
@@ -362,7 +380,9 @@ internal fun OverviewDecisionStage(
     }
 
     val langVersion = LocalLanguageVersion.current
-    val openSourceLabelAndAction: Pair<String, () -> Unit> = remember(item, allHostStates, requestSnapshot, langVersion) {
+    val openSourceLabelAndAction: Pair<String, () -> Unit> = remember(
+        item, allHostStates, requestSnapshot, langVersion, deliveryHost,
+    ) {
         when (item) {
             is OverviewReviewItem.Blocking -> {
                 val taskKind = item.entry.needItem.kind as? NeedItem.Kind.Task
@@ -383,15 +403,15 @@ internal fun OverviewDecisionStage(
                 label to { onNavigate(route) }
             }
             is OverviewReviewItem.BotWorktreeDelivery -> {
-                val req = item.request
-                val sid = req.sessionId
-                val route = if (sid != null) {
-                    AppRoute.Session(SessionRef(item.host.id, sid))
-                } else {
-                    AppRoute.BotPage(item.host.id, req.botId)
+                val (label, action) = resolveDeliverySourceAction(item, allHostStates, app::hostById)
+                label to {
+                    when (action) {
+                        is OverviewSourceAction.Navigate -> onNavigate(action.route)
+                        OverviewSourceAction.UnpairedTarget ->
+                            app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
+                        OverviewSourceAction.None -> Unit
+                    }
                 }
-                val label = if (sid != null) YuyuStrings.t("Open session") else YuyuStrings.t("Open Bot")
-                label to { onNavigate(route) }
             }
             is OverviewReviewItem.InboxMessage -> {
                 val msg = item.item
@@ -452,7 +472,7 @@ internal fun OverviewDecisionStage(
 
     fun openLink(url: String) {
         contextSheetTab = null
-        app.openOverviewLink(url, item.host.id) { pendingExternalUrl = it }
+        app.openOverviewLink(url, contextHost?.id ?: item.host.id) { pendingExternalUrl = it }
     }
 
     val writing by rememberImeVisibleState()
@@ -577,19 +597,21 @@ internal fun OverviewDecisionStage(
             }
 
             // Context chips row (Changes diff / Artifacts / Recent thread)
-            ReviewContextChipsRow(
-                diffFileCount = diffFileCount,
-                diffAdded = diffAdded,
-                diffRemoved = diffRemoved,
-                artifacts = contextArtifacts,
-                hasThread = hasThread,
-                onOpenDiff = { contextSheetTab = OverviewContextTab.Diff },
-                onOpenArtifact = { artId ->
-                    contextSheetArtifactId = artId
-                    contextSheetTab = OverviewContextTab.Artifact
-                },
-                onOpenThread = { contextSheetTab = OverviewContextTab.Thread },
-            )
+            if (contextSubject != null) {
+                ReviewContextChipsRow(
+                    diffFileCount = diffFileCount,
+                    diffAdded = diffAdded,
+                    diffRemoved = diffRemoved,
+                    artifacts = contextArtifacts,
+                    hasThread = hasThread,
+                    onOpenDiff = { contextSheetTab = OverviewContextTab.Diff },
+                    onOpenArtifact = { artId ->
+                        contextSheetArtifactId = artId
+                        contextSheetTab = OverviewContextTab.Artifact
+                    },
+                    onOpenThread = { contextSheetTab = OverviewContextTab.Thread },
+                )
+            }
 
             Spacer(Modifier.height(8.dp))
         }
@@ -1008,9 +1030,10 @@ internal fun OverviewDecisionStage(
 
     // Half-screen native ModalBottomSheet context preview
     val activeSheetTab = contextSheetTab
-    if (activeSheetTab != null) {
+    val activeContextSubject = contextSubject
+    if (activeSheetTab != null && activeContextSubject != null) {
         OverviewContextBottomSheet(
-            subject = contextSubject,
+            subject = activeContextSubject,
             initialTab = activeSheetTab,
             initialArtifactId = contextSheetArtifactId,
             sessionOutputs = sessionOutputs,

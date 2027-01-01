@@ -1,11 +1,13 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
+import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.NeedItem
 import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
+import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
 import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
@@ -971,6 +973,51 @@ internal enum class OverviewContextTab {
     Diff,
     Artifact,
     Thread,
+}
+
+internal data class OverviewDeliveryHost(
+    val hostId: String,
+    val host: HostModel?,
+    val hostState: HostUiState?,
+)
+
+internal sealed interface OverviewSourceAction {
+    data class Navigate(val route: AppRoute) : OverviewSourceAction
+    data object UnpairedTarget : OverviewSourceAction
+    data object None : OverviewSourceAction
+}
+
+internal fun resolveDeliverySessionHost(
+    item: OverviewReviewItem.BotWorktreeDelivery,
+    allHostStates: Map<String, HostUiState>,
+    hostById: (String) -> HostModel?,
+): OverviewDeliveryHost {
+    val rawTargetId = item.request.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+    if (rawTargetId == null || rawTargetId == item.host.id) {
+        return OverviewDeliveryHost(item.host.id, item.host, item.hostState)
+    }
+    val targetHost = hostById(rawTargetId)
+    val targetState = targetHost?.let { allHostStates[it.id] ?: it.state.value }
+    return OverviewDeliveryHost(rawTargetId, targetHost, targetState)
+}
+
+internal fun resolveDeliverySourceAction(
+    item: OverviewReviewItem.BotWorktreeDelivery,
+    allHostStates: Map<String, HostUiState>,
+    hostById: (String) -> HostModel?,
+): Pair<String, OverviewSourceAction> {
+    val req = item.request
+    val sid = req.sessionId?.takeIf { it.isNotBlank() }
+    if (sid != null) {
+        val target = resolveDeliverySessionHost(item, allHostStates, hostById)
+        val action = if (target.host != null) {
+            OverviewSourceAction.Navigate(AppRoute.Session(SessionRef(target.host.id, sid)))
+        } else {
+            OverviewSourceAction.UnpairedTarget
+        }
+        return YuyuStrings.t("Open session") to action
+    }
+    return YuyuStrings.t("Open Bot") to OverviewSourceAction.Navigate(AppRoute.BotPage(item.host.id, req.botId))
 }
 
 internal data class OverviewContextSubject(
