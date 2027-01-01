@@ -54,6 +54,7 @@ import {
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
 import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
+import { clipboardParts } from '@shared/remote-desktop-clipboard'
 import { InputCopies } from '@shared/remote-desktop-copies'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { DataLaneRouter } from '../../remote-host/data-lane'
@@ -10039,6 +10040,59 @@ describe('media controls on the video port', () => {
     expect(t.releases()).toBe(releases + 1)
   })
 
+  it('delivers keys in order when switching routes (23)', async () => {
+    const t = await switchRoute()
+    const text = 'x'.repeat(1_000_000)
+    for (const part of clipboardParts(1, text)) t.send({ ...part })
+    t.send(shortcut)
+    t.key('Enter')
+    await t.startPaste()
+    await t.finishPaste()
+    expect(t.write).toHaveBeenCalledExactlyOnceWith(text, expect.any(AbortSignal))
+    expect(t.keys()).toEqual(['KeyV', 'Enter'])
+  })
+
+  it('delivers keys in order when switching routes (24)', async () => {
+    const t = await switchRoute()
+    t.handle.emitVideo(picture('jpeg', 2))
+    t.confirm(2)
+    for (const code of [
+      'display_asleep',
+      'no_active_display',
+      'permission_lost',
+      'capture_failed',
+    ] as const) {
+      t.send({ type: 'input', event: { ...enter, action: 'down' } })
+      t.handle.emitControl({ type: 'notice', code, message: '' })
+      await vi.advanceTimersByTimeAsync(0)
+      if (code === 'display_asleep')
+        t.handle.emitControl({ type: 'capture.resumed', seq: 3, locked: false })
+      t.send({ type: 'input', event: { ...enter, action: 'up' } })
+    }
+    expect(t.inputs()).toEqual(
+      Array(4)
+        .fill([
+          { ...enter, action: 'down' },
+          { ...enter, action: 'up' },
+        ])
+        .flat(),
+    )
+  })
+
+  it('delivers keys in order when switching routes (25)', async () => {
+    const t = await switchRoute()
+    t.send(pastePart)
+    t.key('Enter')
+    await t.startPaste()
+    t.send({ type: 'session.selectDisplay', displayIndex: 1 })
+    t.restart(3, 1)
+    t.confirm(3)
+    await t.finishPaste()
+    expect(t.inputs()).toEqual([])
+    t.key('KeyB')
+    expect(t.keys()).toEqual(['KeyB'])
+  })
+
   it('keeps the old video alive without pairing it to a replacement control stream', async () => {
     const { service, video, handle, attach, replace } = await start()
     try {
@@ -10746,6 +10800,19 @@ describe('input and cursor copies across the desktop bridge', () => {
     expect(s.inputs()).toEqual([down, up])
     expect(s.notices).toContainEqual({ kind: 'stored' })
   })
+  it('waits for an image without capture pause support', async () => {
+    const s = await setup()
+    const hold = await holdChunk(s)
+    await s.client.pasteImage(new Blob([sample()]))
+    await hold.stopped
+    s.viewer.write(key)
+    await s.viewer.readUp(1000)
+    expect(s.inputs()).toEqual([])
+    hold.resume()
+    await vi.waitFor(() => expect(s.inputs()).toContainEqual(key))
+    expect(s.inputs()).toEqual([...pasteKeys(s), key])
+    expect(pasteKeys(s)).toHaveLength(1)
+  })
   it('only stores the picture if the target has not arrived', async () => {
     const s = await setup()
     await vi.waitFor(() => expect(s.client.connected).toBe(true))
@@ -10951,7 +11018,7 @@ describe('input and cursor copies across the desktop bridge', () => {
       s.viewer.write({ type: 'input.releaseAll' })
       expect(await s.viewer.readUp(1000)).toBe(true)
       await vi.waitFor(() => expect(s.inputs()).toContainEqual(down))
-      expect(s.inputs()).toContainEqual(key)
+      expect(s.inputs()).not.toContainEqual(key)
     } finally {
       gate.resolve(2)
     }
@@ -11097,7 +11164,16 @@ describe('input and cursor copies across the desktop bridge', () => {
       }
       hold.resume()
       await hold.drain()
-      if (why === 'key' || why === 'mouse') {
+      if (why === 'key') {
+        await vi.waitFor(() => expect(s.inputs()).toContainEqual(key))
+        expect(s.inputs()).toEqual([
+          expect.objectContaining({ event: expect.objectContaining({ code: 'KeyV' }) }),
+          key,
+        ])
+        expect(images).toEqual([sample()])
+        return
+      }
+      if (why === 'mouse') {
         await vi.waitFor(() => expect(notices).toContainEqual({ kind: 'stored' }))
         expect(images).toEqual([sample()])
       } else {

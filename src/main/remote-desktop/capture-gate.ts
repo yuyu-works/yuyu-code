@@ -58,6 +58,10 @@ export class CaptureGate {
     return this.live && this.acknowledged
   }
 
+  get awaitingHandoverAck(): boolean {
+    return !!this.handover && !this.acknowledged
+  }
+
   resetInput(): void {
     this.discardInput()
     this.viewer.dataLaneVideo?.delivery?.cancelMediaRetry()

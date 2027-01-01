@@ -1745,6 +1745,35 @@ describe('moving a picture from a relay to a better way', () => {
     },
   )
 
+  it('waits for the image on the original control route after a failed handover', async () => {
+    const t = await sharing(true, true, true)
+    const old = t.viewers()[0]!
+    t.type('ControlLeft', 'down')
+    await t.move()
+    t.type('ControlLeft', 'up')
+    await until(() => old.read.some((m) => m.type === 'clipboard.cancel'))
+    const png = Uint8Array.from(
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    )
+    await t.viewer.pasteImage(new Blob([png]))
+    t.type('Enter')
+    t.line('direct')!.drop()
+    await until(() =>
+      old.read.some(
+        (m) => m.type === 'input' && m.event.kind === 'key' && m.event.code === 'Enter',
+      ),
+    )
+    expect(old.read).toContainEqual({ type: 'clipboard.target', id: 1 })
+    expect(t.keys).not.toContain('Enter')
+    await passed(1_000)
+    expect(t.pastes).toEqual(['image'])
+    expect(t.keys.slice(-2)).toEqual(['KeyV', 'Enter'])
+    expect(t.lives()).toHaveLength(1)
+  })
+
   it('withdraws queued image content before reading up the old input route', async () => {
     const t = await movingImages()
     const stream = t.old.clip!

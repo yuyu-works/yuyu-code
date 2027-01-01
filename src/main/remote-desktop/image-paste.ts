@@ -1,0 +1,115 @@
+import type { RemoteDesktopInputEvent } from '@shared/remote-desktop'
+import type { ViewerRecord } from './host-viewer'
+
+const WAIT_MS = 8_000
+
+/** A marker occupies the same place in input order as a text paste. The bytes arrive
+ * independently, so waiting for them on the clipboard writer would block the write itself. */
+export class ImagePaste {
+  private readonly result = Promise.withResolvers<void>()
+  private readonly deadline = performance.now() + WAIT_MS
+  private readonly timer = setTimeout(() => this.finish(false), WAIT_MS)
+  private settled = false
+  private discarded = false
+  private failed = false
+  private declined = false
+  private cut = false
+  private waiting = false
+  private focus?: number
+  private previous?: ImagePaste
+  readonly before?: Promise<void>
+  pressed = false
+
+  constructor(
+    private readonly input: ViewerRecord['inputTarget'],
+    focus: () => number,
+    private readonly remove: () => void,
+  ) {
+    this.previous = input.image
+    this.before = input.paste
+    const aim = () => {
+      if (this.previous?.failed) this.failed = true
+      this.previous = undefined
+      this.focus = focus()
+    }
+    if (this.before)
+      input.paste = this.before.then(() => {
+        aim()
+        return this.result.promise
+      })
+    else {
+      aim()
+      input.paste = this.result.promise
+    }
+    input.image = this
+    void input.paste.then(() => {
+      if (input.image === this) {
+        input.image = undefined
+        input.paste = undefined
+      }
+    })
+  }
+
+  focused(input: ViewerRecord['inputTarget'], focus: number): boolean {
+    return (
+      !this.settled &&
+      !this.declined &&
+      this.input === input &&
+      this.focus === focus &&
+      performance.now() < this.deadline
+    )
+  }
+
+  finish(pasted: boolean, beforeAck = false): void {
+    if (this.settled) return
+    if (!pasted) this.failed = true
+    // A rejected offer may precede even the first key allowed on the new route.
+    if (beforeAck && !this.waiting) {
+      this.declined = true
+      return
+    }
+    this.settled = true
+    clearTimeout(this.timer)
+    this.remove()
+    this.result.resolve()
+  }
+
+  discard(): void {
+    this.discarded = true
+    this.finish(false)
+  }
+
+  wait(event?: RemoteDesktopInputEvent): boolean {
+    if (event?.kind === 'mouseButton') {
+      if (event.action !== 'up') {
+        this.previous?.wait(event)
+        this.finish(false)
+        if (!this.waiting && !this.before) this.failed = false
+      }
+      return this.waiting || !!this.before
+    }
+    if (event && event.kind !== 'key' && event.kind !== 'text') return false
+    if (this.declined) {
+      if (
+        event?.kind !== 'key' ||
+        event.action === 'up' ||
+        (event.code !== 'Enter' && event.code !== 'NumpadEnter')
+      )
+        return false
+      this.finish(false)
+    }
+    this.waiting = true
+    return true
+  }
+
+  allows(event?: RemoteDesktopInputEvent): boolean {
+    if (this.discarded) return false
+    if (event?.kind === 'mouseButton' && event.action !== 'up') this.failed = false
+    if (!this.failed || !event || (event.kind !== 'key' && event.kind !== 'text')) return true
+    if (event.kind === 'key') {
+      if (event.action === 'up') return true
+      if (event.code === 'Enter' || event.code === 'NumpadEnter') this.cut = true
+    }
+    return !this.cut
+  }
+}

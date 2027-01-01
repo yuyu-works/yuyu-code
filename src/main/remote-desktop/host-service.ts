@@ -2378,8 +2378,12 @@ export class RemoteDesktopHostService {
     if ((parsed.type === 'input' || parsed.type === 'clipboard') && !this.canInput(viewer)) return
     if (target.paste && (parsed.type === 'input' || parsed.type === 'input.releaseAll')) {
       if (!current()) return
-      await target.paste
-      if (!current()) return
+      const image = target.image
+      const event = parsed.type === 'input' ? parsed.event : undefined
+      if (!image || image.wait(event)) {
+        await target.paste
+        if (!current() || (image && !image.allows(event))) return
+      }
     }
 
     switch (parsed.type) {
@@ -2404,6 +2408,7 @@ export class RemoteDesktopHostService {
         const work = this.clipboard!.enqueue(() =>
           this.handleClipboardText(viewer, came, current),
         ).catch((error: unknown) => this.log.warn(`Could not paste: ${(error as Error).message}`))
+        target.image = undefined
         target.paste = this.clipboardWork = work
         await work
         if (target.paste === work) target.paste = undefined

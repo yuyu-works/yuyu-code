@@ -154,8 +154,9 @@ interface ClipOptions {
   image(bytes: Uint8Array, offer: IncomingClip): Promise<void>
   /** The viewer supplies odd IDs across lanes. The host uses even IDs. */
   nextId?(): number
-  offered?(id: number): void
-  sequence?(): Promise<number | null>
+  offered?(id: number, kind: 'image' | 'files'): void
+  ended?(id: number): void
+  sequence?(id: number): Promise<number | null>
   aim?(id: number): void
   waitForReceipt?: boolean
   active?(): boolean
@@ -232,7 +233,7 @@ export class ClipTransfer {
       for (const frame of this.decoder.push(chunk)) {
         if (frame.kind !== CANCEL && !this.active()) {
           this.cancel()
-          if (frame.kind === OFFER) this.send(clipFrame(CANCEL, frame.id))
+          if (frame.kind === OFFER) this.decline(frame.id)
           continue
         }
         this.receive(frame)
@@ -241,6 +242,10 @@ export class ClipTransfer {
       this.fail()
     }
   }
+  private decline(id: number): void {
+    this.options.ended?.(id)
+    this.send(clipFrame(CANCEL, id))
+  }
   private receive({ kind, id, value, data, paste }: Frame): void {
     if (kind === OFFER) {
       this.cancel()
@@ -248,15 +253,16 @@ export class ClipTransfer {
       try {
         image = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)) as ClipImage
       } catch {
+        this.options.ended?.(id)
         return
       }
       if (image?.kind !== 'image') {
         const offer = parseFileOffer(image)
         if (offer && this.options.files && Math.min(offer.total, 0xffffffff) === value) {
-          this.options.offered?.(id)
+          this.options.offered?.(id, 'files')
           this.files = { id, incoming: true }
           this.options.files.offered(offer, id, paste)
-        }
+        } else this.options.ended?.(id)
         return
       }
       const { width, height, mime } = image
@@ -270,10 +276,10 @@ export class ClipTransfer {
         width * height > MAX_PIXELS ||
         value > MAX_IMAGE_BYTES
       ) {
-        this.send(clipFrame(CANCEL, id))
+        this.decline(id)
         return
       }
-      this.options.offered?.(id)
+      this.options.offered?.(id, 'image')
       const item: Transfer = { id, offset: 0, bytes: new Uint8Array(value), paste, image }
       this.incoming = item
       const want = (stamp: number | null) => {
@@ -282,13 +288,14 @@ export class ClipTransfer {
         this.send(clipFrame(WANT, id))
       }
       this.progress(0)
-      if (this.options.sequence) void this.options.sequence().then(want, () => want(null))
+      if (this.options.sequence) void this.options.sequence(id).then(want, () => want(null))
       else want(null)
       return
     }
     if (kind === CANCEL) {
       if (this.incoming?.id === id || this.outgoing?.id === id || this.files?.id === id)
         this.clear()
+      else this.options.ended?.(id)
       return
     }
     if (kind === WANT) {
@@ -372,6 +379,7 @@ export class ClipTransfer {
   }
   private clear(): void {
     const notify = this.incoming || this.outgoing
+    if (this.incoming) this.options.ended?.(this.incoming.id)
     this.incoming = this.outgoing = undefined
     const files = this.files
     this.files = undefined
