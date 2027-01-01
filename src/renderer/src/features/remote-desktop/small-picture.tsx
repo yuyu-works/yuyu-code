@@ -139,7 +139,9 @@ export function SmallPicture({
         sink.small?.mirror?.cover?.()
       },
       drawFrame(frame, width, height) {
-        sink.small?.mirror?.drawFrame(frame, width, height)
+        const mirror = sink.small?.mirror
+        if (mirror && mirror.drawFrame(frame, width, height) !== false)
+          sink.small?.mirrorPainted?.()
         const now = performance.now()
         const wait = 100 - (now - last)
         if (wait <= 0 || picture.width !== width || picture.height !== height) {

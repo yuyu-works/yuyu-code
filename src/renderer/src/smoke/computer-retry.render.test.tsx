@@ -4116,3 +4116,85 @@ it('labels the main page button to enlarge when a standalone window is shrunk', 
   fireEvent.click(t.view.getByRole('button', { name: 'Back to large window' }))
   expect(askBack).toHaveBeenCalledExactlyOnceWith('host')
 })
+
+it.each(['paints on retry', 'stays waiting without disconnecting'] as const)(
+  'retries keyframes for an unpainted sidebar mirror on a static desktop (%s)',
+  async (scenario) => {
+    windowBridge()
+    const child = new TestWindow() as unknown as Window & typeof globalThis
+    vi.spyOn(window, 'open').mockReturnValue(child)
+    vi.spyOn(child, 'close').mockImplementation(() => {})
+    const childDraw = vi.fn()
+    const paneLost = vi.fn(() => false)
+    const t = mountPane(
+      'you',
+      undefined,
+      <TooltipProvider>
+        <SmallWindowPage />
+      </TooltipProvider>,
+    )
+    t.getContext.mockReturnValue({
+      drawImage: t.drawImage,
+      clearRect: t.clearRect,
+      isContextLost: paneLost,
+    } as never)
+    vi.spyOn(child.HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+      this: HTMLCanvasElement,
+    ) {
+      return (
+        this.ownerDocument === child.document
+          ? { drawImage: childDraw }
+          : { drawImage: t.drawImage, clearRect: t.clearRect, isContextLost: paneLost }
+      ) as never
+    })
+    try {
+      act(() =>
+        useViewStore.setState({
+          main: { kind: 'remote-desktop', hostId: 'host', hostName: 'Remote' },
+        }),
+      )
+      t.ready('control', myself)
+      await t.live()
+      await shrinkViewer(t.view.container)
+      await t.live()
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host?.hasFirstFrame).toBe(true)
+
+      vi.useFakeTimers()
+      t.send.mockClear()
+      const keyframes = () =>
+        t.send.mock.calls.filter(([m]) => m.type === 'video.requestKeyframe').length
+
+      t.view.rerender(pane)
+      expect(t.view.getByText('Waiting for first video frame…')).toBeTruthy()
+      expect(keyframes()).toBe(1)
+
+      // A frame that fails to draw onto the mirror canvas must not stop retries.
+      paneLost.mockReturnValue(true)
+      await t.live(0, undefined, 2)
+      paneLost.mockReturnValue(false)
+      expect(t.view.getByText('Waiting for first video frame…')).toBeTruthy()
+
+      act(() => vi.advanceTimersByTime(1000))
+      expect(keyframes()).toBe(2)
+
+      if (scenario === 'paints on retry') {
+        await t.live(0, undefined, 3)
+        expect(t.view.queryByText('Waiting for first video frame…')).toBeNull()
+        act(() => vi.advanceTimersByTime(5000))
+        expect(keyframes()).toBe(2)
+      } else {
+        act(() => vi.advanceTimersByTime(1000))
+        expect(keyframes()).toBe(3)
+        act(() => vi.advanceTimersByTime(15000))
+        expect(keyframes()).toBe(3)
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('live')
+        expect(t.view.getByText('Waiting for first video frame…')).toBeTruthy()
+      }
+    } finally {
+      vi.useRealTimers()
+      act(() => {
+        child.dispatchEvent(new Event('pagehide'))
+      })
+    }
+  },
+)

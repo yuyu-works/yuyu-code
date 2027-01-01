@@ -410,6 +410,7 @@ function RemoteScreenWatch({
       },
       cover() {
         drawnCanvasRef.current = null
+        setPaintedMirror(undefined)
         const canvas = canvasRef.current
         if (!canvas) return
         const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
@@ -558,11 +559,14 @@ function RemoteScreenWatch({
       ? session.notice
       : null
   const showCover = asleep || lockedDark || !!failure
-  const awaitsFrame = !showErrorState && !showCover && !session?.hasFirstFrame
+  const awaitingMirror = !!small && paintedMirror !== small
+  const awaitsFrame = !showErrorState && !showCover && (!session?.hasFirstFrame || awaitingMirror)
   const waitingMessage =
     phase === 'live' && !session?.locked && session?.notice?.code === 'display_waiting'
       ? trd('yuyu:remoteDesktop.displayWaiting')
-      : null
+      : awaitingMirror && phase === 'live'
+        ? trd('viewer.waitingFrame')
+        : null
   const showStatus =
     awaitsFrame && (session?.heldFrame || (waitingMessage && session?.lastFrameDataUrl))
   const showConnecting = awaitsFrame && !showStatus && !session?.lastFrameDataUrl
