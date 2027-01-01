@@ -26,6 +26,8 @@ import {
   agentSessionKey,
   agentStoppedFailure,
   EMPTY_U8,
+  MODIFIER_KEY_CODES,
+  NO_PROGRAM_MESSAGE,
   nextAgentTurn,
   SILENT_LOG,
   sleep,
@@ -52,7 +54,6 @@ import type {
 } from '@shared/computer-use'
 import { CONTROL_WAIT_MS, ControlWait, SurfaceControls } from '@shared/control'
 import { portError } from '@shared/hosts-text'
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type ToPort } from '@shared/port-rpc'
 import type { ComputerLiveReason } from '@shared/remote/computer-live'
@@ -159,20 +160,6 @@ const DEFAULT_MAC_WAKE_RETRY_DELAYS_MS: readonly number[] = [150, 250, 400, 500,
 // The Windows helper reports display changes every 3 s, so an empty list that outlives one report is
 // not just a display mode switch.
 const NO_ACTIVE_DISPLAY_CONFIRM_MS = 3_500
-/** Modifier key codes released after regular keys during synthetic key-up flushes. */
-const MODIFIER_KEY_CODES = new Set([
-  'ShiftLeft',
-  'ShiftRight',
-  'ControlLeft',
-  'ControlRight',
-  'AltLeft',
-  'AltRight',
-  'MetaLeft',
-  'MetaRight',
-  'OSLeft',
-  'OSRight',
-])
-
 interface MacDisplayWakeResult {
   displays: RemoteDesktopDisplay[]
   displayState: MacDisplayPowerState
@@ -181,8 +168,6 @@ interface MacDisplayWakeResult {
 function agentWindowBusy(): RemoteComputerCallResult {
   return agentFailure('busy', 'The user holds a window on this computer. Wait for hand-back.')
 }
-
-const NO_PROGRAM_MESSAGE = `This build of ${PRODUCT_NAME} cannot share this computer’s screen`
 
 /** Most viewers the owner's decisions are kept for; the oldest go first. */
 const MAX_OWNER_DECISIONS = 128

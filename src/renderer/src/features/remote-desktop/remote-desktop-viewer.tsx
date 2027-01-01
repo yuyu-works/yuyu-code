@@ -43,7 +43,6 @@ import type { ShortcutKey } from '@shared/remote-desktop-shortcuts'
 import type { Platform } from '@shared/platform'
 import {
   fitRemoteDesktopViewport,
-  normalizeRemoteDesktopCoords,
   type RemoteDesktopNoticeCode,
   type RemoteDesktopQuality,
   type RemoteDesktopRouteKind,
@@ -125,7 +124,12 @@ import { ViewerSound } from './viewer-sound'
 import { useViewerBarFold } from './viewer-bar-fold'
 import { useViewerFullscreen } from './viewer-fullscreen'
 import { shrinkScreen, type SmallScreenOrigin } from './small-screen'
-import './remote-desktop-viewer.css'
+import {
+  supportsWebCodecs,
+  captureCanvasThumbnail,
+  measureStageContentSize,
+  normalizedCoords,
+} from './viewer-canvas'
 
 export interface RemoteDesktopViewerProps {
   hostId: string | null
@@ -161,56 +165,12 @@ export interface RemoteDesktopViewerProps {
   onThumbnail?: (dataUrl: string) => void
 }
 
-const THUMBNAIL_MAX_WIDTH = 960
-
 /** Why the host's screen saver keeps the picture away. */
 const SCREEN_SAVER_COPY = {
   screen_saver_view_only: 'viewer.screenSaver.viewOnly',
   screen_saver_protected: 'viewer.screenSaver.protected',
   screen_saver_active: 'viewer.screenSaver.active',
 } as const satisfies Partial<Record<RemoteDesktopNoticeCode, string>>
-
-function supportsWebCodecs(): boolean {
-  return typeof VideoDecoder === 'function' && typeof EncodedVideoChunk === 'function'
-}
-
-function normalizedCoords(
-  canvas: HTMLCanvasElement,
-  clientX: number,
-  clientY: number,
-): { x: number; y: number } {
-  return normalizeRemoteDesktopCoords(canvas.getBoundingClientRect(), clientX, clientY)
-}
-
-function measureStageContentSize(stage: HTMLElement): RemoteDesktopSize {
-  const style = window.getComputedStyle(stage)
-  const padX =
-    (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0)
-  const padY =
-    (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0)
-  return {
-    width: Math.max(0, stage.clientWidth - padX),
-    height: Math.max(0, stage.clientHeight - padY),
-  }
-}
-
-function captureCanvasThumbnail(canvas: HTMLCanvasElement | null): string | null {
-  if (!canvas || canvas.width <= 0 || canvas.height <= 0) return null
-  try {
-    const scale = Math.min(1, THUMBNAIL_MAX_WIDTH / canvas.width)
-    const width = Math.max(1, Math.round(canvas.width * scale))
-    const height = Math.max(1, Math.round(canvas.height * scale))
-    const offscreen = document.createElement('canvas')
-    offscreen.width = width
-    offscreen.height = height
-    const ctx = offscreen.getContext('2d')
-    if (!ctx) return null
-    ctx.drawImage(canvas, 0, 0, width, height)
-    return offscreen.toDataURL('image/jpeg', 0.85)
-  } catch {
-    return null
-  }
-}
 
 /**
  * A computer's screen with its bar, for the main window's page and for a window of its own. It asks
@@ -824,13 +784,6 @@ export function RemoteDesktopViewer({
     }
   }, [hostId])
 
-  const handleSelectDisplay = useCallback(
-    async (index: number) => {
-      await selectRemoteDesktopDisplay(hostId, index)
-    },
-    [hostId],
-  )
-
   const handleChangeQuality = useCallback(
     async (next: RemoteDesktopQuality) => {
       await changeRemoteDesktopQuality(hostId, next)
@@ -1313,7 +1266,8 @@ export function RemoteDesktopViewer({
                   <DropdownMenuRadioGroup
                     value={String(activeDisplayIndex)}
                     onValueChange={(val) => {
-                      if (Number(val) !== activeDisplayIndex) void handleSelectDisplay(Number(val))
+                      if (Number(val) !== activeDisplayIndex)
+                        void selectRemoteDesktopDisplay(hostId, Number(val))
                     }}
                   >
                     {displayItems}
@@ -1457,7 +1411,7 @@ export function RemoteDesktopViewer({
                         disabled={phase !== 'live'}
                         onValueChange={(val) => {
                           if (Number(val) !== activeDisplayIndex)
-                            void handleSelectDisplay(Number(val))
+                            void selectRemoteDesktopDisplay(hostId, Number(val))
                         }}
                       >
                         {displayItems}

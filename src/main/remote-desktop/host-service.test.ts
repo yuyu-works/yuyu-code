@@ -12719,11 +12719,16 @@ describe('controller-state change notifications across transports', () => {
     const { a, b, move, bridge } = await displays()
     const key = { kind: 'key', code: 'KeyX', modifiers: [] }
     a.sendControl({ type: 'input', event: { ...key, action: 'down' } })
-    await settle()
+    await vi.waitFor(() =>
+      expect(bridge.viewerHandles.get('rd_a')!.sentControls).toContainEqual({
+        type: 'input',
+        event: { ...key, action: 'down' },
+      }),
+    )
     for (let i = 0; i < 10; i++) {
       const next = i % 2 ? a : b
       move(next, i % 2 ? 'rd_b' : 'rd_a')
-      await settle()
+      await vi.waitFor(() => expect(b.modeChanges()).toHaveLength(i + 1))
       for (const lane of [a, b]) {
         expect(lane.modeChanges()).toHaveLength(i + 1)
         expect(lane.modeChanges()[i]).toMatchObject({
@@ -12746,7 +12751,9 @@ describe('controller-state change notifications across transports', () => {
       const done = service.demoteActiveControllerToReadOnly()
       if (first) move()
       await done
-      await settle()
+      await vi.waitFor(() =>
+        expect(b.modeChanges().at(-1)).toMatchObject({ activeController: null }),
+      )
       expect(a.modeChanges()).toHaveLength(first ? 1 : 2)
       for (const lane of [a, b]) {
         expect(lane.modeChanges().at(-1)).toMatchObject({ mode: 'view', activeController: null })
@@ -12770,7 +12777,7 @@ describe('controller-state change notifications across transports', () => {
     const c = await connectDataLane('rd_c', 'other', 'Mac', 'view')
     move(b, 'rd_old')
     move(c)
-    await settle()
+    await vi.waitFor(() => expect(c.modeChanges()).toHaveLength(1))
     expect(a.modeChanges()).toHaveLength(0)
     expect(c.modeChanges().at(-1)).toMatchObject({
       mode: 'view',
@@ -12778,12 +12785,13 @@ describe('controller-state change notifications across transports', () => {
     })
     c.sendControl({ type: 'session.takeOver' })
     move()
-    await settle()
+    await vi.waitFor(() =>
+      expect(b.modeChanges().at(-1)).toMatchObject({ activeController: { viewerId: 'rd_c' } }),
+    )
     expect(service.getStatus().activeController?.viewerId).toBe('rd_c')
     c.sendControl({ type: 'session.setMode', mode: 'view' })
     move()
-    await settle()
-    expect(service.getStatus().activeController?.viewerId).toBe('rd_b')
+    await vi.waitFor(() => expect(service.getStatus().activeController?.viewerId).toBe('rd_b'))
   })
 
   it('notifies all connected viewers across Data Lane and RPC on takeOver without granting extra control', async () => {
