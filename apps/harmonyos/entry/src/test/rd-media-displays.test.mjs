@@ -142,6 +142,7 @@ async function desktop(t, initialDisplays = [original, beside], mode = 'control'
   f.old = f.videos[0];
   assert.equal(f.old.meta.media, true);
   f.old.picture(1, active.index);
+  assert.ok(!f.messages.some(m => m.type === 'session.ping' && m.id < 0), 'wait for the first draw before probing');
   f.draws[0]();
   assert.equal(f.state.phase, 'live');
   f.viewer.input(click);
@@ -244,6 +245,7 @@ test('blocked reliable frames release the host window exactly once without start
   f.depth = 0;
   f.viewer.drained();
   current.picture(11, 1);
+  assert.equal(probes(), before, 'the new display has not drawn yet');
   f.draws.at(-1)();
   assert.deepEqual(acks(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   assert.deepEqual(f.frames, [1, 2, 11, 12]);
@@ -424,6 +426,27 @@ for (const first of ['replacement', 'lock']) {
     assert.equal(f.controls, 1);
   });
 }
+
+test('a sleeping display with a replacement video port waits for that port without an extra request', async t => {
+  const f = await desktop(t, [original]);
+  f.report('displays.changed', original, []);
+  f.send({ type: 'notice', code: 'display_asleep' });
+  f.status([original]);
+  await setImmediate();
+  assert.equal(f.videos.length, 1);
+  f.report('displays.changed', original, [original]);
+  await setImmediate();
+  assert.equal(f.videos.length, 2);
+  assert.equal(f.state.notice, 'display_asleep');
+  assert.ok(!f.messages.some(m => m.type === 'video.requestKeyframe'));
+  f.videos[1].ack.resolve();
+  await setImmediate();
+  f.videos[1].picture(10);
+  assert.equal(f.state.hasPicture, false);
+  f.draws.at(-1)();
+  assert.equal(f.state.hasPicture, true);
+  assert.equal(f.state.notice, '');
+});
 
 test('a static media viewer gets one fresh picture after two untimed wake frames', async t => {
   const f = await desktop(t, [original], 'view');

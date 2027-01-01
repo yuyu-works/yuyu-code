@@ -56,10 +56,11 @@ function openParams(params: RemoteDesktopOpenParams, readsReplaces = false): Rec
     throw new RangeError('Invalid desktop parameters');
   }
   const meta: DesktopEvent = {
-    mode: params.mode, quality: params.quality,
+    mode: params.mode,
     codec: params.codec, displayIndex: params.displayIndex, mapPrimaryModifier: params.mapPrimaryModifier,
     localCursor: params.localCursor ?? true,
   };
+  if (params.quality !== undefined) meta.quality = params.quality;
   if (readsReplaces && params.replaces && /^rd_[0-9a-f]{16}$/.test(params.replaces)) meta.replaces = params.replaces;
   else if (params.takeOver) meta.takeOver = true;
   return meta;
@@ -110,7 +111,7 @@ export class RemoteDesktopDisplayTarget {
 
 export interface RemoteDesktopSink {
   media?: DesktopMediaOptions;
-  quality?: () => RemoteDesktopQuality;
+  quality?: () => RemoteDesktopQuality | undefined;
   onMedia?: (active: boolean) => void;
   discardPictures?: () => void;
   images?: DesktopClipSink;
@@ -120,6 +121,7 @@ export interface RemoteDesktopSink {
   withdraw?: () => void;
   onPaired?: (session: RemoteDesktopBinarySession) => void;
   waitingForDisplay?: () => boolean;
+  waitingForDraw?: () => boolean;
   onControl: (message: DesktopEvent) => void;
   onVideo: (packet: RemoteDesktopVideoPacket) => void;
   afterSeq?: () => number;
@@ -273,8 +275,8 @@ export class RemoteDesktopBinarySession {
   private readonly audio: RemoteDesktopAudioLane;
   private readonly media?: RemoteDesktopMedia;
   private capped = false;
-  private quality: RemoteDesktopQuality = 'auto';
-  private controlQuality: RemoteDesktopQuality = 'auto';
+  private quality?: RemoteDesktopQuality;
+  private controlQuality?: RemoteDesktopQuality;
   private video?: MuxStream;
   private videoRevision = 0;
   private acceptedRevision = 0;
@@ -420,9 +422,10 @@ export class RemoteDesktopBinarySession {
       const viewerId = this.viewerId;
       const pluginId = REMOTE_DESKTOP_PLUGIN_ID;
       const controlMeta: DesktopEvent = { ...params, viewerId, clipboard: true };
-      this.quality = params.quality as RemoteDesktopQuality ?? 'auto';
+      this.quality = params.quality as RemoteDesktopQuality | undefined;
       this.controlQuality = this.currentQuality();
-      if (this.sink.quality) controlMeta.quality = this.controlQuality;
+      if (this.controlQuality !== undefined) controlMeta.quality = this.controlQuality;
+      else delete controlMeta.quality;
       if (this.media) controlMeta.media = true;
       const control = await this.lane.openStream({ kind: 'plugin', pluginId, channel: 'rd/control' },
         { initWindow: 256 * 1024, meta: controlMeta });
@@ -440,19 +443,19 @@ export class RemoteDesktopBinarySession {
     }
   }
 
-  private currentQuality(): RemoteDesktopQuality {
-    return this.sink.quality?.() ?? this.quality;
+  private currentQuality(): RemoteDesktopQuality | undefined {
+    return this.sink.quality ? this.sink.quality() : this.quality;
   }
 
   private syncQuality(): void {
     const quality = this.currentQuality();
-    if (this.controlQuality === quality) return;
+    if (quality === undefined || this.controlQuality === quality) return;
     this.controlQuality = quality;
     this.enqueue({ type: 'session.setQuality', quality });
   }
 
   private needsCap(): boolean {
-    return !!this.media && this.currentQuality() === 'auto' && this.sink.media?.metered?.() === true;
+    return !!this.media && (this.currentQuality() ?? 'auto') === 'auto' && this.sink.media?.metered?.() === true;
   }
 
   private async openVideo(): Promise<MuxStream> {
@@ -638,9 +641,9 @@ export class RemoteDesktopBinarySession {
     }
   }
 
-  // An early picture can only qualify once the viewer replays it for the confirmed screen.
+  // Wait for the confirmed screen's first draw without delaying video credit.
   pictureAccepted(): void {
-    if (!this.sink.waitingForDisplay?.()) this.media?.presented();
+    if (!this.sink.waitingForDisplay?.() && !this.sink.waitingForDraw?.()) this.media?.presented();
   }
 
   requestRecovery(): void {

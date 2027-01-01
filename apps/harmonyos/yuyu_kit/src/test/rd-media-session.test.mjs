@@ -94,7 +94,9 @@ async function pair(t, options = {}) {
   });
   viewer.route = options.route ?? 'direct';
   viewer.supportsMedia = options.supported ?? true;
-  const session = await RemoteDesktopBinarySession.attach(viewer, { mode: 'control', quality: options.quality ?? 'auto' }, {
+  const params = { mode: 'control' };
+  if (options.quality !== undefined) params.quality = options.quality;
+  const session = await RemoteDesktopBinarySession.attach(viewer, params, {
     media: { clock, create, metered: () => options.metered === true },
     quality: options.readQuality,
     discardPictures: options.discardPictures,
@@ -177,14 +179,17 @@ test('old data welcome, relays, JPEG, no rate control and a fast path keep the o
   assert.equal(p.opens.length, 2);
 });
 
-test('only metered auto uses the cap, and a new lane reads the network again', async t => {
-  for (const quality of ['auto', 'smooth', 'crisp', 'native']) {
+test('metered unchosen and auto use the same cap without adding a quality command', async t => {
+  for (const quality of [undefined, 'auto', 'smooth', 'crisp', 'native']) {
     for (const metered of [true, false]) {
-      const p = await pair(t, { quality, metered });
+      const p = await pair(t, { quality, metered, readQuality: () => quality });
       const [control, video] = p.opens;
       assert.equal(control.meta.media, true);
       assert.equal(video.meta.media, true);
-      assert.equal(video.meta.maxBitrateBps, metered && quality === 'auto' ? 4000000 : undefined);
+      assert.equal(Object.hasOwn(control.meta, 'quality'), quality !== undefined);
+      assert.equal(control.meta.quality, quality);
+      assert.equal(video.meta.maxBitrateBps, metered && (quality ?? 'auto') === 'auto' ? 4000000 : undefined);
+      assert.ok(!p.sent.some(e => e.type === 'session.setQuality'));
       assert.ok(!('maxBitrateBps' in control.meta));
     }
   }
