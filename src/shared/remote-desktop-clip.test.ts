@@ -344,6 +344,87 @@ describe('rd/clip', () => {
         }
       },
     )
+  it.each([
+    { at: 'before its first piece', free: true },
+    { at: 'in the queue', free: true },
+    { at: 'in the queue after a pause', free: false },
+    { at: 'half sent', free: false },
+  ])('charges the next image for one withdrawn $at: $free', async ({ at, free }) => {
+    vi.useFakeTimers()
+    const held = Promise.withResolvers<void>()
+    const pieces: number[] = []
+    const client: StreamMux = new StreamMux({
+      role: 'initiator',
+      transport: {
+        sendJson: async (message) => {
+          host.handleJson(message)
+        },
+        sendBytes: async (id, bytes, start) => {
+          if (bytes[1] !== 3) return host.handleBytes(id, bytes)
+          if (at === 'half sent') start?.()
+          await held.promise
+          if (at !== 'half sent' && start && !start()) return
+          pieces.push(new DataView(bytes.buffer, bytes.byteOffset).getUint32(4))
+          host.handleBytes(id, bytes)
+        },
+      },
+    })
+    const host: StreamMux = new StreamMux({
+      role: 'responder',
+      transport: {
+        sendJson: async (message) => {
+          client.handleJson(message)
+        },
+        sendBytes: async (id, bytes) => client.handleBytes(id, bytes),
+      },
+      onIncoming(request) {
+        const stream = request.accept({ initWindow: 1_048_576 })
+        stream.onData((bytes) => stream.consume(bytes.length))
+      },
+    })
+    const pace = new ClipPace()
+    const stream = await client.openStream({
+      kind: 'plugin',
+      pluginId: REMOTE_DESKTOP_ID,
+      channel: CLIP_CHANNEL,
+    })
+    const link = new ClipTransfer({
+      pace,
+      image: async () => {},
+      write: (bytes) => writeClipFrame(stream, bytes),
+    })
+    const image = new Uint8Array(100_000)
+    image.set(png)
+    const start = () => link.read(clipFrame(2, link.offer(image)!))
+    try {
+      // Credit for one whole piece.
+      pace.picture(20_520)
+      for (let i = 0; i < 10; i++) {
+        start()
+        if (at !== 'before its first piece') await vi.advanceTimersByTimeAsync(4)
+        if (at === 'half sent') break
+      }
+      if (at === 'in the queue after a pause') {
+        await vi.advanceTimersByTimeAsync(400)
+        pace.picture(1)
+      }
+      const next = link.offer(image)!
+      held.resolve()
+      await vi.advanceTimersByTimeAsync(1)
+      pieces.length = 0
+      link.read(clipFrame(2, next))
+      await vi.advanceTimersByTimeAsync(100)
+      expect(pieces).toEqual(free ? [next] : [])
+      pace.picture(20_520)
+      await vi.advanceTimersByTimeAsync(4)
+      expect(pieces).toEqual(free ? [next, next] : [next])
+    } finally {
+      link.close()
+      client.close()
+      host.close()
+      vi.useRealTimers()
+    }
+  })
   it.each(['request', 'receipt'])(
     'times out a missing %s and lets the next paste start',
     async (stage) => {

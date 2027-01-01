@@ -1,7 +1,8 @@
-import type {
-  RemoteDesktopPluginToHostControl,
-  RemoteDesktopVideoPacket,
-  RemoteDesktopViewerToHostControl as Control,
+import {
+  sanitizeRemoteDesktopInputEvent,
+  type RemoteDesktopPluginToHostControl,
+  type RemoteDesktopVideoPacket,
+  type RemoteDesktopViewerToHostControl as Control,
 } from '@shared/remote-desktop'
 import { matchesConfig, VideoPackets } from '../../remote-host/rd-media/picture'
 import type { ViewerRecord } from './host-viewer'
@@ -131,20 +132,34 @@ export class CaptureGate {
       handover.deadline = performance.now() + MAX_WAIT_MS
       handover.timer = setTimeout(() => this.cancelHandover(handover), MAX_WAIT_MS)
     }
-    const { queue } = handover
-    const move = (item?: Control | (() => void)) =>
-      typeof item !== 'function' &&
-      item?.type === 'input' &&
-      (item.event.kind === 'mouseMove' ||
-        (!this.acknowledged && item.event.kind === 'mouseMoveRel'))
-    if (move(message) && move(queue.at(-1))) queue.pop()
-    if (
-      queue.length >= MAX_INPUTS ||
-      (handover.deadline !== undefined && performance.now() >= handover.deadline)
-    )
+    if (handover.deadline !== undefined && performance.now() >= handover.deadline) {
       this.cancelHandover(handover)
+      return true
+    }
+    const { queue } = handover
+    const last = queue.at(-1)
+    // A paste has its own position in the queue, even while its bytes are in flight.
+    const merged = typeof last === 'function' ? undefined : this.mergeMoves(last, message)
+    if (merged) queue[queue.length - 1] = merged
+    else if (queue.length >= MAX_INPUTS) this.cancelHandover(handover)
     else queue.push(message)
     return true
+  }
+
+  /** One message for two moves in a row: the newer position, or the whole relative distance. */
+  private mergeMoves(last: Control | undefined, next: Control): Control | undefined {
+    if (last?.type !== 'input' || next.type !== 'input') return
+    const { event: from } = last
+    const { event: to } = next
+    if (from.kind === 'mouseMove' && to.kind === 'mouseMove') return next
+    if (this.acknowledged || from.kind !== 'mouseMoveRel' || to.kind !== 'mouseMoveRel') return
+    // Null when the sum is further than one message may move.
+    const event = sanitizeRemoteDesktopInputEvent({
+      kind: 'mouseMoveRel',
+      dx: from.dx + to.dx,
+      dy: from.dy + to.dy,
+    })
+    return event ? { ...next, event } : undefined
   }
 
   private async flush(handover: Handover): Promise<void> {
@@ -155,7 +170,12 @@ export class CaptureGate {
         return this.cancelHandover(handover)
       const next = handover.queue.shift()!
       if (typeof next === 'function') next()
-      else await handover.send(next).catch(() => this.cancelHandover(handover))
+      else {
+        const sent = handover.send(next).catch(() => this.cancelHandover(handover))
+        // Once the marker owns input ordering, the image has its own deadline.
+        // Let later clicks reach it without waiting on a key held for the image.
+        if (!this.viewer.inputTarget.image) await sent
+      }
     }
     if (this.handover === handover) {
       clearTimeout(handover.timer)

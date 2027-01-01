@@ -4306,6 +4306,42 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.inputs()).toEqual([{ kind: 'text', text: 'new' }])
   })
 
+  it.each(['text', 'private'] as const)(
+    'cancels a paste and the Enter after it when the window is left while the clipboard is read (%s)',
+    async (kind) => {
+      const t = await paintedSession()
+      const held = kind === 'text' ? { kind, text: 'old' } : { kind }
+      const read = createDeferred<typeof held>()
+      const clipboard = { read: vi.fn(() => read.promise), write: vi.fn() }
+      vi.stubGlobal('window', { kettu: { remoteDesktop: { clipboard } } })
+      t.control({ ...imageSharing, capabilities: [] })
+      const sent = () =>
+        t.fake.sent.flatMap((m): unknown[] =>
+          m.type === 'input' ? [m.event] : m.type === 'clipboard' ? [m.text] : [],
+        )
+      const moved = { kind: 'mouseMove', x: 0.5, y: 0 } as const
+      pasteIntoRemoteDesktop('pointer', 'old')
+      for (const event of [enter, moved]) sendRemoteDesktopInput('pointer', event)
+      await flushMicrotasks()
+      expect(clipboard.read).toHaveBeenCalledOnce()
+      expect(sent()).toEqual([])
+
+      const { createRemotePointer } = await import('./remote-pointer')
+      createRemotePointer('pointer').blur()
+      read.resolve(held)
+      fakeNow += 500
+      await vi.advanceTimersByTimeAsync(500)
+      expect(sent()).toEqual([])
+      expect(t.fake.sent.at(-1)).toEqual({ type: 'input.releaseAll' })
+
+      // Back in the window, only what is pasted now goes over.
+      pasteIntoRemoteDesktop('pointer', 'new')
+      sendRemoteDesktopInput('pointer', enter)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(sent()).toEqual([kind === 'text' ? 'new' : { kind: 'text', text: 'new' }, enter])
+    },
+  )
+
   it.each([5000, 14000])(
     'recovers a static selection once at confirmation after %i ms',
     async (ms) => {
@@ -5635,6 +5671,44 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     vi.advanceTimersByTime(500)
     expect(t.inputs()).toEqual([])
   })
+
+  it.each(['blur', 'display'])(
+    'does not bring the last move and turn of the wheel to what comes after %s',
+    async (change) => {
+      const t = await paintedSession()
+      const wheel = wheelCanvas()
+      const { createRemotePointer } = await import('./remote-pointer')
+      const pointer = createRemotePointer('pointer')
+      const moved = (x: number) => ({ kind: 'mouseMove', x, y: 0 }) as const
+      for (const x of [0.1, 0.2]) sendRemoteDesktopInput('pointer', moved(x))
+      wheel(8)
+      // The second move and the wheel wait for their turn.
+      expect(t.inputs()).toEqual([moved(0.1)])
+
+      if (change === 'blur') {
+        pointer.blur()
+        window.dispatchEvent(new Event('blur'))
+      }
+      if (change === 'display') {
+        await selectRemoteDesktopDisplay('pointer', 1)
+        t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+      }
+      t.frame(2, false, change === 'display' ? 1 : 0)
+      await flushMicrotasks()
+      fakeNow += 500
+      await vi.advanceTimersByTimeAsync(500)
+      expect(t.inputs()).toEqual([moved(0.1)])
+
+      sendRemoteDesktopInput('pointer', moved(0.3))
+      wheel(5)
+      await vi.advanceTimersByTimeAsync(16)
+      expect(t.inputs()).toMatchObject([
+        moved(0.1),
+        moved(0.3),
+        { kind: 'wheel', deltaX: 0, deltaY: 5 },
+      ])
+    },
+  )
 
   it.each([
     ['wheel', 'empty'],

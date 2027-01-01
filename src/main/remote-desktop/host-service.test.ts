@@ -9069,6 +9069,7 @@ describe('media controls on the video port', () => {
         if (seq === 6) presses++
         expect(click()).toBe(++presses)
       }
+      expect(seen).toEqual([2, 4, 6, 8])
     } finally {
       viewer.close()
       media.close()
@@ -9710,6 +9711,49 @@ describe('media controls on the video port', () => {
     expect(t.inputs()).toHaveLength(256)
   })
 
+  it('delivers the whole pointer path when switching routes', async () => {
+    const at = (x: number) => ({ kind: 'mouseMove', x, y: 0.5 })
+    const by = (dx: number, dy = 0) => ({ kind: 'mouseMoveRel', dx, dy })
+    const key = { ...enter, code: 'KeyA' }
+    for (const [moves, expected] of [
+      [
+        [at(0.1), at(0.2), by(3, 1), by(5, -4), key],
+        [at(0.2), by(8, -3), key],
+      ],
+      [
+        [by(3), at(0.1), by(5)],
+        [by(3), at(0.1), by(5)],
+      ],
+      [
+        [by(9_000, -2), by(1_000, -2), by(1, -2), by(2, -2)],
+        [by(10_000, -4), by(3, -4)],
+      ],
+      [
+        [by(1, -9_999), by(1, -2)],
+        [by(1, -9_999), by(1, -2)],
+      ],
+    ]) {
+      const t = await switchRoute()
+      for (const event of moves!) t.send({ type: 'input', event })
+      t.handle.emitVideo(picture('jpeg', 2))
+      t.confirm(2)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.inputs()).toEqual(expected)
+    }
+  })
+
+  it('keeps every relative move that comes after the switch is confirmed', async () => {
+    const t = await switchRoute()
+    t.send(pastePart)
+    await t.startPaste()
+    for (const dx of [3, 5]) t.send({ type: 'input', event: { kind: 'mouseMoveRel', dx, dy: 0 } })
+    await t.finishPaste()
+    expect(t.inputs().slice(1)).toEqual([
+      { kind: 'mouseMoveRel', dx: 3, dy: 0 },
+      { kind: 'mouseMoveRel', dx: 5, dy: 0 },
+    ])
+  })
+
   it('delivers keys in order when switching routes (8)', async () => {
     const t = await switchRoute()
     const before = t.releases()
@@ -10091,6 +10135,24 @@ describe('media controls on the video port', () => {
     expect(t.inputs()).toEqual([])
     t.key('KeyB')
     expect(t.keys()).toEqual(['KeyB'])
+  })
+
+  it('delivers keys in order when switching routes (26)', async () => {
+    const by = (dx: number) => ({ kind: 'mouseMoveRel', dx, dy: 0 })
+    for (const moves of [[3], [1, 2]]) {
+      const t = await switchRoute()
+      for (const dx of moves) t.send({ type: 'input', event: by(dx) })
+      t.send({ type: 'clipboard.target', id: 3 })
+      t.send({ type: 'input', event: by(5) })
+      expect(t.inputs()).toEqual([])
+      t.handle.emitVideo(picture('jpeg', 2))
+      t.confirm(2)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.inputs()).toEqual([by(3)])
+      t.send({ type: 'input', event: by(2) })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.inputs()).toEqual([by(3), by(2)])
+    }
   })
 
   it('keeps the old video alive without pairing it to a replacement control stream', async () => {
@@ -11141,7 +11203,10 @@ describe('input and cursor copies across the desktop bridge', () => {
     await client.pasteImage(new Blob([sample()]))
     await vi.waitFor(() => expect(images.length).toBe(1))
     startCopyClock()
-    viewer.write({ type: 'input', event: { kind: 'key', action: 'press', code: 'KeyC' } })
+    viewer.write({
+      type: 'input',
+      event: { kind: 'key', action: 'press', code: 'KeyC', modifiers: ['ctrl'] },
+    })
     await vi.advanceTimersByTimeAsync(360)
     expect(received).toHaveLength(0)
     held.image = sample()
@@ -13003,5 +13068,74 @@ describe('promoteToController ownership re-checks (#11617)', () => {
     } finally {
       await service.dispose()
     }
+  })
+})
+
+describe('quality raised before the video port is replaced', () => {
+  it('moves the announced limits and the encoder target to the new choice', async () => {
+    const bridge = new MockPluginBridge()
+    bridge.state.capabilities = ['video.rate']
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      program: '/mock/bin',
+      bridge,
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+    })
+    onTestFinished(() => service.dispose())
+    const viewerId = 'rd_raised'
+    const attach = async (channel: string, meta: Record<string, unknown> = {}) => {
+      const sent: RemoteDesktopLanePortMessage[] = []
+      const accepted = Promise.withResolvers<void>()
+      let receive!: (message: unknown) => void
+      service.connectDataLanePort(
+        { deviceId: viewerId, deviceName: 'Viewer', role: 'owner', via: 'p2p' },
+        channel,
+        { viewerId, mode: 'view', quality: 'auto', media: true, ...meta },
+        {
+          send(message) {
+            sent.push(message)
+            if (message.type !== 'lane.ack') return
+            if (message.ok) accepted.resolve()
+            else accepted.reject(new Error(message.error.message))
+          },
+          onMessage(listen) {
+            receive = listen
+          },
+          onClose() {},
+          close() {},
+        },
+      )
+      await accepted.promise
+      return {
+        receive: (message: unknown) => receive(message),
+        limits: () => sent.filter((message) => message.type === 'lane.limits'),
+      }
+    }
+    const limits = (bitrateBps: number) => ({ type: 'lane.limits', bitrateBps, fps: 60 })
+    const ask = (bitrateBps: number) => ({ type: 'lane.rate', bitrateBps, fps: 0 })
+    const control = await attach('rd/control')
+    const capped = await attach('rd/video', { maxBitrateBps: 4_000_000 })
+    const { sentControls } = bridge.viewerHandles.get(viewerId)!
+    const targets = () => sentControls.filter((message) => message.type === 'video.rate')
+    capped.receive(ask(4_000_000))
+    expect(capped.limits()).toEqual([limits(4_000_000)])
+    expect(targets()).toEqual([{ type: 'video.rate', bitrateBps: 4_000_000, fps: 0 }])
+
+    const quality = { type: 'session.setQuality', quality: 'native' }
+    control.receive({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(quality) })
+    // A port opened for the earlier choice still names it. What the viewer chose since then counts.
+    const raised = await attach('rd/video')
+    expect(raised.limits()).toEqual([limits(24_000_000)])
+    // The cap of the replaced port is lifted before the new port asks for anything.
+    expect(targets().at(-1)).toEqual({ type: 'video.rate' })
+    raised.receive(ask(24_000_000))
+    capped.receive(ask(4_000_000))
+    expect(targets().at(-1)).toEqual({ type: 'video.rate', bitrateBps: 24_000_000, fps: 0 })
+    expect(sentControls.filter((message) => message.type === 'session.setQuality')).toEqual([
+      quality,
+    ])
+    expect(capped.limits().every((message) => message.bitrateBps === 4_000_000)).toBe(true)
+    expect(raised.limits()).toHaveLength(1)
   })
 })

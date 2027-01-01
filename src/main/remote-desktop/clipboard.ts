@@ -458,7 +458,8 @@ export class ClipboardShare {
     )
       this.focus++
     if (mayPaste(event)) this.leaveForPaste()
-    if (!peer || (!mayCopy(event) && !(peer.clip?.() && screenshot(event, this.platform, pressed))))
+    if (!peer) return
+    if (!mayCopy(event, pressed) && !(peer.clip?.() && screenshot(event, this.platform, pressed)))
       return
     this.stopLooking()
     this.looks = LOOKS_AFTER_MS.map((ms) =>

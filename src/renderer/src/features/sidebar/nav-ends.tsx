@@ -24,6 +24,7 @@ import { loadToday, useUsageStore } from '@renderer/stores/usage'
 import { usePlanReadings } from '@renderer/stores/agents'
 import { useActiveHostId, useShownHostAgents } from '@renderer/stores/window-host'
 import { costText } from './usage-row'
+import { useTodayCachedText } from './usage-tooltip'
 
 // What the sidebar menu's rows end with: New session's shortcut, and the Routines and Usage marks.
 
@@ -292,14 +293,16 @@ export function TodayTokens() {
   const { t } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
   const today = useUsageStore((s) => s.today)
+  const cached = useTodayCachedText()
   const day = dayOf(useNow())
   // A new day starts from nothing, whether or not a turn ends to say so.
   useEffect(() => void loadToday(), [day])
   // Quiet until there is something to count.
   if (!today) return null
   const formatted = tokens(today, tokenUnit)
+  const count = exactCount(today)
   return (
-    <span className={ROW_END} title={exactCount(today)}>
+    <span className={ROW_END} title={cached ? `${count}\n${cached}` : count}>
       <span aria-hidden>{formatted}</span>
       <span className="sr-only">{t('nav.today', { tokens: formatted })}</span>
     </span>
@@ -309,6 +312,7 @@ export function TodayTokens() {
 export function TodayCost() {
   const { t } = useTranslation('usage')
   const today = useUsageStore((s) => s.todayCosts)
+  const cached = useTodayCachedText()
   const day = dayOf(useNow())
   // A new day starts from nothing, whether or not a turn ends to say so.
   useEffect(() => void loadToday(), [day])
@@ -324,6 +328,7 @@ export function TodayCost() {
       <TooltipContent className="flex-col items-start">
         {today.length > 2 && <b>{costs(today, ' · ')}</b>}
         {t('nav.costEstimate')}
+        {cached && <span>{cached}</span>}
       </TooltipContent>
     </Tooltip>
   )

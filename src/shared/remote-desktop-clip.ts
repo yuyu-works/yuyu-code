@@ -108,27 +108,44 @@ export class ClipDecoder {
   }
 }
 
+const MAX_CREDIT = 32 * 1024
+
 export class ClipPace {
   private last = -Infinity
   private credit = 0
+  private run = 0
   picture(bytes: number): void {
     const now = performance.now()
-    if (now - this.last > 300) this.credit = 0
+    if (now - this.last > 300) {
+      this.credit = 0
+      this.run++
+    }
     this.last = now
     // Leave room for extra padding when stream credit splits a clipboard frame.
-    this.credit = Math.min(32 * 1024, this.credit + (bytes * 2) / 5)
+    this.credit = Math.min(MAX_CREDIT, this.credit + (bytes * 2) / 5)
   }
-  async take(limit: number, current: () => boolean): Promise<number> {
+  /** How much may be sent now. `undo` gives its credit back when none of it was. */
+  async take(
+    limit: number,
+    current: () => boolean,
+  ): Promise<{ bytes: number; undo(): void } | undefined> {
     while (current()) {
       await new Promise<void>((resolve) => setTimeout(resolve, 2))
-      if (performance.now() - this.last > 300) return limit
+      if (performance.now() - this.last > 300) return { bytes: limit, undo() {} }
       const bytes = Math.min(limit, streamBytesForBudget(this.credit) - HEADER)
       const cost = streamFrameBytes(bytes + HEADER)
       if (cost > this.credit) continue
       this.credit -= cost
-      return bytes
+      const { run } = this
+      return {
+        bytes,
+        undo: () => {
+          // A pause in the picture has cleared that credit already.
+          if (run === this.run) this.credit = Math.min(MAX_CREDIT, this.credit + cost)
+        },
+      }
     }
-    return 0
+    return undefined
   }
 }
 
@@ -150,7 +167,8 @@ export interface IncomingClip {
 
 interface ClipOptions {
   files?: ClipFileHandler
-  write(bytes: Uint8Array): Promise<void>
+  /** Gives false for a frame that was withdrawn before any of it was sent. */
+  write(bytes: Uint8Array): Promise<false | void>
   image(bytes: Uint8Array, offer: IncomingClip): Promise<void>
   /** The viewer supplies odd IDs across lanes. The host uses even IDs. */
   nextId?(): number
@@ -364,13 +382,15 @@ export class ClipTransfer {
     const current = () => this.outgoing === item && this.active()
     const pace = this.options.pace ?? this.unpaced
     for (let at = 0; at < item.bytes.length;) {
-      const length = await pace.take(Math.min(PART, item.bytes.length - at), current)
-      if (!current() || !length) return
-      await this.options.write(
-        clipFrame(CONTENT, item.id, at, item.bytes.subarray(at, at + length)),
-      )
+      const piece = await pace.take(Math.min(PART, item.bytes.length - at), current)
+      if (!piece) return
+      const end = at + piece.bytes
+      const sent =
+        current() &&
+        (await this.options.write(clipFrame(CONTENT, item.id, at, item.bytes.subarray(at, end))))
+      if (sent === false) piece.undo()
       if (!current()) return
-      at += length
+      at = end
       item.offset = at
       this.renew()
       this.options.progress?.(at / item.bytes.length)

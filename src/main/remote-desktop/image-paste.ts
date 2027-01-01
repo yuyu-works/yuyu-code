@@ -23,7 +23,10 @@ export class ImagePaste {
   constructor(
     private readonly input: ViewerRecord['inputTarget'],
     private readonly remove: () => void,
-  ) {}
+  ) {
+    // The offer can arrive before queued pointer moves let us attach to the input.
+    this.before = input.paste
+  }
 
   attach(focus: () => number): void {
     if (this.settled) return
