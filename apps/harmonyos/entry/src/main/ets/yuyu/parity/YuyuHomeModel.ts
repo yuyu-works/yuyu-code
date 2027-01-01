@@ -38,6 +38,14 @@ export function isProjectListed(session: SessionSummary, visibility?: HomeWorkVi
   return visibility === undefined ? showWorkInProjects : visibility === 'project';
 }
 
+export class HomeInputBox {
+  current: HomeInput;
+
+  constructor(input?: HomeInput) {
+    this.current = input ?? { hosts: [], readings: [], sessions: [], projectsByHost: {}, bots: [] };
+  }
+}
+
 export interface HomeInput {
   hosts: HostSummary[];
   hostsUnread?: boolean;

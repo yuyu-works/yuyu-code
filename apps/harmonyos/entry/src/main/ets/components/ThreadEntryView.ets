@@ -277,6 +277,8 @@ export struct ThreadEntryView {
       Image(image.source)
         .constraintSize({ maxHeight: 260 })
         .objectFit(ImageFit.Contain)
+        .autoResize(true)
+        .interpolation(ImageInterpolation.Medium)
         .borderRadius(8)
         .onAppear((): void => { if (image.waiting !== undefined) this.onEnsureBlob(image.waiting.hash); })
         .onClick((): void => {
