@@ -440,11 +440,20 @@ import Testing
     #expect(!screen.accepts(old) && screen.needsPicture)
   }
 
+  private func receiveDisplays(
+    _ list: [RemoteDesktopDisplay], active index: Int, legacy: Bool, screen: inout RemoteDesktopDisplaySwitch
+  ) -> RemoteDesktopDisplaySwitch.Change {
+    if legacy {
+      return screen.receive(.displays(viewerId: "viewer", displays: list, activeDisplayIndex: index), foreground: true)
+    }
+    return screen.receive(.displaysChanged(displays: list, activeDisplayIndex: index), foreground: true)
+  }
+
   @Test(arguments: [false, true])
-  func manualSelectionOutlivesAnOldListUntilConfirmedOrRemoved(legacy: Bool) throws {
+  func manualSelectionOutlivesAnOldListUntilRenderedOrRemoved(legacy: Bool) throws {
     var screen = RemoteDesktopDisplaySwitch()
     let list = [main, side]
-    _ = screen.receive(.displaysChanged(displays: list, activeDisplayIndex: 1), foreground: true)
+    _ = receiveDisplays(list, active: 1, legacy: legacy, screen: &screen)
     screen.rendered()
     screen.begin(index: 2)
     let token = screen.generation
@@ -452,30 +461,111 @@ import Testing
     for id in [side.id, nil] {
       var stale = side
       stale.id = id
-      let change: RemoteDesktopDisplaySwitch.Change
-      if legacy {
-        change = screen.receive(
-          .displays(viewerId: "viewer", displays: [main, stale], activeDisplayIndex: 1),
-          foreground: true)
-      } else {
-        change = screen.receive(.displaysChanged(displays: [main, stale], activeDisplayIndex: 1), foreground: true)
-      }
+      let change = receiveDisplays([main, stale], active: 1, legacy: legacy, screen: &screen)
       #expect(screen.active == side && screen.acceptsReply(token))
       #expect(!change.clearPicture && !change.releaseInput && !change.requestPicture && change.select == nil)
     }
-    let ack = screen.receive(.displaysChanged(displays: list, activeDisplayIndex: 2), foreground: true)
+    let ack = receiveDisplays(list, active: 2, legacy: legacy, screen: &screen)
     #expect(!screen.acceptsReply(token) && !ack.clearPicture && ack.select == nil)
     let picture = try frame(2, rpc: legacy)
     #expect(screen.accepts(picture))
     var confirmed = screen
+    let beforeRender = receiveDisplays(list, active: 1, legacy: legacy, screen: &confirmed)
+    #expect(confirmed.active == side)
+    #expect(!beforeRender.clearPicture && !beforeRender.releaseInput && !beforeRender.requestPicture)
+    #expect(beforeRender.select == nil)
+
     screen.rendered()
     #expect(screen.shown == side && !screen.needsPicture)
+    let next = receiveDisplays(list, active: 1, legacy: legacy, screen: &screen)
+    #expect(screen.active == main && next.clearPicture && next.select == 2)
 
-    let next = confirmed.receive(.displaysChanged(displays: list, activeDisplayIndex: 1), foreground: true)
-    #expect(confirmed.active == main && next.clearPicture && next.select == nil)
     var removed = pending
-    let loss = removed.receive(.displaysChanged(displays: [main], activeDisplayIndex: 1), foreground: true)
+    let loss = receiveDisplays([main], active: 1, legacy: legacy, screen: &removed)
     #expect(removed.active == main && loss.clearPicture && loss.select == nil && !removed.acceptsReply(token))
+
+    var swapped = pending
+    var different = side
+    different.id = 99
+    let swap = receiveDisplays([main, different], active: 1, legacy: legacy, screen: &swapped)
+    #expect(swapped.active == main && swap.clearPicture && swap.select == nil && !swapped.acceptsReply(token))
+  }
+
+  @Test(arguments: [false, true])
+  func rapidManualSwitchesStayOnTheFinalPick(legacy: Bool) throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    let list = [main, side]
+    _ = receiveDisplays(list, active: 1, legacy: legacy, screen: &screen)
+    screen.rendered()
+    screen.begin(index: 2)
+    screen.begin(index: 1)
+    screen.begin(index: 2)
+
+    for reply in [2, 1, 2] {
+      let change = receiveDisplays(list, active: reply, legacy: legacy, screen: &screen)
+      #expect(screen.active == side && screen.activeIndex == 2)
+      #expect(!change.clearPicture && !change.releaseInput && !change.requestPicture && change.select == nil)
+    }
+    let picture = try frame(2, kind: .key, rpc: legacy)
+    #expect(screen.accepts(picture))
+    screen.rendered()
+    #expect(screen.shown == side && !screen.needsPicture)
+  }
+
+  @Test(arguments: [false, true])
+  func earlyPictureThenStaleListAndLateConfirmationRendersPick(legacy: Bool) throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    let list = [main, side]
+    _ = receiveDisplays(list, active: 1, legacy: legacy, screen: &screen)
+    screen.rendered()
+    screen.begin(index: 2)
+
+    let job = try #require(gate.receive(try frame(2, kind: .key, rpc: legacy), display: screen, showingJPEG: false))
+    screen.hostConfirmed()
+    #expect(screen.accepts(job))
+
+    let stale = receiveDisplays(list, active: 1, legacy: legacy, screen: &screen)
+    #expect(screen.active == side && screen.accepts(job))
+    #expect(!stale.clearPicture && !stale.releaseInput && !stale.requestPicture && stale.select == nil)
+
+    let ack = receiveDisplays(list, active: 2, legacy: legacy, screen: &screen)
+    #expect(screen.active == side && screen.accepts(job))
+    #expect(!ack.clearPicture && !ack.releaseInput && !ack.requestPicture && ack.select == nil)
+
+    screen.rendered()
+    #expect(screen.shown == side && screen.active == side && !screen.needsPicture)
+  }
+
+  @Test(arguments: [false, true])
+  func manualSelectionSurvivesMissingIdsInConfirmationOrBeforePick(legacy: Bool) throws {
+    var mainNoId = main
+    mainNoId.id = nil
+    var sideNoId = side
+    sideNoId.id = nil
+    let withIds = [main, side]
+    let withoutIds = [mainNoId, sideNoId]
+
+    for hadIds in [true, false] {
+      let initial = hadIds ? withIds : withoutIds
+      let confirmed = hadIds ? withoutIds : withIds
+      let expectedSide = confirmed[1]
+      var screen = RemoteDesktopDisplaySwitch()
+      _ = receiveDisplays(initial, active: 1, legacy: legacy, screen: &screen)
+      screen.rendered()
+      screen.begin(index: 2)
+
+      let ack = receiveDisplays(confirmed, active: 2, legacy: legacy, screen: &screen)
+      #expect(ack.select == nil && !screen.missing && screen.active == expectedSide)
+
+      let stale = receiveDisplays(confirmed, active: 1, legacy: legacy, screen: &screen)
+      #expect(screen.active == expectedSide && !stale.clearPicture && stale.select == nil)
+
+      let picture = try frame(2, kind: .key, rpc: legacy)
+      #expect(screen.accepts(picture))
+      screen.rendered()
+      #expect(screen.shown == expectedSide && screen.activeIndex == 2 && !screen.needsPicture)
+    }
   }
 
   @Test func lateRepliesAndOtherScreensCannotUndoTheLatestSelection() throws {

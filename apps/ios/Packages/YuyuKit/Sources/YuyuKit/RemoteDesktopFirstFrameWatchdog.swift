@@ -363,14 +363,14 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
       if !missing, index == activeIndex, awaitingFrame { hostConfirmed() }
       return Change()
     }
-    if let selection, selection != index, pendingReply != nil,
-      let picked = list.first(where: { $0.index == selection }),
+    if let selection, let picked = list.first(where: { $0.index == selection }),
       picked.id == nil || previous?.id == nil || picked.id == previous?.id
     {
-      // A late list can omit IDs. Only a removal or a known replacement overrides an unconfirmed pick.
-      return Change()
+      // Keep a manual pick until its picture is drawn. A late list can omit IDs.
+      guard selection == index else { return Change() }
+    } else {
+      selection = nil
     }
-    if selection != index || next == nil || next?.id != previous?.id { selection = nil }
     let target = selection ?? preferred(in: list)
     let correction = target == index ? nil : target
     if correction == activeIndex, awaitingFrame, !missing,
