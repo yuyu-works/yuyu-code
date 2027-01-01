@@ -479,8 +479,10 @@ test('restarting for update hides direct-only hint across Home, Computers, HostV
   const homeSource = new HomeSource();
   const retried = [];
 
+  const homeBox = new homeModel.HomeInputBox(homeSource.read(store, '', 'zh-CN'));
   const homePage = open(YuyuHomePage, {
-    input: homeSource.read(store, '', 'zh-CN'),
+    inputBox: homeBox,
+    inputVersion: 1,
     language: 'zh-CN',
     palette: LIGHT_PALETTE,
     textSizeIndex: 5,
@@ -544,8 +546,9 @@ test('restarting for update hides direct-only hint across Home, Computers, HostV
   assert.equal(store.isDirectOnlyUnreachableHost(REAL_HOST_ID), false);
   const restartingInput = homeSource.read(store, '', 'zh-CN');
   assert.equal(restartingInput.readings[0].directOnlyUnreachable, false);
-  homePage.input = restartingInput;
-  homePage.update();
+  homeBox.current = restartingInput;
+  homePage.inputVersion++;
+  homePage.syncInput();
   assert.equal(textOn(homePage).includes('它没开中继'), false);
   assert.equal(textOn(compPage).includes('它没开中继'), false);
   assert.ok(textOn(compPage).includes(computersWords('zh-CN').restarting));
@@ -576,8 +579,9 @@ test('restarting for update hides direct-only hint across Home, Computers, HostV
   assert.equal(store.isDirectOnlyUnreachableHost(REAL_HOST_ID), true);
   const timedOutInput = homeSource.read(store, '', 'zh-CN');
   assert.equal(timedOutInput.readings[0].directOnlyUnreachable, true);
-  homePage.input = timedOutInput;
-  homePage.update();
+  homeBox.current = timedOutInput;
+  homePage.inputVersion++;
+  homePage.syncInput();
   assert.ok(textOn(homePage).includes(ZH_HOME_PHONE));
   assert.ok(textOn(compPage).includes(ZH_LONG_PHONE));
   assert.ok(textOn(viewPage).includes(ZH_LONG_PHONE));
@@ -586,8 +590,9 @@ test('restarting for update hides direct-only hint across Home, Computers, HostV
   // Tablet + en wording still uses "this device".
   deviceType = 'tablet';
   homePage.language = 'en';
-  homePage.input = homeSource.read(store, '', 'en');
-  homePage.update();
+  homeBox.current = homeSource.read(store, '', 'en');
+  homePage.inputVersion++;
+  homePage.syncInput();
   assert.ok(textOn(homePage).includes('Its relay is off, so this device needs to be on the same Wi-Fi.'));
   compPage.strings = stringsFor('en');
   assert.ok(textOn(compPage).includes(EN_LONG_DEVICE));
@@ -597,8 +602,9 @@ test('restarting for update hides direct-only hint across Home, Computers, HostV
   store.savedHosts.get(REAL_HOST_ID).relay = { id: await kit.relayHostId(REAL_PUBLIC_KEY), urls: [] };
   store.hosts = store.hosts.slice();
   homePage.language = 'zh-CN';
-  homePage.input = homeSource.read(store, '', 'zh-CN');
-  homePage.update();
+  homeBox.current = homeSource.read(store, '', 'zh-CN');
+  homePage.inputVersion++;
+  homePage.syncInput();
   compPage.strings = stringsFor('zh-CN');
   assert.equal(textOn(homePage).includes('它没开中继'), false);
   assert.equal(textOn(compPage).includes('它没开中继'), false);

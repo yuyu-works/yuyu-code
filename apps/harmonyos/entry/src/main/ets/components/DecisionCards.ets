@@ -147,7 +147,9 @@ export struct DecisionPreviewView {
           Image(this.resolvedImageUrl())
             .width('100%')
             .height('100%')
-            .objectFit(this.compact ? ImageFit.Cover : ImageFit.Contain);
+            .objectFit(this.compact ? ImageFit.Cover : ImageFit.Contain)
+            .autoResize(true)
+            .interpolation(ImageInterpolation.Medium);
         } else {
           Column({ space: 6 }) {
             TurnDots({

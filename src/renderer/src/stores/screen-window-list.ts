@@ -14,6 +14,7 @@ export function mainScreenEnded(hostId: string | null): void {
 interface SmallScreen {
   restore(): void
   focus(): void
+  dismiss(): void
 }
 
 export const smallScreens = create<Record<string, SmallScreen>>(() => ({}))

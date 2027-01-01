@@ -95,7 +95,7 @@ function ScreenAway({
   barEnd,
   cornered,
 }: {
-  small?: { restore: () => void }
+  small?: { restore: () => void; ownWindow?: boolean }
   hostId: string | null
   name: string
   reason?: string
@@ -127,7 +127,7 @@ function ScreenAway({
             <>
               <h2>{t('viewer.smallWindow.title')}</h2>
               <button type="button" className="k-rd-btn" data-v="primary" onClick={small.restore}>
-                {t('viewer.smallWindow.back')}
+                {t(small.ownWindow ? 'viewer.smallWindow.restore' : 'viewer.smallWindow.back')}
               </button>
             </>
           ) : (
@@ -255,7 +255,9 @@ export function RemoteDesktopPage({
         reason={reason}
         small={
           small ??
-          (own?.small && hostId !== null ? { restore: () => bringScreenBack(hostId) } : undefined)
+          (own?.small && hostId !== null
+            ? { restore: () => bringScreenBack(hostId), ownWindow: true }
+            : undefined)
         }
         hostId={hostId}
         name={displayName}

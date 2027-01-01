@@ -117,7 +117,7 @@ export class ScreenWindows {
     if (showing && showing !== sender) {
       const peer = this.entryOf(showing)
       if (peer) this.show(peer)
-      else showMainWindow()
+      else sendEvent(showing, 'app:command', { kind: 'open-remote-desktop', hostId })
       return false
     }
     const main = this.mainDisplays.get(hostId)
@@ -235,7 +235,8 @@ export class ScreenWindows {
       if (showing) {
         const entry = this.entryOf(showing)
         if (entry) this.show(entry)
-        else if (showing !== sender) showMainWindow()
+        else if (showing !== sender)
+          sendEvent(showing, 'app:command', { kind: 'open-remote-desktop', hostId: target.hostId })
         return
       }
       const peers = this.forHost(target.hostId)

@@ -8,6 +8,8 @@ import type { AgentId } from '@shared/thread'
 import { ONLINE_HOSTS_FILTER, resolveShownHostIds } from '@shared/host-workspaces'
 import type { TrayPanelApi } from '@shared/tray'
 import type { TokenParts, UsageSummary } from '@shared/usage'
+import { setWindowBlurred } from '@renderer/lib/page-visibility'
+import { followUserPresence, getViewAttention, setUserPresent } from '@renderer/lib/view-attention'
 
 interface Used {
   at: number
@@ -272,6 +274,8 @@ describe('usage changes across computers', () => {
 
   afterEach(() => {
     usagePageShown(false)
+    setWindowBlurred(false)
+    setUserPresent(true)
     vi.unstubAllGlobals()
   })
 
@@ -2809,6 +2813,384 @@ describe('usage changes across computers', () => {
     panel.close()
     await vi.advanceTimersByTimeAsync(10_000)
     expect(summary).toHaveBeenCalledTimes(16)
+  })
+
+  it('slows automatic reads to 60s when unfocused and catches up on focus', async () => {
+    setWindowBlurred(true)
+    expect(getViewAttention()).toBe('unfocused')
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(hostAt).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(reads('usage.summary')).toEqual(['remote'])
+    expect(reads('usage.total')).toEqual(['remote'])
+
+    // A pending change while unfocused catches up immediately on focus once 10s have passed.
+    hostAt.mockClear()
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(hostAt).not.toHaveBeenCalled()
+    setWindowBlurred(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual(['remote'])
+    expect(reads('usage.total')).toEqual(['remote'])
+
+    // Losing focus extends an active 10s wait out to 60s.
+    hostAt.mockClear()
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(3_000)
+    setWindowBlurred(true)
+    await vi.advanceTimersByTimeAsync(56_999)
+    expect(hostAt).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(reads('usage.summary')).toEqual(['remote'])
+    expect(reads('usage.total')).toEqual(['remote'])
+  })
+
+  it('slows automatic reads to 10m when away and refreshes immediately on return if changed', async () => {
+    // Also exercise the filtered 30-day tile UsageRefresh alongside page and sidebar reads.
+    setUsageFilters({ project: '/work' })
+    await vi.advanceTimersByTimeAsync(0)
+    hostAt.mockClear()
+
+    setUserPresent(false)
+    expect(getViewAttention()).toBe('away')
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(10 * 60_000 - 1)
+    expect(hostAt).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    // One filtered body read + one unfiltered 30-day tile read + one sidebar today read.
+    expect(reads('usage.summary')).toEqual(['remote', 'remote'])
+    expect(reads('usage.total')).toEqual(['remote'])
+
+    // Data changes 2s later while away, then the user returns 1s later: catches up right away.
+    hostAt.mockClear()
+    await vi.advanceTimersByTimeAsync(2_000)
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(hostAt).not.toHaveBeenCalled()
+    setUserPresent(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual(['remote', 'remote'])
+    expect(reads('usage.total')).toEqual(['remote'])
+
+    // Returning from away without any changes sends nothing.
+    hostAt.mockClear()
+    setUserPresent(false)
+    await vi.advanceTimersByTimeAsync(30_000)
+    setUserPresent(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(hostAt).not.toHaveBeenCalled()
+
+    // Returning from away while hidden still waits until visible, then catches up immediately.
+    setUserPresent(false)
+    usageChanged('remote')
+    visibility(true)
+    expect(getViewAttention()).toBe('hidden')
+    setUserPresent(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(hostAt).not.toHaveBeenCalled()
+    visibility(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual(['remote', 'remote'])
+    expect(reads('usage.total')).toEqual(['remote'])
+  })
+
+  it('keeps manual refreshes, filters, page open, and syncs immediate while unfocused or away', async () => {
+    setUserPresent(false)
+    usageChanged('remote')
+    await syncUsage('remote')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual(['remote'])
+    expect(reads('usage.total')).toEqual(['remote'])
+
+    // Sync finishing before usageChanged still flushes that change immediately.
+    hostAt.mockClear()
+    await syncUsage('remote')
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual(['remote'])
+    expect(reads('usage.total')).toEqual(['remote'])
+
+    // Filter switch and reopening the page still read immediately while away.
+    hostAt.mockClear()
+    setUsageFilters({ range: { kind: '30' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual([null, 'remote'])
+    hostAt.mockClear()
+    usageChanged('remote')
+    usagePageShown(false)
+    usagePageShown(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual([null, 'remote'])
+  })
+
+  it('paces tray panel automatic refreshes when unfocused or away and catches up on return', async () => {
+    const { createTrayStore, trayController } = await import('@renderer/features/tray/store')
+    let receive!: (event: HostEvent) => void
+    const appearance = { trayWidgets: [{ kind: 'usage' }] }
+    const subscribe = () => () => {}
+    const status = {
+      scanning: null,
+      unavailable: false,
+      fromComputer: true,
+      recordSince: null,
+      logs: [],
+    }
+    const scans = () => {
+      const scanning = { files: 1, doneFiles: 0, bytes: 1, doneBytes: 0 }
+      receive({ type: 'usage.status', status: { ...status, scanning } })
+      receive({ type: 'usage.status', status })
+    }
+    const summary = vi.fn(async () => ({}))
+    const api = {
+      settings: { get: async () => ({ appearance }), onChanged: subscribe },
+      themes: { get: async () => null, onChanged: subscribe },
+      remote: { status: async () => null, onChanged: subscribe },
+      island: { status: async () => null, onChanged: subscribe },
+      tray: { hostAgents: async () => [], onHostAgentsChanged: subscribe },
+      agents: {
+        onConnection: subscribe,
+        onSilent: subscribe,
+        onEvent: (listener: typeof receive) => {
+          receive = listener
+          return () => {}
+        },
+        request: async (method: string) => {
+          if (method === 'usage.summary') return summary()
+          if (method === 'usage.status') return status
+          if (method === 'routines.list') return { routines: [] }
+          return []
+        },
+      },
+    } as unknown as TrayPanelApi
+    const panel = trayController(api, createTrayStore())
+    try {
+      panel.open()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(summary).toHaveBeenCalledTimes(2)
+
+      setWindowBlurred(true)
+      scans()
+      await vi.advanceTimersByTimeAsync(57_999)
+      expect(summary).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(summary).toHaveBeenCalledTimes(4)
+
+      setWindowBlurred(false)
+      setUserPresent(false)
+      scans()
+      await vi.advanceTimersByTimeAsync(10 * 60_000 - 1)
+      expect(summary).toHaveBeenCalledTimes(4)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(summary).toHaveBeenCalledTimes(6)
+
+      await vi.advanceTimersByTimeAsync(2_000)
+      scans()
+      expect(summary).toHaveBeenCalledTimes(6)
+      setUserPresent(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(summary).toHaveBeenCalledTimes(8)
+    } finally {
+      panel.close()
+    }
+  })
+
+  it('tracks desktop wake input while away and keeps web presence always active', () => {
+    const handlers = new Map<string, Set<(event: Event) => void>>()
+    const fakeWindow = {
+      addEventListener: (type: string, fn: (event: Event) => void) => {
+        const set = handlers.get(type) ?? new Set()
+        set.add(fn)
+        handlers.set(type, set)
+      },
+      removeEventListener: (type: string, fn: (event: Event) => void) => {
+        handlers.get(type)?.delete(fn)
+      },
+    }
+    const fire = (type: string, isTrusted: boolean) => {
+      for (const fn of [...(handlers.get(type) ?? [])]) {
+        fn({ type, isTrusted } as Event)
+      }
+    }
+    vi.stubGlobal('window', fakeWindow)
+    let notifyPresence!: (present: boolean) => void
+    const check = vi.fn()
+    const stopDesktop = followUserPresence((listener) => {
+      notifyPresence = listener
+      return () => {}
+    }, check)
+    try {
+      notifyPresence(false)
+      expect(getViewAttention()).toBe('away')
+      // Untrusted synthetic events never wake away presence.
+      fire('pointerdown', false)
+      expect(check).not.toHaveBeenCalled()
+      fire('pointerdown', true)
+      expect(check).toHaveBeenCalledTimes(1)
+      // Cooldown prevents flooding IPC on rapid mouse moves.
+      fire('pointermove', true)
+      expect(check).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(500)
+      fire('keydown', true)
+      expect(check).toHaveBeenCalledTimes(2)
+      // Once present again, input listeners are detached.
+      notifyPresence(true)
+      expect(getViewAttention()).toBe('active')
+      vi.advanceTimersByTime(1_000)
+      fire('pointerdown', true)
+      expect(check).toHaveBeenCalledTimes(2)
+    } finally {
+      stopDesktop()
+    }
+
+    // Web has no main-process presence subscription and uses only visibility and focus.
+    const stopWeb = followUserPresence(undefined)
+    try {
+      expect(getViewAttention()).toBe('active')
+      setWindowBlurred(true)
+      expect(getViewAttention()).toBe('unfocused')
+      visibility(true)
+      expect(getViewAttention()).toBe('hidden')
+      visibility(false)
+      expect(getViewAttention()).toBe('unfocused')
+    } finally {
+      stopWeb()
+    }
+  })
+
+  it('continues warming common ranges when the window loses focus', async () => {
+    vi.stubGlobal('requestIdleCallback', (run: () => void) => setTimeout(run, 0))
+    vi.stubGlobal('cancelIdleCallback', clearTimeout)
+    const warmedDays = () =>
+      hostAt.mock.calls
+        .filter(([, method, params]) => method === 'usage.summary' && params?.clock)
+        .map(([host, , params]) => [host, Math.round((params.to - params.from) / (24 * HOUR))])
+
+    hostAt.mockClear()
+    usagePageShown(true)
+    await vi.advanceTimersByTimeAsync(401)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+    ])
+
+    // Losing focus midway keeps warming the remaining common ranges without breaking the chain.
+    setWindowBlurred(true)
+    expect(getViewAttention()).toBe('unfocused')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+      [null, 30],
+      ['remote', 30],
+      [null, 90],
+      ['remote', 90],
+    ])
+
+    // Starting already unfocused warms all non-selected common ranges too.
+    setUsageFilters({ scope: 'kettu' })
+    await vi.advanceTimersByTimeAsync(0)
+    hostAt.mockClear()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+      [null, 30],
+      ['remote', 30],
+      [null, 90],
+      ['remote', 90],
+    ])
+  })
+
+  it('pauses range warming while away or hidden, resumes the rest once, and cleans up subscriptions', async () => {
+    vi.stubGlobal('requestIdleCallback', (run: () => void) => setTimeout(run, 0))
+    vi.stubGlobal('cancelIdleCallback', clearTimeout)
+    const warmedDays = () =>
+      hostAt.mock.calls
+        .filter(([, method, params]) => method === 'usage.summary' && params?.clock)
+        .map(([host, , params]) => [host, Math.round((params.to - params.from) / (24 * HOUR))])
+
+    hostAt.mockClear()
+    usagePageShown(true)
+    await vi.advanceTimersByTimeAsync(401)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+    ])
+
+    // Going away stops further warming without advancing past the remaining ranges.
+    setUserPresent(false)
+    expect(getViewAttention()).toBe('away')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+    ])
+
+    // Returning resumes with 30d (after skipping the active 7d range) instead of restarting from 1d.
+    setUserPresent(true)
+    await vi.advanceTimersByTimeAsync(850)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+      [null, 30],
+      ['remote', 30],
+    ])
+
+    // Hiding pauses before 90d; showing again finishes 90d once and stops.
+    visibility(true)
+    expect(getViewAttention()).toBe('hidden')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+      [null, 30],
+      ['remote', 30],
+    ])
+    visibility(false)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+      [null, 30],
+      ['remote', 30],
+      [null, 90],
+      ['remote', 90],
+    ])
+
+    // Closing the page while waiting for return drops the attention subscription.
+    usageChanged(null)
+    setUserPresent(false)
+    await loadUsagePage()
+    hostAt.mockClear()
+    usagePageShown(false)
+    setUserPresent(true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(warmedDays()).toEqual([])
+
+    // Changing filters or reloading the page while away replaces any pending resume subscription.
+    usagePageShown(true)
+    setUserPresent(false)
+    await loadUsagePage()
+    setUsageFilters({ scope: 'kettu' })
+    await vi.advanceTimersByTimeAsync(0)
+    await loadUsagePage()
+    hostAt.mockClear()
+    setUserPresent(true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    const scopes = hostAt.mock.calls
+      .filter(([, method, params]) => method === 'usage.summary' && params?.clock)
+      .map(([, , params]) => params.scope)
+    expect(scopes).toEqual(['kettu', 'kettu', 'kettu', 'kettu', 'kettu', 'kettu'])
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+      [null, 30],
+      ['remote', 30],
+      [null, 90],
+      ['remote', 90],
+    ])
   })
 })
 

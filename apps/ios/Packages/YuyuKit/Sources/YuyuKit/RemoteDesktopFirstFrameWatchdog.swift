@@ -86,6 +86,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public var showsPicture: Bool { gotPicture && !awaitingFrame }
   /// Input and the first-picture deadline wait for this.
   public var needsPicture: Bool { !showsPicture || permissionLost }
+  /// Shortcuts stay off while waiting for a picture, missing permission, or on the lock screen.
+  public var allowsShortcuts: Bool { !needsPicture && !hostLocked }
   /// The host lost a permission and no picture captured since has rendered. A lock, another display,
   /// an empty list or a dismissed banner does not change that. A new viewer or picture does.
   public private(set) var permissionLost = false

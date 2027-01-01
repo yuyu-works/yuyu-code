@@ -104,6 +104,7 @@
     "listen": "听那边的声音",
     "stopListening": "不听了",
     "readingAudio": "正在读取声音设置",
+    "audioInOtherWindow": "声音在另一个窗口",
     "reconnectingAudio": "正在重连声音",
     "audio_unsupported": "那台电脑暂时不能传声音。",
     "audio_denied": "那台电脑没有允许采集声音。",

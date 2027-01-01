@@ -119,7 +119,7 @@ import { ShortcutAccess } from './shortcut-access'
 import { useSystemKeys } from './use-system-keys'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { MuteItem, MuteNotice } from './viewer-mute'
-import { ViewerSound } from './viewer-sound'
+import { audioStatusKey, ViewerSound } from './viewer-sound'
 import { useViewerBarFold } from './viewer-bar-fold'
 import { useViewerFullscreen } from './viewer-fullscreen'
 import { shrinkScreen, type SmallScreenOrigin } from './small-screen'
@@ -281,11 +281,8 @@ export function RemoteDesktopViewer({
   }, [offersAudio])
   const canListen = offersAudio && opus
   const listenDisabled = phase !== 'live' || !!speaker.pending
-  const audioStatus = speaker.pending
-    ? t('viewer.readingAudio')
-    : speaker.reconnecting
-      ? t('viewer.reconnectingAudio')
-      : null
+  const statusKey = audioStatusKey(speaker, !!attach?.additional || !!session?.displayPeers?.length)
+  const audioStatus = statusKey ? t(statusKey) : null
   const listenTitle = audioStatus ?? t(speaker.on ? 'viewer.stopListening' : 'viewer.listen')
   useEffect(() => {
     sound.available(canListen && !listenDisabled)

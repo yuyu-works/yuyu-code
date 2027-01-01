@@ -287,11 +287,24 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
   function stopStore() {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-workflow-stops-'))
     dirs.push(dir)
-    return workflowStopsFile(dir, () => {})
-  }
-
-  async function expectStopsCleared(file: ReturnType<typeof stopStore>) {
-    await expect.poll(async () => (await file.load()).stops).toEqual([])
+    const file = workflowStopsFile(dir, () => {})
+    const recorded = Promise.withResolvers<boolean>()
+    const cleared = Promise.withResolvers<boolean>()
+    const save = file.save.bind(file)
+    const flush = file.flushWritten.bind(file)
+    let next = recorded
+    // A reconnect can write several snapshots. Only the flush of the empty one
+    // proves the last stop has actually been removed from disk.
+    vi.spyOn(file, 'save').mockImplementation((data) => {
+      next = data.stops.length ? recorded : cleared
+      save(data)
+    })
+    vi.spyOn(file, 'flushWritten').mockImplementation(() => {
+      const written = flush()
+      next.resolve(written)
+      return written
+    })
+    return Object.assign(file, { recorded: recorded.promise, cleared: cleared.promise })
   }
 
   it('sends the first stop before a slow cancellation write and clears it in order', async () => {
@@ -336,9 +349,10 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     expect(restarted.eventsNeeded.at(-1)).toBe(true)
     reconnect()
     restarted.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
-    await expectStopsCleared(file)
+    expect(await file.cleared).toBe(true)
     expect(stops).toEqual(['remote-s1', 'remote-s1'])
     expect(restarted.eventsNeeded.at(-1)).toBe(false)
+    expect((await file.load()).stops).toEqual([])
   })
 
   it('rereads a busy stop file on deletion and preserves earlier stops across restart', async () => {
@@ -375,8 +389,9 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     await restarted.settle()
     reconnect()
     restarted.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
-    await expectStopsCleared(file)
+    expect(await file.cleared).toBe(true)
     expect(stops).toEqual(['remote-s1', 'remote-s1'])
+    expect((await file.load()).stops).toEqual([])
   })
 
   it.each(['{"version":2,"stops":[]}', '{', '{"version":1,"stops":[{}]}'])(
@@ -457,17 +472,16 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
         projectPath: '/remote/repo',
       },
     })
-    await h.settle()
+    expect(await file.recorded).toBe(true)
     expect(h.store.has(task.id)).toBe(false)
-    await expect
-      .poll(async () => (await file.load()).stops)
-      .toMatchObject([
-        { id: task.id, pendingRemoteStops: [{ sessionId: 'remote-late', turnStartedAt: 123 }] },
-      ])
+    expect((await file.load()).stops).toMatchObject([
+      { id: task.id, pendingRemoteStops: [{ sessionId: 'remote-late', turnStartedAt: 123 }] },
+    ])
     online = true
     h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
-    await expectStopsCleared(file)
+    expect(await file.cleared).toBe(true)
     expect(stopped).toEqual(['remote-late'])
+    expect((await file.load()).stops).toEqual([])
   })
 
   it('drops a deleted task stop after a user takes over mid-flight', async () => {
@@ -481,12 +495,12 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
       summary: { id: 'remote-s1', status: 'running', userTurnAt: 1000 } as SessionSummary,
     })
     reply.resolve({ ok: false, code: 'offline', message: 'Host offline' })
-    await h.settle()
+    expect(await file.cleared).toBe(true)
     reconnect()
     h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
     await h.settle()
-    await expectStopsCleared(file)
     expect(stops).toEqual(['remote-s1'])
+    expect((await file.load()).stops).toEqual([])
   })
 
   it('forgets a deleted task stop older than 30 days without contacting the session', async () => {
@@ -495,14 +509,14 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     await h.engine.delete(task.id)
     h.engine.close()
     reconnect()
-    const restarted = await createRemoteHarness({
+    await createRemoteHarness({
       remoteStopsFile: file,
       now: () => Date.now() + 31 * 86_400_000,
       onRemoteCall: handleCall,
     })
-    await restarted.settle()
-    await expectStopsCleared(file)
+    expect(await file.cleared).toBe(true)
     expect(stops).toEqual(['remote-s1'])
+    expect((await file.load()).stops).toEqual([])
   })
 
   it('forgets a pending stop when the bridge confirms an unpaired computer', async () => {

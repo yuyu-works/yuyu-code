@@ -26,6 +26,7 @@ export function closeSmallWindows(quitting = false) {
   }
 }
 const pending = new WeakMap<WebContents, { name: string; ratio: number }>()
+const unthrottled = new WeakMap<WebContents, number>()
 type Placement = Rectangle & { displayId?: number }
 let saved: Placement | undefined
 let writer: JsonFileWriter | undefined
@@ -169,8 +170,12 @@ export function openSmallWindow(
         if (event.isMainFrame && !event.isSameDocument) close()
       }
       source.on('did-start-navigation', navigate)
-      const throttled = source.getBackgroundThrottling?.()
-      if (throttled) source.setBackgroundThrottling(false)
+      const active = unthrottled.get(source) ?? 0
+      if (active > 0) unthrottled.set(source, active + 1)
+      else if (source.getBackgroundThrottling?.()) {
+        source.setBackgroundThrottling(false)
+        unthrottled.set(source, 1)
+      }
       win.once('closed', () => {
         children.delete(win)
         owner.off('closed', close)
@@ -178,7 +183,12 @@ export function openSmallWindow(
         screen.off('display-added', reposition)
         screen.off('display-removed', reposition)
         screen.off('display-metrics-changed', reposition)
-        if (throttled) liveContents(owner)?.setBackgroundThrottling(true)
+        const remaining = (unthrottled.get(source) ?? 0) - 1
+        if (remaining > 0) unthrottled.set(source, remaining)
+        else if (remaining === 0) {
+          unthrottled.delete(source)
+          liveContents(owner)?.setBackgroundThrottling(true)
+        }
         onChange?.(null)
       })
       onChange?.(win)
