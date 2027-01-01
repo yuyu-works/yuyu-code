@@ -286,12 +286,18 @@ struct InboxView: View {
       }
       return
     }
-    if let host = app.host(thread.hostId) {
+    let host = app.host(thread.hostId)
+    if let host {
       app.agentInbox.markRead(host: host, item: thread.latest)
     }
     switch app.inboxBotTarget(for: thread) {
     case .bot(let hostId, let botId):
-      let route = AppRoute.bot(BotRef(hostId: hostId, botId: botId))
+      let route: AppRoute =
+        if let host, let chat = app.botChatRoute(for: host.summary(thread.latest.sessionId), on: host) {
+          .botChat(chat)
+        } else {
+          .bot(BotRef(hostId: hostId, botId: botId))
+        }
       if inSplitList {
         app.openInPlace(route)
       } else {
