@@ -942,7 +942,6 @@ import type { BackgroundCompactOutcome, BackgroundCompactTrigger } from './sessi
 import {
   IDLE_COMPACT_MIN_LEFT_MS,
   IdleCompacts,
-  idleCompactPlan,
   isIdleBotMain,
   sessionIdlePolicy,
   type IdleCompactPolicy,
@@ -34442,8 +34441,7 @@ export class SessionManager {
       if (!live || !this.mayIdleCompact(sessionId)) return
       const { agentId } = live.record
       const usage = live.thread.session.usage
-      const policy = this.idleCompactPolicy(sessionId)
-      const plan = policy && idleCompactPlan(agentId, usage, policy)
+      const plan = this.idleCompacts.plan(sessionId, { agentId, usage })
       const now = this.now()
       // The computer may have slept past it, which leaves no cache to read.
       if (!usage || !plan || plan.expiresAt - now < IDLE_COMPACT_MIN_LEFT_MS) return

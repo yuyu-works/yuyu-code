@@ -163,6 +163,11 @@ export class IdleCompacts {
     },
   ) {}
 
+  plan(sessionId: string, target: IdleCompactTarget): IdleCompactPlan | null {
+    const policy = this.deps.policy(sessionId)
+    return policy && idleCompactPlan(target.agentId, target.usage, policy)
+  }
+
   arm(sessionId: string): void {
     this.disarm(sessionId)
     this.armed.set(sessionId, { target: null, timer: null })
@@ -199,9 +204,7 @@ export class IdleCompacts {
     this.hold(sessionId)
     if (target !== undefined) armed.target = target
     if (!armed.target) return
-    const policy = this.deps.policy(sessionId)
-    if (!policy) return
-    const plan = idleCompactPlan(armed.target.agentId, armed.target.usage, policy)
+    const plan = this.plan(sessionId, armed.target)
     if (!plan) return
     const now = this.deps.now()
     if (now >= plan.expiresAt) return
