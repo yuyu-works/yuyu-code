@@ -2,7 +2,11 @@
 // fail and break on the test's clock.
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { REMOTE_DESKTOP_ID, type RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
+import {
+  REMOTE_DESKTOP_ID,
+  type RemoteDesktopBinaryViewerOpenParams,
+  type RemoteDesktopViewerToHostControl,
+} from '@shared/remote-desktop'
 import { StreamMux, type MuxStream, type StreamMuxTransport } from '@shared/remote/stream-mux'
 import { streamFrameBytes } from '@shared/remote/channel'
 import { clipboardParts } from '@shared/remote-desktop-clipboard'
@@ -2090,6 +2094,78 @@ describe('moving a picture from a relay to a better way', () => {
       { type: 'input', event: { kind: 'key', code: 'KeyB', action: 'press' } },
       { type: 'input', event: { kind: 'key', code: 'KeyC', action: 'press' } },
     ])
+  })
+
+  const pointer = (t: ReturnType<typeof open>) => ({
+    move: (x: number) =>
+      t.session.control({ type: 'input', event: { kind: 'mouseMove', x, y: 0.5 } }),
+    wheel: (deltaY: number) =>
+      t.session.control({ type: 'input', event: { kind: 'wheel', deltaX: 0, deltaY } }),
+  })
+  /** What a viewer's host read of the pointer, and what ends its turn on a target. */
+  const pointed = (viewer: { read: RemoteDesktopViewerToHostControl[] }) =>
+    viewer.read.flatMap((m) => {
+      if (m.type === 'input.releaseAll' || m.type === 'session.selectDisplay') return [m.type]
+      if (m.type !== 'input') return []
+      if (m.event.kind === 'mouseMove') return [m.event.x]
+      return m.event.kind === 'wheel' ? [`wheel ${m.event.deltaY}`] : []
+    })
+
+  it.each(['session.selectDisplay', 'input.releaseAll'] as const)(
+    'has the last move on a slow line read before %s and never after it',
+    async (end) => {
+      const t = await relayed(60_000)
+      const { move, wheel } = pointer(t)
+      const viewer = t.viewers()[0]!
+      // The line takes each message, and has no room for a move after it until later.
+      const write = viewer.control.write.bind(viewer.control)
+      const room = Promise.withResolvers<void>()
+      viewer.control.write = async (bytes) => {
+        await write(bytes)
+        await room.promise
+      }
+      for (const x of [0.1, 0.2, 0.3]) move(x)
+      wheel(3)
+      for (const x of [0.4, 0.5]) move(x)
+      await passed(RTT)
+      expect(pointed(viewer)).toEqual([0.1, 0.3, 'wheel 3'])
+
+      if (end === 'input.releaseAll') t.session.control({ type: end })
+      else t.session.control({ type: end, displayIndex: 1 })
+      room.resolve()
+      await passed(1_000)
+      const old = [0.1, 0.3, 'wheel 3', 0.5, end]
+      expect(pointed(viewer)).toEqual(old)
+
+      if (end === 'session.selectDisplay')
+        t.host.say(viewer, { type: 'displays.changed', activeDisplayIndex: 1, displays: [] })
+      await passed(RTT)
+      move(0.6)
+      wheel(6)
+      await passed(RTT)
+      expect(pointed(viewer)).toEqual([...old, 0.6, 'wheel 6'])
+    },
+  )
+
+  it('keeps a move and a turn of the wheel made during a handover off the next display', async () => {
+    const t = await relayed(3_500)
+    const { move, wheel } = pointer(t)
+    t.line('node')!.delay = 4 * RTT
+    await until(() =>
+      frames(t).some((p) => new TextDecoder().decode(p.payload) === `${t.viewers()[1]?.id} 2`),
+    )
+    const [old, next] = t.viewers()
+    move(0.1)
+    wheel(1)
+    t.session.control({ type: 'session.selectDisplay', displayIndex: 1 })
+    t.host.say(next!, { type: 'displays.changed', activeDisplayIndex: 1, displays: [] })
+    await passed(RTT)
+    move(0.2)
+    wheel(2)
+    await passed(2_000)
+    expect(t.host.controller).toBe(next!.id)
+    expect(pointed(old!)).toEqual(['session.selectDisplay'])
+    expect(pointed(next!)).toEqual(['session.selectDisplay', 0.2, 'wheel 2'])
   })
 
   async function privacyRelay(but?: 'dark') {
