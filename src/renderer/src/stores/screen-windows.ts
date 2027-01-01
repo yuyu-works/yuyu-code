@@ -462,12 +462,18 @@ function startReturn(handover: ScreenHandover, win: ScreenWindowState, changed: 
             toast(session.viewerError.message, undefined, { tone: 'warning' })
           return
         }
+        if (session.viewerId) {
+          // Only the first status is due by then, not a mode change or the window closing.
+          clearTimeout(deadline)
+          deadline = undefined
+        }
         if (session.phase !== 'live') return
         if (!session.viewerId) {
           // The first picture ends the frame watchdog even if the grant never arrives.
           if (session.hasFirstFrame)
             deadline ??= setTimeout(() => {
-              if (active() && current()) disconnectRemoteDesktopSession(hostId, 'moved')
+              if (active() && current() && !sessionOf(hostId)?.viewerId)
+                disconnectRemoteDesktopSession(hostId, 'moved')
             }, GRANT_WAIT_MS)
           return
         }

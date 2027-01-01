@@ -8209,6 +8209,69 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
     }
   })
 
+  it('keeps a return that got its status in time while the change to watching is confirmed', async () => {
+    const w = await windowHandover()
+    const hostId = 'host-back'
+    const target: ScreenHandover = {
+      hostId,
+      hostName: 'Studio',
+      requestId: 'win',
+      mode: 'control',
+      replaces: 'source',
+      routeKind: 'direct',
+    }
+    try {
+      w.hooks.changed?.([{ ...target, taken: true }])
+      w.screens.takeScreenBack(target)
+      attachRemoteDesktopViewer(hostId, 'Studio', noopCanvasSink, w.state().returning[hostId])
+      w.live()
+      const lane = w.lanes.at(-1)!
+      const session = () => useRemoteDesktopSessionsStore.getState().byKey[hostId]
+      await paint(lane)
+      w.hooks.changed?.([
+        {
+          ...target,
+          taken: true,
+          watchOnly: 'user',
+          choiceAt: performance.timeOrigin + performance.now() + 1,
+        },
+      ])
+      vi.advanceTimersByTime(4900)
+      lane.emit({
+        type: 'control',
+        message: {
+          type: 'session.ready',
+          viewerId: 'new',
+          mode: 'control',
+          codec: 'jpeg',
+          hardware: false,
+          width: 800,
+          height: 600,
+          displays: [],
+          activeDisplayIndex: 0,
+        },
+      })
+      const watch = { type: 'session.setMode', mode: 'view' }
+      expect(lane.sent.filter((m) => m.type === 'session.setMode')).toEqual([watch])
+      vi.advanceTimersByTime(101)
+      expect(lane.isClosed()).toBe(false)
+      expect(session()).toMatchObject({ phase: 'live', viewerId: 'new' })
+      expect(w.close).not.toHaveBeenCalled()
+      lane.emit({
+        type: 'control',
+        message: { type: 'mode.changed', viewerId: 'new', mode: 'view', activeController: null },
+      })
+      expect(w.close).toHaveBeenCalledExactlyOnceWith(hostId, 'win')
+      w.hooks.changed?.([])
+      vi.advanceTimersByTime(5000)
+      expect(w.close).toHaveBeenCalledOnce()
+      expect(lane.isClosed()).toBe(false)
+      expect(session()).toMatchObject({ phase: 'live', viewerId: 'new', mode: 'view' })
+    } finally {
+      w.restore()
+    }
+  })
+
   it('opens a pane in its own window without a forced takeover and remembers its choice on close', async () => {
     const w = await windowHandover()
     const id = 'host-pane'
