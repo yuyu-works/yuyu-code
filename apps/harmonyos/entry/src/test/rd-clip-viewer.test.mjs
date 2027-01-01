@@ -1174,7 +1174,7 @@ function focusActions(f, getData, trackpad = false, platform = 'darwin', videoSi
     RemoteDesktopCanvas: values => { props = values; },
     RemoteDesktopKeyRow: values => { keys = values; }, $stickyRevision: 0,
     RemoteDesktopControls: values => { toolbar = values; },
-    RemoteDesktopPanel: values => { panel.onPaste = values.onPaste; },
+    RemoteDesktopPanel: values => { panel.onPaste = values.onPaste; panel.onInput = values.onInput; },
   });
   const stage = Object.assign(Object.create(DesktopStage.struct.prototype), {
     viewer: f.viewer, info: f.state, visible: true, foreground: true, inactive: false,
@@ -1236,6 +1236,10 @@ function focusActions(f, getData, trackpad = false, platform = 'darwin', videoSi
         sticky: stage.sticky,
         v: (down, ...flags) => key(2038, down, flags),
         a() { key(2017, true, []); key(2017, false, []); },
+        tab() {
+          if (stage.ime) return all(row, 'Stack').find(s => s.accessibilityText?.[0] === 'Tab').onClick[0]();
+          for (const down of [true, false]) key(2049, down, []);
+        },
       };
     },
     finger(down, point = { x: 80, y: 100 }) {
@@ -1257,6 +1261,7 @@ function focusActions(f, getData, trackpad = false, platform = 'darwin', videoSi
       hardware(2072, KeyType.Up);
     },
     tap: () => panel.pasteResult(1),
+    macro: code => panel.onInput(toolbarInput.toolbarMacro(platform, code)),
     shortcut() {
       assert.equal(hardware(2038, KeyType.Down, 1), true);
       hardware(2038, KeyType.Up, 1);
@@ -1652,6 +1657,82 @@ for (const platform of ['darwin', 'win32']) {
     });
   }
 }
+
+for (const kind of ['button', 'direct', 'pointer']) {
+  test(`a ${kind} tap keeps its one-shot and precedes A, Tab and the paste shortcut that follow`, async t => {
+    clock(t);
+    for (const entry of ['canvas', 'row']) {
+      for (const next of ['a', 'tab', 'paste']) {
+        const f = await desktop(t, { capabilities: [] });
+        const ui = focusActions(f, async () => copyData('unused'), kind === 'pointer');
+        const keys = ui.external(entry);
+        keys.mod('ctrl');
+        keys.ready();
+        ui.click(kind);
+        await tick(t, 50);
+        if (next === 'paste') ui.macro('KeyV');
+        else keys[next]();
+        await tick(t, 350);
+        const sent = f.messages('input').map(m => m.event).filter(e => e.text || (e.action && e.action !== 'up'));
+        const context = entry + ' ' + next;
+        assert.deepEqual(sent.map(e => e.text ?? e.code ?? e.action),
+          ['click', next === 'a' ? (entry === 'row' ? 'a' : 'KeyA') : next === 'tab' ? 'Tab' : 'KeyV'], context);
+        assert.deepEqual(sent[0].modifiers, ['ctrl'], context);
+        assert.deepEqual(sent[1].modifiers ?? [], next === 'paste' ? ['meta'] : [], context);
+        assert.equal(keys.sticky.modeOf('ctrl'), 'off');
+        f.viewer.close('paused');
+      }
+    }
+  });
+}
+
+for (const capabilities of [[], ['clipboard.image']]) {
+  test('a held V repeats with the modifiers it went down with, images=' + capabilities.length, async t => {
+    for (const [name, ...flags] of [['shift', 'Meta'], ['alt', 'Meta'], ['shift']]) {
+      const f = await desktop(t, { capabilities, change: 7 });
+      let reads = 0;
+      const ui = focusActions(f, async () => { reads++; return copyData('unused'); });
+      const keys = ui.external('canvas');
+      keys.mod(name);
+      keys.ready();
+      keys.v(true, ...flags);
+      keys.v(true, ...flags);
+      assert.equal(keys.sticky.modeOf(name), 'off');
+      keys.sticky.tap('ctrl', Date.now());
+      keys.v(true, ...flags);
+      assert.equal(keys.sticky.modeOf('ctrl'), 'one-shot', 'a repeat takes nothing tapped since');
+      keys.v(false, ...flags);
+      keys.a();
+      keys.v(true);
+      keys.v(false);
+      await setImmediate();
+      assert.equal(reads, 0);
+      const down = f.messages('input').map(m => m.event).filter(e => e.action === 'down');
+      const held = [name, ...(flags.length ? ['meta'] : [])];
+      assert.deepEqual(down.map(e => [e.code, e.modifiers ?? []]),
+        [['KeyV', held], ['KeyV', held], ['KeyV', held], ['KeyA', ['ctrl']], ['KeyV', []]]);
+      f.viewer.close('paused');
+    }
+  });
+}
+
+test('a key released by a lost focus takes the next one-shot as a new press', async t => {
+  const f = await desktop(t, { capabilities: [] });
+  const ui = focusActions(f, async () => copyData('unused'));
+  const keys = ui.external('canvas');
+  keys.mod('shift');
+  keys.ready();
+  keys.v(true, 'Meta');
+  ui.blur();
+  keys.v(false);
+  keys.sticky.tap('alt', Date.now());
+  keys.v(true, 'Meta');
+  keys.v(false, 'Meta');
+  await setImmediate();
+  const down = f.messages('input').map(m => m.event).filter(e => e.action === 'down');
+  assert.deepEqual(down.map(e => e.modifiers), [['shift', 'meta'], ['alt', 'meta']]);
+  assert.equal(keys.sticky.modeOf('alt'), 'off');
+});
 
 test('without images a tap still consumes its one-shot before a bare V', async t => {
   clock(t);

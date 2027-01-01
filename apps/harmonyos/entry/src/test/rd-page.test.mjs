@@ -205,7 +205,8 @@ test('a video that gets smaller does not interrupt fingers that slide', () => {
 test('a touch beside the picture and typed text end a glide', () => {
   const { stage, see, sent } = desktop();
   let ended = 0;
-  see().canvas.onGestures({ stopGlide: () => ++ended });
+  const gestures = { stopGlide: () => ++ended, finishClicks: () => gestures.stopGlide() };
+  see().canvas.onGestures(gestures);
   const [{ onTouch }] = all(stage, 'Stack');
   onTouch[0]({ type: 'TouchType.Down' });
   assert.equal(ended, 1);
@@ -2036,6 +2037,25 @@ test('desktop notices distinguish display sleep, no active display, screen lock 
     // Clearing notice removes the banner.
     f.live({ notice: '' });
     assert.ok(!textOn(f.stage).includes(expected.screen_locked));
+  }
+});
+
+test('a listed display that the computer has not confirmed is not described as asleep or missing', () => {
+  const f = desktop();
+  for (const [language, text] of [
+    ['en', 'Waiting for that computer to confirm which display to show…'], ['zh-CN', '正在等那台电脑确认用哪块显示器…'],
+  ]) {
+    f.stage.language = language;
+    for (const control of [true, false]) for (const notice of ['display_asleep', 'no_active_display']) {
+      const awaitingWake = control && notice === 'display_asleep';
+      f.live({ phase: 'opening', control, notice, awaitingWake, confirmingDisplay: true });
+      const shown = textOn(f.stage);
+      assert.ok(shown.includes(text), shown);
+      assert.doesNotMatch(shown, /asleep|No display is on|睡着|没有亮着/);
+      assert.equal(controls(f.stage).some(c => c.label === f.stage.copy().wake), awaitingWake);
+      f.live({ phase: 'opening', control, notice, awaitingWake, confirmingDisplay: false });
+      assert.ok(!textOn(f.stage).includes(text));
+    }
   }
 });
 

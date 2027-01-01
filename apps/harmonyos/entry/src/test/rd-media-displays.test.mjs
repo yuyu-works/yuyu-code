@@ -448,6 +448,36 @@ test('a sleeping display with a replacement video port waits for that port witho
   assert.equal(f.state.notice, '');
 });
 
+for (const code of ['display_asleep', 'no_active_display']) for (const confirms of [true, false]) {
+  test(code + ' says it waits for the active screen after an empty list, confirms=' + confirms, async t => {
+    const f = await desktop(t, [original]);
+    f.status([]);
+    f.send({ type: 'notice', code });
+    f.tick(20000);
+    assert.equal(f.state.confirmingDisplay, false);
+    f.status([original]);
+    assert.equal(f.state.notice, code);
+    assert.equal(f.state.confirmingDisplay, true);
+    f.tick(14999);
+    f.status([original]);
+    assert.equal(f.state.phase, 'opening');
+    if (confirms) {
+      f.report('displays.changed', original, [original]);
+      assert.equal(f.state.confirmingDisplay, false);
+      await setImmediate();
+      f.videos[1].ack.resolve();
+      await setImmediate();
+      f.videos[1].picture(10, 0, f.now * 1000);
+      f.draws.at(-1)();
+      assert.equal(f.state.hasPicture, true);
+      assert.equal(f.state.notice, '');
+    }
+    f.tick(1);
+    assert.equal(f.state.phase, confirms ? 'live' : 'stopped');
+    if (!confirms) assert.equal(f.state.issue, 'timeout');
+  });
+}
+
 test('a static media viewer gets one fresh picture after two untimed wake frames', async t => {
   const f = await desktop(t, [original], 'view');
   const peer = await startMedia(f);
