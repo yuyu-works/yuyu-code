@@ -323,6 +323,7 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   /** The skills behind the skill tools, which only an agent that loads no skill folders gets. */
   skills?: SkillToolsDeps
   /** The Marketplace's servers, each under a path of its own; without it none. */
+  codexStdio?: McpRouter['codexStdio']
   router?: Pick<
     McpRouter,
     'handle' | 'upgrade' | 'upgradeEmpty' | 'forget' | 'rest' | 'cancelCalls' | 'tools' | 'call'
@@ -2267,6 +2268,11 @@ export class ArtifactService {
     } catch {
       return deny(404, 'Not found')
     }
+    if (
+      name === 'codex-stdio' &&
+      this.deps.codexStdio?.upgrade(req.headers.authorization, socket, head)
+    )
+      return
     if (this.isTerminalKey(req.headers.authorization)) {
       const header = (value: string | string[] | undefined): string | null => {
         if (typeof value !== 'string') return null

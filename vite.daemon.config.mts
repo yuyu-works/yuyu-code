@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 import { asciiSources } from './tools/build/ascii-source'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
+import { nodeMinify } from './tools/build/node-minify'
 import { pageRuntime } from './tools/build/page-runtime'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
 import {
@@ -64,7 +65,6 @@ export default defineConfig({
     ssr: true,
     outDir: source('out/daemon'),
     emptyOutDir: true,
-    minify: false,
     rolldownOptions: {
       input: {
         main: source('src/daemon/main.ts'),
@@ -81,6 +81,7 @@ export default defineConfig({
       },
       external: [/^node:/, 'node-pty', /^node-datachannel(\/|$)/],
       output: {
+        minify: nodeMinify,
         format: 'cjs',
         entryFileNames: '[name].cjs',
         chunkFileNames: 'chunks/[name]-[hash].cjs',

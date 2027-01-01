@@ -56,6 +56,7 @@ export function openApp(disk = new Map(), system = {}) {
     }
   }
   const deps = {
+    deviceInfo: {},
     systemDateTime: { getUptime: () => Date.now(), TimeType: { STARTUP: 0 } },
     cryptoFramework: { createMd(algorithm) {
       const hash = createHash(algorithm);

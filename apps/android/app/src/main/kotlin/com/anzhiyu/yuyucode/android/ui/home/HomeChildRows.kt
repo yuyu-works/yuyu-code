@@ -43,6 +43,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.resolveStepSessionRoute
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -232,13 +233,12 @@ private fun HomeExpandableChildRow(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val targetSessionId = child.sessionId
-    val targetHostId = remember(child.hostId, host.id) {
-        val remoteId = child.hostId?.takeIf { it.isNotBlank() }
-        if (remoteId != null && app.hostById(remoteId) != null) remoteId else host.id
+    val stepRoute = targetSessionId?.let { sid ->
+        resolveStepSessionRoute(host.id, child.hostId, sid) { app.hostById(it) != null }
     }
-    val canOpenSession = targetSessionId != null &&
-        (child.hostId.isNullOrBlank() || app.hostById(child.hostId) != null)
-    val canOpenTask = !canOpenSession && child.step != null && !taskId.isNullOrBlank()
+    val unpairedRemoteStep = targetSessionId != null && stepRoute == null
+    val canOpenSession = stepRoute != null
+    val canOpenTask = !canOpenSession && !unpairedRemoteStep && child.step != null && !taskId.isNullOrBlank()
     val showUnread = child.showsUnreadDot
     val menuState = remember(targetSessionId, child.session, child.step != null) {
         SessionIdCopyActions.resolveChildRowContextMenu(
@@ -268,10 +268,11 @@ private fun HomeExpandableChildRow(
                 .padding(start = ((child.level - 1).coerceAtLeast(0) * 12).dp)
                 .clip(RoundedCornerShape(10.dp))
                 .combinedClickable(
-                    enabled = canOpenSession || canOpenTask || menuState.hasContextMenu,
+                    enabled = canOpenSession || unpairedRemoteStep || canOpenTask || menuState.hasContextMenu,
                     onClick = {
                         when {
-                            canOpenSession -> onOpenSession(targetHostId, targetSessionId)
+                            unpairedRemoteStep -> app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
+                            stepRoute != null -> onOpenSession(stepRoute.ref.hostId, stepRoute.ref.sessionId)
                             canOpenTask -> onOpenTask(taskId)
                         }
                     },

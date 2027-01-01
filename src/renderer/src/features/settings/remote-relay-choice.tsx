@@ -91,6 +91,7 @@ import {
   type RelayDisableWarning,
   type RoutePreviewStep,
 } from './relay-ui-model'
+import { useWindowsFirewall } from './use-windows-firewall'
 import { useCloudOffHere } from './use-cloud-off-here'
 
 /** What the legacy single-own form is for. */
@@ -202,6 +203,15 @@ function RelayCardExtras({ enabled, showSync }: { enabled: boolean; showSync: bo
       <OutgoingRelayRows showSubhead />
     </>
   )
+}
+
+function FirewallRelayWarning() {
+  const { t } = useTranslation('yuyu')
+  const { useSettingsStore, useRemoteStore } = useHostScope()
+  const enabled = useSettingsStore((s) => s.settings.remote.enabled)
+  const status = useRemoteStore((s) => s.status)
+  const firewall = useWindowsFirewall(enabled ? status : null)
+  return firewall ? <DialogSub>{t('windowsFirewall.relayOff')}</DialogSub> : null
 }
 
 /** Settings › Remote access › Relay card: unified multi-relay chain or legacy fallback for older hosts. */
@@ -777,6 +787,7 @@ function MultiRelayCard({ extras }: { extras?: ReactNode }) {
                               ...onHost,
                             })}
                     </AlertDialogDescription>
+                    {confirmDisable?.leavesNone && <FirewallRelayWarning />}
                     {confirmDisable?.leavesNone && (
                       <DialogSub>{t('remote.relay.confirm.offSub')}</DialogSub>
                     )}
@@ -1735,6 +1746,7 @@ function LegacyRelayCard({ extras }: { extras?: ReactNode }) {
                       ...onHost,
                     })}
               </AlertDialogDescription>
+              {confirm?.leavesNone !== false && <FirewallRelayWarning />}
               {confirm?.leavesNone !== false && (
                 <DialogSub>{t('remote.relay.confirm.offSub')}</DialogSub>
               )}

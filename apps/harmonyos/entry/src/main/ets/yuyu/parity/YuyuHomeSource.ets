@@ -37,6 +37,7 @@ function reading(store: AppStore, host: HostSummary): HomeReading {
   return {
     hostId: id, phase: failed ? 'failed' : ready ? 'ready' : 'reading',
     offlineSince: store.hostOfflineSince[id], updateRequired: host.connectionReason === 'update_host',
+    directOnlyUnreachable: store.isDirectOnlyUnreachableHost(id),
     missing, personalBotId: store.personalBotIdForHost(id) ?? undefined,
     mutedSessions: store.mutedSessionsByHost[id]?.map(raw => id + '/' + raw),
     noForkAgents: (store.hostAgentsByHost[id] ?? []).filter(a => a.forkSession === false).map(a => a.id),
@@ -189,7 +190,7 @@ export class HomeSource {
       accountScopeKey(), accountSession.sessionGeneration, accountSession.state.status, accountSession.state.error === 'storage',
       store.workflowOwner(),
       store.demoOnly, store.sessionCardHostsReady, selected, language, cards,
-      store.hosts, store.hostsUnread, store.unreadableHostIds, store.hostOfflineSince, store.failedListHosts,
+      store.hosts, store.hostsUnread, store.unreadableHostIds, store.hostOfflineSince, store.hostUpdatesRevision, store.failedListHosts,
       store.sessionListReads, store.homeListReads, store.projectsLoadedHosts, store.hostProjectsByHost, store.noProjectByHost,
       store.hostAgentsByHost, store.sessions, store.subSessions, store.archivedSessions, store.tasks, store.taskSessions,
       store.botPinsByHost, store.localBotPinnedKeys, store.bots, store.botChannels, store.botSessions, store.homeBotOrder, store.botOrderByHost,
@@ -250,6 +251,7 @@ export class HomeSource {
     });
     this.value = {
       hosts, hostsUnread: store.hostsUnread || store.unreadableHostIds.length > 0,
+      isPhone: store.isPhoneDevice(),
       readings: hosts.map(h => reading(store, h)), sessions: store.sessions.map(grouped),
       subSessions: store.subSessions.map(grouped), archivedSessions: store.archivedSessions.map(grouped), tasks, taskSessions: store.taskSessions,
       workflowAsks,

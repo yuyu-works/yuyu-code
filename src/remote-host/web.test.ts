@@ -34,7 +34,7 @@ beforeEach(async () => {
   asked = []
   strict = false
   web = new WebServer({
-    root: null,
+    root: path.join(dir, 'app.asar/out/web'),
     server: {
       accept: () => {},
       refusedOne: () => {},
@@ -59,6 +59,25 @@ afterEach(async () => {
   web.endAll()
   await new Promise((resolve) => listener.close(resolve))
   rmSync(dir, { recursive: true, force: true })
+})
+
+it('serves only indexed desktop paths with their original types and cache policy', async () => {
+  const out = path.join(dir, 'app.asar/out')
+  mkdirSync(path.join(out, 'renderer'), { recursive: true })
+  mkdirSync(path.join(out, 'web'))
+  writeFileSync(path.join(out, 'web/index.html'), 'page')
+  writeFileSync(path.join(out, 'renderer/shared.txt'), 'body{}')
+  const index = { 'index.html': 'web/index.html', 'assets/style.css': 'renderer/shared.txt' }
+  writeFileSync(path.join(out, 'web/desktop-assets.json'), JSON.stringify(index))
+  const url = `${base}/assets/style.css`
+  const response = await fetch(url)
+  expect(await response.text()).toBe('body{}')
+  expect(response.headers.get('content-type')).toBe('text/css; charset=utf-8')
+  expect(response.headers.get('cache-control')).toBe('no-cache')
+  const etag = response.headers.get('etag')!
+  expect((await fetch(url, { headers: { 'If-None-Match': etag } })).status).toBe(304)
+  expect((await fetch(`${base}/desktop-assets.json`)).status).toBe(404)
+  expect((await fetch(`${base}/renderer/shared.txt`)).status).toBe(404)
 })
 
 describe("the direct port's artifact frames", () => {

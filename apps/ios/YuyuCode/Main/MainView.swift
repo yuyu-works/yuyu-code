@@ -524,7 +524,11 @@ struct RouteView: View {
         .safeAreaInset(edge: .bottom) { OverviewBottomAccessoryButton().padding(.horizontal, 16) }
     case .inboxDetail(let route): InboxDetailPage(initialRoute: route)
     case .overviewDetail(let route): OverviewDetailPage(route: route)
-    case .newSession(let target): NewSessionView(target: target).progressViewStyle(.dots)
+    case .newSession(let target):
+      let owner = app.newSessionOwner
+      NewSessionView(target: target.owner === owner ? target : NewSessionTarget(id: target.id), openedAccount: owner)
+        .id(ObjectIdentifier(owner))
+        .progressViewStyle(.dots)
     case .phoneReport(let noticeID):
       PhoneReportPage(noticeID: noticeID, notes: app.account.reportNotes)
         .id(ObjectIdentifier(app.account.reportNotes))

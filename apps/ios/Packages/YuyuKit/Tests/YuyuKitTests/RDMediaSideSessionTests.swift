@@ -142,12 +142,11 @@ import Testing
     let host = try RDMediaDesktop()
     defer { host.close() }
     let peer = try await host.start()
-    let image: JSONValue = "0123456789abcdef"
     func cursor(_ n: Int, _ withImage: Bool = false) -> JSONValue {
       var state: JSONObject = [
         "type": "cursor.state", "n": .int(n), "x": .double(Double(n) / 8), "y": 0, "visible": true, "shape": "arrow",
       ]
-      if withImage { state["image"] = image }
+      if withImage { state["image"] = .string(CursorSample.id) }
       return .object(state)
     }
     func copy(_ json: JSONValue) throws {
@@ -165,18 +164,20 @@ import Testing
     try copy(cursor(3, true))
     try await host.barrier()
     #expect(positions() == [1, 2])
-    try await host.say(["type": "cursor.image", "id": image])
-    try await host.barrier()
-    try copy(cursor(3, true))
+    // The pointer keeps moving by the reliable line until the phone has the picture.
     try await host.say(cursor(3, true))
+    try await host.say(CursorSample.message())
     try await host.barrier()
     #expect(positions() == [1, 2, 3])
+    try copy(cursor(4, true))
+    try await host.barrier()
+    #expect(positions() == [1, 2, 3, 4])
     host.time.skip(.seconds(3))
     try await waitForMedia { peer.sent.count > 1 && host.time.isSlept }
+    try copy(cursor(6))
     try copy(cursor(5))
-    try copy(cursor(4))
     try await host.barrier()
-    #expect(positions() == [1, 2, 3, 5])
+    #expect(positions() == [1, 2, 3, 4, 6])
     host.time.skip(.seconds(1))
     try await waitForMedia { peer.closed }
     #expect(host.session.videoRoute == .direct)

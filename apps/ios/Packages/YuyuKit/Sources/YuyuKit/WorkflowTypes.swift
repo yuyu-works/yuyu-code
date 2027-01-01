@@ -1514,7 +1514,17 @@ public struct TaskStepSummary: Codable, Hashable, Sendable, Identifiable {
   public var roundSessions: [RoundSession]?
 
   public struct RoundSession: Codable, Hashable, Sendable {
+    public var roundId: String?
+    public var n: Int?
     public var sessionId: String
+    public var hostId: String?
+
+    public init(roundId: String? = nil, n: Int? = nil, sessionId: String, hostId: String? = nil) {
+      self.roundId = roundId
+      self.n = n
+      self.sessionId = sessionId
+      self.hostId = hostId
+    }
   }
 
   /// The sessions of all its rounds, oldest first: doing a step again leaves the earlier ones be.

@@ -2206,6 +2206,39 @@ describe('synced Bots sharing botId across hosts', () => {
     }
   })
 
+  it('keeps an unpaired work target distinct from this computer in a remote Bot list', () => {
+    const other = 'e'.repeat(32)
+    const botId = 'dispatch'
+    const bot = makeBotView({ id: botId, name: 'Dispatch', handle: 'dispatch' })
+    const request = (id: string, targetHostId: string) =>
+      makeBotRequest({ id, botId, targetHostId, sessionId: id })
+    followRemoteHosts((id) => id === HOST_A)
+    followBotHosts((id) => id === HOST_A)
+    followComputerIds({ hostOfDevice: () => null, isSelf: (id) => id === 'self' })
+    try {
+      useBotsStore.getState().receiveBotList(
+        {
+          bots: [bot],
+          requests: [request('here', 'self'), request('there', other)],
+          channels: [],
+        },
+        HOST_A,
+      )
+      const { requestsById } = useBotsStore.getState()
+      expect(requestsById.here).toMatchObject({ targetHostId: null, sessionId: 'here' })
+      expect(requestsById.there).toMatchObject({
+        targetHostId: other,
+        sessionId: sessionKeyForHost('there', other),
+      })
+    } finally {
+      useBotsStore.getState().receiveBotList({ bots: [], requests: [], channels: [] }, HOST_A)
+      followComputerIds({ hostOfDevice: () => null, isSelf: () => null })
+      followRemoteHosts(() => true)
+      followBotHosts(() => true)
+      forgetHostSessions(HOST_A)
+    }
+  })
+
   it('tells whose Bot sent work by the pairing, the request and its own ID (#1108)', () => {
     const DEVICE_A = 'd'.repeat(32)
     const OWN_DEVICE = 'c'.repeat(32)

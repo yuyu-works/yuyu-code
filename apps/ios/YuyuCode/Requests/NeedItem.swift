@@ -230,7 +230,7 @@ extension NeedItem {
   func open(in app: AppModel, regular: Bool) {
     switch kind {
     case .session(let summary):
-      if let bot = bot(in: app), app.pairedBotHomeHost(bot.ref.hostId) != nil {
+      if let bot = bot(in: app), bot.bot != nil, app.pairedBotHomeHost(bot.ref.hostId) != nil {
         if let chatId = bot.chatId {
           app.open(.botChat(BotChatRoute(hostId: bot.ref.hostId, botId: bot.ref.botId, chatId: chatId)))
         } else {

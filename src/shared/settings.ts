@@ -405,6 +405,7 @@ export interface SettingsFile {
     agentPasswords: boolean // agents type passwords and codes the user gave them or the project holds
     strictPermissions: boolean // require confirmation cards for non-dangerous actions (off by default)
     toolLoopAbortCap: ToolLoopAbortCap | null // opt-in hard abort cap for consecutive identical tool calls (off by default)
+    codexMcpOnDemand: boolean
     documentProjectFiles: boolean // a document an agent makes in a project is saved there and kept in sync
     replyCards: ReplyCardMode // whether agents draw cards in their replies by themselves
     lightModel: LightModel // replaced whole
@@ -1247,6 +1248,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     agentPasswords: false,
     strictPermissions: false,
     toolLoopAbortCap: null,
+    codexMcpOnDemand: true,
     documentProjectFiles: false,
     replyCards: 'auto',
     lightModel: { mode: 'small' },
@@ -1685,6 +1687,7 @@ export interface HostSettings {
   /** Require confirmation cards for non-dangerous guardrails; defaults to false when omitted. */
   strictPermissions?: boolean
   toolLoopAbortCap?: ToolLoopAbortCap | null
+  codexMcpOnDemand?: boolean
   documentProjectFiles?: boolean // a new document of an agent's is saved into its project and synced
   lightModel: LightModel // which model Kettu's own requests ask
   localizeUpstreamTitles?: boolean // localize upstream English session titles for non-English UI

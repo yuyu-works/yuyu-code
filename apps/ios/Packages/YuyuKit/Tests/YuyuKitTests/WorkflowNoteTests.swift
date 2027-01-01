@@ -9,18 +9,25 @@ private final class NotedHost: HostChannel {
   struct State {
     /// What ran, as "where: words".
     var ran: [String] = []
+    var checked: [String] = []
     var known: Set<String> = []
     var lost = 0
     var refuses = false
+    var offline = false
   }
 
   let state = Mutex(State())
   var ran: [String] { state.withLock { $0.ran } }
+  var checked: [String] { state.withLock { $0.checked } }
 
   func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
     try state.withLock { state in
       let id = params["requestId"]?.stringValue
-      if method == "sessions.checkSend" { return ["sent": .bool(state.known.contains(id ?? ""))] }
+      if method == "sessions.checkSend" {
+        if let id { state.checked.append(id) }
+        return ["sent": .bool(state.known.contains(id ?? ""))]
+      }
+      if state.offline { throw HostRequestError(code: "offline", message: "Offline", unsentLocally: true) }
       if state.refuses { throw HostRequestError(code: "conflict", message: "No") }
       let scope = params["sessionId"]?.stringValue ?? params["taskId"]?.stringValue ?? ""
       var words = params["text"]?.stringValue ?? ""
@@ -123,5 +130,126 @@ private final class NotedHost: HostChannel {
     await #expect(throws: HostRequestError.self) { try await send(note) }
     #expect(note.text == "And the old icon" && note.unsure == nil && note.ready)
     #expect(host.ran == ["step-1: Keep the old name"])
+  }
+
+  @Test func remoteStepAsksTaskHostSendsToRemoteAndChecksReceiptOnRemote() async throws {
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let remote = NotedHost()
+    remote.state.withLock { $0.lost = 1 }
+    let taskClient = HostClient(channel: host)
+    let remoteClient = HostClient(channel: remote)
+    var askedTaskHost = 0
+
+    let first = note(on: "mac")
+    first.text = "Use the shorter heading"
+    await #expect(throws: HostRequestError.self) {
+      try await first.send { hostId in
+        hostId == "mini" ? remoteClient : taskClient
+      } to: {
+        askedTaskHost += 1
+        return WorkflowNote.Target(scope: "step-remote", hostId: "mini")
+      } run: { words, requestId, client in
+        _ = try await client.queue("step-remote", content: [.text(words)], requestId: requestId)
+      }
+    }
+    #expect(askedTaskHost == 1)
+    #expect(host.ran.isEmpty && remote.ran == ["step-remote: Use the shorter heading"])
+    let pending = try #require(first.unsure)
+    #expect(pending.hostId == "mini" && pending.scope == "step-remote")
+    #expect(first.text == "Use the shorter heading")
+
+    // Changing destination host makes PendingSend.next issue a fresh requestId.
+    let sameHost = PendingSend.next(
+      after: pending, scope: "step-remote", message: pending.message, options: "", hostId: "mini")
+    let localHost = PendingSend.next(
+      after: pending, scope: "step-remote", message: pending.message, options: "", hostId: nil)
+    #expect(sameHost.requestId == pending.requestId && localHost.requestId != pending.requestId)
+
+    // After relaunch, retrying asks the remote host for the receipt and does not resend.
+    let reopened = note(on: "mac")
+    #expect(reopened.unsure?.hostId == "mini" && reopened.unsure?.requestId == pending.requestId)
+    let went = try await reopened.send { hostId in
+      hostId == "mini" ? remoteClient : taskClient
+    } to: {
+      askedTaskHost += 1
+      return WorkflowNote.Target(scope: "step-next", hostId: "mini")
+    } run: { words, requestId, client in
+      _ = try await client.queue("step-next", content: [.text(words)], requestId: requestId)
+    }
+    #expect(went == WorkflowNote.Target(scope: "step-remote", hostId: "mini"))
+    #expect(askedTaskHost == 1 && host.checked.isEmpty && remote.checked == [pending.requestId])
+    #expect(remote.ran == ["step-remote: Use the shorter heading"])
+    #expect(reopened.text == "" && reopened.unsure == nil)
+  }
+
+  @Test func unpairedOrOfflineRemoteLeavesDraftWithoutPendingMark() async throws {
+    defer { try? FileManager.default.removeItem(at: folder) }
+    struct NotPaired: Error {}
+    let remote = NotedHost()
+    remote.state.withLock { $0.offline = true }
+    let taskClient = HostClient(channel: host)
+    let remoteClient = HostClient(channel: remote)
+
+    let note = note(on: "mac")
+    note.text = "Check the error copy"
+    await #expect(throws: NotPaired.self) {
+      try await note.send { hostId in
+        hostId == "mini" ? remoteClient : taskClient
+      } to: {
+        throw NotPaired()
+      } run: { words, requestId, client in
+        _ = try await client.queue("step-remote", content: [.text(words)], requestId: requestId)
+      }
+    }
+    #expect(note.text == "Check the error copy" && note.unsure == nil && note.ready)
+
+    await #expect(throws: HostRequestError.self) {
+      try await note.send { hostId in
+        hostId == "mini" ? remoteClient : taskClient
+      } to: {
+        WorkflowNote.Target(scope: "step-remote", hostId: "mini")
+      } run: { words, requestId, client in
+        _ = try await client.queue("step-remote", content: [.text(words)], requestId: requestId)
+      }
+    }
+    #expect(note.text == "Check the error copy" && note.unsure == nil && note.ready)
+    // The cleared pending mark is written on the draft store's own queue.
+    for _ in 0..<100 where self.note(on: "mac").unsure != nil { try? await Task.sleep(for: .milliseconds(10)) }
+    #expect(self.note(on: "mac").unsure == nil)
+    #expect(host.ran.isEmpty && remote.ran.isEmpty)
+  }
+
+  @Test func legacyDraftWithoutHostIdDecodesAndChecksTaskHost() async throws {
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let text = "Keep the old name"
+    let legacyJSON: JSONValue = [
+      "requestId": "req-legacy",
+      "scope": "step-1",
+      "message": .string(PendingSend.message(text: text)),
+      "options": "",
+      "unsure": true,
+    ]
+    let legacy = try legacyJSON.decode(as: PendingSend.self)
+    #expect(legacy.hostId == nil && legacy.unsure)
+
+    let drafts = DraftStore(folder: folder.appending(path: "one"), delay: 0, inbox: nil)
+    await drafts.saveAndFlush(SessionDraft(text: text, pending: legacy), for: WorkflowNote.key("run"), on: "mac")
+    host.state.withLock { _ = $0.known.insert("req-legacy") }
+
+    let restored = note(on: "mac")
+    #expect(restored.unsure?.hostId == nil && restored.unsure?.requestId == "req-legacy")
+    let taskClient = HostClient(channel: host)
+    let remote = NotedHost()
+    let remoteClient = HostClient(channel: remote)
+    let went = try await restored.send { hostId in
+      hostId == nil ? taskClient : remoteClient
+    } to: {
+      WorkflowNote.Target(scope: "step-2")
+    } run: { words, requestId, client in
+      _ = try await client.queue("step-2", content: [.text(words)], requestId: requestId)
+    }
+    #expect(went == WorkflowNote.Target(scope: "step-1", hostId: nil))
+    #expect(host.checked == ["req-legacy"] && remote.checked.isEmpty)
+    #expect(restored.text == "" && restored.unsure == nil)
   }
 }

@@ -316,9 +316,10 @@ import Testing
     #expect(release == [.mouseButton(button: .left, action: .up, x: end.x / 640, y: 0.5, clicks: counted ? 2 : nil)])
     let next = screen.send(.buttons([.left], taps: counted ? 3 : 2, at: 2.2), at: end)
     #expect(next == [.mouseButton(button: .left, action: .down, x: end.x / 640, y: 0.5, clicks: counted ? 3 : nil)])
-    #expect(screen.send(.buttons([], at: 2.25), at: end) == [
-      .mouseButton(button: .left, action: .up, x: end.x / 640, y: 0.5, clicks: counted ? 3 : nil)
-    ])
+    #expect(
+      screen.send(.buttons([], at: 2.25), at: end) == [
+        .mouseButton(button: .left, action: .up, x: end.x / 640, y: 0.5, clicks: counted ? 3 : nil)
+      ])
   }
 
   @Test func legacyDoubleClickIncludesTheTapDeadlineButNotALongPressThatReturns() {
@@ -335,6 +336,29 @@ import Testing
     _ = screen.send(.buttons([.left], taps: 4, at: 1.7))
     _ = screen.send(.buttons([.left], at: 1.8), at: .init(x: 204, y: 100))
     #expect(screen.send(.buttons([], at: 2.7)) == [up])
+  }
+
+  /// UIKit can go on counting after the timeout, or start again at one.
+  @Test(arguments: [1, 2], [true, false])
+  func twoShortClicksAfterATimedOutPressMakeALegacyDoubleClick(timedOut: Int, startsAgain: Bool) {
+    var screen = Screen(countsClicks: false)
+    var time = 1.0
+    let up = Event.mouseButton(button: .left, action: .up, x: 0.5, y: 0.5)
+    let double = Event.mouseButton(button: .left, action: .doubleClick, x: 0.5, y: 0.5)
+    func press(_ taps: Int, for held: TimeInterval = 0.05) -> [Event] {
+      let down = screen.send(.buttons([.left], taps: taps, at: time))
+      #expect(down == [.mouseButton(button: .left, action: .down, x: 0.5, y: 0.5)])
+      let release = screen.send(.buttons([], at: time + held))
+      time += held + 0.05
+      return release
+    }
+    // The first two pairs are ordinary double clicks, with a single one between them.
+    #expect([1, 2, 3, 4].map { press($0) } == [[up], [up, double], [up], [up, double]])
+    time += 2
+    if timedOut == 2 { #expect(press(1) == [up]) }
+    #expect(press(timedOut, for: RemoteDesktopTrackpadTouch.tapTime + 0.1) == [up])
+    let next = startsAgain ? 1 : timedOut + 1
+    #expect((next..<next + 4).map { press($0) } == [[up], [up, double], [up], [up, double]])
   }
 
   @Test func legacyMacAddsDoubleClickOnlyAfterAnEvenUndraggedRelease() {
@@ -374,11 +398,12 @@ import Testing
         #expect(screen.pointer.release() == [.mouseButton(button: .left, action: .up)])
       }
       let release = screen.send(.buttons([]))
-      let expected: [Event] = switch interruption {
-      case "finger": [.mouseButton(button: .left, action: .up)]
-      case "unplug": []
-      default: [up]
-      }
+      let expected: [Event] =
+        switch interruption {
+        case "finger": [.mouseButton(button: .left, action: .up)]
+        case "unplug": []
+        default: [up]
+        }
       #expect(release == expected)
     }
   }
@@ -405,17 +430,19 @@ import Testing
     screen.sticky.tap(.ctrl, at: 1.1)
     let release = screen.send(.buttons([]), keys: [.meta, .shift])
     let extra: RemoteDesktopModifier = locked == .meta ? .shift : .meta
-    #expect(release == [
-      .mouseButton(button: .left, action: .up, x: 0.5, y: 0.5, modifiers: [.meta, .shift]),
-      .mouseButton(button: .left, action: .doubleClick, x: 0.5, y: 0.5, modifiers: pressed + [extra]),
-    ])
+    #expect(
+      release == [
+        .mouseButton(button: .left, action: .up, x: 0.5, y: 0.5, modifiers: [.meta, .shift]),
+        .mouseButton(button: .left, action: .doubleClick, x: 0.5, y: 0.5, modifiers: pressed + [extra]),
+      ])
     #expect(screen.sticky.state(for: .ctrl) == .armed)
     _ = screen.send(.buttons([.left], taps: 5))
     _ = screen.send(.buttons([]))
     _ = screen.send(.buttons([.left], taps: 6), keys: [.alt])
-    #expect(screen.send(.buttons([])) == [
-      up, .mouseButton(button: .left, action: .doubleClick, x: 0.5, y: 0.5, modifiers: [locked]),
-    ])
+    #expect(
+      screen.send(.buttons([])) == [
+        up, .mouseButton(button: .left, action: .doubleClick, x: 0.5, y: 0.5, modifiers: [locked]),
+      ])
     _ = screen.send(.buttons([.left], taps: 7))
     _ = screen.send(.buttons([]))
     _ = screen.send(.buttons([.left], taps: 8))
@@ -430,9 +457,10 @@ import Testing
     screen.sticky.lock(.shift)
     for taps in 1...2 {
       let count = counted ? taps : nil
-      #expect(screen.send(.buttons([.left], taps: taps), keys: [.shift]) == [
-        .mouseButton(button: .left, action: .down, x: 0.5, y: 0.5, modifiers: [.shift], clicks: count)
-      ])
+      #expect(
+        screen.send(.buttons([.left], taps: taps), keys: [.shift]) == [
+          .mouseButton(button: .left, action: .down, x: 0.5, y: 0.5, modifiers: [.shift], clicks: count)
+        ])
       #expect(screen.send(.buttons([])) == [.mouseButton(button: .left, action: .up, x: 0.5, y: 0.5, clicks: count)])
     }
   }
@@ -497,7 +525,8 @@ import Testing
   func mouseTakeoverKeepsTheFirstHotspotAndPressPairAligned(press: Bool) throws {
     var screen = Screen()
     screen.zoomTablet()
-    screen.context.viewport.pan(dx: 0, dy: -246, videoSize: screen.context.video, containerSize: screen.context.container)
+    screen.context.viewport.pan(
+      dx: 0, dy: -246, videoSize: screen.context.video, containerSize: screen.context.container)
     var sync = RemoteDesktopTrackpadCursorSync()
     let finger = try #require(screen.context.target(at: .init(x: 900, y: 680)))
     sync.applyDirectPosition(x: finger.x, y: finger.y, at: 1)
@@ -508,9 +537,10 @@ import Testing
     let target = try #require(screen.context.target(at: start))
     #expect(abs(target.y * 1080 - 1076.25) < 0.0001)
     if press {
-      #expect(screen.send(.buttons([.left], taps: 1), at: start) == [
-        .mouseButton(button: .left, action: .down, x: target.x, y: target.y, clicks: 1)
-      ])
+      #expect(
+        screen.send(.buttons([.left], taps: 1), at: start) == [
+          .mouseButton(button: .left, action: .down, x: target.x, y: target.y, clicks: 1)
+        ])
     } else {
       #expect(screen.send(.hover, at: start) == [.mouseMove(x: target.x, y: target.y)])
     }
@@ -522,9 +552,10 @@ import Testing
     #expect(screen.pointer.overlay(for: sync.cursor, included: false, in: screen.context) == sync.cursor)
     #expect(screen.pointer.pan(in: screen.context, seconds: 1.0 / 60) == nil)
     if press {
-      #expect(screen.send(.buttons([]), at: start) == [
-        .mouseButton(button: .left, action: .up, x: target.x, y: target.y, clicks: 1)
-      ])
+      #expect(
+        screen.send(.buttons([]), at: start) == [
+          .mouseButton(button: .left, action: .up, x: target.x, y: target.y, clicks: 1)
+        ])
     }
   }
 
@@ -532,7 +563,8 @@ import Testing
   func touchAfterMouseUsesTheDesktopRowSeenAtTouchDown(exit: String, gesture: String) throws {
     var screen = Screen(countsClicks: gesture != "pending")
     screen.zoomTablet()
-    screen.context.viewport.pan(dx: 0, dy: -246, videoSize: screen.context.video, containerSize: screen.context.container)
+    screen.context.viewport.pan(
+      dx: 0, dy: -246, videoSize: screen.context.video, containerSize: screen.context.container)
     var sync = RemoteDesktopTrackpadCursorSync()
     _ = screen.send(.hover, at: .init(x: 500, y: 680))
     screen.context.keyboardTop = 400
@@ -593,7 +625,8 @@ import Testing
   @Test func mouseLiftClampsAfterPinchAndSplitViewAndTracksKeyboardHeight() throws {
     var screen = Screen()
     screen.zoomTablet()
-    screen.context.viewport.pan(dx: 0, dy: 246, videoSize: screen.context.video, containerSize: screen.context.container)
+    screen.context.viewport.pan(
+      dx: 0, dy: 246, videoSize: screen.context.video, containerSize: screen.context.container)
     let cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5)
     _ = screen.send(.hover, at: .init(x: 900, y: 720))
     screen.context.keyboardTop = 400
@@ -702,6 +735,126 @@ import Testing
     #expect(screen.context.lift == mouseLift)
     screen.redraw(sync.cursor, layout: true)
     #expect(screen.context.lift > mouseLift)
+  }
+
+  @Test(arguments: [false, true])
+  func stationaryMouseFollowsSplitViewAndReleasesAtTheVisiblePoint(drag: Bool) throws {
+    var screen = Screen()
+    screen.context.viewport = .init(scale: 2)
+    screen.context.screenOrigin = .init(x: 50, y: 10)
+    let start = Point(x: 300, y: 100)
+    let press = screen.send(drag ? .buttons([.right], taps: 1) : .hover, at: start)
+    #expect(press.count == 1 && screen.pointer.pan(in: screen.context, seconds: 0.016) == nil)
+    screen.context.container.width = 240
+    let outside = screen.pointer.relayout(in: screen.context)
+    #expect(outside == nil && screen.pointer.pan(in: screen.context, seconds: 0.016) == nil)
+    screen.context.container.width = 320
+    screen.context.screenOrigin = .init(x: 32, y: 30)
+    let point = Point(x: 318, y: 80)
+    let target = try #require(screen.context.target(at: point))
+    let resized = screen.pointer.relayout(in: screen.context)
+    #expect(resized == target && screen.pointer.location == point)
+    let next = try #require(screen.pointer.pan(in: screen.context, seconds: 0.016))
+    screen.context = next
+    let visible = try #require(next.target(at: point))
+    #expect(visible.x > target.x)
+    let overlay = screen.pointer.overlay(for: .init(x: 0, y: 0), included: false, in: next)
+    #expect(overlay?.x == visible.x && overlay?.y == visible.y)
+    if !drag {
+      #expect(
+        screen.send(.buttons([.right], taps: 1), at: point) == [
+          .mouseButton(button: .right, action: .down, x: visible.x, y: visible.y)
+        ])
+    }
+    #expect(
+      screen.send(.buttons([]), at: point) == [
+        .mouseButton(button: .right, action: .up, x: visible.x, y: visible.y)
+      ])
+    #expect(screen.pointer.release().isEmpty)
+  }
+
+  @Test func rightHalfSplitViewTracksStationaryMouseInScreenCoordinates() throws {
+    let screenWidth = 1024.0
+    func rightSplit(left: Double) -> Screen {
+      var screen = Screen()
+      screen.context.viewport = .init(scale: 2)
+      screen.context.container = .init(width: screenWidth - left, height: 256)
+      screen.context.screenOrigin = .init(x: left, y: 0)
+      return screen
+    }
+    func moveLeftEdge(of screen: inout Screen, to left: Double) {
+      screen.context.container.width = screenWidth - left
+      screen.context.screenOrigin = .init(x: left, y: 0)
+    }
+
+    // Screen x = 820: narrowing left edge 512 -> 704 (width 320) lands at view x = 116, not near an edge.
+    var middle = rightSplit(left: 512)
+    let middleStart = Point(x: 820 - 512, y: 100)
+    let middleInitial = try #require(middle.context.target(at: middleStart))
+    #expect(middle.send(.hover, at: middleStart).count == 1)
+    moveLeftEdge(of: &middle, to: 704)
+    let middleExpected = Point(x: 116, y: 100)
+    let middleTarget = try #require(middle.context.target(at: middleExpected))
+    #expect(middle.pointer.relayout(in: middle.context) == middleTarget)
+    #expect(middle.pointer.location == middleExpected)
+    #expect(middle.pointer.pan(in: middle.context, seconds: 0.016) == nil)
+    moveLeftEdge(of: &middle, to: 512)
+    #expect(middle.pointer.relayout(in: middle.context) == middleInitial)
+    #expect(middle.pointer.location == middleStart)
+
+    // Screen x = 710: narrowing left edge 512 -> 704 hugs the left edge (x = 6) and pans left.
+    var edge = rightSplit(left: 512)
+    let edgeStart = Point(x: 710 - 512, y: 100)
+    let edgeInitial = try #require(edge.context.target(at: edgeStart))
+    #expect(edge.send(.hover, at: edgeStart).count == 1)
+    moveLeftEdge(of: &edge, to: 704)
+    let edgePoint = Point(x: 6, y: 100)
+    let beforePan = try #require(edge.context.target(at: edgePoint))
+    #expect(edge.pointer.relayout(in: edge.context) == beforePan)
+    #expect(edge.pointer.location == edgePoint)
+    let panned = try #require(edge.pointer.pan(in: edge.context, seconds: 0.016))
+    let afterPan = try #require(panned.target(at: edgePoint))
+    #expect(panned.viewport.panX > 0 && afterPan.x < beforePan.x)
+    moveLeftEdge(of: &edge, to: 512)
+    #expect(edge.pointer.relayout(in: edge.context) == edgeInitial)
+    #expect(edge.pointer.location == edgeStart)
+
+    // Screen x = 600: narrowing left edge 512 -> 704 leaves the pointer outside the window until widened back.
+    var outside = rightSplit(left: 512)
+    let outsideStart = Point(x: 600 - 512, y: 100)
+    let outsideInitial = try #require(outside.context.target(at: outsideStart))
+    #expect(outside.send(.hover, at: outsideStart).count == 1)
+    moveLeftEdge(of: &outside, to: 704)
+    #expect(outside.pointer.relayout(in: outside.context) == nil)
+    #expect(outside.pointer.location == nil)
+    #expect(outside.pointer.pan(in: outside.context, seconds: 0.016) == nil)
+    #expect(outside.pointer.overlay(for: .init(x: 0, y: 0), included: false, in: outside.context) == nil)
+    moveLeftEdge(of: &outside, to: 512)
+    #expect(outside.pointer.relayout(in: outside.context) == outsideInitial)
+    #expect(outside.pointer.location == outsideStart)
+  }
+
+  @Test(arguments: ["leave", "finger", "display", "control", "outside"])
+  func wideningTheWindowCannotRestoreADepartedMouse(_ exit: String) {
+    var screen = Screen()
+    screen.context.viewport = .init(scale: 2)
+    _ = screen.send(.hover, at: .init(x: 398, y: 100))
+    screen.context.container.width = 300
+    _ = screen.pointer.relayout(in: screen.context)
+    switch exit {
+    case "leave": screen.pointer.endHover()
+    case "finger": screen.pointer.fingerMoved()
+    case "display": _ = screen.pointer.release()
+    case "control":
+      screen.context.canControl = false
+      _ = screen.pointer.relayout(in: screen.context)
+      screen.context.canControl = true
+    default: _ = screen.send(.hover, at: .init(x: 360, y: 100))
+    }
+    screen.context.container.width = 400
+    let restored = screen.pointer.relayout(in: screen.context)
+    #expect(restored == nil && screen.pointer.location == nil)
+    #expect(screen.pointer.pan(in: screen.context, seconds: 0.016) == nil)
   }
 
   @Test func stationaryEdgePansFasterAndStopsAtTheLimit() throws {
@@ -818,10 +971,11 @@ import Testing
       screen.context.lift = 60
     }
     events += screen.pointer.handle(sample, modifiers: [], sticky: &screen.sticky)
-    #expect(events == [
-      .mouseButton(button: .left, action: .click, x: first.x, y: first.y),
-      .mouseButton(button: .left, action: .down, x: 0.625, y: 0.5),
-    ])
+    #expect(
+      events == [
+        .mouseButton(button: .left, action: .click, x: first.x, y: first.y),
+        .mouseButton(button: .left, action: .down, x: 0.625, y: 0.5),
+      ])
     #expect(touch.tick(at: 2, in: context).isEmpty && !touch.needsClock)
   }
 
@@ -919,7 +1073,8 @@ import Testing
       #expect(modifier == nil)
     }
     for (usage, code) in [(80, "ArrowLeft"), (43, "Tab"), (80, "ArrowLeft")] {
-      let down = keyboard.event(usage: usage, action: .down, special: code, modifiers: held, composing: false, canControl: true)
+      let down = keyboard.event(
+        usage: usage, action: .down, special: code, modifiers: held, composing: false, canControl: true)
       #expect(down == .key(code: code, action: .down, modifiers: held))
     }
     _ = touch.touchesBegan([finger], at: 1, in: context)
@@ -952,9 +1107,10 @@ import Testing
       screen.pointer.keyboardOpened()
       let second = Point(x: down, y: 100)
       let clicks = counted ? 2 : nil
-      #expect(screen.send(.buttons([.left], taps: 2), at: second) == [
-        .mouseButton(button: .left, action: .down, x: down / 400, y: 0.5, clicks: clicks)
-      ])
+      #expect(
+        screen.send(.buttons([.left], taps: 2), at: second) == [
+          .mouseButton(button: .left, action: .down, x: down / 400, y: 0.5, clicks: clicks)
+        ])
       screen.pointer.keyboardOpened()
       #expect(screen.send(.buttons([.left]), at: .init(x: move, y: 100)) == [.mouseMove(x: move / 400, y: 0.5)])
       var expected: [Event] = [.mouseButton(button: .left, action: .up, x: down / 400, y: 0.5, clicks: clicks)]
@@ -987,16 +1143,18 @@ import Testing
     let wheel = Pointer.Action.scroll(dx: 0, dy: 5, discrete: false, began: true)
     #expect(screen.send(wheel, keys: held).count == 5)
     screen.pointer.keyboardOpened()
-    #expect(screen.send(.buttons([.left], taps: 1), keys: held) == [
-      .mouseButton(button: .left, action: .down, x: 0.5, y: 0.5)
-    ])
+    #expect(
+      screen.send(.buttons([.left], taps: 1), keys: held) == [
+        .mouseButton(button: .left, action: .down, x: 0.5, y: 0.5)
+      ])
     #expect(screen.send(.buttons([]), keys: held) == [.mouseButton(button: .left, action: .up, x: 0.5, y: 0.5)])
     #expect(screen.send(wheel, keys: held) == [.wheel(deltaX: 0, deltaY: -10, x: 0.5, y: 0.5)])
     screen.pointer.noteModifiers([.shift])
-    #expect(screen.send(wheel, keys: held) == [
-      .key(code: "MetaLeft", action: .down), .wheel(deltaX: 0, deltaY: -10, x: 0.5, y: 0.5),
-      .key(code: "MetaLeft", action: .up),
-    ])
+    #expect(
+      screen.send(wheel, keys: held) == [
+        .key(code: "MetaLeft", action: .down), .wheel(deltaX: 0, deltaY: -10, x: 0.5, y: 0.5),
+        .key(code: "MetaLeft", action: .up),
+      ])
     _ = screen.send(.hover)
     #expect(screen.send(wheel, keys: held).count == 5)
   }
