@@ -209,6 +209,9 @@ data class HostSettings(
         val limit: Int? = null,
         /** Whether to automatically compact idle sessions before their prompt cache expires; null on older hosts. */
         val compact: Boolean? = null,
+        /** Independent idle compaction for Bot main chats; null on older hosts without this setting. */
+        @Serializable(with = LenientOptionalBooleanSerializer::class)
+        val compactBotMain: Boolean? = null,
         /** Minimum context usage percent (30..90) required before idle compaction runs; null on older hosts. */
         val compactMinPercent: Int? = null,
         /** Minutes before prompt cache expiry (2, 5, 10, 15) to trigger idle compaction; null on older hosts. */
@@ -740,6 +743,7 @@ data class HostSettingsPatch(
                 put("limit", idle.limit?.let { JsonPrimitive(it) } ?: JsonNull)
                 if (!includeCompaction) return@buildJsonObject
                 idle.compact?.let { put("compact", it) }
+                idle.compactBotMain?.let { put("compactBotMain", it) }
                 idle.compactMinPercent?.let { put("compactMinPercent", it) }
                 idle.compactLeadMinutes?.let { put("compactLeadMinutes", it) }
                 idle.compactShortCache?.let { put("compactShortCache", it) }
@@ -749,6 +753,10 @@ data class HostSettingsPatch(
     /** Partial patch for `idleSessions.compact`. */
     fun idleCompact(on: Boolean): HostSettingsPatch =
         setting("idleSessions", buildJsonObject { put("compact", on) })
+
+    /** Partial patch for `idleSessions.compactBotMain`. */
+    fun idleCompactBotMain(on: Boolean): HostSettingsPatch =
+        setting("idleSessions", buildJsonObject { put("compactBotMain", on) })
 
     /** Partial patch for `idleSessions.compactMinPercent`. */
     fun idleCompactMinPercent(percent: Int): HostSettingsPatch =

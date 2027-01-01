@@ -292,6 +292,7 @@ object YuyuStrings {
             this["Change remote access, permissions, direct connections and relays on the host computer."] = "Change remote access, permissions, direct connections and relays on the computer."
             this["Changes scale"] = "Changes"
             this["Channel (swarm)"] = "Channel"
+            this["Chat %@ (spend)"] = "Chat %@"
             this["Check that iOS notifications are allowed in You › Notifications, that the computer is signed in to your Kettu account, and whether Only while I'm away is hiding alerts while you're active at the computer."] = "Check that iOS notifications are allowed in You › Notifications, that the computer is signed in to your Yuyu Code account, and whether Only while I'm away is hiding alerts while you're active at the computer."
             this["Check that Kettu on your computer shows the same 6-digit code before adding this %@."] = "Check that Yuyu Code on your computer shows the same 6-digit code before adding this %@."
             this["Check the plugin’s status and settings, or switch this layer back to Kettu built-in. Your local Markdown files are untouched."] = "Check the plugin’s status and settings, or switch this layer back to Yuyu Code built-in. Your local Markdown files are untouched."
@@ -368,6 +369,8 @@ object YuyuStrings {
             this["Direct to agent bypasses Kettu's proxy. Secrets are passed at session start and calls/tool toggles are not filtered by Kettu."] = "Direct to agent bypasses Yuyu Code's proxy. Secrets are passed at session start and calls/tool toggles are not filtered by Yuyu Code."
             this["Discovered in agents’ own skill folders. Importing copies the skill into Kettu without removing the original."] = "Discovered in agents’ own skill folders. Importing copies the skill into Yuyu Code without removing the original."
             this["Dispatched (Home)"] = "Dispatched"
+            this["Dispatched work (Bot)"] = "Dispatched work"
+            this["Dispatched work %@ (spend)"] = "Work %@"
             this["Do I need a Kettu account to use Kettu on iPhone?"] = "Do I need a Yuyu Code account to use Yuyu Code on iPhone?"
             this["Don't save (workflow)"] = "Don't save"
             this["Done (workflow)"] = "Done"
@@ -394,6 +397,7 @@ object YuyuStrings {
             this["Every %@ (routine)"] = "Every %@"
             this["Every agent gets it when a session starts. Harnesses’ own memory is off in Kettu’s sessions."] = "Every agent gets it when a session starts. Harnesses’ own memory is off in Yuyu Code’s sessions."
             this["Every backup is encrypted, its key kept in the keychain."] = "Every backup is encrypted, its key kept in the system’s secure storage."
+            this["Excluding %@ (spend)"] = "Excluding %@"
             this["executor (change)"] = "executor"
             this["External provider entries are not included in Kettu Cloud Sync."] = "The external provider stores these memories."
             this["Failed (Home)"] = "Failed"
@@ -1344,7 +1348,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(29134).apply {
+        HashMap<String, String>(29150).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -4514,6 +4518,7 @@ object YuyuStrings {
         m["Channels, webhooks, and handoffs from other Bots are paused while Private Bot is enabled."] = "开启私有 Bot 后，外部频道、Webhook 和其他 Bot 的转交都会暂停。"
         m["Charging"] = "正在充电"
         m["Chat"] = "对话"
+        m["Chat %@ (spend)"] = "对话 %@"
         m["Chat archived"] = "对话已归档"
         m["Chat channels"] = "聊天渠道"
         m["Chat closed"] = "对话已关闭"
@@ -4867,6 +4872,7 @@ object YuyuStrings {
         m["Community Sponsored Pool does not carry Remote Desktop video."] = "官方中继不转发远程桌面视频流。"
         m["Community Sponsored Pool regions"] = "中继节点"
         m["Compact before cache expires"] = "缓存过期前触发"
+        m["Compact Bot main chat while idle"] = "Bot 主对话闲下来先压缩"
         m["Compact context while idle"] = "会话空闲时压缩上下文"
         m["Compact now"] = "立即压缩"
         m["Compacted summary"] = "压缩摘要"
@@ -4874,6 +4880,7 @@ object YuyuStrings {
         m["Compacting context automatically while idle…"] = "正在空闲时自动压缩上下文…"
         m["Compacting context…"] = "正在压缩上下文…"
         m["Compaction cancelled"] = "压缩已取消"
+        m["Compacts once before the prompt cache expires so the next message uses less quota. Claude Code only."] = "缓存快过期前压缩一次，下次叫它少花额度；只管 Claude Code。"
         m["Compacts the conversation before sending"] = "发送前先压缩对话上下文"
         m["Compare"] = "对比"
         m["Compare and pick the copy to keep in Settings › Cloud sync on %@."] = "请在 %@ 的“设置 › 云同步”中对比并选择要保留的版本。"
@@ -6112,6 +6119,8 @@ object YuyuStrings {
         m["Dispatched task"] = "已派发任务"
         m["Dispatched to %@"] = "已派发至 %@"
         m["Dispatched work"] = "派发的工作"
+        m["Dispatched work (Bot)"] = "派出去的活"
+        m["Dispatched work %@ (spend)"] = "派出去的活 %@"
         m["Dispatches features, bug fixes & release tasks"] = "派发需求、缺陷修复与发版任务"
         m["Dispatching…"] = "正在派发…"
         m["Display %lld"] = "显示器 %lld"
@@ -6524,6 +6533,7 @@ object YuyuStrings {
         m["Everything made is kept, and you can keep chatting here."] = "做好的都留着，这个会话照常聊。"
         m["Examples"] = "示例模板"
         m["Except these"] = "以下除外"
+        m["Excluding %@ (spend)"] = "没算 %@"
         m["Exec"] = "执行"
         m["Executable path"] = "可执行文件路径"
         m["executor (change)"] = "执行者"
@@ -12093,6 +12103,8 @@ object YuyuStrings {
         m["Safari"] = "Safari 浏览器"
         m["Same as %@"] = "与 %@ 相同"
         m["Same as before"] = "沿用上一轮"
+        m["Same as main chat"] = "跟主对话一样"
+        m["Same as main chat by default. Pick a cheaper one to save."] = "默认跟主对话一样，想省一点可以换个便宜的"
         m["Same as round %lld"] = "沿用第 %lld 轮"
         m["Same as the session"] = "和会话一样"
         m["Same call again"] = "重复的调用"
