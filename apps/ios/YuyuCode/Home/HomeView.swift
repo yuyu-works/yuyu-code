@@ -254,7 +254,9 @@ struct HomeView: View {
     } else if let filtered, filtered.isOffline, opening != .missed {
       HomeNotice(
         icon: .wifiOff, text: Text(verbatim: filtered.pickerConnection()),
-        button: (Text("Retry"), { filtered.retry() })
+        subtitle: filtered.directOnlyUnreachableShortHint.map { Text(verbatim: $0) },
+        button: (Text("Retry"), { filtered.retry() }),
+        lines: filtered.isDirectOnlyUnreachable ? 4 : 1
       )
       .plainRow()
     }
@@ -375,6 +377,7 @@ struct HomeView: View {
       if group.host.signal == .failed {
         HomeNotice(
           icon: .wifiOff, text: Text("Can't connect to this computer", tableName: "Yuyu"),
+          subtitle: group.host.directOnlyUnreachableShortHint.map { Text(verbatim: $0) },
           button: (Text("Retry"), { group.host.retry() }), lines: 4
         ).homeCardSurface().homeCardInsets().homeListRow()
       }
