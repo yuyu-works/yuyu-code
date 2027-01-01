@@ -477,6 +477,7 @@ import {
   userBlocksOf,
   cleanText,
 } from './chat-text'
+import { contextChat, compactChat, type CompactChat } from './compact-chat'
 import {
   RUNTIME_SAVE_MS,
   TEMP_SWEEP_EVERY_MS,
@@ -10901,6 +10902,12 @@ export class BotManager {
     return this.buildMainContextPreamble(bot, sessionId, options)
   }
 
+  compactChat(botId: string, sessionId: string, chatId?: string): CompactChat | null {
+    const bot = this.bots.get(botId)
+    if (!bot || this.disposed || bot.relocatedTo || this.moves.isMoving(botId)) return null
+    return compactChat(bot, contextChat(bot, sessionId, chatId), this.storage.workspaceDir(botId))
+  }
+
   /** Builds the system preamble injected into one of a Bot's chats (the main one when absent). */
   private async buildMainContextPreamble(
     bot: Bot,
@@ -10910,15 +10917,7 @@ export class BotManager {
     const role = (await this.refreshRole(bot.id)).markdown.trim()
     const chatSessionId =
       sessionId ?? (options?.chatId ? undefined : (bot.mainSessionId ?? undefined))
-    const chat =
-      botChatOfSession(bot, chatSessionId) ??
-      (options?.chatId
-        ? (botChats(bot).find(
-            (item) =>
-              item.id === options.chatId &&
-              (item.sessionId === null || item.sessionId === chatSessionId),
-          ) ?? null)
-        : null)
+    const chat = contextChat(bot, chatSessionId, options?.chatId)
     const otherChat = chat !== null && chat.kind !== 'main' && !isBotDefaultChat(bot, chat)
     const agentTitle = chat ? chatTitleForAgent(chat) : ''
     const level = chat ? botChatLevel(bot, chat) : this.chatLevelOf(bot, chatSessionId)
