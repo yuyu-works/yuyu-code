@@ -1288,3 +1288,169 @@ test('AppStore.createRoutine reuses requestId across unanswered retries without 
   // Never calls sessions.checkSend for routines.create.
   assert.equal(sent.some(call => call.method === 'sessions.checkSend'), false);
 });
+
+test('AppStore.createRoutine clears requestId when current() turns false after reply on first try or retry', async t => {
+  const { store } = openApp();
+  store.hosts = [{ id: 'h1', name: 'Studio', connection: 'direct', signal: 'connected' }];
+  const sent = [];
+  const outcomes = [];
+  let createdSeq = 0;
+
+  const client = new HostSessions('h1', 'Studio', async raw => {
+    const req = JSON.parse(raw);
+    sent.push({ method: req.method, params: req.params });
+    const next = outcomes.shift() ?? { ok: true };
+    if (next.throwError) throw next.throwError;
+    if (next.beforeReply) next.beforeReply();
+    createdSeq += 1;
+    client.receive({
+      type: 'response',
+      id: req.id,
+      result: {
+        id: `r-${createdSeq}`,
+        name: req.params.name,
+        prompt: req.params.prompt,
+        agentId: req.params.agentId,
+        projectPath: req.params.projectPath,
+        options: req.params.options,
+        trigger: req.params.trigger,
+        scope: req.params.scope,
+        timeLimitMinutes: req.params.timeLimitMinutes,
+        enabled: true,
+      },
+    });
+  }, () => {});
+  store.clients.set('h1', client);
+  t.after(() => client.close());
+
+  const makeDraft = name => ({
+    name,
+    prompt: 'Check build',
+    agentId: 'codex',
+    projectPath: '/repo/app',
+    options: [],
+    schedule: kit.standardRoutineSchedule(),
+    scope: { level: 'read', web: false },
+    timeLimitMinutes: 30,
+  });
+
+  // Case A: current() turns false after reply on the first attempt -> throws Routine changed, not inserted, next create rotates requestId.
+  {
+    const draft = makeDraft('First try changed');
+    let alive = true;
+    outcomes.push({ beforeReply: () => { alive = false; } });
+    await assert.rejects(() => store.createRoutine('h1', draft, () => alive), /Routine changed/);
+    assert.equal(store.routines.some(r => r.name === draft.name), false);
+    const id1 = sent.at(-1).params.requestId;
+
+    outcomes.push({ ok: true });
+    const created = await store.createRoutine('h1', draft, () => true);
+    assert.equal(created.name, draft.name);
+    assert.equal(store.routines.some(r => r.id === created.id), true);
+    const id2 = sent.at(-1).params.requestId;
+    assert.notEqual(id2, id1);
+  }
+
+  // Case B: timeout on first attempt, then current() turns false after reply on retry -> throws Routine changed, not inserted, next create rotates requestId.
+  {
+    const draft = makeDraft('Retry changed');
+    outcomes.push({ throwError: new Error('timeout') });
+    await assert.rejects(() => store.createRoutine('h1', draft, () => true), /timeout/);
+    const idTimeout = sent.at(-1).params.requestId;
+
+    let alive = true;
+    outcomes.push({ beforeReply: () => { alive = false; } });
+    await assert.rejects(() => store.createRoutine('h1', draft, () => alive), /Routine changed/);
+    assert.equal(store.routines.some(r => r.name === draft.name), false);
+    const idRetry = sent.at(-1).params.requestId;
+    assert.equal(idRetry, idTimeout);
+
+    outcomes.push({ ok: true });
+    const created = await store.createRoutine('h1', draft, () => true);
+    assert.equal(created.name, draft.name);
+    const idNext = sent.at(-1).params.requestId;
+    assert.notEqual(idNext, idTimeout);
+  }
+});
+
+test('AppStore.duplicateRoutine reuses requestId across unanswered retries, rotates after reply, and isolates different routines', async t => {
+  const { store } = openApp();
+  store.hosts = [{ id: 'h1', name: 'Studio', connection: 'direct', signal: 'connected' }];
+  const sent = [];
+  const outcomes = [];
+  let createdSeq = 0;
+
+  const client = new HostSessions('h1', 'Studio', async raw => {
+    const req = JSON.parse(raw);
+    sent.push({ method: req.method, params: req.params });
+    if (req.method !== 'routines.create') {
+      client.receive({ type: 'response', id: req.id, result: {} });
+      return;
+    }
+    const next = outcomes.shift() ?? { ok: true };
+    if (next.throwError) throw next.throwError;
+    createdSeq += 1;
+    client.receive({
+      type: 'response',
+      id: req.id,
+      result: {
+        id: `copy-${createdSeq}`,
+        name: req.params.name,
+        prompt: req.params.prompt,
+        agentId: req.params.agentId,
+        projectPath: req.params.projectPath,
+        options: req.params.options,
+        trigger: req.params.trigger,
+        scope: req.params.scope,
+        timeLimitMinutes: req.params.timeLimitMinutes,
+        enabled: false,
+      },
+    });
+  }, () => {});
+  store.clients.set('h1', client);
+  t.after(() => client.close());
+
+  const source = id => protocol.parseRoutine({
+    id,
+    name: 'Daily',
+    prompt: 'Check status',
+    agentId: 'codex',
+    projectPath: '/repo/app',
+    trigger: { kind: 'schedule', schedule: kit.standardRoutineSchedule() },
+    scope: { level: 'read', web: false },
+    timeLimitMinutes: 30,
+    enabled: true,
+  }, 'h1');
+
+  const rowA = source('r-a');
+  const rowB = source('r-b');
+
+  // 1. Timeout on first duplicate of rowA -> retry reuses the exact same requestId.
+  outcomes.push({ throwError: new Error('timeout') });
+  await assert.rejects(() => store.duplicateRoutine('h1', rowA, 'copy', () => true), /timeout/);
+  const idA1 = sent.at(-1).params.requestId;
+  assert.equal(typeof idA1, 'string');
+  assert.ok(idA1.length > 0);
+
+  // 2. Duplicating a different routine rowB (even with identical fields) uses an independent requestId.
+  outcomes.push({ ok: true });
+  await store.duplicateRoutine('h1', rowB, 'copy', () => true);
+  const idB1 = sent.at(-1).params.requestId;
+  assert.equal(typeof idB1, 'string');
+  assert.notEqual(idB1, idA1);
+
+  // Retrying rowA still reuses idA1.
+  outcomes.push({ ok: true });
+  const copyA1 = await store.duplicateRoutine('h1', rowA, 'copy', () => true);
+  assert.equal(copyA1.enabled, false);
+  const idA2 = sent.at(-1).params.requestId;
+  assert.equal(idA2, idA1);
+
+  // 3. After a reply arrives, duplicating rowA again rotates to a new requestId.
+  outcomes.push({ ok: true });
+  await store.duplicateRoutine('h1', rowA, 'copy', () => true);
+  const idA3 = sent.at(-1).params.requestId;
+  assert.notEqual(idA3, idA1);
+
+  assert.equal(sent.some(call => call.method === 'sessions.checkSend'), false);
+});

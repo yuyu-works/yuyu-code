@@ -1,7 +1,7 @@
 import {
   wordedText, yuyuActivityTitle, yuyuPermissionBody,
   buildHomeGroups, compareOverviewWork, followTaskState, inboxWaitingKey, isActiveBotWork, isBotRequestWorking, isRunFailed, isSessionAtWork, OverviewAwayTracker,
-  OverviewBucket, overviewWaitingKey, rawSessionIdOf, routineRowStatus, uniqueOverviewWaitingKeys,
+  OverviewBucket, overviewWaitingKey, rawSessionIdOf, routineRowStatus, stepSessionHost, uniqueOverviewWaitingKeys,
 } from '@yuyu/kit';
 import type {
   AgentInboxItem, BotRequest, BotView, FollowTaskWaitingRow, HomeNode, HostSummary, InboxSenderThread, OverviewKind,
@@ -181,8 +181,9 @@ function parentsBySession(nodes: HomeNode[]): Map<string, string> {
     for (const agent of node.subagents) parents.set(sessionKey(node.hostId, agent.id), owner);
     for (const child of node.children) {
       const id = child.sessionId || child.session?.id;
-      if (id) parents.set(sessionKey(node.hostId, id), owner);
-      for (const sub of child.subagents) parents.set(sessionKey(node.hostId, sub.id), owner);
+      const childHost = id ? stepSessionHost(node.hostId, id) : node.hostId;
+      if (id) parents.set(sessionKey(childHost, id), owner);
+      for (const sub of child.subagents) parents.set(sessionKey(stepSessionHost(childHost, sub.id), sub.id), owner);
     }
   }
   return parents;

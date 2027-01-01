@@ -1126,6 +1126,7 @@ export struct FilesPage {
               if (this.folderErrors.has(row.path)) {
                 Text(this.folderErrors.get(row.path) ?? '').fontSize(12).fontColor(this.palette.danger).layoutWeight(1);
                 Button(projectFilesText(this.language).retry).fontSize(12).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                  .enabled(this.store.hostOnline(this.hostId))
                   .onClick((): void => { void this.loadFolder(row.path); });
               } else if (this.loadingFolders.has(row.path)) {
                 TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 14 });
@@ -1275,7 +1276,7 @@ export struct FilesPage {
           Text(this.errorText).fontColor(this.palette.dangerStrong).fontSize(14).layoutWeight(1);
           Button(projectFilesText(this.language).retry).constraintSize({ minHeight: 36 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
             .responseRegion(minTouchRegion(36)).fontSize(14).fontColor(this.palette.control)
-            .backgroundColor(this.palette.controlTint).onClick((): void => { void this.reload(); });
+            .backgroundColor(this.palette.controlTint).enabled(this.store.hostOnline(this.hostId)).onClick((): void => { void this.reload(); });
         }.width('100%').padding(12);
       }
       if (this.list.truncated && !this.loading && !this.contentSearch()) {
