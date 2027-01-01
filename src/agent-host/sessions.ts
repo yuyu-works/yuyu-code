@@ -998,6 +998,7 @@ import {
   type YuyuQueuedMeta,
   type PrepareParams,
   preparedKey,
+  preparedState,
   type Prepared,
   type Failure,
   type PendingRestart,
@@ -12993,6 +12994,8 @@ export class SessionManager {
     if (isExternalAgent(record.agentId)) return { titled: true }
     const freshPrefix = options?.freshPrefix === true
     const opening = this.live.get(sessionId)
+    const access =
+      harnessOf(record.agentId) === 'codex' ? this.deps.mcp?.codexStdio?.(sessionId) : undefined
     if (
       (freshPrefix || record.acpSessionId === '') &&
       (harnessOf(record.agentId) === 'antigravity' || harnessOf(record.agentId) === 'codex') &&
@@ -13213,6 +13216,7 @@ export class SessionManager {
     const initialModel = zcodeAttachInitialModel(record)
     return {
       mcpServers: [...own, ...library],
+      codexStdio: access && (() => (this.stdioRouting(record) ? access : undefined)),
       ...(opening && own[0]?.type === 'stdio'
         ? { givenUp: () => this.live.get(sessionId) !== opening }
         : {}),
@@ -17693,7 +17697,7 @@ export class SessionManager {
     }
     live.startValues = { ...plan.startValues }
     const prepared: Prepared = {
-      portId,
+      ...preparedState(portId, now, this.stdioRouting(record), externalConfigChanged),
       key: plan.key,
       params: {
         agentId: params.bot.agentId,
@@ -17715,14 +17719,8 @@ export class SessionManager {
         model: params.bot.model,
         effort: params.bot.effort,
       },
-      openedAt: now,
-      notices: [],
-      opening: Promise.resolve(),
       scratch: false,
       fullAccess: plan.startsFullAccess,
-      ...(externalConfigChanged ? { externalConfigChanged: true } : {}),
-      adopting: null,
-      unwatch: null,
       idleTimer: null,
     }
     live.prepared = prepared
@@ -18044,6 +18042,7 @@ export class SessionManager {
       if (live.record.agentId !== params.bot.agentId) return null
       if (!samePath(live.record.projectPath, params.workspaceDir, this.deps.platform)) return null
       if (plan.startsFullAccess !== live.prepared.fullAccess) return null
+      if (live.prepared.codexMcpOnDemand !== this.stdioRouting(live.record)) return null
       const prepared = live.prepared
       live.prepared = null
       this.syncSessionIndex(live.record)
@@ -18240,7 +18239,7 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     const prepared: Prepared = {
-      portId,
+      ...preparedState(portId, now, this.stdioRouting(record), externalConfigChanged),
       key,
       params: {
         agentId: params.agentId,
@@ -18250,14 +18249,8 @@ export class SessionManager {
         ...(params.provider !== undefined ? { provider: params.provider } : {}),
         explicitOfficial: resolvedProvider.explicitOfficial,
       },
-      openedAt: now,
-      notices: [],
-      opening: Promise.resolve(),
       scratch: params.projectPath === null && params.parentId === undefined,
       fullAccess: false,
-      ...(externalConfigChanged ? { externalConfigChanged: true } : {}),
-      adopting: null,
-      unwatch: null,
     }
     live.prepared = prepared
     prepared.opening = this.deps.agents
@@ -18865,6 +18858,7 @@ export class SessionManager {
         }
         if (live.record.worktree?.removed !== undefined) return null
       }
+      if (live.prepared.codexMcpOnDemand !== this.stdioRouting(live.record)) return null
       const prepared = live.prepared
       live.prepared = null
       this.syncSessionIndex(live.record)
@@ -21909,10 +21903,17 @@ export class SessionManager {
     }
   }
 
-  /** Prepared agents may already have the card instructions in their system prompt. */
-  replyCardsChanged(): void {
+  private stdioRouting(record: SessionRecord): boolean | undefined {
+    if (harnessOf(record.agentId) === 'codex')
+      return this.deps.settings().codexMcpOnDemand !== false
+  }
+
+  discardPrepared(change: 'replyCards' | 'codexMcpOnDemand'): void {
     for (const live of [...this.live.values()]) {
-      if (live.prepared && !live.prepared.adopting) void this.dropPrepared(live).catch(() => {})
+      if (!live.prepared) continue
+      if (change === 'replyCards' && live.prepared.adopting) continue
+      if (change === 'codexMcpOnDemand' && harnessOf(live.record.agentId) !== 'codex') continue
+      void this.dropPrepared(live).catch(() => {})
     }
   }
 
@@ -22960,6 +22961,7 @@ export class SessionManager {
     const waits: Promise<void>[] = []
     for (const live of [...this.live.values()]) {
       if (live.record.agentId !== agentId || live.record.origin === 'subagent') continue
+      this.deps.mcp?.revokeCodexStdio?.(live.id)
       if (live.prepared) {
         waits.push(this.dropPrepared(live).catch(() => {}))
         continue
@@ -29485,8 +29487,9 @@ export class SessionManager {
     this.providerReconnects.disconnected(live)
     this.syncIdleRelease()
     this.mcpBridgeFallback.forgetSession(live.id)
-    this.deps.mcp?.detached(live.id, live.saved)
     const runtime = this.deps.agents.runtime(agentId)
+    const keep = !connection.isClosed && connection.hasNativeSubagents?.(acpSessionId)
+    this.deps.mcp?.detached(live.id, live.saved, keep)
     try {
       if (acpSessionId && runtime?.init.capabilities.closeSession && !connection.isClosed) {
         const timedOut = restarting
