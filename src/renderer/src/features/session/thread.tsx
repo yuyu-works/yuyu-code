@@ -1858,7 +1858,9 @@ export const Thread = memo(function Thread({
     setOlderAutoPausedSession((prev) => (prev === nextPaused ? prev : nextPaused))
 
     if (action === 'show-more') {
-      startTransition(() => showFrom(shownFrom - MORE_ITEMS))
+      // Keep the last local batch ahead of a fast page update.
+      if (requested !== null && shownFrom <= MORE_ITEMS) showFrom(0)
+      else startTransition(() => showFrom(shownFrom - MORE_ITEMS))
     }
     if (action === 'load-older') {
       // A fast page can move the boundary before this frame runs.

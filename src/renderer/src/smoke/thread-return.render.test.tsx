@@ -280,6 +280,8 @@ describe('earlier page prefetch', () => {
     expect(pages()).toHaveLength(0)
     await scroll(1600)
     expect(pages()).toHaveLength(0)
+    await scroll(800)
+    expect(pages()).toHaveLength(0)
     await scroll(650)
     expect(pages()).toHaveLength(1)
     expect(pages()[0]!.params).toMatchObject({ before: 500 })

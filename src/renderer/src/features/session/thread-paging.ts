@@ -34,7 +34,7 @@ export function prefetchOlder(
   const replica = useThreadsStore.getState().replicas[sessionId]
   if (replica?.status !== 'ready' || replica.stale || replica.gap) return
   if (replica.loadingOlder || replica.olderFailure) return
-  let remaining = 2 * view.clientHeight - view.scrollTop
+  let remaining = 1.5 * view.clientHeight - view.scrollTop
   if (remaining <= 0) return
   for (let i = shownFrom - 1; i >= 0; i--) {
     remaining -= heightAt(i)
