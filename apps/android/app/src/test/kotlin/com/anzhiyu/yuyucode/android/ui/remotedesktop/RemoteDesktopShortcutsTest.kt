@@ -20,6 +20,8 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutEntry
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutItem
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcutKey
 import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
@@ -46,19 +48,36 @@ import org.junit.jupiter.api.Test
 class RemoteDesktopShortcutsTest {
     private val saved = hashMapOf<String, Any?>()
     private fun prefs() = RemoteDesktopPrefs(settings(saved), false)
+
     private fun ControllerHarness.list(
         mac: Boolean = true,
         server: String = "one",
         account: AccountStatus = AccountStatus.PlainSignedOut,
+        canManage: () -> Boolean = { true },
         current: () -> Boolean = { true },
-    ) = DesktopShortcutList(host, prefs(), server, mac, account, controllerScope, current).also {
+    ) = DesktopShortcutList(host, prefs(), server, mac, account, controllerScope, canManage, current).also {
         controllerScope.launch { it.watch() }
     }
 
     private fun signedIn(id: String) = AccountStatus.SignedIn(SignedInAccount(AccountProfile(id, ""), "none"))
-    private val save = RemoteShortcut.presets.single { it.id == "save" }
-    private val search = RemoteShortcut.presets.single { it.id == "search" }
-    private val combo = RemoteShortcut.custom(RemoteShortcutKey("KeyK", listOf(RemoteDesktopModifier.SHIFT)), "Commit")
+
+    private val saveHand = RemoteShortcutEntry.Preset("save", hand = true)
+    private val searchHand = RemoteShortcutEntry.Preset("search", hand = true)
+    private val commitEntry = RemoteShortcutEntry.Custom(
+        id = "u-00000001",
+        name = "Commit",
+        key = RemoteShortcutKey("KeyK", listOf(RemoteDesktopModifier.SHIFT)),
+        hand = true,
+    )
+    private val unnamedEntry = RemoteShortcutEntry.Custom(
+        id = "u-00000002",
+        name = null,
+        key = RemoteShortcutKey("KeyP", listOf(RemoteDesktopModifier.SHIFT, RemoteDesktopModifier.META)),
+        hand = true,
+    )
+
+    private fun presetItem(id: String, mac: Boolean = true): RemoteShortcutItem =
+        RemoteShortcut.groups(emptyList(), mac).others.single { it.id == id }
 
     private fun TestScope.connect(h: ControllerHarness): FakeBinarySession {
         h.controller.start()
@@ -75,19 +94,50 @@ class RemoteDesktopShortcutsTest {
         })
     }
 
+    private fun settingsFor(entries: List<RemoteShortcutEntry>, mac: Boolean = true) = hostSettings(buildJsonObject {
+        put("mac", if (mac) RemoteShortcut.encode(entries) else JsonArray(emptyList()))
+        put("windows", if (mac) JsonArray(emptyList()) else RemoteShortcut.encode(entries))
+    })
+
+    private fun written(params: JsonObject, mac: Boolean = true): List<RemoteShortcutEntry> {
+        val os = if (mac) "mac" else "windows"
+        val patch = params.getValue("patch").jsonObject
+        val desktop = patch.getValue("remoteDesktop").jsonObject
+        val shortcuts = desktop.getValue("shortcuts").jsonObject
+        assertEquals(setOf("remoteDesktop"), patch.keys)
+        assertEquals(setOf("shortcuts"), desktop.keys)
+        assertEquals(setOf(os), shortcuts.keys)
+        return RemoteShortcut.read(shortcuts[os], mac)
+    }
+
     @Test
-    fun namesFollowTheLanguageAndComputerInEverySharedCase() {
-        val vectors = File("../../../src/shared/remote/rd-shortcut-vectors.json")
-        val cases = Json.parseToJsonElement(vectors.readText()).jsonObject.getValue("cases").jsonArray
+    fun namesAndRecognizedCombosFollowTheLanguageAndComputerInEverySharedCase() {
+        val vectors = Json.parseToJsonElement(
+            File("../../../src/shared/remote/rd-shortcut-vectors.json").readText(),
+        ).jsonObject
+        val cases = vectors.getValue("cases").jsonArray
+        val recognized = vectors.getValue("recognized").jsonArray
         val original = YuyuStrings.currentLocale
         try {
             for ((language, field) in listOf("zh-CN" to "name", "en" to "nameEn")) {
                 YuyuStrings.currentLocale = language
                 for (case in cases) {
                     val row = case.jsonObject
-                    val item = RemoteShortcut.read(JsonArray(listOf(row.getValue("item")))).single()
                     val mac = row.getValue("os").jsonPrimitive.content == "mac"
+                    val entry = RemoteShortcut.read(JsonArray(listOf(row.getValue("item"))), mac).single()
+                    val item = RemoteShortcut.groups(listOf(entry), mac).let { it.hand + it.others }
+                        .single { it.id == entry.id }
                     assertEquals(row.getValue(field).jsonPrimitive.content, item.label(mac))
+                }
+                for (rec in recognized) {
+                    val row = rec.jsonObject
+                    val mac = row.getValue("os").jsonPrimitive.content == "mac"
+                    val keyObj = row.getValue("key").jsonObject
+                    val mods = keyObj.getValue("modifiers").jsonArray.map {
+                        requireNotNull(RemoteDesktopModifier.fromRaw(it.jsonPrimitive.content))
+                    }
+                    val hit = checkNotNull(RemoteShortcut.recognize(RemoteShortcutKey(keyObj.getValue("code").jsonPrimitive.content, mods), mac))
+                    assertEquals(row.getValue(field).jsonPrimitive.content, YuyuStrings.t(hit.nameKey))
                 }
             }
         } finally {
@@ -95,19 +145,35 @@ class RemoteDesktopShortcutsTest {
         }
     }
 
-    private fun settingsFor(items: List<RemoteShortcut>) = hostSettings(buildJsonObject {
-        put("mac", RemoteShortcut.encode(items))
-        put("windows", JsonArray(emptyList()))
-    })
+    @Test
+    fun emptyHostHasNoHandShortcutsAndNamedVersusSymbolLabelsWorkFor1_3And12Items() = runTest {
+        val channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(buildJsonObject {}) }
+        val h = createHarness(channel = channel)
+        try {
+            renderVideo(connect(h))
+            val list = h.list()
+            runCurrent()
+            assertTrue(list.hand.isEmpty())
+            assertEquals(12, list.others.size)
+            assertEquals(listOf("copy", "paste", "undo", "switchApp"), list.panelItems.map { it.id })
 
-    private fun written(params: JsonObject): List<RemoteShortcut> {
-        val patch = params.getValue("patch").jsonObject
-        val desktop = patch.getValue("remoteDesktop").jsonObject
-        val shortcuts = desktop.getValue("shortcuts").jsonObject
-        assertEquals(setOf("remoteDesktop"), patch.keys)
-        assertEquals(setOf("shortcuts"), desktop.keys)
-        assertEquals(setOf("mac"), shortcuts.keys)
-        return RemoteShortcut.read(shortcuts["mac"])
+            val one = RemoteShortcut.groups(listOf(commitEntry), mac = true).hand
+            assertEquals(1, one.size)
+            assertTrue(one.single().hasDisplayName)
+            assertEquals("Commit", one.single().label(true))
+
+            val three = RemoteShortcut.groups(listOf(saveHand, commitEntry, unnamedEntry), mac = true).hand
+            assertEquals(3, three.size)
+            assertFalse(three[2].hasDisplayName)
+            assertEquals("⇧⌘P", three[2].label(true))
+
+            val twelveEntries = RemoteShortcut.presetsFor(mac = true).map { RemoteShortcutEntry.Preset(it.id, hand = true) }
+            val twelve = RemoteShortcut.groups(twelveEntries, mac = true)
+            assertEquals(12, twelve.hand.size)
+            assertTrue(twelve.others.isEmpty())
+        } finally {
+            h.tearDown()
+        }
     }
 
     @Test
@@ -118,7 +184,7 @@ class RemoteDesktopShortcutsTest {
         val channel = FakeHostChannel().handle("settings.get") { _, _ ->
             if (hold) gate.await()
             check(allowed)
-            settingsFor(listOf(save))
+            settingsFor(listOf(saveHand))
         }
         val h = createHarness(channel = channel)
         try {
@@ -136,23 +202,23 @@ class RemoteDesktopShortcutsTest {
             assertEquals(reads + 1, channel.count("settings.get"))
             assertTrue(list.loading)
             assertFalse(list.canEdit)
-            list.add(search)
+            list.moveToHand("search")
             gate.complete(Unit)
             runCurrent()
             assertTrue(list.editing && list.readFailed)
-            list.remove(save)
+            list.removeFromHand("save")
             allowed = true
             list.retry()
             runCurrent()
             assertTrue(list.canEdit)
-            assertEquals(listOf(save), list.items)
+            assertEquals(listOf(saveHand), list.entries)
             assertEquals(reads + 2, channel.count("settings.get"))
 
             val unknown = h.list(account = AccountStatus.SigningIn)
             unknown.open()
             runCurrent()
             assertTrue(unknown.editing && unknown.readFailed)
-            unknown.add(combo)
+            unknown.moveToHand("copy")
             runCurrent()
             assertEquals(0, channel.count("settings.update"))
             assertTrue(saved.isEmpty())
@@ -163,19 +229,24 @@ class RemoteDesktopShortcutsTest {
     }
 
     @Test
-    fun oneChangeAtATimeAndFailureNeverEntersTheNextWrite() = runTest {
+    fun saveFailureReloadsHostAndDoubleFailureShowsLoadFailureOnly() = runTest {
         val gate = CompletableDeferred<Unit>()
-        val writes = mutableListOf<List<RemoteShortcut>>()
-        var confirmed = listOf(combo)
+        val writes = mutableListOf<List<RemoteShortcutEntry>>()
+        var confirmed = listOf<RemoteShortcutEntry>(commitEntry)
+        var failReads = false
         val channel = FakeHostChannel()
-            .handle("settings.get") { _, _ -> settingsFor(confirmed) }
+            .handle("settings.get") { _, _ ->
+                check(!failReads)
+                settingsFor(confirmed)
+            }
             .handle("settings.update") { count, params ->
                 writes += written(params)
                 if (count == 1) {
                     gate.await()
                     error("not saved")
                 }
-                confirmed = writes.last().reversed()
+                if (count == 2) error("not saved again")
+                confirmed = writes.last()
                 settingsFor(confirmed)
             }
         val h = createHarness(channel = channel)
@@ -184,25 +255,36 @@ class RemoteDesktopShortcutsTest {
             val list = h.list()
             list.open()
             runCurrent()
-            list.add(save)
-            list.remove(combo)
+            // While saving, further edits are ignored.
+            list.moveToHand("save")
+            list.removeFromHand(commitEntry.id)
             runCurrent()
             assertTrue(list.saving && !list.canEdit)
-            list.add(search)
-            assertEquals(listOf(combo), list.items)
+            list.moveToHand("search")
+            assertEquals(listOf(commitEntry), list.entries)
+
+            // Save fails -> reloads host copy; reload succeeds -> shows saveFailed with host copy.
             gate.complete(Unit)
             runCurrent()
-            assertTrue(list.saveFailed && list.canEdit)
-            assertEquals(listOf(combo), list.items)
-            assertEquals(listOf(listOf(combo, save)), writes)
-            list.close()
-            list.open()
+            assertTrue(list.saveFailed && list.canEdit && !list.readFailed)
+            assertEquals(listOf(commitEntry), list.entries)
+            assertEquals(listOf(listOf(commitEntry, saveHand)), writes)
+
+            // Second failure where the follow-up reload also fails -> readFailed alone (saveFailed cleared).
+            failReads = true
+            list.moveToHand("search")
             runCurrent()
-            assertEquals(1, writes.size)
-            list.add(search)
+            assertTrue(list.readFailed && !list.saveFailed && !list.canEdit)
+
+            // Retry recovers and next save succeeds cleanly.
+            failReads = false
+            list.retry()
             runCurrent()
-            assertEquals(listOf(combo, search), writes.last())
-            assertEquals(listOf(search, combo), list.items)
+            assertTrue(list.canEdit && !list.readFailed && !list.saveFailed)
+            list.moveToHand("search")
+            runCurrent()
+            assertEquals(listOf(commitEntry, searchHand), writes.last())
+            assertEquals(listOf(commitEntry, searchHand), list.entries)
             assertFalse(list.saveFailed)
             assertTrue(saved.isEmpty())
         } finally {
@@ -213,15 +295,15 @@ class RemoteDesktopShortcutsTest {
 
     @Test
     fun phonesRereadAfterPushAndWaitForTheWriteReply() = runTest {
-        var confirmed = emptyList<RemoteShortcut>()
+        var confirmed = emptyList<RemoteShortcutEntry>()
         val gate = CompletableDeferred<Unit>()
         val phones = mutableListOf<FakeHostChannel>()
-        val writes = mutableListOf<List<RemoteShortcut>>()
+        val writes = mutableListOf<List<RemoteShortcutEntry>>()
         fun notifyPhones() = phones.forEach {
             it.emit(buildJsonObject {
                 put("type", "settings.changed")
-                // Never trust the notification, even when it looks like a complete list.
-                put("settings", settingsFor(listOf(combo)))
+                // Never trust the notification payload directly.
+                put("settings", settingsFor(listOf(commitEntry)))
             })
         }
         fun phone() = FakeHostChannel()
@@ -245,27 +327,28 @@ class RemoteDesktopShortcutsTest {
             second.open()
             runCurrent()
             val reads = a.channel.count("settings.get")
-            first.add(save)
+            first.moveToHand("save")
             runCurrent()
-            assertTrue(first.items.isEmpty())
-            assertEquals(listOf(save), second.items)
-            second.add(search)
+            assertTrue(first.entries.isEmpty())
+            assertEquals(listOf(saveHand), second.entries)
+            second.moveToHand("search")
             runCurrent()
-            first.add(combo)
+            first.moveToHand("copy")
             runCurrent()
             assertEquals(reads, a.channel.count("settings.get"))
             assertEquals(2, writes.size)
             gate.complete(Unit)
             runCurrent()
             assertEquals(reads + 1, a.channel.count("settings.get"))
-            assertEquals(listOf(save, search), first.items)
-            assertEquals(first.items, second.items)
+            assertEquals(listOf(saveHand, searchHand), first.entries)
+            assertEquals(first.entries, second.entries)
             assertTrue(first.canEdit)
-            first.add(combo)
+            val added = first.addShortcut(commitEntry.key, "Commit", hand = true, nameEdited = true)
+            assertTrue(added is RemoteShortcut.MutationResult.Ok)
             runCurrent()
-            assertEquals(listOf(save, search, combo), writes.last())
             assertEquals(3, writes.size)
-            assertEquals(first.items, second.items)
+            assertEquals(3, first.hand.size)
+            assertEquals(first.entries, second.entries)
             assertTrue(saved.isEmpty())
         } finally {
             gate.complete(Unit)
@@ -278,7 +361,7 @@ class RemoteDesktopShortcutsTest {
     fun closingLetsTheWriteFinishAndNextOpenWaitsEvenOnFailure() = runTest {
         for (success in listOf(false, true)) {
             val gate = CompletableDeferred<Unit>()
-            var confirmed = emptyList<RemoteShortcut>()
+            var confirmed = emptyList<RemoteShortcutEntry>()
             val channel = FakeHostChannel()
                 .handle("settings.get") { _, _ -> settingsFor(confirmed) }
                 .handle("settings.update") { _, params ->
@@ -293,7 +376,7 @@ class RemoteDesktopShortcutsTest {
                 val first = h.list()
                 first.open()
                 runCurrent()
-                first.add(save)
+                first.moveToHand("save")
                 runCurrent()
                 val reads = channel.count("settings.get")
                 first.close()
@@ -302,12 +385,12 @@ class RemoteDesktopShortcutsTest {
                 runCurrent()
                 assertTrue(next.loading && !next.canEdit)
                 assertEquals(reads, channel.count("settings.get"))
-                next.add(search)
+                next.moveToHand("search")
                 gate.complete(Unit)
                 runCurrent()
                 assertFalse(first.editing || next.saveFailed)
                 assertTrue(next.canEdit)
-                assertEquals(if (success) listOf(save) else emptyList(), next.items)
+                assertEquals(if (success) listOf(saveHand) else emptyList(), next.entries)
                 assertEquals(reads + 1, channel.count("settings.get"))
                 assertEquals(1, channel.count("settings.update"))
             } finally {
@@ -319,7 +402,7 @@ class RemoteDesktopShortcutsTest {
 
     @Test
     fun hidingTheStripDuringASaveDoesNotCancelOrReplayIt() = runTest {
-        var confirmed = emptyList<RemoteShortcut>()
+        var confirmed = emptyList<RemoteShortcutEntry>()
         val gate = CompletableDeferred<Unit>()
         val channel = FakeHostChannel()
             .handle("settings.get") { _, _ -> settingsFor(confirmed) }
@@ -331,12 +414,13 @@ class RemoteDesktopShortcutsTest {
         val h = createHarness(channel = channel)
         try {
             renderVideo(connect(h))
-            val list = DesktopShortcutList(h.host, prefs(), "one", true, AccountStatus.PlainSignedOut,
-                h.controllerScope) { true }
+            val list = DesktopShortcutList(
+                h.host, prefs(), "one", true, AccountStatus.PlainSignedOut, h.controllerScope,
+            ) { true }
             val visible = h.controllerScope.launch { list.watch() }
             list.open()
             runCurrent()
-            list.add(save)
+            list.moveToHand("save")
             runCurrent()
             list.close()
             visible.cancel()
@@ -348,7 +432,7 @@ class RemoteDesktopShortcutsTest {
             assertEquals(reads, channel.count("settings.get"))
             h.controllerScope.launch { list.watch() }
             runCurrent()
-            assertEquals(listOf(save), list.items)
+            assertEquals(listOf(saveHand), list.entries)
             assertEquals(reads + 1, channel.count("settings.get"))
             assertEquals(1, channel.count("settings.update"))
         } finally {
@@ -358,7 +442,7 @@ class RemoteDesktopShortcutsTest {
     }
 
     @Test
-    fun resumeOrOwnerChangeClosesTheEditorAndIgnoresLateReads() = runTest {
+    fun resumeOwnerChangeOrNonOwnerClosesEditorAndBlocksWrites() = runTest {
         val gate = CompletableDeferred<Unit>()
         var hold = false
         val channel = FakeHostChannel().handle("settings.get") { _, _ ->
@@ -379,7 +463,17 @@ class RemoteDesktopShortcutsTest {
             runCurrent()
             assertEquals(epoch, h.host.state.value.connectionEpoch)
             assertFalse(list.editing)
-            list.add(save)
+            list.moveToHand("save")
+
+            // Non-owner / view-only device cannot open or save.
+            var allowed = false
+            val guest = h.list(canManage = { allowed })
+            guest.open()
+            runCurrent()
+            assertFalse(guest.canManage || guest.editing)
+            guest.moveToHand("copy")
+            runCurrent()
+
             var account = "first"
             val other = h.list(account = signedIn(account)) { account == "first" }
             hold = true
@@ -389,7 +483,8 @@ class RemoteDesktopShortcutsTest {
             gate.complete(Unit)
             runCurrent()
             assertFalse(other.editing || other.canEdit)
-            other.add(search)
+            other.moveToHand("search")
+
             var paired = true
             val computer = h.list { paired }
             computer.open()
@@ -397,7 +492,7 @@ class RemoteDesktopShortcutsTest {
             assertTrue(computer.canEdit)
             paired = false
             assertFalse(computer.editing)
-            computer.remove(RemoteShortcut.defaults.first())
+            computer.moveToHand("copy")
             runCurrent()
             assertEquals(0, channel.count("settings.update"))
             assertTrue(saved.isEmpty())
@@ -408,7 +503,7 @@ class RemoteDesktopShortcutsTest {
     }
 
     @Test
-    fun olderHostKeepsConfirmedLocalListsByAccountComputerServerAndOS() = runTest {
+    fun olderHostKeepsConfirmedLocalDeltaListsByAccountComputerServerAndOS() = runTest {
         fun channel() = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) }
         val h = createHarness(channel = channel())
         val other = createHarness(channel = channel(), hostKey = ByteArray(32) { 0x22 })
@@ -417,43 +512,36 @@ class RemoteDesktopShortcutsTest {
             renderVideo(connect(other))
             val first = signedIn("first")
             val second = signedIn("second")
-            fun read(list: DesktopShortcutList): List<RemoteShortcut> {
+            fun read(list: DesktopShortcutList): List<RemoteShortcutEntry> {
                 list.open()
                 runCurrent()
                 assertTrue(list.canEdit)
-                return list.items
+                return list.entries
             }
             val list = h.list(account = first)
-            assertEquals(RemoteShortcut.defaults, read(list))
-            for (item in RemoteShortcut.defaults) {
-                list.remove(item)
-                runCurrent()
-            }
-            list.add(combo)
+            assertTrue(read(list).isEmpty())
+            assertTrue(list.addShortcut(commitEntry.key, "Commit", hand = true, nameEdited = true) is RemoteShortcut.MutationResult.Ok)
             runCurrent()
-            list.add(save)
+            list.moveToHand("save")
             runCurrent()
-            list.add(save)
-            runCurrent()
-            assertEquals(listOf(combo, save), read(h.list(account = first)))
-            assertEquals(RemoteShortcut.defaults, read(h.list(false, account = first)))
-            assertEquals(RemoteShortcut.defaults, read(h.list(server = "two", account = first)))
-            assertEquals(RemoteShortcut.defaults, read(other.list(account = first)))
+            assertEquals(listOf("Commit", YuyuStrings.t("Save")), read(h.list(account = first)).let {
+                RemoteShortcut.groups(it, mac = true).hand.map { item -> item.label(true) }
+            })
+            assertTrue(read(h.list(mac = false, account = first)).isEmpty())
+            assertTrue(read(h.list(server = "two", account = first)).isEmpty())
+            assertTrue(read(other.list(account = first)).isEmpty())
             val signedOut = h.list()
-            assertEquals(RemoteShortcut.defaults, read(signedOut))
-            signedOut.add(search)
+            assertTrue(read(signedOut).isEmpty())
+            signedOut.moveToHand("search")
             runCurrent()
-            assertEquals(RemoteShortcut.defaults + search, read(h.list()))
-            assertEquals(RemoteShortcut.defaults, read(h.list(account = second)))
-            list.remove(combo)
+            assertEquals(listOf(searchHand), read(h.list()))
+            assertTrue(read(h.list(account = second)).isEmpty())
+            list.deleteShortcut(list.hand.first().id)
             runCurrent()
-            list.remove(save)
+            list.removeFromHand("save")
             runCurrent()
             assertTrue(read(h.list(account = first)).isEmpty())
             assertEquals(0, h.channel.count("settings.update") + other.channel.count("settings.update"))
-            prefs().setShortcutsShown(false, false)
-            assertFalse(prefs().shortcutsShown(false))
-            assertTrue(prefs().shortcutsShown(true))
         } finally {
             other.tearDown()
             h.tearDown()
@@ -461,51 +549,64 @@ class RemoteDesktopShortcutsTest {
     }
 
     @Test
-    fun dragCommitsOnReleaseAndIgnoresAnotherEditDuringTheWrite() = runTest {
-        val h = createHarness(channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) })
+    fun dragCommitsOnReleaseAndEnforcesFiftyShortcutLimit() = runTest {
+        var confirmed: List<RemoteShortcutEntry> = listOf(
+            RemoteShortcutEntry.Preset("copy", hand = true),
+            RemoteShortcutEntry.Preset("paste", hand = true),
+            RemoteShortcutEntry.Preset("undo", hand = true),
+        )
+        val channel = FakeHostChannel()
+            .handle("settings.get") { _, _ -> settingsFor(confirmed) }
+            .handle("settings.update") { _, params ->
+                confirmed = written(params)
+                settingsFor(confirmed)
+            }
+        val h = createHarness(channel = channel)
         try {
             renderVideo(connect(h))
             val list = h.list()
             list.open()
             runCurrent()
-            val ids = RemoteShortcut.defaults.map { it.id }
+            val ids = list.hand.map { it.id }
             val slots = ids.mapIndexed { index, id -> VerticalDragItemSlot(id, index, index * 50, 50) }
             val state = VerticalDragReorderState({ VerticalDragLayoutSnapshot(slots, 0, 500) }, {}, {}, {})
-            fun start() = state.startDrag("shortcuts", "copy", ids, list::reorder)
+            fun start() = state.startDrag("shortcuts", "copy", ids, list::reorderHand)
             start()
             state.onDragDelta(55f, 68f)
             state.endDrag(cancelled = true)
-            assertEquals(RemoteShortcut.defaults, list.items)
+            assertEquals(listOf("copy", "paste", "undo"), list.hand.map { it.id })
             start()
             state.onDragDelta(55f, 68f)
-            assertEquals(RemoteShortcut.defaults, list.items)
+            assertEquals(listOf("copy", "paste", "undo"), list.hand.map { it.id })
             state.endDrag()
-            list.add(save)
             runCurrent()
-            assertEquals(listOf("paste", "copy", "undo", "switchApp", "screenshot"), list.items.map { it.id })
+            assertEquals(listOf("paste", "copy", "undo"), list.hand.map { it.id })
+
+            // Fill up to 50 total shortcuts (12 presets + 38 custom) and verify the 51st is rejected.
+            var idx = 0
+            while (!list.groups.atLimit) {
+                val fKey = "F${(idx % 24) + 1}"
+                val mods = if (idx < 24) listOf(RemoteDesktopModifier.CTRL) else listOf(RemoteDesktopModifier.ALT)
+                idx++
+                val res = list.addShortcut(RemoteShortcutKey(fKey, mods), "Key$idx", hand = false, nameEdited = true)
+                assertTrue(res is RemoteShortcut.MutationResult.Ok)
+                runCurrent()
+            }
+            assertEquals(50, list.groups.totalCount)
+            assertEquals(
+                RemoteShortcut.MutationResult.AtLimit,
+                list.addShortcut(RemoteShortcutKey("KeyM", listOf(RemoteDesktopModifier.CTRL)), "Extra", hand = false, nameEdited = true),
+            )
         } finally {
             h.tearDown()
         }
     }
 
     @Test
-    fun replacingASymbolKeepsOnlyManuallySelectedModifiers() {
-        val shift = RemoteDesktopModifier.SHIFT
-        val ctrl = RemoteDesktopModifier.CTRL
-        fun ShortcutDraft.recorded() = checkNotNull(item()).resolve(mac = true)
-        val question = ShortcutDraft().type("?")
-        assertEquals(RemoteShortcutKey("Slash", listOf(shift)), question.recorded())
-        assertEquals(RemoteShortcutKey("KeyK"), question.type("k").recorded())
-        assertEquals(RemoteShortcutKey("KeyK", listOf(ctrl)), question.toggle(ctrl).type("k").recorded())
-        assertEquals(RemoteShortcutKey("Slash"), question.toggle(shift).recorded())
-        assertEquals(RemoteShortcutKey("Tab"), question.copy(key = RemoteShortcutKey("Tab")).recorded())
-        assertTrue(question.type("").modifiers.isEmpty())
-        val manual = ShortcutDraft().toggle(shift).type("?")
-        assertEquals(RemoteShortcutKey("KeyK", listOf(shift)), manual.type("k").recorded())
-    }
-
-    @Test
-    fun trialIsIndependentOfTheKeyboardAndDoesNotSaveUntilAdded() = runTest {
+    fun everySharedCaseEmitsExactKeyEdgesIncludingWindowsStartMenu() = runTest {
+        val vectors = Json.parseToJsonElement(
+            File("../../../src/shared/remote/rd-shortcut-vectors.json").readText(),
+        ).jsonObject
         val h = createHarness(channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) })
         try {
             val session = connect(h)
@@ -513,34 +614,28 @@ class RemoteDesktopShortcutsTest {
             val input = RemoteDesktopInput(h.controllerScope, { false }, h.controller::sendInput)
             val sticky = StickyModifierState().onTap(RemoteDesktopModifier.CTRL, true)
                 .onTap(RemoteDesktopModifier.ALT, true)
-            val draft = ShortcutDraft().toggle(RemoteDesktopModifier.META).toggle(RemoteDesktopModifier.SHIFT)
-                .type("k")
-            val trial = checkNotNull(draft.item())
-            assertEquals("⇧⌘K", trial.label(true))
-            assertTrue(h.controller.sendShortcut(input, trial, mac = true, locked = false))
-            val sent = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
-            assertEquals(trial.resolve(true).events(), sent)
+
+            for (case in vectors.getValue("cases").jsonArray) {
+                val row = case.jsonObject
+                val mac = row.getValue("os").jsonPrimitive.content == "mac"
+                val entry = RemoteShortcut.read(JsonArray(listOf(row.getValue("item"))), mac).single()
+                val item = RemoteShortcut.groups(listOf(entry), mac).let { it.hand + it.others }
+                    .single { it.id == entry.id }
+                val before = session.sentMessages.size
+                assertTrue(h.controller.sendShortcut(input, item, mac = mac, locked = false))
+                val sent = session.sentMessages.drop(before)
+                    .filterIsInstance<RemoteDesktopViewerToHostControl.Input>()
+                    .map { it.event }
+                assertEquals(item.key.events(), sent) { "Mismatch for ${row["os"]} ${item.id}" }
+            }
+
+            // Sending a shortcut never consumes or borrows armed sticky modifiers from the keyboard.
             typedInput("a", sticky.activeModifiers()).forEach(input::send)
             val typed = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().last().event
-            assertEquals(RemoteDesktopInputEvent.Key("KeyA", modifiers = listOf(
-                RemoteDesktopModifier.CTRL, RemoteDesktopModifier.ALT,
-            )), typed)
-            assertTrue(saved.isEmpty())
-            val list = h.list()
-            list.open()
-            runCurrent()
-            list.add(trial)
-            runCurrent()
-            list.add(checkNotNull(draft.copy(key = RemoteShortcutKey("F12"), name = "Build").item()))
-            runCurrent()
-            assertEquals("Build", list.items.last().label(false))
-            assertEquals("Digit2", draft.type("2").code)
-            assertTrue(draft.copy(name = "x".repeat(17)).item() == null)
-            repeat(24) {
-                list.add(checkNotNull(draft.item()))
-                runCurrent()
-            }
-            assertEquals(24, list.items.size)
+            assertEquals(
+                RemoteDesktopInputEvent.Key("KeyA", modifiers = listOf(RemoteDesktopModifier.CTRL, RemoteDesktopModifier.ALT)),
+                typed,
+            )
         } finally {
             h.tearDown()
         }
@@ -561,26 +656,26 @@ class RemoteDesktopShortcutsTest {
             bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = sampleSessionReady(session.viewerId).copy(clipboard = true))
             renderVideo(session)
             val input = RemoteDesktopInput(h.controllerScope, { false }, h.controller::sendInput)
-            val paste = RemoteShortcut.defaults.single { it.id == "paste" }
-            val custom = RemoteShortcut.custom(paste.resolve(false), "")
+            val paste = presetItem("paste", mac = false)
+            val custom = RemoteShortcutItem("u-00000009", preset = false, name = null, key = paste.key, hand = true)
             fun localPastes() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Clipboard>().size
             fun keys() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
             assertTrue(h.controller.sendShortcut(input, paste, mac = false, locked = false))
             assertEquals(1, localPastes())
             assertTrue(keys().isEmpty())
             assertTrue(h.controller.sendShortcut(input, custom, mac = false, locked = false))
-            assertEquals(paste.resolve(false).events(), keys())
+            assertEquals(paste.key.events(), keys())
             phone.stamp++
             assertTrue(h.controller.sendShortcut(input, custom, mac = false, locked = false))
             assertEquals(2, localPastes())
-            assertEquals(paste.resolve(false).events(), keys())
+            assertEquals(paste.key.events(), keys())
         } finally {
             h.tearDown()
         }
     }
 
     @Test
-    fun hostLockBlocksShortcutsTrialsAndPasteEvenAfterAnotherFrame() = runTest {
+    fun hostLockBlocksShortcutsAndPasteEvenAfterAnotherFrame() = runTest {
         val phone = object : RemoteDesktopPhoneClipboard {
             override var stamp = 1L
             override fun read() = RemoteDesktopPhoneClipboard.Held("words", false)
@@ -595,9 +690,10 @@ class RemoteDesktopShortcutsTest {
             bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = sampleSessionReady(session.viewerId).copy(clipboard = true))
             renderVideo(session)
             val input = RemoteDesktopInput(h.controllerScope, { false }, controller::sendInput)
-            val trial = checkNotNull(ShortcutDraft().type("k").item())
-            val paste = RemoteShortcut.defaults.single { it.id == "paste" }
-            fun press(item: RemoteShortcut) = controller.sendShortcut(input, item, mac = true, locked = false)
+            val save = presetItem("save", mac = true)
+            val custom = RemoteShortcutItem("u-00000010", preset = false, name = "Run", key = RemoteShortcutKey("KeyK"), hand = true)
+            val paste = presetItem("paste", mac = true)
+            fun press(item: RemoteShortcutItem) = controller.sendShortcut(input, item, mac = true, locked = false)
             fun visible() = controller.uiState.value.showShortcutStrip(false, false, false, false)
             assertTrue(visible())
             notify(h, "screen_locked")
@@ -607,7 +703,7 @@ class RemoteDesktopShortcutsTest {
             assertTrue(controller.uiState.value.canControl)
             assertFalse(visible())
             assertFalse(press(save))
-            assertFalse(press(trial))
+            assertFalse(press(custom))
             assertFalse(press(paste))
             runCurrent()
             assertTrue(session.sentMessages.none {
@@ -615,9 +711,11 @@ class RemoteDesktopShortcutsTest {
             })
             notify(h, "screen_unlocked")
             assertTrue(visible())
-            assertTrue(press(trial))
-            assertEquals(trial.resolve(true).events(),
-                session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event })
+            assertTrue(press(custom))
+            assertEquals(
+                custom.key.events(),
+                session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event },
+            )
         } finally {
             h.tearDown()
         }
@@ -653,15 +751,15 @@ class RemoteDesktopShortcutsTest {
             val session = transport.openedSessions.single()
             bringToLive(session, RemoteDesktopRouteKind.LAN_DIRECT, ready = sampleSessionReady(session.viewerId).copy(clipboard = true))
             val input = RemoteDesktopInput(h.controllerScope, { false }, controller::sendInput)
-            val copy = RemoteShortcut.defaults.single { it.id == "copy" }
-            val trial = checkNotNull(ShortcutDraft().type("k").item())
-            val paste = RemoteShortcut.defaults.single { it.id == "paste" }
-            fun press(item: RemoteShortcut) = controller.sendShortcut(input, item, mac = true, locked = false)
+            val copy = presetItem("copy", mac = true)
+            val custom = RemoteShortcutItem("u-00000011", preset = false, name = null, key = RemoteShortcutKey("KeyK"), hand = true)
+            val paste = presetItem("paste", mac = true)
+            fun press(item: RemoteShortcutItem) = controller.sendShortcut(input, item, mac = true, locked = false)
             fun visible() = controller.uiState.value.showShortcutStrip(false, false, false, false)
             fun blocked() {
                 assertFalse(visible())
                 assertFalse(press(copy))
-                assertFalse(press(trial))
+                assertFalse(press(custom))
                 assertFalse(press(paste))
                 runCurrent()
                 assertEquals(0, phone.reads)
@@ -672,7 +770,6 @@ class RemoteDesktopShortcutsTest {
             renderVideo(session)
             deliver()
             assertTrue(visible())
-            // Leave both the output metadata and a render confirmation queued on the old surface.
             sendVideoPacket(session, RemoteDesktopFrameKind.CONFIG, 3u)
             sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 4u, included = true)
             assertTrue(posted.isNotEmpty())
@@ -705,15 +802,16 @@ class RemoteDesktopShortcutsTest {
             codec.confirmRendering()
             deliver()
             assertTrue(visible())
-            // A size notification for the same live surface must not discard its picture.
             controller.decoder.attachDecoderSurface(surface, 1080, 1920)
             assertTrue(visible())
             assertTrue(press(copy))
-            assertTrue(press(trial))
+            assertTrue(press(custom))
             phone.stamp++
             assertTrue(press(paste))
-            assertEquals(copy.resolve(true).events() + trial.resolve(true).events(),
-                session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event })
+            assertEquals(
+                copy.key.events() + custom.key.events(),
+                session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event },
+            )
             assertEquals(1, session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Clipboard>().size)
         } finally {
             h.tearDown()
@@ -749,13 +847,15 @@ class RemoteDesktopShortcutsTest {
     }
 
     @Test
-    fun shortcutAndTrialRequireControlAndAPictureOnTheCurrentConnection() = runTest {
+    fun shortcutsRequireControlAndAPictureOnTheCurrentConnection() = runTest {
         val channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(buildJsonObject {}) }
         val h = createHarness(channel = channel)
         try {
             val session = connect(h)
             val input = RemoteDesktopInput(h.controllerScope, { false }, h.controller::sendInput)
-            fun press(item: RemoteShortcut = save, locked: Boolean = false) =
+            val save = presetItem("save", mac = true)
+            val custom = RemoteShortcutItem("u-00000001", preset = false, name = "Commit", key = commitEntry.key, hand = true)
+            fun press(item: RemoteShortcutItem = save, locked: Boolean = false) =
                 h.controller.sendShortcut(input, item, mac = true, locked = locked)
             fun received() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
             fun visible(locked: Boolean = false, typing: Boolean = false, voice: Boolean = false, panel: Boolean = false) =
@@ -770,8 +870,8 @@ class RemoteDesktopShortcutsTest {
             assertFalse(visible(panel = true))
             assertFalse(press(locked = true))
             assertTrue(press())
-            assertTrue(press(combo))
-            val expected = save.resolve(true).events() + combo.resolve(true).events()
+            assertTrue(press(custom))
+            val expected = save.key.events() + custom.key.events()
             assertEquals(expected, received())
             session.emit(RemoteDesktopBinaryInbound.Control(
                 RemoteDesktopHostToViewerControl.ModeChanged(session.viewerId, RemoteDesktopMode.VIEW, null),
@@ -785,7 +885,7 @@ class RemoteDesktopShortcutsTest {
             )))
             runCurrent()
             assertFalse(visible())
-            assertFalse(press(combo))
+            assertFalse(press(custom))
             session.emit(RemoteDesktopBinaryInbound.Control(
                 RemoteDesktopHostToViewerControl.ModeChanged(session.viewerId, RemoteDesktopMode.CONTROL, null),
             ))
@@ -793,10 +893,10 @@ class RemoteDesktopShortcutsTest {
             assertTrue(visible())
             assertTrue(h.controller.canSendShortcut())
             session.emit(RemoteDesktopBinaryInbound.Closed("rd_owner_disconnected", false, RemoteDesktopRouteKind.DIRECT))
-            assertFalse(press(combo))
+            assertFalse(press(custom))
             runCurrent()
             assertFalse(visible())
-            assertFalse(press(combo))
+            assertFalse(press(custom))
             assertEquals(expected, received())
         } finally {
             h.tearDown()

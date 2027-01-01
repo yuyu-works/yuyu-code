@@ -1512,14 +1512,14 @@ class RemoteDesktopPictureTest {
             h.controller.start()
             runCurrent()
             val input = RemoteDesktopInput(h.controllerScope, { false }, h.controller::sendInput)
-            val screenshot = RemoteShortcut.defaults.single { it.id == "screenshot" }
+            val screenshot = RemoteShortcut.groups(emptyList(), mac = false).others.single { it.id == "screenshot" }
             fun press() = h.controller.sendShortcut(input, screenshot, mac = false, locked = false)
             legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 1, 0)
             assertFalse(press())
             legacyPacket(channel, RemoteDesktopFrameKind.KEY, 2, 0)
             assertTrue(press())
             runCurrent()
-            assertEquals(screenshot.resolve(false).events().map { it.toJson() }, calls)
+            assertEquals(screenshot.key.events().map { it.toJson() }, calls)
         } finally {
             h.tearDown()
         }

@@ -262,16 +262,15 @@ class RemoteDesktopGesturesTest {
     }
 
     @Test
-    fun directTapNearTopLeftOfPictureMissesLatencyAndClicksComputer() = runTest {
+    fun directTapNearTopLeftOfPictureMissesShortcutRailAndClicksComputer() = runTest {
         val layout = remoteDesktopLayout(
             RemoteDesktopLayoutInput(
                 874f, 402f, computeLetterboxRect(874f, 402f, 1728, 1117).bounds,
-                showShortcuts = true, showMouseKeys = false, latencyHeight = 88f,
+                hasHandShortcuts = true, showMouseKeys = false, latencyHeight = 48f,
             ),
         )
         val picture = layout.picture
         val tap = Offset(picture.left + 10f, picture.top + 16f)
-        assertTrue(!checkNotNull(layout.latency).contains(tap))
         assertTrue(!checkNotNull(layout.shortcuts).contains(tap))
         val phone = Phone(
             this, DIRECT, density = 1f,

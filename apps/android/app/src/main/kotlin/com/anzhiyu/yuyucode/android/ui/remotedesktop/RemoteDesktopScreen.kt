@@ -95,14 +95,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.edit
 import androidx.core.view.WindowCompat
@@ -143,7 +140,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
-import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutItem
 import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
@@ -288,11 +285,23 @@ fun RemoteDesktopScreen(
     val signingIn = account is AccountStatus.SigningIn
     val connection = host.remote?.computerLiveConnection?.collectAsState()?.value
     val paired = host.remote == null || host in settings.hosts
+    val canManageShortcuts = !host.currentKnownHost.belongsToOtherAccount(accountId) &&
+        !host.isDeviceForgotten && paired && !signingIn && !localTouchLocked &&
+        session.mode == RemoteDesktopMode.CONTROL
+    val latestCanManageShortcuts = rememberUpdatedState(canManageShortcuts)
     val shortcuts = remember(
         host, prefs, serverKey, isMacHost, accountOwner, accountId, signingIn, paired,
-        host.voiceConnection, connection, session.viewerId, canControl, session.allowsShortcuts,
+        host.voiceConnection, connection, session.viewerId,
     ) {
-        DesktopShortcutList(host, prefs, serverKey, isMacHost, account, scope) {
+        DesktopShortcutList(
+            host = host,
+            prefs = prefs,
+            server = serverKey,
+            mac = isMacHost,
+            account = account,
+            scope = scope,
+            canManageProvider = { latestCanManageShortcuts.value },
+        ) {
             val status = app.account.status.value
             app.account.profileIdentities.value === accountOwner && status.accountOrNull?.profile?.id == accountId &&
                 (status is AccountStatus.SigningIn) == signingIn && app.state.value.activeInstance.key == serverKey &&
@@ -364,7 +373,7 @@ fun RemoteDesktopScreen(
         if (withArmed) stickyModifiers = stickyModifiers.consumeOneShot()
     }
 
-    fun sendShortcut(item: RemoteShortcut) {
+    fun sendShortcut(item: RemoteShortcutItem) {
         scroll.stop()
         if (controller.sendShortcut(input, item, isMacHost, localTouchLocked)) haptics.segmentTick()
     }
@@ -449,12 +458,11 @@ fun RemoteDesktopScreen(
         val direction = LocalLayoutDirection.current
         val insetTop = with(density) { cutout.getTop(this).toDp().value }
         val insetBottom = rememberClosedBottomSafeClearanceDp().value
-        val landscape = maxWidth > maxHeight
-        var shortcutsShown by remember(prefs, landscape) { mutableStateOf(prefs.shortcutsShown(landscape)) }
-        if ((shortcutsShown || editingShortcuts) && canControl && session.allowsShortcuts) {
+        if (session.isActiveSession && !session.reconnecting) {
             LaunchedEffect(shortcuts) { shortcuts.watch() }
         }
-        val stripAvailable = session.showShortcutStrip(
+        val handShortcuts = shortcuts.hand
+        val stripAvailable = handShortcuts.isNotEmpty() && session.showShortcutStrip(
             localTouchLocked, keyboardOpen || imeVisible, voiceShown, panelOpen,
         )
         val delayText = when {
@@ -466,22 +474,8 @@ fun RemoteDesktopScreen(
                 }
             else -> null
         }
+        var labelHeight by remember { mutableFloatStateOf(48f) }
         val fontScale = density.fontScale.coerceAtMost(RemoteDesktopMetrics.MAX_FONT_SCALE)
-        val latencyHeight = if (delayText != null && landscape && !isTablet && shortcutsShown && stripAvailable) {
-            val sideStyle = sideLatencyStyle()
-            val measurer = rememberTextMeasurer()
-            remember(delayText, sideStyle, density, measurer) {
-                val chromeDensity = Density(density.density, fontScale)
-                with(chromeDensity) {
-                    val width = RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH.dp.roundToPx() - 2 * 3.dp.roundToPx()
-                    val measured = measurer.measure(
-                        delayText, style = sideStyle, constraints = Constraints(maxWidth = width),
-                        density = chromeDensity,
-                    )
-                    measured.size.height.toDp().value + 8f
-                }
-            }
-        } else 0f
         val placement = RemoteDesktopLayoutInput(
             width = maxWidth.value,
             height = maxHeight.value,
@@ -496,12 +490,12 @@ fun RemoteDesktopScreen(
             insetRight = with(density) { cutout.getRight(this, direction).toDp().value },
             insetBottom = insetBottom,
             tablet = isTablet,
-            showShortcuts = shortcutsShown,
-            showMouseKeys = mouseKeysShown,
             fontScale = fontScale,
-            latencyHeight = latencyHeight,
+            hasHandShortcuts = stripAvailable,
+            showMouseKeys = mouseKeysShown,
+            latencyHeight = if (delayText != null && !panelOpen) labelHeight else 0f,
         )
-        val layout = remember(placement, stripAvailable) { remoteDesktopLayout(placement, stripAvailable) }
+        val layout = remember(placement) { remoteDesktopLayout(placement) }
         val fittedRect = with(density) {
             VideoCanvasRect(
                 left = layout.picture.left.dp.toPx(),
@@ -514,8 +508,8 @@ fun RemoteDesktopScreen(
         val toolbarOnPicture by remember(place, layout) {
             derivedStateOf { layout.toolbarCovers(viewport.drawn(layout.picture)) }
         }
-        val stripVisible by remember(place, layout) {
-            derivedStateOf { layout.showsShortcuts(viewport.drawn(layout.picture)) }
+        val stripOnPicture by remember(place, layout) {
+            derivedStateOf { layout.shortcutsCover(viewport.drawn(layout.picture)) }
         }
         val floatingKeys by remember(place, layout) {
             derivedStateOf { layout.floating(viewport.drawn(layout.picture)) }
@@ -628,9 +622,10 @@ fun RemoteDesktopScreen(
         )
 
         RemoteDesktopChrome {
-            // The toolbar's backing goes below the mouse keys, which are on it on a tablet.
+            // The toolbar and shortcut backings go below the mouse keys, which are on it on a tablet.
             ChromeVisibility(!keyboardOpen) {
                 if (toolbarOnPicture) RemoteDesktopToolbarBacking(layout)
+                if (stripAvailable && stripOnPicture) RemoteDesktopShortcutStripBacking(layout)
             }
 
             // 2. Mouse keys, out of the way of whatever else opens at the bottom.
@@ -657,7 +652,6 @@ fun RemoteDesktopScreen(
             val toastShown by remember(app) {
                 app.state.map { it.toast != null }.distinctUntilChanged()
             }.collectAsState(initial = false)
-            var labelHeight by remember { mutableStateOf(48.dp) }
             if (!panelOpen && delayText != null) {
                 val reconnectReason = if (session.reconnecting) {
                     val end = hostUi.updateRestartSession?.let {
@@ -670,17 +664,14 @@ fun RemoteDesktopScreen(
                     }
                     hostUi.desktopWait(YuyuStrings.isChinese(), maxOf(expiry, System.currentTimeMillis()))
                 } else null
-                val shifted = layout.picture.translate(0f, -shift / density.density)
                 DesktopLatencyLabel(
                     text = delayText,
                     poor = session.poorNetwork && !session.reconnecting,
-                    shortcutsShown = shortcutsShown,
-                    desktop = layout,
-                    mouseKeysShown = canControl && showKeys && !keyboardOpen && !voiceShown,
-                    drawn = { if (session.hasRenderedVideo) viewport.drawn(shifted) else Rect.Zero },
+                    insetLeft = placement.insetLeft,
+                    insetTop = insetTop,
                     onOpen = { panelOpen = true },
                     detail = reconnectReason,
-                    onHeightChanged = { labelHeight = it.dp },
+                    onHeightChanged = { labelHeight = it },
                 )
             }
             val banners = bannerBounds(placement, layout, panelOpen)
@@ -706,7 +697,7 @@ fun RemoteDesktopScreen(
                     .align(AbsoluteAlignment.TopLeft)
                     .absoluteOffset(x = banners.left.dp)
                     .width(banners.width.dp)
-                    .padding(top = if (delayText == null || panelOpen) 0.dp else maxOf(48.dp, labelHeight)),
+                    .padding(top = if (delayText == null || panelOpen) 0.dp else maxOf(48f, labelHeight).dp),
             )
 
             val region by app.regionSnapshot.collectAsState()
@@ -796,7 +787,9 @@ fun RemoteDesktopScreen(
                     pointerSpeed = pointerSpeed,
                     mouseKeysShown = mouseKeysShown,
                     showsLatency = showsLatency,
-                    shortcutsShown = shortcutsShown,
+                    mac = isMacHost,
+                    shortcuts = shortcuts.panelItems,
+                    canManageShortcuts = canManageShortcuts,
                     sound = soundSelected,
                     muteRemote = session.muteRemote,
                     zoomed = zoomed,
@@ -858,10 +851,10 @@ fun RemoteDesktopScreen(
                         showsLatency = shown
                         prefs.showsLatency = shown
                     },
-                    onShortcutsShown = { shown ->
-                        haptics.toggle(shown)
-                        shortcutsShown = shown
-                        prefs.setShortcutsShown(landscape, shown)
+                    onShortcut = ::sendShortcut,
+                    onManageShortcuts = {
+                        panelOpen = false
+                        shortcuts.open()
                     },
                     onQuality = { controller.setQuality(it) },
                     onLocalCursor = { enabled ->
@@ -882,21 +875,19 @@ fun RemoteDesktopScreen(
                     onTap = ::onToolbarTap,
                 )
             }
-            if (stripVisible && layout.shortcuts != null) {
+            if (stripAvailable && layout.shortcuts != null) {
                 RemoteDesktopShortcutStrip(
                     bounds = layout.shortcuts,
                     sideways = layout.sideways,
-                    items = shortcuts.items,
+                    items = handShortcuts,
                     mac = isMacHost,
                     onSend = ::sendShortcut,
-                    onEdit = shortcuts::open,
                 )
             }
             if (editingShortcuts) {
                 RemoteDesktopShortcutSheet(
                     mac = isMacHost,
                     shortcuts = shortcuts,
-                    onSend = ::sendShortcut,
                     onClose = shortcuts::close,
                 )
             }
@@ -1054,11 +1045,6 @@ internal class RemoteDesktopPrefs(private val prefs: SharedPreferences, private 
     fun sound(hostId: String): Boolean = prefs.getBoolean("sound-$hostId", false)
 
     fun setSound(hostId: String, enabled: Boolean) = prefs.edit { putBoolean("sound-$hostId", enabled) }
-
-    fun shortcutsShown(landscape: Boolean): Boolean = prefs.getBoolean("shortcut-strip-$landscape", true)
-
-    fun setShortcutsShown(landscape: Boolean, shown: Boolean) =
-        prefs.edit { putBoolean("shortcut-strip-$landscape", shown) }
 
     fun shortcuts(owner: String): String? = prefs.getString("shortcuts-$owner", null)
 

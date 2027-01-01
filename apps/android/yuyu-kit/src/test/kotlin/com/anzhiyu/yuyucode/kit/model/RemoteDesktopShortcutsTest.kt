@@ -4,10 +4,12 @@ import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
@@ -18,28 +20,159 @@ class RemoteDesktopShortcutsTest {
         File("../../../src/shared/remote/rd-shortcut-vectors.json").readText(),
     ).jsonObject
 
+    private fun parseEdit(obj: JsonObject): RemoteShortcutEdit {
+        val kind = obj.getValue("kind").jsonPrimitive.content
+        fun parseCustom(raw: JsonObject): RemoteShortcutEntry.Custom {
+            val id = raw.getValue("id").jsonPrimitive.content
+            val name = raw["name"]?.jsonPrimitive?.content
+            val keyObj = raw.getValue("key").jsonObject
+            val code = keyObj.getValue("code").jsonPrimitive.content
+            val mods = keyObj.getValue("modifiers").jsonArray.map {
+                requireNotNull(RemoteDesktopModifier.fromRaw(it.jsonPrimitive.content))
+            }
+            val hand = raw["hand"]?.jsonPrimitive?.boolean == true
+            return RemoteShortcutEntry.Custom(id = id, name = name, key = RemoteShortcutKey(code, mods), hand = hand)
+        }
+        return when (kind) {
+            "pin" -> RemoteShortcutEdit.Pin(obj.getValue("id").jsonPrimitive.content)
+            "unpin" -> RemoteShortcutEdit.Unpin(obj.getValue("id").jsonPrimitive.content)
+            "delete" -> RemoteShortcutEdit.Delete(obj.getValue("id").jsonPrimitive.content)
+            "move" -> RemoteShortcutEdit.Move(
+                id = obj.getValue("id").jsonPrimitive.content,
+                target = obj.getValue("target").jsonPrimitive.content,
+                after = obj.getValue("after").jsonPrimitive.boolean,
+            )
+            "add" -> RemoteShortcutEdit.Add(
+                item = parseCustom(obj.getValue("item").jsonObject),
+                nameChanged = obj.getValue("nameChanged").jsonPrimitive.boolean,
+            )
+            "edit" -> RemoteShortcutEdit.Edit(
+                id = obj.getValue("id").jsonPrimitive.content,
+                item = parseCustom(obj.getValue("item").jsonObject),
+            )
+            else -> error("Unknown edit kind: $kind")
+        }
+    }
+
     @Test
-    fun defaultsAndStoredLists() {
-        assertEquals(vectors["defaults"], RemoteShortcut.encode(RemoteShortcut.read(null)))
-        assertEquals(emptyList<RemoteShortcut>(), RemoteShortcut.read(JsonArray(emptyList())))
+    fun emptyDefaultsNormalizationAndLimit() {
+        assertEquals(emptyList<RemoteShortcutEntry>(), RemoteShortcut.read(null, mac = true))
+        assertEquals(emptyList<RemoteShortcutEntry>(), RemoteShortcut.read(null, mac = false))
+        assertEquals(emptyList<RemoteShortcutEntry>(), RemoteShortcut.read(JsonArray(emptyList()), mac = true))
+
         val messy = vectors.getValue("normalize").jsonObject
-        assertEquals(messy["expected"], RemoteShortcut.encode(RemoteShortcut.read(messy["input"])))
-        val many = List(25) { RemoteShortcut.custom(RemoteShortcutKey("F24"), "🎨".repeat(16)) }
-        assertTrue(many.all { it.id.matches(Regex("u-[a-z0-9]{8}")) })
-        assertEquals(many.take(24), RemoteShortcut.read(RemoteShortcut.encode(many)))
+        val mac = messy.getValue("os").jsonPrimitive.content == "mac"
+        assertEquals(messy["expected"], RemoteShortcut.encode(RemoteShortcut.read(messy["input"], mac)))
+
+        val many = List(52) { index ->
+            RemoteShortcutEntry.Custom(
+                id = "u-${index.toString().padStart(8, '0')}",
+                name = "🎨".repeat(16),
+                key = RemoteShortcutKey("F24"),
+            )
+        }
+        assertTrue(List(20) { RemoteShortcut.newId() }.all { it.matches(Regex("u-[a-z0-9]{8}")) })
+        assertEquals(many.take(50), RemoteShortcut.read(RemoteShortcut.encode(many), mac = true))
+    }
+
+    @Test
+    fun systemsMatchSharedPresetsAndMenus() {
+        val systems = vectors.getValue("systems").jsonObject
+        for (os in listOf("mac", "windows")) {
+            val mac = os == "mac"
+            val spec = systems.getValue(os).jsonObject
+            assertEquals(
+                spec.getValue("presets").jsonArray.map { it.jsonPrimitive.content },
+                RemoteShortcut.presetsFor(mac).map { it.id },
+            )
+            assertEquals(
+                spec.getValue("menu").jsonArray.map { it.jsonPrimitive.content },
+                RemoteShortcut.desktopMenu(emptyList(), mac).map { it.id },
+            )
+        }
     }
 
     @TestFactory
-    fun sharedVectors(): List<DynamicTest> = vectors.getValue("cases").jsonArray.map { entry ->
+    fun groupVectors(): List<DynamicTest> = vectors.getValue("groups").jsonArray.mapIndexed { idx, entry ->
+        val row = entry.jsonObject
+        val os = row.getValue("os").jsonPrimitive.content
+        DynamicTest.dynamicTest("groups #$idx ($os)") {
+            val mac = os == "mac"
+            val entries = RemoteShortcut.read(row.getValue("input"), mac)
+            val groups = RemoteShortcut.groups(entries, mac)
+            assertEquals(row.getValue("hand").jsonArray.map { it.jsonPrimitive.content }, groups.hand.map { it.id })
+            assertEquals(row.getValue("others").jsonArray.map { it.jsonPrimitive.content }, groups.others.map { it.id })
+            assertEquals(
+                row.getValue("menu").jsonArray.map { it.jsonPrimitive.content },
+                RemoteShortcut.desktopMenu(entries, mac).map { it.id },
+            )
+        }
+    }
+
+    @TestFactory
+    fun editVectors(): List<DynamicTest> = vectors.getValue("edits").jsonArray.mapIndexed { idx, entry ->
+        val row = entry.jsonObject
+        val editObj = row.getValue("edit").jsonObject
+        val kind = editObj.getValue("kind").jsonPrimitive.content
+        DynamicTest.dynamicTest("edit #$idx ($kind)") {
+            val mac = row.getValue("os").jsonPrimitive.content == "mac"
+            val input = RemoteShortcut.read(row.getValue("input"), mac)
+            val before = RemoteShortcut.encode(input)
+            val result = RemoteShortcut.applyEdit(input, mac, parseEdit(editObj))
+            val errorName = row["error"]?.jsonPrimitive?.content
+            if (errorName != null) {
+                val expectedError = when (errorName) {
+                    "full" -> RemoteShortcut.MutationResult.AtLimit
+                    "duplicate" -> RemoteShortcut.MutationResult.Duplicate
+                    else -> RemoteShortcut.MutationResult.Invalid
+                }
+                assertEquals(expectedError, result)
+            } else {
+                assertTrue(result is RemoteShortcut.MutationResult.Ok) { "Expected Ok, got $result" }
+                val ok = result as RemoteShortcut.MutationResult.Ok
+                assertEquals(row.getValue("expected"), RemoteShortcut.encode(ok.entries))
+            }
+            assertEquals(before, RemoteShortcut.encode(input))
+        }
+    }
+
+    @Test
+    fun recognizedCombinationsMatchIgnoringModifierOrder() {
+        for (entry in vectors.getValue("recognized").jsonArray) {
+            val row = entry.jsonObject
+            val mac = row.getValue("os").jsonPrimitive.content == "mac"
+            val keyObj = row.getValue("key").jsonObject
+            val mods = keyObj.getValue("modifiers").jsonArray.map {
+                requireNotNull(RemoteDesktopModifier.fromRaw(it.jsonPrimitive.content))
+            }.reversed()
+            val key = RemoteShortcutKey(keyObj.getValue("code").jsonPrimitive.content, mods)
+            val hit = RemoteShortcut.recognize(key, mac)
+            assertNotNull(hit) { "Missing recognition for $row" }
+            assertEquals(row.getValue("id").jsonPrimitive.content, hit!!.id)
+            assertEquals(row.getValue("name").jsonPrimitive.content, hit.zh)
+            assertEquals(row.getValue("nameEn").jsonPrimitive.content, hit.en)
+        }
+    }
+
+    @TestFactory
+    fun sharedCases(): List<DynamicTest> = vectors.getValue("cases").jsonArray.map { entry ->
         val row = entry.jsonObject
         fun value(key: String) = row.getValue(key).jsonPrimitive.content
         DynamicTest.dynamicTest(value("os") + " " + value("nameEn")) {
             val mac = value("os") == "mac"
             val raw = JsonArray(listOf(row.getValue("item")))
-            val item = RemoteShortcut.read(raw).single()
-            assertEquals(raw, RemoteShortcut.encode(listOf(item)))
-            val key = item.resolve(mac)
+            val stored = RemoteShortcut.read(raw, mac).single()
+            assertEquals(raw, RemoteShortcut.encode(listOf(stored)))
+            val item = RemoteShortcut.groups(listOf(stored), mac).let { it.hand + it.others }
+                .single { it.id == stored.id }
+            val key = item.key
             assertEquals(row["key"], key.toJson())
+            if (item.preset) {
+                val preset = checkNotNull(RemoteShortcut.preset(item.id))
+                assertEquals(item.id, RemoteShortcut.recognize(key, mac)?.id)
+                assertEquals(value("name"), preset.zh)
+                assertEquals(value("nameEn"), preset.en)
+            }
             assertEquals(value("symbol"), key.symbol(mac, "空格"))
             assertEquals(value("symbolEn"), key.symbol(mac, "Space"))
             val events = key.events().map { it.toJson() }
@@ -49,5 +182,33 @@ class RemoteDesktopShortcutsTest {
             }
             assertEquals(expected, events)
         }
+    }
+
+    @Test
+    fun panelItemsKeepFixedFourThenHandThenCustomWithoutDuplicates() {
+        val build = RemoteShortcutEntry.Custom(
+            id = "u-00000001",
+            name = "Build",
+            key = RemoteShortcutKey("KeyB", listOf(RemoteDesktopModifier.META)),
+            hand = false,
+        )
+        val pinnedCustom = RemoteShortcutEntry.Custom(
+            id = "u-00000002",
+            name = "Deploy",
+            key = RemoteShortcutKey("KeyD", listOf(RemoteDesktopModifier.META)),
+            hand = true,
+        )
+        val entries = listOf(
+            RemoteShortcutEntry.Preset("copy", off = true),
+            RemoteShortcutEntry.Preset("save", hand = true),
+            build,
+            RemoteShortcutEntry.Preset("paste", hand = true),
+            pinnedCustom,
+        )
+        val panel = RemoteShortcut.panelItems(entries, mac = true)
+        assertEquals(
+            listOf("copy", "paste", "undo", "switchApp", "save", "u-00000002", "u-00000001"),
+            panel.map { it.id },
+        )
     }
 }

@@ -1,16 +1,32 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.theme.YuyuIcon
+import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.client.hostSettings
 import com.anzhiyu.yuyucode.kit.client.updateHostSettings
 import com.anzhiyu.yuyucode.kit.model.HostSettingsPatch
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutEntry
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutGroups
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutItem
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcutKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -20,14 +36,15 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-/** This viewer keeps only confirmed keys. Opening the sheet always starts a new read. */
+/** This viewer keeps only confirmed delta entries. Opening the manager always starts a fresh read. */
 internal class DesktopShortcutList(
     private val host: HostModel,
     private val prefs: RemoteDesktopPrefs,
     server: String,
-    mac: Boolean,
+    val mac: Boolean,
     account: AccountStatus,
     private val scope: CoroutineScope,
+    private val canManageProvider: () -> Boolean = { true },
     private val currentOwner: () -> Boolean,
 ) {
     private val os = if (mac) "mac" else "windows"
@@ -44,18 +61,25 @@ internal class DesktopShortcutList(
     private var open by mutableStateOf(false)
     private enum class Phase { Loading, Failed, Ready, Saving }
     private var phase by mutableStateOf(Phase.Loading)
-    var items by mutableStateOf(RemoteShortcut.defaults)
+    var entries by mutableStateOf<List<RemoteShortcutEntry>>(emptyList())
         private set
     var saveFailed by mutableStateOf(false)
         private set
 
-    private fun here() = link != null && host.voiceConnection === link && host.scopeJob?.isActive == true && currentOwner()
+    private fun here(): Boolean =
+        link != null && host.voiceConnection === link && host.scopeJob?.isActive == true && currentOwner()
 
-    val editing get() = open && here()
-    val loading get() = phase == Phase.Loading
-    val readFailed get() = phase == Phase.Failed
-    val saving get() = phase == Phase.Saving
-    val canEdit get() = editing && phase == Phase.Ready && readAt == store.changes.value
+    val groups: RemoteShortcutGroups get() = RemoteShortcut.groups(entries, mac)
+    val hand: List<RemoteShortcutItem> get() = groups.hand
+    val others: List<RemoteShortcutItem> get() = groups.others
+    val panelItems: List<RemoteShortcutItem> get() = RemoteShortcut.panelItems(entries, mac)
+
+    val canManage: Boolean get() = here() && canManageProvider()
+    val editing: Boolean get() = open && canManage
+    val loading: Boolean get() = phase == Phase.Loading
+    val readFailed: Boolean get() = phase == Phase.Failed
+    val saving: Boolean get() = phase == Phase.Saving
+    val canEdit: Boolean get() = editing && phase == Phase.Ready && readAt == store.changes.value
 
     suspend fun watch() {
         try {
@@ -71,7 +95,7 @@ internal class DesktopShortcutList(
     }
 
     fun open() {
-        if (!here() || open) return
+        if (!canManage || open) return
         open = true
         saveFailed = false
         read()
@@ -85,15 +109,21 @@ internal class DesktopShortcutList(
         if (editing && readFailed) read()
     }
 
-    private fun readLocal(key: String) = RemoteShortcut.read(prefs.shortcuts(key)?.let { Json.parseToJsonElement(it) })
+    private fun readLocal(key: String): List<RemoteShortcutEntry> {
+        val raw = prefs.shortcuts(key) ?: return emptyList()
+        val parsed = runCatching { Json.parseToJsonElement(raw) }.getOrNull()
+        return RemoteShortcut.read(parsed, mac)
+    }
 
-    private fun read() {
+    private fun read(preserveSaveFailed: Boolean = false) {
         request?.cancel()
         readAt = store.changes.value
         if (owner == null) {
+            saveFailed = false
             phase = Phase.Failed
             return
         }
+        if (!preserveSaveFailed) saveFailed = false
         phase = Phase.Loading
         request = scope.launch {
             store.awaitWrite()
@@ -102,35 +132,64 @@ internal class DesktopShortcutList(
                 val lists = host.client.hostSettings().desktopShortcuts
                 if (!isActive || !here() || readAt != store.changes.value) return@launch
                 local = lists == null
-                if (lists == null) readLocal(owner) else RemoteShortcut.read(lists[os])
+                if (lists == null) readLocal(owner) else RemoteShortcut.read(lists[os], mac)
             } catch (_: Exception) {
-                if (isActive && here()) phase = Phase.Failed
+                if (isActive && here()) {
+                    saveFailed = false
+                    phase = Phase.Failed
+                }
                 return@launch
             }
-            items = confirmed
+            entries = confirmed
             phase = Phase.Ready
+            if (readAt != store.changes.value) read(preserveSaveFailed = preserveSaveFailed)
         }
     }
 
-    fun add(item: RemoteShortcut) = edit(items + item)
+    fun moveToHand(id: String) = edit(RemoteShortcut.moveToHand(entries, id, mac))
 
-    fun remove(item: RemoteShortcut) = edit(items.filterNot { it.id == item.id })
+    fun removeFromHand(id: String) = edit(RemoteShortcut.removeFromHand(entries, id, mac))
 
-    fun reorder(from: Int, to: Int, initial: List<String>, final: List<String>) {
-        if (from == to || initial.getOrNull(from) != final.getOrNull(to) || initial != items.map { it.id }) return
-        edit(items.toMutableList().apply { add(to, removeAt(from)) })
+    fun reorderHand(from: Int, to: Int, initial: List<String>, final: List<String>) {
+        if (from == to || initial.getOrNull(from) != final.getOrNull(to) || initial != hand.map { it.id }) return
+        edit(RemoteShortcut.reorderHand(entries, from, to, mac))
     }
 
-    private fun edit(next: List<RemoteShortcut>) {
+    fun addShortcut(
+        key: RemoteShortcutKey,
+        name: String,
+        hand: Boolean,
+        nameEdited: Boolean,
+    ): RemoteShortcut.MutationResult {
+        if (!canEdit) return RemoteShortcut.MutationResult.Invalid
+        val result = RemoteShortcut.addShortcut(entries, key, name, hand, mac, nameEdited)
+        if (result is RemoteShortcut.MutationResult.Ok) edit(result.entries)
+        return result
+    }
+
+    fun editShortcut(
+        targetId: String,
+        key: RemoteShortcutKey,
+        name: String,
+        hand: Boolean,
+        nameEdited: Boolean,
+    ): RemoteShortcut.MutationResult {
+        if (!canEdit) return RemoteShortcut.MutationResult.Invalid
+        val result = RemoteShortcut.editShortcut(entries, targetId, key, name, hand, mac, nameEdited)
+        if (result is RemoteShortcut.MutationResult.Ok && result.entries != entries) edit(result.entries)
+        return result
+    }
+
+    fun deleteShortcut(targetId: String) = edit(RemoteShortcut.deleteShortcut(entries, targetId, mac))
+
+    private fun edit(next: List<RemoteShortcutEntry>) {
         val key = owner ?: return
-        if (!canEdit || next == items || next.size > RemoteShortcut.LIMIT ||
-            next.distinctBy { it.id }.size != next.size
-        ) return
+        if (!canEdit || next == entries) return
         val revision = readAt
         saveFailed = false
         phase = Phase.Saving
         val saved = store.save {
-            check(here() && revision == store.changes.value)
+            check(here() && canManageProvider() && revision == store.changes.value)
             val encoded = RemoteShortcut.encode(next)
             if (local) {
                 prefs.setShortcuts(key, encoded.toString())
@@ -142,34 +201,43 @@ internal class DesktopShortcutList(
                     })
                 })
                 val reply = host.client.updateHostSettings(patch)
-                RemoteShortcut.read(checkNotNull(reply.desktopShortcuts)[os])
+                RemoteShortcut.read(checkNotNull(reply.desktopShortcuts)[os], mac)
             }
         } ?: return read()
         request = scope.launch {
             val confirmed = try { saved.await() } catch (_: Exception) { null }
             if (!isActive || !here()) return@launch
-            if (confirmed != null) items = confirmed else saveFailed = editing
-            phase = Phase.Ready
-            if (readAt != store.changes.value) read()
+            if (confirmed != null) {
+                entries = confirmed
+                phase = Phase.Ready
+                if (readAt != store.changes.value) read()
+            } else if (editing) {
+                // Reload the host copy after a failed save; if that fails too, show load failure alone.
+                saveFailed = true
+                read(preserveSaveFailed = true)
+            } else {
+                phase = Phase.Ready
+                if (readAt != store.changes.value) read()
+            }
         }
     }
 }
 
 internal fun RemoteDesktopSessionController.pasteShortcut(key: RemoteKey, mac: Boolean): Boolean {
-    if (key != shortcutKey(RemoteDesktopShortcut.PASTE, mac)) return false
+    if (!key.sameCombo(shortcutKey(RemoteDesktopShortcut.PASTE, mac))) return false
     clipboardAccess.macHost = mac
     return pasteFromPhone { sendInput(key.press()) }
 }
 
-/** The strip and the trial button use only their own modifiers. */
+/** Both the hand strip and the Controls panel shortcuts use only their own modifiers. */
 internal fun RemoteDesktopSessionController.sendShortcut(
     input: RemoteDesktopInput,
-    item: RemoteShortcut,
+    item: RemoteShortcutItem,
     mac: Boolean,
     locked: Boolean,
 ): Boolean {
     if (locked || !canSendShortcut()) return false
-    val key = item.resolve(mac)
+    val key = item.key
     if (!pasteShortcut(key, mac)) key.events().forEach(input::send)
     return true
 }
@@ -185,49 +253,157 @@ internal fun RemoteDesktopSessionUiState.showShortcutStrip(
     panel: Boolean,
 ): Boolean = allowsShortcuts && !locked && !typing && !voice && !panel
 
-internal fun RemoteShortcut.symbol(mac: Boolean) = resolve(mac).symbol(mac, YuyuStrings.t("Space"))
+internal val RemoteShortcutItem.hasDisplayName: Boolean
+    get() = preset || !name.isNullOrEmpty()
 
-internal fun RemoteShortcut.label(mac: Boolean): String = when (id) {
-    "copy" -> YuyuStrings.t("Copy")
-    "paste" -> YuyuStrings.t("Paste")
-    "undo" -> YuyuStrings.t("Undo")
-    "switchApp" -> YuyuStrings.t("Switch app")
-    "screenshot" -> YuyuStrings.t("Screenshot (remote desktop)")
-    "selectAll" -> YuyuStrings.t("Select all")
-    "save" -> YuyuStrings.t("Save")
-    "closeWindow" -> YuyuStrings.t("Close window")
-    "newTab" -> YuyuStrings.t("New tab (remote desktop)")
-    "search" -> if (mac) YuyuStrings.t("Search (Mac shortcut)") else YuyuStrings.t("Search")
-    "inputSource" -> YuyuStrings.t("Input source")
-    "forceQuit" -> if (mac) YuyuStrings.t("Force quit") else YuyuStrings.t("Task Manager")
-    else -> name ?: symbol(mac)
+internal fun RemoteShortcutItem.symbol(mac: Boolean): String =
+    key.symbol(mac, YuyuStrings.t("Space"))
+
+internal fun RemoteShortcutItem.label(mac: Boolean): String = when {
+    preset -> RemoteShortcut.preset(id)?.let { YuyuStrings.t(it.nameKey) } ?: symbol(mac)
+    !name.isNullOrEmpty() -> name
+    else -> symbol(mac)
 }
 
-internal val shortcutModifiers = listOf(
-    RemoteDesktopModifier.CTRL, RemoteDesktopModifier.ALT, RemoteDesktopModifier.SHIFT, RemoteDesktopModifier.META,
-)
+internal fun RemoteDesktopModifier.keyIcon(): YuyuIcon = when (this) {
+    RemoteDesktopModifier.META -> YuyuIcon.KeyCommand
+    RemoteDesktopModifier.ALT -> YuyuIcon.KeyOption
+    RemoteDesktopModifier.CTRL -> YuyuIcon.KeyControl
+    RemoteDesktopModifier.SHIFT -> YuyuIcon.KeyShift
+}
+
+internal fun shortcutMainKeyText(code: String, mac: Boolean): String = when (code) {
+    "MetaLeft" -> if (mac) "⌘" else "Win"
+    "Space" -> YuyuStrings.t("Space")
+    "Tab" -> "Tab"
+    "Escape" -> "Esc"
+    "Enter" -> if (mac) "↩" else "Enter"
+    "Backspace" -> if (mac) "⌫" else "Backspace"
+    "Delete" -> if (mac) "⌦" else "Del"
+    else -> RemoteShortcutKey(code).symbol(mac, YuyuStrings.t("Space"))
+}
+
+/** Draws Mac modifier icons plus key label, or Windows text combo, matching the approved mocks. */
+@Composable
+internal fun ShortcutKeyFace(
+    key: RemoteShortcutKey,
+    mac: Boolean,
+    style: TextStyle,
+    color: Color,
+    iconSize: Dp,
+    gap: Dp = 3.dp,
+    modifier: Modifier = Modifier,
+) {
+    if (!mac) {
+        Text(
+            text = key.symbol(false, YuyuStrings.t("Space")),
+            style = style.copy(fontWeight = FontWeight.Medium),
+            color = color,
+            softWrap = false,
+            maxLines = 1,
+            modifier = modifier,
+        )
+        return
+    }
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(gap),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (mod in key.modifiers) {
+            YuyuIconView(icon = mod.keyIcon(), size = iconSize, tint = color)
+        }
+        Text(
+            text = shortcutMainKeyText(key.code, mac = true),
+            style = style.copy(fontWeight = FontWeight.Medium),
+            color = color,
+            softWrap = false,
+            maxLines = 1,
+        )
+    }
+}
+
+internal enum class ShortcutKeyTab { LETTERS_NUMBERS, FUNCTION_KEYS, OTHER }
+
+internal fun shortcutTabForCode(code: String?): ShortcutKeyTab = when {
+    code == null -> ShortcutKeyTab.LETTERS_NUMBERS
+    code.startsWith("Key") || code.startsWith("Digit") -> ShortcutKeyTab.LETTERS_NUMBERS
+    Regex("F(?:[1-9]|1[0-9]|2[0-4])").matches(code) -> ShortcutKeyTab.FUNCTION_KEYS
+    else -> ShortcutKeyTab.OTHER
+}
+
+internal fun autoNameForCombo(key: RemoteShortcutKey?, mac: Boolean): String {
+    if (key == null) return ""
+    val recognized = RemoteShortcut.recognize(key, mac) ?: return ""
+    return RemoteShortcut.truncateName(YuyuStrings.t(recognized.nameKey))
+}
 
 internal data class ShortcutDraft(
-    private val selected: List<RemoteDesktopModifier> = emptyList(),
-    val key: RemoteShortcutKey? = null,
+    val targetId: String? = null,
+    val editingPreset: Boolean = false,
+    val modifiers: List<RemoteDesktopModifier> = emptyList(),
+    val code: String? = null,
     val name: String = "",
+    val nameEdited: Boolean = false,
+    val hand: Boolean = true,
+    val tab: ShortcutKeyTab = ShortcutKeyTab.LETTERS_NUMBERS,
 ) {
-    val code = key?.code
-    val modifiers = shortcutModifiers.filter { it in selected || it in key?.modifiers.orEmpty() }
+    val isEditing: Boolean get() = targetId != null
 
-    fun toggle(modifier: RemoteDesktopModifier) = copy(
-        selected = if (modifier in modifiers) selected - modifier else selected + modifier,
-        key = key?.copy(modifiers = key.modifiers - modifier),
-    )
+    fun currentKey(mac: Boolean): RemoteShortcutKey? =
+        code?.let { RemoteShortcutKey(it, modifiers).normalized(mac) }
 
-    fun type(text: String): ShortcutDraft {
-        if (text.isEmpty()) return copy(key = null)
-        val typed = keyOf(text.last()) ?: return this
-        return copy(key = typed)
+    fun canSave(mac: Boolean): Boolean {
+        val k = currentKey(mac) ?: return false
+        if (editingPreset && k.code == "MetaLeft" && k.modifiers.isEmpty() && !nameEdited) return true
+        return k.valid() && RemoteShortcut.validName(name)
     }
 
-    fun item(): RemoteShortcut? {
-        if (code == null || !RemoteShortcut.validName(name)) return null
-        return RemoteShortcut.custom(RemoteShortcutKey(code, modifiers), name)
+    fun toggleModifier(modifier: RemoteDesktopModifier, mac: Boolean): ShortcutDraft {
+        val nextMods = if (modifier in modifiers) modifiers - modifier else modifiers + modifier
+        val normalizedMods = RemoteShortcutKey("KeyA", nextMods).normalized(mac).modifiers
+        val nextCode = if (code == "MetaLeft") null else code
+        val nextKey = nextCode?.let { RemoteShortcutKey(it, normalizedMods) }
+        return copy(
+            modifiers = normalizedMods,
+            code = nextCode,
+            name = if (nameEdited) name else autoNameForCombo(nextKey, mac),
+        )
+    }
+
+    fun selectCode(nextCode: String, mac: Boolean): ShortcutDraft {
+        val nextKey = RemoteShortcutKey(nextCode, modifiers).normalized(mac)
+        return copy(
+            code = nextCode,
+            modifiers = nextKey.modifiers,
+            name = if (nameEdited) name else autoNameForCombo(nextKey, mac),
+        )
+    }
+
+    fun applyExternalKey(key: RemoteShortcutKey, mac: Boolean): ShortcutDraft {
+        val normalized = key.normalized(mac)
+        if (!normalized.valid()) return this
+        return copy(
+            code = normalized.code,
+            modifiers = normalized.modifiers,
+            tab = shortcutTabForCode(normalized.code),
+            name = if (nameEdited) name else autoNameForCombo(normalized, mac),
+        )
+    }
+
+    fun editName(next: String): ShortcutDraft =
+        if (RemoteShortcut.validName(next)) copy(name = next, nameEdited = true) else this
+
+    companion object {
+        fun forEdit(item: RemoteShortcutItem, mac: Boolean): ShortcutDraft = ShortcutDraft(
+            targetId = item.id,
+            editingPreset = item.preset,
+            modifiers = item.key.modifiers,
+            code = item.key.code,
+            name = if (item.preset) RemoteShortcut.truncateName(item.label(mac)) else item.name.orEmpty(),
+            nameEdited = false,
+            hand = item.hand,
+            tab = shortcutTabForCode(item.key.code),
+        )
     }
 }

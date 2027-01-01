@@ -59,7 +59,11 @@ internal object RemoteDesktopMetrics {
     const val KEY_GAP = 6f
     const val KEY_ROW_HEIGHT = 56f
     const val KEY_ROW_PADDING = 8f
-    const val SIDE_SHORTCUT_WIDTH = 58f
+
+    const val SHORTCUT_HEIGHT = 44f
+    const val SHORTCUT_GAP = 8f
+    const val SHORTCUT_SHIFT = 52f
+    const val SIDE_SHORTCUT_WIDTH = 64f
 
     /** Larger text wraps instead of pushing its neighbors away. */
     const val MAX_FONT_SCALE = 1.3f
@@ -76,10 +80,10 @@ internal data class RemoteDesktopLayoutInput(
     val insetBottom: Float = 0f,
     val tablet: Boolean = false,
     val fontScale: Float = 1f,
-    /** Saved for this orientation, independent of the current frame and overlays. */
-    val showShortcuts: Boolean = false,
+    /** True only when at least one shortcut is kept at hand and the strip is not hidden. */
+    val hasHandShortcuts: Boolean = false,
     val showMouseKeys: Boolean = true,
-    /** Height of the wrapped reading in a landscape shortcut column, or zero when hidden. */
+    /** Height of the top-left latency pill when visible in landscape, or zero when hidden. */
     val latencyHeight: Float = 0f,
 )
 
@@ -101,15 +105,8 @@ internal data class RemoteDesktopLayout(
     /** The largest the Controls panel gets. */
     val panel: Rect,
     val shortcuts: Rect? = null,
-    val latency: Rect? = null,
-    val fixedToolbar: Boolean = false,
+    val shortcutsBacking: Rect? = null,
 ) {
-    fun showsShortcuts(drawn: Rect): Boolean = shortcuts != null && (!sideways || !drawn.overlaps(shortcuts))
-
-    fun fitsLatency(hit: Rect, drawn: Rect, mouseKeysShown: Boolean): Boolean =
-        !hit.overlaps(drawn) && !hit.overlaps(toolbar) && shortcuts?.overlaps(hit) != true &&
-            (!mouseKeysShown || MouseControls.none { targets[it]?.overlaps(hit) == true })
-
     /** Only the visible toolbar or keyboard row obscures the desktop under the mouse. */
     fun mouseArea(
         window: RemoteDesktopLayoutInput, toolbarVisible: Boolean, covered: Float, video: Rect,
@@ -138,6 +135,10 @@ internal data class RemoteDesktopLayout(
 
     /** Whether the picture at [drawn] reaches under the toolbar, which then needs a backing. */
     fun toolbarCovers(drawn: Rect): Boolean = drawn.overlaps(strip.deflate(ROUNDING))
+
+    /** Whether the picture at [drawn] reaches under the hand shortcut strip, which then needs a backing. */
+    fun shortcutsCover(drawn: Rect): Boolean =
+        shortcuts != null && drawn.overlaps(shortcuts.deflate(ROUNDING))
 
     /**
      * The mouse keys that are wholly on the picture at [drawn], which has to show through them. The
@@ -190,34 +191,20 @@ private const val MOUSE_KEYS_WIDTH =
     MIDDLE_FROM_EDGE + 2f * MOUSE_KEY_STEP + RemoteDesktopMetrics.MOUSE_KEY_TARGET / 2f
 
 /**
- * Places the picture, the toolbar, the mouse keys and the panel. The controls use the black bars
- * beside the picture and float over it only where the bars are too small. The picture makes room for
- * the toolbar by moving into the opposite bar. On a tablet or with shortcuts visible, the picture
- * can also move or get smaller to avoid the mouse keys.
+ * Places the picture, the toolbar, the mouse keys, the optional hand shortcut strip and the panel.
+ * When [RemoteDesktopLayoutInput.hasHandShortcuts] is false, every box matches mainline exactly.
+ * The four toolbar buttons never move for the shortcut strip.
  */
-internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput, stripAvailable: Boolean = true): RemoteDesktopLayout {
+internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktopLayout {
     val sideways = input.width > input.height && !input.tablet
     val toolbar = if (sideways) sideToolbar(input) else bottomToolbar(input)
-    val showStrip = input.showShortcuts && stripAvailable
     val clear = if (sideways) {
         Rect(input.insetLeft, input.insetTop, toolbar.left, input.height)
     } else {
         Rect(input.insetLeft, input.insetTop, input.width - input.insetRight, toolbar.top)
     }
     val beside = !sideways && fitBeside(input, toolbar)
-    val fitted = outOfTheWay(input, clear, sideways, if (beside) toolbar.top else mouseKeysTop(toolbar))
-    // Decide from the original black bar. Never shrink a picture just to make a strip appear.
-    val sideTop = input.insetTop + 8f
-    val sideBottom = input.height - input.insetBottom - 8f
-    val rightEdge = input.width - input.insetRight - RemoteDesktopMetrics.TOOLBAR_MIN_WIDTH
-    val bar = min(input.picture.left, rightEdge - input.picture.width)
-    val sideStrip = showStrip && sideways && bar - clear.left >= 66f &&
-        sideBottom - sideTop >= RemoteDesktopMetrics.MIN_TARGET
-    // A wrapped reading can use the first slot on the left without moving the toolbar.
-    val hasReading = sideStrip && input.latencyHeight > 0f
-    val readingBottom = min(sideBottom, sideTop + max(RemoteDesktopMetrics.MIN_TARGET, input.latencyHeight))
-    val belowReading = readingBottom + RemoteDesktopMetrics.KEY_GAP
-    val aboveToolbar = belowReading <= toolbar.top
+    val picture = outOfTheWay(input, clear, sideways, if (beside) toolbar.top else mouseKeysTop(toolbar))
 
     val targets = LinkedHashMap<RemoteDesktopControl, Rect>()
     if (sideways) {
@@ -233,50 +220,24 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput, stripAvailable
         }
     }
 
-    val uprightStrip = showStrip && !input.tablet && !sideways &&
-        toolbar.top - input.insetTop >= 62f && toolbar.width >= 64f
+    val shortcuts = if (input.hasHandShortcuts) {
+        shortcutStripBounds(input, toolbar, picture, sideways, beside)
+    } else null
+    val shortcutsBacking = shortcuts?.let { box ->
+        if (sideways) Rect(0f, 0f, box.right + 4f, input.height)
+        else Rect(0f, box.top - 4f, input.width, toolbar.top)
+    }
+
     val mouseKeys = when {
-        sideStrip && input.showMouseKeys -> mouseKeysOppositeShortcuts(input, toolbar)
-        sideways -> sideMouseKeys(input, toolbar)
+        sideways -> sideMouseKeys(input, toolbar, shortcuts)
         beside -> mouseKeysBeside(input, toolbar)
-        else -> bottomMouseKeys(input, toolbar, fitted, uprightStrip)
+        else -> bottomMouseKeys(input, toolbar, picture, shortcuts != null)
     }
     // A small split-screen window has no room for them. The gestures on the picture still work.
     val screen = Rect(input.insetLeft, input.insetTop, input.width - input.insetRight, input.height)
-    if (mouseKeys.values.all { screen.holds(it) } && !anyOverlap(mouseKeys.values + toolbar)) targets += mouseKeys
-
-    val avoidMouse = input.showMouseKeys && RemoteDesktopControl.LEFT in targets
-    val tabletStrip = showStrip && input.tablet && toolbar.left - input.insetLeft >= 64f
-    val free = when {
-        sideStrip -> clear.copy(
-            left = clear.left + 66f,
-            right = if (avoidMouse) mouseKeys.values.minOf { it.left } else clear.right,
-        )
-        uprightStrip -> clear.copy(bottom = toolbar.top - 54f)
-        else -> clear
-    }
-    val picture = when {
-        fitted.isEmpty -> fitted
-        sideStrip -> fitWithin(fitted, free)
-        uprightStrip || tabletStrip -> {
-            val bottom = if (avoidMouse) min(free.bottom, mouseKeys.values.minOf { it.top }) else free.bottom
-            fitWithin(fitted, free.copy(bottom = bottom))
-        }
-        else -> fitted
-    }
-    val columnLeft = picture.left - 4f - RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH
-    val columnTop = if (hasReading && !aboveToolbar) belowReading else sideTop
-    val latency = if (hasReading) {
-        val width = RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH
-        val left = if (aboveToolbar) (toolbar.left + input.width - input.insetRight - width) / 2f else columnLeft
-        Rect(left, sideTop, left + width, readingBottom)
-    } else null
-    val shortcuts = when {
-        sideStrip -> Rect(columnLeft, columnTop, picture.left - 4f, sideBottom)
-            .takeIf { it.height >= RemoteDesktopMetrics.MIN_TARGET }
-        tabletStrip -> Rect(input.insetLeft, toolbar.center.y - 22f, toolbar.left, toolbar.center.y + 22f)
-        uprightStrip -> Rect(toolbar.left, toolbar.top - 54f, toolbar.right, toolbar.top - 10f)
-        else -> null
+    val obstacles = if (shortcuts != null) listOf(toolbar, shortcuts) else listOf(toolbar)
+    if (mouseKeys.values.all { screen.holds(it) } && !anyOverlap(mouseKeys.values + obstacles)) {
+        targets += mouseKeys
     }
 
     return RemoteDesktopLayout(
@@ -284,27 +245,49 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput, stripAvailable
         picture = picture,
         toolbar = toolbar,
         strip = if (sideways) {
-            Rect(toolbar.left, if (toolbar.top > input.insetTop) toolbar.top else 0f, input.width, input.height)
+            Rect(toolbar.left, 0f, input.width, input.height)
         } else {
             Rect(0f, toolbar.top, input.width, input.height)
         },
-        clear = free,
-        shortcuts = shortcuts,
-        latency = latency,
-        fixedToolbar = input.showShortcuts,
+        clear = clear,
         targets = targets,
         toolbarInset = if (sideways) input.insetRight else 0f,
         panel = panelBounds(input, toolbar, sideways),
+        shortcuts = shortcuts,
+        shortcutsBacking = shortcutsBacking,
     )
 }
 
-private fun fitWithin(picture: Rect, clear: Rect): Rect {
-    if (clear.isEmpty) return picture
-    val scale = min(1f, min(clear.height / picture.height, clear.width / picture.width))
-    val size = picture.size * scale
-    val x = (picture.center.x - size.width / 2f).coerceIn(clear.left, max(clear.left, clear.right - size.width))
-    val y = (picture.center.y - size.height / 2f).coerceIn(clear.top, max(clear.top, clear.bottom - size.height))
-    return Rect(Offset(x, y), size)
+private fun shortcutStripBounds(
+    input: RemoteDesktopLayoutInput,
+    toolbar: Rect,
+    picture: Rect,
+    sideways: Boolean,
+    beside: Boolean,
+): Rect? {
+    if (sideways) {
+        val latencyOffset = if (input.latencyHeight > 0f) input.latencyHeight + 6f else 0f
+        val top = input.insetTop + 8f + latencyOffset
+        val bottom = input.height - input.insetBottom - 8f
+        if (bottom - top < RemoteDesktopMetrics.SHORTCUT_HEIGHT) return null
+        if (toolbar.left - input.insetLeft < RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH) return null
+        // Sit inside the left black bar when it fits; otherwise pin to the left safe edge and back it.
+        val left = if (picture.left - input.insetLeft >= RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH + 4f) {
+            picture.left - 4f - RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH
+        } else {
+            input.insetLeft
+        }
+        return Rect(left, top, left + RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH, bottom)
+    }
+    val bottom = toolbar.top - RemoteDesktopMetrics.SHORTCUT_GAP
+    val top = bottom - RemoteDesktopMetrics.SHORTCUT_HEIGHT
+    if (top < input.insetTop) return null
+    val left = input.insetLeft
+    val maxRight = input.width - input.insetRight
+    val wheelLeft = maxRight - WHEEL_FROM_EDGE - RemoteDesktopMetrics.WHEEL_TARGET_WIDTH / 2f
+    val right = if (beside && input.showMouseKeys) min(maxRight, wheelLeft - 8f) else maxRight
+    if (right - left < 64f) return null
+    return Rect(left, top, right, bottom)
 }
 
 /** The shared column of notices, before the top inset and latency label are applied. */
@@ -330,9 +313,6 @@ internal fun drawnMouseKey(control: RemoteDesktopControl, target: Rect): Rect {
     return centered(target.center, size)
 }
 
-private fun originalToolbarHeight(input: RemoteDesktopLayoutInput) =
-    max(RemoteDesktopMetrics.TOOLBAR_HEIGHT, 34f + 30f * input.fontScale)
-
 private fun bottomToolbar(input: RemoteDesktopLayoutInput): Rect {
     val room = input.width - input.insetLeft - input.insetRight
     // On a small tablet it gives up some of its length to have the mouse keys beside it.
@@ -341,29 +321,17 @@ private fun bottomToolbar(input: RemoteDesktopLayoutInput): Rect {
         !input.tablet -> room
         input.width > input.height && withMouseKeys >= RemoteDesktopMetrics.TOOLBAR_MIN_LENGTH ->
             min(withMouseKeys, RemoteDesktopMetrics.TOOLBAR_MAX_LENGTH)
-        input.showShortcuts && room >= RemoteDesktopMetrics.TOOLBAR_MIN_LENGTH + 64f ->
-            (room / 2f).coerceIn(RemoteDesktopMetrics.TOOLBAR_MIN_LENGTH, RemoteDesktopMetrics.TOOLBAR_MAX_LENGTH)
         else -> min(room, RemoteDesktopMetrics.TOOLBAR_MAX_LENGTH)
     }
-    val reserveRight = input.width > input.height && withMouseKeys >= RemoteDesktopMetrics.TOOLBAR_MIN_LENGTH
-    val left = input.insetLeft + if (input.showShortcuts && input.tablet && !reserveRight) {
-        room - width
-    } else (room - width) / 2f
-    val height = if (input.showShortcuts) RemoteDesktopMetrics.TOOLBAR_HEIGHT else originalToolbarHeight(input)
+    val left = input.insetLeft + (room - width) / 2f
+    val height = max(RemoteDesktopMetrics.TOOLBAR_HEIGHT, 34f + 30f * input.fontScale)
     val bottom = input.height - input.insetBottom
     return Rect(left, bottom - height, left + width, bottom)
 }
 
 private fun sideToolbar(input: RemoteDesktopLayoutInput): Rect {
+    // A narrow black bar narrows the strip first, before it goes over the picture.
     val right = input.width - input.insetRight
-    if (input.showShortcuts) {
-        // Reserve one reading even when Controls, a missing frame or a narrow margin hides it.
-        val slot = 8f + RemoteDesktopMetrics.MIN_TARGET + RemoteDesktopMetrics.KEY_GAP
-        val room = input.height - input.insetTop - ToolbarControls.size * RemoteDesktopMetrics.MIN_TARGET
-        val top = input.insetTop + slot.coerceAtMost(room.coerceAtLeast(0f))
-        return Rect(right - RemoteDesktopMetrics.TOOLBAR_WIDTH, top, input.width, input.height)
-    }
-    // With shortcuts off the original toolbar still narrows to fit the picture.
     val width = (right - input.picture.right)
         .coerceIn(RemoteDesktopMetrics.TOOLBAR_MIN_WIDTH, RemoteDesktopMetrics.TOOLBAR_WIDTH)
     return Rect(right - width, input.insetTop, input.width, input.height)
@@ -433,17 +401,15 @@ private fun bottomMouseKeys(
     shortcuts: Boolean,
 ): Map<RemoteDesktopControl, Rect> {
     val middleX = input.width / 2f
-    // Keep the 52 dp shift relative to the original mouse position, including at larger text sizes.
-    val originalY = toolbar.bottom - originalToolbarHeight(input) - MOUSE_KEYS_ABOVE
-    val keyY = if (shortcuts) originalY - 52f else originalY
+    val originalY = toolbar.top - MOUSE_KEYS_ABOVE
+    val keyY = if (shortcuts) originalY - RemoteDesktopMetrics.SHORTCUT_SHIFT else originalY
     val left = mouseKey(middleX - MOUSE_KEY_SPREAD, keyY)
     val right = mouseKey(middleX + MOUSE_KEY_SPREAD, keyY)
     val edge = input.width - input.insetRight
     val halfWheel = RemoteDesktopMetrics.WHEEL_HEIGHT / 2f
     val halfKey = RemoteDesktopMetrics.MOUSE_KEY_TARGET / 2f
     // The wheel and the middle key share a line below the picture, as far down as the rest allows.
-    // Leave the wheel and middle button in place unless the new row or right button reaches them.
-    var lowest = if (shortcuts) toolbar.top - 54f - halfWheel else originalY
+    var lowest = if (shortcuts) toolbar.top - RemoteDesktopMetrics.SHORTCUT_SHIFT - halfWheel else originalY
     if (edge - MIDDLE_FROM_EDGE - halfKey < right.right) lowest = min(lowest, right.top - halfKey)
     val lineY = min(picture.bottom + 12f + halfWheel, lowest)
     return mapOf(
@@ -454,29 +420,19 @@ private fun bottomMouseKeys(
     )
 }
 
-/** One column in the right bar, or two short rows above a tall navigation inset. */
-private fun mouseKeysOppositeShortcuts(input: RemoteDesktopLayoutInput, toolbar: Rect): Map<RemoteDesktopControl, Rect> {
-    val key = RemoteDesktopMetrics.MOUSE_KEY_TARGET
-    val wheelHeight = RemoteDesktopMetrics.WHEEL_HEIGHT
-    val height = input.height - input.insetTop - input.insetBottom
-    val paired = height < wheelHeight + 3 * key
-    val top = input.insetTop + (height - wheelHeight - (if (paired) key else 3 * key)) / 2f
-    val x = toolbar.left - key / 2f
-    val y = top + wheelHeight / 2f
-    val last = top + wheelHeight + if (paired) key / 2f else 2.5f * key
-    return mapOf(
-        RemoteDesktopControl.WHEEL to wheel(x, y),
-        RemoteDesktopControl.MIDDLE to if (paired) mouseKey(x - key, y) else mouseKey(x, top + wheelHeight + key / 2f),
-        RemoteDesktopControl.LEFT to if (paired) mouseKey(x - key, last) else mouseKey(x, last - key),
-        RemoteDesktopControl.RIGHT to mouseKey(x, last),
-    )
-}
-
-private fun sideMouseKeys(input: RemoteDesktopLayoutInput, toolbar: Rect): Map<RemoteDesktopControl, Rect> {
+private fun sideMouseKeys(
+    input: RemoteDesktopLayoutInput,
+    toolbar: Rect,
+    shortcuts: Rect?,
+): Map<RemoteDesktopControl, Rect> {
     val halfWheel = RemoteDesktopMetrics.WHEEL_HEIGHT / 2f
     val halfKey = RemoteDesktopMetrics.MOUSE_KEY_TARGET / 2f
     // The middle of the picture, or as close to it as a narrow window lets both keys be.
-    val middleX = min(input.width / 2f, toolbar.left - MOUSE_KEY_SPREAD - halfKey)
+    val maxMiddle = toolbar.left - MOUSE_KEY_SPREAD - halfKey
+    val minMiddle = (shortcuts?.right ?: 0f) + MOUSE_KEY_SPREAD + halfKey
+    val middleX = min(input.width / 2f, maxMiddle).let {
+        if (shortcuts != null && minMiddle <= maxMiddle) max(it, minMiddle) else it
+    }
     val keyY = input.height - max(64f, input.insetBottom + halfKey)
     val left = mouseKey(middleX - MOUSE_KEY_SPREAD, keyY)
     val right = mouseKey(middleX + MOUSE_KEY_SPREAD, keyY)
@@ -520,11 +476,14 @@ internal fun scrollingCellWidth(
     } ?: base
 }
 
-/** Widen the gaps inside the buttons just enough to reveal part of the next label. */
-internal fun shortcutWidths(room: Float, natural: List<Float>): List<Float> {
-    val padding = RemoteDesktopMetrics.KEY_ROW_PADDING
-    val gap = RemoteDesktopMetrics.KEY_GAP
-    if (natural.sum() + gap * (natural.size - 1) + 2 * padding <= room) return natural
+/** Widen the buttons just enough to reveal part of the next label when the row scrolls. */
+internal fun shortcutWidths(
+    room: Float,
+    natural: List<Float>,
+    gap: Float = RemoteDesktopMetrics.KEY_GAP,
+    padding: Float = RemoteDesktopMetrics.KEY_ROW_PADDING,
+): List<Float> {
+    if (natural.isEmpty() || natural.sum() + gap * (natural.size - 1) + 2 * padding <= room) return natural
     for (extra in 0..32) {
         var x = padding
         for (width in natural) {

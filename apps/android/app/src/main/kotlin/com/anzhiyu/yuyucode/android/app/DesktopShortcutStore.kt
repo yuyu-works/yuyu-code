@@ -1,6 +1,6 @@
 package com.anzhiyu.yuyucode.android.app
 
-import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutEntry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -18,7 +18,7 @@ internal class DesktopShortcutStore(private val scope: CoroutineScope) {
     }
 
     /** Called on the main thread. Install the job before a synchronous settings event can arrive. */
-    fun save(change: suspend () -> List<RemoteShortcut>): Deferred<List<RemoteShortcut>>? {
+    fun save(change: suspend () -> List<RemoteShortcutEntry>): Deferred<List<RemoteShortcutEntry>>? {
         if (write != null) return null
         val job = scope.async(start = CoroutineStart.LAZY) { change() }
         write = job

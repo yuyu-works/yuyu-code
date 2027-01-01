@@ -1,50 +1,54 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.OffsetMapping
-import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.input.TransformedText
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -52,159 +56,475 @@ import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
-import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
-import com.anzhiyu.yuyucode.kit.model.RemoteShortcutKey
 import com.anzhiyu.yuyucode.kit.model.shortcutSymbol
 
-private val specialCodes = listOf(
-    "Escape", "Tab", "Space", "Enter", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-) + (1..12).map { "F$it" } + "Backspace"
+private val LetterRows = listOf("1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM")
+private val FunctionRows = (1..24).map { "F$it" }.chunked(6)
 
-private fun specialLabel(code: String, mac: Boolean) = when (code) {
-    "Escape" -> "Esc"
-    "Tab" -> "Tab"
-    "Enter" -> YuyuStrings.t("Return")
-    "Delete" -> YuyuStrings.t("Delete")
-    "Backspace" -> YuyuStrings.t("Backspace")
-    else -> RemoteShortcutKey(code).symbol(mac, YuyuStrings.t("Space"))
-}
+private data class OtherKeyOption(val code: String, val label: () -> String)
+
+private val OtherKeyOptions = listOf(
+    OtherKeyOption("ArrowUp") { "↑" },
+    OtherKeyOption("ArrowDown") { "↓" },
+    OtherKeyOption("ArrowLeft") { "←" },
+    OtherKeyOption("ArrowRight") { "→" },
+    OtherKeyOption("Space") { YuyuStrings.t("Space") },
+    OtherKeyOption("Tab") { "Tab" },
+    OtherKeyOption("Escape") { "Esc" },
+    OtherKeyOption("Enter") { YuyuStrings.t("Return") },
+    OtherKeyOption("Backspace") { YuyuStrings.t("Backspace") },
+    OtherKeyOption("Delete") { YuyuStrings.t("Delete") },
+    OtherKeyOption("Home") { "Home" },
+    OtherKeyOption("End") { "End" },
+    OtherKeyOption("PageUp") { "PageUp" },
+    OtherKeyOption("PageDown") { "PageDown" },
+    OtherKeyOption("Backquote") { "`" },
+    OtherKeyOption("Minus") { "-" },
+    OtherKeyOption("Equal") { "=" },
+    OtherKeyOption("BracketLeft") { "[" },
+    OtherKeyOption("BracketRight") { "]" },
+    OtherKeyOption("Backslash") { "\\" },
+    OtherKeyOption("Semicolon") { ";" },
+    OtherKeyOption("Quote") { "'" },
+    OtherKeyOption("Comma") { "," },
+    OtherKeyOption("Period") { "." },
+    OtherKeyOption("Slash") { "/" },
+)
+
+private val PreviewBg = Color.White.copy(alpha = 0.05f)
+private val PreviewCapBg = Color.White.copy(alpha = 0.14f)
+private val PreviewCapBorder = Color.White.copy(alpha = 0.18f)
+private val PickerKeyBg = Color.White.copy(alpha = 0.12f)
 
 @Composable
 internal fun ShortcutMaker(
     draft: ShortcutDraft,
     mac: Boolean,
+    error: String? = null,
     onChange: (ShortcutDraft) -> Unit,
-    onSend: (RemoteShortcut) -> Unit,
+    onDelete: (() -> Unit)? = null,
 ) {
     val accent = DarkYuyuColors.control
+    val onAccent = DarkYuyuColors.onFill
+    val captureFocus = remember { FocusRequester() }
+    var nameFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        runCatching { captureFocus.requestFocus() }
+    }
+
     Column(
-        Modifier.fillMaxWidth().imePadding().sheetProtectedBody().verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(11.dp),
+        Modifier
+            .fillMaxWidth()
+            .imePadding()
+            .sheetProtectedBody()
+            .focusRequester(captureFocus)
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (nameFocused || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val key = externalKey(event.nativeKeyEvent, mac) ?: return@onPreviewKeyEvent false
+                if (!key.valid()) return@onPreviewKeyEvent false
+                onChange(draft.applyExternalKey(key, mac))
+                true
+            }
+            .verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ShortcutPreview(draft, mac, onChange)
-        val faces = modifierKeys(mac).toMap()
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val cell = ((maxWidth - 24.dp) / 4).coerceAtLeast(48.dp)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (mod in shortcutModifiers) {
-                    val face = faces.getValue(mod)
-                    val selected = mod in draft.modifiers
-                    Column(
-                        Modifier.width(cell).heightIn(min = 56.dp).clip(RoundedCornerShape(13.dp))
-                            .background(if (selected) accent else SheetFill)
-                            .toggleable(value = selected, role = Role.Switch) { onChange(draft.toggle(mod)) }
-                            .padding(vertical = 5.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically),
-                    ) {
-                        if (face.icon != null) {
-                            YuyuIconView(face.icon, size = 21.dp, tint = HudInk)
-                            Text(face.name, style = YuyuType.facts.copy(fontSize = 11.5.sp), textAlign = TextAlign.Center,
-                                color = if (selected) HudInk else HudInkMuted)
-                        } else {
-                            Text(face.word, style = YuyuType.button.copy(fontSize = 18.sp),
-                                textAlign = TextAlign.Center, color = HudInk)
-                        }
-                    }
-                }
+        ShortcutPreviewBox(draft, mac)
+
+        if (error != null) {
+            Text(
+                text = error,
+                color = DarkYuyuColors.danger,
+                style = YuyuType.facts.copy(fontSize = 13.sp),
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+
+        // Hold modifiers
+        PickerSectionLabel(YuyuStrings.t("Hold (shortcut)"))
+        ModifierPickerRow(draft, mac, accent, onAccent, onChange)
+
+        // Then press: 3 tabs (Letters and numbers / Function keys / Other)
+        PickerSectionLabel(YuyuStrings.t("Then press"))
+        KeyTabSelector(draft.tab) { onChange(draft.copy(tab = it)) }
+        when (draft.tab) {
+            ShortcutKeyTab.LETTERS_NUMBERS -> LettersAndNumbersGrid(draft.code, accent, onAccent) { code ->
+                onChange(draft.selectCode(code, mac))
+            }
+            ShortcutKeyTab.FUNCTION_KEYS -> FunctionKeysGrid(draft.code, accent, onAccent) { code ->
+                onChange(draft.selectCode(code, mac))
+            }
+            ShortcutKeyTab.OTHER -> OtherKeysGrid(draft.code, accent, onAccent) { code ->
+                onChange(draft.selectCode(code, mac))
             }
         }
+
+        // Name field
         Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            for (code in specialCodes) {
-                val selected = draft.code == code
-                Box(
-                    Modifier.sizeIn(minWidth = 46.dp, minHeight = 44.dp).clip(RoundedCornerShape(11.dp))
-                        .background(if (selected) accent else SheetFill)
-                        .toggleable(selected, role = Role.Button) {
-                            onChange(draft.copy(key = if (it) RemoteShortcutKey(code) else null))
-                        }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(specialLabel(code, mac), style = YuyuType.body.copy(fontSize = 15.sp), color = HudInk)
-                }
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 50.dp).background(SheetFill, RoundedCornerShape(14.dp))
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(SheetFill)
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            val name = YuyuStrings.t("Name (optional)")
-            Text(YuyuStrings.t("Name (shortcut)"), color = HudInkMuted, style = YuyuType.body)
+            val fieldLabel = YuyuStrings.t("Name (shortcut)")
+            Text(fieldLabel, color = Color.White.copy(alpha = 0.6f), style = YuyuType.body.copy(fontSize = 15.sp))
             BasicTextField(
                 value = draft.name,
-                onValueChange = { if (RemoteShortcut.validName(it)) onChange(draft.copy(name = it)) },
+                onValueChange = { onChange(draft.editName(it)) },
                 singleLine = true,
                 cursorBrush = SolidColor(accent),
                 textStyle = YuyuType.body.copy(color = HudInk, fontSize = 16.sp),
-                modifier = Modifier.weight(1f).heightIn(min = 44.dp).semantics { contentDescription = name },
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 44.dp)
+                    .onFocusChanged { nameFocused = it.isFocused }
+                    .semantics { contentDescription = fieldLabel },
                 decorationBox = { input ->
                     Box(contentAlignment = Alignment.CenterStart) {
-                        if (draft.name.isEmpty()) Text(name, color = HudInkMuted, style = YuyuType.facts)
                         input()
                     }
                 },
             )
         }
-        ShortcutAction(YuyuStrings.t("Try on the computer"), enabled = draft.code != null) {
-            draft.item()?.let(onSend)
+
+        // Keep at hand toggle
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(SheetFill)
+                .toggleable(value = draft.hand, role = Role.Switch) { onChange(draft.copy(hand = it)) }
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = YuyuStrings.t("Keep at hand"),
+                style = YuyuType.body.copy(fontSize = 15.sp),
+                color = HudInk,
+                modifier = Modifier.weight(1f),
+            )
+            Switch(
+                checked = draft.hand,
+                onCheckedChange = null,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = DarkYuyuColors.switchOn,
+                    uncheckedThumbColor = HudInkMuted,
+                    uncheckedTrackColor = Color(0x33FFFFFF),
+                    uncheckedBorderColor = Color.Transparent,
+                ),
+            )
+        }
+
+        if (onDelete != null) {
+            ShortcutAction(
+                text = YuyuStrings.t("Delete (shortcut)"),
+                danger = true,
+                onClick = onDelete,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PickerSectionLabel(text: String) {
+    Text(
+        text = text,
+        style = YuyuType.facts.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+        color = Color.White.copy(alpha = 0.6f),
+        modifier = Modifier.padding(horizontal = 4.dp),
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ShortcutPreviewBox(draft: ShortcutDraft, mac: Boolean) {
+    val capShape = RoundedCornerShape(12.dp)
+    val key = draft.currentKey(mac)
+    val hasAny = draft.modifiers.isNotEmpty() || key != null
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 104.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(PreviewBg)
+            .padding(horizontal = 12.dp, vertical = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!hasAny) {
+            Text(
+                text = YuyuStrings.t("Press the keys to add"),
+                style = YuyuType.facts.copy(fontSize = 15.sp),
+                color = HudInkMuted,
+                textAlign = TextAlign.Center,
+            )
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            ) {
+                val mods = key?.modifiers ?: draft.modifiers
+                for (mod in mods) {
+                    Box(
+                        Modifier
+                            .sizeIn(minWidth = 56.dp, minHeight = 56.dp)
+                            .clip(capShape)
+                            .background(PreviewCapBg)
+                            .border(0.75.dp, PreviewCapBorder, capShape)
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (mac) {
+                            YuyuIconView(icon = mod.keyIcon(), size = 28.dp, tint = HudInk)
+                        } else {
+                            Text(
+                                text = mod.shortcutSymbol(false),
+                                style = YuyuType.button.copy(fontSize = 20.sp, fontWeight = FontWeight.Medium),
+                                color = HudInk,
+                            )
+                        }
+                    }
+                }
+                if (key != null) {
+                    Box(
+                        Modifier
+                            .sizeIn(minWidth = 56.dp, minHeight = 56.dp)
+                            .clip(capShape)
+                            .background(PreviewCapBg)
+                            .border(0.75.dp, PreviewCapBorder, capShape)
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = shortcutMainKeyText(key.code, mac),
+                            style = YuyuType.button.copy(fontSize = 24.sp, fontWeight = FontWeight.Medium),
+                            color = HudInk,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModifierPickerRow(
+    draft: ShortcutDraft,
+    mac: Boolean,
+    accent: Color,
+    onAccent: Color,
+    onChange: (ShortcutDraft) -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for ((mod, face) in modifierKeys(mac)) {
+            val selected = mod in draft.modifiers
+            val ink = if (selected) onAccent else Color.White.copy(alpha = 0.78f)
+            Column(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 56.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (selected) accent else PickerKeyBg)
+                    .toggleable(value = selected, role = Role.Switch) { onChange(draft.toggleModifier(mod, mac)) }
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+            ) {
+                if (mac && face.icon != null) {
+                    YuyuIconView(icon = face.icon, size = 20.dp, tint = ink)
+                    Text(
+                        text = face.name,
+                        style = YuyuType.facts.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Text(
+                        text = mod.shortcutSymbol(false),
+                        style = YuyuType.button.copy(
+                            fontSize = 15.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = ink,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyTabSelector(selected: ShortcutKeyTab, onSelect: (ShortcutKeyTab) -> Unit) {
+    val options = listOf(
+        ShortcutKeyTab.LETTERS_NUMBERS to YuyuStrings.t("Letters and numbers"),
+        ShortcutKeyTab.FUNCTION_KEYS to YuyuStrings.t("Function keys"),
+        ShortcutKeyTab.OTHER to YuyuStrings.t("Other"),
+    )
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(SheetFill)
+            .padding(3.dp)
+            .selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for ((tab, label) in options) {
+            val on = tab == selected
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (on) Color.White.copy(alpha = 0.2f) else Color.Transparent)
+                    .selectable(selected = on, role = Role.Tab) { onSelect(tab) }
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = YuyuType.buttonSmall.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = if (on) HudInk else Color.White.copy(alpha = 0.7f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LettersAndNumbersGrid(
+    selectedCode: String?,
+    accent: Color,
+    onAccent: Color,
+    onPick: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (row in LetterRows) {
+            val padRatio = (10 - row.length) / 2f
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = (padRatio * 14f).dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                for (ch in row) {
+                    val code = if (ch.isDigit()) "Digit$ch" else "Key$ch"
+                    val on = selectedCode == code
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (on) accent else PickerKeyBg)
+                            .clickable(role = Role.Button) { onPick(code) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = ch.toString(),
+                            style = YuyuType.button.copy(
+                                fontSize = 18.sp,
+                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (on) onAccent else HudInk,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FunctionKeysGrid(
+    selectedCode: String?,
+    accent: Color,
+    onAccent: Color,
+    onPick: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (row in FunctionRows) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (code in row) {
+                    val on = selectedCode == code
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (on) accent else PickerKeyBg)
+                            .clickable(role = Role.Button) { onPick(code) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = code,
+                            style = YuyuType.buttonSmall.copy(
+                                fontSize = 14.sp,
+                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (on) onAccent else HudInk,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ShortcutPreview(draft: ShortcutDraft, mac: Boolean, onChange: (ShortcutDraft) -> Unit) {
-    val focus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(focus) {
-        focus.requestFocus()
-        keyboard?.show()
-    }
-    val cap = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(RoundedCornerShape(11.dp))
-    val fill = Color.White.copy(alpha = 0.1f)
-    val style = YuyuType.button.copy(fontSize = 20.sp, lineHeight = 24.sp, color = HudInk, textAlign = TextAlign.Center)
+private fun OtherKeysGrid(
+    selectedCode: String?,
+    accent: Color,
+    onAccent: Color,
+    onPick: (String) -> Unit,
+) {
     FlowRow(
-        Modifier.fillMaxWidth().heightIn(min = 92.dp).background(SheetFill, RoundedCornerShape(16.dp))
-            .padding(horizontal = 8.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        for (modifier in draft.modifiers) {
-            Box(cap.background(fill).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                Text(modifier.shortcutSymbol(mac), style = style)
+        for (option in OtherKeyOptions) {
+            val on = selectedCode == option.code
+            Box(
+                Modifier
+                    .sizeIn(minWidth = 46.dp, minHeight = 44.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (on) accent else PickerKeyBg)
+                    .clickable(role = Role.Button) { onPick(option.code) }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = option.label(),
+                    style = YuyuType.body.copy(
+                        fontSize = 15.sp,
+                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = if (on) onAccent else HudInk,
+                    maxLines = 1,
+                )
             }
         }
-        val prompt = YuyuStrings.t("Press a key")
-        val face = draft.code?.let { RemoteShortcutKey(it).symbol(mac, YuyuStrings.t("Space")) }.orEmpty()
-        // Show Shift separately, but keep '?' in the editor so typing '/' counts as a replacement.
-        val text = draft.key?.shiftedSymbol()?.toString() ?: face
-        // Keep the selection on the current key so the next keystroke replaces it.
-        BasicTextField(
-            value = TextFieldValue(text, selection = TextRange(0, text.length)),
-            onValueChange = { if (it.text != text) onChange(draft.type(it.text)) },
-            visualTransformation = if (text == face) VisualTransformation.None else VisualTransformation { value ->
-                TransformedText(if (value.text == text) AnnotatedString(face) else value, OffsetMapping.Identity)
-            },
-            modifier = cap.width(IntrinsicSize.Min).focusRequester(focus)
-                .then(if (face.isEmpty()) Modifier.dashedShortcutBorder() else Modifier.background(fill))
-                .semantics { contentDescription = prompt },
-            textStyle = style,
-            cursorBrush = SolidColor(DarkYuyuColors.control),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
-            singleLine = true,
-            decorationBox = { input ->
-                Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                    if (face.isEmpty()) Text(prompt, style = YuyuType.facts, color = HudInkMuted)
-                    input()
-                }
-            },
-        )
     }
 }

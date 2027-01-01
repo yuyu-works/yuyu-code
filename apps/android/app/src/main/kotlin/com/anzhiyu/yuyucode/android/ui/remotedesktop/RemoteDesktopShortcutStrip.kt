@@ -1,8 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -25,14 +25,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -45,80 +39,96 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
-import com.anzhiyu.yuyucode.android.theme.YuyuIcon
-import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
-import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutItem
 
-@OptIn(ExperimentalFoundationApi::class)
+private val StripCapFill = Color.White.copy(alpha = 0.12f)
+private val StripCapBorder = Color.White.copy(alpha = 0.14f)
+private val StripCapShape = RoundedCornerShape(10.dp)
+
 @Composable
 internal fun RemoteDesktopShortcutStrip(
     bounds: Rect,
     sideways: Boolean,
-    items: List<RemoteShortcut>,
+    items: List<RemoteShortcutItem>,
     mac: Boolean,
-    onSend: (RemoteShortcut) -> Unit,
-    onEdit: () -> Unit,
+    onSend: (RemoteShortcutItem) -> Unit,
 ) {
-    val names = items.map { it.label(mac) }
+    if (items.isEmpty()) return
+    val labels = items.map { it.label(mac) }
     val style = YuyuType.button.copy(
-        fontSize = if (sideways) 14.sp else 14.5.sp,
-        lineHeight = 18.sp,
+        fontSize = if (sideways) 12.5.sp else 14.sp,
+        lineHeight = if (sideways) 15.sp else 18.sp,
         fontWeight = FontWeight.Medium,
         textAlign = TextAlign.Center,
     )
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val widths = remember(names, style, density, measurer, bounds.width, sideways) {
-        if (sideways) List(names.size + 1) { RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH } else {
-            val natural = names.map { name ->
-                val measured = measurer.measure(name, style = style, softWrap = false)
-                maxOf(52f, with(density) { measured.size.width.toDp().value } + 24f)
+    val widths = remember(items, labels, style, density, measurer, bounds.width, sideways, mac) {
+        if (sideways) {
+            List(items.size) { RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH }
+        } else {
+            val natural = items.indices.map { idx ->
+                val item = items[idx]
+                val contentWidth = if (!item.hasDisplayName && mac) {
+                    val mainText = shortcutMainKeyText(item.key.code, mac = true)
+                    val mainW = with(density) { measurer.measure(mainText, style = style, softWrap = false).size.width.toDp().value }
+                    val modsW = item.key.modifiers.size * 20f
+                    modsW + mainW
+                } else {
+                    with(density) { measurer.measure(labels[idx], style = style, softWrap = false).size.width.toDp().value }
+                }
+                maxOf(60f, contentWidth + 26f)
             }
-            shortcutWidths(bounds.width, natural + 48f)
+            shortcutWidths(bounds.width, natural)
         }
     }
     val buttons: @Composable () -> Unit = {
-        for (index in widths.indices) {
-            val item = items.getOrNull(index)
-            key(item?.id) {
+        for (index in items.indices) {
+            val item = items[index]
+            key(item.id) {
                 val source = remember { MutableInteractionSource() }
                 val pressed by source.collectIsPressedAsState()
-                val name = names.getOrNull(index)
-                val edit = YuyuStrings.t("Shortcuts")
-                val description = if (name == null) edit else YuyuStrings.tf("Shortcut, %@", name)
-                val fill = when {
-                    pressed -> DarkYuyuColors.control
-                    item == null -> Color.Transparent
-                    else -> Color.White.copy(alpha = 0.13f)
-                }
+                val label = labels[index]
+                val description = YuyuStrings.tf("Shortcut, %@", label)
+                val fill = if (pressed) DarkYuyuColors.control else StripCapFill
+                val ink = if (pressed) DarkYuyuColors.onFill else HudInk
                 Box(
-                    Modifier.width(widths[index].dp)
-                        .then(if (sideways) Modifier.heightIn(min = 48.dp) else Modifier.height(44.dp))
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(fill)
-                        .then(if (item == null) Modifier.dashedShortcutBorder() else Modifier)
-                        .combinedClickable(
-                            interactionSource = source,
-                            indication = null,
-                            role = Role.Button,
-                            onLongClickLabel = edit,
-                            onLongClick = onEdit,
-                            onClick = { if (item == null) onEdit() else onSend(item) },
+                    Modifier
+                        .width(widths[index].dp)
+                        .then(
+                            if (sideways) Modifier.heightIn(min = RemoteDesktopMetrics.SHORTCUT_HEIGHT.dp)
+                            else Modifier.height(RemoteDesktopMetrics.SHORTCUT_HEIGHT.dp),
                         )
-                        .semantics { contentDescription = description },
+                        .clip(StripCapShape)
+                        .background(fill)
+                        .then(if (pressed) Modifier else Modifier.border(0.75.dp, StripCapBorder, StripCapShape))
+                        .clickable(interactionSource = source, indication = null, role = Role.Button) { onSend(item) }
+                        .semantics { contentDescription = description }
+                        .padding(
+                            horizontal = if (sideways) 3.dp else 13.dp,
+                            vertical = if (sideways) 6.dp else 0.dp,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (name == null) {
-                        YuyuIconView(YuyuIcon.Plus, size = 22.dp, tint = HudInkMuted)
-                    } else {
-                        val twoLines = sideways && name.length == 4 && name.all { it in '\u4e00'..'\u9fff' }
-                        Text(
-                            if (twoLines) name.chunked(2).joinToString("\n") else name,
+                    if (!item.hasDisplayName) {
+                        ShortcutKeyFace(
+                            key = item.key,
+                            mac = mac,
+                            style = style,
+                            color = ink,
+                            iconSize = if (sideways) 15.dp else 17.dp,
                             modifier = Modifier.clearAndSetSemantics {},
-                            color = HudInk,
+                        )
+                    } else {
+                        val twoLines = sideways && label.length == 4 && label.all { it in '\u4e00'..'\u9fff' }
+                        Text(
+                            text = if (twoLines) label.chunked(2).joinToString("\n") else label,
+                            modifier = Modifier.clearAndSetSemantics {},
+                            color = ink,
                             style = style,
                             softWrap = sideways,
+                            maxLines = if (sideways) 3 else 1,
                         )
                     }
                 }
@@ -133,20 +143,12 @@ internal fun RemoteDesktopShortcutStrip(
         ) { buttons() }
     } else {
         Row(
-            Modifier.placeAt(bounds).horizontalScroll(rememberScrollState())
+            Modifier
+                .placeAt(bounds)
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = RemoteDesktopMetrics.KEY_ROW_PADDING.dp),
             horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalAlignment = Alignment.CenterVertically,
         ) { buttons() }
     }
-}
-
-internal fun Modifier.dashedShortcutBorder(): Modifier = drawBehind {
-    val stroke = 1.5.dp.toPx()
-    drawRoundRect(
-        color = Color.White.copy(alpha = 0.28f),
-        topLeft = Offset(stroke / 2, stroke / 2),
-        size = Size(size.width - stroke, size.height - stroke),
-        cornerRadius = CornerRadius(11.dp.toPx()),
-        style = Stroke(stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))),
-    )
 }

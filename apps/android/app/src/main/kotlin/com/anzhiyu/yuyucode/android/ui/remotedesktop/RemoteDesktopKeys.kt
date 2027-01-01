@@ -18,15 +18,13 @@ internal enum class RemoteDesktopShortcut { ALL_WINDOWS, DESKTOP, COPY, PASTE, U
 
 /** Permanent toolbar actions and the shared preset key bindings. */
 internal fun shortcutKey(shortcut: RemoteDesktopShortcut, mac: Boolean): RemoteKey = when (shortcut) {
-    RemoteDesktopShortcut.COPY -> RemoteShortcut.presets.first { it.id == "copy" }.resolve(mac)
-    RemoteDesktopShortcut.PASTE -> RemoteShortcut.presets.first { it.id == "paste" }.resolve(mac)
-    RemoteDesktopShortcut.UNDO -> RemoteShortcut.presets.first { it.id == "undo" }.resolve(mac)
-    RemoteDesktopShortcut.SWITCH_APP -> RemoteShortcut.presets.first { it.id == "switchApp" }.resolve(mac)
+    RemoteDesktopShortcut.COPY -> checkNotNull(RemoteShortcut.presetKey("copy", mac))
+    RemoteDesktopShortcut.PASTE -> checkNotNull(RemoteShortcut.presetKey("paste", mac))
+    RemoteDesktopShortcut.UNDO -> checkNotNull(RemoteShortcut.presetKey("undo", mac))
+    RemoteDesktopShortcut.SWITCH_APP -> checkNotNull(RemoteShortcut.presetKey("switchApp", mac))
     RemoteDesktopShortcut.ALL_WINDOWS ->
-        if (mac) RemoteKey("ArrowUp", listOf(RemoteDesktopModifier.CTRL))
-        else RemoteKey("Tab", listOf(RemoteDesktopModifier.META))
-    RemoteDesktopShortcut.DESKTOP ->
-        if (mac) RemoteKey("F11") else RemoteKey("KeyD", listOf(RemoteDesktopModifier.META))
+        checkNotNull(RemoteShortcut.presetKey(if (mac) "allWindows" else "taskView", mac))
+    RemoteDesktopShortcut.DESKTOP -> checkNotNull(RemoteShortcut.presetKey("showDesktop", mac))
 }
 
 private const val PLAIN_SYMBOLS = "`-=[]\\;',./"
@@ -35,9 +33,6 @@ private val SymbolCodes = listOf(
     "Backquote", "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash",
     "Semicolon", "Quote", "Comma", "Period", "Slash",
 )
-
-internal fun RemoteKey.shiftedSymbol(): Char? =
-    if (RemoteDesktopModifier.SHIFT in modifiers) SHIFTED_SYMBOLS.getOrNull(SymbolCodes.indexOf(code)) else null
 
 internal fun keyOf(typed: Char): RemoteKey? = when (typed) {
     // A capital may be the keyboard's own idea at the start of a sentence, so it adds no Shift.

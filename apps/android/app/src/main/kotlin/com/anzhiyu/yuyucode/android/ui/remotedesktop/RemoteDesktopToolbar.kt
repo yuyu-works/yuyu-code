@@ -77,7 +77,6 @@ internal fun RemoteDesktopToolbar(
             label = item.label(),
             // Side by side, a second line under one icon would move it out of line with the others.
             oneLine = !layout.sideways,
-            fixedHeight = layout.fixedToolbar,
             bounds = bounds,
             inset = layout.toolbarInset,
             usable = usable,
@@ -94,12 +93,18 @@ internal fun RemoteDesktopToolbarBacking(layout: RemoteDesktopLayout) {
     Box(Modifier.placeAt(layout.strip).background(Color.Black.copy(alpha = 0.7f)))
 }
 
+/** For a picture that reaches under the hand shortcut strip, matching the toolbar's own backing. */
+@Composable
+internal fun RemoteDesktopShortcutStripBacking(layout: RemoteDesktopLayout) {
+    val backing = layout.shortcutsBacking ?: return
+    Box(Modifier.placeAt(backing).background(Color.Black.copy(alpha = 0.7f)))
+}
+
 @Composable
 private fun ToolbarButton(
     icon: YuyuIcon,
     label: String,
     oneLine: Boolean,
-    fixedHeight: Boolean,
     bounds: Rect,
     inset: Float,
     usable: Boolean,
@@ -139,17 +144,12 @@ private fun ToolbarButton(
                 )
             }
         }
-        // Leave 30 dp for the icon and gap, plus room for rounding both lines.
-        val wrappedScale = if (fixedHeight) {
-            ((bounds.height - 32f) / (30f * LocalDensity.current.fontScale)).coerceIn(0.5f, 1f)
-        } else 1f
         FittedLabel(
             label = label,
             width = bounds.width - inset - LABEL_MARGIN,
             style = YuyuType.pill.copy(fontSize = 12.sp, lineHeight = 15.sp),
             color = ink,
             oneLine = oneLine,
-            wrappedScale = wrappedScale,
         )
     }
 }
@@ -166,11 +166,10 @@ internal fun FittedLabel(
     style: TextStyle,
     color: Color,
     oneLine: Boolean = true,
-    wrappedScale: Float = 1f,
 ) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val (text, scale) = remember(label, width, style, oneLine, wrappedScale, density, measurer) {
+    val (text, scale) = remember(label, width, style, oneLine, density, measurer) {
         val room = with(density) { width.dp.toPx() }
         fun fit(line: String): Float =
             (room / measurer.measure(line, style, softWrap = false, maxLines = 1).size.width).coerceAtMost(1f)
@@ -178,8 +177,7 @@ internal fun FittedLabel(
         if (whole == 1f || (oneLine && whole * density.fontScale >= 1f)) return@remember label to whole
         // Chinese breaks between any two characters, which can leave one alone on the second line.
         val lines = if (YuyuStrings.isChinese()) label.chunked(4) else label.split(' ', limit = 2)
-        val limit = if (lines.size > 1) wrappedScale else 1f
-        lines.joinToString("\n") to minOf(limit, lines.minOf(::fit))
+        lines.joinToString("\n") to lines.minOf(::fit)
     }
     Text(
         text = text,

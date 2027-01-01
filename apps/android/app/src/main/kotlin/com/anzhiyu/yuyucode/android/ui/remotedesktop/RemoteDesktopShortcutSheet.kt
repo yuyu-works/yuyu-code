@@ -7,17 +7,16 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -43,11 +42,12 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -58,172 +58,285 @@ import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
 import com.anzhiyu.yuyucode.android.ui.home.rememberVerticalDragReorderState
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutItem
 
 internal val SheetFill = Color.White.copy(alpha = 0.07f)
+private val SheetDivider = Color.White.copy(alpha = 0.1f)
+private val SheetCardBackground = Color(0xFF1C1C1C)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RemoteDesktopShortcutSheet(
     mac: Boolean,
     shortcuts: DesktopShortcutList,
-    onSend: (RemoteShortcut) -> Unit,
     onClose: () -> Unit,
 ) {
-    val items = shortcuts.items
+    val groups = shortcuts.groups
+    val hand = groups.hand
+    val others = groups.others
     val ready = shortcuts.canEdit
+    val atLimit = groups.atLimit
     var draft by remember(shortcuts) { mutableStateOf<ShortcutDraft?>(null) }
+    var draftError by remember(shortcuts) { mutableStateOf<String?>(null) }
     val making = draft != null
-    val canAdd = items.size < RemoteShortcut.LIMIT
     val listState = rememberLazyListState()
     val reorder = rememberVerticalDragReorderState(listState)
-    val ids by rememberUpdatedState(items.map { it.id })
-    LaunchedEffect(ids, ready) {
+    val handIds by rememberUpdatedState(hand.map { it.id })
+    LaunchedEffect(handIds, ready) {
         val dragging = reorder.draggingItemKey
-        if (dragging != null && (!ready || dragging !in ids)) reorder.endDrag(cancelled = true)
+        if (dragging != null && (!ready || dragging !in handIds)) reorder.endDrag(cancelled = true)
     }
+
     ModalBottomSheet(
         onDismissRequest = onClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         modifier = Modifier.fillMaxHeight(if (making) 1f else 0.92f),
         shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-        containerColor = DarkYuyuColors.card,
+        containerColor = SheetCardBackground,
         contentColor = HudInk,
     ) {
         val current = draft
-        BackHandler(enabled = making) { draft = null }
-        val enabled = !making || (ready && canAdd && current?.code != null)
-        Box(Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 18.dp)) {
-            if (shortcuts.saving) {
-                DotMatrix(Modifier.align(Alignment.CenterStart), size = 18.dp, color = DarkYuyuColors.control, animated = true)
-            } else if (making) {
+        BackHandler(enabled = making) {
+            draft = null
+            draftError = null
+        }
+        val canSave = current != null && ready && current.canSave(mac) && (current.isEditing || !atLimit)
+        val canAdd = ready && !atLimit
+
+        // Top navigation bar: Done / Shortcuts / Add (or Cancel / Add a shortcut / Save)
+        Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp)) {
+            if (making) {
                 Box(
-                    Modifier.align(Alignment.CenterStart).size(44.dp)
-                        .clickable(role = Role.Button) { draft = null },
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .sizeIn(minWidth = 48.dp, minHeight = 44.dp)
+                        .clickable(role = Role.Button) {
+                            draft = null
+                            draftError = null
+                        },
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    YuyuIconView(YuyuIcon.ArrowLeft, size = 24.dp, tint = DarkYuyuColors.control,
-                        contentDescription = YuyuStrings.t("Back"))
+                    Text(
+                        text = YuyuStrings.t("Cancel"),
+                        style = YuyuType.button.copy(fontSize = 16.sp, fontWeight = FontWeight.Normal),
+                        color = DarkYuyuColors.control,
+                    )
+                }
+            } else {
+                Row(
+                    Modifier.align(Alignment.CenterStart),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 44.dp)
+                            .clickable(role = Role.Button, onClick = onClose),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            text = YuyuStrings.t("Done"),
+                            style = YuyuType.button.copy(fontSize = 16.sp, fontWeight = FontWeight.Normal),
+                            color = DarkYuyuColors.control,
+                        )
+                    }
+                    if (shortcuts.saving) {
+                        DotMatrix(size = 18.dp, color = DarkYuyuColors.control, animated = true)
+                    }
                 }
             }
+
             Text(
-                YuyuStrings.t(if (making) "Create a shortcut" else "Shortcuts"),
+                text = when {
+                    current == null -> YuyuStrings.t("Shortcuts")
+                    current.isEditing -> YuyuStrings.t("Shortcuts")
+                    else -> YuyuStrings.t("Add a shortcut")
+                },
                 style = YuyuType.button.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
                 textAlign = TextAlign.Center,
-                modifier = Modifier.align(Alignment.Center).padding(horizontal = 54.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 76.dp),
             )
+
+            val rightEnabled = if (making) canSave else canAdd
             Box(
-                Modifier.align(Alignment.CenterEnd).sizeIn(minWidth = 44.dp, minHeight = 44.dp)
-                    .clickable(enabled = enabled, role = Role.Button) {
-                        if (current == null) onClose() else current.item()?.let {
-                            shortcuts.add(it)
-                            draft = null
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .sizeIn(minWidth = 48.dp, minHeight = 44.dp)
+                    .clickable(enabled = rightEnabled, role = Role.Button) {
+                        if (current == null) {
+                            draftError = null
+                            draft = ShortcutDraft()
+                        } else {
+                            val key = current.currentKey(mac) ?: return@clickable
+                            val result = if (current.targetId == null) {
+                                shortcuts.addShortcut(key, current.name, current.hand, current.nameEdited)
+                            } else {
+                                shortcuts.editShortcut(
+                                    current.targetId, key, current.name, current.hand, current.nameEdited,
+                                )
+                            }
+                            when (result) {
+                                is RemoteShortcut.MutationResult.Ok -> {
+                                    draft = null
+                                    draftError = null
+                                }
+                                RemoteShortcut.MutationResult.Duplicate -> {
+                                    draftError = YuyuStrings.t("You already have this one")
+                                }
+                                RemoteShortcut.MutationResult.AtLimit -> {
+                                    draftError = YuyuStrings.t("50 at most")
+                                }
+                                RemoteShortcut.MutationResult.Invalid -> Unit
+                            }
                         }
                     },
                 contentAlignment = Alignment.CenterEnd,
             ) {
-                Text(YuyuStrings.t(if (making) "Add (shortcut)" else "Done"), style = YuyuType.button,
-                    color = if (enabled) DarkYuyuColors.control else HudInkMuted)
+                Text(
+                    text = YuyuStrings.t(if (making) "Save (shortcut)" else "Add (shortcut)"),
+                    style = YuyuType.button.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                    color = if (rightEnabled) DarkYuyuColors.control else HudInkMuted,
+                )
             }
         }
-        if (shortcuts.saveFailed) {
-            Text(YuyuStrings.t("Couldn't save shortcuts. Try again."), color = DarkYuyuColors.danger,
-                style = YuyuType.body, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
+
+        if (shortcuts.saveFailed && !making) {
+            Text(
+                text = YuyuStrings.t("Couldn’t save. Try again."),
+                color = DarkYuyuColors.danger,
+                style = YuyuType.body,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
         }
         if (shortcuts.loading) {
-            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
                 DotMatrix(size = 24.dp, color = DarkYuyuColors.control, animated = true)
             }
             return@ModalBottomSheet
         }
         if (shortcuts.readFailed) {
-            ShortcutAction(YuyuStrings.t("Couldn't load shortcuts. Try again."), Modifier.padding(16.dp),
-                onClick = shortcuts::retry)
+            ShortcutAction(
+                text = YuyuStrings.t("Couldn’t load. Try again."),
+                modifier = Modifier.padding(16.dp),
+                onClick = shortcuts::retry,
+            )
             return@ModalBottomSheet
         }
         if (current != null) {
-            ShortcutMaker(current, mac, onChange = { draft = it }, onSend = onSend)
+            ShortcutMaker(
+                draft = current,
+                mac = mac,
+                error = draftError,
+                onChange = { next ->
+                    if (next.code != current.code || next.modifiers != current.modifiers) draftError = null
+                    draft = next
+                },
+                onDelete = current.targetId?.let { id ->
+                    {
+                        shortcuts.deleteShortcut(id)
+                        draft = null
+                        draftError = null
+                    }
+                },
+            )
             return@ModalBottomSheet
         }
+
+        val orderedHand = reorder.orderedForGroup("shortcuts", hand) { it.id }
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxWidth().imePadding().sheetProtectedBody().alpha(if (ready) 1f else 0.45f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .sheetProtectedBody()
+                .alpha(if (ready) 1f else 0.45f),
             userScrollEnabled = ready,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 34.dp),
         ) {
-            val ordered = reorder.orderedForGroup("shortcuts", items) { it.id }
-            itemsIndexed(ordered, key = { _, item -> item.id }) { index, item ->
-                val top = if (index == 0) 14.dp else 0.dp
-                val bottom = if (index == items.lastIndex) 14.dp else 0.dp
-                val moving = item.id == reorder.draggingItemKey
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 50.dp)
-                        .zIndex(if (moving) 1f else 0f)
-                        .graphicsLayer { translationY = if (moving) reorder.dragOffsetY else 0f }
-                        .background(if (moving) DarkYuyuColors.control else SheetFill,
-                            RoundedCornerShape(top, top, bottom, bottom)),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val label = item.label(mac)
-                    Box(
-                        Modifier.size(48.dp).clickable(enabled = ready, role = Role.Button) { shortcuts.remove(item) },
-                        contentAlignment = Alignment.Center,
+            if (atLimit) {
+                item(key = "limit-note") {
+                    Text(
+                        text = YuyuStrings.t("50 at most"),
+                        style = YuyuType.facts.copy(fontSize = 13.sp),
+                        color = HudInkMuted,
+                        modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+                    )
+                }
+            }
+            if (orderedHand.isNotEmpty()) {
+                item(key = "header-hand") {
+                    SectionHeading(YuyuStrings.t("At hand"), topPadding = 4.dp)
+                }
+                itemsIndexed(orderedHand, key = { _, item -> item.id }) { index, item ->
+                    val top = if (index == 0) 14.dp else 0.dp
+                    val bottom = if (index == orderedHand.lastIndex) 14.dp else 0.dp
+                    val moving = item.id == reorder.draggingItemKey
+                    val shape = RoundedCornerShape(top, top, bottom, bottom)
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .zIndex(if (moving) 1f else 0f)
+                            .graphicsLayer { translationY = if (moving) reorder.dragOffsetY else 0f }
+                            .clip(shape)
+                            .background(if (moving) DarkYuyuColors.control.copy(alpha = 0.28f) else SheetFill),
                     ) {
-                        YuyuIconView(
-                            YuyuIcon.MinusCircle,
-                            size = 22.dp,
-                            tint = DarkYuyuColors.danger,
-                            contentDescription = YuyuStrings.tf("Remove %@", label),
+                        if (index > 0) {
+                            Box(Modifier.fillMaxWidth().padding(start = 50.dp).height(0.75.dp).background(SheetDivider))
+                        }
+                        ShortcutListRow(
+                            item = item,
+                            mac = mac,
+                            inHand = true,
+                            ready = ready,
+                            showDrag = orderedHand.size > 1,
+                            index = index,
+                            total = orderedHand.size,
+                            ids = handIds,
+                            reorder = reorder,
+                            onAction = { shortcuts.removeFromHand(item.id) },
+                            onOpen = {
+                                draftError = null
+                                draft = ShortcutDraft.forEdit(item, mac)
+                            },
+                            onReorder = shortcuts::reorderHand,
                         )
-                    }
-                    ShortcutLabel(item, mac, Modifier.weight(1f))
-                    if (items.size > 1) {
-                        fun move(to: Int): Boolean {
-                            val initial = ids
-                            if (initial.getOrNull(index) != item.id || to !in initial.indices) return false
-                            val final = initial.toMutableList()
-                            final.add(to, final.removeAt(index))
-                            shortcuts.reorder(index, to, initial, final)
-                            return true
-                        }
-                        val actions = buildList {
-                            if (index > 0) add(CustomAccessibilityAction(YuyuStrings.t("Move up")) { move(index - 1) })
-                            if (index < items.lastIndex) {
-                                add(CustomAccessibilityAction(YuyuStrings.t("Move down")) { move(index + 1) })
-                            }
-                        }
-                        Box(
-                            Modifier.size(48.dp)
-                                .semantics(mergeDescendants = true) { if (ready) customActions = actions }
-                                .pointerInput(reorder, item.id, ready) {
-                                    if (!ready) return@pointerInput
-                                    val threshold = 68.dp.toPx()
-                                    detectDragGestures(
-                                        onDragStart = {
-                                            reorder.startDrag("shortcuts", item.id, ids, shortcuts::reorder)
-                                        },
-                                        onDragEnd = { reorder.endDrag() },
-                                        onDragCancel = { reorder.endDrag(cancelled = true) },
-                                    ) { change, delta ->
-                                        change.consume()
-                                        reorder.onDragDelta(delta.y, threshold)
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            YuyuIconView(YuyuIcon.Drag, size = 22.dp, tint = HudInkMuted,
-                                contentDescription = YuyuStrings.t("Drag to reorder"))
-                        }
                     }
                 }
             }
-            val available = RemoteShortcut.presets.filterNot { preset -> items.any { it.id == preset.id } }
-            if (available.isNotEmpty() && canAdd) {
-                item { PresetChoices(available, mac, ready, shortcuts::add) }
-            }
-            if (canAdd) {
-                item {
-                    ShortcutAction(YuyuStrings.t("Create a shortcut"), Modifier.padding(top = 16.dp), enabled = ready) {
-                        if (shortcuts.canEdit) draft = ShortcutDraft()
+            if (others.isNotEmpty()) {
+                item(key = "header-others") {
+                    SectionHeading(
+                        text = YuyuStrings.t("Others"),
+                        topPadding = if (orderedHand.isNotEmpty()) 18.dp else 4.dp,
+                    )
+                }
+                itemsIndexed(others, key = { _, item -> "other-${item.id}" }) { index, item ->
+                    val top = if (index == 0) 14.dp else 0.dp
+                    val bottom = if (index == others.lastIndex) 14.dp else 0.dp
+                    val shape = RoundedCornerShape(top, top, bottom, bottom)
+                    Column(Modifier.fillMaxWidth().clip(shape).background(SheetFill)) {
+                        if (index > 0) {
+                            Box(Modifier.fillMaxWidth().padding(start = 50.dp).height(0.75.dp).background(SheetDivider))
+                        }
+                        ShortcutListRow(
+                            item = item,
+                            mac = mac,
+                            inHand = false,
+                            ready = ready,
+                            showDrag = false,
+                            index = index,
+                            total = others.size,
+                            ids = handIds,
+                            reorder = reorder,
+                            onAction = { shortcuts.moveToHand(item.id) },
+                            onOpen = {
+                                draftError = null
+                                draft = ShortcutDraft.forEdit(item, mac)
+                            },
+                            onReorder = shortcuts::reorderHand,
+                        )
                     }
                 }
             }
@@ -232,63 +345,141 @@ internal fun RemoteDesktopShortcutSheet(
 }
 
 @Composable
-internal fun ShortcutAction(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+private fun SectionHeading(text: String, topPadding: androidx.compose.ui.unit.Dp) {
+    Text(
+        text = text,
+        style = YuyuType.facts.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+        color = HudInkMuted,
+        modifier = Modifier.padding(start = 4.dp, top = topPadding, bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun ShortcutListRow(
+    item: RemoteShortcutItem,
+    mac: Boolean,
+    inHand: Boolean,
+    ready: Boolean,
+    showDrag: Boolean,
+    index: Int,
+    total: Int,
+    ids: List<String>,
+    reorder: com.anzhiyu.yuyucode.android.ui.home.VerticalDragReorderState,
+    onAction: () -> Unit,
+    onOpen: () -> Unit,
+    onReorder: (Int, Int, List<String>, List<String>) -> Unit,
+) {
+    val label = item.label(mac)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .clickable(enabled = ready, role = Role.Button, onClick = onOpen)
+            .padding(end = if (showDrag) 4.dp else 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(48.dp)
+                .clickable(enabled = ready, role = Role.Button, onClick = onAction),
+            contentAlignment = Alignment.Center,
+        ) {
+            YuyuIconView(
+                icon = if (inHand) YuyuIcon.MinusCircle else YuyuIcon.PlusCircle,
+                size = 22.dp,
+                tint = Color.White.copy(alpha = 0.55f),
+                contentDescription = if (inHand) {
+                    YuyuStrings.tf("Remove %@", label)
+                } else {
+                    YuyuStrings.tf("Add %@", label)
+                },
+            )
+        }
+        Text(
+            text = label,
+            style = YuyuType.body.copy(fontSize = 16.sp),
+            color = HudInk,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(vertical = 8.dp, horizontal = 2.dp),
+        )
+        ShortcutKeyFace(
+            key = item.key,
+            mac = mac,
+            style = YuyuType.body.copy(fontSize = 14.sp),
+            color = Color.White.copy(alpha = 0.55f),
+            iconSize = 15.dp,
+            modifier = Modifier.padding(start = 8.dp),
+        )
+        if (showDrag) {
+            fun move(to: Int): Boolean {
+                if (ids.getOrNull(index) != item.id || to !in ids.indices) return false
+                val final = ids.toMutableList()
+                final.add(to, final.removeAt(index))
+                onReorder(index, to, ids, final)
+                return true
+            }
+            val actions = buildList {
+                if (index > 0) add(CustomAccessibilityAction(YuyuStrings.t("Move up")) { move(index - 1) })
+                if (index < total - 1) {
+                    add(CustomAccessibilityAction(YuyuStrings.t("Move down")) { move(index + 1) })
+                }
+            }
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .semantics(mergeDescendants = true) { if (ready) customActions = actions }
+                    .pointerInput(reorder, item.id, ready) {
+                        if (!ready) return@pointerInput
+                        val threshold = 68.dp.toPx()
+                        detectDragGestures(
+                            onDragStart = {
+                                reorder.startDrag("shortcuts", item.id, ids, onReorder)
+                            },
+                            onDragEnd = { reorder.endDrag() },
+                            onDragCancel = { reorder.endDrag(cancelled = true) },
+                        ) { change, delta ->
+                            change.consume()
+                            reorder.onDragDelta(delta.y, threshold)
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                YuyuIconView(
+                    icon = YuyuIcon.Drag,
+                    size = 20.dp,
+                    tint = Color.White.copy(alpha = 0.35f),
+                    contentDescription = YuyuStrings.t("Drag to reorder"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ShortcutAction(
+    text: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val fill = if (danger) DarkYuyuColors.dangerStrong.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.1f)
+    val ink = when {
+        !enabled -> HudInkMuted
+        danger -> DarkYuyuColors.danger
+        else -> HudInk
+    }
     Box(
-        modifier.fillMaxWidth().heightIn(min = 50.dp).clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.1f))
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(fill)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = YuyuType.button.copy(fontSize = 16.sp), textAlign = TextAlign.Center,
-            color = if (enabled) HudInk else HudInkMuted)
-    }
-}
-
-@Composable
-private fun ShortcutLabel(item: RemoteShortcut, mac: Boolean, modifier: Modifier) {
-    val label = item.label(mac)
-    val symbol = item.symbol(mac)
-    Row(modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = YuyuType.body.copy(fontSize = 16.sp), color = HudInk, modifier = Modifier.weight(1f))
-        if (symbol != label) {
-            Text(
-                symbol,
-                style = YuyuType.body.copy(fontSize = 15.sp),
-                color = HudInkMuted,
-                modifier = Modifier.weight(1f, fill = false).padding(start = 6.dp),
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun PresetChoices(items: List<RemoteShortcut>, mac: Boolean, enabled: Boolean, onAdd: (RemoteShortcut) -> Unit) {
-    Column(Modifier.fillMaxWidth()) {
-        Text(
-            YuyuStrings.t("Tap to add"),
-            style = YuyuType.facts.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
-            color = HudInkMuted,
-            modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp),
-        )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (item in items) {
-                Row(
-                    Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).background(SheetFill)
-                        .clickable(enabled = enabled, role = Role.Button) { onAdd(item) }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    YuyuIconView(YuyuIcon.Plus, size = 18.dp, tint = DarkYuyuColors.control)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Text(item.label(mac), style = YuyuType.body.copy(fontSize = 15.sp), color = HudInk)
-                        Text(item.symbol(mac), style = YuyuType.body.copy(fontSize = 14.sp), color = HudInkMuted)
-                    }
-                }
-            }
-        }
+        Text(text, style = YuyuType.button.copy(fontSize = 16.sp), textAlign = TextAlign.Center, color = ink)
     }
 }

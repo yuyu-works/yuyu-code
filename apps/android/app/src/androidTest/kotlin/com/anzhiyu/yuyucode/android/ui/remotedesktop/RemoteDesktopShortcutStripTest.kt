@@ -17,6 +17,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuApplication
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuTheme
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutEntry
 import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -28,7 +29,7 @@ class RemoteDesktopShortcutStripTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
     @Test
-    fun largeTextButtonsAnnounceTheirNamesAndLongPressOnlyEdits() {
+    fun largeTextButtonsAnnounceTheirNamesAndSendOnTap() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("isolatedShortcuts") == "true")
         val intent = Intent(instrumentation.targetContext, MainActivity::class.java)
             .putExtra("kettu_demo", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -37,6 +38,7 @@ class RemoteDesktopShortcutStripTest {
             check((activity.application as YuyuApplication).appModel.isDemoMode)
             val density = activity.resources.displayMetrics.density
             val actions = CopyOnWriteArrayList<String>()
+            val hand = RemoteShortcut.groups(listOf(RemoteShortcutEntry.Preset("copy", hand = true)), mac = true).hand
             instrumentation.runOnMainSync {
                 activity.setContent {
                     YuyuTheme {
@@ -45,10 +47,9 @@ class RemoteDesktopShortcutStripTest {
                                 RemoteDesktopShortcutStrip(
                                     bounds = Rect(0f, 80f, 280f, 124f),
                                     sideways = false,
-                                    items = RemoteShortcut.defaults.take(1),
+                                    items = hand,
                                     mac = true,
                                     onSend = { actions.add(it.id) },
-                                    onEdit = { actions.add("edit") },
                                 )
                             }
                         }
@@ -73,9 +74,7 @@ class RemoteDesktopShortcutStripTest {
             }
             val copy = if (YuyuStrings.isChinese()) "快捷键，复制" else "Shortcut, Copy"
             perform(copy, AccessibilityNodeInfo.ACTION_CLICK)
-            perform(copy, AccessibilityNodeInfo.ACTION_LONG_CLICK)
-            perform(YuyuStrings.t("Shortcuts"), AccessibilityNodeInfo.ACTION_CLICK)
-            assertEquals(listOf("copy", "edit", "edit"), actions.toList())
+            assertEquals(listOf("copy"), actions.toList())
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
             instrumentation.waitForIdleSync()

@@ -17,6 +17,8 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -71,6 +74,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
@@ -90,6 +94,7 @@ import com.anzhiyu.yuyucode.kit.remote.ListedRegion
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutItem
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -115,7 +120,9 @@ internal data class RemoteDesktopPanelState(
     val pointerSpeed: Float,
     val mouseKeysShown: Boolean,
     val showsLatency: Boolean,
-    val shortcutsShown: Boolean,
+    val mac: Boolean = false,
+    val shortcuts: List<RemoteShortcutItem> = emptyList(),
+    val canManageShortcuts: Boolean = false,
     val sound: Boolean?,
     val muteRemote: Boolean? = null,
     val zoomed: Boolean,
@@ -138,7 +145,8 @@ internal class RemoteDesktopPanelActions(
     val onPointerSpeed: (Float) -> Unit,
     val onMouseKeysShown: (Boolean) -> Unit,
     val onShowsLatency: (Boolean) -> Unit,
-    val onShortcutsShown: (Boolean) -> Unit,
+    val onShortcut: (RemoteShortcutItem) -> Unit = {},
+    val onManageShortcuts: () -> Unit = {},
     val onQuality: (RemoteDesktopQuality) -> Unit,
     val onLocalCursor: (Boolean) -> Unit,
 )
@@ -454,6 +462,19 @@ private fun PanelContent(
             selected = state.touchMode,
             onSelect = actions.onTouchMode,
         )
+    }
+
+    PanelShortcutsSection(
+        panelWidth = width,
+        items = state.shortcuts,
+        mac = state.mac,
+        canControl = state.canControl,
+        canManage = state.canManageShortcuts,
+        onSend = actions.onShortcut,
+        onManage = actions.onManageShortcuts,
+    )
+
+    Column(inset.fillMaxWidth().clip(PanelShape).background(PanelFill)) {
         PointerSpeedRow(
             speed = state.pointerSpeed,
             enabled = state.touchMode == RemoteDesktopTouchMode.TRACKPAD,
@@ -465,10 +486,123 @@ private fun PanelContent(
             onChange = actions.onMouseKeysShown,
         )
         ToggleRow(YuyuStrings.t("Show latency"), state.showsLatency, actions.onShowsLatency)
-        ToggleRow(YuyuStrings.t("Show shortcuts"), state.shortcutsShown, actions.onShortcutsShown)
     }
 
     DesktopQualityRow(inner, session, actions.onQuality, inset)
+}
+
+@Composable
+private fun PanelShortcutsSection(
+    panelWidth: Float,
+    items: List<RemoteShortcutItem>,
+    mac: Boolean,
+    canControl: Boolean,
+    canManage: Boolean,
+    onSend: (RemoteShortcutItem) -> Unit,
+    onManage: () -> Unit,
+) {
+    val style = YuyuType.button.copy(fontSize = 13.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+    val labels = items.map { it.label(mac) }
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val widths = remember(items, labels, style, density, measurer, panelWidth, mac) {
+        val natural = items.indices.map { idx ->
+            val item = items[idx]
+            val contentWidth = if (!item.hasDisplayName && mac) {
+                val mainText = shortcutMainKeyText(item.key.code, mac = true)
+                val mainW = with(density) { measurer.measure(mainText, style = style, softWrap = false).size.width.toDp().value }
+                item.key.modifiers.size * 18f + mainW
+            } else {
+                with(density) { measurer.measure(labels[idx], style = style, softWrap = false).size.width.toDp().value }
+            }
+            maxOf(81f, contentWidth + 26f)
+        }
+        shortcutWidths(panelWidth, natural, gap = RemoteDesktopMetrics.PANEL_GAP, padding = RemoteDesktopMetrics.PANEL_PADDING)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = RemoteDesktopMetrics.PANEL_PADDING.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = YuyuStrings.t("Shortcuts"),
+                style = YuyuType.facts.copy(fontSize = 12.5.sp),
+                color = Color.White.copy(alpha = 0.6f),
+                modifier = Modifier.padding(start = 2.dp),
+            )
+            if (canManage) {
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                        .clickable(role = Role.Button, onClick = onManage)
+                        .padding(horizontal = 2.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Text(
+                        text = YuyuStrings.t("Manage"),
+                        style = YuyuType.buttonSmall.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                        color = DarkYuyuColors.control,
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = RemoteDesktopMetrics.PANEL_PADDING.dp)
+                .alpha(if (canControl) 1f else 0.4f),
+            horizontalArrangement = Arrangement.spacedBy(RemoteDesktopMetrics.PANEL_GAP.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (index in items.indices) {
+                val item = items[index]
+                val label = labels[index]
+                val source = remember(item.id) { MutableInteractionSource() }
+                val pressed by source.collectIsPressedAsState()
+                val description = YuyuStrings.tf("Shortcut, %@", label)
+                val fill = if (pressed && canControl) DarkYuyuColors.control else PanelFill
+                val ink = if (pressed && canControl) DarkYuyuColors.onFill else HudInk
+                Box(
+                    modifier = Modifier
+                        .width(widths[index].dp)
+                        .heightIn(min = RemoteDesktopMetrics.PANEL_BUTTON.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(fill)
+                        .clickable(
+                            interactionSource = source,
+                            indication = null,
+                            enabled = canControl,
+                            role = Role.Button,
+                        ) { onSend(item) }
+                        .semantics { contentDescription = description }
+                        .padding(horizontal = 13.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!item.hasDisplayName) {
+                        ShortcutKeyFace(
+                            key = item.key,
+                            mac = mac,
+                            style = style,
+                            color = ink,
+                            iconSize = 16.dp,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
+                    } else {
+                        Text(
+                            text = label,
+                            style = style,
+                            color = ink,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

@@ -7,7 +7,6 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -20,7 +19,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -28,7 +26,10 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest.Scene
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutEntry
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutKey
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import java.io.ByteArrayOutputStream
 import java.util.Base64
@@ -51,24 +52,17 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], qualifiers = "w360dp-h640dp-mdpi", application = Application::class, manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class RemoteDesktopScreenTouchTest {
-    @Test fun compactPhone() = clickPicture(320, 568, true, 28f)
-    @Test fun splitScreen() = clickPicture(360, 400, false, 22f)
-    @Test fun tabletWindow() = clickPicture(800, 820, true, 32f)
+    @Test fun compactPhone() = clickPicture(320, 568, true)
+    @Test fun splitScreen() = clickPicture(360, 400, false)
+    @Test fun tabletWindow() = clickPicture(800, 820, true)
 
     @Test
-    fun jpegShortcutsWorkWithoutASurface() = withDesktop(360, 640, true) {
-        val label = YuyuStrings.tf("Shortcut, %@", YuyuStrings.t("Copy"))
-        val button = scene.allNodes().single {
-            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true
-        }
-        tap(button.boundsInRoot.center)
-        val copy = RemoteShortcut.defaults.single { it.id == "copy" }
-        assertEquals(copy.resolve(false).events().map { it.toJson() }, inputs())
-    }
-
-    @Test
-    fun shortcutsOffKeepsTheReadingTappableAcrossRotation() =
-        withDesktop(640, 360, true, 1920, 1080, shortcuts = false) {
+    fun emptyHandRendersNoStripAndKeepsLatencyTappableAcrossRotation() =
+        withDesktop(640, 360, true, 1920, 1080) {
+            val copyDesc = YuyuStrings.tf("Shortcut, %@", YuyuStrings.t("Copy"))
+            assertTrue(scene.allNodes().none {
+                it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(copyDesc) == true
+            })
             val point = Offset(24f, 24f)
             for (size in listOf(640 to 360, 360 to 640, 640 to 360)) {
                 resize(size)
@@ -84,74 +78,91 @@ class RemoteDesktopScreenTouchTest {
         }
 
     @Test
-    fun shortcutsOnWithoutRoomStillGivesThePictureTheTap() =
-        withDesktop(640, 360, true, 1920, 1080) { assertPictureTap(Offset(24f, 24f)) }
+    fun jpegHandShortcutsWorkWithoutASurfaceForNamedAndUnnamedItems() {
+        val unnamed = RemoteShortcutEntry.Custom(
+            id = "u-00000001",
+            name = null,
+            key = RemoteShortcutKey("KeyK", listOf(RemoteDesktopModifier.CTRL, RemoteDesktopModifier.SHIFT)),
+            hand = true,
+        )
+        val entries = listOf(RemoteShortcutEntry.Preset("copy", hand = true), unnamed)
+        withDesktop(360, 640, true, handShortcuts = entries) {
+            val copyDesc = YuyuStrings.tf("Shortcut, %@", YuyuStrings.t("Copy"))
+            val copyButton = scene.allNodes().single {
+                it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(copyDesc) == true
+            }
+            tap(copyButton.boundsInRoot.center)
+            val copyKey = checkNotNull(RemoteShortcut.presetKey("copy", mac = false))
+            assertEquals(copyKey.events().map { it.toJson() }, inputs())
 
-    @Test
-    fun poorNetworkAndReconnectUseTheSwitchEvenWithNoStrip() {
-        val screen = remoteDesktopLayout(RemoteDesktopLayoutInput(640f, 360f, Rect(0f, 0f, 640f, 360f)))
-        val enabled = mutableStateOf(false)
-        val reconnecting = mutableStateOf(false)
-        fun reading() = if (reconnecting.value) YuyuStrings.t("Reconnecting…")
-            else YuyuStrings.tf("Poor network, %@ ms", "4000")
-        var opened = 0
-        var background = 0
-        lateinit var root: View
-        LargeTextAndNarrowLayoutTest().withScene(640, 360, 1f, content = {
-            root = LocalView.current
-            Box(Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxSize().clickable { background++ })
-                DesktopLatencyLabel(
-                    text = reading(),
-                    poor = !reconnecting.value, shortcutsShown = enabled.value, desktop = screen,
-                    mouseKeysShown = false, drawn = { screen.picture }, onOpen = { opened++ },
-                )
+            val symbolDesc = YuyuStrings.tf("Shortcut, %@", "Ctrl+Shift+K")
+            val customButton = scene.allNodes().single {
+                it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(symbolDesc) == true
             }
-        }) {
-            val desktop = Desktop(this, root, FixtureChannel())
-            for (retry in listOf(false, true)) {
-                reconnecting.value = retry
-                enabled.value = false
-                settle()
-                assertTrue(assertButtonOnScreen(reading()).boundsInRoot.contains(Offset(24f, 24f)))
-                desktop.tap(Offset(24f, 24f))
-                assertEquals(background + 1, opened)
-                enabled.value = true
-                settle()
-                desktop.tap(Offset(24f, 24f))
-                assertEquals(opened, background)
-            }
+            tap(customButton.boundsInRoot.center)
+            assertEquals(
+                (copyKey.events() + unnamed.key.events()).map { it.toJson() },
+                inputs(),
+            )
         }
     }
 
     @Test
-    fun portraitTabletKeepsAllFourButtons() = stableToolbar(800, 820, 750f, 774f)
+    fun controlsPanelShowsShortcutsSectionAndManageOpensManagerSheet() {
+        val entries = listOf(RemoteShortcutEntry.Preset("save", hand = true))
+        withDesktop(393, 852, true, handShortcuts = entries) {
+            tap(toolbar().last().center)
+            assertTrue(panelOpen())
+            // Panel shows fixed 4 + hand item and Manage for the computer owner.
+            val copyDesc = YuyuStrings.tf("Shortcut, %@", YuyuStrings.t("Copy"))
+            val saveDesc = YuyuStrings.tf("Shortcut, %@", YuyuStrings.t("Save"))
+            assertTrue(scene.allNodes().any {
+                it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(copyDesc) == true
+            })
+            assertTrue(scene.allNodes().any {
+                it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(saveDesc) == true
+            })
+            val readsBefore = channel.recorded.count { it.method == "settings.get" }
+            val manage = scene.assertButtonOnScreen(YuyuStrings.t("Manage"))
+            tap(manage.boundsInRoot.center)
+            assertFalse(panelOpen())
+            scene.settle { channel.recorded.count { it.method == "settings.get" } > readsBefore }
+            assertEquals(readsBefore + 1, channel.recorded.count { it.method == "settings.get" })
+        }
+    }
 
     @Test
-    fun unfoldedWindowKeepsAllFourButtons() = stableToolbar(640, 700, 600f, 654f)
+    fun portraitTabletKeepsAllFourButtons() = stableToolbar(800, 820, 580f, 774f)
 
     @Test
-    fun squareWindowKeepsAllFourButtons() = stableToolbar(640, 640, 600f, 594f)
+    fun unfoldedWindowKeepsAllFourButtons() = stableToolbar(640, 700, 500f, 654f)
 
-    private fun stableToolbar(width: Int, height: Int, x: Float, y: Float) =
-        withDesktop(width, height, true) {
-            val before = toolbar()
-            val center = before.last().center
-            assertEquals(x, center.x, 1f)
-            assertEquals(y, center.y, 1f)
-            for (startOpen in listOf(false, true)) {
-                if (startOpen) tap(center)
-                assertEquals(startOpen, panelOpen())
-                val point = toolbar().last().center
-                repeat(2) { index ->
-                    tap(point)
-                    assertEquals(if (index == 0) !startOpen else startOpen, panelOpen())
-                    assertEquals(before, toolbar())
-                    assertFalse(keyboardOpen())
-                    assertTrue(inputs().isEmpty())
+    @Test
+    fun squareWindowKeepsAllFourButtons() = stableToolbar(640, 640, 500f, 594f)
+
+    private fun stableToolbar(width: Int, height: Int, x: Float, y: Float) {
+        val hand = listOf(RemoteShortcutEntry.Preset("copy", hand = true))
+        for (entries in listOf(emptyList(), hand)) {
+            withDesktop(width, height, true, handShortcuts = entries) {
+                val before = toolbar()
+                val center = before.last().center
+                assertEquals(x, center.x, 1f)
+                assertEquals(y, center.y, 1f)
+                for (startOpen in listOf(false, true)) {
+                    if (startOpen) tap(center)
+                    assertEquals(startOpen, panelOpen())
+                    val point = toolbar().last().center
+                    repeat(2) { index ->
+                        tap(point)
+                        assertEquals(if (index == 0) !startOpen else startOpen, panelOpen())
+                        assertEquals(before, toolbar())
+                        assertFalse(keyboardOpen())
+                        assertTrue(inputs().isEmpty())
+                    }
                 }
             }
         }
+    }
 
     @Test
     fun foldingAndRotatingWithControlsOpenRepositionsAllFourButtons() = withDesktop(800, 820, true) {
@@ -178,7 +189,7 @@ class RemoteDesktopScreenTouchTest {
         val controls = YuyuStrings.t("Controls (remote desktop)")
         val center = scene.assertButtonOnScreen(controls).boundsInRoot.center
         assertEquals(836f, center.x, 1f)
-        assertEquals(104.5f, center.y, 1f)
+        assertEquals(50.25f, center.y, 1f)
         val label = scene.assertButtonOnScreen(reading).boundsInRoot
         tap(center)
         assertTrue(panelOpen())
@@ -194,114 +205,16 @@ class RemoteDesktopScreenTouchTest {
 
     @Test
     fun firstFrameWhileControlsAreOpenKeepsTheOriginalTap() {
-        // The enabled tablet reserves the left half even before the first frame.
-        for (enabled in listOf(true, false)) {
-            lateinit var before: List<Rect>
-            withDesktop(800, 820, true, shortcuts = enabled, beforeFrame = {
-                before = toolbar()
-                tap(before.last().center)
-                assertTrue(panelOpen())
-            }) {
-                assertEquals(before, toolbar())
-                val point = before.last().center
-                assertSameControlsTap(point)
-                assertEquals(Offset(if (enabled) 750f else 580f, 774f), point)
-            }
-        }
-    }
-
-    @Test
-    fun shortcutSwitchMovesAllFourButtonsInsideControlsOnly() = withDesktop(800, 820, true, shortcuts = false) {
-        val original = toolbar()
-        val off = Offset(580f, 774f)
-        val on = Offset(750f, 774f)
-        tap(off)
-        toggle("Show shortcuts", true)
-        assertTrue(toolbar().zip(original).all { (now, old) -> now != old })
-        assertSameControlsTap(on)
-        toggle("Show shortcuts", false)
-        assertEquals(original, toolbar())
-        assertSameControlsTap(off)
-    }
-
-    @Test
-    fun hidingLatencyKeepsTheOriginalLandscapeTap() = withDesktop(874, 402, true, 1728, 1117) {
-        val before = toolbar()
-        val point = Offset(836f, 104.5f)
-        tap(point)
-        toggle("Show latency", false)
-        assertEquals(before, toolbar())
-        assertSameControlsTap(point)
-    }
-
-    @Test
-    fun fixedReadingSlotFitsLargeToolbarLabelsOnAShortPhone() {
-        val layout = remoteDesktopLayout(RemoteDesktopLayoutInput(
-            568f, 320f, Rect(124f, 0f, 444f, 320f), fontScale = 1.3f, showShortcuts = true,
-        ))
-        LargeTextAndNarrowLayoutTest().withScene(568, 320, 1.3f, content = {
-            Box(Modifier.fillMaxSize()) {
-                RemoteDesktopToolbar(layout, canControl = true, controlsOpen = false, modifiersArmed = false, onTap = {})
-            }
+        lateinit var before: List<Rect>
+        withDesktop(800, 820, true, beforeFrame = {
+            before = toolbar()
+            tap(before.last().center)
+            assertTrue(panelOpen())
         }) {
-            assertButtonOnScreen(if (hasText("All windows")) "All windows" else "All\nwindows")
-        }
-    }
-
-    @Test
-    fun toolbarOnlyMovesOnResizeOrInsetChange() {
-        fun window(width: Float, height: Float, reading: Float) = RemoteDesktopLayoutInput(
-            width, height, computeLetterboxRect(width, height, 1728, 1117).bounds,
-            insetBottom = 14f, latencyHeight = reading, showShortcuts = true,
-        )
-        val screen = mutableStateOf(window(874f, 402f, 48f))
-        val open = mutableStateOf(false)
-        lateinit var layout: RemoteDesktopLayout
-        LargeTextAndNarrowLayoutTest().withScene(874, 402, 1f, content = {
-            layout = remoteDesktopLayout(screen.value, stripAvailable = !open.value)
-        }) {
-            for ((height, reading) in listOf(402f to 48f, 402f to 88f, 402f to 0f, 320f to 88f)) {
-                screen.value = window(874f, height, reading)
-                settle()
-                val before = layout
-                val controls = before.targets.getValue(RemoteDesktopControl.CONTROLS)
-                if (height == 320f) assertTrue(checkNotNull(before.latency).left < before.picture.left)
-                open.value = true
-                settle()
-                assertEquals(before.toolbar, layout.toolbar)
-                assertTrue(layout.targets.getValue(RemoteDesktopControl.CONTROLS).contains(controls.center))
-                assertFalse(layout.targets.getValue(RemoteDesktopControl.KEYBOARD).contains(controls.center))
-                assertTrue(layout.latency == null && layout.shortcuts == null)
-                open.value = false
-                screen.value = window(874f, 402f, 0f)
-                settle()
-                assertEquals(62f, layout.toolbar.top, 0f)
-            }
-            screen.value = window(874f, 402f, 48f)
-            settle()
-            open.value = true
-            settle()
-            screen.value = window(834f, 402f, 48f)
-            settle()
-            assertEquals(62f, layout.toolbar.top, 0f)
-            assertTrue(layout.latency == null && layout.shortcuts == null)
-            screen.value = window(820f, 402f, 0f)
-            settle()
-            assertEquals(820f, layout.toolbar.right, 0f)
-            assertEquals(62f, layout.toolbar.top, 0f)
-            screen.value = window(402f, 874f, 0f)
-            settle()
-            assertFalse(layout.sideways)
-            assertEquals(796f, layout.toolbar.top, 0f)
-            screen.value = screen.value.copy(insetLeft = 12f, insetRight = 8f, insetBottom = 30f)
-            settle()
-            assertEquals(Rect(12f, 780f, 394f, 844f), layout.toolbar)
-            screen.value = window(874f, 402f, 0f).copy(insetTop = 16f)
-            settle()
-            assertEquals(78f, layout.toolbar.top, 0f)
-            screen.value = screen.value.copy(insetTop = 24f)
-            settle()
-            assertEquals(86f, layout.toolbar.top, 0f)
+            assertEquals(before, toolbar())
+            val point = before.last().center
+            assertSameControlsTap(point)
+            assertEquals(Offset(580f, 774f), point)
         }
     }
 
@@ -313,8 +226,8 @@ class RemoteDesktopScreenTouchTest {
         assertTrue(inputs().isEmpty())
     }
 
-    private fun clickPicture(width: Int, height: Int, mouse: Boolean, y: Float) =
-        withDesktop(width, height, mouse) { assertPictureTap(Offset(24f, y)) }
+    private fun clickPicture(width: Int, height: Int, mouse: Boolean) =
+        withDesktop(width, height, mouse) { assertPictureTap(image().boundsInRoot.center) }
 
     private class Desktop(
         val scene: Scene,
@@ -348,20 +261,11 @@ class RemoteDesktopScreenTouchTest {
             }
             scene.assertButtonOnScreen(text.layoutInput.text.text).boundsInRoot
         }
-        fun toggle(key: String, on: Boolean) {
-            assertTrue(panelOpen())
-            scene.scrollToEnd()
-            fun row() = scene.assertButtonOnScreen(YuyuStrings.t(key))
-            tap(row().boundsInRoot.center)
-            assertEquals(if (on) ToggleableState.On else ToggleableState.Off, row().config[SemanticsProperties.ToggleableState])
-        }
         fun assertSameControlsTap(point: Offset) {
             val before = toolbar()
-            assertTrue(panelOpen())
-            assertTrue(before.last().contains(point))
-            for (open in listOf(false, true)) {
+            repeat(2) { index ->
                 tap(point)
-                assertEquals(open, panelOpen())
+                assertEquals(index == 1, panelOpen())
                 assertEquals(before, toolbar())
                 assertFalse(keyboardOpen())
                 assertTrue(inputs().isEmpty())
@@ -394,7 +298,7 @@ class RemoteDesktopScreenTouchTest {
         mouse: Boolean,
         videoWidth: Int = 1024,
         videoHeight: Int = 768,
-        shortcuts: Boolean = true,
+        handShortcuts: List<RemoteShortcutEntry> = emptyList(),
         beforeFrame: (Desktop.() -> Unit)? = null,
         check: Desktop.() -> Unit,
     ) {
@@ -404,11 +308,11 @@ class RemoteDesktopScreenTouchTest {
         RemoteDesktopPrefs(app.context, tablet).apply {
             touchMode = RemoteDesktopTouchMode.DIRECT
             setMouseKeysShown(touchMode, mouse)
-            setShortcutsShown(false, shortcuts)
-            setShortcutsShown(true, shortcuts)
             showsLatency = true
         }
+        val encoded = RemoteShortcut.encode(handShortcuts).toString()
         val channel = FixtureChannel()
+            .respondJson("settings.get", """{"remoteDesktop":{"enabled":true,"shortcuts":{"mac":$encoded,"windows":$encoded}}}""")
             .respondJson("remoteDesktop.open", """{"viewerId":"screen","mode":"control","codec":"jpeg",
                 "width":$videoWidth,"height":$videoHeight,"capabilities":["input.clicks"]}""")
             .respondOk("remoteDesktop.input").respondOk("remoteDesktop.ack").respondOk("remoteDesktop.close")
@@ -457,6 +361,9 @@ class RemoteDesktopScreenTouchTest {
                     put("data", Base64.getEncoder().encodeToString(bytes.toByteArray()))
                 }))
                 settle { channel.recorded.any { it.method == "remoteDesktop.ack" } }
+                if (handShortcuts.isNotEmpty()) {
+                    settle { channel.recorded.any { it.method == "settings.get" } }
+                }
                 settle()
                 desktop.check()
             }
