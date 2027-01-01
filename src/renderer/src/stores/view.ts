@@ -116,7 +116,10 @@ import {
 import { draftAttachments } from '@renderer/stores/attachments'
 import { isFolderMissing, useProjectsStore } from '@renderer/stores/projects'
 import { smallScreens, useScreenWindowsStore } from './screen-window-list'
-import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desktop-session-store'
+import {
+  getReenterableRemoteDesktopSession,
+  useRemoteDesktopSessionsStore,
+} from '@renderer/stores/remote-desktop-session-store'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
@@ -3495,7 +3498,11 @@ export function openWorkflowEditor(workflowId: string | null, hostId?: string | 
 }
 
 /** Opens the built-in Remote Desktop viewer targeting `hostId` (`null` on web client). */
-export function openRemoteDesktop(hostId: string | null, hostName?: string): void {
+export function openRemoteDesktop(
+  hostId: string | null,
+  hostName?: string,
+  options?: { showMain?: boolean },
+): void {
   if (hostId) {
     const { windows, returning } = useScreenWindowsStore.getState()
     const small = smallScreens.getState()[hostId]
@@ -3503,15 +3510,28 @@ export function openRemoteDesktop(hostId: string | null, hostName?: string): voi
     if (!returning[hostId] && windows.some((w) => w.hostId === hostId && w.taken))
       return window.kettu.screenWindows?.focus(hostId)
   }
-  guardViewChange(() => {
-    useViewStore.setState((s) => ({
-      main:
-        hostName !== undefined
-          ? { kind: 'remote-desktop', hostId, hostName }
-          : { kind: 'remote-desktop', hostId },
-      settings: { ...s.settings, open: false },
-    }))
-  })
+  if (options?.showMain) window.kettu.screenWindows?.showMain()
+  const before = useViewStore.getState()
+  const samePage = before.main.kind === 'remote-desktop' && before.main.hostId === hostId
+  if (samePage && !before.settings.open && hostName === undefined) return
+  const resolvedName =
+    hostName ??
+    (samePage && before.main.kind === 'remote-desktop' ? before.main.hostName : undefined) ??
+    (hostId
+      ? useRemoteDesktopSessionsStore.getState().byKey[hostId]?.hostName || undefined
+      : undefined)
+  guardViewChange(
+    () => {
+      useViewStore.setState((s) => ({
+        main:
+          resolvedName !== undefined
+            ? { kind: 'remote-desktop', hostId, hostName: resolvedName }
+            : { kind: 'remote-desktop', hostId },
+        settings: { ...s.settings, open: false },
+      }))
+    },
+    { leavesMain: !samePage },
+  )
 }
 
 /**

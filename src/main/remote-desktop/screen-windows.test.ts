@@ -587,14 +587,21 @@ it('opens a second display without moving the first and closes only the requeste
       target: { ...target, displayIndex: 0 },
     })
   join(main, 'page', 0)
+  fake.show.mockClear()
+  fake.event.mockClear()
   openFirst()
-  expect(fake.show).toHaveBeenCalledOnce()
+  expect(fake.show).not.toHaveBeenCalled()
+  expect(fake.event).toHaveBeenCalledExactlyOnceWith(main, 'app:command', {
+    kind: 'open-remote-desktop',
+    hostId: 'a',
+  })
   expect(fake.create).toHaveBeenCalledTimes(2)
   fake.event.mockClear()
   join(main, 'page', null)
   const reopened = make()
   openFirst()
-  expect(fake.show).toHaveBeenCalledOnce()
+  expect(fake.show).not.toHaveBeenCalled()
+  expect(fake.event).not.toHaveBeenCalledWith(main, 'app:command', expect.anything())
   expect(fake.create).toHaveBeenCalledTimes(3)
   peers(['page'])
   expect(
@@ -977,12 +984,36 @@ it.each([
       windows.close('studio', windows.targetOf(remaining.sender)!.requestId)
       expect(windows.list()).toEqual([])
     } else if (action === 'main only') {
+      fake.show.mockClear()
+      fake.event.mockClear()
+      expect(windows.select(remaining.sender, 'studio', 0)).toBe(false)
+      expect(fake.show).not.toHaveBeenCalled()
+      expect(fake.event).toHaveBeenCalledExactlyOnceWith(main, 'app:command', {
+        kind: 'open-remote-desktop',
+        hostId: 'studio',
+      })
+      fake.event.mockClear()
+      remaining.send({ type: 'open', target: { ...target, displayIndex: 0 } })
+      expect(fake.show).not.toHaveBeenCalled()
+      expect(fake.event).toHaveBeenCalledExactlyOnceWith(main, 'app:command', {
+        kind: 'open-remote-desktop',
+        hostId: 'studio',
+      })
+      expect(windows.list()).toHaveLength(1)
+      fake.event.mockClear()
+      send({ type: 'open', target: { ...target, displayIndex: 0 } })
+      expect(fake.event).not.toHaveBeenCalled()
       windows.closeOf(remaining.sender)
       send({ ...live, displays: [{ id: 78, index: 0 }] })
       expect(windows.list()).toEqual([])
       fake.show.mockClear()
+      fake.event.mockClear()
       expect(windows.select(first.sender, 'studio', 0)).toBe(false)
-      expect(fake.show).toHaveBeenCalledOnce()
+      expect(fake.show).not.toHaveBeenCalled()
+      expect(fake.event).toHaveBeenCalledExactlyOnceWith(main, 'app:command', {
+        kind: 'open-remote-desktop',
+        hostId: 'studio',
+      })
     } else if (action.includes('lost display')) {
       const lostMain = action.startsWith('main')
       const displays = [{ id: lostMain ? 78 : 77, index: 0 }]

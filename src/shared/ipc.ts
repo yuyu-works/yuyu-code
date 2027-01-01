@@ -388,6 +388,8 @@ export type AppCommand =
   | { kind: 'report-problem'; span?: { from: number; to: number }; perf?: true }
   /** A computer's screen comes back from the window of its own that shows it. */
   | { kind: 'show-screen'; handover: screens.ScreenHandover }
+  /** Show a computer's screen that the main window already holds, or its small window. */
+  | { kind: 'open-remote-desktop'; hostId: string }
   /** An area capture finished, which `area-capture:take` hands over. */
   | { kind: 'area-captured' }
   /** Stop reporting foreground sessions. A window away only by focus is still on screen. */
