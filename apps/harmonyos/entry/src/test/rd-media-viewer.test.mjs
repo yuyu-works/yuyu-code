@@ -78,6 +78,7 @@ function desktop(t, cost = 'free', { beforeActivate, videoController, createMedi
     systemDateTime: { getUptime: now ?? (() => 1234), TimeType: {} }, $r: name => name,
   });
   const store = {
+    hostOnline: () => false, onHostConnectionChange: () => () => {},
     overviewResolutionScope: () => 'paired-desktop',
     hostById: () => ({ name: 'Desktop' }), hostPlugins: () => [],
     desktopConnection: () => ({
@@ -240,8 +241,9 @@ test('the panel can switch to the only remaining screen while video waits for co
   await line.control.write(kit.encodeRemoteDesktopControlMessage({
     type: 'displays.changed', activeDisplayIndex: 0, displays: [{ index: 1 }],
   }));
+  const rdStrings = load('yuyu/RemoteDesktopStrings.ets');
   const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', {
-    ...layout, ...load('yuyu/RemoteDesktopStrings.ets'),
+    ...kit, ...layout, ...rdStrings, ...load('yuyu/DesktopShortcutStrings.ets', { ...kit, ...rdStrings }),
   });
   f.stage.openPanel();
   const panel = open(RemoteDesktopPanel, f.panel());

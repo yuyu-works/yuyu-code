@@ -133,6 +133,17 @@ for (const mac of [true, false]) {
   });
 }
 
+test('onBlur returns early without clearing active fingers while the keyboard is open', t => {
+  const f = screen(t);
+  f.touch('Down', a);
+  assert.equal(f.view.fingers.has(1), true);
+  f.view.imeOpen = true;
+  f.root().onBlur[0]();
+  assert.equal(f.view.fingers.has(1), true, 'active finger survives blur while keyboard is open');
+  f.touch('Up', a);
+  assert.equal(f.view.fingers.has(1), false);
+});
+
 test('the canvas shows exactly one cursor in both modes for every host visibility and capture pair', t => {
   const f = screen(t);
   for (const trackpad of [true, false]) {

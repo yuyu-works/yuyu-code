@@ -662,7 +662,8 @@ test('panel places the mute tile right after Sound with volume-off icon, follows
   assert.ok(desktopIcons.DESKTOP_ICON_PATHS.has('volume-off'));
   assert.ok(desktopIcons.DESKTOP_ICON_PATHS.get('volume-off').length >= 3);
 
-  const parts = { ...kit, ...layout, ...load('yuyu/RemoteDesktopStrings.ets'), $r: name => name };
+  const rdStrings = load('yuyu/RemoteDesktopStrings.ets');
+  const parts = { ...kit, ...layout, ...rdStrings, ...load('yuyu/DesktopShortcutStrings.ets', { ...kit, ...rdStrings }), $r: name => name };
   const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', parts);
 
   const baseProps = {
@@ -717,7 +718,8 @@ test('panel places the mute tile right after Sound with volume-off icon, follows
 test('DesktopStage wires mute tile props, tap handler, and one-shot toasts to RemoteDesktopPanel', async t => {
   const system = soundSystem();
   const toasts = [];
-  const parts = { ...kit, ...layout, ...system.prefs, ...load('yuyu/RemoteDesktopStrings.ets'), $r: name => name };
+  const rdStrings = load('yuyu/RemoteDesktopStrings.ets');
+  const parts = { ...kit, ...layout, ...system.prefs, ...rdStrings, ...load('yuyu/DesktopShortcutStrings.ets', { ...kit, ...rdStrings }), $r: name => name };
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
     ...parts, ...load('components/RemoteDesktopPanel.ets', parts),
     ...load('state/DesktopCursorPictures.ets', { ...kit }),
@@ -777,7 +779,7 @@ test('DesktopStage wires mute tile props, tap handler, and one-shot toasts to Re
     options: { host: { id: 'one' } }, allowed: () => true, observe: () => () => {}, dispose() {},
   };
   const store = {
-    hostById: () => ({ name: 'Test' }), hostPlugins: () => [], desktopConnection: () => binding,
+    hostOnline: () => false, onHostConnectionChange: () => () => {}, hostById: () => ({ name: 'Test' }), hostPlugins: () => [], desktopConnection: () => binding,
     hostConnectionGeneration: () => 1,
   };
   const stage = open(DesktopStage, {
@@ -844,7 +846,7 @@ test('criterion 7: bilingual strings, localized toasts, and narrow/large-font/la
   assert.equal(zh.muteUnsupported, '那台电脑不支持单独静音');
   assert.equal(zh.muteDenied, '要先接管，才能让那边静音');
 
-  const parts = { ...kit, ...layout, ...strings, $r: name => name };
+  const parts = { ...kit, ...layout, ...strings, ...load('yuyu/DesktopShortcutStrings.ets', { ...kit, ...strings }), $r: name => name };
   const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', parts);
   for (const [language, soundLabel, muteLabel] of [['zh-CN', '声音', '那边静音'], ['en', 'Sound', 'Mute remote']]) {
     for (const [room, aside, textScale] of [[320, false, 1.3], [320, true, 1.3], [360, false, 2], [390, false, 1]]) {
@@ -874,7 +876,7 @@ test('criterion 7: bilingual strings, localized toasts, and narrow/large-font/la
   ]) {
     const system = soundSystem();
     const toasts = [];
-    const pageParts = { ...kit, ...layout, ...system.prefs, ...strings, $r: name => name };
+    const pageParts = { ...kit, ...layout, ...system.prefs, ...strings, ...load('yuyu/DesktopShortcutStrings.ets', { ...kit, ...strings }), $r: name => name };
     const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
       ...pageParts, ...load('components/RemoteDesktopPanel.ets', pageParts),
       ...load('state/DesktopCursorPictures.ets', { ...kit }),
@@ -926,7 +928,7 @@ test('criterion 7: bilingual strings, localized toasts, and narrow/large-font/la
       options: { host: { id: 'one' } }, allowed: () => true, observe: () => () => {}, dispose() {},
     };
     const store = {
-      hostById: () => ({ name: 'Test' }), hostPlugins: () => [], desktopConnection: () => binding,
+      hostOnline: () => false, onHostConnectionChange: () => () => {}, hostById: () => ({ name: 'Test' }), hostPlugins: () => [], desktopConnection: () => binding,
       hostConnectionGeneration: () => 1,
     };
     const stage = open(DesktopStage, {
