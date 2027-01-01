@@ -158,8 +158,6 @@ export const HOST_METHODS_OPEN = {
     'agents.refreshLimits',
     'agents.refreshAccount',
     'usage.summary',
-    'bots.spend',
-    'usage.sessions',
     'usage.total',
     'usage.status',
     'usage.externalQuotas',
@@ -552,6 +550,11 @@ export const HOST_METHODS_OPEN = {
     'agentProviders.import',
   ],
 } as const satisfies Partial<Record<FixedPermission, readonly HostMethod[]>>
+
+/** Each permission is required. These methods cannot be covered by any single grant. */
+export const HOST_METHODS_REQUIRE_ALL = {
+  'bots.spend': ['usage.read', 'workspace.read'],
+} as const satisfies Partial<Record<HostMethod, readonly FixedPermission[]>>
 
 export const HOST_METHODS_CLOSED = {
   credentials: [
@@ -962,6 +965,7 @@ export const HOST_METHODS_CLOSED = {
     'git.resolvePullRequestDiscussion',
   ],
   safety: [
+    'usage.sessions',
     'plugins.inspect',
     'plugins.install',
     'plugins.discard',
@@ -989,6 +993,7 @@ export const HOST_METHODS_CLOSED = {
 } as const satisfies Record<ClosedReason, readonly HostMethod[]>
 
 type Placed =
+  | keyof typeof HOST_METHODS_REQUIRE_ALL
   | (typeof HOST_METHODS_OPEN)[keyof typeof HOST_METHODS_OPEN][number]
   | (typeof HOST_METHODS_CLOSED)[ClosedReason][number]
 
