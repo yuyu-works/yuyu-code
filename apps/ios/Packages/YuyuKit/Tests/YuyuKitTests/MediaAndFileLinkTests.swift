@@ -784,4 +784,25 @@ struct MediaAndFileLinkTests {
         MediaReference(path: #"C:\Users\alice\shot.png"#, origin: .image),
       ])
   }
+
+  @Test func unopenableFileLinkOnlyMatchesLocalNonImageFilesWithoutOpener() throws {
+    let source = try #require(URL(string: "src/a.ts"))
+    let withLine = try #require(URL(string: "src/a.ts:42"))
+    let fileURL = try #require(URL(string: "file:///repo/src/a.ts"))
+    let wrapped = try #require(LocalFileLink.wrap(target: "src/a.ts"))
+    let image = try #require(URL(string: "docs/shot.png"))
+    let web = try #require(URL(string: "https://example.com/src/a.ts"))
+    let artifact = try #require(URL(string: "yuyu://artifact/art-1"))
+    let session = try #require(URL(string: "yuyu://session/s-1"))
+
+    #expect(LocalFileLink.isUnopenableFileLink(source, hasOpener: false))
+    #expect(LocalFileLink.isUnopenableFileLink(withLine, hasOpener: false))
+    #expect(LocalFileLink.isUnopenableFileLink(fileURL, hasOpener: false))
+    #expect(LocalFileLink.isUnopenableFileLink(wrapped, hasOpener: false))
+    #expect(!LocalFileLink.isUnopenableFileLink(source, hasOpener: true))
+    #expect(!LocalFileLink.isUnopenableFileLink(image, hasOpener: false))
+    #expect(!LocalFileLink.isUnopenableFileLink(web, hasOpener: false))
+    #expect(!LocalFileLink.isUnopenableFileLink(artifact, hasOpener: false))
+    #expect(!LocalFileLink.isUnopenableFileLink(session, hasOpener: false))
+  }
 }

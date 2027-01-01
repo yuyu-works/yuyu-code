@@ -6,7 +6,7 @@ extension Animation {
 }
 
 /// The tail is on screen when tapped, even if List has recycled the heading above it.
-/// Count the transparent space below each Bot stack as a cell when locating the heading.
+/// Count the spacing cell below each session card or Bot stack when locating the heading.
 @MainActor
 final class HomeFoldMotion {
   weak var anchor: UIView?
