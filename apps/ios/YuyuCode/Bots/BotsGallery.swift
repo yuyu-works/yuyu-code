@@ -117,6 +117,7 @@
       self.base = base
       state = Mutex(BotsFixture(computer: computer, empty: empty))
       (stream, events) = AsyncStream.makeStream(of: ChannelMessage.self)
+      events.yield(.features([botWorkSpendFeature]))
       events.yield(.state(.connected))
       if computer == .studio {
         // It keeps the lists it sent before it went away.
@@ -192,6 +193,33 @@
       case "bots.get":
         guard let index else { throw HostRequestError(code: "not_found", message: botId) }
         return try JSONValue(encoding: bots[index])
+      case "bots.spend":
+        switch botId {
+        case "b-dev":
+          return [
+            "chat": ["costs": ["USD": 8.1], "tokens": 128_000, "unpricedTokens": 0],
+            "work": ["costs": ["USD": 4.2], "tokens": 64_000, "unpricedTokens": 0],
+            "missingHosts": [],
+          ]
+        case "b-argus":
+          return [
+            "chat": ["costs": ["USD": 3.4], "tokens": 45_000, "unpricedTokens": 0],
+            "work": ["costs": [:], "tokens": 0, "unpricedTokens": 0],
+            "missingHosts": ["build-box"],
+          ]
+        case "b-atlas":
+          return [
+            "chat": ["costs": [:], "tokens": 48_200, "unpricedTokens": 48_200],
+            "work": ["costs": [:], "tokens": 12_000, "unpricedTokens": 12_000],
+            "missingHosts": [],
+          ]
+        default:
+          return [
+            "chat": ["costs": [:], "tokens": 0, "unpricedTokens": 0],
+            "work": ["costs": [:], "tokens": 0, "unpricedTokens": 0],
+            "missingHosts": [],
+          ]
+        }
       case "bots.channelsList": return try JSONValue(encoding: channels)
       case "bots.listTargets": return ["targets": try JSONValue(encoding: Self.targets)]
       case "bots.readAvatar": return .null

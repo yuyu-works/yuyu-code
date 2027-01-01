@@ -1,0 +1,391 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import YuyuKit
+
+@Suite struct BotWorkSpendProtocolTests {
+  // MARK: - Feature capability gate
+
+  @Test func gatesWorkModelChangesAndSpendRequestsBehindBotWorkSpendFeature() async throws {
+    #expect(!BotWorkModel.isSupported(features: []))
+    #expect(!BotWorkModel.isSupported(features: ["personal-agent-v1"]))
+    #expect(BotWorkModel.isSupported(features: [botWorkSpendFeature]))
+
+    let work = BotWorkModel(agentId: "claude-code", model: "claude-sonnet-5-5", effort: "low")
+    #expect(BotWorkModel.changesToSet(work, features: []) == nil)
+    #expect(BotWorkModel.changesToReset(features: []) == nil)
+    #expect(BotWorkModel.changesToSet(BotWorkModel(agentId: "  "), features: [botWorkSpendFeature]) == nil)
+
+    let setChanges = try #require(BotWorkModel.changesToSet(work, features: [botWorkSpendFeature]))
+    #expect(setChanges.work == work)
+    #expect(!setChanges.clearWork)
+
+    let resetChanges = try #require(BotWorkModel.changesToReset(features: [botWorkSpendFeature]))
+    #expect(resetChanges.work == nil)
+    #expect(resetChanges.clearWork)
+
+    let channel = RecordingChannel { method, params in
+      #expect(method == "bots.spend")
+      #expect(params["botId"] == .string("bot-1"))
+      #expect(params["from"] == .double(1_700_000_000_000))
+      #expect(params["to"] == .double(1_700_086_400_000))
+      return [
+        "chat": ["costs": ["USD": 8.1], "tokens": 120_000, "unpricedTokens": 0],
+        "work": ["costs": ["USD": 4.2], "tokens": 60_000, "unpricedTokens": 0],
+        "missingHosts": [],
+      ]
+    }
+    let client = HostClient(channel: channel)
+
+    // Without the feature, bots.spend must not send any request on the channel.
+    let unsupported = try await client.botSpend(
+      "bot-1", from: 1_700_000_000_000, to: 1_700_086_400_000, features: [])
+    #expect(unsupported == nil)
+    #expect(channel.recordedMethods.isEmpty)
+
+    // With bot-work-spend advertised, bots.spend sends the exact payload and decodes the result.
+    let supported = try await client.botSpend(
+      "bot-1", from: 1_700_000_000_000, to: 1_700_086_400_000, features: [botWorkSpendFeature])
+    #expect(channel.recordedMethods == ["bots.spend"])
+    #expect(supported?.chat.costs == ["USD": 8.1])
+    #expect(supported?.work.costs == ["USD": 4.2])
+    #expect(supported?.missingHosts == [])
+  }
+
+  // MARK: - Bot.work wire encoding, decoding, and state transitions
+
+  @Test func encodesAndDecodesBotWorkSetResetAndOmittedStates() throws {
+    // 1. Default BotView without work decodes as nil.
+    let legacyBot = try JSONValue.object([
+      "id": "b1",
+      "name": "Dev",
+      "handle": "dev",
+      "agentId": "claude-code",
+    ]).decode(as: BotView.self)
+    #expect(legacyBot.work == nil)
+
+    // 2. Explicit null work and malformed work decode cleanly as nil without breaking BotView.
+    let nullWorkBot = try JSONValue.object([
+      "id": "b2",
+      "name": "Dev",
+      "handle": "dev",
+      "agentId": "claude-code",
+      "work": nil,
+    ]).decode(as: BotView.self)
+    #expect(nullWorkBot.work == nil)
+
+    let malformedWorkBot = try JSONValue.object([
+      "id": "b3",
+      "name": "Dev",
+      "handle": "dev",
+      "agentId": "claude-code",
+      "work": ["agentId": ""],
+    ]).decode(as: BotView.self)
+    #expect(malformedWorkBot.work == nil)
+
+    // 3. Valid BotView.work decodes all three fields.
+    let configuredBot = try JSONValue.object([
+      "id": "b4",
+      "name": "Dev",
+      "handle": "dev",
+      "agentId": "claude-code",
+      "work": ["agentId": "codex", "model": "gpt-5.4-mini", "effort": nil],
+    ]).decode(as: BotView.self)
+    #expect(configuredBot.work == BotWorkModel(agentId: "codex", model: "gpt-5.4-mini", effort: nil))
+
+    // 4. BotChanges setting work always sends the full { agentId, model, effort } object with explicit nulls.
+    let setFull = try JSONValue(
+      encoding: BotChanges(work: BotWorkModel(agentId: "codex", model: nil, effort: nil)))
+    #expect(
+      setFull == [
+        "work": [
+          "agentId": "codex",
+          "model": nil,
+          "effort": nil,
+        ]
+      ])
+
+    let setWithModelAndEffort = try JSONValue(
+      encoding: BotChanges(work: BotWorkModel(agentId: "claude-code", model: "sonnet", effort: "low")))
+    #expect(
+      setWithModelAndEffort == [
+        "work": [
+          "agentId": "claude-code",
+          "model": "sonnet",
+          "effort": "low",
+        ]
+      ])
+
+    // 5. BotChanges resetting work encodes explicit "work": null.
+    let resetPayload = try JSONValue(encoding: BotChanges(clearWork: true))
+    #expect(resetPayload == ["work": nil])
+    let roundTrippedReset = try resetPayload.decode(as: BotChanges.self)
+    #expect(roundTrippedReset.work == nil)
+    #expect(roundTrippedReset.clearWork == true)
+
+    // 6. Unrelated BotChanges omits "work" completely so older hosts never reject it.
+    let unrelatedPayload = try JSONValue(encoding: BotChanges(name: "Renamed"))
+    #expect(unrelatedPayload == ["name": "Renamed"])
+    #expect(unrelatedPayload["work"] == nil)
+  }
+
+  @Test func updatesBotWorkModelAndEffortWhileDroppingIncompatibleEfforts() {
+    let base = BotWorkModel(agentId: "claude-code", model: "opus", effort: "high")
+
+    // Switching to a model that supports "high" keeps it.
+    let kept = base.updatingModel("sonnet", validEfforts: ["low", "medium", "high"])
+    #expect(kept == BotWorkModel(agentId: "claude-code", model: "sonnet", effort: "high"))
+
+    // Switching to a model that does not support "high" clears effort to nil.
+    let clearedEffort = base.updatingModel("haiku", validEfforts: ["low"])
+    #expect(clearedEffort == BotWorkModel(agentId: "claude-code", model: "haiku", effort: nil))
+
+    // Resetting model to agent default also clears effort.
+    let defaultModel = base.updatingModel(nil, validEfforts: ["low", "high"])
+    #expect(defaultModel == BotWorkModel(agentId: "claude-code", model: nil, effort: nil))
+
+    // Effort updates normalize "default" and blanks to nil.
+    #expect(base.updatingEffort("low").effort == "low")
+    #expect(base.updatingEffort("default").effort == nil)
+    #expect(base.updatingEffort("  ").effort == nil)
+    #expect(base.updatingEffort(nil).effort == nil)
+  }
+
+  // MARK: - Daily spend range, multi-currency, unpriced tokens, and missing hosts
+
+  @Test func computesTodayRangeAsLocalMidnightToNextMidnightIncludingDST() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+    let usageCalendar = UsageCalendar(calendar)
+
+    // Regular day: 2027-01-01 15:30 PST -> 24-hour span.
+    let regular = try #require(
+      calendar.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 15, minute: 30)))
+    let regularRange = BotSpend.todayRange(now: regular.timeIntervalSince1970 * 1000, calendar: usageCalendar)
+    #expect(regularRange.to - regularRange.from == 24 * 3_600_000)
+
+    // Spring-forward DST day: 2027-03-14 -> 23-hour span.
+    let spring = try #require(
+      calendar.date(from: DateComponents(year: 2027, month: 3, day: 14, hour: 12, minute: 0)))
+    let springRange = BotSpend.todayRange(now: spring.timeIntervalSince1970 * 1000, calendar: usageCalendar)
+    #expect(springRange.to - springRange.from == 23 * 3_600_000)
+
+    // Fall-back DST day: 2027-11-07 -> 25-hour span (matches host 25h upper bound).
+    let fall = try #require(
+      calendar.date(from: DateComponents(year: 2027, month: 11, day: 7, hour: 12, minute: 0)))
+    let fallRange = BotSpend.todayRange(now: fall.timeIntervalSince1970 * 1000, calendar: usageCalendar)
+    #expect(fallRange.to - fallRange.from == 25 * 3_600_000)
+  }
+
+  @Test func formatsSingleCurrencyMultiCurrencyUnpricedAndMissingHostSpend() throws {
+    func formatCost(_ amount: Double, _ currency: String) -> String {
+      let prefix =
+        switch currency {
+        case "USD": "$"
+        case "CNY": "¥"
+        case "EUR": "€"
+        default: "\(currency) "
+        }
+      return "\(prefix)\(String(format: "%.2f", amount))"
+    }
+    func formatTokens(_ count: Int) -> String {
+      "\(count) tokens"
+    }
+
+    // 1. Single currency across chat and work.
+    let single = BotSpend(
+      chat: SessionSpend(costs: ["USD": 8.1], tokens: 100_000, unpricedTokens: 0),
+      work: SessionSpend(costs: ["USD": 4.2], tokens: 50_000, unpricedTokens: 0),
+      missingHosts: []
+    )
+    let singleParts = try #require(single.displayParts(formatCost: formatCost, formatTokens: formatTokens))
+    #expect(singleParts.total == "$12.30")
+    #expect(singleParts.chat == "$8.10")
+    #expect(singleParts.work == "$4.20")
+    #expect(singleParts.missingHosts.isEmpty)
+
+    // 2. Multiple currencies stay separate and are never summed across currencies.
+    let multi = BotSpend(
+      chat: SessionSpend(costs: ["USD": 8.1, "CNY": 10.0], tokens: 100_000, unpricedTokens: 0),
+      work: SessionSpend(costs: ["USD": 4.2, "EUR": 2.5], tokens: 50_000, unpricedTokens: 0),
+      missingHosts: []
+    )
+    #expect(multi.currencies == ["USD", "CNY", "EUR"])
+    let multiParts = try #require(multi.displayParts(formatCost: formatCost, formatTokens: formatTokens))
+    #expect(multiParts.total == "$12.30 + ¥10.00 + €2.50")
+    #expect(multiParts.chat == "$8.10 + ¥10.00")
+    #expect(multiParts.work == "$4.20 + €2.50")
+    let symbols = UsageCurrencySymbols(["USD", "CAD", "CNY", "JPY"])
+    #expect(symbols.qualifiedSymbol("USD") == "US$")
+    #expect(symbols.qualifiedSymbol("CAD") == "CA$")
+    #expect(symbols.qualifiedSymbol("CNY") == "CN¥")
+    #expect(symbols.qualifiedSymbol("JPY") == "JP¥")
+
+    // 3. Unpriced models show token counts and never $0.00; malformed currency entries are ignored leniently.
+    let unpriced = try JSONValue.object([
+      "chat": ["costs": ["USD": 0, "BAD": "nope"], "tokens": 48_200, "unpricedTokens": 48_200],
+      "work": ["costs": [:], "tokens": 12_000, "unpricedTokens": 12_000],
+      "missingHosts": [],
+    ]).decode(as: BotSpend.self)
+    let unpricedParts = try #require(unpriced.displayParts(formatCost: formatCost, formatTokens: formatTokens))
+    #expect(unpricedParts.total == "60200 tokens")
+    #expect(unpricedParts.chat == "48200 tokens")
+    #expect(unpricedParts.work == "12000 tokens")
+    #expect(!(unpricedParts.total?.contains("$0") ?? false))
+
+    // 4. Mixed priced and unpriced usage keeps both without dropping unpriced tokens.
+    let mixed = BotSpend(
+      chat: SessionSpend(costs: ["USD": 3.5], tokens: 200_000, unpricedTokens: 50_000),
+      work: .zero,
+      missingHosts: []
+    )
+    let mixedParts = try #require(mixed.displayParts(formatCost: formatCost, formatTokens: formatTokens))
+    #expect(mixedParts.total == "$3.50 + 50000 tokens")
+    #expect(mixedParts.chat == "$3.50 + 50000 tokens")
+    #expect(mixedParts.work == nil)
+
+    // 5. No usage and no missing hosts hides the entire spend line.
+    let empty = BotSpend(chat: .zero, work: .zero, missingHosts: [])
+    #expect(!empty.shouldDisplay)
+    #expect(empty.displayParts(formatCost: formatCost, formatTokens: formatTokens) == nil)
+
+    // 6. Missing hosts with zero local usage still shows the line and NEVER treats it as 0.
+    let missingOnly = try JSONValue.object([
+      "chat": ["costs": [:], "tokens": 0, "unpricedTokens": 0],
+      "work": ["costs": [:], "tokens": 0, "unpricedTokens": 0],
+      "missingHosts": ["build-box", "build-box", "  ", "Studio PC"],
+    ]).decode(as: BotSpend.self)
+    #expect(missingOnly.shouldDisplay)
+    let missingParts = try #require(missingOnly.displayParts(formatCost: formatCost, formatTokens: formatTokens))
+    #expect(missingParts.total == nil)
+    #expect(missingParts.chat == nil)
+    #expect(missingParts.work == nil)
+    #expect(missingParts.missingHosts == ["build-box", "Studio PC"])
+  }
+
+  // MARK: - Stale response, host/Bot switch, disconnect, and polling guard
+
+  @Test func trackerIsolatesHostsAndBotsPreservesLastValueOnErrorAndThrottlesPolling() {
+    var tracker = BotSpendTracker()
+    let hostA = BotSpendTracker.Target(hostId: "host-a", botId: "bot-1", generation: 1)
+    let hostABot2 = BotSpendTracker.Target(hostId: "host-a", botId: "bot-2", generation: 1)
+    let hostB = BotSpendTracker.Target(hostId: "host-b", botId: "bot-1", generation: 1)
+    let hostAReconnected = BotSpendTracker.Target(hostId: "host-a", botId: "bot-1", generation: 2)
+
+    let spendA = BotSpend(
+      chat: SessionSpend(costs: ["USD": 8.1], tokens: 100_000, unpricedTokens: 0),
+      work: .zero,
+      missingHosts: []
+    )
+    let spendB = BotSpend(
+      chat: SessionSpend(costs: ["USD": 1.5], tokens: 20_000, unpricedTokens: 0),
+      work: .zero,
+      missingHosts: ["build-box"]
+    )
+
+    let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+    #expect(tracker.delayBeforeNextRead(for: hostA, now: t0) == 0)
+
+    // Accepting for current supported target shows the value and enforces 60s throttle.
+    tracker.recordAttempt(for: hostA, at: t0)
+    #expect(tracker.accept(spendA, from: hostA, current: hostA, supported: true))
+    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true) == spendA)
+    #expect(tracker.delayBeforeNextRead(for: hostA, now: t0.addingTimeInterval(25)) == 35)
+    #expect(tracker.delayBeforeNextRead(for: hostA, now: t0.addingTimeInterval(60)) == 0)
+
+    // A failed read records the attempt time but leaves the last spend intact.
+    tracker.recordAttempt(for: hostA, at: t0.addingTimeInterval(60))
+    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true) == spendA)
+
+    // If the host loses bot-work-spend support, nothing is displayed and late answers are ignored.
+    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: false) == nil)
+    #expect(!tracker.accept(spendB, from: hostA, current: hostA, supported: false))
+
+    // Late answer from an older connection generation is rejected.
+    #expect(!tracker.accept(spendB, from: hostA, current: hostAReconnected, supported: true))
+    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true) == spendA)
+
+    // Switching to another Bot or another host never shows hostA/bot-1's spend and rejects late hostA replies.
+    #expect(tracker.displayed(hostId: "host-a", botId: "bot-2", supported: true) == nil)
+    #expect(tracker.displayed(hostId: "host-b", botId: "bot-1", supported: true) == nil)
+    tracker.align(hostId: "host-b", botId: "bot-1")
+    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true) == nil)
+    #expect(!tracker.accept(spendA, from: hostA, current: hostB, supported: true))
+    #expect(!tracker.accept(spendA, from: hostABot2, current: hostB, supported: true))
+    #expect(tracker.delayBeforeNextRead(for: hostB, now: t0.addingTimeInterval(10)) == 0)
+    #expect(tracker.accept(spendB, from: hostB, current: hostB, supported: true))
+    #expect(tracker.displayed(hostId: "host-b", botId: "bot-1", supported: true) == spendB)
+  }
+
+  // MARK: - Localization catalog coverage
+
+  @Test func yuyuCatalogIncludesBothLanguagesForBotWorkSpendAndCompactionStrings() throws {
+    struct StringCatalog: Decodable {
+      struct Entry: Decodable {
+        struct Localization: Decodable {
+          struct Unit: Decodable { let value: String }
+          let stringUnit: Unit?
+        }
+        let localizations: [String: Localization]?
+      }
+      let strings: [String: Entry]
+    }
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+    let catalog = try JSONDecoder().decode(
+      StringCatalog.self,
+      from: Data(contentsOf: iosRoot.appendingPathComponent("YuyuCode/Resources/Yuyu.xcstrings"))
+    )
+
+    let expected: [(key: String, zh: String)] = [
+      ("Dispatched work", "派出去的活"),
+      ("Same as main chat", "跟主对话一样"),
+      ("Same as the main chat by default. Choose a cheaper one to spend less.", "默认跟主对话一样，想省一点可以换个便宜的。"),
+      ("Compact idle Bot main chats", "Bot 主对话闲下来先压缩"),
+      (
+        "Compacts once before the cache expires so the next call uses less quota. Claude Code only.",
+        "缓存快过期前压缩一次，下次叫它少花额度；只管 Claude Code。"
+      ),
+      ("Today %@", "今天 %@"),
+      ("Chat %@", "对话 %@"),
+      ("Work %@", "派出去的活 %@"),
+      ("Excludes %@", "没算 %@"),
+    ]
+
+    for item in expected {
+      let entry = try #require(catalog.strings[item.key], "Missing catalog entry for \(item.key)")
+      #expect(entry.localizations?["en"]?.stringUnit?.value == item.key)
+      #expect(entry.localizations?["zh-Hans"]?.stringUnit?.value == item.zh)
+    }
+  }
+}
+
+private final class RecordingChannel: HostChannel {
+  private let methods = Mutex<[String]>([])
+  private let handler: @Sendable (String, JSONValue) async throws -> JSONValue
+  private let stream: AsyncStream<ChannelMessage>
+
+  init(handler: @escaping @Sendable (String, JSONValue) async throws -> JSONValue) {
+    self.handler = handler
+    let (stream, continuation) = AsyncStream.makeStream(of: ChannelMessage.self)
+    continuation.yield(.state(.connected))
+    self.stream = stream
+  }
+
+  var recordedMethods: [String] {
+    methods.withLock { $0 }
+  }
+
+  func messages() -> AsyncStream<ChannelMessage> { stream }
+
+  func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+    methods.withLock { $0.append(method) }
+    return try await handler(method, params)
+  }
+}

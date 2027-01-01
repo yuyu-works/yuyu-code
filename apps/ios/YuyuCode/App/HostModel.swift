@@ -362,6 +362,9 @@ final class HostModel: Identifiable {
   /// Whether the host keeps the chats of a Bot that moves away. An older one deletes them.
   var keepsMovedBotChats: Bool { features.contains(botMoveKeepsChatsFeature) }
 
+  /// Whether the host advertises `bot-work-spend` (`Bot.work` and `bots.spend`).
+  var supportsBotWorkSpend: Bool { BotWorkModel.isSupported(features: features) }
+
   /// Where terminal requests go: the host's own channel.
   var terminalChannel: any HostChannel { client.channel }
 
@@ -3442,7 +3445,8 @@ final class HostModel: Identifiable {
       guard !Task.isCancelled, let self else { return }
       self.boardListRetry = nil
       guard self.sessionsRefreshTask == nil, self.reloadTask == nil, !self.screens.sessionIds.isEmpty,
-        !self.boardListReady || self.gaps[.sessions] != nil else { return }
+        !self.boardListReady || self.gaps[.sessions] != nil
+      else { return }
       self.scheduleSessionsRefresh(forceFull: true)
     }
   }

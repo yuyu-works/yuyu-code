@@ -15,14 +15,22 @@ struct BotAboutView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.openBotPage) private var openPage
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
   @State private var space: BotSpaceList?
   @State private var routinesOn: Int?
+  @State private var spendTracker = BotSpendTracker()
   @State private var dispatching = false
   @State private var turnedAway = false
   @State private var pokeToken = 0
 
   private var bot: BotView? { host.bot(botId) }
   private var online: Bool { host.state.isConnected }
+  private var displayedSpend: BotSpend? {
+    spendTracker.displayed(hostId: host.id, botId: botId, supported: host.supportsBotWorkSpend)
+  }
+  private var spendWatchKey: String {
+    "\(host.id)/\(botId)/\(bot != nil)/\(online)/\(host.supportsBotWorkSpend)/\(host.welcomeGeneration)/\(scenePhase == .active)"
+  }
   /// The session whose terminals the Terminal tile opens; nil without the tile.
   private var terminalsOf: String? {
     BotChatTerminals.session(ofChat: chatSessionId, allowed: host.terminalAllowed, online: online)
@@ -32,7 +40,11 @@ struct BotAboutView: View {
     Group {
       if let bot { page(bot) } else { BotMissing() }
     }
+    .onChange(of: "\(host.id)/\(botId)") { _, _ in
+      spendTracker.align(hostId: host.id, botId: botId)
+    }
     .task(id: "\(host.id)/\(botId)/\(online)") { await read() }
+    .task(id: spendWatchKey) { await watchSpend() }
     .drawer(isPresented: $dispatching) {
       if let bot { BotJobDrawer(host: host, bot: bot) }
     }
@@ -77,7 +89,11 @@ struct BotAboutView: View {
         offline: !online, host: host, botId: bot.id, fallbackName: bot.name, ground: Palette.desk,
         showStatusDot: false, surface: .hero, interactive: true, pokeTrigger: pokeToken)
     }
-    .refreshable { await read() }
+    .refreshable {
+      async let base: Void = read()
+      async let spendRefresh: Void = refreshSpendNow()
+      _ = await (base, spendRefresh)
+    }
     .toolbar {
       if let close {
         ToolbarItem(placement: .topBarLeading) {
@@ -130,6 +146,10 @@ struct BotAboutView: View {
           .lineSpacing(2)
           .lineLimit(3)
           .multilineTextAlignment(.center)
+          .padding(.top, 6)
+      }
+      if let spend = displayedSpend, let segments = BotDisplay.spendLineSegments(for: spend) {
+        BotSpendLine(segments: segments, hasMissingHosts: !spend.missingHosts.isEmpty)
           .padding(.top, 6)
       }
       if let calls = bot.pausedCalls?.count, calls > 0 {
@@ -191,7 +211,8 @@ struct BotAboutView: View {
         : working > 0
           ? String(localized: "\(working) working")
           : bot.map {
-            let today = BotTaskSections.build(from: host.requests(forBot: $0.id)).todayCount()
+            let today =
+              BotTaskSections.build(from: host.requests(forBot: $0.id)).todayCount()
               + host.handedOut(by: $0).todayCount()
             return String(localized: "\(today) today")
           },
@@ -290,7 +311,8 @@ struct BotAboutView: View {
   private func channelsValue(_ bot: BotView) -> String? {
     let active = BotDisplay.activeChannels(for: bot, allChannels: host.botChannels)
     if bot.isPrivate {
-      let names = active
+      let names =
+        active
         .filter { $0.takesPrivateChats(for: bot.id) }
         .map { $0.shownTitle(locale: WorkflowLocale.code) }
       guard !names.isEmpty else { return String(localized: "Off, private") }
@@ -356,5 +378,104 @@ struct BotAboutView: View {
       routinesOn = routines.routines.count { $0.botId == botId && $0.enabled }
     }
     _ = await (proposals, targets, servers)
+  }
+
+  private func watchSpend() async {
+    spendTracker.align(hostId: host.id, botId: botId)
+    guard bot != nil, online, host.supportsBotWorkSpend, scenePhase == .active else { return }
+    let target = BotSpendTracker.Target(hostId: host.id, botId: botId, generation: host.welcomeGeneration)
+    while !Task.isCancelled {
+      let wait = spendTracker.delayBeforeNextRead(for: target, now: .now)
+      if wait > 0 {
+        do {
+          try await Task.sleep(for: .seconds(wait))
+        } catch {
+          return
+        }
+      }
+      guard !Task.isCancelled else { return }
+      await readSpend(target: target)
+      do {
+        try await Task.sleep(for: .seconds(BotSpendTracker.refreshInterval))
+      } catch {
+        return
+      }
+    }
+  }
+
+  private func refreshSpendNow() async {
+    guard bot != nil, online, host.supportsBotWorkSpend else { return }
+    let target = BotSpendTracker.Target(hostId: host.id, botId: botId, generation: host.welcomeGeneration)
+    await readSpend(target: target)
+  }
+
+  private func readSpend(target: BotSpendTracker.Target) async {
+    guard bot != nil, online, host.supportsBotWorkSpend, !host.wasRemoved else { return }
+    let range = BotSpend.todayRange(now: Date.now.timeIntervalSince1970 * 1000)
+    let features = host.features
+    do {
+      let fresh = try await host.client.botSpend(target.botId, from: range.from, to: range.to, features: features)
+      guard !Task.isCancelled else { return }
+      let current = BotSpendTracker.Target(hostId: host.id, botId: botId, generation: host.welcomeGeneration)
+      spendTracker.recordAttempt(for: target, at: .now)
+      if let fresh {
+        spendTracker.accept(
+          fresh, from: target, current: current, supported: host.supportsBotWorkSpend && !host.wasRemoved)
+      }
+    } catch is CancellationError {
+      return
+    } catch {
+      guard !Task.isCancelled else { return }
+      spendTracker.recordAttempt(for: target, at: .now)
+    }
+  }
+}
+
+/// Today's spend beneath the Bot's profile summary: stays on one line when it fits,
+/// otherwise wraps cleanly into two lines without truncating.
+private struct BotSpendLine: View {
+  let segments: [String]
+  let hasMissingHosts: Bool
+
+  private var singleLine: String {
+    segments.joined(separator: " · ")
+  }
+
+  private var splitLines: (String, String)? {
+    guard segments.count >= 2 else { return nil }
+    if hasMissingHosts, segments.count >= 3 {
+      return (segments.dropLast().joined(separator: " · "), segments.last ?? "")
+    }
+    return (segments[0], segments.dropFirst().joined(separator: " · "))
+  }
+
+  var body: some View {
+    Group {
+      if let (first, second) = splitLines {
+        ViewThatFits(in: .horizontal) {
+          Text(verbatim: singleLine)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: true)
+          VStack(spacing: 2) {
+            Text(verbatim: first)
+              .lineLimit(nil)
+              .fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: second)
+              .lineLimit(nil)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+      } else {
+        Text(verbatim: singleLine)
+          .lineLimit(nil)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .font(Typography.facts)
+    .foregroundStyle(Palette.ink3)
+    .monospacedDigit()
+    .lineSpacing(2)
+    .multilineTextAlignment(.center)
+    .accessibilityElement(children: .combine)
   }
 }

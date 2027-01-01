@@ -1284,6 +1284,91 @@ public struct BotLimits: Codable, Hashable, Sendable {
   }
 }
 
+/// Separate agent, model, and reasoning effort used for a Bot's dispatched work sessions.
+/// When absent on a Bot, dispatched work follows the dispatching conversation.
+public struct BotWorkModel: Codable, Hashable, Sendable {
+  public var agentId: String
+  public var model: String?
+  public var effort: String?
+
+  public init(agentId: String, model: String? = nil, effort: String? = nil) {
+    self.agentId = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+    self.model = Self.normalizedOptional(model)
+    self.effort = Self.normalizedOptional(effort)
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case agentId, model, effort
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let rawAgentId = try c.decode(String.self, forKey: .agentId).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !rawAgentId.isEmpty else {
+      throw DecodingError.dataCorruptedError(forKey: .agentId, in: c, debugDescription: "Empty work agentId")
+    }
+    agentId = rawAgentId
+    model = Self.normalizedOptional(try c.decodeIfPresent(String.self, forKey: .model))
+    effort = Self.normalizedOptional(try c.decodeIfPresent(String.self, forKey: .effort))
+  }
+
+  /// Always encodes the complete `{ agentId, model, effort }` object with explicit nulls.
+  public func encode(to encoder: any Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(agentId, forKey: .agentId)
+    if let model {
+      try c.encode(model, forKey: .model)
+    } else {
+      try c.encodeNil(forKey: .model)
+    }
+    if let effort {
+      try c.encode(effort, forKey: .effort)
+    } else {
+      try c.encodeNil(forKey: .effort)
+    }
+  }
+
+  /// Whether the connected host advertises `bot-work-spend`.
+  public static func isSupported(features: Set<String>) -> Bool {
+    features.contains(botWorkSpendFeature)
+  }
+
+  /// Returns a `BotChanges` payload setting `work`, or `nil` when `bot-work-spend` is absent.
+  public static func changesToSet(_ work: BotWorkModel, features: Set<String>) -> BotChanges? {
+    guard isSupported(features: features), !work.agentId.isEmpty else { return nil }
+    return BotChanges(work: work)
+  }
+
+  /// Returns a `BotChanges` payload clearing `work` to `null`, or `nil` when `bot-work-spend` is absent.
+  public static func changesToReset(features: Set<String>) -> BotChanges? {
+    guard isSupported(features: features) else { return nil }
+    return BotChanges(clearWork: true)
+  }
+
+  /// Updates the model while clearing effort if the model resets to agent default or no longer supports it.
+  public func updatingModel(_ nextModel: String?, validEfforts: Set<String>) -> BotWorkModel {
+    guard let normalized = Self.normalizedOptional(nextModel) else {
+      return BotWorkModel(agentId: agentId, model: nil, effort: nil)
+    }
+    let keptEffort = effort.flatMap { validEfforts.contains($0) ? $0 : nil }
+    return BotWorkModel(agentId: agentId, model: normalized, effort: keptEffort)
+  }
+
+  /// Updates the reasoning effort (`nil` or `"default"` clears to model default).
+  public func updatingEffort(_ nextEffort: String?) -> BotWorkModel {
+    let normalized = Self.normalizedOptional(nextEffort)
+    let resolved = normalized == "default" ? nil : normalized
+    return BotWorkModel(agentId: agentId, model: model, effort: resolved)
+  }
+
+  private static func normalizedOptional(_ value: String?) -> String? {
+    guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+      return nil
+    }
+    return trimmed
+  }
+}
+
 /// 宿主机下发的完整 Bot 视图，汇总配置、ROLE.md、统一授权、多对话、外部入口与实时统计。
 public struct BotView: Codable, Hashable, Sendable, Identifiable {
   /// 30 天无工作判定阈值（毫秒）。
@@ -1296,6 +1381,8 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   public var handle: String
   public var description: String
   public var avatar: BotAvatar
+  /// Absent to follow the dispatching conversation.
+  public var work: BotWorkModel?
   public var agentId: String
   public var model: String?
   public var effort: String?
@@ -1368,7 +1455,8 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
 
   public init(
     id: String, name: String, handle: String, description: String = "",
-    avatar: BotAvatar = .preset(preset: .fox, palette: .fox), agentId: String = "claude-code",
+    avatar: BotAvatar = .preset(preset: .fox, palette: .fox), work: BotWorkModel? = nil,
+    agentId: String = "claude-code",
     model: String? = nil, effort: String? = nil, grants: [BotGrant]? = nil,
     authorizedHosts: [BotAuthorizedHost]? = nil,
     unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil, targetMode: BotTargetMode? = nil,
@@ -1393,6 +1481,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     self.handle = handle
     self.description = description
     self.avatar = avatar
+    self.work = work
     self.agentId = agentId
     self.model = model
     self.effort = effort
@@ -1445,6 +1534,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     handle = try c.decodeIfPresent(String.self, forKey: .handle) ?? ""
     description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
     avatar = try c.decodeIfPresent(BotAvatar.self, forKey: .avatar) ?? .preset(preset: .fox, palette: .fox)
+    work = try? c.decodeIfPresent(BotWorkModel.self, forKey: .work)
     agentId = try c.decodeIfPresent(String.self, forKey: .agentId) ?? "claude-code"
     model = try c.decodeIfPresent(String.self, forKey: .model)
     effort = try c.decodeIfPresent(String.self, forKey: .effort)
@@ -1750,6 +1840,7 @@ public struct BotDraft: Codable, Hashable, Sendable {
   public var handle: String?
   public var description: String?
   public var avatar: BotAvatar?
+  public var work: BotWorkModel?
   public var agentId: String
   public var model: String?
   public var effort: String?
@@ -1770,6 +1861,7 @@ public struct BotDraft: Codable, Hashable, Sendable {
 
   public init(
     name: String, handle: String? = nil, description: String? = nil, avatar: BotAvatar? = nil,
+    work: BotWorkModel? = nil,
     agentId: String = "claude-code", model: String? = nil, effort: String? = nil,
     grants: [BotGrant]? = nil, authorizedHosts: [BotAuthorizedHost]? = nil,
     unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil, targetMode: BotTargetMode? = nil,
@@ -1782,6 +1874,7 @@ public struct BotDraft: Codable, Hashable, Sendable {
     self.handle = handle
     self.description = description
     self.avatar = avatar
+    self.work = work
     self.agentId = agentId
     self.model = model
     self.effort = effort
@@ -1802,12 +1895,15 @@ public struct BotDraft: Codable, Hashable, Sendable {
   }
 }
 
-/// Partial update payload for `bots.update` supporting explicit null clearing for model and effort.
+/// Partial update payload for `bots.update` supporting explicit null clearing for model, effort, and work.
 public struct BotChanges: Codable, Hashable, Sendable {
   public var name: String?
   public var handle: String?
   public var description: String?
   public var avatar: BotAvatar?
+  public var work: BotWorkModel?
+  /// When true, explicitly encodes `"work": null` to follow the dispatching conversation.
+  public var clearWork: Bool
   public var agentId: String?
   public var model: String?
   public var effort: String?
@@ -1837,13 +1933,15 @@ public struct BotChanges: Codable, Hashable, Sendable {
   public var showWorkInProjects: Bool?
 
   enum CodingKeys: String, CodingKey {
-    case name, handle, description, avatar, agentId, model, effort, grants, authorizedHosts, unassignedTargetPolicy,
+    case name, handle, description, avatar, work, agentId, model, effort, grants, authorizedHosts,
+      unassignedTargetPolicy,
       targetMode, targets, scope, ownerPermissionMode, limits, channels, roleMarkdown, paused, chatLevel, notify,
       collab, routing, showWorkInProjects
   }
 
   public init(
     name: String? = nil, handle: String? = nil, description: String? = nil, avatar: BotAvatar? = nil,
+    work: BotWorkModel? = nil, clearWork: Bool = false,
     agentId: String? = nil, model: String? = nil, effort: String? = nil, clearModel: Bool = false,
     clearEffort: Bool = false, grants: [BotGrant]? = nil, authorizedHosts: [BotAuthorizedHost]? = nil,
     unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil, targetMode: BotTargetMode? = nil,
@@ -1857,6 +1955,8 @@ public struct BotChanges: Codable, Hashable, Sendable {
     self.handle = handle
     self.description = description
     self.avatar = avatar
+    self.work = work
+    self.clearWork = clearWork
     self.agentId = agentId
     self.model = model
     self.effort = effort
@@ -1888,6 +1988,8 @@ public struct BotChanges: Codable, Hashable, Sendable {
     handle = try c.decodeIfPresent(String.self, forKey: .handle)
     description = try c.decodeIfPresent(String.self, forKey: .description)
     avatar = try c.decodeIfPresent(BotAvatar.self, forKey: .avatar)
+    work = try? c.decodeIfPresent(BotWorkModel.self, forKey: .work)
+    clearWork = (try? c.decodeNil(forKey: .work)) == true && work == nil
     agentId = try c.decodeIfPresent(String.self, forKey: .agentId)
     model = try c.decodeIfPresent(String.self, forKey: .model)
     effort = try c.decodeIfPresent(String.self, forKey: .effort)
@@ -1919,6 +2021,11 @@ public struct BotChanges: Codable, Hashable, Sendable {
     try c.encodeIfPresent(handle, forKey: .handle)
     try c.encodeIfPresent(description, forKey: .description)
     try c.encodeIfPresent(avatar, forKey: .avatar)
+    if clearWork {
+      try c.encodeNil(forKey: .work)
+    } else {
+      try c.encodeIfPresent(work, forKey: .work)
+    }
     try c.encodeIfPresent(agentId, forKey: .agentId)
     if clearModel {
       try c.encodeNil(forKey: .model)

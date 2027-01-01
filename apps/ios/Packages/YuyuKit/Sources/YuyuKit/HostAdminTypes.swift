@@ -146,6 +146,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var compactLeadMinutes: Int?
     /// Also compact idle sessions with 5-minute short caches; nil from older hosts.
     public var compactShortCache: Bool?
+    /// Compact idle Claude Code Bot main chats before prompt cache expiry; nil from older hosts.
+    public var compactBotMain: Bool?
 
     public init(
       release: String,
@@ -155,7 +157,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
       compact: Bool? = nil,
       compactMinPercent: Int? = nil,
       compactLeadMinutes: Int? = nil,
-      compactShortCache: Bool? = nil
+      compactShortCache: Bool? = nil,
+      compactBotMain: Bool? = nil
     ) {
       self.release = release
       self.outOfView = outOfView
@@ -165,11 +168,12 @@ public struct HostSettings: Codable, Hashable, Sendable {
       self.compactMinPercent = compactMinPercent
       self.compactLeadMinutes = compactLeadMinutes
       self.compactShortCache = compactShortCache
+      self.compactBotMain = compactBotMain
     }
 
     private enum CodingKeys: String, CodingKey {
       case release, outOfView, inView, limit
-      case compact, compactMinPercent, compactLeadMinutes, compactShortCache
+      case compact, compactMinPercent, compactLeadMinutes, compactShortCache, compactBotMain
     }
 
     public init(from decoder: any Decoder) throws {
@@ -182,6 +186,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
       compactMinPercent = (try? c.decodeIfPresent(Int.self, forKey: .compactMinPercent)) ?? nil
       compactLeadMinutes = (try? c.decodeIfPresent(Int.self, forKey: .compactLeadMinutes)) ?? nil
       compactShortCache = (try? c.decodeIfPresent(Bool.self, forKey: .compactShortCache)) ?? nil
+      compactBotMain = (try? c.decodeIfPresent(Bool.self, forKey: .compactBotMain)) ?? nil
     }
 
     public static let outOfViewMinutes = [1, 5, 15, 30, 60]
@@ -912,6 +917,7 @@ public struct HostSettingsPatch: Hashable, Sendable {
     if let compactMinPercent = idle.compactMinPercent { fields["compactMinPercent"] = .int(compactMinPercent) }
     if let compactLeadMinutes = idle.compactLeadMinutes { fields["compactLeadMinutes"] = .int(compactLeadMinutes) }
     if let compactShortCache = idle.compactShortCache { fields["compactShortCache"] = .bool(compactShortCache) }
+    if let compactBotMain = idle.compactBotMain { fields["compactBotMain"] = .bool(compactBotMain) }
     return setting("idleSessions", fields)
   }
   public func idleCompact(_ on: Bool) -> Self { setting("idleSessions", ["compact": .bool(on)]) }
@@ -923,6 +929,9 @@ public struct HostSettingsPatch: Hashable, Sendable {
   }
   public func idleCompactShortCache(_ on: Bool) -> Self {
     setting("idleSessions", ["compactShortCache": .bool(on)])
+  }
+  public func idleCompactBotMain(_ on: Bool) -> Self {
+    setting("idleSessions", ["compactBotMain": .bool(on)])
   }
   /// One of `HostSettings.Workflow.workingStepLimits`.
   public func maxWorkingSteps(_ count: Int) -> Self { setting("workflow", ["maxWorkingSteps": .int(count)]) }
