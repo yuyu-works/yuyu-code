@@ -13329,13 +13329,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** Sends once from a place without a draft; see `SendOnce.send`. */
   sendOnce<T>(hostId: string, place: string, to: string, sent: string[], send: (requestId: string) => Promise<T>,
     arrived?: () => void): Promise<T> {
-    let once = this.sendOnces.get(hostId);
+    const owner = this.workflowOwner();
+    const key = JSON.stringify([owner, hostId]);
+    let once = this.sendOnces.get(key);
     if (once === undefined) {
-      once = new SendOnce((scope: string, requestId: string): Promise<boolean> => this.checkSend(hostId, scope, requestId),
-        (): string => util.generateRandomUUID());
-      this.sendOnces.set(hostId, once);
+      once = new SendOnce(async (scope: string, requestId: string): Promise<boolean> => {
+        if (this.workflowOwner() !== owner) return false;
+        return this.checkSend(hostId, scope, requestId);
+      }, (): string => util.generateRandomUUID());
+      this.sendOnces.set(key, once);
     }
-    return once.send(place, to, sent, send, arrived);
+    const onArrived = arrived === undefined ? undefined : (): void => {
+      if (this.workflowOwner() === owner) arrived();
+    };
+    return once.send(place, to, sent, send, onArrived);
   }
 
   /** Why a message was not sent, or that nobody knows. */
