@@ -290,6 +290,7 @@ struct RemoteDesktopView: View {
       surface
     }
   }
+
   /// The computer's picture closes the panel over it, by a tap or a slide, and hears nothing of it.
   private var panelCloser: some View {
     Color.clear

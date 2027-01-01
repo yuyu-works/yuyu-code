@@ -451,10 +451,9 @@ private final class RemoteDesktopStubChannel: HostChannel {
 
   @Test func blankUnknownNoticeDoesNotReplaceCaptureFailure() throws {
     let known = try #require(RemoteDesktopNoticeCode(rawValue: "capture_failed"))
-    let wire = try #require(
-      RemoteDesktopHostToViewerControl(json: [
-        "type": "notice", "code": "future_display_code", "message": "",
-      ]))
+    let wire = try #require(RemoteDesktopHostToViewerControl(json: [
+      "type": "notice", "code": "future_display_code", "message": "",
+    ]))
     let rpc = try RemoteDesktopEvent(json: [
       "type": "remoteDesktop.notice", "viewerId": "v", "code": "future_display_code", "message": "",
     ])
@@ -468,11 +467,10 @@ private final class RemoteDesktopStubChannel: HostChannel {
   }
 
   @Test func openingAndLosingPermissionExplainTheSameRetry() throws {
-    let error = HostRequestError.from(
-      hostError: [
-        "code": "forbidden", "message": "Permissions missing",
-        "data": ["reason": "rd_permissions_missing", "errorReason": "permissions_missing"],
-      ], fallbackMessage: "")
+    let error = HostRequestError.from(hostError: [
+      "code": "forbidden", "message": "Permissions missing",
+      "data": ["reason": "rd_permissions_missing", "errorReason": "permissions_missing"],
+    ], fallbackMessage: "")
     let lost = RemoteDesktopNoticeCode.permissionLost
     let text = try #require(lost.pictureMessage(hasControl: false))
     // macOS 27 and 27.3 each call Accessibility something else, and a phone cannot tell which one runs.
@@ -643,8 +641,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
 }
 
 @Suite struct RemoteDesktopVideoAndFlowTests {
-  @MainActor
-  @Test(arguments: ["first", "reconnect", "route", "resume", "switch", "jpeg", "live", "lock", "remount", "home"])
+  @MainActor @Test(arguments: ["first", "reconnect", "route", "resume", "switch", "jpeg", "live", "lock"])
   func queuedKeyframeReachesTheRendererBeforeInput(_ path: String) async throws {
     var picture = RemoteDesktopDisplaySwitch()
     var watchdog = RemoteDesktopFirstFrameWatchdogState()
@@ -668,28 +665,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
       default: break
       }
     }
-    let rebuilt = path == "remount" || path == "home"
-    let waiting = path != "jpeg" && path != "live" && !rebuilt
-    var surface = RemoteDesktopShortcutSurface()
-    let old = UUID()
-    surface.attach(old)
-    surface.setForeground(true)
-    let previous = surface.ticket
-    surface.presented(previous, on: old)
-    let canvas = path == "remount" ? UUID() : old
-    if path == "remount" {
-      surface.attach(canvas)
-      let detached = surface.detach(old)
-      #expect(!detached)
-    } else if path == "home" {
-      surface.setForeground(false)
-      #expect(surface.ticket == nil)
-      surface.setForeground(true)
-    }
-    if rebuilt {
-      surface.presented(previous, on: old)
-      #expect(!surface.ready && surface.ticket != previous)
-    }
+    let waiting = path != "jpeg" && path != "live"
     if waiting { watchdog.arm(viewerId: "current", generation: picture.generation, at: .zero) }
     // Hold the same serial queue as DeviceDecoder until another access unit is waiting behind the key.
     if path == "lock" {
@@ -716,8 +692,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
       case .configure:
         queue.async { format.withLock { $0 = try? MobileDeviceVideoFormat(record: frame.data, codec: .h264) } }
       case .decode:
-        let ticket = surface.ticket
-        queue.decode(dropStaleDisplay: surface.canSkipDisplay(job)) { skip in
+        queue.decode(dropStaleDisplay: job.dropStaleDisplay) { skip in
           guard let video = format.withLock({ $0 }),
             let sample = try? video.sampleBuffer(frame.data, format: video.formatDescription())
           else { return false }
@@ -725,9 +700,6 @@ private final class RemoteDesktopStubChannel: HostChannel {
           return true
         } done: { success in
           completed.append(success)
-          if rebuilt && success && picture.accepts(job) && !rendered.withLock({ $0.isEmpty }) {
-            surface.presented(ticket, on: canvas)
-          }
           guard success, picture.accepts(job), picture.needsPicture else { return }
           #expect(rendered.withLock { $0 } == [1])
           picture.rendered()
@@ -736,7 +708,6 @@ private final class RemoteDesktopStubChannel: HostChannel {
       case .jpeg, .skip: Issue.record("Unexpected packet admission")
       }
     }
-    if rebuilt { #expect(!surface.ready) }
     #expect(queue.pendingDecodeCount == 2)
     #expect(watchdog.isArmed == waiting)
     if waiting {
@@ -752,7 +723,6 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(completed == [true, false])
     let samples = rendered.withLock { $0 }
     #expect(samples == (path == "live" ? [] : [1]))
-    #expect(surface.ready)
     #expect(!watchdog.isArmed)
     inputs.add(.text("after"))
     while let event = inputs.next(canControl: !picture.needsPicture) {

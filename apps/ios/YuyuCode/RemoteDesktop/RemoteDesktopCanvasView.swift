@@ -96,9 +96,6 @@ final class RemoteDesktopCanvasUIView: UIView {
   private let stage = UIView()
   private let videoContainer = UIView()
   private let fallbackImageView = UIImageView()
-  private let canvasID = UUID()
-  private var pendingPicture: UUID?
-  private var presentation: CADisplayLink?
   private let cursorPin = RemoteDesktopCursorOverlayView()
 
   private var touchMode: RemoteDesktopTouchMode = .trackpad
@@ -163,6 +160,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     videoContainer.backgroundColor = .black
     videoContainer.clipsToBounds = true
     stream.decoder.layer.videoGravity = .resizeAspect
+    videoContainer.layer.addSublayer(stream.decoder.layer)
 
     fallbackImageView.contentMode = .scaleAspectFit
     fallbackImageView.isHidden = true
@@ -204,12 +202,10 @@ final class RemoteDesktopCanvasUIView: UIView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window != nil {
-      videoContainer.layer.insertSublayer(stream.decoder.layer, at: 0)
       pointerInput.refreshDevices()
       pointerInput.refresh()
       if stream.visiblePicture == nil { videoContainer.isHidden = true }
       confirmInstalledJPEG()
-      stream.attachCanvas(canvasID) { [weak self] ticket in self?.waitForPresentation(ticket) }
       stream.onCoverPicture = { [weak self] in
         self?.videoContainer.isHidden = true
         self?.fallbackImageView.image = nil
@@ -219,47 +215,14 @@ final class RemoteDesktopCanvasUIView: UIView {
       stream.onDiscardTouches = { [weak self] in self?.discardTouches() }
       stream.onHandOff = { [weak self] in self?.surfaceGesture.handOff() }
     } else {
-      if stream.detachCanvas(canvasID) {
-        stream.onCoverPicture = nil
-        stream.onStopScrollGlide = nil
-        stream.onSettleTap = nil
-        stream.onHandOff = nil
-        stream.onDiscardTouches = nil
-      }
-      presentation?.invalidate()
-      presentation = nil
-      pendingPicture = nil
+      stream.onCoverPicture = nil
+      stream.onStopScrollGlide = nil
+      stream.onSettleTap = nil
+      stream.onHandOff = nil
+      stream.onDiscardTouches = nil
       releasePointer()
       surfaceGesture.tearDown()
     }
-  }
-
-  // Decoding can finish while the window is between canvases. Wait for the actual
-  // layer (or the current JPEG in the image view) on a display refresh.
-  private func waitForPresentation(_ ticket: UUID) {
-    pendingPicture = ticket
-    guard presentation == nil else { return }
-    let link = CADisplayLink(target: self, selector: #selector(checkPresentation(_:)))
-    presentation = link
-    link.add(to: .main, forMode: .common)
-  }
-
-  @objc private func checkPresentation(_ link: CADisplayLink) {
-    if let ticket = pendingPicture, ticket == stream.shortcutSurface.ticket, window != nil {
-      guard hasPicture, !videoContainer.isHidden, !videoContainer.bounds.isEmpty else { return }
-      if stream.usingJpegFallback {
-        guard let image = stream.fallbackImage, fallbackImageView.image === image, !fallbackImageView.isHidden
-        else { return }
-      } else {
-        let layer = stream.decoder.layer
-        guard layer.superlayer === videoContainer.layer, layer.isReadyForDisplay, fallbackImageView.isHidden
-        else { return }
-      }
-      stream.presented(ticket, on: canvasID)
-    }
-    link.invalidate()
-    presentation = nil
-    pendingPicture = nil
   }
 
   @objc private func stopScrollGlide() {
@@ -571,7 +534,7 @@ final class RemoteDesktopCanvasUIView: UIView {
 
       case .directClick(let point, let order):
         click(
-          .left, .click, at: point, order: order,
+          .left, .click, at: CGPoint(x: point.x, y: point.y), order: order,
           haptic: hapticLight, intensity: order == .next ? 0.65 : 0.45
         )
 
@@ -582,13 +545,11 @@ final class RemoteDesktopCanvasUIView: UIView {
         hapticLight.impactOccurred(intensity: 0.45)
 
       case .directDoubleClick(let point):
-        click(
-          .left, .doubleClick, at: surfaceGesture.engine.picturePoint(at: point, in: touchContext()),
-          haptic: hapticLight, intensity: 0.65)
+        click(.left, .doubleClick, at: CGPoint(x: point.x, y: point.y), haptic: hapticLight, intensity: 0.65)
 
       case .directRightClick(let point, let isLongPress):
         click(
-          .right, .click, at: surfaceGesture.engine.picturePoint(at: point, in: touchContext()),
+          .right, .click, at: CGPoint(x: point.x, y: point.y),
           haptic: hapticMedium, intensity: isLongPress ? 0.8 : 0.65
         )
 
@@ -715,15 +676,17 @@ final class RemoteDesktopCanvasUIView: UIView {
   /// beside the picture. A click would let go of what an on-screen button holds.
   private func click(
     _ button: RemoteDesktopInputEvent.MouseButton, _ action: RemoteDesktopInputEvent.MouseAction,
-    at target: RemoteDesktopViewport.Point? = nil, order: RemoteDesktopMouseButtons.Order = .first,
-    haptic: UIImpactFeedbackGenerator, intensity: CGFloat
+    at point: CGPoint? = nil, order: RemoteDesktopMouseButtons.Order = .first, haptic: UIImpactFeedbackGenerator,
+    intensity: CGFloat
   ) {
     guard canControl, !stream.holdsMouseKey else { return }
     switch touchMode {
     case .trackpad:
       stream.sendTrackpadMouseButton(button, action: action, order: order)
     case .direct:
-      guard let norm = target else {
+      guard let point,
+        let norm = surfaceGesture.engine.picturePoint(at: .init(x: point.x, y: point.y), in: touchContext())
+      else {
         if button == .left { stream.missedClick() }
         return
       }

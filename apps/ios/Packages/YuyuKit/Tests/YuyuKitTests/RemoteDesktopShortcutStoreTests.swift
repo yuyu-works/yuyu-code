@@ -479,7 +479,7 @@ import Testing
     #expect(phone.failure == .save && host.writes.count == 1)
   }
 
-  @Test(arguments: ["session.closed", "remoteDesktop.closed", "video", "offline"])
+  @Test(arguments: ["session.closed", "remoteDesktop.closed", "streams", "offline"])
   func losingTheViewerClosesTheEditorAndFinishesTheWrite(ending: String) async throws {
     let host = ShortcutComputer(["mac": [copy.json]])
     let phone = viewer(host)
@@ -490,7 +490,7 @@ import Testing
     phone.openEditor()
     try await wait { phone.isReady }
     let editor = try #require(phone.editor)
-    if ending != "video" && ending != "offline" { phone.startAdding() }
+    if ending != "streams" && ending != "offline" { phone.startAdding() }
     editor.name = "Half"
     phone.foregrounded()
     try await wait { phone.isReady }
@@ -535,8 +535,8 @@ import Testing
       try await desktop.say(["type": "displays.changed", "displays": [], "activeDisplayIndex": 1])
       try await wait { switched }
       #expect(phone.editor === editor)
-      if ending == "video" {
-        desktop.endVideo()
+      if ending == "streams" {
+        desktop.closeStreams()
       } else {
         let id = try #require(session.viewerIds.last)
         try await desktop.say(["type": "session.closed", "viewerId": .string(id), "reason": "kicked_by_owner"])

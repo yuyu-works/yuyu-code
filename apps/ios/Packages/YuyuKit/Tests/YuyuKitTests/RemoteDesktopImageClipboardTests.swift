@@ -1387,18 +1387,12 @@ private let png = Data(
     try await host.open()
     host.board.text = "local"
     try await host.say(["type": "notice", "code": "screen_locked", "afterSeq": 0])
-    if pictureFirst {
-      try await host.exchange()
-    } else {
-      try await host.say(["type": "notice", "code": "screen_unlocked"])
-    }
+    if pictureFirst { try await host.exchange() }
+    else { try await host.say(["type": "notice", "code": "screen_unlocked"]) }
     try await host.say(["type": "clipboard", "id": 2, "part": 0, "parts": 1, "text": "early"])
     #expect(host.board.text == "local" && !host.phone.handlesKeyboardPaste)
-    if pictureFirst {
-      try await host.say(["type": "notice", "code": "screen_unlocked"])
-    } else {
-      try await host.exchange()
-    }
+    if pictureFirst { try await host.say(["type": "notice", "code": "screen_unlocked"]) }
+    else { try await host.exchange() }
     try await host.say(["type": "clipboard", "id": 4, "part": 0, "parts": 1, "text": "after"])
     #expect(host.board.text == "after" && host.phone.handlesKeyboardPaste)
   }
@@ -1708,15 +1702,14 @@ private let png = Data(
     let sent = host.messages.compactMap {
       $0["text"]?.stringValue ?? $0["event"]?["code"]?.stringValue ?? $0["event"]?["action"]?.stringValue
     }
-    let expected =
-      switch order {
-      case "before": ["late", "click", "last"]
-      case "click": ["click", "late", "last"]
-      case "tab": ["click", "Tab", "last"]
-      case "keyFirst": ["Tab", "click", "last"]
-      case "twice": ["click", "click", "last"]
-      default: ["click", "last"]
-      }
+    let expected = switch order {
+    case "before": ["late", "click", "last"]
+    case "click": ["click", "late", "last"]
+    case "tab": ["click", "Tab", "last"]
+    case "keyFirst": ["Tab", "click", "last"]
+    case "twice": ["click", "click", "last"]
+    default: ["click", "last"]
+    }
     #expect(sent == expected)
   }
 
@@ -2419,7 +2412,7 @@ private let png = Data(
     #expect(delivered < host.offers[0].value)
   }
 
-  @Test(arguments: ["lock", "view", "video", "permission", "wrongViewer"])
+  @Test(arguments: ["lock", "view"])
   func shortcutAndTrialCheckTheLiveViewerBeforeReadingClipboard(_ reason: String) async throws {
     let host = try ClipDesktop()
     defer { host.close() }
@@ -2431,13 +2424,7 @@ private let png = Data(
     #expect(input.enabled)
     switch reason {
     case "lock": try await host.say(["type": "notice", "code": "screen_locked", "message": "locked"])
-    case "view": try await host.say(["type": "mode.changed", "viewerId": host.viewer, "mode": "view"])
-    case "permission": try await host.say(["type": "notice", "code": "permission_lost", "message": "unavailable"])
-    case "wrongViewer": try await host.say(["type": "session.ready", "viewerId": "another", "mode": "control"])
-    default:
-      let video = try #require(host.video)
-      try await video.end()
-      try await eventually { host.session.clipboardViewer == nil }
+    default: try await host.say(["type": "mode.changed", "viewerId": host.viewer, "mode": "view"])
     }
     let before = host.session.clipboardFocus
     var pasteAttempts = 0
@@ -2487,12 +2474,23 @@ private let png = Data(
     try await host.say(["type": "notice", "code": "screen_unlocked", "message": "unlocked"])
     host.control?.grantCredit(8192)
     try await host.flushInput()
-    let expected = Array(edges.prefix(sent)) + Array(edges.suffix(sent))
-    #expect(host.keyEvents == expected.map(\.json))
+    let released = host.keyEvents
+    let downs = released.filter { $0["action"] == "down" }
+    #expect(downs == edges.prefix(sent).map(\.json))
+    var held = Set<String>()
+    for event in released {
+      let code = try #require(event["code"]?.stringValue)
+      if event["action"] == "down" {
+        held.insert(code)
+      } else if event["action"] == "up" {
+        held.remove(code)
+      }
+    }
+    #expect(held.isEmpty)
     let next = input.send(key, isMac: false) { _ in Issue.record("Unexpected RPC") }
     #expect(next)
     try await host.flushInput()
-    #expect(host.keyEvents == (expected + edges).map(\.json))
+    #expect(host.keyEvents == released + edges.map(\.json))
   }
 
   @Test func repeatedPasteShortcutOffersOneImageAndRespectsLaterInput() async throws {

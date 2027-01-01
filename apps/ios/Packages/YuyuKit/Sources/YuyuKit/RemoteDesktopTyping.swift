@@ -100,8 +100,7 @@ public struct RemoteDesktopHardwareKeys: Sendable {
       if action == .up { pasteUsage = nil }
       return true
     }
-    guard action == .down, canControl, !composing, !held.contains(where: { $0.usage == usage }),
-      letterOrDigit == "KeyV",
+    guard action == .down, canControl, !composing, !held.contains(where: { $0.usage == usage }), letterOrDigit == "KeyV",
       modifiers == [.meta] || modifiers == [.ctrl]
     else { return false }
     pasteUsage = usage
