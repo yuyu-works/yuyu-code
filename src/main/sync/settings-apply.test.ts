@@ -377,6 +377,40 @@ describe('a valid synced setting that cannot be written', () => {
 })
 
 describe('cloud sync lenient settings normalization, fault isolation, and recovery (#11577)', () => {
+  it('syncs each remote shortcut list independently, including empty lists, without sharing access', async () => {
+    const vault = new InMemoryVault()
+    const device = (name: string, recoveryCode?: string) =>
+      createDesktopDevice({
+        name,
+        deviceId: name,
+        vault,
+        keyStore: new InMemorySyncKeyStore(),
+        domains: ['settings'],
+        recoveryCode,
+      })
+    const a = await device('mac-a')
+    const mac = [
+      { id: 'search', off: true },
+      { id: 'copy', hand: true },
+    ] as const
+    const windows = [{ id: 'startMenu', hand: true }] as const
+    a.settings.update({ remoteDesktop: { shortcuts: { mac: [...mac] }, shareClipboard: false } })
+    expect((await a.manager.sync()).status).toBe('ok')
+    const b = await device('win-b', a.recoveryCode)
+    b.settings.update({ remoteDesktop: { shortcuts: { windows: [...windows] } } })
+    expect((await b.manager.sync()).status).toBe('ok')
+    expect(b.settings.get().remoteDesktop).toMatchObject({
+      shortcuts: { mac, windows },
+      shareClipboard: true,
+    })
+    expect((await a.manager.sync()).status).toBe('ok')
+    expect(a.settings.get().remoteDesktop.shortcuts).toEqual({ mac, windows })
+    a.settings.update({ remoteDesktop: { shortcuts: { mac: [] } } })
+    expect((await a.manager.sync()).status).toBe('ok')
+    expect((await b.manager.sync()).status).toBe('ok')
+    expect(b.settings.get().remoteDesktop.shortcuts).toEqual({ mac: [], windows })
+  })
+
   it('leniently normalizes legacy appearance.sidebarOrder without failing or ping-ponging back to the cloud', async () => {
     const vault = new InMemoryVault()
     const keyStoreA = new InMemorySyncKeyStore()

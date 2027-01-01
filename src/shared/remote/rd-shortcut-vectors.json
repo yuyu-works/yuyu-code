@@ -1,0 +1,3551 @@
+{
+  "version": 3,
+  "about": "Linux uses windows. Missing shortcuts means a legacy host. Missing OS or [] means nothing at hand. normalize.input is shared: expected is for mac and expectedWindows is for windows. Only windows accepts MetaLeft with no modifiers as a standalone shortcut. Names have at most 24 Unicode code points after trimming. A longer name invalidates the item. groups gives ordered IDs. An edit.item has its generated ID and final name. For add and edit, nameChanged means the user edited the name. Errors leave input unchanged. noWrite means keep the original list without saving it. cases includes every preset and two custom examples per OS. Match presets before recognized, ignoring modifier order. Names and symbols are zh-CN unless suffixed En. Events show held modifiers after each transition. When literal is true (mac with ctrl), tag every down and up with literal: true if supported, otherwise disable sending. Omit the tag for false.",
+  "systems": {
+    "mac": {
+      "presets": [
+        "copy",
+        "paste",
+        "undo",
+        "switchApp",
+        "search",
+        "allWindows",
+        "showDesktop",
+        "screenshot",
+        "forceQuit",
+        "lockScreen",
+        "selectAll",
+        "save"
+      ],
+      "menu": [
+        "switchApp",
+        "search",
+        "allWindows",
+        "showDesktop",
+        "screenshot",
+        "forceQuit",
+        "lockScreen"
+      ]
+    },
+    "windows": {
+      "presets": [
+        "copy",
+        "paste",
+        "undo",
+        "switchApp",
+        "startMenu",
+        "taskView",
+        "showDesktop",
+        "screenshot",
+        "taskManager",
+        "selectAll",
+        "save"
+      ],
+      "menu": ["switchApp", "startMenu", "taskView", "showDesktop", "screenshot", "taskManager"]
+    }
+  },
+  "normalize": {
+    "os": "mac",
+    "input": [
+      null,
+      23,
+      {},
+      "save",
+      {
+        "id": "paste",
+        "hand": true
+      },
+      {
+        "id": "copy",
+        "hand": true
+      },
+      {
+        "id": "paste",
+        "hand": true
+      },
+      {
+        "id": "unknown"
+      },
+      {
+        "id": "toString"
+      },
+      {
+        "id": "save",
+        "key": {
+          "code": "KeyK",
+          "modifiers": ["shift", "meta"]
+        }
+      },
+      {
+        "id": "undo",
+        "name": "X"
+      },
+      {
+        "id": "u-1234abcd"
+      },
+      {
+        "id": "u-ABCDEF01",
+        "name": "提交代码",
+        "key": {
+          "code": "KeyK",
+          "modifiers": ["shift", "meta"]
+        }
+      },
+      {
+        "id": "u-short",
+        "name": "提交代码",
+        "key": {
+          "code": "KeyK",
+          "modifiers": ["shift", "meta"]
+        }
+      },
+      {
+        "id": "u-bad00000",
+        "key": {
+          "code": "KeyK",
+          "modifiers": ["command"]
+        }
+      },
+      {
+        "id": "u-bad00000",
+        "key": {
+          "code": "ControlLeft",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-bad00000",
+        "key": {
+          "code": "Xyzzy",
+          "modifiers": ["shift"]
+        }
+      },
+      {
+        "id": "u-bad00000",
+        "key": {
+          "code": "KeyA",
+          "modifiers": ["alt", "alt"]
+        }
+      },
+      {
+        "id": "u-bad00000",
+        "key": {
+          "code": "KeyA",
+          "modifiers": "ctrl"
+        }
+      },
+      {
+        "id": "u-24abcd89",
+        "name": "1234567890123456789012345",
+        "key": {
+          "code": "KeyK",
+          "modifiers": ["shift", "meta"]
+        }
+      },
+      {
+        "id": "u-24abcd89",
+        "name": "提交代码",
+        "key": {
+          "code": "KeyK",
+          "modifiers": ["shift", "meta"]
+        }
+      },
+      {
+        "id": "u-24abcd89",
+        "name": "Duplicate",
+        "key": {
+          "code": "KeyK",
+          "modifiers": ["shift", "meta"]
+        }
+      },
+      {
+        "id": "u-0az19t5k",
+        "key": {
+          "code": "ArrowUp",
+          "modifiers": ["ctrl", "alt"]
+        },
+        "name": "  "
+      },
+      {
+        "id": "screenshot",
+        "hand": true
+      },
+      {
+        "id": "forceQuit",
+        "hand": true,
+        "off": true
+      },
+      {
+        "id": "startMenu",
+        "hand": true
+      },
+      {
+        "id": "selectAll",
+        "hand": "true",
+        "off": 1
+      },
+      {
+        "id": "search"
+      },
+      {
+        "id": "undo",
+        "off": true
+      },
+      {
+        "id": "u-00000005",
+        "key": {
+          "code": "MetaLeft",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-00000006",
+        "key": {
+          "code": "KeyA",
+          "modifiers": []
+        },
+        "name": "a\nb"
+      },
+      {
+        "id": "u-00000007",
+        "key": {
+          "code": "KeyA",
+          "modifiers": []
+        },
+        "name": "  A  "
+      },
+      {
+        "id": "u-name0000",
+        "name": "重新打开上一次关闭的所有浏览器窗口和全部的标签页",
+        "key": {
+          "code": "F21",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0001",
+        "name": "重新打开上一次关闭的所有浏览器窗口和其中全部标签页",
+        "key": {
+          "code": "F22",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0002",
+        "name": "Switch to previous input",
+        "key": {
+          "code": "F23",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0003",
+        "name": "Switch to previous inputs",
+        "key": {
+          "code": "F24",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0004",
+        "name": "🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨",
+        "key": {
+          "code": "F19",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0005",
+        "name": "🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨",
+        "key": {
+          "code": "F20",
+          "modifiers": []
+        }
+      }
+    ],
+    "expected": [
+      {
+        "id": "paste",
+        "hand": true
+      },
+      {
+        "id": "copy",
+        "hand": true
+      },
+      {
+        "id": "u-24abcd89",
+        "name": "提交代码",
+        "key": {
+          "code": "KeyK",
+          "modifiers": ["shift", "meta"]
+        }
+      },
+      {
+        "id": "u-0az19t5k",
+        "key": {
+          "code": "ArrowUp",
+          "modifiers": ["ctrl", "alt"]
+        }
+      },
+      {
+        "id": "screenshot",
+        "hand": true
+      },
+      {
+        "id": "forceQuit",
+        "off": true
+      },
+      {
+        "id": "undo",
+        "off": true
+      },
+      {
+        "id": "u-00000007",
+        "key": {
+          "code": "KeyA",
+          "modifiers": []
+        },
+        "name": "A"
+      },
+      {
+        "id": "u-name0000",
+        "name": "重新打开上一次关闭的所有浏览器窗口和全部的标签页",
+        "key": {
+          "code": "F21",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0002",
+        "name": "Switch to previous input",
+        "key": {
+          "code": "F23",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0004",
+        "name": "🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨",
+        "key": {
+          "code": "F19",
+          "modifiers": []
+        }
+      }
+    ],
+    "expectedWindows": [
+      {
+        "id": "paste",
+        "hand": true
+      },
+      {
+        "id": "copy",
+        "hand": true
+      },
+      {
+        "id": "u-24abcd89",
+        "name": "提交代码",
+        "key": {
+          "code": "KeyK",
+          "modifiers": ["shift", "meta"]
+        }
+      },
+      {
+        "id": "u-0az19t5k",
+        "key": {
+          "code": "ArrowUp",
+          "modifiers": ["ctrl", "alt"]
+        }
+      },
+      {
+        "id": "screenshot",
+        "hand": true
+      },
+      {
+        "id": "startMenu",
+        "hand": true
+      },
+      {
+        "id": "undo",
+        "off": true
+      },
+      {
+        "id": "u-00000005",
+        "key": {
+          "code": "MetaLeft",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-00000007",
+        "key": {
+          "code": "KeyA",
+          "modifiers": []
+        },
+        "name": "A"
+      },
+      {
+        "id": "u-name0000",
+        "name": "重新打开上一次关闭的所有浏览器窗口和全部的标签页",
+        "key": {
+          "code": "F21",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0002",
+        "name": "Switch to previous input",
+        "key": {
+          "code": "F23",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0004",
+        "name": "🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨",
+        "key": {
+          "code": "F19",
+          "modifiers": []
+        }
+      }
+    ]
+  },
+  "groups": [
+    {
+      "os": "mac",
+      "input": [],
+      "hand": [],
+      "others": [
+        "copy",
+        "paste",
+        "undo",
+        "switchApp",
+        "search",
+        "allWindows",
+        "showDesktop",
+        "screenshot",
+        "forceQuit",
+        "lockScreen",
+        "selectAll",
+        "save"
+      ],
+      "menu": [
+        "switchApp",
+        "search",
+        "allWindows",
+        "showDesktop",
+        "screenshot",
+        "forceQuit",
+        "lockScreen"
+      ]
+    },
+    {
+      "os": "windows",
+      "input": [],
+      "hand": [],
+      "others": [
+        "copy",
+        "paste",
+        "undo",
+        "switchApp",
+        "startMenu",
+        "taskView",
+        "showDesktop",
+        "screenshot",
+        "taskManager",
+        "selectAll",
+        "save"
+      ],
+      "menu": ["switchApp", "startMenu", "taskView", "showDesktop", "screenshot", "taskManager"]
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ],
+      "hand": ["save", "u-00000002", "search"],
+      "others": [
+        "u-00000001",
+        "paste",
+        "undo",
+        "switchApp",
+        "allWindows",
+        "showDesktop",
+        "screenshot",
+        "forceQuit",
+        "lockScreen",
+        "selectAll"
+      ],
+      "menu": [
+        "save",
+        "u-00000002",
+        "search",
+        "switchApp",
+        "allWindows",
+        "showDesktop",
+        "screenshot",
+        "forceQuit",
+        "lockScreen",
+        "u-00000001"
+      ]
+    },
+    {
+      "os": "windows",
+      "input": [
+        {
+          "id": "startMenu",
+          "hand": true
+        },
+        {
+          "id": "taskManager",
+          "off": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        }
+      ],
+      "hand": ["startMenu"],
+      "others": [
+        "u-00000001",
+        "copy",
+        "paste",
+        "undo",
+        "switchApp",
+        "taskView",
+        "showDesktop",
+        "screenshot",
+        "selectAll",
+        "save"
+      ],
+      "menu": ["startMenu", "switchApp", "taskView", "showDesktop", "screenshot", "u-00000001"]
+    }
+  ],
+  "edits": [
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "pin",
+        "id": "u-00000001"
+      },
+      "expected": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build",
+          "hand": true
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "unpin",
+        "id": "save"
+      },
+      "expected": [
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "unpin",
+        "id": "u-00000002"
+      },
+      "expected": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          }
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "move",
+        "id": "search",
+        "target": "save",
+        "after": false
+      },
+      "expected": [
+        {
+          "id": "search",
+          "hand": true
+        },
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "move",
+        "id": "save",
+        "target": "u-00000002",
+        "after": true
+      },
+      "expected": [
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyX",
+            "modifiers": ["meta"]
+          },
+          "name": "剪切",
+          "hand": true
+        },
+        "nameChanged": false
+      },
+      "expected": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        },
+        {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyX",
+            "modifiers": ["meta"]
+          },
+          "name": "剪切",
+          "hand": true
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyC",
+            "modifiers": ["meta"]
+          },
+          "name": "Copy",
+          "hand": true
+        },
+        "nameChanged": false
+      },
+      "expected": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        },
+        {
+          "id": "copy",
+          "hand": true
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyC",
+            "modifiers": ["meta"]
+          },
+          "name": "Other"
+        },
+        "nameChanged": true
+      },
+      "expected": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        },
+        {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyC",
+            "modifiers": ["meta"]
+          },
+          "name": "Other"
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          }
+        },
+        "nameChanged": false
+      },
+      "error": "duplicate"
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyV",
+            "modifiers": ["meta"]
+          },
+          "name": "Mine"
+        },
+        "nameChanged": true
+      },
+      "error": "duplicate"
+    },
+    {
+      "os": "mac",
+      "input": [],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyV",
+            "modifiers": ["meta"]
+          },
+          "name": "Paste",
+          "hand": true
+        },
+        "nameChanged": false
+      },
+      "expected": [
+        {
+          "id": "paste",
+          "hand": true
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "edit",
+        "id": "save",
+        "item": {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyS",
+            "modifiers": ["meta"]
+          },
+          "name": "Store"
+        },
+        "nameChanged": true
+      },
+      "expected": [
+        {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyS",
+            "modifiers": ["meta"]
+          },
+          "name": "Store",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        },
+        {
+          "id": "save",
+          "off": true
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "edit",
+        "id": "u-00000002",
+        "item": {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyW",
+            "modifiers": ["alt"]
+          },
+          "name": "Other"
+        },
+        "nameChanged": true
+      },
+      "expected": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyW",
+            "modifiers": ["alt"]
+          },
+          "name": "Other",
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "delete",
+        "id": "search"
+      },
+      "expected": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "off": true
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "search",
+          "off": true
+        }
+      ],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000008",
+          "key": {
+            "code": "Space",
+            "modifiers": ["meta"]
+          },
+          "name": "Spotlight"
+        },
+        "nameChanged": false
+      },
+      "expected": []
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "KeyZ",
+            "modifiers": ["alt"]
+          },
+          "hand": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "delete",
+        "id": "u-00000002"
+      },
+      "expected": [
+        {
+          "id": "save",
+          "hand": true
+        },
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "KeyK",
+            "modifiers": ["meta"]
+          },
+          "name": "Build"
+        },
+        {
+          "id": "copy",
+          "off": true
+        },
+        {
+          "id": "search",
+          "hand": true
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "u-00000001",
+          "key": {
+            "code": "F1",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000002",
+          "key": {
+            "code": "F2",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000003",
+          "key": {
+            "code": "F3",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000004",
+          "key": {
+            "code": "F4",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000005",
+          "key": {
+            "code": "F5",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000006",
+          "key": {
+            "code": "F6",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000007",
+          "key": {
+            "code": "F7",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000008",
+          "key": {
+            "code": "F8",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000009",
+          "key": {
+            "code": "F9",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000010",
+          "key": {
+            "code": "F10",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000011",
+          "key": {
+            "code": "F11",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000012",
+          "key": {
+            "code": "F12",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000013",
+          "key": {
+            "code": "F13",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000014",
+          "key": {
+            "code": "F14",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000015",
+          "key": {
+            "code": "F15",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000016",
+          "key": {
+            "code": "F16",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000017",
+          "key": {
+            "code": "F17",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000018",
+          "key": {
+            "code": "F18",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000019",
+          "key": {
+            "code": "F19",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000020",
+          "key": {
+            "code": "F20",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000021",
+          "key": {
+            "code": "F21",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000022",
+          "key": {
+            "code": "F22",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000023",
+          "key": {
+            "code": "F23",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000024",
+          "key": {
+            "code": "F24",
+            "modifiers": []
+          }
+        },
+        {
+          "id": "u-00000025",
+          "key": {
+            "code": "F1",
+            "modifiers": ["alt"]
+          }
+        },
+        {
+          "id": "u-00000026",
+          "key": {
+            "code": "F2",
+            "modifiers": ["alt"]
+          }
+        },
+        {
+          "id": "u-00000027",
+          "key": {
+            "code": "F3",
+            "modifiers": ["alt"]
+          }
+        },
+        {
+          "id": "u-00000028",
+          "key": {
+            "code": "F4",
+            "modifiers": ["alt"]
+          }
+        },
+        {
+          "id": "u-00000029",
+          "key": {
+            "code": "F5",
+            "modifiers": ["alt"]
+          }
+        },
+        {
+          "id": "u-00000030",
+          "key": {
+            "code": "F6",
+            "modifiers": ["alt"]
+          }
+        },
+        {
+          "id": "u-00000031",
+          "key": {
+            "code": "F7",
+            "modifiers": ["alt"]
+          }
+        },
+        {
+          "id": "u-00000032",
+          "key": {
+            "code": "F8",
+            "modifiers": ["alt"]
+          }
+        },
+        {
+          "id": "u-00000033",
+          "key": {
+            "code": "F9",
+            "modifiers": ["alt"]
+          }
+        },
+        {
+          "id": "u-00000034",
+          "key": {
+            "code": "F10",
+            "modifiers": ["alt"]
+          }
+        },
+        {
+          "id": "u-00000035",
+          "key": {
+            "code": "F11",
+            "modifiers": ["alt"]
+          }
+        },
+        {
+          "id": "u-00000036",
+          "key": {
+            "code": "F12",
+            "modifiers": ["alt"]
+          }
+        },
+        {
+          "id": "u-00000037",
+          "key": {
+            "code": "F13",
+            "modifiers": ["alt"]
+          }
+        },
+        {
+          "id": "u-00000038",
+          "key": {
+            "code": "F14",
+            "modifiers": ["alt"]
+          }
+        }
+      ],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000050",
+          "key": {
+            "code": "KeyM",
+            "modifiers": []
+          }
+        },
+        "nameChanged": false
+      },
+      "error": "full"
+    },
+    {
+      "os": "windows",
+      "input": [],
+      "edit": {
+        "kind": "delete",
+        "id": "startMenu"
+      },
+      "expected": [
+        {
+          "id": "startMenu",
+          "off": true
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "input": [
+        {
+          "id": "startMenu",
+          "off": true
+        }
+      ],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000060",
+          "key": {
+            "code": "MetaLeft",
+            "modifiers": []
+          },
+          "name": "Start menu"
+        },
+        "nameChanged": false
+      },
+      "expected": []
+    },
+    {
+      "os": "windows",
+      "input": [
+        {
+          "id": "startMenu",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "edit",
+        "id": "startMenu",
+        "item": {
+          "id": "u-00000060",
+          "key": {
+            "code": "MetaLeft",
+            "modifiers": []
+          },
+          "name": "我的菜单"
+        },
+        "nameChanged": true
+      },
+      "expected": [
+        {
+          "id": "u-00000060",
+          "key": {
+            "code": "MetaLeft",
+            "modifiers": []
+          },
+          "name": "我的菜单",
+          "hand": true
+        },
+        {
+          "id": "startMenu",
+          "off": true
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "input": [
+        {
+          "id": "startMenu",
+          "off": true
+        }
+      ],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000060",
+          "key": {
+            "code": "MetaLeft",
+            "modifiers": []
+          },
+          "name": "我的菜单"
+        },
+        "nameChanged": true
+      },
+      "expected": [
+        {
+          "id": "startMenu",
+          "off": true
+        },
+        {
+          "id": "u-00000060",
+          "key": {
+            "code": "MetaLeft",
+            "modifiers": []
+          },
+          "name": "我的菜单"
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000060",
+          "key": {
+            "code": "MetaLeft",
+            "modifiers": []
+          },
+          "name": "我的菜单"
+        },
+        "nameChanged": true
+      },
+      "error": "invalid"
+    },
+    {
+      "os": "mac",
+      "input": [
+        {
+          "id": "paste",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyV",
+            "modifiers": ["meta"]
+          },
+          "name": "Paste",
+          "hand": true
+        },
+        "nameChanged": false
+      },
+      "error": "duplicate"
+    },
+    {
+      "os": "mac",
+      "input": [],
+      "edit": {
+        "kind": "add",
+        "item": {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyV",
+            "modifiers": ["meta"]
+          },
+          "name": "Paste"
+        },
+        "nameChanged": false
+      },
+      "error": "duplicate"
+    },
+    {
+      "os": "windows",
+      "input": [
+        {
+          "id": "startMenu",
+          "hand": true
+        }
+      ],
+      "edit": {
+        "kind": "edit",
+        "id": "startMenu",
+        "item": {
+          "id": "u-00000060",
+          "key": {
+            "code": "MetaLeft",
+            "modifiers": []
+          },
+          "name": "Start menu"
+        },
+        "nameChanged": false
+      },
+      "noWrite": true,
+      "expected": [
+        {
+          "id": "startMenu",
+          "hand": true
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "input": [],
+      "edit": {
+        "kind": "edit",
+        "id": "paste",
+        "item": {
+          "id": "u-00000003",
+          "key": {
+            "code": "KeyV",
+            "modifiers": ["meta"]
+          },
+          "name": "Paste"
+        },
+        "nameChanged": false
+      },
+      "noWrite": true,
+      "expected": []
+    }
+  ],
+  "recognized": [
+    {
+      "os": "mac",
+      "id": "cut",
+      "key": {
+        "code": "KeyX",
+        "modifiers": ["meta"]
+      },
+      "name": "剪切",
+      "nameEn": "Cut"
+    },
+    {
+      "os": "mac",
+      "id": "redo",
+      "key": {
+        "code": "KeyZ",
+        "modifiers": ["shift", "meta"]
+      },
+      "name": "重做",
+      "nameEn": "Redo"
+    },
+    {
+      "os": "mac",
+      "id": "closeWindow",
+      "key": {
+        "code": "KeyW",
+        "modifiers": ["meta"]
+      },
+      "name": "关闭窗口",
+      "nameEn": "Close window"
+    },
+    {
+      "os": "mac",
+      "id": "quitApp",
+      "key": {
+        "code": "KeyQ",
+        "modifiers": ["meta"]
+      },
+      "name": "退出应用",
+      "nameEn": "Quit app"
+    },
+    {
+      "os": "mac",
+      "id": "newTab",
+      "key": {
+        "code": "KeyT",
+        "modifiers": ["meta"]
+      },
+      "name": "新标签页",
+      "nameEn": "New tab"
+    },
+    {
+      "os": "mac",
+      "id": "reopenTab",
+      "key": {
+        "code": "KeyT",
+        "modifiers": ["shift", "meta"]
+      },
+      "name": "重开关掉的标签页",
+      "nameEn": "Reopen closed tab"
+    },
+    {
+      "os": "mac",
+      "id": "newWindow",
+      "key": {
+        "code": "KeyN",
+        "modifiers": ["meta"]
+      },
+      "name": "新建窗口",
+      "nameEn": "New window"
+    },
+    {
+      "os": "mac",
+      "id": "find",
+      "key": {
+        "code": "KeyF",
+        "modifiers": ["meta"]
+      },
+      "name": "查找",
+      "nameEn": "Find"
+    },
+    {
+      "os": "mac",
+      "id": "reload",
+      "key": {
+        "code": "KeyR",
+        "modifiers": ["meta"]
+      },
+      "name": "刷新",
+      "nameEn": "Reload"
+    },
+    {
+      "os": "mac",
+      "id": "minimize",
+      "key": {
+        "code": "KeyM",
+        "modifiers": ["meta"]
+      },
+      "name": "最小化窗口",
+      "nameEn": "Minimize window"
+    },
+    {
+      "os": "mac",
+      "id": "hide",
+      "key": {
+        "code": "KeyH",
+        "modifiers": ["meta"]
+      },
+      "name": "隐藏应用",
+      "nameEn": "Hide app"
+    },
+    {
+      "os": "mac",
+      "id": "inputSource",
+      "key": {
+        "code": "Space",
+        "modifiers": ["ctrl"]
+      },
+      "name": "切换输入法",
+      "nameEn": "Switch input source"
+    },
+    {
+      "os": "mac",
+      "id": "captureScreen",
+      "key": {
+        "code": "Digit3",
+        "modifiers": ["shift", "meta"]
+      },
+      "name": "截取整个屏幕",
+      "nameEn": "Capture the screen"
+    },
+    {
+      "os": "mac",
+      "id": "screenshotTools",
+      "key": {
+        "code": "Digit5",
+        "modifiers": ["shift", "meta"]
+      },
+      "name": "截屏工具",
+      "nameEn": "Screenshot tools"
+    },
+    {
+      "os": "windows",
+      "id": "cut",
+      "key": {
+        "code": "KeyX",
+        "modifiers": ["ctrl"]
+      },
+      "name": "剪切",
+      "nameEn": "Cut"
+    },
+    {
+      "os": "windows",
+      "id": "redo",
+      "key": {
+        "code": "KeyY",
+        "modifiers": ["ctrl"]
+      },
+      "name": "重做",
+      "nameEn": "Redo"
+    },
+    {
+      "os": "windows",
+      "id": "closeWindow",
+      "key": {
+        "code": "F4",
+        "modifiers": ["alt"]
+      },
+      "name": "关闭窗口",
+      "nameEn": "Close window"
+    },
+    {
+      "os": "windows",
+      "id": "newTab",
+      "key": {
+        "code": "KeyT",
+        "modifiers": ["ctrl"]
+      },
+      "name": "新标签页",
+      "nameEn": "New tab"
+    },
+    {
+      "os": "windows",
+      "id": "reopenTab",
+      "key": {
+        "code": "KeyT",
+        "modifiers": ["ctrl", "shift"]
+      },
+      "name": "重开关掉的标签页",
+      "nameEn": "Reopen closed tab"
+    },
+    {
+      "os": "windows",
+      "id": "newWindow",
+      "key": {
+        "code": "KeyN",
+        "modifiers": ["ctrl"]
+      },
+      "name": "新建窗口",
+      "nameEn": "New window"
+    },
+    {
+      "os": "windows",
+      "id": "find",
+      "key": {
+        "code": "KeyF",
+        "modifiers": ["ctrl"]
+      },
+      "name": "查找",
+      "nameEn": "Find"
+    },
+    {
+      "os": "windows",
+      "id": "reload",
+      "key": {
+        "code": "F5",
+        "modifiers": []
+      },
+      "name": "刷新",
+      "nameEn": "Reload"
+    },
+    {
+      "os": "windows",
+      "id": "explorer",
+      "key": {
+        "code": "KeyE",
+        "modifiers": ["meta"]
+      },
+      "name": "文件资源管理器",
+      "nameEn": "File Explorer"
+    },
+    {
+      "os": "windows",
+      "id": "run",
+      "key": {
+        "code": "KeyR",
+        "modifiers": ["meta"]
+      },
+      "name": "运行",
+      "nameEn": "Run"
+    },
+    {
+      "os": "windows",
+      "id": "clipboardHistory",
+      "key": {
+        "code": "KeyV",
+        "modifiers": ["meta"]
+      },
+      "name": "剪贴板历史",
+      "nameEn": "Clipboard history"
+    },
+    {
+      "os": "windows",
+      "id": "inputSource",
+      "key": {
+        "code": "Space",
+        "modifiers": ["meta"]
+      },
+      "name": "切换输入法",
+      "nameEn": "Switch input source"
+    }
+  ],
+  "cases": [
+    {
+      "os": "mac",
+      "item": {
+        "id": "copy",
+        "hand": true
+      },
+      "name": "复制",
+      "nameEn": "Copy",
+      "key": {
+        "code": "KeyC",
+        "modifiers": ["meta"]
+      },
+      "symbol": "⌘C",
+      "symbolEn": "⌘C",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyC",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyC",
+          "action": "up",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "item": {
+        "id": "paste",
+        "hand": true
+      },
+      "name": "粘贴",
+      "nameEn": "Paste",
+      "key": {
+        "code": "KeyV",
+        "modifiers": ["meta"]
+      },
+      "symbol": "⌘V",
+      "symbolEn": "⌘V",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyV",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyV",
+          "action": "up",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "item": {
+        "id": "undo",
+        "hand": true
+      },
+      "name": "撤销",
+      "nameEn": "Undo",
+      "key": {
+        "code": "KeyZ",
+        "modifiers": ["meta"]
+      },
+      "symbol": "⌘Z",
+      "symbolEn": "⌘Z",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyZ",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyZ",
+          "action": "up",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "item": {
+        "id": "switchApp",
+        "hand": true
+      },
+      "name": "切换应用",
+      "nameEn": "Switch app",
+      "key": {
+        "code": "Tab",
+        "modifiers": ["meta"]
+      },
+      "symbol": "⌘⇥",
+      "symbolEn": "⌘⇥",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "Tab",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "Tab",
+          "action": "up",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "item": {
+        "id": "search",
+        "hand": true
+      },
+      "name": "聚焦搜索",
+      "nameEn": "Spotlight",
+      "key": {
+        "code": "Space",
+        "modifiers": ["meta"]
+      },
+      "symbol": "⌘空格",
+      "symbolEn": "⌘Space",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "Space",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "Space",
+          "action": "up",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "item": {
+        "id": "allWindows",
+        "hand": true
+      },
+      "name": "展开所有窗口",
+      "nameEn": "Mission Control",
+      "key": {
+        "code": "ArrowUp",
+        "modifiers": ["ctrl"]
+      },
+      "symbol": "⌃↑",
+      "symbolEn": "⌃↑",
+      "literal": true,
+      "events": [
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "ArrowUp",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "ArrowUp",
+          "action": "up",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "item": {
+        "id": "showDesktop",
+        "hand": true
+      },
+      "name": "显示桌面",
+      "nameEn": "Show desktop",
+      "key": {
+        "code": "F11",
+        "modifiers": []
+      },
+      "symbol": "F11",
+      "symbolEn": "F11",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "F11",
+          "action": "down",
+          "modifiers": []
+        },
+        {
+          "kind": "key",
+          "code": "F11",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "item": {
+        "id": "screenshot",
+        "hand": true
+      },
+      "name": "截取选定区域",
+      "nameEn": "Capture a selection",
+      "key": {
+        "code": "Digit4",
+        "modifiers": ["shift", "meta"]
+      },
+      "symbol": "⇧⌘4",
+      "symbolEn": "⇧⌘4",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "ShiftLeft",
+          "action": "down",
+          "modifiers": ["shift"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["shift", "meta"]
+        },
+        {
+          "kind": "key",
+          "code": "Digit4",
+          "action": "down",
+          "modifiers": ["shift", "meta"]
+        },
+        {
+          "kind": "key",
+          "code": "Digit4",
+          "action": "up",
+          "modifiers": ["shift", "meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": ["shift"]
+        },
+        {
+          "kind": "key",
+          "code": "ShiftLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "item": {
+        "id": "forceQuit",
+        "hand": true
+      },
+      "name": "强制退出应用",
+      "nameEn": "Force quit",
+      "key": {
+        "code": "Escape",
+        "modifiers": ["alt", "meta"]
+      },
+      "symbol": "⌥⌘Esc",
+      "symbolEn": "⌥⌘Esc",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "AltLeft",
+          "action": "down",
+          "modifiers": ["alt"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["alt", "meta"]
+        },
+        {
+          "kind": "key",
+          "code": "Escape",
+          "action": "down",
+          "modifiers": ["alt", "meta"]
+        },
+        {
+          "kind": "key",
+          "code": "Escape",
+          "action": "up",
+          "modifiers": ["alt", "meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": ["alt"]
+        },
+        {
+          "kind": "key",
+          "code": "AltLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "item": {
+        "id": "lockScreen",
+        "hand": true
+      },
+      "name": "锁定屏幕",
+      "nameEn": "Lock screen",
+      "key": {
+        "code": "KeyQ",
+        "modifiers": ["ctrl", "meta"]
+      },
+      "symbol": "⌃⌘Q",
+      "symbolEn": "⌃⌘Q",
+      "literal": true,
+      "events": [
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["ctrl", "meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyQ",
+          "action": "down",
+          "modifiers": ["ctrl", "meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyQ",
+          "action": "up",
+          "modifiers": ["ctrl", "meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "item": {
+        "id": "selectAll",
+        "hand": true
+      },
+      "name": "全选",
+      "nameEn": "Select all",
+      "key": {
+        "code": "KeyA",
+        "modifiers": ["meta"]
+      },
+      "symbol": "⌘A",
+      "symbolEn": "⌘A",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyA",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyA",
+          "action": "up",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "item": {
+        "id": "save",
+        "hand": true
+      },
+      "name": "保存",
+      "nameEn": "Save",
+      "key": {
+        "code": "KeyS",
+        "modifiers": ["meta"]
+      },
+      "symbol": "⌘S",
+      "symbolEn": "⌘S",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyS",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyS",
+          "action": "up",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "item": {
+        "id": "u-24abcd89",
+        "name": "提交代码",
+        "key": {
+          "code": "KeyK",
+          "modifiers": ["shift", "meta"]
+        }
+      },
+      "name": "提交代码",
+      "nameEn": "提交代码",
+      "key": {
+        "code": "KeyK",
+        "modifiers": ["shift", "meta"]
+      },
+      "symbol": "⇧⌘K",
+      "symbolEn": "⇧⌘K",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "ShiftLeft",
+          "action": "down",
+          "modifiers": ["shift"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["shift", "meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyK",
+          "action": "down",
+          "modifiers": ["shift", "meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyK",
+          "action": "up",
+          "modifiers": ["shift", "meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": ["shift"]
+        },
+        {
+          "kind": "key",
+          "code": "ShiftLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "mac",
+      "item": {
+        "id": "u-0az19t5k",
+        "key": {
+          "code": "ArrowUp",
+          "modifiers": ["ctrl", "alt"]
+        }
+      },
+      "name": "⌃⌥↑",
+      "nameEn": "⌃⌥↑",
+      "key": {
+        "code": "ArrowUp",
+        "modifiers": ["ctrl", "alt"]
+      },
+      "symbol": "⌃⌥↑",
+      "symbolEn": "⌃⌥↑",
+      "literal": true,
+      "events": [
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "AltLeft",
+          "action": "down",
+          "modifiers": ["ctrl", "alt"]
+        },
+        {
+          "kind": "key",
+          "code": "ArrowUp",
+          "action": "down",
+          "modifiers": ["ctrl", "alt"]
+        },
+        {
+          "kind": "key",
+          "code": "ArrowUp",
+          "action": "up",
+          "modifiers": ["ctrl", "alt"]
+        },
+        {
+          "kind": "key",
+          "code": "AltLeft",
+          "action": "up",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "item": {
+        "id": "copy",
+        "hand": true
+      },
+      "name": "复制",
+      "nameEn": "Copy",
+      "key": {
+        "code": "KeyC",
+        "modifiers": ["ctrl"]
+      },
+      "symbol": "Ctrl+C",
+      "symbolEn": "Ctrl+C",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyC",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyC",
+          "action": "up",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "item": {
+        "id": "paste",
+        "hand": true
+      },
+      "name": "粘贴",
+      "nameEn": "Paste",
+      "key": {
+        "code": "KeyV",
+        "modifiers": ["ctrl"]
+      },
+      "symbol": "Ctrl+V",
+      "symbolEn": "Ctrl+V",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyV",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyV",
+          "action": "up",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "item": {
+        "id": "undo",
+        "hand": true
+      },
+      "name": "撤销",
+      "nameEn": "Undo",
+      "key": {
+        "code": "KeyZ",
+        "modifiers": ["ctrl"]
+      },
+      "symbol": "Ctrl+Z",
+      "symbolEn": "Ctrl+Z",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyZ",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyZ",
+          "action": "up",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "item": {
+        "id": "switchApp",
+        "hand": true
+      },
+      "name": "切换应用",
+      "nameEn": "Switch app",
+      "key": {
+        "code": "Tab",
+        "modifiers": ["alt"]
+      },
+      "symbol": "Alt+Tab",
+      "symbolEn": "Alt+Tab",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "AltLeft",
+          "action": "down",
+          "modifiers": ["alt"]
+        },
+        {
+          "kind": "key",
+          "code": "Tab",
+          "action": "down",
+          "modifiers": ["alt"]
+        },
+        {
+          "kind": "key",
+          "code": "Tab",
+          "action": "up",
+          "modifiers": ["alt"]
+        },
+        {
+          "kind": "key",
+          "code": "AltLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "item": {
+        "id": "startMenu",
+        "hand": true
+      },
+      "name": "开始菜单",
+      "nameEn": "Start menu",
+      "key": {
+        "code": "MetaLeft",
+        "modifiers": []
+      },
+      "symbol": "Win",
+      "symbolEn": "Win",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "item": {
+        "id": "taskView",
+        "hand": true
+      },
+      "name": "任务视图",
+      "nameEn": "Task view",
+      "key": {
+        "code": "Tab",
+        "modifiers": ["meta"]
+      },
+      "symbol": "Win+Tab",
+      "symbolEn": "Win+Tab",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "Tab",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "Tab",
+          "action": "up",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "item": {
+        "id": "showDesktop",
+        "hand": true
+      },
+      "name": "显示桌面",
+      "nameEn": "Show desktop",
+      "key": {
+        "code": "KeyD",
+        "modifiers": ["meta"]
+      },
+      "symbol": "Win+D",
+      "symbolEn": "Win+D",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyD",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyD",
+          "action": "up",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "item": {
+        "id": "screenshot",
+        "hand": true
+      },
+      "name": "截取选定区域",
+      "nameEn": "Capture a selection",
+      "key": {
+        "code": "KeyS",
+        "modifiers": ["meta", "shift"]
+      },
+      "symbol": "Win+Shift+S",
+      "symbolEn": "Win+Shift+S",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "ShiftLeft",
+          "action": "down",
+          "modifiers": ["meta", "shift"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyS",
+          "action": "down",
+          "modifiers": ["meta", "shift"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyS",
+          "action": "up",
+          "modifiers": ["meta", "shift"]
+        },
+        {
+          "kind": "key",
+          "code": "ShiftLeft",
+          "action": "up",
+          "modifiers": ["meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "item": {
+        "id": "taskManager",
+        "hand": true
+      },
+      "name": "任务管理器",
+      "nameEn": "Task Manager",
+      "key": {
+        "code": "Escape",
+        "modifiers": ["ctrl", "shift"]
+      },
+      "symbol": "Ctrl+Shift+Esc",
+      "symbolEn": "Ctrl+Shift+Esc",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "ShiftLeft",
+          "action": "down",
+          "modifiers": ["ctrl", "shift"]
+        },
+        {
+          "kind": "key",
+          "code": "Escape",
+          "action": "down",
+          "modifiers": ["ctrl", "shift"]
+        },
+        {
+          "kind": "key",
+          "code": "Escape",
+          "action": "up",
+          "modifiers": ["ctrl", "shift"]
+        },
+        {
+          "kind": "key",
+          "code": "ShiftLeft",
+          "action": "up",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "item": {
+        "id": "selectAll",
+        "hand": true
+      },
+      "name": "全选",
+      "nameEn": "Select all",
+      "key": {
+        "code": "KeyA",
+        "modifiers": ["ctrl"]
+      },
+      "symbol": "Ctrl+A",
+      "symbolEn": "Ctrl+A",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyA",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyA",
+          "action": "up",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "item": {
+        "id": "save",
+        "hand": true
+      },
+      "name": "保存",
+      "nameEn": "Save",
+      "key": {
+        "code": "KeyS",
+        "modifiers": ["ctrl"]
+      },
+      "symbol": "Ctrl+S",
+      "symbolEn": "Ctrl+S",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyS",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyS",
+          "action": "up",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "item": {
+        "id": "u-24abcd89",
+        "name": "提交代码",
+        "key": {
+          "code": "KeyK",
+          "modifiers": ["shift", "meta"]
+        }
+      },
+      "name": "提交代码",
+      "nameEn": "提交代码",
+      "key": {
+        "code": "KeyK",
+        "modifiers": ["shift", "meta"]
+      },
+      "symbol": "Shift+Win+K",
+      "symbolEn": "Shift+Win+K",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "ShiftLeft",
+          "action": "down",
+          "modifiers": ["shift"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "down",
+          "modifiers": ["shift", "meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyK",
+          "action": "down",
+          "modifiers": ["shift", "meta"]
+        },
+        {
+          "kind": "key",
+          "code": "KeyK",
+          "action": "up",
+          "modifiers": ["shift", "meta"]
+        },
+        {
+          "kind": "key",
+          "code": "MetaLeft",
+          "action": "up",
+          "modifiers": ["shift"]
+        },
+        {
+          "kind": "key",
+          "code": "ShiftLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "item": {
+        "id": "u-0az19t5k",
+        "key": {
+          "code": "ArrowUp",
+          "modifiers": ["ctrl", "alt"]
+        }
+      },
+      "name": "Ctrl+Alt+↑",
+      "nameEn": "Ctrl+Alt+↑",
+      "key": {
+        "code": "ArrowUp",
+        "modifiers": ["ctrl", "alt"]
+      },
+      "symbol": "Ctrl+Alt+↑",
+      "symbolEn": "Ctrl+Alt+↑",
+      "literal": false,
+      "events": [
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "down",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "AltLeft",
+          "action": "down",
+          "modifiers": ["ctrl", "alt"]
+        },
+        {
+          "kind": "key",
+          "code": "ArrowUp",
+          "action": "down",
+          "modifiers": ["ctrl", "alt"]
+        },
+        {
+          "kind": "key",
+          "code": "ArrowUp",
+          "action": "up",
+          "modifiers": ["ctrl", "alt"]
+        },
+        {
+          "kind": "key",
+          "code": "AltLeft",
+          "action": "up",
+          "modifiers": ["ctrl"]
+        },
+        {
+          "kind": "key",
+          "code": "ControlLeft",
+          "action": "up",
+          "modifiers": []
+        }
+      ]
+    }
+  ]
+}

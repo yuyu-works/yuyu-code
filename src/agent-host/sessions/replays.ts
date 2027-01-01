@@ -118,11 +118,12 @@ export interface ReplaysHost {
   unloadLater(child: Live): void
   /** Settles a subagent whose agent is gone. */
   stopSubagent(child: Live): void
+  cancelRequests(child: Live): void
   /** How many requests hold up the session's work. */
   blocking(live: Live): number
   /** Withdraws the requests whose calls the thread shows as over. */
   reconcileRequests(live: Live): void
-  dropLive(live: Live): void
+  dropLive(live: Live, unload?: boolean): void
   forget(sessionId: string): void
 }
 
@@ -144,6 +145,13 @@ export class Replays {
   private fromAgent = false
 
   constructor(private readonly host: ReplaysHost) {}
+
+  discardUnclaimed(record: SessionRecord): void {
+    for (const { agentId, acpSessionId } of [record, ...(record.earlier ?? [])]) {
+      if (!acpSessionId || harnessOf(agentId) !== 'doubao') continue
+      this.host.deps.agents.runtime(agentId)?.connection.keptOpen?.discardReplay?.(acpSessionId)
+    }
+  }
 
   /** A replay begins: `signal` aborts once it is to stop, and `end` says that it is over. */
   begin(live: Live): { signal: AbortSignal; end: () => void } {
@@ -200,6 +208,12 @@ export class Replays {
     }
   }
 
+  /** Keep serving the saved child until its first replacement entry arrives. */
+  pageLive(sessionId: string): Live | undefined {
+    const live = this.host.live.get(sessionId)
+    return live && this.own.get(live)?.pendingReset ? undefined : live
+  }
+
   /** Track local changes and reset a stored thread only with its first replacement entry. */
   note(live: Live, patches: readonly Patch[]): readonly Patch[] {
     const own = this.own.get(live)
@@ -229,7 +243,7 @@ export class Replays {
       const before = this.remember(live)
       let loading: Promise<SessionSetup> | undefined
       try {
-        this.prepare(live, connection, harnessOf(live.record.agentId) === 'codex')
+        this.prepare(live, connection)
         loading = run(signal)
         const setup = await raceAbort(loading, signal)
         // A detached OMP fallback did not complete a live replay, so its thread is not checked.
@@ -316,7 +330,7 @@ export class Replays {
   }
 
   /** Resets the parent's thread and every known subagent below it for a replay. */
-  prepare(live: Live, connection: AgentConnection, codexLoad = false): void {
+  prepare(live: Live, connection: AgentConnection): void {
     const { host } = this
     host.endBackground(live)
     live.replaying = true
@@ -340,7 +354,7 @@ export class Replays {
       if (!isAgy) {
         setActivityAside(child)
         // Another window may still show a stored snapshot when this temporary child is dropped.
-        if (codexLoad && !existing && child.saved) own.pendingReset = true
+        if (!existing && child.saved) own.pendingReset = true
         else host.emit(child, [{ op: 'thread.reset' }])
       }
       this.own.set(child, own)
@@ -424,7 +438,7 @@ export class Replays {
     host.syncRunningSnapshot()
   }
 
-  private abandonSubagent(id: string, before: BeforeReplay): void {
+  private abandonSubagent(id: string, before: BeforeReplay, unload = false): void {
     const { host } = this
     const child = host.live.get(id)
     const known = before.subagents.get(id)
@@ -434,11 +448,23 @@ export class Replays {
       return
     }
     if (child) {
+      host.cancelRequests(child)
+      if (known && !known.live && child.saved && !host.harnessIsAgy(child)) {
+        // Drop the queued fragments. A sequence gap asks viewers of the prefix for a snapshot.
+        const delivered =
+          !this.own.get(child)?.pendingReset &&
+          !child.queue.some((patch) => patch.op === 'thread.reset')
+        child.queue = []
+        if (delivered) {
+          child.seq++
+          child.queue.push({ op: 'session.update', changes: {} })
+        }
+      }
       this.own.delete(child)
       this.owed.delete(child)
       child.replaying = false
       if (known) restoreRecord(child.record, known.record)
-      host.dropLive(child)
+      host.dropLive(child, unload)
     }
     if (!known) host.forget(id)
     else if (child) host.touch(id)
@@ -506,6 +532,8 @@ export class Replays {
     live.keeper = null
     live.replayWorkflowResults = null
     live.replayPlanItems = null
+    live.replayCompactions = null
+    live.replayUserTurns = 0
     if (entries.length === 0) return
     for (const entry of entries) host.noteId(live, entry.id)
     host.emit(live, entryAdds(entries))
@@ -523,16 +551,17 @@ export class Replays {
     const { host } = this
     if (this.owed.delete(live)) host.persist(live)
     const isAgy = host.harnessIsAgy(live)
+    const unload = whole && before !== undefined && harnessOf(live.record.agentId) === 'codex'
     const children = host.subagents(live.id)
     for (const record of children) {
       const child = host.live.get(record.id)
       if (!child) continue
+      const known = before?.subagents.get(child.id)
       // A parent can finish even when reading a child failed. Check before restoring local
       // entries, which could otherwise make an empty replay look like a replacement history.
       if (before && whole && !isAgy && child.mentioned && child.thread.order.length === 0) {
-        const known = before.subagents.get(child.id)
         if (known && (!known.live || known.live.entries.length > 0)) {
-          this.abandonSubagent(child.id, before)
+          this.abandonSubagent(child.id, before, unload)
           continue
         }
       }
@@ -559,7 +588,8 @@ export class Replays {
         continue
       }
       if (whole && !isAgy) host.missing.add(child.id)
-      host.dropLive(child)
+      host.cancelRequests(child)
+      host.dropLive(child, unload && known?.live === null && host.records.has(child.id))
       if (host.records.has(child.id)) host.touch(child.id)
       else host.forget(child.id)
     }
@@ -572,6 +602,8 @@ export class Replays {
     const { keeper } = live
     live.replayWorkflowResults = null
     live.replayPlanItems = null
+    live.replayCompactions = null
+    live.replayUserTurns = 0
     if (!keeper) return
     live.keeper = null
     this.host.emit(

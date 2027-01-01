@@ -265,6 +265,15 @@ data class MarketServer(
         return copy(rest = next)
     }
 
+    /** Null when the saved names could not be read. Optional inputs never block readiness. */
+    fun missingRequiredInputs(keyNames: Map<String, List<String>>?): Boolean? {
+        val required = spec.inputs.filter { it.required }
+        if (required.isEmpty()) return false
+        if (keyNames == null) return null
+        val saved = keyNames[id].orEmpty()
+        return required.any { it.name !in saved }
+    }
+
     /** 运行模式与超时配置（省略字段即默认）。 */
     val run: McpRun? get() = restField("run")
 
@@ -982,6 +991,7 @@ data class MarketSettings(
     val builtInSkillsOff: List<String>? = null,
     /** Read-only metadata from the same settings response as the server definitions. */
     @Transient val mcpKeyTargetVersions: Map<String, String> = emptyMap(),
+    @Transient val mcpServerRevisions: Map<String, String> = emptyMap(),
 )
 
 /** `market.connectionChanged` 事件载荷。 */
@@ -1334,6 +1344,11 @@ data class BundlePlan(
     val blocked: String? = null,
     val previous: Map<String, String>? = null,
 ) {
+    fun initialValues(): Map<String, String> = inputs.associate { input ->
+        val fallback = if (input.required && input.type == "boolean") "false" else ""
+        input.key to (previous?.get(input.key) ?: input.default ?: fallback)
+    }
+
     data class SplitValues(
         val args: Map<String, String>,
         val env: Map<String, String>,

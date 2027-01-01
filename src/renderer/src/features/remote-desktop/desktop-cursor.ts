@@ -39,8 +39,8 @@ export interface WatchedCursor extends CursorState {
   transform?: string
 }
 
-const hotspots: Record<RemoteDesktopCursorShape, [number, number]> = {
-  arrow: [2, 2],
+export const hotspots: Record<RemoteDesktopCursorShape, [number, number]> = {
+  arrow: [0.5, 0.5],
   pointingHand: [8, 2],
   ibeam: [7, 10],
   crosshair: [9, 9],

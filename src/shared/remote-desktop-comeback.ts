@@ -76,11 +76,14 @@ export class RemoteDesktopComeback {
   private lastRoute: RemoteDesktopRouteKind | null = null
   private avoidP2p = false
   private viewerId: string | null = null
+  /** Original monotonic deadline while an early return is opening. */
+  retryAt = 0
   /** The user refused a sponsor's relay, and is not asked again before opening it anew. */
   nodeDeclined = false
 
   /** The picture runs over `route` from now on: it opened, or it moved there. */
   live(route: RemoteDesktopRouteKind | undefined, viewerId: string | undefined, now: number): void {
+    this.retryAt = 0
     const before = this.route
     if (before === null) this.liveSince = now
     else this.judge(now)

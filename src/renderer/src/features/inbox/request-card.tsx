@@ -41,6 +41,7 @@ import {
   type ToolEntry,
   type BotWorkRequestEntry,
 } from '@shared/thread'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PausedTitle } from '@renderer/components/paused-title'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
@@ -58,6 +59,9 @@ import { answeredBy, respondToQuestions } from '@renderer/features/session/entri
 import { isRealCommandInput } from '@renderer/features/session/entries/raw-params'
 import { WorkChangesNotice } from '@renderer/features/session/entries/work-changes-notice'
 import { hasOmittedWorkChanges } from '@renderer/features/session/entries/work-changes-state'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { sameTaskRound } from '@renderer/features/tasks/same-task-round'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { hasAriaOverlay } from '@renderer/features/session/session-overlay'
 import { entryKey, isOwnAnswer, pendingAnswer, requestKey } from '@renderer/lib/own-answers'
 import { AnswerPause, pauseHandlers } from '@renderer/lib/answer-pause'
@@ -73,7 +77,7 @@ import {
   isEventInsideProtectedContainers,
 } from '@renderer/lib/protected-surface'
 import { basename } from '@renderer/lib/format'
-import { errorCode, errorMessage, host } from '@renderer/lib/host'
+import { errorCode, errorMessage, host, taskHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { formatShortcut, isMac } from '@renderer/lib/platform'
@@ -91,6 +95,7 @@ import { useHostName } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { InboxIdentityMark } from './inbox-mark'
 import { useInboxUiStore } from './inbox-store'
+import { isTypingTarget } from './typing-target'
 import { undoRequest, useRequestPause, type RequestUndoRecord } from './request-actions'
 import {
   dismissStaleRequest,
@@ -100,6 +105,7 @@ import {
   isDismissed,
   requestWasReplaced,
   requestInstance,
+  requestHostOnline,
   useInboxRequestsStore,
   refreshSessionRequests,
 } from './use-requests'
@@ -108,6 +114,7 @@ import {
   permissionRiskOf,
   type InboxEntryItem,
   type InboxRequestItem,
+  type InboxTaskItem,
 } from './requests-model'
 import { clearSentDraft, respondWithInboxNote } from './use-inbox-note'
 import './request-card-more.css'
@@ -118,14 +125,6 @@ const UNDO_DURATION_MS = 4_000
 export type { RequestUndoRecord }
 
 type UndoRecord = RequestUndoRecord
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable ||
-      Boolean(target.closest('input, textarea, select, [contenteditable="true"], .cm-editor')))
-  )
-}
 
 function platformModifier(event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey'>) {
   return isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
@@ -198,11 +197,13 @@ function useRequestProject(
 
 export function RequestCard({
   requests,
+  disconnected = null,
   anchorRef,
   inboxOnlyCount = 0,
   onOpenInbox,
 }: {
   requests: readonly InboxRequestItem[]
+  disconnected?: InboxRequestItem | null
   anchorRef: React.RefObject<HTMLButtonElement | null>
   inboxOnlyCount?: number
   onOpenInbox?: () => void
@@ -243,12 +244,12 @@ export function RequestCard({
     }
     closeCard()
     const session = useSessionsStore.getState().byId[target.sessionId]
-    if (!session) return
-    openSession(target.sessionId, session.projectPath)
     revealMessage({ ...target, pos: null })
+    if (session) openSessionHome(session)
+    else openSession(target.sessionId, '')
   }, [currentIndex, requests, target, open, setActiveKey, closeCard])
 
-  const current = currentIndex >= 0 ? requests[currentIndex]! : null
+  const current = disconnected ?? (currentIndex >= 0 ? requests[currentIndex]! : null)
   const project = useRequestProject(current, requests)
 
   const { ref: popRef, pause, handlers } = useRequestPause(current)
@@ -323,6 +324,10 @@ export function RequestCard({
       card.focus({ preventScroll: true })
   })
 
+  useLayoutEffect(() => {
+    if (popRef.current) popRef.current.scrollTop = 0
+  }, [current?.key, popRef])
+
   // Close when no requests and no undo bar remain.
   useEffect(() => {
     if (open && !current && !lastAnswered && !inFlight) {
@@ -337,6 +342,9 @@ export function RequestCard({
       if (event.defaultPrevented || event.repeat || hasAriaOverlay(popRef.current ?? undefined))
         return
       if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
+        if (document.querySelector('[role="alertdialog"], [data-slot="alert-dialog-overlay"]')) {
+          return
+        }
         event.preventDefault()
         closeCard()
       }
@@ -348,7 +356,9 @@ export function RequestCard({
       if (anchorRef.current?.contains(target)) return
       if (
         target instanceof Element &&
-        target.closest('[data-kettu-region="decision-enlarge"], [role="menu"], [role="listbox"]')
+        target.closest(
+          '[data-kettu-region="decision-enlarge"], [role="menu"], [role="listbox"], [role="alertdialog"], [data-slot="alert-dialog-overlay"]',
+        )
       ) {
         return
       }
@@ -416,7 +426,9 @@ export function RequestCard({
       <span className="k-ib-last__title" dir="auto">
         {lastAnswered.title}
       </span>
-      <span>{lastAnswered.label}</span>
+      <span className="max-w-1/2 shrink-0 truncate" dir="auto">
+        {lastAnswered.label}
+      </span>
       <button
         type="button"
         className="k-ib-last__undo"
@@ -478,7 +490,11 @@ export function RequestCard({
       ref={popRef}
       tabIndex={-1}
       className="k-ib-pop"
-      style={{ left: pos.left, bottom: pos.bottom }}
+      style={{
+        left: pos.left,
+        bottom: pos.bottom,
+        maxHeight: `calc(100dvh - ${pos.bottom}px - max(16px, calc(var(--title-row) + 4px)))`,
+      }}
       role="dialog"
       aria-label={t('inbox.requests.dialogLabel')}
       data-kettu-region="request-card"
@@ -509,7 +525,7 @@ export function RequestCard({
             </span>
           )}
         </span>
-        {requests.length > 1 && (
+        {!disconnected && requests.length > 1 && (
           <span className="k-ib-pop__nav">
             <button
               type="button"
@@ -577,6 +593,88 @@ export function RequestCard({
   )
 }
 
+const CancelTaskDialog = lazyPart(() =>
+  import('@renderer/features/tasks/cancel-task-dialog').then((module) => ({
+    default: module.CancelTaskDialog,
+  })),
+)
+
+function TaskRequestBody({ item, onClose }: { item: InboxTaskItem; onClose: () => void }) {
+  const { t } = useTranslation(['overview', 'tasks'])
+  const [stopping, setStopping] = useState<InboxTaskItem['task'] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const question = item.task.steps.find((s) => s.question)?.question
+  return (
+    <div>
+      <div className="k-ib-ask">
+        <div className="k-ib-ask__top">
+          <span className="k-ib-ask__icon">
+            <Icon icon={FlowIcon} size={16} stroke={1.7} />
+          </span>
+          <span className="k-ib-ask__label" dir="auto">
+            {item.title}
+          </span>
+        </div>
+        {question && (
+          <p className="k-ib-note" dir="auto">
+            {question}
+          </p>
+        )}
+      </div>
+      <footer className="k-ib-pop__foot">
+        {item.task.status === 'running' && (
+          <button
+            type="button"
+            className="k-ib-btn"
+            disabled={busy}
+            onClick={() => setStopping(item.task)}
+          >
+            {t('tasks:stepTray.stopWorkflow')}
+          </button>
+        )}
+        <span className="flex-1" />
+        <button
+          type="button"
+          className="k-ib-btn"
+          data-kind="main"
+          onClick={() => {
+            onClose()
+            openRequestSession(item)
+          }}
+        >
+          {t('inbox.requests.openTask')}
+        </button>
+      </footer>
+      {stopping && (
+        <CancelTaskDialog
+          task={stopping}
+          open
+          onOpenChange={(open) => {
+            if (!open) setStopping(null)
+          }}
+          onCancelStart={(target) => {
+            const state = useTasksStore.getState()
+            const live = state.summaries[target.id]
+            if (
+              !live ||
+              live.archivedAt != null ||
+              live.status !== 'running' ||
+              !sameTaskRound(target, live) ||
+              (state.hosts[target.id] ?? null) !== item.hostId ||
+              taskHost(target.id) !== item.hostId ||
+              !requestHostOnline(item.hostId)
+            )
+              return false
+            setBusy(true)
+          }}
+          onCancelSettled={() => setBusy(false)}
+          onCancelled={onClose}
+        />
+      )}
+    </div>
+  )
+}
+
 export function RequestCardBody({
   item,
   inPopover,
@@ -620,39 +718,12 @@ export function RequestCardBody({
   }
 
   if (item.source === 'task') {
-    const question = item.task.steps.find((s) => s.question)?.question
     return (
-      <div>
-        <div className="k-ib-ask">
-          <div className="k-ib-ask__top">
-            <span className="k-ib-ask__icon">
-              <Icon icon={FlowIcon} size={16} stroke={1.7} />
-            </span>
-            <span className="k-ib-ask__label" dir="auto">
-              {item.title}
-            </span>
-          </div>
-          {question && (
-            <p className="k-ib-note" dir="auto">
-              {question}
-            </p>
-          )}
-        </div>
-        <footer className="k-ib-pop__foot">
-          <span className="flex-1" />
-          <button
-            type="button"
-            className="k-ib-btn"
-            data-kind="main"
-            onClick={() => {
-              onClose()
-              openRequestSession(item)
-            }}
-          >
-            {t('inbox.requests.openTask')}
-          </button>
-        </footer>
-      </div>
+      <TaskRequestBody
+        key={JSON.stringify([item.hostId, item.task.id])}
+        item={item}
+        onClose={onClose}
+      />
     )
   }
 

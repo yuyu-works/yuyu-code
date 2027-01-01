@@ -539,16 +539,29 @@ public struct ContextBreakdown: Codable, Hashable, Sendable {
   public var model: String?
   public var used: Int
   public var size: Int
+  /// Auto-compact threshold in tokens when configured strictly below `size`.
+  public var autoCompactWindow: Int?
   /// In the report's order, free space and the autocompact buffer included.
   public var categories: [Category]
   /// The itemised lists that follow, such as MCP tools, memory files and skills.
   public var lists: [ContextList]
   public var observedAt: Double
 
-  public init(model: String?, used: Int, size: Int, categories: [Category], lists: [ContextList], observedAt: Double) {
+  public var effectiveSize: Int {
+    if let compact = autoCompactWindow, compact > 0, size == 0 || compact < size {
+      return compact
+    }
+    return size
+  }
+
+  public init(
+    model: String?, used: Int, size: Int, autoCompactWindow: Int? = nil,
+    categories: [Category], lists: [ContextList], observedAt: Double
+  ) {
     self.model = model
     self.used = used
     self.size = size
+    self.autoCompactWindow = autoCompactWindow
     self.categories = categories
     self.lists = lists
     self.observedAt = observedAt

@@ -66,6 +66,10 @@ struct OlderHostCompatAndAttachmentTests {
     #expect(dir.entries.count == 1)
     #expect(dir.entries[0].readable)
     #expect(!dir.truncated)
+    #expect(dir.total == nil)
+    let partial = try JSONDecoder().decode(
+      HostFsListDirResult.self, from: Data(#"{"path":"/","entries":[],"truncated":true,"total":2100}"#.utf8))
+    #expect(partial.total == 2100)
   }
 
   @Test("ArtifactSummary, ArtifactContent, and HostDetails tolerate omitted fields")

@@ -65,6 +65,12 @@ describe('resolveBotSessionTargetId', () => {
 })
 
 describe('resolveBotUnavailableKind', () => {
+  it('waits for the pairing list before calling a Bot home unpaired', () => {
+    const state = { hostId: HOST_B, hostOffline: false, hostLoading: false, botsLoaded: true }
+    expect(resolveBotUnavailableKind({ ...state, hostPaired: null })).toBe('loading')
+    expect(resolveBotUnavailableKind({ ...state, hostPaired: false })).toBe('unpaired')
+  })
+
   it('returns offline when the Bot home host is away', () => {
     expect(
       resolveBotUnavailableKind({

@@ -33,6 +33,19 @@ test('Later moves an open sender behind other senders until the deferral expires
   assert.deepEqual(order([later, other]), ['h1', 'h2']);
 });
 
+test('deferring an older Bot hand-off keeps the sender ordered by its newer report', () => {
+  const now = Date.now();
+  const ask = scoped('h1', { ...handed.item, botId: 'bot' });
+  const update = scoped('h1', { ...report.item, botId: 'bot', sessionId: 's2' });
+  const other = scoped('h1', { id: 'other', botId: 'other', createdAt: 150 });
+  const deferred = scoped('h1', kit.cloneAgentInboxItemLater(ask.item, now + 60000, now));
+  const rows = kit.inboxSenderThreads([other, deferred, update]);
+  assert.deepEqual(rows.map(row => row.sender.id), ['bot', 'other']);
+  assert.equal(rows[0].latest, update.item);
+  assert.equal(rows[0].waitingHandOff, undefined);
+  assert.equal(rows[0].hasUnread, true);
+});
+
 test('putting off one hand-off does not postpone a second question from that sender', () => {
   const now = Date.now();
   const newer = scoped('h1', { id: 'new', kind: 'hand_off', createdAt: 200, laterAt: now + 60000 });
@@ -42,7 +55,19 @@ test('putting off one hand-off does not postpone a second question from that sen
   assert.equal(threads[0].waitingHandOff.id, handed.item.id);
   assert.equal(threads[0].latest.id, 'new');
   const early = scoped('h1', { kind: 'hand_off', laterAt: now + 30000 });
-  assert.equal(kit.inboxSenderThreads([early, newer])[0].waitingHandOff.id, early.item.id);
+  assert.equal(kit.inboxSenderThreads([early, newer])[0].waitingHandOff, undefined);
+});
+
+test('Later clears the waiting dot until the deadline and leaves new reports unread', t => {
+  const now = Date.UTC(2027, 0, 1);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const deferred = scoped('h1', kit.cloneAgentInboxItemLater(handed.item, now + 60000, now));
+  const threads = kit.inboxSenderThreads([deferred]);
+  assert.equal(threads[0].hasWaitingHandOff, false);
+  assert.equal(kit.inboxTabDot(threads), 'none');
+  assert.equal(kit.inboxTabDot(kit.inboxSenderThreads([deferred, report])), 'unread');
+  t.mock.timers.tick(60000);
+  assert.equal(kit.inboxTabDot(kit.inboxSenderThreads([deferred])), 'waiting');
 });
 
 test('tabDotPrioritizesWaitingHandOffOverUnreadAndIgnoresMutedSenders', () => {

@@ -10,7 +10,7 @@ import {
 import { copyPlainText } from '../components/BotV2Parts';
 import { PageTitleBar } from '../components/PageTitleBar';
 import {
-  TeamFullNote, TeamGroupTitle, TeamNote, TeamRow, TeamSideNote, TeamSkeletonRow,
+  TeamFullNote, TeamGroupTitle, TeamNote, TeamRow, TeamSideNote, TeamSkeletonRow, TeamUpdateNote,
 } from '../components/TeamParts';
 import { TeamPauseNote } from '../components/TeamPauseNote';
 import { YuyuButton } from '../components/YuyuControls';
@@ -58,6 +58,7 @@ export struct TeamPage {
   onOpenWaiting: (id: string) => void = () => {};
   onRevoke: (id: string) => void = () => {};
   onOpenHome: () => void = () => {};
+  onOpenUpdates: () => void = () => {};
   onOpenPage: (page: TeamPageKind, id: string) => void = () => {};
   @State private now: number = Date.now();
   @State private refreshing: boolean = false;
@@ -164,7 +165,7 @@ export struct TeamPage {
 
   private leaveScope(): string {
     const open = this.open();
-    if ((!TEAM_INSTANCES && !this.teamState?.hosted) || open === null || this.security.locked || this.instanceState.certAlert !== null ||
+    if ((!TEAM_INSTANCES && !this.teamState?.hosted) || open === null || open.team.updateRequired || this.security.locked || this.instanceState.certAlert !== null ||
       this.instanceState.activeId !== open.server.serverId || this.account.status !== 'signedIn' ||
       this.account.reading?.account.id !== open.server.accountId || (this.kind !== 'members' && this.kind !== 'project') ||
       (this.kind === 'project' && !this.itemId)) {
@@ -319,7 +320,7 @@ export struct TeamPage {
   }
 
   private canRevoke(id: string): boolean {
-    return this.open()?.team.content?.devices.some((device: TeamDeviceEntry): boolean =>
+    return !this.open()?.team.updateRequired && this.open()?.team.content?.devices.some((device: TeamDeviceEntry): boolean =>
       device.id === id && device.standing === 'active') === true;
   }
 
@@ -417,7 +418,7 @@ export struct TeamPage {
         icon: 'key',
         title: note.title,
         message: note.body,
-        action: note.canTryAgain ? yuyuInstanceCopy(this.lang()).actionTryAgain : '',
+        action: note.canTryAgain && !this.open()?.team.updateRequired ? yuyuInstanceCopy(this.lang()).actionTryAgain : '',
         isBusy: this.isRefreshing,
         palette: this.palette,
         textSizeIndex: this.store.textSizeIndex,
@@ -582,6 +583,12 @@ export struct TeamPage {
         }
       }
       .width('100%');
+      if (this.open()?.team.updateRequired) {
+        TeamUpdateNote({
+          language: this.lang(), palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+          onOpenUpdates: (): void => this.onOpenUpdates(),
+        }).margin({ left: 16, right: 16, bottom: 6 });
+      }
       if (this.kind === 'project' && this.open()?.team.departure?.projectId === this.itemId) {
         TeamFullNote({
           icon: 'lock',
@@ -599,7 +606,8 @@ export struct TeamPage {
       } else if (this.view()?.isGone === true) {
         TeamFullNote({
           icon: 'folder',
-          title: yuyuTeamCopy(this.lang()).outTitle,
+          title: this.open()?.team.heldProjects?.includes(this.itemId) === true ?
+            teamLeaveAction(true, this.lang()) : yuyuTeamCopy(this.lang()).outTitle,
           message: this.open()?.team.heldProjects?.includes(this.itemId) === true ?
             teamLeaveUnconfirmed(this.lang()) : yuyuTeamCopy(this.lang()).outBody,
           action: formatInstanceTemplate(yuyuTeamCopy(this.lang()).backToTeam, 'team', this.subtitle()),

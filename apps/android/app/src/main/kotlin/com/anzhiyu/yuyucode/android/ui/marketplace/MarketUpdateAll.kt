@@ -12,11 +12,57 @@ import com.anzhiyu.yuyucode.kit.model.MarketSkill
 import com.anzhiyu.yuyucode.kit.model.MarketUpdateBatchSummary
 import com.anzhiyu.yuyucode.kit.model.MarketUpdateOutcome
 import com.anzhiyu.yuyucode.kit.model.PluginSource
+import com.anzhiyu.yuyucode.kit.model.SkillFilesResult
 import com.anzhiyu.yuyucode.kit.model.SkillSource
 import com.anzhiyu.yuyucode.kit.model.SkillUpdateInfo
 import com.anzhiyu.yuyucode.kit.model.ThemeInstallResponse
 import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 import com.anzhiyu.yuyucode.kit.model.WorkflowOrigin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+
+/** One page selection. Each launch owns its busy flag until completion or a switch away. */
+internal class MarketUpdatePage(
+    private val store: MarketplaceStateHolder,
+    private val routes: MarketRouteCache,
+    private val isSelected: () -> Boolean,
+) {
+    private var running: Job? = null
+
+    fun cancel() {
+        val old = running ?: return
+        running = null
+        store.endUpdateAll(old)
+        old.cancel()
+    }
+
+    fun isCurrent(owner: Job): Boolean =
+        owner.isActive && store.state.value.updateAllJob === owner && isSelected()
+
+    fun launch(
+        scope: CoroutineScope,
+        verify: suspend () -> Boolean,
+        update: suspend (current: () -> Boolean) -> MarketUpdateAllResult,
+        onResult: suspend (result: MarketUpdateAllResult, current: () -> Boolean) -> Unit,
+    ): Job = scope.launch(start = CoroutineStart.UNDISPATCHED) batch@{
+        val owner = coroutineContext.job
+        if (!isSelected() || !store.beginUpdateAll(routes, owner)) return@batch
+        running = owner
+        val current = { isCurrent(owner) }
+        try {
+            if (!current() || !verify() || !current()) return@batch
+            val result = update(current)
+            if (current()) onResult(result, current)
+        } finally {
+            if (running === owner) running = null
+            store.endUpdateAll(owner)
+        }
+    }
+}
 
 /** Latest installed state read before each item in a batch Marketplace update. */
 internal data class MarketUpdateAllSnapshot(
@@ -47,7 +93,8 @@ internal fun mergeUpdatedPlugins(
     if (incoming.isEmpty()) return existing
     val byId = incoming.associateBy { it.id }
     val existingIds = existing.mapTo(HashSet(existing.size)) { it.id }
-    val merged = existing.map { byId[it.id] ?: it }
+    // A check for one plugin returns a full list. A later hold on another row takes precedence.
+    val merged = existing.map { if (it.held != null) it else byId[it.id] ?: it }
     return merged + incoming.filter { it.id !in existingIds }
 }
 
@@ -69,14 +116,18 @@ internal suspend fun runMarketUpdateAll(
     onPluginUpdated: (InstalledYuyuPlugin) -> Unit = {},
     addSkill: suspend (SkillSource) -> MarketSkill,
     reloadSkill: suspend (skillId: String) -> MarketSkill,
+    skillFiles: suspend (String) -> SkillFilesResult? = { null },
     addCommunityWorkflow: suspend (listingId: String) -> WorkflowEntry,
     installTheme: suspend (listingId: String, use: Boolean) -> ThemeInstallResponse,
 ): MarketUpdateAllResult {
     val outcomes = mutableListOf<MarketUpdateOutcome>()
 
+    fun MarketUpdateAllSnapshot.isCurrent() = expectedSession == null || session === expectedSession
+    fun MarketUpdateAllSnapshot.held(id: String) = plugins.any { it.id == id && it.held != null }
+
     for (index in candidates.indices) {
         val snap = latestState()
-        if (expectedSession != null && snap.session !== expectedSession) {
+        if (!snap.isCurrent()) {
             repeat(candidates.size - index) { outcomes += MarketUpdateOutcome.FAILED }
             break
         }
@@ -87,7 +138,10 @@ internal suspend fun runMarketUpdateAll(
                     if (snap.communityInstalled == null) outcomes += MarketUpdateOutcome.FAILED
                     continue
                 }
-                if (current.held != null) continue
+                if (current.held != null) {
+                    outcomes += MarketUpdateOutcome.NEEDS_CONFIRMATION
+                    continue
+                }
                 val listingId = (current.source as? PluginSource.Yuyu)?.id ?: continue
                 when (MarketUpdateOutcome.batchDecision(
                     standings = snap.communityInstalled?.standings,
@@ -103,39 +157,64 @@ internal suspend fun runMarketUpdateAll(
                 }
                 if (isPluginIndividuallyBusy(snap.installingKeys, current.id, listingId)) continue
 
-                val outcome = runCatchingActive {
+                fun resolvePluginTimeout(): MarketUpdateOutcome {
+                    val afterTimeout = latestState()
+                    if (!afterTimeout.isCurrent()) return MarketUpdateOutcome.FAILED
+                    if (afterTimeout.held(current.id)) return MarketUpdateOutcome.NEEDS_CONFIRMATION
+                    val latest = afterTimeout.plugins.firstOrNull { it.id == current.id }
+                    val resolved = MarketUpdateOutcome.forPluginUpdate(before = current, after = latest)
+                    return if (resolved == MarketUpdateOutcome.NEEDS_CONFIRMATION || resolved == MarketUpdateOutcome.UPDATED) {
+                        resolved
+                    } else {
+                        MarketUpdateOutcome.FAILED
+                    }
+                }
+
+                val outcome = runCatchingActive check@{
                     val found = checkPluginUpdates(current.id)
-                    onPluginsUpdated(found)
                     val checked = found.firstOrNull { it.id == current.id }
                     val first = MarketUpdateOutcome.forPluginUpdate(before = current, after = checked)
-                    if (first != MarketUpdateOutcome.NO_UPDATE || checked?.availableUpdate == null) {
-                        first
-                    } else {
-                        try {
-                            // Apply only a safe recorded update; never pass updateToken here.
-                            val applied = applyPluginUpdate(current.id)
+                    val live = latestState()
+                    // Keep completed outcomes for diagnostics, but never publish them to another session.
+                    if (!live.isCurrent()) return@check first
+                    if (live.held(current.id)) return@check MarketUpdateOutcome.NEEDS_CONFIRMATION
+                    onPluginsUpdated(found)
+                    if (first != MarketUpdateOutcome.NO_UPDATE || checked?.availableUpdate == null) return@check first
+
+                    val beforeApply = latestState()
+                    if (!beforeApply.isCurrent()) return@check MarketUpdateOutcome.FAILED
+                    if (beforeApply.held(current.id)) return@check MarketUpdateOutcome.NEEDS_CONFIRMATION
+                    try {
+                        // Apply only a safe recorded update; never pass updateToken here.
+                        val applied = applyPluginUpdate(current.id)
+                        val afterApply = latestState()
+                        if (afterApply.isCurrent()) {
+                            if (afterApply.held(current.id)) return@check MarketUpdateOutcome.NEEDS_CONFIRMATION
                             onPluginUpdated(applied)
-                            MarketUpdateOutcome.forPluginUpdate(before = current, after = applied)
-                        } catch (e: HostRpcException) {
-                            if (e.code == "conflict" || e.code == "restricted") {
-                                val refreshed = runCatchingActive { reloadPlugins() }.getOrNull()
-                                if (refreshed != null) onPluginsUpdated(refreshed)
-                                val latest = refreshed?.firstOrNull { it.id == current.id }
-                                    ?: latestState().plugins.firstOrNull { it.id == current.id }
-                                val resolved = MarketUpdateOutcome.forPluginUpdate(before = current, after = latest)
-                                if (resolved == MarketUpdateOutcome.NEEDS_CONFIRMATION ||
-                                    resolved == MarketUpdateOutcome.UPDATED
-                                ) {
-                                    resolved
-                                } else {
-                                    MarketUpdateOutcome.FAILED
-                                }
-                            } else {
-                                MarketUpdateOutcome.FAILED
-                            }
+                        }
+                        MarketUpdateOutcome.forPluginUpdate(before = current, after = applied)
+                    } catch (e: HostRpcException) {
+                        if (e.code == "timeout") return@check resolvePluginTimeout()
+                        if ((e.code != "conflict" && e.code != "restricted") || !latestState().isCurrent()) {
+                            return@check MarketUpdateOutcome.FAILED
+                        }
+                        val refreshed = runCatchingActive { reloadPlugins() }.getOrNull()
+                        val afterReload = latestState()
+                        if (!afterReload.isCurrent()) return@check MarketUpdateOutcome.FAILED
+                        if (afterReload.held(current.id)) return@check MarketUpdateOutcome.NEEDS_CONFIRMATION
+                        if (refreshed != null) onPluginsUpdated(refreshed)
+                        val latest = refreshed?.firstOrNull { it.id == current.id }
+                            ?: afterReload.plugins.firstOrNull { it.id == current.id }
+                        val resolved = MarketUpdateOutcome.forPluginUpdate(before = current, after = latest)
+                        if (resolved == MarketUpdateOutcome.NEEDS_CONFIRMATION || resolved == MarketUpdateOutcome.UPDATED) {
+                            resolved
+                        } else {
+                            MarketUpdateOutcome.FAILED
                         }
                     }
-                }.getOrElse { MarketUpdateOutcome.FAILED }
+                }.getOrElse { error ->
+                    if (isPluginUpdateTimeout(error)) resolvePluginTimeout() else MarketUpdateOutcome.FAILED
+                }
                 outcomes += outcome
             }
 
@@ -181,12 +260,21 @@ internal suspend fun runMarketUpdateAll(
                         else -> null
                     }
                     val outcome = runCatchingActive {
-                        if (src != null) {
-                            addSkill(src)
-                        } else {
-                            reloadSkill(current.id)
+                        val before = runCatchingActive { skillFiles(current.id) }.getOrNull()
+                        val ready = latestState()
+                        if (!ready.isCurrent() || current !in ready.skills) return@runCatchingActive MarketUpdateOutcome.FAILED
+                        val after = if (src != null) addSkill(src) else reloadSkill(current.id)
+                        when {
+                            after.id != current.id || !latestState().isCurrent() -> MarketUpdateOutcome.FAILED
+                            after.version != null && after.version != current.version -> MarketUpdateOutcome.UPDATED
+                            before == null -> MarketUpdateOutcome.NO_UPDATE
+                            else -> {
+                                val files = skillFiles(current.id)
+                                if (files != null && (before.skillMd != files.skillMd || before.files != files.files)) {
+                                    MarketUpdateOutcome.UPDATED
+                                } else MarketUpdateOutcome.NO_UPDATE
+                            }
                         }
-                        MarketUpdateOutcome.UPDATED
                     }.getOrElse { MarketUpdateOutcome.FAILED }
                     outcomes += outcome
                 }
@@ -198,7 +286,10 @@ internal suspend fun runMarketUpdateAll(
                     if (snap.communityInstalled == null) outcomes += MarketUpdateOutcome.FAILED
                     continue
                 }
-                if (current.pending != null) continue
+                if (current.pending != null) {
+                    outcomes += MarketUpdateOutcome.NEEDS_CONFIRMATION
+                    continue
+                }
                 val origin = current.origin as? WorkflowOrigin.Community ?: continue
                 when (MarketUpdateOutcome.batchDecision(
                     standings = snap.communityInstalled?.standings,
@@ -269,6 +360,10 @@ internal fun formatMarketUpdateAllSummary(summary: MarketUpdateBatchSummary): St
     val separator = if (YuyuStrings.isChinese()) "，" else ", "
     return parts.joinToString(separator)
 }
+
+private fun isPluginUpdateTimeout(error: Throwable): Boolean =
+    error is TimeoutCancellationException ||
+        (error is HostRpcException && error.code == "timeout")
 
 private fun isPluginIndividuallyBusy(installingKeys: Set<String>, pluginId: String, listingId: String): Boolean =
     "plugin:$pluginId" in installingKeys || "community:$listingId" in installingKeys

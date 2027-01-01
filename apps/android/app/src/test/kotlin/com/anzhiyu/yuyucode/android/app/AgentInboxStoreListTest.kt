@@ -21,6 +21,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
@@ -351,6 +352,52 @@ class AgentInboxStoreListTest {
             assertEquals(done, store.state.value.itemFor(host.id, original.id))
         } finally {
             gate.complete(Unit)
+            host.stop()
+        }
+    }
+
+    @Test
+    fun openingOneReportShowsOnlyThatReportAsReadUntilTheChatAppears() = runTest {
+        val first = message("a").copy(
+            botId = "bot", kind = AgentInboxKind.REPORT, renderKind = AgentInboxRenderKind.REPORT, title = "Build",
+        )
+        val second = first.copy(id = "b", title = "Deploy")
+        val store = AgentInboxStore(this)
+        val channel = FixtureChannel().handle("agentInbox.markRead") { params ->
+            assertEquals(JsonPrimitive(first.id), params["id"])
+            buildJsonObject { put("item", YuyuJson.encodeToJsonElement(first.copy(unread = false))) }
+        }
+        val host = host(channel)
+        try {
+            fun receive(item: AgentInboxItem) = store.receive(host.id, AgentInboxChangedPayload(item = item))
+            channel.handle("bots.show") { params ->
+                if (params["botId"] == JsonPrimitive("bot")) {
+                    // A visible Bot without a named chat shows its default session on the host.
+                    receive(first.copy(unread = false))
+                    receive(second.copy(unread = false))
+                }
+                buildJsonObject {}
+            }
+            host.botScreens.reconnected()
+            receive(first)
+            receive(second)
+            store.markRead(host, first.id)
+            testScheduler.runCurrent()
+            val list = java.util.UUID.randomUUID()
+            host.botAppear(list, "bot", null)
+            host.botScreens.settle()
+            assertEquals(false, store.state.value.itemFor(host.id, first.id)?.unread)
+            assertEquals(true, store.state.value.itemFor(host.id, second.id)?.unread)
+            assertFalse(host.botScreens.isShowing("bot"))
+
+            assertFalse(channel.recorded.any { it.method == "bots.show" && it.params["botId"] == JsonPrimitive("bot") })
+            host.botDisappear(list)
+            host.botAppear(java.util.UUID.randomUUID(), "bot", first.sessionId)
+            host.botScreens.settle()
+            assertTrue(host.botScreens.isShowing("bot"))
+            assertEquals(false, store.state.value.itemFor(host.id, second.id)?.unread)
+            assertEquals(JsonPrimitive(first.sessionId), channel.recorded.last { it.method == "bots.show" }.params["chatSessionId"])
+        } finally {
             host.stop()
         }
     }

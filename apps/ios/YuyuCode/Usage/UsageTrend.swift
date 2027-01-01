@@ -33,7 +33,7 @@ struct UsageTrendCard: View {
     let plot = UsagePlot(trend, hidden: hidden)
     let bar = picked.flatMap { trend.bars.indices.contains($0) ? trend.bars[$0] : nil }
     UsageCard(title: Text(verbatim: title)) {
-      if let picked, let bar {
+      if !board.needsHours, let picked, let bar {
         UsageRead(name: name(bar), value: valueText(plot.totals[picked]))
       } else {
         UsageMeta(text: Text(verbatim: rangeText))
@@ -50,6 +50,18 @@ struct UsageTrendCard: View {
         .buttonStyle(.plain)
         .padding(.top, 6)
       }
+      chart(plot, bar)
+        .opacity(board.needsHours ? 0 : 1)
+        .allowsHitTesting(!board.needsHours)
+        .accessibilityHidden(board.needsHours)
+    }
+    .sensoryFeedback(.selection, trigger: picked)
+    .onChange(of: trend.bars) { picked = nil }
+    .onChange(of: trend.series.map(\.id)) { hidden = [] }
+  }
+
+  private func chart(_ plot: UsagePlot, _ bar: UsageBoard.Trend.Bar?) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
       UsagePlotView(
         plot: plot, picked: picked, labels: labels, currency: activeCurrency, currencySymbols: board.currencySymbols
       ) { index, tapped in
@@ -64,9 +76,6 @@ struct UsageTrendCard: View {
       legend(plot, bar)
       foot(plot)
     }
-    .sensoryFeedback(.selection, trigger: picked)
-    .onChange(of: trend.bars) { picked = nil }
-    .onChange(of: trend.series.map(\.id)) { hidden = [] }
   }
 
   // MARK: Legend
@@ -86,7 +95,7 @@ struct UsageTrendCard: View {
               .padding(.trailing, 7)
             Text(verbatim: names.agentName(series.id)).contentTransition(.opacity).lineLimit(1)
             Spacer(minLength: 6)
-            Text(verbatim: valueText(value)).fontWeight(.medium).strikethrough(off)
+            UsageNumber.text(valueText(value), 13.5, relativeTo: .footnote).strikethrough(off)
               .foregroundStyle(Palette.ink).lineLimit(1).layoutPriority(1)
           }
           .frame(minHeight: 32)
@@ -105,7 +114,7 @@ struct UsageTrendCard: View {
           Text(verbatim: averageName).lineLimit(1).minimumScaleFactor(0.8)
           Spacer(minLength: 4)
           if case .line(let value) = average {
-            Text(verbatim: valueText(value)).fontWeight(.medium).foregroundStyle(Palette.ink)
+            UsageNumber.text(valueText(value), 13.5, relativeTo: .footnote).foregroundStyle(Palette.ink)
           }
         }
         .frame(minHeight: 32)
@@ -166,7 +175,8 @@ struct UsageTrendCard: View {
 
   private func foot(_ plot: UsagePlot) -> some View {
     UsageFoot {
-      if let best = plot.best {
+      // Reserve the peak label in the hidden footer too, so large type can wrap it.
+      if let best = plot.best ?? (board.needsHours && !trend.series.isEmpty ? trend.bars.indices.first : nil) {
         let bar = trend.bars[best]
         let when =
           switch trend.unit {
@@ -174,7 +184,8 @@ struct UsageTrendCard: View {
           case .month: UsageFormat.date(bar.from).formatted(.dateTime.month(.abbreviated).year())
           default: UsageFormat.day(bar.from)
           }
-        Text("Busiest \(Text.figure(when)) · \(valueText(plot.totals[best]))")
+        let peak = UsageNumber.text(valueText(plot.totals[best]), 13, relativeTo: .footnote)
+        Text("Busiest \(Text.figure(when)) · \(peak)")
       }
       let begun = trend.bars.count { !$0.later }
       let days = Text.figure(String(localized: "\("\(plot.used)") of \("\(begun)")"))
@@ -382,7 +393,8 @@ struct UsagePlotView: View {
           ? UsageFormat.compactCost(value, currency, symbols: currencySymbols)
           : trend.kind == .tokens
             ? unit.text(value, followingLanguage: UsageFormat.figure) : UsageFormat.figure(value)
-      context.draw(label(name), at: CGPoint(x: gutter - 7, y: y(value)), anchor: .trailing)
+      let tick = UsageNumber.text(name, text, relativeTo: nil).foregroundStyle(Palette.ink3)
+      context.draw(context.resolve(tick), at: CGPoint(x: gutter - 7, y: y(value)), anchor: .trailing)
     }
 
     for (index, bar) in bars.enumerated() where plot.totals[index] > 0 {

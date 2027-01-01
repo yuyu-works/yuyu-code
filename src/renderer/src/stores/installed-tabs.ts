@@ -15,7 +15,7 @@ export type MarketplaceInstalledTab = (typeof MARKETPLACE_INSTALLED_TABS)[number
 
 /** Installed tabs of earlier versions that links may still name. */
 export type MarketplaceInstalledTabLink =
-  MarketplaceInstalledTab | 'overview' | 'commands' | 'avatars'
+  MarketplaceInstalledTab | 'overview' | 'commands' | 'avatars' | 'templates'
 
 function isInstalledTab(value: unknown): value is MarketplaceInstalledTab {
   return (MARKETPLACE_INSTALLED_TABS as readonly unknown[]).includes(value)
@@ -32,6 +32,6 @@ export function installedTabOf(
 ): MarketplaceInstalledTab | null {
   // Avatar packs stand with the themes, and the overview is Installed with no filter lit.
   if (link === 'avatars') return 'themes'
-  if (link === 'overview') return 'all'
+  if (link === 'overview' || link === 'templates') return 'all'
   return isInstalledTab(link) ? link : null
 }

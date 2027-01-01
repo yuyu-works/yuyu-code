@@ -1699,6 +1699,64 @@ describe('permissions', () => {
 })
 
 describe('config options', () => {
+  it('preserves renamed and custom modes and leaves unrelated ACP agents alone', () => {
+    const availableModes = [
+      { id: 'build', name: 'My builder' },
+      { id: 'review', name: 'review' },
+      { id: 'debug', name: 'debug' },
+      { id: 'plan', name: 'plan' },
+    ]
+    const modes = { currentModeId: 'review', availableModes }
+    const original = availableModes.map(({ id, name }) => ({ value: id, name }))
+    expect(mapConfig(null, modes, 'fake-agent')[0]?.choices).toEqual(original)
+    const [option] = mapConfig(null, modes, 'deveco')
+    expect(option?.value).toBe('review')
+    expect(option?.choices).toEqual([
+      ...original.slice(0, 3),
+      { ...original[3], nameTemplate: { key: 'yuyuMode.plan' } },
+    ])
+  })
+
+  it('keeps Kilo mode names on a grouped config update without relabeling models', () => {
+    const ids = ['code', 'architect', 'plan', 'ask', 'debug', 'orchestrator']
+    const options = ids.map((value) => ({ value, name: value }))
+    const { thread } = run(
+      [
+        {
+          sessionUpdate: 'config_option_update',
+          configOptions: [
+            {
+              id: 'mode',
+              category: 'mode',
+              type: 'select',
+              name: 'Mode',
+              currentValue: 'debug',
+              options: [{ group: 'main', name: 'Main', options }],
+            },
+            {
+              id: 'model',
+              category: 'model',
+              type: 'select',
+              name: 'Model',
+              currentValue: 'code',
+              options,
+            },
+          ],
+        },
+      ],
+      { session: { agentId: 'kilo' } },
+    )
+    expect(thread.session.config[0]).toMatchObject({
+      value: 'debug',
+      choices: options.map((item) => ({
+        ...item,
+        group: 'Main',
+        nameTemplate: { key: `yuyuMode.${item.value}` },
+      })),
+    })
+    expect(thread.session.config[1]?.choices).toEqual(options)
+  })
+
   it('flattens groups, keeps booleans and treats unknown categories as other', () => {
     expect(
       mapConfig(

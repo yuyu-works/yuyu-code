@@ -27,6 +27,38 @@ import {
   RELAY_URL,
 } from '../../../yuyu_kit/src/main/ets/index.ts';
 
+test('custom proxy exceptions can be cleared and untouched fields follow the latest computer settings', async () => {
+  const { HostDiagnosticsPage } = load('pages/HostDiagnosticsPage.ets', {
+    ...load('theme/HostAdminStrings.ets'), scaledFont: n => n, MONO_FONT_FAMILY: 'mono', showAppToast() {},
+  });
+  const writes = [];
+  const proxy = { mode: 'custom', url: 'http://local', noProxy: 'localhost', applyToBrowser: true };
+  const store = {
+    hostSettingsByHost: { a: { proxy } }, textSizeIndex: 2, loadHostAdminCore: async () => {},
+    updateHostSettingsPatch: async (host, patch) => { writes.push([host, encodeHostSettingsPatch(patch).proxy]); },
+  };
+  const page = open(HostDiagnosticsPage, { store, hostId: 'a', palette: {}, strings: { language: 'en' } });
+  await noticeTick();
+  assert.match(textOn(page), /Not through the proxy/);
+  const inputs = () => all(page, 'TextInput');
+  assert.equal(page.proxyExceptions(), 'localhost');
+  inputs()[1].onChange[0](page.proxyExceptions());
+  inputs()[0].onChange[0](' http://next ');
+  proxy.noProxy = 'changed';
+  await page.saveProxyUrl();
+  assert.deepEqual(writes[0], ['a', { ...proxy, url: 'http://next' }]);
+  page.strings = { language: 'zh-CN' };
+  assert.match(textOn(page), /不经过代理/);
+  inputs()[0].onChange[0](page.proxyAddress());
+  inputs()[1].onChange[0]('   ');
+  proxy.url = 'http://latest';
+  await page.saveProxyUrl();
+  assert.deepEqual(writes[1], ['a', { ...proxy, noProxy: '' }]);
+  inputs()[1].onChange[0](' localhost, .internal ');
+  await page.saveProxyUrl();
+  assert.equal(writes[2][1].noProxy, 'localhost, .internal');
+});
+
 test('LiveSessions parses image-refs, decodes sessions.blob base64url, and hydrates tool-digests via sessions.entry', () => {
   const wire = new LiveSessions('h1', 'Mac');
   const [, openReq] = wire.openSession('s1');
@@ -989,6 +1021,39 @@ function notifications(disk, computers, account = 'a', subscriptionDates = false
   return { store, sent, read: () => Promise.all(store.hosts.map(h => store.refreshHostNotificationState(h.id))) };
 }
 
+test('plan limits remain absent or retain their opt-in when switching a computer off and on', async () => {
+  for (const optIn of [{}, { planLimits: true }]) {
+    const phone = notifications(new Map(), { h1: { permission: true, ...optIn }, peer: { planLimits: true } });
+    phone.store.hosts[0].version = '0.2.14';
+    await phone.read();
+    await phone.store.setHostNotificationsEnabled('h1', false);
+    await phone.store.setHostNotificationsEnabled('h1', true);
+    assert.deepEqual(phone.sent.map(request => request.params.choices), [
+      optIn.planLimits ? { permission: false, planLimits: false } : { permission: false },
+      { permission: true, ...optIn },
+    ]);
+  }
+});
+
+test('plan limits cannot be enabled by another computer when there is no saved switch list', async () => {
+  const phone = notifications(new Map(), {
+    h1: { permission: false, planLimits: false }, peer: { permission: true, planLimits: true },
+  });
+  await phone.read();
+  await phone.store.setHostNotificationsEnabled('h1', true);
+  assert.deepEqual(phone.sent, [{ hostId: 'h1', params: { choices: { permission: true, planLimits: false } } }]);
+});
+
+test('plan limits stay off after an explicit opt-out overrides an earlier master switch restore', async () => {
+  const phone = notifications(new Map(), { h1: { permission: false, planLimits: true } });
+  await phone.read();
+  await phone.store.setHostNotificationsEnabled('h1', false);
+  await phone.store.setHostNotificationsEnabled('h1', true);
+  await phone.store.updateHostNotifications('h1', { planLimits: false });
+  await phone.store.setHostNotificationsEnabled('h1', true);
+  assert.deepEqual(phone.sent.at(-1).params.choices, { permission: true, planLimits: false });
+});
+
 test('notification choices survive off and restart without touching another computer or delivery preferences', async () => {
   const disk = new Map();
   const off = { permission: false, turnEnded: false, errors: false, routines: false };
@@ -1498,21 +1563,30 @@ test('a lost notification receipt blocks both the source switch and category wri
 
 test("a computer's settings are read where it keeps them", () => {
   const settings = parseHostSettings({
-    general: { defaultAgent: null, defaultAgentUnset: 'last', sessionTitles: true },
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: '  codex~b  ', sessionTitles: true },
     proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: 'localhost', applyToBrowser: true },
     terminal: { shellPath: '/bin/zsh' },
     git: { worktreeRoot: '/work/trees' },
     updates: { automatic: 'notify', channel: 'stable' },
     idleSessions: { release: 'never', outOfView: 5, inView: 15, limit: null },
   });
-  assert.deepEqual([settings.general.defaultAgent, settings.general.defaultAgentUnset], ['', 'last']);
+  assert.deepEqual(
+    [settings.general.defaultAgent, settings.general.defaultAgentUnset, settings.general.lastUsedAgent],
+    ['', 'last', 'codex~b'],
+  );
   assert.deepEqual(settings.proxy, { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: 'localhost', applyToBrowser: true });
   assert.deepEqual(
     [settings.terminal.shellPath, settings.git.worktreeRoot, settings.updates.automatic, settings.idleSessions.release],
     ['/bin/zsh', '/work/trees', 'notify', 'never'],
   );
   const bare = parseHostSettings({});
-  assert.deepEqual([bare.proxy.mode, bare.general.defaultAgentUnset, bare.git.worktreeRoot], ['environment', undefined, '']);
+  assert.deepEqual(
+    [bare.proxy.mode, bare.general.defaultAgentUnset, bare.general.lastUsedAgent, bare.git.worktreeRoot],
+    ['environment', undefined, undefined, ''],
+  );
+  for (const bad of ['', '   ', null, 123, false]) {
+    assert.equal(parseHostSettings({ general: { lastUsedAgent: bad } }).general.lastUsedAgent, undefined);
+  }
 
   const rule = { outOfView: 5, inView: 15, limit: null, now: false };
   assert.deepEqual(parseIdleReleaseState({ memory: 'plenty', rule, fallback: [] }).rule, { outOfView: 5, inView: 15, limit: null });
@@ -2209,4 +2283,133 @@ test('LiveSessions parses compaction entry status & trigger and SessionStrings f
   assert.equal(compactionLabel('completed', 'unknown_future', 'zh-CN'), '上下文已压缩');
   assert.equal(compactionLabel('failed', undefined, 'en'), "Couldn't compact the context");
   assert.equal(compactionLabel('cancelled', undefined, 'zh-CN'), '已取消压缩');
+});
+
+test('SessionUsage and LiveSessions apply autoCompactWindow as the effective context cap', () => {
+  assert.equal(kit.effectiveContextSize({ used: 467_000, size: 1_000_000, autoCompactWindow: 500_000 }), 500_000);
+  assert.equal(kit.effectiveContextSize({ used: 467_000, size: 1_000_000 }), 1_000_000);
+  assert.equal(kit.effectiveContextSize({ used: 100_000, size: 200_000, autoCompactWindow: 500_000 }), 200_000);
+  assert.equal(kit.effectiveContextSize(undefined), 0);
+
+  const wire = new LiveSessions('h1', 'Mac');
+  const [, openReq] = wire.openSession('s-compact');
+  const opened = wire.receive({
+    type: 'response',
+    id: openReq.id,
+    result: {
+      session: {
+        id: 's-compact',
+        agentId: 'claude-code',
+        status: 'ready',
+        projectPath: '/repo',
+        usage: { used: 467_000, size: 1_000_000, autoCompactWindow: 500_000 },
+      },
+      seq: 1,
+      entries: [],
+    },
+  });
+  assert.equal(opened.thread.usage.size, 1_000_000);
+  assert.equal(opened.thread.usage.autoCompactWindow, 500_000);
+  assert.equal(Math.round(opened.thread.contextPercent), 93);
+
+  const summaryRes = wire.receive({
+    type: 'event',
+    event: {
+      type: 'session.summary',
+      summary: {
+        id: 's-compact',
+        agentId: 'claude-code',
+        status: 'ready',
+        updatedAt: 2000,
+        usage: { used: 467_000, size: 1_000_000, autoCompactWindow: 500_000 },
+      },
+    },
+  });
+  assert.equal(Math.round(summaryRes.sessions[0].contextPercent), 93);
+});
+
+test('LiveSessions skips malformed session rows and removed IDs without dropping valid updates, preserves existing full-list rows with readable IDs, and still rejects non-list replies', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+
+  // 1. Full list with 3 rows where 1 is corrupt -> receives the 2 valid rows.
+  const req1 = wire.listSessions();
+  const res1 = wire.receive({
+    type: 'response',
+    id: req1.id,
+    result: {
+      revision: 10,
+      full: true,
+      changed: [
+        { id: 's1', agentId: 'claude', title: 'First', status: 'ready', updatedAt: 100 },
+        { id: 's-bad', agentId: '', status: 'ready', updatedAt: 110 },
+        { id: 's2', agentId: 'codex', title: 'Second', status: 'running', updatedAt: 120 },
+      ],
+      removed: [],
+    },
+  });
+  assert.equal(wire.listRevision, 10);
+  assert.deepEqual(res1.sessions.map(s => s.id).sort(), ['s1', 's2']);
+
+  // 2. Full reload where an existing session (s2) is malformed but its id is readable -> preserved instead of deleted; unreadable row skipped.
+  const req2 = wire.listSessions();
+  const res2 = wire.receive({
+    type: 'response',
+    id: req2.id,
+    result: [
+      { id: 's1', agentId: 'claude', title: 'First v2', status: 'ready', updatedAt: 130 },
+      { id: 's2', agentId: 'codex', usage: 'corrupt', updatedAt: 140 },
+      null,
+      { agentId: 'claude', title: 'No id' },
+    ],
+  });
+  assert.deepEqual(res2.sessions.map(s => s.id).sort(), ['s1', 's2']);
+  assert.equal(res2.sessions.find(s => s.id === 's1')?.title, 'First v2');
+  assert.equal(res2.sessions.find(s => s.id === 's2')?.title, 'Second');
+
+  // 3. Delta with 1 malformed row and 1 malformed removed id -> valid change updates, valid removal deletes, revision advances.
+  const req3 = wire.listSessions(10);
+  const res3 = wire.receive({
+    type: 'response',
+    id: req3.id,
+    result: {
+      revision: 12,
+      full: false,
+      changed: [
+        { id: 's1', agentId: 'claude', title: 'First v3', status: 'closed', updatedAt: 150 },
+        { id: 's3', agentId: 'claude', usage: 42 },
+        'not-an-object',
+      ],
+      removed: ['s2', null, '', 99],
+    },
+  });
+  assert.equal(wire.listRevision, 12);
+  assert.deepEqual(res3.sessions.map(s => s.id), ['s1']);
+  assert.equal(res3.sessions[0].title, 'First v3');
+  assert.deepEqual(res3.sessionListRemovedIds, ['s2']);
+
+  // 4. Whole reply is not a valid session list -> still throws and keeps existing sessions untouched.
+  for (const badResult of [
+    null,
+    'oops',
+    123,
+    {},
+    { full: 'yes', revision: 13, changed: [] },
+    { full: false, revision: 'bad', changed: [] },
+    { full: false, revision: 13, changed: 'not-array' },
+    { full: false, revision: 13, changed: [], removed: 'not-array' },
+  ]) {
+    const badReq = wire.listSessions(12);
+    const badRes = wire.receive({ type: 'response', id: badReq.id, result: badResult });
+    assert.equal(badRes?.error?.method, 'sessions.list');
+    assert.equal(badRes?.sessions, undefined);
+    assert.equal(wire.needsSessionsSync, true);
+  }
+  // Existing valid session list stays intact after malformed list replies.
+  const checkReq = wire.listSessions();
+  const checkRes = wire.receive({
+    type: 'response',
+    id: checkReq.id,
+    result: { revision: 13, full: false, changed: [], removed: [] },
+  });
+  assert.deepEqual(checkRes.sessions.map(s => s.id), ['s1']);
 });

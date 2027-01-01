@@ -173,7 +173,7 @@ it('shows the removal notice when access ends on an open project', () => {
     teamId: 'team',
   })
   const other = { ...main, teamId: 'other' }
-  expect(shownMain(other, team)).toBe(other)
+  expect(shownMain(other, team)).toEqual({ kind: 'team-devices', teamId: 'team' })
   expect(shownMain(main, null)).toBe(main)
   const pending = {
     ...team,

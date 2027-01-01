@@ -28,8 +28,8 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
       skills: 0,
       mcp: 0,
       workflow: 0,
-      themes: 0,
       cards: 0,
+      themes: 0,
     }
     for (const { kind } of items) counts[kind] += 1
     return { items, counts, total: items.length }

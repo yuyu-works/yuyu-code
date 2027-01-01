@@ -9,6 +9,7 @@ import { newSessionCommands } from '../main/ets/state/ComposerInput.ts';
 import { buildGitProjectPathParams } from '../main/ets/state/GitFilesProtocol.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { mayHaveArrived } from '../main/ets/state/PendingSend.ts';
+import * as subDraft from '../main/ets/state/SubSessionDraft.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import * as requestProtocol from '../main/ets/state/RequestProtocol.ts';
 import { usageLimitsResetTime, usageLimitsText } from '../main/ets/state/UsageLimitsFormat.ts';
@@ -46,6 +47,7 @@ function attachHost(app, hostId, name, handler) {
     async call(req) {
       app.calls.push({ hostId, method: req.method, params: req.params });
       if (req.method === 'attachments.remove') app.removed.push({ hostId, id: req.params.id });
+      if (req.method === 'attachments.held') return { heldAttachments: req.params.ids ?? [] };
       if (handler) {
         const res = await handler(req);
         if (res !== undefined) return res;
@@ -843,6 +845,7 @@ function loadNewSessionPage(extra = {}) {
 function loadNewSubSessionPage() {
   return load('pages/NewSubSessionPage.ets', {
     ...kit,
+    ...subDraft,
     attachmentsReady,
     ATTACHMENT_COUNT: 10,
     mayHaveArrived,
@@ -1063,32 +1066,105 @@ test('#2452: createSession keeps attachments on host after unanswered disconnect
   }
 });
 
+test('returning to the same child route keeps text, live uploads and failed sends until success', async () => {
+  const { NewSubSessionPage } = loadNewSubSessionPage();
+  let rejectSend;
+  let attempts = 0;
+  const { store, app } = makeDelegateHarness({ includeH2: false, onH1(req) {
+    if (req.method === 'sessions.create' && ++attempts === 1) {
+      return new Promise((_, reject) => { rejectSend = reject; });
+    }
+  } });
+  store.refreshHostAgents = store.refreshHostModelProviders = async () => {};
+  store.refreshAgentOptions = async () => true;
+  let form;
+  let visit = 0;
+  const mount = () => open(NewSubSessionPage, {
+    store, parentId: 'h1/s1', palette: PALETTE, strings: { language: 'en', nsStartFailed: 'Start failed' },
+    formForRoute: initial => form ??= initial, onVisit: () => ++visit,
+  });
+  const first = mount();
+  first.editPrompt ? first.editPrompt('  unsent text  ') : (first.prompt = '  unsent text  ');
+  if (first.chooseAgent) first.chooseAgent('claude');
+  else first.selectedAgent = 'claude';
+  await first.pick('model', 'm1');
+  first.draft.addRecord({ id: 'before', name: 'one.txt', type: 'text/plain' });
+  first.aboutToDisappear();
+  first.draft.addRecord({ id: 'after', name: 'two.txt', type: 'text/plain' });
+  const next = mount();
+  assert.equal(next.prompt, '  unsent text  ');
+  assert.equal(next.selectedAgent, 'claude');
+  assert.equal(next.picks.get('model'), 'm1');
+  assert.deepEqual(next.items.map(item => item.key), ['before', 'after']);
+  assert.deepEqual(app.removed, []);
+  const sending = next.send();
+  next.aboutToDisappear();
+  const returning = mount();
+  assert.equal(returning.starting, true);
+  await returning.send();
+  assert.equal(attempts, 1);
+  rejectSend(new Error('host_restarted'));
+  await sending;
+  assert.equal(returning.starting, false);
+  assert.equal(returning.prompt, '  unsent text  ');
+  assert.match(returning.failure, /may have arrived|didn’t answer/i);
+  assert.equal(returning.items.length, 2);
+  await returning.send();
+  const creates = app.calls.filter(call => call.method === 'sessions.create');
+  assert.equal(creates.length, 2);
+  assert.equal(creates[1].params.requestId, creates[0].params.requestId);
+  assert.equal(returning.prompt, '');
+  assert.equal(returning.items.length, 0);
+  returning.aboutToDisappear();
+  const last = mount();
+  assert.equal(last.prompt, '');
+  last.editPrompt ? last.editPrompt('keep across route close') : (last.prompt = 'keep across route close');
+  if (last.chooseAgent) last.chooseAgent('codex');
+  else last.selectedAgent = 'codex';
+  await last.pick('model', 'm2');
+  last.draft.addRecord({ id: 'kept', name: 'three.txt', type: 'text/plain' });
+  last.aboutToDisappear();
+  form.discard();
+  assert.deepEqual(app.removed, []);
+  form = undefined;
+  const reopened = mount();
+  assert.equal(reopened.prompt, 'keep across route close');
+  assert.equal(reopened.selectedAgent, 'codex');
+  assert.equal(reopened.picks.get('model'), 'm2');
+  assert.deepEqual(reopened.items.map(item => item.key), ['kept']);
+});
+
 test('#2452: NewSubSessionPage carries requestId via sendOnce, rotates on refusal/edit, and preserves attachments on disconnect', async () => {
   const { NewSubSessionPage } = loadNewSubSessionPage();
 
   const makeSubPage = (onH1) => {
     const { app, store } = makeDelegateHarness({ includeH2: false, onH1 });
+    store.refreshHostAgents = store.refreshHostModelProviders = async () => {};
+    store.refreshAgentOptions = async () => true;
     const created = [];
-    const page = Object.assign(new NewSubSessionPage.struct(), {
+    const page = open(NewSubSessionPage, {
       store,
       parentId: 'h1/s1',
       palette: PALETTE,
       strings: { language: 'en', nsStartFailed: 'Failed to start session' },
-      visible: true,
-      prompt: 'Investigate sub-task',
       onCreated: (id) => created.push(id),
     });
-    page.draft = store.makeAttachmentDraft('h1', [], () => { page.items = page.draft?.items ?? []; });
+    page.editPrompt ? page.editPrompt('Investigate sub-task') : (page.prompt = 'Investigate sub-task');
     return { app, store, page, created };
   };
 
   // A covered form must still report success to the route that owns it.
   {
     const { page, created } = makeSubPage(req => {
-      if (req.method === 'sessions.create') page.aboutToDisappear();
+      if (req.method === 'sessions.create') {
+        page.aboutToDisappear();
+        page.visit = 2;
+      }
     });
+    page.visit = 1;
+    page.onCreated = (id, visit) => created.push([id, visit]);
     await page.send();
-    assert.deepEqual(created, ['h1/created-h1']);
+    assert.deepEqual(created, [['h1/created-h1', 1]]);
   }
 
   // 1. Disconnect -> reuses requestId, shows maybeArrived, and keeps attachment even if page closes.
@@ -1160,5 +1236,348 @@ test('#2452: NewSubSessionPage carries requestId via sendOnce, rotates on refusa
     assert.equal(creates.length, 2);
     assert.ok(creates[0].params.requestId && creates[1].params.requestId);
     assert.notEqual(creates[1].params.requestId, creates[0].params.requestId);
+  }
+});
+
+test('NewSubSessionPage persists text, agent, options, provider and attachments across a fresh AppStore', async () => {
+  const { NewSubSessionPage } = loadNewSubSessionPage();
+  const disk = new Map();
+  const makeStore = () => {
+    const app = openApp(disk, { sessionStrings: load('theme/SessionStrings.ets').sessionStrings });
+    const { store } = app;
+    app.removed = [];
+    attachHost(app, 'h1', 'Origin Mac');
+    store.sessions = [{ id: 'h1/s1', hostId: 'h1', title: 'Origin', projectPath: '/work/app', projectName: 'app', createdAt: 1, updatedAt: 1, status: 'idle', agentId: 'claude', agentName: 'Claude' }];
+    store.hostAgentsByHost = { h1: [{ id: 'claude', name: 'Claude' }, { id: 'codex', name: 'Codex' }] };
+    store.refreshHostAgents = store.refreshHostModelProviders = async () => {};
+    store.refreshAgentOptions = async () => true;
+    return { app, store };
+  };
+
+  const firstRun = makeStore();
+  const page1 = open(NewSubSessionPage, {
+    store: firstRun.store, parentId: 'h1/s1', palette: PALETTE,
+    strings: { language: 'en', nsStartFailed: 'Start failed' },
+  });
+  page1.editPrompt ? page1.editPrompt('Persist me') : (page1.prompt = 'Persist me');
+  if (page1.chooseAgent) page1.chooseAgent('codex');
+  else page1.selectedAgent = 'codex';
+  await page1.pick('model', 'gpt-5');
+  page1.handlePickProvider(null);
+  page1.draft.addRecord({ id: 'att-1', name: 'notes.txt', size: 12, type: 'text/plain' });
+  page1.aboutToDisappear();
+  await flush();
+
+  const secondRun = makeStore();
+  const page2 = open(NewSubSessionPage, {
+    store: secondRun.store, parentId: 'h1/s1', palette: PALETTE,
+    strings: { language: 'en', nsStartFailed: 'Start failed' },
+  });
+  await flush();
+  assert.equal(page2.prompt, 'Persist me');
+  assert.equal(page2.selectedAgent, 'codex');
+  assert.equal(page2.picks.get('model'), 'gpt-5');
+  assert.equal(page2.draftProviderSet, true);
+  assert.equal(page2.draftProvider, null);
+  assert.deepEqual(page2.items.map(item => item.key), ['att-1']);
+});
+
+test('NewSubSessionPage drafts stay isolated across parent sessions and signed-in accounts', async () => {
+  const { NewSubSessionPage } = loadNewSubSessionPage();
+  const { store } = makeDelegateHarness({ includeH2: false });
+  store.sessions.push({
+    id: 'h1/s2', hostId: 'h1', title: 'Second', projectPath: '/work/app', projectName: 'app',
+    createdAt: 2, updatedAt: 2, status: 'idle', agentId: 'claude', agentName: 'Claude',
+  });
+  store.refreshHostAgents = store.refreshHostModelProviders = async () => {};
+  store.refreshAgentOptions = async () => true;
+
+  store.signedInAccount = 'alice';
+  const mount = (parentId) => open(NewSubSessionPage, {
+    store, parentId, palette: PALETTE, strings: { language: 'en', nsStartFailed: 'Start failed' },
+  });
+  const p1 = mount('h1/s1');
+  p1.editPrompt ? p1.editPrompt('Alice on s1') : (p1.prompt = 'Alice on s1');
+  if (p1.chooseAgent) p1.chooseAgent('codex');
+  else p1.selectedAgent = 'codex';
+  p1.draft.addRecord({ id: 'att-s1', name: 'a.txt', type: 'text/plain' });
+  p1.aboutToDisappear();
+
+  const p2 = mount('h1/s2');
+  assert.equal(p2.prompt, '');
+  assert.equal(p2.selectedAgent, '');
+  assert.equal(p2.items.length, 0);
+  p2.aboutToDisappear();
+
+  store.signedInAccount = 'bob';
+  const bobPage = mount('h1/s1');
+  assert.equal(bobPage.prompt, '');
+  assert.equal(bobPage.selectedAgent, '');
+  assert.equal(bobPage.items.length, 0);
+  bobPage.aboutToDisappear();
+
+  store.signedInAccount = 'alice';
+  const aliceAgain = mount('h1/s1');
+  assert.equal(aliceAgain.prompt, 'Alice on s1');
+  assert.equal(aliceAgain.selectedAgent, 'codex');
+  assert.deepEqual(aliceAgain.items.map(item => item.key), ['att-s1']);
+  aliceAgain.aboutToDisappear();
+});
+
+test('deleting a parent session clears its sub-session draft when present and avoids extra writes when absent', async () => {
+  const { NewSubSessionPage } = loadNewSubSessionPage();
+  const disk = new Map();
+  let writes = [];
+  const makeStore = () => {
+    const app = openApp(disk, {
+      sessionStrings: load('theme/SessionStrings.ets').sessionStrings,
+      writeDraft(id, draft) {
+        writes.push(id);
+        const stored = draft;
+        if (stored.text.length === 0 && stored.attachments === undefined) disk.delete(id);
+        else disk.set(id, structuredClone(stored));
+      },
+    });
+    const { store } = app;
+    app.removed = [];
+    attachHost(app, 'h1', 'Origin Mac');
+    store.sessions = [
+      { id: 'h1/s1', hostId: 'h1', title: 'One', projectPath: '/work/app', projectName: 'app', createdAt: 1, updatedAt: 1, status: 'idle', agentId: 'claude', agentName: 'Claude' },
+      { id: 'h1/s2', hostId: 'h1', title: 'Two', projectPath: '/work/app', projectName: 'app', createdAt: 2, updatedAt: 2, status: 'idle', agentId: 'claude', agentName: 'Claude' },
+      { id: 'h1/s3', hostId: 'h1', title: 'Three', projectPath: '/work/app', projectName: 'app', createdAt: 3, updatedAt: 3, status: 'idle', agentId: 'claude', agentName: 'Claude' },
+    ];
+    store.hostAgentsByHost = { h1: [{ id: 'claude', name: 'Claude' }] };
+    store.refreshHostAgents = store.refreshHostModelProviders = async () => {};
+    store.refreshAgentOptions = async () => true;
+    return { app, store };
+  };
+
+  // Persist drafts for s1 (will be opened before delete) and s2 (never opened in the second store)
+  const run1 = makeStore();
+  run1.store.signedInAccount = 'alice';
+  for (const [parentId, text] of [['h1/s1', 'Draft for s1'], ['h1/s2', 'Draft for s2']]) {
+    const p = open(NewSubSessionPage, {
+      store: run1.store, parentId, palette: PALETTE,
+      strings: { language: 'en', nsStartFailed: 'Start failed' },
+    });
+    p.editPrompt ? p.editPrompt(text) : (p.prompt = text);
+    p.aboutToDisappear();
+  }
+  await flush();
+
+  assert.ok([...disk.keys()].some(k => k.includes('/sub-session/s1/')));
+  assert.ok([...disk.keys()].some(k => k.includes('/sub-session/s2/')));
+
+  // Case 1: opened in this run -> cleared on deleteSession
+  assert.equal(await run1.store.deleteSession('h1/s1'), true);
+  await flush();
+  const reopen1 = open(NewSubSessionPage, {
+    store: run1.store, parentId: 'h1/s1', palette: PALETTE,
+    strings: { language: 'en', nsStartFailed: 'Start failed' },
+  });
+  assert.equal(reopen1.prompt, '');
+  reopen1.aboutToDisappear();
+
+  // Case 2: never opened in this run -> cleared on removedSessionIds
+  const run2 = makeStore();
+  run2.store.signedInAccount = 'alice';
+  writes = [];
+  run2.store.receiveUpdate('h1', { removedSessionIds: ['s2'] });
+  await flush();
+  const reopen2 = open(NewSubSessionPage, {
+    store: run2.store, parentId: 'h1/s2', palette: PALETTE,
+    strings: { language: 'en', nsStartFailed: 'Start failed' },
+  });
+  assert.equal(reopen2.prompt, '');
+  reopen2.aboutToDisappear();
+
+  // Case 3: parent with no sub-session draft written -> deleting does NOT write for its sub-session key
+  const diskWrites = [];
+  const origWrite = run2.store.draftStorage.write.bind(run2.store.draftStorage);
+  run2.store.draftStorage.write = async (id, encoded, interrupted) => {
+    diskWrites.push(id);
+    return origWrite(id, encoded, interrupted);
+  };
+  run2.store.receiveUpdate('h1', { removedSessionId: 's3' });
+  await flush();
+  assert.equal(diskWrites.some(id => id.includes('/sub-session/s3/')), false);
+});
+
+test('editing NewSubSessionPage during send preserves new text, options and new attachments while dropping only sent attachments', async () => {
+  const { NewSubSessionPage } = loadNewSubSessionPage();
+  let finishCreate;
+  const { store, app } = makeDelegateHarness({ includeH2: false, onH1(req) {
+    if (req.method === 'sessions.create') {
+      return new Promise(resolve => { finishCreate = () => resolve({ summary: { id: 'created-h1', hostId: 'h1' } }); });
+    }
+  } });
+  store.refreshHostAgents = store.refreshHostModelProviders = async () => {};
+  store.refreshAgentOptions = async () => true;
+
+  const page = open(NewSubSessionPage, {
+    store, parentId: 'h1/s1', palette: PALETTE,
+    strings: { language: 'en', nsStartFailed: 'Start failed' },
+  });
+  page.editPrompt ? page.editPrompt('First message') : (page.prompt = 'First message');
+  if (page.chooseAgent) page.chooseAgent('claude');
+  else page.selectedAgent = 'claude';
+  page.draft.addRecord({ id: 'att-sent', name: 'sent.txt', type: 'text/plain' });
+
+  const sending = page.send();
+  // Simulate user editing the draft and adding a new attachment before the reply arrives
+  page.editPrompt ? page.editPrompt('Edited while sending') : (page.prompt = 'Edited while sending');
+  if (page.chooseAgent) page.chooseAgent('codex');
+  else page.selectedAgent = 'codex';
+  page.draft.addRecord({ id: 'att-new', name: 'new.txt', type: 'text/plain' });
+
+  finishCreate();
+  await sending;
+
+  assert.equal(page.prompt, 'Edited while sending');
+  assert.equal(page.selectedAgent, 'codex');
+  assert.deepEqual(page.items.map(item => item.key), ['att-new']);
+  assert.deepEqual(app.removed, []);
+
+  // Reopening sees the preserved edit and new attachment, without the already-sent attachment
+  page.aboutToDisappear();
+  const reopened = open(NewSubSessionPage, {
+    store, parentId: 'h1/s1', palette: PALETTE,
+    strings: { language: 'en', nsStartFailed: 'Start failed' },
+  });
+  assert.equal(reopened.prompt, 'Edited while sending');
+  assert.equal(reopened.selectedAgent, 'codex');
+  assert.deepEqual(reopened.items.map(item => item.key), ['att-new']);
+});
+
+test('interrupted voice dictation on NewSubSessionPage stays in the sub-session draft after leaving', async () => {
+  const { NewSubSessionPage } = loadNewSubSessionPage();
+  const { store } = makeDelegateHarness({ includeH2: false });
+  store.refreshHostAgents = store.refreshHostModelProviders = async () => {};
+  store.refreshAgentOptions = async () => true;
+  const page = open(NewSubSessionPage, {
+    store, parentId: 'h1/s1', palette: PALETTE,
+    strings: { language: 'en', nsStartFailed: 'Start failed' },
+  });
+  page.editPrompt('Hello');
+  const voice = { id: page.draftId, target: 'h1', text: 'Hello', caret: 5 };
+  page.aboutToDisappear();
+  page.keepInterruptedVoice(voice, 'Hello world');
+  const reopened = open(NewSubSessionPage, {
+    store, parentId: 'h1/s1', palette: PALETTE,
+    strings: { language: 'en', nsStartFailed: 'Start failed' },
+  });
+  assert.equal(reopened.prompt, 'Hello world');
+  reopened.aboutToDisappear();
+});
+
+test('leaving and reopening NewSubSessionPage during send clears the reopened page on success, keeps edits, and keeps draft on failure', async () => {
+  const { NewSubSessionPage } = loadNewSubSessionPage();
+  const openFresh = (store) => open(NewSubSessionPage, {
+    store, parentId: 'h1/s1', palette: PALETTE,
+    strings: { language: 'en', nsStartFailed: 'Start failed' },
+  });
+
+  // 1. Close page1 during send, open page2 without editing -> page1 succeeds -> page2 is completely cleared.
+  {
+    let finishCreate;
+    const { store } = makeDelegateHarness({ includeH2: false, onH1(req) {
+      if (req.method === 'sessions.create') {
+        return new Promise(resolve => { finishCreate = () => resolve({ summary: { id: 'created-1', hostId: 'h1' } }); });
+      }
+    } });
+    store.refreshHostAgents = store.refreshHostModelProviders = async () => {};
+    store.refreshAgentOptions = async () => true;
+
+    const page1 = openFresh(store);
+    page1.editPrompt('First message');
+    page1.chooseAgent('codex');
+    await page1.pick('model', 'gpt-5');
+    page1.handlePickProvider(null);
+    page1.draft.addRecord({ id: 'att-1', name: 'a.txt', type: 'text/plain' });
+
+    const sending = page1.send();
+    page1.aboutToDisappear();
+
+    const page2 = openFresh(store);
+    assert.equal(page2.prompt, 'First message');
+    assert.equal(page2.selectedAgent, 'codex');
+    assert.equal(page2.picks.get('model'), 'gpt-5');
+    assert.equal(page2.draftProviderSet, true);
+    assert.deepEqual(page2.items.map(item => item.key), ['att-1']);
+
+    finishCreate();
+    await sending;
+
+    assert.equal(page2.prompt, '');
+    assert.equal(page2.selectedAgent, '');
+    assert.equal(page2.picks.size, 0);
+    assert.equal(page2.draftProviderSet, false);
+    assert.equal(page2.draftProvider, null);
+    assert.deepEqual(page2.items, []);
+    page2.aboutToDisappear();
+  }
+
+  // 2. Edit on page2 during send -> page1 succeeds -> page2 keeps edits and new attachment.
+  {
+    let finishCreate;
+    const { store } = makeDelegateHarness({ includeH2: false, onH1(req) {
+      if (req.method === 'sessions.create') {
+        return new Promise(resolve => { finishCreate = () => resolve({ summary: { id: 'created-2', hostId: 'h1' } }); });
+      }
+    } });
+    store.refreshHostAgents = store.refreshHostModelProviders = async () => {};
+    store.refreshAgentOptions = async () => true;
+
+    const page1 = openFresh(store);
+    page1.editPrompt('First message');
+    page1.chooseAgent('codex');
+    page1.draft.addRecord({ id: 'att-sent', name: 'sent.txt', type: 'text/plain' });
+
+    const sending = page1.send();
+    page1.aboutToDisappear();
+
+    const page2 = openFresh(store);
+    page2.editPrompt('Edited on second page');
+    page2.chooseAgent('claude');
+    page2.draft.addRecord({ id: 'att-new', name: 'new.txt', type: 'text/plain' });
+
+    finishCreate();
+    await sending;
+
+    assert.equal(page2.prompt, 'Edited on second page');
+    assert.equal(page2.selectedAgent, 'claude');
+    assert.deepEqual(page2.items.map(item => item.key), ['att-new']);
+    page2.aboutToDisappear();
+  }
+
+  // 3. First send fails after leaving and reopening -> page2 keeps text, agent, options and attachments.
+  {
+    let failCreate;
+    const { store } = makeDelegateHarness({ includeH2: false, onH1(req) {
+      if (req.method === 'sessions.create') {
+        return new Promise((_resolve, reject) => { failCreate = () => reject(new Error('timeout')); });
+      }
+    } });
+    store.refreshHostAgents = store.refreshHostModelProviders = async () => {};
+    store.refreshAgentOptions = async () => true;
+
+    const page1 = openFresh(store);
+    page1.editPrompt('First message');
+    page1.chooseAgent('codex');
+    await page1.pick('model', 'gpt-5');
+    page1.draft.addRecord({ id: 'att-keep', name: 'keep.txt', type: 'text/plain' });
+
+    const sending = page1.send();
+    page1.aboutToDisappear();
+
+    const page2 = openFresh(store);
+    failCreate();
+    await sending;
+
+    assert.equal(page2.prompt, 'First message');
+    assert.equal(page2.selectedAgent, 'codex');
+    assert.equal(page2.picks.get('model'), 'gpt-5');
+    assert.deepEqual(page2.items.map(item => item.key), ['att-keep']);
+    page2.aboutToDisappear();
   }
 });

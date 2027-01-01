@@ -267,6 +267,7 @@ export function GeneralSwitch({
     | 'strictPermissions'
     | 'agentPasswords'
     | 'documentProjectFiles'
+    | 'codexMcpOnDemand'
     | 'background'
     | 'trayIcon'
     | 'sponsoredProviders' // yuyu: Settings > Model providers

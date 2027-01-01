@@ -14,8 +14,8 @@ import {
 } from '@renderer/stores/remote-data-services'
 import { openSettingsItem, useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { systemHas, type GroupDef, type RowDef, type SectionDef } from './model'
-import { DevicePage } from './remote-device'
 import { DirectPortField, FoundAddresses, ListenPlaces, OwnAddresses } from './remote-direct'
 import {
   ActiveUserForwardsRow,
@@ -36,6 +36,10 @@ import { PRO_RELAY } from '@shared/yuyu/features'
 import { hasRelayRegionChoice, showRelayRegions } from '@shared/remote/relay-ui-model'
 import { RelayCard, RelayNote } from './remote-relay-choice'
 import { relayInUse } from './relay-text'
+
+const DevicePage = lazyPart(() =>
+  import('./remote-device').then((m) => ({ default: m.DevicePage })),
+)
 import {
   AddDeviceButton,
   DeviceRow,
@@ -50,6 +54,7 @@ import {
   StaleNote,
 } from './remote-section'
 import { deviceLine } from './remote-text'
+import { useReadinessRows } from './remote-readiness'
 import { GroupNote } from './rows'
 import { useCloudOffHere } from './use-cloud-off-here'
 
@@ -100,8 +105,13 @@ export function useRemoteSection(): SectionDef {
   const cloudOff = useCloudOffHere()
   const isLocalDesktop = !isWeb && hostId === null
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'remote')
-  const remoteDesktopRows = useRemoteDesktopRows(
+  const { rows: remoteDesktopRows, status: desktopStatus } = useRemoteDesktopRows(
     isLocalDesktop && systemHas('remote.remote-desktop'),
+  )
+  const readinessRows = useReadinessRows(
+    isLocalDesktop && enabled,
+    desktopStatus,
+    status?.state === 'on',
   )
   useEffect(() => {
     if (!active || !isLocalDesktop) return
@@ -309,6 +319,7 @@ export function useRemoteSection(): SectionDef {
       group: state,
       render: () => <DiscoverableSwitch label={t('remote.discoverable.name')} />,
     } satisfies RowDef,
+    ...readinessRows,
     ...deviceRows,
     ...remoteDesktopRows,
     {

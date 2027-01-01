@@ -174,8 +174,8 @@ test('routine list puts running overlap first, idle owed in today with per-reaso
   assert.deepEqual(off.map(entry => entry.row.id), ['off-ov']);
 
   for (const [language, want] of [
-    ['en', ['Waiting for plan usage to reset', 'Waiting for last run', 'Waiting for its Bot', 'Waiting for its Bot']],
-    ['zh-CN', ['等待套餐额度', '等待上次运行结束', '等待 Bot 名额', '等待 Bot 名额']],
+    ['en', ['Waiting for plan usage to reset', 'Waiting for last run', 'Waiting for its Bot', 'Waiting for the Bot’s daily limit to reset']],
+    ['zh-CN', ['等待套餐额度', '等待上次运行结束', '等待 Bot 名额', '等待 Bot 每日额度重置']],
   ]) {
     const store = {
       hosts: [{ id: 'h1', name: 'Studio' }],
@@ -240,7 +240,7 @@ test('detail next card and Bot routines page show waiting title, notice, and war
       },
       {
         row: { state: 'on', waiting: 'bot_daily' },
-        title: 'Waiting for its Bot',
+        title: 'Waiting for the Bot’s daily limit to reset',
         sub: "Runs once when its Bot's daily limit starts over.",
       },
     ]],
@@ -272,7 +272,7 @@ test('detail next card and Bot routines page show waiting title, notice, and war
       },
       {
         row: { state: 'on', waiting: 'bot_daily' },
-        title: '等待 Bot 名额',
+        title: '等待 Bot 每日额度重置',
         sub: '它的 Bot 每日上限重新计算后补跑一次。',
       },
     ]],

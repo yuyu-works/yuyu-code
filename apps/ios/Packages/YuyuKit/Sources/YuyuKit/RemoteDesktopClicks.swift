@@ -11,6 +11,8 @@ public struct RemoteDesktopMouseButtons: Sendable {
     case first
     /// The next one in its row.
     case next
+    /// A physical mouse keeps the count but always clicks at the current hotspot.
+    case nextAtPointer
     /// Starts a drag after it, which is a first click, or the computer would select by words.
     case drag
   }
@@ -37,23 +39,28 @@ public struct RemoteDesktopMouseButtons: Sendable {
 
   public init() {}
 
+  func isDown(_ button: Button) -> Bool { held.keys.contains(button) }
+
   /// What to send, if anything. `onKey` tells the on-screen buttons from a finger on the picture, whose
   /// clicks make no row together.
   public mutating func event(
     _ button: Button, _ action: RemoteDesktopInputEvent.MouseAction, at point: Point?, order: Order = .first,
-    onKey: Bool = false, modifiers sticky: inout RemoteDesktopStickyModifiers, canControl: Bool
+    onKey: Bool = false, modifiers sticky: inout RemoteDesktopStickyModifiers, canControl: Bool,
+    keys: [RemoteDesktopModifier] = []
   ) -> RemoteDesktopInputEvent? {
-    guard canControl else {
+    guard canControl || (action == .up && held.keys.contains(button)) else {
       row = nil
       return nil
     }
     if action == .up {
       return .mouseButton(
-        button: button, action: .up, x: point?.x, y: point?.y, clicks: held.removeValue(forKey: button) ?? nil)
+        button: button, action: .up, x: point?.x, y: point?.y, modifiers: keys,
+        clicks: held.removeValue(forKey: button) ?? nil)
     }
     let counts = countsClicks && button == .left && action != .doubleClick
     let before = counts && order != .first && row?.onKey == onKey ? row : nil
-    let clicks = order == .next ? min(Self.maxClicks, (before?.clicks ?? 0) + 1) : 1
+    let continues = order == .next || order == .nextAtPointer
+    let clicks = continues ? min(Self.maxClicks, (before?.clicks ?? 0) + 1) : 1
     let place = order == .next ? before?.point ?? point : point
     let modifiers = before?.modifiers ?? sticky.consumeForInput()
     row = counts && order != .drag ? Row(clicks: clicks, point: place, modifiers: modifiers, onKey: onKey) : nil
@@ -63,13 +70,14 @@ public struct RemoteDesktopMouseButtons: Sendable {
       held.removeValue(forKey: button)
     }
     return .mouseButton(
-      button: button, action: action, x: place?.x, y: place?.y, modifiers: modifiers, clicks: counts ? clicks : nil)
+      button: button, action: action, x: place?.x, y: place?.y,
+      modifiers: modifiers + keys.filter { !modifiers.contains($0) }, clicks: counts ? clicks : nil)
   }
 
   /// Lets go of all that is down.
-  public mutating func releaseAll(at point: Point) -> [RemoteDesktopInputEvent] {
+  public mutating func releaseAll(at point: Point?) -> [RemoteDesktopInputEvent] {
     defer { forget() }
-    return held.map { .mouseButton(button: $0.key, action: .up, x: point.x, y: point.y, clicks: $0.value) }
+    return held.map { .mouseButton(button: $0.key, action: .up, x: point?.x, y: point?.y, clicks: $0.value) }
   }
 
   /// No click follows the last one any more.
@@ -124,6 +132,22 @@ public struct RemoteDesktopLeftKey: Sendable {
 
   public init() {}
 
+  public var hasPendingClick: Bool {
+    switch phase {
+    case .tapped, .undecided(true, _): true
+    default: false
+    }
+  }
+
+  /// Finish the first tap without deciding whether the finger still down will tap or drag.
+  public mutating func settleClick() -> [Action] {
+    if case .undecided(true, let since) = phase {
+      phase = .undecided(again: false, since: since)
+      return [.click]
+    }
+    return hasPendingClick ? settle() : []
+  }
+
   /// When to call `settle()`, if there is anything to wait for.
   public var deadline: TimeInterval? {
     switch phase {
@@ -154,6 +178,15 @@ public struct RemoteDesktopLeftKey: Sendable {
     guard case .undecided(let again, _) = phase else { return [.release] }
     phase = again ? .settled : .tapped(time)
     return again ? [.doubleClick] : []
+  }
+
+  /// Only a completed tap survives another device taking over. Never turn a resting finger into a press.
+  public mutating func handOff() -> [Action] {
+    defer { phase = .settled }
+    switch phase {
+    case .tapped, .undecided(true, _): return [.click]
+    default: return []
+    }
   }
 
   /// Time is up, or something else is about to be sent, so what the button did so far goes out.

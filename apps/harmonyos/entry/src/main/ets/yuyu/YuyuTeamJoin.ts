@@ -110,7 +110,6 @@ function whyReview(facts: TeamFacts, language: string): string {
 
 /** Gets this phone into a team. The first request goes out by itself, since whoever opens the page wants that. */
 export class TeamJoinFlow extends TeamFlow {
-  private readonly teamId: string;
   /** A request has to go out. */
   private isWanted: boolean;
   /** What stood in the way of the last one. */

@@ -205,6 +205,7 @@ it.each(['phone', 'desktop'])(
     registerIpcHandlers({ settings } as Parameters<typeof registerIpcHandlers>[0])
     const admin = new HostAdmin({
       settings,
+      remoteStatus: () => ({ devices: [{ id: 'a'.repeat(32), kind: 'ios' }] }),
       marketKeys: { editedBy: <T>(_from: string, edit: () => T) => edit() },
     } as ConstructorParameters<typeof HostAdmin>[0])
     const shown = settings.get().disabledAgents
@@ -273,6 +274,7 @@ describe.each(['local', 'paired', 'session'])(
             }
             const admin = new HostAdmin({
               settings,
+              remoteStatus: () => ({ devices: [{ id: 'a'.repeat(32), kind: 'ios' }] }),
               marketKeys: {
                 versions: new MarketKeyVersions(),
                 editedBy: <T>(_from: string, edit: () => T) => edit(),
@@ -318,6 +320,35 @@ describe.each(['local', 'paired', 'session'])(
         }
       },
     )
+  },
+)
+
+it.each(['blur', 'did-start-navigation', 'render-process-gone', 'stop'])(
+  'restores local menu shortcuts on %s',
+  async (end) => {
+    const contents = Object.assign(new FakeContents(), {
+      isFocused: vi.fn(() => true),
+      setIgnoreMenuShortcuts: vi.fn(),
+    })
+    watch(contents)
+    registerIpcHandlers({} as Parameters<typeof registerIpcHandlers>[0])
+    const record = ipcHandlers.get('remote-desktop:recording')!
+    const event = eventFrom(contents)
+    await record(event, true)
+    await record(event, true)
+    contents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+    contents.emit('did-start-loading')
+    contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+    expect(contents.setIgnoreMenuShortcuts).toHaveBeenCalledExactlyOnceWith(true)
+    if (end !== 'stop') {
+      contents.emit(end, { isMainFrame: true, isSameDocument: false })
+      expect(contents.setIgnoreMenuShortcuts).toHaveBeenLastCalledWith(false)
+    }
+    await record(event, false)
+    contents.isFocused.mockReturnValue(false)
+    await record(event, true)
+    expect(contents.setIgnoreMenuShortcuts.mock.calls).toEqual([[true], [false]])
+    expect(contents.listenerCount('blur')).toBe(0)
   },
 )
 
@@ -832,6 +863,55 @@ describe('desktop daemon pair retry', () => {
   })
 })
 
+it('passes the actual resource editor to both the draft read and the queued publication', async () => {
+  const manager = {
+    act: (_id: string, run: () => unknown) => run(),
+    formDraft: vi.fn().mockResolvedValue(null),
+    publishResourceVersion: vi.fn().mockResolvedValue({ ok: true }),
+    createProject: vi.fn().mockResolvedValue({ ok: true }),
+  }
+  registerIpcHandlers({
+    hosted: { require: () => manager },
+  } as unknown as Parameters<typeof registerIpcHandlers>[0])
+  const teamId = '11111111-1111-4111-8111-111111111111'
+  const resourceId = '22222222-2222-4222-8222-222222222222'
+  for (const contents of [new FakeContents(), new FakeContents()]) {
+    watch(contents)
+    const event = eventFrom(contents)
+    await ipcHandlers.get('teams:form-draft')!(event, {
+      teamId,
+      resourceId,
+      preflight: { id: resourceId, values: { name: 'Guide', kind: 'skill', body: 'Some text' } },
+      form: 'resource',
+      instanceId: 'company',
+      myAccountId: '33333333-3333-4333-8333-333333333333',
+    })
+    await ipcHandlers.get('teams:resource-publish')!(event, {
+      teamId,
+      resourceId,
+      checkId: resourceId,
+      scope: 'team',
+      name: 'Guide',
+      kind: 'skill',
+      body: 'Some text',
+    })
+    expect(manager.formDraft.mock.lastCall?.[1]).toBe(contents)
+    expect(manager.formDraft.mock.lastCall?.[0].preflight.id).toBe(resourceId)
+    expect(manager.publishResourceVersion.mock.lastCall?.[0].checkId).toBe(resourceId)
+    expect(manager.publishResourceVersion.mock.lastCall?.[1]).toBe(contents)
+    const project = {
+      teamId,
+      name: 'Studio',
+      enableProjectRecovery: false,
+      attemptId: resourceId,
+      myAccountId: '33333333-3333-4333-8333-333333333333',
+      instanceId: 'company',
+    }
+    await ipcHandlers.get('teams:project-create')!(event, project)
+    expect(manager.createProject).toHaveBeenLastCalledWith(project, contents)
+  }
+})
+
 describe('the team edition while its flag is off', () => {
   it('refuses every call for company servers and teams before a manager sees it', async () => {
     const asked: string[] = []
@@ -1187,21 +1267,30 @@ describe('mayUse', () => {
       'themes:read-css',
       'remote-desktop:open-viewer',
       'remote-desktop:read-clipboard',
+      'remote-desktop:clipboard-sequence',
       'remote-desktop:write-clipboard',
+      'remote-desktop:clip-files',
       'remote-desktop:system-keys',
+      'remote-desktop:recording',
       'remote-desktop:open-accessibility',
       'screen-window:target',
+      'screen-window:shortcuts',
+      'screen-window:shortcut-account',
+      'screen-window:sound',
+      'screen-window:quality',
       'screen-window:needs-consent',
       'screen-window:taken',
       'screen-window:failed',
       'screen-window:last-frame',
       'screen-window:give-back',
+      'screen-window:hand-back-marked',
       'screen-window:close-own',
     ]) {
       expect(mayUse(eventFrom(contents), channel)).toBe(true)
     }
     for (const channel of [
       'settings:update',
+      'account:status',
       'agent-host:connect',
       'host-sessions:connect',
       'hosts:status',
@@ -1210,7 +1299,9 @@ describe('mayUse', () => {
       'remote-desktop:connect',
       'tray:open',
       'screen-windows:list',
+      'screen-window:sound-released',
       'screen-window:open',
+      'screen-window:hand-back',
       'screen-window:close',
     ]) {
       expect(mayUse(eventFrom(contents), channel)).toBe(false)
@@ -1413,6 +1504,7 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(contents), 'app:quit-shortcut')).toBe(false)
     expect(mayUse(eventFrom(contents), 'app:set-unsaved-guards')).toBe(false)
     expect(mayUse(eventFrom(contents), 'app:set-pending-flush')).toBe(false)
+    expect(mayUse(eventFrom(contents), 'app:flush-before-quit-started')).toBe(false)
     expect(mayUse(eventFrom(contents), 'app:flush-before-quit-done')).toBe(false)
     expect(mayUse(eventFrom(contents), 'app:set-git-menu')).toBe(false)
   })
@@ -1423,6 +1515,7 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(mainContents), 'app:quit-shortcut')).toBe(true)
     expect(mayUse(eventFrom(mainContents), 'app:set-unsaved-guards')).toBe(true)
     expect(mayUse(eventFrom(mainContents), 'app:set-pending-flush')).toBe(true)
+    expect(mayUse(eventFrom(mainContents), 'app:flush-before-quit-started')).toBe(true)
     expect(mayUse(eventFrom(mainContents), 'app:flush-before-quit-done')).toBe(true)
     expect(mayUse(eventFrom(mainContents), 'app:set-git-menu')).toBe(true)
 
@@ -1434,6 +1527,7 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(panelContents), 'app:quit-shortcut')).toBe(false)
     expect(mayUse(eventFrom(panelContents), 'app:set-unsaved-guards')).toBe(false)
     expect(mayUse(eventFrom(panelContents), 'app:set-pending-flush')).toBe(false)
+    expect(mayUse(eventFrom(panelContents), 'app:flush-before-quit-started')).toBe(false)
     expect(mayUse(eventFrom(panelContents), 'app:flush-before-quit-done')).toBe(false)
     expect(mayUse(eventFrom(panelContents), 'app:set-git-menu')).toBe(false)
 
@@ -1443,6 +1537,7 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(overlayContents), 'app:quit-shortcut')).toBe(false)
     expect(mayUse(eventFrom(overlayContents), 'app:set-unsaved-guards')).toBe(false)
     expect(mayUse(eventFrom(overlayContents), 'app:set-pending-flush')).toBe(false)
+    expect(mayUse(eventFrom(overlayContents), 'app:flush-before-quit-started')).toBe(false)
     expect(mayUse(eventFrom(overlayContents), 'app:flush-before-quit-done')).toBe(false)
     expect(mayUse(eventFrom(overlayContents), 'app:set-git-menu')).toBe(false)
   })
@@ -2213,3 +2308,15 @@ describe('restart IPC boundaries', () => {
     expect(restart).toHaveBeenCalledTimes(1)
   })
 })
+
+it.each(['remote:check-firewall', 'remote:allow-firewall', 'remote:open-firewall'])(
+  'rejects arguments to %s',
+  async (channel) => {
+    const contents = new FakeContents()
+    watch(contents)
+    registerIpcHandlers({} as Parameters<typeof registerIpcHandlers>[0])
+    const handler = ipcHandlers.get(channel)
+    expect(handler).toBeDefined()
+    await expect(handler!(eventFrom(contents), 'other.exe')).rejects.toThrow()
+  },
+)

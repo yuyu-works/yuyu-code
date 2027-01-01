@@ -207,6 +207,7 @@ import type { AgentId, HarnessId } from './thread'
 import type * as tray from './tray'
 import type { CaretPart } from './caret-blink'
 import type { CrashInvokes, CrashSends, GraphicsApi } from './crashes'
+import type { PerfEvents, PerfInvokes, PerfSends, RendererPerfRecord } from './perf'
 import type { WindowMainKind, WindowSideKind } from './window-content'
 import type {
   BetaVerificationSnapshot,
@@ -308,6 +309,8 @@ export interface UnsavedFile {
  * with unsaved files.
  */
 export interface QuitRequest {
+  /** Save just this page's listed files after the user chose Save in the quit dialog. */
+  saveOnly?: true
   id: number
   /** `restart`: the user asked for one, as to turn debug mode on or off. */
   reason: 'quit' | 'update' | 'restart' | 'close'
@@ -382,7 +385,7 @@ export type AppCommand =
   /** Cmd+W: the page closes the part used last, else the shown session, else the window. */
   | { kind: 'close'; browser?: true }
   /** Report a problem, from the Help menu or the end of a recording, with its span then. */
-  | { kind: 'report-problem'; span?: { from: number; to: number } }
+  | { kind: 'report-problem'; span?: { from: number; to: number }; perf?: true }
   /** A computer's screen comes back from the window of its own that shows it. */
   | { kind: 'show-screen'; handover: screens.ScreenHandover }
   /** An area capture finished, which `area-capture:take` hands over. */
@@ -496,6 +499,13 @@ export type AppIconDockStatus = 'unsupported' | 'not-pinned' | 'active' | 'legac
 export type AppIconBundleStatus =
   'unsupported' | 'idle' | 'applied' | 'reset' | 'unwritable' | 'not-packaged' | 'failed'
 
+export type FirewallStatus =
+  | { state: 'unknown' | 'clear' | 'settings' }
+  | { state: 'blocked' }
+  | { state: 'pending'; retryAfterMs: number }
+
+export type FirewallChange = 'clear' | 'cancelled' | 'failed' | 'unknown'
+
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract
   extends
@@ -522,7 +532,7 @@ export interface IpcInvokeContract
   'app:capture-rect': { args: [rect: PageRect]; result: Uint8Array | null }
   // true stops the work and goes on, false stays, 'background' closes the windows and keeps it running.
   'app:respond-quit': {
-    args: [id: number, answer: boolean | 'background' | 'when-idle']
+    args: [id: number, answer: boolean | 'save' | 'background' | 'when-idle']
     result: void
   }
   'app:restart': { args: []; result: void }
@@ -530,6 +540,7 @@ export interface IpcInvokeContract
   'settings:test-proxy': { args: [url: string]; result: ProxyTestResult }
   'settings:update': { args: [patch: SettingsUpdate]; result: SettingsFile }
   'login-item:status': { args: []; result: LoginItemStatus }
+  'login-item:open-settings': { args: []; result: void }
   'themes:get': { args: []; result: ThemesState }
   'themes:refresh': { args: []; result: ThemesState }
   'themes:install': { args: []; result: ThemeInstallResult }
@@ -642,6 +653,9 @@ export interface IpcInvokeContract
     result: GrantedAttachment[] | null
   }
   'diagnostics:clear-verbose': { args: []; result: void }
+  'perf:get-sampling': PerfInvokes['perf:get-sampling']
+  'perf:recording': PerfInvokes['perf:recording']
+  'perf:record': PerfInvokes['perf:record']
   'storage:scan': { args: []; result: StorageScanResult }
   'storage:clean': { args: [categories: CleanableStorageCategoryId[]]; result: StorageCleanResult }
   'debug:get': { args: []; result: DebugStatus }
@@ -1108,6 +1122,9 @@ export interface IpcInvokeContract
   'remote:disconnect-device': { args: [id: string]; result: 'not_disconnected' | null }
   'remote:activity': { args: [id: string]; result: DeviceActivity[] }
   'remote:reset': { args: []; result: void }
+  'remote:check-firewall': { args: []; result: FirewallStatus }
+  'remote:allow-firewall': { args: []; result: FirewallChange }
+  'remote:open-firewall': { args: []; result: void }
   // Listens for direct connections again on the same port, as after the port was in use.
   'remote:retry-direct': { args: []; result: void }
   // This computer's interfaces and addresses, to pick where direct connections listen.
@@ -1478,6 +1495,8 @@ export interface IpcEventContract
   /** The window gained or lost the system's focus. */
   'window:focus': boolean
   'report:recording-changed': ReportRecording | null
+  'perf:sampling-changed': PerfEvents['perf:sampling-changed']
+  'perf:recording-changed': PerfEvents['perf:recording-changed']
   'app:shortcut': ForwardedKey
   'artifact:blocked': ArtifactBlockedEvent
   'artifact:stopped': ArtifactStoppedEvent
@@ -1581,15 +1600,18 @@ export interface IpcSendContract
   /** The window's port to the sessions on other hosts, as `host-sessions:port`. */
   'host-sessions:connect': []
   'perf:interactive': []
+  'perf:records': PerfSends['perf:records']
   'diagnostics:actions': [actions: ActionReport[]]
   /** The page has no `onConfirmQuit` listener, so main asks with a native dialog instead. */
   'app:confirm-quit-unhandled': [id: number]
   /** The page received `app:confirm-quit` and is showing the confirmation dialog. */
   'app:confirm-quit-shown': [id: number]
+  /** A responsive page started work that may still be waiting for the host at the deadline. */
+  'app:flush-before-quit-started': [id: number]
   /** The page finished flushing pending work requested by `app:flush-before-quit`. */
-  'app:flush-before-quit-done': [id: number]
+  'app:flush-before-quit-done': [id: number, succeeded: boolean]
   /** Whether the page holds pending work that must flush before main stops background hosts. */
-  'app:set-pending-flush': [pending: boolean]
+  'app:set-pending-flush': [pending: boolean | 'background']
   /** Every file with unsaved edits, whenever that changes, so quitting can ask without a round trip. */
   'app:set-unsaved': [files: UnsavedFile[]]
   /** Dirty shared unsaved-guard editor names (e.g. Role editor, Bot memory) for close/quit checks. */
@@ -1717,15 +1739,15 @@ export interface YuyuApi
     bundleIconStatus(): Promise<AppIconBundleStatus>
     /** That part of this window as it is on screen, as PNG bytes; null where it cannot be read. */
     captureRect(rect: PageRect): Promise<Uint8Array | null>
-    respondQuit(id: number, answer: boolean | 'background' | 'when-idle'): Promise<void>
+    respondQuit(id: number, answer: boolean | 'save' | 'background' | 'when-idle'): Promise<void>
     /** Restarts this desktop copy of Kettu through the main quit/restart flow. */
     restart(): Promise<void>
     onConfirmQuit(listener: (request: QuitRequest) => void): () => void
     onConfirmQuitResolved(listener: (id: number) => void): () => void
-    /** Registers an async flush hook run once exit is committed, before main stops the hosts. */
-    onBeforeQuitFlush?(listener: () => Promise<void> | void): () => void
-    /** Tells main whether this window has pending work to flush before stopping hosts on exit. */
-    setPendingFlush?(pending: boolean): void
+    /** Flush before closing a window or stopping hosts. False keeps a single window open. */
+    onBeforeQuitFlush?(listener: () => Promise<boolean | void> | void): () => void
+    /** Report true for edits, background for work without user input, false when done. */
+    setPendingFlush?(pending: boolean | 'background'): void
     setUnsaved(files: UnsavedFile[]): void
     setUnsavedGuards(names: string[]): void
     setPageVisibility?(hidden: boolean): void
@@ -1978,6 +2000,12 @@ export interface YuyuApi
     reset(): Promise<void>
     /** Tries the direct connections' port again. */
     retryDirect(): Promise<void>
+    /** Only available to the local desktop window. */
+    firewall?: {
+      check(): Promise<FirewallStatus>
+      allow(): Promise<FirewallChange>
+      open(): Promise<void>
+    }
     /** This computer's interfaces with the addresses direct connections can listen on. */
     listenChoices(): Promise<ListenChoice[]>
     /** Tries every relay again. */
@@ -2140,7 +2168,8 @@ export interface YuyuApi
     onSession(listener: (hostId: string, change: HostSessionChange) => void): () => void
   }
   settings: {
-    get(): Promise<SettingsFile>
+    /** On the web, startup can use defaults while a fresh read must come from the host. */
+    get(mode?: 'initial' | 'fresh'): Promise<SettingsFile>
     testProxy(url: string): Promise<ProxyTestResult>
     update(patch: SettingsUpdate): Promise<SettingsFile>
     onChanged(listener: (settings: SettingsFile) => void): () => void
@@ -2237,6 +2266,7 @@ export interface YuyuApi
   }
   loginItem: {
     getStatus(): Promise<LoginItemStatus>
+    openSettings(): Promise<void>
   }
   dialogs: {
     openProject(): Promise<string | null>
@@ -2327,6 +2357,18 @@ export interface YuyuApi
     clearVerbose(): Promise<void>
     /** Adds what the user did to the log, in batches. */
     recordActions(actions: ActionReport[]): void
+    /** Sends batched local-only renderer performance metrics to main's log folder. */
+    recordPerf(records: RendererPerfRecord[]): void
+    /** Whether L1 local performance sampling is active in this run. */
+    isPerfSampling(): Promise<boolean>
+    /** Fires when L1 local performance sampling turns on or off. */
+    onPerfSamplingChanged(listener: (on: boolean) => void): () => void
+    /** Active independent local performance recording, or null when idle. */
+    perfRecording(): Promise<ReportRecording | null>
+    /** Starts or stops independent local performance recording; stopping opens the report dialog. */
+    recordPerfSession(on: boolean): Promise<ReportRecording | null>
+    /** Fires when independent local performance recording starts or stops. */
+    onPerfRecording(listener: (recording: ReportRecording | null) => void): () => void
   }
   /** Lossless local storage scan and safe cleanup (never modifies threads.db). */
   storage: {

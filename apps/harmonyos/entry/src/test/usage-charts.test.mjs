@@ -18,7 +18,13 @@ function labels(width, language, size, timeOfDay, hours = 24) {
       return { width: Array.from(text, c => c === ' ' || c === ':' ? 3 : 7).reduce((a, b) => a + b, 0) * scaledFont(1, size) };
     },
     fillText(text, x, y, maxWidth = Infinity) {
-      if (y !== height) return;
+      if (y !== height) {
+        assert.match(this.font, /Outfit-SemiBold/);
+        assert.equal(this.letterSpacing, -0.015 * scaledFont(11, size) + 'vp');
+        return;
+      }
+      assert.equal(this.font, '11vp sans-serif');
+      assert.equal(this.letterSpacing, '0vp');
       const span = Math.min(this.measureText(text).width, maxWidth);
       const left = x - (this.textAlign === 'center' ? span / 2 : this.textAlign === 'right' ? span : 0);
       marks.push({ text, left, right: left + span });
@@ -27,7 +33,7 @@ function labels(width, language, size, timeOfDay, hours = 24) {
   const bars = Array.from({ length: hours }, (_, hour) => ({
     from: new Date(2026, 1, 10, hour).getTime(), byAgent: new Map(),
   }));
-  const chart = open(UsageBarChart, { context, ready: true, bars, unit: 'hour', timeOfDay, language, palette: {} });
+  const chart = open(UsageBarChart, { context, ready: true, axisSize: scaledFont(11, size), bars, unit: 'hour', timeOfDay, language, palette: {} });
   chart.redraw();
   return marks;
 }
@@ -83,7 +89,7 @@ test('a selected day and the chart axis use currency symbols resolved for the wh
 
 test('a disk total shows only the overview until a complete reading supplies the details', () => {
   const { UsageDashboard } = load('components/UsageDashboard.ets', {
-    ...format, ...stats, projectStrings: () => ({ readingDots: 'Reading…' }),
+    ...format, ...stats, scaledFont, projectStrings: () => ({ readingDots: 'Reading…' }),
   });
   const sections = ['overview', 'trendCard', 'breakdown', 'timeOfDay', 'activityCard'];
   for (const provisional of [true, false]) {
@@ -96,10 +102,17 @@ test('a disk total shows only the overview until a complete reading supplies the
     textOn(board);
     assert.deepEqual(shown, provisional ? ['overview'] : sections);
     if (!provisional) {
+      delete board.trendCard;
+      board.loading = true;
+      board.rangeLabel = 'Today';
+      board.agentOrder = ['a'];
       board.clockValues = [];
       shown.length = 0;
-      assert.ok(textOn(board).includes('Reading…'));
+      const pending = textOn(board);
+      assert.ok(pending.includes('Reading…') && pending.includes('By hour · Today'));
       assert.deepEqual(shown, ['overview', 'breakdown', 'activityCard']);
+      board.loading = false;
+      assert.ok(textOn(board).includes('By day · Today'));
     }
   }
 });

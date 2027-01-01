@@ -944,6 +944,14 @@ suspend fun HostClient.usageTotal(from: Double, to: Double): UsageTotal =
 
 suspend fun HostClient.usageStatus(): UsageStatus = call("usage.status")
 
+suspend fun HostClient.dashboardUsageTotal(from: Double, to: Double): UsageTotal? {
+    val total = usageTotal(from, to)
+    if (total.total != 0L) return total
+    // UsageStatus defaults a missing flag to false. Only an explicit false confirms a real zero.
+    val status = call<JsonObject>("usage.status")
+    return total.takeIf { status["unavailable"] == JsonPrimitive(false) }
+}
+
 suspend fun HostClient.syncUsage() {
     send("usage.sync")
 }

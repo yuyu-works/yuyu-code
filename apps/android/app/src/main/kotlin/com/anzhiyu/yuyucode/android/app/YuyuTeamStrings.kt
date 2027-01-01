@@ -7,6 +7,8 @@ import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
  * servers. The English text is the key.
  */
 object YuyuTeamStrings {
+    const val updateRequired =
+        "This team uses a newer feature. Update Yuyu Code to open it again."
     const val hostedAccount =
         "Yuyu Code account"
     const val hostedRestoring =
@@ -47,6 +49,7 @@ object YuyuTeamStrings {
         "This can’t be done right now. Try again later. Ask the team owner if it persists. If that doesn’t help, use “Report a problem”."
 
     private val zh: Map<String, String> = mapOf(
+        updateRequired to "这个团队用到了新版功能，更新鱼鱼 Code 后再打开",
         hostedAccount to "鱼鱼 Code 账号",
         hostedRestoring to "团队正在恢复",
         hostedRetry to "请稍后再试。仍有问题请联系团队所有者，还不行请用「报告问题」告诉我们。",

@@ -12,6 +12,8 @@ final class TeamsModel {
   private(set) var elsewhere: [String: [TeamDetail]] = [:]
   /// Whether the server said which teams there are.
   private(set) var isListed = false
+  /// The list itself needs a newer client. Keep the last known teams and stop polling.
+  private(set) var listNeedsUpdate = false
   /// How many attempts in a row got nothing.
   private(set) var failures = 0
   /// The attempt in progress has gone on for ten seconds.
@@ -63,7 +65,12 @@ final class TeamsModel {
   /// one on a server that has no computers.
   var shown: TeamDetail? {
     guard let app, app.teamInstancesEnabled, !app.isSample else { return nil }
-    if let chosen { return team(chosen) ?? TeamDetail(id: chosen) }
+    if let chosen {
+      if let known = team(chosen) { return known }
+      var placeholder = TeamDetail(id: chosen)
+      placeholder.requiresUpdate = listNeedsUpdate
+      return placeholder
+    }
     return app.showsCompanyHome ? all.first : nil
   }
 
@@ -86,7 +93,7 @@ final class TeamsModel {
   /// read for now has none to see to.
   var waiting: [TeamRequest<TeamWaitingDevice>] {
     guard isOn else { return [] }
-    return all.filter { $0.pause == nil && $0.ending == nil }
+    return all.filter { !$0.requiresUpdate && $0.pause == nil && $0.ending == nil }
       .flatMap { team in team.waiting.map { TeamRequest(team: team, device: $0) } }
       .filter { $0.device.expiresAt > .now }
       .sorted { $0.device.askedAt > $1.device.askedAt }
@@ -162,6 +169,7 @@ final class TeamsModel {
   private var allowedID: String?
   @ObservationIgnored private var owner: PairingAccount?
   @ObservationIgnored private var probe: Task<Void, Never>?
+  @ObservationIgnored private var recoveredDuringProbe = false
   @ObservationIgnored private let gate = HostedTeamGate()
   @ObservationIgnored private var isFollowing = false
 
@@ -189,6 +197,7 @@ final class TeamsModel {
     let id = status.account?.profile.id.lowercased()
     guard HostedTeamGate.matches(current, id) else { return }
     if owner !== current {
+      listNeedsUpdate = false
       probe?.cancel()
       probe = nil
       _ = gate.begin(nil)
@@ -200,7 +209,7 @@ final class TeamsModel {
       }
       owner = current
     } else if !foreground { return }
-    guard app.isInFront else { return }
+    guard app.isInFront, !listNeedsUpdate else { return }
     guard let id, probe == nil, gate.begin(id) else {
       if foreground && hostedVisible && probe == nil { go(after: gate.resumeDelay(hasTeams: !all.isEmpty)) }
       return
@@ -210,6 +219,7 @@ final class TeamsModel {
       go(after: all.isEmpty ? 0 : gate.resumeDelay(hasTeams: true))
       return
     }
+    recoveredDuringProbe = false
     probe = Task { [weak self] in
       let answer = await account.hostedListing(id)
       guard let self, !Task.isCancelled, self.owner === current, current.isCurrent else { return }
@@ -218,7 +228,14 @@ final class TeamsModel {
       let allowed = self.gate.finish(id, answer: answer, cached: self.defaults.bool(forKey: key)) { value in
         if value { self.defaults.set(true, forKey: key) } else { self.defaults.removeObject(forKey: key) }
       }
-      guard allowed else { return }
+      if answer.requiresUpdate, self.isFollowing || !allowed {
+        self.following.apply(answer, for: current)
+        self.blockList()
+      }
+      guard allowed else {
+        if self.recoveredDuringProbe, !answer.requiresUpdate { self.foregrounded() }
+        return
+      }
       self.allowedID = id
       self.attach(status, first: answer)
     }
@@ -226,7 +243,7 @@ final class TeamsModel {
 
   /// An explicit invitation can be previewed without starting the periodic team reader.
   func prepareInvite() {
-    guard let app, !app.companyServersEnabled, !isFollowing, app.account.isSignedIn else { return }
+    guard let app, !app.companyServersEnabled, !isFollowing, !listNeedsUpdate, app.account.isSignedIn else { return }
     follow(app.account.status)
     guard owner === app.account.pairingAccount else { return }
     attach(app.account.status)
@@ -286,6 +303,7 @@ final class TeamsModel {
     sync = nil
     isReady = false
     isListed = false
+    listNeedsUpdate = false
     failures = 0
     changes += 1
     change = Task { [weak self, before = change, turn = changes] in
@@ -309,8 +327,16 @@ final class TeamsModel {
   }
 
   private func take(_ teams: [TeamDetail], from sync: TeamSync) {
-    guard sync === self.sync, all != teams else { return }
-    all = teams
+    guard sync === self.sync else { return }
+    if all != teams { all = teams }
+    if sync.requiresUpdate() { blockList() }
+  }
+
+  private func blockList() {
+    for index in all.indices where !all[index].requiresUpdate { all[index].requiresUpdate = true }
+    guard !listNeedsUpdate else { return }
+    listNeedsUpdate = true
+    if all.isEmpty, flow == nil, app?.showsCompanyHome != true { flow = .updateRequired }
   }
 
   /// Reads what is saved of the teams on the servers that are not in use. Nothing is asked of those.
@@ -370,6 +396,15 @@ final class TeamsModel {
     return isOn && app.isInFront && app.online && app.phase == .main && sync != nil
   }
 
+  func reconnected() {
+    guard let app, !app.companyServersEnabled, !hostedVisible else { restart(); return }
+    if probe != nil {
+      recoveredDuringProbe = true
+    } else {
+      foregrounded()
+    }
+  }
+
   /// Asks now, then again: each minute while there are teams, sooner after a failure.
   func restart() { go(after: 0) }
 
@@ -395,7 +430,7 @@ final class TeamsModel {
   /// Asks for a pull on the page, which goes on until the answer is there.
   func refresh() async {
     stop()
-    guard canRead else { return }
+    guard canRead, !listNeedsUpdate else { return }
     // A pull is stopped by the same background and network changes as a poll.
     let pull = Task { [weak self] in
       guard let wait = await self?.look(), !Task.isCancelled else { return }
@@ -407,7 +442,7 @@ final class TeamsModel {
 
   private func go(after wait: Double) {
     stop()
-    guard canRead else { return }
+    guard canRead, !listNeedsUpdate else { return }
     loop = Task { [weak self] in
       var next: Double? = wait
       while let wait = next {
@@ -441,6 +476,9 @@ final class TeamsModel {
     isSlow = false
     take(teams, from: sync)
     switch listing {
+    case .updateRequired:
+      failures = 0
+      return nil
     case .unreached:
       failures += 1
       let waits: [Double] = [5, 15, 30, 60, 300, 600]
@@ -528,6 +566,7 @@ final class TeamsModel {
   func run<Outcome>(
     _ work: (TeamSync) async throws(TeamObstacle) -> Outcome
   ) async throws(TeamObstacle) -> Outcome {
+    guard !listNeedsUpdate else { throw .updateRequired }
     guard let sync else { throw .unreached }
     let outcome: Result<Outcome, TeamObstacle>
     do throws(TeamObstacle) { outcome = .success(try await work(sync)) } catch { outcome = .failure(error) }

@@ -1325,6 +1325,32 @@ data class RunPage(
     val older: Double? = null,
 )
 
+data class RoutineAgentSelection(
+    val agentId: String,
+    val options: List<RoutineOption>,
+    val agentChanged: Boolean = false,
+) {
+    fun previewOptions(bot: BotView?, known: AgentOptions?): List<RoutineOption> {
+        if (bot == null) return options
+        return routineRunAgent(bot.agentId, bot.model, bot.effort, agentId, options,
+            inheritBotAgent = false, agentOptions = known).options
+    }
+
+    fun visibleAgentName(agents: List<AgentStatus>, followingBot: Boolean): String? =
+        if (followingBot) null else agents.firstOrNull { it.id == agentId }?.name ?: agentId
+
+    fun onPickerResult(picked: String?, followingBot: Boolean): RoutineAgentSelection {
+        if (picked == null) return this
+        // Even the checked agent is an explicit choice when returning to the original computer.
+        val reset = followingBot || picked != agentId
+        return copy(
+            agentId = if (reset) picked else agentId,
+            options = if (reset) emptyList() else options,
+            agentChanged = true,
+        )
+    }
+}
+
 /** 创建新 Routine 的表单草稿。 */
 data class RoutineDraft(
     val name: String = "",
@@ -1376,6 +1402,15 @@ data class RoutineDraft(
     }
 
     companion object {
+        fun copyFollowsBot(
+            stagedDraft: RoutineDraft?,
+            stagedHostId: String?,
+            targetHostId: String?,
+            agentChanged: Boolean,
+            botGone: Boolean = false,
+        ): Boolean = !botGone && stagedDraft?.inheritBotAgent == true && !stagedDraft.botId.isNullOrBlank() &&
+            stagedHostId != null && stagedHostId == targetHostId && !agentChanged
+
         /**
          * Combines form edits in NewRoutineScreen with any staged duplicate draft fields,
          * dropping host-scoped Bot/folder bindings on host change and never widening permissions.
@@ -1394,14 +1429,12 @@ data class RoutineDraft(
             timeLimitMinutes: Int,
             agentChanged: Boolean = false,
             scopeChanged: Boolean = false,
+            botGone: Boolean = false,
         ): RoutineDraft {
             val sameHost = stagedDraft != null && stagedHostId != null && stagedHostId == targetHostId
-            val keptBotId = if (sameHost) stagedDraft?.botId?.takeIf { it.isNotBlank() } else null
-            val keptInheritBotAgent = if (keptBotId != null && stagedDraft?.inheritBotAgent == true && !agentChanged) {
-                true
-            } else {
-                null
-            }
+            val keptBotId = if (sameHost && !botGone) stagedDraft?.botId?.takeIf { it.isNotBlank() } else null
+            val keptInheritBotAgent = copyFollowsBot(stagedDraft, stagedHostId, targetHostId, agentChanged, botGone)
+                .takeIf { it }
             val keptReadRoots = if (sameHost) stagedDraft?.readRoots?.takeIf { it.isNotEmpty() } else null
             val keptReportPolicy = if (keptBotId != null) {
                 stagedDraft?.reportPolicy?.takeIf { it in Routine.ALLOWED_REPORT_POLICIES }

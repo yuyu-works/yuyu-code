@@ -6,13 +6,15 @@ import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/
 import * as words from '../main/ets/yuyu/parity/YuyuOverviewText.ts';
 import { WorkflowNote, workflowNoteId } from '../main/ets/state/WorkflowNote.ts';
 import { sentMessage } from '../main/ets/state/PendingSend.ts';
+import { HostCallError, HostRequestNotStarted, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
 
 function fixture() {
   const actions = [];
   const toasts = [];
   const opened = [];
   const scope = {
-    ...kit, ...words, workflowNoteId, sentMessage,
+    ...kit, ...words, workflowNoteId, sentMessage, HostCallError, HostRequestNotStarted, isUnsentHostRequest, targetComputerNotPairedText,
     buildUnifiedReviewItems: store => store.needs.map(needItem => ({ needItem })),
     teamOverviewRows: () => [],
     securityLock: { isLocked: false, lockCount: 0, snapshot: () => ({ locked: false }) },
@@ -613,5 +615,181 @@ test('overview routine detail shows the agent display name instead of its raw id
       assert.match(detailText, /Codex/);
       assert.doesNotMatch(detailText, /\bcodex\b/);
     }
+  }
+});
+
+test('remote step and step-subagent requests on host B roll up to the owning task on host A while local steps stay unchanged', () => {
+  // Remote step on host b rolls up to task on host a.
+  {
+    const { store, view } = fixture();
+    store.tasks = [{
+      id: 't1', hostId: 'a', hostName: 'Mac', title: 'Cross-host deploy', workflowName: 'Deploy',
+      projectPath: '/repo', projectName: 'repo', status: 'running', running: true, needsYou: true,
+      unread: false, createdAt: 100, updatedAt: 500,
+      steps: [
+        { id: 'prep', name: 'Prep', state: 'done', rounds: 1, startedAt: 101, sessionId: 's-local' },
+        { id: 'ship', name: 'Ship', state: 'needs_you', rounds: 1, startedAt: 105, sessionId: 'b/s-remote' },
+      ],
+    }];
+    store.taskSessions = [
+      session('b', 's-remote', { phase: 'needs_you', status: 'awaiting_permission', pendingRequestCount: 1 }),
+    ];
+    store.needs = [{
+      id: 'n-remote', hostId: 'b', sessionId: 'b/s-remote', title: 'Approve deploy on Linux',
+      request: { kind: 'permission' },
+    }];
+    const projected = view();
+    const taskItem = projected.active.find(item => item.task?.id === 't1');
+    assert.ok(taskItem);
+    assert.equal(taskItem.hostId, 'a');
+    assert.equal(taskItem.request?.id, 'n-remote');
+    assert.equal(taskItem.activity, 'Approve deploy on Linux');
+    assert.equal(projected.waitingIds.includes(kit.overviewWaitingKey('a', 'task', 't1')), true);
+    assert.equal(projected.waitingIds.includes(kit.overviewWaitingKey('b', 'session', 's-remote')), false);
+  }
+
+  // Local step on host a still rolls up to task on host a.
+  {
+    const { store, view } = fixture();
+    store.tasks = [{
+      id: 't2', hostId: 'a', hostName: 'Mac', title: 'Local deploy', workflowName: 'Deploy',
+      projectPath: '/repo', projectName: 'repo', status: 'running', running: true, needsYou: true,
+      unread: false, createdAt: 100, updatedAt: 500,
+      steps: [
+        { id: 'build', name: 'Build', state: 'needs_you', rounds: 1, startedAt: 101, sessionId: 's-local' },
+      ],
+    }];
+    store.needs = [{
+      id: 'n-local', hostId: 'a', sessionId: 'a/s-local', title: 'Approve build on Mac',
+      request: { kind: 'permission' },
+    }];
+    const projected = view();
+    const taskItem = projected.active.find(item => item.task?.id === 't2');
+    assert.ok(taskItem);
+    assert.equal(taskItem.request?.id, 'n-local');
+    assert.equal(projected.waitingIds.includes(kit.overviewWaitingKey('a', 'task', 't2')), true);
+  }
+
+  // Subagent under a remote step on host b also rolls up to task on host a.
+  {
+    const { store, scope } = fixture();
+    const parents = scope.parentsBySession([{
+      id: 'a/task/t3', hostId: 'a', task: { id: 't3', hostId: 'a' }, subagents: [],
+      children: [{
+        id: 'ship', kind: 'step', sessionId: 'b/s-remote',
+        subagents: [session('b', 'sub-1')],
+      }],
+    }]);
+    const owner = kit.overviewWaitingKey('a', 'task', 't3');
+    assert.equal(parents.get(kit.overviewWaitingKey('b', 'session', 's-remote')), owner);
+    assert.equal(parents.get(kit.overviewWaitingKey('b', 'session', 'sub-1')), owner);
+  }
+});
+
+
+test('overview detail send distinguishes unpaired host, offline host, generic failure, and preserves pendingReply precedence', async () => {
+  for (const lang of ['en', 'zh-CN']) {
+    const w = words.overviewWords(lang);
+    const cases = [
+      { id: 't-unpaired-' + lang, err: new HostRequestNotStarted(targetComputerNotPairedText(lang)), expected: targetComputerNotPairedText(lang), pending: false },
+      { id: 't-offline-not-started-' + lang, err: new HostRequestNotStarted('offline'), expected: w.offline, pending: false },
+      { id: 't-offline-err-' + lang, err: new Error('offline'), expected: w.offline, pending: false },
+      { id: 't-offline-host-' + lang, err: new Error('Host is offline'), expected: w.offline, pending: false },
+      { id: 't-offline-rpc-' + lang, err: new HostCallError('host_offline', 'Computer offline'), expected: w.offline, pending: false },
+      { id: 't-generic-' + lang, err: new Error('boom'), expected: w.failed, pending: false },
+      { id: 't-pending-' + lang, err: new HostRequestNotStarted('offline'), expected: w.pendingReply, pending: true },
+    ];
+    for (const c of cases) {
+      const { store, view, toasts, scope } = fixture();
+      let unanswered = undefined;
+      const note = {
+        text: () => 'Please continue',
+        isSending: () => false,
+        unanswered: () => unanswered,
+        confirm: async () => {},
+        write: () => {},
+      };
+      store.workflowNote = () => note;
+      store.taskWriteGuard = () => () => true;
+      store.loadTaskView = async () => {};
+      store.taskViewFor = () => undefined;
+      store.tasks = [{
+        id: c.id, hostId: 'a', hostName: 'Mac', title: 'Deploy', workflowName: 'Deploy',
+        projectPath: '/repo', projectName: 'repo', status: 'running', running: true, needsYou: false,
+        unread: false, createdAt: 100, updatedAt: 500,
+        steps: [{ id: 'ship', name: 'Ship', state: 'running', rounds: 1, startedAt: 105, sessionId: 'b/s-remote' }],
+      }];
+      store.sendWorkflowNote = async () => {
+        if (c.pending) unanswered = { requestId: 'req-1' };
+        throw c.err;
+      };
+      const item = view().active.find(row => row.task?.id === c.id);
+      assert.ok(item, c.id);
+      const page = open(scope.YuyuOverviewDetailPage, { store, item, palette: {}, language: lang });
+      await page.send();
+      assert.equal(toasts.length, 1, c.id);
+      assert.equal(toasts[0][0], c.expected, c.id);
+    }
+  }
+});
+
+
+test('YuyuOverviewDetailPage opens a step request on its own computer while keeping local requests and handOffs on the item host', () => {
+  // Remote step request on host b rolled up to task on host a -> onOpenRequest receives (b, reqId).
+  {
+    const { store, scope, view } = fixture();
+    store.loadTaskView = async () => null;
+    store.taskViewFor = () => undefined;
+    store.tasks = [{
+      id: 't-remote', hostId: 'a', hostName: 'Mac', title: 'Remote deploy', workflowName: 'Deploy',
+      projectPath: '/repo', projectName: 'repo', status: 'running', running: true, needsYou: true,
+      unread: false, agents: ['codex'], createdAt: 100, updatedAt: 500,
+      steps: [{ id: 'ship', name: 'Ship', state: 'needs_you', rounds: 1, startedAt: 105, sessionId: 'b/s-remote' }],
+    }];
+    store.needs = [{
+      id: 'req-b', hostId: 'b', sessionId: 'b/s-remote', title: 'Approve deploy',
+      request: { kind: 'permission' },
+    }];
+    const taskItem = view().active.find(item => item.task?.id === 't-remote');
+    assert.ok(taskItem);
+    assert.equal(taskItem.hostId, 'a');
+    assert.equal(taskItem.request?.hostId, 'b');
+    const openedRequests = [];
+    const detail = open(scope.YuyuOverviewDetailPage, {
+      store, item: taskItem, palette: {}, language: 'en',
+      onOpenRequest: (hostId, id) => openedRequests.push([hostId, id]),
+    });
+    const review = button(detail, 'Review · Approve deploy');
+    assert.ok(review);
+    review.press();
+    assert.deepEqual(openedRequests, [['b', 'req-b']]);
+  }
+
+  // Local request on host a -> onOpenRequest receives (a, reqId).
+  {
+    const { store, scope, view } = fixture();
+    store.loadTaskView = async () => null;
+    store.taskViewFor = () => undefined;
+    store.tasks = [{
+      id: 't-local', hostId: 'a', hostName: 'Mac', title: 'Local build', workflowName: 'Build',
+      projectPath: '/repo', projectName: 'repo', status: 'running', running: true, needsYou: true,
+      unread: false, agents: ['codex'], createdAt: 100, updatedAt: 500,
+      steps: [{ id: 'build', name: 'Build', state: 'needs_you', rounds: 1, startedAt: 101, sessionId: 's-local' }],
+    }];
+    store.needs = [{
+      id: 'req-a', hostId: 'a', sessionId: 'a/s-local', title: 'Approve build',
+      request: { kind: 'permission' },
+    }];
+    const taskItem = view().active.find(item => item.task?.id === 't-local');
+    assert.ok(taskItem);
+    const openedRequests = [];
+    const detail = open(scope.YuyuOverviewDetailPage, {
+      store, item: taskItem, palette: {}, language: 'en',
+      onOpenRequest: (hostId, id) => openedRequests.push([hostId, id]),
+    });
+    const review = button(detail, 'Review · Approve build');
+    assert.ok(review);
+    review.press();
+    assert.deepEqual(openedRequests, [['a', 'req-a']]);
   }
 });

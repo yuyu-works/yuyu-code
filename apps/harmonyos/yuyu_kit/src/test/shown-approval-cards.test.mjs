@@ -1,7 +1,12 @@
+import { targetComputerNotPairedText } from '../../../entry/src/main/ets/yuyu/YuyuWorkflowText.ts';
+import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { PendingActionTracker } from '../../../entry/src/main/ets/yuyu/YuyuPendingActions.ts';
 import * as choiceMenu from '../../../entry/src/main/ets/state/ChoiceMenuModel.ts';
 import * as botFeedback from '../../../entry/src/main/ets/state/BotActionFeedback.ts';
-import { ownAnswers } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { needCardIdentity } from '../../../entry/src/main/ets/yuyu/parity/YuyuNeedModel.ts';
+import { shouldLeaveOverviewDetail } from '../../../entry/src/main/ets/state/OverviewDecisionNote.ts';
+import { buildGlobalNeedItems, isSessionPending, pendingAskReadKey } from '../../../entry/src/main/ets/state/RequestStore.ts';
+import { HostSessions, ownAnswers } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import * as requestFeedback from '../../../entry/src/main/ets/state/RequestAnswerFeedback.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,6 +25,7 @@ import {
   parseBotChannelReplyEntry,
   parseBotSshAccessEntry,
   parseBotTargetAccessEntry,
+  parseBotView,
 } from '../../../entry/src/main/ets/state/BotProtocol.ts';
 import { parseProjectMcpEntry } from '../../../entry/src/main/ets/state/RequestProtocol.ts';
 import { all, controls, load, open, textOn } from './ets-page.mjs';
@@ -40,6 +46,7 @@ const palette = {
 };
 
 const parts = {
+  targetComputerNotPairedText,
   ...kit, ownAnswers, ...requestFeedback,
   ...serverCopy, ...botFeedback,
   ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle: () => {},
@@ -1362,7 +1369,6 @@ test('project removal lists the computer and each project, with only Deny on the
   assert.match(openRequestHeadline(request, '', '', 'en'), /Remove projects from the sidebar/);
   const { extractPendingAsk } = await import('../../../entry/src/main/ets/state/BotHelpers.ts');
   assert.match(extractPendingAsk('h1', 's1', { entries: [raw] }).headline, /Remove projects from the sidebar/);
-  const { parseBotView } = await import('../../../entry/src/main/ets/state/BotProtocol.ts');
   const bot = parseBotView({ id: 'b', name: 'Helper', grantAsks: [
     { sessionId: 's', entryId: 'a', unregisterProjectOnly: true },
     { sessionId: 's', entryId: 'b' },
@@ -1407,3 +1413,256 @@ test('BotTargetAccessCard renders only Allowed for legacy unchecked project rece
   assert.match(textOn(card), /只读/);
   card.aboutToDisappear?.();
 });
+
+for (const dock of [false, true]) {
+  for (const register of [true, false]) {
+    test(`target grant shows the permanent result before answering (dock=${dock}, register=${register})`, async () => {
+      const { show, calls, label } = targetGrantPage(dock, register);
+      const page = show(1, {
+        grantsChecked: true, level: 'commands', existingFolderGrantLevel: 'write',
+        existingComputerGrantLevel: 'full',
+      });
+      assert.match(textOn(page), /项目.*完全访问.*整机授权/);
+      const old = controls(page).find(c => c.label.includes(label));
+      show(2, { grantsChecked: true, level: 'commands', existingFolderGrantLevel: 'write' });
+      assert.doesNotMatch(textOn(page), /整机授权/);
+      old.press();
+      await new Promise(setImmediate);
+      assert.equal(calls.length, 0);
+      page[dock ? 'botGrantLevel' : 'chosenLevel'] = 'read';
+      assert.match(textOn(page), /项目.*读写.*路径授权/);
+      await press(page, label);
+      assert.equal(calls[0].params.grantRevision, 2);
+      assert.equal(calls[0].params.level, 'read');
+      assert.ok(calls[0].params.shown.includes('grantOutcome'));
+      page.aboutToDisappear?.();
+    });
+  }
+
+  test(`target grant marks only the displayed higher project result (dock=${dock})`, async () => {
+    for (const action of ['allow_once', 'allow_permanent', 'decline', 'register', 'equal']) {
+      const { show, calls } = targetGrantPage(dock, true);
+      const page = show(1, {
+        grantsChecked: true, registerProjectOnly: false, existingComputerGrantLevel: action === 'equal' ? 'write' : 'full',
+      });
+      if (action === 'register' || action === 'equal') await press(page, '添加为项目并允许');
+      else if (dock) await page.runAction(page.current(), action);
+      else await page.submit(action);
+      assert.equal(calls[0].params.shown?.includes('grantOutcome') ?? false, action === 'register');
+      page.aboutToDisappear?.();
+    }
+    const { store, calls } = openApp();
+    await store.answerBotTargetAccess('h1/s', 'target', 'allow_permanent', 'selected_projects', ['/repo'], 'read', true);
+    assert.equal(calls[0].params.shown, undefined);
+  });
+}
+
+function targetGrantPage(dock, register) {
+  const { store, calls } = openApp();
+  const base = { store, online: true, palette, lang: 'zh-CN' };
+  let page;
+  function show(grantRevision, extra = {}) {
+    const entry = parseBotTargetAccessEntry({
+      id: 'target', hostId: null, requestedProjectPath: '/repo', level: 'write',
+      requestedFolder: register, registerProjectOnly: register,
+      existingFolderGrantLevel: register ? undefined : 'write', grantRevision, ...extra,
+    });
+    const row = { id: entry.id, kind: 'bot_target_access', botTargetAccess: entry };
+    store.threads['h1/s'] = { sessionId: 'h1/s', entries: [row] };
+    const requests = [{ id: row.id, entryId: row.id, kind: row.kind, entry: row }];
+    if (!page) {
+      page = dock
+        ? open(RequestDock, { ...base, requests, sessionId: 'h1/s', hostId: 'h1', hostName: 'Mac', inSheet: true })
+        : open(BotTargetAccessCard, { ...base, entry, fullSessionId: 'h1/s' });
+    } else if (dock) page.requests = requests;
+    else page.entry = entry;
+    textOn(page);
+    if (dock) page.secondTap.choose(kit.requestAnswerId(page.current()));
+    return page;
+  }
+  return { show, calls, label: register ? '添加为项目并允许' : dock ? '始终允许' : '加入授权' };
+}
+
+for (const dock of [false, true]) {
+  for (const register of [true, false]) {
+    test(`target grant revisions follow the displayed ${register ? 'registration' : 'migration'} in ${dock ? 'dock' : 'thread'}`, async () => {
+      const { show, calls, label } = targetGrantPage(dock, register);
+      const page = show(undefined);
+      await press(page, label);
+      assert.equal('grantRevision' in calls[0].params, false);
+      show(1);
+      await press(page, label);
+      assert.equal(calls[1].params.grantRevision, 1);
+      page[dock ? 'botGrantLevel' : 'chosenLevel'] = 'read';
+      const old = controls(page).find(c => c.label.includes(label));
+      show(2);
+      assert.equal(page[dock ? 'botGrantLevel' : 'chosenLevel'], 'write');
+      old.press();
+      await new Promise(setImmediate);
+      assert.equal(calls.length, 2);
+      await press(page, label);
+      assert.equal(calls[2].params.grantRevision, 2);
+      assert.equal(calls[2].params.level, 'write');
+      page.aboutToDisappear?.();
+    });
+  }
+}
+
+test('target grant accepts only positive integer revisions', () => {
+  for (const grantRevision of [null, -1, 0, 1.5, '1', true, 2 ** 53]) {
+    assert.equal(parseBotTargetAccessEntry({ id: 't', grantRevision }).grantRevision, undefined);
+  }
+  assert.equal(parseBotTargetAccessEntry({ id: 't', grantRevision: 1 }).grantRevision, 1);
+});
+
+// Use the parents' own answer checks and keep the same dock mounted across the reread.
+function pendingTargetDock(store, inbox) {
+  let dock;
+  let props;
+  let answered = 0;
+  const copy = load('components/RequestCopy.ets', parts);
+  const threadRefStrings = load('theme/ThreadRefStrings.ets', parts);
+  const threadRefs = load('state/ThreadRefDirectory.ets', { ...parts, ...threadRefStrings });
+  const scope = {
+    ...parts, ...copy, ...threadRefStrings, ...threadRefs, needCardIdentity, shouldLeaveOverviewDetail,
+    ...load('components/OverviewReviewTypes.ets', { ...parts, ...copy }),
+    securityLock: { isLocked: false, lockCount: 0 },
+    accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 'owner',
+    RequestDock: p => { props = p; },
+  };
+  const queueItems = () => store.globalNeedItems().map(needItem => ({
+    key: needItem.id, kind: 'blocking', hostId: needItem.hostId, hostName: needItem.hostName,
+    resolutionScope: store.overviewResolutionScope(needItem.hostId), askedAt: needItem.askedAt, needItem,
+  }));
+  const source = inbox
+    ? load('yuyu/parity/YuyuInboxDetailPage.ets', scope).YuyuInboxDetailPage
+    : load('components/RequestSheet.ets', scope).RequestSheet;
+  const parent = Object.assign(new source.struct(), {
+    store, lang: 'zh-CN', palette, queueItems,
+    getUIContext: () => ({}),
+  });
+  function draw() {
+    if (inbox) {
+      if (!dock) {
+        parent.rowId = queueItems()[0].key;
+        parent.aboutToAppear();
+      } else parent.onQueueChanged();
+      const item = parent.view.item;
+      parent.drawn.enter(parent.desk.idOf(item));
+      parent.BlockingRequestView(item, item.needItem, item.needItem.request);
+    } else {
+      if (!dock) parent.aboutToAppear();
+      else parent.onItemsChanged();
+      const need = parent.current();
+      if (dock) assert.ok(parent.secondTap.isCooling(parent.answerIdOf(need), Date.now()));
+      parent.drawn.enter(parent.answerIdOf(need));
+      parent.ResolvedRequestBody(need, need.request);
+    }
+    props.onAnswered = () => { answered++; };
+    if (!dock) dock = open(RequestDock, props);
+    else Object.assign(dock, props);
+    textOn(dock);
+    return dock;
+  }
+  return { draw, answered: () => answered, close: () => parent.aboutToDisappear() };
+}
+
+for (const inbox of [true, false]) {
+  for (const register of [true, false]) {
+    const action = register ? 'registration' : 'migration';
+    test(`target conflict refreshes the ${action} in ${inbox ? 'inbox' : 'sheet'}`, async t => {
+      const { store } = openApp(new Map(), { buildGlobalNeedItems, isSessionPending, pendingAskReadKey });
+      store.savedHosts.set('h1', store.hosts[0]);
+      store.swarmCoordinatorIdFor = () => null;
+      store.workflowOwner = () => 'owner';
+      const at = Date.UTC(2026, 0, 1);
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: at });
+      const session = {
+        id: 'h1/s', hostId: 'h1', phase: 'needs_you', attention: 'permission', origin: 'bot_main',
+        pendingRequestCount: 1, updatedAt: at, title: 'Bot', hostName: 'Mac',
+        projectName: '', projectPath: '', agentId: 'codex', agentName: 'Codex',
+        bot: { botId: 'b', botName: 'Bot', role: 'main', homeHostId: 'h1' },
+      };
+      store.botSessions = [session];
+      const first = register ? undefined : 1;
+      const next = register ? 1 : 2;
+      const answers = [];
+      let reads = 0;
+      let revision = first;
+      const client = new HostSessions('h1', 'Mac', async raw => {
+        const { id, method, params } = JSON.parse(raw);
+        assert.equal(params.sessionId, 's');
+        if (method === 'sessions.requests') {
+          reads++;
+          const entry = {
+            id: 'target', kind: 'bot_target_access', hostId: null, requestedProjectPath: '/repo', requestedFolder: register,
+            level: 'commands', grantsChecked: true, existingFolderGrantLevel: 'write',
+            existingComputerGrantLevel: revision === first ? 'full' : undefined, grantRevision: revision,
+          };
+          client.receive({ type: 'response', id, result: { entries: [entry], askedAt: { target: at }, suggestions: [] } });
+          return;
+        }
+        assert.equal(method, 'sessions.answerBotTargetAccess');
+        answers.push(params);
+        if (answers.length === 1) {
+          revision = next;
+          client.receive({ type: 'error', id, error: { code: 'conflict', message: 'Access changed' } });
+        } else client.receive({ type: 'response', id, result: {} });
+      }, () => {});
+      store.clients.set('h1', client);
+      if (inbox) store.refreshPendingAsks();
+      else store.openRequestSheet();
+      await store.waitForPendingAsks(session.id);
+      assert.equal(reads, 1);
+      const original = store.pendingAsksBySession[session.id];
+      const view = pendingTargetDock(store, inbox);
+      const dock = view.draw();
+      t.mock.timers.tick(2000);
+      dock.botGrantLevel = 'read';
+      assert.match(textOn(dock), /项目.*完全访问.*整机授权/);
+      const label = register ? '添加为项目并允许' : '始终允许';
+      const old = controls(dock).find(c => c.label.includes(label));
+      // A separate device can cause the revision change before this device answers.
+      if (!register) revision = next;
+      store.receiveUpdate('h1', { botChanged: parseBotView({ id: 'b', name: 'Bot' }, 'h1') });
+      assert.equal(reads, 1);
+      await press(dock, label);
+      assert.equal(answers.length, 1);
+      assert.equal(answers[0].grantRevision, first);
+      assert.equal(answers[0].level, 'read');
+      assert.equal(answers[0].registerProject === true, register);
+      assert.ok(answers[0].shown.includes('grantOutcome'));
+      assert.ok(dock.dockError);
+      await store.waitForPendingAsks(session.id);
+      assert.equal(reads, 2);
+      assert.equal(view.answered(), 0);
+      if (!inbox) assert.equal(store.requestSheetOpen, true);
+      const fresh = store.pendingAsksBySession[session.id];
+      assert.notEqual(fresh.readKey, original.readKey);
+      assert.equal(fresh.answeredHere, false);
+      assert.equal(store.clients.get('h1'), client);
+      assert.equal(store.botSessions[0].updatedAt, at);
+      assert.equal(store.botSessions[0].pendingRequestCount, 1);
+      assert.equal(fresh.requests[0].entry.botTargetAccess.grantRevision, next);
+      assert.equal(view.draw(), dock);
+      t.mock.timers.tick(2000);
+      assert.equal(dock.botGrantLevel, 'commands');
+      assert.doesNotMatch(textOn(dock), /整机授权/);
+      // Even at the same level, only the button drawn for the new card can answer.
+      dock.botGrantLevel = 'read';
+      assert.match(textOn(dock), /项目.*读写.*路径授权/);
+      old.press();
+      await new Promise(setImmediate);
+      assert.equal(answers.length, 1);
+      await press(dock, label);
+      assert.equal(answers.length, 2);
+      assert.equal(answers[1].grantRevision, next);
+      assert.equal(answers[1].level, 'read');
+      assert.ok(answers[1].shown.includes('grantOutcome'));
+      assert.equal(view.answered(), 1);
+      assert.equal(reads, 2);
+      dock.aboutToDisappear?.();
+      view.close();
+    });
+  }
+}

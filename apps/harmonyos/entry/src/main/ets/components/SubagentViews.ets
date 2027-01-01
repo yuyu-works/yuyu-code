@@ -595,15 +595,24 @@ export struct SubagentBar {
     return this.store.subagentRanModelOf(this.sessionId, raw);
   }
 
+  private usageCapacity(): number {
+    const u = this.thread.usage;
+    if (u === undefined) return 0;
+    const limit = u.autoCompactWindow;
+    return limit !== undefined && limit > 0 && Number.isFinite(limit) && (u.size <= 0 || limit < u.size)
+      ? limit : u.size;
+  }
+
   private hasUsage(): boolean {
     const u = this.thread.usage;
-    return u !== undefined && u.size > 0 && u.used > 0 && u.pending !== true;
+    return u !== undefined && this.usageCapacity() > 0 && u.used > 0 && u.pending !== true;
   }
 
   private usageShare(): number {
     const u = this.thread.usage;
-    if (u === undefined || u.size <= 0) return 0;
-    return Math.min(1, Math.max(0, u.used / u.size));
+    const cap = this.usageCapacity();
+    if (u === undefined || cap <= 0) return 0;
+    return Math.min(1, Math.max(0, u.used / cap));
   }
 
   private usagePercent(): number {

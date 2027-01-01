@@ -2,6 +2,8 @@
 // and in the full-sheet narrow-window Inbox view. Uses four groups (To do, New, Later, Seen),
 // one shared gliding hover fill, and the bottom-left 6-second Undo bar.
 
+import './inbox.css'
+import '@renderer/features/overview/overview.css'
 import { useCallback, useMemo } from 'react'
 import {
   ArrowDown01Icon,
@@ -25,6 +27,7 @@ import { useInboxUiStore } from './inbox-store'
 import { useInboxUndoBanner } from './message-actions'
 import { useInboxSenders, type InboxSenderRow } from './senders-model'
 import { formatInboxTime, formatLaterTime } from './time-format'
+import { inboxBotChat } from './use-inbox-bot-chat'
 
 const INBOX_ROWS_GLIDE = rowGlide(
   '.k-ib-row',
@@ -101,13 +104,14 @@ export function InboxSenderList({
 
   const handleOpenSender = useCallback(
     (sender: InboxSenderRow, group: InboxGroupId) => {
+      if (sender.key === effectiveSelectedKey) inboxBotChat(sender)?.showLatest()
       selectSender(sender.key, {
         narrowOpen: true,
         holdInNews: group === 'news',
         showAllClear: false,
       })
     },
-    [selectSender],
+    [effectiveSelectedKey, selectSender],
   )
 
   const handleMarkAllRead = useCallback(() => {

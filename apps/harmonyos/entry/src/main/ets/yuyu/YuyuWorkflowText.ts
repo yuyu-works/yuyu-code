@@ -119,6 +119,12 @@ export function workflowsReadFailed(language: string): string {
   return language.startsWith('zh') ? '未能读取工作流' : "Couldn't load workflows";
 }
 
+export function targetComputerNotPairedText(language: string): string {
+  return language.toLowerCase().startsWith('zh')
+    ? '目标电脑尚未与此设备配对。'
+    : 'Target computer is not paired on this device.';
+}
+
 export function workflowUsage(language: string, count: number, enabled: boolean): string {
   const zh = language.startsWith('zh');
   if (!enabled) return zh ? '已关闭' : 'Off';
@@ -137,20 +143,20 @@ export function workflowFromMarketplace(language: string): string {
 
 export interface BrokenWorkflowTarget {
   id: string;
-  fileName: string;
-  filePath?: string;
-  hash?: string;
+  hostId: string;
+  filePath: string;
+  hash: string;
   problems: WorkflowProblem[];
 }
 
-export type BrokenWorkflowRemovalOutcome = 'removed' | 'changed' | 'unsupported' | 'failed' | 'cancelled';
+export type BrokenWorkflowRemovalOutcome = 'removed' | 'remaining' | 'changed' | 'unsupported' | 'failed' | 'cancelled';
 
 export interface BrokenWorkflowRemovalResult {
   outcome: BrokenWorkflowRemovalOutcome;
   latestFile?: WorkflowFile;
 }
 
-/** Computers below 0.2.18 delete every matching workflow file on workflows.remove. */
+/** Keep the existing version floor. Only a removeBroken receipt confirms support. */
 export function hostRemovesBrokenWorkflowFileSafely(version?: string): boolean {
   const trimmed = (version ?? '').trim();
   const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/i.exec(trimmed);
@@ -164,11 +170,23 @@ export function hostRemovesBrokenWorkflowFileSafely(version?: string): boolean {
   return match[4] === undefined || patch > 18;
 }
 
-export function workflowFileBaseName(filePath?: string): string {
-  const trimmed = (filePath ?? '').trim().replace(/[\\/]+$/, '');
-  if (!trimmed) return '';
-  const parts = trimmed.split(/[\\/]/);
-  return parts[parts.length - 1] ?? '';
+export function hasBrokenWorkflowIdentity(file?: string, hash?: string): boolean {
+  if (!file || file.endsWith('/') || file.endsWith('\\') || !hash || !/^[0-9a-f]{64}$/.test(hash)) return false;
+  return file.startsWith('/') || file.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(file);
+}
+
+export function brokenWorkflowFileGone(problems?: WorkflowProblem[]): boolean {
+  return problems?.some((problem: WorkflowProblem): boolean => problem.hostMessage?.key === 'workflowFile.fileGone') === true;
+}
+
+export function brokenWorkflowOnComputerText(lang: string): string {
+  return lang.toLowerCase().startsWith('zh')
+    ? '请到那台电脑上清理这份工作流文件。'
+    : 'Remove this workflow file on that computer.';
+}
+
+export function withWorkflowEnabled(file: WorkflowFile, enabled: boolean): WorkflowFile {
+  return { ...file, entry: { ...file.entry, enabled } };
 }
 
 export function isBrokenWorkflowEntry(entry?: WorkflowEntry): boolean {
@@ -179,11 +197,9 @@ export function canRemoveBrokenWorkflowEntry(entry?: WorkflowEntry, hostVersion?
   if (entry === undefined || !isBrokenWorkflowEntry(entry)) return false;
   if (!hostRemovesBrokenWorkflowFileSafely(hostVersion)) return false;
   if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(entry.id)) return false;
-  if (workflowFileBaseName(entry.file).length === 0) return false;
+  if (!hasBrokenWorkflowIdentity(entry.file, entry.hash)) return false;
   if (entry.problems.length === 0) return false;
-  if (entry.problems.some((problem: WorkflowProblem): boolean => problem.hostMessage?.key === 'workflowFile.fileGone')) {
-    return false;
-  }
+  if (brokenWorkflowFileGone(entry.problems)) return false;
   return entry.source !== 'official' &&
     entry.source !== 'unknown' &&
     entry.approval !== 'official' &&
@@ -197,6 +213,12 @@ export function brokenWorkflowChangedText(lang: string): string {
     : 'This workflow file has changed. Check it again.';
 }
 
+export function brokenWorkflowRemoveConfirmText(lang: string): string {
+  return lang.toLowerCase().startsWith('zh')
+    ? '只移除这份损坏的工作流文件。'
+    : 'Only this damaged workflow file will be removed.';
+}
+
 export function brokenWorkflowRemoveUnconfirmedText(lang: string): string {
   return lang.toLowerCase().startsWith('zh')
     ? '未能确认移除结果，请刷新流程库。'
@@ -204,29 +226,15 @@ export function brokenWorkflowRemoveUnconfirmedText(lang: string): string {
 }
 
 export function brokenWorkflowTargetFromRow(row?: UnreadableWorkflow): BrokenWorkflowTarget | undefined {
-  if (row === undefined || !row.removable || !row.id || !row.name || !row.fileProblems || row.fileProblems.length === 0) {
-    return undefined;
-  }
-  return {
-    id: row.id,
-    fileName: row.name,
-    filePath: row.filePath,
-    hash: row.hash,
-    problems: row.fileProblems,
-  };
+  if (!row?.removable || !row.id || !row.filePath || !row.hash || !row.fileProblems?.length ||
+    !hasBrokenWorkflowIdentity(row.filePath, row.hash)) return undefined;
+  return { hostId: row.hostId, id: row.id, filePath: row.filePath, hash: row.hash, problems: row.fileProblems };
 }
 
 export function brokenWorkflowTargetFromEntry(entry?: WorkflowEntry): BrokenWorkflowTarget | undefined {
-  if (entry === undefined || !isBrokenWorkflowEntry(entry)) return undefined;
-  const fileName = workflowFileBaseName(entry.file);
-  if (!fileName || entry.problems.length === 0) return undefined;
-  return {
-    id: entry.id,
-    fileName,
-    filePath: entry.file,
-    hash: entry.hash,
-    problems: entry.problems,
-  };
+  if (!entry?.file || !isBrokenWorkflowEntry(entry) || !entry.problems.length ||
+    !hasBrokenWorkflowIdentity(entry.file, entry.hash)) return undefined;
+  return { hostId: entry.hostId, id: entry.id, filePath: entry.file, hash: entry.hash, problems: entry.problems };
 }
 
 function sameHostMessageParam(a: HostMessageParam, b: HostMessageParam): boolean {
@@ -265,11 +273,9 @@ export function matchesBrokenWorkflowTarget(
   target: BrokenWorkflowTarget,
   hostVersion?: string,
 ): boolean {
-  if (latest === undefined || latest.id !== target.id) return false;
+  if (latest === undefined || latest.hostId !== target.hostId || latest.id !== target.id) return false;
   if (!canRemoveBrokenWorkflowEntry(latest, hostVersion)) return false;
-  if (workflowFileBaseName(latest.file) !== target.fileName) return false;
-  if (target.filePath !== undefined && target.filePath.length > 0 && latest.file !== target.filePath) return false;
-  if (target.hash !== undefined && latest.hash !== target.hash) return false;
+  if (latest.file !== target.filePath || latest.hash !== target.hash) return false;
   return sameWorkflowProblems(latest.problems, target.problems);
 }
 
@@ -315,15 +321,19 @@ export async function removeBrokenWorkflowFile(
     return { outcome: 'changed', latestFile };
   }
 
-  const removeRequest = client.wire.removeWorkflow(target.id);
+  const removeRequest = client.wire.removeBrokenWorkflow(target.id, target.filePath, target.hash);
   const removeTimer = setTimeout((): void => client.cancelRequest(removeRequest.id, 'Request timed out'), 15000);
   try {
-    // workflowsChanged refreshes the library. Never erase a replacement with the same id locally.
     const reply = await client.call(removeRequest, undefined, current, 'noReplay');
-    if (!reply.workflowsChanged) throw new Error('Unconfirmed removal');
-    return { outcome: 'removed' };
+    if (reply.workflowRemaining === undefined) return { outcome: 'failed' };
+    refreshWorkflows();
+    return { outcome: reply.workflowRemaining ? 'remaining' : 'removed' };
   } catch (error) {
     if (!current()) return { outcome: 'cancelled' };
+    if (error instanceof HostCallError && (error.code === 'conflict' || error.code === 'not_found')) {
+      refreshWorkflows();
+      return { outcome: 'changed' };
+    }
     if (error instanceof HostCallError && (error.code === 'unknown_method' || error.code === 'method_not_found')) {
       return { outcome: 'unsupported' };
     }

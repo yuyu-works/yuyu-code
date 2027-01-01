@@ -1,3 +1,4 @@
+import { ViewerAudioLane, audioTarget, audioMeta } from '@shared/remote/rd-audio-lane'
 // `window.kettu` for the web client: the agent and terminal hosts over the encrypted channel, the
 // host's settings and host-level actions as its owner's calls to the host, and in place of main
 // what a browser can do itself. What needs the desktop app's own window is never offered: the
@@ -5,7 +6,7 @@
 
 import { expiryHostName, SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-import { DEFAULT_INBOX_DIR_NAME } from '@shared/settings'
+import { DEFAULT_INBOX_DIR_NAME, type SettingsFile } from '@shared/settings'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import {
   attentionSetting,
@@ -38,6 +39,7 @@ import {
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { ViewerClipLane } from '@shared/remote-desktop-clip-lane'
 import { MoveWriter } from '@shared/remote-desktop-moves'
 import {
   READS_REPLACES_FEATURE,
@@ -124,20 +126,19 @@ import {
 } from './notifications'
 import { playWebAudioBytes, playWebNotificationSound } from '@renderer/lib/notification-sound'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
-import type { SettingsFile } from '@shared/settings'
 import { readThemeMix, resolveMixOwner } from '@shared/theme-mix'
 import { resolveEffectiveTheme } from '@shared/theme-tweaks'
-import { pushProblem, type WebPush } from './push'
+import { pushProblem, usePlanLimitNotices, type WebPush } from './push'
 import type { WebSettings } from './settings'
 import { followTabFront, noteTabAttention } from './tab-attention'
 import { REFUSED_HOSTS, refused as unsupported } from './refused-hosts'
 import { webReports } from './report'
+import { pushWebPerfRecords } from './perf-buffer'
 import { pickThemeFile, webThemes, type AdminCall } from './themes'
 import { createWebUpdateController } from './update-restart'
 import { rasterBlobToPng } from './raster-png'
 
 const never = (): (() => void) => () => {}
-
 type AttentionMessage = Extract<HostToMain, { type: 'host:attention' }>
 
 /** A save the page reads itself shows its progress in a toast, whose Cancel gives it up. */
@@ -494,7 +495,15 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       (!SUBSCRIPTION_NOTICES || !attention.items?.length)
     )
       return
-    const currentSettings = settings.current()
+    let currentSettings = settings.current()
+    if (attention.kind === 'plan-limit') {
+      const sender = hostId === null ? link : pool?.linkOf(hostId)
+      if (!sender || !usePlanLimitNotices.getState().get(sender)) return
+      currentSettings = {
+        ...currentSettings,
+        notifications: { ...currentSettings.notifications, planLimits: true },
+      }
+    }
     const isPushed =
       document.visibilityState === 'hidden' &&
       (hostId === null ? context.push?.active : context.pushedBy?.(hostId)) === true &&
@@ -928,7 +937,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     // connection itself.
     hosts: context.pool?.api ?? REFUSED_HOSTS,
     settings: {
-      get: () => settings.get(),
+      get: (mode) => settings.get(mode),
       testProxy: () => unsupported('test a desktop proxy'),
       update: (patch) => settings.update(patch),
       onChanged: (listener) => settings.onChanged(listener),
@@ -962,6 +971,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       draw: async (source) => source,
     },
     loginItem: {
+      openSettings: () => unsupported('open System Settings'),
       getStatus: async () => ({
         available: false,
         enabled: null,
@@ -1053,8 +1063,39 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     }),
     diagnostics: {
       clearVerbose: () => done(admin('diagnostics.clearVerbose')),
-      // The host logs what a browser's requests do; the page itself keeps no log.
+      // The host logs what a browser's requests do; the page keeps recent perf metrics in memory.
       recordActions: () => undefined,
+      recordPerf: (records) => pushWebPerfRecords(records),
+      isPerfSampling: async () => {
+        const status = await readDiagnostics()
+        return Boolean(
+          status && (status.debug.on || status.recording !== null || status.perfRecording != null),
+        )
+      },
+      onPerfSamplingChanged: (listener) =>
+        adminEvent('diagnostics.changed', (event) =>
+          listener(
+            Boolean(
+              event.status.debug.on ||
+              event.status.recording !== null ||
+              event.status.perfRecording != null,
+            ),
+          ),
+        ),
+      perfRecording: async () => (await readDiagnostics())?.perfRecording ?? null,
+      recordPerfSession: async (on) => {
+        if (on) {
+          const status = await admin('diagnostics.startPerfRecording')
+          await syncWebDiagnostics(status)
+          return status.perfRecording ?? null
+        }
+        const result = await admin('diagnostics.stopPerfRecording')
+        await syncWebDiagnostics(result.status)
+        if (result.span) open({ kind: 'report-problem', span: result.span, perf: true })
+        return null
+      },
+      onPerfRecording: (listener) =>
+        adminEvent('diagnostics.changed', (event) => listener(event.status.perfRecording ?? null)),
     },
     storage: {
       scan: () => admin('storage.scan'),
@@ -1594,6 +1635,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
     },
     remoteDesktop: {
+      getShortcuts: async () => (await admin('settings.get')).remoteDesktop?.shortcuts,
       request: (async (method: string, params: unknown) => {
         if (isRemoteDesktopLocalMethod(method)) {
           throw new Error(
@@ -1688,6 +1730,7 @@ function openWebRemoteDesktopBinaryViewer(
   const moves = new MoveWriter()
   let controlStream: MuxStream | null = null
   let videoStream: MuxStream | null = null
+  let clip: ViewerClipLane | undefined
   let activeRoute: RemoteDesktopRouteKind | undefined
   let receivedServerClose = false
   let closed = false
@@ -1701,9 +1744,12 @@ function openWebRemoteDesktopBinaryViewer(
     for (const listener of [...listeners]) listener(message)
   }
 
+  const audio = new ViewerAudioLane(emit)
   const cleanup = (): void => {
     if (closed) return
     closed = true
+    audio.route()
+    clip?.close()
     aborting.abort(new Error('Viewer closed'))
     queuedInbound.length = 0
     moves.clear()
@@ -1810,9 +1856,23 @@ function openWebRemoteDesktopBinaryViewer(
       return
     }
 
+    let audioSupported = false
+    const audioRoute = () =>
+      audio.route(
+        audioSupported && videoStream
+          ? async (signal) =>
+              (await dataLane.openStream(audioTarget, { meta: audioMeta(viewerId), signal })).stream
+          : undefined,
+      )
     controlStream = openedControl.stream
     activeRoute = openedControl.routeKind
 
+    clip = new ViewerClipLane(
+      viewerId,
+      emit,
+      async (target, meta, initWindow) =>
+        (await dataLane.openStream(target, { meta, initWindow, signal: aborting.signal })).stream,
+    )
     const controlDecoder = new RemoteDesktopControlDecoder()
     controlStream.onData((chunk) => {
       controlStream?.consume(chunk.byteLength)
@@ -1821,7 +1881,16 @@ function openWebRemoteDesktopBinaryViewer(
       for (const raw of decoded.messages) {
         if (!raw || typeof raw !== 'object') continue
         const msg = raw as RemoteDesktopHostToViewerControl
+        if (msg.type === 'session.ready') {
+          const supported =
+            Array.isArray(msg.capabilities) && msg.capabilities.includes('audio.listen')
+          if (audioSupported !== supported) {
+            audioSupported = supported
+            audioRoute()
+          }
+        }
         if (msg.type === 'session.closed') receivedServerClose = true
+        clip?.ready(msg)
         emit({ type: 'control', message: msg })
         // The host has not noticed yet that this window's last viewer lost its line. A newer one
         // hands the control over by itself, unless its owner only lets this window watch.
@@ -1888,11 +1957,20 @@ function openWebRemoteDesktopBinaryViewer(
       }
     })
     videoStream.onClose(streamClosed)
+    audioRoute()
+    clip.video()
 
     emit({ type: 'phase', phase: 'live', routeKind: activeRoute, viewerId })
   })()
 
   return {
+    listen(on, requestId) {
+      if (!closed) audio.listen(on, requestId)
+    },
+    async writeClip(id, data) {
+      if (!clip) throw new Error('Clipboard lane closed')
+      return clip.write(id, data)
+    },
     send(message) {
       writeControl(message)
     },

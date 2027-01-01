@@ -694,6 +694,7 @@
     "askRow": "允许{{what}} {{name}}",
     "askRowRegisterProject": "将 {{name}} 添加为项目",
     "registerUncheckedNote": "那台电脑的版本较旧，读不出已有的授权，添加后这个项目可能直接有完全访问。",
+    "registerPathSource": "沿用此路径已有的授权",
     "registerPermanentNote": "添加后会保存为一直有效的「{{level}}」授权",
     "registerInheritedNote": "这台电脑已经给了「{{level}}」授权，不另存项目授权",
     "migratePermanentNote": "迁移后会保存为一直有效的「{{level}}」项目授权",
@@ -1430,6 +1431,7 @@
     "takeoverLedgerReconnectItem": "外部渠道，按需在本机重新连接"
   },
   "unavailable": {
+    "unpairedBody": "先配对 Bot 所在的电脑，再打开 Bot。",
     "title": "暂时找不到这个 Bot",
     "body": "当前无法打开这个 Bot，可能仍在加载、所在电脑离线，或该 Bot 已不存在。",
     "loadingTitle": "正在加载 Bot…",

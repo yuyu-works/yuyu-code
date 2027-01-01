@@ -91,7 +91,12 @@ struct WorkflowMovedNotice: View {
     return store.double(forKey: key)
   }()
 
-  private var moved: [TaskSummary] {
+  static func rowCount(for item: HomeProject) -> Int {
+    let since = UserDefaults.standard.object(forKey: key) as? Double ?? firstRun
+    return moved(in: item, since: since).isEmpty ? 0 : 1
+  }
+
+  private static func moved(in item: HomeProject, since: Double) -> [TaskSummary] {
     item.workflowHistory.filter { task in
       guard task.endedEarly, (task.endedAt ?? task.updatedAt) < since, let source = task.from?.sessionId else {
         return false
@@ -101,7 +106,7 @@ struct WorkflowMovedNotice: View {
   }
 
   var body: some View {
-    let moved = moved
+    let moved = Self.moved(in: item, since: since)
     if !moved.isEmpty {
       let sources = Set(moved.compactMap(\.from?.sessionId))
       let only = sources.count == 1 ? sources.first.flatMap { item.host.summary($0)?.shownTitle } : nil

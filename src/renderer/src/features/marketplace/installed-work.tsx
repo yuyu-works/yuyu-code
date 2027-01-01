@@ -8,12 +8,17 @@ import { useTranslation } from 'react-i18next'
 import { listingIdOf } from '@shared/market-community'
 import type { MarketConnection, MarketServer } from '@shared/marketplace'
 import type { SortableMarketCategory } from '@shared/marketplace-discover'
-import { settledVersion } from '@shared/marketplace-updates'
+import {
+  isSkippedUpdateVersion,
+  mcpSignInAttention,
+  settledVersion,
+} from '@shared/marketplace-updates'
 import type { McpCheck } from '@shared/mcp-discovery'
 import { changedCount, type McpToolChanges } from '@shared/mcp-insight'
 import { MCP_TERMINAL_APPS, terminalApp, type McpTerminalRow } from '@shared/mcp-terminal'
-import { recallText } from '@shared/plugin-recalls'
+import { isActiveRecall, recallText } from '@shared/plugin-recalls'
 import { missingSettings, pluginState, type InstalledYuyuPlugin } from '@shared/plugins'
+import { collectAllowedThemeIds, readThemeMix } from '@shared/theme-mix'
 import type { AgentId } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
 import { useReason } from '@renderer/features/settings/theme-reason'
@@ -23,21 +28,32 @@ import { problemText } from '@renderer/lib/host-words'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { busyKey, type MarketplaceStore } from '@renderer/stores/marketplace'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
 import { setMarketplaceSubtab, setMarketplaceTab } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
 import { useAgentName } from './hooks'
 import type { MarketplaceT } from './installed-common'
 import type { HereThing } from './installed-things'
-import { collectUpdateCandidates, runUpdates, type UpdateCandidate } from './installed-updates'
+import {
+  buildThemeUpdateCandidate,
+  collectUpdateCandidates,
+  runUpdates,
+  type UpdateCandidate,
+} from './installed-updates'
 import { syncLocalSkills } from './local-skill-sync'
 import { LocalSkillSyncDialog } from './local-skill-sync-dialog'
 import { GlyphTile } from './market-dialog'
 import type { Maker } from './makers'
 import { DriftDialog } from './mcp-terminal'
 import { McpToolChangesDialog } from './mcp-tool-changes'
-import { oauthFlow, updateFor } from './model'
-import { reloadPlugin, pluginBusy, startPluginProgram } from './plugin-actions'
+import { updateFor } from './model'
+import { declineHeldUpdate, reloadPlugin, pluginBusy, startPluginProgram } from './plugin-actions'
+import {
+  clearMarketplaceUpdateVersion,
+  skipMarketplaceUpdateVersion,
+  useSkippedUpdates,
+} from './skipped-updates-store'
 import { openPluginPage, openPluginSetting } from './plugin-landing'
 import {
   heldWords,
@@ -77,11 +93,16 @@ export interface HereUpdate {
   /** A new flow is read and approved first; the files a skill was added from are synced. */
   act: 'update' | 'review' | 'sync'
   run: () => Promise<void>
+  /** Skips this exact target version so it no longer lights up badges until a newer version ships. */
+  skip?: () => void | Promise<void>
 }
 
 export interface InstalledWork {
   waiting: ReadonlyMap<string, Waiting>
   updates: ReadonlyMap<string, HereUpdate>
+  rowUpdates: ReadonlyMap<string, HereUpdate>
+  /** Every installed theme with a newer version, including inactive themes shown on the Looks view. */
+  themeUpdates: ReadonlyMap<string, HereUpdate>
   busy: ReadonlySet<string>
   offline: boolean
   updateAll: () => void
@@ -135,11 +156,7 @@ export function signInState(
   check: McpCheck | undefined,
   connection: MarketConnection | undefined,
 ): 'fine' | 'never' | 'expired' | 'asks' {
-  const refused = check?.state === 'needs-sign-in' && connection?.state !== 'connected'
-  const lost = oauthFlow(server.spec) !== null && connection && connection.state !== 'connected'
-  if (!refused && !lost) return 'fine'
-  if (connection?.state === 'disconnected') return 'never'
-  return connection?.state === 'needs-reconnect' ? 'expired' : 'asks'
+  return mcpSignInAttention({ on: true, spec: server.spec }, check, connection)
 }
 
 /** The dialogs something that waits is settled in. */
@@ -192,6 +209,9 @@ function waitingOf(
         }
       }
       const unset = unsetInput(server.spec, read.keys?.[server.id])
+      if (server.on && unset === 'unchecked' && !lacksSpecKey(server)) {
+        return { line: t('marketplace:market.installed.neverChecked'), action: view() }
+      }
       if (server.on && (unset || lacksSpecKey(server))) {
         const key = unset === 'key' || lacksSpecKey(server)
         return {
@@ -241,7 +261,7 @@ function waitingOf(
           action: <SignInButton server={server} onOpen={open} />,
         }
       }
-      const changes = read.toolChanges[server.id]
+      const changes = server.on ? read.toolChanges[server.id] : undefined
       if (!changes) return null
       return {
         line: t('marketplace:redesign.installed.toolsChanged', {
@@ -253,10 +273,10 @@ function waitingOf(
     }
     case 'plugin': {
       const { plugin } = thing
-      if (plugin.recall?.stopped) {
+      if (isActiveRecall(plugin.recall)) {
         return {
           line: t('marketplace:recall.mark'),
-          note: recallText(plugin.recall.reason, currentLocale()),
+          note: recallText(plugin.recall!.reason, currentLocale()),
           broken: true,
           action: view(),
         }
@@ -313,15 +333,15 @@ function waitingOf(
     }
     case 'native': {
       const { native } = thing
-      if (native.recall?.stopped) {
+      if (isActiveRecall(native.recall)) {
         return {
           line: t('marketplace:recall.mark'),
-          note: recallText(native.recall.reason, currentLocale()),
+          note: recallText(native.recall!.reason, currentLocale()),
           broken: true,
           action: view(),
         }
       }
-      if (native.runState.state !== 'failed') return null
+      if (!native.enabled || native.runState.state !== 'failed') return null
       return {
         line: t('marketplace:market.is.stopped'),
         note: native.runState.detail ?? t('marketplace:redesign.installed.nativeFailedNote'),
@@ -386,7 +406,22 @@ export function useInstalledWork(things: readonly HereThing[]): InstalledWork {
   const localSources = useMarketplaceStore((s) => s.localSkillSources)
   const standings = useMarketplaceStore((s) => s.communityInstalled?.standings)
   const storeBusy = useMarketplaceStore((s) => s.busy)
-  const failedTheme = useThemesStore((s) => (hostId === null ? s.state.failed : null))
+  const themesState = useThemesStore((s) => s.state)
+  const appearance = useSettingsStore((s) => s.settings.appearance)
+  const skippedUpdates = useSkippedUpdates(hostId)
+  const failedTheme = hostId === null ? themesState.failed : null
+  const activeThemeIds = useMemo(
+    () =>
+      hostId === null
+        ? collectAllowedThemeIds(
+            themesState.chosen,
+            readThemeMix(appearance),
+            themesState.installed.map((item) => item.id),
+            Boolean(themesState.failed),
+          )
+        : null,
+    [hostId, themesState.chosen, themesState.installed, themesState.failed, appearance],
+  )
 
   const [reviewing, setReviewing] = useState<string | null>(null)
   const [updating, setUpdating] = useState<string | null>(null)
@@ -467,9 +502,10 @@ export function useInstalledWork(things: readonly HereThing[]): InstalledWork {
     t,
   ])
 
-  const candidates = useMemo<UpdateCandidate[]>(
+  const rowCandidates = useMemo<UpdateCandidate[]>(
     () =>
       collectUpdateCandidates({
+        includeDisabledPlugins: true,
         scope,
         locale,
         t,
@@ -485,10 +521,30 @@ export function useInstalledWork(things: readonly HereThing[]): InstalledWork {
         themes: things.flatMap((thing) =>
           thing.is === 'theme' && thing.theme ? [thing.theme] : [],
         ),
+        activeThemeIds,
+        skippedUpdates,
         cloudOff: catalogOff,
         themeReason,
       }),
-    [things, scope, locale, t, standings, plugins, skillUpdates, texts, catalogOff, themeReason],
+    [
+      things,
+      scope,
+      locale,
+      t,
+      standings,
+      plugins,
+      skillUpdates,
+      texts,
+      activeThemeIds,
+      skippedUpdates,
+      catalogOff,
+      themeReason,
+    ],
+  )
+
+  const candidates = useMemo(
+    () => rowCandidates.filter((candidate) => !candidate.manualOnly),
+    [rowCandidates],
   )
 
   /** Applies updates one after another, each busy from the start until its own turn is over. */
@@ -510,21 +566,54 @@ export function useInstalledWork(things: readonly HereThing[]): InstalledWork {
       await runUpdates(
         items.map((item) => ({
           ...item,
-          run: () => item.run().finally(() => mark([item.key], false)),
+          run: () =>
+            item
+              .run()
+              .then((outcome) => {
+                if (outcome === 'updated' || outcome === 'deferred') {
+                  clearMarketplaceUpdateVersion(hostId, item.key)
+                }
+                return outcome
+              })
+              .finally(() => mark([item.key], false)),
         })),
         t,
       )
     },
-    [t],
+    [hostId, t],
   )
 
-  const updates = useMemo(() => {
-    const ready = new Map(candidates.map((item) => [item.key, item]))
+  const skipVersion = useCallback(
+    (key: string, name: string, version: string, displayVersion: string | null) => {
+      skipMarketplaceUpdateVersion(hostId, key, version)
+      toast(
+        t('marketplace:get.update.skippedToast', {
+          name,
+          version: displayVersion ?? '',
+        }).trim(),
+        {
+          label: t('marketplace:get.update.restore'),
+          onClick: () => clearMarketplaceUpdateVersion(hostId, key),
+        },
+        { tone: 'success' },
+      )
+    },
+    [hostId, t],
+  )
+
+  const { updates, rowUpdates } = useMemo(() => {
+    const ready = new Map(rowCandidates.map((item) => [item.key, item]))
     const found = new Map<string, HereUpdate>()
     for (const thing of things) {
       const { key } = thing
       const candidate = ready.get(key)
       if (candidate) {
+        const skip =
+          thing.is === 'plugin'
+            ? () => declineHeldUpdate(scope, thing.plugin)
+            : candidate.skipVersion
+              ? () => skipVersion(key, candidate.name, candidate.skipVersion!, candidate.to ?? null)
+              : undefined
         found.set(key, {
           key,
           thing,
@@ -532,14 +621,17 @@ export function useInstalledWork(things: readonly HereThing[]): InstalledWork {
           to: candidate.to ?? null,
           act: 'update',
           run: () => run([candidate]),
+          skip,
         })
       } else if (thing.is === 'workflow') {
         const { entry } = thing
+        if (entry.enabled === false) continue
         const origin = listingOrigin(entry)
         if (workflowState(entry) !== 'ready' || !origin) continue
         const from = settledVersion(entry)
         const to = updateFor(standings?.[origin.listingId], from) ?? entry.pending?.version ?? null
-        if (!to && !entry.pending) continue
+        const targetVer = to ?? (entry.pending ? '__update__' : null)
+        if (!targetVer || isSkippedUpdateVersion(skippedUpdates, key, targetVer)) continue
         found.set(key, {
           key,
           thing,
@@ -547,8 +639,13 @@ export function useInstalledWork(things: readonly HereThing[]): InstalledWork {
           to,
           act: 'review',
           run: async () => void (await reviewWorkflowVersion(scope, entry, thing.name)),
+          skip: () => skipVersion(key, thing.name, targetVer, to),
         })
-      } else if (thing.is === 'skill' && localSources[thing.skill.id]?.state === 'changed') {
+      } else if (
+        thing.is === 'skill' &&
+        thing.skill.on &&
+        localSources[thing.skill.id]?.state === 'changed'
+      ) {
         found.set(key, {
           key,
           thing,
@@ -559,8 +656,34 @@ export function useInstalledWork(things: readonly HereThing[]): InstalledWork {
         })
       }
     }
+    // Disabled plugins may be updated individually, but never count toward the inbox or Update all.
+    const updates = new Map(found)
+    for (const candidate of rowCandidates) {
+      if (candidate.manualOnly) updates.delete(candidate.key)
+    }
+    return { updates, rowUpdates: found }
+  }, [things, rowCandidates, standings, skippedUpdates, localSources, scope, run, skipVersion])
+
+  const themeUpdates = useMemo(() => {
+    const found = new Map<string, HereUpdate>()
+    for (const thing of things) {
+      if (thing.is !== 'theme' || !thing.theme) continue
+      const candidate = buildThemeUpdateCandidate(
+        { scope, standings, texts, t, cloudOff: catalogOff, themeReason },
+        thing.theme,
+      )
+      if (!candidate) continue
+      found.set(thing.key, {
+        key: thing.key,
+        thing,
+        from: candidate.from ?? null,
+        to: candidate.to ?? null,
+        act: 'update',
+        run: () => run([candidate]),
+      })
+    }
     return found
-  }, [things, candidates, standings, localSources, scope, run])
+  }, [things, scope, standings, texts, t, catalogOff, themeReason, run])
 
   const busy = useMemo(() => {
     const now = new Set(running)
@@ -588,6 +711,8 @@ export function useInstalledWork(things: readonly HereThing[]): InstalledWork {
   return {
     waiting,
     updates,
+    rowUpdates,
+    themeUpdates,
     busy,
     offline,
     updateAll,

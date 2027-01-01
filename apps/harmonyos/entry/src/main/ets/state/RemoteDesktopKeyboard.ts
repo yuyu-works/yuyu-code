@@ -13,10 +13,10 @@ export function desktopKeyRepeats(code: string): boolean {
 export class DesktopKeyRepeat {
   private timer = -1;
 
-  start(send: () => void): void {
+  start(send: (repeated: boolean) => void): void {
     this.stop();
-    this.timer = setInterval(send, REPEAT_EVERY);
-    send();
+    this.timer = setInterval((): void => send(true), REPEAT_EVERY);
+    send(false);
   }
 
   stop(): void {
@@ -52,14 +52,17 @@ export class DesktopBackspace {
 
 // On an external keyboard, Ctrl and Command both stand for the computer's own shortcut key, so that
 // Ctrl+C and Command+C copy on every computer. Holding both sends both.
+export function desktopKeyModifiers(held: RemoteDesktopModifier[], mac: boolean): RemoteDesktopModifier[] {
+  if (held.includes('ctrl') && held.includes('meta')) return held;
+  const own: RemoteDesktopModifier = mac ? 'meta' : 'ctrl';
+  return held.map((key): RemoteDesktopModifier => key === 'ctrl' || key === 'meta' ? own : key);
+}
+
 export class DesktopKeyboardMap {
   private readonly sent = new Map<string, string>();
 
   apply(event: RemoteDesktopKeyInputEvent, mac: boolean): RemoteDesktopKeyInputEvent {
-    const held = event.modifiers ?? [];
-    const own: RemoteDesktopModifier = mac ? 'meta' : 'ctrl';
-    const modifiers = held.includes('ctrl') && held.includes('meta') ? held :
-      held.map((key): RemoteDesktopModifier => key === 'ctrl' || key === 'meta' ? own : key);
+    const modifiers = desktopKeyModifiers(event.modifiers ?? [], mac);
     return { kind: 'key', code: this.code(event, mac), action: event.action, modifiers };
   }
 

@@ -246,8 +246,13 @@ export class AgentTrees {
    * stop and noted, so a host that exits then leaves the rest to the next. On Windows each
    * listing starts PowerShell, and the record already holds what the next host needs to find the
    * rest, the root and what was noted: it resolves at once, and `close` waits for the rest.
+   * A command about to reuse its resources can opt into waiting through the entire grace period.
    */
-  reap(root: TreeRoot, name: string, tools?: ToolOptions): Promise<void> {
+  reap(
+    root: TreeRoot,
+    name: string,
+    tools?: ToolOptions & { waitForTree?: boolean },
+  ): Promise<void> {
     const key = keyOf(root)
     let run = this.reaping.get(key)
     if (!run) {
@@ -259,16 +264,18 @@ export class AgentTrees {
       const seenAt = Date.now()
       const rootEntry = running?.root ?? root
       const noted = [rootEntry, ...(running?.members ?? [])].map((id) => ({ ...id, seenAt }))
-      // On Windows only `close` waits for it, and only up to its deadline: no quit limit.
+      // Windows cleanup runs in the background by default, without the quit limit.
       const windows = this.options.control.platform === 'win32'
-      run = this.stopNoted(noted, `${name} left behind`, windows ? {} : tools)
+      run = this.stopNoted(noted, `${name} left behind`, windows ? {} : tools, tools?.waitForTree)
         .catch((error: unknown) => {
           this.options.log('warn', `Could not stop what ${name} left: ${(error as Error).message}`)
         })
         .finally(() => this.reaping.delete(key))
       this.reaping.set(key, run)
     }
-    return this.options.control.platform === 'win32' ? Promise.resolve() : run
+    return this.options.control.platform === 'win32' && !tools?.waitForTree
+      ? Promise.resolve()
+      : run
   }
 
   /** Stops what the last host left behind, as `reap` does. */
@@ -288,7 +295,12 @@ export class AgentTrees {
    * the grace ends and `SIGKILL` has gone to what is left. When the listing or taskkill fails they
    * stay, for the next host.
    */
-  private async stopNoted(noted: TreeRoot[], what: string, tools?: ToolOptions): Promise<void> {
+  private async stopNoted(
+    noted: TreeRoot[],
+    what: string,
+    tools?: ToolOptions,
+    waitForTree = false,
+  ): Promise<void> {
     const { control, graceMs, log } = this.options
     this.resetWin32Backoff()
     this.stopping.add(noted)
@@ -315,11 +327,12 @@ export class AgentTrees {
     ]
     this.stopping.add(held)
     this.save()
-    void control.delay(graceMs).then(() => {
+    const grace = control.delay(graceMs).then(() => {
       this.logFailures(what, killSurvivors(control, terminated))
       this.stopping.delete(held)
       this.save()
     })
+    if (waitForTree) await grace
   }
 
   flush(): Promise<void> {

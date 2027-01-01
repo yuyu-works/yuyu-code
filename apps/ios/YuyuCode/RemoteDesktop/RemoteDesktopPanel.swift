@@ -203,10 +203,11 @@ struct RemoteDesktopPanel: View {
   // MARK: - Tiles
 
   private struct Tile: Identifiable {
-    enum Kind { case disconnect, rotate, viewOnly, privacy, voice, display, node, fit }
+    enum Kind { case disconnect, rotate, viewOnly, privacy, voice, sound, muteThere, display, node, fit }
 
     let id: Kind
-    let icon: ImageResource
+    /// Without one it is the system's muted speaker, which the app's own icons lack.
+    let icon: ImageResource?
     let name: Text
     var isOn = false
     var works = true
@@ -235,7 +236,19 @@ struct RemoteDesktopPanel: View {
       Tile(
         id: .voice, icon: .mic, name: Text("Voice input", tableName: "Yuyu"), works: stream.canControl, action: onVoice)
     )
-    if stream.displays.count > 1 {
+    if let sound = stream.sound, sound.visible {
+      tiles.append(
+        Tile(
+          id: .sound, icon: .volumeUp, name: Text("Sound", tableName: "Yuyu"),
+          isOn: sound.selected, action: sound.toggle))
+      if sound.muteThere.visible {
+        tiles.append(
+          Tile(
+            id: .muteThere, icon: nil, name: Text("Mute remote", tableName: "Yuyu"),
+            isOn: sound.muteThere.selected, action: sound.toggleMute))
+      }
+    }
+    if stream.canSwitchDisplay {
       tiles.append(Tile(id: .display, icon: .computer, name: Text("Switch display", tableName: "Yuyu")))
     }
     if stream.phase == .live, !stream.availableNodes.isEmpty {
@@ -283,9 +296,10 @@ struct RemoteDesktopPanel: View {
     let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
     let warns = tile.id == .disconnect
     return VStack(spacing: 6) {
-      Image(icon: tile.icon)
+      (tile.icon.map { Image(icon: $0) } ?? Image(systemName: "speaker.slash"))
         .font(.system(size: 26))
         .frame(height: 28)
+        .accessibilityHidden(true)
       tile.name
         .font(.desktop(12, .medium))
         .multilineTextAlignment(.center)
@@ -304,7 +318,7 @@ struct RemoteDesktopPanel: View {
 
   private func displayMenu(_ tile: Tile, width: CGFloat) -> some View {
     Menu {
-      ForEach(stream.displays) { display in
+      ForEach(stream.displays, id: \.index) { display in
         Button {
           stream.selectDisplay(display.index)
         } label: {
@@ -479,13 +493,15 @@ struct RemoteDesktopPanel: View {
         .padding(.leading, 2)
         .accessibilityHidden(true)
       RemoteDesktopChoices(
-        selection: Binding(get: { stream.quality }, set: { stream.setQuality($0) }),
+        selection: Binding<RemoteDesktopQuality?>(get: { stream.quality }, set: { stream.setQuality($0) }),
         choices: [
           .init(value: .smooth, name: Text("Smooth")),
           .init(value: .auto, name: Text("Auto")),
           .init(value: .crisp, name: Text("Crisp (remote desktop)", tableName: "Yuyu")),
           .init(value: .native, name: Text("Native")),
         ])
+      .disabled(stream.phase.isEnded)
+      .opacity(stream.phase.isEnded ? 0.38 : 1)
     }
     .accessibilityElement(children: .contain)
     .accessibilityLabel(Text("Picture quality", tableName: "Yuyu"))

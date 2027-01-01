@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A computer's folders, one level a page from its home folder: going back is going up, quick
 /// shortcuts jump straight to Home, Volumes/Drives, and Root, Git repositories are marked, and the
@@ -317,29 +317,38 @@ private struct HostFolderPage: View {
         .textInputAutocapitalization(.never)
       Button("Cancel", role: .cancel) {}
       Button("Create") { createNewFolder() }
-        .disabled(!isValidNewFolderName(newFolderName))
+        .disabled(!canCreateNewFolder)
     } message: {
-      Text("Creates a folder in \(shortPath(shown)) on \(host.displayName).")
+      if let problem = folderNameProblem {
+        Text(verbatim: problem)
+      } else {
+        Text("Creates a folder in \(shortPath(shown)) on \(host.displayName).")
+      }
     }
   }
 
-  private func isValidNewFolderName(_ raw: String) -> Bool {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, trimmed != ".", trimmed != ".." else { return false }
-    return !trimmed.contains("/") && !trimmed.contains("\\") && !trimmed.contains("\0")
+  private var folderNameProblem: String? {
+    newFolderNameProblem(newFolderName, platform: platform)
+  }
+
+  private var canCreateNewFolder: Bool {
+    let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+    return HostFolderPath.isValidNewFolderName(trimmed) && folderNameProblem == nil
   }
 
   private func createNewFolder() {
     guard let parentPath = completion?.folder else { return }
     let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard isValidNewFolderName(trimmed) else { return }
+    guard HostFolderPath.isValidNewFolderName(trimmed),
+      HostFolderPath.windowsNameProblem(trimmed, platform: platform) == nil
+    else { return }
     let createdPath = HostFolderPath.join(parentPath, trimmed)
     creatingBusy = true
     failure = nil
     Task {
       defer { creatingBusy = false }
       do {
-        try await host.client.fsMkdir(path: createdPath)
+        try await host.client.fsMkdir(path: createdPath, parent: parentPath)
         picked = createdPath
         attempt += 1
       } catch {
@@ -796,5 +805,20 @@ private struct HostFolderPage: View {
         if let completion, let found = mark(completion) { marks[path] = found }
       }
     }
+  }
+}
+
+/// Says why the computer cannot make a folder called `name`, which older computers do not explain.
+func newFolderNameProblem(_ name: String, platform: HostFolderPlatform) -> String? {
+  let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+  switch HostFolderPath.windowsNameProblem(trimmed, platform: platform) {
+  case .characters:
+    return String(localized: "Folder name cannot contain < > : \" / \\ | ? * on Windows.")
+  case .ending:
+    return String(localized: "Folder name cannot end with a period or space on Windows.")
+  case .reserved:
+    return String(localized: "That folder name is reserved on Windows.")
+  case nil:
+    return nil
   }
 }

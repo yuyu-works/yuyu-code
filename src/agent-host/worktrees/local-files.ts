@@ -2,7 +2,7 @@ import { devNull } from 'node:os'
 import path from 'node:path'
 import { HostError } from '../errors'
 import type { WorktreeRecord } from '../storage'
-import { completeIgnoredList, ignoredFileInfo } from '../git/ignored-files'
+import { completeIgnoredList, ignoredFileInfo, ignoredPaths } from '../git/ignored-files'
 import { t } from '../i18n'
 import type { WorktreeGitDeps } from './git'
 import type { HiddenWorkReview } from './inside'
@@ -16,9 +16,14 @@ import {
   requireSafe,
   type LocalFile,
 } from './local-store'
+import { guardOf } from './task-removal'
 import { ignoredInLeftover } from './unlisted'
 
+// Only the first pass may reuse the list from the automatic removal's clean check.
+const initialIgnored = Symbol('initialIgnored')
+
 interface Part {
+  [initialIgnored]?: string[]
   repo: string
   path: string
   exists: boolean
@@ -27,6 +32,7 @@ interface Part {
 }
 
 export interface LocalInspection {
+  [initialIgnored]?: string[]
   exists: boolean
   unlisted?: boolean
   head?: string | null
@@ -37,11 +43,12 @@ function conflict(): HostError {
   return new HostError('conflict', t('worktree.changedSinceInspected'))
 }
 
-/** Keep file names out of failure messages. Only the manual review shows them. */
+/** Pass through the specific path of an unreadable file, without exposing its contents. */
 async function checked<T>(read: () => Promise<T>): Promise<T> {
   try {
     return await read()
-  } catch {
+  } catch (error) {
+    if (error instanceof HostError && error.code === 'conflict') throw error
     throw conflict()
   }
 }
@@ -90,7 +97,11 @@ export class LocalFiles {
         part.head ?? null,
       )
     }
-    const raw = await this.git(part.path, [
+    return (await this.taskStatus(part.path, true))[initialIgnored]
+  }
+
+  async taskStatus(folder: string, ignoreDirtySubmodules = false) {
+    const raw = await this.git(folder, [
       '--git-dir=.git',
       '--work-tree=.',
       'status',
@@ -99,46 +110,61 @@ export class LocalFiles {
       '--no-renames',
       '--ignored=matching',
       '--untracked-files=normal',
-      '--ignore-submodules=dirty',
-    ])
-    if (!raw) return []
-    const names = []
-    for (const line of raw.slice(0, -1).split('\0')) {
+      ...(ignoreDirtySubmodules ? ['--ignore-submodules=dirty'] : []),
+    ]).catch(() => {
+      throw new HostError('conflict', t('worktree.filesUnknown', { path: folder }))
+    })
+    const names: string[] = []
+    let uncommitted = 0
+    for (const line of raw.split('\0')) {
       if (line.startsWith('!! ')) names.push(line.slice(3))
+      else if (line) uncommitted++
     }
-    return names
+    return { uncommitted, [initialIgnored]: names }
   }
 
-  private async scan(part: Part, remaining: number | undefined) {
+  private async scan(part: Part, remaining: number | undefined, firstOnly = false) {
     const entries = []
     let root: string | undefined
-    for (const name of (await this.names(part)).sort()) {
-      const stat = await ignoredFileInfo(part.path, name)
-      if (!stat) continue
-      requireSafe(stat.isFile())
-      if (!root) {
-        const top = await this.git(part.repo, ['rev-parse', '--show-toplevel'])
-        root = top.replace(/\r?\n$/, '')
-        requireSafe(path.isAbsolute(root) && !/[\r\n]/.test(root) && !root.includes('\0'))
+    let at = part.path
+    try {
+      const initial = firstOnly ? part[initialIgnored] : undefined
+      const names = initial ?? (await this.names(part))
+      const configs = guardOf(part)?.configs
+      for await (const name of ignoredPaths(part.path, names.sort(), configs, this.deps.platform)) {
+        at = path.join(part.path, name)
+        const stat = await ignoredFileInfo(part.path, name)
+        if (!stat) continue
+        requireSafe(stat.isFile())
+        if (!root) {
+          const top = await this.git(part.repo, ['rev-parse', '--show-toplevel'])
+          root = top.replace(/\r?\n$/, '')
+          requireSafe(path.isAbsolute(root) && !/[\r\n]/.test(root) && !root.includes('\0'))
+        }
+        const source = await localPath(part.path, name)
+        const original = await localPath(root, name)
+        const other = await info(original)
+        requireSafe(!other || other.isFile())
+        const sameSize = other?.size === stat.size
+        // Only a same-size project copy can exempt a large file from the budget.
+        const fits = remaining === undefined || (stat.size <= FILE_LIMIT && stat.size <= remaining)
+        requireSafe(sameSize || fits)
+        const file = { repo: part.repo, name, ...(await fingerprint(source)) }
+        requireSafe(file.size === stat.size)
+        const same = sameSize && (await fingerprint(original)).hash === file.hash
+        if (!same && remaining !== undefined) {
+          requireSafe(fits)
+          remaining -= file.size
+        }
+        entries.push({ source, file, same })
+        if (firstOnly && !same) break
+        at = part.path
       }
-      const source = await localPath(part.path, name)
-      const original = await localPath(root, name)
-      const other = await info(original)
-      requireSafe(!other || other.isFile())
-      const sameSize = other?.size === stat.size
-      // Only a same-size project copy can exempt a large file from the budget.
-      const fits = remaining === undefined || (stat.size <= FILE_LIMIT && stat.size <= remaining)
-      requireSafe(sameSize || fits)
-      const file = { repo: part.repo, name, ...(await fingerprint(source)) }
-      requireSafe(file.size === stat.size)
-      const same = sameSize && (await fingerprint(original)).hash === file.hash
-      if (!same && remaining !== undefined) {
-        requireSafe(fits)
-        remaining -= file.size
-      }
-      entries.push({ source, file, same })
+    } catch (error) {
+      const failed = (error as NodeJS.ErrnoException).path
+      throw new HostError('conflict', t('worktree.filesUnknown', { path: failed ?? at }))
     }
-    return entries
+    return entries.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0))
   }
 
   /** Prepare the entire task before allowing even its first repository to go. */
@@ -148,6 +174,7 @@ export class LocalFiles {
     state: LocalInspection,
     record: WorktreeRecord | undefined,
     review: HiddenWorkReview | null,
+    firstOnly = false,
   ): Promise<void> {
     await checked(async () => {
       const parts = state.repositories ?? [{ ...state, repo: project, path: folder }]
@@ -165,11 +192,12 @@ export class LocalFiles {
           record?.baseOid
         const part = { ...sourcePart, head: sourcePart.head ?? base ?? null }
         const remaining = review ? undefined : TOTAL_LIMIT - total
-        const entries = await this.scan(part, remaining)
+        const entries = await this.scan(part, remaining, firstOnly)
         for (const { source, file, same } of entries) {
           if (same) continue
           if (review) {
-            review.add({ path: source, reason: 'uncommitted' }, folder)
+            review.add({ path: source, reason: 'uncommitted' }, firstOnly ? source : folder)
+            if (firstOnly) return
             review.record([source, String(file.mode), file.hash])
           } else {
             total += file.size

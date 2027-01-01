@@ -330,7 +330,7 @@ struct ProjectPage: View {
         session(node)
       }
     } else {
-      HomeBotWorkRow(row: item) { pushed = .work(item.id) }.plainRow()
+      HomeBotWorkRow(row: item) { pushed = .work(item.id) }
     }
   }
 
@@ -540,13 +540,15 @@ struct ProjectPage: View {
     }
   }
 
-  /// The agent New session starts with here and its model: the last session's on this computer,
-  /// else the first in its menu, as New session picks it.
+  /// Preview the automatic selection without turning it into an explicit choice.
   private var startAgent: String? {
-    let agents = host.agents.menuAgents
+    if host.needsSessionAccountPick && !host.hasLiveSessionAgents { return nil }
     let last = app.lastSessionPlace
-    let wanted = last?.host === host ? last?.agentId ?? "claude-code" : "claude-code"
-    return agents.contains(where: { $0.id == wanted }) ? wanted : agents.first?.id
+    let fallback = NewSessionAgentSelection.initialFallback(
+      for: host.id, lastSessionHostId: last?.host.id, lastSessionAgentId: last?.agentId)
+    return NewSessionAccount(
+      agents: host.agents, settings: host.hostSettings, last: fallback,
+      waiting: host.waitingForSettings || host.changingAccount, requiresChoice: host.needsSessionAccountPick)?.id
   }
 
   // MARK: What the rows read

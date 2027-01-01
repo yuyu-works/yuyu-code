@@ -907,11 +907,16 @@ export function isTextOf(text: string, cell: { v?: unknown; f?: unknown }): bool
   )
 }
 
+/** Named styles resolved before the grid rebuilds the workbook's style table. */
+export interface CompactFormat extends SheetFormat {
+  style: CellStyle
+}
+
 /**
  * Keep ranges compact when expanding them could crowd out actual data on this or a later
  * sheet. Older workbooks can cover entire columns, or format the same area many times.
  */
-export function compactFormats(book: Workbook, sheet: WorkbookSheet): SheetFormat[] | undefined {
+export function compactFormats(book: Workbook, sheet: WorkbookSheet): CompactFormat[] | undefined {
   if (!sheet.formats?.length) return undefined
   const sheets = book.sheets.includes(sheet) ? book.sheets : [sheet]
   let remaining: number = SHEET_LIMITS.cells
@@ -932,14 +937,11 @@ export function compactFormats(book: Workbook, sheet: WorkbookSheet): SheetForma
 }
 
 /** The style under an occupied cell, reused down its column until a range starts or ends. */
-function sparseStyle(
-  book: Workbook,
-  formats: SheetFormat[],
-): (row: number, col: number) => CellStyle {
+function sparseStyle(formats: readonly CompactFormat[]): (row: number, col: number) => CellStyle {
   const ranges = formats.flatMap((format) => {
     const range = parseRange(format.range)
     if (!range || !inLimits(range)) return []
-    return [{ ...range, style: styleOf(format.style, book) }]
+    return [{ ...range, style: format.style }]
   })
   const columns = new Map<number, { first: number; last: number; style: CellStyle }>()
   return (row, col) => {
@@ -979,7 +981,7 @@ export function resolveCells(book: Workbook, sheet: WorkbookSheet): ResolvedCell
     return cell
   }
   const compact = compactFormats(book, sheet)
-  const under = compact && sparseStyle(book, compact)
+  const under = compact && sparseStyle(compact)
   const expanded = compact ? [] : sheet.formats
   for (const format of expanded ?? []) {
     const range = parseRange(format.range)
@@ -1059,24 +1061,38 @@ function sortedKeys(style: CellStyle): CellStyle {
 export function writeCells(
   cells: readonly ResolvedCell[],
   styles: Map<string, { name: string; style: CellStyle }>,
+  formats?: readonly CompactFormat[],
 ): Record<string, CellInput> {
   const out: Record<string, CellInput> = {}
+  const under = formats && sparseStyle(formats)
   for (const cell of cells) {
     const style = sortedKeys(cell.style)
-    let name: string | undefined
-    if (Object.keys(style).length > 0) {
+    let styleRef: Cell['s']
+    if (under) {
+      // An absent flag means off in the grid but inherits the range in the file.
+      // Write an explicit override only where the range would turn it back on.
+      const inherited = under(cell.row, cell.col)
+      for (const key of ['bold', 'italic', 'underline', 'strike', 'wrap'] as const) {
+        if (inherited[key] && !style[key]) {
+          style[key] = false
+          // Cells later in this or another sheet may need every named style.
+          styleRef = style
+        }
+      }
+    }
+    if (styleRef === undefined && Object.keys(style).length > 0) {
       const key = JSON.stringify(style)
       let named = styles.get(key)
       if (!named) {
         named = { name: `s${styles.size + 1}`, style }
         styles.set(key, named)
       }
-      name = named.name
+      styleRef = named.name
     }
     const address = cellName(cell)
     if (
       cell.formula === null &&
-      name === undefined &&
+      styleRef === undefined &&
       cell.text === undefined &&
       cell.error === undefined
     ) {
@@ -1091,7 +1107,7 @@ export function writeCells(
     const written: Cell = {}
     if (cell.value !== null) written.v = cell.value
     if (cell.formula !== null) written.f = cell.formula
-    if (name !== undefined) written.s = name
+    if (styleRef !== undefined) written.s = styleRef
     if (cell.text !== undefined) written.text = cell.text
     if (cell.error) written.error = true
     out[address] = written

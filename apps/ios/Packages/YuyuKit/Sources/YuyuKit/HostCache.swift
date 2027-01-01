@@ -53,6 +53,9 @@ public struct HostCache: Sendable {
   public private(set) var sessionsRevision: Int?
   /// True until a live `sessions.list` sync completes after startup, disconnect, or global resync.
   public private(set) var needsSessionsBaselineSync = true
+  // A clean resume keeps the board live unless a reset or an unread row requires a full list.
+  private var requiresFullSessionList = false
+  public var boardListReady: Bool { loaded && !requiresFullSessionList }
   /// Monotonic counter invalidating superseded or interrupted `sessions.list` syncs.
   private var sessionsSyncEpoch = 0
   /// Active in-flight `sessions.list` sync epoch currently buffering concurrent session events.
@@ -270,7 +273,10 @@ public struct HostCache: Sendable {
     bufferedSessionEvents.removeAll()
     sinceAsked[.sessions] = nil
     needsSessionsBaselineSync = true
-    if resetRevision { sessionsRevision = nil }
+    if resetRevision {
+      sessionsRevision = nil
+      requiresFullSessionList = true
+    }
   }
 
   /// Starts a `sessions.list` sync, returning the `since` cursor and buffering concurrent list events.
@@ -280,15 +286,22 @@ public struct HostCache: Sendable {
     activeSessionsSyncEpoch = epoch
     // The connection can deliver events before the reload task starts.
     bufferedSessionEvents = sinceAsked.removeValue(forKey: .sessions)?.ordered ?? []
-    let since: Int? = supportsDelta ? (forceFull || !loaded ? 0 : (sessionsRevision ?? 0)) : nil
+    let since: Int? = supportsDelta ? (forceFull || !boardListReady ? 0 : (sessionsRevision ?? 0)) : nil
     return SessionsSyncToken(epoch: epoch, since: since)
   }
 
   /// Clears buffered concurrent events if an in-flight `sessions.list` sync fails or is cancelled.
-  public mutating func cancelSessionsSync(_ token: SessionsSyncToken) {
-    guard activeSessionsSyncEpoch == token.epoch else { return }
+  /// Only a failure of the current read can leave a gap to retry.
+  @discardableResult
+  public mutating func cancelSessionsSync(_ token: SessionsSyncToken, error: (any Error)? = nil) -> Bool {
+    guard activeSessionsSyncEpoch == token.epoch else { return false }
+    if let error, !Task.isCancelled, ReplyFailure(error)?.stage == .decode {
+      resetSessionsRevision()
+      return true
+    }
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()
+    return true
   }
 
   /// Finishes a `sessions.list` sync, applying the response and replaying any newer live events that
@@ -300,6 +313,12 @@ public struct HostCache: Sendable {
     clearPrepared: Bool = true
   ) -> Bool {
     guard activeSessionsSyncEpoch == token.epoch else { return false }
+    // A resume can replay events, but cannot recover rows missing from the previous baseline.
+    if sync.failure != nil {
+      requiresFullSessionList = true
+    } else if sync.delta?.full != false {
+      requiresFullSessionList = false
+    }
     let buffered = bufferedSessionEvents
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()
@@ -414,11 +433,23 @@ public struct HostCache: Sendable {
     needsSessionsBaselineSync = false
   }
 
+  /// A reload might have read the previous list and still be reopening screens.
+  /// Any Bot read started after the welcome covers it, including a reload's own catch-up.
+  public private(set) var botListReadDue = false
+
+  /// A welcome can replace the connection without a new connected state. Its list must
+  /// never replay events buffered by reads from the previous connection.
+  public mutating func botListWelcome() {
+    sinceAsked[.bots] = nil
+    botListReadDue = true
+  }
+
   /// The `list` is about to be asked for, before any event of the request or connection is applied.
   /// Pass `reset: false` when joining an overlapping read (such as `refreshBots` alongside
   /// `readLists`) so the existing event buffer stays intact until every in-flight read settles.
   @discardableResult
   public mutating func listAsked(_ list: HostList, reset: Bool = true) -> Int {
+    if list == .bots { botListReadDue = false }
     if !reset, var existing = sinceAsked[list] {
       existing.inFlight += 1
       sinceAsked[list] = existing

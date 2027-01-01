@@ -26,6 +26,8 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioPath
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipPath
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
@@ -200,6 +202,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
             mainExecutor = { it() },
             elapsedRealtimeMs = { 10_000L + testScheduler.currentTime },
             elapsedRealtimeNanos = { (10_000L + testScheduler.currentTime) * 1_000_000L },
+            sound = null,
             decoderExecutor = InlineDecoderExecutor(),
         )
         try {
@@ -402,6 +405,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
             mainExecutor = { it() },
             elapsedRealtimeMs = { 10_000L + testScheduler.currentTime },
             elapsedRealtimeNanos = { (10_000L + testScheduler.currentTime) * 1_000_000L },
+            sound = null,
             decoderExecutor = InlineDecoderExecutor(),
         )
         try {
@@ -479,6 +483,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
             mainExecutor = { it() },
             elapsedRealtimeMs = { 10_000L + testScheduler.currentTime },
             elapsedRealtimeNanos = { (10_000L + testScheduler.currentTime) * 1_000_000L },
+            sound = null,
             decoderExecutor = InlineDecoderExecutor(),
         )
         try {
@@ -500,6 +505,8 @@ class RemoteDesktopSessionControllerWatchdogTest {
         override val viewerId: String,
         override val routeKind: RemoteDesktopRouteKind?,
     ) : RemoteDesktopBinarySessionHandle {
+        override val audioPath: RemoteDesktopAudioPath? = null
+        override val clipPath: RemoteDesktopClipPath? = null
         private val channel = Channel<RemoteDesktopBinaryInbound>(Channel.UNLIMITED)
         private var closedFlag = false
         val sent = mutableListOf<RemoteDesktopViewerToHostControl>()
@@ -545,19 +552,5 @@ class RemoteDesktopSessionControllerWatchdogTest {
         fun push(event: HostEvent) {
             eventFlow.tryEmit(event)
         }
-    }
-
-    private class InlineDecoderExecutor : DecoderExecutor {
-        override val isCurrentThread: Boolean get() = true
-        override fun post(task: Runnable): Boolean {
-            task.run()
-            return true
-        }
-        override fun postAtFrontOfQueue(task: Runnable): Boolean {
-            task.run()
-            return true
-        }
-        override fun removeCallbacks(task: Runnable) = Unit
-        override fun quitSafely() = Unit
     }
 }

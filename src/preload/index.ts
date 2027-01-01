@@ -83,15 +83,18 @@ ipcRenderer.on('app:confirm-quit', (_, request: QuitRequest) => {
   send('app:confirm-quit-shown', request.id)
 })
 
-const beforeQuitFlushListeners = new Set<() => Promise<void> | void>()
+const beforeQuitFlushListeners = new Set<() => Promise<boolean | void> | void>()
 ipcRenderer.on('app:flush-before-quit', (_, id: number) => {
-  if (beforeQuitFlushListeners.size === 0) {
-    send('app:flush-before-quit-done', id)
-    return
-  }
-  void Promise.allSettled(
-    [...beforeQuitFlushListeners].map((listener) => Promise.resolve().then(() => listener())),
-  ).finally(() => send('app:flush-before-quit-done', id))
+  send('app:flush-before-quit-started', id)
+  // A slow write must not hide a known failure until main's deadline expires.
+  void Promise.all(
+    [...beforeQuitFlushListeners].map(async (listener) => {
+      if ((await listener()) === false) throw new Error('Pending work was not saved')
+    }),
+  ).then(
+    () => send('app:flush-before-quit-done', id, true),
+    () => send('app:flush-before-quit-done', id, false),
+  )
 })
 
 // A command can arrive before the page subscribes, for example from a notification that
@@ -138,6 +141,8 @@ const onBetaChanged = subscribe('update:beta-changed')
 const onConfirmQuitResolved = subscribe('app:confirm-quit-resolved')
 const onDebugChanged = subscribe('debug:changed')
 const onRecordingChanged = subscribe('report:recording-changed')
+const onPerfSamplingChanged = subscribe('perf:sampling-changed')
+const onPerfRecordingChanged = subscribe('perf:recording-changed')
 const onShortcut = subscribe('app:shortcut')
 const onAttention = subscribe('app:attention')
 const onArtifactBlocked = subscribe('artifact:blocked')
@@ -233,7 +238,7 @@ const api: YuyuApi = {
         beforeQuitFlushListeners.delete(listener)
       }
     },
-    setPendingFlush: (pending) => send('app:set-pending-flush', Boolean(pending)),
+    setPendingFlush: (pending) => send('app:set-pending-flush', pending),
     onCommand: (listener) => {
       commandListeners.add(listener)
       const held = heldCommands
@@ -323,6 +328,11 @@ const api: YuyuApi = {
     activity: (id) => invoke('remote:activity', id),
     reset: () => invoke('remote:reset'),
     retryDirect: () => invoke('remote:retry-direct'),
+    firewall: {
+      check: () => invoke('remote:check-firewall'),
+      allow: () => invoke('remote:allow-firewall'),
+      open: () => invoke('remote:open-firewall'),
+    },
     listenChoices: () => invoke('remote:listen-choices'),
     retryRelay: () => invoke('remote:retry-relay'),
     measureRelays: () => invoke('remote:measure-relays'),
@@ -721,6 +731,7 @@ const api: YuyuApi = {
   },
   loginItem: {
     getStatus: () => invoke('login-item:status'),
+    openSettings: () => invoke('login-item:open-settings'),
   },
   dialogs: {
     openProject: () => invoke('dialog:open-project'),
@@ -777,6 +788,12 @@ const api: YuyuApi = {
   diagnostics: {
     clearVerbose: () => invoke('diagnostics:clear-verbose'),
     recordActions: (actions) => send('diagnostics:actions', actions),
+    recordPerf: (records) => send('perf:records', records),
+    isPerfSampling: () => invoke('perf:get-sampling'),
+    onPerfSamplingChanged,
+    perfRecording: () => invoke('perf:recording'),
+    recordPerfSession: (on) => invoke('perf:record', on),
+    onPerfRecording: onPerfRecordingChanged,
   },
   storage: {
     scan: () => invoke('storage:scan'),
@@ -1050,6 +1067,9 @@ const api: YuyuApi = {
     saveCapture: (device, kind, data) => invoke('devices:save-capture', device, kind, data),
   } as YuyuApi['devices'],
   remoteDesktop: {
+    qualityPreference: (hostId, value) => invoke('screen-window:quality', hostId, value),
+    soundPreference: (hostId, value, mute) =>
+      invoke('screen-window:sound', hostId, value, mute === true),
     request: (method, params) => remoteDesktop.request(method, params),
     onEvent: (listener) => remoteDesktop.onEvent(listener),
     onConnection: (listener) => remoteDesktop.onConnection(listener),
@@ -1058,6 +1078,7 @@ const api: YuyuApi = {
     systemKeys,
   } as YuyuApi['remoteDesktop'],
   screenWindows: {
+    soundReleased: (hostId, requestId) => send('screen-window:sound-released', hostId, requestId),
     list: () => invoke('screen-windows:list'),
     onChanged: subscribe('screen-windows:changed'),
     onOpenFailed: subscribe('screen-window:open-failed'),
@@ -1065,6 +1086,8 @@ const api: YuyuApi = {
     open: (handover) => send('screen-window:open', handover),
     focus: (hostId) => send('screen-window:focus', hostId),
     askBack: (hostId) => send('screen-window:ask-back', hostId),
+    handBack: (hostId, requestId, id, cancel) =>
+      invoke('screen-window:hand-back', hostId, requestId, id, cancel),
     close: (hostId, requestId) => send('screen-window:close', hostId, requestId),
   },
   caret: { usualBlink: () => invoke('caret:usual-blink') },

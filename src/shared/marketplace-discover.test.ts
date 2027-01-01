@@ -12,6 +12,7 @@ import {
   communitySortFor,
   compareByRecent,
   computeMarketPagination,
+  countRankedReadyEntries,
   countRecentReadyEntries,
   defaultSmartAddTab,
   formatCatalogPublisher,
@@ -602,6 +603,50 @@ describe('communityPaginationMeta & computeMarketPagination', () => {
     expect(page2.needsMore).toBe(true)
     expect(page2.neededCommunity).toBe(38)
     expect(page2.pageLoading).toBe(true)
+  })
+
+  it('waits for server pages before revealing lower-ranked local items on Most installed', () => {
+    // 25 entries with metric >= 5 (lowest loaded server count), followed by lower-ranked catalog items.
+    const ranked = [
+      ...Array.from({ length: 25 }, (_, i) => ({ id: `top-${i}`, metric: 50 - i })),
+      { id: 'local-low-1', metric: 2 },
+      { id: 'local-low-2', metric: 0 },
+    ]
+    const readyCount = countRankedReadyEntries(ranked, 5, true)
+    expect(readyCount).toBe(25)
+
+    const batch1 = computeMarketPagination({
+      rawPage: 1,
+      entries: ranked,
+      totalCount: 80,
+      totalIsOpen: false,
+      hasMorePages: true,
+      readyCount,
+      loadingMore: false,
+      moreError: null,
+      pageSize: 24,
+      localCount: 20,
+      loadedCommunityCount: 20,
+    })
+    expect(batch1.needsMore).toBe(false)
+    expect(batch1.shown).toHaveLength(24)
+
+    const batch2 = computeMarketPagination({
+      rawPage: 2,
+      entries: ranked,
+      totalCount: 80,
+      totalIsOpen: false,
+      hasMorePages: true,
+      readyCount,
+      loadingMore: false,
+      moreError: null,
+      pageSize: 24,
+      localCount: 20,
+      loadedCommunityCount: 20,
+    })
+    expect(batch2.needsMore).toBe(true)
+    expect(batch2.shown).toEqual([ranked[24]])
+    expect(batch2.shown.map((item) => item.id)).not.toContain('local-low-1')
   })
 })
 

@@ -13,7 +13,7 @@ import { InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import { ConfigSyncManager } from './manager'
 import { SyncBackupStore } from './merge'
-import { exportPortableWorkspace } from './provider'
+import { exportPortableWorkspace, type ExportedSyncItems } from './provider'
 import { FakeVault, SettingsAdapter } from './testing/fakes'
 
 const KEY_ONE = `SHA256:${'A'.repeat(43)}`
@@ -56,7 +56,11 @@ let root: string
 let vault: DomainVault
 let now: number
 
-async function createDevice(name: string, cipher: IdentityCipher | null = null) {
+async function createDevice(
+  name: string,
+  cipher: IdentityCipher | null = null,
+  syncPasswords = false,
+) {
   const dir = path.join(root, name)
   await mkdir(dir, { recursive: true })
   const secrets = await SshSecretsStore.load({
@@ -87,7 +91,7 @@ async function createDevice(name: string, cipher: IdentityCipher | null = null) 
     keyStore: new InMemorySyncKeyStore(),
     backend: vault,
     adapter,
-    enabledDomains: ['optional', 'hosts-network'],
+    enabledDomains: syncPasswords ? ['hosts-network', 'secrets'] : ['optional', 'hosts-network'],
     optionalDomains: { sshBookmarks: true },
     now: () => now,
   })
@@ -278,10 +282,14 @@ describe('an SSH bookmark on two computers', () => {
 })
 
 describe('a synced SSH bookmark and its named credential', () => {
-  async function localKeyFile(device: Device) {
+  async function localKeyFile(device: Device, passphrase?: string) {
     const { privateKey } = generateKeyPairSync('rsa', {
       modulusLength: 2048,
-      privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+      privateKeyEncoding: {
+        type: 'pkcs1',
+        format: 'pem',
+        ...(passphrase ? { cipher: 'aes-256-cbc', passphrase } : {}),
+      },
       publicKeyEncoding: { type: 'spki', format: 'pem' },
     })
     const keyFilePath = path.join(device.dir, 'local_id_rsa')
@@ -642,6 +650,153 @@ describe('a synced SSH bookmark and its named credential', () => {
       expect(b.secrets.get(local.id)?.passphrase).toBe('synthetic-local')
     },
   )
+
+  const localKeyCases = [
+    ['hosts-network', true],
+    ['hosts-network', false],
+    ['optional', true],
+    ['optional', false],
+  ] as const
+  it.each(localKeyCases)(
+    'keeps the last bookmark for a local key file in %s (saved passphrase: %s)',
+    async (domain, saved) => {
+      const b = await createDevice(
+        'b',
+        {
+          available: async () => true,
+          plainText: () => false,
+          encrypt: async (plain) => Buffer.from(plain),
+          decrypt: async (bytes) => ({ result: bytes.toString(), shouldReEncrypt: false }),
+        },
+        domain === 'hosts-network',
+      )
+      await b.manager.initializeNewKey()
+      const backups = new SyncBackupStore<ExportedSyncItems>(path.join(b.dir, 'sync/backups'))
+      const target = await backups.createBackup({
+        reason: 'pre-sync-apply',
+        domains: [domain],
+        itemCount: 0,
+        state: exportPortableWorkspace(await b.adapter.readLocalInput()),
+      })
+      const passphrase = saved ? 'synthetic-file-passphrase' : undefined
+      const { keyFilePath } = await localKeyFile(b, passphrase)
+      const login = await b.ssh.upsertCredential({
+        name: 'Local key',
+        authType: 'key_file',
+        keyFilePath,
+        passphrase,
+      })
+      const { id } = await b.ssh.upsertServer({
+        ...BOOKMARK,
+        signIn: 'credential',
+        credentialId: login.id,
+      })
+      const plain = await b.ssh.upsertServer({ ...BOOKMARK, alias: 'plain', host: '192.0.2.11' })
+      const checkLogin = () => {
+        const { servers, credentials } = b.ssh.snapshot()
+        expect(servers).toContainEqual(expect.objectContaining({ id, credentialId: login.id }))
+        expect(credentials).toContainEqual({ ...login, keyFilePath })
+        expect(b.secrets.get(login.id)?.passphrase).toBe(passphrase)
+      }
+      await b.sync()
+      checkLogin()
+      const ref = { operation: 'delete' as const, domain, itemId: 'ssh-bookmark:' + id }
+      const failed = expect.arrayContaining([expect.objectContaining(ref)])
+      await expect(b.manager.rollback(target.id)).rejects.toMatchObject({ failed })
+      checkLogin()
+      expect(b.ssh.snapshot().servers.some((s) => s.id === plain.id)).toBe(false)
+      await expect(b.manager.rollback(target.id, { retryItems: [ref] })).rejects.toMatchObject({
+        failed,
+      })
+      checkLogin()
+      const [copy] = await backups.listBackups()
+      const snapshot = JSON.stringify(await backups.readBackup(copy!.id))
+      expect(snapshot).not.toContain(keyFilePath)
+      if (passphrase) expect(snapshot).not.toContain(passphrase)
+      await b.manager.rollback(copy!.id)
+      checkLogin()
+      expect(b.ssh.snapshot().servers).toContainEqual(expect.objectContaining({ id: plain.id }))
+    },
+  )
+
+  it('keeps a synced SSH password and its bookmark through retry and undo', async () => {
+    const b = await createDevice(
+      'b',
+      {
+        available: async () => true,
+        plainText: () => false,
+        encrypt: async (plain) => Buffer.from(plain),
+        decrypt: async (bytes) => ({ result: bytes.toString(), shouldReEncrypt: false }),
+      },
+      true,
+    )
+    await b.manager.initializeNewKey()
+    const backups = new SyncBackupStore<ExportedSyncItems>(path.join(b.dir, 'sync/backups'))
+    const target = await backups.createBackup({
+      reason: 'pre-sync-apply',
+      domains: ['hosts-network'],
+      itemCount: 0,
+      state: exportPortableWorkspace(await b.adapter.readLocalInput()),
+    })
+    const password = 'fixture-synced-password'
+    const { id } = await b.ssh.upsertCredential({
+      name: 'Build',
+      authType: 'managed_password',
+      password,
+    })
+    await b.ssh.upsertServer({ ...BOOKMARK, signIn: 'credential', credentialId: id })
+    await b.sync()
+    expect((await vault.list()).items.some((item) => item.domain === 'secrets')).toBe(true)
+    const failed = ['ssh-credential:' + id, 'ssh-bookmark:' + b.server()!.id].map((itemId) => ({
+      operation: 'delete' as const,
+      domain: 'hosts-network' as const,
+      itemId,
+    }))
+    const errors = expect.arrayContaining(failed.map((item) => expect.objectContaining(item)))
+    await expect(b.manager.rollback(target.id)).rejects.toMatchObject({ failed: errors })
+    await expect(b.manager.rollback(target.id, { retryItems: failed })).rejects.toMatchObject({
+      failed: errors,
+    })
+    const [copy] = await backups.listBackups()
+    expect(JSON.stringify(await backups.readBackup(copy!.id))).not.toContain(password)
+    await b.manager.rollback(copy!.id)
+    expect(b.server()?.credentialId).toBe(id)
+    expect(b.secrets.get(id)?.password).toBe(password)
+  })
+
+  it('preserves both a bookmark and its local-only password on restore', async () => {
+    const b = await createDevice('b', {
+      available: async () => true,
+      plainText: () => false,
+      encrypt: async (plain) => Buffer.from(plain),
+      decrypt: async (bytes) => ({ result: bytes.toString(), shouldReEncrypt: false }),
+    })
+    const backups = new SyncBackupStore(path.join(b.dir, 'sync/backups'))
+    const target = await backups.createBackup({
+      reason: 'pre-sync-apply',
+      domains: ['hosts-network'],
+      itemCount: 0,
+      state: { ...exportPortableWorkspace(await b.adapter.readLocalInput()) },
+    })
+    const { id } = await b.ssh.upsertCredential({
+      name: 'Deploy',
+      authType: 'managed_password',
+      password: 'synthetic-only-password',
+    })
+    await b.ssh.upsertServer({ ...BOOKMARK, signIn: 'credential', credentialId: id })
+    await expect(b.manager.rollback(target.id)).rejects.toMatchObject({
+      failed: expect.arrayContaining([
+        expect.objectContaining({ itemId: 'ssh-credential:' + id }),
+        expect.objectContaining({ itemId: 'ssh-bookmark:' + b.server()!.id }),
+      ]),
+    })
+    expect(b.server()?.credentialId).toBe(id)
+    expect(b.secrets.get(id)?.password).toBe('synthetic-only-password')
+    const [copy] = await backups.listBackups()
+    expect(JSON.stringify(await backups.readBackup(copy!.id))).not.toContain(
+      'synthetic-only-password',
+    )
+  })
 
   it('keeps a restored SSH secret when its deletion follows a failed login deletion in the same batch', async () => {
     const cipher: IdentityCipher = {

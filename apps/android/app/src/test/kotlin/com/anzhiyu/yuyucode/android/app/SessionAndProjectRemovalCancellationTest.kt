@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import com.anzhiyu.yuyucode.android.ui.marketplace.dismissRemovedWorkflow
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
@@ -27,6 +28,31 @@ import com.anzhiyu.yuyucode.kit.remote.KnownHost
 class SessionAndProjectRemovalCancellationTest {
 
     private val hosts = mutableListOf<HostModel>()
+
+    @Test
+    fun aWorkflowRemovalArrivingDuringTheExitAnimationCannotPopTheParent() {
+        val detail = AppRoute.WorkflowDetail("h", "build")
+        val origin = NavigationPlace(AppSection.Sessions, detail, epoch = 3L)
+        val parent = origin.copy(topRoute = AppRoute.Search, epoch = 4L)
+        var pops = 0
+        var current = origin
+        fun back() {
+            pops++
+            current = parent
+        }
+        fun removed() = dismissRemovedWorkflow(detail, origin, current, ::back)
+
+        back()
+        removed()
+        assertEquals(1, pops)
+        current = origin.copy(epoch = 5L)
+        removed()
+        assertEquals(1, pops)
+        dismissRemovedWorkflow(detail, current, current, ::back)
+        assertEquals(2, pops)
+        dismissRemovedWorkflow(detail, parent, parent, ::back)
+        assertEquals(2, pops)
+    }
 
     @AfterEach
     fun tearDown() {

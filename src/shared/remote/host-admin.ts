@@ -2,6 +2,7 @@
 // host-level actions of the Settings page. The remote host hands each call to its parent, the
 // desktop app's main process or the daemon, which runs it with the checks of the local page.
 
+import { readRemoteDesktopShortcuts } from '../remote-desktop-shortcuts'
 import type { Platform } from '../platform'
 import { offersPrivacyScreen } from '../remote-desktop-privacy'
 import type { ThemeComponentSource } from '../theme-components/files'
@@ -140,6 +141,7 @@ export const HOST_SETTING_KEYS = {
     'agentPasswords',
     'strictPermissions',
     'toolLoopAbortCap',
+    'codexMcpOnDemand',
     'documentProjectFiles',
     'replyCards',
     'lightModel',
@@ -241,6 +243,7 @@ export interface HostSettingsPart {
     strictPermissions?: SettingsFile['general']['strictPermissions']
     /** Opt-in hard abort cap for consecutive identical tool-call loops; absent from older hosts (defaults to null). */
     toolLoopAbortCap?: SettingsFile['general']['toolLoopAbortCap']
+    codexMcpOnDemand?: boolean
     /** Absent from older hosts, which save no document into its project by themselves. */
     documentProjectFiles?: SettingsFile['general']['documentProjectFiles']
     /** Default agent for new sessions on this host; absent from older hosts, which ask each time. */
@@ -411,7 +414,9 @@ export function hostSettingsPart(file: SettingsFile, platform?: Platform): HostS
     const value = rawValue === undefined && section === 'cli' ? DEFAULT_CLI_SETTINGS : rawValue
     if (value === undefined) continue
     if (section === 'remoteDesktop' && !offersPrivacyScreen(platform)) {
-      part[section] = pick(value as object, ['privacyScreen', 'privacyLook'], false)
+      part[section] = structuredClone(
+        pick(value as object, ['privacyScreen', 'privacyLook'], false),
+      )
     } else if (keys === 'all') {
       part[section] = structuredClone(value)
     } else {
@@ -633,11 +638,16 @@ function remoteDesktopOf(
   part: HostSettingsPart['remoteDesktop'] | undefined,
 ): SettingsFile['remoteDesktop'] {
   if (!part || typeof part !== 'object') {
-    return structuredClone(DEFAULT_REMOTE_DESKTOP_SETTINGS)
+    const defaults = structuredClone(DEFAULT_REMOTE_DESKTOP_SETTINGS)
+    delete defaults.shortcuts
+    return defaults
   }
   return {
     enabled:
       typeof part.enabled === 'boolean' ? part.enabled : DEFAULT_REMOTE_DESKTOP_SETTINGS.enabled,
+    ...(part.shortcuts === undefined
+      ? {}
+      : { shortcuts: readRemoteDesktopShortcuts(part.shortcuts) }),
     defaultQuality: isRemoteDesktopQuality(part.defaultQuality)
       ? part.defaultQuality
       : DEFAULT_REMOTE_DESKTOP_SETTINGS.defaultQuality,
@@ -684,6 +694,12 @@ export function assertRemoteSettingsPatchAllowed(
   const rd = patch.remoteDesktop
   if (typeof rd === 'object' && rd !== null && !Array.isArray(rd)) {
     const rdPatch = rd as Record<string, unknown>
+    if (
+      'shortcuts' in rdPatch &&
+      (Object.keys(rdPatch).length !== 1 || Object.keys(patch).length !== 1)
+    ) {
+      deny('Remote desktop shortcuts must be changed separately')
+    }
     if (rdPatch.enabled === true && !current.remoteDesktop.enabled) {
       deny('Remote desktop can only be enabled locally on the host computer')
     }
@@ -740,6 +756,7 @@ function diagnosticsOf(
 export function withHostSettings(file: SettingsFile, part: HostSettingsPart): SettingsFile {
   const settings = withReportedHostSettings(file, part)
   settings.general.toolLoopAbortCap ??= null
+  settings.general.codexMcpOnDemand ??= true
   return settings
 }
 
@@ -934,7 +951,7 @@ export function splitSettingsPatch(
     } else {
       const kept = pick(value as object, keys, true)
       if (section === 'general' && options?.remoteGeneral !== undefined) {
-        for (const key of ['toolLoopAbortCap', 'replyCards'] as const) {
+        for (const key of ['toolLoopAbortCap', 'replyCards', 'codexMcpOnDemand'] as const) {
           if (options.remoteGeneral?.[key] === undefined) delete kept[key]
         }
       }
@@ -962,10 +979,14 @@ export interface RecordedSpan {
 export interface DiagnosticsStatus {
   /** Active reproduction recording, or null when idle. */
   recording: ReportRecording | null
+  /** Active independent performance recording (no verbose/debug ports), or null when idle. */
+  perfRecording?: ReportRecording | null
   /** Current debug mode status and open local debugging ports of this host. */
   debug: DebugStatus
   /** Whether this host supports starting and stopping a reproduction recording remotely. */
   canRecord: boolean
+  /** Whether this host supports independent performance recording without verbose/debug ports. */
+  canPerfRecord?: boolean
   /** Whether this host can delete detailed records while verbose logging is off. */
   canClearVerbose: boolean
   /** Whether this host can restart normally (exiting debug mode; never enabling it). */
@@ -1388,6 +1409,10 @@ export interface HostAdminContract {
   'diagnostics.startRecording': { params: undefined; result: DiagnosticsStatus }
   /** Stops recording steps to reproduce and returns the recorded span; desktop hosts only. */
   'diagnostics.stopRecording': { params: undefined; result: DiagnosticsStopRecordingResult }
+  /** Starts independent local performance recording (no verbose/debug ports) on desktop or daemon. */
+  'diagnostics.startPerfRecording': { params: undefined; result: DiagnosticsStatus }
+  /** Stops independent local performance recording and returns the recorded span. */
+  'diagnostics.stopPerfRecording': { params: undefined; result: DiagnosticsStopRecordingResult }
   /** Deletes detailed record log files on the host; refused while detailed records are on. */
   'diagnostics.clearVerbose': { params: undefined; result: null }
   /**
@@ -1611,6 +1636,8 @@ const METHODS: Record<HostAdminMethod, true> = {
   'diagnostics.status': true,
   'diagnostics.startRecording': true,
   'diagnostics.stopRecording': true,
+  'diagnostics.startPerfRecording': true,
+  'diagnostics.stopPerfRecording': true,
   'diagnostics.clearVerbose': true,
   'diagnostics.restartNormally': true,
   'themes.get': true,

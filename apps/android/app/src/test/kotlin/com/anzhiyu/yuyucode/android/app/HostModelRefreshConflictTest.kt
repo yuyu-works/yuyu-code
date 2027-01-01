@@ -1118,6 +1118,81 @@ class HostModelRefreshConflictTest {
     }
 
     @Test
+    fun `one unreadable delta row requires a full list across resume and retry`() = runTest {
+        val since = CopyOnWriteArrayList<Long?>()
+        val channel = ControlledHostChannel(features = setOf(SESSION_LIST_DELTA_FEATURE))
+            .handle("sessions.list") { call, params ->
+                since.add(params["since"]?.jsonPrimitive?.longOrNull)
+                when (call) {
+                    1 -> deltaPayload(7L, true, listOf(sampleSession("a")))
+                    2, 3 -> buildJsonObject {
+                        put("revision", 8L)
+                        put("full", call == 3)
+                        put("changed", buildJsonArray { add(buildJsonObject { put("id", "a") }) })
+                        put("removed", buildJsonArray {})
+                    }
+                    else -> deltaPayload(9L, true, listOf(sampleSession("b")))
+                }
+            }
+        val host = HostModel(
+            knownHost = testKnownHost(), channel = channel, deviceCache = null,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            runCurrent()
+            assertFalse(host.sessionsPending)
+            host.refreshAll()
+            assertEquals(listOf<Long?>(0L, 7L), since)
+            assertTrue(host.state.value.sessionListPending)
+            assertNull(host.sessionsRevision)
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
+            host.handleChannelMessage(ChannelMessage.Resumed)
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            runCurrent()
+            assertEquals(listOf<Long?>(0L, 7L, 0L), since)
+            assertTrue(host.sessionsPending)
+            assertEquals("a", host.state.value.sessions.single().id)
+            advanceTimeBy(500L)
+            runCurrent()
+            assertEquals(listOf<Long?>(0L, 7L, 0L, 0L), since)
+            assertFalse(host.sessionsPending)
+            assertEquals("b", host.state.value.sessions.single().id)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `the board offers a manual refresh only after the last session list retry`() = runTest {
+        val channel = ControlledHostChannel().handle("sessions.list") { call, _ ->
+            check(call > 4) { "Session list unavailable" }
+            YuyuJson.encodeToJsonElement(listOf(sampleSession("s-new")))
+        }
+        val host = HostModel(
+            knownHost = testKnownHost(), channel = channel, deviceCache = null,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            runCurrent()
+            for (wait in HostModel.CONFLICT_RETRY_BACKOFF_MS) {
+                assertFalse(host.state.value.sessionListReadFailed)
+                advanceTimeBy(wait)
+                runCurrent()
+            }
+            assertEquals(4, channel.count("sessions.list"))
+            assertTrue(host.state.value.sessionListReadFailed)
+            assertTrue(host.sessionsPending)
+            host.refreshAll()
+            runCurrent()
+            assertFalse(host.state.value.sessionListReadFailed)
+            assertFalse(host.sessionsPending)
+            assertEquals("s-new", host.state.value.sessions.single().id)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
     fun `sessions stay pending until their own list is read since the computer connected`() = runTest {
         val channel = ControlledHostChannel()
             .handle("sessions.list") { call, _ ->

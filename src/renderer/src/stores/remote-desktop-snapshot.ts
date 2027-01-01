@@ -33,13 +33,15 @@ export interface RemoteDesktopSessionSnapshot {
   ownLane: boolean
   viewerId: string | null
   mode: RemoteDesktopMode
-  quality: RemoteDesktopQuality
+  quality?: RemoteDesktopQuality
   codec: RemoteDesktopCodec
   displays: RemoteDesktopDisplay[]
   activeDisplayIndex: number
   activeController: RemoteDesktopControllerInfo | null
   agentOperator: RemoteDesktopAgentOperator | null
   hasFirstFrame: boolean
+  /** A live draw on this attachment, independent of the session's cached picture. */
+  shortcutFrame?: boolean
   /** The canvas still shows the last picture of a connection that broke. */
   heldFrame: boolean
   cursorIncluded: boolean
@@ -51,6 +53,10 @@ export interface RemoteDesktopSessionSnapshot {
   clipboardNotice: ClipboardNotice | null
   /** The computer is locked: with pictures of it still coming, or with none since. */
   locked: 'pictured' | 'dark' | null
+  /** The host unlocked, but its next picture has not reached the canvas. */
+  unlocking?: boolean
+  /** Absent for older computers that cannot identify a fresh lock screen. */
+  lockAfterSeq?: number
   closedReason: ViewerCloseReason | null
   viewerError: RemoteDesktopViewerError | null
   fps: number
@@ -97,13 +103,13 @@ export function createEmptySnapshot(
     ownLane: false,
     viewerId: null,
     mode: 'control',
-    quality: 'auto',
     codec,
     displays: [],
     activeDisplayIndex: 0,
     activeController: null,
     agentOperator: null,
     hasFirstFrame: false,
+    shortcutFrame: false,
     heldFrame: false,
     cursorIncluded: true,
     cursor: { x: 0.5, y: 0.5, visible: false, shape: 'arrow' },

@@ -5822,6 +5822,24 @@
     },
     "%lld failures in a row": {
       "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld failure in a row"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld failures in a row"
+                }
+              }
+            }
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -10630,6 +10648,16 @@
         }
       }
     },
+    "Back to the conversation": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回到原来的对话"
+          }
+        }
+      }
+    },
     "Checking whether it arrived": {
       "localizations": {
         "zh-Hans": {
@@ -11184,6 +11212,16 @@
         }
       }
     },
+    "On step %lld of %lld: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在做第 %1$lld 步，共 %2$lld 步：%3$@"
+          }
+        }
+      }
+    },
     "Prompts sent to an agent on a schedule.": {
       "localizations": {
         "zh-Hans": {
@@ -11290,6 +11328,66 @@
           "stringUnit": {
             "state": "translated",
             "value": "鱼鱼 Code 不再收发消息，%@ 那边照常"
+          }
+        }
+      }
+    },
+    "Step %lld, “%@”, has stopped": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %1$lld 步「%2$@」已停下"
+          }
+        }
+      }
+    },
+    "Stop the whole workflow too?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整个工作流也停吗？"
+          }
+        }
+      }
+    },
+    "Stop workflow": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止工作流"
+          }
+        }
+      }
+    },
+    "Stop workflow “%@”?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止工作流「%@」？"
+          }
+        }
+      }
+    },
+    "The running step stops, and the steps after it are not done. The changed files and every step's session stay.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在做的步骤会停下，后面的步骤不再做。改好的文件和每一步的会话都留着。"
+          }
+        }
+      }
+    },
+    "Workflow stopped": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作流已停止"
           }
         }
       }
@@ -89882,6 +89980,70 @@
         }
       }
     },
+    "workflow.hold.keepGoing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep going"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接着做"
+          }
+        }
+      }
+    },
+    "workflow.origin.finished": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finished %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做完了%@"
+          }
+        }
+      }
+    },
+    "workflow.origin.noStepsFinished": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No steps finished"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有完成步骤"
+          }
+        }
+      }
+    },
+    "workflow.origin.viewChanges": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View changes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "看改动"
+          }
+        }
+      }
+    },
     "working": {
       "localizations": {
         "zh-Hans": {
@@ -90198,6 +90360,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "“%@”是这一步的结果之一"
+          }
+        }
+      }
+    },
+    "“%@” is waiting for you": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」在等你"
+          }
+        }
+      }
+    },
+    "“%@” stops, and the steps after it are not done. The changed files and every step's session stay.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在做的「%@」会停下，后面的步骤不再做。改好的文件和每一步的会话都留着。"
           }
         }
       }
@@ -120536,6 +120718,94 @@
           "stringUnit": {
             "state": "translated",
             "value": "启用或添加一个智能体，自动才会选到它。"
+          }
+        }
+      }
+    },
+    "%@ is locked": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已锁屏"
+          }
+        }
+      }
+    },
+    "Only the first %lld of %lld items are shown.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only the first %1$lld of %#@n@ shown."
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg item is"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg items are"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只显示前 %lld 项，共 %lld 项。"
+          }
+        }
+      }
+    },
+    "This step has changed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这一步已经变了"
+          }
+        }
+      }
+    },
+    "Folder name cannot contain < > : \" / \\ | ? * on Windows.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Windows 下文件夹名称不能包含 < > : \" / \\ | ? *。"
+          }
+        }
+      }
+    },
+    "Folder name cannot end with a period or space on Windows.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Windows 下文件夹名称不能以句点或空格结尾。"
+          }
+        }
+      }
+    },
+    "That folder name is reserved on Windows.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该名称为 Windows 保留名称。"
           }
         }
       }

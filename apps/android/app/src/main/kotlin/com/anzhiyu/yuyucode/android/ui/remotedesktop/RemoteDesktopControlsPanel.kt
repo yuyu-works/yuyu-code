@@ -115,6 +115,8 @@ internal data class RemoteDesktopPanelState(
     val pointerSpeed: Float,
     val mouseKeysShown: Boolean,
     val showsLatency: Boolean,
+    val sound: Boolean?,
+    val muteRemote: Boolean? = null,
     val zoomed: Boolean,
 )
 
@@ -126,6 +128,8 @@ internal class RemoteDesktopPanelActions(
     val onTogglePrivacy: () -> Unit,
     val onTakeOver: () -> Unit,
     val onVoice: () -> Unit,
+    val onSound: () -> Unit,
+    val onMuteRemote: () -> Unit = {},
     val onFitScreen: () -> Unit,
     val onSelectDisplay: (Int) -> Unit,
     val onSelectNode: (String?) -> Unit,
@@ -348,15 +352,22 @@ private fun PanelContent(
                 onClick = actions.onVoice,
             ),
         )
-        if (session.displays.size > 1) {
+        state.sound?.let { selected ->
+            add(PanelTile(YuyuIcon.Volume, YuyuStrings.t("Sound"), on = selected, onClick = actions.onSound))
+        }
+        state.muteRemote?.let { selected ->
+            add(PanelTile(YuyuIcon.VolumeOff, YuyuStrings.t("Mute remote"), on = selected, onClick = actions.onMuteRemote))
+        }
+        if (session.hasOtherDisplay) {
             add(
                 PanelTile(
                     icon = YuyuIcon.Computer,
                     label = YuyuStrings.t("Switch display"),
-                    // Two displays need no list to choose from.
+                    enabled = session.canSelectDisplay,
+                    // A single alternative needs no picker.
                     onClick = {
                         showNodes = false
-                        val other = session.displays.singleOrNull { it.index != session.activeDisplayIndex }
+                        val other = session.singleOtherDisplay
                         if (other != null) actions.onSelectDisplay(other.index) else showDisplays = !showDisplays
                     },
                 ),
@@ -395,7 +406,7 @@ private fun PanelContent(
         }
     }
     AnimatedVisibility(
-        visible = showDisplays && session.displays.size > 2,
+        visible = showDisplays && session.canSelectDisplay && session.singleOtherDisplay == null,
         modifier = inset,
         enter = expandVertically(tween(200)) + fadeIn(tween(200)),
         exit = shrinkVertically(tween(200)) + fadeOut(tween(200)),
@@ -483,9 +494,20 @@ private fun PanelContent(
         }
     }
 
-    Column(inset.fillMaxWidth().clip(PanelShape).background(PanelFill)) {
+    DesktopQualityRow(inner, session, actions.onQuality, inset)
+}
+
+@Composable
+internal fun DesktopQualityRow(
+    width: Float,
+    session: RemoteDesktopSessionUiState,
+    onSelect: (RemoteDesktopQuality) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val qualityLabel = YuyuStrings.t("Quality (remote desktop)")
+    Column(modifier.fillMaxWidth().clip(PanelShape).background(PanelFill).semantics { contentDescription = qualityLabel }) {
         Segments(
-            width = inner,
+            width = width,
             options = listOf(
                 RemoteDesktopQuality.SMOOTH to YuyuStrings.t("Smooth"),
                 RemoteDesktopQuality.AUTO to YuyuStrings.t("Auto"),
@@ -493,7 +515,8 @@ private fun PanelContent(
                 RemoteDesktopQuality.NATIVE to YuyuStrings.t("Native"),
             ),
             selected = session.quality,
-            onSelect = actions.onQuality,
+            enabled = session.canSelectQuality,
+            onSelect = onSelect,
         )
     }
 }
@@ -508,10 +531,11 @@ private fun CellLabel(label: String, width: Float, color: Color) {
 private fun <T> Segments(
     width: Float,
     options: List<Pair<T, String>>,
-    selected: T,
+    selected: T?,
+    enabled: Boolean = true,
     onSelect: (T) -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup().alpha(if (enabled) 1f else 0.4f)) {
         for ((value, label) in options) {
             val on = value == selected
             Box(
@@ -519,7 +543,7 @@ private fun <T> Segments(
                     .weight(1f)
                     .fillMaxHeight()
                     .heightIn(min = RemoteDesktopMetrics.PANEL_BUTTON.dp)
-                    .selectable(selected = on, role = Role.RadioButton) { onSelect(value) }
+                    .selectable(selected = on, enabled = enabled, role = Role.RadioButton) { onSelect(value) }
                     // The whole half reacts; the highlight leaves a margin around itself.
                     .padding(4.dp)
                     .clip(RoundedCornerShape(10.dp))
@@ -778,15 +802,17 @@ internal fun connectionSummary(session: RemoteDesktopSessionUiState): String {
         when (session.routeKind) {
             null -> null
             RemoteDesktopRouteKind.RD_RELAY -> videoRouteLabel(session.rdNodeName)
-            else -> routeDisplayName(session.routeKind)
+            else -> session.videoTransport()
         },
-        (session.displayRttMs ?: session.displayDecodeMs)?.let { "${max(1, it.roundToInt())} ms" },
+        session.displayRttMs?.let { "${max(1, it.roundToInt())} ms" },
         session.displayFps?.takeIf { it > 0.0 }?.let { "${it.roundToInt()} fps" },
         "JPEG".takeIf { session.usingJpegFallback },
     ).joinToString(" · ").ifEmpty { YuyuStrings.t("Active") }
 }
 
-/** Names the sponsored node that relays the picture, which may see traffic but no content. */
+internal fun RemoteDesktopSessionUiState.videoTransport(): String =
+    if (mediaActive) videoRouteLabel(routeDisplayName(RemoteDesktopRouteKind.P2P)) else routeDisplayName(routeKind)
+
 internal fun videoRouteLabel(node: String?): String =
     YuyuStrings.tf("Video via %@", node ?: YuyuNodes.sponsoredNode())
 
@@ -800,7 +826,7 @@ private fun Diagnostics(
         modifier = Modifier.fillMaxWidth().clip(PanelShape).background(PanelFill).padding(top = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (session.routeKind == RemoteDesktopRouteKind.RD_RELAY) {
+        if (session.mediaActive || session.routeKind == RemoteDesktopRouteKind.RD_RELAY) {
             Text(
                 text = YuyuStrings.tf("Session connection · %@", controlRoute),
                 style = YuyuType.facts,
@@ -809,7 +835,7 @@ private fun Diagnostics(
             )
         }
         for ((left, right) in listOf(
-            (YuyuStrings.t("Transport") to routeDisplayName(session.routeKind)) to
+            (YuyuStrings.t("Transport") to session.videoTransport()) to
                 (YuyuStrings.t("E2E RTT") to formatMs(session.displayRttMs)),
             (YuyuStrings.t("Encode") to formatEncode(session)) to
                 (YuyuStrings.t("Decode") to formatMs(session.displayDecodeMs)),

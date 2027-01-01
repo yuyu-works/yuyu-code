@@ -7,16 +7,20 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A00000000000000000000001 /* YuyuKit in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000020 /* YuyuKit */; };
+		A00000000000000000000001 /* YuyuKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E00000000000000000000001 /* YuyuKit.framework */; };
 		A00000000000000000000022 /* YuyuHighlight in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000024 /* YuyuHighlight */; };
 		A00000000000000000000023 /* YuyuTerminal in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000025 /* YuyuTerminal */; };
-		A00000000000000000000026 /* YuyuP2P in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000027 /* YuyuP2P */; };
-		B00000000000000000000001 /* YuyuKit in Frameworks */ = {isa = PBXBuildFile; productRef = B00000000000000000000021 /* YuyuKit */; };
-		B00000000000000000000002 /* YuyuKit in Frameworks */ = {isa = PBXBuildFile; productRef = B00000000000000000000022 /* YuyuKit */; };
+		A00000000000000000000026 /* libYuyuP2P.a in Frameworks */ = {isa = PBXBuildFile; fileRef = E00000000000000000000002 /* libYuyuP2P.a */; };
+		B00000000000000000000001 /* YuyuKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E00000000000000000000001 /* YuyuKit.framework */; };
+		B00000000000000000000002 /* YuyuKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E00000000000000000000001 /* YuyuKit.framework */; };
 		B00000000000000000000003 /* YuyuWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B00000000000000000000011 /* YuyuWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		B00000000000000000000004 /* YuyuShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B00000000000000000000012 /* YuyuShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		C00000000000000000000001 /* YuyuKit in Frameworks */ = {isa = PBXBuildFile; productRef = C00000000000000000000021 /* YuyuKit */; };
+		C00000000000000000000001 /* YuyuKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E00000000000000000000001 /* YuyuKit.framework */; };
 		C00000000000000000000003 /* YuyuNotifications.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C00000000000000000000011 /* YuyuNotifications.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		E00000000000000000000007 /* YuyuKit.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = E00000000000000000000001 /* YuyuKit.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		E00000000000000000000008 /* YuyuKit_YuyuKit.bundle in Resources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000003 /* YuyuKit_YuyuKit.bundle */; };
+		E0000000000000000000003F /* libdatachannel in Frameworks */ = {isa = PBXBuildFile; productRef = E0000000000000000000003D /* libdatachannel */; };
+		E00000000000000000000040 /* libdatachannel in Frameworks */ = {isa = PBXBuildFile; productRef = E0000000000000000000003E /* libdatachannel */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -41,6 +45,55 @@
 			remoteGlobalIDString = C00000000000000000000031;
 			remoteInfo = YuyuNotifications;
 		};
+		E00000000000000000000096 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A00000000000000000000011 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E0000000000000000000000A;
+			remoteInfo = YuyuKit;
+		};
+		E0000000000000000000009A /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A00000000000000000000011 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E00000000000000000000014;
+			remoteInfo = YuyuP2P;
+		};
+		E00000000000000000000097 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A00000000000000000000011 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E0000000000000000000000A;
+			remoteInfo = YuyuKit;
+		};
+		E00000000000000000000098 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A00000000000000000000011 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E0000000000000000000000A;
+			remoteInfo = YuyuKit;
+		};
+		E00000000000000000000099 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A00000000000000000000011 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E0000000000000000000000A;
+			remoteInfo = YuyuKit;
+		};
+		E0000000000000000000009B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A00000000000000000000011 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E0000000000000000000001E;
+			remoteInfo = YuyuKitResources;
+		};
+		E0000000000000000000009C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A00000000000000000000011 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E0000000000000000000000A;
+			remoteInfo = YuyuKit;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -57,6 +110,17 @@
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E00000000000000000000009 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			name = "Embed Frameworks";
+			files = (
+				E00000000000000000000007 /* YuyuKit.framework in Embed Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -64,6 +128,9 @@
 		B00000000000000000000011 /* YuyuWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = YuyuWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B00000000000000000000012 /* YuyuShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = YuyuShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C00000000000000000000011 /* YuyuNotifications.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = YuyuNotifications.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		E00000000000000000000001 /* YuyuKit.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = YuyuKit.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		E00000000000000000000002 /* libYuyuP2P.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libYuyuP2P.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		E00000000000000000000003 /* YuyuKit_YuyuKit.bundle */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = YuyuKit_YuyuKit.bundle; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -111,8 +178,8 @@
 				Theme/FoxMark.swift,
 				Theme/HostIcon.swift,
 				Theme/IconImage.swift,
-				Theme/IconNames.swift,
-				Theme/Icons.xcassets,
+				Theme/SharedIcons.xcassets,
+				Theme/WidgetIcons.xcassets,
 				Theme/Palette.swift,
 				Theme/ProjectIconMark.swift,
 				Theme/Shadows.swift,
@@ -132,8 +199,8 @@
 				Theme/AgentMarkArt.swift,
 				Theme/HostIcon.swift,
 				Theme/IconImage.swift,
-				Theme/IconNames.swift,
-				Theme/Icons.xcassets,
+				Theme/ShareIcons.xcassets,
+				Theme/SharedIcons.xcassets,
 				Theme/Palette.swift,
 				Theme/ProjectIconMark.swift,
 				Theme/Shadows.swift,
@@ -185,6 +252,21 @@
 			path = YuyuNotifications;
 			sourceTree = "<group>";
 		};
+		E00000000000000000000004 /* YuyuKit */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Packages/YuyuKit/Sources/YuyuKit;
+			sourceTree = "<group>";
+		};
+		E00000000000000000000005 /* YuyuP2P */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Packages/YuyuKit/Sources/YuyuP2P;
+			sourceTree = "<group>";
+		};
+		E00000000000000000000006 /* Framework */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Framework;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -192,10 +274,11 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A00000000000000000000001 /* YuyuKit in Frameworks */,
+				A00000000000000000000001 /* YuyuKit.framework in Frameworks */,
 				A00000000000000000000022 /* YuyuHighlight in Frameworks */,
 				A00000000000000000000023 /* YuyuTerminal in Frameworks */,
-				A00000000000000000000026 /* YuyuP2P in Frameworks */,
+				A00000000000000000000026 /* libYuyuP2P.a in Frameworks */,
+				E0000000000000000000003F /* libdatachannel in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -203,7 +286,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B00000000000000000000001 /* YuyuKit in Frameworks */,
+				B00000000000000000000001 /* YuyuKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -211,7 +294,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B00000000000000000000002 /* YuyuKit in Frameworks */,
+				B00000000000000000000002 /* YuyuKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -219,7 +302,22 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				C00000000000000000000001 /* YuyuKit in Frameworks */,
+				C00000000000000000000001 /* YuyuKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E0000000000000000000000C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E00000000000000000000016 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E00000000000000000000040 /* libdatachannel in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -233,6 +331,9 @@
 				B00000000000000000000013 /* YuyuWidgets */,
 				B00000000000000000000014 /* YuyuShare */,
 				C00000000000000000000013 /* YuyuNotifications */,
+				E00000000000000000000004 /* YuyuKit */,
+				E00000000000000000000005 /* YuyuP2P */,
+				E00000000000000000000006 /* Framework */,
 				A00000000000000000000006 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -241,6 +342,9 @@
 			isa = PBXGroup;
 			children = (
 				A00000000000000000000002 /* YuyuCode.app */,
+				E00000000000000000000001 /* YuyuKit.framework */,
+				E00000000000000000000002 /* libYuyuP2P.a */,
+				E00000000000000000000003 /* YuyuKit_YuyuKit.bundle */,
 				B00000000000000000000011 /* YuyuWidgets.appex */,
 				B00000000000000000000012 /* YuyuShare.appex */,
 				C00000000000000000000011 /* YuyuNotifications.appex */,
@@ -259,11 +363,14 @@
 				A00000000000000000000004 /* Frameworks */,
 				A00000000000000000000009 /* Resources */,
 				D00000000000000000000001 /* Third-party notices */,
+				E00000000000000000000009 /* Embed Frameworks */,
 				B00000000000000000000005 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				E00000000000000000000032 /* PBXTargetDependency */,
+				E00000000000000000000036 /* PBXTargetDependency */,
 				B00000000000000000000061 /* PBXTargetDependency */,
 				B00000000000000000000062 /* PBXTargetDependency */,
 				C00000000000000000000061 /* PBXTargetDependency */,
@@ -273,10 +380,9 @@
 			);
 			name = YuyuCode;
 			packageProductDependencies = (
-				A00000000000000000000020 /* YuyuKit */,
 				A00000000000000000000024 /* YuyuHighlight */,
 				A00000000000000000000025 /* YuyuTerminal */,
-				A00000000000000000000027 /* YuyuP2P */,
+				E0000000000000000000003D /* libdatachannel */,
 			);
 			productName = YuyuCode;
 			productReference = A00000000000000000000002 /* YuyuCode.app */;
@@ -293,13 +399,13 @@
 			buildRules = (
 			);
 			dependencies = (
+				E00000000000000000000033 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				B00000000000000000000013 /* YuyuWidgets */,
 			);
 			name = YuyuWidgets;
 			packageProductDependencies = (
-				B00000000000000000000021 /* YuyuKit */,
 			);
 			productName = YuyuWidgets;
 			productReference = B00000000000000000000011 /* YuyuWidgets.appex */;
@@ -316,13 +422,13 @@
 			buildRules = (
 			);
 			dependencies = (
+				E00000000000000000000034 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				B00000000000000000000014 /* YuyuShare */,
 			);
 			name = YuyuShare;
 			packageProductDependencies = (
-				B00000000000000000000022 /* YuyuKit */,
 			);
 			productName = YuyuShare;
 			productReference = B00000000000000000000012 /* YuyuShare.appex */;
@@ -339,17 +445,74 @@
 			buildRules = (
 			);
 			dependencies = (
+				E00000000000000000000035 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				C00000000000000000000013 /* YuyuNotifications */,
 			);
 			name = YuyuNotifications;
 			packageProductDependencies = (
-				C00000000000000000000021 /* YuyuKit */,
 			);
 			productName = YuyuNotifications;
 			productReference = C00000000000000000000011 /* YuyuNotifications.appex */;
 			productType = "com.apple.product-type.app-extension";
+		};
+		E0000000000000000000000A /* YuyuKit */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E0000000000000000000000E /* Build configuration list for PBXNativeTarget "YuyuKit" */;
+			buildPhases = (
+				E0000000000000000000000B /* Sources */,
+				E0000000000000000000000C /* Frameworks */,
+				E0000000000000000000000D /* Resources */,
+			);
+			dependencies = (
+				E00000000000000000000037 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				E00000000000000000000004 /* YuyuKit */,
+				E00000000000000000000006 /* Framework */,
+			);
+			name = YuyuKit;
+			productName = YuyuKit;
+			productReference = E00000000000000000000001 /* YuyuKit.framework */;
+			productType = "com.apple.product-type.framework";
+		};
+		E00000000000000000000014 /* YuyuP2P */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E00000000000000000000018 /* Build configuration list for PBXNativeTarget "YuyuP2P" */;
+			buildPhases = (
+				E00000000000000000000015 /* Sources */,
+				E00000000000000000000016 /* Frameworks */,
+			);
+			dependencies = (
+				E00000000000000000000038 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				E00000000000000000000005 /* YuyuP2P */,
+			);
+			name = YuyuP2P;
+			packageProductDependencies = (
+				E0000000000000000000003E /* libdatachannel */,
+			);
+			productName = YuyuP2P;
+			productReference = E00000000000000000000002 /* libYuyuP2P.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		E0000000000000000000001E /* YuyuKitResources */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E00000000000000000000022 /* Build configuration list for PBXNativeTarget "YuyuKitResources" */;
+			buildPhases = (
+				E00000000000000000000021 /* Resources */,
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				E00000000000000000000004 /* YuyuKit */,
+			);
+			name = YuyuKitResources;
+			productName = YuyuKitResources;
+			productReference = E00000000000000000000003 /* YuyuKit_YuyuKit.bundle */;
+			productType = "com.apple.product-type.bundle";
 		};
 /* End PBXNativeTarget section */
 
@@ -386,6 +549,7 @@
 			mainGroup = A00000000000000000000005;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				E0000000000000000000003C /* libdatachannel-xcframework */,
 				A00000000000000000000021 /* XCLocalSwiftPackageReference "Packages/YuyuKit" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -396,6 +560,9 @@
 				A00000000000000000000007 /* YuyuCode */,
 				B00000000000000000000031 /* YuyuWidgets */,
 				B00000000000000000000032 /* YuyuShare */,
+				E0000000000000000000000A /* YuyuKit */,
+				E00000000000000000000014 /* YuyuP2P */,
+				E0000000000000000000001E /* YuyuKitResources */,
 				C00000000000000000000031 /* YuyuNotifications */,
 			);
 		};
@@ -430,6 +597,21 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E0000000000000000000000D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E00000000000000000000008 /* YuyuKit_YuyuKit.bundle in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E00000000000000000000021 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
@@ -442,6 +624,7 @@
 				"$(SRCROOT)/../../LICENSE-EXCEPTION",
 				"$(SRCROOT)/YuyuCode/Theme/Hugeicons-LICENSE.txt",
 				"$(SRCROOT)/YuyuCode/Resources/Fonts/JetBrainsMono-OFL.txt",
+				"$(SRCROOT)/YuyuCode/Resources/Fonts/outfit-OFL.txt",
 				"$(SRCROOT)/../../src/renderer/src/components/agents/marks/LICENSES.txt",
 				"$(SRCROOT)/YuyuCode/Resources/Fonts/SourceSerif4-OFL.txt",
 				"$(SRCROOT)/YuyuCode/Resources/Fonts/SymbolsNerdFont-LICENSE.txt",
@@ -452,7 +635,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -eu\n{\n  echo 'Yuyu Code - Third-party notices'\n  for file in \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_INPUT_FILE_1\" \"$SCRIPT_INPUT_FILE_2\" \"$SCRIPT_INPUT_FILE_3\" \"$SCRIPT_INPUT_FILE_4\" \"$SCRIPT_INPUT_FILE_5\"; do\n	printf '\\n===== %s =====\\n\\n' \"${file##*/}\"\n	cat \"$file\"\n  done\n} > \"$SCRIPT_OUTPUT_FILE_0\"\n";
+			shellScript = "set -eu\n{\n  echo 'Yuyu Code - Third-party notices'\n  for file in \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_INPUT_FILE_1\" \"$SCRIPT_INPUT_FILE_2\" \"$SCRIPT_INPUT_FILE_3\" \"$SCRIPT_INPUT_FILE_4\" \"$SCRIPT_INPUT_FILE_5\" \"$SCRIPT_INPUT_FILE_6\"; do\n	printf '\\n===== %s =====\\n\\n' \"${file##*/}\"\n	cat \"$file\"\n  done\n} > \"$SCRIPT_OUTPUT_FILE_0\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -485,6 +668,20 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E0000000000000000000000B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E00000000000000000000015 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -503,6 +700,41 @@
 			target = C00000000000000000000031 /* YuyuNotifications */;
 			targetProxy = C00000000000000000000071 /* PBXContainerItemProxy */;
 		};
+		E00000000000000000000032 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E0000000000000000000000A /* YuyuKit */;
+			targetProxy = E00000000000000000000096 /* PBXContainerItemProxy */;
+		};
+		E00000000000000000000036 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E00000000000000000000014 /* YuyuP2P */;
+			targetProxy = E0000000000000000000009A /* PBXContainerItemProxy */;
+		};
+		E00000000000000000000033 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E0000000000000000000000A /* YuyuKit */;
+			targetProxy = E00000000000000000000097 /* PBXContainerItemProxy */;
+		};
+		E00000000000000000000034 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E0000000000000000000000A /* YuyuKit */;
+			targetProxy = E00000000000000000000098 /* PBXContainerItemProxy */;
+		};
+		E00000000000000000000035 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E0000000000000000000000A /* YuyuKit */;
+			targetProxy = E00000000000000000000099 /* PBXContainerItemProxy */;
+		};
+		E00000000000000000000037 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E0000000000000000000001E /* YuyuKitResources */;
+			targetProxy = E0000000000000000000009B /* PBXContainerItemProxy */;
+		};
+		E00000000000000000000038 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E0000000000000000000000A /* YuyuKit */;
+			targetProxy = E0000000000000000000009C /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -514,7 +746,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2554;
+				CURRENT_PROJECT_VERSION = 2555;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -544,7 +776,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2554;
+				CURRENT_PROJECT_VERSION = 2555;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -635,6 +867,7 @@
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Osize";
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -806,6 +1039,100 @@
 			};
 			name = Release;
 		};
+		E0000000000000000000000F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				DEFINES_MODULE = YES;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				EXCLUDED_SOURCE_FILE_NAMES = "*.json *.xcstrings";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.anzhiyu.yuyucode.ios.YuyuKit;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E00000000000000000000010 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				DEFINES_MODULE = YES;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				EXCLUDED_SOURCE_FILE_NAMES = "*.json *.xcstrings";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.anzhiyu.yuyucode.ios.YuyuKit;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		E00000000000000000000019 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E0000000000000000000001A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		E00000000000000000000023 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				EXCLUDED_SOURCE_FILE_NAMES = "*.swift";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.anzhiyu.yuyucode.ios.YuyuKitResources;
+				PRODUCT_NAME = YuyuKit_YuyuKit;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E00000000000000000000024 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				EXCLUDED_SOURCE_FILE_NAMES = "*.swift";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.anzhiyu.yuyucode.ios.YuyuKitResources;
+				PRODUCT_NAME = YuyuKit_YuyuKit;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -854,6 +1181,33 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		E0000000000000000000000E /* Build configuration list for PBXNativeTarget "YuyuKit" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E0000000000000000000000F /* Debug */,
+				E00000000000000000000010 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E00000000000000000000018 /* Build configuration list for PBXNativeTarget "YuyuP2P" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E00000000000000000000019 /* Debug */,
+				E0000000000000000000001A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E00000000000000000000022 /* Build configuration list for PBXNativeTarget "YuyuKitResources" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E00000000000000000000023 /* Debug */,
+				E00000000000000000000024 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -863,11 +1217,18 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
-/* Begin XCSwiftPackageProductDependency section */
-		A00000000000000000000020 /* YuyuKit */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = YuyuKit;
+/* Begin XCRemoteSwiftPackageReference section */
+		E0000000000000000000003C /* libdatachannel-xcframework */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/HaishinKit/libdatachannel-xcframework";
+			requirement = {
+				kind = exactVersion;
+				version = 0.25.0;
+			};
 		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
 		A00000000000000000000024 /* YuyuHighlight */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = YuyuHighlight;
@@ -876,21 +1237,15 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = YuyuTerminal;
 		};
-		A00000000000000000000027 /* YuyuP2P */ = {
+		E0000000000000000000003D /* libdatachannel */ = {
 			isa = XCSwiftPackageProductDependency;
-			productName = YuyuP2P;
+			package = E0000000000000000000003C /* libdatachannel-xcframework */;
+			productName = libdatachannel;
 		};
-		B00000000000000000000021 /* YuyuKit */ = {
+		E0000000000000000000003E /* libdatachannel */ = {
 			isa = XCSwiftPackageProductDependency;
-			productName = YuyuKit;
-		};
-		B00000000000000000000022 /* YuyuKit */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = YuyuKit;
-		};
-		C00000000000000000000021 /* YuyuKit */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = YuyuKit;
+			package = E0000000000000000000003C /* libdatachannel-xcframework */;
+			productName = libdatachannel;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

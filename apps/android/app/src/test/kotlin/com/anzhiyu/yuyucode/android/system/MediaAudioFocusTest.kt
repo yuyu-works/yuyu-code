@@ -7,6 +7,21 @@ import org.junit.jupiter.api.Test
 import java.io.File
 
 class MediaAudioFocusTest {
+    @Test
+    fun desktopWaitsForAnOngoingCallThenResumesAfterExclusivePlayback() {
+        val sm = AudioFocusStateMachine(supportsDucking = true, acceptDelayed = true)
+        assertTrue(sm.onStartRequested { AudioFocusRequestResult.DELAYED }.isEmpty())
+        assertTrue(sm.hasFocusRequest)
+        assertFalse(sm.isPlaying)
+        assertTrue(AudioFocusAction.RESUME_PLAYBACK in sm.onFocusChange(AudioFocusChange.GAIN))
+        assertTrue(AudioFocusAction.PAUSE_PLAYBACK in sm.onFocusChange(AudioFocusChange.LOSS_TRANSIENT))
+        assertTrue(AudioFocusAction.RESUME_PLAYBACK in sm.onFocusChange(AudioFocusChange.GAIN))
+        assertTrue(sm.isPlaying)
+        sm.onDisplacedOrReleased()
+        assertTrue(sm.onFocusChange(AudioFocusChange.GAIN).isEmpty())
+        assertFalse(sm.isPlaying)
+    }
+
 
     @Test
     fun `start request denied or delayed never starts playback, registers noisy receiver, or reports playing`() {

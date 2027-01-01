@@ -146,7 +146,7 @@ private struct SubagentTrayRow: View {
           ModelName(model: name, effort: ran.effort, ink: Palette.ink).truncationMode(.tail)
         }
         if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-        if let usage = session.usage, usage.size > 0, usage.used > 0 { context(usage).layoutPriority(1) }
+        if let usage = session.usage, usage.effectiveSize > 0, usage.used > 0 { context(usage).layoutPriority(1) }
       }
       .font(Typography.scaled(12.5, relativeTo: .footnote))
       .padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0)
@@ -165,7 +165,7 @@ private struct SubagentTrayRow: View {
   private var host: HostModel { model.host }
 
   private func context(_ usage: SessionUsage) -> some View {
-    let share = Double(usage.used) / Double(usage.size)
+    let share = min(1, Double(usage.used) / Double(usage.effectiveSize))
     let percent = Int((share * 100).rounded())
     return HStack(spacing: 5) {
       ContextPie(share: share, size: 15)
@@ -204,7 +204,7 @@ struct SubagentInfoSheet: View {
       .padding(.bottom, 4)
       SessionPlace(session: session, paths: false, fallbackBranch: aboveBranch)
       if let view = session.session {
-        if let usage = view.usage, usage.size > 0, usage.used > 0 { context(usage) }
+        if let usage = view.usage, usage.effectiveSize > 0, usage.used > 0 { context(usage) }
         if view.status.isRunning {
           let snapshot = PromptCacheSnapshot.resolve(
             session: view, summary: session.summary, account: host.agents.first { $0.id == view.agentId }?.account)
@@ -241,16 +241,17 @@ struct SubagentInfoSheet: View {
   }
 
   private func context(_ usage: SessionUsage) -> some View {
-    let share = Double(usage.used) / Double(usage.size)
+    let cap = usage.effectiveSize
+    let share = min(1, Double(usage.used) / Double(cap))
     return ContextSection(
       title: Text("Context"),
-      detail: Text(verbatim: "\(UsageFormat.tokens(usage.used)) / \(UsageFormat.tokens(usage.size))")
+      detail: Text(verbatim: "\(UsageFormat.tokens(usage.used)) / \(UsageFormat.tokens(cap))")
     ) {
       VStack(alignment: .leading, spacing: 9) {
-        ContextBar(rows: nil, buffer: 0, used: usage.used, size: usage.size).padding(.bottom, 2)
+        ContextBar(rows: nil, buffer: 0, used: usage.used, size: cap).padding(.bottom, 2)
         line(Text("Used"), tokens: usage.used, share: share, color: ContextPie.color(share))
         line(
-          Text("Remaining"), tokens: max(0, usage.size - usage.used), share: 1 - min(1, share),
+          Text("Remaining"), tokens: max(0, cap - usage.used), share: 1 - min(1, share),
           color: Palette.selected)
       }
     }

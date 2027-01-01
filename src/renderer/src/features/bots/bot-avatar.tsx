@@ -14,6 +14,8 @@ import {
   type BotStatus,
 } from '@shared/bots'
 import { showsExternalMark, type ExternalBotAccount } from '@shared/external-bots'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { ThemedAvatar } from '@renderer/components/ui/avatar'
 import { useUiPart } from '@renderer/components/ui/ui-part'
 import { useDrawnAvatar, useDrawnAvatars } from '@renderer/lib/use-drawn-avatar'
@@ -23,12 +25,13 @@ import { useFigureCues, type Scene } from './yuyu/cues'
 import { BotFigure, type FigureState } from './yuyu/monster'
 import { useFigureMotion } from './yuyu/motion'
 import { figureColors } from './yuyu/palette'
-import { BotRig } from './bot-rig'
 import { watchOnScreen } from './yuyu/seen'
 import { useStage, type Stage } from './yuyu/stage'
 import { useFigureTouch } from './yuyu/touch'
 import { ExternalFace } from './external/mark'
 import { replayMotions, restsIn, useRestTurns } from './rest-turns'
+
+const BotRig = lazyPart(() => import('./bot-rig').then((m) => ({ default: m.BotRig })))
 
 export type BotAvatarSize =
   12 | 14 | 16 | 18 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 42 | 44 | 56 | 64
@@ -362,14 +365,16 @@ export function BotAvatar({
     <ExternalFace provider={external.provider} color={external.color} away={away} />
   ) : avatar.kind === 'pack' && !imageDataUrl && rigReady && parsedRig ? (
     <span role="img" aria-label={name} className="relative block h-full w-full">
-      <BotRig
-        rig={parsedRig}
-        state={packState}
-        rests={restsIn(packState)}
-        animate={animate}
-        assets={drawnRigAssets}
-        className={cn(paused && marks && 'opacity-65')}
-      />
+      <PartBoundary>
+        <BotRig
+          rig={parsedRig}
+          state={packState}
+          rests={restsIn(packState)}
+          animate={animate}
+          assets={drawnRigAssets}
+          className={cn(paused && marks && 'opacity-65')}
+        />
+      </PartBoundary>
     </span>
   ) : avatar.kind === 'pack' && resolvedImage ? (
     <PackPicture

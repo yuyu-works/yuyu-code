@@ -117,6 +117,9 @@ const TEXT = [
   ['Change it', '改一下'],
 
   // Its page
+  ['Only this damaged workflow file will be removed.', '只移除这份损坏的工作流文件。'],
+  ['Remove this workflow file on that computer.', '请到那台电脑上清理这份工作流文件。'],
+  ['This workflow file has changed. Check it again.', '这份工作流文件已变化，请重新查看。'],
   ['No source recorded', '没有来源记录'],
   ['Original conversation deleted', '原会话已经删了'],
   ['Working on', '正在做'],
@@ -139,6 +142,12 @@ const TEXT = [
   ['Stopped before it was done', '没做完就停了'],
   ['Shows more of this step', '展开这一步'],
   ['Sent back (workflow)', '退回了'],
+  [
+    'This step changed. Review it before allowing another round.',
+    '步骤有变化，请核对后再允许退回。',
+  ],
+  ['This step has changed', '这一步已经变了'],
+  ['This round is no longer waiting for a send-back.', '这一轮已经不在等退回了。'],
   ['See this step’s conversation', '看这一步的对话'],
   ['Changes so far', '做到一半的改动'],
   ['Code changes', '代码改动'],
@@ -253,6 +262,7 @@ const TEXT = [
   ['Waiting for limit', '等待套餐额度'],
   ['Waiting for last run', '等待上次运行结束'],
   ['Waiting for its Bot', '等待 Bot 名额'],
+  ['Waiting for the Bot’s daily limit to reset', '等待 Bot 每日额度重置'],
   ['Runs once after %@.', '%@ 额度恢复后补跑一次。'],
   ['Runs once when the plan has room again.', '额度恢复后补跑一次。'],
   ['Runs once when the run before it ends.', '上次运行结束后补跑一次。'],

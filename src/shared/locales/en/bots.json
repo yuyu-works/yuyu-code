@@ -725,6 +725,7 @@
     "askRow": "Allow {{what}} {{name}}",
     "askRowRegisterProject": "Add {{name}} as a project",
     "registerUncheckedNote": "That computer is running an older version. Existing grants are unavailable. Adding this project may give the Bot full access immediately.",
+    "registerPathSource": "Uses the existing grant for this path",
     "registerPermanentNote": "Saved as a permanent {{level}} grant",
     "registerInheritedNote": "This computer already has a {{level}} grant; no separate project grant will be saved",
     "migratePermanentNote": "Saved as a permanent {{level}} project grant",
@@ -1483,6 +1484,7 @@
     "takeoverLedgerReconnectItem": "External channels here as needed"
   },
   "unavailable": {
+    "unpairedBody": "Pair the computer that runs this Bot to open it.",
     "title": "Bot temporarily unavailable",
     "body": "This Bot can't be opened right now. It may still be loading, its computer may be offline, or it may no longer exist.",
     "loadingTitle": "Loading Bot…",

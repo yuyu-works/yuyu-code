@@ -263,6 +263,18 @@ class TerminalImeInputTest {
     }
 
     @Test
+    fun `toolbar escape first cancels composition then sends escape`() {
+        val controller = TerminalImeInputController(nowMs = { 1000L })
+        controller.onTextFieldValueChange(TextFieldValue("ni", TextRange(2), composition = TextRange(0, 2)))
+        assertNull(controller.onToolbarEscape())
+        assertFalse(controller.hasActiveComposition)
+        assertFalse(controller.hasPendingText)
+        assertEquals("\u001B", controller.onToolbarEscape())
+        assertEquals("n", controller.onTextFieldValueChange(TextFieldValue("n")).bytesToSend)
+        assertEquals("\u001B", controller.onToolbarEscape())
+    }
+
+    @Test
     fun `Chinese Pinyin composition and candidate confirmation do not leak pre-edit or trigger Enter`() {
         var now = 1_000L
         val controller = TerminalImeInputController(nowMs = { now })

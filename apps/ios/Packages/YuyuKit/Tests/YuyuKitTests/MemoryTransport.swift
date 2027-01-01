@@ -16,6 +16,8 @@ final class MemoryTransport: Transport {
   /// While paused, a stream waiting for the transport to drain waits until `resume()`.
   private let draining = Mutex<(paused: Bool, waiting: [CheckedContinuation<Void, Never>])>((false, []))
 
+  var waitingForDrain: Bool { draining.withLock { !$0.waiting.isEmpty } }
+
   func pause() { draining.withLock { $0.paused = true } }
 
   func resume() {

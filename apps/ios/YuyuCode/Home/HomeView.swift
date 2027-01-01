@@ -539,13 +539,14 @@ struct HomeView: View {
           } else {
             HomeBotWorkRow(row: row, selected: row.nodes.contains(where: isOpen)) {
               sessionList = .work(host: item.host.id, project: item.id, row: row.id)
-            }.transition(.identity).zIndex(-1).homeListRow()
+            }.transition(.identity).zIndex(-1)
           }
         }
         if let preview = item.preview {
           HomePreviewTail(
             preview: preview, title: Text("All \(item.sessionCount) sessions", tableName: "Yuyu"),
-            shortened: shortened, dim: item.host.isOffline,
+            shortened: shortened, dim: item.host.isOffline, visibleCells: shown.reduce(0) { $0 + $1.homeCellCount },
+            leading: { WorkflowMovedNotice.rowCount(for: item) },
             agent: { $0.nodes.first?.cardAgent(in: app) },
             name: { $0.nodes.first?.title ?? "" },
             toggle: { fold(item.foldKey, open: true, shortened: !shortened) },
@@ -710,7 +711,7 @@ private struct HomeRowFillKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-  fileprivate var homeRowFill: Color {
+  var homeRowFill: Color {
     get { self[HomeRowFillKey.self] }
     set { self[HomeRowFillKey.self] = newValue }
   }

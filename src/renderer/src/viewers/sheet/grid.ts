@@ -147,6 +147,7 @@ export function sortColumnOffset(
 export class Grid {
   readonly face = interfaceFace()
   private book: FWorkbook | null = null
+  private accepted: Workbook | null = null
   /** What of the workbook the grid has no place for, and by its id of each sheet. */
   private kept: Pick<Workbook, 'title' | 'protection'> = {}
   private sheetsKept = new Map<string, KeptOfSheet>()
@@ -303,6 +304,7 @@ export class Grid {
   load(book: Workbook, sheet: number, keep: { selection: string | null } | null): void {
     this.loading++
     try {
+      this.accepted = book
       this.kept = { title: book.title, protection: book.protection }
       this.clearHighlights()
       // Disposing the facade leaves the unit, whose id the next workbook takes.
@@ -342,6 +344,7 @@ export class Grid {
     if (this.disposed) return
     this.disposed = true
     this.book = null
+    this.accepted = null
     for (const listener of this.listeners) {
       try {
         listener.dispose()
@@ -383,13 +386,36 @@ export class Grid {
     this.book?.setEditable(editable)
   }
 
-  /** The workbook as the grid holds it now. */
-  snapshot(): Workbook | null {
-    return this.book
-      ? workbookOf(this.book.save(), this.kept, this.face, this.sheetsKept, (n) =>
-          defaultSheetName(n, this.locale),
-        )
-      : null
+  /** Reject an over-capacity edit as a whole, before it can replace the recoverable draft. */
+  snapshot(rejected?: () => void): Workbook | null {
+    const current = this.book
+    if (!current) return null
+    let overflow = false
+    const book = workbookOf(
+      current.save(),
+      this.kept,
+      this.face,
+      this.sheetsKept,
+      (n) => defaultSheetName(n, this.locale),
+      () => {
+        overflow = true
+      },
+    )
+    if (!overflow) {
+      this.accepted = book
+      return book
+    }
+    const previous = this.accepted
+    if (!previous) return null
+    // Let Univer finish dispatching the command before replacing its unit. A newer
+    // load or a correction in the same turn must win over this rollback.
+    queueMicrotask(() => {
+      if (this.disposed || this.book !== current || this.accepted !== previous) return
+      this.load(previous, this.sheetIndex(), { selection: this.selection()?.range ?? null })
+      this.setEditable(this.editable)
+      rejected?.()
+    })
+    return previous
   }
 
   sheetNames(): string[] {
@@ -421,12 +447,15 @@ export class Grid {
     }
   }
 
-  /** Adds a sheet after the last, keeping the one shown; its index. */
+  /** Adds a sheet after the last. At capacity, keep the current sheet. */
   addSheet(): number {
     const book = this.book
     if (!book) return 0
     const shown = this.sheetIndex()
-    const names = new Set(this.sheetNames().map((name) => name.toLowerCase()))
+    // The window can send a second Add before it receives the new sheet count.
+    const sheets = this.sheetNames()
+    if (sheets.length >= SHEET_LIMITS.sheets) return shown
+    const names = new Set(sheets.map((name) => name.toLowerCase()))
     let n = names.size + 1
     let candidate = defaultSheetName(n, this.locale)
     while (names.has(candidate.toLowerCase())) {

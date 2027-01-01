@@ -6,7 +6,7 @@
 // - Fixed bottom dock: suggested chips, reply/note field, "Later" upward menu, and primary action
 //   ("Done" / "Send answers" / "Send N now") wired to 6-second Undo and auto-advance for todos.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert02Icon,
   Archive03Icon,
@@ -61,7 +61,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { showToast, toast } from '@renderer/components/ui/toast'
-import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { askCustomTime, openTimeMenu, sessionTimeAsk } from '@renderer/features/reminders/model'
 import { DecisionPreviewMedia } from '@renderer/features/session/decision/decision-preview'
 import { SafeMarkdown } from '@renderer/features/session/markdown/safe-markdown'
@@ -73,22 +73,21 @@ import { rowGlide } from '@renderer/lib/row-glide'
 import { sendErrorMessage } from '@renderer/lib/send-once'
 import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
-import { useBotsStore } from '@renderer/stores/bots'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { completeReminder, setReminder } from '@renderer/stores/reminders'
 import { markSessionUnread } from '@renderer/stores/sessions'
-import { openArtifact, openRoutine, openSession, openTask } from '@renderer/stores/view'
+import { openArtifact, openBot, openRoutine, openSession, openTask } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { InboxSubItemsList } from './inbox-items-list'
 import { InboxSenderMark } from './inbox-mark'
 import { InboxOptionsList } from './inbox-options-list'
-import { useInboxUiStore, type InboxSubItemPick } from './inbox-store'
+import { replyReceipt, inboxUndoQueue, useInboxUiStore, type InboxSubItemPick } from './inbox-store'
 import { inboxLaterPresets, laterPresetLabelKey } from './later-presets'
 import { buildRoutineFailureRunSpecs } from './routine-runs-model'
 import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
 import { inboxReplyText, useMessageActions } from './message-actions'
-import { sendInboxNote } from './send-note'
+import { markReplyRead, reportInboxFollowupError, sendInboxNote } from './send-note'
 import {
   isInboxItemSessionArchived,
   useInboxSenders,
@@ -197,6 +196,7 @@ function toPreviewOption(
 }
 
 function openSenderTarget(sender: InboxSenderRow): void {
+  if (sender.session?.origin === 'bot_main') return openSessionHome(sender.session)
   const latest = sender.latest
   if (sender.sender.kind === 'routine') {
     if (sender.sessionId && (sender.session || latest?.projectPath)) {
@@ -230,18 +230,18 @@ export interface InboxWaitingPager {
 
 /** Shared top bar for both message reading view and Bot chat inside Inbox. */
 export function InboxSenderTopBar({
+  message = false,
   sender,
   narrow,
   embedded = false,
   pager,
-  extraEnd,
   onAfterRemove,
 }: {
+  message?: boolean
   sender: InboxSenderRow
   narrow: boolean
   embedded?: boolean
   pager?: InboxWaitingPager | null
-  extraEnd?: ReactNode
   onAfterRemove: () => void
 }) {
   const { t, i18n } = useTranslation('overview')
@@ -249,19 +249,13 @@ export function InboxSenderTopBar({
   const hostName = useHostName()
   const otherHosts = useOtherHosts()
   const projects = useProjectsStore((s) => s.projects)
-  const botsById = useBotsStore((s) => s.byId)
   const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
   const [menuOpen, setMenuOpen] = useState(false)
 
-  const sessionBot = useMemo(() => {
-    if (sender.bot) return null
-    const botId = sender.session?.bot?.botId
-    return botId ? (botsById[botId] ?? null) : null
-  }, [sender.bot, sender.session?.bot?.botId, botsById])
-
+  const sessionBotName =
+    sender.session?.bot?.role === 'work' ? (sender.bot?.name ?? sender.session.bot.botName) : null
   const subtitle = useMemo(() => {
     const parts: string[] = []
-    const sessionBotName = sessionBot?.name ?? sender.session?.bot?.botName ?? null
     if (sessionBotName) {
       parts.push(
         formatCjkBoundaries((slot) => t('inbox.meta.botWork', { name: slot(sessionBotName) })),
@@ -280,8 +274,7 @@ export function InboxSenderTopBar({
     }
     return parts.filter(Boolean).join(t('inbox.meta.sep'))
   }, [
-    sessionBot?.name,
-    sender.session?.bot?.botName,
+    sessionBotName,
     sender.placeLabel,
     sender.projectPath,
     sender.hostId,
@@ -307,7 +300,7 @@ export function InboxSenderTopBar({
   }, [sender.latest, sender.latestAt, i18n.language, now, t])
 
   const canOpenSession =
-    sender.sender.kind !== 'bot' &&
+    (message || sender.sender.kind !== 'bot') &&
     Boolean(sender.sessionId || sender.sender.kind === 'routine' || sender.sender.kind === 'task')
   const canRemove =
     sender.supportsSenderControls ||
@@ -393,16 +386,7 @@ export function InboxSenderTopBar({
         </button>
       )}
       <span className="k-ib-top__mark">
-        {sessionBot ? (
-          <BotAvatar
-            avatar={sessionBot.avatar}
-            name={sessionBot.name}
-            botId={sessionBot.id}
-            size={22}
-          />
-        ) : (
-          <InboxSenderMark sender={sender} size={17} botSize={22} />
-        )}
+        <InboxSenderMark sender={sender} size={17} botSize={22} />
       </span>
       <span className="k-ib-top__name" dir="auto" title={sender.name}>
         {sender.name}
@@ -415,7 +399,16 @@ export function InboxSenderTopBar({
       {!embedded && timeMeta && <time className="k-ib-top__time">{timeMeta}</time>}
       <span className="flex-1" />
       <BarGroup className={embedded ? 'shrink-0' : undefined}>
-        {extraEnd}
+        {sender.pendingDeliveries.length > 0 && (
+          <button
+            type="button"
+            className="k-ib-btn app-region-no-drag"
+            data-kind="main"
+            onClick={() => openBot(sender.pendingDeliveries[0]!.botId)}
+          >
+            {t('inbox.bot.reviewWork', { count: sender.pendingDeliveries.length })}
+          </button>
+        )}
         {pager && pager.total > 1 && (
           <span className="k-oi-turn" data-kettu-region="inbox-waiting-pager">
             <span>{t('inbox.requests.pager', { current: pager.current, total: pager.total })}</span>
@@ -508,7 +501,7 @@ interface AttachmentRowSpec {
 }
 
 type SubmitReplyInput =
-  | { kind: 'text'; text: string }
+  | { kind: 'text' | 'suggestion'; text: string }
   | { kind: 'option'; optionId: string; optionLabel: string; noteText?: string }
 
 export function InboxMessageView({
@@ -626,7 +619,6 @@ export function InboxMessageView({
   const rawPicks = useInboxUiStore((s) => s.itemPicks[messageKey] ?? EMPTY_PICKS)
   const busy = useInboxUiStore((s) => Boolean(s.busyBySender[sender.key]))
   const setDraft = useInboxUiStore((s) => s.setDraft)
-  const restoreDraftIfEmpty = useInboxUiStore((s) => s.restoreDraftIfEmpty)
   const setItemPick = useInboxUiStore((s) => s.setItemPick)
   const clearItemPicks = useInboxUiStore((s) => s.clearItemPicks)
   const setSenderBusy = useInboxUiStore((s) => s.setSenderBusy)
@@ -961,11 +953,7 @@ export function InboxMessageView({
           onClick: () => openSenderTarget(sender),
         })
       }
-    } else if (
-      embedded &&
-      sender.sender.kind !== 'bot' &&
-      Boolean(sender.sessionId || sender.sender.kind === 'task')
-    ) {
+    } else if (embedded && Boolean(sender.sessionId || sender.sender.kind === 'task')) {
       const detailParts: string[] = []
       const steps = latest.finished?.steps
       const durMs = latest.finished?.durationMs
@@ -1055,7 +1043,8 @@ export function InboxMessageView({
       if (!canSend()) return
       const targetSenderKey = sender.key
       const targetMessageKey = messageKey
-      const trimmedText = input.kind === 'text' ? input.text.trim() : (input.noteText ?? '').trim()
+      const trimmedText =
+        input.kind === 'option' ? (input.noteText ?? '').trim() : input.text.trim()
       const optionId = input.kind === 'option' ? input.optionId : undefined
       const optionLabel = input.kind === 'option' ? input.optionLabel.trim() : undefined
 
@@ -1079,7 +1068,10 @@ export function InboxMessageView({
         expectsWork: willWakeSession,
         restored: wasArchived && willWakeSession,
       })
-      setDraft(selectionSource, '')
+      const savedDraft = input.kind === 'suggestion' ? '' : draft
+      const receipt = replyReceipt(selectionSource, savedDraft)
+      const finish = savedDraft.trim() ? inboxUndoQueue.beginImmediateReply() : undefined
+      if (savedDraft) setDraft(selectionSource, '')
       try {
         if (latest && latest.status === 'open') {
           await useAgentInboxStore
@@ -1089,20 +1081,21 @@ export function InboxMessageView({
           const fallbackText = trimmedText || optionLabel || ''
           if (fallbackText) {
             await sendInboxNote(sender.sessionId, fallbackText, {
+              onArrived: receipt.arrived,
               unarchive: wasArchived || !sender.session,
             })
           }
         }
-        if (sender.sessionId) {
-          await markSessionUnread(sender.sessionId, false).catch(() => {})
-        }
       } catch (caught) {
         removeReply(targetSenderKey, targetMessageKey, replyId)
-        restoreDraftIfEmpty(selectionSource, draft || trimmedText)
+        receipt.restore()
         toast(sendErrorMessage(caught), undefined, { tone: 'warning' })
+        return
       } finally {
+        finish?.()
         setSenderBusy(targetSenderKey, false)
       }
+      if (sender.sessionId) markReplyRead(sender.sessionId)
     },
     [
       canSend,
@@ -1115,7 +1108,6 @@ export function InboxMessageView({
       recordReply,
       setDraft,
       removeReply,
-      restoreDraftIfEmpty,
     ],
   )
 
@@ -1125,7 +1117,8 @@ export function InboxMessageView({
       if (!canSend()) return
       const targetSenderKey = sender.key
       const targetMessageKey = messageKey
-      const trimmedText = input.kind === 'text' ? input.text.trim() : (input.noteText ?? '').trim()
+      const trimmedText =
+        input.kind === 'option' ? (input.noteText ?? '').trim() : input.text.trim()
       const optionId = input.kind === 'option' ? input.optionId : undefined
       const optionLabel = input.kind === 'option' ? input.optionLabel.trim() : undefined
       if (!trimmedText && !optionId) return
@@ -1134,8 +1127,8 @@ export function InboxMessageView({
       const shortReply = bubbleText.length > 28 ? `${bubbleText.slice(0, 27)}…` : bubbleText
       const bannerLabel = t('inbox.undo.replied', { name: sender.name, text: shortReply })
       const bannerDetail = t('inbox.undo.actionReplied', { text: shortReply })
-      const savedDraft = draft
-      setDraft(selectionSource, '')
+      const savedDraft = input.kind === 'suggestion' ? '' : draft
+      if (savedDraft) setDraft(selectionSource, '')
 
       if (isReminderOnly && sender.dueReminder) {
         const rem = sender.dueReminder
@@ -1149,10 +1142,10 @@ export function InboxMessageView({
           overlay: { kind: 'reminder_done', reminderId: rem.id, sessionId: rem.sessionId },
           savedDraft,
           replyBubble: { itemId: targetMessageKey, text: bubbleText, expectsWork: true },
-          commit: async () => {
-            if (sender.sessionId) await sendInboxNote(sender.sessionId, bubbleText)
-            await completeReminder({ sessionId: rem.sessionId, id: rem.id }, 'done')
-            if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
+          commit: async (onArrived) => {
+            if (sender.sessionId) await sendInboxNote(sender.sessionId, bubbleText, onArrived)
+            void completeReminder(rem, 'done').catch(reportInboxFollowupError)
+            if (sender.sessionId) markReplyRead(sender.sessionId)
           },
           onError: (caught) => toast(sendErrorMessage(caught), undefined, { tone: 'warning' }),
         })
@@ -1195,7 +1188,7 @@ export function InboxMessageView({
           await useAgentInboxStore
             .getState()
             .answer(itemId, answer, optionLabel ? clampLabel(optionLabel) : undefined)
-          if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
+          if (sender.sessionId) markReplyRead(sender.sessionId)
         },
         onError: (caught) => toast(sendErrorMessage(caught), undefined, { tone: 'warning' }),
       })
@@ -1309,7 +1302,7 @@ export function InboxMessageView({
       savedPicks,
       commit: async () => {
         await useAgentInboxStore.getState().answer(itemId, answer)
-        if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
+        if (sender.sessionId) markReplyRead(sender.sessionId)
       },
       onError: (caught) => toast(sendErrorMessage(caught), undefined, { tone: 'warning' }),
     })
@@ -1571,7 +1564,7 @@ export function InboxMessageView({
                           optionLabel: chip.label,
                           noteText: draft,
                         }
-                      : { kind: 'text', text: chip.label },
+                      : { kind: 'suggestion', text: chip.label },
                   )
                 }
               >
@@ -1684,6 +1677,7 @@ export function InboxMessageView({
   return (
     <div className="k-ib-sheet" data-kettu-region="inbox-message">
       <InboxSenderTopBar
+        message
         sender={sender}
         narrow={narrow}
         embedded={embedded}
@@ -1766,6 +1760,7 @@ export function InboxMessageView({
                 </b>
                 {bodyMarkdown && (
                   <SafeMarkdown
+                    inboxHostId={sender.hostId}
                     markdown={bodyMarkdown}
                     sessionId={latest.sessionId}
                     className="k-ib-err__md k-ib-md"
@@ -1790,6 +1785,7 @@ export function InboxMessageView({
           ) : (
             bodyMarkdown && (
               <SafeMarkdown
+                inboxHostId={sender.hostId}
                 markdown={bodyMarkdown}
                 sessionId={latest?.sessionId ?? sender.sessionId ?? null}
                 className="k-ib-read__body k-ib-md"
@@ -1810,6 +1806,7 @@ export function InboxMessageView({
 
           {latest?.items && latest.items.length > 0 && (
             <InboxSubItemsList
+              hostId={sender.hostId}
               messageKey={selectionSource}
               items={latest.items}
               sessionId={latest.sessionId}

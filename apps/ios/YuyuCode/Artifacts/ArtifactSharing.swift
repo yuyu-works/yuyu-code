@@ -67,10 +67,7 @@ struct ArtifactExportRequest {
     try Task.checkCancellation()
     guard reachable else { throw ArtifactFiles.failure }
     if preview {
-      let caption =
-        pdf.pageCount == 1
-        ? String(localized: "PDF preview · 1 page", table: "Yuyu")
-        : String(localized: "PDF preview · \(pdf.pageCount) pages", table: "Yuyu")
+      let caption = String(localized: pdf.previewCaption(), table: "Yuyu")
       let card = try await pdf.card(title: title, caption: caption)
       return try await ArtifactShareFile.write(card, title: title, ext: "png", thumbnail: card)
     }

@@ -57,8 +57,8 @@ import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
-import { takeScreenBack } from '@renderer/stores/screen-windows'
 import { revealMessage } from '@renderer/stores/reveal'
+import { queueScreenHandover } from '@renderer/stores/screen-windows-init'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { checkForUpdates } from '@renderer/stores/updates'
@@ -140,6 +140,10 @@ function deepLinkFailureToastKey(reason: DeepLinkFailureReason) {
       return 'common:deepLink.projectArchived' as const
     case 'project_ambiguous':
       return 'common:deepLink.projectAmbiguous' as const
+    case 'host_unpaired':
+      return 'common:deepLink.hostUnpaired' as const
+    case 'host_offline':
+      return 'common:deepLink.hostOffline' as const
     case 'host_unavailable':
       return 'common:deepLink.hostUnavailable' as const
     case 'load_failed':
@@ -541,7 +545,7 @@ export function useAppCommands(): void {
           break
         case 'show-screen':
           coordinator.cancel()
-          takeScreenBack(command.handover)
+          queueScreenHandover(command.handover)
           break
         case 'go-back':
         case 'go-forward':
@@ -601,9 +605,9 @@ export function useAppCommands(): void {
           void openReport(
             command.span
               ? {
-                  origin: 'recording',
+                  origin: command.perf ? 'perf' : 'recording',
                   range: { kind: 'span', ...command.span },
-                  extras: ['verbose'],
+                  extras: command.perf ? [] : ['verbose'],
                 }
               : {},
           )
