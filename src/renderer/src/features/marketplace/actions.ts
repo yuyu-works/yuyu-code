@@ -109,13 +109,13 @@ export function keptServers(scope: HostScope): MarketServer[] {
   return scope.useSettingsStore.getState().settings.marketplace.mcp
 }
 
-async function readBundleServers(scope: HostScope): Promise<MarketServer[]> {
+async function readMarketplace(scope: HostScope): Promise<HostSettingsPart['marketplace']> {
   const id = scope.hostId
   const latest =
     id === null
       ? await window.kettu.settings.get()
       : ((await window.kettu.hosts.request(id, 'settings.get', undefined)) as HostSettingsPart)
-  return latest.marketplace.mcp
+  return latest.marketplace
 }
 
 // What a host that takes only whole lists answers to an edit.
@@ -224,7 +224,7 @@ export async function installServer(
     const local = isLocalBundleId(server.id)
     try {
       if (local) {
-        const servers = await readBundleServers(scope)
+        const servers = (await readMarketplace(scope)).mcp
         had = servers.find((s) => s.id === server.id)
         const { title, version, spec } = server
         entry = had ? { ...had, title, version, spec } : { ...entry, name: nameOf(server, servers) }
@@ -475,6 +475,8 @@ export async function installSkill(
   agents: AgentChoice,
   busyId: string,
   options?: {
+    /** Only a choice made in the install dialog overrides a kept skill's agents. */
+    agentsPicked?: boolean
     silentToast?: boolean
     silentError?: boolean
     /** Says why the install failed, whether or not a toast does. */
@@ -487,10 +489,16 @@ export async function installSkill(
   setBusy(market, busy, true)
   try {
     const skill = await scope.request('market.addSkill', { source })
-    const had = scope.forBot ? keptSkills(scope).find((s) => s.id === skill.id) : undefined
+    // A first install isn't saved yet. A remote settings event can trail the add reply.
+    const skills =
+      scope.hostId === null || source.kind === 'local'
+        ? keptSkills(scope)
+        : (await readMarketplace(scope)).skills
+    const had = skills.find((s) => s.id === skill.id)
     const entry: MarketSkill = had
       ? servedAs(skill, had)
       : { ...skill, agents: scope.forBot ? [] : agents, on: true }
+    if (had && !scope.forBot && options?.agentsPicked) entry.agents = agents
     await editSkills(scope, { put: [entry] })
     if (scope.forBot) {
       const own = botToolOf('skill', entry)
@@ -500,15 +508,11 @@ export async function installSkill(
       })
     } else if (!options?.silentToast) {
       const name = skillName(scope, entry)
-      agentItemReady(
-        scope,
-        name,
-        agents,
-        () =>
-          void removeSkill(scope, entry.id, { quiet: true }).catch((e: unknown) =>
-            warn(t('toast.changeFailed', { name, error: errorMessage(e) })),
-          ),
-      )
+      const undo = () =>
+        void removeSkill(scope, entry.id, { quiet: true }).catch((e: unknown) =>
+          warn(t('toast.changeFailed', { name, error: errorMessage(e) })),
+        )
+      agentItemReady(scope, name, entry.agents, had ? undefined : undo)
     }
     return true
   } catch (e) {
@@ -732,12 +736,15 @@ async function restoreSkill(
   skill: MarketSkill,
   giveBack: () => Promise<void>,
 ): Promise<void> {
-  try {
-    await giveBack()
-    // Another window may have added it again meanwhile.
+  const checkRemoved = () => {
     if (keptSkills(scope).some((s) => s.id === skill.id)) {
       throw new Error(t('get.uninstall.skillChanged'))
     }
+  }
+  try {
+    checkRemoved()
+    await giveBack()
+    checkRemoved()
     await bringBackSkill(scope, skill)
     const name = skillName(scope, skill)
     toast(t('market.get.back', { name }), undefined, { tone: 'success' })

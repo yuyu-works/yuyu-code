@@ -17381,6 +17381,66 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    it.each(['default', 'picked', 'picked all', 'copy', 'late event'] as const)(
+      'keeps a disabled skill on same-version reinstall without offering removal (%s)',
+      async (mode) => {
+        const { LOCAL_SCOPE } = await import('./host-scope')
+        const { installSkill } = await import('@renderer/features/marketplace/actions')
+        const fresh: typeof notesSkill = {
+          ...notesSkill,
+          id: 'github:example/notes',
+          source: 'github',
+          origin: 'https://github.com/example/notes',
+          version: 'abc123',
+          on: true,
+          agents: 'all',
+        }
+        const kept: typeof notesSkill = {
+          ...fresh,
+          description: 'Before reinstall',
+          on: false,
+          agents: ['codex'],
+          projects: { mode: 'only', paths: ['/work'] },
+        }
+        const remote = mode === 'late event'
+        const scope = { ...LOCAL_SCOPE, hostId: remote ? 'other' : null }
+        const settings = scope.useSettingsStore.getState().settings
+        const marketplace = { ...settings.marketplace, skills: [kept] }
+        const update = vi.fn().mockResolvedValue(undefined)
+        scope.useSettingsStore.setState({
+          settings: remote ? settings : { ...settings, marketplace },
+          update,
+        })
+        if (remote) {
+          Object.assign(window.kettu, { hosts: { request: async () => ({ marketplace }) } })
+        }
+        hostMock.mockResolvedValue(fresh)
+        const picked = mode === 'picked' || mode === 'picked all'
+        const agents: typeof kept.agents =
+          mode === 'picked' || mode === 'copy' ? ['claude-code'] : 'all'
+        const installed = await installSkill(
+          scope,
+          { kind: 'github', url: kept.origin },
+          agents,
+          kept.origin,
+          { agentsPicked: picked },
+        )
+        expect(installed).toBe(true)
+        const entry = {
+          ...kept,
+          description: fresh.description,
+          agents: picked ? agents : kept.agents,
+        }
+        expect.soft(update).toHaveBeenCalledExactlyOnceWith({
+          marketplace: { skillsEdit: { put: [entry] } },
+        })
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        const notice = toastMock.mock.calls[0]![2]
+        expect(notice.tone).toBe('success')
+        expect(notice.secondaryAction).toBeUndefined()
+      },
+    )
+
     async function botWithTool(
       item: import('@shared/bot-tools').BotToolItem,
       writes: string[],
@@ -17415,7 +17475,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       return () => useBotsStore.getState().byId[bot.id]!
     }
 
-    it.each(['restored', 'fails', 'added again'] as const)(
+    it.each(['restored', 'fails', 'added again', 'already back'] as const)(
       'restores a disabled Bot skill without changing its agents (%s)',
       async (outcome) => {
         const fail = outcome === 'fails'
@@ -17458,8 +17518,20 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         await removeSkill(LOCAL_SCOPE, notesSkill.id)
         expect(keptSkills(LOCAL_SCOPE)).toEqual([])
         expect(bot().ownTools).toEqual([])
+        if (outcome === 'already back') {
+          await useSettingsStore
+            .getState()
+            .update({ marketplace: { skillsEdit: { put: [notesSkill] } } })
+        }
         toastMock.mock.calls[0]![1].onClick()
         await vi.advanceTimersByTimeAsync(0)
+        if (outcome === 'already back') {
+          expect.soft(writes).toEqual([])
+          expect.soft(bot().ownTools).toEqual([])
+          expect(keptSkills(LOCAL_SCOPE)).toEqual([notesSkill])
+          expect(toastMock.mock.calls[1]![2].tone).toBe('warning')
+          return
+        }
         expect.soft(bot().ownTools).toEqual([item])
         if (outcome === 'added again') {
           expect(writes).toEqual(['bot'])

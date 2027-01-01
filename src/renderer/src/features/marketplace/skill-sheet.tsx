@@ -38,7 +38,7 @@ function SkillSheet({
   onDone: () => void
 }) {
   const { t } = useTranslation('marketplace')
-  const [agents, setAgents] = useState<AgentChoice>('all')
+  const [agents, setAgents] = useState<AgentChoice>()
   const from =
     skill.source.kind === 'github'
       ? 'github'
@@ -57,7 +57,9 @@ function SkillSheet({
           : t('get.skillSheet.fromCatalog', { source: skill.sourceLabel })
   const install = () => {
     onDone()
-    void installSkill(scope, skill.source, agents, skill.busyId)
+    void installSkill(scope, skill.source, agents ?? 'all', skill.busyId, {
+      agentsPicked: agents !== undefined,
+    })
   }
   return (
     <MarketDialog
@@ -83,7 +85,7 @@ function SkillSheet({
           ) : (
             <TrayLine icon={File02Icon} title={t('get.skillSheet.noTools')} />
           )}
-          {!scope.forBot && <AgentsLine value={agents} forSkills onChange={setAgents} />}
+          {!scope.forBot && <AgentsLine value={agents ?? 'all'} forSkills onChange={setAgents} />}
         </Tray>
         {from && (
           <p>{t('get.skillSheet.unchecked', { where: t(`get.skillSheet.where.${from}`) })}</p>
