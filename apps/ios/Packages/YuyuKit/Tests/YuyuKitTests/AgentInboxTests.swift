@@ -2338,6 +2338,8 @@ private func sampleInboxItemJSON(
     let body = try #require(section.components(separatedBy: "if !isSummary, let options = item.options").first)
     #expect(body.contains("MarkdownText("))
     #expect(body.contains(#"\.artifactLinkHost"#))
+    #expect(body.contains(#"\.threadRefs"#))
+    #expect(body.contains("host?.threadRefs"))
     #expect(body.contains("tallAt: 17"))
     #expect(body.contains("projectPath: item.projectPath ?? info.summary?.projectPath"))
     #expect(!body.contains("Text(verbatim: context)"))

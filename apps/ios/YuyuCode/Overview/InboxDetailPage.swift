@@ -251,6 +251,7 @@ struct InboxDetailPage: View {
             )
             .fixedSize(horizontal: false, vertical: true)
             .environment(\.artifactLinkHost, host)
+            .environment(\.threadRefs, host?.threadRefs)
             .padding(.top, 9)
           }
 
