@@ -496,6 +496,7 @@ import {
   WAIT_HOST_MS,
   HANDOVER_END_MS,
   WAITING_HOST_RECONCILE_MS,
+  DELIVERY_PROJECT_RECHECK_COOLDOWN_MS,
   REMOTE_PERMISSION_RECHECK_MS,
   REMOTE_PERMISSION_RETRY_MS,
   REPORT_DEBOUNCE_MS,
@@ -931,8 +932,10 @@ export class BotManager {
     string,
     { failures: number; nextRetryAt: number; stopped: boolean }
   >()
-  /** Projects whose deliveries are being rechecked; true when asked again meanwhile. */
-  private readonly deliveryRechecks = new Map<string, boolean>()
+  /** Projects whose deliveries are currently being rechecked. */
+  private readonly deliveryRechecks = new Set<string>()
+  /** Next timestamp a per-(host, project) turn-end sibling recheck may run. */
+  private readonly deliveryRecheckCooldowns = new Map<string, number>()
   private readonly lastWorkTurnEndedAt = new Map<string, number>()
   /** Work can give up one slot with several independent permission requests still open. */
   private readonly heldAnswers = new HeldWorkAnswers()
@@ -2066,6 +2069,7 @@ export class BotManager {
     this.deliveryTriage.clearAll()
     this.targets.invalidateRemoteTargets()
     this.deliveryCleanupFailures.clear()
+    this.deliveryRecheckCooldowns.clear()
     this.finishingRequests.clear()
     this.reportingRequests.clear()
     this.autoArchivingWork.clear()
@@ -21194,7 +21198,7 @@ export class BotManager {
       ) {
         return 'gone'
       }
-      if (answer.code !== 'not_found' && answer.code !== 'outdated') options.onUnread?.()
+      options.onUnread?.(answer.code)
       return 'kept'
     }
     const refused = refusalOf(answer.data)
@@ -21207,8 +21211,8 @@ export class BotManager {
   }
 
   /**
-   * Local recheck of other uncleaned delivered cards in the same project. It inspects each of
-   * their worktrees, so work that ends meanwhile gets one more pass instead of one beside it.
+   * Local recheck of other due uncleaned deliveries in the same project, coalesced and cooled
+   * down per (host, project).
    */
   private async recheckProjectDeliveries(
     projectPath: string,
@@ -21217,32 +21221,25 @@ export class BotManager {
   ): Promise<void> {
     if (this.disposed || !projectPath) return
     const key = `${targetHostId ?? ''}\0${pathKey(projectPath, this.deps.platform)}`
-    if (this.deliveryRechecks.has(key)) {
-      this.deliveryRechecks.set(key, true)
+    if (
+      this.deliveryRechecks.has(key) ||
+      this.now() < (this.deliveryRecheckCooldowns.get(key) ?? 0)
+    ) {
       return
     }
-    this.deliveryRechecks.set(key, false)
+    this.deliveryRechecks.add(key)
     try {
-      await this.recheckProjectDeliveriesOnce(projectPath, targetHostId, excludeRequestId)
-      while (this.deliveryRechecks.get(key) && !this.disposed) {
-        this.deliveryRechecks.set(key, false)
-        await this.recheckProjectDeliveriesOnce(projectPath, targetHostId)
+      const checked = await this.deliveryActions.recheckProjectDeliveriesOnce(
+        projectPath,
+        targetHostId,
+        excludeRequestId,
+      )
+      if (checked && !this.disposed) {
+        this.deliveryRecheckCooldowns.set(key, this.now() + DELIVERY_PROJECT_RECHECK_COOLDOWN_MS)
       }
     } finally {
       this.deliveryRechecks.delete(key)
     }
-  }
-
-  private async recheckProjectDeliveriesOnce(
-    projectPath: string,
-    targetHostId: string | null,
-    excludeRequestId?: string,
-  ): Promise<void> {
-    await this.deliveryActions.recheckProjectDeliveriesOnce(
-      projectPath,
-      targetHostId,
-      excludeRequestId,
-    )
   }
 
   /** Tells a work session on another computer what the user answered on its delivery card. */
