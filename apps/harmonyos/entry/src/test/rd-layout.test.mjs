@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   DESKTOP_KEY_ROW, desktopHeight, desktopKeyStep, desktopLayout, desktopLift, desktopPicture, desktopTextScale,
-  desktopNoticeBounds, desktopTileWidth, fitShortcutWidths, overlaps, shortcutCapWidth, shortcutWidths, verticalShortcutCaption, within,
+  desktopNoticeBounds, desktopTileWidth, fitCompactMacFace, fitShortcutWidths, fitWindowsShortcutFace, overlaps, shortcutCapWidth, splitWindowsShortcutTokens, verticalShortcutCaption, within,
 } from '../main/ets/state/RemoteDesktopLayout.ts';
 
 const PHONES = [[320, 640], [360, 640], [360, 780], [390, 844], [430, 932]];
@@ -111,8 +111,7 @@ test('portrait and landscape mock references match ph-strip and ph-side dimensio
   assert.equal(overlaps(ultra.picture, ultra.shortcuts), true);
 });
 
-test('shortcutWidths keeps natural widths when fitting, peeks 30%-70% via 0..32 extra when overflowing, and never clips measured text', () => {
-  assert.deepEqual(shortcutWidths([], 390, 1), []);
+test('shortcutCapWidth and fitShortcutWidths keep natural widths when fitting, peek 30%-70% via 0..32 extra when overflowing, and never clip measured text', () => {
   assert.deepEqual(fitShortcutWidths([], 390), []);
   const zh12 = ['切换应用', '截取选定区域', '⇧⌘T', '锁定屏幕', '聚焦搜索', '全选', '保存', '复制', '粘贴', '撤销', '展开所有窗口', '显示桌面'];
   const en12 = ['Switch app', 'Capture a selection', '⇧⌘T', 'Lock screen', 'Spotlight', 'Select all', 'Save', 'Copy', 'Paste', 'Undo', 'Mission Control', 'Show desktop'];
@@ -128,7 +127,7 @@ test('shortcutWidths keeps natural widths when fitting, peeks 30%-70% via 0..32 
       for (const scale of [1, 1.3, 1.5]) {
         const room = 390;
         const natural = slice.map(label => shortcutCapWidth(widerMeasure(label, scale), room));
-        const widths = shortcutWidths(slice, room, scale, widerMeasure);
+        const widths = fitShortcutWidths(natural, room);
         assert.equal(widths.length, count);
         const maxCap = room - 60;
         for (let i = 0; i < count; i++) {
@@ -162,9 +161,98 @@ test('shortcutWidths keeps natural widths when fitting, peeks 30%-70% via 0..32 
     }
   }
   // Very long labels cap at room - 60 so they ellipsize cleanly instead of scrolling.
-  const longWidths = shortcutWidths(['长'.repeat(24), '保存'], 390, 1.5, widerMeasure);
+  const longNatural = ['长'.repeat(24), '保存'].map(label => shortcutCapWidth(widerMeasure(label, 1.5), 390));
+  const longWidths = fitShortcutWidths(longNatural, 390);
   assert.equal(longWidths[0], 330);
   assert.ok(longWidths[1] >= 60 && longWidths[1] <= 330);
+});
+
+test('fitCompactMacFace keeps fitting keys on one line, stacks overflowing keys, and shrinks icons (>=11) and text (>=0.75) as needed', () => {
+  const room = 56.5;
+  const measure = (text, scale) => {
+    let ems = 0;
+    for (const ch of text) ems += /[A-Za-z0-9]/.test(ch) ? 0.65 : 1;
+    return Math.ceil(ems * 12.5 * scale);
+  };
+  // ⇧⌘T (2*15 + 2*1.5 + 9 = 42 <= 56.5): single line at full size
+  assert.deepEqual(fitCompactMacFace(2, 'T', 15, 1.5, room, measure), { stacked: false, iconSize: 15, textScale: 1 });
+  // ⌘PgDn (15 + 1.5 + 33 = 49.5 <= 56.5): single line at full size
+  assert.deepEqual(fitCompactMacFace(1, 'PgDn', 15, 1.5, room, measure), { stacked: false, iconSize: 15, textScale: 1 });
+  // ⌃⌥⌘T (3*15 + 3*1.5 + 9 = 58.5 > 56.5): stacks to 2 lines, icons stay 15 (48 <= 56.5), text 1x
+  assert.deepEqual(fitCompactMacFace(3, 'T', 15, 1.5, room, measure), { stacked: true, iconSize: 15, textScale: 1 });
+  // ⇧⌘空格 (2*15 + 2*1.5 + 25 = 58 > 56.5): stacks to 2 lines, icons stay 15, 空格 fits at 1x
+  assert.deepEqual(fitCompactMacFace(2, '空格', 15, 1.5, room, measure), { stacked: true, iconSize: 15, textScale: 1 });
+  // ⌃⌥⇧⌘K (4*15 + 3*1.5 = 64.5 > 56.5): stacks and shrinks icons to 13 (4*13 + 4.5 = 56.5), >= 11
+  const fourMods = fitCompactMacFace(4, 'K', 15, 1.5, room, measure);
+  assert.equal(fourMods.stacked, true);
+  assert.equal(fourMods.iconSize, 13);
+  assert.ok(fourMods.iconSize >= 11 && 4 * fourMods.iconSize + 3 * 1.5 <= room);
+  assert.equal(fourMods.textScale, 1);
+  // Very narrow room floors iconSize at 11
+  const tiny = fitCompactMacFace(4, 'K', 15, 1.5, 44, measure);
+  assert.equal(tiny.stacked, true);
+  assert.equal(tiny.iconSize, 11);
+  // Wide main key (Backspace at 12.5*0.65*9 = 74 > 56.5): stacks and shrinks textScale within [0.75, 1]
+  const wideMain = fitCompactMacFace(1, 'Backspace', 15, 1.5, room, measure);
+  assert.equal(wideMain.stacked, true);
+  assert.equal(wideMain.iconSize, 15);
+  assert.ok(wideMain.textScale >= 0.75 && wideMain.textScale < 1);
+  assert.ok(measure('Backspace', wideMain.textScale) <= room);
+  // Ultra-wide main key floors textScale at 0.75
+  const hugeMain = fitCompactMacFace(1, 'SuperLongKeyName', 15, 1.5, room, measure);
+  assert.equal(hugeMain.stacked, true);
+  assert.equal(hugeMain.textScale, 0.75);
+  // 0 modifiers cannot stack, shrinks text directly
+  const noMods = fitCompactMacFace(0, 'Backspace', 15, 1.5, room, measure);
+  assert.equal(noMods.stacked, false);
+  assert.ok(noMods.textScale >= 0.75 && noMods.textScale < 1);
+});
+
+test('fitWindowsShortcutFace breaks after plus minimizing the wider line, keeps tokens intact, and shrinks when needed', () => {
+  assert.deepEqual(splitWindowsShortcutTokens('Ctrl+Shift+Backspace'), ['Ctrl', 'Shift', 'Backspace']);
+  assert.deepEqual(splitWindowsShortcutTokens('Win+Ctrl+Alt+Shift+F12'), ['Win', 'Ctrl', 'Alt', 'Shift', 'F12']);
+  assert.deepEqual(splitWindowsShortcutTokens('Ctrl++'), ['Ctrl', '+']);
+  assert.deepEqual(splitWindowsShortcutTokens('Win'), ['Win']);
+
+  const measure = (text, scale) => {
+    let ems = 0;
+    for (const ch of text) ems += /[a-z0-9]/.test(ch) ? 0.6 : 0.78;
+    return Math.ceil(ems * 12.5 * scale);
+  };
+  const sideRoom = 56.5;
+
+  // Short combos stay on one line at 1x
+  assert.deepEqual(fitWindowsShortcutFace('Win', sideRoom, measure), { lines: ['Win'], textScale: 1 });
+  assert.deepEqual(fitWindowsShortcutFace('Win+D', sideRoom, measure), { lines: ['Win+D'], textScale: 1 });
+
+  // Ctrl+Shift+Backspace splits as Ctrl+Shift+ / Backspace (narrowest max line), shrinks so both fit
+  const bs = fitWindowsShortcutFace('Ctrl+Shift+Backspace', sideRoom, measure);
+  assert.deepEqual(bs.lines, ['Ctrl+Shift+', 'Backspace']);
+  assert.ok(bs.textScale < 1 && bs.textScale >= 0.5);
+  for (const line of bs.lines) assert.ok(measure(line, bs.textScale) <= sideRoom, `overflowed ${line}`);
+  assert.equal(bs.lines.join(''), 'Ctrl+Shift+Backspace');
+
+  // Win+Ctrl+Alt+Shift+F12 splits after '+' minimizing the wider line and shrinks so both fit completely
+  const f12 = fitWindowsShortcutFace('Win+Ctrl+Alt+Shift+F12', sideRoom, measure);
+  assert.equal(f12.lines.length, 2);
+  assert.ok(f12.lines[0].endsWith('+'), 'plus stays with preceding key');
+  assert.equal(f12.lines.join(''), 'Win+Ctrl+Alt+Shift+F12');
+  assert.ok(f12.textScale < 1 && f12.textScale >= 0.5);
+  for (const line of f12.lines) assert.ok(measure(line, f12.textScale) <= sideRoom, `overflowed ${line}`);
+
+  // Manage list right column (room = 133): short stays 1 line, Win+Ctrl+Alt+Shift+F12 wraps on '+' at 1x
+  const manageMeasure = (text, scale) => {
+    let ems = 0;
+    for (const ch of text) ems += /[a-z0-9]/.test(ch) ? 0.6 : 0.78;
+    return Math.ceil(ems * 14 * scale);
+  };
+  assert.deepEqual(fitWindowsShortcutFace('Ctrl+Shift+Esc', 133, manageMeasure), { lines: ['Ctrl+Shift+Esc'], textScale: 1 });
+  const manageF12 = fitWindowsShortcutFace('Win+Ctrl+Alt+Shift+F12', 133, manageMeasure);
+  assert.equal(manageF12.lines.length, 2);
+  assert.ok(manageF12.lines[0].endsWith('+'));
+  assert.equal(manageF12.lines.join(''), 'Win+Ctrl+Alt+Shift+F12');
+  assert.equal(manageF12.textScale, 1);
+  for (const line of manageF12.lines) assert.ok(manageMeasure(line, 1) <= 133);
 });
 
 test('verticalShortcutCaption keeps <=4 CJK chars on one line, splits 5 as 2+3 and 6..8 as 4+rest, and preserves English', () => {

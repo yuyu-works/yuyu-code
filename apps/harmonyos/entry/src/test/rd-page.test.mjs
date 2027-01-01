@@ -2905,6 +2905,132 @@ test('DesktopShortcutStrip measures real text widths without marquee and renders
   assert.deepEqual(drawnIcons, []);
 });
 
+test('DesktopShortcutStrip caches widths and sideFitsFour so 12 keys measure <=12 times on first draw and 0 on redraw', () => {
+  const { DesktopShortcutFace } = load('components/DesktopShortcutFace.ets', { ...parts });
+  const { DesktopShortcutStrip } = load('components/DesktopShortcutStrip.ets', { ...parts, DesktopShortcutFace });
+  let calls = 0;
+  const ui = {
+    px2vp: px => px,
+    getMeasureUtils: () => ({
+      measureTextSize: opts => {
+        calls++;
+        const pxSize = parseFloat(String(opts.fontSize));
+        let ems = 0;
+        for (const ch of String(opts.textContent)) ems += /[a-z0-9 ]/.test(ch) ? 0.66 : 1;
+        return { width: Math.ceil(ems * pxSize), height: pxSize };
+      },
+    }),
+  };
+  const twelve = [
+    { id: 'switchApp', hand: true }, { id: 'screenshot', hand: true },
+    { id: 'u-0az19t5k', key: { code: 'KeyT', modifiers: ['shift', 'meta'] }, hand: true },
+    { id: 'lockScreen', hand: true }, { id: 'search', hand: true },
+    { id: 'selectAll', hand: true }, { id: 'save', hand: true },
+    { id: 'copy', hand: true }, { id: 'paste', hand: true },
+    { id: 'undo', hand: true }, { id: 'allWindows', hand: true },
+    { id: 'showDesktop', hand: true },
+  ];
+  const strip = open(DesktopShortcutStrip, {
+    language: 'zh-CN', os: 'mac', vertical: false, room: 390, supportsLiteral: true,
+    items: twelve, getUIContext: () => ui,
+  });
+  // First draw of 12 keys: at most 12 measurements
+  textOn(strip);
+  assert.ok(calls > 0 && calls <= 12, `first draw measured ${calls} times`);
+
+  // Second draw with unchanged inputs (and even a shallow-cloned items array): 0 measurements
+  calls = 0;
+  textOn(strip);
+  assert.equal(calls, 0, 'redraw with identical props must do 0 measurements');
+  strip.items = twelve.map(item => ({ ...item }));
+  textOn(strip);
+  assert.equal(calls, 0, 'redraw with equivalent cloned items must do 0 measurements');
+
+  // Changing room invalidates width cache once, then next redraw does 0
+  strip.room = 430;
+  textOn(strip);
+  assert.ok(calls > 0 && calls <= 12, `resize measured ${calls} times`);
+  calls = 0;
+  textOn(strip);
+  assert.equal(calls, 0);
+
+  // Vertical mode: sideFitsFour caches by textScale only (1 measurement on first draw, 0 on redraw/non-scale changes)
+  const namedTwelve = twelve.filter(item => !item.key);
+  strip.items = namedTwelve;
+  strip.vertical = true;
+  calls = 0;
+  textOn(strip);
+  assert.equal(calls, 1, 'vertical named strip measures sideFitsFour once');
+  calls = 0;
+  textOn(strip);
+  assert.equal(calls, 0, 'vertical redraw does 0 measurements');
+  strip.room = 844;
+  strip.language = 'en';
+  textOn(strip);
+  assert.equal(calls, 0, 'sideFitsFour does not re-measure when textScale is unchanged');
+  strip.textScale = 1.3;
+  textOn(strip);
+  assert.equal(calls, 1, 'sideFitsFour re-measures once when textScale changes');
+});
+
+test('sideways DesktopShortcutStrip stacks long Mac keys with shrunk icons and wraps long Windows keys on plus without ellipsis', () => {
+  const drawnIcons = [];
+  const YuyuIcon = props => { drawnIcons.push(props); };
+  const { DesktopShortcutFace } = load('components/DesktopShortcutFace.ets', { ...parts, YuyuIcon });
+  const { DesktopShortcutStrip } = load('components/DesktopShortcutStrip.ets', { ...parts, DesktopShortcutFace });
+  const measureUi = {
+    px2vp: px => px,
+    getMeasureUtils: () => ({
+      measureTextSize: opts => {
+        const pxSize = parseFloat(String(opts.fontSize));
+        let ems = 0;
+        for (const ch of String(opts.textContent)) ems += /[a-z0-9]/.test(ch) ? 0.6 : (/[A-Z+]/.test(ch) ? 0.78 : 1);
+        return { width: Math.ceil(ems * pxSize), height: pxSize };
+      },
+    }),
+  };
+  const macLong = [
+    { id: 'u-11111111', key: { code: 'KeyT', modifiers: ['shift', 'meta'] }, hand: true },
+    { id: 'u-22222222', key: { code: 'KeyT', modifiers: ['ctrl', 'alt', 'meta'] }, hand: true },
+    { id: 'u-33333333', key: { code: 'Space', modifiers: ['shift', 'meta'] }, hand: true },
+    { id: 'u-44444444', key: { code: 'KeyK', modifiers: ['ctrl', 'alt', 'shift', 'meta'] }, hand: true },
+    { id: 'u-55555555', key: { code: 'PageDown', modifiers: ['meta'] }, hand: true },
+  ];
+  const macStrip = open(DesktopShortcutStrip, {
+    language: 'zh-CN', os: 'mac', vertical: true, room: 390, supportsLiteral: true,
+    items: macLong, getUIContext: () => measureUi,
+  });
+  const macText = textOn(macStrip);
+  assert.ok(macText.includes('T') && macText.includes('空格') && macText.includes('K') && macText.includes('PgDn'));
+  // ⌃⌥⇧⌘K shrinks its 4 icons below 15 (down to 13, >= 11) while ⇧⌘T keeps 15
+  const iconSizes = drawnIcons.map(i => i.iconSize);
+  assert.ok(iconSizes.includes(15));
+  assert.ok(iconSizes.some(s => s < 15 && s >= 11), `expected shrunk icon sizes in ${JSON.stringify(iconSizes)}`);
+  for (const node of all(macStrip, 'Text')) {
+    assert.equal(node.textOverflow?.[0]?.overflow, 'TextOverflow.Clip');
+  }
+
+  // Windows sideways long combos break on '+' with '+' on line 1 and no ellipsis
+  const winLong = [
+    { id: 'u-66666666', key: { code: 'Backspace', modifiers: ['ctrl', 'shift'] }, hand: true },
+    { id: 'u-77777777', key: { code: 'F12', modifiers: ['meta', 'ctrl', 'alt', 'shift'] }, hand: true },
+  ];
+  const winStrip = open(DesktopShortcutStrip, {
+    language: 'zh-CN', os: 'windows', vertical: true, room: 390, supportsLiteral: true,
+    items: winLong, getUIContext: () => measureUi,
+  });
+  const winTexts = textNodes(winStrip).map(n => n.text);
+  assert.ok(winTexts.includes('Ctrl+Shift+') && winTexts.includes('Backspace'), JSON.stringify(winTexts));
+  const f12Pair = winTexts.filter(t => t.includes('Win') || t.includes('F12'));
+  assert.equal(f12Pair.length, 2, JSON.stringify(winTexts));
+  assert.ok(f12Pair[0].endsWith('+'));
+  assert.equal(f12Pair.join(''), 'Win+Ctrl+Alt+Shift+F12');
+  for (const node of all(winStrip, 'Text')) {
+    assert.equal(node.textOverflow?.[0]?.overflow, 'TextOverflow.Clip');
+    assert.ok(node.fontSize[0] < 12.5, 'long Windows lines shrink to fit 56.5 vp');
+  }
+});
+
 test('explicit release, losing control or losing image support clears a held paste key', async () => {
   const down = { keyCode: 2038, type: 0, metaKey: 1 };
   for (const change of [{ control: false }, { canPasteImage: false }, { screen: 1 }, { phase: 'opening' }, 'release']) {

@@ -15,6 +15,7 @@ const CAP_BORDER: string = '#24FFFFFF';
 const CAP_PRESSED: string = '#4D8DFF';
 const CAP_TEXT_COLOR: string = '#FFFFFF';
 const SIDE_PAD_H: number = 3;
+const SIDE_INNER_WIDTH: number = DESKTOP_HAND_SIDE_WIDTH - SIDE_PAD_H * 2 - DESKTOP_HAND_CAP_BORDER * 2;
 
 @Component
 export struct DesktopShortcutStrip {
@@ -29,6 +30,10 @@ export struct DesktopShortcutStrip {
   @State private pressedId: string = '';
   private cancelled: boolean = false;
   private cancelledAt: number = 0;
+  private cachedWidthsKey: string = '';
+  private cachedWidths: number[] = [];
+  private cachedFitsFourScale: number = -1;
+  private cachedFitsFour: boolean = true;
 
   aboutToDisappear(): void {
     this.pressedId = '';
@@ -72,15 +77,32 @@ export struct DesktopShortcutStrip {
     return this.measureTextVp(label, 14, 1.5, FontWeight.Medium);
   }
 
+  private widthsKey(): string {
+    let key = this.language + '|' + this.os + '|' + this.textScale + '|' + this.room + '|' + this.items.length;
+    for (let i = 0; i < this.items.length; i++) {
+      const item = this.items[i];
+      key += '|' + item.id + ':' + (item.name ?? '') + ':' +
+        (item.key ? item.key.code + ',' + item.key.modifiers.join('.') : '');
+    }
+    return key;
+  }
+
   private widths(): number[] {
+    const key = this.widthsKey();
+    if (this.cachedWidthsKey === key) return this.cachedWidths;
     const natural = this.items.map((item: RemoteDesktopShortcut): number =>
       shortcutCapWidth(this.contentWidth(item), this.room));
-    return fitShortcutWidths(natural, this.room);
+    this.cachedWidths = fitShortcutWidths(natural, this.room);
+    this.cachedWidthsKey = key;
+    return this.cachedWidths;
   }
 
   private sideFitsFour(): boolean {
-    const inner = DESKTOP_HAND_SIDE_WIDTH - SIDE_PAD_H * 2 - DESKTOP_HAND_CAP_BORDER * 2;
-    return this.measureTextVp('截取选定', 12.5, 1.35, FontWeight.Medium) <= inner;
+    const scale = Math.min(Math.max(this.textScale, 1), 1.35);
+    if (this.cachedFitsFourScale === scale) return this.cachedFitsFour;
+    this.cachedFitsFour = this.measureTextVp('截取选定', 12.5, 1.35, FontWeight.Medium) <= SIDE_INNER_WIDTH;
+    this.cachedFitsFourScale = scale;
+    return this.cachedFitsFour;
   }
 
   private caption(item: RemoteDesktopShortcut): string {
@@ -130,6 +152,7 @@ export struct DesktopShortcutStrip {
           fontWeight: FontWeight.Medium,
           tint: CAP_TEXT_COLOR,
           singleLine: !this.vertical,
+          maxWidth: this.vertical ? SIDE_INNER_WIDTH : 0,
           textAlign: TextAlign.Center,
         });
       } else if (this.vertical) {
@@ -168,20 +191,20 @@ export struct DesktopShortcutStrip {
   }
 
   @Builder
-  private Keys() {
+  private Keys(widths: number[]) {
     ForEach(this.items, (item: RemoteDesktopShortcut, index: number) => {
-      this.Key(item, this.vertical ? DESKTOP_HAND_SIDE_WIDTH : this.widths()[index]);
+      this.Key(item, this.vertical ? DESKTOP_HAND_SIDE_WIDTH : widths[index]);
     }, (item: RemoteDesktopShortcut, index: number): string =>
       this.language + this.os + this.supportsLiteral + this.vertical + this.textScale +
-      (this.vertical ? DESKTOP_HAND_SIDE_WIDTH : this.widths()[index]) + JSON.stringify(item));
+      (this.vertical ? DESKTOP_HAND_SIDE_WIDTH : widths[index]) + JSON.stringify(item));
   }
 
   build() {
     Scroll() {
       if (this.vertical) {
-        Column({ space: 6 }) { this.Keys(); }
+        Column({ space: 6 }) { this.Keys([]); }
       } else {
-        Row({ space: 6 }) { this.Keys(); }.padding({ left: 8, right: 8 })
+        Row({ space: 6 }) { this.Keys(this.widths()); }.padding({ left: 8, right: 8 })
       }
     }.width('100%').height('100%').scrollable(this.vertical ? ScrollDirection.Vertical : ScrollDirection.Horizontal)
     .align(this.vertical ? Alignment.Top : Alignment.Start).scrollBar(BarState.Off).clip(true);

@@ -55,6 +55,7 @@ export struct DesktopShortcutSheet {
   @State private draftName: string = '';
   @State private draftHand: boolean = true;
   @State private draftNameEdited: boolean = false;
+  @State private sheetWidth: number = 390;
 
   aboutToAppear(): void {
     this.onRegisterBack((): boolean => this.handleBack());
@@ -94,6 +95,16 @@ export struct DesktopShortcutSheet {
 
   private atLimit(): boolean {
     return this.groups().total >= MAX_SHORTCUTS;
+  }
+
+  private handFaceWidth(named: boolean): number {
+    const inner = Math.max(120, this.sheetWidth - 32 - 48 - 44);
+    return named ? Math.floor(inner * 0.5) : inner;
+  }
+
+  private otherFaceWidth(named: boolean): number {
+    const inner = Math.max(120, this.sheetWidth - 32 - 48 - 14);
+    return named ? Math.floor(inner * 0.5) : inner;
   }
 
   private pin(id: string): void {
@@ -205,7 +216,8 @@ export struct DesktopShortcutSheet {
               DesktopShortcutFace({
                 language: this.language, os: this.os, item: item,
                 iconSize: 18, gap: 3, fontSize: 16, maxFontScale: 1.3,
-                fontWeight: FontWeight.Normal, tint: this.palette.ink, textAlign: TextAlign.Start,
+                fontWeight: FontWeight.Normal, tint: this.palette.ink,
+                singleLine: false, maxWidth: this.handFaceWidth(false), textAlign: TextAlign.Start,
               });
             }.layoutWeight(1);
           } else {
@@ -214,7 +226,8 @@ export struct DesktopShortcutSheet {
             DesktopShortcutFace({
               language: this.language, os: this.os, item: item,
               iconSize: 15, gap: 3, fontSize: 14, maxFontScale: 1.3,
-              fontWeight: FontWeight.Normal, tint: this.palette.ink2, textAlign: TextAlign.End,
+              fontWeight: FontWeight.Normal, tint: this.palette.ink2,
+              singleLine: false, maxWidth: this.handFaceWidth(true), textAlign: TextAlign.End,
             }).constraintSize({ maxWidth: '50%' });
           }
         }
@@ -258,7 +271,8 @@ export struct DesktopShortcutSheet {
               DesktopShortcutFace({
                 language: this.language, os: this.os, item: item,
                 iconSize: 18, gap: 3, fontSize: 16, maxFontScale: 1.3,
-                fontWeight: FontWeight.Normal, tint: this.palette.ink, textAlign: TextAlign.Start,
+                fontWeight: FontWeight.Normal, tint: this.palette.ink,
+                singleLine: false, maxWidth: this.otherFaceWidth(false), textAlign: TextAlign.Start,
               });
             }.layoutWeight(1);
           } else {
@@ -267,7 +281,8 @@ export struct DesktopShortcutSheet {
             DesktopShortcutFace({
               language: this.language, os: this.os, item: item,
               iconSize: 15, gap: 3, fontSize: 14, maxFontScale: 1.3,
-              fontWeight: FontWeight.Normal, tint: this.palette.ink2, textAlign: TextAlign.End,
+              fontWeight: FontWeight.Normal, tint: this.palette.ink2,
+              singleLine: false, maxWidth: this.otherFaceWidth(true), textAlign: TextAlign.End,
             }).constraintSize({ maxWidth: '50%' });
           }
         }
@@ -352,6 +367,10 @@ export struct DesktopShortcutSheet {
     }
     .width('100%').height(Math.min(this.sheetHeight, this.editing ? 820 : 780))
     .backgroundColor(this.palette.tray).borderRadius({ topLeft: 26, topRight: 26 }).clip(true)
-    .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY);
+    .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
+    .onAreaChange((_old: Area, next: Area): void => {
+      const w = Number(next.width);
+      if (w > 0 && Math.abs(w - this.sheetWidth) >= 1) this.sheetWidth = w;
+    });
   }
 }

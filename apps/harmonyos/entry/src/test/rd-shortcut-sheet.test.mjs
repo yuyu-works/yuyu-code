@@ -4,6 +4,7 @@ import { setImmediate } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import { openApp } from './app-store.mjs';
 
 const rdStrings = load('yuyu/RemoteDesktopStrings.ets');
@@ -17,7 +18,7 @@ function fixture(props = {}) {
   let serial = 0;
   const KeyType = { Down: 0, Up: 1, CANCEL: 3 };
   const shared = {
-    ...kit, ...words, KeyType,
+    ...kit, ...layout, ...words, KeyType,
     LengthMetrics: { vp: value => value },
     newShortcutId: () => 'u-' + (++serial).toString(36).padStart(8, '0'),
   };
@@ -678,9 +679,25 @@ test('Manage list renders Mac icon faces and grabber, while Add/Edit hides grabb
   const grabberInEdit = all(f.sheet, 'Column').find(c => c.width?.[0] === 36 && c.height?.[0] === 5);
   assert.equal(grabberInEdit.visibility?.[0], 'Visibility.Hidden');
 
-  // Windows Manage list uses plain text (no Mac icons)
-  const winSheet = fixture({ language: 'zh-CN', os: 'windows', items: [{ id: 'taskManager', hand: true }] });
+  // Windows Manage list uses plain text (no Mac icons) and wraps long combos on '+' across 2 lines without ellipsis
+  const winSheet = fixture({
+    language: 'zh-CN', os: 'windows',
+    items: [
+      { id: 'taskManager', hand: true },
+      { id: 'u-11111111', name: '删除到行首', key: { code: 'Backspace', modifiers: ['ctrl', 'shift'] }, hand: true },
+      { id: 'u-22222222', name: '全局调试', key: { code: 'F12', modifiers: ['meta', 'ctrl', 'alt', 'shift'] }, hand: true },
+      { id: 'u-33333333', key: { code: 'F12', modifiers: ['meta', 'ctrl', 'alt', 'shift'] }, hand: true },
+    ],
+  });
   const winText = textOn(winSheet.sheet);
   assert.ok(winText.includes('任务管理器 Ctrl+Shift+Esc'));
   assert.ok(!winText.includes('mac-'));
+  const winNodes = textNodes(winSheet.sheet);
+  const f12Parts = winNodes.filter(n => n.text.startsWith('Win+Ctrl+') || n.text.endsWith('F12'));
+  assert.ok(f12Parts.some(n => n.text.endsWith('+')), `expected '+'-broken right-column combo in ${JSON.stringify(winNodes.map(n => n.text))}`);
+  assert.ok(f12Parts.some(n => n.text === 'Shift+F12' || n.text === 'Alt+Shift+F12'), JSON.stringify(f12Parts.map(n => n.text)));
+  // Unnamed custom row on left also allows two lines and wraps cleanly on narrow sheets
+  winSheet.sheet.sheetWidth = 260;
+  const narrowNodes = textNodes(winSheet.sheet).map(n => n.text);
+  assert.ok(narrowNodes.filter(t => t.endsWith('F12')).length >= 2, JSON.stringify(narrowNodes));
 });

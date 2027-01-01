@@ -307,25 +307,120 @@ export function fitShortcutWidths(natural: number[], room: number): number[] {
   return clamped;
 }
 
-function estimateShortcutTextWidth(label: string, scale: number): number {
-  let ems = 0;
-  for (const ch of label) ems += /[a-z0-9 ]/.test(ch) ? 0.66 : 1;
-  return ems * 14 * scale;
+export interface CompactMacFace {
+  stacked: boolean;
+  iconSize: number;
+  textScale: number;
 }
 
-export function shortcutWidths(
-  labels: string[],
+export interface FittedWindowsFace {
+  lines: string[];
+  textScale: number;
+}
+
+// Keep a Mac keycap on one line when it fits; otherwise stack modifier icons above the main key,
+// shrinking icons down to minIconSize (11) and the main key down to minTextScale (0.75) as needed.
+export function fitCompactMacFace(
+  modCount: number,
+  mainText: string,
+  iconSize: number,
+  gap: number,
   room: number,
-  textScale: number,
-  measure?: (label: string, scale: number) => number,
-): number[] {
-  if (labels.length === 0) return [];
-  const scale = clamp(textScale, 1, 1.5);
-  const natural = labels.map((label: string): number => {
-    const content = measure !== undefined ? measure(label, scale) : estimateShortcutTextWidth(label, scale);
-    return shortcutCapWidth(content, room);
-  });
-  return fitShortcutWidths(natural, room);
+  measure: (text: string, scale: number) => number,
+  minIconSize: number = 11,
+  minTextScale: number = 0.75,
+): CompactMacFace {
+  if (room <= 0) return { stacked: false, iconSize, textScale: 1 };
+  const floorIcon = Math.min(iconSize, minIconSize);
+  const mainFull = mainText.length > 0 ? measure(mainText, 1) : 0;
+  const parts = modCount + (mainText.length > 0 ? 1 : 0);
+  const singleWidth = modCount * iconSize + Math.max(0, parts - 1) * gap + mainFull;
+  if (singleWidth <= room) return { stacked: false, iconSize, textScale: 1 };
+
+  const bestTextScale = (avail: number): number => {
+    if (mainText.length === 0 || measure(mainText, 1) <= avail) return 1;
+    if (measure(mainText, minTextScale) > avail) return minTextScale;
+    let lo = minTextScale;
+    let hi = 1;
+    for (let i = 0; i < 8; i++) {
+      const mid = (lo + hi) / 2;
+      if (measure(mainText, mid) <= avail) lo = mid;
+      else hi = mid;
+    }
+    return lo;
+  };
+
+  if (modCount <= 0) {
+    return { stacked: false, iconSize, textScale: bestTextScale(room) };
+  }
+
+  const iconsFull = modCount * iconSize + (modCount - 1) * gap;
+  let stackedIcon = iconSize;
+  if (iconsFull > room) {
+    const raw = (room - (modCount - 1) * gap) / modCount;
+    stackedIcon = Math.max(floorIcon, Math.min(iconSize, Math.floor(raw * 10) / 10));
+  }
+  return { stacked: true, iconSize: stackedIcon, textScale: bestTextScale(room) };
+}
+
+export function splitWindowsShortcutTokens(symbol: string): string[] {
+  if (!symbol) return [];
+  const tokens: string[] = [];
+  let start = 0;
+  for (let i = 0; i < symbol.length; i++) {
+    if (symbol[i] === '+' && i > start) {
+      tokens.push(symbol.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < symbol.length) tokens.push(symbol.slice(start));
+  return tokens;
+}
+
+// Break a Windows combo only after '+' (keeping '+' with the preceding key) to minimize the wider
+// of the two lines, then shrink text until both lines fit without breaking any key name.
+export function fitWindowsShortcutFace(
+  symbol: string,
+  room: number,
+  measure: (text: string, scale: number) => number,
+  minTextScale: number = 0.5,
+): FittedWindowsFace {
+  if (!symbol) return { lines: [], textScale: 1 };
+  if (room <= 0) return { lines: [symbol], textScale: 1 };
+  if (measure(symbol, 1) <= room) return { lines: [symbol], textScale: 1 };
+
+  const tokens = splitWindowsShortcutTokens(symbol);
+  let lines: string[] = [symbol];
+  if (tokens.length > 1) {
+    let bestWidth = Number.POSITIVE_INFINITY;
+    for (let splitAt = 1; splitAt < tokens.length; splitAt++) {
+      const line1 = tokens.slice(0, splitAt).join('+') + '+';
+      const line2 = tokens.slice(splitAt).join('+');
+      const widest = Math.max(measure(line1, 1), measure(line2, 1));
+      if (widest < bestWidth) {
+        bestWidth = widest;
+        lines = [line1, line2];
+      }
+    }
+  }
+
+  const fits = (scale: number): boolean => {
+    for (let i = 0; i < lines.length; i++) {
+      if (measure(lines[i], scale) > room) return false;
+    }
+    return true;
+  };
+
+  if (fits(1)) return { lines, textScale: 1 };
+  if (!fits(minTextScale)) return { lines, textScale: minTextScale };
+  let lo = minTextScale;
+  let hi = 1;
+  for (let i = 0; i < 8; i++) {
+    const mid = (lo + hi) / 2;
+    if (fits(mid)) lo = mid;
+    else hi = mid;
+  }
+  return { lines, textScale: lo };
 }
 
 // Keep <= 4 CJK chars on one line when they fit; split 5 chars as 2+3 and 6..8 chars as 4+rest.
