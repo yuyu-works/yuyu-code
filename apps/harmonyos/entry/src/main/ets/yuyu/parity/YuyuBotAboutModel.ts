@@ -1,16 +1,24 @@
 import {
   botActiveChannels, botChannelTakesPrivateChats, botChannelTitle, botSpaceTotalFileCount, BotSpendPoller, botTodayCount, buildBotTaskSections,
-  effectiveBotGrants, hostOffersBotSpend, standardBotCollab, standardBotNotify,
+  effectiveBotGrants, hostOffersBotSpend, resolveBotSpendHostName, standardBotCollab, standardBotNotify, subscribeBotSpendForeground,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
-  BotChannelView, BotGrant, BotRequest, BotSettingsTab, BotSpaceList, BotSpend, BotSpendDaySpan, BotSpendPollHost, BotView, HostSummary, Routine,
+  BotChannelView, BotGrant, BotRequest, BotSettingsTab, BotSpaceList, BotSpend, BotSpendDaySpan, BotSpendHostNameResolver, BotSpendPollHost, BotView, HostSummary, Routine,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import { botHandoffTodayCount } from '../../state/BotHelpers';
 import type { BotHandoffTasks } from '../../state/BotHelpers';
 import { formatBotSpendLine, formatBotSpendMissingLine, todayBotSpendRange } from '../../state/BotSpendFormat';
 
-export { BotSpendPoller, formatBotSpendLine, formatBotSpendMissingLine, hostOffersBotSpend, todayBotSpendRange };
-export type { BotSpend, BotSpendDaySpan, BotSpendPollHost };
+export {
+  BotSpendPoller,
+  formatBotSpendLine,
+  formatBotSpendMissingLine,
+  hostOffersBotSpend,
+  resolveBotSpendHostName,
+  subscribeBotSpendForeground,
+  todayBotSpendRange,
+};
+export type { BotSpend, BotSpendDaySpan, BotSpendHostNameResolver, BotSpendPollHost };
 
 export type BotAboutState = 'reading' | 'failed' | 'offline' | 'unsupported' | 'empty' | 'ready';
 export type BotAboutPanel = 'tasks' | 'memory' | 'space';

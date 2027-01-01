@@ -9,18 +9,20 @@ import type {
   BotSpendCost,
   BotSpendDaySpan,
   BotSpendFormatters,
+  BotSpendHostNameResolver,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 
 const USAGE_SPEND_FORMATTERS: BotSpendFormatters = {
   qualifiedSymbols: (currencies: string[]): Map<string, string> => UsageFormat.qualifiedSymbols(currencies),
   formatCosts: (costs: BotSpendCost[], symbols: Map<string, string>, language: string): string => {
-    const entries: UsageCurrency[] = [];
+    const parts: string[] = [];
     for (let i = 0; i < costs.length; i++) {
       const item = costs[i];
       const entry: UsageCurrency = { currency: item.currency, cost: item.amount, cacheSaved: 0 };
-      entries.push(entry);
+      const formatted = UsageFormat.costs([entry], symbols, language);
+      if (formatted.length > 0) parts.push(formatted);
     }
-    return UsageFormat.costs(entries, symbols, language);
+    return parts.join(' + ');
   },
   formatCount: (value: number, language: string): string => UsageFormat.count(value, language),
 };
@@ -37,6 +39,10 @@ export function formatBotSpendLine(spend: BotSpend | undefined, language: string
   return formatBotSpendSummary(spend, language, USAGE_SPEND_FORMATTERS);
 }
 
-export function formatBotSpendMissingLine(spend: BotSpend | undefined, language: string): string {
-  return formatBotSpendMissingNote(spend, language);
+export function formatBotSpendMissingLine(
+  spend: BotSpend | undefined,
+  language: string,
+  resolveHostName?: BotSpendHostNameResolver,
+): string {
+  return formatBotSpendMissingNote(spend, language, resolveHostName);
 }

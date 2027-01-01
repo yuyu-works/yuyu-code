@@ -317,6 +317,12 @@ test('BotSettingsPage hides dispatched work without feature and supports default
   modern.page.workEffortMenuItems().find((item) => item.label === 'Low').action();
   assert.deepEqual(modern.patches.at(-1), { work: { agentId: 'claude-code', model: 'haiku', effort: 'low' } });
 
+  // Re-tapping the already-selected work agent keeps model and effort intact without sending a patch.
+  const patchesBeforeRetap = modern.patches.length;
+  modern.page.workAgentMenuItems().find((item) => item.label === 'Claude Code').action();
+  assert.equal(modern.patches.length, patchesBeforeRetap);
+  assert.deepEqual(modern.page.bot().work, { agentId: 'claude-code', model: 'haiku', effort: 'low' });
+
   // Reset work model to Agent default -> clears model and effort while keeping work agentId.
   const workDefaultModelPress = controls(modern.page).find((c) => c.label.includes('Agent default'));
   assert.ok(workDefaultModelPress);
@@ -469,19 +475,28 @@ test('bots.spend decoding, today range, multi-currency, unpriced tokens, empty h
   assert.equal(formatBotSpendLine(usdSpend, 'zh-CN'), '今天 $12.30 · 对话 $8.10 · 派出去的活 $4.20');
   assert.equal(formatBotSpendLine(usdSpend, 'en'), 'Today $12.30 · Chat $8.10 · Work $4.20');
 
-  // Multiple currencies stay separate and never sum across currencies; colliding symbols get qualified.
+  // Multiple currencies join with ' + ', put USD first, and qualify colliding symbols.
   const multiCurrency = botProtocol.parseBotSpend({
     chat: { costs: { USD: 8.1 }, tokens: 5000, unpricedTokens: 0 },
     work: { costs: { CNY: 12.5 }, tokens: 3000, unpricedTokens: 0 },
     missingHosts: [],
   });
-  assert.equal(formatBotSpendLine(multiCurrency, 'zh-CN'), '今天 $8.10 · ¥12.50 · 对话 $8.10 · 派出去的活 ¥12.50');
-  const colliding = botProtocol.parseBotSpend({
-    chat: { costs: { USD: 2 }, tokens: 100, unpricedTokens: 0 },
-    work: { costs: { CAD: 3 }, tokens: 100, unpricedTokens: 0 },
+  assert.equal(formatBotSpendLine(multiCurrency, 'zh-CN'), '今天 $8.10 + ¥12.50 · 对话 $8.10 · 派出去的活 ¥12.50');
+  const multiReverse = botProtocol.parseBotSpend({
+    chat: { costs: { CNY: 12.5 }, tokens: 3000, unpricedTokens: 0 },
+    work: { costs: { USD: 8.1, EUR: 2.5 }, tokens: 5000, unpricedTokens: 0 },
     missingHosts: [],
   });
-  assert.equal(formatBotSpendLine(colliding, 'en'), 'Today US$2.00 · CA$3.00 · Chat US$2.00 · Work CA$3.00');
+  assert.equal(
+    formatBotSpendLine(multiReverse, 'zh-CN'),
+    '今天 $8.10 + ¥12.50 + €2.50 · 对话 ¥12.50 · 派出去的活 $8.10 + €2.50',
+  );
+  const colliding = botProtocol.parseBotSpend({
+    chat: { costs: { CAD: 3 }, tokens: 100, unpricedTokens: 0 },
+    work: { costs: { USD: 2 }, tokens: 100, unpricedTokens: 0 },
+    missingHosts: [],
+  });
+  assert.equal(formatBotSpendLine(colliding, 'en'), 'Today US$2.00 + CA$3.00 · Chat CA$3.00 · Work US$2.00');
 
   // Unpriced tokens show token counts, never $0.00 or 0 yuan.
   const unpriced = botProtocol.parseBotSpend({
@@ -565,6 +580,62 @@ test('bots.spend decoding, today range, multi-currency, unpriced tokens, empty h
     'Spend on 2 computers, including Studio Mac, isn\u2019t included',
   );
   assert.doesNotMatch(formatBotSpendMissingLine(missingOnlyMany, 'zh-CN'), /0/);
+
+  // Raw host IDs resolve to computer names when known and fall back to "另一台电脑" / "another computer".
+  const knownId = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+  const unknownId = 'fedcba9876543210fedcba9876543210';
+  const unknownUuid = '550e8400-e29b-41d4-a716-446655440000';
+  const resolve = (raw) => kit.resolveBotSpendHostName(
+    raw,
+    [{ id: knownId, name: 'Studio Mac' }],
+    { other: { deviceId: '00112233445566778899aabbccddeeff', name: 'Office Mini' } },
+    [{ hostId: 'eh7ddx5bksrgcytl7bkai36se4', name: 'Relay Mac' }],
+    [{ hostId: '11223344-5566-7788-99aa-bbccddeeff00', hostName: 'Build Linux' }],
+  );
+  const resolvedSpend = botProtocol.parseBotSpend({
+    chat: { costs: { USD: 2 }, tokens: 100, unpricedTokens: 0 },
+    work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    missingHosts: [knownId],
+  });
+  assert.equal(formatBotSpendMissingLine(resolvedSpend, 'zh-CN', resolve), 'Studio Mac 那边花的没算进来');
+  assert.equal(formatBotSpendMissingLine(resolvedSpend, 'en', resolve), 'Spend on Studio Mac isn\u2019t included');
+
+  const resolvedRelay = botProtocol.parseBotSpend({
+    chat: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    missingHosts: ['eh7ddx5bksrgcytl7bkai36se4'],
+  });
+  assert.equal(formatBotSpendMissingLine(resolvedRelay, 'zh-CN', resolve), 'Relay Mac 那边花的没算进来');
+
+  const unresolvedSingle = botProtocol.parseBotSpend({
+    chat: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    missingHosts: [unknownId],
+  });
+  assert.equal(formatBotSpendMissingLine(unresolvedSingle, 'zh-CN', resolve), '另一台电脑 那边花的没算进来');
+  assert.equal(formatBotSpendMissingLine(unresolvedSingle, 'en', resolve), 'Spend on another computer isn\u2019t included');
+
+  const unresolvedMixed = botProtocol.parseBotSpend({
+    chat: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    missingHosts: [unknownId, 'Build Mac'],
+  });
+  assert.equal(formatBotSpendMissingLine(unresolvedMixed, 'zh-CN', resolve), 'Build Mac 等 2 台电脑那边花的没算进来');
+  assert.equal(
+    formatBotSpendMissingLine(unresolvedMixed, 'en', resolve),
+    'Spend on 2 computers, including Build Mac, isn\u2019t included',
+  );
+
+  const unresolvedTwo = botProtocol.parseBotSpend({
+    chat: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    missingHosts: [unknownId, unknownUuid],
+  });
+  assert.equal(formatBotSpendMissingLine(unresolvedTwo, 'zh-CN', resolve), '另一台电脑 等 2 台电脑那边花的没算进来');
+  assert.equal(
+    formatBotSpendMissingLine(unresolvedTwo, 'en', resolve),
+    'Spend on 2 computers, including another computer, isn\u2019t included',
+  );
 });
 
 test('BotSpendPoller enforces feature gate, 1-minute cadence, failure retention, target isolation and stop on close', async () => {
@@ -694,6 +765,208 @@ test('BotSpendPoller enforces feature gate, 1-minute cadence, failure retention,
   clock.advance(180_000);
   await settle();
   assert.equal(calls.length, callsBeforeStop);
+});
+
+test('BotSpendPoller clears yesterday spend across midnight when the first fetch fails or disconnects', async () => {
+  const beforeMidnight = new Date(2027, 0, 1, 23, 59, 30).getTime();
+  const clock = fakeClock(beforeMidnight);
+  let connected = true;
+  const calls = [];
+  const emitted = [];
+  const yesterdaySpend = botProtocol.parseBotSpend({
+    chat: { costs: { USD: 8.1 }, tokens: 1000, unpricedTokens: 0 },
+    work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    missingHosts: [],
+  });
+  let nextReply = async () => yesterdaySpend;
+
+  const poller = new kit.BotSpendPoller({
+    isConnected: () => connected,
+    supportsSpend: () => true,
+    inForeground: () => true,
+    scopeKey: () => '1',
+    daySpan: (nowMs) => todayBotSpendRange(nowMs),
+    fetchSpend: async (hostId, botId, from, to) => {
+      calls.push({ hostId, botId, from, to });
+      return nextReply();
+    },
+    onSpendChange: (spend) => emitted.push(spend),
+  }, clock, 60_000);
+
+  poller.start('h1', 'b1');
+  await settle();
+  assert.deepEqual(poller.current(), yesterdaySpend);
+
+  // Cross midnight to 00:00:30 and fail the first fetch -> yesterday's spend MUST be cleared.
+  nextReply = async () => { throw new Error('network down'); };
+  clock.advance(60_000);
+  await settle();
+  assert.equal(calls.length, 2);
+  assert.equal(poller.current(), undefined);
+  assert.equal(emitted.at(-1), undefined);
+
+  // Once the new day's fetch succeeds, show the new day's spend.
+  const todaySpend = botProtocol.parseBotSpend({
+    chat: { costs: { USD: 1.25 }, tokens: 200, unpricedTokens: 0 },
+    work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    missingHosts: [],
+  });
+  nextReply = async () => todaySpend;
+  clock.advance(60_000);
+  await settle();
+  assert.deepEqual(poller.current(), todaySpend);
+  poller.stop();
+
+  // Offline across midnight: onConnectionChange clears yesterday's spend instead of keeping it.
+  const offlineClock = fakeClock(beforeMidnight);
+  let online = true;
+  const offlinePoller = new kit.BotSpendPoller({
+    isConnected: () => online,
+    supportsSpend: () => true,
+    inForeground: () => true,
+    scopeKey: () => '1',
+    daySpan: (nowMs) => todayBotSpendRange(nowMs),
+    fetchSpend: async () => yesterdaySpend,
+    onSpendChange: () => {},
+  }, offlineClock, 60_000);
+  offlinePoller.start('h1', 'b1');
+  await settle();
+  assert.deepEqual(offlinePoller.current(), yesterdaySpend);
+  online = false;
+  offlineClock.advance(40_000); // 00:00:10 on Day 2
+  offlinePoller.onConnectionChange();
+  assert.equal(offlinePoller.current(), undefined);
+  offlinePoller.stop();
+});
+
+test('Returning from background refreshes Bot spend immediately without waiting 60s when still connected', async (t) => {
+  // 1. AppStore notifies foreground listeners on state transitions.
+  const app = openApp(new Map(), {
+    relayRegions: { companyRelays: undefined, registerOwnRelays() {} },
+  });
+  app.store.refreshDevices = async () => {};
+  app.store.connections.set('h1', { carriesBytes: true, personalAgentSupported: true, setForeground() {} });
+  const seenForeground = [];
+  const stopFg = app.store.onForegroundChange((fg) => seenForeground.push(fg));
+  app.store.setForeground(true); // already foreground -> no duplicate event
+  app.store.setForeground(false);
+  app.store.setForeground(false); // duplicate -> ignored
+  app.store.setForeground(true);
+  stopFg();
+  app.store.setForeground(false);
+  assert.deepEqual(seenForeground, [false, true]);
+
+  // 2. BotSpendPoller fetches immediately on foreground return (< 60s elapsed, connection uninterrupted).
+  const clock = fakeClock(new Date(2027, 0, 2, 10, 0, 0).getTime());
+  let foreground = true;
+  const pollCalls = [];
+  let amount = 3;
+  const poller = new kit.BotSpendPoller({
+    isConnected: () => true,
+    supportsSpend: () => true,
+    inForeground: () => foreground,
+    scopeKey: () => '1',
+    daySpan: (nowMs) => todayBotSpendRange(nowMs),
+    fetchSpend: async () => {
+      pollCalls.push(clock.now());
+      return botProtocol.parseBotSpend({
+        chat: { costs: { USD: amount }, tokens: 100, unpricedTokens: 0 },
+        work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+        missingHosts: [],
+      });
+    },
+    onSpendChange: () => {},
+  }, clock, 60_000);
+  t.after(() => poller.stop());
+
+  poller.start('h1', 'b1');
+  await settle();
+  assert.equal(pollCalls.length, 1);
+  assert.equal(poller.current()?.chat.costs[0].amount, 3);
+
+  foreground = false;
+  poller.onForegroundChange(false);
+  assert.equal(clock.activeTimers(), 0);
+  clock.advance(5_000); // only 5s elapsed, well under 60s
+
+  amount = 7.5;
+  foreground = true;
+  poller.onForegroundChange(true);
+  await settle();
+  assert.equal(pollCalls.length, 2);
+  assert.equal(poller.current()?.chat.costs[0].amount, 7.5);
+
+  // 3. YuyuBotAboutRoute refreshes immediately when returning to foreground while still connected.
+  const accountSession = { sessionGeneration: 1 };
+  const fgListeners = new Set();
+  const connListeners = new Set();
+  const eventListeners = new Set();
+  const listen = (group) => (fn) => { group.add(fn); return () => group.delete(fn); };
+  let spendValue = 4.5;
+  let spendCount = 0;
+  let childProps;
+  const bot = botProtocol.parseBotView({ id: 'bot', name: 'Maple', handle: 'maps' }, 'a');
+  const store = {
+    hosts: [{ id: 'a', name: 'Desk' }],
+    bots: [bot],
+    routines: [],
+    routinesLoadedByHost: { a: true },
+    routinesErrorByHost: {},
+    inForeground: true,
+    botById: () => bot,
+    isHostConnected: () => true,
+    hostConnectionGeneration: () => 1,
+    hostWelcomeFeatures: () => ['bot-work-spend'],
+    showToast: () => {},
+    onHostConnectionChange: listen(connListeners),
+    onHostEvent: listen(eventListeners),
+    onForegroundChange: listen(fgListeners),
+    async requestHost(_h, method) {
+      if (method === 'bots.spend') {
+        spendCount += 1;
+        return {
+          chat: { costs: { USD: spendValue }, tokens: 100, unpricedTokens: 0 },
+          work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+          missingHosts: [],
+        };
+      }
+      if (method === 'bots.memoryProposals') return [];
+      if (method === 'bots.spaceList') return { botId: 'bot', notes: [], inbox: [], temp: [], totalBytes: 0 };
+      return null;
+    },
+  };
+  const actionParts = {
+    PendingActionTracker, pendingErrorMessage,
+    ...load('theme/Strings.ets'), ...load('theme/BotStrings.ets'), ...load('theme/BotV2Strings.ets'),
+  };
+  const { YuyuBotAboutRoute } = load('yuyu/parity/YuyuBotAboutRoute.ets', {
+    ...load('yuyu/parity/YuyuBotAboutActions.ets', actionParts),
+    ...botProtocol,
+    ...aboutModel,
+    parseRoutineList,
+    accountSession,
+    initialAccountState: () => ({}),
+    YuyuBotAboutPage: (props) => { childProps = props; },
+  });
+  const route = open(YuyuBotAboutRoute, { store, hostId: 'a', botId: 'bot', palette: {} });
+  t.after(() => route.aboutToDisappear());
+  textOn(route);
+  await settle();
+  await settle();
+  textOn(route);
+  assert.equal(spendCount, 1);
+  assert.equal(childProps.spend?.chat.costs[0].amount, 4.5);
+
+  // Go background then return foreground without dropping connection -> immediate refresh.
+  store.inForeground = false;
+  fgListeners.forEach((fn) => fn(false));
+  spendValue = 9.25;
+  store.inForeground = true;
+  fgListeners.forEach((fn) => fn(true));
+  await settle();
+  textOn(route);
+  assert.equal(spendCount, 2);
+  assert.equal(childProps.spend?.chat.costs[0].amount, 9.25);
 });
 
 test('YuyuBotAboutRoute and YuyuBotAboutPage gate bots.spend on capability, isolate targets and wrap without truncation', async (t) => {
@@ -872,6 +1145,27 @@ test('YuyuBotAboutRoute and YuyuBotAboutPage gate bots.spend on capability, isol
     enManyMissingOnly[enManyMissingOnly.indexOf('Plan routes.') + 1],
     'Spend on 2 computers, including Build Mac, isn\u2019t included',
   );
+
+  // Raw host ID in missingHosts resolves via store hosts/targets or falls back to "另一台电脑" / "another computer".
+  aboutPage.store.botTargetsByHost = {
+    a: [{ hostId: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', name: 'Studio Mac', platform: 'darwin', online: false, isSelf: false, projects: [], agents: [] }],
+  };
+  aboutPage.spend = botProtocol.parseBotSpend({
+    chat: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    missingHosts: ['a1b2c3d4e5f60718293a4b5c6d7e8f90'],
+  });
+  aboutPage.language = 'zh-CN';
+  assert.ok(textNodes(aboutPage).some((n) => n.text === 'Studio Mac 那边花的没算进来'), textOn(aboutPage));
+
+  aboutPage.spend = botProtocol.parseBotSpend({
+    chat: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    missingHosts: ['fedcba9876543210fedcba9876543210'],
+  });
+  assert.ok(textNodes(aboutPage).some((n) => n.text === '另一台电脑 那边花的没算进来'), textOn(aboutPage));
+  aboutPage.language = 'en';
+  assert.ok(textNodes(aboutPage).some((n) => n.text === 'Spend on another computer isn\u2019t included'), textOn(aboutPage));
 
   // Switching back to old host immediately clears spend.
   route.hostId = 'old';

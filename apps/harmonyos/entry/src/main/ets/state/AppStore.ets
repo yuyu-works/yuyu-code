@@ -2248,6 +2248,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
   private accountConnectionEpoch: number = 0;
   private readonly hostConnectionGenByHost: Map<string, number> = new Map();
   private readonly hostConnectionListeners: Set<(hostId: string) => void> = new Set();
+  private readonly foregroundListeners: Set<(foreground: boolean) => void> = new Set();
   private readonly sessionComputerListeners: Set<(fullSessionId: string, state: SessionComputerUseState | null) => void> = new Set();
   private cellularOnly: boolean | null = null;
   private networkSeen: boolean = false;
@@ -14470,6 +14471,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
   }
 
   setForeground(foreground: boolean): void {
+    const changed = this.foreground !== foreground;
     const returning = foreground && !this.foreground;
     if (this.foreground && !foreground) {
       this.resetBoardListRetry();
@@ -14502,6 +14504,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
       this.subscriptionInbox?.flush();
     }
     for (const link of this.connections.values()) link.setForeground(foreground);
+    if (changed) this.notifyForegroundChanged(foreground);
     this.notifyReadAheadUpdate();
     if (returning) {
       this.resumeShares(true);
@@ -17258,6 +17261,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
   onHostConnectionChange(listener: (hostId: string) => void): () => void {
     this.hostConnectionListeners.add(listener);
     return (): void => { this.hostConnectionListeners.delete(listener); };
+  }
+
+  onForegroundChange(listener: (foreground: boolean) => void): () => void {
+    this.foregroundListeners.add(listener);
+    return (): void => { this.foregroundListeners.delete(listener); };
+  }
+
+  private notifyForegroundChanged(foreground: boolean): void {
+    this.foregroundListeners.forEach((listener: (fg: boolean) => void): void => {
+      try { listener(foreground); } catch { /* Listener failure cannot interrupt lifecycle updates. */ }
+    });
   }
 
   private notifyHostConnectionChanged(hostId: string): void {

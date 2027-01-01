@@ -17,7 +17,7 @@ import { scaledFont } from '../../theme/Typography';
 import { partsWords } from '../YuyuParityText';
 import { personalAgentCopy } from '../YuyuPersonalAgentText';
 import { homeWaitingCount } from '../YuyuWaitingText';
-import { botAbout, botAboutFacts, botAboutToday, formatBotSpendLine, formatBotSpendMissingLine } from './YuyuBotAboutModel';
+import { botAbout, botAboutFacts, botAboutToday, formatBotSpendLine, formatBotSpendMissingLine, resolveBotSpendHostName } from './YuyuBotAboutModel';
 import type {
   BotAbout, BotAboutFacts, BotAboutGroup, BotAboutPanel, BotAboutRead, BotAboutRow, BotSpend,
 } from './YuyuBotAboutModel';
@@ -282,7 +282,11 @@ export struct YuyuBotAboutPage {
   }
 
   private spendMissingLine(): string {
-    return this.spend !== undefined ? formatBotSpendMissingLine(this.spend, this.language) : '';
+    if (this.spend === undefined) return '';
+    const targets = this.store.botTargetsByHost !== undefined ? this.store.botTargetsByHost[this.hostId] : undefined;
+    const authorized = this.profile.bot?.authorizedHosts;
+    return formatBotSpendMissingLine(this.spend, this.language, (raw: string): string | undefined =>
+      resolveBotSpendHostName(raw, this.store.hosts, this.store.hostDetailsByHost, targets, authorized));
   }
 
   @Builder

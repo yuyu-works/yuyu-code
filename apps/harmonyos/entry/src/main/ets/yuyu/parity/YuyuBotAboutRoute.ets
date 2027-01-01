@@ -9,7 +9,7 @@ import { parseRoutineList } from '../../state/RoutineProtocol';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { BotAboutActions } from './YuyuBotAboutActions';
-import { BotSpendPoller, hostOffersBotSpend, todayBotSpendRange } from './YuyuBotAboutModel';
+import { BotSpendPoller, hostOffersBotSpend, subscribeBotSpendForeground, todayBotSpendRange } from './YuyuBotAboutModel';
 import type { BotAboutPanel, BotAboutRead, BotAboutRow, BotSpend, BotSpendDaySpan, BotSpendPollHost } from './YuyuBotAboutModel';
 import { YuyuBotAboutPage } from './YuyuBotAboutPage';
 
@@ -50,6 +50,7 @@ export struct YuyuBotAboutRoute {
   @State private spend: BotSpend | undefined = undefined;
   private stopConnections?: () => void;
   private stopEvents?: () => void;
+  private stopForeground?: () => void;
   @State private actionEpoch: number = 0;
   private actions: BotAboutActions = new BotAboutActions();
   private spendPoller: BotSpendPoller | undefined = undefined;
@@ -69,6 +70,11 @@ export struct YuyuBotAboutRoute {
       if (event.type === 'bot.removed' && (event.raw as RemovedBot)?.botId === this.botId) this.removed();
       else if (event.type === 'bot.changed' || event.type === 'bot.removed') this.sync();
     });
+    this.stopForeground = subscribeBotSpendForeground(this.store, (foreground: boolean): void => {
+      if (this.stopConnections !== undefined && !this.selecting) {
+        this.spendPoller?.onForegroundChange(foreground);
+      }
+    });
     this.resetActions();
     this.start(false);
   }
@@ -76,8 +82,10 @@ export struct YuyuBotAboutRoute {
   aboutToDisappear(): void {
     this.stopConnections?.();
     this.stopEvents?.();
+    this.stopForeground?.();
     this.stopConnections = undefined;
     this.stopEvents = undefined;
+    this.stopForeground = undefined;
     this.targetKey = '';
     this.spendTargetKey = '';
     this.selecting = false;

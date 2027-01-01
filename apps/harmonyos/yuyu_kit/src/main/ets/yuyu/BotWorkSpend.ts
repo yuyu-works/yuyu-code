@@ -1,7 +1,15 @@
 // Pure ArkTS helpers and bilingual copy for Bot work model selection,
 // Bot daily spend formatting/polling, and Bot main idle compaction.
 
-import type { BotSessionSpend, BotSpend, BotSpendCost } from '../model/BotModels';
+import type {
+  BotAuthorizedHost,
+  BotHostTarget,
+  BotSessionSpend,
+  BotSpend,
+  BotSpendCost,
+} from '../model/BotModels';
+import type { HostSummary } from '../model/DomainModels';
+import type { HostDetails } from '../model/HostAdminModels';
 import { hostHasBotWorkSpendFeature } from '../protocol/ProtocolTypes';
 
 export const BOT_SPEND_POLL_INTERVAL_MS: number = 60_000;
@@ -9,6 +17,7 @@ export const BOT_SPEND_POLL_INTERVAL_MS: number = 60_000;
 export interface BotSpendFeatureSource {
   hostWelcomeFeatures?(hostId: string): string[];
   onHostConnectionChange?(listener: (hostId: string) => void): () => void;
+  onForegroundChange?(listener: (foreground: boolean) => void): () => void;
 }
 
 export function hostOffersBotSpend(
@@ -29,6 +38,16 @@ export function subscribeBotSpendConnection(
   return store.onHostConnectionChange(listener);
 }
 
+export function subscribeBotSpendForeground(
+  store: BotSpendFeatureSource | undefined,
+  listener: (foreground: boolean) => void,
+): () => void {
+  if (store === undefined || store.onForegroundChange === undefined) {
+    return (): void => {};
+  }
+  return store.onForegroundChange(listener);
+}
+
 export interface BotWorkSpendCopy {
   workSectionLabel: string;
   workSameAsMain: string;
@@ -38,6 +57,7 @@ export interface BotWorkSpendCopy {
   spendWork: string;
   spendMissingOne: string;
   spendMissingMany: string;
+  spendOtherComputer: string;
   spendTokenSuffix: string;
   idleCompactBotMainTitle: string;
   idleCompactBotMainDesc: string;
@@ -52,6 +72,7 @@ const COPY_EN: BotWorkSpendCopy = {
   spendWork: 'Work',
   spendMissingOne: 'Spend on {host} isn\u2019t included',
   spendMissingMany: 'Spend on {count} computers, including {host}, isn\u2019t included',
+  spendOtherComputer: 'another computer',
   spendTokenSuffix: ' tokens',
   idleCompactBotMainTitle: 'Compact Bot main chats while idle',
   idleCompactBotMainDesc: 'Compacts once before the prompt cache expires so the next message uses less quota. Claude Code only.',
@@ -66,6 +87,7 @@ const COPY_ZH: BotWorkSpendCopy = {
   spendWork: '派出去的活',
   spendMissingOne: '{host} 那边花的没算进来',
   spendMissingMany: '{host} 等 {count} 台电脑那边花的没算进来',
+  spendOtherComputer: '另一台电脑',
   spendTokenSuffix: ' token',
   idleCompactBotMainTitle: 'Bot 主对话闲下来先压缩',
   idleCompactBotMainDesc: '缓存快过期前压缩一次，下次叫它少花额度；只管 Claude Code。',
@@ -81,6 +103,13 @@ export interface BotSpendFormatters {
   formatCount: (value: number, language: string) => string;
 }
 
+function compareCurrencyCodes(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a === 'USD') return -1;
+  if (b === 'USD') return 1;
+  return a < b ? -1 : 1;
+}
+
 function positiveCosts(costs: ReadonlyArray<BotSpendCost>): BotSpendCost[] {
   const out: BotSpendCost[] = [];
   for (let i = 0; i < costs.length; i++) {
@@ -91,6 +120,7 @@ function positiveCosts(costs: ReadonlyArray<BotSpendCost>): BotSpendCost[] {
       out.push(normalized);
     }
   }
+  out.sort((a: BotSpendCost, b: BotSpendCost): number => compareCurrencyCodes(a.currency, b.currency));
   return out;
 }
 
@@ -125,6 +155,7 @@ export function combineBotSessionSpend(chat: BotSessionSpend, work: BotSessionSp
   for (let i = 0; i < chat.costs.length; i++) addCost(chat.costs[i]);
   for (let i = 0; i < work.costs.length; i++) addCost(work.costs[i]);
 
+  order.sort(compareCurrencyCodes);
   const costs: BotSpendCost[] = [];
   for (let i = 0; i < order.length; i++) {
     const currency = order[i];
@@ -211,28 +242,119 @@ export function formatBotSpendSummary(
   return segments.join(' · ');
 }
 
+export type BotSpendHostNameResolver = (rawHost: string) => string | undefined;
+
+const HEX_DEVICE_ID_RE: RegExp = /^[0-9a-f]{16,}$/i;
+const UUID_HOST_ID_RE: RegExp = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const RELAY_HOST_ID_RE: RegExp = /^[a-z2-7]{26}$/;
+const PREFIXED_HOST_ID_RE: RegExp = /^(?:host|device|node)[-_][0-9a-f]{6,}$/i;
+
+export function isRawHostIdentifier(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return false;
+  if (UUID_HOST_ID_RE.test(trimmed)) return true;
+  if (HEX_DEVICE_ID_RE.test(trimmed)) return true;
+  if (PREFIXED_HOST_ID_RE.test(trimmed)) return true;
+  if (RELAY_HOST_ID_RE.test(trimmed) && /[a-z]/.test(trimmed) && /[2-7]/.test(trimmed)) return true;
+  return false;
+}
+
+export function resolveBotSpendHostName(
+  raw: string,
+  hosts: ReadonlyArray<HostSummary> | undefined,
+  detailsByHost: Record<string, HostDetails> | undefined,
+  targets: ReadonlyArray<BotHostTarget> | undefined,
+  authorizedHosts: ReadonlyArray<BotAuthorizedHost> | undefined,
+): string | undefined {
+  const id = raw.trim();
+  if (id.length === 0) return undefined;
+  if (hosts !== undefined) {
+    for (let i = 0; i < hosts.length; i++) {
+      const h = hosts[i];
+      if (h.id === id) {
+        const name = h.name.trim();
+        if (name.length > 0 && !isRawHostIdentifier(name)) return name;
+      }
+    }
+  }
+  if (detailsByHost !== undefined) {
+    const keys = Object.keys(detailsByHost);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const d = detailsByHost[key];
+      if (d !== undefined && (key === id || d.deviceId === id)) {
+        const name = d.name.trim();
+        if (name.length > 0 && !isRawHostIdentifier(name)) return name;
+      }
+    }
+  }
+  if (targets !== undefined) {
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      if (t.hostId === id) {
+        const name = t.name.trim();
+        if (name.length > 0 && !isRawHostIdentifier(name)) return name;
+      }
+    }
+  }
+  if (authorizedHosts !== undefined) {
+    for (let i = 0; i < authorizedHosts.length; i++) {
+      const ah = authorizedHosts[i];
+      if (ah.hostId === id && ah.hostName !== undefined) {
+        const name = ah.hostName.trim();
+        if (name.length > 0 && !isRawHostIdentifier(name)) return name;
+      }
+    }
+  }
+  return undefined;
+}
+
 /**
  * Formats the secondary note shown under daily spend when some computers are missing from the query.
+ * Resolves occasional raw host IDs to computer names and falls back to "another computer" / "另一台电脑".
  * Returns an empty string when no computers are missing.
  */
 export function formatBotSpendMissingNote(
   spend: BotSpend | undefined,
   language: string,
+  resolveHostName?: BotSpendHostNameResolver,
 ): string {
   if (spend === undefined || spend.missingHosts.length === 0) return '';
-  const names: string[] = [];
-  for (let i = 0; i < spend.missingHosts.length; i++) {
-    const trimmed = spend.missingHosts[i].trim();
-    if (trimmed.length > 0) names.push(trimmed);
-  }
-  if (names.length === 0) return '';
   const copy = botWorkSpendCopy(language);
-  if (names.length === 1) {
-    return copy.spendMissingOne.replace('{host}', names[0]);
+  const named: string[] = [];
+  let fallbackCount = 0;
+  const seenNamed = new Set<string>();
+  const seenRawIds = new Set<string>();
+  for (let i = 0; i < spend.missingHosts.length; i++) {
+    const raw = spend.missingHosts[i].trim();
+    if (raw.length === 0) continue;
+    const resolved = resolveHostName !== undefined ? resolveHostName(raw) : undefined;
+    const cleanResolved = resolved !== undefined ? resolved.trim() : '';
+    if (cleanResolved.length > 0 && !isRawHostIdentifier(cleanResolved)) {
+      if (!seenNamed.has(cleanResolved)) {
+        seenNamed.add(cleanResolved);
+        named.push(cleanResolved);
+      }
+    } else if (isRawHostIdentifier(raw)) {
+      const key = raw.toLowerCase();
+      if (!seenRawIds.has(key)) {
+        seenRawIds.add(key);
+        fallbackCount += 1;
+      }
+    } else if (!seenNamed.has(raw)) {
+      seenNamed.add(raw);
+      named.push(raw);
+    }
+  }
+  const totalCount = named.length + fallbackCount;
+  if (totalCount === 0) return '';
+  const first = named.length > 0 ? named[0] : copy.spendOtherComputer;
+  if (totalCount === 1) {
+    return copy.spendMissingOne.replace('{host}', first);
   }
   return copy.spendMissingMany
-    .replace('{count}', String(names.length))
-    .replace('{host}', names[0]);
+    .replace('{count}', String(totalCount))
+    .replace('{host}', first);
 }
 
 export interface BotSpendTimer {
@@ -310,6 +432,7 @@ export class BotSpendPoller {
   private appliedSeq: number = 0;
   private inFlight: boolean = false;
   private lastFetchAt: number = 0;
+  private spendDayFrom: number | undefined = undefined;
   private lastSpend: BotSpend | undefined = undefined;
   private timer: BotSpendTimer | undefined = undefined;
   private cancelRequest: (() => void) | undefined = undefined;
@@ -328,6 +451,14 @@ export class BotSpendPoller {
     return this.lastSpend;
   }
 
+  private dropStaleDay(now: number): void {
+    if (this.spendDayFrom === undefined) return;
+    if (this.host.daySpan(now).from !== this.spendDayFrom) {
+      this.spendDayFrom = undefined;
+      this.setSpend(undefined);
+    }
+  }
+
   start(hostId: string, botId: string): void {
     const nextScope = hostId.length > 0 ? this.host.scopeKey(hostId) : '';
     const sameTarget = this.active && this.hostId === hostId && this.botId === botId && this.scope === nextScope;
@@ -343,6 +474,7 @@ export class BotSpendPoller {
     this.scope = nextScope;
     this.active = hostId.length > 0 && botId.length > 0;
     this.lastFetchAt = 0;
+    this.spendDayFrom = undefined;
     this.setSpend(undefined);
     if (!this.active) return;
     if (this.host.isConnected(hostId) && this.host.supportsSpend(hostId)) {
@@ -357,12 +489,15 @@ export class BotSpendPoller {
       this.start(this.hostId, this.botId);
       return;
     }
+    const now = this.clock.now();
+    this.dropStaleDay(now);
     const connected = this.host.isConnected(this.hostId);
     const supported = this.host.supportsSpend(this.hostId);
     if (connected && !supported) {
       this.cancelPending();
       this.generation += 1;
       this.appliedSeq = this.requestSeq;
+      this.spendDayFrom = undefined;
       this.setSpend(undefined);
       return;
     }
@@ -370,12 +505,40 @@ export class BotSpendPoller {
       this.clearTimer();
       return;
     }
+    if (!this.host.inForeground()) {
+      this.clearTimer();
+      return;
+    }
     if (this.inFlight) return;
-    if (this.lastFetchAt === 0 || this.clock.now() - this.lastFetchAt >= this.intervalMs) {
+    if (this.lastFetchAt === 0 || now - this.lastFetchAt >= this.intervalMs) {
       void this.fetchNow(false);
     } else if (this.timer === undefined) {
       this.scheduleNext(false);
     }
+  }
+
+  onForegroundChange(foreground: boolean): void {
+    if (!this.active || this.hostId.length === 0 || this.botId.length === 0) return;
+    const nextScope = this.host.scopeKey(this.hostId);
+    if (nextScope !== this.scope) {
+      this.start(this.hostId, this.botId);
+      return;
+    }
+    this.dropStaleDay(this.clock.now());
+    if (!foreground) {
+      this.clearTimer();
+      return;
+    }
+    if (!this.host.isConnected(this.hostId)) return;
+    if (!this.host.supportsSpend(this.hostId)) {
+      this.cancelPending();
+      this.generation += 1;
+      this.appliedSeq = this.requestSeq;
+      this.spendDayFrom = undefined;
+      this.setSpend(undefined);
+      return;
+    }
+    void this.fetchNow(true);
   }
 
   refresh(): void {
@@ -385,11 +548,13 @@ export class BotSpendPoller {
       this.start(this.hostId, this.botId);
       return;
     }
+    this.dropStaleDay(this.clock.now());
     if (!this.host.isConnected(this.hostId)) return;
     if (!this.host.supportsSpend(this.hostId)) {
       this.cancelPending();
       this.generation += 1;
       this.appliedSeq = this.requestSeq;
+      this.spendDayFrom = undefined;
       this.setSpend(undefined);
       return;
     }
@@ -404,6 +569,7 @@ export class BotSpendPoller {
     this.hostId = '';
     this.botId = '';
     this.scope = '';
+    this.spendDayFrom = undefined;
   }
 
   private setSpend(next: BotSpend | undefined): void {
@@ -446,6 +612,7 @@ export class BotSpendPoller {
     this.timer = this.clock.schedule(delay, (): void => {
       this.timer = undefined;
       if (!this.active || gen !== this.generation || hostId !== this.hostId || botId !== this.botId) return;
+      this.dropStaleDay(this.clock.now());
       if (!this.host.inForeground()) {
         this.scheduleNext(true);
         return;
@@ -455,14 +622,16 @@ export class BotSpendPoller {
   }
 
   private async fetchNow(force: boolean): Promise<void> {
-    if (!this.active || this.inFlight) return;
+    if (!this.active) return;
+    const now = this.clock.now();
+    this.dropStaleDay(now);
+    if (this.inFlight) return;
     const hostId = this.hostId;
     const botId = this.botId;
     const scope = this.scope;
     const gen = this.generation;
     if (hostId.length === 0 || botId.length === 0) return;
     if (!this.host.isConnected(hostId) || !this.host.supportsSpend(hostId)) return;
-    const now = this.clock.now();
     if (!force && this.lastFetchAt > 0 && now - this.lastFetchAt < this.intervalMs) {
       this.scheduleNext(false);
       return;
@@ -480,6 +649,7 @@ export class BotSpendPoller {
       this.scope === scope &&
       this.host.scopeKey(hostId) === scope;
     let cancelFn: (() => void) | undefined = undefined;
+    let crossedDay = false;
     try {
       const result = await this.host.fetchSpend(
         hostId,
@@ -493,12 +663,21 @@ export class BotSpendPoller {
         valid,
       );
       if (!valid() || seq <= this.appliedSeq) return;
+      const settledNow = this.clock.now();
+      if (this.host.daySpan(settledNow).from !== span.from) {
+        this.dropStaleDay(settledNow);
+        this.lastFetchAt = 0;
+        crossedDay = true;
+        return;
+      }
       this.appliedSeq = seq;
       if (result !== undefined) {
+        this.spendDayFrom = span.from;
         this.setSpend(result);
       }
     } catch {
-      // Keep the last successful reading without alerting the user.
+      // Keep the same-day reading without alerting; a previous day was already cleared above.
+      this.dropStaleDay(this.clock.now());
     } finally {
       if (cancelFn !== undefined && this.cancelRequest === cancelFn) {
         this.cancelRequest = undefined;
@@ -506,7 +685,11 @@ export class BotSpendPoller {
       if (gen === this.generation) {
         this.inFlight = false;
         if (this.active && this.host.isConnected(hostId) && this.host.supportsSpend(hostId)) {
-          this.scheduleNext(false);
+          if (crossedDay && this.host.inForeground()) {
+            void this.fetchNow(true);
+          } else {
+            this.scheduleNext(false);
+          }
         }
       }
     }

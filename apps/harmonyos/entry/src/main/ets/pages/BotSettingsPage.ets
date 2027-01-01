@@ -1686,9 +1686,12 @@ export struct BotSettingsPage {
         label: agent.name,
         selected: activeWork !== undefined && activeWork.agentId === agent.id,
         action: (): void => {
-          if (this.menuBot(shown) === undefined || !this.supportsBotWorkSpend()) return;
-          void this.queueBotPatch(`work:agent:${agent.id}`, (): BotChanges | undefined => {
+          const live = this.menuBot(shown);
+          if (live === undefined || !this.supportsBotWorkSpend()) return;
+          if (live.work !== undefined && live.work.agentId === agent.id) return;
+          void this.queueBotPatch(`work:agent:${agent.id}`, (bot: BotView): BotChanges | undefined => {
             if (!this.supportsBotWorkSpend()) return undefined;
+            if (bot.work !== undefined && bot.work.agentId === agent.id) return undefined;
             const nextWork: BotWorkModel = { agentId: agent.id, model: null, effort: null };
             const patch: BotChanges = { work: nextWork };
             return patch;

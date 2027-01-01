@@ -29,8 +29,10 @@ import {
   isMemoryLayerExternal,
   modelNameOnly,
   openChatCount,
+  resolveBotSpendHostName,
   resolveMemoryLayerStatus,
   subscribeBotSpendConnection,
+  subscribeBotSpendForeground,
   waitingOnBackgroundText,
 } from '@yuyu/kit';
 import type {
@@ -134,6 +136,7 @@ export struct BotPage {
   private scroller: ListScroller = new ListScroller();
   private spendPoller: BotSpendPoller | undefined = undefined;
   private stopSpendConnection: () => void = (): void => {};
+  private stopSpendForeground: () => void = (): void => {};
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
@@ -144,6 +147,11 @@ export struct BotPage {
     this.stopSpendConnection = subscribeBotSpendConnection(this.store, (id: string): void => {
       if (!this.closed && (id.length === 0 || id === this.hostId)) {
         this.spendPoller?.onConnectionChange();
+      }
+    });
+    this.stopSpendForeground = subscribeBotSpendForeground(this.store, (foreground: boolean): void => {
+      if (!this.closed) {
+        this.spendPoller?.onForegroundChange(foreground);
       }
     });
     this.registerAndRefresh();
@@ -221,6 +229,8 @@ export struct BotPage {
     this.closeInitialPanel();
     this.stopSpendConnection();
     this.stopSpendConnection = (): void => {};
+    this.stopSpendForeground();
+    this.stopSpendForeground = (): void => {};
     this.spendPoller?.stop();
     this.spendPoller = undefined;
     this.pendingActions.dispose();
@@ -318,7 +328,11 @@ export struct BotPage {
   }
 
   private spendMissingLine(): string {
-    return this.botSpend !== undefined ? formatBotSpendMissingLine(this.botSpend, this.lang()) : '';
+    if (this.botSpend === undefined) return '';
+    const targets = this.store.botTargetsByHost !== undefined ? this.store.botTargetsByHost[this.hostId] : undefined;
+    const authorized = this.liveBot()?.authorizedHosts;
+    return formatBotSpendMissingLine(this.botSpend, this.lang(), (raw: string): string | undefined =>
+      resolveBotSpendHostName(raw, this.store.hosts, this.store.hostDetailsByHost, targets, authorized));
   }
 
   private async loadPreviewData(): Promise<void> {
