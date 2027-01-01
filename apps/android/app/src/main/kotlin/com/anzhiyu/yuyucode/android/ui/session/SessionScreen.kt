@@ -3065,7 +3065,6 @@ fun SessionScreen(
                                         WorkflowStepControls(
                                             app, host, sessionModel, stepBar, workflowEpoch, workflowContinueBusy,
                                             currentView = { owningTaskView.takeIf { shouldLoadOwningTaskView } },
-                                            onNavigate = onNavigate,
                                             onUpdate = { next ->
                                                 owningTaskTracker.applyFreshView(next)
                                                 owningTaskView = next

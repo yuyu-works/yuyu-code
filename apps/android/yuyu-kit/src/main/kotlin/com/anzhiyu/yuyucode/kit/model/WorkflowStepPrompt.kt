@@ -35,6 +35,7 @@ fun resolveWorkflowStepBar(
     localeKey: String = "en",
     isTurnRunning: Boolean = false,
 ): WorkflowStepBar? {
+    if (summary.status != TaskStatus.RUNNING) return null
     if ((ref != null && ref.taskId != summary.id) || summary.from?.sessionId == sessionId) return null
     val step = summary.steps.singleOrNull {
         (ref == null || it.id == ref.stepId) &&
@@ -49,17 +50,15 @@ fun resolveWorkflowStepBar(
     if (detail != null && (detail.status != summary.status || detail.summary.createdAt != summary.createdAt ||
             detail.summary.workflowId != summary.workflowId)
     ) return null
-    if (summary.status == TaskStatus.RUNNING) {
-        if (step.sessionId != sessionId || (step.hostId ?: hostId) != hostId) return null
-        if (detail != null && (round == null || round.id != roundId || round.heldByUser == null)) return null
-    }
+    if (step.sessionId != sessionId || (step.hostId ?: hostId) != hostId) return null
+    if (detail != null && (round == null || round.id != roundId || round.heldByUser == null)) return null
     val tray = resolveWorkflowStepTrayState(
         summary, sessionId, SessionTaskRef(summary.id, step.id, roundId), detail, localeKey, isTurnRunning,
     ) ?: return null
     return WorkflowStepBar(tray, hostId, sessionId, roundId, summary.workflowId, summary.createdAt)
 }
 
-/** Keep manual recovery for stopped tasks without a conversation to return to. */
+/** Stopped workflows keep the recovery card regardless of where they started. */
 fun resolveWorkflowStepPrompt(
     summary: TaskSummary,
     view: TaskView?,
@@ -76,10 +75,10 @@ fun resolveWorkflowStepPrompt(
 ): WorkflowStepPrompt? {
     if (taskHostId != sessionHostId || (ref != null && ref.taskId != summary.id)) return null
     val stopped = summary.status == TaskStatus.CANCELLED
-    if (stopped && stoppedDismissed) return null
-    val bar = resolveWorkflowStepBar(summary, taskHostId, sessionId, ref, view, localeKey, isTurnRunning)
-    if (bar != null && (bar.tray.kind != WorkflowStepTrayKind.WORKFLOW_STOPPED || bar.tray.originSessionId != null)) {
-        return bar.takeIf { isOnline }
+    if (stopped && (!isOnline || stoppedDismissed)) return null
+    if (!stopped) {
+        val bar = resolveWorkflowStepBar(summary, taskHostId, sessionId, ref, view, localeKey, isTurnRunning)
+        if (bar != null) return bar.takeIf { isOnline }
     }
     return resolveWorkflowTaskInterruption(summary, view, hostVersion, localeKey, unsupportedMethods, allowStopped = stopped)
 }

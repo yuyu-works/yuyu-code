@@ -8,13 +8,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.android.app.AppModel
-import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
-import com.anzhiyu.yuyucode.android.ui.workflow.conversationRoute
 import com.anzhiyu.yuyucode.kit.client.WorkflowStepActions
 import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.WorkflowStepBar
@@ -31,7 +29,6 @@ internal fun WorkflowStepControls(
     epoch: Long,
     continuing: Boolean,
     currentView: () -> TaskView?,
-    onNavigate: (AppRoute) -> Unit,
     onUpdate: (TaskView) -> Unit,
 ) {
     val tray = shown.tray
@@ -41,7 +38,6 @@ internal fun WorkflowStepControls(
     val stopping by host.stoppingWorkflows.collectAsState()
     val busy = sending || continuing || tray.taskId in stopping
     var confirming by remember(shown, epoch) { mutableStateOf(false) }
-    val returnToOrigin = LocalReturnToOriginSession.current
 
     fun current(): Boolean {
         val computer = host.state.value
@@ -82,15 +78,7 @@ internal fun WorkflowStepControls(
         onStopWorkflow = {
             if (tray.kind == WorkflowStepTrayKind.HELD_TALKING) confirming = true else submit(stop = true)
         },
-        onBackToOrigin = {
-            val id = tray.originSessionId
-            if (id != null && !busy && current()) {
-                val target = SessionRef(host.id, id)
-                val route = host.sessionSummary(id)?.let { app.conversationRoute(host, it) } ?: AppRoute.Session(target)
-                if (returnToOrigin != null && route == AppRoute.Session(target)) returnToOrigin(target)
-                else onNavigate(route)
-            }
-        },
+        onBackToOrigin = {},
     )
     if (confirming && !busy) {
         StopWorkflowConfirmDialog(

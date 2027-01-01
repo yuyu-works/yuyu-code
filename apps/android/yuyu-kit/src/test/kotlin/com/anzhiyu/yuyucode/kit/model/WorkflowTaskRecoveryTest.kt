@@ -464,7 +464,7 @@ class WorkflowTaskRecoveryTest {
             running: Boolean = false,
             dismissed: Boolean = false,
         ) = resolveWorkflowStepPrompt(
-            summary, view, host, "home", "sess-backend-r2", ref, online, running, dismissed,
+            summary, view, host, "home", "sess-backend-r2", ref, online, running, dismissed, hostVersion = "0.2.19",
         )
         assertEquals(WorkflowStepTrayKind.HELD_TALKING, (prompt() as WorkflowStepBar).tray.kind)
         assertNull(prompt(running = true))
@@ -480,14 +480,18 @@ class WorkflowTaskRecoveryTest {
         )
         assertNotNull(resolveWorkflowTaskInterruption(task, parallel))
         assertTrue(prompt(view = parallel) is WorkflowStepBar)
-        val cancelled = task.copy(status = TaskStatus.CANCELLED)
-        val stopped = sampleView(cancelled, listOf(round.copy(state = RoundState.STOPPED)))
-        val bar = prompt(cancelled, stopped, running = true) as WorkflowStepBar
-        assertEquals(WorkflowStepTrayKind.WORKFLOW_STOPPED, bar.tray.kind)
-        assertEquals("sess-origin", bar.tray.originSessionId)
-        assertNull(prompt(cancelled, stopped, dismissed = true))
-        val noSource = cancelled.copy(from = null)
-        assertTrue(prompt(noSource, sampleView(noSource, stopped.rounds)) is WorkflowTaskInterruption)
+
+        for (source in listOf(task.from, null)) {
+            val cancelled = task.copy(status = TaskStatus.CANCELLED, from = source)
+            val stopped = sampleView(cancelled, listOf(round.copy(state = RoundState.STOPPED)))
+            val card = prompt(cancelled, stopped) as WorkflowTaskInterruption
+            assertEquals(WorkflowInterruptionKind.CANCELLED, card.kind)
+            assertEquals(WorkflowContinueAction.RETRIGGER_STEP, card.continueAction)
+            assertEquals(card, prompt(cancelled, stopped, running = true))
+            assertNull(prompt(cancelled))
+            assertNull(prompt(cancelled, stopped, online = false))
+            assertNull(prompt(cancelled, stopped, dismissed = true))
+        }
     }
 
     @Test
