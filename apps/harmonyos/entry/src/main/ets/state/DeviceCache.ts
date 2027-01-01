@@ -1447,7 +1447,7 @@ export class DeviceCache implements BotAvatarDiskCache {
   }
 
   private schedule(): void {
-    if (this.timer !== undefined || !this.hasUnqueuedPending()) return;
+    if (this.retired || this.timer !== undefined || !this.hasUnqueuedPending()) return;
     if (this.firstSaveAt === 0) this.firstSaveAt = Date.now();
     const wait = Math.min(this.delay, Math.max(0, this.firstSaveAt + this.longestWait - Date.now()));
     this.timer = setTimeout((): void => {
@@ -1560,6 +1560,7 @@ export class DeviceCache implements BotAvatarDiskCache {
           for (let i = 0; i < threadHosts.length; i++) this.addHostCount(this.busyThreadHosts, threadHosts[i], -1);
           for (let i = 0; i < fileHosts.length; i++) this.addHostCount(this.busyFileHosts, fileHosts[i], -1);
           if (this.queuedFlushUpToSeq === upToSeq) this.queuedFlushUpToSeq = 0;
+          if (!this.retired && this.hasUnqueuedPending()) this.schedule();
         }
       });
     }
@@ -1680,6 +1681,7 @@ export class DeviceCache implements BotAvatarDiskCache {
               }
             } else if (!this.retired && !supersededMeanwhile && !this.pending.has(pendingKey)) {
               this.pending.set(pendingKey, save);
+              this.schedule();
             }
           } finally {
             if (this.inFlightSaves.get(pendingKey)?.save === save) {
@@ -1742,6 +1744,7 @@ export class DeviceCache implements BotAvatarDiskCache {
             }
             if (!this.retired && !result.ok && !supersededMeanwhile && !this.pending.has(pendingKey)) {
               this.pending.set(pendingKey, save);
+              this.schedule();
             }
           } finally {
             if (this.inFlightSaves.get(pendingKey)?.save === save) {

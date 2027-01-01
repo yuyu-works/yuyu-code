@@ -832,3 +832,252 @@ test('500 seeded random operation sequences produce identical persisted state be
     disk.close();
   }
 });
+
+
+test('failed background timer writes and deferred flushes automatically retry after one interval and persist on recovery', async (t) => {
+  // Subcase A: thread, lists, and project tree fail once on background write, then succeed on automatic timer retry.
+  {
+    const disk = makeFakeFiles();
+    const attempts = { thread: 0, lists: 0, tree: 0 };
+    const bg = {
+      async loadNotes(_h, tf, nf, hid) { return loadNotesFromFiles(disk, tf, nf, hid); },
+      async writeReadAhead(input) { return writeReadAheadToFiles(disk, input); },
+      async removeSessions(_h, tf, nf, hid, keys, known) { return removeSessionsFromFiles(disk, tf, nf, hid, keys, known); },
+      async writeOpenedThread(input) {
+        attempts.thread++;
+        if (attempts.thread === 1) return { ok: false, bytesWritten: 0 };
+        return writeOpenedThreadToFiles(disk, input);
+      },
+      async writeFile(input) {
+        const isLists = input.path.endsWith('/lists.json');
+        if (isLists) {
+          attempts.lists++;
+          if (attempts.lists === 1) return { ok: false, bytesWritten: 0 };
+        } else {
+          attempts.tree++;
+          if (attempts.tree === 1) return { ok: false, bytesWritten: 0 };
+        }
+        return writeFileToFiles(disk, input);
+      },
+    };
+    const cache = new DeviceCache(ROOT, disk, undefined, 25, 60, bg);
+    t.after(() => cache.close());
+
+    cache.saveThread(HOST, 'retry-s', () => ({ savedAt: 1000, thread: makeThread('retry-s', 'recovered-thread', 1) }));
+    cache.saveLists(HOST, () => ({ savedAt: 1000, sessions: [makeSummary('retry-s', 1)] }));
+    cache.saveProjectTree(HOST, 'owner', '/demo', { paths: ['retry.ts'], truncated: false }, new Map());
+
+    // Wait > 2 intervals without calling flush() or any new save.
+    await waitMs(110);
+    await cache.queue;
+
+    assert.equal(attempts.thread, 2);
+    assert.equal(attempts.lists, 2);
+    assert.equal(attempts.tree, 2);
+
+    const reloaded = new DeviceCache(ROOT, disk);
+    t.after(() => reloaded.close());
+    assert.equal(reloaded.thread(HOST, 'retry-s')?.thread.entries[0].text, 'recovered-thread');
+    assert.equal(reloaded.lists(HOST)?.sessions[0].id, 'retry-s');
+    assert.deepEqual(reloaded.projectTree(HOST, 'owner', '/demo')?.list.paths, ['retry.ts']);
+  }
+
+  // Subcase B: deferred writePendingNow fails once while queued behind an in-flight write, then retries via timer.
+  {
+    const disk = makeFakeFiles();
+    const ctrl = makeControllableBg(disk, { pauseAll: true });
+    let failSyncOnce = true;
+    const flakyFg = {
+      exists: (p) => disk.exists(p),
+      read: (p) => disk.read(p),
+      write: (p, text) => {
+        if (failSyncOnce) {
+          failSyncOnce = false;
+          throw new Error('ENOSPC');
+        }
+        disk.write(p, text);
+      },
+      remove: (p, r) => disk.remove(p, r),
+      list: (p) => disk.list(p),
+      size: (p) => disk.size(p),
+    };
+    const cache = new DeviceCache(ROOT, flakyFg, undefined, 25, 60, ctrl.bg);
+    t.after(() => cache.close());
+
+    // Hold HOST thread queue with an in-flight background write.
+    cache.saveThread(HOST, 'holder', () => ({ savedAt: 1000, thread: makeThread('holder', 'hold', 1) }));
+    await ctrl.waitForPaused();
+
+    // Queue a newer thread via flush() so it runs in writePendingNow, which fails once synchronously.
+    cache.saveThread(HOST, 'deferred', () => ({ savedAt: 2000, thread: makeThread('deferred', 'retry-deferred', 2) }));
+    cache.flush();
+    ctrl.releaseAll();
+
+    // Wait for automatic retry timer after writePendingNow resets queuedFlushUpToSeq.
+    await waitMs(100);
+    await cache.queue;
+
+    const reloaded = new DeviceCache(ROOT, disk);
+    t.after(() => reloaded.close());
+    assert.equal(reloaded.thread(HOST, 'deferred')?.thread.entries[0].text, 'retry-deferred');
+  }
+});
+
+test('persistent write failure retries once per interval without tight-loop spinning', async (t) => {
+  const disk = makeFakeFiles();
+  const realSetTimeout = globalThis.setTimeout;
+  const scheduledWaits = [];
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    scheduledWaits.push(ms);
+    return realSetTimeout(fn, ms, ...args);
+  });
+
+  let attempts = 0;
+  const failingBg = {
+    async loadNotes(_h, tf, nf, hid) { return loadNotesFromFiles(disk, tf, nf, hid); },
+    async writeReadAhead(input) { return writeReadAheadToFiles(disk, input); },
+    async removeSessions(_h, tf, nf, hid, keys, known) { return removeSessionsFromFiles(disk, tf, nf, hid, keys, known); },
+    async writeOpenedThread() {
+      attempts++;
+      return { ok: false, bytesWritten: 0 };
+    },
+    async writeFile() {
+      return { ok: false, bytesWritten: 0 };
+    },
+  };
+
+  // delay = 35ms, longestWait = 70ms: run for 160ms (> 2x longestWait) to prove retries never collapse to 0ms.
+  const cache = new DeviceCache(ROOT, disk, undefined, 35, 70, failingBg);
+  t.after(() => cache.close());
+
+  cache.saveThread(HOST, 'always-fail', () => ({ savedAt: 1000, thread: makeThread('always-fail', 'body', 1) }));
+  await new Promise((resolve) => realSetTimeout(resolve, 160));
+  cache.close();
+
+  assert.ok(attempts >= 2 && attempts <= 6, `expected ~1 retry per interval, got ${attempts}`);
+  assert.ok(scheduledWaits.length >= 2);
+  assert.ok(scheduledWaits.every((ms) => ms >= 25), `retry waits must respect delay interval, got ${scheduledWaits.join(', ')}`);
+});
+
+test('deleting session or switching account after a failed write prevents retry from writing it back', async (t) => {
+  // Subcase A: delete session after failure -> disk recovers -> retry never writes it back.
+  {
+    const disk = makeFakeFiles();
+    let fail = true;
+    const bg = {
+      async loadNotes(_h, tf, nf, hid) { return loadNotesFromFiles(disk, tf, nf, hid); },
+      async writeReadAhead(input) { return writeReadAheadToFiles(disk, input); },
+      async removeSessions(_h, tf, nf, hid, keys, known) { return removeSessionsFromFiles(disk, tf, nf, hid, keys, known); },
+      async writeOpenedThread(input) {
+        if (fail) return { ok: false, bytesWritten: 0 };
+        return writeOpenedThreadToFiles(disk, input);
+      },
+      async writeFile(input) {
+        if (fail) return { ok: false, bytesWritten: 0 };
+        return writeFileToFiles(disk, input);
+      },
+    };
+    const cache = new DeviceCache(ROOT, disk, undefined, 25, 60, bg);
+    t.after(() => cache.close());
+
+    cache.saveThread(HOST, 'gone-s', () => ({ savedAt: 1000, thread: makeThread('gone-s', 'do-not-revive', 1) }));
+    await waitMs(45); // first attempt fails and schedules retry
+    cache.removeSessions(HOST, ['gone-s']);
+    fail = false; // disk recovers
+    await waitMs(70);
+    await cache.flushAsync();
+
+    const reloaded = new DeviceCache(ROOT, disk);
+    t.after(() => reloaded.close());
+    assert.equal(reloaded.thread(HOST, 'gone-s'), undefined);
+    assert.equal((await reloaded.notes(HOST)).has('gone-s'), false);
+  }
+
+  // Subcase B: remove(HOST) / removeAll() (account switch / clear) after failure -> never writes back.
+  for (const resetMode of ['removeHost', 'removeAll']) {
+    const disk = makeFakeFiles();
+    let fail = true;
+    const bg = {
+      async loadNotes(_h, tf, nf, hid) { return loadNotesFromFiles(disk, tf, nf, hid); },
+      async writeReadAhead(input) { return writeReadAheadToFiles(disk, input); },
+      async removeSessions(_h, tf, nf, hid, keys, known) { return removeSessionsFromFiles(disk, tf, nf, hid, keys, known); },
+      async writeOpenedThread(input) {
+        if (fail) return { ok: false, bytesWritten: 0 };
+        return writeOpenedThreadToFiles(disk, input);
+      },
+      async writeFile(input) {
+        if (fail) return { ok: false, bytesWritten: 0 };
+        return writeFileToFiles(disk, input);
+      },
+    };
+    const cache = new DeviceCache(ROOT, disk, undefined, 25, 60, bg);
+    t.after(() => cache.close());
+
+    cache.saveThread(HOST, 'old-s', () => ({ savedAt: 1000, thread: makeThread('old-s', 'old-account', 1) }));
+    cache.saveLists(HOST, () => ({ savedAt: 1000, sessions: [makeSummary('old-s', 1)] }));
+    await waitMs(45);
+    if (resetMode === 'removeHost') cache.remove(HOST);
+    else cache.removeAll();
+    fail = false;
+    await waitMs(70);
+    await cache.flushAsync();
+
+    assert.deepEqual(disk.jsonPaths(), [], `${resetMode} must leave zero files after recovery`);
+  }
+});
+
+test('retire clears existing timers and leaves no timer behind even when in-flight writes fail', async (t) => {
+  const disk = makeFakeFiles();
+  let releaseFail;
+  let started;
+  const startedPromise = new Promise((resolve) => { started = resolve; });
+  const bg = {
+    async loadNotes(_h, tf, nf, hid) { return loadNotesFromFiles(disk, tf, nf, hid); },
+    async writeReadAhead(input) { return writeReadAheadToFiles(disk, input); },
+    async removeSessions(_h, tf, nf, hid, keys, known) { return removeSessionsFromFiles(disk, tf, nf, hid, keys, known); },
+    async writeOpenedThread() {
+      started?.();
+      await new Promise((resolve) => { releaseFail = resolve; });
+      return { ok: false, bytesWritten: 0 };
+    },
+    async writeFile() {
+      return { ok: false, bytesWritten: 0 };
+    },
+  };
+
+  let failFg = true;
+  const flakyFg = {
+    exists: (p) => disk.exists(p),
+    read: (p) => disk.read(p),
+    write: (p, text) => {
+      if (failFg) throw new Error('ENOSPC');
+      disk.write(p, text);
+    },
+    remove: (p, r) => disk.remove(p, r),
+    list: (p) => disk.list(p),
+    size: (p) => disk.size(p),
+  };
+
+  const cache = new DeviceCache(ROOT, flakyFg, undefined, 20, 40, bg);
+  t.after(() => cache.close());
+
+  // 1. Trigger an in-flight background write that will fail, plus a second pending save for deferred writePendingNow.
+  cache.saveThread(HOST, 's1', () => ({ savedAt: 1000, thread: makeThread('s1', 'in-flight', 1) }));
+  await startedPromise;
+  cache.saveThread(HOST, 's2', () => ({ savedAt: 2000, thread: makeThread('s2', 'deferred-fail', 2) }));
+  cache.saveLists(HOST, () => ({ savedAt: 2000, sessions: [makeSummary('s2', 2)] }));
+
+  const realSetTimeout = globalThis.setTimeout;
+  let timersAfterRetire = 0;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    timersAfterRetire++;
+    return realSetTimeout(fn, ms, ...args);
+  });
+
+  const retiring = cache.retire();
+  releaseFail();
+  await retiring;
+
+  assert.equal(cache.timer, undefined, 'no timer may remain after retire()');
+  assert.equal(timersAfterRetire, 0, 'retire() must never schedule retry timers on failure');
+});
