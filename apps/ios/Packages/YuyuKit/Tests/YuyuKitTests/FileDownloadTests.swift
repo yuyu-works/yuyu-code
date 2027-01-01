@@ -155,6 +155,8 @@ import Testing
       Issue.record("Returned a partial file")
     } catch let error as HostRequestError {
       #expect(error.code == (scenario == .disconnected ? "offline" : expected))
+      // A page offers to retry only a file that changed.
+      #expect(error.isFileConflict == (expected == "conflict"))
     }
     let folder = try #require(await channel.folder)
     defer { try? FileManager.default.removeItem(at: folder) }
