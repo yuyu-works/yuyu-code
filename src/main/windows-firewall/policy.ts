@@ -39,11 +39,13 @@ export function firewallPolicy(
   env: NodeJS.ProcessEnv,
 ): Policy {
   try {
-    const { profiles, rules } = JSON.parse(raw) as {
+    const { profiles, rules, thirdParty } = JSON.parse(raw) as {
       profiles: Profile[]
       rules: Rule[]
+      thirdParty?: boolean
     }
     if (
+      thirdParty === true ||
       !Array.isArray(profiles) ||
       !profiles.length ||
       !Array.isArray(rules) ||

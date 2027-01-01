@@ -37,7 +37,14 @@ $rules = @(foreach ($rule in $policy.Rules) {
   })) { continue }
   @{app=$app; profiles=$rule.Profiles; ports=$ports; action=$rule.Action}
 })
-@{profiles=$profiles; rules=$rules} | ConvertTo-Json -Depth 4 -Compress
+$thirdParty = $false
+try {
+  foreach ($product in (New-Object -ComObject HNetCfg.FwProducts)) {
+    # 2 is NET_FW_RULE_CATEGORY_FIREWALL: that product filters traffic instead of Windows.
+    if (@($product.RuleCategories) -contains 2) { $thirdParty = $true }
+  }
+} catch {}
+@{profiles=$profiles; rules=$rules; thirdParty=$thirdParty} | ConvertTo-Json -Depth 4 -Compress
 `
 
 // Start-Process joins ArgumentList with spaces. Pass the path as data in a single
