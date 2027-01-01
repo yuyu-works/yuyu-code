@@ -146,6 +146,7 @@ internal fun StopWorkflowConfirmDialog(
 private data class HeldBarAction(
     val label: String,
     val primary: Boolean,
+    val enabled: Boolean = true,
     val onClick: () -> Unit,
 )
 
@@ -169,6 +170,7 @@ internal fun WorkflowStepHeldBar(
     onStopWorkflow: () -> Unit,
     onBackToOrigin: () -> Unit,
     modifier: Modifier = Modifier,
+    canKeepGoing: Boolean = true,
 ) {
     val colors = Palette.colors
     val shape = RoundedCornerShape(14.dp)
@@ -191,6 +193,7 @@ internal fun WorkflowStepHeldBar(
             HeldBarAction(
                 label = YuyuStrings.t("Keep going"),
                 primary = false,
+                enabled = canKeepGoing,
                 onClick = onKeepGoing,
             ),
             HeldBarAction(
@@ -208,6 +211,7 @@ internal fun WorkflowStepHeldBar(
             HeldBarAction(
                 label = YuyuStrings.t("Keep going"),
                 primary = true,
+                enabled = canKeepGoing,
                 onClick = onKeepGoing,
             ),
         )
@@ -273,7 +277,7 @@ internal fun WorkflowStepHeldBar(
                         actions.forEach { action ->
                             HeldBarInlineButton(
                                 action = action,
-                                enabled = buttonsEnabled,
+                                enabled = buttonsEnabled && action.enabled,
                             )
                         }
                     }
@@ -321,7 +325,7 @@ internal fun WorkflowStepHeldBar(
                                 actions.forEach { action ->
                                     HeldBarInlineButton(
                                         action = action,
-                                        enabled = buttonsEnabled,
+                                        enabled = buttonsEnabled && action.enabled,
                                     )
                                 }
                             }
@@ -335,14 +339,14 @@ internal fun WorkflowStepHeldBar(
                     val w0 = subcompose("measure_btn_0") {
                         HeldBarTwoRowButton(
                             action = actions[0],
-                            enabled = buttonsEnabled,
+                            enabled = buttonsEnabled && actions[0].enabled,
                             singleLineMeasure = true,
                         )
                     }.firstOrNull()?.measure(unconstrained)?.width ?: 0
                     val w1 = subcompose("measure_btn_1") {
                         HeldBarTwoRowButton(
                             action = actions[1],
-                            enabled = buttonsEnabled,
+                            enabled = buttonsEnabled && actions[1].enabled,
                             singleLineMeasure = true,
                         )
                     }.firstOrNull()?.measure(unconstrained)?.width ?: 0
@@ -394,7 +398,7 @@ internal fun WorkflowStepHeldBar(
                                     actions.forEach { action ->
                                         HeldBarTwoRowButton(
                                             action = action,
-                                            enabled = buttonsEnabled,
+                                            enabled = buttonsEnabled && action.enabled,
                                             singleLineMeasure = false,
                                             modifier = Modifier.weight(1f),
                                         )
@@ -408,7 +412,7 @@ internal fun WorkflowStepHeldBar(
                                     actions.forEach { action ->
                                         HeldBarTwoRowButton(
                                             action = action,
-                                            enabled = buttonsEnabled,
+                                            enabled = buttonsEnabled && action.enabled,
                                             singleLineMeasure = false,
                                             modifier = Modifier.fillMaxWidth(),
                                         )
