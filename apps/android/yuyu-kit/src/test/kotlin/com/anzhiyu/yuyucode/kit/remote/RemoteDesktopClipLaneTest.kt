@@ -120,14 +120,14 @@ class RemoteDesktopClipLaneTest {
         val request = request()
         val played = Channel<ShortArray>(Channel.UNLIMITED)
         val listener = launch {
-            checkNotNull(session.audioPath).listen {
+            checkNotNull(session.audioPath).listen(createOutput = {
                 object : RemoteDesktopAudioOutput {
                     override fun decode(payload: ByteArray) = ShortArray(1920) { 800 }
                     override fun play(samples: ShortArray) { played.trySend(samples) }
                     override fun reset() = Unit
                     override fun close() = Unit
                 }
-            }
+            })
         }
         val audio = incoming.receive()
         assertEquals("rd/audio", (audio.target as LaneTarget.Plugin).channel)
