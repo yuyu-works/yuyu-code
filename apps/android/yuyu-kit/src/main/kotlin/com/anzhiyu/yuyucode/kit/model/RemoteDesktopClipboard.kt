@@ -122,6 +122,7 @@ class RemoteDesktopClipboardShare(
     private val active: () -> Boolean = { true },
     progress: (Int?) -> Unit = {},
     private val macHost: () -> Boolean = { false },
+    private val focused: () -> Boolean = { true },
 ) {
     /** [NOT_TAKEN] is a text the phone refused, [DROPPED] one it took and did not keep. */
     enum class Notice { TOO_LONG, NOT_TAKEN, DROPPED, IMAGE_LARGE, IMAGE_STORED, IMAGE_FAILED }
@@ -171,6 +172,7 @@ class RemoteDesktopClipboardShare(
         focus++
         forgetPendingText()
         cancelImagePaste()
+        clearComing()
     }
 
     /** A pending click changes where an image would land. Earlier text and keys still precede it. */
@@ -220,6 +222,8 @@ class RemoteDesktopClipboardShare(
     private var comingId = -1L
     private var comingParts = 0
     private var comingChars = 0
+    private var comingRevision: RemoteDesktopPhoneClipboard.Revision? = null
+    private var comingStamp: Long? = null
     private val coming = mutableListOf<String>()
 
     internal val bufferedPartCount: Int get() = coming.size
@@ -230,6 +234,8 @@ class RemoteDesktopClipboardShare(
         comingId = -1L
         comingParts = 0
         comingChars = 0
+        comingRevision = null
+        comingStamp = null
     }
 
     /**
@@ -322,14 +328,18 @@ class RemoteDesktopClipboardShare(
 
     /** A part came of what was copied there. They come in order, and a new text ends one that is not complete. */
     fun receive(part: RemoteDesktopClipboardPart) {
-        if (screenLocked || !active()) return
+        if (screenLocked || !active() || !focused()) return
         if (part.part == 0) {
             clearComing()
             if (part.parts !in 1..REMOTE_DESKTOP_CLIPBOARD_MAX_PARTS) return
             if (part.text.isEmpty() || part.text.length > PART_CHARS) return
+            val revision = phone.revision
+            val stamp = phone.stamp
             cancelImage()
             comingId = part.id
             comingParts = part.parts
+            comingRevision = revision
+            comingStamp = stamp
         }
         if (part.id != comingId) return
         if (part.parts != comingParts ||
@@ -344,8 +354,16 @@ class RemoteDesktopClipboardShare(
         coming += part.text
         comingChars += part.text.length
         if (coming.size < comingParts) return
+        val beforeRevision = comingRevision
+        val beforeStamp = comingStamp
         val text = coming.joinToString("")
         clearComing()
+        // Drop the incoming text if the phone copied something newer (or lost clipboard access) in the meantime.
+        if (beforeRevision != null) {
+            if (phone.revision != beforeRevision) return
+        } else if (phone.revision != null || phone.stamp != beforeStamp) {
+            return
+        }
         val before = phone.stamp
         val taken = phone.write(text)
         val stamp = phone.stamp

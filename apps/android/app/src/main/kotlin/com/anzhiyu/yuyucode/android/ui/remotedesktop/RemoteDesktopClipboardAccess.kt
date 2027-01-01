@@ -19,6 +19,7 @@ internal class RemoteDesktopClipboardAccess(
     private val interrupt: () -> Unit,
 ) : ViewTreeObserver.OnWindowFocusChangeListener {
     private var focused by mutableStateOf(true)
+    val hasFocus: Boolean get() = focused
     val acceptsInput get() = focused && allowed
 
     /** Explicit host OS from screen/input callers; falls back to [HostModel] platform metadata. */
@@ -37,6 +38,7 @@ internal class RemoteDesktopClipboardAccess(
     @Composable
     fun WatchFocus(view: View) {
         DisposableEffect(view, this) {
+            focused = view.hasWindowFocus()
             val observer = view.viewTreeObserver
             observer.addOnWindowFocusChangeListener(this@RemoteDesktopClipboardAccess)
             onDispose {

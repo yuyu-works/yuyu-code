@@ -978,4 +978,61 @@ class RemoteDesktopClipTransferTest {
         while (received == null) delay(1)
         assertEquals(3, writes)
     }
+
+    @Test
+    fun localChangesDuringTextTransferPreserveNewerPhoneCopyAndOlderState() = exercise {
+        for ((index, change) in listOf("words", "image", "clear", "private", "unreadable").withIndex()) {
+            val id = 70L + index
+            readable = true
+            empty = false
+            sensitive = false
+            text = "before $change"
+            phone.stamp++
+            share.receive(RemoteDesktopClipboardPart(id, 0, 2, "remote "))
+            if (change != "clear" && change != "unreadable") phone.stamp++
+            empty = change == "clear"
+            sensitive = change == "private"
+            readable = change != "unreadable"
+            val kept = if (change == "words") "local newer" else text
+            text = kept
+            share.receive(RemoteDesktopClipboardPart(id, 1, 2, "old"))
+            assertEquals(kept, text, change)
+            assertTrue(notices.isEmpty(), change)
+        }
+
+        readable = true
+        empty = false
+        sensitive = false
+        text = "before clean"
+        phone.stamp++
+        share.receive(RemoteDesktopClipboardPart(80, 0, 2, "clean "))
+        share.receive(RemoteDesktopClipboardPart(80, 1, 2, "remote"))
+        assertEquals("clean remote", text)
+
+        // Combined with older (dropped writes) and host-OS copy shortcut rules on macOS.
+        dropsWrites = true
+        macHost = true
+        text = "stale here"
+        phone.stamp++
+        share.receive(RemoteDesktopClipboardPart(81, 0, 1, "from mac"))
+        assertEquals(listOf(RemoteDesktopClipboardShare.Notice.DROPPED), notices)
+        assertFalse(share.paste())
+        assertFalse(share.paste(physical = true))
+
+        share.receive(RemoteDesktopClipboardPart(82, 0, 2, "stale "))
+        text = "phone newer"
+        phone.stamp++
+        share.receive(RemoteDesktopClipboardPart(82, 1, 2, "mac"))
+        assertEquals("phone newer", text)
+        assertEquals(listOf(RemoteDesktopClipboardShare.Notice.DROPPED), notices)
+
+        share.noteInput(RemoteDesktopInputEvent.Key("KeyC", modifiers = listOf(RemoteDesktopModifier.CTRL)))
+        assertTrue(share.paste(physical = true))
+        expectText("phone newer")
+
+        text = "phone next"
+        phone.stamp++
+        share.noteInput(RemoteDesktopInputEvent.Key("KeyC", modifiers = listOf(RemoteDesktopModifier.META)))
+        assertFalse(share.paste(physical = true))
+    }
 }

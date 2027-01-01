@@ -258,4 +258,46 @@ class RemoteDesktopClipboardTest {
         }
         assertEquals(text, phone.held?.text)
     }
+
+    @Test
+    fun `local copy after part zero keeps the phone copy and skips writing`() {
+        phone.copy("before")
+        share.receive(RemoteDesktopClipboardPart(40, 0, 2, "remote "))
+        phone.copy("local newer")
+        share.receive(RemoteDesktopClipboardPart(40, 1, 2, "old"))
+        assertEquals("local newer", phone.held?.text)
+        assertTrue(said.isEmpty())
+        assertTrue(share.paste())
+        assertEquals("local newer", sent.last().text)
+
+        // Also when the clipboard started empty before part zero.
+        val emptyPhone = Phone()
+        val freshShare = RemoteDesktopClipboardShare(emptyPhone, { sent += it }, { typed += it }, { said += it })
+        freshShare.receive(RemoteDesktopClipboardPart(41, 0, 2, "remote "))
+        emptyPhone.copy("fresh local")
+        freshShare.receive(RemoteDesktopClipboardPart(41, 1, 2, "old"))
+        assertEquals("fresh local", emptyPhone.held?.text)
+
+        // Without a new local copy, incoming multi-part text is written as usual.
+        share.receive(RemoteDesktopClipboardPart(42, 0, 2, "from "))
+        share.receive(RemoteDesktopClipboardPart(42, 1, 2, "computer"))
+        assertEquals("from computer", phone.held?.text)
+    }
+
+    @Test
+    fun `skipped incoming text after a local copy does not mark the newer copy as older`() {
+        phone.copy("stale")
+        phone.takes = false
+        share.receive(RemoteDesktopClipboardPart(50, 0, 1, "from computer"))
+        assertEquals(listOf(RemoteDesktopClipboardShare.Notice.NOT_TAKEN), said)
+        assertFalse(share.paste())
+
+        share.receive(RemoteDesktopClipboardPart(51, 0, 2, "old "))
+        phone.copy("brand new")
+        share.receive(RemoteDesktopClipboardPart(51, 1, 2, "computer"))
+        assertEquals("brand new", phone.held?.text)
+        assertEquals(listOf(RemoteDesktopClipboardShare.Notice.NOT_TAKEN), said)
+        assertTrue(share.paste())
+        assertEquals("brand new", sent.single().text)
+    }
 }

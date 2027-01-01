@@ -1786,4 +1786,53 @@ class RemoteDesktopClipEntryTest {
         expectInput(shortcutKey(RemoteDesktopShortcut.PASTE, mac = false).press())
         expectNothingElse()
     }
+
+    @Test
+    fun splitScreenFocusLossDropsIncomingTextAndKeepsLocalCopy() = desktop { request ->
+        requireNotNull(request).accept()
+        image = false
+
+        suspend fun flushControl() {
+            val told = notices.size
+            control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj("type" to "clipboard.long")))
+            until { notices.size == told + 1 }
+        }
+
+        // Unfocused in split-screen: incoming remote text must not overwrite what was just copied in the other window.
+        val beforeTexts = texts
+        controller.clipboardAccess.onWindowFocusChanged(false)
+        text = "copied in other window"
+        phone.stamp++
+        hostText(30)
+        flushControl()
+        assertEquals(beforeTexts, texts)
+        controller.clipboardAccess.onWindowFocusChanged(true)
+        physicalPress(mac = false)
+        assertEquals("copied in other window", nextControl().str("text"))
+        expectNothingElse()
+
+        // Multi-part remote text interrupted by switching to the other split-screen window and back must not write.
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "clipboard", "id" to 31, "part" to 0, "parts" to 2, "text" to "old ",
+        )))
+        flushControl()
+        controller.clipboardAccess.onWindowFocusChanged(false)
+        text = "copied during split"
+        phone.stamp++
+        controller.clipboardAccess.onWindowFocusChanged(true)
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "clipboard", "id" to 31, "part" to 1, "parts" to 2, "text" to "remote",
+        )))
+        flushControl()
+        assertEquals(beforeTexts, texts)
+
+        // With focus held and no new local copy, multi-part incoming text writes as usual.
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "clipboard", "id" to 32, "part" to 0, "parts" to 2, "text" to "clean ",
+        )))
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "clipboard", "id" to 32, "part" to 1, "parts" to 2, "text" to "remote",
+        )))
+        until { texts == beforeTexts + 1 }
+    }
 }
