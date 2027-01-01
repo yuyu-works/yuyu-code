@@ -232,6 +232,104 @@ afterEach(async () => {
   refreshes = []
 })
 
+describe('earlier page prefetch', () => {
+  const pages = () => refreshes.filter((request) => request.method === 'sessions.page')
+
+  async function mount(working = false, returning = false) {
+    leaveThread(
+      SESSION,
+      returning
+        ? { item: 'tail-10', entry: 'tail-10', offset: 0, from: 'tail-1', older: 500 }
+        : null,
+    )
+    useThreadsStore.setState((current) => ({
+      replicas: {
+        ...current.replicas,
+        [SESSION]: { ...current.replicas[SESSION]!, status: 'ready', kept: undefined },
+      },
+    }))
+    const guard = mountGuard()
+    const { unmount } = render(
+      <Thread
+        sessionId={SESSION}
+        projectPath="/Users/me/code/app"
+        agentName="Claude Code"
+        working={working}
+        commenting={false}
+      />,
+      guard.rootOptions,
+    )
+    const view = document.querySelector<HTMLElement>('[data-kettu-region="thread"] [aria-label]')!
+    Object.defineProperties(view, {
+      clientHeight: { configurable: true, value: 500 },
+      scrollHeight: { configurable: true, value: 2400 },
+    })
+    view.scrollTop = 1900
+    await settle()
+    const scroll = async (to: number) => {
+      fireEvent.wheel(view, { deltaY: to - view.scrollTop })
+      view.scrollTop = to
+      fireEvent.scroll(view)
+      await settle()
+    }
+    return { view, scroll, unmount }
+  }
+
+  it('requests once on the way up, keeps the visible rows and stops at the beginning', async () => {
+    const { view, scroll } = await mount()
+    expect(pages()).toHaveLength(0)
+    await scroll(1600)
+    expect(pages()).toHaveLength(0)
+    await scroll(650)
+    expect(pages()).toHaveLength(1)
+    expect(pages()[0]!.params).toMatchObject({ before: 500 })
+    await scroll(550)
+    expect(pages()).toHaveLength(1)
+    const first = () => view.querySelector('[data-message-id]')
+    const row = first()
+    expect(row).not.toBeNull()
+    await act(async () => {
+      pages()[0]!.answer({ entries: [{ ...snapshot().entries[0], id: 'before' }], older: null })
+    })
+    await settle()
+    expect(first()).toBe(row)
+    expect(view.scrollTop).toBe(550)
+    await scroll(0)
+    expect(view.querySelector('[data-message-id="before"]')).not.toBeNull()
+    expect(pages()).toHaveLength(1)
+  })
+
+  it('does not speculate on output, restoration or downward motion', async () => {
+    const active = await mount(true)
+    await active.scroll(650)
+    expect(pages()).toHaveLength(0)
+    active.unmount()
+    const { view, scroll } = await mount(false, true)
+    view.scrollTop = 500
+    fireEvent.scroll(view)
+    await settle()
+    await scroll(650)
+    expect(pages()).toHaveLength(0)
+  })
+
+  it('shows a failed request only at the boundary and lets the reader retry once', async () => {
+    const { view, scroll } = await mount()
+    await scroll(650)
+    expect(pages()).toHaveLength(1)
+    await act(async () => pages()[0]!.fail(new Error('page unavailable')))
+    await scroll(550)
+    expect(view.querySelector('[title="page unavailable"]')).toBeNull()
+    await scroll(0)
+    expect(pages()).toHaveLength(1)
+    const alerts = view.querySelectorAll('[role="alert"]')
+    expect(alerts).toHaveLength(1)
+    fireEvent.click(alerts[0]!.querySelector('button')!)
+    expect(pages()).toHaveLength(2)
+    await act(async () => pages()[1]!.answer({ entries: [], older: null }))
+    expect(view.querySelector('[title="page unavailable"]')).toBeNull()
+  })
+})
+
 describe('returning to a reading position from a kept page', () => {
   it('holds live history while reading, selecting, inspecting details or finding', async () => {
     leaveThread(SESSION, null)

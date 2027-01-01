@@ -100,6 +100,7 @@ import {
   type ScrollbarHold,
   type ViewportScrollFollowState,
 } from './reading-position'
+import { MORE_ITEMS, prefetchOlder, useShownFrom } from './thread-paging'
 import { playEntrance, type Entrance } from './thread-entrance'
 import { estimateStyleFor, onTextLayoutChange, placeholderStyleFor } from './thread-item-height'
 import { TurnStatus } from './turn-status'
@@ -134,8 +135,6 @@ const ReplyToSelection = lazySoon(() =>
 // Long threads render near the viewport and evict far off-screen items to measured placeholders.
 const FIRST_ITEMS = 12
 const MAX_INITIAL_ITEMS = 32
-// Few, since they mount in one frame; more follow in the next ones while the top is still near.
-const MORE_ITEMS = 4
 const URGENT_VIEWPORT_BUFFER = 4
 const WIDTH_BUCKET_PX = 16
 const MAX_WIDTH_BUCKETS = 4
@@ -433,41 +432,6 @@ function itemOf(items: readonly Item[], position: ReadingPosition): number {
       : (item.type === 'run' || item.type === 'group' || item.type === 'turn_steps') &&
         item.ids.includes(entry),
   )
-}
-
-/**
- * The index of the first rendered item. The rendered items start at an entry rather than an
- * index, so items arriving at the end never push older ones out, and a page loaded before them
- * shows only as the view comes near it. The first render starts at `first` at the latest.
- */
-function useShownFrom(
-  items: readonly Item[],
-  order: readonly string[],
-  first: number,
-  defaultStart: number,
-): { shownFrom: number; showFrom: (index: number) => void } {
-  const [from, setFrom] = useState(() => entryFrom(items, Math.min(first, defaultStart)))
-  const shownFrom = useMemo(() => {
-    if (from === null) return defaultStart
-    const start = order.indexOf(from)
-    if (start < 0) return defaultStart
-    for (let i = 0; i < items.length; i++) {
-      if (firstEntryOf(items[i]) === from) return i
-    }
-    let cursor = 0
-    for (let i = 0; i < items.length; i++) {
-      const id = firstEntryOf(items[i])
-      if (id === null) continue
-      const pos = order.indexOf(id, cursor)
-      if (pos >= 0) {
-        cursor = pos
-        if (pos >= start) return i
-      }
-    }
-    return items.length
-  }, [from, order, items, defaultStart])
-  const showFrom = useCallback((index: number) => setFrom(entryFrom(items, index)), [items])
-  return { shownFrom, showFrom }
 }
 
 /** The index past the items from `from` that fill a window by their estimates, at most `to`. */
@@ -858,6 +822,7 @@ export const Thread = memo(function Thread({
   const [returnAttempt, setReturnAttempt] = useState(0)
   const detachedRef = useRef(returning !== null)
   const userScrolledRef = useRef(false)
+  const readerUpUntilRef = useRef(0)
   const readerDownUntilRef = useRef(0)
   const lastTopRef = useRef(0)
   const endSeenRef = useRef({ top: 0, until: 0 })
@@ -2018,6 +1983,7 @@ export const Thread = memo(function Thread({
    * update could scroll it back, and only their own scroll down to the end follows it again.
    */
   const leaveEnd = useCallback((target: EventTarget | null) => {
+    readerUpUntilRef.current = performance.now() + READER_SCROLL_MS
     readerDownUntilRef.current = 0
     endSeenRef.current.until = 0
     behindRef.current = false
@@ -2074,6 +2040,7 @@ export const Thread = memo(function Thread({
   const readerTurnsDown = useCallback(
     (toEnd = false, target: EventTarget | null = null) => {
       const now = performance.now()
+      readerUpUntilRef.current = 0
       readerDownUntilRef.current = now + READER_SCROLL_MS
       const view = viewport.current
       if (followBottomRef.current || !view) return
@@ -2247,6 +2214,7 @@ export const Thread = memo(function Thread({
       anchor.viewportTop -= st - anchor.scrollTop
       anchor.scrollTop = st
     }
+    const previousTop = lastTopRef.current
     const state = syncFollow()
     recordKeptPageScroll(state.detached)
     // Auto-following scroll at the bottom only moves downward; skip near-start layout reads until
@@ -2255,8 +2223,36 @@ export const Thread = memo(function Thread({
       if (needsWindowSync) scheduleScrollSync({ checkStart: false })
       return
     }
+    if (
+      state.userScrolled &&
+      state.detached &&
+      state.lastTop < previousTop &&
+      (state.held || performance.now() < readerUpUntilRef.current) &&
+      hasOlder &&
+      !working &&
+      !selected &&
+      !held &&
+      !state.returnPending &&
+      !state.gapOpen &&
+      !revealing.current &&
+      !hasPendingReveal(sessionId) &&
+      viewport.current
+    ) {
+      prefetchOlder(sessionId, viewport.current, shownFromRef.current, heightAt)
+    }
     scheduleScrollSync()
-  }, [needsWindowSync, scheduleScrollSync, syncFollow, recordKeptPageScroll])
+  }, [
+    needsWindowSync,
+    scheduleScrollSync,
+    syncFollow,
+    recordKeptPageScroll,
+    hasOlder,
+    working,
+    selected,
+    held,
+    sessionId,
+    heightAt,
+  ])
 
   useEffect(() => {
     scheduleScrollSync()
