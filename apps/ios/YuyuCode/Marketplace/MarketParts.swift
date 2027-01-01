@@ -239,11 +239,14 @@ private struct RemoteMarketTileImage: View {
   let url: String
   let fallbackIcon: ImageResource
   let size: MarketTileSize
+  @Environment(\.displayScale) private var displayScale
   @State private var loaded: UIImage?
+
+  private var targetSize: CGSize { CGSize(width: size.side, height: size.side) }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: size.radius, style: .continuous)
-    let resolved = loaded ?? MarketRemoteIconStore.shared.cached(for: url)
+    let resolved = loaded ?? MarketRemoteIconStore.shared.cached(for: url, fitting: targetSize, scale: displayScale)
     Group {
       if let resolved {
         Image(uiImage: resolved).resizable().interpolation(.high).scaledToFit()
@@ -255,12 +258,14 @@ private struct RemoteMarketTileImage: View {
         MarketTile(art: .glyph(fallbackIcon), size: size)
       }
     }
-    .task(id: url) {
-      if let cached = MarketRemoteIconStore.shared.cached(for: url) {
+    .task(id: "\(url)#\(Int((size.side * displayScale).rounded(.up)))") {
+      if let cached = MarketRemoteIconStore.shared.cached(for: url, fitting: targetSize, scale: displayScale) {
         loaded = cached
         return
       }
-      loaded = await MarketRemoteIconStore.shared.load(url)
+      let image = await MarketRemoteIconStore.shared.load(url, fitting: targetSize, scale: displayScale)
+      guard !Task.isCancelled else { return }
+      loaded = image
     }
   }
 }

@@ -9,7 +9,10 @@ struct PluginPanelMark: View {
   let plugin: InstalledYuyuPlugin
   var size: CGFloat = 30
   var cornerRadius: CGFloat?
+  @Environment(\.displayScale) private var displayScale
   @State private var remoteImage: UIImage?
+
+  private var targetSize: CGSize { CGSize(width: size, height: size) }
 
   private var title: String { plugin.contents.shownTitle(locale: WorkflowLocale.code) }
   private var radius: CGFloat { cornerRadius ?? (size * 0.27) }
@@ -48,12 +51,14 @@ struct PluginPanelMark: View {
       }
     }
     .overlay(shape.strokeBorder(Palette.lineSubtle, lineWidth: 0.5))
-    .task(id: plugin.contents.icon) {
+    .task(id: "\(plugin.contents.icon ?? "")#\(Int((size * displayScale).rounded(.up)))") {
       guard let icon = plugin.contents.icon, MarketRemoteIconStore.isRemoteURL(icon) else { return }
-      if let cached = MarketRemoteIconStore.shared.cached(for: icon) {
+      if let cached = MarketRemoteIconStore.shared.cached(for: icon, fitting: targetSize, scale: displayScale) {
         remoteImage = cached
       } else {
-        remoteImage = await MarketRemoteIconStore.shared.load(icon)
+        let image = await MarketRemoteIconStore.shared.load(icon, fitting: targetSize, scale: displayScale)
+        guard !Task.isCancelled else { return }
+        remoteImage = image
       }
     }
     .accessibilityHidden(true)

@@ -675,6 +675,14 @@ enum MediaLoading {
     return text
   }
 
+  /// The picture scaled down to fit within `size` points at `scale`, turned upright, without
+  /// decoding it whole; nil for bytes that are no picture.
+  nonisolated static func downsampled(_ data: Data, fitting size: CGSize, scale: CGFloat) -> UIImage? {
+    let pixels = CGSize(width: max(1, size.width * scale), height: max(1, size.height * scale))
+    let fit = { (orig: CGSize) in min(1, pixels.width / orig.width, pixels.height / orig.height) }
+    return decoded(data, scaling: fit).map { UIImage(cgImage: $0.image, scale: scale, orientation: .up) }
+  }
+
   /// The picture scaled down to cover `pixels`, turned upright, without decoding it whole; nil for
   /// bytes that are no picture.
   private nonisolated static func downsampled(_ data: Data, filling pixels: CGSize, scale: CGFloat) -> UIImage? {
