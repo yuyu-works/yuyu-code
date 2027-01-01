@@ -13,7 +13,14 @@ export function compactHooks(
   save: SessionOptions['onCompactSummary'],
 ): QueryOptions['hooks'] {
   if (!save || flags.disableAllHooks || !versionAtLeast(version, '2.1.76')) return {}
-  flags.hooks = { PreCompact: [{ hooks: [{ type: 'command', command: COMMAND, timeout: 3 }] }] }
+  const existing = flags.hooks
+  flags.hooks = {
+    ...existing,
+    PreCompact: [
+      ...(existing?.PreCompact ?? []),
+      { hooks: [{ type: 'command', command: COMMAND, timeout: 3 }] },
+    ],
+  }
   return {
     PostCompact: [
       {

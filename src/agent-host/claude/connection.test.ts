@@ -58,6 +58,7 @@ import {
   promptContent,
   type ClaudeConnectionOptions,
 } from './connection'
+import { compactHooks } from './compact-hooks'
 import { claudeSdkDriver } from './driver'
 import {
   ANSWER_IN_REPLY,
@@ -295,6 +296,14 @@ function stream(query: FakeQuery, event: unknown, extra = {}): SdkMessage {
 const OWN_FLAGS = { showThinkingSummaries: true, env: { CLAUDE_CODE_EFFORT_LEVEL: '' } }
 
 describe('the Claude Agent SDK driver', () => {
+  it('appends compact instructions without replacing existing flag hooks', () => {
+    const existing = { hooks: [{ type: 'command', command: 'echo existing' }] }
+    const flags = { hooks: { PreCompact: [existing], PostCompact: [existing] } }
+    compactHooks(flags, '2.1.76', 'main', async () => {})
+    expect(flags.hooks.PreCompact).toEqual([existing, expect.any(Object)])
+    expect(flags.hooks.PostCompact).toEqual([existing])
+  })
+
   it.each(['2.1.50', null])('leaves compaction alone on CLI %s', async (cliVersion) => {
     const { connection, sdk } = await setup({}, {}, { cliVersion })
     await connection.newSession('/repo', { onCompactSummary: async () => {} })

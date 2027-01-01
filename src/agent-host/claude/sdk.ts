@@ -229,6 +229,7 @@ export interface McpServerStatus {
 /** The settings layer a query adds on top of the files. */
 export interface FlagSettings {
   disableAllHooks?: boolean
+  hooks?: Record<string, unknown[]>
   ultracode?: boolean
   effortLevel?: string | null
   fastMode?: boolean
