@@ -1872,9 +1872,6 @@ export function sendRemoteDesktopKeyEvent(
   const entry = controlled(hostId, action)
   if (!entry) return false
   if (action !== 'down' || !repeatedRemoteDesktopModifier(key)) entry.wheel?.finish()
-  // A held key can outlive the connection or picture that received its initial down.
-  if (action === 'down' && key.repeat && !entry.keyTracker.has(key.code))
-    return !key.isComposing && key.keyCode !== 229
   const plan = entry.clipboard.key(entry.keyTracker, action, key, options)
   for (const event of plan.events) sendInputToEntry(entry, event)
   return plan.intercept

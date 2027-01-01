@@ -3847,6 +3847,25 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         ])
       },
     )
+  it.each(['darwin', 'win32', 'linux'])(
+    'leaves uncaptured paste repeats to the browser on %s',
+    async (platform) => {
+      vi.stubGlobal('window', { kettu: { client: 'desktop', platform } })
+      const t = await paintedSession()
+      const key = {
+        code: 'KeyV',
+        ctrlKey: platform !== 'darwin',
+        metaKey: platform === 'darwin',
+        altKey: false,
+        shiftKey: false,
+      }
+      for (const repeat of [false, true, true, true])
+        expect(sendRemoteDesktopKeyEvent('pointer', 'down', { ...key, repeat })).toBe(false)
+      sendRemoteDesktopKeyEvent('pointer', 'up', key)
+      expect(t.inputs()).toEqual([])
+    },
+  )
+
   it.each(['MetaLeft', 'ControlLeft'])(
     'forwards captured V before another key goes down with %s',
     async (modifier) => {

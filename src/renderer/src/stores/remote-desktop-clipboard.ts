@@ -1,8 +1,9 @@
 import { randomId } from '@shared/random-id'
-import type {
-  RemoteDesktopKeyboardInputLike,
-  RemoteDesktopKeyTracker,
-  RemoteDesktopModifierFlagsLike,
+import {
+  planRemoteDesktopKeyEvent,
+  type RemoteDesktopKeyboardInputLike,
+  type RemoteDesktopKeyTracker,
+  type RemoteDesktopModifierFlagsLike,
 } from '@shared/remote-desktop'
 import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
 import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
@@ -72,12 +73,21 @@ export class DesktopClipboard extends ViewerClipboard {
           ? 'meta'
           : 'ctrl'
         : undefined
+    const options = { mode: 'control', captureShortcuts, pasteModifier } as const
+    // A held key can outlive the connection. Local shortcuts still need their browser events.
+    if (
+      action === 'down' &&
+      key.repeat &&
+      !tracker.has(key.code) &&
+      planRemoteDesktopKeyEvent(action, key, options).event
+    )
+      return { events: [], intercept: true }
     const pending =
       this.captured &&
       (action === 'down' || key.code === 'KeyV'
         ? this.fromEvent(tracker, false, '')
         : this.finishV(tracker, key))
-    const plan = tracker.plan(action, key, { mode: 'control', captureShortcuts, pasteModifier })
+    const plan = tracker.plan(action, key, options)
     if (pending) plan.events.unshift(...pending)
     if (action === 'down' && pasteModifier && captureShortcuts && !plan.intercept)
       this.captured = key
