@@ -41,6 +41,7 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { limitWays, type HostAgentList, type LimitWay } from '@renderer/lib/plan-readings'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { UsageRefresh, type UsageReadKind } from '@renderer/lib/usage-refresh'
+import { getViewAttention } from '@renderer/lib/view-attention'
 import {
   isUsagePageFresh,
   shouldAutoSyncHost,
@@ -681,6 +682,7 @@ async function readComputer(
   filters: UsagePage['filters'],
   today: number,
   periods: Parameters<typeof readPeriods>[0],
+  kind: UsageReadKind = 'manual',
 ) {
   const { scope, model, project } = filters
   const entry = model === null && project === null ? tileReading(host, scope, today) : null
@@ -696,6 +698,7 @@ async function readComputer(
     return result
   } finally {
     finish?.(summary)
+    if (entry && summary) tileReads.note(host, kind)
     if (entry) {
       // A project opened during this read may be waiting for its unfiltered answer.
       const state = useUsageStore.getState()
@@ -1055,7 +1058,7 @@ export async function loadUsagePage(
   const missing =
     shown && hosts.filter((host) => shown.missing.includes(host) || !targets.includes(host))
   try {
-    const pending = fetchRange(id, hosts, filters, generations.figures, today, firstDay, page)
+    const pending = fetchRange(id, hosts, filters, generations.figures, today, firstDay, page, kind)
     if (includeTile && !holdsTile({ filters })) {
       if (kind === 'auto') targets.forEach((host) => tileReads.changed(host))
       else retryUsageTile()
@@ -1122,6 +1125,7 @@ async function fetchRange(
   today: number,
   firstDay: number,
   page: UsagePage | null,
+  kind: UsageReadKind = 'manual',
 ): Promise<UsagePage | null> {
   let answering = hosts.filter(reachable)
   if (!answering.length) return null
@@ -1165,7 +1169,7 @@ async function fetchRange(
     const sameTime = compare.kind === 'sameTime' ? compare.range : null
     const periods = { range, starts, clock, compare, hourly }
     const answers = await readEach(answering, async (hostId) => {
-      const result = await readComputer(hostId, filters, today, periods)
+      const result = await readComputer(hostId, filters, today, periods, kind)
       return { hostId, ...result }
     })
     if (id !== request) return null
@@ -1261,7 +1265,7 @@ function warmRanges(): void {
           id !== request ||
           state.loading ||
           state.status?.scanning ||
-          document.hidden ||
+          getViewAttention() !== 'active' ||
           dayOf(Date.now()) !== today ||
           !hosts.every(reachable)
         )
@@ -1353,10 +1357,16 @@ async function readHostPart(hostId: string | null, kind: UsageReadKind): Promise
   let before: UsageSummary | null = null
   let failed: unknown = null
   try {
-    ;({ summary, hours, before } = await readComputer(hostId, page.filters, page.today, {
-      ...page,
-      hourly: page.hours?.starts ?? null,
-    }))
+    ;({ summary, hours, before } = await readComputer(
+      hostId,
+      page.filters,
+      page.today,
+      {
+        ...page,
+        hourly: page.hours?.starts ?? null,
+      },
+      kind,
+    ))
   } catch (error) {
     failed = error
   }

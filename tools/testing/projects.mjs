@@ -204,6 +204,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/plugin-media.test.ts',
   'src/main/page-recovery.test.ts',
   'src/main/perf.test.ts',
+  'src/main/presence.test.ts',
   'src/main/quit.test.ts',
   'src/main/remote-desktop/clipboard-files.test.ts',
   'src/main/remote-desktop/clipboard-native.test.ts',

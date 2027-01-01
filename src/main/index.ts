@@ -280,7 +280,7 @@ import {
   newRelayKey,
   OwnRelayAccessKeysStore,
 } from './remote-identity'
-import { watchPresence } from './presence'
+import { isUserPresent, recheckPresence, watchPresence } from './presence'
 import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from './relay-token'
 import { addOwnRelay, removeOwnRelay, updateOwnRelay, useOwnRelay } from './own-relay'
@@ -1079,6 +1079,8 @@ async function start(): Promise<void> {
           saveWidgets: (widgets) => {
             settings.update({ appearance: { trayWidgets: widgets } })
           },
+          onShow: () => recheckPresence(),
+          isUserPresent,
           onHidden: () => trayHostAgents?.deactivate(),
         })
       : null
@@ -4117,6 +4119,10 @@ async function start(): Promise<void> {
     artifacts.watchWindow(contents)
     genUiFrames.watch(contents)
     guardGenUiFrames(contents)
+    contents.on('did-finish-load', () =>
+      sendEvent(liveContents(window), 'app:presence', isUserPresent()),
+    )
+    window.on('focus', () => recheckPresence())
     window.once('show', () => applyBadgeTo(window))
     window.on('focus', () => cancelPendingSessionEnd())
     const wakeWindow = (): void => {
@@ -4229,7 +4235,10 @@ async function start(): Promise<void> {
   }
   // After the paired devices are read, which an offer depends on.
   void remoteHost.setEnabled(settings.get().remote.enabled).finally(() => remoteOffers.start())
-  watchPresence((present) => remoteHost.setPresent(present))
+  watchPresence((present) => {
+    remoteHost.setPresent(present)
+    broadcast('app:presence', present)
+  })
   await windowPageReady
   const window = createMainWindow(start)
   let shortcutSyncScheduled = false

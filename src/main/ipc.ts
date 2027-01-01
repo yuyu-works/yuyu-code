@@ -311,7 +311,7 @@ import {
   reloadMainWindow,
   syncWindowColorMode,
 } from './window'
-import { userAtWindow } from './presence'
+import { recheckPresence, userAtWindow } from './presence'
 
 const log = createLogger('ipc')
 const actionLog = createLogger('action')
@@ -499,6 +499,7 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:save-widgets',
   'tray:limits-due',
   'tray:host-agents',
+  'app:check-presence',
 ])
 
 /** The panel is told by its window, since a page can change its URL with history.pushState. */
@@ -3248,6 +3249,8 @@ export function registerIpcHandlers({
     const window = BrowserWindow.fromWebContents(event.sender)
     if (window) onPageVisibility?.(window.id, hidden)
   })
+
+  on('app:check-presence', () => recheckPresence())
 
   on('window:color-mode', (event, mode) => {
     if (mode !== 'light' && mode !== 'dark') {
