@@ -2120,6 +2120,7 @@ it.each([
           fireEvent.click(t.view.container.querySelectorAll('.kp-cdisplay-btn')[1]!)
           expect(t.send).toHaveBeenCalledWith({ type: 'session.selectDisplay', displayIndex: 1 })
           report(1)
+          expect(child.document.querySelector('header span')?.textContent).toBe(before.hostName)
           childDraw.mockClear()
           t.drawImage.mockClear()
           paneLost.mockReturnValue(true)

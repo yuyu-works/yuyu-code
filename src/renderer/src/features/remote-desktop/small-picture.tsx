@@ -56,7 +56,6 @@ export function SmallPicture({
   useEffect(() => sound.available(listen), [sound, listen])
   useEffect(() => sound.control(phase === 'live' && mode === 'control'), [sound, phase, mode])
   const display = displays.find((d) => d.index === activeDisplayIndex)
-  const name = display?.name?.trim() || t('viewer.displayIndex', { index: activeDisplayIndex + 1 })
   const size = () => ({ width: child.innerWidth, height: child.innerHeight })
   const [stage, setStage] = useState(size)
   const viewport = fitRemoteDesktopViewport(stage, current.resolution) ?? stage
@@ -229,10 +228,7 @@ export function SmallPicture({
           )}
       </div>
       <header>
-        <span>
-          {initial.hostName}
-          {displays.length > 1 ? '　' + name : ''}
-        </span>
+        <span>{initial.hostName}</span>
         <button
           type="button"
           aria-label={t('entry.close')}
@@ -241,7 +237,7 @@ export function SmallPicture({
             close()
           }}
         >
-          <Icon icon={Cancel01Icon} size={16} />
+          <Icon icon={Cancel01Icon} size={15} stroke={2} />
         </button>
       </header>
       {label && (

@@ -51,7 +51,7 @@
 .k-rd-small:hover :is(header, footer) {
   opacity: 1;
 }
-.k-rd-small :is(button, header span, footer, [role='status']) {
+.k-rd-small :where(button, header span, footer, [role='status']) {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -64,7 +64,7 @@
   border-radius: var(--radius-pill);
   white-space: nowrap;
 }
-.k-rd-small :is(header span, [role='status']) {
+.k-rd-small :where(header span, [role='status']) {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
