@@ -106,9 +106,57 @@ interface ParsedReply {
   parts: ReplyPart[];
 }
 
+interface CachedReplyEntry {
+  id: string;
+  reply: ParsedReply;
+}
+
+interface CachedTurn {
+  entries: ThreadEntry[];
+  runState: TurnRunState;
+  firstEntryId: string | undefined;
+  origin: SessionOrigin | undefined;
+  hasBot: boolean;
+  botId: string | undefined;
+  botName: string | undefined;
+  botHandle: string | undefined;
+  botSourceKind: string | undefined;
+  rows: ConversationRow[];
+  replies: CachedReplyEntry[];
+}
+
+function sameCachedTurn(
+  cached: CachedTurn,
+  entries: ThreadEntry[],
+  runState: TurnRunState,
+  firstEntryId: string | undefined,
+  context: ConversationBuildContext | undefined,
+): boolean {
+  if (cached.runState !== runState) return false;
+  if (cached.firstEntryId !== firstEntryId) return false;
+  if (cached.origin !== context?.origin) return false;
+  const bot = context?.bot;
+  const hasBot = bot !== undefined;
+  if (cached.hasBot !== hasBot) return false;
+  if (hasBot && bot !== undefined) {
+    if (cached.botId !== bot.botId ||
+      cached.botName !== bot.botName ||
+      cached.botHandle !== bot.botHandle ||
+      cached.botSourceKind !== bot.sourceKind) {
+      return false;
+    }
+  }
+  if (cached.entries.length !== entries.length) return false;
+  for (let i = 0; i < entries.length; i++) {
+    if (cached.entries[i] !== entries[i]) return false;
+  }
+  return true;
+}
+
 export class ConversationRows {
   private replies: Map<string, ParsedReply> = new Map();
   private previous: Map<string, ConversationRow> = new Map();
+  private previousTurns: Map<ThreadEntry, CachedTurn> = new Map();
   private revision: number = 0;
 
   private splitTurns(entries: ThreadEntry[]): ThreadEntry[][] {
@@ -131,6 +179,7 @@ export class ConversationRows {
     turnEntries: ThreadEntry[],
     runState: TurnRunState,
     replies: Map<string, ParsedReply>,
+    turnReplies: CachedReplyEntry[],
     firstEntryId: string | undefined,
     context: ConversationBuildContext | undefined,
   ): ConversationRow[] {
@@ -271,6 +320,7 @@ export class ConversationRows {
           reply = { text: entry.text, streaming: entry.streaming === true, parts };
         }
         replies.set(id, reply);
+        turnReplies.push({ id, reply });
         for (let index = 0; index < reply.parts.length; index++) {
           const rowId = index === 0 ? id : `${id}#${index + 1}`;
           const old = this.previous.get(rowId);
@@ -314,19 +364,51 @@ export class ConversationRows {
   ): ConversationRow[] {
     const rows: ConversationRow[] = [];
     const replies = new Map<string, ParsedReply>();
+    const nextTurns = new Map<ThreadEntry, CachedTurn>();
     const firstEntryId = context !== undefined && context.hasOlder !== true && entries.length > 0
       ? entries[0].id
       : undefined;
     const turns = this.splitTurns(context?.assistantChat === true ? withoutHandOuts(entries) : entries);
     for (let t = 0; t < turns.length; t++) {
+      const turnEntries = turns[t];
       const state: TurnRunState = t === turns.length - 1 ? lastTurnRunState : 'idle';
-      const turnRows = this.buildTurnRows(turns[t], state, replies, firstEntryId, context);
+      const head = turnEntries[0];
+      const cached = this.previousTurns.get(head);
+      if (cached !== undefined && sameCachedTurn(cached, turnEntries, state, firstEntryId, context)) {
+        this.previousTurns.delete(head);
+        for (let r = 0; r < cached.rows.length; r++) {
+          rows.push(cached.rows[r]);
+        }
+        for (let k = 0; k < cached.replies.length; k++) {
+          replies.set(cached.replies[k].id, cached.replies[k].reply);
+        }
+        nextTurns.set(head, cached);
+        continue;
+      }
+      const turnReplies: CachedReplyEntry[] = [];
+      const turnRows = this.buildTurnRows(turnEntries, state, replies, turnReplies, firstEntryId, context);
       for (let r = 0; r < turnRows.length; r++) {
         rows.push(turnRows[r]);
       }
+      const bot = context?.bot;
+      nextTurns.set(head, {
+        entries: turnEntries,
+        runState: state,
+        firstEntryId,
+        origin: context?.origin,
+        hasBot: bot !== undefined,
+        botId: bot?.botId,
+        botName: bot?.botName,
+        botHandle: bot?.botHandle,
+        botSourceKind: bot?.sourceKind,
+        rows: turnRows,
+        replies: turnReplies,
+      });
     }
     const previous = new Map<string, ConversationRow>();
+    let hasDuplicateId = false;
     for (const row of rows) {
+      if (previous.has(row.id)) hasDuplicateId = true;
       const old = this.previous.get(row.id);
       previous.set(row.id, row);
       if (row === old) continue;
@@ -367,6 +449,7 @@ export class ConversationRows {
     }
     this.previous = previous;
     this.replies = replies;
+    this.previousTurns = hasDuplicateId ? new Map() : nextTurns;
     return rows;
   }
 }
