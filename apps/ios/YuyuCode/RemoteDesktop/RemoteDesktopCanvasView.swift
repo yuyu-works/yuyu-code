@@ -422,11 +422,11 @@ final class RemoteDesktopCanvasUIView: UIView {
   }
 
   private func updateCursorOverlay(layout: Bool = false) {
-    if keyboardTop != nil { liftForKeyboard(layout: layout) }
     if layout, panningAfterResize {
       stream.layoutPointer(in: pointerContext)
       readCursor()
     }
+    if keyboardTop != nil { liftForKeyboard(layout: layout) }
     let videoBounds = videoContainer.bounds
     guard hasPicture, videoBounds.width > 0, videoBounds.height > 0,
       let cursor = stream.pointer.overlay(
