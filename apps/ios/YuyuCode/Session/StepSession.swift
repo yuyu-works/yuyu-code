@@ -89,6 +89,9 @@ final class StepSessionModel {
   }
 
   var canKeepGoing: Bool {
+    if let path = summary?.projectPath, taskHost.archivedProject(at: path) != nil {
+      return false
+    }
     if isRemote {
       guard sessionHost.state.isConnected, session.cachedAt == nil,
         let live = session.session, !live.isActivelyRunning
@@ -114,30 +117,69 @@ final class StepSessionModel {
     guard current.taskId == ref.taskId, current.stepId == ref.stepId,
       view.status == .cancelled || heldByUser != nil
     else { return nil }
+    let originAvailable = !taskHost.workflowSource(of: summary, view: view).isLost
     return StepHoldTarget(
       view: view, ref: current, taskHostId: taskHost.id, sessionHostId: sessionHost.id, sessionId: session.id,
-      connected: taskHost.state.isConnected, isActivelyRunning: running, stepName: stepName ?? ref.stepId)
+      connected: taskHost.state.isConnected, isActivelyRunning: running, stepName: stepName ?? ref.stepId,
+      originAvailable: originAvailable)
   }
 
   func act(on shown: StepHoldTarget, stop: Bool, generation: Int) async {
-    guard let task, let app = taskHost.app else { return }
-    func connected() -> Bool {
-      taskHost.welcomeGeneration == generation && taskHost.state.isConnected && app.host(taskHost.id) === taskHost
+    guard let task, let app = taskHost.app, !holdActions.busy else { return }
+    let connected: @MainActor () -> Bool = {
+      self.taskHost.welcomeGeneration == generation && self.taskHost.state.isConnected
+        && app.host(self.taskHost.id) === self.taskHost
     }
+    let canSend: @MainActor () -> Bool = {
+      connected() && !app.lock.locked && !app.lock.unlocking && self.task === task
+        && !task.busy && !self.taskHost.stoppingWorkflows.contains(shown.taskId) && self.hold == shown
+        && (stop || self.canKeepGoing)
+    }
+    guard canSend() else { return }
+    var verified = false
     do {
       let next = try await holdActions.send(
         shown, stop: stop, client: taskHost.client,
-        canSend: {
-          connected() && !app.lock.locked && !app.lock.unlocking && self.task === task
-            && !task.busy && !self.taskHost.stoppingWorkflows.contains(shown.taskId) && self.hold == shown
-            && (stop || self.canKeepGoing)
+        canSend: canSend,
+        verify: {
+          switch await AppLock.allowOutcome() {
+          case .confirmed:
+            verified = true
+            return true
+          case .cancelled:
+            return false
+          case .failed(let message):
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            task.actionError =
+              trimmed.isEmpty
+              ? String(localized: "Something went wrong on this iPhone. Try again.")
+              : trimmed
+            return false
+          }
         },
-        verify: { await AppLock.mayAllow() },
         stopWorkflow: { try await self.taskHost.stopWorkflowView($0) })
-      if let next, connected(), self.task === task { task.applyStepResponse(next) }
+      if let next, connected(), self.task === task {
+        task.applyStepResponse(next)
+      } else if next == nil, !Task.isCancelled, (stop || verified), !canSend(),
+        !app.lock.locked, !app.lock.unlocking, !taskHost.stoppingWorkflows.contains(shown.taskId),
+        app.host(taskHost.id) === taskHost
+      {
+        task.actionError = blockedReason(connected: connected())
+      }
     } catch {
       if !Task.isCancelled, app.host(taskHost.id) === taskHost { task.actionError = taskHost.words(for: error) }
     }
+  }
+
+  private func blockedReason(connected: Bool) -> String? {
+    if !connected {
+      let code = taskHost.state.isConnected ? "host_restarted" : "offline"
+      return taskHost.words(for: HostRequestError(code: code, message: ""))
+    }
+    if isRemote, !sessionHost.state.isConnected {
+      return sessionHost.words(for: HostRequestError(code: "offline", message: ""))
+    }
+    return String(localized: "This step has changed")
   }
 
   /// Finds the task, then reads and follows it while the page shows.

@@ -28,6 +28,12 @@ struct StepHoldControls: View {
       isPresented: $confirming,
       prompt: step.view.map { WorkflowStopPrompt(view: $0, preferredStepId: shown.stepId) }
     ) { submit(stop: true) }
+    .task(
+      id:
+        "\(host.id)/\(shown.origin ?? "")/\(host.state.isConnected)/\(shown.origin.flatMap { host.summary($0) } != nil)"
+    ) {
+      if let origin = shown.origin { await host.askForSession(origin) }
+    }
     .onChange(of: shown) { confirming = false }
     .onChange(of: generation) { confirming = false }
   }

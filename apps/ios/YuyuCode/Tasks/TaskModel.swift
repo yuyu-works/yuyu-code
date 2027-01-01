@@ -44,7 +44,22 @@ final class TaskPageModel {
     await read()
     async let changes: Void = follow(events)
     async let connection: Void = follow(updates)
-    _ = await (changes, connection)
+    async let retries: Void = retryMissingView()
+    _ = await (changes, connection, retries)
+  }
+
+  /// Retries an initial read that failed while the page stays open and connected, up to three times.
+  private func retryMissingView() async {
+    for delay in [Duration.seconds(2), .seconds(5), .seconds(15)] {
+      guard !Task.isCancelled, !removed, view == nil else { return }
+      do {
+        try await Task.sleep(for: delay)
+      } catch {
+        return
+      }
+      guard !Task.isCancelled, !removed, view == nil else { return }
+      if host.state.isConnected { await read() }
+    }
   }
 
   private func follow(_ events: AsyncStream<JSONValue>) async {
