@@ -1,6 +1,13 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -12,6 +19,7 @@ import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.WorkflowContinueOutcome
+import com.anzhiyu.yuyucode.kit.client.WorkflowStepActionTimeoutException
 import com.anzhiyu.yuyucode.kit.client.WorkflowStepActions
 import com.anzhiyu.yuyucode.kit.client.cancelTask
 import com.anzhiyu.yuyucode.kit.client.continueInterruptedWorkflow
@@ -537,6 +545,106 @@ class WorkflowTaskRecoveryTest {
         channel.respondJson("tasks.cancel", taskViewJson("cancelled", "stopped"))
         actions.send(client, shown, true, { true }, { error("stop does not resume") }, client::cancelTask)
         assertEquals("tasks.cancel", channel.lastRequest?.method)
+    }
+
+    @Test
+    fun workflowStepActionsTimesOutAtFifteenSecondsExcludingVerifyAndPropagatesCancel() = runTest {
+        val json = taskViewJson("running", "working")
+        val held = json.replace("\"sessionId\":", "\"heldByUser\":\"stopped\",\"sessionId\":")
+        val ref = SessionTaskRef("task-1", "backend", "r2")
+        val view = HostClient(FixtureChannel().respondJson("tasks.get", held)).task("task-1")
+        val shown = resolveWorkflowStepBar(view.summary, "home", "home", "sess-backend-r2", ref, view)!!
+        val actions = WorkflowStepActions()
+
+        // Combined tasks.get + tasks.retry exceeding 15s times out, clears busy, and does not auto-retry.
+        val slowRetry = FixtureChannel()
+            .handle("tasks.get") {
+                delay(10_000)
+                YuyuJson.parseToJsonElement(held)
+            }
+            .handle("tasks.retry") {
+                delay(6_000)
+                YuyuJson.parseToJsonElement(json)
+            }
+        val retryTimeout = runCatching {
+            actions.send(HostClient(slowRetry), shown, false, { true }, { true }, { null })
+        }.exceptionOrNull()
+        assertTrue(retryTimeout is WorkflowStepActionTimeoutException)
+        assertFalse(retryTimeout is CancellationException)
+        assertFalse(actions.busy.value)
+        assertEquals(listOf("tasks.get", "tasks.retry"), slowRetry.recorded.map { it.method })
+
+        // Combined tasks.get + stopWorkflow exceeding 15s also times out and clears busy.
+        val slowStop = FixtureChannel().handle("tasks.get") {
+            delay(10_000)
+            YuyuJson.parseToJsonElement(held)
+        }
+        val stopTimeout = runCatching {
+            actions.send(HostClient(slowStop), shown, true, { true }, { error("stop does not verify") }) {
+                delay(6_000)
+                view
+            }
+        }.exceptionOrNull()
+        assertTrue(stopTimeout is WorkflowStepActionTimeoutException)
+        assertFalse(actions.busy.value)
+
+        // Spending 20s in verify() does not eat into the 15s RPC budget.
+        val afterVerify = FixtureChannel()
+            .handle("tasks.get") {
+                delay(7_000)
+                YuyuJson.parseToJsonElement(held)
+            }
+            .handle("tasks.retry") {
+                delay(7_000)
+                YuyuJson.parseToJsonElement(json)
+            }
+        val resumed = actions.send(
+            HostClient(afterVerify),
+            shown,
+            false,
+            { true },
+            verify = {
+                delay(20_000)
+                true
+            },
+            stopWorkflow = { null },
+        )
+        assertNotNull(resumed)
+        assertFalse(actions.busy.value)
+        assertEquals(listOf("tasks.get", "tasks.retry"), afterVerify.recorded.map { it.method })
+
+        // Nothing to do within 15s returns null rather than throwing timeout.
+        val aborted = FixtureChannel().handle("tasks.get") {
+            delay(1_000)
+            YuyuJson.parseToJsonElement(held)
+        }
+        assertNull(
+            actions.send(HostClient(aborted), shown, false, { aborted.recorded.isEmpty() }, { true }, { null }),
+        )
+        assertFalse(actions.busy.value)
+
+        // Closing the screen cancels the caller coroutine and propagates CancellationException.
+        val started = CompletableDeferred<Unit>()
+        val hanging = FixtureChannel().handle("tasks.get") {
+            started.complete(Unit)
+            CompletableDeferred<JsonElement?>().await()
+        }
+        var caught: Throwable? = null
+        val job = launch {
+            try {
+                actions.send(HostClient(hanging), shown, false, { true }, { true }, { null })
+            } catch (t: Throwable) {
+                caught = t
+                throw t
+            }
+        }
+        started.await()
+        assertTrue(actions.busy.value)
+        job.cancelAndJoin()
+        assertTrue(caught is CancellationException)
+        assertFalse(caught is TimeoutCancellationException)
+        assertFalse(caught is WorkflowStepActionTimeoutException)
+        assertFalse(actions.busy.value)
     }
 
     @Test

@@ -16,6 +16,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
+import com.anzhiyu.yuyucode.kit.client.WorkflowStepActionTimeoutException
 import com.anzhiyu.yuyucode.kit.client.WorkflowStepActions
 import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.WorkflowStepBar
@@ -102,7 +103,19 @@ internal fun WorkflowStepControls(
                 if (host.state.value.onlineEpoch != epoch || app.hostById(shown.taskHostId) !== host) return@runCatchingActive
                 onUpdate(next)
                 host.refreshAll()
-            }.onFailure { app.showToast(it.message ?: YuyuStrings.t("Something went wrong")) }
+            }.onFailure { error ->
+                val message = if (error is WorkflowStepActionTimeoutException) {
+                    val name = host.state.value.name.trim()
+                    if (name.isNotEmpty()) {
+                        YuyuStrings.tf("%@ didn't answer in time. Try again in a moment.", name)
+                    } else {
+                        YuyuStrings.t("The computer didn't answer in time. Try again in a moment.")
+                    }
+                } else {
+                    error.message ?: YuyuStrings.t("Something went wrong")
+                }
+                app.showToast(message)
+            }
         }
     }
 
