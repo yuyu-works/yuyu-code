@@ -5927,21 +5927,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   // HostSessions publishes the read before this resumes. Keep its connection guard through the queued write.
   async checkStepHold(hostId: string, taskId: string,
-    current: (view?: TaskViewSummary) => boolean): Promise<() => boolean> {
+    current: (view?: TaskViewSummary) => boolean, timeoutMs?: number): Promise<() => boolean> {
     const client = this.requireHostClient(hostId);
     const mine = this.hostWriteGuard(hostId);
     const allowed = (): boolean => mine() && current();
-    const view = (await client.call(client.wire.getTask(taskId), undefined, allowed, 'noReplay')).taskView;
+    const view = (await client.call(client.wire.getTask(taskId), undefined, allowed, 'noReplay',
+      undefined, undefined, undefined, timeoutMs)).taskView;
     if (!view) throw new Error('Missing task view');
     return mine() && current(view) ? allowed : (): boolean => false;
   }
 
   async retryTaskStep(hostId: string, taskId: string, stepId: string, note?: string,
-    canSend?: () => boolean): Promise<TaskViewSummary> {
+    canSend?: () => boolean, timeoutMs?: number): Promise<TaskViewSummary> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
     const res = await client.call(client.wire.retryTaskStep(taskId, stepId, note), undefined, canSend,
-      canSend ? 'noReplay' : undefined);
+      canSend ? 'noReplay' : undefined, undefined, undefined, undefined, timeoutMs);
     if (res.taskView !== undefined) {
       // HostSessions already published this reply. A successful retry invalidates its own send guard.
       if (canSend) return res.taskView;
@@ -6086,10 +6087,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     });
   }
 
-  async cancelTask(hostId: string, taskId: string, current?: () => boolean): Promise<TaskViewSummary> {
+  async cancelTask(hostId: string, taskId: string, current?: () => boolean, timeoutMs?: number): Promise<TaskViewSummary> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.cancelTask(taskId), undefined, current, current ? 'noReplay' : undefined);
+    const res = await client.call(client.wire.cancelTask(taskId), undefined, current, current ? 'noReplay' : undefined,
+      undefined, undefined, undefined, timeoutMs);
     if (res.taskView !== undefined) {
       // HostSessions has already published the guarded response.
       if (current) return res.taskView;

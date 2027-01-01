@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { parseTaskSummary, parseTaskView } from '../main/ets/state/WorkflowProtocol.ts';
 import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
@@ -771,4 +772,122 @@ test('SessionDetailPage loads remote task view once per task updatedAt while ope
   f.task.updatedAt = 4;
   f.page.onStoreChanged();
   assert.equal(f.loadedViews.length, 2);
+});
+
+test('actOnStep times out after 15s on hanging checkStepHold or retryTaskStep, restores buttons, and never resends', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+
+  // 1. checkStepHold hangs for 15s -> restores buttons, shows timeout copy, late answer never retries.
+  const f1 = remoteHoldFixture('stopped');
+  const pendingRead = Promise.withResolvers();
+  f1.macClient.read = () => pendingRead.promise;
+  f1.button(holdCopy.holdKeepGoing).press();
+  await settle();
+  assert.equal(f1.page.stepBusy, true);
+  assert.deepEqual(controls(f1.page), []);
+  t.mock.timers.tick(14999);
+  await settle();
+  assert.equal(f1.page.stepBusy, true);
+  assert.deepEqual(f1.errors, []);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(f1.page.stepBusy, false);
+  assert.deepEqual(f1.errors, ['The request timed out. Try again.']);
+  assert.ok(f1.button(holdCopy.holdKeepGoing));
+  assert.ok(f1.button(holdCopy.cancelTask));
+  pendingRead.resolve(f1.view());
+  await settle();
+  assert.deepEqual(f1.calls, []);
+
+  // 2. checkStepHold resolves at 5s, retryTaskStep hangs -> times out at 15s total, invalidates guard.
+  const f2 = remoteHoldFixture('stopped');
+  const slowRead = Promise.withResolvers();
+  f2.macClient.read = () => slowRead.promise;
+  f2.page.strings = { language: 'zh-CN' };
+  f2.button(detailParts.workflowCopy('zh-CN').holdKeepGoing).press();
+  await settle();
+  t.mock.timers.tick(5000);
+  slowRead.resolve(f2.view());
+  await settle();
+  assert.equal(f2.calls.length, 1);
+  assert.equal(f2.calls[0][5](), true);
+  assert.equal(f2.calls[0][6], 10000);
+  t.mock.timers.tick(9999);
+  await settle();
+  assert.equal(f2.page.stepBusy, true);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(f2.page.stepBusy, false);
+  assert.equal(f2.calls[0][5](), false);
+  assert.deepEqual(f2.errors, ['请求超时，请重试。']);
+  f2.answer.reject(new Error('late failure'));
+  await settle();
+  assert.deepEqual(f2.errors, ['请求超时，请重试。']);
+
+  // 3. Talking step stop dialog times out after 15s total and recovers its Stop button.
+  const f3 = remoteHoldFixture('talking');
+  f3.button(holdCopy.cancelTask).press();
+  f3.button(stopConfirmLabel).press();
+  await settle();
+  assert.equal(f3.calls.length, 1);
+  assert.equal(f3.calls[0][3](), true);
+  t.mock.timers.tick(15000);
+  await settle();
+  assert.equal(f3.calls[0][3](), false);
+  assert.deepEqual(f3.errors, ['The request timed out. Try again.']);
+  assert.ok(f3.button(stopConfirmLabel));
+  f3.answer.reject(new Error('late cancel error'));
+  await settle();
+});
+
+test('HostSessions cancels held-step RPCs at the 15s per-call deadline and clears slow-line waiting', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 5000 });
+  const cancelled = [];
+  const client = new HostSessions('mac', 'Mac', async () => {}, () => {}, id => cancelled.push(id));
+  client.setConnected(false);
+  t.after(() => client.close());
+  const req = client.wire.retryTaskStep('job', 'build');
+  const pending = client.call(req, undefined, () => true, 'noReplay', undefined, undefined, undefined, 15000);
+  assert.equal(client.isAwaited, true);
+  t.mock.timers.tick(14999);
+  assert.deepEqual(cancelled, []);
+  t.mock.timers.tick(1);
+  await assert.rejects(pending, /Request timed out/);
+  assert.deepEqual(cancelled, [req.id]);
+  assert.equal(client.isAwaited, false);
+});
+
+test('archived task project disables only Keep going while Stop workflow stays enabled', async () => {
+  const f = remoteHoldFixture('stopped');
+  // Unloaded project list does not block Keep going.
+  f.store.hostProjectsByHost = {};
+  assert.ok(f.button(holdCopy.holdKeepGoing));
+
+  // Active project does not block Keep going.
+  f.store.hostProjectsByHost = { mac: [{ path: '/repo', name: 'repo' }] };
+  assert.ok(f.button(holdCopy.holdKeepGoing));
+
+  // Archived project on task host disables Keep going, leaves Stop workflow enabled.
+  f.store.hostProjectsByHost = { mac: [{ path: '/repo/', name: 'repo', archivedAt: 123 }] };
+  assert.equal(f.button(holdCopy.holdKeepGoing), undefined);
+  const stopBtn = f.button(holdCopy.cancelTask);
+  assert.ok(stopBtn);
+  stopBtn.press();
+  await settle();
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls[0].slice(0, 3), ['cancel', 'mac', 'job']);
+  f.answer.resolve(f.view());
+  await settle();
+
+  // If project becomes archived during checkStepHold, Keep going write is blocked.
+  const f2 = remoteHoldFixture('stopped');
+  f2.store.hostProjectsByHost = { mac: [{ path: '/repo', name: 'repo' }] };
+  const pendingRead = Promise.withResolvers();
+  f2.macClient.read = () => pendingRead.promise;
+  f2.button(holdCopy.holdKeepGoing).press();
+  await settle();
+  f2.store.hostProjectsByHost = { mac: [{ path: '/repo', name: 'repo', archivedAt: 456 }] };
+  pendingRead.resolve(f2.view());
+  await settle();
+  assert.deepEqual(f2.calls, []);
 });

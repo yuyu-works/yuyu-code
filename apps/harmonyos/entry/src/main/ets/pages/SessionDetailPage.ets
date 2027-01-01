@@ -94,6 +94,7 @@ import {
   mediaFileSourceKey,
   needsRewindConfirmation,
   newestWorkflow,
+  normalizeProjectPathKey,
   rawSessionIdOf,
   remoteStepTask,
   resolveBackupRetryExecution,
@@ -269,6 +270,8 @@ type ActiveSheetKind =
   | 'switchAgent'
   | 'threadRef';
 
+const STEP_HOLD_TIMEOUT_MS: number = 15000;
+
 interface HeldStep {
   key: string;
   stableKey: string;
@@ -276,6 +279,7 @@ interface HeldStep {
   hostId: string;
   taskId: string;
   stepId: string;
+  projectPath: string;
   bar: StepHoldBarState;
   source?: string;
 }
@@ -414,6 +418,7 @@ export struct SessionDetailPage {
   @State private stepBusy: boolean = false;
   private stepStopGuard?: (view?: TaskViewSummary) => boolean;
   private stepTaskRead: string = '';
+  private cancelStepAction?: () => void;
   @State compareDecision: DecisionEntry | null = null;
   @State compareInitialOptionId: string = '';
   @State continueCancelledLocally: boolean = false;
@@ -700,6 +705,7 @@ export struct SessionDetailPage {
     this.seenChangesKey = '';
     this.seenArtifactsCount = -1;
     this.suppressedDockSignature = '';
+    this.cancelStepAction?.();
     this.stopTaskId = '';
     this.stopHostId = '';
     this.stepStopGuard = undefined;
@@ -786,6 +792,7 @@ export struct SessionDetailPage {
     clearTimeout(this.findTimer);
     clearTimeout(this.toastTimer);
     clearTimeout(this.mentionSearchTimer);
+    this.cancelStepAction?.();
     this.pending.dispose();
     this.releasePanelWatch();
     this.store.dropArtifactLink(this.artifactLink);
@@ -2185,7 +2192,7 @@ export struct SessionDetailPage {
     const stableKey = JSON.stringify([this.sessionId, hostId, taskId, task.createdAt, step.id,
       step.rounds, step.roundStartedAt, bar.kind, source, this.store.workflowOwner(), accountSession.sessionGeneration]);
     const key = JSON.stringify([stableKey, roundId]);
-    return { key, stableKey, roundId, hostId, taskId, stepId: step.id, bar, source };
+    return { key, stableKey, roundId, hostId, taskId, stepId: step.id, projectPath: task.projectPath ?? '', bar, source };
   }
 
   private sameHeldStep(shown: HeldStep, live: HeldStep | undefined): boolean {
@@ -2193,8 +2200,33 @@ export struct SessionDetailPage {
       (shown.roundId.length === 0 || live.roundId.length === 0 || live.roundId === shown.roundId);
   }
 
-  private canKeepGoingStep(_step: HeldStep): boolean {
-    return this.store.hostOnline(this.resolvedHostId());
+  private isTaskProjectArchived(hostId: string, projectPath: string): boolean {
+    if (projectPath.length === 0) return false;
+    const projects = this.store.hostProjectsByHost[hostId];
+    if (projects === undefined) return false;
+    const target = normalizeProjectPathKey(projectPath);
+    if (target.length === 0) return false;
+    for (let i = 0; i < projects.length; i++) {
+      const p = projects[i];
+      if (p.archivedAt === undefined) continue;
+      if (normalizeProjectPathKey(p.path) === target) return true;
+      if (p.folders !== undefined) {
+        for (let j = 0; j < p.folders.length; j++) {
+          if (normalizeProjectPathKey(p.folders[j]) === target) return true;
+        }
+      }
+      if (p.repositories !== undefined) {
+        for (let j = 0; j < p.repositories.length; j++) {
+          if (normalizeProjectPathKey(p.repositories[j].path) === target) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private canKeepGoingStep(step: HeldStep): boolean {
+    return this.store.hostOnline(this.resolvedHostId()) &&
+      !this.isTaskProjectArchived(step.hostId, step.projectPath);
   }
 
   private stepCurrent(step: HeldStep, view?: TaskViewSummary, requireKeepGoing: boolean = false): boolean {
@@ -2221,24 +2253,57 @@ export struct SessionDetailPage {
     }
     this.stepBusy = true;
     let target = step;
-    try {
+    let timedOut = false;
+    const deadline = Date.now() + STEP_HOLD_TIMEOUT_MS;
+    const remaining = (): number => Math.max(1, deadline - Date.now());
+    let timer: number = -1;
+    const run = async (): Promise<void> => {
       const current = await this.store.checkStepHold(step.hostId, step.taskId,
         (view?: TaskViewSummary): boolean => {
-          if (!this.stepBusy || !this.stepCurrent(target, view, !stop)) return false;
+          if (timedOut || !this.stepBusy || !this.stepCurrent(target, view, !stop)) return false;
           if (view !== undefined && target.roundId.length === 0) {
             const resolved = this.heldStep(view);
             if (resolved !== undefined) target = resolved;
           }
           return true;
-        });
-      if (!current()) return;
-      if (stop) await this.store.cancelTask(step.hostId, step.taskId, current);
-      else await this.store.retryTaskStep(step.hostId, step.taskId, step.stepId, undefined, current);
+        }, remaining());
+      if (timedOut || !current()) return;
+      const guarded = (): boolean => !timedOut && current();
+      if (stop) await this.store.cancelTask(step.hostId, step.taskId, guarded, remaining());
+      else await this.store.retryTaskStep(step.hostId, step.taskId, step.stepId, undefined, guarded, remaining());
+    };
+    try {
+      await new Promise<void>((resolve, reject): void => {
+        let settled = false;
+        let cancel: () => void = (): void => {};
+        const finish = (err?: Error): void => {
+          if (settled) return;
+          settled = true;
+          if (timer !== -1) {
+            clearTimeout(timer);
+            timer = -1;
+          }
+          if (this.cancelStepAction === cancel) this.cancelStepAction = undefined;
+          if (err !== undefined) reject(err);
+          else resolve();
+        };
+        cancel = (): void => {
+          timedOut = true;
+          finish();
+        };
+        this.cancelStepAction = cancel;
+        timer = setTimeout((): void => {
+          timedOut = true;
+          finish(new Error('Request timed out'));
+        }, STEP_HOLD_TIMEOUT_MS);
+        run().then((): void => finish(), (err: Object): void => finish(err as Error));
+      });
     } catch (e) {
       if (!this.closed && this.sameHeldStep(target, this.heldStep())) {
         this.store.showToast(rpcFailureWords(e as Error, this.strings.language), '', undefined, 'alert');
       }
     } finally {
+      if (timer !== -1) clearTimeout(timer);
       this.stepBusy = false;
     }
   }
