@@ -1889,18 +1889,53 @@ test('numbered and legacy locks name the host, then offer Retry behind the cover
   f.stage.aboutToDisappear();
 });
 
+const permissionEn = 'That computer hasn’t allowed Screen Recording or Accessibility. In its System Settings, allow Yuyu Code under Screen & System Audio Recording and Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then retry.';
+const permissionZh = '那台电脑没有给录屏或辅助功能权限。请在它的系统设置里，为 鱼鱼 Code 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖），再重试。';
+
+test('permission text scrolls above the action on a 360-wide phone at large text sizes', () => {
+  for (const [language, message, retry, close] of [['en', permissionEn, 'Retry', 'Close'], ['zh-CN', permissionZh, '重试', '关闭']]) {
+    const f = desktop();
+    const { stage } = f;
+    Object.assign(stage, { language, windowWidth: 360, areaWidth: 360, windowHeight: 640, areaHeight: 640, top: 28, bottom: 24 });
+    stage.arrange();
+    let retries = 0;
+    stage.onRetry = () => { retries++; };
+    for (const hasPicture of [false, true]) {
+      f.live({ notice: 'permission_lost', checkingPermission: true, hasPicture });
+      const body = textNodes(stage).find(node => node.text === message);
+      assert.ok(body);
+      assert.equal(body.set.accessibilityText?.[0] ?? body.text, message);
+      assert.equal(body.set.maxLines, undefined);
+      assert.ok(body.set.maxFontScale[0] >= 1.45);
+      const scroll = all(stage, 'Scroll').find(node => node.constraintSize);
+      const height = scroll.constraintSize[0].maxHeight;
+      // Allow for latency, padding, the gap and the action below the scroll area.
+      assert.ok(height > 0 && stage.top + 48 + 22 + height + 8 + 44 <= stage.plan.bar.y);
+      const action = controls(stage).find(c => c.label === (hasPicture ? close : retry));
+      assert.ok(action);
+      if (!hasPicture) action.press();
+    }
+    assert.equal(retries, 1);
+    f.ended('permission');
+    assert.ok(all(stage, 'Scroll').some(node => node.height?.[0] === '100%'));
+    assert.ok(controls(stage).some(c => c.label === retry));
+    assert.ok(textNodes(stage).some(node => node.text === message));
+    stage.aboutToDisappear();
+  }
+});
+
 test('a live permission banner closes without leaving the desktop or offering a retry card', () => {
   const f = desktop();
   let dismissed = 0;
   f.stage.viewer.dismissPermission = () => { dismissed++; f.live({ hasPicture: true }); };
-  for (const [language, close, message] of [['en', 'Close', 'That computer hasn’t allowed'],
-    ['zh-CN', '关闭', '那台电脑没有给录屏或辅助功能权限']]) {
+  for (const [language, close, message, prefix] of [['en', 'Close', permissionEn, 'That computer hasn’t allowed'],
+    ['zh-CN', '关闭', permissionZh, '那台电脑没有给录屏或辅助功能权限']]) {
     f.stage.language = language;
     f.live({ notice: 'permission_lost', hasPicture: true });
     assert.ok(textOn(f.stage).includes(message));
     assert.equal(controls(f.stage).some(c => ['Retry', '重试'].includes(c.label)), false);
     controls(f.stage).find(c => c.label === close).press();
-    assert.ok(!textOn(f.stage).includes(message));
+    assert.ok(!textOn(f.stage).includes(prefix));
     assert.equal(f.stage.info.phase, 'live');
   }
   assert.equal(dismissed, 2);
@@ -1950,11 +1985,11 @@ test('retry is available for capture failure, missing displays and permissions, 
     actions.find(c => c.label === 'Retry').press();
   }
   f.ended('permission');
-  assert.ok(textOn(f.stage).includes('That computer hasn’t allowed Screen Recording or Accessibility. Turn it on in its System Settings, then retry.'));
+  assert.ok(textOn(f.stage).includes(permissionEn));
   controls(f.stage).find(c => c.label === 'Retry').press();
   assert.equal(retries, 3);
   f.stage.language = 'zh-CN';
-  assert.ok(textOn(f.stage).includes('那台电脑没有给录屏或辅助功能权限。请在它的系统设置里打开，再重试。'));
+  assert.ok(textOn(f.stage).includes(permissionZh));
 });
 
 test('desktop notices distinguish display sleep, no active display, screen lock and screen savers in both languages', () => {

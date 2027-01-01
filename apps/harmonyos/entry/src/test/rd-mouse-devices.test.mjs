@@ -788,6 +788,8 @@ async function pendingPermission(t) {
   return f;
 }
 
+const permissionMessage = /That computer hasn’t allowed Screen Recording or Accessibility\. In its System Settings, allow Yuyu Code under Screen & System Audio Recording and Accessibility \(macOS 27: Device Control and Data Access; 27\.3 and later: System & App Protection Override\), then retry\./;
+
 for (const transition of ['empty list', 'switch', 'lock and unlock']) {
   test('pending denial survives ' + transition + ' without a fresh draw', async t => {
     const f = await pendingPermission(t);
@@ -812,7 +814,7 @@ for (const transition of ['empty list', 'switch', 'lock and unlock']) {
     f.status.resolve({ permissionsReady: false, permissions: { screenRecording: false, accessibility: true } });
     await setImmediate();
     assert.equal(f.stage.info.issue, 'permission');
-    assert.match(textOn(f.stage), /hasn’t allowed Screen Recording/);
+    assert.match(textOn(f.stage), permissionMessage);
     const count = f.messages.length;
     f.stage.viewer.input({ kind: 'key', action: 'press', code: 'Enter' });
     f.tick(20000);
@@ -832,7 +834,7 @@ test('pending denial leaves Retry when the status lookup fails and the display d
   await setImmediate();
   await f.list(0, []);
   f.tick(20000);
-  assert.match(textOn(f.stage), /hasn’t allowed Screen Recording/);
+  assert.match(textOn(f.stage), permissionMessage);
   assert.ok(f.retry());
 });
 
@@ -867,7 +869,7 @@ for (const offline of [false, true]) {
     f.sent.length = 0;
     f.tick(3500);
     assert.equal(f.stage.info.hasPicture, true);
-    assert.match(textOn(f.stage), /hasn’t allowed Screen Recording/);
+    assert.match(textOn(f.stage), permissionMessage);
     f.stage.viewer.dismissPermission();
     tap(f, 160, 420);
     f.click();
@@ -901,7 +903,7 @@ test('rd/control permission: a frozen display gets the permission card and Retry
   assert.equal(retry(), undefined);
   f.now += 15000;
   t.mock.timers.tick(15000);
-  assert.match(textOn(f.stage), /hasn’t allowed Screen Recording/);
+  assert.match(textOn(f.stage), permissionMessage);
   retry().press();
   assert.equal(retried, true);
 });
@@ -916,7 +918,7 @@ test('an explicit recording denial replaces the live banner with the permission 
     supported: true, installed: true, enabled: true, permissionsReady: false,
     permissions: { screenRecording: false, accessibility: true }, displays: [{ index: 0 }],
   } });
-  assert.match(textOn(f.stage), /hasn’t allowed Screen Recording/);
+  assert.match(textOn(f.stage), permissionMessage);
   assert.ok(controls(f.stage).some(c => c.label === 'Retry'));
 });
 
