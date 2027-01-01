@@ -2782,7 +2782,9 @@ class HostModel(
                     settleBotOrder()
                 }
                 if (parsed is HostEventMessage.BotChanged) {
-                    app?.botRename?.clearUnlessChatExists(this@HostModel, parsed.bot.id) { parsed.bot.chat(it) != null }
+                    app?.botRename?.clearUnlessChatExists(this@HostModel, parsed.bot.id) {
+                        hostCache.bots[parsed.bot.id]?.chat(it) != null
+                    }
                     reconcileSingleBotAvatar(previousBotForAvatar, parsed.bot)
                 }
                 if (parsed is HostEventMessage.BotRemoved) {
