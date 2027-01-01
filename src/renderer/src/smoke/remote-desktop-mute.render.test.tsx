@@ -372,8 +372,9 @@ it('says once that the computer cannot be muted, and hides the item for this con
   expect(screen.getAllByText(UNSUPPORTED)).toHaveLength(1)
   expect(await item()).toBeNull()
   await host(ready())
-  await tell('unsupported', false)
   expect(await item()).toBeNull()
+  await tell('unsupported', false)
+  expect(screen.getAllByText(UNSUPPORTED)).toHaveLength(1)
   expect(asked()).toEqual([true])
 })
 
