@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   REMOTE_DESKTOP_ID,
+  type RemoteDesktopBinaryViewerHandle,
   type RemoteDesktopBinaryViewerOpenParams,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
@@ -14,6 +15,7 @@ import { CLIP_WINDOW, ClipTransfer, clipFrame } from '@shared/remote-desktop-cli
 import { writeClipFrame } from '@shared/remote-desktop-clip-lane'
 import type { FileOffer, FileResult, PageFileCall } from '@shared/remote-desktop-files'
 import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
+import type { MuteStatus } from '@shared/remote-desktop-mute'
 import { HostViewer } from './rd-viewer-lane'
 import { MediaHost } from './rd-media/host'
 import { MEDIA_CHANNEL, systemClock, type MediaConnection, type BackReason } from './rd-media/line'
@@ -2251,6 +2253,104 @@ describe('moving a picture from a relay to a better way', () => {
     expect(t.host.listeners[1]!.stream.closed).toBe(true)
     expect(t.viewers()[1]!.closed).toBe(false)
   })
+
+  it.each(['before', 'between', 'trial', 'late', 'unchanged', 'fallback'])(
+    'follows local mute changes on the listening route (%s)',
+    async (when) => {
+      // Exercise the renderer with a silent player, without importing DOM types into the host.
+      const { ViewerSound } = await vi.importActual<{
+        ViewerSound: new (
+          id: string,
+          play: () => { push(): void; close(): void },
+          web: boolean,
+          preference: (id: string, value: boolean | null, mute?: true) => Promise<boolean>,
+        ) => {
+          attach(handle: RemoteDesktopBinaryViewerHandle | null): void
+          available(on: boolean): void
+          output(capabilities: string[]): void
+          control(on: boolean): void
+          receive(message: MuteStatus): void
+          moved(): void
+        }
+      }>('@renderer/features/remote-desktop/viewer-sound')
+      let wanted = true
+      const audio = new ViewerSound(
+        'host',
+        () => ({ push() {}, close() {} }),
+        false,
+        async (_id, value, mute) => {
+          if (!mute) return true
+          if (value !== null) wanted = value
+          return wanted
+        },
+      )
+      const states: MuteStatus[] = []
+      const t = open(
+        { direct: { failsAt: 50 }, p2p: { at: 3500 }, node: { at: 500 } },
+        { mode: 'control' },
+        true,
+        {
+          onControl(message) {
+            if (message.type !== 'audio.mute.state') return
+            states.push(message)
+            audio.receive(message)
+          },
+        },
+      )
+      t.host.sound = true
+      onTestFinished(() => {
+        audio.attach(null)
+        t.session.close()
+      })
+      audio.attach({
+        listen: (on, id) => t.session.listen(on, id),
+        send: (message) => t.session.control(message),
+        onMessage: () => () => {},
+        close() {},
+      })
+      audio.available(true)
+      audio.output(['audio.listen', 'audio.mute'])
+      audio.control(true)
+      await until(() => t.host.listeners.length === 1)
+      const first = t.viewers()[0]!
+      const old = t.session['announced']!
+      const off = { type: 'audio.mute.state', state: 'off', requested: false } as const
+      const local = { ...off, state: 'local' } as const
+      const mute = { type: 'audio.mute', on: true }
+      t.type('KeyA', 'down')
+      t.host.say(first, off)
+      await until(() => first.read.some((m) => m.type === 'audio.mute'))
+      t.host.say(first, { ...off, state: 'on', requested: true })
+      if (when === 'before') t.host.say(first, local)
+      await passed(RTT)
+      expect(frames(t)).toHaveLength(2)
+      await until(() => frames(t).length === 4)
+      const next = t.viewers()[1]!
+      expect(t.host.listeners.map((l) => l.id)).toEqual([first.id])
+      if (when === 'between') t.host.say(first, local)
+      if (when === 'trial') t.host.say(next, local)
+      await passed(RTT)
+      if (when === 'fallback') {
+        t.line('p2p')!.drop()
+        await passed(500)
+        t.host.say(first, local)
+      }
+      t.type('KeyA', 'up')
+      if (when !== 'fallback') {
+        await until(() => t.host.listeners.length === 2)
+        audio.moved()
+        // An already decoded callback may run after the old stream has closed.
+        if (when === 'late') t.session['fromHost'](old, local)
+        t.host.say(next, off)
+      }
+      await passed(3 * RTT)
+      const changed = when === 'before' || when === 'between' || when === 'fallback'
+      expect(states.filter((m) => m.state === 'local')).toEqual(changed ? [local] : [])
+      expect(wanted).toBe(!changed)
+      expect(first.read.filter((m) => m.type === 'audio.mute')).toEqual([mute])
+      expect(next.read.filter((m) => m.type === 'audio.mute')).toEqual(changed ? [] : [mute])
+    },
+  )
 
   it('moves privacy reports to the new picture without replaying a request', async () => {
     const t = await privacyRelay()
