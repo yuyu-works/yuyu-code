@@ -22,9 +22,13 @@ fi
   sed -n '/^  private func publish()/,/^  }/p' YuyuCode/App/HostModel.swift
   sed -n '/^  private func buildHomeTreeWhole()/,/^  }/p' YuyuCode/App/HostModel.swift
   sed -n '/^  func summary(_ id: String) -> SessionSummary?/p' YuyuCode/App/HostModel.swift
+  sed -n '/^  func archivedAt(_ id: String) -> Double?/,/^  }/p' YuyuCode/App/HostModel.swift
   echo '}'
   echo 'extension SessionModel {'
   sed -n '/^  var boardWork: SessionBoardWork/,/^  }/p' YuyuCode/App/SessionModel.swift
+  echo '}'
+  echo 'extension SuggestionCards {'
+  sed -n '/^  var runningTask: TaskSummary?/,/^  }/p' YuyuCode/Workflows/SuggestionCards.swift
   echo '}'
 } > "$work/BoardWork.swift"
 

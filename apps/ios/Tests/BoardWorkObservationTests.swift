@@ -109,6 +109,17 @@ final class SessionModel {
   func resolveDeliverableRevealIfReady() {}
 }
 
+@Observable
+final class SuggestionCards {
+  let host: HostModel
+  let sessionId: String
+
+  init(host: HostModel, sessionId: String) {
+    self.host = host
+    self.sessionId = sessionId
+  }
+}
+
 @Suite struct BoardWorkObservationSuite {
   private func makeSummary(
     _ id: String, origin: String = "user", parent: String? = nil, status: String = "running",
@@ -218,5 +229,111 @@ final class SessionModel {
     #expect(host.summary("p") == nil)
     #expect(host.summary("c1") == nil)
     #expect(host.summary("other") == nil)
+  }
+
+  private func makeDoneTask(id: String, source: String, endedAt: Double) throws -> TaskSummary {
+    try JSONDecoder().decode(
+      TaskSummary.self,
+      from: Data(
+        """
+        {"id":"\(id)","projectPath":"/p","title":"Done task","workflowId":"wf","workflowName":"WF",
+         "status":"done","steps":[],"needsYou":false,"error":false,"running":false,"agents":[],
+         "unread":false,"createdAt":1,"updatedAt":\(endedAt),"endedAt":\(endedAt),
+         "from":{"sessionId":"\(source)"}}
+        """.utf8))
+  }
+
+  @Test func runningTaskIgnoresUnrelatedAndTracksAncestryArchiveChanges() throws {
+    let host = HostModel()
+    let root = try makeSummary("p", origin: "user", status: "ready", updatedAt: 10)
+    let child = try makeSummary("c1", origin: "subagent", parent: "p", status: "ready", updatedAt: 10)
+    let grand = try makeSummary("g1", origin: "subagent", parent: "c1", status: "ready", updatedAt: 10)
+    let other = try makeSummary("other", origin: "user", status: "running", updatedAt: 10)
+    let doneTask = try makeDoneTask(id: "t-done", source: "g1", endedAt: 1000)
+
+    host.cache.load(sessions: [root, child, grand, other], projects: [], agents: [], agentOptions: [])
+    host.cache.load(tasks: [doneTask])
+
+    let suggestions = SuggestionCards(host: host, sessionId: "g1")
+    #expect(suggestions.runningTask == nil)
+    #expect(host.archivedAt("g1") == nil)
+
+    func observe(_ mutate: () -> Void) -> Int {
+      let fires = Mutex(0)
+      withObservationTracking {
+        _ = suggestions.runningTask
+      } onChange: {
+        fires.withLock { $0 += 1 }
+      }
+      mutate()
+      return fires.withLock { $0 }
+    }
+
+    // 100 updates to an unrelated session must never wake runningTask.
+    let unrelated = observe {
+      for i in 1...100 {
+        var u = other
+        u.updatedAt = Double(100 + i)
+        u.status = i.isMultiple(of: 2) ? .ready : .running
+        host.cache.apply(.sessionSummary(u))
+      }
+    }
+    #expect(unrelated == 0)
+
+    // Archiving and unarchiving self wakes runningTask and matches HomeTreeBuilder.archivedAt.
+    #expect(observe {
+      var archived = grand
+      archived.archivedAt = 500
+      host.cache.apply(.sessionSummary(archived))
+    } == 1)
+    #expect(host.archivedAt("g1") == 500)
+    #expect(host.archivedAt("g1") == HomeTreeBuilder.archivedAt("g1", summaries: host.summaries))
+    #expect(suggestions.runningTask?.id == "t-done")
+
+    #expect(observe {
+      host.cache.apply(.sessionSummary(grand))
+    } == 1)
+    #expect(host.archivedAt("g1") == nil)
+    #expect(suggestions.runningTask == nil)
+
+    // Archiving and unarchiving parent wakes runningTask.
+    #expect(observe {
+      var archived = child
+      archived.archivedAt = 600
+      host.cache.apply(.sessionSummary(archived))
+    } == 1)
+    #expect(host.archivedAt("g1") == 600)
+    #expect(host.archivedAt("g1") == HomeTreeBuilder.archivedAt("g1", summaries: host.summaries))
+    #expect(suggestions.runningTask?.id == "t-done")
+
+    #expect(observe {
+      host.cache.apply(.sessionSummary(child))
+    } == 1)
+    #expect(host.archivedAt("g1") == nil)
+    #expect(suggestions.runningTask == nil)
+
+    // Archiving and unarchiving grandparent wakes runningTask.
+    #expect(observe {
+      var archived = root
+      archived.archivedAt = 700
+      host.cache.apply(.sessionSummary(archived))
+    } == 1)
+    #expect(host.archivedAt("g1") == 700)
+    #expect(host.archivedAt("g1") == HomeTreeBuilder.archivedAt("g1", summaries: host.summaries))
+    #expect(suggestions.runningTask?.id == "t-done")
+
+    #expect(observe {
+      host.cache.apply(.sessionSummary(root))
+    } == 1)
+    #expect(host.archivedAt("g1") == nil)
+    #expect(suggestions.runningTask == nil)
+
+    // Parent cycles must terminate and match HomeTreeBuilder.archivedAt.
+    let cycA = try makeSummary("cyc-a", origin: "subagent", parent: "cyc-b", status: "ready", updatedAt: 10)
+    let cycB = try makeSummary("cyc-b", origin: "subagent", parent: "cyc-a", status: "ready", updatedAt: 10)
+    host.cache.apply(.sessionSummary(cycA))
+    host.cache.apply(.sessionSummary(cycB))
+    #expect(host.archivedAt("cyc-a") == nil)
+    #expect(host.archivedAt("cyc-a") == HomeTreeBuilder.archivedAt("cyc-a", summaries: host.summaries))
   }
 }

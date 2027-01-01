@@ -1716,15 +1716,20 @@ final class HostModel: Identifiable {
     }
   }
 
-  /// Archived itself or below a parent that is, as the host decides: a sub-session leaves with its tree.
-  func isArchived(_ id: String) -> Bool {
+  /// When a session left the list, on its own or with a parent; nil while it is in the list.
+  func archivedAt(_ id: String) -> Double? {
     var seen: Set<String> = []
     var current = summary(id)
     while let summary = current, seen.insert(summary.id).inserted {
-      if summary.archivedAt != nil { return true }
+      if let at = summary.archivedAt { return at }
       current = summary.parentId.flatMap { self.summary($0) }
     }
-    return false
+    return nil
+  }
+
+  /// Archived itself or below a parent that is, as the host decides: a sub-session leaves with its tree.
+  func isArchived(_ id: String) -> Bool {
+    archivedAt(id) != nil
   }
 
   /// Returns the archived project that owns `summary`, or nil when the session is scratch or in an
