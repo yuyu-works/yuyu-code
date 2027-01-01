@@ -35,7 +35,11 @@ import { STALE_OVERVIEW_COUNTS, STALE_OVERVIEW_KEYS } from './android-overview-s
 import { BOT_EXTRA_TEXT } from './android-bot-strings.mjs'
 import { SETTINGS_EXTRA_TEXT } from './android-settings-strings.mjs'
 import { PLAN_ENGLISH, PLAN_TEXT } from './android-plan-strings.mjs'
-import { DESKTOP_MUTE_TEXT, DESKTOP_PICTURE_TEXT, OLD_PICTURE_KEYS } from './android-remote-desktop-strings.mjs'
+import {
+  DESKTOP_MUTE_TEXT,
+  DESKTOP_PICTURE_TEXT,
+  OLD_PICTURE_KEYS,
+} from './android-remote-desktop-strings.mjs'
 import { TEAM_EXTRA_TEXT, TEAM_OVERRIDES } from './android-team-strings.mjs'
 import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
