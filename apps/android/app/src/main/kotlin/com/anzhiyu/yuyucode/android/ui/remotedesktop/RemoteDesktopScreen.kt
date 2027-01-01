@@ -461,9 +461,10 @@ fun RemoteDesktopScreen(
         if (session.isActiveSession && !session.reconnecting) {
             LaunchedEffect(shortcuts) { shortcuts.watch() }
         }
+        val imeBottom = with(density) { WindowInsets.ime.getBottom(this).toDp().value }
         val handShortcuts = shortcuts.hand
         val stripAvailable = handShortcuts.isNotEmpty() && session.showShortcutStrip(
-            localTouchLocked, keyboardOpen || imeVisible, voiceShown, panelOpen,
+            localTouchLocked, keyboardOpen || imeBottom > 0f, voiceShown, panelOpen,
         )
         val delayText = when {
             session.reconnecting -> desktopReconnectTitle(YuyuStrings.isChinese())
@@ -519,7 +520,6 @@ fun RemoteDesktopScreen(
         val aboveToolbar = if (layout.sideways) 0f else maxHeight.value - layout.toolbar.top
 
         // The keyboard and the row above it push the picture up as far as the pointer needs.
-        val imeBottom = with(density) { WindowInsets.ime.getBottom(this).toDp().value }
         val keyboardBottom = max(imeBottom, insetBottom)
         val covered = if (keyboardOpen) keyboardBottom + RemoteDesktopMetrics.KEY_ROW_HEIGHT else imeBottom
         val keyboard = with(density) {

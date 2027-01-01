@@ -263,8 +263,7 @@ internal fun RemoteShortcutItem.symbol(mac: Boolean): String =
 
 internal fun RemoteShortcutItem.label(mac: Boolean): String = when {
     preset -> RemoteShortcut.preset(id)?.let { YuyuStrings.t(it.nameKey) } ?: symbol(mac)
-    !name.isNullOrEmpty() -> name
-    else -> symbol(mac)
+    else -> name?.takeIf { it.isNotEmpty() } ?: symbol(mac)
 }
 
 internal fun RemoteDesktopModifier.keyIcon(): YuyuIcon = when (this) {
