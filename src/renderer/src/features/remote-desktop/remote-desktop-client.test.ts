@@ -43,7 +43,6 @@ import {
   getReenterableRemoteDesktopSession,
   pasteIntoRemoteDesktop,
   isRemoteDesktopSessionAlive,
-  offerRemoteDesktopClipboard,
   pruneRemoteDesktopSessions,
   reconcileRemoteDesktopModifiers,
   reconnectRemoteDesktopSession,
@@ -4022,22 +4021,6 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     read.resolve({ kind: 'private' })
     await vi.advanceTimersByTimeAsync(0)
     expect(t.inputs()).toEqual([{ kind: 'text', text: 'new' }])
-  })
-
-  it('offers the same text again once control comes back from another device', async () => {
-    const t = await paintedSession()
-    const clipboard = { read: async () => ({ kind: 'text', text: 'mine' }), write: vi.fn() }
-    vi.stubGlobal('window', { kettu: { remoteDesktop: { clipboard } } })
-    t.control(imageSharing)
-    const offered = async () => {
-      offerRemoteDesktopClipboard('pointer', true)
-      await vi.advanceTimersByTimeAsync(0)
-      return t.fake.sent.filter((m) => m.type === 'clipboard').length
-    }
-    expect([await offered(), await offered()]).toEqual([1, 1])
-    for (const mode of ['view', 'control'] as const)
-      t.control({ type: 'mode.changed', viewerId: 'v', mode, activeController: null })
-    expect([await offered(), await offered()]).toEqual([2, 2])
   })
 
   it.each([5000, 14000])(

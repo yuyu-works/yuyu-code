@@ -243,10 +243,7 @@ function commitSnapshot(
     entry.wheel?.stop()
     entry.moves.clear()
     entry.clipboard.cancelInput(true)
-    if (patch.mode === 'view') {
-      entry.keyTracker.clear()
-      entry.clipboard.forgetCopies()
-    }
+    if (patch.mode === 'view') entry.keyTracker.clear()
   }
   if (patch.mode && patch.mode !== entry.snapshot.mode && !patch.cursor) {
     const cursor = patch.mode === 'view' ? entry.pointer.watched() : undefined
