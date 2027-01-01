@@ -4700,6 +4700,8 @@ export class AgentHost {
       botChatCeiling: (botId, sessionId) => this.bots?.chatCeiling(botId, sessionId) ?? 'full',
       botTurnCeiling: (sessionId, sender) => this.bots?.turnCeiling(sessionId, sender) ?? null,
       botChatName: (botId, sessionId) => this.bots?.chatName(botId, sessionId) ?? null,
+      botCompactChat: (botId, sessionId, chatId) =>
+        this.bots?.compactChat(botId, sessionId, chatId) ?? null,
       botChatAutoTitleEligible: (sessionId, botId) =>
         this.bots?.canAutoTitleChatSession(sessionId, botId) ?? false,
       onBotChatTitleChanged: (sessionId, title, source) => {

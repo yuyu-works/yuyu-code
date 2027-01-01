@@ -10,6 +10,8 @@ import {
   type IdleSessionsSettings,
 } from '@shared/idle-release'
 import { harnessOf, type AgentId, type SessionUsage } from '@shared/thread'
+import type { SessionRecord } from '../storage'
+import type { SessionManagerDeps } from './deps'
 import {
   isContextAtLeast,
   isKnownContextUsage,
@@ -42,6 +44,7 @@ const IDLE_COMPACT_HARNESSES: ReadonlySet<string> = new Set(['claude-code'])
 export type IdleCompactOutcome = BackgroundCompactOutcome
 
 export interface IdleCompactPolicy {
+  botMain?: boolean
   /** Minimum share of the context window (%) required before compacting while idle. */
   minPercent: number
   /** Minutes before prompt cache expiry when compaction triggers for long caches. */
@@ -79,6 +82,29 @@ export function resolveIdleCompactPolicy(
   }
 }
 
+/** Sibling and channel chats also have origin bot_main. */
+export function isIdleBotMain(
+  record: SessionRecord,
+  deps: Pick<SessionManagerDeps, 'botCompactChat'>,
+): boolean {
+  return (
+    record.origin === 'bot_main' &&
+    record.bot != null &&
+    deps.botCompactChat?.(record.bot.botId, record.id)?.main === true
+  )
+}
+
+export function sessionIdlePolicy(
+  record: SessionRecord | undefined,
+  deps: Pick<SessionManagerDeps, 'settings' | 'botCompactChat'>,
+): IdleCompactPolicy | null {
+  if (!record) return null
+  const settings = deps.settings().idleSessions
+  const botMain = isIdleBotMain(record, deps)
+  if (botMain ? settings?.compactBotMain === false : settings?.compact !== true) return null
+  return { ...resolveIdleCompactPolicy(settings), botMain }
+}
+
 export interface IdleCompactPlan {
   due: number
   /** When the cache expires, after which there is nothing left to save. */
@@ -99,9 +125,13 @@ export function idleCompactPlan(
   const ttl = usage?.cache?.ttl
   if (!usage?.cache || !ttl || ttl <= 0) return null
   if (!IDLE_COMPACT_HARNESSES.has(harnessOf(agentId))) return null
-  if (ttl < IDLE_COMPACT_LONG_CACHE_MIN_MS && !policy.shortCache) return null
-  const size = Math.min(usage.size, usage.autoCompactWindow ?? usage.size)
-  if (!isContextAtLeast({ ...usage, size }, policy.minPercent)) return null
+  if (policy.botMain) {
+    if (ttl !== 60 * MINUTE || !isKnownContextUsage(usage) || usage.used < 120_000) return null
+  } else {
+    if (ttl < IDLE_COMPACT_LONG_CACHE_MIN_MS && !policy.shortCache) return null
+    const size = Math.min(usage.size, usage.autoCompactWindow ?? usage.size)
+    if (!isContextAtLeast({ ...usage, size }, policy.minPercent)) return null
+  }
   const expiresAt = usage.cache.lastRequestAt + ttl
   const leadMs = Math.min(policy.leadMinutes * MINUTE, ttl * IDLE_COMPACT_LEAD_SHARE)
   return {
@@ -127,8 +157,7 @@ export class IdleCompacts {
 
   constructor(
     private readonly deps: {
-      enabled(): boolean
-      policy?(): IdleCompactPolicy
+      policy(sessionId: string): IdleCompactPolicy | null
       now(): number
       due(sessionId: string): void
     },
@@ -169,8 +198,9 @@ export class IdleCompacts {
     if (!armed) return
     this.hold(sessionId)
     if (target !== undefined) armed.target = target
-    if (!armed.target || !this.deps.enabled()) return
-    const policy = this.deps.policy?.() ?? DEFAULT_IDLE_COMPACT_POLICY
+    if (!armed.target) return
+    const policy = this.deps.policy(sessionId)
+    if (!policy) return
     const plan = idleCompactPlan(armed.target.agentId, armed.target.usage, policy)
     if (!plan) return
     const now = this.deps.now()
