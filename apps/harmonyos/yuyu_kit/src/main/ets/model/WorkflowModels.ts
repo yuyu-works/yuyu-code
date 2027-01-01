@@ -1083,9 +1083,26 @@ export function parseHeldByUser(value: string | null | undefined): HeldByUser | 
   return trimmed === 'stopped' ? 'stopped' : 'talking';
 }
 
+/** The full id of a step's session. One that ran on another computer already names it. */
+export function stepSessionKey(hostId: string, id: string): string {
+  return id.includes('/') ? id : hostId + '/' + id;
+}
+
+/** The computer of a step's session: the one in its id, else its workflow's own. */
+export function stepSessionHost(hostId: string, id: string): string {
+  const slash = id.indexOf('/');
+  return slash > 0 ? id.substring(0, slash) : hostId;
+}
+
 function stripOptionalHostPrefix(id: string): string {
   const slash = id.indexOf('/');
   return slash > 0 ? id.substring(slash + 1) : id;
+}
+
+function sameStepSession(taskHostId: string, candidate: string | undefined, target: string): boolean {
+  if (candidate === undefined || candidate.length === 0 || target.length === 0) return false;
+  if (taskHostId.length > 0) return stepSessionKey(taskHostId, candidate) === stepSessionKey(taskHostId, target);
+  return stripOptionalHostPrefix(candidate) === stripOptionalHostPrefix(target);
 }
 
 /** Step states formatted for `TaskRing`, rendering user-held steps as quiet waiting segments. */
@@ -1181,7 +1198,7 @@ export function resolveStepHeldByUser(
 ): HeldByUser | undefined {
   const activeTask = view?.summary ?? task;
   if (activeTask === undefined || activeTask.status !== 'running') return undefined;
-  const rawSession = stripOptionalHostPrefix(sessionId);
+  const taskHostId = activeTask.hostId;
 
   if (view !== undefined) {
     const fullRounds = view.fullRounds ?? [];
@@ -1194,10 +1211,9 @@ export function resolveStepHeldByUser(
         }
       }
     }
-    if (matchedFull === undefined && rawSession.length > 0) {
+    if (matchedFull === undefined && sessionId.length > 0) {
       for (let i = fullRounds.length - 1; i >= 0; i--) {
-        const sid = fullRounds[i].sessionId;
-        if (sid !== undefined && stripOptionalHostPrefix(sid) === rawSession) {
+        if (sameStepSession(taskHostId, fullRounds[i].sessionId, sessionId)) {
           matchedFull = fullRounds[i];
           break;
         }
@@ -1217,10 +1233,9 @@ export function resolveStepHeldByUser(
         }
       }
     }
-    if (matchedBrief === undefined && rawSession.length > 0) {
+    if (matchedBrief === undefined && sessionId.length > 0) {
       for (let i = view.rounds.length - 1; i >= 0; i--) {
-        const sid = view.rounds[i].sessionId;
-        if (sid !== undefined && stripOptionalHostPrefix(sid) === rawSession) {
+        if (sameStepSession(taskHostId, view.rounds[i].sessionId, sessionId)) {
           matchedBrief = view.rounds[i];
           break;
         }
@@ -1234,7 +1249,7 @@ export function resolveStepHeldByUser(
 
   for (let i = 0; i < activeTask.steps.length; i++) {
     const step = activeTask.steps[i];
-    if (step.sessionId !== undefined && stripOptionalHostPrefix(step.sessionId) === rawSession) {
+    if (sameStepSession(taskHostId, step.sessionId, sessionId)) {
       return step.heldByUser;
     }
   }

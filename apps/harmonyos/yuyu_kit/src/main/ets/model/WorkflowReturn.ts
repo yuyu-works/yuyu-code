@@ -3,6 +3,7 @@
 // src/renderer/src/features/tasks/step-lines.ts.
 
 import type { SessionSummary } from './DomainModels';
+import { stepSessionKey } from './WorkflowModels';
 import type {
   RoundView,
   StepPick,
@@ -204,7 +205,8 @@ export function workflowStepAt(task: TaskSummary): number {
 export function workflowNoteSession(task: TaskSummary): string | undefined {
   const step = currentWorkflowStep(task);
   if (!task.from || step === undefined || (step.state !== 'running' && step.state !== 'needs_you')) return undefined;
-  return step.sessionId && step.sessionId !== task.from.sessionId ? step.sessionId : undefined;
+  return step.sessionId && stepSessionKey(task.hostId, step.sessionId) !== workflowSourceId(task)
+    ? step.sessionId : undefined;
 }
 
 /**
