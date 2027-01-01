@@ -152,7 +152,7 @@ class RoutineCardsTest {
             assertEquals("Waiting for limit", routineWaitTitle(Routine.Wait.PLAN_LIMIT))
             assertEquals("Waiting for last run", routineWaitTitle(Routine.Wait.OVERLAP))
             assertEquals("Waiting for its Bot", routineWaitTitle(Routine.Wait.BOT_SLOTS))
-            assertEquals("Waiting for its Bot", routineWaitTitle(Routine.Wait.BOT_DAILY))
+            assertEquals("Waiting for the Bot’s daily limit to reset", routineWaitTitle(Routine.Wait.BOT_DAILY))
             assertEquals(
                 "92% used · Runs once after 09:00.",
                 routineWaitNote(Routine.Wait.PLAN_LIMIT, Routine.Pause("codex", "five_hour", 92.0, resetAt), enClock),
@@ -178,7 +178,7 @@ class RoutineCardsTest {
             assertEquals("等待套餐额度", routineWaitTitle(Routine.Wait.PLAN_LIMIT))
             assertEquals("等待上次运行结束", routineWaitTitle(Routine.Wait.OVERLAP))
             assertEquals("等待 Bot 名额", routineWaitTitle(Routine.Wait.BOT_SLOTS))
-            assertEquals("等待 Bot 名额", routineWaitTitle(Routine.Wait.BOT_DAILY))
+            assertEquals("等待 Bot 每日额度重置", routineWaitTitle(Routine.Wait.BOT_DAILY))
             assertEquals(
                 "92% 已用 · 09:00 额度恢复后补跑一次。",
                 routineWaitNote(Routine.Wait.PLAN_LIMIT, Routine.Pause("codex", "five_hour", 92.0, resetAt), zhClock),
