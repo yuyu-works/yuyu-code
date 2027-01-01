@@ -13213,6 +13213,9 @@ export class SessionManager {
     const initialModel = zcodeAttachInitialModel(record)
     return {
       mcpServers: [...own, ...library],
+      ...(harness === 'codex' && this.deps.settings().codexMcpOnDemand !== false
+        ? { codexStdio: this.deps.mcp?.codexStdio?.(sessionId) }
+        : {}),
       ...(opening && own[0]?.type === 'stdio'
         ? { givenUp: () => this.live.get(sessionId) !== opening }
         : {}),

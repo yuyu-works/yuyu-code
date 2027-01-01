@@ -20,6 +20,7 @@ import {
   type ProgramRun,
 } from '../adapter-install'
 import { ThreadSubscriptions } from './subscriptions'
+import { routeCodexStdio } from './stdio-on-demand'
 import type { LaunchSpec } from '../catalog'
 import {
   AgentRequestError,
@@ -1322,7 +1323,7 @@ export class CodexConnection implements AgentConnection {
       (options.projectServers?.length ?? 0) > 0 ||
       options.disableNativeComputerUse ||
       options.leaveOwnOut
-    const readMcp = needsMcp || toolFreeHelper(options)
+    const readMcp = needsMcp || toolFreeHelper(options) || !!options.codexStdio
     if (!readMcp && !managed && options.hidden !== undefined) return { mcp: null, response: null }
     // Speed and skipping unused tools are optional. A slow isolation read must still disable local servers and plugins.
     const response = await this.readConfigForSession(cwd, !needsMcp)
@@ -1447,6 +1448,7 @@ export class CodexConnection implements AgentConnection {
       effective.projectServers = [...(options.projectServers ?? []), ...localCommands(mcp)]
     }
     const built = sessionConfig(cwd, effective, folders, mcp)
+    await routeCodexStdio(built, configResponse, mcp, this.launch, cwd, options.codexStdio)
     const meta = {
       configuredReasoningSummary: configuredSummary !== null,
       defaultModeRequestUserInput: built.defaultModeRequestUserInput,

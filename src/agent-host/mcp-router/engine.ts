@@ -70,6 +70,8 @@ export type ToolHold = 'added' | 'changed'
 
 /** What a link's agent may use of the server, asked again on every request. */
 export interface LinkPolicy {
+  /** Require a stateful handshake so a client cannot pool the connection. */
+  privateStdio?: boolean
   /** The tool is turned off, for every agent. */
   toolOff(name: string): boolean
   /** The server is turned off for this link's session. */
@@ -132,6 +134,7 @@ export interface InstanceOptions {
   /** Masks the server's keys in what it printed or answered, before that is a reason. */
   mask?(text: string): string
   /** The server listed tools: a list's first page, or a later one, for `link`. */
+  collectTools?(cursor: unknown, page: Record<string, unknown>): void
   listed?(tools: readonly unknown[], first: boolean, link: Link): void
   /** It started (null) or failed to start or ended on its own, with the reason. */
   status?(error: string | null, details?: { missingCommand?: string }): void
@@ -580,7 +583,7 @@ export class Instance {
     const message = this.masked(text(error))
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return `Command not found: ${message}`
     const line = this.lastWords(upstream)
-    return line ? `${message}: ${line}` : message
+    return line && !message.endsWith(line) ? `${message}: ${line}` : message
   }
 
   /**
@@ -763,6 +766,21 @@ export class Instance {
     return { id, promise }
   }
 
+  async toolPage(cursor: string | undefined, timeout: number) {
+    if (!this.running || timeout <= 0) return
+    const params: Record<string, unknown> = cursor ? { cursor } : {}
+    if (this.era === 'modern') {
+      params._meta = { [META_VERSION]: MODERN_VERSION, [META_CLIENT]: this.options.client }
+    }
+    const { id, promise } = this.ask('tools/list', params)
+    const timer = setTimeout(() => this.failed(id, 'Listing tools timed out'), timeout)
+    try {
+      return (await promise).result
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   /** A link's request, sent on with an id of the instance's own. */
   async forward(link: Link, request: Request): Promise<void> {
     try {
@@ -915,7 +933,9 @@ export class Instance {
     if (result && forwarded.method === 'tools/list' && Array.isArray(result.tools)) {
       this.options.listed?.(result.tools, forwarded.params?.cursor === undefined, link)
     }
-    if (result && forwarded.keeps && isListMethod(forwarded.method)) {
+    if (result && forwarded.method === 'tools/list' && this.options.collectTools) {
+      this.options.collectTools(forwarded.params?.cursor, result)
+    } else if (result && forwarded.keeps && isListMethod(forwarded.method)) {
       this.options.answers.listed(
         this.options.serverId,
         this.options.spec,
@@ -1353,6 +1373,10 @@ export class Link {
       return
     }
     if (isRequest(message)) {
+      if (this.policy.privateStdio && message.method === 'server/discover') {
+        this.deliver(errorResponse(message.id, METHOD_NOT_FOUND, 'Use initialize'), message.id)
+        return
+      }
       const requestedVersion = metaOf(message.params)[META_VERSION]
       if (typeof requestedVersion === 'string' && requestedVersion !== MODERN_VERSION) {
         this.deliver(

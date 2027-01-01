@@ -316,6 +316,7 @@ export interface SessionMcp {
   ): McpServer[]
   /** Whether this build has the bridge that takes an agent without MCP over HTTP there. */
   bridged?(): boolean
+  codexStdio?(sessionId: string): SessionOptions['codexStdio']
   /**
    * Resolves the session's upfront direct MCP tool names (e.g. for Pi deferred-exposure sync
    * with `#4435` empty-memory deferring). Optional for tests and non-deferred hosts.

@@ -3521,6 +3521,7 @@ export class AgentHost {
         },
       },
       router: this.mcpRouter,
+      codexStdio: this.mcpRouter.codexStdio,
       terminal: {
         key: () => this.terminalKey,
         caller: (agent, cwd) => this.terminalCaller(agent, cwd),
@@ -4337,6 +4338,12 @@ export class AgentHost {
       },
       mcp: {
         bridged: () => this.mcpBridge !== null,
+        codexStdio: (sessionId) => {
+          const port = this.artifactService.listeningPort
+          return this.mcpBridge && port
+            ? this.mcpRouter.codexStdio.access(sessionId, this.mcpBridge, port)
+            : undefined
+        },
         servers: (sessionId, record, connection, suggests, plan = true, route = 'http', ver) => {
           // Third-party custom providers on Claude Code often do not support Anthropic's Tool
           // Search `defer_loading` beta and fall back to eagerly declaring every MCP tool schema
@@ -4504,6 +4511,7 @@ export class AgentHost {
         },
         detached: (sessionId, stays) => {
           this.mcpProblems.detached(sessionId)
+          this.mcpRouter.codexStdio.forget(sessionId)
           if (stays) this.artifactService.rest(sessionId)
           else this.artifactService.revoke(sessionId)
           this.artifacts.stopUsing(sessionId)
