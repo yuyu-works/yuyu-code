@@ -16,6 +16,7 @@ import { HostCallError } from '../../state/HostSessions';
 import type { NeedItem } from '../../state/RequestStore';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../../state/SecurityLockStore';
 import { withSessionChanges } from '../../state/SessionUpdates';
+import { resolveThreadRefBotChat } from '../../state/ThreadRefDirectory';
 import { TEAM_STATE_KEY } from '../../state/TeamState';
 import { overviewStrings } from '../../theme/OverviewStrings';
 import { projectStrings } from '../../theme/ProjectStrings';
@@ -474,10 +475,18 @@ export struct YuyuNeedRoute {
       if (!thread || (detail ?? thread.latest).id !== row.messageId) {
         return this.store.showToast(needWords(this.language).gone);
       }
-      if (!detail && this.store.bots.some(bot => bot.id === thread.sender.id && bot.hostId === row.hostId)) {
-        void this.store.markInboxThread(inboxReadTarget(thread, thread.latest), false);
-        this.onOpenBot(row.hostId, thread.sender.id);
-        return;
+      if (!detail && thread.latest.sessionId) {
+        const rawSid = thread.latest.sessionId;
+        const fullSid = rawSid.includes('/') ? rawSid : `${row.hostId}/${rawSid}`;
+        const session = this.store.findSession(fullSid);
+        const chat = session !== undefined && session.origin === 'bot_main'
+          ? resolveThreadRefBotChat(this.store, session)
+          : undefined;
+        if (chat !== undefined) {
+          void this.store.markInboxThread(inboxReadTarget(thread, thread.latest), false);
+          this.onOpenBotChat(chat.hostId, chat.botId, chat.chatId);
+          return;
+        }
       }
     } else {
       const matches = buildUnifiedReviewItems(this.store, null).filter(item => item.hostId === row.hostId && item.key === row.key);

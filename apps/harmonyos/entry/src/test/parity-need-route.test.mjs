@@ -2873,3 +2873,47 @@ test('YuyuInboxDetailPage wires ThreadRefDirectory with syncLists across body, e
   planDetail.aboutToDisappear();
   assert.equal(disposed, true);
 });
+
+test('tapping an inbox Bot row opens its exact Bot chat only for bot_main and falls back to detail otherwise', t => {
+  const botMainMsg = { ...report('Side chat reply'), id: 'm-main', botId: 'bot', sessionId: 'chat-side', createdAt: 10 };
+  const botWorkMsg = { ...report('Work progress'), id: 'm-work', botId: 'bot', sessionId: 'work-1', createdAt: 9 };
+  const goneBotMsg = { ...report('Moved Bot note'), id: 'm-gone', botId: 'moved', sessionId: 'old-main', createdAt: 8 };
+  const sessions = {
+    'a/chat-side': { id: 'a/chat-side', hostId: 'a', origin: 'bot_main', bot: { botId: 'bot', role: 'main' } },
+    'b/work-1': { id: 'b/work-1', hostId: 'b', origin: 'bot_work', bot: { botId: 'bot', role: 'work', homeHostId: 'a' } },
+    'a/old-main': { id: 'a/old-main', hostId: 'a', origin: 'bot_main', bot: { botId: 'moved', role: 'main' } },
+  };
+  let state = kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [botMainMsg, goneBotMsg]);
+  state = kit.applyAgentInboxList(state, 'b', [botWorkMsg]);
+  const events = [];
+  const { child } = mount(t, {
+    hosts: [host('a'), host('b')],
+    bots: [
+      { id: 'bot', hostId: 'a', name: 'Helper', chats: [{ id: 'side', kind: 'user', sessionId: 'chat-side' }] },
+      // Colliding same-ID Bot on worker host b must never hijack b's bot_work inbox row.
+      { id: 'bot', hostId: 'b', name: 'WorkerSameId', chats: [{ id: 'main', kind: 'main', sessionId: 'other' }] },
+    ],
+    findSession: id => sessions[id],
+    agentInboxState: state,
+    markInboxThread: async (thread, unread) => { events.push(['read', thread.latest.id, unread]); return true; },
+  }, {
+    onOpenBot: (h, b) => events.push(['botAbout', h, b]),
+    onOpenBotChat: (h, b, c) => events.push(['botChat', h, b, c]),
+    onSelectTarget: (h, k) => events.push(['detail', h, k]),
+  });
+
+  const rowFor = id => child.view.messages.find(r => r.messageId === id);
+  // 1. bot_main with matching chat -> mark read and open that exact Bot chat, never botAbout.
+  child.onOpen(rowFor('m-main'));
+  // 2. bot_work on host b (even with colliding same-ID Bot on b) -> open message detail, never botAbout/botChat.
+  child.onOpen(rowFor('m-work'));
+  // 3. bot_main whose Bot is gone/moved -> open message detail, never botAbout.
+  child.onOpen(rowFor('m-gone'));
+
+  assert.deepEqual(events, [
+    ['read', 'm-main', false],
+    ['botChat', 'a', 'bot', 'side'],
+    ['detail', 'b', 'msg:b/m-work'],
+    ['detail', 'a', 'msg:a/m-gone'],
+  ]);
+});
