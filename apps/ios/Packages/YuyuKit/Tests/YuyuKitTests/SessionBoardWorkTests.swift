@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import Synchronization
 import Testing
 
 @testable import YuyuKit
@@ -534,5 +536,151 @@ import Testing
     #expect(work.agentCount == 2)
     #expect(work.taskCount == 2)
     #expect(work.runningCount == 4)
+  }
+
+  @Test func summaryClosureReadsOnlyOwnSubagentTree() throws {
+    let root = try JSONDecoder().decode(
+      SessionSummary.self,
+      from: Data(
+        """
+        {"id":"p","agentId":"a","projectPath":"/p","scratch":false,"status":"running","attention":"none",
+         "permissionCount":0,"createdAt":1,"updatedAt":2,"origin":"user","missing":false}
+        """.utf8))
+    let c1 = try child("c1", parent: "p", status: "running")
+    let g1 = try child("g1", parent: "c1", status: "running")
+    let other = try JSONDecoder().decode(
+      SessionSummary.self,
+      from: Data(
+        """
+        {"id":"other","agentId":"a","projectPath":"/p","scratch":false,"status":"running","attention":"none",
+         "permissionCount":0,"createdAt":1,"updatedAt":2,"origin":"user","missing":false}
+        """.utf8))
+    let otherChild = try child("other-c", parent: "other", status: "running")
+    let summaries = ["p": root, "c1": c1, "g1": g1, "other": other, "other-c": otherChild]
+    let index = HomeTreeBuilder.build(summaries: summaries, tasks: [:], projects: []).index
+
+    var readIds: Set<String> = []
+    let viaClosure = SessionBoardWork(
+      id: "p",
+      summary: { id in
+        readIds.insert(id)
+        return summaries[id]
+      },
+      index: index, tasks: [task], connected: true)
+    let viaDict = SessionBoardWork(id: "p", summaries: summaries, index: index, tasks: [task], connected: true)
+
+    #expect(readIds == ["p", "c1", "g1"])
+    #expect(!readIds.contains("other"))
+    #expect(!readIds.contains("other-c"))
+    #expect(viaClosure.runningAgents.map(\.id) == viaDict.runningAgents.map(\.id))
+    #expect(viaClosure.waitingAgents.map(\.id) == viaDict.waitingAgents.map(\.id))
+    #expect(viaClosure.endedAgents.map(\.id) == viaDict.endedAgents.map(\.id))
+    #expect(viaClosure.agentCount == viaDict.agentCount)
+    #expect(viaClosure.taskCount == viaDict.taskCount)
+    #expect(viaClosure.runningCount == viaDict.runningCount)
+  }
+
+  @Test func summaryClosureObservationIgnoresUnrelatedAndTracksSubtreeAndStructure() throws {
+    let store = BoardWorkTestStore()
+    let root = try JSONDecoder().decode(
+      SessionSummary.self,
+      from: Data(
+        """
+        {"id":"p","agentId":"a","projectPath":"/p","scratch":false,"status":"running","attention":"none",
+         "permissionCount":0,"createdAt":1,"updatedAt":10,"origin":"user","missing":false}
+        """.utf8))
+    var other = root
+    other.id = "other"
+    let c1 = try child("c1", parent: "p", status: "running")
+    let g1 = try child("g1", parent: "c1", status: "running")
+    store.set(root)
+    store.set(other)
+    store.set(c1)
+    store.set(g1)
+
+    func track(_ mutate: () -> Void) -> Int {
+      let count = Mutex(0)
+      withObservationTracking {
+        _ = SessionBoardWork(
+          id: "p", summary: { store.summary($0) }, index: store.index, tasks: [], connected: true)
+      } onChange: {
+        count.withLock { $0 += 1 }
+      }
+      mutate()
+      return count.withLock { $0 }
+    }
+
+    // 100 updates to an unrelated session must never trigger invalidation.
+    let unrelatedFires = track {
+      for tick in 1...100 {
+        var next = other
+        next.updatedAt = Double(100 + tick)
+        next.status = tick.isMultiple(of: 2) ? .ready : .running
+        store.set(next)
+      }
+    }
+    #expect(unrelatedFires == 0)
+
+    // Own, child, and grandchild updates each trigger invalidation.
+    #expect(track {
+      var next = root
+      next.updatedAt = 500
+      store.set(next)
+    } == 1)
+
+    #expect(track {
+      var next = c1
+      next.updatedAt = 501
+      store.set(next)
+    } == 1)
+
+    #expect(track {
+      var next = g1
+      next.updatedAt = 502
+      store.set(next)
+    } == 1)
+
+    // Adding and removing a subagent trigger invalidation.
+    let c2 = try child("c2", parent: "p", status: "running")
+    #expect(track { store.set(c2) } == 1)
+    #expect(track { store.remove("c2") } == 1)
+  }
+}
+
+@Observable private final class BoardWorkTestSlot {
+  var value: SessionSummary?
+  init(_ value: SessionSummary? = nil) { self.value = value }
+}
+
+@Observable private final class BoardWorkTestStore {
+  @ObservationIgnored private var slots: [String: BoardWorkTestSlot] = [:]
+  private(set) var index = HomeTreeIndex()
+
+  func slot(_ id: String) -> BoardWorkTestSlot {
+    if let existing = slots[id] { return existing }
+    let made = BoardWorkTestSlot()
+    slots[id] = made
+    return made
+  }
+
+  func summary(_ id: String) -> SessionSummary? { slot(id).value }
+
+  func set(_ summary: SessionSummary) {
+    let before = slot(summary.id).value
+    slot(summary.id).value = summary
+    if HomeTreeIndex.moves(before, summary) { rebuildIndex() }
+  }
+
+  func remove(_ id: String) {
+    let before = slot(id).value
+    slot(id).value = nil
+    if HomeTreeIndex.moves(before, nil) { rebuildIndex() }
+  }
+
+  private func rebuildIndex() {
+    var dict: [String: SessionSummary] = [:]
+    for (k, v) in slots { if let s = v.value { dict[k] = s } }
+    let next = HomeTreeBuilder.build(summaries: dict, tasks: [:], projects: []).index
+    if index != next { index = next }
   }
 }

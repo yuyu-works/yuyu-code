@@ -138,7 +138,7 @@ final class HostModel: Identifiable {
   private(set) var cachedHomeTree: [HomeNode] = []
   /// The same parents by Home's groups, in the order each shows.
   private(set) var homeGroups = HomeGroups()
-  @ObservationIgnored var homeIndex = HomeTreeIndex()
+  private(set) var homeIndex = HomeTreeIndex()
   @ObservationIgnored var workflowSnapshots: [String: TaskView] = [:]
   @ObservationIgnored private var workflowNotes: [String: WorkflowNote] = [:]
   /// Workflows asked to stop whose answer has not come.
@@ -578,7 +578,7 @@ final class HostModel: Identifiable {
 
   private func buildHomeTreeWhole() {
     let (nodes, index) = buildHomeTree()
-    homeIndex = index
+    if homeIndex != index { homeIndex = index }
     cachedHomeTree = nodes
     homeGroups = HomeGroups(nodes)
     setHomeTotals(HomeTotals(nodes))

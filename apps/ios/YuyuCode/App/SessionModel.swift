@@ -27,7 +27,7 @@ final class SessionModel {
 
   var boardWork: SessionBoardWork {
     SessionBoardWork(
-      id: id, summaries: host.summaries, index: host.homeIndex,
+      id: id, summary: { host.summary($0) }, index: host.homeIndex,
       tasks: session?.id == id ? session?.background ?? [] : [],
       connected: host.signal == .online, connecting: host.boardConnecting, loaded: host.boardListReady,
       listCached: host.cachedAt != nil, listGap: host.gaps[.sessions] != nil, sessionCached: cachedAt != nil,
