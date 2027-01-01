@@ -7,7 +7,8 @@ import { hostHasBotWorkSpendFeature } from '../protocol/ProtocolTypes';
 export const BOT_SPEND_POLL_INTERVAL_MS: number = 60_000;
 
 export interface BotSpendFeatureSource {
-  hostWelcomeFeatures?(hostId: string): ReadonlyArray<string>;
+  hostWelcomeFeatures?(hostId: string): string[];
+  onHostConnectionChange?(listener: (hostId: string) => void): () => void;
 }
 
 export function hostOffersBotSpend(
@@ -16,6 +17,16 @@ export function hostOffersBotSpend(
 ): boolean {
   if (store === undefined || store.hostWelcomeFeatures === undefined) return false;
   return hostHasBotWorkSpendFeature(store.hostWelcomeFeatures(hostId));
+}
+
+export function subscribeBotSpendConnection(
+  store: BotSpendFeatureSource | undefined,
+  listener: (hostId: string) => void,
+): () => void {
+  if (store === undefined || store.onHostConnectionChange === undefined) {
+    return (): void => {};
+  }
+  return store.onHostConnectionChange(listener);
 }
 
 export interface BotWorkSpendCopy {
@@ -249,20 +260,20 @@ export interface BotSpendDaySpan {
 }
 
 export interface BotSpendPollHost {
-  isConnected(hostId: string): boolean;
-  supportsSpend(hostId: string): boolean;
-  inForeground(): boolean;
-  scopeKey(hostId: string): string;
-  daySpan(nowMs: number): BotSpendDaySpan;
-  fetchSpend(
+  isConnected: (hostId: string) => boolean;
+  supportsSpend: (hostId: string) => boolean;
+  inForeground: () => boolean;
+  scopeKey: (hostId: string) => string;
+  daySpan: (nowMs: number) => BotSpendDaySpan;
+  fetchSpend: (
     hostId: string,
     botId: string,
     from: number,
     to: number,
     onCancel: (cancel: () => void) => void,
     valid: () => boolean,
-  ): Promise<BotSpend | undefined>;
-  onSpendChange(spend: BotSpend | undefined): void;
+  ) => Promise<BotSpend | undefined>;
+  onSpendChange: (spend: BotSpend | undefined) => void;
 }
 
 /**

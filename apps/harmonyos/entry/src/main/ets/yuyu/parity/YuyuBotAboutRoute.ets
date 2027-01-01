@@ -176,7 +176,7 @@ export struct YuyuBotAboutRoute {
           valid: () => boolean,
         ): Promise<BotSpend | undefined> => {
           const params: BotSpendRequestParams = buildBotSpendParams(botId, from, to);
-          const raw = await this.store.requestHost(hostId, 'bots.spend', params as Object, onCancel, valid);
+          const raw = await this.store.requestHost(hostId, 'bots.spend', params, onCancel, valid);
           return parseBotSpend(raw);
         },
         onSpendChange: (next: BotSpend | undefined): void => {

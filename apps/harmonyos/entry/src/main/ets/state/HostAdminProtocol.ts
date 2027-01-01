@@ -239,11 +239,12 @@ function parseIdleSessions(idle: WireObject | undefined): HostSettingsIdleSessio
   const settings: HostSettingsIdleSessions = {
     release: str(idle.release),
     compact: optBool(idle.compact),
-    compactBotMain: optBool(idle.compactBotMain),
     compactMinPercent: optNum(idle.compactMinPercent),
     compactLeadMinutes: optNum(idle.compactLeadMinutes),
     compactShortCache: optBool(idle.compactShortCache),
   };
+  const compactBotMain = optBool(idle.compactBotMain);
+  if (compactBotMain !== undefined) settings.compactBotMain = compactBotMain;
   if (idle.enabled !== undefined) settings.enabled = bool(idle.enabled, true);
   if (idle.minutes !== undefined) settings.minutes = Math.round(num(idle.minutes, 30));
   if (idle.maxLive !== undefined) settings.maxLive = optNum(idle.maxLive);

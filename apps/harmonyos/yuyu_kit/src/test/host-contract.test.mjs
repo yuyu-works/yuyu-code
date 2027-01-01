@@ -81,6 +81,10 @@ const NOT_FROM_PHONES = 'browser.handedBack';
 const features = Object.keys(BEHIND_FEATURE);
 const announced = features.filter((feature) => [remoteHost, ...shared].some((source) => source.includes(`'${feature}'`)));
 const waiting = new Set(features.filter((feature) => !announced.includes(feature)).flatMap((feature) => BEHIND_FEATURE[feature]));
+if (!announced.includes(kit.BOT_WORK_SPEND_FEATURE)) {
+  // Older hosts do not accept `work` on bots.create; AppStore strips it unless bot-work-spend is advertised.
+  ALLOWED.set('bots.create', 'sends unknown work');
+}
 
 // Sender controls are negotiated by the presence of the muted list, including an empty one.
 // On a host with that capability all three calls must be present and match the real table.

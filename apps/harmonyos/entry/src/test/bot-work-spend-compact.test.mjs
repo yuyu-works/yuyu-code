@@ -111,13 +111,25 @@ test('Bot.work protocol feature check, wire encoding, decoding and legacy host s
 
   // AppStore strips work on hosts without bot-work-spend and keeps it on hosts advertising the feature.
   const app = openApp();
-  app.answers['bots.update'] = { botChanged: { id: 'b1', hostId: 'h1', name: 'Helper', agentId: 'codex' } };
+  app.answers['bots.create'] = {
+    botChanged: botProtocol.parseBotView({ id: 'b2', name: 'Helper', agentId: 'codex' }, 'h1'),
+  };
+  app.answers['bots.update'] = {
+    botChanged: botProtocol.parseBotView({ id: 'b1', name: 'Helper', agentId: 'codex' }, 'h1'),
+  };
   app.store.connections.set('h1', { carriesBytes: true, personalAgentSupported: true, welcomeFeatures: [] });
   await app.store.updateBot('h1', 'b1', {
     name: 'Helper',
     work: { agentId: 'claude-code', model: 'haiku', effort: null },
   });
   assert.equal(Object.prototype.hasOwnProperty.call(app.calls[0].params.changes, 'work'), false);
+
+  await app.store.createBot('h1', {
+    name: 'Helper',
+    agentId: 'codex',
+    work: { agentId: 'claude-code', model: 'haiku', effort: null },
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(app.calls[1].params, 'work'), false);
 
   app.store.connections.set('h1', {
     carriesBytes: true,
@@ -127,12 +139,19 @@ test('Bot.work protocol feature check, wire encoding, decoding and legacy host s
   await app.store.updateBot('h1', 'b1', {
     work: { agentId: 'claude-code', model: 'haiku', effort: null },
   });
-  assert.deepEqual(app.calls[1].params.changes, {
+  assert.deepEqual(app.calls[2].params.changes, {
     work: { agentId: 'claude-code', model: 'haiku', effort: null },
   });
 
   await app.store.updateBot('h1', 'b1', { work: null });
-  assert.deepEqual(app.calls[2].params.changes, { work: null });
+  assert.deepEqual(app.calls[3].params.changes, { work: null });
+
+  await app.store.createBot('h1', {
+    name: 'Helper',
+    agentId: 'codex',
+    work: { agentId: 'claude-code', model: 'haiku', effort: null },
+  });
+  assert.deepEqual(app.calls[4].params.work, { agentId: 'claude-code', model: 'haiku', effort: null });
 });
 
 test('BotSettingsPage hides dispatched work without feature and supports default, set, model, effort and reset', () => {

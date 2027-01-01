@@ -159,6 +159,7 @@ import {
   BotShowTransport,
   BotSpaceList,
   BotSpend,
+  BotSpendFeatureSource,
   BotSshAccessDecision,
   BotSshGrantLevel,
   BotTargetAccessDecision,
@@ -1425,7 +1426,7 @@ interface SnapshotRequestParams {
 const VERBOSE_MS: number = 24 * 60 * 60 * 1000 - 10 * 60 * 1000;
 
 @Observed
-export class AppStore implements BotGrantLabelStore, RevisionLookup {
+export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFeatureSource {
   themePreference: ThemePreference = 'system';
   languagePreference: LanguagePreference = 'system';
   // Set once the onboarding is left (paired or "Skip for now"), as Android's finishWelcome().
@@ -9201,7 +9202,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   ): Promise<BotSpend | undefined> {
     if (!this.hostSupportsBotWorkSpend(hostId) || !this.isHostConnected(hostId)) return undefined;
     const params: BotSpendRequestParams = buildBotSpendParams(botId, from, to);
-    const raw = await this.requestHost(hostId, 'bots.spend', params as Object, onCancel, valid);
+    const raw = await this.requestHost(hostId, 'bots.spend', params, onCancel, valid);
     return parseBotSpend(raw);
   }
 

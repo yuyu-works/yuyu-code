@@ -30,6 +30,7 @@ import {
   modelNameOnly,
   openChatCount,
   resolveMemoryLayerStatus,
+  subscribeBotSpendConnection,
   waitingOnBackgroundText,
 } from '@yuyu/kit';
 import type {
@@ -140,13 +141,11 @@ export struct BotPage {
   aboutToAppear(): void {
     botHubScreenSeq += 1;
     this.screenId = `bot-hub-${botHubScreenSeq}`;
-    if (typeof this.store.onHostConnectionChange === 'function') {
-      this.stopSpendConnection = this.store.onHostConnectionChange((id: string): void => {
-        if (!this.closed && (id.length === 0 || id === this.hostId)) {
-          this.spendPoller?.onConnectionChange();
-        }
-      });
-    }
+    this.stopSpendConnection = subscribeBotSpendConnection(this.store, (id: string): void => {
+      if (!this.closed && (id.length === 0 || id === this.hostId)) {
+        this.spendPoller?.onConnectionChange();
+      }
+    });
     this.registerAndRefresh();
     this.openInitialAction();
   }
