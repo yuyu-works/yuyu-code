@@ -508,6 +508,7 @@ class RemoteDesktopClipEntryTest {
                         expectInput(MouseButton(left, RemoteDesktopMouseAction.UP, clicks = 1))
                     }
                     if (index == 0) {
+                        phone.stamp++
                         physical()
                         assertEquals(text, nextControl().str("text"))
                         picture.advance(50)
@@ -1602,6 +1603,116 @@ class RemoteDesktopClipEntryTest {
         toggleViewOnly()
         panel()
         expectInput(shortcut)
+        hostMode("view", "other")
+        hostMode("control", session.viewerId)
+        panel()
+        assertEquals(text, nextControl().str("text"))
+    }
+
+    private fun physicalPress(mac: Boolean) {
+        physical(mac)
+        physical(mac, action = KeyEvent.ACTION_UP)
+    }
+
+    private fun copyThere(mac: Boolean, code: Int = KeyEvent.KEYCODE_C) {
+        val meta = if (mac) KeyEvent.META_META_ON else KeyEvent.META_CTRL_ON
+        hardware(code, KeyEvent.ACTION_DOWN, meta = meta, mac = mac)
+        hardware(code, KeyEvent.ACTION_UP, meta = meta, mac = mac)
+    }
+
+    /** The key comes right after whatever was sent before it, which has left whole by then. */
+    private suspend fun expectNothingElse() {
+        sendKey(RemoteKey("KeyA"))
+        expectInput(Key("KeyA"))
+    }
+
+    private suspend fun expectItsOwnCopy(mac: Boolean) {
+        for (paste in listOf<() -> Unit>({ physicalPress(mac) }, { panel(mac) })) {
+            paste()
+            expectInput(shortcutKey(RemoteDesktopShortcut.PASTE, mac).press())
+            expectNothingElse()
+        }
+    }
+
+    @Test
+    fun aCopyFromTheComputerIsPastedFromItsOwnClipboard() = desktop { request ->
+        requireNotNull(request).accept()
+        image = false
+        for (mac in listOf(false, true)) {
+            val before = texts
+            hostText(before + 1)
+            until { texts == before + 1 }
+            text = "remote"
+            expectItsOwnCopy(mac)
+            // The next cut has not come here yet, and then turns out too long to come at all.
+            copyThere(mac, KeyEvent.KEYCODE_X)
+            expectInput(Key("KeyX", modifiers = shortcutKey(RemoteDesktopShortcut.COPY, mac).modifiers))
+            expectItsOwnCopy(mac)
+            val told = notices.size
+            control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj("type" to "clipboard.long")))
+            until { notices.size == told + 1 }
+            expectItsOwnCopy(mac)
+        }
+    }
+
+    @Test
+    fun aCopyFromThePhoneGoesThereOnce() = desktop { request ->
+        requireNotNull(request).accept()
+        image = false
+        for (mac in listOf(false, true)) for (fromPanel in listOf(false, true)) {
+            text = "phone ${++phone.stamp}"
+            if (fromPanel) panel(mac) else physicalPress(mac)
+            assertEquals(text, nextControl().str("text"))
+            expectNothingElse()
+            expectItsOwnCopy(mac)
+        }
+    }
+
+    @Test
+    fun aCopyThereOutdatesThePhonesForTheKeyboardOnly() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        for (mac in listOf(false, true)) {
+            val copy = shortcutKey(RemoteDesktopShortcut.COPY, mac).press()
+            val paste = shortcutKey(RemoteDesktopShortcut.PASTE, mac).press()
+            image = false
+            text = "old ${++phone.stamp}"
+            val before = inspections
+            copyThere(mac)
+            assertEquals(before, inspections)
+            physicalPress(mac)
+            expectInput(copy)
+            expectInput(paste)
+            panel(mac)
+            assertEquals(text, nextControl().str("text"))
+            text = "new ${++phone.stamp}"
+            physicalPress(mac)
+            assertEquals(text, nextControl().str("text"))
+            text = ""
+            image = true
+            phone.stamp++
+            copyThere(mac)
+            physicalPress(mac)
+            expectInput(copy)
+            expectInput(paste)
+            expectNothingElse()
+        }
+        assertEquals(0, opens)
+        assertTrue(clip.events.tryReceive().isFailure)
+    }
+
+    @Test
+    fun controlWonBackForgetsBothTheSharedTextAndTheCopyThere() = desktop { request ->
+        requireNotNull(request).accept()
+        image = false
+        text = "words"
+        copyThere(mac = false)
+        expectInput(shortcutKey(RemoteDesktopShortcut.COPY, false).press())
+        hostMode("view", "other")
+        hostMode("control", session.viewerId)
+        physicalPress(mac = false)
+        assertEquals(text, nextControl().str("text"))
+        expectNothingElse()
+        expectItsOwnCopy(mac = false)
         hostMode("view", "other")
         hostMode("control", session.viewerId)
         panel()

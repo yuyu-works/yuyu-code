@@ -571,7 +571,8 @@ internal class RemoteDesktopSessionController(
     /** Only lost control forgets what both sides have. A pause or a lock here just interrupts. */
     private fun checkClipboard() {
         val state = _uiState.value
-        val other = state.activeController?.takeIf { it.viewerId != state.viewerId }
+        // Until a new viewer is ready, a status can name it before this phone knows it as its own.
+        val other = state.activeController?.takeIf { it.viewerId != state.viewerId && binarySession?.viewerId == state.viewerId }
         if (state.mode != RemoteDesktopMode.CONTROL || other != null) {
             clipboard?.forgetCopies()
         } else if (!canShareClipboard()) {
