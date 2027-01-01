@@ -95,6 +95,7 @@ import {
   needsRewindConfirmation,
   newestWorkflow,
   rawSessionIdOf,
+  remoteStepTask,
   resolveBackupRetryExecution,
   resolveBotWorkFailure,
   resolveSessionStartFailure,
@@ -111,6 +112,7 @@ import {
   sessionContinuesAtOf,
   showingPendingModel,
   stepCheckDataOf,
+  stepSessionKey,
   AnswerNotShown,
   AnswerPause,
   askedRequestOf,
@@ -269,6 +271,8 @@ type ActiveSheetKind =
 
 interface HeldStep {
   key: string;
+  stableKey: string;
+  roundId: string;
   hostId: string;
   taskId: string;
   stepId: string;
@@ -406,8 +410,10 @@ export struct SessionDetailPage {
   @State forkTargetEntryId: string = '';
   /** The workflow the user is asked about before it stops. */
   @State private stopTaskId: string = '';
+  @State private stopHostId: string = '';
   @State private stepBusy: boolean = false;
   private stepStopGuard?: (view?: TaskViewSummary) => boolean;
+  private stepTaskRead: string = '';
   @State compareDecision: DecisionEntry | null = null;
   @State compareInitialOptionId: string = '';
   @State continueCancelledLocally: boolean = false;
@@ -571,7 +577,9 @@ export struct SessionDetailPage {
     if (this.stepStopGuard && !this.stepStopGuard()) {
       this.stepStopGuard = undefined;
       this.stopTaskId = '';
+      this.stopHostId = '';
     }
+    this.ensureHeldStepView();
     if (this.currentSearch) {
       const paused = this.searchPausedAt !== undefined;
       if (!this.holdSearch() && paused) this.scheduleSearch();
@@ -692,6 +700,10 @@ export struct SessionDetailPage {
     this.seenChangesKey = '';
     this.seenArtifactsCount = -1;
     this.suppressedDockSignature = '';
+    this.stopTaskId = '';
+    this.stopHostId = '';
+    this.stepStopGuard = undefined;
+    this.stepTaskRead = '';
     this.dockPlace.open();
     this.onStoreChanged();
     this.hasNewBelow = false;
@@ -707,8 +719,6 @@ export struct SessionDetailPage {
     this.mentionFilesFolder = '';
     this.forkChoiceOpen = false;
     this.forkTargetEntryId = '';
-    this.stopTaskId = '';
-    this.stepStopGuard = undefined;
     this.written = '';
     this.compareDecision = null;
     this.compareInitialOptionId = '';
@@ -2077,74 +2087,155 @@ export struct SessionDetailPage {
     if (this.onOpenTask !== undefined) this.onOpenTask(hostId, taskId, this.readingPlace());
   }
 
+  private ensureHeldStepView(): void {
+    if (this.closed || !this.sessionId) return;
+    const session = this.store.activeSummary;
+    if (!session || session.archivedAt !== undefined || session.id !== this.sessionId || !session.hostId ||
+      this.store.activeThread.sessionId !== this.sessionId) return;
+    let task: TaskSummary | undefined;
+    if (session.task !== undefined) {
+      const prefix = session.hostId + '/';
+      const taskId = session.task.taskId.startsWith(prefix)
+        ? session.task.taskId.substring(prefix.length) : session.task.taskId;
+      if (!taskId || taskId.includes('/')) return;
+      task = this.store.tasks.find((t: TaskSummary): boolean => t.hostId === session.hostId && t.id === taskId);
+    } else {
+      const remote = remoteStepTask(this.store.tasks, session.hostId, this.sessionId);
+      if (remote === undefined) return;
+      if (!this.store.hosts.some((h: HostSummary): boolean => h.id === remote.task.hostId)) return;
+      task = remote.task;
+    }
+    if (task === undefined || task.archivedAt !== undefined) return;
+    if (!this.store.hostOnline(task.hostId)) {
+      this.stepTaskRead = '';
+      return;
+    }
+    const cached = this.store.taskViewFor(task.hostId, task.id);
+    if (cached !== undefined && cached.summary.updatedAt >= task.updatedAt) return;
+    const key = JSON.stringify([this.sessionId, task.hostId, task.id, task.updatedAt]);
+    if (this.stepTaskRead === key) return;
+    this.stepTaskRead = key;
+    void this.store.loadTaskView(task.hostId, task.id, task.updatedAt);
+  }
+
   /** Bind the buttons to the displayed round, even when a retry reuses its session. */
   private heldStep(fresh?: TaskViewSummary): HeldStep | undefined {
     const session = this.store.activeSummary;
-    const ref = session?.task;
-    if (!session || !ref || session.archivedAt !== undefined || session.id !== this.sessionId || !session.hostId ||
+    if (!session || session.archivedAt !== undefined || session.id !== this.sessionId || !session.hostId ||
       this.store.activeThread.sessionId !== this.sessionId || this.pendingDockRequests().length > 0) return undefined;
-    const hostId = session.hostId;
-    const prefix = hostId + '/';
-    if (!this.sessionId.startsWith(prefix)) return undefined;
-    const taskId = ref.taskId.startsWith(prefix) ? ref.taskId.substring(prefix.length) : ref.taskId;
-    if (!taskId || taskId.includes('/')) return undefined;
-    const listed = this.store.tasks.find((t: TaskSummary): boolean => t.hostId === hostId && t.id === taskId);
+    const sessionHostId = session.hostId;
+    const sessionPrefix = sessionHostId + '/';
+    if (!this.sessionId.startsWith(sessionPrefix)) return undefined;
+    const ref = session.task;
+    let hostId: string;
+    let taskId: string;
+    let stepId: string;
+    let listed: TaskSummary | undefined;
+    if (ref !== undefined) {
+      hostId = sessionHostId;
+      taskId = ref.taskId.startsWith(sessionPrefix) ? ref.taskId.substring(sessionPrefix.length) : ref.taskId;
+      if (!taskId || taskId.includes('/')) return undefined;
+      stepId = ref.stepId;
+      listed = this.store.tasks.find((t: TaskSummary): boolean => t.hostId === hostId && t.id === taskId);
+    } else {
+      const remote = remoteStepTask(this.store.tasks, sessionHostId, this.sessionId);
+      if (remote === undefined) return undefined;
+      hostId = remote.task.hostId;
+      if (!this.store.hosts.some((h: HostSummary): boolean => h.id === hostId)) return undefined;
+      taskId = remote.task.id;
+      stepId = remote.step.id;
+      listed = remote.task;
+    }
     const cached = fresh ?? this.store.taskViewFor(hostId, taskId);
     // The list can advance before the details of the new round arrive.
     const view = cached && cached.summary.hostId === hostId && cached.summary.id === taskId &&
       (!listed || cached.summary.updatedAt >= listed.updatedAt) ? cached : undefined;
     const task = view?.summary ?? listed;
     if (!task || task.archivedAt !== undefined) return undefined;
-    const step = task.steps.find((s: TaskStepSummary): boolean => s.id === ref.stepId);
+    const step = task.steps.find((s: TaskStepSummary): boolean => s.id === stepId);
     if (!step) return undefined;
+    if (ref === undefined && step.sessionRound !== undefined && step.sessionRound !== step.rounds) return undefined;
     const round = latestWorkflowRound(view, step.id) ?? latestStepRound(step.id, view);
-    const rawSession = this.sessionId.substring(prefix.length);
-    const matches = (id?: string): boolean => id === rawSession || id === this.sessionId;
+    if (ref === undefined && round && round.n !== step.rounds) return undefined;
+    const matches = (id?: string): boolean => id !== undefined && id.length > 0 && stepSessionKey(hostId, id) === this.sessionId;
     if (fresh && (!view || !round || !matches(step.sessionId) || !round.heldByUser)) return undefined;
     if (task.status === 'running') {
       if (step.sessionId && !matches(step.sessionId)) return undefined;
       if (round && (!matches(round.sessionId) || (round.state !== 'working' && round.state !== 'picking'))) return undefined;
       // A send-back can reuse the session while its reference still names the first round.
-      if (round && ref.roundId && ref.roundId !== round.id && !view?.rounds.some(r =>
+      if (round && ref !== undefined && ref.roundId && ref.roundId !== round.id && !view?.rounds.some(r =>
         r.id === ref.roundId && r.stepId === step.id && matches(r.sessionId) && r.n < round.n)) return undefined;
+    } else if (ref === undefined) {
+      if (!matches(step.sessionId)) return undefined;
+      if (round && !matches(round.sessionId)) return undefined;
     }
-    const roundId = round?.id ?? ref.roundId;
+    const roundId = round?.id ?? ref?.roundId ?? '';
     const source = workflowSourceId(task);
+    const canReturnToOrigin = source !== undefined &&
+      (hostId === sessionHostId || this.store.hosts.some((h: HostSummary): boolean => h.id === hostId));
     const status = this.store.activeThread.status ?? session.status;
     const bar = resolveStepHoldBarState({
       taskStatus: task.status,
-      heldByUser: resolveStepHeldByUser(task, view, this.sessionId, step.id, roundId),
+      heldByUser: resolveStepHeldByUser(task, view, this.sessionId, step.id, roundId || undefined),
       isSessionRunning: status === 'running' || status === 'awaiting_permission' || status === 'starting',
       stepName: workflowStepName(view, step, this.strings.language),
-      canReturnToOrigin: source !== undefined,
+      canReturnToOrigin,
     });
     if (!bar) return undefined;
-    const key = JSON.stringify([this.sessionId, taskId, task.createdAt, step.id, roundId,
+    const stableKey = JSON.stringify([this.sessionId, hostId, taskId, task.createdAt, step.id,
       step.rounds, step.roundStartedAt, bar.kind, source, this.store.workflowOwner(), accountSession.sessionGeneration]);
-    return { key, hostId, taskId, stepId: step.id, bar, source };
+    const key = JSON.stringify([stableKey, roundId]);
+    return { key, stableKey, roundId, hostId, taskId, stepId: step.id, bar, source };
   }
 
-  private stepCurrent(step: HeldStep, view?: TaskViewSummary): boolean {
+  private sameHeldStep(shown: HeldStep, live: HeldStep | undefined): boolean {
+    return live !== undefined && live.stableKey === shown.stableKey &&
+      (shown.roundId.length === 0 || live.roundId.length === 0 || live.roundId === shown.roundId);
+  }
+
+  private canKeepGoingStep(_step: HeldStep): boolean {
+    return this.store.hostOnline(this.resolvedHostId());
+  }
+
+  private stepCurrent(step: HeldStep, view?: TaskViewSummary, requireKeepGoing: boolean = false): boolean {
     return !this.closed && !securityLock.isLocked && this.store.activeSessionId === this.sessionId &&
-      this.store.hostOnline(step.hostId) && this.heldStep(view)?.key === step.key;
+      this.store.hostOnline(step.hostId) && (!requireKeepGoing || this.canKeepGoingStep(step)) &&
+      this.sameHeldStep(step, this.heldStep(view));
   }
 
   private async actOnStep(step: HeldStep, stop: boolean): Promise<void> {
-    if (this.stepBusy || this.stopTaskId || !this.stepCurrent(step)) return;
+    if (this.stepBusy || this.stopTaskId || !this.stepCurrent(step, undefined, !stop)) return;
     if (stop && step.bar.kind === 'talking') {
-      this.stepStopGuard = (view?: TaskViewSummary): boolean => this.stepCurrent(step, view);
+      let target = step;
+      this.stepStopGuard = (view?: TaskViewSummary): boolean => {
+        if (!this.stepCurrent(target, view, false)) return false;
+        if (view !== undefined && target.roundId.length === 0) {
+          const resolved = this.heldStep(view);
+          if (resolved !== undefined) target = resolved;
+        }
+        return true;
+      };
+      this.stopHostId = step.hostId;
       this.stopTaskId = step.taskId;
       return;
     }
     this.stepBusy = true;
+    let target = step;
     try {
       const current = await this.store.checkStepHold(step.hostId, step.taskId,
-        (view?: TaskViewSummary): boolean => this.stepBusy && this.stepCurrent(step, view));
+        (view?: TaskViewSummary): boolean => {
+          if (!this.stepBusy || !this.stepCurrent(target, view, !stop)) return false;
+          if (view !== undefined && target.roundId.length === 0) {
+            const resolved = this.heldStep(view);
+            if (resolved !== undefined) target = resolved;
+          }
+          return true;
+        });
       if (!current()) return;
       if (stop) await this.store.cancelTask(step.hostId, step.taskId, current);
       else await this.store.retryTaskStep(step.hostId, step.taskId, step.stepId, undefined, current);
     } catch (e) {
-      if (!this.closed && this.heldStep()?.key === step.key) {
+      if (!this.closed && this.sameHeldStep(target, this.heldStep())) {
         this.store.showToast(rpcFailureWords(e as Error, this.strings.language), '', undefined, 'alert');
       }
     } finally {
@@ -2162,12 +2253,13 @@ export struct SessionDetailPage {
     ForEach(this.stepRows(), (step: HeldStep) => {
       StepHoldRow({
         kind: step.bar.kind, stepName: step.bar.stepName, canReturnToOrigin: step.bar.canReturnToOrigin,
-        online: this.store.hostOnline(step.hostId), busy: this.stepBusy || this.stopTaskId.length > 0,
+        online: this.store.hostOnline(step.hostId), canKeepGoing: this.canKeepGoingStep(step),
+        busy: this.stepBusy || this.stopTaskId.length > 0,
         palette: this.palette, lang: this.strings.language, textSizeIndex: this.store.textSizeIndex,
         onKeepGoing: (): void => { void this.actOnStep(step, false); },
         onStopWorkflow: (): void => { void this.actOnStep(step, true); },
         onReturnToOrigin: (): void => {
-          if (!this.closed && step.source && this.heldStep()?.key === step.key) this.onOpenSession(step.source);
+          if (!this.closed && step.source && this.sameHeldStep(step, this.heldStep())) this.onOpenSession(step.source);
         },
       });
     }, (step: HeldStep): string => JSON.stringify([step.key, step.bar.stepName]));
@@ -2178,13 +2270,13 @@ export struct SessionDetailPage {
     if (this.stopTaskId.length > 0) {
       WorkflowStopDialog({
         store: this.store,
-        hostId: this.resolvedHostId(),
+        hostId: this.stopHostId || this.resolvedHostId(),
         taskId: this.stopTaskId,
         palette: this.palette,
         lang: this.strings.language,
         canStop: this.stepStopGuard,
         onReturn: (source: string): void => { if (source !== this.sessionId) this.onOpenSession(source); },
-        onClose: (): void => { this.stepStopGuard = undefined; this.stopTaskId = ''; },
+        onClose: (): void => { this.stepStopGuard = undefined; this.stopHostId = ''; this.stopTaskId = ''; },
       });
     }
   }
@@ -3626,7 +3718,7 @@ export struct SessionDetailPage {
                     onOpenNewBot: (hostId: string, prefill: NewBotPrefill): void => this.onOpenNewBot(hostId, prefill),
                     onOpenRoutine: this.onOpenRoutine,
                     onContinueWorkflow: (): void => this.continueWorkflow(),
-                    onAskStop: (taskId: string): void => { this.stopTaskId = taskId; },
+                    onAskStop: (taskId: string): void => { this.stopHostId = this.resolvedHostId(); this.stopTaskId = taskId; },
                     onOpenTask: (hostId: string, taskId: string): void => this.openWorkflow(hostId, taskId),
                     onOpenTaskDocument: this.onOpenTaskDocument,
                     onOpenArtifact: (art: ArtifactSummary, resultSessionId?: string): void =>

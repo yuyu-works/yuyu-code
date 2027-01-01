@@ -764,9 +764,19 @@ function parseTaskStepSummary(value: unknown, taskHostId: string): TaskStepSumma
   const generatedTitle = optStr(raw.generatedTitle);
   const question = optStr(raw.question);
   const roundSessions: string[] = [];
+  let sessionRound: number | undefined;
   for (const round of asArr(raw.roundSessions)) {
-    const sid = parseStepSessionId(asObj(round), taskHostId);
-    if (sid !== undefined) roundSessions.push(sid);
+    const obj = asObj(round);
+    const sid = parseStepSessionId(obj, taskHostId);
+    if (sid !== undefined) {
+      roundSessions.push(sid);
+      if (sessionId !== undefined && sid === sessionId) {
+        const roundN = optNum(obj?.n);
+        if (roundN !== undefined && (sessionRound === undefined || roundN > sessionRound)) {
+          sessionRound = Math.round(roundN);
+        }
+      }
+    }
   }
   const displayName = optStr(raw.displayName);
   const mode = optStr(raw.mode);
@@ -775,6 +785,7 @@ function parseTaskStepSummary(value: unknown, taskHostId: string): TaskStepSumma
   if (mode !== undefined) step.mode = mode;
   if (roundStartedAt !== undefined) step.roundStartedAt = roundStartedAt;
   if (roundSessions.length > 0) step.roundSessions = roundSessions;
+  if (sessionRound !== undefined) step.sessionRound = sessionRound;
   const heldByUser = parseHeldByUser(optStr(raw.heldByUser));
   if (agentId !== undefined) step.agentId = agentId;
   if (sessionId !== undefined) step.sessionId = sessionId;

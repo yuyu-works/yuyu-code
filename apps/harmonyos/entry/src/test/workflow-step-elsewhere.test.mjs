@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { parseTaskSummary, parseTaskView } from '../main/ets/state/WorkflowProtocol.ts';
 import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
@@ -556,4 +556,219 @@ test('sendWorkflowNote rechecks both host write guards and step identity after g
     assert.equal(note.unanswered(), undefined);
     assert.deepEqual(h2Calls, []);
   }
+});
+
+const detailParts = workflowParts({
+  accountSession: { sessionGeneration: 1 },
+  securityLock: { isLocked: false },
+  TransitionEffect: { OPACITY: { animation() {} } },
+});
+Object.assign(detailParts, load('components/StepHoldRow.ets', detailParts), load('components/WorkflowStopDialog.ets', detailParts));
+const { SessionDetailPage } = load('pages/SessionDetailPage.ets', detailParts);
+const holdCopy = detailParts.workflowCopy('en');
+const stopConfirmLabel = detailParts.returnCopy('en').stop;
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+function remoteHoldFixture(heldByUser = 'stopped', opts = {}) {
+  const step = {
+    id: 'build',
+    name: 'Build',
+    state: 'running',
+    rounds: opts.rounds ?? 1,
+    sessionId: 'linux/s',
+    sessionRound: opts.sessionRound ?? (opts.rounds ?? 1),
+    heldByUser,
+  };
+  const task = {
+    hostId: 'mac',
+    hostName: 'Mac',
+    id: 'job',
+    projectPath: '/repo',
+    projectName: 'repo',
+    title: 'Job',
+    workflowId: 'wf',
+    workflowName: 'WF',
+    status: opts.status ?? 'running',
+    steps: [step],
+    from: opts.from === undefined ? { sessionId: 'origin' } : (opts.from ?? undefined),
+    updatedAt: 2,
+    createdAt: 1,
+  };
+  const calls = [];
+  const opened = [];
+  const errors = [];
+  const loadedViews = [];
+  const reads = [];
+  const answer = Promise.withResolvers();
+  const onlineHosts = new Set(['mac', 'linux']);
+  const { store } = openApp(new Map(), { IOS_PARITY_UI: false });
+  store.hosts = [
+    { id: 'mac', name: 'Mac', connection: 'direct', signal: 'connected' },
+    { id: 'linux', name: 'Linux', connection: 'direct', signal: 'connected' },
+  ];
+  store.connections.set('mac', { carriesBytes: true });
+  store.connections.set('linux', { carriesBytes: true });
+  Object.assign(store, {
+    activeSessionId: 'linux/s',
+    activeSummary: { hostId: 'linux', id: 'linux/s', status: 'ready' },
+    activeThread: { sessionId: 'linux/s', status: 'ready', entries: [] },
+    tasks: [task],
+    taskViewFor: () => undefined,
+    hostOnline: id => onlineHosts.has(id),
+    workflowOwner: () => 'owner',
+    findSession: id => ({ id }),
+    showToast: message => errors.push(message),
+    loadTaskView: async (hostId, taskId, updatedAt) => { loadedViews.push([hostId, taskId, updatedAt]); },
+    retryTaskStep(...args) { calls.push(['retry', ...args]); return answer.promise; },
+    cancelTask(...args) { calls.push(['cancel', ...args]); return answer.promise; },
+  });
+  const view = () => {
+    const round = { id: 'r1', stepId: step.id, n: step.rounds, sessionId: 'linux/s', state: 'working', heldByUser };
+    return { summary: task, rounds: [round], fullRounds: [round] };
+  };
+  const macClient = {
+    wire: new LiveSessions('mac', 'Mac'),
+    read: () => store.taskViewFor('mac', 'job') ?? view(),
+    async call(request) {
+      reads.push(['mac', request.method, request.params.taskId]);
+      return { taskView: await macClient.read() };
+    },
+  };
+  const linuxClient = {
+    wire: new LiveSessions('linux', 'Linux'),
+    async call(request) {
+      reads.push(['linux', request.method, request.params.taskId]);
+      throw new Error('linux should not handle task RPCs');
+    },
+  };
+  store.clients.set('mac', macClient);
+  store.clients.set('linux', linuxClient);
+  const page = Object.assign(Object.create(SessionDetailPage.struct.prototype), {
+    sessionId: 'linux/s',
+    store,
+    strings: { language: 'en' },
+    palette: {},
+    closed: false,
+    stopTaskId: '',
+    stopHostId: '',
+    stepBusy: false,
+    stepTaskRead: '',
+    onOpenSession: id => opened.push(id),
+    pendingDockRequests: () => [],
+    syncThreadRefs() {},
+    syncDockPlace() {},
+    cardsPause: { showCards() {} },
+    build() { this.StepHoldBar(); this.StopDialog(); },
+  });
+  const button = label => controls(page).find(control => control.label === label);
+  return { page, store, task, step, button, calls, opened, errors, loadedViews, reads, answer, onlineHosts, macClient, view };
+}
+
+test('remote step session on execution host sends Keep going and Stop to task host', async () => {
+  const f = remoteHoldFixture('stopped');
+  assert.ok(textOn(f.page).includes(holdCopy.holdStoppedPrompt));
+  const go = f.button(holdCopy.holdKeepGoing);
+  assert.ok(go);
+  go.press();
+  await settle();
+  assert.deepEqual(f.reads, [['mac', 'tasks.get', 'job']]);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls[0].slice(0, 5), ['retry', 'mac', 'job', 'build', undefined]);
+  assert.equal(f.calls[0][5](), true);
+  // Once tasks.get resolves roundId r1, a newer round invalidates the send guard.
+  const viewWithR2 = {
+    summary: f.task,
+    rounds: [{ id: 'r2', stepId: 'build', n: 1, sessionId: 'linux/s', state: 'working', heldByUser: 'stopped' }],
+    fullRounds: [{ id: 'r2', stepId: 'build', n: 1, sessionId: 'linux/s', state: 'working', heldByUser: 'stopped' }],
+  };
+  f.store.taskViewFor = () => viewWithR2;
+  assert.equal(f.calls[0][5](), false);
+  f.answer.resolve(f.view());
+  await settle();
+});
+
+test('remote talking step opens StopDialog for task host and returns to task host origin', async () => {
+  const f = remoteHoldFixture('talking');
+  f.button(holdCopy.cancelTask).press();
+  assert.equal(f.page.stopHostId, 'mac');
+  assert.equal(f.page.stopTaskId, 'job');
+  const confirm = f.button(stopConfirmLabel);
+  assert.ok(confirm);
+  confirm.press();
+  await settle();
+  assert.deepEqual(f.reads, [['mac', 'tasks.get', 'job']]);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls[0].slice(0, 3), ['cancel', 'mac', 'job']);
+  f.answer.resolve(f.view());
+  await settle();
+  assert.deepEqual(f.opened, ['mac/origin']);
+});
+
+test('execution host offline disables only Keep going while Stop workflow stays enabled', async () => {
+  const f = remoteHoldFixture('stopped');
+  f.onlineHosts.delete('linux');
+  assert.ok(textOn(f.page).includes(holdCopy.holdStoppedPrompt));
+  assert.equal(f.button(holdCopy.holdKeepGoing), undefined);
+  const stopBtn = f.button(holdCopy.cancelTask);
+  assert.ok(stopBtn);
+  stopBtn.press();
+  await settle();
+  assert.deepEqual(f.reads, [['mac', 'tasks.get', 'job']]);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls[0].slice(0, 3), ['cancel', 'mac', 'job']);
+  f.answer.resolve(f.view());
+  await settle();
+
+  // Task host offline disables both actions.
+  const f2 = remoteHoldFixture('stopped');
+  f2.onlineHosts.delete('mac');
+  assert.ok(textOn(f2.page).includes(holdCopy.holdStoppedPrompt));
+  assert.deepEqual(controls(f2.page), []);
+});
+
+test('remote step hold hides for old rounds, unpaired task host, or archived tasks, and shows stopped for cancelled tasks', () => {
+  // Stale round (step moved to round 2 while sessionId still points to round 1)
+  const stale = remoteHoldFixture('stopped', { rounds: 2, sessionRound: 1 });
+  assert.equal(textOn(stale.page), '');
+
+  // Unpaired task host
+  const unpaired = remoteHoldFixture('stopped');
+  unpaired.store.hosts = [{ id: 'linux', name: 'Linux', connection: 'direct', signal: 'connected' }];
+  assert.equal(textOn(unpaired.page), '');
+
+  // Archived task
+  const archived = remoteHoldFixture('stopped');
+  archived.task.archivedAt = 99;
+  assert.equal(textOn(archived.page), '');
+
+  // Cancelled task on task host shows stopped row and opens origin on task host
+  const cancelled = remoteHoldFixture(undefined, { status: 'cancelled' });
+  assert.ok(textOn(cancelled.page).includes(holdCopy.holdWorkflowStoppedPrompt));
+  const back = cancelled.button(holdCopy.holdBackToOrigin);
+  assert.ok(back);
+  back.press();
+  assert.deepEqual(cancelled.opened, ['mac/origin']);
+
+  // Cancelled task without origin hides Back button
+  const cancelledNoOrigin = remoteHoldFixture(undefined, { status: 'cancelled', from: null });
+  assert.ok(textOn(cancelledNoOrigin.page).includes(holdCopy.holdWorkflowStoppedPrompt));
+  assert.equal(cancelledNoOrigin.button(holdCopy.holdBackToOrigin), undefined);
+});
+
+test('SessionDetailPage loads remote task view once per task updatedAt while open and online', () => {
+  const f = remoteHoldFixture('stopped');
+  f.page.onStoreChanged();
+  f.page.onStoreChanged();
+  assert.deepEqual(f.loadedViews, [['mac', 'job', 2]]);
+
+  f.task.updatedAt = 3;
+  f.page.onStoreChanged();
+  f.page.onStoreChanged();
+  assert.deepEqual(f.loadedViews, [['mac', 'job', 2], ['mac', 'job', 3]]);
+
+  // Closed page does not trigger further reads
+  f.page.closed = true;
+  f.task.updatedAt = 4;
+  f.page.onStoreChanged();
+  assert.equal(f.loadedViews.length, 2);
 });

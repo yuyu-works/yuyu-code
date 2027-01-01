@@ -338,6 +338,8 @@ export interface TaskStepSummary {
   question?: string;
   /** The session of each round that had one of its own, oldest first. Absent from an older computer. */
   roundSessions?: string[];
+  /** Round number (n) of sessionId when roundSessions names it, for checking it is the latest round. */
+  sessionRound?: number;
 }
 
 export interface TaskSummaryEdge {

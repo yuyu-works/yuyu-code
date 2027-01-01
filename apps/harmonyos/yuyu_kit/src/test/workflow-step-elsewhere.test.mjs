@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  remoteStepTask,
   resolveStepHeldByUser,
   stepSessionHost,
   stepSessionKey,
@@ -336,4 +337,102 @@ test('workflowStepSession and workflowPastRounds keep remote host prefixes acros
   const past = workflowPastRounds(view.summary, view, 'build', 'en');
   assert.equal(past.length, 1);
   assert.equal(past[0].sessionId, 'linux/r-old');
+});
+
+test('parseTaskStepSummary records sessionRound from roundSessions for latest-round checks', () => {
+  const picking = parseTaskSummary({
+    id: 't1',
+    projectPath: '/repo',
+    title: 'Job',
+    workflowId: 'wf',
+    workflowName: 'WF',
+    status: 'running',
+    createdAt: 1,
+    updatedAt: 2,
+    steps: [
+      {
+        id: 'build',
+        name: 'Build',
+        state: 'running',
+        rounds: 2,
+        sessionId: 's1',
+        hostId: 'linux',
+        roundSessions: [{ roundId: 'r1', n: 1, sessionId: 's1', hostId: 'linux' }],
+      },
+      {
+        id: 'reused',
+        name: 'Reused',
+        state: 'running',
+        rounds: 3,
+        sessionId: 's1',
+        hostId: 'linux',
+        roundSessions: [
+          { roundId: 'r3', n: 3, sessionId: 's1', hostId: 'linux' },
+          { roundId: 'r2', n: 2, sessionId: 's2', hostId: 'linux' },
+        ],
+      },
+      {
+        id: 'legacy',
+        name: 'Legacy',
+        state: 'running',
+        rounds: 1,
+        sessionId: 's3',
+        hostId: 'linux',
+      },
+    ],
+  }, 'mac', 'Mac');
+  assert.equal(picking.steps[0].sessionRound, 1);
+  assert.equal(picking.steps[1].sessionRound, 3);
+  assert.equal(picking.steps[2].sessionRound, undefined);
+});
+
+test('remoteStepTask matches only latest-round unarchived remote running/cancelled tasks and breaks ties cleanly', () => {
+  const makeTask = (overrides = {}) => ({
+    id: 't1',
+    hostId: 'mac',
+    hostName: 'Mac',
+    projectPath: '/repo',
+    projectName: 'repo',
+    title: 'Job',
+    workflowId: 'wf',
+    workflowName: 'WF',
+    status: 'running',
+    steps: [{ id: 'build', name: 'Build', state: 'running', rounds: 1, sessionId: 'linux/s1', sessionRound: 1, heldByUser: 'stopped' }],
+    needsYou: false,
+    error: false,
+    running: true,
+    createdAt: 1,
+    updatedAt: 10,
+    ...overrides,
+  });
+
+  // Same-host, archived, done, dropped, and stale-round tasks are ignored.
+  const ignored = [
+    makeTask({ id: 'same-host', hostId: 'linux' }),
+    makeTask({ id: 'archived', archivedAt: 5 }),
+    makeTask({ id: 'done', status: 'done', running: false }),
+    makeTask({ id: 'dropped', status: 'dropped', running: false }),
+    makeTask({
+      id: 'stale-round',
+      steps: [{ id: 'build', name: 'Build', state: 'running', rounds: 2, sessionId: 'linux/s1', sessionRound: 1, heldByUser: 'stopped' }],
+    }),
+    makeTask({
+      id: 'moved-on',
+      steps: [{ id: 'build', name: 'Build', state: 'running', rounds: 2, sessionId: 'linux/s2', sessionRound: 2, roundSessions: ['linux/s1', 'linux/s2'] }],
+    }),
+  ];
+  assert.equal(remoteStepTask(ignored, 'linux', 'linux/s1'), undefined);
+  assert.equal(remoteStepTask([makeTask()], 'linux', 'mac/s1'), undefined);
+
+  // Running beats newer cancelled; among equal statuses, newest updatedAt wins.
+  const cancelledNewer = makeTask({ id: 'c-new', status: 'cancelled', running: false, updatedAt: 999 });
+  const runningOlder = makeTask({ id: 'r-old', status: 'running', updatedAt: 20 });
+  const runningNewer = makeTask({ id: 'r-new', status: 'running', updatedAt: 50 });
+  const picked = remoteStepTask([cancelledNewer, runningOlder, runningNewer], 'linux', 'linux/s1');
+  assert.equal(picked?.task.id, 'r-new');
+  assert.equal(picked?.step.id, 'build');
+
+  const cancelledOlder = makeTask({ id: 'c-old', status: 'cancelled', running: false, updatedAt: 100 });
+  const pickedCancelled = remoteStepTask([cancelledOlder, cancelledNewer], 'linux', 'linux/s1');
+  assert.equal(pickedCancelled?.task.id, 'c-new');
 });
