@@ -155,6 +155,12 @@ internal class DesktopShortcutList(
     }
 }
 
+internal fun RemoteDesktopSessionController.pasteShortcut(key: RemoteKey, mac: Boolean): Boolean {
+    if (key != shortcutKey(RemoteDesktopShortcut.PASTE, mac)) return false
+    clipboardAccess.macHost = mac
+    return pasteFromPhone { sendInput(key.press()) }
+}
+
 /** The strip and the trial button use only their own modifiers. */
 internal fun RemoteDesktopSessionController.sendShortcut(
     input: RemoteDesktopInput,

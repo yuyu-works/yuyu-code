@@ -64,6 +64,8 @@ export function replySource({ latest, hostId, key, dueReminder }: InboxSenderRow
     hostId,
     {
       ...latest,
+      status: undefined,
+      done: undefined,
       createdAt: latest.turnId ? undefined : latest.createdAt,
       updatedAt: undefined,
       unread: undefined,
@@ -98,10 +100,10 @@ export function useMessageActions(sender: InboxSenderRow) {
       return useInboxUiStore.getState().scheduleCommit({
         ...input,
         draftKey: selectionSource,
-        commit: async () => {
+        commit: async (onArrived) => {
           const error = messageError(sender)
           if (error) throw new Error(error)
-          await input.commit()
+          await input.commit(onArrived)
         },
       })
     }

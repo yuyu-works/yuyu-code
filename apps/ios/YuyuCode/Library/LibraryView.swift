@@ -13,6 +13,7 @@ struct LibraryView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.scenePhase) private var phase
   @State private var scope = LibraryScope()
+  @State private var scopeRevision = 0
   @State private var artifacts = ArtifactsModel()
   @State private var open: MarketOpen?
 
@@ -45,7 +46,7 @@ struct LibraryView: View {
           LibraryTasks(hosts: hosts, project: scope.project)
           LibraryRoutines(hosts: hosts, project: scope.project)
           if scope.project == nil && app.instancePolicy.allowsPublicMarketplace {
-            LibraryMarket(hosts: hosts, open: $open)
+            LibraryMarket(hosts: hosts, open: $open) { [scopeRevision] in self.scopeRevision == scopeRevision }
           }
         }
       }
@@ -94,9 +95,17 @@ struct LibraryView: View {
     scope.project != nil ? .folder : scope.hostId.flatMap(app.host) == nil ? .layers : .laptop
   }
 
+  private func selectScope(_ next: LibraryScope) {
+    guard scope != next else { return }
+    scope = next
+    scopeRevision &+= 1
+  }
+
   private var filterItems: [PopItem] {
     var items: [PopItem] = [
-      .row(String(localized: "All projects"), icon: .layers, on: scope == LibraryScope()) { scope = LibraryScope() }
+      .row(String(localized: "All projects"), icon: .layers, on: scope == LibraryScope()) {
+        selectScope(LibraryScope())
+      }
     ]
     let several = app.hosts.count > 1
     if several {
@@ -104,7 +113,7 @@ struct LibraryView: View {
       items += app.hosts.map { host in
         .row(
           host.displayName, art: HostIcon(host.info, size: 17), on: scope == LibraryScope(hostId: host.id),
-          action: { scope = LibraryScope(hostId: host.id) })
+          action: { selectScope(LibraryScope(hostId: host.id)) })
       }
     }
     for host in app.hosts where !host.projects.isEmpty {
@@ -115,7 +124,7 @@ struct LibraryView: View {
         return .row(
           host.projectName(project.path),
           art: ProjectIconMark(icon: host.projectIcon(project.path), size: 17), on: scope == next,
-          action: { scope = next })
+          action: { selectScope(next) })
       }
     }
     return items
@@ -369,6 +378,7 @@ private struct LibraryRoutines: View {
 private struct LibraryMarket: View {
   let hosts: [HostModel]
   @Binding var open: MarketOpen?
+  let isSelected: @MainActor () -> Bool
   @Environment(AppModel.self) private var app
 
   var body: some View {
@@ -403,7 +413,7 @@ private struct LibraryMarket: View {
           updates.count == 1 ? Text("1 update") : Text("\(updates.count) updates"), icon: .download,
           note: Text(verbatim: updates.formatted(.list(type: .and, width: .narrow))), noteLines: 2
         ) {
-          Button(updates.count == 1 ? "Update" : "Update all") { fleet.updateAll() }
+          Button(updates.count == 1 ? "Update" : "Update all") { fleet.updateAll(isSelected: isSelected) }
             .buttonStyle(.secondary(.small)).fixedSize()
             .disabled(fleet.updating)
         }

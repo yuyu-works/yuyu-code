@@ -40,6 +40,8 @@ public struct TeamDetail: Codable, Equatable, Identifiable, Sendable {
   public var pause: TeamPause?
   public var ending: TeamEnding?
   public var reach: TeamReach = .current
+  /// Set on the visible snapshot only. The next launch reads the same checked cache.
+  public var requiresUpdate = false
 
   public init(id: String, name: String? = nil) {
     self.id = id
@@ -296,12 +298,13 @@ public struct TeamEnding: Codable, Hashable, Sendable {
 extension TeamDetail {
   /// The one thing to say of a team where there is room for one, the most pressing first.
   public enum Standing: Equatable, Sendable {
-    case unreached, signInNeeded, ended, paused, unapproved
+    case unreached, signInNeeded, ended, paused, unapproved, updateRequired
     case devicesWaiting(Int)
     case normal
   }
 
   public var standing: Standing {
+    if requiresUpdate { return pause == nil ? .updateRequired : .paused }
     switch reach {
     case .unreached: return .unreached
     case .signInNeeded: return .signInNeeded

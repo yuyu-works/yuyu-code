@@ -1385,6 +1385,32 @@ describe('Kiro CLI credits', () => {
     region: 'us-east-1',
   }
 
+  it('does not identify Kiro users by a shared organization or client', async () => {
+    for (const shared of [{ start_url: 'https://org.example' }, { client_id: 'shared-client' }]) {
+      for (const user of ['first', 'second']) {
+        const place = await kiroPlace(
+          { ...signIn, ...shared, access_token: user },
+          reply(JSON.stringify(answer())),
+        )
+        const usage = await readKiroUsage(place)
+        expect(usage.limits).not.toHaveLength(0)
+        expect(usage.accountId).toBeUndefined()
+      }
+    }
+  })
+
+  it('matches the same Kiro user on two computers only with a provider user id', async () => {
+    const read = async (device: string, userId: string) => {
+      const fetch = reply(JSON.stringify({ ...answer(), userInfo: { userId } }))
+      return (await readKiroUsage(await kiroPlace({ ...signIn, access_token: device }, fetch)))
+        .accountId
+    }
+    const first = await read('first', 'owner')
+    expect(first).toBeTruthy()
+    expect(first).toBe(await read('second', 'owner'))
+    expect(first).not.toBe(await read('third', 'other'))
+  })
+
   it("sends the token only to AWS in the sign-in's region", async () => {
     const profile_arn = 'arn:aws:codewhisperer:eu-central-1:123456789012:profile/ABC'
     for (const [token, host] of [

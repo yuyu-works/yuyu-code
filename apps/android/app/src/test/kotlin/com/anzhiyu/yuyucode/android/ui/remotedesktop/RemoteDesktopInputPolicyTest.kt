@@ -80,6 +80,74 @@ class RemoteDesktopInputPolicyTest {
     }
 
     @Test
+    fun `hidden host cursor still draws for trackpad and external mouse while staying hidden for view-only and touch`() {
+        for (inPicture in listOf(false, true)) {
+            assertTrue(
+                drawsPointer(
+                    hasPicture = true,
+                    mode = TRACKPAD,
+                    canControl = true,
+                    mouseKeysShown = false,
+                    hostShowsPointer = false,
+                    pointerInPicture = inPicture,
+                ),
+            )
+            for (mode in RemoteDesktopTouchMode.entries) {
+                assertTrue(
+                    drawsPointer(
+                        hasPicture = true,
+                        mode = mode,
+                        canControl = true,
+                        mouseKeysShown = false,
+                        hostShowsPointer = false,
+                        pointerInPicture = inPicture,
+                        mouseOver = true,
+                    ),
+                )
+            }
+            assertFalse(
+                drawsPointer(
+                    hasPicture = true,
+                    mode = DIRECT,
+                    canControl = true,
+                    mouseKeysShown = false,
+                    hostShowsPointer = false,
+                    pointerInPicture = inPicture,
+                ),
+            )
+            for (mode in RemoteDesktopTouchMode.entries) {
+                assertFalse(
+                    drawsPointer(
+                        hasPicture = true,
+                        mode = mode,
+                        canControl = false,
+                        mouseKeysShown = false,
+                        hostShowsPointer = false,
+                        pointerInPicture = inPicture,
+                    ),
+                )
+            }
+        }
+        for (mode in RemoteDesktopTouchMode.entries) {
+            for (control in listOf(true, false)) {
+                for (mouseOver in listOf(false, true)) {
+                    assertFalse(
+                        drawsPointer(
+                            hasPicture = true,
+                            mode = mode,
+                            canControl = control,
+                            mouseKeysShown = true,
+                            hostShowsPointer = true,
+                            pointerInPicture = true,
+                            mouseOver = mouseOver,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
     fun `what a key holds moves by as much as the finger`() {
         val picture = VideoCanvasRect(left = 0f, top = 100f, width = 400f, height = 200f)
         val start = TrackpadViewportState(cursorX = 0.5f, cursorY = 0.5f)

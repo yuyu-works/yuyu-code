@@ -470,6 +470,22 @@ describe('a company sign-in that its server renews', () => {
     expect(session()).toMatchObject({ state: 'signed-in', failure: null })
   })
 
+  it('distinguishes a team invite update from a server sign-in update', async () => {
+    await startSignedIn()
+    server.answer = ({ path }) =>
+      path.startsWith('/api/v1/team-invites/')
+        ? reply(426, { error: 'client_upgrade_required' })
+        : null
+    for (const result of [
+      await app.previewInvite(invite),
+      await app.claimInvite(invite),
+      await app.declineInvite(invite),
+    ]) {
+      expect(result).toMatchObject({ ok: false, code: 'client_upgrade_required' })
+    }
+    expect(session()).toMatchObject({ state: 'signed-in', failure: null })
+  })
+
   it('is kept for the update a server asks for, which shows at once', async () => {
     await startSignedIn()
     server.answer = ({ path }) =>

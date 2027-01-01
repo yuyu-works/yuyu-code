@@ -3,9 +3,18 @@ import YuyuKit
 
 /// The second line and the trailing indicator always come from the same state.
 struct HomeCardStatus {
-  var detail: Text
+  private var detail: Text
+  private var preview: Text?
+  private var progress: String?
   var end: HomeCardEnd
   var unread: Bool
+
+  func line(replacing: Text? = nil, context: [Text?] = []) -> HomeCardDetail {
+    HomeCardDetail(
+      text: Self.joined([replacing ?? preview ?? detail] + context),
+      original: Self.joined([replacing ?? detail] + context),
+      progress: replacing == nil ? progress : nil, running: end.isRunning)
+  }
 
   static func joined(_ parts: [Text?]) -> Text {
     let words = parts.compactMap { $0 }
@@ -36,18 +45,23 @@ struct HomeCardStatus {
     updatedAt: Double
   ) {
     self.unread = unread
-    let activity = summary?.activity?.shownText ?? summary?.plan?.current?.text
-    let note = activity.map { Text(verbatim: $0) }
-    if waiting > 0 {
-      let label =
-        summary?.status == .awaitingPermission ? Text("Awaiting approval", tableName: "Yuyu") : Text("Needs you")
-      detail = Self.joined([Self.strong(label, Palette.att), note])
-      end = .waiting(waiting)
-    } else if running {
-      let plan = run?.plan ?? summary.flatMap { RunLine(summary: $0).plan }
-      let progress = plan.map { Text(verbatim: "\($0.number)/\($0.total)") }
-      detail = Self.joined([Self.strong(Text("Running")), note, progress])
-      end = .running(live: live)
+    if waiting > 0 || running {
+      let note = summary?.activity?.shownText ?? summary?.plan?.current?.text
+      let prefix: Text
+      if waiting > 0 {
+        let label =
+          summary?.status == .awaitingPermission ? Text("Awaiting approval", tableName: "Yuyu") : Text("Needs you")
+        prefix = Self.strong(label, Palette.att)
+        end = .waiting(waiting)
+      } else {
+        prefix = Self.strong(Text("Running"))
+        progress = (run?.plan ?? summary.flatMap { RunLine(summary: $0).plan })?.counter
+        end = .running(live: live)
+      }
+      detail = Self.joined([prefix, note.map { Text(verbatim: $0) }])
+      if let note {
+        preview = Self.joined([prefix, Text(verbatim: homeCommand(note))])
+      }
     } else {
       end = unread ? .unread : .none
       if let summary, let ending = RowEnding(summary) {
@@ -87,6 +101,7 @@ struct HomeCardStatus {
       live: node.host.state.isConnected, updatedAt: node.updatedAt)
     if waiting > 0 {
       guard decides else { return }
+      preview = nil
       detail = Self.joined([
         Self.strong(Text("Needs your decision", tableName: "Yuyu"), Palette.att),
         Text("Start a workflow?", tableName: "Yuyu"),
@@ -134,6 +149,10 @@ struct HomeCardStatus {
       }
     }
   }
+}
+
+extension PlanStep {
+  var counter: String { "\(number)/\(total)" }
 }
 
 extension HomeChild {

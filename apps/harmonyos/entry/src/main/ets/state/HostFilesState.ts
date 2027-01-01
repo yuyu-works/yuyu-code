@@ -1,6 +1,6 @@
 import {
   detectHostFolderPlatform, hostFolderCrumbs, hostFolderJoin, hostFolderParent,
-  isValidNewFolderName, MAX_UPLOAD_BYTES, utf8Encode,
+  isValidHostEntryName, isValidNewFolderName, MAX_UPLOAD_BYTES, utf8Encode,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   FileWritten, HostFolderCrumb, HostFolderPlatform, HostFsEntry, HostFsRoot, HostSummary, Project,
@@ -53,11 +53,19 @@ type Confirm = (action: FileQuestion, path: string, reason?: string, drafts?: Fi
 
 interface CallFailure {
   code?: string;
+  message?: string;
 }
 
 interface ArchiveReceipt {
   kind: string;
   bytes?: string;
+}
+
+const SAMPLE_BYTES = 64 * 1024;
+
+interface FilePart {
+  info: HostChunk;
+  bytes: Uint8Array;
 }
 
 interface HostChunk {
@@ -67,6 +75,7 @@ interface HostChunk {
   length: number;
   bytes: string;
   mtimeMs?: number;
+  fileId?: string;
 }
 
 export function downloadFailure(error: Error): string {
@@ -162,20 +171,24 @@ export class HostFileDownload {
     }
   }
 
-  async receive(client: HostSessions, path: string, projectPath: string | undefined, size: number | undefined,
+  async receive(client: HostSessions, path: string, projectPath: string | undefined,
     sink: HostFileSink, current: () => boolean = (): boolean => true): Promise<void> {
     const valid = (): boolean => !this.cancelled && current() && this.allowed();
-    let offset = 0;
-    let stamp: number | undefined;
-    let total = size;
-    do {
+    const read = async (start: number, length?: number): Promise<FilePart> => {
       if (!valid()) throw new Error('hostChanged');
-      const request = client.wire.readRawFile(path, projectPath, offset);
+      const request = client.wire.readRawFile(path, projectPath, start, length);
       this.stop = (): void => client.cancelRequest(request.id);
       const timer = setTimeout((): void => client.cancelRequest(request.id, 'Request timed out'), 120000);
       let update: LiveSessionUpdate;
       try {
         update = await client.call(request, undefined, valid, 'noReplay');
+      } catch (error) {
+        const failure = error as CallFailure;
+        if (failure.code === 'conflict' ||
+          (failure.code === 'invalid_params' && failure.message === 'offset is past the end of the file')) {
+          throw new Error('fileChanged');
+        }
+        throw error;
       } finally {
         clearTimeout(timer);
         this.stop = undefined;
@@ -183,14 +196,50 @@ export class HostFileDownload {
       if (!valid()) throw new Error('hostChanged');
       const chunk = update.result as HostChunk;
       if (!chunk || chunk.kind !== 'granted') throw new Error(chunk?.kind ?? 'incomplete');
-      if (total === undefined) total = chunk.size;
-      if (!Number.isSafeInteger(total) || total < 0 || chunk.offset !== offset ||
+      if (!Number.isSafeInteger(chunk.size) || chunk.size < 0 || chunk.offset !== start ||
         typeof chunk.bytes !== 'string') throw new Error('incomplete');
-      if (total !== chunk.size || (offset > 0 && stamp !== chunk.mtimeMs)) throw new Error('fileChanged');
-      stamp = chunk.mtimeMs;
       const bytes = decodeFlexibleBase64(chunk.bytes);
-      if (!bytes || bytes.length !== chunk.length || offset + bytes.length > total ||
-        (bytes.length === 0 && total !== 0)) throw new Error('incomplete');
+      if (!bytes || bytes.length !== chunk.length) throw new Error('incomplete');
+      return { info: chunk, bytes };
+    };
+
+    // The export sink is write-only. Keep just the two windows we can check on a change.
+    const head = new Uint8Array(SAMPLE_BYTES);
+    const tail = new Uint8Array(SAMPLE_BYTES);
+    let offset = 0;
+    let previousSize = 0;
+    let fileId: string | undefined;
+    let stamp: number | undefined;
+    let total: number | undefined;
+    do {
+      const length = total === undefined ? undefined : Math.min(total - offset, 2 * 1024 * 1024);
+      const part = await read(offset, length);
+      const chunk = part.info;
+      const bytes = part.bytes;
+      if (total === undefined) total = chunk.size;
+      if (offset > 0) {
+        if (chunk.fileId !== fileId || chunk.size < previousSize ||
+          (chunk.size === previousSize && chunk.mtimeMs !== stamp)) throw new Error('fileChanged');
+        if (chunk.size > previousSize) {
+          const verify = async (start: number, expected: Uint8Array): Promise<void> => {
+            const sample = await read(start, expected.length);
+            if (sample.info.fileId !== chunk.fileId || sample.info.size < chunk.size ||
+              sample.bytes.length !== expected.length) throw new Error('fileChanged');
+            for (let i = 0; i < expected.length; i++) {
+              if (sample.bytes[i] !== expected[i]) throw new Error('fileChanged');
+            }
+          };
+          await verify(0, head.subarray(0, offset));
+          if (offset > SAMPLE_BYTES) await verify(offset - SAMPLE_BYTES, tail);
+        }
+      }
+      if (offset + bytes.length > total || (bytes.length === 0 && total !== 0)) throw new Error('incomplete');
+      fileId = chunk.fileId;
+      previousSize = chunk.size;
+      stamp = chunk.mtimeMs;
+      if (offset < SAMPLE_BYTES) head.set(bytes.subarray(0, SAMPLE_BYTES - offset), offset);
+      tail.copyWithin(0, bytes.length);
+      tail.set(bytes.subarray(-SAMPLE_BYTES), Math.max(0, SAMPLE_BYTES - bytes.length));
       await this.write(sink, bytes);
       if (!valid()) throw new Error('hostChanged');
       offset += bytes.length;
@@ -203,7 +252,7 @@ export class HostFileDownload {
 }
 
 function validName(name: string, windows: boolean): boolean {
-  return isValidNewFolderName(name) && (!windows || (!/[<>:"|?*]/.test(name) && !/[. ]$/.test(name)));
+  return isValidHostEntryName(name) && (!windows || (!/[<>:"|?*]/.test(name) && !/[. ]$/.test(name)));
 }
 
 // Compare whole path segments. Keep the host's original project key and the folder's spelling.
@@ -256,6 +305,7 @@ export class HostFilesState {
   }
   entries: HostFsEntry[] = [];
   truncated: boolean = false;
+  total?: number;
   loading: boolean = false;
   listed: boolean = false;
   busy: boolean = false;
@@ -332,6 +382,7 @@ export class HostFilesState {
     this.view.hidden = hidden;
     this.entries = [];
     this.truncated = false;
+    this.total = undefined;
     this.listed = false;
     this.loading = true;
     this.busy = false;
@@ -360,6 +411,7 @@ export class HostFilesState {
       this.view.path = listing.path;
       this.entries = listing.entries;
       this.truncated = listing.truncated;
+      this.total = listing.total;
       this.listed = true;
     } catch (error) {
       if (this.current(visit)) this.error = problem(error as Error);
@@ -447,7 +499,8 @@ export class HostFilesState {
 
   async name(entry: HostFsEntry | null, name: string, confirm?: Confirm): Promise<void> {
     await this.change(entry, async (visit: number): Promise<boolean> => {
-      if (!validName(name, this.platform === 'windows')) throw new Error('invalidName');
+      if (!validName(name, this.platform === 'windows') ||
+          (entry === null && !isValidNewFolderName(name))) throw new Error('invalidName');
       if (entry?.name === name) return false;
       if (this.entries.some((item: HostFsEntry): boolean => item.name === name)) throw new Error('conflict');
       const path = hostFolderJoin(this.path, name);
@@ -456,7 +509,7 @@ export class HostFilesState {
           (!confirm || !await confirm('draft', entry.path, '', change.items) ||
            !change.current() || !this.current(visit))) return false;
       const client = this.store.requireHostClient(this.host);
-      // mkdir is recursive on the host and succeeds for an existing, unlisted directory.
+      // Older hosts can succeed for an existing, unlisted directory.
       if (entry === null) {
         try {
           await client.call(client.wire.request('fs.stat', { path }));
@@ -466,7 +519,8 @@ export class HostFilesState {
         }
         if (!this.current(visit) || this.store.requireHostClient(this.host) !== client) return false;
       }
-      await this.mutate(visit, client, entry === null ? client.wire.fsMkdir(path) : client.wire.fsRename(entry.path, path));
+      await this.mutate(visit, client, entry === null ? client.wire.fsMkdir(path, this.path) :
+        client.wire.fsRename(entry.path, path));
       change?.finish();
       return true;
     });
@@ -588,7 +642,7 @@ export class HostFilesState {
     this.changed();
     let complete = false;
     try {
-      await task.receive(this.store.requireHostClient(this.host), entry.path, undefined, entry.size, sink,
+      await task.receive(this.store.requireHostClient(this.host), entry.path, undefined, sink,
         (): boolean => this.current(visit));
       complete = true;
       return true;

@@ -22,8 +22,7 @@ struct HomeFamilyCard: View {
     let agents = node.subagents.filter { showFinished || $0.working }
     let tag = disclosure(members: members.count, agents: agents.count)
     let status = HomeCardStatus(node: node, run: run, decides: node.onlyDecides(in: app))
-    let detail = HomeCardStatus.joined([
-      childStatus ?? status.detail,
+    let detail = status.line(replacing: childStatus, context: [
       pinned ? (node.scratch ? Text("No project") : Text(verbatim: host.projectName(node.projectPath))) : nil,
       computer.map { Text(verbatim: $0) },
     ])
@@ -151,8 +150,10 @@ struct HomeFamilyCard: View {
   private func childRow(_ child: HomeChild, isLast: Bool) -> some View {
     let step = child.step
     let name = Text(verbatim: step?.name ?? child.session?.shownTitle ?? "")
-    let note = child.session?.activity?.shownText.map { Text(verbatim: $0) }
-    let round = step.flatMap { $0.rounds > 1 ? Text("Round \($0.rounds)") : nil }
+    let note = child.session?.activity?.shownText.map {
+      HomeCardDetail.activity($0, in: child.session, running: child.running)
+    }
+    let round = step.flatMap { $0.rounds > 1 ? HomeCardDetail(text: Text("Round \($0.rounds)")) : nil }
     return HomeBranchRow(
       name: name, note: round ?? note, deep: child.level > 1, isLast: isLast, selected: isSelected(child.sessionId),
       action: child.sessionId.map { id in { open(id) } }
@@ -197,7 +198,7 @@ struct HomeFamilyCard: View {
 
 private struct HomeBranchRow<Mark: View, End: View>: View {
   let name: Text
-  var note: Text?
+  var note: HomeCardDetail?
   var deep = false
   let isLast: Bool
   var selected = false

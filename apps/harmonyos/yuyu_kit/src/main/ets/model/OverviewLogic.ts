@@ -1,5 +1,6 @@
 import type { SessionSummary } from './DomainModels';
 import type { HomeChild, HomeNode } from './HomeTree';
+import { stepSessionHost } from './WorkflowModels';
 import type { StepState, TaskStepSummary } from './WorkflowModels';
 
 export type OverviewSide = 'overview' | 'inbox';
@@ -118,8 +119,9 @@ export function followTaskState(
       const waits = (s: SessionSummary): boolean => s.phase === 'needs_you' || s.pendingRequestCount > 0;
       const asking = child?.session && waits(child.session) ? child.session : child?.subagents.find(waits);
       const id = asking?.id ?? child?.sessionId;
+      const stepHost = id ? stepSessionHost(node.hostId, id) : node.hostId;
       row = waiting.find((r: FollowTaskWaitingRow): boolean => r.waits && !r.isTask &&
-        r.hostId === node.hostId && (r.itemId === id || r.hostId + '/' + r.itemId === id));
+        r.hostId === stepHost && (r.itemId === id || r.hostId + '/' + r.itemId === id));
     }
     const step = task.steps.find((s: TaskStepSummary): boolean => s.state === 'needs_you');
     const line = row?.ask ?? row?.line ?? (step ? waitingLine(step.displayName ?? step.name) : undefined);

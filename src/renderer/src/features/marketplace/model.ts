@@ -226,6 +226,10 @@ export function matchesText(parts: (string | null | undefined)[], query: string)
   return tokens.every((token) => haystack.includes(token))
 }
 
+export function skillVersion(version: string | null | undefined): string {
+  return version && /^[0-9a-f]{40}$/i.test(version) ? version.slice(0, 7) : (version ?? '')
+}
+
 export function skillMatches(skill: CatalogSkill | MarketSkill, query: string): boolean {
   return matchesText(
     [

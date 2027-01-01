@@ -129,7 +129,7 @@ internal fun InboxDetailPage(
     tracker: InboxDetailReadTracker,
     onSelectMessage: (String) -> Unit,
     onOpenLink: (String) -> Unit,
-    onOpenSource: () -> Unit,
+    onOpenSource: (() -> Unit)?,
     toast: OverviewStageToast,
     nowMs: Long,
 ) {

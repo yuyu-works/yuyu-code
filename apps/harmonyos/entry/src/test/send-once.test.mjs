@@ -10,7 +10,7 @@ import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import * as langSync from '../main/ets/state/LanguagePreferenceSync.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
-import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostRequestNotStarted, HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
 import { isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
@@ -19,7 +19,7 @@ const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((res
 const strings = () => ({ maybeArrived: '{host} didn’t answer, so the message may have arrived.' });
 
 const toasts = [];
-const deps = { ...kit, ...drafts, ...sends, ...langSync, i18n: { System: { getSystemLanguage: () => 'en' } }, normalizeLoadedDraft, SessionSendCoordinator, HostSessions, HostCallError,
+const deps = { ...kit, ...drafts, ...sends, ...langSync, i18n: { System: { getSystemLanguage: () => 'en' } }, normalizeLoadedDraft, SessionSendCoordinator, HostSessions, HostCallError, HostRequestNotStarted,
   AttachmentDraft, restoredTile, withSessionChanges, withThread,
   currentHostStorageScope: () => 'official', LiveHost: { pairingKey: id => id },
   accountSession: { state: { status: 'signedOut' } },
@@ -75,6 +75,7 @@ function phone(t, host) {
     });
     const store = new Store();
     store.hosts = [{ id: 'h1', name: 'Studio', signal: 'connected', connection: 'direct' }];
+    store.bots = [{ id: 'b1', hostId: 'h1', chats: [{ id: 'main', kind: 'main' }] }];
     store.sessions = [{ id: 'h1/s1', hostId: 'h1', title: 'Fix the login page', agentId: 'a' }];
     const client = new HostSessions('h1', 'Studio', async (raw) => {
       const request = JSON.parse(raw);
@@ -945,4 +946,58 @@ test('draft recovery: deleting a closed session retries without showing or rewri
   await settle();
   assert.deepEqual([...saved.keys()], [id + '-other']);
   assert.ok(written.every(value => value === null));
+});
+
+test('a cached group alone is blocked before any Bot message reaches the computer', async t => {
+  const host = studio();
+  const store = phone(t, host).start();
+  store.bots = [{ id: 'b1', hostId: 'h1', chats: [
+    { id: 'room', kind: 'channel', channel: { channelKey: 'tg', chatId: 'team' } },
+  ] }];
+  assert.equal(store.hasCurrentBotList('h1'), false);
+  await assert.rejects(store.sendBotChat('h1', 'b1', 'room', 'Go', [], undefined, [], 'r1'),
+    error => error instanceof HostRequestNotStarted && error.message === 'offline');
+  assert.deepEqual(host.ids, []);
+  assert.deepEqual(host.ran, []);
+});
+
+test('switching accounts in the same process keeps sessions.create deduplication per account', async (t) => {
+  const host = studio();
+  const store = phone(t, host).start();
+  const createdByReq = new Map();
+  let nextSession = 0;
+  const seenRequests = [];
+  const create = (sent) => store.sendOnce('h1', 'new-session', 'sessions.create', sent, async (requestId) => {
+    seenRequests.push(requestId);
+    let sessionId = createdByReq.get(requestId);
+    if (sessionId === undefined) {
+      sessionId = `s-${++nextSession}`;
+      createdByReq.set(requestId, sessionId);
+    }
+    if (host.lost > 0) {
+      host.lost -= 1;
+      throw new Error('host_restarted');
+    }
+    return sessionId;
+  });
+
+  // Account A sends sessions.create and loses the reply after the host created s-1.
+  store.signedInAccount = 'acct-a';
+  host.lost = 1;
+  await assert.rejects(create(['codex', '/repo', 'Hello']), /host_restarted/);
+  assert.equal(seenRequests.length, 1);
+
+  // Switch to Account B in the same process: identical request must get a new requestId and new session.
+  store.signedInAccount = 'acct-b';
+  const bSession = await create(['codex', '/repo', 'Hello']);
+  assert.equal(bSession, 's-2');
+  assert.equal(seenRequests.length, 2);
+  assert.notEqual(seenRequests[1], seenRequests[0]);
+
+  // Switching back to Account A still reuses Account A's pending requestId and retrieves s-1.
+  store.signedInAccount = 'acct-a';
+  const aSession = await create(['codex', '/repo', 'Hello']);
+  assert.equal(aSession, 's-1');
+  assert.equal(seenRequests.length, 3);
+  assert.equal(seenRequests[2], seenRequests[0]);
 });

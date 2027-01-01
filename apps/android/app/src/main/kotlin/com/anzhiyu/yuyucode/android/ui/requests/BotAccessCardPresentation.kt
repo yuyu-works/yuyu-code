@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.ui.requests
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotTargetGrantPreview
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessEntry
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessEntry
@@ -18,13 +19,25 @@ internal data class BotTargetAccessCardSummary(
     val reason: String?,
     val isHandoff: Boolean = false,
     val handoffText: String? = null,
+    val preview: BotTargetGrantPreview? = null,
 ) {
+    val projectNote: String?
+        get() = preview?.let {
+            val level = BotV2Labels.grantLevelLabel(it.level)
+            when {
+                it.computer -> YuyuStrings.tf("Project access: %@ (existing computer grant)", level)
+                it.pathGrant -> YuyuStrings.tf("Project access: %@ (existing path grant)", level)
+                else -> YuyuStrings.tf("Project access: %@ (selected level)", level)
+            }
+        }
+
     val displayLines: List<String>
         get() = buildList {
             add(title)
             add(listOfNotNull(hostName, scopeLabel).joinToString(" · "))
             fullPath?.let(::add)
             add(levelLabel)
+            projectNote?.let(::add)
             reason?.let(::add)
         }
 }
@@ -72,6 +85,7 @@ internal fun buildBotTargetAccessCardSummary(
         hostName = host,
         fullPath = path?.let(::visibleRequestText),
         levelLabel = BotV2Labels.grantLevelLabel(selectedLevel),
+        preview = entry.projectGrantPreview(selectedLevel),
         isWholeComputer = wholeComputer,
         reason = entry.reason.trim().takeIf { it.isNotEmpty() }?.let(::visibleRequestText),
     )

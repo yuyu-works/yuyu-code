@@ -22,6 +22,7 @@ import type {
   DiffFile,
   FileWritten,
   GitFileDiffView,
+  GitRepoStatus,
   EditorFindMatch,
   EditorFindOptions,
   EditorLineChanges,
@@ -50,11 +51,18 @@ import { DiffBlock } from '../components/DiffBlock';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { HostMarkdownText } from '../components/ArtifactLinkHosts';
 import { TurnDots } from '../components/TurnDots';
+import { minTouchRegion } from '../theme/TouchRegion';
 import { projectFilesText } from '../yuyu/YuyuProjectToolsText';
 import { gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow, BackStep } from '../components/BackStep';
 
 const EDITOR_LINE_HEIGHT: number = 20;
+
+function sameFileContent(a: HostFileContent | null, b: HostFileContent): boolean {
+  if (a === null || a.path !== b.path || a.kind !== b.kind) return false;
+  if (a.version || b.version) return a.version === b.version;
+  return a.text === b.text && a.size === b.size && a.editable === b.editable;
+}
 
 export interface FileEditorExit {
   cancel?: () => void;
@@ -1050,6 +1058,7 @@ export struct FilePreviewPage {
   @Prop relativePath: string = '';
   @Prop focusLine: number = 0;
   @Prop gitStatus: string = '';
+  @Prop oldPath: string = '';
   @Prop editOnOpen: boolean = false;
   exit?: FileEditorExit;
   private draft?: FileDraftSession;
@@ -1063,6 +1072,7 @@ export struct FilePreviewPage {
   @State private errorText: string = '';
   @State private content: HostFileContent | null = null;
   @State private diffResult: GitFileDiffResult | null = null;
+  @State private readingDiff: boolean = false;
   @State private diffView: GitFileDiffView | null = null;
   @State private markdownReading: boolean = true;
   @State private showingDiff: boolean = false;
@@ -1082,6 +1092,8 @@ export struct FilePreviewPage {
   @State private exportPercent: number = -1;
   @State private exportBusy: boolean = false;
   @State private exportError: string = '';
+  private exportAction: 'share' | 'save' = 'save';
+  private exportOwner: () => boolean = (): boolean => false;
 
   aboutToAppear(): void {
     this.draft = fileDrafts(this.store).scope(this.hostId, this.projectPath).open(this.relativePath);
@@ -1118,6 +1130,7 @@ export struct FilePreviewPage {
       this.loading = false;
       return;
     }
+    this.readingDiff = false;
     const previous = this.content;
     const quiet = active !== undefined && previous !== null;
     const current = (): boolean => version === this.readVersion && !!this.draft?.current() &&
@@ -1132,31 +1145,41 @@ export struct FilePreviewPage {
     this.loading = !quiet;
     this.errorText = '';
     try {
-      const results = await Promise.all([
-        this.store.readProjectFile(this.hostId, this.projectPath, this.relativePath, canSend),
-        this.store.gitFileDiff(this.hostId, this.projectPath, this.relativePath, null, null, canSend)
-          .catch((): GitFileDiffResult | null => null),
-      ]);
+      const read = this.store.readProjectFile(this.hostId, this.projectPath, this.relativePath, canSend);
+      const diff = this.previewDiff(canSend).catch((): GitFileDiffResult | null => null);
+      const content = await read;
       if (!current() || this.content !== previous) return;
       if (protectedText()) {
         if (changed) this.changedOnHost = true;
         return;
       }
-      if (results[0].path !== this.relativePath) throw new Error(hostFilesCopy(this.language).hostReadOnly);
+      if (content.path !== this.relativePath) throw new Error(hostFilesCopy(this.language).hostReadOnly);
       this.changedOnHost = false;
-      if (quiet && previous?.version && previous.version === results[0].version) return;
-      this.content = results[0];
-      this.setDiffResult(results[1]);
+      if (!quiet || !sameFileContent(previous, content)) {
+        this.content = content;
+        this.setDiffResult(null);
+      }
+      this.loading = false;
+      this.readingDiff = true;
+      const baseline = this.content;
       if ((this.editOnOpen || this.draft?.snapshot() !== undefined) && !this.autoEditTriggered && this.canEdit()) {
         this.autoEditTriggered = true;
         this.editing = true;
       }
+      const result = await diff;
+      if (!current()) return;
+      if (this.content === baseline) this.setDiffResult(result);
+      // A save can replace the body without starting a new read. Only keep the Git side.
+      else if (result && result.oldText !== undefined) this.setSavedDiff(result, this.fileText());
     } catch (err) {
       if (!current()) return;
       if (changed && protectedText()) this.changedOnHost = true;
       if (!quiet) this.errorText = friendlyErrorWords(err, this.language);
     } finally {
-      if (version === this.readVersion) this.loading = false;
+      if (version === this.readVersion) {
+        this.loading = false;
+        this.readingDiff = false;
+      }
     }
   }
 
@@ -1184,10 +1207,13 @@ export struct FilePreviewPage {
     const path = this.relativePath;
     const exporter = this.exporter ?? new HostFileExport();
     this.exporter = exporter;
-    const current = (): boolean => this.exporter === exporter && draft.current() && this.hostId === host &&
-      this.projectPath === project && this.relativePath === path && this.content === content;
+    const sameFile = (): boolean => this.exporter === exporter && draft.current() && this.hostId === host &&
+      this.projectPath === project && this.relativePath === path;
+    const current = (): boolean => sameFile() && this.content === content;
     this.exportBusy = true;
     this.exportError = '';
+    this.exportAction = action;
+    this.exportOwner = sameFile;
     try {
       const guard = this.store.hostWriteGuard(host);
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -1197,19 +1223,34 @@ export struct FilePreviewPage {
           if (action === 'share' && content.kind === 'text' && content.text !== undefined) {
             await task.writeText(sink, content.text);
           } else {
-            await task.receive(this.store.requireHostClient(host), path, project, content.size ?? content.mediaSize, sink);
+            await task.receive(this.store.requireHostClient(host), path, project, sink);
           }
           return true;
         });
-      if (current()) this.exportError = error;
+      if (sameFile()) {
+        if (error === 'hostChanged' && guard() && this.content !== content) {
+          this.exportError = this.content?.kind === 'missing' ? 'not_found' : 'fileChanged';
+        } else {
+          this.exportError = error;
+        }
+      }
     } catch {
-      if (current()) this.exportError = 'offline';
+      if (sameFile()) this.exportError = 'offline';
     } finally {
       if (this.exporter === exporter) {
         this.exportBusy = false;
         this.exportPercent = -1;
       }
     }
+  }
+
+  // The preview may have read the changed file again since, so only the file has to be the same.
+  private canRetryExport(): boolean {
+    return this.exportError === 'fileChanged' && this.store.hostOnline(this.hostId) && this.canExport() && this.exportOwner();
+  }
+
+  private retryExport(): void {
+    if (this.canRetryExport()) void this.exportFile(this.exportAction);
   }
 
   private localDrafts(): FileDraftItem[] {
@@ -1251,6 +1292,46 @@ export struct FilePreviewPage {
     return '';
   }
 
+  private async previewDiff(current: () => boolean): Promise<GitFileDiffResult> {
+    const host = this.hostId;
+    const project = this.projectPath;
+    const path = this.relativePath;
+    const oldPath = this.oldPath || null;
+    const initial = await this.store.gitFileDiff(host, project, path, oldPath, null, current);
+    if (!current() || oldPath || !initial || initial.binary || initial.oldText !== undefined || initial.patch ||
+      initial.tooLargeReason === 'long-lines' || initial.tooLargeReason === 'diff-too-large' ||
+      this.gitStatus === 'added' || this.gitStatus === 'untracked') return initial;
+
+    // Search results and restored drafts can open before the tree knows about a rename.
+    const status = await this.store.gitFullStatus(host, project, current).catch((): GitRepoStatus | null => null);
+    if (!current() || (status && !status.repo)) return initial;
+    const folder = (value: string): string => value.replace(/\\/g, '/').replace(/\/+$/, '');
+    const root = status?.repo ? folder(status.repo.root) + '/' : '';
+    const base = folder(project);
+    if (status?.projectPath && folder(status.projectPath) !== base) return initial;
+    const target = root && base.startsWith(root) ? base.slice(root.length) + '/' + path : path;
+    if (!isValidProjectRelativePath(target)) return initial;
+    try {
+      const changes = await this.store.gitChangesDetailed(host, project, current);
+      if (!current()) return initial;
+      const source = changes.find(change => change.path === target)?.oldPath ?? null;
+      if (path === target && !source) return initial;
+      return await this.store.gitFileDiff(host, project, target, source, null, current);
+    } catch {
+      return initial;
+    }
+  }
+
+  private setSavedDiff(diff: GitFileDiffResult, text: string): void {
+    this.setDiffResult({
+      path: diff.path,
+      oldText: diff.oldText,
+      newText: text,
+      binary: diff.binary,
+      tooLarge: diff.tooLarge,
+    });
+  }
+
   private setDiffResult(diff: GitFileDiffResult | null): void {
     this.diffResult = diff;
     this.diffView = diff !== null ? resolveGitFileDiffView(diff) : null;
@@ -1274,6 +1355,7 @@ export struct FilePreviewPage {
   }
 
   private hasUncommittedDiff(): boolean {
+    if (this.readingDiff && this.diffResult === null) return false;
     if (this.gitStatus.length > 0) return true;
     if (this.diffResult === null || this.diffResult.binary) return false;
     if (this.diffView !== null && this.diffView.kind === 'patch') return true;
@@ -1370,15 +1452,7 @@ export struct FilePreviewPage {
             };
             this.content = updated;
           }
-          if (this.diffResult !== null) {
-            this.setDiffResult({
-              path: this.diffResult.path,
-              oldText: this.diffResult.oldText,
-              newText: nextText,
-              binary: this.diffResult.binary,
-              tooLarge: this.diffResult.tooLarge,
-            });
-          }
+          if (this.diffResult !== null) this.setSavedDiff(this.diffResult, nextText);
           this.onSaved?.();
         },
       });
@@ -1525,8 +1599,16 @@ export struct FilePreviewPage {
                 .backgroundColor(this.palette.controlTint).onClick((): void => this.exporter?.cancel());
             }.width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 });
           } else if (this.exportError) {
-            Text(fileExportError(this.language, this.exportError))
-              .fontColor(this.palette.dangerStrong).fontSize(14).width('100%').padding(12);
+            Row({ space: 12 }) {
+              Text(fileExportError(this.language, this.exportError))
+                .fontColor(this.palette.dangerStrong).fontSize(14).layoutWeight(1);
+              if (this.canRetryExport()) {
+                Button(projectFilesText(this.language).retry).constraintSize({ minHeight: 36 })
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 }).responseRegion(minTouchRegion(36))
+                  .fontSize(14).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                  .onClick((): void => this.retryExport());
+              }
+            }.width('100%').padding(12);
           }
           if (this.changedOnHost) {
             Text(projectFilesText(this.language).changedOnHost).fontSize(12.5).fontColor(this.palette.warning);
@@ -1539,6 +1621,7 @@ export struct FilePreviewPage {
                 Text(this.errorText || this.readOnlyReason()).fontSize(13).fontColor(this.palette.ink2);
                 Button(this.zh() ? '重试' : 'Retry').height(36)
                   .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+                  .enabled(this.store.hostOnline(this.hostId))
                   .onClick((): void => { void this.reload(); });
               }
               FileDraftReview({
@@ -1553,6 +1636,7 @@ export struct FilePreviewPage {
               Text(this.errorText).fontSize(13.5).fontColor(this.palette.danger).textAlign(TextAlign.Center);
               Button(this.zh() ? '重试' : 'Retry')
                 .height(36).fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(10)
+                .enabled(this.store.hostOnline(this.hostId))
                 .onClick((): void => { void this.reload(); });
             }.layoutWeight(1).width('100%').padding(24).justifyContent(FlexAlign.Center);
           } else if (this.content === null || this.content.kind !== 'text') {

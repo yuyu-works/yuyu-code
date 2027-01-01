@@ -654,6 +654,7 @@ describe('the limits of any agent after an account switch', () => {
     const hooksByAgent = new Map<AgentId, ConnectionHooks>()
     const nextReadByAgent = new Map<AgentId, PlanLimit[]>()
     const connectOrder: AgentId[] = ['claude-code', claudeWork]
+    const confirmedSignIn: { email?: string } = {}
     const agents = new AgentManager({
       catalog: [CLAUDE_CODE],
       platform,
@@ -699,6 +700,20 @@ describe('the limits of any agent after an account switch', () => {
         },
         adapter: null,
         cli: { path: path.join(home, 'claude'), version: '2.1.356', variable: null, problem: null },
+      }),
+      runProgram: async () => ({
+        code: 0,
+        signal: null,
+        output: new TextRing(4096),
+        stdout: JSON.stringify({
+          loggedIn: true,
+          authMethod: 'claude.ai',
+          apiProvider: 'firstParty',
+          ...confirmedSignIn,
+          subscriptionType: 'pro',
+        }),
+        timedOut: false,
+        aborted: false,
       }),
       drivers: {
         'claude-sdk': {
@@ -886,6 +901,8 @@ describe('the limits of any agent after an account switch', () => {
 
     // 3. Switching account on the same claude-code slot clears old limits so the new account's 25% is not blocked by 90%.
     hooksByAgent.get('claude-code')!.account(claudeAccount('c@example.com'))
+    expect(agents.status('claude-code').account?.email).toBe('a@example.com')
+    confirmedSignIn.email = 'c@example.com'
     nextReadByAgent.set('claude-code', [
       {
         window: 'five_hour',
@@ -896,7 +913,8 @@ describe('the limits of any agent after an account switch', () => {
         observedAt: liveAt + 300,
       },
     ])
-    await agents.refreshLimits('claude-code', { force: true })
+    await agents.refreshAccount('claude-code', { force: true, afterSignIn: true })
+    expect(agents.status('claude-code').account?.email).toBe(confirmedSignIn.email)
     expect(agents.status('claude-code').limits).toEqual([
       expect.objectContaining({ window: 'five_hour', usedPercent: 25, state: 'ok' }),
     ])

@@ -4,8 +4,8 @@ package com.anzhiyu.yuyucode.kit.model
 private val NOTICE_ENDS = mapOf(
     "uipi_cleared" to setOf("uipi_blocked"),
     "screen_saver_cleared" to setOf("screen_saver_view_only", "screen_saver_protected", "screen_saver_active"),
-    "screen_unlocked" to setOf("screen_locked"),
-    "display_ready" to setOf("display_waiting", "display_asleep", "no_active_display"),
+    "screen_unlocked" to setOf("screen_locked", "display_asleep"),
+    "display_ready" to setOf("display_waiting", "display_asleep", "no_active_display", "capture_failed"),
 )
 
 /** The notices this app has words of its own for, whatever message they come with. */
@@ -26,7 +26,7 @@ const val UNKNOWN_REMOTE_DESKTOP_NOTICE_MS = 10_000L
 
 /** Whether a picture shown after it ends the notice too, as the one that ends it may never come. */
 fun remoteDesktopNoticeEndsWithPicture(code: String?): Boolean =
-    code == "display_waiting" || code == "display_asleep"
+    code == "display_waiting" || code == "display_asleep" || code == "capture_failed" || code == "screen_locked"
 
 fun remoteDesktopNoticeEffect(
     shown: String?,

@@ -133,7 +133,7 @@ struct HomeNodeRow: View {
     let status = HomeCardStatus(node: node, run: run, decides: node.onlyDecides(in: app))
     let waiting = children.count(where: \.waits)
     let running = children.count(where: \.running)
-    let detail: Text =
+    let childStatus: Text? =
       if !node.ownWaits && waiting > 0 {
         Text("\(waiting) sub-sessions need you", tableName: "Yuyu").foregroundStyle(Palette.att)
       } else if !expanded && !node.needsYou && node.core.hasFailedDescendant {
@@ -141,7 +141,7 @@ struct HomeNodeRow: View {
       } else if !node.ownWaits && !node.ownRuns && running > 0 {
         Text("\(running) sub-sessions running", tableName: "Yuyu").foregroundStyle(Palette.ink)
       } else {
-        status.detail
+        nil
       }
     let tag = HomeCardTag(title: Text("\(children.count) sub-sessions"), expanded: expanded) {
       withAnimation(reduceMotion ? nil : .homeFold) {
@@ -163,8 +163,7 @@ struct HomeNodeRow: View {
     return VStack(spacing: 0) {
       HomeCardLabel(
         mark: node.cardMark(in: app), title: muted ? Text("\(name) \(Image(icon: .bellOff))") : name,
-        detail: HomeCardStatus.joined([
-          detail,
+        detail: status.line(replacing: childStatus, context: [
           pinned ? (node.scratch ? Text("No project") : Text(verbatim: host.projectName(node.projectPath))) : nil,
           computer.map { Text(verbatim: $0) },
         ]), end: status.end, unread: expanded ? status.unread : node.core.hasUnread,
@@ -404,6 +403,15 @@ struct HomeNoComputer: View {
       Button("Other ways to connect") { app.open(.addComputer) }
         .font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.control)
         .buttonStyle(.plain).frame(minHeight: 44).padding(.top, 6)
+      if app.teamInstancesEnabled && app.teams.all.isEmpty {
+        Button {
+          app.openInvite()
+        } label: {
+          Text("Join with invite link…", tableName: "Yuyu")
+        }
+        .font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.control)
+        .buttonStyle(.plain).frame(minHeight: 44)
+      }
     }
     .padding(.horizontal, 44)
     .frame(maxWidth: 480)

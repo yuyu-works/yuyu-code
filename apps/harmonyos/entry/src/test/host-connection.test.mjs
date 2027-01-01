@@ -404,8 +404,13 @@ function sessionFixture(parity) {
   store.loadDraft = () => ({ text: '', held: [] });
   const calls = [];
   const cancelled = [];
-  const client = new HostSessions(host.id, host.name, async raw => { calls.push(JSON.parse(raw)); },
-    update => store.receiveUpdate(host.id, update), id => cancelled.push(id), slow => store.setHostSlow(host.id, slow));
+  const client = new HostSessions(host.id, host.name, async raw => {
+    const request = JSON.parse(raw);
+    // State-only calibration is independent of the thread snapshot being resynchronized.
+    if (request.method === 'sessions.snapshot' && request.params.from === Number.MAX_SAFE_INTEGER) {
+      client.receive({ type: 'response', id: request.id, result: {} });
+    } else calls.push(request);
+  }, update => store.receiveUpdate(host.id, update), id => cancelled.push(id), slow => store.setHostSlow(host.id, slow));
   store.clients.set(host.id, client);
   const send = message => link.callbacks.onReceive(JSON.stringify(message));
   const requests = method => calls.filter(req => req.method === method);
@@ -1473,24 +1478,34 @@ test('desktop binding only delegates to the foreground online host', () => {
   const f = storeFixture();
   const h = listHost(f, 'desktop', async () => {});
   const event = () => {};
-  const disconnected = () => {};
+  const reasons = [];
+  const disconnected = why => reasons.push(why);
   const open = () => f.store.desktopConnection(h.host.id, event, disconnected);
   let calls = 0;
+  let disconnect;
   const binding = {};
-  h.link.desktopConnection = (...args) => {
+  h.link.desktopConnection = (hostId, onEvent, onDisconnect) => {
     calls++;
-    assert.deepEqual(args, [h.host.id, event, disconnected]);
+    assert.equal(hostId, h.host.id);
+    assert.equal(onEvent, event);
+    disconnect = onDisconnect;
     return binding;
   };
   assert.equal(open(), undefined);
   f.store.savedHosts.set(h.host.id, h.host);
   f.store.hosts = [{ id: h.host.id, signal: 'connected' }];
   assert.equal(open(), binding);
+  disconnect('cut');
+  assert.deepEqual(reasons, ['cut']);
   f.store.setDesktopLocked(true);
   assert.equal(h.link.desktopLocked, true);
+  disconnect('over');
+  assert.deepEqual(reasons, ['cut', 'background']);
   assert.equal(open(), undefined);
   f.store.setDesktopLocked(false);
   assert.equal(h.link.desktopLocked, false);
+  disconnect('over');
+  assert.deepEqual(reasons, ['cut', 'background', 'over']);
   f.store.setForeground(false);
   assert.equal(open(), undefined);
   f.store.setForeground(true);
@@ -2499,7 +2514,9 @@ function pairedFixtureForUI(parity, ...records) {
     async update(query, attributes) { for (const [tag, value] of attributes) rows.get(alias(query)).set(tag, value); },
   };
   const { removeCompanyAliases } = load('state/CompanyAssets.ets', { asset, utf8Encode: kit.utf8Encode });
-  const deps = { ...kit, IOS_PARITY_UI: parity, asset, removeCompanyAliases, registerHarmonyCrypto() {}, HarmonyTransportDialer: class {}, relayRegions: f.regions };
+  f.forgottenSound = [];
+  const deps = { ...kit, IOS_PARITY_UI: parity, asset, removeCompanyAliases, registerHarmonyCrypto() {},
+    forgetDesktopSound: (...args) => f.forgottenSound.push(args), HarmonyTransportDialer: class {}, relayRegions: f.regions };
   const code = source('state/LiveHost.ets').replace(/^\{ LiveHostCallbacks[^\n]*\n/m, '');
   const storage = new Function(...Object.keys(deps),
     code + '\nreturn { LiveHost, currentHostStorageScope, setHostStorageScope };')(...Object.values(deps));
@@ -2554,9 +2571,19 @@ test('a company host cleanup reports storage failures and also clears its isolat
   f.setHostStorageScope('official');
   f.locked = true;
   await assert.rejects(f.purgeScopeHosts(scope));
+  assert.deepEqual(f.forgottenSound, []);
   f.locked = false;
   await f.purgeScopeHosts(scope);
+  assert.deepEqual(f.forgottenSound, [[scope]]);
   assert.deepEqual([...f.rows.keys()], [`kettu.host.${desk.id}`, other]);
+});
+
+test('forgetting a pairing drops only that computer sound choice after removal', async () => {
+  const f = pairedFixture(desk);
+  assert.equal(await f.LiveHost.forgetHost(desk.id, () => false), false);
+  assert.deepEqual(f.forgottenSound, []);
+  assert.equal(await f.LiveHost.forgetHost(desk.id), true);
+  assert.deepEqual(f.forgottenSound, [['official', desk.id]]);
 });
 
 test('wide computer choice survives two restores of the same two records at different times', async t => {

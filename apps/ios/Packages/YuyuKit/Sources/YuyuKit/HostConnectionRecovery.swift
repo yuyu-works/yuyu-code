@@ -1,5 +1,27 @@
 import Foundation
 
+/// One retry budget per visible host, shared by its session screens.
+public struct BoardListRecovery: Sendable {
+  private var visible = false
+  private var retries = 0
+
+  public init() {}
+
+  public mutating func nextRead(visible: Bool, missing: Bool, busy: Bool) -> Duration? {
+    let entered = visible && !self.visible
+    self.visible = visible
+    guard visible && missing else {
+      retries = 0
+      return nil
+    }
+    guard !busy else { return nil }
+    if entered { return .zero }
+    guard retries < 3 else { return nil }
+    defer { retries += 1 }
+    return .milliseconds(500 << retries)
+  }
+}
+
 /// Coordinates a host's displayed `ConnectionState`, monotonic reload generations, and manual retry.
 /// Lists that cannot be read never change what is shown of the connection: only the channel says
 /// whether the host is reached.
@@ -46,6 +68,21 @@ public struct HostConnectionRecovery: Equatable, Sendable {
 
   public init() {}
 
+  // A dial can outlast the reconnecting timer. Only a round result settles the board,
+  // even when the channel keeps the same failure state across a foreground return.
+  private var awaitingRound: Bool?
+
+  public mutating func returnedToForeground() {
+    if displayedState != .connected { awaitingRound = true }
+  }
+
+  public mutating func roundMissed() { awaitingRound = false }
+
+  public func boardConnecting(signalBusy: Bool, restarting: Bool = false, closing: ClosingReason? = nil) -> Bool {
+    if let closing { return restarting && closing.reconnects }
+    return restarting || (awaitingRound ?? signalBusy)
+  }
+
   /// Applies a `.state(...)` message from the underlying channel.
   /// Returns the new reload generation when the caller must start a full reload, or `nil` when no
   /// reload is needed (either disconnected or a clean resume whose initial reload already succeeded).
@@ -53,6 +90,11 @@ public struct HostConnectionRecovery: Equatable, Sendable {
   public mutating func channelStateChanged(_ next: ConnectionState, resuming: Bool) -> Int? {
     resetSidebarPins()
     displayedState = next
+    switch next {
+    case .reconnecting: awaitingRound = true
+    case .connected, .connecting: awaitingRound = nil
+    case .unreachable, .hostOffline: break
+    }
     lacksLists = false
     guard next == .connected else {
       reloadGeneration += 1

@@ -113,7 +113,7 @@ extension TeamSync {
     guard !isOver else { return }
     // Whoever made the keys, what they open can be read now.
     await inTurn(id) {
-      guard !waitingForRestore(id) else { return }
+      guard !requiresUpdate(id), !waitingForRestore(id) else { return }
       let api = account.api.forOneSync()
       if let listed = try? await api.teams() { _ = await visit(id, api, listed) }
     }
@@ -123,7 +123,7 @@ extension TeamSync {
   ///
   /// - Returns: whether to go on with the next.
   private func renewOnce(_ id: String) async -> Bool {
-    guard !waitingForRestore(id) else { return false }
+    guard !requiresUpdate(id), !waitingForRestore(id) else { return false }
     let api = account.api.forOneSync()
     guard let (held, record) = try? await current(id, api), let own = held.device, let (project, reasons) = next(held)
     else { return false }

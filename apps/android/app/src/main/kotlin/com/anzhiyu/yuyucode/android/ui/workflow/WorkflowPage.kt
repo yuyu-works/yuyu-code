@@ -230,8 +230,9 @@ private fun stand(
 /** Where a stopped workflow can go on, when its computer knows how. */
 internal fun TaskSummary.resumesAt(view: TaskView?, lists: HostUiState): WorkflowTaskInterruption? {
     if (status != TaskStatus.CANCELLED || view?.status != TaskStatus.CANCELLED) return null
-    return resolveWorkflowTaskInterruption(this, view, lists.effectiveVersion, workflowLocale, lists.unsupportedTaskMethods)
-        ?.takeIf { it.continueAction != null }
+    return resolveWorkflowTaskInterruption(
+        this, view, lists.effectiveVersion, workflowLocale, lists.unsupportedTaskMethods, allowStopped = true,
+    )?.takeIf { it.continueAction != null }
 }
 
 @Composable

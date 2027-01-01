@@ -202,7 +202,7 @@ export function botRowLine(
  * 不再依赖隐藏的 `bot_work` 会话未读，避免点击 Bot 后蓝点无法熄灭。
  */
 export function botUnreadState(
-  bot: Pick<BotView, 'unread'>,
+  bot: Pick<BotView, 'unread' | 'chatPage'>,
   openChats: readonly BotChat[],
   sessionsById: Record<string, SessionSummary>,
   viewing: boolean,
@@ -223,8 +223,9 @@ export function botUnreadState(
     }
   }
 
+  const viewingOnlyChat = viewing && (bot.chatPage?.open.total ?? openChats.length) <= 1
   return {
-    hasUnread: !viewing && (bot.unread || unreadChatIds.size > 0),
+    hasUnread: !viewingOnlyChat && (bot.unread || unreadChatIds.size > 0),
     unreadChatIds,
     latestUnreadChatId,
   }

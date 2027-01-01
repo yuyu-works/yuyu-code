@@ -10,6 +10,7 @@ import {
   type SpawnOptions,
 } from 'node:child_process'
 import { promisify } from 'node:util'
+import type { ViewerRecord } from './host-viewer'
 
 const execFileAsync = promisify(nodeExecFile)
 
@@ -35,6 +36,53 @@ export interface DisplaySleepBlocker {
   start(): number
   stop(id: number): void
   isStarted?(id: number): boolean
+}
+
+/** Hold one power assertion while at least one viewer is streaming. */
+export class ViewerDisplaySleep {
+  private id: number | null = null
+
+  constructor(
+    private readonly viewers: ReadonlyMap<
+      string,
+      Pick<ViewerRecord, 'viewerId' | 'closing' | 'paused'>
+    >,
+    private readonly blocker?: DisplaySleepBlocker,
+  ) {}
+
+  hasActiveUnpausedViewer(excludeViewerId?: string): boolean {
+    for (const viewer of this.viewers.values()) {
+      if (excludeViewerId && viewer.viewerId === excludeViewerId) continue
+      if (!viewer.closing && !viewer.paused) return true
+    }
+    return false
+  }
+
+  sync(disposed: boolean): void {
+    if (!this.blocker) return
+    const shouldHold = !disposed && this.hasActiveUnpausedViewer()
+    if (shouldHold) {
+      if (this.id === null) {
+        try {
+          this.id = this.blocker.start()
+        } catch {
+          // Never fail viewer streaming if the OS power-save assertion cannot be acquired.
+        }
+      }
+      return
+    }
+    if (this.id !== null) {
+      const id = this.id
+      this.id = null
+      try {
+        if (!this.blocker.isStarted || this.blocker.isStarted(id)) {
+          this.blocker.stop(id)
+        }
+      } catch {
+        // Ignore power-save release failures during teardown.
+      }
+    }
+  }
 }
 
 export type DisplayWakeSpawn = (
@@ -172,7 +220,8 @@ export function parseIoregDisplayPowerState(stdout: string): 'awake' | 'asleep' 
 /**
  * Inspects macOS display state when `rd.probe` / ScreenCaptureKit reports 0 active displays,
  * distinguishing an online display that is asleep (`'asleep'`) from a headless host with no
- * attached physical or virtual displays (`'none'`).
+ * attached physical or virtual displays (`'none'`). Omit the count for an independent power
+ * check when retrying a snapshot on a previously sleeping display.
  */
 export async function inspectMacDisplayState(
   options: {
@@ -204,8 +253,8 @@ export async function inspectMacDisplayState(
     const parsed = parseSystemProfilerDisplays(stdout)
     if (parsed !== null) {
       if (parsed.asleepCount > 0) return 'asleep'
-      if (parsed.onlineCount > 0) return 'asleep'
-      return 'none'
+      if (!parsed.onlineCount) return 'none'
+      if (options.activeDisplayCount === 0) return 'asleep'
     }
   } catch {
     // Fall through to lightweight ioreg probe when system_profiler is unavailable.
@@ -219,7 +268,7 @@ export async function inspectMacDisplayState(
       const { stdout } = await execFileFn(MACOS_IOREG, args, { timeout: IOREG_TIMEOUT_MS })
       const power = parseIoregDisplayPowerState(stdout)
       if (power === 'asleep') return 'asleep'
-      if (power === 'awake') return 'unknown'
+      if (power === 'awake') return options.activeDisplayCount === undefined ? 'active' : 'unknown'
     } catch {
       // Try next fallback.
     }

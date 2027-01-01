@@ -5,48 +5,58 @@ import { useViewStore } from '@renderer/stores/view'
 
 export interface LoginItemState {
   status: LoginItemStatus | null
+  phase: 'checking' | 'read' | 'failed'
   refresh(): Promise<LoginItemStatus | null>
 }
 
-/** Login item status read when Settings › General is open and refreshed on toggle or locale change. */
-export function useLoginItemStatus(): LoginItemState {
+/** Only the visible settings page reads the login item, including on return from System Settings. */
+export function useLoginItemStatus(
+  section: 'general' | 'remote' | null = 'general',
+): LoginItemState {
   const openAtLogin = useSettingsStore((s) => s.settings.general.openAtLogin)
   const language = useSettingsStore((s) => s.settings.general.language)
   const active = useViewStore(
-    (s) => s.settings.open && (s.settings.section ?? 'general') === 'general',
+    (s) => s.settings.open && (s.settings.section ?? 'general') === section,
   )
   const [status, setStatus] = useState<LoginItemStatus | null>(null)
-  const mounted = useRef(true)
+  const [phase, setPhase] = useState<LoginItemState['phase']>('checking')
   const seq = useRef(0)
 
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
+  const read = useCallback(() => {
+    const id = ++seq.current
+    // General keeps the last known value while the summary reports this read's failure.
+    const pending = window.kettu.loginItem.getStatus().catch(() => null)
+    return pending.then((next) => {
+      if (seq.current !== id) return next
+      const unreadable = next?.available && next.enabled === null
+      if (next) {
+        // Keep the last OS value and approval state, but show the latest write error.
+        setStatus((last) =>
+          unreadable && last?.available && last.enabled !== null
+            ? { ...last, error: next.error }
+            : next,
+        )
+      }
+      setPhase(next && !unreadable ? 'read' : 'failed')
+      return next
+    })
   }, [])
 
-  const refresh = useCallback(async (): Promise<LoginItemStatus | null> => {
-    const id = ++seq.current
-    try {
-      const next = await window.kettu.loginItem.getStatus()
-      if (mounted.current && seq.current === id) setStatus(next)
-      return next
-    } catch {
-      return null
-    }
-  }, [])
+  const refresh = useCallback(() => {
+    setPhase('checking')
+    return read()
+  }, [read])
 
   useEffect(() => {
     if (!active) return
-    const id = ++seq.current
-    window.kettu.loginItem.getStatus().then(
-      (next) => {
-        if (mounted.current && seq.current === id) setStatus(next)
-      },
-      () => {},
-    )
-  }, [active, openAtLogin, language])
+    void read()
+    window.addEventListener('focus', refresh)
+    return () => {
+      seq.current += 1
+      window.removeEventListener('focus', refresh)
+      setPhase('checking')
+    }
+  }, [active, openAtLogin, language, read, refresh])
 
-  return { status, refresh }
+  return { status, refresh, phase }
 }

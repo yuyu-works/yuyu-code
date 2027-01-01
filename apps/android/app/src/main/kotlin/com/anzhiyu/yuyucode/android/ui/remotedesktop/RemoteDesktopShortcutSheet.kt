@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -54,6 +53,7 @@ import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
 import com.anzhiyu.yuyucode.android.ui.home.rememberVerticalDragReorderState
@@ -94,8 +94,7 @@ internal fun RemoteDesktopShortcutSheet(
         val enabled = !making || (ready && canAdd && current?.code != null)
         Box(Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 18.dp)) {
             if (shortcuts.saving) {
-                CircularProgressIndicator(Modifier.align(Alignment.CenterStart).size(20.dp),
-                    color = DarkYuyuColors.control, strokeWidth = 2.dp)
+                DotMatrix(Modifier.align(Alignment.CenterStart), size = 18.dp, color = DarkYuyuColors.control, animated = true)
             } else if (making) {
                 Box(
                     Modifier.align(Alignment.CenterStart).size(44.dp)
@@ -132,7 +131,7 @@ internal fun RemoteDesktopShortcutSheet(
         }
         if (shortcuts.loading) {
             Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(24.dp), color = DarkYuyuColors.control, strokeWidth = 2.dp)
+                DotMatrix(size = 24.dp, color = DarkYuyuColors.control, animated = true)
             }
             return@ModalBottomSheet
         }

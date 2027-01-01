@@ -32,6 +32,7 @@ import com.anzhiyu.yuyucode.android.app.RoutineRunRef
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.app.answerKey
+import com.anzhiyu.yuyucode.android.app.canOpenBotEntry
 import com.anzhiyu.yuyucode.android.app.collectPassedOnBotWorkTokens
 import com.anzhiyu.yuyucode.android.app.resolveTaskQuestionSessionTarget
 import com.anzhiyu.yuyucode.android.app.unpassedBotWorkRequests
@@ -76,6 +77,7 @@ internal data class HomeNeedsYouHostData(
     val pairedDeviceHostIds: Map<String, String> = emptyMap(),
     val closingReason: ClosingReason? = null,
     val wasRemoved: Boolean = false,
+    val hasSyncedBots: Boolean = false,
 )
 
 /** The inbox can sort or defer a session's requests differently from Home. */
@@ -176,6 +178,9 @@ internal object HomeNeedsYouAggregator {
 
         val pairedHostIds = hosts.mapNotNullTo(HashSet()) { h ->
             h.hostId.takeIf { isPairedBotHomeHost(h.closingReason, h.wasRemoved) }
+        }
+        val syncedBotHostIds = hosts.mapNotNullTo(HashSet()) { h ->
+            h.hostId.takeIf { h.hasSyncedBots }
         }
         val botsByHostAndId = hosts.associate { host ->
             host.hostId to LazyListKeyUtils.deduplicateByKey(host.bots) { it.id }.associateBy { it.id }
@@ -409,7 +414,12 @@ internal object HomeNeedsYouAggregator {
                 val chatId = matchedBot?.chatForSessionId(session.id)?.id
                     ?: matchedBot?.defaultChat?.id
                     ?: "main"
-                val destination = if (botId != null && botHomeHostId in pairedHostIds) {
+                val canOpenBot = botId != null && canOpenBotEntry(
+                    isPaired = botHomeHostId in pairedHostIds,
+                    hasSyncedBots = botHomeHostId in syncedBotHostIds,
+                    botPresent = matchedBot != null,
+                )
+                val destination = if (canOpenBot && botId != null) {
                     AppRoute.BotChat(hostId = botHomeHostId, botId = botId, chatId = chatId)
                 } else {
                     AppRoute.Session(SessionRef(hostId, session.id))

@@ -11,7 +11,7 @@ for (const width of [390, 1200]) {
     test(`${kind} uses the shell's top inset once at ${width} vp`, () => {
       let form;
       const { page } = launch({
-        AdaptiveShellLayout, teamInFront: () => undefined,
+        AdaptiveShellLayout, teamInFront: () => undefined, accountScopeKey: () => 'official', securityLock: { isLocked: false },
         NewSessionPage: props => { form = props; },
         NewSubSessionPage: props => { form = props; },
       });

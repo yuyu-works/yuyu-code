@@ -24,6 +24,12 @@ class WorkflowNote(
     /** Asked each time: a computer that was removed keeps nothing any more. */
     private val drafts: () -> DraftStore?,
 ) {
+    /** Where a workflow note goes: a step session or the workflow itself, and the computer running it. */
+    data class Target(
+        val scope: String,
+        val hostId: String? = null,
+    )
+
     data class State(
         val text: String = "",
         val sending: Boolean = false,
@@ -50,10 +56,10 @@ class WorkflowNote(
      * where it went, null with nothing to send, and throws why it did not; it stays then.
      */
     suspend fun send(
-        client: HostClient,
-        find: suspend () -> String,
-        run: suspend (words: String, requestId: String) -> Unit,
-    ): String? {
+        clientFor: (hostId: String?) -> HostClient?,
+        find: suspend () -> Target,
+        run: suspend (client: HostClient, words: String, requestId: String) -> Unit,
+    ): Target? {
         if (!_state.value.ready) return null
         _state.update { it.copy(sending = true) }
         try {
@@ -61,17 +67,23 @@ class WorkflowNote(
             val message = message(words)
             val before = _state.value.unsure
             // The step it went to can be over by now, and the next one must not get it as well.
-            if (before != null && before.message == message && arrived(before, client)) {
-                finish(before)
-                return before.scope
+            if (before != null && before.message == message) {
+                val priorClient = clientFor(before.hostId)
+                if (priorClient != null && arrived(before, priorClient)) {
+                    finish(before)
+                    return Target(before.scope, before.hostId)
+                }
             }
-            val scope = find()
-            val send = PendingSend.next(before, scope, message)
+            val target = find()
+            val targetHostId = target.hostId?.takeIf { it.isNotBlank() && it != hostId }
+            val targetClient = clientFor(targetHostId)
+                ?: throw IllegalStateException("Target computer is not paired on this device.")
+            val send = PendingSend.next(before, target.scope, message, hostId = targetHostId)
             // On the disk before it goes, for an app that is closed before the answer comes.
             keep { it.copy(unsure = send.copy(unsure = true)) }
             withContext(Dispatchers.IO) { drafts()?.flushNow() }
             try {
-                run(words, send.requestId)
+                run(targetClient, words, send.requestId)
             } catch (error: Throwable) {
                 if (_state.value.unsure?.requestId == send.requestId) {
                     keep { it.copy(unsure = send.failed(error)) }
@@ -80,7 +92,7 @@ class WorkflowNote(
                 throw error
             }
             finish(send)
-            return scope
+            return Target(target.scope, targetHostId)
         } finally {
             _state.update { it.copy(sending = false) }
         }

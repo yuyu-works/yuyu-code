@@ -15,6 +15,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
@@ -33,11 +36,15 @@ enum class RemoteDesktopAudioFailure(val code: String) {
 class RemoteDesktopAudioPath internal constructor(
     private val lane: ClientDataLane,
     private val viewerId: String,
+    private val control: MuxStream,
+    @Volatile private var video: MuxStream?,
 ) {
     private var reader: Job? = null
     private var stream: MuxStream? = null
     @Volatile private var retired = false
-    internal val live get() = !retired && !lane.isClosed
+    // The audio stream belongs to the viewer. Keep it alive during a video-only swap.
+    internal fun bindVideo(stream: MuxStream?) { video = stream }
+    internal val live get() = !retired && !lane.isClosed && !control.isClosed && video?.isClosed != true
 
     internal fun retire() {
         val (job, opened) = synchronized(this) {
@@ -48,7 +55,12 @@ class RemoteDesktopAudioPath internal constructor(
         opened?.cancel()
     }
 
-    internal suspend fun listen(createOutput: suspend () -> RemoteDesktopAudioOutput): RemoteDesktopAudioFailure? {
+    // Keep unknown wire codes distinct from a clean end until retry policy has been applied.
+    internal suspend fun listen(
+        createOutput: suspend () -> RemoteDesktopAudioOutput,
+        onOpened: () -> Unit = {},
+    ): String? {
+        if (!live) return null
         val job = currentCoroutineContext().job
         synchronized(this) {
             if (retired || reader != null) return null
@@ -66,14 +78,17 @@ class RemoteDesktopAudioPath internal constructor(
                 stream = audio
             }
             job.ensureActive()
-            if (audio.isClosed) return RemoteDesktopAudioFailure.entries.find { it.code == audio.finalError?.code }
-            createOutput().use { output -> return read(audio, RemoteDesktopAudioBuffer(output)) }
+            if (audio.isClosed) return audio.finalError?.code
+            createOutput().use { output ->
+                onOpened()
+                return read(audio, RemoteDesktopAudioBuffer(output))
+            }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (failure: HostRpcException) {
-            return RemoteDesktopAudioFailure.entries.find { it.code == failure.code }
+            return failure.code
         } catch (_: Exception) {
-            return RemoteDesktopAudioFailure.FAILED
+            return RemoteDesktopAudioFailure.FAILED.code
         } finally {
             opened?.cancel()
             synchronized(this) {
@@ -86,7 +101,7 @@ class RemoteDesktopAudioPath internal constructor(
     // One coroutine owns decoding, playout and disposal. When the queue dries up, sleep on
     // the stream indefinitely. A timeout must never discard a concurrently arriving packet.
     @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun read(audio: MuxStream, buffer: RemoteDesktopAudioBuffer): RemoteDesktopAudioFailure? {
+    private suspend fun read(audio: MuxStream, buffer: RemoteDesktopAudioBuffer): String? {
         fun now() = System.nanoTime() / 1_000_000L
         var due: Long? = null
         while (true) {
@@ -114,7 +129,7 @@ class RemoteDesktopAudioPath internal constructor(
                     audio.consume(event.data.size)
                 }
                 MuxStreamEvent.End -> return null
-                is MuxStreamEvent.Closed -> return RemoteDesktopAudioFailure.entries.find { it.code == event.error?.code }
+                is MuxStreamEvent.Closed -> return event.error?.code
             }
         }
     }
@@ -147,6 +162,8 @@ class RemoteDesktopSound(
     private var requestId = 0
     private var listener: Job? = null
     private val playback = Mutex()
+    private val _listening = MutableStateFlow(false)
+    val listening: StateFlow<Boolean> = _listening.asStateFlow()
     val visible get() = path != null && createOutput != null
     val selected get() = visible && wanted && !ended
 
@@ -199,6 +216,7 @@ class RemoteDesktopSound(
     private fun stop() {
         listener?.cancel()
         listener = null
+        _listening.value = false
         if (focusState != null) {
             requestId++
             focusState = null
@@ -227,6 +245,7 @@ class RemoteDesktopSound(
             RemoteDesktopAudioFocus.State.WAITING -> {
                 listener?.cancel()
                 listener = null
+                _listening.value = false
             }
             else -> {
                 ended = true
@@ -240,16 +259,27 @@ class RemoteDesktopSound(
         val current = path ?: return
         val output = createOutput ?: return
         val job = scope.launch(start = CoroutineStart.LAZY) {
+            val self = currentCoroutineContext().job
             for (attempt in 0..1) {
                 if (attempt == 1) delay(1000)
-                val error = withContext(Dispatchers.IO) {
-                    playback.withLock {
-                        currentCoroutineContext().ensureActive()
-                        current.listen(output)
+                val error = try {
+                    withContext(Dispatchers.IO) {
+                        playback.withLock {
+                            currentCoroutineContext().ensureActive()
+                            current.listen(output) {
+                                scope.launch {
+                                    if (listener === self && current === path && current.live) {
+                                        _listening.value = true
+                                    }
+                                }
+                            }
+                        }
                     }
+                } finally {
+                    if (listener === self || listener == null) _listening.value = false
                 }
                 if (current !== path || !current.live) return@launch
-                if (error == RemoteDesktopAudioFailure.FAILED && attempt == 0) continue
+                if (error == RemoteDesktopAudioFailure.FAILED.code && attempt == 0) continue
                 listener = null
                 if (error == null) {
                     // A clean end can precede a handoff. Keep the choice for the next viewer.
@@ -257,12 +287,46 @@ class RemoteDesktopSound(
                     update()
                 } else {
                     choose(false)
-                    onFailure(error)
+                    onFailure(RemoteDesktopAudioFailure.entries.find { it.code == error } ?: RemoteDesktopAudioFailure.FAILED)
                 }
                 return@launch
             }
         }
         listener = job
         job.start()
+    }
+}
+
+/** One activity's microphones and its visible desktop players, all registered on the UI thread. */
+class RemoteDesktopVoicePlayback {
+    private class Player(val pause: (Boolean) -> Unit, val quiet: suspend () -> Unit)
+    private val players = mutableSetOf<Player>()
+    private val stopping = mutableSetOf<Player>()
+    private var microphones = 0
+
+    fun register(pause: (Boolean) -> Unit, quiet: suspend () -> Unit): () -> Unit {
+        val player = Player(pause, quiet)
+        players += player
+        if (microphones > 0) {
+            stopping += player
+            pause(true)
+        }
+        // A disposed player may still be flushing when a sheet starts listening.
+        return { players.remove(player) }
+    }
+
+    fun setSpeaking(value: Boolean) {
+        if (value) {
+            if (++microphones != 1) return
+            stopping.addAll(players)
+        } else {
+            if (microphones == 0 || --microphones != 0) return
+            stopping.clear()
+        }
+        for (player in players) player.pause(value)
+    }
+
+    suspend fun awaitQuiet() {
+        for (player in stopping.toList()) player.quiet()
     }
 }

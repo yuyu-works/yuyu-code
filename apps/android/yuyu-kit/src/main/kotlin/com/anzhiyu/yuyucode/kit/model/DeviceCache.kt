@@ -188,14 +188,20 @@ class HostCache {
         loaded = true
     }
 
-    /** Replaces the listed sessions (keeping known workflow step sessions and held dust-deleting rows). */
+    /**
+     * Replaces the listed sessions (keeping known workflow step sessions and held dust-deleting rows).
+     * The [unread] ones are on the host too, only not readable here, so they stay as last known.
+     */
     fun loadSessions(
         sessions: List<SessionSummary>,
         clearPrepared: Boolean = true,
+        unread: List<String> = emptyList(),
     ) {
-        val steps = _summaries.filter { (id, s) -> s.origin == SessionOrigin.TASK && !isDeletingSession(id) }
+        val kept = _summaries.filter { (id, s) ->
+            (s.origin == SessionOrigin.TASK || id in unread) && !isDeletingSession(id)
+        }
         val next = linkedMapOf<String, SessionSummary>()
-        for ((id, step) in steps) next[id] = step
+        for ((id, session) in kept) next[id] = session
         for (session in sessions) {
             if (isDeletingSession(session.id)) continue
             next[session.id] = listed(session)
@@ -214,7 +220,8 @@ class HostCache {
 
     /**
      * Applies a `sessions.list` delta response (`session-list-delta`):
-     * - when [full] is true, replaces regular sessions while preserving workflow step sessions;
+     * - when [full] is true, replaces regular sessions while preserving workflow step sessions
+     *   and the [unread] ones;
      * - when [full] is false, removes [removed] and upserts [changed].
      */
     fun applySessionsDelta(
@@ -222,9 +229,10 @@ class HostCache {
         changed: List<SessionSummary>,
         removed: List<String>,
         clearPreparedOnFull: Boolean = true,
+        unread: List<String> = emptyList(),
     ) {
         if (full) {
-            loadSessions(changed, clearPrepared = clearPreparedOnFull)
+            loadSessions(changed, clearPrepared = clearPreparedOnFull, unread = unread)
             return
         }
         for (sessionId in removed) {

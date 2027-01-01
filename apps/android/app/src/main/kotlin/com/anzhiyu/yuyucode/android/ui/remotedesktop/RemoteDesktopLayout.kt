@@ -1,8 +1,13 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import com.anzhiyu.yuyucode.kit.model.DesktopMouseArea
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportArea
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import kotlin.math.abs
@@ -104,6 +109,19 @@ internal data class RemoteDesktopLayout(
     fun fitsLatency(hit: Rect, drawn: Rect, mouseKeysShown: Boolean): Boolean =
         !hit.overlaps(drawn) && !hit.overlaps(toolbar) && shortcuts?.overlaps(hit) != true &&
             (!mouseKeysShown || MouseControls.none { targets[it]?.overlaps(hit) == true })
+
+    /** Only the visible toolbar or keyboard row obscures the desktop under the mouse. */
+    fun mouseArea(
+        window: RemoteDesktopLayoutInput, toolbarVisible: Boolean, covered: Float, video: Rect,
+        display: RemoteDesktopDisplay? = null, mac: Boolean = false,
+    ): DesktopMouseArea {
+        val right = if (toolbarVisible && sideways) clear.right else window.width - window.insetRight
+        val bottom = window.height - max(covered, window.insetBottom)
+        val bar = if (toolbarVisible && !sideways) DesktopMouseArea.Toolbar(toolbar.left, toolbar.right, toolbar.top) else null
+        return DesktopMouseArea(
+            video.left, video.top, video.width, video.height, clear.left, clear.top, right, bottom, display, mac, bar,
+        )
+    }
 
     /** [clear] in the terms of a zoomed picture, which can bring each of its edges there. */
     val viewportArea: TrackpadViewportArea
@@ -537,6 +555,62 @@ internal fun panelTileWidth(panelWidth: Float, count: Int, fontScale: Float): Fl
     padding = RemoteDesktopMetrics.PANEL_PADDING,
     change = -4..30,
 )
+
+internal class DesktopKeyboardPlacement(val shift: Float, private val mouse: Boolean, private val usedMouse: Boolean) {
+    fun applyBounds(
+        view: TrackpadViewportState, touchArea: TrackpadViewportArea, edgeFollow: Boolean,
+    ): TrackpadViewportState {
+        if ((mouse && view.zoom > 1f) || view.area == touchArea) return view
+        val touch = view.copy(area = touchArea).withRemoteCursor(view.cursorX, view.cursorY, edgeFollow)
+        // Changing input devices must not pan the picture, even between two fingers' taps.
+        // Retry as the user pans. A different geometry starts with the ordinary touch bounds.
+        if (usedMouse && (touch.panX != view.panX || touch.panY != view.panY)) return view
+        return touch
+    }
+}
+
+private class MouseHandoff {
+    var used = false
+    var cursor = Offset.Unspecified
+}
+
+@Composable
+internal fun rememberDesktopKeyboardShift(
+    mouse: Boolean,
+    view: TrackpadViewportState,
+    fitted: Rect,
+    container: Size,
+    visibleTop: Float,
+    visibleBottom: Float,
+    margin: Float,
+): DesktopKeyboardPlacement {
+    val last = remember { floatArrayOf(0f) }
+    val handoff = remember(view.zoom, container, fitted, visibleTop, visibleBottom, margin) { MouseHandoff() }
+    val cursor = Offset(view.cursorX, view.cursorY)
+    // The keyboard margin resumes on cursor movement, independently of the pan limits.
+    val keepLift = mouse || (visibleBottom < container.height && handoff.cursor == cursor)
+    val shift = when {
+        visibleBottom >= container.height -> 0f
+        // Panning changes the unshifted bottom every frame. Only sample it on takeover or resize.
+        keepLift -> remember(handoff) {
+            last[0].coerceIn(0f, max(0f, view.drawn(fitted).bottom - visibleBottom))
+        }
+        else -> keyboardShift(
+            previous = last[0],
+            picture = view.drawn(fitted),
+            pointerY = fitted.top + fitted.height * view.desktopToViewportNormalized(view.cursorX, view.cursorY).second,
+            visibleTop = visibleTop,
+            visibleBottom = visibleBottom,
+            margin = margin,
+        )
+    }
+    SideEffect {
+        last[0] = shift
+        if (mouse) handoff.used = true
+        handoff.cursor = if (keepLift) cursor else Offset.Unspecified
+    }
+    return DesktopKeyboardPlacement(shift, mouse, handoff.used)
+}
 
 /**
  * How far the picture moves up, in the unit of its bounds, so that the keyboard does not cover the

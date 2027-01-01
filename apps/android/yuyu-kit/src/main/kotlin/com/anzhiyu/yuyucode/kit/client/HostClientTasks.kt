@@ -93,6 +93,15 @@ suspend fun HostClient.retryStep(
     if (note != null) put("note", note)
 })
 
+/** Retry grants the same extra round and is the only form that carries a note. */
+suspend fun HostClient.allowSendBack(taskId: String, stepId: String, note: String): TaskView {
+    if (note.isNotBlank()) return retryStep(taskId, stepId, note.trim())
+    return call(WorkflowHostCapabilities.METHOD_EXTEND_SEND_BACK, buildJsonObject {
+        put("taskId", taskId)
+        put("stepId", stepId)
+    })
+}
+
 suspend fun HostClient.reopenRound(
     taskId: String,
     roundId: String,
@@ -149,9 +158,7 @@ sealed interface WorkflowContinueOutcome {
 
 /**
  * Safely continues an interrupted/stopped workflow task:
- * - For `REOPEN_ROUND` and `RETRIGGER_STEP` (which are not conflict-guarded on the host and would
- *   stop running downstream work if triggered on a stale card), re-reads `tasks.get` first and
- *   sends the RPC only when the interruption kind, step, and round are unchanged.
+ * - Re-read before every action. Two blocked requests can share a step and even a round ID.
  * - For `RETRY_STEP`, treats a host `conflict` error as [WorkflowContinueOutcome.AlreadyContinued]
  *   instead of an error.
  */
@@ -162,33 +169,37 @@ suspend fun HostClient.continueInterruptedWorkflow(
     unsupportedMethods: Set<String> = emptySet(),
     note: String? = null,
     unlimited: Boolean = false,
+    canSend: () -> Boolean = { true },
     requestIdProvider: () -> String = { UUID.randomUUID().toString() },
 ): WorkflowContinueOutcome {
     val action = interruption.continueAction ?: return WorkflowContinueOutcome.MethodUnsupported("")
     val cleanNote = note?.trim()?.ifEmpty { null }
 
-    if (action == WorkflowContinueAction.REOPEN_ROUND || action == WorkflowContinueAction.RETRIGGER_STEP) {
-        val freshView = try {
-            task(interruption.taskId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            return WorkflowContinueOutcome.Failed(e.message)
-        }
-        val freshInterruption = resolveWorkflowTaskInterruption(
-            summary = freshView.summary,
-            view = freshView,
-            hostVersion = hostVersion,
-            localeKey = localeKey,
-            unsupportedMethods = unsupportedMethods,
-        )
-        val unchanged = freshInterruption != null &&
-            freshInterruption.kind == interruption.kind &&
-            freshInterruption.stepId == interruption.stepId &&
-            freshInterruption.roundId == interruption.roundId
-        if (!unchanged) {
-            return WorkflowContinueOutcome.AlreadyContinued(freshView)
-        }
+    if (!canSend()) return WorkflowContinueOutcome.AlreadyContinued(null)
+    val freshView = try {
+        task(interruption.taskId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        return WorkflowContinueOutcome.Failed(e.message)
+    }
+    val current = resolveWorkflowTaskInterruption(
+        summary = freshView.summary,
+        view = freshView,
+        hostVersion = hostVersion,
+        localeKey = localeKey,
+        unsupportedMethods = unsupportedMethods,
+        allowStopped = action == WorkflowContinueAction.RETRIGGER_STEP,
+    )
+    if (!canSend()) return WorkflowContinueOutcome.AlreadyContinued(null)
+    if (current == null || current.taskId != interruption.taskId || current.continueAction != action ||
+        current.kind != interruption.kind || current.stepId != interruption.stepId ||
+        current.roundId != interruption.roundId || current.stepSessionId != interruption.stepSessionId ||
+        current.retryNeed != interruption.retryNeed || current.waitingSince != interruption.waitingSince ||
+        current.stuckReason != interruption.stuckReason || current.blockedReason != interruption.blockedReason ||
+        current.circuitBreakerNeed?.copy(elapsedMs = 0.0) != interruption.circuitBreakerNeed?.copy(elapsedMs = 0.0)
+    ) {
+        return WorkflowContinueOutcome.AlreadyContinued(freshView)
     }
 
     return try {
@@ -448,8 +459,11 @@ suspend fun HostClient.answerWorkflowSuggestion(
 
 suspend fun HostClient.routines(): RoutineList = call("routines.list")
 
-suspend fun HostClient.createRoutine(draft: RoutineDraft): Routine =
-    call("routines.create", draft.toJson())
+suspend fun HostClient.createRoutine(draft: RoutineDraft, requestId: String? = null): Routine =
+    call(
+        "routines.create",
+        if (requestId != null) JsonObject(draft.toJson() + ("requestId" to JsonPrimitive(requestId))) else draft.toJson(),
+    )
 
 suspend fun HostClient.updateRoutine(routineId: String, changes: List<RoutineChange>): Routine {
     val merged = linkedMapOf<String, JsonElement>()

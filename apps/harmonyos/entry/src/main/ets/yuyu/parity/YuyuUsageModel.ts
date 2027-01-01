@@ -1,18 +1,20 @@
-import { moveHomeBotOrder } from '../../../../../../yuyu_kit/src/main/ets/model/ProjectSessionOrder';
+import { quotaMetrics, reorderCardKeys, sortQuotaCards } from './QuotaRules';
+import type { QuotaSort } from './QuotaRules';
+export type { QuotaSort } from './QuotaRules';
 import type { UsageFilterOption } from '../../components/UsageFilterState';
 import { UsageFormat } from '../../components/UsageFormat';
 import { usageDayTotals, usageFigures, usageKind, usageValue } from '../../components/UsageStats';
 import { showUsageReading, usageNeverCounted } from '../../state/UsageFeed';
 import type { UsageLimitsPhase } from '../../state/UsageLimitsFeed';
-import { planFailure, usageLimitsBalanceOnly, usageLimitsFullest, usageLimitsHeading, usageLimitsLeadWindows,
-  usageLimitsLength, usageLimitsPickTightest, usageLimitsWindows } from '../../state/UsageLimitsModel';
-import type { UsageExternalCard, UsageLimitsAgent, UsageLimitsCard, UsageLimitsCardWindow, UsageLimitsCards,
+import { planFailure, usageLimitsBalanceOnly, usageLimitsFullest, usageLimitsHeading,
+  usageLimitsLength, usageLimitsWindows } from '../../state/UsageLimitsModel';
+import type { UsageExternalCard, UsageLimitsAgent, UsageLimitsCard, UsageLimitsCards,
   UsageLimitsFullest, UsageLimitsHost, UsageLimitsPlace, UsageLimitsWindow } from '../../state/UsageLimitsModel';
 import { UsageCalendar } from '../../state/UsageCalendar';
+import { usageSparkValues } from './UsageTileModel';
 import type { DayRange, UsageHost, UsageMetric, UsagePage, UsageRange, UsageState } from '../../state/UsageTypes';
 
 export type UsagePhase = 'reading' | 'failed' | 'offline' | 'unsupported' | 'empty' | 'ready';
-export type QuotaSort = 'risk' | 'reset' | 'name' | 'custom';
 
 export interface UsageRecordActions {
   hostId: string;
@@ -103,6 +105,7 @@ export interface UsageBoard {
   names: Map<string, string>;
   today: number;
   month: number;
+  spark: number[];
   windowTotal: number | null;
   usedDays: number[];
   never: boolean;
@@ -112,12 +115,12 @@ export interface UsageBoard {
 export function emptyUsageBoard(): UsageBoard {
   return { stats: 'reading', quota: 'reading', accounts: [], balances: [], external: [], unreported: [],
     fullest: null, issues: [], records: [], page: null, hosts: [], agents: [], allHostsValue: '—', allAgentsValue: '—', names: new Map<string, string>(),
-    today: 0, month: 0, windowTotal: null, usedDays: [], never: false, online: false };
+    today: 0, month: 0, spark: [], windowTotal: null, usedDays: [], never: false, online: false };
 }
 
 // Account identity, the chosen reading and its places all come from the limits feed.
 export function usageBoard(input: UsageInput, hostId: string, agent: string, now: number,
-  metric: UsageMetric = 'tokens', language: string = 'en'): UsageBoard {
+  metric: UsageMetric = 'tokens', language: string = 'en', previous?: UsageBoard): UsageBoard {
   const board = emptyUsageBoard();
   let total = 0;
   let reported = false;
@@ -144,11 +147,11 @@ export function usageBoard(input: UsageInput, hostId: string, agent: string, now
     return board;
   }
   // A DevEco credit balance belongs to a signed-in agent and still opens its account.
-  board.accounts = input.limits.cards.filter(card => !!card.signInLabel || !usageLimitsBalanceOnly(card));
-  board.balances = input.limits.cards.filter(card => !card.signInLabel && usageLimitsBalanceOnly(card));
+  board.accounts = previous?.accounts ?? input.limits.cards.filter(card => !!card.signInLabel || !usageLimitsBalanceOnly(card));
+  board.balances = previous?.balances ?? input.limits.cards.filter(card => !card.signInLabel && usageLimitsBalanceOnly(card));
   board.external = input.limits.external ?? [];
   board.unreported = input.limits.unreported;
-  board.fullest = usageLimitsFullest(board.accounts, now);
+  board.fullest = previous ? previous.fullest : usageLimitsFullest(board.accounts, now);
   const cards = input.limits.cards;
   if (cards.some(card => card.state === 'ready') || board.external.some(card => card.state === 'ready')) {
     board.quota = 'ready';
@@ -212,6 +215,7 @@ export function usageBoard(input: UsageInput, hostId: string, agent: string, now
   } else {
     board.today = usageFigures(days, { from: page.today, to: tomorrow }).tokens;
     board.month = usageFigures(days, { from: page.calendar.add(-29, page.today), to: tomorrow }).tokens;
+    board.spark = usageSparkValues(days, page.calendar, page.today);
   }
   board.usedDays = days.filter(day => day.agents.size > 0).map(day => day.day);
   board.never = usageNeverCounted(page, agent);
@@ -232,46 +236,22 @@ export function focusFor(card: UsageLimitsCard, window: UsageLimitsWindow | null
   return { account: card.key, places: card.places.slice(), window };
 }
 
-interface RankedAccount {
-  card: UsageLimitsCard;
-  name: string;
-  reached: boolean;
-  percent: number;
-  reset: number;
-  position: number;
-}
-
 export function orderedQuota(cards: UsageLimitsCard[], sort: QuotaSort, ids: Map<string, string>,
   saved: string, now: number): UsageLimitsCard[] {
-  const order = saved.split('\n');
-  const entries = cards.map((card: UsageLimitsCard): RankedAccount => {
-    const lead = usageLimitsLeadWindows(card.limits, now);
-    const tight = usageLimitsPickTightest(lead);
-    const position = order.indexOf(ids.get(card.key) ?? '-');
-    let reset = Infinity;
-    const resetLimits = lead.length > 0 ? lead.map((item: UsageLimitsCardWindow): UsageLimitsWindow => item.limit) : card.limits;
-    for (const limit of resetLimits) {
-      if (limit.resetsAt && limit.resetsAt > now) reset = Math.min(limit.resetsAt, reset);
-    }
-    return { card, name: usageLimitsHeading(card, cards), reached: tight?.reached ?? false,
-      percent: tight?.percent ?? (card.state === 'failed' ? -1 : -2), reset,
-      position: position < 0 ? Infinity : position };
+  const byKey = new Map<string, UsageLimitsCard>();
+  const entries = cards.map(card => {
+    const key = ids.get(card.key) ?? card.key;
+    byKey.set(key, card);
+    return quotaMetrics(card, key, usageLimitsHeading(card, cards), now);
   });
-  entries.sort((a, b) => {
-    if (sort === 'custom' && a.position !== b.position) return a.position - b.position;
-    if (sort === 'reset' && a.reset !== b.reset) return a.reset - b.reset;
-    if (sort === 'name') return a.name.localeCompare(b.name) || (a.card.tier ?? '').localeCompare(b.card.tier ?? '');
-    return Number(b.reached) - Number(a.reached) || b.percent - a.percent ||
-      (a.reset === b.reset ? 0 : a.reset - b.reset) || a.name.localeCompare(b.name);
-  });
-  return entries.map(entry => entry.card);
+  return sortQuotaCards(entries, sort, now, saved.split('\n')).map(item => byKey.get(item.key)!);
 }
 
 export function moveQuota(cards: UsageLimitsCard[], ids: Map<string, string>, saved: string,
   from: number, to: number): string {
   const visible = cards.map(card => ids.get(card.key) ?? '');
   if (!visible[from] || !visible[to] || visible.includes('')) return saved;
-  return moveHomeBotOrder(visible[from], visible[to], visible, saved) ?? saved;
+  return reorderCardKeys(visible, saved ? saved.split('\n') : [], from, to).join('\n');
 }
 
 

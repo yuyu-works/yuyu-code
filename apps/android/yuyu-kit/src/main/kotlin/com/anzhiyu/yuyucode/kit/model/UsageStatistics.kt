@@ -9,6 +9,26 @@ import kotlin.math.roundToInt
 enum class UsageMeasure { TOKENS, REQUESTS, COST, CACHE }
 enum class UsageDetail { MODEL, PROJECT, AGENT }
 
+/** Keep the trend's active days and peak independent of the chart's hour, week or month buckets. */
+fun UsageCalendar.trendFigures(
+    days: List<DayTotal>,
+    range: DayRange,
+    metric: UsageMetric,
+    scope: UsageScope,
+    seriesAgents: List<String>,
+    hiddenAgents: Set<String>,
+): UsageFigures? {
+    val visible = seriesAgents.toSet() - hiddenAgents
+    if (visible.size == seriesAgents.size) return figures(days, range, metric, scope)
+    if (visible.isEmpty()) return null
+    val filtered = days.map { day ->
+        var parts = TokenParts()
+        for ((id, value) in day.agentParts) if (id in visible) parts += value
+        DayTotal(day.day, parts.total, parts)
+    }
+    return figures(filtered, range, metric, scope)
+}
+
 fun TokenParts.cacheRatio(): Double? {
     val read = cacheRead.coerceAtLeast(0L).toDouble()
     val denominator = input.coerceAtLeast(0L) + read + cacheWrite.coerceAtLeast(0L)

@@ -1,8 +1,10 @@
 // A session's options as the server's lists give them, under the ids and values `opencode acp`
 // sends for the same choices, so a session keeps its stored options whichever way it runs.
 
-import type { ConfigOption } from '@shared/thread'
+import { isAgentBuiltinSource } from '@shared/slash'
+import type { ConfigOption, SlashCommand } from '@shared/thread'
 import { t } from '../i18n'
+import { nameOpenCodeModes } from './mode-names'
 import type { AgentInfo, CommandInfo, ModelInfo, ModelRef, SkillInfo } from './protocol'
 
 export const CONFIG = { model: 'model', effort: 'effort', mode: 'mode' } as const
@@ -106,5 +108,33 @@ export function configOptions(offer: Offer, chosen: Chosen): ConfigOption[] {
       })),
     })
   }
-  return options
+  return nameOpenCodeModes(options, 'opencode')
+}
+
+export const COMPACT = 'compact'
+
+/** OpenCode's commands, Kettu's `compact`, and OpenCode's skills, each name once. */
+export function commands(offer: Offer): SlashCommand[] {
+  const listed = new Map<string, SlashCommand>()
+  for (const command of offer.commands) {
+    if (command.name === COMPACT || listed.has(command.name)) continue
+    const isSkill = command.source === 'skill'
+    const agentBuiltin = !isSkill && isAgentBuiltinSource(command.source)
+    listed.set(command.name, {
+      name: command.name,
+      description: command.description ?? '',
+      ...(isSkill ? { kind: 'skill' as const } : {}),
+      ...(agentBuiltin ? { agentBuiltin: true } : {}),
+    })
+  }
+  listed.set(COMPACT, { name: COMPACT, description: t('opencode.command.compact') })
+  for (const skill of offer.skills) {
+    if (listed.has(skill.id)) continue
+    listed.set(skill.id, {
+      name: skill.id,
+      description: skill.description ?? '',
+      kind: 'skill',
+    })
+  }
+  return [...listed.values()]
 }

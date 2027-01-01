@@ -39,7 +39,6 @@ import com.anzhiyu.yuyucode.android.ui.bots.chatPreviewText
 import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.android.ui.home.*
 import com.anzhiyu.yuyucode.kit.model.*
-import java.util.UUID
 import kotlinx.coroutines.launch
 
 internal enum class ChatTab(val label: String) {
@@ -90,12 +89,7 @@ internal fun CardBotChatsPage(
     val bot = state.bot(botId)?.takeIf { paired }
     val online = state.effectiveLinkVisual() == HostLinkVisual.Online
     val scope = rememberCoroutineScope()
-    val screenId = remember(host.id, botId) { UUID.randomUUID() }
     if (paired) {
-        DisposableEffect(host, botId) {
-            host.botAppear(screenId, botId, null)
-            onDispose { host.botDisappear(screenId) }
-        }
         LaunchedEffect(host, botId, online) { if (online) host.refreshBot(botId) }
     }
     if (bot == null) {

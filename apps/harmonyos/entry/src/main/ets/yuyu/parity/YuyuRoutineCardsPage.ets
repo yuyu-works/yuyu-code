@@ -516,7 +516,8 @@ export struct RoutineChecklist {
       case 'owed': {
         const wait = routineOwedWait(card.routine);
         if (wait === 'overlap') return words.waitOverlap;
-        if (wait === 'bot_slots' || wait === 'bot_daily') return words.waitBot;
+        if (wait === 'bot_slots') return words.waitBot;
+        if (wait === 'bot_daily') return words.waitBotDaily;
         return words.owed;
       }
       case 'lastRan': {

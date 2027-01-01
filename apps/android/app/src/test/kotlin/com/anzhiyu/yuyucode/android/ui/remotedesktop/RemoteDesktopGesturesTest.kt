@@ -1119,7 +1119,7 @@ class RemoteDesktopGesturesTest {
 
     private companion object {
         fun screen(width: Int, scale: Double, index: Int = 0) =
-            RemoteDesktopDisplay(id = index, index = index, name = "", width = width, height = 2500, scaleFactor = scale)
+            RemoteDesktopDisplay(id = index.toLong(), index = index, name = "", width = width, height = 2500, scaleFactor = scale)
 
         /** In ten-thousandths of the desktop, or null for the pointer's own. */
         fun place(x: Double?, y: Double?) = x?.let { (it * 10_000).roundToInt() } to y?.let { (it * 10_000).roundToInt() }

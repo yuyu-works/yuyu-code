@@ -84,6 +84,8 @@ export interface TeamServerTeams {
 
 export interface TeamDeskState {
   hosted?: boolean;
+  /** The server requires an update even to fetch the list. */
+  updateRequired?: boolean;
   /** The servers with teams. */
   servers: TeamServerTeams[];
   /** The team on the server in use whose pages are open, or ''. */
@@ -133,7 +135,7 @@ export class TeamDesk {
   private cancelTeamLeave: (() => void) | null = null;
   /** By the server's scope, like everything here. */
   private readonly held = new Map<string, Held>();
-  /** Only times, scoped to the same server, account and team across sign-ins. */
+  /** In-memory request limits and update requirements, scoped to server and account. */
   private readonly retries = new Map<string, TeamRetry>();
   private readonly restores = new Map<string, TeamRestore>();
   private readonly uses = new Map<string, TeamLastUse>();
@@ -174,7 +176,13 @@ export class TeamDesk {
     const mayHaveTeams = this.seat === null || isTeamUuid(this.seat.accountId);
     const unopened: TeamListAnswer = !mayHaveTeams ? 'told' : this.isSettled ? 'failed' : 'waiting';
     const answer = this.shown(scope)?.sync.listAnswer() ?? unopened;
-    return { servers, openTeam: isThere ? chosen : '', answer };
+    const state: TeamDeskState = { servers, openTeam: isThere ? chosen : '', answer };
+    if (this.needsUpdate()) state.updateRequired = true;
+    return state;
+  }
+
+  needsUpdate(teamId: string = ''): boolean {
+    return this.shown(this.seat?.scope ?? '')?.sync.needsUpdate(teamId) === true;
   }
 
   /** Account status updates alone do not call for another read in the same session. */
@@ -193,6 +201,7 @@ export class TeamDesk {
     if (seat === null) {
       return Promise.resolve();
     }
+    if (!sameSession) this.retries.get(JSON.stringify([seat.scope, seat.accountId]))?.beginSession();
     this.isSettled = this.isSettled && sameSession;
     this.tell();
     // A policy update just before the app comes to the foreground shares the upcoming foreground read.
@@ -220,10 +229,19 @@ export class TeamDesk {
     return (this.shown(this.seat?.scope ?? '')?.sync.selectableTeams().length ?? 0) > 0;
   }
 
+  /** A single team cannot stop a different team's background refresh. */
+  private waitingForUpdate(): boolean {
+    const sync = this.shown(this.seat?.scope ?? '')?.sync;
+    if (sync === undefined) return false;
+    if (sync.needsUpdate()) return true;
+    const teams = sync.selectableTeams();
+    return teams.length > 0 && teams.every((team: TeamSnapshot): boolean => team.updateRequired === true);
+  }
+
   /** Waiting devices should be visible immediately once a minute has passed since the last read. */
   resumeHosted(): void {
     this.isInFront = true;
-    if (this.stopTimer !== null || !this.isOnline) return;
+    if (this.stopTimer !== null || !this.isOnline || this.waitingForUpdate()) return;
     const wait = !this.hasHostedTeams() ? REFRESH_MS :
       this.lastRead === null ? 0 : REFRESH_MS - (this.options.uptime() - this.lastRead);
     if (wait <= 0) {
@@ -319,7 +337,7 @@ export class TeamDesk {
   ): Promise<TeamObstacle | null> {
     const obstacle = await this.tryTo((sync: TeamSync): Promise<void> => sync.join(invitation, preview, model));
     // This may be the first team here, and then nothing was asked about any until now.
-    void this.update(true);
+    if (obstacle?.reason !== 'update-required') void this.update(true);
     return obstacle;
   }
 
@@ -719,7 +737,7 @@ export class TeamDesk {
     this.stopTimer = null;
     const generation = this.refreshGeneration;
     const current = (): boolean => generation === this.refreshGeneration && this.isInFront && this.isOnline;
-    if (this.seat === null || !current()) {
+    if (this.seat === null || !current() || (isQuiet && this.waitingForUpdate())) {
       return;
     }
     if (!this.held.has(this.seat.scope)) {
@@ -737,8 +755,10 @@ export class TeamDesk {
     if (!current()) {
       return;
     }
-    const { answer, servers } = this.state();
-    const isWorthAsking = answer === 'failed' || servers.some(({ isInUse }: TeamServerTeams): boolean => isInUse);
+    const { answer, servers, updateRequired } = this.state();
+    if (updateRequired) return;
+    const isWorthAsking = answer === 'failed' || servers.some(({ isInUse, teams }: TeamServerTeams): boolean =>
+      isInUse && teams.some((team: TeamSnapshot): boolean => !team.updateRequired));
     if (isWorthAsking && this.stopTimer === null) {
       this.stopTimer = this.options.after(REFRESH_MS, (): void => {
         if (current()) {

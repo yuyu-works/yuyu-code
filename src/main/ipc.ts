@@ -116,12 +116,10 @@ import type {
 import { settingsPatchForLog } from '@shared/log/report-bundle'
 import { THEME_ID, type ThemesState } from '@shared/themes'
 import {
-  isReleaseHighlightLang,
-  isReleaseHighlightTheme,
-  type ReleaseHighlightRequestOptions,
-  type ReleaseNotesRangeRequestOptions,
-  type ReleaseNotesRequestOptions,
-} from '@shared/updates'
+  releaseHighlightOptions,
+  releaseNotesOptions,
+  releaseNotesRangeOptions,
+} from './release-options'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { isHarnessId, type HarnessId } from '@shared/thread'
@@ -204,12 +202,14 @@ import {
   type AdminStorage,
 } from './host-admin'
 import { t } from './i18n'
-import { applyLoginItemChange, loginItemStatus } from './login-item'
+import { applyLoginItemChange, loginItemStatus, openLoginItems } from './login-item'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { parseActionBatch } from './action-records'
 import { clearVerboseRecords } from './app-log'
 import { registerCrashIpc } from './crash-ipc'
+import { markStartupStage, recordMainIpcTiming } from './perf'
+import { registerPerfIpc } from './perf-ipc'
 import { registerGitMenuIpc } from './git-menu'
 import type { MediaGrants } from './media'
 import { copyImage, openExternalMedia, revealMedia, saveMediaAs } from './media-actions'
@@ -230,7 +230,9 @@ import {
   mergeSettings,
   validateSettingsPatch,
 } from './settings-schema'
+import { registerFileClipboard } from './remote-desktop/file-clipboard-system'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
+import { SCREEN_CHANNELS } from './remote-desktop/screen-channels'
 import { registerScreenWindowIpc, type ScreenWindows } from './remote-desktop/screen-windows'
 import { launchSystemKeys, SystemKeyCapture } from './remote-desktop/system-keys'
 import { createLocalOwnerGuard, registerDeviceKeyIpc } from './device-key-approval'
@@ -498,27 +500,6 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:host-agents',
 ])
 
-// What the page of a window that shows a computer's screen may call: the look and the language, the
-// connection to a computer, and its own window.
-const SCREEN_CHANNELS = new Set<string>([
-  'settings:get',
-  'themes:get',
-  'themes:read-css',
-  'themes:read-components',
-  'remote-desktop:open-viewer',
-  'remote-desktop:read-clipboard',
-  'remote-desktop:write-clipboard',
-  'remote-desktop:system-keys',
-  'remote-desktop:open-accessibility',
-  'screen-window:target',
-  'screen-window:needs-consent',
-  'screen-window:taken',
-  'screen-window:failed',
-  'screen-window:last-frame',
-  'screen-window:give-back',
-  'screen-window:close-own',
-])
-
 /** The panel is told by its window, since a page can change its URL with history.pushState. */
 const fromPanel = (event: IpcMainInvokeEvent | IpcMainEvent): boolean =>
   isPanel(event.sender) || rendererPage(event.senderFrame?.url) === 'tray'
@@ -547,7 +528,7 @@ function handle<C extends IpcInvokeChannel>(
 ): void {
   ipcMain.handle(channel, async (event, ...args: unknown[]) => {
     const deferred = hasPendingFrame(event.sender)
-    return whenSettled(event, (trusted) => {
+    return whenSettled(event, async (trusted) => {
       if (!trusted || !mayUse(event, channel)) {
         throw new Error(`Rejected "${channel}" call from untrusted sender`)
       }
@@ -555,10 +536,19 @@ function handle<C extends IpcInvokeChannel>(
         throw new Error(`"${channel}" takes ${arity} argument(s), got ${args.length}`)
       }
       log.debug(channel)
-      return handler(
-        { window: BrowserWindow.fromWebContents(event.sender), event, deferred },
-        ...args,
-      )
+      const started = performance.now()
+      let ok = true
+      try {
+        return await handler(
+          { window: BrowserWindow.fromWebContents(event.sender), event, deferred },
+          ...args,
+        )
+      } catch (error) {
+        ok = false
+        throw error
+      } finally {
+        recordMainIpcTiming(channel, performance.now() - started, ok)
+      }
     })
   })
 }
@@ -579,68 +569,6 @@ function harnessId(value: unknown): HarnessId {
   if (!isHarnessId(value) || isRetiredHarness(value))
     throw new Error(`Unknown harness "${String(value)}"`)
   return value
-}
-
-function releaseHighlightOptions(value: unknown): ReleaseHighlightRequestOptions {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('Release highlight options must be an object')
-  }
-  const record = value as { lang?: unknown; theme?: unknown; revalidate?: unknown }
-  if (!isReleaseHighlightLang(record.lang)) {
-    throw new Error('Release highlight "lang" must be "zh" or "en"')
-  }
-  if (!isReleaseHighlightTheme(record.theme)) {
-    throw new Error('Release highlight "theme" must be "light" or "dark"')
-  }
-  if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
-    throw new Error('Release highlight "revalidate" must be a boolean')
-  }
-  return {
-    lang: record.lang,
-    theme: record.theme,
-    ...(record.revalidate ? { revalidate: true } : {}),
-  }
-}
-
-function releaseNotesOptions(value: unknown): ReleaseNotesRequestOptions | undefined {
-  if (value === undefined || value === null) return undefined
-  if (typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('Release notes options must be an object')
-  }
-  const revalidate = (value as { revalidate?: unknown }).revalidate
-  if (revalidate !== undefined && typeof revalidate !== 'boolean') {
-    throw new Error('Release notes "revalidate" must be a boolean')
-  }
-  return revalidate ? { revalidate: true } : undefined
-}
-
-function releaseNotesRangeOptions(value: unknown): ReleaseNotesRangeRequestOptions | undefined {
-  if (value === undefined || value === null) return undefined
-  if (typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('Release notes range options must be an object')
-  }
-  const record = value as { revalidate?: unknown; fromVersion?: unknown; limit?: unknown }
-  if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
-    throw new Error('Release notes "revalidate" must be a boolean')
-  }
-  if (
-    record.fromVersion !== undefined &&
-    record.fromVersion !== null &&
-    typeof record.fromVersion !== 'string'
-  ) {
-    throw new Error('Release notes "fromVersion" must be a string or null')
-  }
-  if (
-    record.limit !== undefined &&
-    (typeof record.limit !== 'number' || !Number.isFinite(record.limit) || record.limit <= 0)
-  ) {
-    throw new Error('Release notes "limit" must be a positive number')
-  }
-  return {
-    ...(record.revalidate ? { revalidate: true } : {}),
-    ...(record.fromVersion !== undefined ? { fromVersion: record.fromVersion } : {}),
-    ...(record.limit !== undefined ? { limit: record.limit } : {}),
-  }
 }
 
 const SESSION_ID_MAX_CHARS = 256
@@ -1227,16 +1155,16 @@ export function registerIpcHandlers({
     return new Uint8Array(image.toPNG({ scaleFactor: Math.max(1, ...image.getScaleFactors()) }))
   })
 
-  handle('app:respond-quit', 2, (_, id, answer) => {
+  handle('app:respond-quit', 2, ({ event }, id, answer) => {
+    if (!Number.isSafeInteger(id)) throw new Error('Invalid quit request id')
     if (
-      !Number.isSafeInteger(id) ||
-      (typeof answer !== 'boolean' && answer !== 'background' && answer !== 'when-idle')
-    ) {
-      throw new Error(
-        '"app:respond-quit" takes a request id and a boolean, "background" or "when-idle"',
-      )
-    }
-    quit.respond(id as number, answer)
+      typeof answer !== 'boolean' &&
+      answer !== 'save' &&
+      answer !== 'background' &&
+      answer !== 'when-idle'
+    )
+      throw new Error('Invalid quit answer')
+    quit.respond(id as number, answer, event.sender)
   })
 
   handle('app:restart', 0, () => {
@@ -1280,8 +1208,8 @@ export function registerIpcHandlers({
   handle('settings:remove-agent', 3, (_, id, trash, options) =>
     agentFolders.remove(id, trash, options),
   )
-  handle('login-item:status', 0, () => loginItemStatus())
-
+  handle('login-item:status', 0, loginItemStatus)
+  handle('login-item:open-settings', 0, openLoginItems)
   handle('themes:get', 0, () => themes.refresh())
   handle('themes:refresh', 0, () => themes.refresh({ force: true }))
   handle('themes:install', 0, ({ window }) => installThemeFile(themes, window))
@@ -1649,6 +1577,7 @@ export function registerIpcHandlers({
     return null
   })
   registerCrashIpc(handle, on, quit)
+  registerPerfIpc(handle, on)
 
   handle('diagnostics:clear-verbose', 0, async () => {
     const until = settings.get().diagnostics.verboseUntil
@@ -1962,9 +1891,9 @@ export function registerIpcHandlers({
   handle('teams:set-active', 1, (_, teamId) =>
     requireTeams().setActiveTeam(teamId === null ? null : parseUuidField(teamId, 'teamId')),
   )
-  handle('teams:form-draft', 1, (_, raw) => {
+  handle('teams:form-draft', 1, ({ event }, raw) => {
     const input = parseTeamFormRequest(raw)
-    return requireTeams(input.form === 'team' ? 'create' : undefined).formDraft(input)
+    return requireTeams(input.form === 'team' ? 'create' : undefined).formDraft(input, event.sender)
   })
   handle('teams:prepare-recovery-code', 1, (_, kind) => {
     if (kind !== 3 && kind !== 4) throw new TypeError('Recovery code kind must be 3 or 4')
@@ -2088,9 +2017,9 @@ export function registerIpcHandlers({
     const input = parseLeaveInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.leave(input))
   })
-  handle('teams:project-create', 1, (_, rawInput) => {
+  handle('teams:project-create', 1, ({ event }, rawInput) => {
     const input = parseCreateProjectInput(rawInput)
-    return onTeam(input.teamId, (teams) => teams.createProject(input))
+    return onTeam(input.teamId, (teams) => teams.createProject(input, event.sender))
   })
   handle('teams:project-update', 1, (_, rawInput) => {
     const input = parseUpdateProjectMetadataInput(rawInput)
@@ -2133,9 +2062,9 @@ export function registerIpcHandlers({
     const projectId = parseUuidField(rawProjectId, 'projectId')
     return onTeam(rawTeamId, (teams, teamId) => teams.unbindLocalRepoFolder(teamId, projectId))
   })
-  handle('teams:resource-publish', 1, (_, rawInput) => {
+  handle('teams:resource-publish', 1, ({ event }, rawInput) => {
     const input = parsePublishResourceInput(rawInput)
-    return onTeam(input.teamId, (teams) => teams.publishResourceVersion(input))
+    return onTeam(input.teamId, (teams) => teams.publishResourceVersion(input, event.sender))
   })
   handle('teams:resource-activate', 1, (_, rawParams) => {
     const params = parseActivateProjectResourcesInput(rawParams)
@@ -2285,7 +2214,6 @@ export function registerIpcHandlers({
     }
     return inspectLocalSshKeyFile(filePath)
   })
-
   handle('remote:status', 0, () => remoteStatus())
   // Each code belongs to the page that opened it, which alone hears it and answers it.
   const codeOwners = new PageOwners<WebContents>((id) => remoteHost.closePairing(id))
@@ -3245,6 +3173,7 @@ export function registerIpcHandlers({
     )
   })
   registerPageClipboardIpc(handle, clipboard)
+  registerFileClipboard(handle, remoteHost)
   const keys = new SystemKeyCapture(
     process.platform,
     () => launchSystemKeys(app),
@@ -3264,7 +3193,6 @@ export function registerIpcHandlers({
   })
 
   registerQuitConfirmationIpc(on, quit)
-
   on('app:set-unsaved', (event, files) => {
     const valid = unsavedFiles(files)
     if (valid) quit.setUnsaved(event.sender, valid)
@@ -3278,7 +3206,8 @@ export function registerIpcHandlers({
   })
 
   on('app:set-pending-flush', (event, pending) => {
-    if (typeof pending === 'boolean') quit.setPendingFlush(event.sender, pending)
+    if (typeof pending === 'boolean' || pending === 'background')
+      quit.setPendingFlush(event.sender, pending)
     else log.warn('Rejected "app:set-pending-flush" with invalid pending flag')
   })
 
@@ -3371,6 +3300,7 @@ export function registerIpcHandlers({
     const ms = Math.round(process.uptime() * 1000)
     if (launchToInteractiveMs === null) {
       launchToInteractiveMs = ms
+      markStartupStage('firstInteractive')
       log.info(`perf:interactive ${ms} ms after launch`)
     } else {
       log.info(`perf:interactive again (a reload) at ${ms} ms`)

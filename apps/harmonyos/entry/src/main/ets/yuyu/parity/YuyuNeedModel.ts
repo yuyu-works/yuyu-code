@@ -1,5 +1,5 @@
 import { overviewAnswerMatches, permissionAnswerKey, permissionToVerify } from '../../../../../../yuyu_kit/src/main/ets/index';
-import type { InboxSenderThread, OpenRequest } from '../../../../../../yuyu_kit/src/main/ets/index';
+import type { AgentInboxItem, InboxSenderThread, OpenRequest } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { NeedItem, PendingSessionAskState } from '../../state/RequestStore';
 import { withSessionChanges } from '../../state/SessionUpdates';
 import type { TeamOverviewRow } from '../YuyuTeamViewText';
@@ -75,6 +75,22 @@ function scopedKey(hostId: string, key: string): string {
 
 export function needKey(line: NeedLine): string {
   return scopedKey(line.hostId, line.key);
+}
+
+// Only a Bot with no outstanding action can go straight to chat.
+export function inboxRowDetail(thread: InboxSenderThread): AgentInboxItem | undefined {
+  const action = thread.waitingHandOff ?? thread.allItems.find(msg =>
+    msg.status === 'open' && (msg.options?.length ?? 0) > 0 &&
+    (msg.kind === 'default_chosen' || msg.kind === 'failed' || msg.kind === 'report'));
+  if (action) return action;
+  if (thread.sender.kind === 'bot' && !thread.allItems.some(msg => msg.kind === 'hand_off' && msg.status === 'open')) {
+    return undefined;
+  }
+  return thread.latest;
+}
+
+export function inboxReadTarget(thread: InboxSenderThread, item: AgentInboxItem): InboxSenderThread {
+  return withSessionChanges(thread, { latest: item, earlier: [], allItems: [item] });
 }
 
 function requestWithoutGenUiDraft(request: OpenRequest | undefined): OpenRequest | undefined {

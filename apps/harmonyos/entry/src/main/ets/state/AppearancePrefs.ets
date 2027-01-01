@@ -43,6 +43,33 @@ export const APPEARANCE_KEY_DESKTOP_POINTER: string = 'desktopPointer';
 export const APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS: string = 'desktopMouseButtons';
 export const APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS: string = 'desktopTouchMouseButtons';
 export const APPEARANCE_KEY_DESKTOP_POINTER_SPEED: string = 'desktopPointerSpeed';
+
+// A private server scope and a computer ID leave seven bytes for the prefix.
+export function desktopSoundKey(scope: string, hostId: string): string {
+  return 'rd.a.' + scope + '.' + hostId;
+}
+
+export function desktopMuteKey(scope: string, hostId: string): string {
+  return 'rd.m.' + scope + '.' + hostId;
+}
+
+export function forgetDesktopSound(scope: string, hostId?: string): void {
+  if (hostId !== undefined) {
+    deleteAppearancePref(desktopSoundKey(scope, hostId));
+    deleteAppearancePref(desktopMuteKey(scope, hostId));
+    return;
+  }
+  if (!storage) return;
+  const soundPrefix = desktopSoundKey(scope, '');
+  const mutePrefix = desktopMuteKey(scope, '');
+  try {
+    for (const key of Object.keys(storage.getAllSync())) {
+      if (key.startsWith(soundPrefix) || key.startsWith(mutePrefix)) storage.deleteSync(key);
+    }
+    void storage.flush().catch((): void => {});
+  } catch { /* Failure to remove a preference cannot prevent unpairing. */ }
+}
+
 export const APPEARANCE_KEY_SHOW_FINISHED_SUBAGENTS: string = 'showFinishedSubagents';
 
 export interface AppearancePreferences {

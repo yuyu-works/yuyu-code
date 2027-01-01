@@ -25,9 +25,24 @@ export interface RemoteDesktopClipboardPart {
 /** What a clipboard has to give: its text, or why there is none to share. */
 export type ClipboardText = { kind: 'text'; text: string } | { kind: 'none' | 'private' | 'long' }
 
+export function isClipboardImage(file: File): boolean {
+  return file.type === 'image/png' || file.type === 'image/jpeg'
+}
+
 /** This device's own clipboard, as a page that shows another computer's screen may use it. */
 export interface RemoteDesktopOwnClipboard {
-  read(): Promise<ClipboardText>
+  /** For an image supplied by a paste event, only check for private marks. */
+  read(purpose?: 'image'): Promise<ClipboardText>
+  files?: import('./remote-desktop-files').PageFileCall
+  /** OS change number, or null when automatic replacement cannot be checked. */
+  sequence?(): Promise<number | null>
+  readImage?(): Promise<Uint8Array | 'large' | null>
+  writeImage?(
+    bytes: Uint8Array,
+    signal?: AbortSignal,
+    expected?: number | null,
+    committed?: () => void,
+  ): Promise<void>
   /**
    * Rejects when the clipboard does not get the text. A write that waits for its turn, or for
    * another program, gives up once `signal` is aborted.
@@ -39,14 +54,14 @@ export interface RemoteDesktopOwnClipboard {
  * Writes texts one after another. Of those that wait only the newest is written, and the one being
  * written is told by its signal to stop trying, so that the newest stays on the clipboard.
  */
-export function writesNewest(
-  write: (text: string, signal: AbortSignal) => Promise<void>,
-): (text: string) => Promise<void> {
+export function writesNewest<T = string>(
+  write: (text: T, signal: AbortSignal) => Promise<void>,
+): (text: T) => Promise<void> {
   let newest = new AbortController()
   let last: Promise<void> | null = null
   const writeAfter = async (
     before: Promise<void> | null,
-    text: string,
+    text: T,
     signal: AbortSignal,
   ): Promise<void> => {
     // Without a wait when there is none: a browser asks for the user's click just before.
@@ -69,6 +84,34 @@ export function writesNewest(
       if (last === writing) last = null
     }
   }
+}
+
+export type ImageWrite = { bytes: Uint8Array; expected: number | null; signal: AbortSignal }
+export type PageImageRequest =
+  { token: string; bytes: Uint8Array; expected: number | null } | { cancel: string }
+export type PageClipboard = Pick<
+  RemoteDesktopOwnClipboard,
+  'read' | 'write' | 'sequence' | 'files'
+> & {
+  image?(request: PageImageRequest): Promise<void>
+}
+
+export function clipboardWriter(own: RemoteDesktopOwnClipboard) {
+  return writesNewest<string | ImageWrite>((value, signal) => {
+    if (typeof value === 'string') return own.write(value, signal)
+    if (!own.writeImage) throw new Error('Image clipboard unavailable')
+    const { bytes, expected } = value
+    const current = AbortSignal.any([signal, value.signal])
+    const put = () =>
+      current.aborted ? Promise.resolve() : own.writeImage!(bytes, current, expected)
+    // Keep an explicit browser click synchronous through to Clipboard.write.
+    if (expected === null) return put()
+    return (async () => {
+      if (current.aborted) return
+      if ((await own.sequence?.()) !== expected) throw new Error('Clipboard changed')
+      await put()
+    })()
+  })
 }
 
 /**
@@ -124,6 +167,17 @@ export function typedText(text: string): RemoteDesktopInputEvent[] {
 const isCount = (value: unknown, below: number): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < below
 
+export function parseClipboardTarget(
+  value: Readonly<Record<string, unknown>>,
+): { type: 'clipboard.target'; id: number } | null {
+  return typeof value.id === 'number' &&
+    Number.isInteger(value.id) &&
+    value.id >= 0 &&
+    value.id <= 0xffffffff
+    ? { type: 'clipboard.target', id: value.id }
+    : null
+}
+
 /** Checks a part that came over the lane; null for anything else. */
 export function parseClipboardPart(
   value: Readonly<Record<string, unknown>>,
@@ -155,12 +209,22 @@ export class ClipboardAssembler {
   }
 }
 
-/** Whether something may be copied by it: a shortcut, a click on a button or in a menu, Enter. */
-export function mayCopy(event: RemoteDesktopInputEvent): boolean {
+/**
+ * Whether something may be copied by it: a shortcut, a click on a button or in a menu, Enter.
+ * `pressed` has the codes of the keys that are held.
+ */
+export function mayCopy(
+  event: RemoteDesktopInputEvent,
+  pressed?: { has(code: string): boolean },
+): boolean {
   if (event.kind === 'mouseButton')
     return event.button !== 'back' && event.button !== 'forward' && event.action !== 'down'
   if (event.kind !== 'key' || event.action === 'up') return false
-  if (event.code === 'Enter' || event.code === 'NumpadEnter') return true
-  // Not asked for its modifier, which may have come as a key of its own.
-  return event.code === 'KeyC' || event.code === 'KeyX' || event.code === 'Insert'
+  if (event.code === 'Enter' || event.code === 'NumpadEnter' || event.code === 'Insert') return true
+  if (event.code !== 'KeyC' && event.code !== 'KeyX') return false
+  const { modifiers } = event
+  if (modifiers?.includes('meta') || modifiers?.includes('ctrl')) return true
+  // The modifier may have come as a key of its own. Without a word on it, this may be a copy.
+  if (!pressed) return !modifiers
+  return ['MetaLeft', 'MetaRight', 'ControlLeft', 'ControlRight'].some((code) => pressed.has(code))
 }

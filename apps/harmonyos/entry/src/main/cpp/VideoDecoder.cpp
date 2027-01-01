@@ -1,11 +1,11 @@
 #include "VideoDecoder.h"
 #include "Avc.h"
+#include "VideoDecoderQueue.h"
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
-#include <deque>
 #include <mutex>
 #include <pthread.h>
 #include <unordered_set>
@@ -23,8 +23,6 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
-constexpr size_t kMaxPackets = 6;
-constexpr size_t kMaxBytes = 12 * 1024 * 1024;
 constexpr auto kOutputTimeout = 2s;
 
 // Only workers touch the window API. A closing codec keeps its surface
@@ -52,9 +50,7 @@ struct VideoDecoder::State {
     std::condition_variable wake;
     std::atomic<bool> stopping{false};
     bool stopped = false;
-    std::deque<Packet> queue;
-    size_t bytes = 0;
-    bool waitingForKey = true;
+    VideoDecoderQueue queue;
     DecoderStatus status;
 
     uint64_t surfaceId;
@@ -68,6 +64,15 @@ struct VideoDecoder::State {
     int64_t pts = 0;
     size_t outstanding = 0;
     Clock::time_point outputDeadline{};
+    // Use the decoder's existing completion count. Only one timed picture
+    // can be outstanding and only the media viewer requests these samples.
+    struct Sample {
+        uint32_t seq;
+        size_t remaining;
+        Clock::time_point start;
+    };
+    std::optional<Sample> sample;
+    Clock::time_point nextSample{};
 
     const DecoderInput input;
 
@@ -90,14 +95,21 @@ struct VideoDecoder::State {
         return true;
     }
 
-    void ResetCodec()
+    void ResetCodec(bool failed = false)
     {
         if (codec) {
             OH_VideoDecoder_Stop(codec);
             OH_VideoDecoder_Destroy(codec);
             codec = nullptr;
         }
+        if (outstanding || failed) {
+            std::lock_guard lock(mutex);
+            // A size change keeps the current input, a failed decode discards it too.
+            if (failed) queue.DiscardInFlight();
+            else queue.Complete(outstanding);
+        }
         outstanding = 0;
+        sample.reset();
     }
 
     bool Start(const char* name, bool lowLatency)
@@ -180,8 +192,17 @@ struct VideoDecoder::State {
         outputDeadline = Clock::now() + kOutputTimeout;
         failures = 0;
         std::lock_guard lock(mutex);
+        queue.Complete(completed);
         ++status.rendered;
         status.completed += completed;
+        if (sample && completed >= sample->remaining) {
+            const auto now = Clock::now();
+            status.decodedSeq = sample->seq;
+            status.decodeMs = static_cast<uint32_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - sample->start).count());
+            nextSample = now + 500ms;
+            sample.reset();
+        } else if (sample) sample->remaining -= completed;
         return true;
     }
 
@@ -251,21 +272,11 @@ struct VideoDecoder::State {
             status.width = width;
             status.height = height;
         }
+        const auto start = packet.sampleSeq && !sample ? Clock::now() : Clock::time_point{};
         if (!Send(&packet)) return false;
         if (++outstanding == 1) outputDeadline = Clock::now() + kOutputTimeout;
+        if (packet.sampleSeq && !sample && start >= nextSample) sample = Sample{*packet.sampleSeq, outstanding, start};
         return true;
-    }
-
-    // A lost delta invalidates subsequent deltas. Retain any newer codec
-    // configuration queued during the failure for the next keyframe.
-    void DropPictures()
-    {
-        while (!queue.empty() && queue.back().kind != FrameKind::Config) {
-            bytes -= queue.back().payload.size();
-            queue.pop_back();
-        }
-        waitingForKey = true;
-        status.needsKeyframe = true;
     }
 
     void Run()
@@ -275,29 +286,25 @@ struct VideoDecoder::State {
                 Packet packet{};
                 {
                     std::unique_lock lock(mutex);
-                    auto ready = [&] { return stopping || !queue.empty(); };
+                    auto ready = [&] { return stopping || !queue.Empty(); };
                     if (outstanding) {
                         wake.wait_for(lock, 3ms, ready);
                     } else {
                         wake.wait(lock, ready);
                     }
                     if (stopping) break;
-                    if (!queue.empty()) {
-                        packet = std::move(queue.front());
-                        queue.pop_front();
-                        bytes -= packet.payload.size();
-                    }
+                    if (!queue.Empty()) packet = queue.Take();
                 }
                 bool ok = packet.payload.empty() || Decode(packet);
                 if (ok && codec) ok = Drain();
                 if (ok && (!outstanding || Clock::now() < outputDeadline)) {
                     continue;
                 }
-                ResetCodec();
+                ResetCodec(true);
                 if (input != DecoderInput::DesktopAvcc && !codecOpened) break;
                 if (++failures >= 3) break;
                 std::lock_guard lock(mutex);
-                DropPictures();
+                queue.DropPictures(status);
             }
             ResetCodec();
             std::lock_guard windowLock(windowMutex);
@@ -306,7 +313,7 @@ struct VideoDecoder::State {
             windowReleased.notify_all();
         }
         std::lock_guard lock(mutex);
-        queue.clear();
+        queue.Clear();
         status.unavailable = !stopping;
         stopped = true;
     }
@@ -337,28 +344,14 @@ VideoDecoder::~VideoDecoder()
     Close();
 }
 
-bool VideoDecoder::Submit(Packet packet)
+SubmitResult VideoDecoder::Submit(Packet packet)
 {
     auto& s = *state_;
     std::lock_guard lock(s.mutex);
-    if (s.stopping || s.stopped) return false;
-    if (packet.kind == FrameKind::Config) {
-        s.queue.clear();
-        s.bytes = 0;
-        s.waitingForKey = true;
-    }
-    if (s.queue.size() >= kMaxPackets || packet.payload.size() > kMaxBytes - s.bytes) {
-        s.DropPictures();
-    }
-    if (packet.kind == FrameKind::Delta && s.waitingForKey) return false;
-    if (packet.kind == FrameKind::Key) {
-        s.waitingForKey = false;
-        s.status.needsKeyframe = false;
-    }
-    s.bytes += packet.payload.size();
-    s.queue.push_back(std::move(packet));
-    s.wake.notify_one();
-    return true;
+    if (s.stopping || s.stopped) return SubmitResult::Rejected;
+    auto result = s.queue.Submit(std::move(packet), s.status);
+    if (result == SubmitResult::Accepted) s.wake.notify_one();
+    return result;
 }
 
 DecoderStatus VideoDecoder::Poll()
@@ -366,7 +359,8 @@ DecoderStatus VideoDecoder::Poll()
     auto& s = *state_;
     std::lock_guard lock(s.mutex);
     DecoderStatus snapshot = s.status;
-    snapshot.depth = s.queue.size();
+    s.status.decodedSeq.reset();
+    snapshot.depth = s.queue.Size();
     s.status.needsKeyframe = false;
     return snapshot;
 }

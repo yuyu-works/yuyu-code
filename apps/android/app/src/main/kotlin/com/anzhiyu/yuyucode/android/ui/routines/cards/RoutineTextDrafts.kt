@@ -11,6 +11,13 @@ internal class RoutineTextDrafts {
 
     private val drafts = mutableStateMapOf<Key, Draft>()
 
+    /** The new routine sent last, until it is made or a page has shown why not. */
+    var creation: RoutineCreation? = null
+
+    fun settle(sent: RoutineCreation) {
+        if (creation === sent) creation = null
+    }
+
     fun forRoutine(hostId: String, routineId: String) = Fields(hostId, routineId)
 
     fun remove(hostId: String, routineId: String) {
@@ -18,7 +25,10 @@ internal class RoutineTextDrafts {
         drafts.remove(Key(hostId, routineId, Editor.PROMPT))
     }
 
-    fun clear() = drafts.clear()
+    fun clear() {
+        drafts.clear()
+        creation = null
+    }
 
     inner class Fields(private val hostId: String, private val routineId: String) {
         private fun key(field: Editor) = Key(hostId, routineId, field)

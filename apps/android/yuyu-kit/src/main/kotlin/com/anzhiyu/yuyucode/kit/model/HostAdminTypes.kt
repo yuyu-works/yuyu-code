@@ -101,6 +101,7 @@ data class HostSettings(
     @kotlinx.serialization.Transient val desktopShortcuts: JsonObject? = null,
     @kotlinx.serialization.Transient val reportsDefaultAgent: Boolean = false,
     @kotlinx.serialization.Transient val reportsDisabledAgents: Boolean = false,
+    val atLimit: JsonObject? = null,
 ) {
     /** Effective host cloud availability, defaulting to true when older hosts omit `cloud`. */
     val cloudEnabled: Boolean get() = cloud?.enabled ?: true
@@ -173,11 +174,14 @@ data class HostSettings(
         val defaultAgent: String? = null,
         /** Behavior when [defaultAgent] is null (`"last"` or `"ask"`); null on hosts older than 0.2.14. */
         val defaultAgentUnset: String? = null,
+        /** Most recently used agent id on this host; null when unknown or on older hosts. */
+        val lastUsedAgent: String? = null,
         /**
          * The use of a plan limit, in percent, that pauses an agent's routines, changed on the
          * computer (null on older hosts, where it is 90).
          */
         val routinePausePercent: Double? = null,
+        val continueAfterLimit: Boolean? = null,
     )
 
     /** Kettu 轻量任务（生成标题/分支名/提交说明/报告草稿）的模型选择策略。 */

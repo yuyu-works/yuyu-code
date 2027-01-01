@@ -1,7 +1,7 @@
 import {
   canPinSessionSummary, allBotChats, openChatCount, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
   homeNodeParentId, homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, isSubSessionWaiting, orderBotsWithPersonalFirst, orderHomeBots,
-  activeProjectOwnerByPath, orderProjectTreeNodes, projectGroupPath, resolveHomeTreeOpenStates, WorkflowPairs, WorkflowSources,
+  activeProjectOwnerByPath, orderProjectTreeNodes, projectGroupPath, resolveHomeTreeOpenStates, stepSessionKey, WorkflowPairs, WorkflowSources, yuyuActivityTitle,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotChannelView, BotChat, BotView, HomeChild, HomeNode, HomeTreeProjectMeta, HomeProjectLayout, HomeProjectRowModel, HomeProjectSort,
@@ -139,6 +139,57 @@ export function homeProgress(plan?: PlanProgress): string {
   if (!plan || plan.total <= 0 || plan.done >= plan.total) return '';
   const step = (plan.current?.index ?? plan.total - 1) + 1;
   return Math.min(plan.total, Math.max(1, step)) + '/' + plan.total;
+}
+
+// Only skip a single path and an unquoted separator. Never search through a
+// different shell command for a later separator.
+function afterDirectoryChange(text: string, start: number): number {
+  if (!text.startsWith('cd', start) || !/[ \t]/.test(text.charAt(start + 2))) return start;
+  let i = start + 3;
+  while (/[ \t]/.test(text.charAt(i))) i++;
+  if (text.startsWith('--', i) && /[ \t]/.test(text.charAt(i + 2))) {
+    i += 3;
+    while (/[ \t]/.test(text.charAt(i))) i++;
+  }
+  const path = i;
+  let quote = '';
+  for (; i < text.length; i++) {
+    const ch = text.charAt(i);
+    if (ch === '\\' && quote !== "'") i++;
+    else if (quote) {
+      if (ch === quote) quote = '';
+    } else if (ch === "'" || ch === '"') quote = ch;
+    else if (/[\s;&|()<>`]/.test(ch)) break;
+  }
+  if (i === path || quote) return start;
+  while (/[ \t]/.test(text.charAt(i))) i++;
+  if (text.startsWith('&&', i)) i += 2;
+  else if (text.charAt(i) === ';') i++;
+  else return start;
+  while (/\s/.test(text.charAt(i))) i++;
+  return i < text.length ? i : start;
+}
+
+export function homeCommandPreview(raw: string): string {
+  const text = raw.trim();
+  let start = 0;
+  let next = afterDirectoryChange(text, start);
+  while (next > start) {
+    start = next;
+    next = afterDirectoryChange(text, start);
+  }
+  return text.slice(start).replace(/\s+/g, ' ');
+}
+
+export interface HomeRun {
+  text: string;
+  preview: string;
+  progress: string;
+}
+
+export function homeRun(session: SessionSummary | undefined, fallback: string, language: string): HomeRun {
+  const text = yuyuActivityTitle(session?.activity, language === 'zh-CN') || session?.plan?.current?.text || fallback;
+  return { text, preview: homeCommandPreview(text), progress: homeProgress(session?.plan) };
 }
 
 export function homeOnline(host: HostSummary): boolean {
@@ -722,7 +773,7 @@ function stepRow(step: TaskStepSummary, hostId: string, child?: HomeChild): Home
   return {
     key: 'step:' + step.id, step, title: step.name, level: 1, session: child?.session,
     agentId: child?.agentId ?? step.agentId ?? '',
-    sessionId: child?.sessionId ?? (id && !id.startsWith(hostId + '/') ? hostId + '/' + id : id),
+    sessionId: child?.sessionId ?? (id && id.length > 0 ? stepSessionKey(hostId, id) : undefined),
     waiting, running: !waiting && step.state === 'running', done: step.state === 'done',
   };
 }

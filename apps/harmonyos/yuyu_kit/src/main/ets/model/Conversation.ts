@@ -169,6 +169,9 @@ export class ConversationRows {
         continue;
       }
       flushWork();
+      if (entry.kind === 'notice' && entry.backgroundEnded === true) {
+        continue;
+      }
       if (entry.kind === 'diff') {
         // Diff entries are folded into the per-turn ChangesCard once the turn settles.
         continue;

@@ -2,7 +2,7 @@
 // task delivery blocks, git branches, artifact comments, and session outputs.
 // Mirrors YuyuKit/WorkflowTypes.swift, HostClient+Tasks.swift, ProjectTypes.swift, HostClient+Overview.swift.
 
-import { STEP_PICK_EXTRA_KEYS, parseSessionPinScope, parseTaskSummaryEdges, readStepPickExtra } from '../../../../../yuyu_kit/src/main/ets/index';
+import { STEP_PICK_EXTRA_KEYS, parseHeldByUser, parseSessionPinScope, parseTaskSummaryEdges, readStepPickExtra } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   ApprovedWorkflow,
   ArrowView,
@@ -738,7 +738,15 @@ export function parseWorkflowSettings(value: unknown): WorkflowSettings | undefi
   };
 }
 
-function parseTaskStepSummary(value: unknown): TaskStepSummary | undefined {
+function parseStepSessionId(raw: WireObj | undefined, taskHostId: string): string | undefined {
+  const sessionId = optStr(raw?.sessionId);
+  if (sessionId === undefined) return undefined;
+  if (sessionId.includes('/')) return sessionId;
+  const stepHostId = optStr(raw?.hostId);
+  return stepHostId !== undefined && stepHostId !== taskHostId ? stepHostId + '/' + sessionId : sessionId;
+}
+
+function parseTaskStepSummary(value: unknown, taskHostId: string): TaskStepSummary | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
   const id = str(raw.id);
@@ -750,14 +758,26 @@ function parseTaskStepSummary(value: unknown): TaskStepSummary | undefined {
     rounds: Math.max(0, Math.round(num(raw.rounds, 0))),
   };
   const agentId = optStr(raw.agentId);
-  const sessionId = optStr(raw.sessionId);
+  const sessionId = parseStepSessionId(raw, taskHostId);
   const startedAt = optNum(raw.startedAt);
   const endedAt = optNum(raw.endedAt);
   const generatedTitle = optStr(raw.generatedTitle);
   const question = optStr(raw.question);
-  const roundSessions = asArr(raw.roundSessions)
-    .map((round: unknown): string => str(asObj(round)?.sessionId))
-    .filter((session: string): boolean => session.length > 0);
+  const roundSessions: string[] = [];
+  let sessionRound: number | undefined;
+  for (const round of asArr(raw.roundSessions)) {
+    const obj = asObj(round);
+    const sid = parseStepSessionId(obj, taskHostId);
+    if (sid !== undefined) {
+      roundSessions.push(sid);
+      if (sessionId !== undefined && sid === sessionId) {
+        const roundN = optNum(obj?.n);
+        if (roundN !== undefined && (sessionRound === undefined || roundN > sessionRound)) {
+          sessionRound = Math.round(roundN);
+        }
+      }
+    }
+  }
   const displayName = optStr(raw.displayName);
   const mode = optStr(raw.mode);
   const roundStartedAt = optNum(raw.roundStartedAt);
@@ -765,12 +785,15 @@ function parseTaskStepSummary(value: unknown): TaskStepSummary | undefined {
   if (mode !== undefined) step.mode = mode;
   if (roundStartedAt !== undefined) step.roundStartedAt = roundStartedAt;
   if (roundSessions.length > 0) step.roundSessions = roundSessions;
+  if (sessionRound !== undefined) step.sessionRound = sessionRound;
+  const heldByUser = parseHeldByUser(optStr(raw.heldByUser));
   if (agentId !== undefined) step.agentId = agentId;
   if (sessionId !== undefined) step.sessionId = sessionId;
   if (startedAt !== undefined) step.startedAt = startedAt;
   if (endedAt !== undefined) step.endedAt = endedAt;
   if (generatedTitle !== undefined) step.generatedTitle = generatedTitle;
   if (question !== undefined) step.question = question;
+  if (heldByUser !== undefined) step.heldByUser = heldByUser;
   return step;
 }
 
@@ -783,7 +806,7 @@ export function parseTaskSummary(value: unknown, hostId: string, hostName: strin
   const projectName = projectNameFromPath(projectPath);
   const steps: TaskStepSummary[] = [];
   for (const item of asArr(raw.steps)) {
-    const parsed = parseTaskStepSummary(item);
+    const parsed = parseTaskStepSummary(item, hostId);
     if (parsed !== undefined) steps.push(parsed);
   }
   const agents = strArray(raw.agents);
@@ -974,7 +997,7 @@ function parseSentBack(value: unknown): SentBack | undefined {
   return sb;
 }
 
-function parseRoundView(value: unknown): RoundView | undefined {
+function parseRoundView(value: unknown, taskHostId: string): RoundView | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
   const id = str(raw.id);
@@ -991,7 +1014,7 @@ function parseRoundView(value: unknown): RoundView | undefined {
   };
   const by = parseStepPick(raw.by);
   const reason = optStr(raw.reason);
-  const sessionId = optStr(raw.sessionId);
+  const sessionId = parseStepSessionId(raw, taskHostId);
   const branch = optStr(raw.branch);
   const startedAt = optNum(raw.startedAt);
   const endedAt = optNum(raw.endedAt);
@@ -999,6 +1022,7 @@ function parseRoundView(value: unknown): RoundView | undefined {
   const note = optStr(raw.note);
   const document = parseHandedDocument(raw.document);
   const sentBack = parseSentBack(raw.sentBack);
+  const heldByUser = parseHeldByUser(optStr(raw.heldByUser));
   const rawStuck = asObj(raw.stuck);
   const rawMerge = asObj(raw.merge);
   if (by !== undefined) round.by = by;
@@ -1011,6 +1035,7 @@ function parseRoundView(value: unknown): RoundView | undefined {
   if (note !== undefined) round.note = note;
   if (document !== undefined) round.document = document;
   if (sentBack !== undefined) round.sentBack = sentBack;
+  if (heldByUser !== undefined) round.heldByUser = heldByUser;
   if (rawStuck !== undefined) {
     const st: RoundStuck = { reason: parseStuckReason(rawStuck.reason) };
     const detail = optStr(rawStuck.detail);
@@ -1139,7 +1164,7 @@ export function parseTaskDeliveryEntry(value: unknown): TaskDeliveryEntry | unde
   return entry;
 }
 
-function parseTaskRound(value: unknown): TaskRoundSummary | undefined {
+function parseTaskRound(value: unknown, taskHostId: string): TaskRoundSummary | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
   const id = str(raw.id);
@@ -1152,23 +1177,25 @@ function parseTaskRound(value: unknown): TaskRoundSummary | undefined {
     state: str(raw.state),
     asking: raw.asking === true,
   };
-  const sessionId = optStr(raw.sessionId);
+  const sessionId = parseStepSessionId(raw, taskHostId);
   const startedAt = optNum(raw.startedAt);
   const endedAt = optNum(raw.endedAt);
+  const heldByUser = parseHeldByUser(optStr(raw.heldByUser));
   if (sessionId !== undefined) round.sessionId = sessionId;
   if (startedAt !== undefined) round.startedAt = startedAt;
   if (endedAt !== undefined) round.endedAt = endedAt;
+  if (heldByUser !== undefined) round.heldByUser = heldByUser;
   return round;
 }
 
-function parseTaskNeed(value: unknown): TaskNeedSummary | undefined {
+function parseTaskNeed(value: unknown, taskHostId: string): TaskNeedSummary | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
   const kind = parseNeedKind(raw.kind);
   const need: TaskNeedSummary = { kind };
   const stepId = optStr(raw.stepId);
   const roundId = optStr(raw.roundId);
-  const sessionId = optStr(raw.sessionId);
+  const sessionId = parseStepSessionId(raw, taskHostId);
   if (stepId !== undefined) need.stepId = stepId;
   if (roundId !== undefined) need.roundId = roundId;
   if (sessionId !== undefined) need.sessionId = sessionId;
@@ -1212,14 +1239,14 @@ export function parseTaskView(value: unknown, hostId: string, hostName: string):
   const rounds: TaskRoundSummary[] = [];
   const fullRounds: RoundView[] = [];
   for (const item of asArr(raw.rounds)) {
-    const parsed = parseTaskRound(item);
+    const parsed = parseTaskRound(item, hostId);
     if (parsed !== undefined) rounds.push(parsed);
-    const full = parseRoundView(item);
+    const full = parseRoundView(item, hostId);
     if (full !== undefined) fullRounds.push(full);
   }
   const needs: TaskNeedSummary[] = [];
   for (const item of asArr(raw.needs)) {
-    const parsed = parseTaskNeed(item);
+    const parsed = parseTaskNeed(item, hostId);
     if (parsed !== undefined) needs.push(parsed);
   }
   const hasViewFields = workflow !== undefined || Array.isArray(raw.rounds) || Array.isArray(raw.needs);

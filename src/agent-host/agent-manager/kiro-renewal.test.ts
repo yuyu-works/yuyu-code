@@ -15,6 +15,7 @@ import type { AgentConnection, AgentInit, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { AgentDriver } from '../driver'
 import { EnvironmentService } from '../shell-env'
+import type { AgentsFile } from '../storage'
 import { tempFolder } from '../testing/temp'
 
 const RESET_EPOCH_S = Math.floor((Date.now() + 86_400_000 * 10) / 1000)
@@ -148,6 +149,7 @@ describe('Kiro CLI token renewal and model list stability (#11681)', () => {
       emitConfigUpdate: (config: ConfigOption[]) => void,
     ) => ConfigOption[]
     seedCache?: ConfigOption[]
+    remember?: (file: AgentsFile) => void
     seedLimits?: boolean
   }) {
     const root = await tempFolder('kettu-kiro-renewal-')
@@ -259,6 +261,7 @@ describe('Kiro CLI token renewal and model list stability (#11681)', () => {
     const platform = process.platform
     const nodeRuntime = { command: process.execPath, env: {} }
     const agents = new AgentManager({
+      remember: options.remember,
       catalog: [KIRO],
       platform,
       nodeRuntime,
@@ -375,6 +378,38 @@ describe('Kiro CLI token renewal and model list stability (#11681)', () => {
       closedSessions,
     }
   }
+
+  it('drops a remembered Kiro identity inferred from an organization before showing usage', async () => {
+    const remember = vi.fn<(file: AgentsFile) => void>()
+    const { agents } = await setupKiro({
+      token: { access_token: 'test', region: 'us-east-1' },
+      remember,
+    })
+    const id = 'a'.repeat(64)
+    agents.restore({
+      version: 1,
+      agents: {
+        kiro: {
+          account: { kind: 'account', label: 'KIRO PRO', email: null, id },
+          limits: [],
+          limitsOwner: { id },
+          subscription: { owner: { id }, renews: true },
+        },
+      },
+    })
+    expect(agents.status('kiro').account?.id).toBeUndefined()
+    const saved = remember.mock.calls.at(-1)?.[0].agents.kiro
+    expect(saved?.subscription?.renews).toBe(true)
+    expect(JSON.stringify(saved)).not.toContain(id)
+    vi.spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => answer({ ...USAGE_REPLY, userInfo: { userId: 'owner' } }))
+      .mockImplementation(async () => answer(USAGE_REPLY))
+    await agents.refreshLimits('kiro', { force: true })
+    expect(agents.status('kiro').account?.id).toBeTruthy()
+    await agents.refreshLimits('kiro', { force: true })
+    expect(agents.status('kiro').limits[0]?.amount?.used).toBe(20)
+    expect(agents.status('kiro').account?.id).toBeUndefined()
+  })
 
   it('keeps cached credits with limitsAwaitRun and no expired error while only access_token expired', async () => {
     const expiredAccess = {

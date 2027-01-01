@@ -376,6 +376,7 @@ class RemoteChannel private constructor(
         val params: JsonElement,
         val deferred: CompletableDeferred<JsonElement?>,
         val binaryUploads: Map<String, ByteArray> = emptyMap(),
+        val batchAnswer: Boolean = false,
         var connectionId: Int? = null,
         var posted: Boolean = false,
         var wireId: Int? = null,
@@ -929,6 +930,8 @@ class RemoteChannel private constructor(
         binaryUploads: Map<String, ByteArray> = emptyMap(),
         daemon: DaemonConnection? = null,
     ): PlacedAnswer {
+        val batch = coroutineContext[BatchAnswerScope.Key] != null &&
+            (method == "permissions.respond" || method == "sessions.requests")
         if (method != "account.attach") start()
         val deferred = CompletableDeferred<JsonElement?>()
         val callId: Int
@@ -949,7 +952,7 @@ class RemoteChannel private constructor(
                 throw offlineError()
             }
             if (session == null || holdsRequestsLocked()) {
-                reconfirmationError(method, params)?.let { throw it }
+                reconfirmationError(method, params, batch)?.let { throw it }
             }
             callId = nextCallId++
             call = PendingCall(
@@ -958,6 +961,7 @@ class RemoteChannel private constructor(
                 params = params,
                 deferred = deferred,
                 binaryUploads = binaryUploads,
+                batchAnswer = batch,
             )
             calls[callId] = call
             if (session != null && !holdsRequestsLocked()) {
@@ -5573,7 +5577,7 @@ class RemoteChannel private constructor(
                 finishCallLocked(id, Result.failure(CancellationException("Request cancelled")))
                 continue
             }
-            val stale = reconfirmationError(call.method, call.params)
+            val stale = reconfirmationError(call.method, call.params, call.batchAnswer)
             if (stale != null) {
                 finishCallLocked(id, Result.failure(stale))
                 continue
@@ -6964,8 +6968,9 @@ class RemoteChannel private constructor(
         private const val MAX_UPLOAD_DEPTH: Int = 64
         private const val BINARY_REF_PREFIX = "\$kettu_binary:"
 
-        // A grant, switch or shortcut list may have changed while offline.
-        private fun reconfirmationError(method: String, params: JsonElement): HostRpcException? {
+        // A grant, switch or shortcut list may have changed and returned to its original value while offline.
+        private fun reconfirmationError(method: String, params: JsonElement, batch: Boolean): HostRpcException? {
+            if (batch) return HostRpcException("stale", "This request changed. Review it and confirm again.")
             when (method) {
                 "bots.update" -> {
                     val base = params.arr("baseGrants") ?: return null

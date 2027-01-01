@@ -62,12 +62,46 @@ import com.anzhiyu.yuyucode.kit.model.StepPick
 import com.anzhiyu.yuyucode.kit.model.TaskFrom
 import com.anzhiyu.yuyucode.kit.model.TaskStart
 import com.anzhiyu.yuyucode.kit.model.UsageScope
+import com.anzhiyu.yuyucode.kit.model.UsageTotal
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.remote.Base64Url
 import java.util.Base64
 
 class HostClientProtocolTest {
+    @Test
+    fun dashboardOnlyAcceptsConfirmedZeroUsage() = runTest {
+        val channel = FixtureChannel().respondJson("usage.total", """{"total":0}""")
+            .respondJson("usage.status", """{"unavailable":true}""")
+        val client = HostClient(channel)
+        var shown: UsageTotal? = null
+        suspend fun refresh() {
+            client.dashboardUsageTotal(0.0, 1000.0)?.let { shown = it }
+        }
+
+        refresh()
+        assertNull(shown)
+        channel.clearRecorded()
+        channel.respondJson("usage.total", """{"total":42}""")
+        refresh()
+        assertEquals(42L, shown?.total)
+        assertEquals(listOf("usage.total"), channel.recorded.map { it.method })
+
+        channel.respondJson("usage.total", """{"total":0}""")
+        refresh()
+        assertEquals(42L, shown?.total)
+        channel.respondJson("usage.status", "{}")
+        refresh()
+        assertEquals(42L, shown?.total)
+        channel.fail("usage.status", "unknown_method")
+        assertTrue(runCatching { refresh() }.exceptionOrNull() is HostRpcException)
+        assertEquals(42L, shown?.total)
+        channel.respondJson("usage.status", """{"unavailable":false}""")
+        refresh()
+        assertEquals(0L, shown?.total)
+        assertEquals(4, channel.recorded.count { it.method == "usage.status" })
+    }
+
     @Test
     fun `subscription edits check the current owner and send only the chosen field`() = runTest {
         val channel = FixtureChannel().respondOk("agents.setSubscription")
@@ -633,6 +667,9 @@ class HostClientProtocolTest {
         // Routine create & update merge
         val routine = client.createRoutine(RoutineDraft(name = "晨检", prompt = "检查构建"))
         assertEquals("rt-1", routine.id)
+        assertFalse("requestId" in channel.lastRequest!!.params)
+        client.createRoutine(RoutineDraft(name = "晨检", prompt = "检查构建"), requestId = "req-routine-1")
+        assertEquals("req-routine-1", channel.lastRequest?.params?.str("requestId"))
         client.updateRoutine("rt-1", listOf(RoutineChange.Name("晚检"), RoutineChange.Enabled(false)))
         val rtChanges = channel.lastRequest?.params?.get("changes")?.jsonObject
         assertEquals("晚检", rtChanges?.str("name"))

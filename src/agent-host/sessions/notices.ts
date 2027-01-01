@@ -77,6 +77,18 @@ export function startedOver(sessionId: string): AgentRequestError {
   )
 }
 
+export function historyUnavailableNotice(agent: string) {
+  return {
+    kind: 'notice',
+    severity: 'info',
+    titleTemplate: template('notice.historyUnavailable.title'),
+    title: t('notice.historyUnavailable.title'),
+    descriptionTemplate: template('notice.historyUnavailable.description', { agent }),
+    description: t('notice.historyUnavailable.description', { agent }),
+    noticeCopy: { kind: 'history_unavailable', agent },
+  } as const
+}
+
 /** The agent no longer had the session, so the thread goes on in a new one of it. */
 export function sessionGoneNotice(agent: string): {
   severity: 'info'

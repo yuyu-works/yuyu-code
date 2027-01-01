@@ -1,3 +1,4 @@
+import { usageLogAlias } from './UsageNames';
 import { common } from '@kit.AbilityKit';
 import { showAppToast } from '../../components/ToastOverlay';
 import type { UsageFile } from '../../components/UsageExport';
@@ -151,7 +152,10 @@ export struct UsageRecordsSheet {
 
   private words(): UsageWords { return usageWords(this.language); }
 
+  @StorageProp('usageHideAccountNames') hidden: boolean = false;
+
   private name(id: string): string {
+    if (this.hidden) return usageLogAlias(this.host?.id ?? '', id);
     return this.limitHosts.find(item => item.id === this.host?.id)?.agents.find(item => item.id === id)?.name ?? id;
   }
 
@@ -188,7 +192,7 @@ export struct UsageRecordsSheet {
   private Confirmation() {
     Column({ space: 12 }) {
       Text(this.clear ? this.words().confirmClear(this.hostName) :
-        this.words().confirmImport(this.choice?.name ?? '', this.hostName))
+        this.words().confirmImport(this.choice ? this.name(this.choice.agentId) : '', this.hostName))
         .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.clear ? this.palette.danger : this.palette.ink2);
       if (!this.busy && !this.canConfirm()) {
         Text(this.words().changed).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2);

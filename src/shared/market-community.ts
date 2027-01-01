@@ -4,7 +4,9 @@
 // listing and version.
 
 import type { AvatarPackState, MarketAvatarPackSummary } from './avatar-packs'
+import type { MarketBotTemplateSummary } from './bot-templates'
 import type { MarketCardSummary } from './market-cards'
+import type { MarketRoleSummary } from './role-templates'
 import { listingField, localeField, pickLocalized, textInLanguage } from './listing-locale'
 import { skillTitle, type CatalogServer, type MarketServer, type MarketSkill } from './marketplace'
 import type { MarketAuthor, MarketPublisherCard, MarketTipSum } from './market-people'
@@ -369,6 +371,12 @@ export interface CommunityItem {
   avatarPackPreviews?: Record<string, Partial<Record<AvatarPackState, string>>>
   /** When an agent uses a card, and what its columns hold. */
   card?: MarketCardSummary
+  /** Summary for Bot template listings. */
+  botTemplate?: MarketBotTemplateSummary
+  /** Checked preview data URL for a Bot template's bundled static avatar, if any. */
+  botTemplateAvatar?: string | null
+  /** Summary for Role template listings. */
+  role?: MarketRoleSummary
 }
 
 export interface CommunityDirectory {
@@ -403,6 +411,8 @@ export type CommunityListing =
       themeImage?: string | null
       /** Checked preview data URLs for `avatarPack.sample` avatars, keyed by avatar id then state. */
       avatarPackPreviews?: Record<string, Partial<Record<AvatarPackState, string>>>
+      /** Checked preview data URL for a Bot template's bundled static avatar, if any. */
+      botTemplateAvatar?: string | null
       /** The listing's screenshots as data URLs, checked by the host, in order. */
       screenshots?: string[]
     }
@@ -470,6 +480,9 @@ export interface BundleInput {
 
 /** A bundle unpacked on the host and checked, waiting for Install; nothing of it has run. */
 export interface BundlePlan {
+  /** Local file review only. The existing server, if any, is checked again at commit. */
+  serverId?: string
+  replaces?: string | null
   /** Names the unpacked folder for bundleCommit or bundleCancel; null when it cannot install. */
   token: string | null
   name: string

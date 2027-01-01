@@ -8,11 +8,20 @@ import com.anzhiyu.yuyucode.kit.model.RemoteShortcutKey
 
 internal typealias RemoteKey = RemoteShortcutKey
 
-internal enum class RemoteDesktopShortcut { ALL_WINDOWS, DESKTOP, PASTE }
+internal fun RemoteKey.withArmed(armed: List<RemoteDesktopModifier>): RemoteKey =
+    if (armed.isEmpty()) this else copy(modifiers = (armed + modifiers).distinct())
 
-/** Permanent toolbar actions and the keyboard paste binding. */
+internal fun RemoteKey.press(): RemoteDesktopInputEvent.Key =
+    RemoteDesktopInputEvent.Key(code, modifiers = modifiers)
+
+internal enum class RemoteDesktopShortcut { ALL_WINDOWS, DESKTOP, COPY, PASTE, UNDO, SWITCH_APP }
+
+/** Permanent toolbar actions and the shared preset key bindings. */
 internal fun shortcutKey(shortcut: RemoteDesktopShortcut, mac: Boolean): RemoteKey = when (shortcut) {
+    RemoteDesktopShortcut.COPY -> RemoteShortcut.presets.first { it.id == "copy" }.resolve(mac)
     RemoteDesktopShortcut.PASTE -> RemoteShortcut.presets.first { it.id == "paste" }.resolve(mac)
+    RemoteDesktopShortcut.UNDO -> RemoteShortcut.presets.first { it.id == "undo" }.resolve(mac)
+    RemoteDesktopShortcut.SWITCH_APP -> RemoteShortcut.presets.first { it.id == "switchApp" }.resolve(mac)
     RemoteDesktopShortcut.ALL_WINDOWS ->
         if (mac) RemoteKey("ArrowUp", listOf(RemoteDesktopModifier.CTRL))
         else RemoteKey("Tab", listOf(RemoteDesktopModifier.META))

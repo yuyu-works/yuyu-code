@@ -14,6 +14,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { CLIP_JOB_PREFIX } from '@shared/remote-desktop-files'
 import type { RemoteTransferItem } from '@shared/remote/transfers'
 import { Bar } from '@renderer/components/ui/bar'
 import { hostRouteBadge } from '@renderer/features/settings/host-text'
@@ -30,6 +31,10 @@ import {
   useTransfersStore,
 } from '@renderer/stores/transfers'
 
+/** 28 high to press, without making the row any higher. */
+const ICON_BUTTON =
+  '-my-1 grid size-7 shrink-0 place-items-center rounded-md text-tertiary transition-colors hover:bg-muted hover:text-foreground'
+
 function progressPercent(item: RemoteTransferItem): number | null {
   if (item.state === 'done') return 100
   if (item.bytesTotal === null || item.bytesTotal <= 0) return null
@@ -41,9 +46,11 @@ function progressSummary(item: RemoteTransferItem, t: TFunction<['files', 'yuyu'
     if (item.failure) return t(`yuyu:transfers.failure.${item.failure}`)
     return item.error || t('transfer.error')
   }
+  if (item.state === 'unconfirmed') return t('yuyu:transfers.unconfirmed')
   if (item.phase) return t(`yuyu:transfers.${item.phase}`)
   if (item.state === 'cancelled') return t('transfer.cancelled')
   if (item.state === 'done') {
+    if (item.savedPath && item.id.startsWith(CLIP_JOB_PREFIX)) return t('yuyu:transfers.saved')
     const size = item.bytesTotal ?? item.bytesDone
     return size > 0
       ? t('transfer.doneWithSize', { size: formatStorageBytes(size) })
@@ -120,11 +127,19 @@ export function TransferTray() {
         <ul className="max-h-64 divide-y divide-border overflow-y-auto">
           {items.map((item) => {
             const pct = progressPercent(item)
+            const summaryClass =
+              item.state === 'unconfirmed' ? 'min-w-0 flex-1' : 'min-w-0 flex-1 truncate'
             const canReveal =
               !isWeb &&
               item.direction === 'download' &&
               item.state === 'done' &&
               Boolean(item.savedPath)
+            // Files copied together stop together, and one that can be tried again holds the rest.
+            const cancelBatch =
+              item.id.startsWith(CLIP_JOB_PREFIX) &&
+              (item.state === 'running' || (item.state === 'error' && item.retryable))
+                ? t('yuyu:transfers.cancelBatch', { name: item.name })
+                : null
             return (
               <li key={item.id} className="flex flex-col gap-1.5 px-3 py-2.5">
                 <div className="flex items-center gap-2">
@@ -153,9 +168,9 @@ export function TransferTray() {
                   {canReveal && (
                     <button
                       type="button"
-                      className="shrink-0 rounded p-1 text-tertiary transition-colors hover:bg-muted hover:text-foreground"
+                      className={ICON_BUTTON}
                       title={t('transfer.reveal')}
-                      aria-label={t('transfer.reveal')}
+                      aria-label={`${t('transfer.reveal')} ${item.name}`}
                       onClick={() => {
                         if (item.savedPath) void window.kettu.shell.showItem(item.savedPath)
                       }}
@@ -168,23 +183,27 @@ export function TransferTray() {
                       />
                     </button>
                   )}
-                  {item.state === 'error' && !isWeb && (
+                  {item.state === 'error' && item.retryable !== false && !isWeb && (
                     <button
                       type="button"
-                      className="shrink-0 rounded p-1 text-tertiary transition-colors hover:bg-muted hover:text-foreground"
+                      className={ICON_BUTTON}
                       title={t('yuyu:transfers.retry')}
-                      aria-label={t('yuyu:transfers.retry')}
+                      aria-label={`${t('yuyu:transfers.retry')} ${item.name}`}
+                      onMouseDown={(event) => {
+                        if (item.retryable) event.preventDefault()
+                      }}
                       onClick={() => void retryTransfer(item.id)}
                     >
                       <HugeiconsIcon icon={RefreshIcon} size={13} strokeWidth={1.9} aria-hidden />
                     </button>
                   )}
-                  {item.state === 'running' ? (
+                  {item.state === 'running' && item.cancelable === false ? null : item.state ===
+                    'running' ? (
                     <button
                       type="button"
-                      className="shrink-0 rounded p-1 text-tertiary transition-colors hover:bg-muted hover:text-foreground"
-                      title={t('transfer.cancel')}
-                      aria-label={t('transfer.cancel')}
+                      className={ICON_BUTTON}
+                      title={cancelBatch ?? t('transfer.cancel')}
+                      aria-label={cancelBatch ?? `${t('transfer.cancel')} ${item.name}`}
                       onClick={() => void cancelTransfer(item.id)}
                     >
                       <HugeiconsIcon icon={Cancel01Icon} size={13} strokeWidth={1.9} aria-hidden />
@@ -192,9 +211,9 @@ export function TransferTray() {
                   ) : (
                     <button
                       type="button"
-                      className="shrink-0 rounded p-1 text-tertiary transition-colors hover:bg-muted hover:text-foreground"
-                      title={t('transfer.dismiss')}
-                      aria-label={t('transfer.dismiss')}
+                      className={ICON_BUTTON}
+                      title={cancelBatch ?? t('transfer.dismiss')}
+                      aria-label={cancelBatch ?? `${t('transfer.dismiss')} ${item.name}`}
                       onClick={() => dismissTransfer(item.id)}
                     >
                       <HugeiconsIcon icon={Cancel01Icon} size={13} strokeWidth={1.9} aria-hidden />
@@ -208,9 +227,7 @@ export function TransferTray() {
                   />
                 )}
                 <div className="flex items-center justify-between gap-2 text-caption text-tertiary tabular">
-                  <span
-                    className={item.state === 'error' ? 'text-danger' : 'min-w-0 flex-1 truncate'}
-                  >
+                  <span className={item.state === 'error' ? 'text-danger' : summaryClass}>
                     {progressSummary(item, t)}
                   </span>
                   {item.state !== 'error' && <TransferRoute item={item} />}

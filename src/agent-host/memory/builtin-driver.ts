@@ -248,7 +248,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     this.deps.log('warn', `Memory passes over ${file}: ${reason}`)
   }
 
-  private async readEntryWithRaw(
+  async readEntryWithRaw(
     layer: BuiltinLayer,
     id: string,
   ): Promise<{ entry: MemoryEntry; raw: string } | null> {
@@ -468,16 +468,73 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     return { entries, existing, before }
   }
 
+  /** Runs under the layer turn. Never depend on a second write of the original on a full disk. */
+  async writeIndexed(
+    layer: BuiltinLayer,
+    entries: MemoryEntry[],
+    entry: MemoryEntry,
+    before: string | null,
+    text = formatEntry(entry),
+  ): Promise<void> {
+    const file = path.join(layer.dir, `${entry.id}.md`)
+    const next = [...entries.filter((other) => other.id !== entry.id), entry]
+    await this.prepare(layer)
+    if (before === null) {
+      await this.writeNewEntry(file, text)
+      return this.indexCreated(layer, next, entry, text)
+    }
+
+    // The index is derived. Publish it first so a failed index write leaves the user's
+    // file (including its timestamp and any independent edits) entirely untouched.
+    await this.writeIndex(layer, next)
+    try {
+      await writeFileAtomic(file, text, undefined, async (publish) => {
+        if ((await readText(file)) !== before) {
+          throw new MemoryError('conflict', 'The entry changed while it was being saved.')
+        }
+        await publish()
+      })
+    } catch (error) {
+      try {
+        await this.writeIndex(layer, await this.readLayer(layer))
+      } catch (rollback) {
+        this.deps.log('warn', `Could not restore the memory index: ${(rollback as Error).message}`)
+      }
+      throw error
+    }
+  }
+
+  private async indexCreated(
+    layer: BuiltinLayer,
+    entries: MemoryEntry[],
+    entry: MemoryEntry,
+    text: string,
+  ): Promise<void> {
+    try {
+      await this.writeIndex(layer, entries)
+    } catch (error) {
+      const file = path.join(layer.dir, `${entry.id}.md`)
+      try {
+        // Never remove another writer's edit when rolling back our own creation.
+        if ((await readText(file)) === text) await this.unlinkEntry(file)
+      } catch (left) {
+        this.deps.log('warn', `Could not remove ${file}: ${(left as Error).message}`)
+      }
+      throw error
+    }
+  }
+
   /** Saves a new or existing entry and returns the raw before/after Markdown text for v1 undo. */
   saveWithRaw(
     layer: BuiltinLayer,
     id: string | null,
     draft: MemoryDraft,
     source: MemorySource,
+    at?: number,
   ): Promise<{ entry: MemoryEntry; existing: boolean; before: string | null; after: string }> {
     return inLayerTurn(layer, async () => {
       const { entries, existing, before } = await this.checkWrite(layer, id, draft)
-      if (existing !== null) {
+      if (existing !== null && before !== null) {
         const now = this.deps.now()
         const entry: MemoryEntry = {
           id: existing.id,
@@ -486,17 +543,17 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
           updatedAt: now,
           source: { agentId: source.agentId, sessionId: source.sessionId },
         }
-        const file = path.join(layer.dir, `${entry.id}.md`)
         const text = formatEntry(entry)
-        await this.prepare(layer)
-        await writeFileAtomic(file, text)
-        await this.writeIndex(layer, [...entries.filter((other) => other.id !== entry.id), entry])
+        await this.writeIndexed(layer, entries, entry, before, text)
         return { entry, existing: true, before, after: text }
       }
       const taken = await this.occupiedIds(layer)
       for (const other of entries) taken.add(other.id)
-      const { entry, text } = await this.createEntryFile(layer, draft, source, taken)
-      await this.writeIndex(layer, [...entries, entry])
+      // Past this range there is no such date to write.
+      const dated = at !== undefined && Math.abs(at) <= 8.64e15
+      const dates = dated ? { createdAt: at, updatedAt: at } : undefined
+      const { entry, text } = await this.createEntryFile(layer, draft, source, taken, dates)
+      await this.indexCreated(layer, [...entries, entry], entry, text)
       return { entry, existing: false, before: null, after: text }
     })
   }
@@ -509,13 +566,20 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
    * Removes an entry file after updating `MEMORY.md` so an index write failure leaves the entry
    * file intact. If unlinking fails afterwards, restores `MEMORY.md` to include the entry again.
    */
-  removeEntry(layer: BuiltinLayer, id: string): Promise<void> {
+  removeEntry(layer: BuiltinLayer, target: string | MemoryEntry): Promise<void> {
     return inLayerTurn(layer, async () => {
+      const id = typeof target === 'string' ? target : target.id
       if (!isValidBuiltinMemoryId(id)) {
         throw new MemoryError('not_found', `No memory entry has the id ${id}.`)
       }
       const file = path.join(layer.dir, `${id}.md`)
       const entries = await this.readLayer(layer)
+      // The scan skips unreadable files. Keep the pre-delete entry for sync and index rollback.
+      const scanned = entries.find((entry) => entry.id === id)
+      const gone =
+        scanned ?? (typeof target === 'string' ? await this.readEntry(layer, id) : target)
+      if (!gone) return
+      if (!scanned) entries.push(gone)
       const remaining = entries.filter((other) => other.id !== id)
       await this.writeIndex(layer, remaining)
       try {
@@ -529,8 +593,6 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
         })
         throw error
       }
-      const gone = entries.find((entry) => entry.id === id)
-      if (!gone) return
       await this.noteDeletions(layer, (noted) => {
         noted[id] = { at: this.deps.now(), content: sha256(contentKey(gone)) }
       })
@@ -544,7 +606,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
       if (!found) {
         throw new MemoryError('not_found', `No memory entry has the id ${id}.`)
       }
-      await this.removeEntry(layer, id)
+      await this.removeEntry(layer, found.entry)
       return { title: found.entry.title, before: found.raw }
     })
   }
@@ -566,12 +628,12 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
       }
       const taken = await this.occupiedIds(layer)
       for (const other of entries) taken.add(other.id)
-      const { entry } = await this.createEntryFile(layer, draft, source, taken, {
+      const { entry, text } = await this.createEntryFile(layer, draft, source, taken, {
         preferredId,
         createdAt: timestamps?.createdAt,
         updatedAt: timestamps?.updatedAt,
       })
-      await this.writeIndex(layer, [...entries, entry])
+      await this.indexCreated(layer, [...entries, entry], entry, text)
       return entry
     })
   }
@@ -618,11 +680,17 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     return (await this.saveWithRaw(this.layerFor(scope), id, draft, source)).entry
   }
 
-  async delete(scope: MemoryDriverScope, id: string): Promise<boolean> {
+  async delete(
+    scope: MemoryDriverScope,
+    id: string,
+    check?: (current: MemoryEntry) => void,
+  ): Promise<boolean> {
     const layer = this.layerFor(scope)
     return inLayerTurn(layer, async () => {
-      if (!(await this.readEntry(layer, id))) return false
-      await this.removeEntry(layer, id)
+      const entry = await this.readEntry(layer, id)
+      if (!entry) return false
+      check?.(entry)
+      await this.removeEntry(layer, entry)
       return true
     })
   }

@@ -412,17 +412,26 @@ final class OverviewStore {
 
   // MARK: - Canonical Waiting Queue (Single Source of Truth)
 
-  private func waitingHandOffs(in app: AppModel) -> [InboxSenderThread] {
-    app.agentInbox.senderThreads().compactMap { thread in
+  private func waitingHandOffs(in app: AppModel, threads: [InboxSenderThread]? = nil) -> [InboxSenderThread] {
+    (threads ?? app.agentInbox.senderThreads()).compactMap { thread in
       guard let host = app.host(thread.hostId) else { return nil }
-      return OverviewWaitingDeduplicator.waitingThread(thread) { app.agentInbox.isArchived($0, on: host) }
+      return OverviewWaitingDeduplicator.waitingThread(thread, nowMs: app.agentInbox.deferrals.nowMs) {
+        app.agentInbox.isArchived($0, on: host)
+      }
     }
+  }
+
+  func inboxBadge(in app: AppModel) -> OverviewBadgeState {
+    let threads = app.agentInbox.senderThreads()
+    let waiting =
+      waitingEntries(in: app, threads: threads).count + (app.teamInstancesEnabled ? app.teams.waiting.count : 0)
+    return .resolve(waitingCount: waiting, threads: threads, nowMs: app.agentInbox.deferrals.nowMs)
   }
 
   /// Deduplicated waiting items across sessions, workflow tasks, routines, and Inbox hand-offs.
   /// Guarantees identical counts across Overview's "Needs you" rows, the "While you were away"
   /// summary card, and the Inbox switcher badge.
-  func waitingEntries(in app: AppModel) -> [OverviewWaitingEntry] {
+  func waitingEntries(in app: AppModel, threads: [InboxSenderThread]? = nil) -> [OverviewWaitingEntry] {
     var blockingOrder: [OverviewWaitingKey] = []
     var blockingNeeds: [OverviewWaitingKey: [NeedItem]] = [:]
     var blockingTitle: [OverviewWaitingKey: String] = [:]
@@ -442,7 +451,7 @@ final class OverviewStore {
 
     var handOffOrder: [OverviewWaitingKey] = []
     var handOffByKey: [OverviewWaitingKey: InboxSenderThread] = [:]
-    for thread in waitingHandOffs(in: app) {
+    for thread in waitingHandOffs(in: app, threads: threads) {
       let key = OverviewWaitingKey.fromInboxSender(
         hostId: thread.hostId,
         sender: thread.sender,
@@ -450,6 +459,9 @@ final class OverviewStore {
         routineId: thread.latest.routineId,
         sessionId: thread.latest.sessionId
       )
+      if case .task(let hostId, let taskId) = key, app.host(hostId)?.tasks[taskId]?.status == .cancelled {
+        continue
+      }
       if handOffByKey[key] == nil {
         handOffOrder.append(key)
         handOffByKey[key] = thread
@@ -559,7 +571,7 @@ final class OverviewStore {
           }
           let taskKey = OverviewWaitingKey.task(hostId: host.id, taskId: task.id)
           let hasHandOff = waitingHandOffKeys.contains(taskKey)
-          let bucket = hasHandOff ? .waiting : taskBucket(task, node: node)
+          let bucket = task.status == .cancelled ? .stopped : (hasHandOff ? .waiting : taskBucket(task, node: node))
           if bucket == .waiting { seenWaitingKeys.insert(taskKey) }
           let isNoProj = task.projectPath.isEmpty
           let projName = isNoProj ? String(localized: "No project") : host.projectName(task.projectPath)
@@ -1006,16 +1018,15 @@ final class OverviewStore {
         app.toast = toast
         return true
       },
-      send: {
+      send: { [self] in
         let offline = HostRequestError(code: "offline", message: String(localized: "Computer is offline"))
         let changed = HostRequestError(code: "conflict", message: HostModel.stepHandled)
-        guard !Task.isCancelled, owner.isCurrent, app.host(host.id) === host, host.state.isConnected,
-          !host.wasRemoved, !app.lock.locked, !app.lock.unlocking else { throw offline }
+        guard owner.isCurrent, available(host, in: app) else { throw offline }
         guard generation == host.welcomeGeneration, host.stepDraft(step).wrappedValue == draft else { throw changed }
         reserved = false
         host.taskSends.remove(step)
         let result = await host.send(taskId, step, expected: view) { client in
-          guard !Task.isCancelled, owner.isCurrent, generation == host.welcomeGeneration,
+          guard owner.isCurrent, available(host, in: app), generation == host.welcomeGeneration,
             host.stepDraft(step).wrappedValue == draft else { throw changed }
           let updated: TaskView
           switch answer {
@@ -1025,11 +1036,12 @@ final class OverviewStore {
             updated = try await client.answerStep(taskId: taskId, roundId: roundId, outcome: outcome, note: note)
           }
           // HostModel.send clears the draft only after this closure returns successfully.
-          guard !Task.isCancelled, owner.isCurrent, app.host(host.id) === host, updated.id == taskId
+          guard owner.isCurrent, available(host, in: app), generation == host.welcomeGeneration,
+            host.stepDraft(step).wrappedValue == draft, updated.id == taskId
           else { throw changed }
           return updated
         }
-        guard !Task.isCancelled, owner.isCurrent, app.host(host.id) === host else { throw offline }
+        guard owner.isCurrent, available(host, in: app), generation == host.welcomeGeneration else { throw offline }
         switch result {
         case .sent(let updated):
           app.requests.asks.answeredTask(taskId)

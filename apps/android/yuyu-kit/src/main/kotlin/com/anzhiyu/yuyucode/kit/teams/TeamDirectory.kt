@@ -73,6 +73,7 @@ class TeamDirectory internal constructor(
     suspend fun refresh(timed: Boolean = false) {
         val asked = begun.get()
         reading {
+            if (api.updateRequired()) return@reading
             if ((if (timed) completed else completedOnDemand) > asked) return@reading
             val number = begun.incrementAndGet()
             lastReadMs = elapsedMs()
@@ -110,6 +111,7 @@ class TeamDirectory internal constructor(
     }
 
     private suspend fun looking(team: String, block: suspend (TeamSession) -> Unit) = reading {
+        if (api.updateRequired(team)) return@reading
         val session = sessions[team] ?: return@reading
         try {
             calling("A team was not looked at") { block(session) }
@@ -123,6 +125,7 @@ class TeamDirectory internal constructor(
      * all of it passes, and nothing does unless all of it came. What was kept stays until then.
      */
     suspend fun resync(team: String) = reading {
+        if (api.updateRequired(team)) return@reading
         val session = sessions[team] ?: return@reading
         try {
             calling("A team was not checked again") {
@@ -215,6 +218,7 @@ class TeamDirectory internal constructor(
      * it is not known whether it was, [read] or this can be tried again, and the server's lists say so as well.
      */
     suspend fun join(invitation: TeamInvitation, preview: InvitePreview): TeamTrouble? = doing {
+        if (api.updateRequired(preview.team)) return@doing TeamTrouble.UPDATE_REQUIRED
         if (!readKept()) return@doing TeamTrouble.STORAGE
         val team = preview.team
         val former = sessions[team]
@@ -247,6 +251,8 @@ class TeamDirectory internal constructor(
         try {
             about(session) { askAnew(it, taken.proof) }?.let { log("Nothing was asked after an invitation was taken up: $it") }
         } catch (e: TeamCallException) {
+            // The invitation was taken. Keep it, but don't ask for approval again on this version.
+            if (e is TeamCallException.UpdateRequired) throw e
             log("The request did not come through after an invitation was taken up: ${e.message}")
         }
         null
@@ -254,6 +260,7 @@ class TeamDirectory internal constructor(
 
     /** Turns [invitation] down. */
     suspend fun turnDown(invitation: TeamInvitation, preview: InvitePreview): TeamTrouble? = doing {
+        if (api.updateRequired(preview.team)) return@doing TeamTrouble.UPDATE_REQUIRED
         val tried = sessions[preview.team]?.takeIf { it.saved.invited?.isClaimed == false }
         if (tried != null) {
             // It may have been taken up before, without an answer to that.
@@ -366,6 +373,8 @@ class TeamDirectory internal constructor(
             withContext(dispatcher) { api.request(team, request) }
         } catch (e: TeamCallException) {
             log("A request was not read: ${e.message}")
+            // Unlike other reads, this poll runs outside the directory lock.
+            if (e is TeamCallException.UpdateRequired) alone { publish() }
             if (e !is TeamCallException.Refused) current.update { it.copy(reach = reachAfter(e, it.reach)) }
             return troubleOf(e)
         }
@@ -408,6 +417,7 @@ class TeamDirectory internal constructor(
 
     /** Gives the devices that this phone let in the keys they still lack. Reading the team does so as well. */
     suspend fun tend(team: String) = reading {
+        if (api.updateRequired(team)) return@reading
         val session = sessions[team] ?: return@reading
         try {
             calling("Keys were not handed over") {
@@ -448,6 +458,7 @@ class TeamDirectory internal constructor(
                 }
             }
             if (trouble != null) log("Keys were not changed: $trouble")
+            if (trouble == TeamTrouble.UPDATE_REQUIRED) return@reading
             try {
                 calling("A team was not read after its keys changed") { readRequest(session) }
             } finally {
@@ -688,6 +699,7 @@ class TeamDirectory internal constructor(
 
     /** Whether the service answers, after [e] ended a request to it. */
     private fun reachAfter(e: TeamCallException, before: TeamReach): TeamReach = when {
+        e is TeamCallException.UpdateRequired -> TeamReach.ANSWERED
         e is TeamCallException.SignInNeeded -> TeamReach.SIGN_IN
         !e.isEnough -> TeamReach.UNREACHABLE
         // It is there, and what it has is known no better than before.
@@ -729,6 +741,7 @@ class TeamDirectory internal constructor(
     /** Runs [block] once what is kept of a team is there, and keeps what came of it. */
     private suspend fun about(session: TeamSession, block: suspend (TeamSession) -> TeamTrouble?): TeamTrouble? = try {
         when {
+            api.updateRequired(session.id) -> TeamTrouble.UPDATE_REQUIRED
             !finishClearing(session) -> TeamTrouble.STORAGE
             session.saved.view.ending == TeamEnding.LEFT -> TeamTrouble.GONE
             session.saved.leavingTeam -> TeamTrouble.CHANGED
@@ -781,6 +794,7 @@ class TeamDirectory internal constructor(
     }
 
     private fun troubleOf(e: TeamCallException): TeamTrouble = when (e) {
+        is TeamCallException.UpdateRequired -> TeamTrouble.UPDATE_REQUIRED
         is TeamCallException.Unreachable -> TeamTrouble.UNREACHABLE
         is TeamCallException.SignInNeeded -> TeamTrouble.SIGN_IN
         is TeamCallException.Spent -> TeamTrouble.TOO_OFTEN
@@ -807,6 +821,7 @@ class TeamDirectory internal constructor(
         digits.keys.retainAll(shown.flatMapTo(HashSet()) { session -> session.saved.view.waiting.map { it.request } })
         current.update { state ->
             state.copy(
+                updateRequired = api.updateRequired(),
                 teams = shown.map { it.shown() },
                 codes = shown.mapNotNull { session -> session.codes()?.let { session.id to it } }.toMap(),
             )
@@ -823,6 +838,7 @@ class TeamDirectory internal constructor(
             saved.view.withoutProjects(hidden)
         }
         return view.copy(
+            updateRequired = api.updateRequired(id),
             pendingProjectLeaves = hidden,
             // Keep the previous outcome locally through a retry, but show only the new request.
             request = view.request?.let { if (view.lastRequest?.reason == RequestEnd.DECLINED) it.copy(followsDecline = true) else it },
@@ -911,8 +927,8 @@ class TeamDirectory internal constructor(
             throw e
         }
         val now = elapsedMs()
-        fun waiting(session: TeamSession): Boolean = timed && session.saved.view.isRestoring &&
-            session.restoreCheckedAtMs?.let { now - it in 0L until RESTORE_RETRY_MS } == true
+        fun waiting(session: TeamSession): Boolean = api.updateRequired(session.id) ||
+            (timed && session.saved.view.isRestoring && session.restoreCheckedAtMs?.let { now - it in 0L until RESTORE_RETRY_MS } == true)
 
         for ((position, row) in rows.withIndex()) {
             val session = sessions.getOrPut(row.id) { TeamSession(row.id, SavedTeam(view = TeamView(row.id, row.name))) }
@@ -931,6 +947,9 @@ class TeamDirectory internal constructor(
                 try {
                     readTeam(session, row.isRestoring, through = once)
                     if (session.saved.nextProject == null) session.lastReading = number
+                } catch (e: TeamCallException.UpdateRequired) {
+                    // The other teams still get a turn unless the list itself requires an update.
+                    if (api.updateRequired()) throw e
                 } catch (e: TeamCallException.Refused) {
                     if (!e.isTooOften) throw e
                     session.lastReading = number
@@ -941,7 +960,12 @@ class TeamDirectory internal constructor(
         val listed = rows.mapTo(HashSet()) { it.id }
         untilEnough {
             for (session in sessions.values.filter { it.id !in listed && !waiting(it) }) {
-                if (session.isGuest) visit(session) else leave(session)
+                try {
+                    if (session.isGuest) visit(session) else leave(session)
+                } catch (e: TeamCallException.UpdateRequired) {
+                    // A missing team still needs a conclusive answer before any cleanup.
+                    if (api.updateRequired()) throw e
+                }
             }
         }
     }
@@ -1316,6 +1340,7 @@ class TeamDirectory internal constructor(
         block()
         true
     } catch (e: TeamCallException) {
+        if (e is TeamCallException.UpdateRequired) throw e
         // A server that will not have it will not have it later either.
         e is TeamCallException.Refused && !e.isTooOften
     }

@@ -8,6 +8,7 @@ import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.SharedFile
 import com.anzhiyu.yuyucode.android.app.ShareLogin
 import com.anzhiyu.yuyucode.android.ui.newsession.newSessionProjects
+import com.anzhiyu.yuyucode.android.ui.newsession.newSessionStartingAgentId
 import com.anzhiyu.yuyucode.android.ui.newsession.resolveNewSessionAgentId
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.Project
@@ -105,7 +106,7 @@ internal fun shareDestinations(
     agentsByHost = online.associate { host ->
         host.id to selectableShareAgents(host.agents).filterNot { it.id in host.disabledAgentIds }
     },
-    defaultAgentByHost = online.associate { it.id to it.defaultAgentId },
+    defaultAgentByHost = online.associate { it.id to it.newSessionStartingAgentId() },
     disabledAgentsByHost = online.associate { it.id to it.disabledAgentIds },
     projectsReady = projectsReady,
     agentsReady = agentsReady,
