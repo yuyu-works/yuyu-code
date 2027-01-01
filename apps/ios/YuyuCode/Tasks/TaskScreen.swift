@@ -172,7 +172,7 @@ struct TaskScreen: View {
     }
     .alert(
       "Something went wrong",
-      isPresented: Binding(get: { model.actionError != nil }, set: { _ in model.actionError = nil })
+      isPresented: Binding(get: { !model.removed && model.actionError != nil }, set: { _ in model.actionError = nil })
     ) {
       Button("OK", role: .cancel) {}
     } message: {
@@ -204,7 +204,10 @@ struct TaskScreen: View {
     let need = model.view.map(TaskDock.needs)?.first {
       if case .review(_, let id) = $0 { id == roundId } else { false }
     }
-    guard let need else { return }
+    guard let need else {
+      Task { await model.stepChanged() }
+      return
+    }
     withAnimation(.snappy(duration: 0.3)) {
       dockNeed = TaskDockWords.key(need)
       docked = true

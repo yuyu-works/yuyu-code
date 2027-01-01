@@ -390,6 +390,7 @@ public struct RemoteDesktopControlDecoder: Sendable {
       guard let decoded = try? JSONValue(parsing: body), case .object = decoded else {
         throw RemoteDesktopBinaryError.invalidControlJSON
       }
+      if length > RemoteDesktopCursorImage.limit && decoded["type"] == "cursor.image" { continue }
       messages.append(decoded)
     }
 
@@ -428,6 +429,7 @@ public enum RemoteDesktopViewerToHostControl: Hashable, Sendable {
   case sessionSetLocalCursor(localCursor: Bool)
   case sessionTakeOver
   case sessionSetPrivacy(on: Bool)
+  case audioMute(on: Bool)
   case sessionPing(id: Int, sentAtMs: Int64)
   case clipboard(RemoteDesktopClipboardPart)
   case clipboardTarget(Int)
@@ -458,6 +460,8 @@ public enum RemoteDesktopViewerToHostControl: Hashable, Sendable {
       return ["type": "session.setLocalCursor", "localCursor": .bool(localCursor)]
     case .sessionSetPrivacy(let on):
       return ["type": "session.setPrivacy", "on": .bool(on)]
+    case .audioMute(let on):
+      return ["type": "audio.mute", "on": .bool(on)]
     case .sessionTakeOver:
       return ["type": "session.takeOver"]
     case .sessionPing(let id, let sentAtMs):
@@ -489,8 +493,10 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
   )
   case displaysChanged(displays: [RemoteDesktopDisplay], activeDisplayIndex: Int)
   case cursorState(RemoteDesktopCursorState)
+  case cursorImage(RemoteDesktopCursorImage)
   case modeChanged(viewerId: String, mode: RemoteDesktopMode, activeController: RemoteDesktopControllerInfo?)
   case privacyChanged(RemoteDesktopPrivacy.State, removable: Bool)
+  case audioMute(RemoteDesktopMuteThere.Status)
   case notice(code: RemoteDesktopNoticeCode, rawCode: String, message: String, afterSeq: Int? = nil)
   case sessionStats(RemoteDesktopSessionStats)
   case sessionClosed(viewerId: String, reason: RemoteDesktopCloseReason, rawReason: String)
@@ -552,11 +558,22 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
       let activeDisplayIndex = obj["activeDisplayIndex"]?.intValue ?? 0
       self = .displaysChanged(displays: displays, activeDisplayIndex: activeDisplayIndex)
 
+    case "audio.mute.state":
+      guard let status = RemoteDesktopMuteThere.Status(obj) else { return nil }
+      self = .audioMute(status)
+
+    case "cursor.image":
+      guard let image = RemoteDesktopCursorImage(obj) else { return nil }
+      self = .cursorImage(image)
+
     case "cursor.state":
       guard let x = obj["x"]?.numberValue, let y = obj["y"]?.numberValue else { return nil }
       let visible = obj["visible"]?.boolValue ?? true
       let shape = obj["shape"]?.stringValue.flatMap(RemoteDesktopCursorState.Shape.init(rawValue:)) ?? .arrow
-      self = .cursorState(RemoteDesktopCursorState(x: x, y: y, visible: visible, shape: shape))
+      self = .cursorState(
+        .init(
+          x: x, y: y, visible: visible, shape: shape,
+          image: RemoteDesktopCursorImage.identifier(obj["image"])))
 
     case "mode.changed":
       guard let viewerId = obj["viewerId"]?.stringValue,
@@ -836,6 +853,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     var readingVideo: Task<Void, Never>?
     var hasVideo: Bool { replacingVideo != nil || (video?.isClosed == false && video?.isRemoteEnded == false) }
     var offersAudio = false
+    var offersMute = false
     var audio: MuxStream?
     var clip: MuxStream?
     var images = false
@@ -1251,6 +1269,8 @@ public final class RemoteDesktopBinarySession: Sendable {
     return viewer.path
   }
 
+  var offersMute: Bool { state.withLock { $0.viewer?.offersMute == true } }
+
   func openAudio(for viewerId: String) async throws -> MuxStream {
     guard let path = audioPath, path.viewerId == viewerId else { throw CancellationError() }
     let stream = try await path.lane.openStream(
@@ -1657,6 +1677,7 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   private func readControlLoop(_ stream: MuxStream, of path: RDViewerDial.Path, media: RDMediaSession?) async {
     var decoder = RemoteDesktopControlDecoder()
+    var cursorImages = false
     for await event in stream.events {
       if isClosed { return }
       switch event {
@@ -1664,14 +1685,18 @@ public final class RemoteDesktopBinarySession: Sendable {
         stream.consume(chunk.count)
         guard let messages = try? decoder.push(chunk) else { continue }
         for json in messages {
+          if !cursorImages && json["type"] == "cursor.image" { continue }
           guard let msg = RemoteDesktopHostToViewerControl(json: json) else { continue }
           if case .sessionReady(let id, let mode, _, _, _, _, _, _, _, _, let shares, let capabilities) = msg {
+            cursorImages = id == path.viewerId && capabilities.names.contains("cursor.image")
             state.withLock { state in
               guard state.viewer?.path.viewerId == path.viewerId else { return }
               state.viewer?.images = id == path.viewerId && shares && capabilities.names.contains("clipboard.image")
               state.viewer?.controls = mode == .control
               state.viewer?.offersAudio =
                 id == path.viewerId && capabilities.names.contains(RemoteDesktopCapabilities.audioListen)
+              state.viewer?.offersMute =
+                id == path.viewerId && capabilities.names.contains(RemoteDesktopCapabilities.audioMute)
             }
           }
           if case .modeChanged(let id, let mode, _) = msg, id == path.viewerId {
@@ -1867,6 +1892,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       "viewerId": .string(viewerId),
       "mode": .string(params.mode.rawValue),
       "mapPrimaryModifier": .bool(params.mapPrimaryModifier),
+      "cursorImages": true,
     ]
     if params.takeOver { meta["takeOver"] = .bool(true) }
     if let replaces = params.replaces { meta["replaces"] = .string(replaces) }
@@ -1936,8 +1962,8 @@ extension RemoteDesktopViewerToHostControl {
   var isSetting: Bool {
     switch self {
     case .videoPause, .sessionSetQuality, .sessionSelectDisplay, .sessionSetMode, .sessionSetLocalCursor: true
-    case .input, .videoAck, .videoRequestKeyframe, .sessionTakeOver, .sessionSetPrivacy, .sessionPing, .clipboard,
-      .clipboardTarget, .inputReleaseAll:
+    case .input, .videoAck, .videoRequestKeyframe, .sessionTakeOver, .sessionSetPrivacy, .audioMute, .sessionPing,
+      .clipboard, .clipboardTarget, .inputReleaseAll:
       false
     }
   }
