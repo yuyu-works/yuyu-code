@@ -1,6 +1,10 @@
 package com.anzhiyu.yuyucode.android.app
 
 import android.app.Application
+import com.anzhiyu.yuyucode.kit.account.AccountProfile
+import com.anzhiyu.yuyucode.kit.account.AccountStatus
+import com.anzhiyu.yuyucode.kit.account.SignedInAccount
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.BotChat
@@ -15,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -177,6 +182,68 @@ class BotRenameHostEventsTest {
             assertEquals("Fresh chat title", newChatRename.text)
         } finally {
             host?.stop()
+            model?.let { app ->
+                app.state.value.hosts.forEach { it.stop() }
+                runCatching {
+                    val scopeField = AppModel::class.java.getDeclaredField("scope").apply { isAccessible = true }
+                    (scopeField.get(app) as CoroutineScope).cancel()
+                }
+            }
+            Thread.setDefaultUncaughtExceptionHandler(handler)
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun accountChangeClearsActiveBotRename() {
+        val handler = Thread.getDefaultUncaughtExceptionHandler()
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        var model: AppModel? = null
+        try {
+            val app = AppModel(RuntimeEnvironment.getApplication())
+            model = app
+            app.setRelayEnabled(false)
+            app.loadDemoHostIfEmpty(bench = true)
+            dispatcher.scheduler.runCurrent()
+
+            val host = app.state.value.hosts.single()
+
+            @Suppress("UNCHECKED_CAST")
+            val statusFlow = YuyuAccount::class.java
+                .getDeclaredField("_status")
+                .apply { isAccessible = true }
+                .get(app.account) as MutableStateFlow<AccountStatus>
+
+            val accountA = AccountStatus.SignedIn(
+                SignedInAccount(
+                    profile = AccountProfile(id = "acct-a", email = "a@example.com"),
+                    subscription = "none",
+                ),
+            )
+            val accountB = AccountStatus.SignedIn(
+                SignedInAccount(
+                    profile = AccountProfile(id = "acct-b", email = "b@example.com"),
+                    subscription = "none",
+                ),
+            )
+
+            app.botRename.open(host, BOT_ID, "o1", "Before sign-in")
+            statusFlow.value = accountA
+            dispatcher.scheduler.runCurrent()
+            assertNull(app.botRename.current(host, BOT_ID, "o1"))
+
+            app.botRename.open(host, BOT_ID, "o1", "Before switch")
+            statusFlow.value = accountB
+            dispatcher.scheduler.runCurrent()
+            assertNull(app.botRename.current(host, BOT_ID, "o1"))
+
+            app.botRename.open(host, BOT_ID, "o1", "Before sign-out")
+            statusFlow.value = AccountStatus.PlainSignedOut
+            dispatcher.scheduler.runCurrent()
+            assertNull(app.botRename.current(host, BOT_ID, "o1"))
+        } finally {
             model?.let { app ->
                 app.state.value.hosts.forEach { it.stop() }
                 runCatching {
