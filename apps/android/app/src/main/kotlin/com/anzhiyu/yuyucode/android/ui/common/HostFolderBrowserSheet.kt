@@ -1061,6 +1061,17 @@ private data class BrowserFolderEntry(
     val repo: Boolean,
 )
 
+/** Says why the computer cannot make a folder called [name], which older computers do not explain. */
+internal fun newFolderNameProblem(name: String, platform: HostFolderPlatform): String? =
+    when (HostFolderPath.windowsNameProblem(name.trim(), platform)) {
+        HostFolderPath.WindowsNameProblem.CHARACTERS ->
+            YuyuStrings.t("Folder name cannot contain < > : \" / \\ | ? * on Windows.")
+        HostFolderPath.WindowsNameProblem.ENDING ->
+            YuyuStrings.t("Folder name cannot end with a period or space on Windows.")
+        HostFolderPath.WindowsNameProblem.RESERVED -> YuyuStrings.t("That folder name is reserved on Windows.")
+        null -> null
+    }
+
 private fun mergePathCompletions(base: PathCompletion, hidden: PathCompletion?): PathCompletion {
     if (hidden == null || hidden.folder != base.folder) return base
     val seen = LinkedHashSet<String>()

@@ -212,6 +212,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/remote-desktop/mac-screen-lock.test.ts',
   'src/main/remote-desktop/privacy-settings.test.ts',
   'src/main/remote-desktop/screen-windows.test.ts',
+  'src/main/remote-desktop/turned-off.test.ts',
   // Draining the video queue runs every timer, including ones left by other files in the worker.
   'src/main/remote-desktop/video-delivery.test.ts',
   'src/main/remote-desktop/video-grid.test.ts',
@@ -243,6 +244,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/remote-host/index.test.ts',
   'src/remote-host/main-relay-video.test.ts',
   'src/remote-host/notifications-quota.test.ts',
+  'src/remote-host/phone-link.test.ts',
   // Rapid allocations repeatedly collect the whole heap, including prior files' modules on shared threads.
   'src/remote-host/rd-media/line.test.ts',
   'src/remote-host/rd-relay-regions.test.ts',

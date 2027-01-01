@@ -58,6 +58,9 @@ let nextCapture = 1
 export const systemKeys: SystemKeys | undefined =
   process.platform === 'darwin'
     ? {
+        recording(enabled) {
+          void invoke('remote-desktop:recording', enabled).catch(() => {})
+        },
         capture(listener) {
           const id = nextCapture++
           const unsubscribe = onSystemKey((message) => {
@@ -111,14 +114,14 @@ export function openRemoteDesktopBinaryViewer(
   const queuedInbound: RemoteDesktopViewerInbound[] = []
   const queuedOutbound: RemoteDesktopViewerToHostControl[] = []
   let serial = 0
-  const pending = new Map<number, (ok: boolean) => void>()
+  const pending = new Map<number, (ok: boolean, withdrawn?: boolean) => void>()
   let port: ClientPort | null = null
   let closed = false
 
   const deliver = (message: RemoteDesktopViewerInbound): void => {
     if (closed) return
     if (message.type === 'clip.written') {
-      pending.get(message.serial)?.(message.ok)
+      pending.get(message.serial)?.(message.ok, message.withdrawn)
       pending.delete(message.serial)
       return
     }
@@ -171,10 +174,10 @@ export function openRemoteDesktopBinaryViewer(
         port.postMessage({ type: 'listen', on, requestId } satisfies RemoteDesktopViewerOutbound)
     },
     writeClip(viewerId, data) {
-      return new Promise<void>((resolve, reject) => {
+      return new Promise<false | void>((resolve, reject) => {
         if (closed || !port) return reject(new Error('Clipboard lane closed'))
-        pending.set(++serial, (ok) =>
-          ok ? resolve() : reject(new Error('Clipboard write failed')),
+        pending.set(++serial, (ok, withdrawn) =>
+          ok ? resolve(withdrawn ? false : undefined) : reject(new Error('Clipboard write failed')),
         )
         port.postMessage({
           type: 'clip',

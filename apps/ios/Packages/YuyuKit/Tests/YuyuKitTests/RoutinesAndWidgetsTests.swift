@@ -425,6 +425,164 @@ import YuyuKit
     let olderGeneral: JSONValue = ["sessionTitles": true]
     #expect(try olderGeneral.decode(as: HostSettings.General.self).routinePausePercent == nil)
   }
+
+  @Test func createRoutineIncludesRequestIdOnlyWhenProvided() async throws {
+    let created = try makeRoutine(["id": "r-new"])
+    let createdJSON = try JSONValue(encoding: created)
+    var draft = RoutineDraft()
+    draft.name = "Daily check"
+    draft.prompt = "Check open issues"
+    draft.agentId = "codex"
+    draft.projectPath = "/work/app"
+    let expected = try draft.json
+
+    let withoutId = CallRecorder(["routines.create": createdJSON])
+    _ = try await HostClient(channel: withoutId).createRoutine(draft)
+    #expect(withoutId.requests.map(\.method) == ["routines.create"])
+    #expect(withoutId.last?.params == expected)
+    #expect(withoutId.last?.params["requestId"] == nil)
+
+    let withId = CallRecorder(["routines.create": createdJSON])
+    _ = try await HostClient(channel: withId).createRoutine(draft, requestId: "req-1")
+    #expect(withId.requests.map(\.method) == ["routines.create"])
+    #expect(withId.last?.params["requestId"] == .string("req-1"))
+    if case .object(var stripped) = withId.last?.params {
+      stripped.removeValue(forKey: "requestId")
+      #expect(JSONValue.object(stripped) == expected)
+    } else {
+      Issue.record("Expected object params")
+    }
+  }
+
+  @Test @MainActor func createRoutineThroughSendOnceReusesRequestIdOnlyAfterLostAnswer() async throws {
+    let created = try makeRoutine(["id": "r-created"])
+    let createdJSON = try JSONValue(encoding: created)
+    var draft = RoutineDraft()
+    draft.name = "Daily check"
+    draft.prompt = "Check open issues"
+    draft.agentId = "codex"
+    draft.projectPath = "/work/app"
+
+    let sendOnce = SendOnce(wait: { _ in })
+    func send(
+      _ current: RoutineDraft, on hostId: String, through channel: CallRecorder
+    ) async throws -> Routine {
+      let client = HostClient(channel: channel)
+      return try await sendOnce(
+        from: "new-routine", on: hostId, to: "routines.create", sent: try current.json, client: client,
+        untilAnswered: true,
+        send: { try await client.createRoutine(current, requestId: $0) })
+    }
+
+    // Timeout keeps the requestId for an identical retry on the same host without calling sessions.checkSend.
+    let timedOut = CallRecorder(
+      errors: ["routines.create": HostRequestError(code: "timeout", message: "Timed out")])
+    await #expect(throws: HostRequestError.self) {
+      _ = try await send(draft, on: "host-a", through: timedOut)
+    }
+    let firstId = try #require(timedOut.last?.params["requestId"]?.stringValue)
+    #expect(!firstId.isEmpty && firstId.count <= 256)
+    await Task.yield()
+    #expect(timedOut.requests.map(\.method) == ["routines.create"])
+
+    let retried = CallRecorder(["routines.create": createdJSON])
+    _ = try await send(draft, on: "host-a", through: retried)
+    let retryId = try #require(retried.last?.params["requestId"]?.stringValue)
+    #expect(retryId == firstId)
+    #expect(retried.requests.map(\.method) == ["routines.create"])
+
+    // Creating the same routine again after it succeeded uses a fresh requestId.
+    let afterSuccess = CallRecorder(["routines.create": createdJSON])
+    _ = try await send(draft, on: "host-a", through: afterSuccess)
+    let afterSuccessId = try #require(afterSuccess.last?.params["requestId"]?.stringValue)
+    #expect(afterSuccessId != firstId)
+
+    // Changing one character after a timeout uses a fresh requestId.
+    let timedOut2 = CallRecorder(
+      errors: ["routines.create": HostRequestError(code: "timeout", message: "Timed out")])
+    await #expect(throws: HostRequestError.self) {
+      _ = try await send(draft, on: "host-a", through: timedOut2)
+    }
+    let secondTimeoutId = try #require(timedOut2.last?.params["requestId"]?.stringValue)
+
+    var edited = draft
+    edited.prompt = "Check open issues!"
+    let editedChannel = CallRecorder(["routines.create": createdJSON])
+    _ = try await send(edited, on: "host-a", through: editedChannel)
+    let editedId = try #require(editedChannel.last?.params["requestId"]?.stringValue)
+    #expect(editedId != secondTimeoutId)
+
+    // Switching computer with the same timed-out draft uses a fresh requestId.
+    let otherHost = CallRecorder(["routines.create": createdJSON])
+    _ = try await send(draft, on: "host-b", through: otherHost)
+    let otherHostId = try #require(otherHost.last?.params["requestId"]?.stringValue)
+    #expect(otherHostId != secondTimeoutId)
+
+    // Explicit refusal clears the requestId so the next attempt uses a fresh one.
+    var refusedDraft = draft
+    refusedDraft.name = "Refused draft"
+    let refused = CallRecorder(
+      errors: ["routines.create": HostRequestError(code: "invalid_params", message: "Bad params")])
+    await #expect(throws: HostRequestError.self) {
+      _ = try await send(refusedDraft, on: "host-a", through: refused)
+    }
+    let refusedId = try #require(refused.last?.params["requestId"]?.stringValue)
+    let afterRefusal = CallRecorder(["routines.create": createdJSON])
+    _ = try await send(refusedDraft, on: "host-a", through: afterRefusal)
+    let afterRefusalId = try #require(afterRefusal.last?.params["requestId"]?.stringValue)
+    #expect(afterRefusalId != refusedId)
+  }
+
+  @Test @MainActor func duplicateRoutineThroughSendOnceReusesRequestIdOnlyAfterLostAnswer() async throws {
+    let routineA = try makeRoutine(["id": "r-a", "name": "Review"])
+    let routineB = try makeRoutine(["id": "r-b", "name": "Review"])
+    let copyA = try makeRoutine(["id": "r-a-copy", "name": "Review copy", "enabled": false, "state": "off"])
+    let copyB = try makeRoutine(["id": "r-b-copy", "name": "Review copy", "enabled": false, "state": "off"])
+    let copyAJSON = try JSONValue(encoding: copyA)
+    let copyBJSON = try JSONValue(encoding: copyB)
+
+    let sendOnce = SendOnce(wait: { _ in })
+    func duplicate(_ source: Routine, through channel: CallRecorder) async throws -> HostClient.RoutineCopyStatus {
+      let client = HostClient(channel: channel)
+      return try await client.duplicateRoutine(
+        source, name: "\(source.name) copy",
+        create: { draft in
+          try await sendOnce(
+            from: "copy-routine/\(source.id)", on: "host-a", to: "routines.create", sent: try draft.json,
+            client: client, untilAnswered: true,
+            send: { try await client.createRoutine(draft, requestId: $0) })
+        },
+        isCurrent: { true }, apply: { _ in })
+    }
+
+    // 1) First duplicate of A times out; requestId is kept without calling sessions.checkSend.
+    let timedOutA = CallRecorder(
+      errors: ["routines.create": HostRequestError(code: "timeout", message: "Timed out")])
+    await #expect(throws: HostRequestError.self) {
+      _ = try await duplicate(routineA, through: timedOutA)
+    }
+    let firstAId = try #require(timedOutA.last?.params["requestId"]?.stringValue)
+    await Task.yield()
+    #expect(timedOutA.requests.map(\.method) == ["routines.create"])
+
+    // 2) Duplicating B (with identical fields) uses its own requestId and does not disturb A.
+    let createdB = CallRecorder(["routines.create": copyBJSON])
+    let statusB = try await duplicate(routineB, through: createdB)
+    let bId = try #require(createdB.last?.params["requestId"]?.stringValue)
+    #expect(statusB == .disabled && bId != firstAId)
+
+    // 3) Retrying A after the lost answer reuses A's original requestId.
+    let retriedA = CallRecorder(["routines.create": copyAJSON])
+    let statusA = try await duplicate(routineA, through: retriedA)
+    let retryAId = try #require(retriedA.last?.params["requestId"]?.stringValue)
+    #expect(statusA == .disabled && retryAId == firstAId)
+
+    // 4) Duplicating A again after receiving an answer gets a fresh requestId.
+    let secondA = CallRecorder(["routines.create": copyAJSON])
+    let statusA2 = try await duplicate(routineA, through: secondA)
+    let secondAId = try #require(secondA.last?.params["requestId"]?.stringValue)
+    #expect(statusA2 == .disabled && secondAId != firstAId && secondAId != bId)
+  }
 }
 
 @Suite struct RoutineAgentSelectionTests {
@@ -838,6 +996,26 @@ import YuyuKit
         == .replace(
           tab: .home,
           stack: [.bot(hostId: "h1", botId: "bot-1"), .session(hostId: "h2", sessionId: "s-work")],
+          needsBackfill: false))
+
+    let unknownBotWork = ExternalSessionContext(
+      hostId: "h2",
+      sessionId: "s-work",
+      origin: .botWork,
+      botId: "bot-1",
+      botHomeHostId: "h1",
+      botKnown: false)
+    let unknownBotWorkAction = ExternalNavigationPlanner.planSession(
+      currentTab: .home,
+      currentStacks: [:],
+      hostId: "h2",
+      sessionId: "s-work",
+      context: unknownBotWork)
+    #expect(
+      unknownBotWorkAction
+        == .replace(
+          tab: .home,
+          stack: [.session(hostId: "h2", sessionId: "s-work")],
           needsBackfill: false))
 
     // Cold-launch backfill prepends BotPage beneath a single-layer session.

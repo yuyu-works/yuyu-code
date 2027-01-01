@@ -56,11 +56,44 @@ function createFakeSettingsLink(initialPart: HostSettingsPart) {
   return {
     link,
     request,
+    connect() {
+      for (const listener of stateListeners) listener({ kind: 'connected' } as LinkState)
+    },
     emitAdmin: (event: HostAdminEvent) => {
       for (const listener of adminListeners) listener(event)
     },
   }
 }
+
+describe('WebSettings host reads', () => {
+  it('retries a missing host snapshot and reports a failed retry', async () => {
+    const reported = hostSettingsPart({ ...DEFAULT_SETTINGS, disabledAgents: ['codex'] })
+    const { link, request, connect } = createFakeSettingsLink(reported)
+    request.mockRejectedValueOnce(new Error('initial')).mockRejectedValueOnce(new Error('retry'))
+    const settings = new WebSettings(memoryStorage())
+    settings.attach(link)
+    const opening = settings.get()
+    connect()
+    expect((await opening).disabledAgents).toEqual(DEFAULT_SETTINGS.disabledAgents)
+    expect(request).toHaveBeenCalledOnce()
+    await expect(settings.get()).rejects.toThrow('retry')
+    expect((await settings.get()).disabledAgents).toEqual(['codex'])
+    expect((await settings.get()).disabledAgents).toEqual(['codex'])
+    expect(request).toHaveBeenCalledTimes(3)
+  })
+
+  it('lets startup proceed when the host read failed before the page opened', async () => {
+    const { link, request, connect } = createFakeSettingsLink(hostSettingsPart(DEFAULT_SETTINGS))
+    request.mockRejectedValueOnce(new Error('initial'))
+    const settings = new WebSettings(memoryStorage())
+    settings.attach(link)
+    connect()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect((await settings.get('initial')).marketplace).toEqual(DEFAULT_SETTINGS.marketplace)
+    expect(request).toHaveBeenCalledOnce()
+  })
+})
 
 describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
   it('sends the edited account outside the full disabled list for older hosts', async () => {

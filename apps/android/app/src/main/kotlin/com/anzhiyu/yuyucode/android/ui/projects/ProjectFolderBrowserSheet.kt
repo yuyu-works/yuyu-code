@@ -69,6 +69,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuDialogTextField
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.newFolderNameProblem
 import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
 import com.anzhiyu.yuyucode.kit.client.completePath
 import com.anzhiyu.yuyucode.kit.client.fsMkdir
@@ -792,6 +793,7 @@ private fun ProjectFolderBrowserContent(
 
     // New folder creation dialog (`fs.mkdir`)
     if (newFolderOpen) {
+        val nameProblem = newFolderNameProblem(newFolderName, platform)
         AlertDialog(
             onDismissRequest = { if (!creatingFolder) newFolderOpen = false },
             containerColor = colors.card,
@@ -820,9 +822,9 @@ private fun ProjectFolderBrowserContent(
                         placeholder = YuyuStrings.t("Folder name"),
                         singleLine = true,
                     )
-                    if (!newFolderError.isNullOrBlank()) {
+                    (nameProblem ?: newFolderError)?.takeIf { it.isNotBlank() }?.let { problem ->
                         Text(
-                            text = newFolderError!!,
+                            text = problem,
                             style = YuyuType.facts,
                             color = colors.dangerStrong,
                         )
@@ -836,7 +838,7 @@ private fun ProjectFolderBrowserContent(
             },
             confirmButton = {
                 val trimmed = newFolderName.trim()
-                val valid = HostFolderPath.isValidNewFolderName(trimmed)
+                val valid = HostFolderPath.isValidNewFolderName(trimmed) && nameProblem == null
                 TextButton(
                     enabled = valid && !creatingFolder,
                     onClick = {

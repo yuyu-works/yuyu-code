@@ -960,3 +960,44 @@ test('a cached group alone is blocked before any Bot message reaches the compute
   assert.deepEqual(host.ids, []);
   assert.deepEqual(host.ran, []);
 });
+
+test('switching accounts in the same process keeps sessions.create deduplication per account', async (t) => {
+  const host = studio();
+  const store = phone(t, host).start();
+  const createdByReq = new Map();
+  let nextSession = 0;
+  const seenRequests = [];
+  const create = (sent) => store.sendOnce('h1', 'new-session', 'sessions.create', sent, async (requestId) => {
+    seenRequests.push(requestId);
+    let sessionId = createdByReq.get(requestId);
+    if (sessionId === undefined) {
+      sessionId = `s-${++nextSession}`;
+      createdByReq.set(requestId, sessionId);
+    }
+    if (host.lost > 0) {
+      host.lost -= 1;
+      throw new Error('host_restarted');
+    }
+    return sessionId;
+  });
+
+  // Account A sends sessions.create and loses the reply after the host created s-1.
+  store.signedInAccount = 'acct-a';
+  host.lost = 1;
+  await assert.rejects(create(['codex', '/repo', 'Hello']), /host_restarted/);
+  assert.equal(seenRequests.length, 1);
+
+  // Switch to Account B in the same process: identical request must get a new requestId and new session.
+  store.signedInAccount = 'acct-b';
+  const bSession = await create(['codex', '/repo', 'Hello']);
+  assert.equal(bSession, 's-2');
+  assert.equal(seenRequests.length, 2);
+  assert.notEqual(seenRequests[1], seenRequests[0]);
+
+  // Switching back to Account A still reuses Account A's pending requestId and retrieves s-1.
+  store.signedInAccount = 'acct-a';
+  const aSession = await create(['codex', '/repo', 'Hello']);
+  assert.equal(aSession, 's-1');
+  assert.equal(seenRequests.length, 3);
+  assert.equal(seenRequests[2], seenRequests[0]);
+});

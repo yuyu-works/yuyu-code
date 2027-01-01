@@ -489,6 +489,10 @@ suspend fun HostClient.downloadMediaToDir(
                             "Remote media changed during download for $safeName: expected $expectedSize bytes, got ${next.media.size}",
                         )
                     }
+                    // Older hosts leave the time out.
+                    if (media.mtimeMs != null && next.media.mtimeMs != null && next.media.mtimeMs != media.mtimeMs) {
+                        throw IOException("Remote media changed during download for $safeName: it was modified on the host")
+                    }
                     if (next.bytes.isEmpty()) {
                         throw IOException(
                             "Incomplete media download for $safeName: expected $expectedSize bytes, received $received",

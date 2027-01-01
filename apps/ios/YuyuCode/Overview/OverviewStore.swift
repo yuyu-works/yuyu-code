@@ -55,7 +55,7 @@ struct OverviewWaitingEntry: Identifiable {
 struct OverviewWorkItem: Identifiable {
   enum Payload {
     case workflow(TaskSummary)
-    case session(SessionSummary, bot: BotView?, botName: String?, subSessions: [SessionSummary])
+    case session(SessionSummary, bot: BotView?, botHost: HostModel?, botName: String?, subSessions: [SessionSummary])
     case routine(Routine)
     case inboxHandOff(InboxSenderThread)
   }
@@ -77,7 +77,7 @@ struct OverviewWorkItem: Identifiable {
   }
 
   var session: SessionSummary? {
-    if case .session(let summary, _, _, _) = payload { summary } else { nil }
+    if case .session(let summary, _, _, _, _) = payload { summary } else { nil }
   }
 
   var routine: Routine? {
@@ -89,15 +89,19 @@ struct OverviewWorkItem: Identifiable {
   }
 
   var bot: BotView? {
-    if case .session(_, let bot, _, _) = payload { bot } else { nil }
+    if case .session(_, let bot, _, _, _) = payload { bot } else { nil }
+  }
+
+  var botHost: HostModel? {
+    if case .session(_, _, let botHost, _, _) = payload { botHost } else { nil }
   }
 
   var botName: String? {
-    if case .session(_, _, let name, _) = payload { name } else { nil }
+    if case .session(_, _, _, let name, _) = payload { name } else { nil }
   }
 
   var subSessions: [SessionSummary] {
-    if case .session(_, _, _, let subs) = payload { subs } else { [] }
+    if case .session(_, _, _, _, let subs) = payload { subs } else { [] }
   }
 
   var canDelete: Bool { inboxHandOff == nil && task?.status != .running }
@@ -110,7 +114,7 @@ struct OverviewWorkItem: Identifiable {
     switch payload {
     case .workflow(let task):
       return task.status == .running
-    case .session(let summary, _, _, _):
+    case .session(let summary, _, _, _, _):
       // A hand-off or a waiting child alone does not make this session stoppable.
       return summary.working || summary.waits
     case .routine(let routine):
@@ -130,7 +134,7 @@ struct OverviewWorkItem: Identifiable {
 
   /// True when a disconnected/interrupted session can be resumed with one tap (never workflows).
   var canResume: Bool {
-    guard case .session(let summary, _, _, _) = payload, summary.acceptsOverviewReply else { return false }
+    guard case .session(let summary, _, _, _, _) = payload, summary.acceptsOverviewReply else { return false }
     if summary.interrupted != nil { return true }
     if bucket == .stopped && summary.lastTurn?.reason == .cancelled { return true }
     return false
@@ -141,7 +145,7 @@ struct OverviewWorkItem: Identifiable {
     switch payload {
     case .workflow(let task):
       return task.status != .running
-    case .session(let summary, _, _, _):
+    case .session(let summary, _, _, _, _):
       return summary.parentId == nil && !canStop && bucket != .waiting && bucket != .running
     case .routine, .inboxHandOff:
       return false
@@ -150,7 +154,7 @@ struct OverviewWorkItem: Identifiable {
 
   /// Step progress for planned sessions (`4/6`).
   var stepProgress: (current: Int, total: Int)? {
-    guard case .session(let summary, _, _, _) = payload, let plan = summary.plan, plan.total > 0 else { return nil }
+    guard case .session(let summary, _, _, _, _) = payload, let plan = summary.plan, plan.total > 0 else { return nil }
     let current = min(
       plan.total, max(plan.done + (plan.done < plan.total ? 1 : 0), (plan.current?.index ?? plan.done) + 1))
     return (current, plan.total)
@@ -159,7 +163,7 @@ struct OverviewWorkItem: Identifiable {
   var detailRoute: OverviewDetailRoute? {
     switch payload {
     case .workflow(let task): .workflow(hostId: host.id, taskId: task.id)
-    case .session(let summary, _, _, _): .session(hostId: host.id, sessionId: summary.id)
+    case .session(let summary, _, _, _, _): .session(hostId: host.id, sessionId: summary.id)
     case .routine(let routine): .routine(hostId: host.id, routineId: routine.id)
     case .inboxHandOff: nil
     }
@@ -556,6 +560,17 @@ final class OverviewStore {
       )
     }
 
+    // Record every workflow task's step sessions under their executing computer before listing
+    // sessions across any host, so remote steps never appear again as standalone rows.
+    for host in app.hosts {
+      for node in host.homeTree {
+        guard case .task(let task) = node.kind, task.archivedAt == nil else { continue }
+        for stepSession in task.stepSessions(on: host.id) {
+          seenSessions.insert(SessionRef(hostId: stepSession.hostId, sessionId: stepSession.sessionId))
+        }
+      }
+    }
+
     for host in app.hosts {
       for project in host.projects where project.archivedAt == nil {
         totalProjectKeys.insert("\(host.id)/\(project.path)")
@@ -566,9 +581,6 @@ final class OverviewStore {
         switch node.kind {
         case .task(let task):
           guard task.archivedAt == nil else { continue }
-          for step in task.steps {
-            if let sid = step.sessionId { seenSessions.insert(SessionRef(hostId: host.id, sessionId: sid)) }
-          }
           let taskKey = OverviewWaitingKey.task(hostId: host.id, taskId: task.id)
           let hasHandOff = waitingHandOffKeys.contains(taskKey)
           let bucket = task.status == .cancelled ? .stopped : (hasHandOff ? .waiting : taskBucket(task, node: node))
@@ -610,9 +622,9 @@ final class OverviewStore {
           let bucket = hasHandOff ? .waiting : sessionBucket(summary, node: node, childSessions: childSessions)
           if bucket == .waiting { seenWaitingKeys.insert(sessionKey) }
           let isBot = summary.isBotWork
-          let resolvedBot = summary.bot.flatMap { b in
-            app.host(b.homeHostId ?? host.id)?.bot(b.botId) ?? host.bot(b.botId)
-          }
+          let resolved = summary.bot.flatMap { b in app.resolveBot(for: b, fallbackHost: host) }
+          let resolvedBot = resolved?.bot
+          let resolvedBotHost = resolved?.host
           let resolvedBotName = resolvedBot?.name ?? summary.bot?.botName
           let isNoProj = summary.scratch || summary.projectPath.isEmpty
           let projName = isNoProj ? String(localized: "No project") : host.projectName(summary.projectPath)
@@ -629,7 +641,8 @@ final class OverviewStore {
             activityLine: sessionActivityLine(summary, bucket: bucket, childSessions: childSessions),
             updatedAt: max(summary.updatedAt, childSessions.map(\.updatedAt).max() ?? 0),
             unread: unread,
-            payload: .session(summary, bot: resolvedBot, botName: resolvedBotName, subSessions: childSessions)
+            payload: .session(
+              summary, bot: resolvedBot, botHost: resolvedBotHost, botName: resolvedBotName, subSessions: childSessions)
           )
           if bucket == .idle {
             idle.append(item)
@@ -653,9 +666,9 @@ final class OverviewStore {
         let bucket = hasHandOff ? .waiting : standaloneSessionBucket(summary)
         guard bucket != .idle else { continue }
         if bucket == .waiting { seenWaitingKeys.insert(sessionKey) }
-        let resolvedBot = summary.bot.flatMap { b in
-          app.host(b.homeHostId ?? host.id)?.bot(b.botId) ?? host.bot(b.botId)
-        }
+        let resolved = summary.bot.flatMap { b in app.resolveBot(for: b, fallbackHost: host) }
+        let resolvedBot = resolved?.bot
+        let resolvedBotHost = resolved?.host
         let resolvedBotName = resolvedBot?.name ?? summary.bot?.botName
         let isNoProj = summary.scratch || summary.projectPath.isEmpty
         let projName = isNoProj ? String(localized: "No project") : host.projectName(summary.projectPath)
@@ -671,7 +684,8 @@ final class OverviewStore {
             activityLine: sessionActivityLine(summary, bucket: bucket, childSessions: []),
             updatedAt: summary.updatedAt,
             unread: summary.attention == .unread,
-            payload: .session(summary, bot: resolvedBot, botName: resolvedBotName, subSessions: [])
+            payload: .session(
+              summary, bot: resolvedBot, botHost: resolvedBotHost, botName: resolvedBotName, subSessions: [])
           )
         )
         if !isNoProj { activeProjectKeys.insert("\(host.id)/\(summary.projectPath)") }
@@ -1114,7 +1128,7 @@ final class OverviewStore {
     switch item.payload {
     case .workflow(let task):
       return await stopWorkflow(task, on: host, in: app)
-    case .session(let summary, _, _, _):
+    case .session(let summary, _, _, _, _):
       return await stopSession(summary, on: host, in: app)
     case .routine(let routine):
       guard let run = routine.activeRun,
@@ -1142,7 +1156,7 @@ final class OverviewStore {
     case .workflow(let task):
       guard let current = host.tasks[task.id] else { return false }
       return current.createdAt == task.createdAt && current.status != .running && current.archivedAt == nil
-    case .session(let shown, _, _, _):
+    case .session(let shown, _, _, _, _):
       guard let current = host.summary(shown.id), current.matchesOverviewTurn(shown),
         current.parentId == nil, !host.isArchived(shown.id), !current.working, !current.waits else { return false }
       return !host.homeTree.contains { node in
@@ -1158,7 +1172,7 @@ final class OverviewStore {
     switch item.payload {
     case .workflow(let task):
       app.archiveTask(item.host, task)
-    case .session(let summary, _, _, _):
+    case .session(let summary, _, _, _, _):
       app.archive(item.host, summary)
     case .routine, .inboxHandOff:
       break
@@ -1228,7 +1242,7 @@ final class OverviewStore {
         case .workflow(let task):
           let updated = try await host.client.updateTask(task.id, unread: nextUnread)
           host.applyTaskSummary(updated.summary)
-        case .session(let summary, _, _, _):
+        case .session(let summary, _, _, _, _):
           try await host.client.markUnread(summary.id, unread: nextUnread)
         case .routine, .inboxHandOff:
           break
@@ -1250,7 +1264,7 @@ final class OverviewStore {
         case .workflow(let task):
           let updated = try await host.client.updateTask(task.id, title: trimmed)
           host.applyTaskSummary(updated.summary)
-        case .session(let summary, _, _, _):
+        case .session(let summary, _, _, _, _):
           try await host.client.rename(summary.id, title: trimmed)
         case .routine, .inboxHandOff:
           break
@@ -1270,7 +1284,7 @@ final class OverviewStore {
       guard let current = host.tasks[task.id], current.status != .running, current.createdAt == task.createdAt
       else { host.actionError = changed; return }
       DustCoordinator.shared.deleteTask(host: host, taskId: task.id)
-    case .session(let summary, _, _, _):
+    case .session(let summary, _, _, _, _):
       guard host.summary(summary.id)?.createdAt == summary.createdAt else { host.actionError = changed; return }
       DustCoordinator.shared.deleteSession(host: host, sessionId: summary.id)
     case .routine(let routine):
@@ -1285,7 +1299,7 @@ final class OverviewStore {
     switch item.payload {
     case .workflow(let task):
       app.pinning = PinPickerTarget(subject: .task(item.host, task))
-    case .session(let summary, _, _, _):
+    case .session(let summary, _, _, _, _):
       app.pinning = PinPickerTarget(subject: .session(item.host, summary))
     case .routine, .inboxHandOff:
       break
@@ -1324,7 +1338,7 @@ final class OverviewStore {
         let updated = try await host.client.updateTask(task.id, archived: true)
         guard updated.id == task.id, updated.summary.archivedAt != nil else { return changed }
         if app.host(host.id) === host { host.applyTaskSummary(updated.summary) }
-      case .session(let summary, _, _, _):
+      case .session(let summary, _, _, _, _):
         try await host.client.archive(summary.id, subSessions: true)
       case .routine, .inboxHandOff:
         return changed

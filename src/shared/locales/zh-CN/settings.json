@@ -2196,6 +2196,8 @@
     "onHarness": "运行于 {{harness}}",
     "openHarness": "到 Harness 里打开 {{harness}}",
     "mcpServers": {
+      "onDemand": "按需启动本地 MCP 服务器",
+      "onDemandHint": "为新开的 Codex 会话节省内存，首次调用可能稍慢。",
       "limit": {
         "copy": "{{agent}} 可能还会运行自己配置里的服务器，鱼鱼 Code 关不掉：如果那里也有同一个服务器，你在市场里关掉的工具仍能从那一份用到。",
         "alias": "如果 {{agent}} 自己的配置里用别的名字也配了同一个服务器，鱼鱼 Code 关不掉那一份，你在市场里关掉的工具仍能从那里用到。",

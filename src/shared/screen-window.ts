@@ -1,6 +1,8 @@
 // A computer's screen in a window of its own, beside the app's main window. The window connects for
 // itself and takes the control over, so the main window lets go only once the new one shows it.
 
+import type { AccountStatus } from './account'
+import { OFFICIAL_INSTANCE_ID, type InstancesSnapshot } from './instances/types'
 import type { Locale } from './locale'
 import type { Platform } from './platform'
 import {
@@ -12,10 +14,89 @@ import {
   type RemoteDesktopRouteKind,
   type SystemKeyEvent,
 } from './remote-desktop'
+import type { RemoteDesktopShortcut, RemoteDesktopShortcuts } from './remote-desktop-shortcuts'
 import type { PageFileRequest, FileResult } from './remote-desktop-files'
 import type { ClipboardText, PageImageRequest } from './remote-desktop-clipboard'
 import type { SettingsFile } from './settings'
 import type { ThemesState } from './themes'
+
+type Display = { hostId: string; viewerId: string; index: number | null }
+export type DisplayAction =
+  | ({ type: 'state'; displays?: { id: number; index: number }[] } & Display)
+  | { type: 'disconnect'; hostId: string }
+  | { type: 'ended'; hostId: string }
+  | { type: 'owner'; hostId: string; choiceAt: number }
+  | { type: 'leave'; hostId: string; viewerId: string }
+  | { type: 'open'; target: ScreenHandover }
+export type DisplayUpdate = { hostId: string; viewerId: string; peers: string[] }
+interface DisplayWindowsApi {
+  select?(hostId: string, index: number): Promise<boolean>
+  send(action: DisplayAction): void
+  subscribe(listener: (update: DisplayUpdate) => void): () => void
+}
+
+/** A window can keep several computers connected while their pages are away. */
+export class DisplayWindows<T> {
+  private readonly groups = new Map<string, Map<T, Display>>()
+  constructor(private readonly send: (window: T, update: DisplayUpdate) => void) {}
+
+  has(hostId: string, win: T) {
+    return this.groups.get(hostId)?.has(win) ?? false
+  }
+
+  find(hostId: string, index: number) {
+    for (const [win, member] of this.groups.get(hostId) ?? [])
+      if (member.index === index) return win
+  }
+
+  forget(win: T) {
+    for (const [hostId, group] of this.groups) if (group.delete(win)) this.notify(hostId, group)
+  }
+
+  receive(win: T, action: DisplayAction) {
+    if (action.type !== 'state' && action.type !== 'leave') return
+    const { hostId, viewerId } = action
+    const group = this.groups.get(hostId) ?? new Map<T, Display>()
+    if (action.type === 'leave') {
+      if (group.get(win)?.viewerId !== viewerId) return
+      group.delete(win)
+    } else {
+      group.set(win, action)
+      this.groups.set(hostId, group)
+    }
+    this.notify(hostId, group)
+  }
+
+  private notify(hostId: string, group: Map<T, Display>) {
+    if (!group.size) this.groups.delete(hostId)
+    const ids = Array.from(group.values(), (m) => m.viewerId)
+    for (const [win, { viewerId }] of group)
+      this.send(win, { hostId, viewerId, peers: ids.filter((id) => id !== viewerId) })
+  }
+}
+
+// An unknown account must not share the signed-out user's device-local shortcuts.
+export function shortcutAccountId(
+  status: AccountStatus | null | undefined,
+  sites?: InstancesSnapshot | null,
+) {
+  if (sites === null) return
+  if (sites && sites.activeInstanceId !== OFFICIAL_INSTANCE_ID) {
+    const { activeInstanceId: id, accounts, instances } = sites
+    const site = instances.find((instance) => instance.id === id)
+    const session = accounts[id]
+    if (!site) return
+    if (session?.state === 'signed-out') return JSON.stringify([site.storageKey, null])
+    if (session?.state === 'signed-in' && session.account)
+      return JSON.stringify([site.storageKey, session.account.id])
+    return
+  }
+  if (status?.state === 'signed-out') return null
+  if (status?.state === 'signed-in') {
+    const origin = URL.parse(status.manageUrl)?.origin
+    return origin ? JSON.stringify([origin, status.account.id]) : status.account.id
+  }
+}
 
 export interface ScreenChoice {
   watchOnly?: 'user' | 'owner'
@@ -25,6 +106,10 @@ export interface ScreenChoice {
 
 /** What a window needs to go on where another one is. */
 export interface ScreenHandover extends ScreenChoice {
+  displayIndex?: number
+  /** A parallel display never takes the place of the main page. */
+  additional?: boolean
+  shortcutsReadOnly?: boolean
   requestId?: string
   hostId: string
   hostName: string
@@ -67,17 +152,24 @@ export interface ScreenWindowState extends ScreenChoice {
   hostName: string
   /** Whether it has connected, so the main window lets go of the computer. */
   taken: boolean
+  additional?: boolean
+  small?: boolean
 }
 
 export interface ScreenWindowsPart {
+  displayWindows?: DisplayWindowsApi
+  /** Prepare one same-renderer window for the current picture. */
+  smallScreen?(ratio: number): Promise<string | null>
   /** Computers' screens in windows of their own, which only the desktop app has. */
   screenWindows?: ScreenWindowsApi
 }
 
 /** What the main window does with these windows, as `window.kettu.screenWindows`. */
 export interface ScreenWindowsApi {
+  showMain(): void
   soundReleased?(hostId: string, requestId?: string): void
   list(): Promise<ScreenWindowState[]>
+  onDisconnect?(listener: (hostId: string) => void): () => void
   onChanged(listener: (windows: ScreenWindowState[]) => void): () => void
   onOpenFailed(listener: (event: ScreenWindowFailure) => void): () => void
   onLastFrame(listener: (frame: ScreenWindowLastFrame) => void): () => void
@@ -93,11 +185,16 @@ export interface ScreenWindowsApi {
 
 /** Their part of the calls a page makes to main. */
 export interface ScreenWindowInvokes {
+  'screen-window:select': { args: [hostId: string, index: number]; result: boolean }
+  'screen-window:small': { args: [ratio: number]; result: string | null }
   'screen-window:quality': {
     args: [hostId: string, value: RemoteDesktopQuality | null]
     result: RemoteDesktopQuality | null
   }
-  'screen-window:sound': { args: [hostId: string, value: boolean | null]; result: boolean | null }
+  'screen-window:sound': {
+    args: [hostId: string, value: boolean | null, mute: boolean]
+    result: boolean | null
+  }
   'screen-windows:list': { args: []; result: ScreenWindowState[] }
   'screen-window:hand-back': {
     args: [hostId: string, requestId: string, id: string, cancel: boolean]
@@ -105,6 +202,11 @@ export interface ScreenWindowInvokes {
   }
   /** What the calling window, one that shows a computer's screen, is to show. */
   'screen-window:target': { args: []; result: ScreenHandover | null }
+  'screen-window:shortcut-account': { args: []; result: string | null | undefined }
+  'screen-window:shortcuts': {
+    args: [items: RemoteDesktopShortcut[] | undefined]
+    result: RemoteDesktopShortcuts | undefined
+  }
   /** This computer's clipboard, for a page that shows another one's screen. */
   'remote-desktop:clip-files': {
     args: [request: PageFileRequest, drop: string[] | undefined]
@@ -113,12 +215,16 @@ export interface ScreenWindowInvokes {
   'remote-desktop:read-clipboard': { args: ['image' | undefined]; result: ClipboardText }
   'remote-desktop:clipboard-sequence': { args: []; result: number | null }
   'remote-desktop:write-clipboard': { args: [value: string | PageImageRequest]; result: void }
+  'remote-desktop:recording': { args: [enabled: boolean]; result: void }
   'remote-desktop:system-keys': { args: [id: number, enabled: boolean]; result: void }
   'remote-desktop:open-accessibility': { args: []; result: void }
 }
 
 /** Their part of what main tells a page. */
 export interface ScreenWindowEvents {
+  'screen-window:disconnect': string
+  'screen-window:displays': DisplayUpdate
+  'screen-window:owner': number
   'screen-windows:changed': ScreenWindowState[]
   'screen-window:open-failed': ScreenWindowFailure
   'screen-window:last-frame': ScreenWindowLastFrame
@@ -132,6 +238,8 @@ export interface ScreenWindowEvents {
 
 /** Their part of what a page sends main without an answer. */
 export interface ScreenWindowSends {
+  'screen-window:display': [action: DisplayAction]
+  'screen-window:show-main': []
   'screen-window:sound-released': [hostId: string, requestId?: string]
   /** Opens a computer's screen in a window of its own, or shows the one it has. */
   'screen-window:open': [handover: ScreenHandover]
@@ -150,6 +258,8 @@ export interface ScreenWindowSends {
 
 /** What the preload of such a window exposes as `window.kettu`. */
 export interface ScreenWindowApi {
+  displayWindows: DisplayWindowsApi
+  smallScreen(ratio: number): Promise<string | null>
   platform: NodeJS.Platform
   client: 'desktop'
   systemLocale: Locale
@@ -170,6 +280,9 @@ export interface ScreenWindowApi {
   >
   screen: {
     target(): Promise<ScreenHandover | null>
+    /** Reads or replaces only the list for the computer bound to this window. */
+    shortcutAccount(): Promise<string | null | undefined>
+    shortcuts(items?: RemoteDesktopShortcut[]): Promise<RemoteDesktopShortcuts | undefined>
     onHostOnline(listener: () => void): () => void
     /** Says that the window is connected and keeps the main window's read-only state current. */
     taken(watchOnly?: ScreenHandover['watchOnly'], choiceAt?: number): void
@@ -179,6 +292,7 @@ export interface ScreenWindowApi {
     saveLastFrame(dataUrl: string): void
     /** Goes on in the main window, which closes this one once it is connected. */
     giveBack(handover: ScreenHandover): void
+    onOwner(listener: (choiceAt: number) => void): () => void
     /** The main window asks for the screen. */
     onAskedBack(listener: () => void): () => void
     onHandBack(
@@ -231,7 +345,9 @@ export function parseScreenHandover(value: unknown): ScreenHandover | null {
     unknown
   >
   const requestId = (value as ScreenHandover).requestId
-  const { watchOnly, choiceAt, replaces } = value as ScreenHandover
+  const { watchOnly, choiceAt, replaces, displayIndex } = value as ScreenHandover
+  if (displayIndex !== undefined && (!Number.isSafeInteger(displayIndex) || displayIndex < 0))
+    return null
   if (requestId !== undefined && !screenHostId(requestId)) return null
   const id = screenHostId(hostId)
   if (id === null || typeof hostName !== 'string') return null
@@ -241,6 +357,7 @@ export function parseScreenHandover(value: unknown): ScreenHandover | null {
     hostId: id,
     ...(requestId ? { requestId } : {}),
     hostName: hostName.slice(0, NAME_LIMIT),
+    ...(displayIndex !== undefined ? { displayIndex } : {}),
     ...(watchOnly === 'owner' || watchOnly === 'user' ? { watchOnly } : {}),
     ...(Number.isFinite(choiceAt) ? { choiceAt } : {}),
     ...(screenHostId(replaces) ? { replaces } : {}),

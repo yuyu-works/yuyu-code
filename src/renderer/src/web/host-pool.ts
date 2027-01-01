@@ -534,7 +534,7 @@ export class HostPool {
       deviceName: host.deviceName,
       addedAt: 0,
       lastOnlineAt: host.lastOnlineAt ?? null,
-      removed: false,
+      removed: entry.connection.state === 'stopped' && entry.connection.reason === 'removed',
       relay: host.relay,
       ...(host.account !== undefined ? { account: host.account } : {}),
       connection: entry.connection,

@@ -845,6 +845,7 @@ export interface SessionOptions {
   /** An imported Claude transcript has no usable original working directory. */
   searchAllProjects?: true
   mcpServers?: readonly McpServer[]
+  codexStdio?: () => import('./mcp-router/codex-stdio').StdioAccess | undefined
   /**
    * Whether Kettu gave the session up as it opened, for one handed the bridge to Kettu's own server.
    * The bridge's token ended then, so that it failed says nothing of what the agent takes.
@@ -1196,6 +1197,7 @@ export interface AgentConnection {
     options?: SessionOptions,
     point?: ForkPoint,
   ): Promise<OpenedSession>
+  hasNativeSubagents?(sessionId: string): boolean
   /**
    * `waitExit`: settle only once a process of the session's own has exited, or reject.
    * `keepSubagents`: a temporary detach leaves native children available on reattach.

@@ -516,8 +516,13 @@ export function bridgeRemoteDesktopDataLane(
         if (!pictures) {
           if (clip) {
             void writeClipFrame(to, data)
-              .then(() => {
-                if (!ended) port.send({ type: 'lane.written' })
+              .then((result) => {
+                if (!ended)
+                  port.send(
+                    result === false
+                      ? { type: 'lane.written', withdrawn: true }
+                      : { type: 'lane.written' },
+                  )
               })
               .catch(() => endHere(unavailable()))
             return

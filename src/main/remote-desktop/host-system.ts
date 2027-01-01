@@ -73,6 +73,7 @@ export interface RemoteDesktopHostServiceDeps {
   agentFrameTimeoutMs?: number
   /** Optional override for `caller.kind = 'agent'` idle auto-release timeout (tests). */
   agentIdleReleaseMs?: number
+  dataDir?: string
   socketDir?: string
   log?: NativePluginLogger
 }

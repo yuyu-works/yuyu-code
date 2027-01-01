@@ -24,6 +24,7 @@ import {
 } from '@shared/mcp-insight'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { hostFetch } from '../network'
+import { CodexStdio } from './codex-stdio'
 import type { LogFn } from '../storage'
 import {
   allowsLocalMcpFetch,
@@ -320,7 +321,11 @@ export class McpRouter {
   private nextInstance = 1
   private closing = false
 
-  constructor(private readonly deps: RouterDeps) {}
+  readonly codexStdio: CodexStdio
+
+  constructor(private readonly deps: RouterDeps) {
+    this.codexStdio = new CodexStdio({ ...deps.processes, quitting: () => this.closing })
+  }
 
   private loadSdk(): Promise<Sdk> {
     // A failed load is tried again with the next request rather than kept.
@@ -1266,7 +1271,10 @@ export class McpRouter {
     for (const linked of [...this.links]) linked.link.close()
     for (const socket of this.empties) socket.destroy()
     this.empties.clear()
-    await Promise.all(instances.map((instance) => instance.stop('removed')))
+    await Promise.all([
+      this.codexStdio.close(),
+      ...instances.map((instance) => instance.stop('removed')),
+    ])
     this.instances.clear()
     while (this.draining.size > 0) {
       await Promise.allSettled([...this.draining])

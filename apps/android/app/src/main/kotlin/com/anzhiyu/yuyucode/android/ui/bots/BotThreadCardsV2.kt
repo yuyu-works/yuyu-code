@@ -2172,6 +2172,7 @@ fun BotWorkReadOnlyBar(
     modifier: Modifier = Modifier,
     executionLevel: BotGrantLevel? = null,
     applyBottomInsets: Boolean = true,
+    canOpenBotChat: Boolean = homeHost != null,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
@@ -2278,7 +2279,7 @@ fun BotWorkReadOnlyBar(
                         onClick = onStop,
                     )
                 }
-                if (homeHost != null) {
+                if (canOpenBotChat && homeHost != null) {
                     YuyuButton(
                         text = YuyuStrings.tf("Tell %@", botDisplayName),
                         icon = YuyuIcon.Chat,

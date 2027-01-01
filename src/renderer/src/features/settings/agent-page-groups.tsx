@@ -47,6 +47,7 @@ import {
   resetNewSessionDefaultAgent,
 } from '@renderer/stores/view'
 import { FOLLOW_AGENT, harnessVersion, startModeView, useAction } from './agent-helpers'
+import { GeneralSwitch } from './general-controls'
 import { CommandLine, Segmented, SetButton, SettingSelect, SettingSwitch, Skel } from './controls'
 import { AgentIconRow } from './agent-icon-row'
 import { AgentProxyRow } from './agent-proxy-row'
@@ -232,9 +233,10 @@ export function RunGroup({ status }: { status: AgentStatus }) {
 
 /** Settings › Agents › [Agent] › Files & servers: config folder/files and MCP servers. */
 export function FilesAndServersGroup({ status }: { status: AgentStatus }) {
-  const { hostId, useAgentsStore } = useHostScope()
+  const { hostId, useAgentsStore, useSettingsStore } = useHostScope()
   const { t } = useTranslation('settings')
   const limit = ownMcpLimit(harnessOf(status.id))
+  const canDefer = useSettingsStore((s) => s.settings.general.codexMcpOnDemand !== undefined)
   const details = useAgentsStore((s) => s.details[status.id])
   return (
     <section className="k-group" aria-label={t('agents.filesAndServersGroup')}>
@@ -248,6 +250,19 @@ export function FilesAndServersGroup({ status }: { status: AgentStatus }) {
             note={item.id === 'folder' && status.configDir?.created && t('agents.createdByKettu')}
           />
         ))}
+        {status.harnessId === 'codex' && canDefer && (
+          <RowFrame
+            id="codex-mcp-on-demand"
+            text={
+              <RowText
+                name={t('agents.mcpServers.onDemand')}
+                description={t('agents.mcpServers.onDemandHint')}
+              />
+            }
+          >
+            <GeneralSwitch field="codexMcpOnDemand" label={t('agents.mcpServers.onDemand')} />
+          </RowFrame>
+        )}
         <RowFrame
           id="mcp-servers"
           text={

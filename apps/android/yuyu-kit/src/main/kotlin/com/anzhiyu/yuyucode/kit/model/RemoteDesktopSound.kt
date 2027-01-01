@@ -15,6 +15,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
@@ -53,7 +56,10 @@ class RemoteDesktopAudioPath internal constructor(
     }
 
     // Keep unknown wire codes distinct from a clean end until retry policy has been applied.
-    internal suspend fun listen(createOutput: suspend () -> RemoteDesktopAudioOutput): String? {
+    internal suspend fun listen(
+        createOutput: suspend () -> RemoteDesktopAudioOutput,
+        onOpened: () -> Unit = {},
+    ): String? {
         if (!live) return null
         val job = currentCoroutineContext().job
         synchronized(this) {
@@ -73,7 +79,10 @@ class RemoteDesktopAudioPath internal constructor(
             }
             job.ensureActive()
             if (audio.isClosed) return audio.finalError?.code
-            createOutput().use { output -> return read(audio, RemoteDesktopAudioBuffer(output)) }
+            createOutput().use { output ->
+                onOpened()
+                return read(audio, RemoteDesktopAudioBuffer(output))
+            }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (failure: HostRpcException) {
@@ -153,6 +162,8 @@ class RemoteDesktopSound(
     private var requestId = 0
     private var listener: Job? = null
     private val playback = Mutex()
+    private val _listening = MutableStateFlow(false)
+    val listening: StateFlow<Boolean> = _listening.asStateFlow()
     val visible get() = path != null && createOutput != null
     val selected get() = visible && wanted && !ended
 
@@ -205,6 +216,7 @@ class RemoteDesktopSound(
     private fun stop() {
         listener?.cancel()
         listener = null
+        _listening.value = false
         if (focusState != null) {
             requestId++
             focusState = null
@@ -233,6 +245,7 @@ class RemoteDesktopSound(
             RemoteDesktopAudioFocus.State.WAITING -> {
                 listener?.cancel()
                 listener = null
+                _listening.value = false
             }
             else -> {
                 ended = true
@@ -246,13 +259,24 @@ class RemoteDesktopSound(
         val current = path ?: return
         val output = createOutput ?: return
         val job = scope.launch(start = CoroutineStart.LAZY) {
+            val self = currentCoroutineContext().job
             for (attempt in 0..1) {
                 if (attempt == 1) delay(1000)
-                val error = withContext(Dispatchers.IO) {
-                    playback.withLock {
-                        currentCoroutineContext().ensureActive()
-                        current.listen(output)
+                val error = try {
+                    withContext(Dispatchers.IO) {
+                        playback.withLock {
+                            currentCoroutineContext().ensureActive()
+                            current.listen(output) {
+                                scope.launch {
+                                    if (listener === self && current === path && current.live) {
+                                        _listening.value = true
+                                    }
+                                }
+                            }
+                        }
                     }
+                } finally {
+                    if (listener === self || listener == null) _listening.value = false
                 }
                 if (current !== path || !current.live) return@launch
                 if (error == RemoteDesktopAudioFailure.FAILED.code && attempt == 0) continue

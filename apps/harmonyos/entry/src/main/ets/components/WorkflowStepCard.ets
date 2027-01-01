@@ -2,6 +2,7 @@
 // it made. A tap unfolds what it did; one that has not started is a line, and a tap there chooses
 // who does it.
 
+import { stepSessionHost } from '@yuyu/kit';
 import type { SessionSummary, TaskSummary, TaskViewSummary, ToolKind } from '@yuyu/kit';
 import { SYSTEM_REDUCE_MOTION_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
@@ -240,8 +241,9 @@ export struct WorkflowStepCard {
     const view = this.store.taskViewFor(this.hostId, this.taskId);
     const id = view === undefined ? '' : workflowStepSession(view.summary, view, this.row.id);
     const session: SessionSummary | undefined = id.length > 0 ? this.store.findSession(id) : undefined;
+    const sessionHost = id.length > 0 ? stepSessionHost(this.hostId, id) : this.hostId;
     return [id, String(session?.updatedAt ?? view?.summary.updatedAt ?? 0),
-      String(this.store.isHostConnected(this.hostId))].join(' ');
+      String(this.store.isHostConnected(sessionHost))].join(' ');
   }
 
   @Builder

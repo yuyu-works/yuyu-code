@@ -32,7 +32,7 @@ import { ComputersShelf } from './market-item-parts'
 import { licenseFact, sourceFact } from './market-facts'
 import { catalogMaker, KETTU_MAKER } from './makers'
 import { MarketButton, MarketStatus } from './market-ui'
-import { BUILTIN_SKILL_PREFIX, catalogSkill, itemKey, keptItemKey } from './model'
+import { BUILTIN_SKILL_PREFIX, catalogSkill, itemKey, keptItemKey, skillVersion } from './model'
 import { useMarketplaceScopeInfo, useMultiHostSkillStatus } from './multi-host'
 import { tryInNewSession } from './ready'
 import type { GoneWords } from './server-page'
@@ -107,7 +107,7 @@ function ManagedSkillPage({ id, tab, back, gone }: PageProps & { gone?: GoneWord
   const name = kept ? skillTitle(kept) : displayTitle(slug)
   const trusted = entry ? (entry.trust ?? (entry.official ? 'official' : 'community')) : null
   const repository = entry?.repository ?? (kept?.source === 'github' ? kept.origin : null)
-  const version = kept?.version?.slice(0, 7)
+  const version = skillVersion(kept?.version)
   const blocked = entry?.blocked && (!kept || newer) ? entry.blocked : null
   const get = entry && !same && !entry.blocked
   return (

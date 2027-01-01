@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HostEvent, SessionSummary } from '@shared/agent-host'
-import { canRunRoutineNow, type RoutineRun, type RoutineView } from '@shared/routines'
+import {
+  canRunRoutineNow,
+  type RoutineDraft,
+  type RoutineRun,
+  type RoutineView,
+} from '@shared/routines'
 
 vi.mock('@renderer/lib/platform', () => ({
   isMac: true,
@@ -72,6 +77,8 @@ const routine = (name: string, enabled: boolean): RoutineView => ({
 class FakeHost {
   calls: { method: string; params: unknown }[] = []
   routines: RoutineView[]
+  createErrors: string[] = []
+  createIds: string[] = []
 
   constructor(
     readonly name: string,
@@ -88,6 +95,15 @@ class FakeHost {
     switch (method) {
       case 'routines.list':
         return Promise.resolve(structuredClone({ routines: this.routines, problem: null }))
+      case 'sessions.checkSend':
+        return Promise.resolve({ sent: true })
+      case 'routines.create': {
+        const { requestId } = params as { requestId: string }
+        this.createIds.push(requestId)
+        const code = this.createErrors.shift()
+        if (code) return Promise.reject({ code, message: code })
+        return Promise.resolve(routine(this.name, true))
+      }
       case 'routines.update':
         this.routines[at] = { ...this.routines[at]!, ...changes }
         return Promise.resolve(structuredClone(this.routines[at]))
@@ -138,6 +154,48 @@ describe('a synced routine with one id on two computers', () => {
     useRoutinesStore.setState({ byId: {}, order: [], others: {}, runs: {}, editingDrafts: {} })
     await store().load(HOST_A)
     await store().load(null)
+  })
+
+  const draft: RoutineDraft = {
+    name: 'Build',
+    prompt: 'Check the build',
+    agentId: 'codex',
+    projectPath: null,
+    options: [],
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+    scope: { level: 'read', web: false },
+    timeLimitMinutes: 30,
+    keptRunSessions: 10,
+  }
+
+  it('retries routine creation with the same id until it gets the routine itself', async () => {
+    there.createErrors.push('timeout', 'host_restarted')
+    const create = () => store().create(structuredClone(draft), HOST_A)
+    await expect(create()).rejects.toMatchObject({ code: 'timeout' })
+    await expect(create()).rejects.toMatchObject({ code: 'host_restarted' })
+    expect((await create()).id).toBe(REMOTE)
+    const [id] = there.createIds
+    expect(id).toMatch(/\S/)
+    expect(there.createIds).toEqual([id, id, id])
+    expect(there.calls.some(({ method }) => method === 'sessions.checkSend')).toBe(false)
+    await create()
+    expect(there.createIds[3]).toMatch(/\S/)
+    expect(there.createIds[3]).not.toBe(id)
+  })
+
+  it('separates routine creation by content and host and releases a refused id', async () => {
+    there.createErrors.push('timeout')
+    await expect(store().create(draft, HOST_A)).rejects.toMatchObject({ code: 'timeout' })
+    await store().create({ ...draft, prompt: draft.prompt + '!' }, HOST_A)
+    await store().create(draft, null)
+    there.createErrors.push('invalid_params')
+    await expect(store().create(draft, HOST_A)).rejects.toMatchObject({ code: 'invalid_params' })
+    await store().create(draft, HOST_A)
+    const [first, edited, refused, fixed] = there.createIds
+    expect(refused).toBe(first)
+    const ids = [first, edited, here.createIds[0], fixed]
+    for (const id of ids) expect(id).toMatch(/\S/)
+    expect(new Set(ids).size).toBe(4)
   })
 
   it('lists both, whichever was read first, and keeps both when either is read again', async () => {

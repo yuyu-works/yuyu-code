@@ -30,6 +30,7 @@ export struct StepHoldRow {
   @Prop canReturnToOrigin: boolean = false;
   @Prop busy: boolean = false;
   @Prop online: boolean = true;
+  @Prop canKeepGoing: boolean = true;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -53,17 +54,18 @@ export struct StepHoldRow {
 
   private actions(): StepHoldActionItem[] {
     const c = workflowCopy(this.lang);
-    const rpcEnabled = this.online && !this.busy;
+    const stopEnabled = this.online && !this.busy;
+    const goEnabled = stopEnabled && this.canKeepGoing;
     if (this.kind === 'stopped') {
       return [
-        { id: 'go', label: c.holdKeepGoing, primary: false, enabled: rpcEnabled },
-        { id: 'stop', label: c.cancelTask, primary: true, enabled: rpcEnabled },
+        { id: 'go', label: c.holdKeepGoing, primary: false, enabled: goEnabled },
+        { id: 'stop', label: c.cancelTask, primary: true, enabled: stopEnabled },
       ];
     }
     if (this.kind === 'talking') {
       return [
-        { id: 'stop', label: c.cancelTask, primary: false, enabled: rpcEnabled },
-        { id: 'go', label: c.holdKeepGoing, primary: true, enabled: rpcEnabled },
+        { id: 'stop', label: c.cancelTask, primary: false, enabled: stopEnabled },
+        { id: 'go', label: c.holdKeepGoing, primary: true, enabled: goEnabled },
       ];
     }
     if (!this.canReturnToOrigin) return [];
@@ -74,7 +76,7 @@ export struct StepHoldRow {
 
   private runAction(id: 'go' | 'stop' | 'origin'): void {
     if (id === 'go') {
-      if (this.online && !this.busy) this.onKeepGoing();
+      if (this.online && this.canKeepGoing && !this.busy) this.onKeepGoing();
     } else if (id === 'stop') {
       if (this.online && !this.busy) this.onStopWorkflow();
     } else {

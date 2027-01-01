@@ -81,6 +81,8 @@ export const SPLIT_SETTINGS = {
   'idleSessions.compactShortCache': field('idleSessions', 'compactShortCache'),
   'idleSessions.compactBotMain': field('idleSessions', 'compactBotMain'),
   'usage.indicators.cacheHit': entry('usage.indicators', 'cacheHit'),
+  'remoteDesktop.shortcuts.mac': field('remoteDesktop.shortcuts', 'mac'),
+  'remoteDesktop.shortcuts.windows': field('remoteDesktop.shortcuts', 'windows'),
   ...PLUGIN_PARTS,
 } as const satisfies Record<string, SplitSetting>
 

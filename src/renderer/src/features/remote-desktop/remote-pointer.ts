@@ -173,12 +173,13 @@ export function useRemotePointer(
   const pointer = useMemo(() => createRemotePointer(hostId), [hostId])
   useEffect(() => {
     if (!active) return
-    window.addEventListener('blur', pointer.blur)
+    const owner = canvas.current?.ownerDocument.defaultView ?? window
+    owner.addEventListener('blur', pointer.blur)
     return () => {
-      window.removeEventListener('blur', pointer.blur)
+      owner.removeEventListener('blur', pointer.blur)
       pointer.cancelDrag()
     }
-  }, [active, pointer])
+  }, [active, pointer, canvas])
   const {
     blur,
     onPointerDown,

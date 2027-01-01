@@ -222,6 +222,21 @@ class LocalCacheStorageTest {
     }
 
     @Test
+    fun `copies of shared files go after a day and downloads kept to reopen do not`(@TempDir cacheDir: File) {
+        val nowMs = 2_000_000_000_000L
+        val dayMs = 24L * 60L * 60L * 1000L
+        val old = writeFile(cacheDir, "kettu-dl-1/report.pdf", 10, nowMs - dayMs - 1_000L)
+        val recent = writeFile(cacheDir, "kettu-dl-2/report.pdf", 10, nowMs - dayMs + 1_000L)
+        val cached = writeFile(cacheDir, "kettu-dl-cache/entries/k/report.pdf", 10, nowMs - 9 * dayMs)
+        val export = writeFile(cacheDir, "exports/report.pdf", 10, nowMs - 9 * dayMs)
+        sweepFileCopies(cacheDir, nowMs)
+        assertFalse(old.parentFile!!.exists())
+        assertTrue(recent.exists())
+        assertTrue(cached.exists())
+        assertTrue(export.exists())
+    }
+
+    @Test
     fun `new shares keep old copies through page and draft handoff until release`(@TempDir tempDir: File) {
         val root = File(tempDir, "shared-in")
         val shares = OpenShareCopies()

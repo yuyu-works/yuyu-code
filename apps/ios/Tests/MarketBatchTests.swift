@@ -29,7 +29,8 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
   }
 
   @Test(arguments: [
-    "plugins.checkUpdates", "market.skillFiles", "market.reloadSkill", "market.addSkill", "settings.get", "settings.update",
+    "plugins.checkUpdates", "market.skillFiles", "market.reloadSkill", "market.addSkill", "settings.get",
+    "settings.update",
   ])
   func accountChangesWhileWaiting(_ method: String) async throws {
     let host = HostModel("First")
@@ -374,9 +375,10 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     let fleet = MarketFleet([host])
     MarketFleet.UpdatePage().updateAll(fleet)
     try await waitFor { host.channel.waiting != nil }
-    model.kettuPlugins.keep(try installed(extra: [
-      "held": ["version": "2", "revision": "2", "script": false, "permissions": [], "foundAt": 1]
-    ]).decode())
+    model.kettuPlugins.keep(
+      try installed(extra: [
+        "held": ["version": "2", "revision": "2", "script": false, "permissions": [], "foundAt": 1]
+      ]).decode())
     host.channel.release()
     try await waitFor { !fleet.updating }
     #expect(host.channel.sent.contains("plugins.applyUpdate") == (method == "plugins.applyUpdate"))
@@ -397,9 +399,10 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     let fleet = MarketFleet([host])
     MarketFleet.UpdatePage().updateAll(fleet)
     try await waitFor { host.channel.waiting != nil }
-    model.kettuPlugins.keep(try installed(extra: [
-      "id": "other", "held": ["version": "2", "revision": "2", "script": false, "permissions": [], "foundAt": 1],
-    ]).decode())
+    model.kettuPlugins.keep(
+      try installed(extra: [
+        "id": "other", "held": ["version": "2", "revision": "2", "script": false, "permissions": [], "foundAt": 1],
+      ]).decode())
     host.channel.release()
     try await waitFor { !fleet.updating }
     #expect(host.channel.sent.filter { $0 == "plugins.checkUpdates" }.count == 1)
@@ -407,6 +410,130 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     #expect(model.kettuPlugins.plugin("other")?.held != nil)
     let held = MarketUpdateBatchSummary(updated: 0, needsConfirmation: 1, failed: 0)
     #expect(model.toast?.text == "First · \(model.updateAllMessage(for: held))")
+  }
+
+  @Test(arguments: ["plugins.checkUpdates", "plugins.applyUpdate"])
+  func holdArrivingBeforeTimeoutCountsAsNeedsConfirmation(_ method: String) async throws {
+    let host = HostModel("First")
+    let model = host.model
+    model.kettuPlugins.keep(try installed().decode())
+    host.channel.pause = method
+    host.channel.pluginError[method] = HostRequestError(code: "timeout", message: "The session request timed out.")
+    let fleet = MarketFleet([host])
+    MarketFleet.UpdatePage().updateAll(fleet)
+    try await waitFor { host.channel.waiting != nil }
+    model.kettuPlugins.keep(
+      try installed(extra: [
+        "held": ["version": "2", "revision": "2", "script": false, "permissions": [], "foundAt": 1]
+      ]).decode())
+    host.channel.release()
+    try await waitFor { !fleet.updating }
+    #expect(model.kettuPlugins.installed.first?.held != nil)
+    let held = MarketUpdateBatchSummary(updated: 0, needsConfirmation: 1, failed: 0)
+    #expect(model.toast?.text == "First · \(model.updateAllMessage(for: held))")
+    #expect(model.toast?.ok == true)
+  }
+
+  @Test(arguments: ["plugins.checkUpdates", "plugins.applyUpdate"])
+  func updateArrivingBeforeDisconnectCountsAsUpdated(_ method: String) async throws {
+    let host = HostModel("First")
+    let model = host.model
+    model.kettuPlugins.keep(try installed().decode())
+    host.channel.pause = method
+    host.channel.pluginError[method] = HostRequestError(
+      code: "host_restarted", message: "The connection to the host dropped.")
+    let fleet = MarketFleet([host])
+    MarketFleet.UpdatePage().updateAll(fleet)
+    try await waitFor { host.channel.waiting != nil }
+    model.kettuPlugins.keep(try installed(extra: ["revision": "2"]).decode())
+    host.channel.release()
+    try await waitFor { !fleet.updating }
+    #expect(model.kettuPlugins.installed.first?.revision == "2")
+    let updated = MarketUpdateBatchSummary(updated: 1, needsConfirmation: 0, failed: 0)
+    #expect(model.toast?.text == "First · \(model.updateAllMessage(for: updated))")
+    #expect(model.toast?.ok == true)
+  }
+
+  @Test(arguments: ["plugins.checkUpdates", "plugins.applyUpdate"])
+  func timeoutWithoutStateChangeStillFails(_ method: String) async throws {
+    let host = HostModel("First")
+    let model = host.model
+    model.kettuPlugins.keep(try installed().decode())
+    host.channel.pluginError[method] = HostRequestError(code: "timeout", message: "The session request timed out.")
+    let fleet = MarketFleet([host])
+    MarketFleet.UpdatePage().updateAll(fleet)
+    try await waitFor { !fleet.updating }
+    let failure = MarketUpdateBatchSummary(updated: 0, needsConfirmation: 0, failed: 1)
+    #expect(model.toast?.text == "First · \(model.updateAllMessage(for: failure))")
+    #expect(model.toast?.ok == false)
+  }
+
+  @Test(arguments: ["plugins.checkUpdates", "plugins.applyUpdate"])
+  func explicitPluginRefusalStillFails(_ method: String) async throws {
+    let host = HostModel("First")
+    let model = host.model
+    model.kettuPlugins.keep(try installed().decode())
+    host.channel.pause = method
+    host.channel.pluginError[method] = HostRequestError(code: "forbidden", message: "Forbidden")
+    let fleet = MarketFleet([host])
+    MarketFleet.UpdatePage().updateAll(fleet)
+    try await waitFor { host.channel.waiting != nil }
+    model.kettuPlugins.keep(
+      try installed(extra: [
+        "held": ["version": "2", "revision": "2", "script": false, "permissions": [], "foundAt": 1]
+      ]).decode())
+    host.channel.release()
+    try await waitFor { !fleet.updating }
+    let failure = MarketUpdateBatchSummary(updated: 0, needsConfirmation: 0, failed: 1)
+    #expect(model.toast?.text == "First · \(model.updateAllMessage(for: failure))")
+    #expect(model.toast?.ok == false)
+  }
+
+  @Test func singlePluginCheckResolvesUncertainErrorFromLatestState() async throws {
+    let host = HostModel("First")
+    let model = host.model
+    let initial: InstalledYuyuPlugin = try installed().decode()
+    model.kettuPlugins.keep(initial)
+    host.channel.pause = "plugins.checkUpdates"
+    host.channel.pluginError["plugins.checkUpdates"] = HostRequestError(
+      code: "timeout", message: "The session request timed out.")
+    let heldTask = Task { await model.checkPluginUpdate(initial) }
+    try await waitFor { host.channel.waiting != nil }
+    model.kettuPlugins.keep(
+      try installed(extra: [
+        "held": ["version": "2", "revision": "2", "script": false, "permissions": [], "foundAt": 1]
+      ]).decode())
+    host.channel.release()
+    let heldOutcome = await heldTask.value
+    #expect(heldOutcome == .needsConfirmation)
+    #expect(model.toast?.ok == true)
+    #expect(
+      model.toast?.text == String(localized: "Release kit has an update that asks for more. Review it to update."))
+
+    let host2 = HostModel("Second")
+    let model2 = host2.model
+    model2.kettuPlugins.keep(initial)
+    host2.channel.pause = "plugins.applyUpdate"
+    host2.channel.pluginError["plugins.applyUpdate"] = HostRequestError(
+      code: "host_restarted", message: "The connection to the host dropped.")
+    let updateTask = Task { await model2.checkPluginUpdate(initial) }
+    try await waitFor { host2.channel.waiting != nil }
+    var nextContents = try #require(contents.objectValue)
+    nextContents["version"] = "2.0.0"
+    model2.kettuPlugins.keep(try installed(extra: ["revision": "2", "contents": .object(nextContents)]).decode())
+    host2.channel.release()
+    let updateOutcome = await updateTask.value
+    #expect(updateOutcome == .updated)
+    #expect(model2.toast?.ok == true)
+    #expect(model2.toast?.text == String(localized: "Release kit updated to 2.0.0."))
+
+    let host3 = HostModel("Third")
+    let model3 = host3.model
+    model3.kettuPlugins.keep(initial)
+    host3.channel.pluginError["plugins.checkUpdates"] = HostRequestError(code: "forbidden", message: "Forbidden")
+    let refusedOutcome = await model3.checkPluginUpdate(initial)
+    #expect(refusedOutcome == .failed)
+    #expect(model3.toast?.ok == false)
   }
 }
 
@@ -418,6 +545,7 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
   var saved: JSONValue?
   var changeFiles = false
   var failReload = false
+  var pluginError: [String: HostRequestError] = [:]
   var failSettingsRead = false
   var safeUpdate = true
   var otherPlugin: JSONValue?
@@ -448,6 +576,7 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
       pause = nil
       await withCheckedContinuation { waiting = $0 }
     }
+    if let error = pluginError[method] { throw error }
     switch method {
     case "plugins.list": return ["plugins": .array(plugins)]
     case "plugins.refs": return ["plugins": []]

@@ -30,6 +30,7 @@ import {
   type TaskView,
   type WorkflowStep,
 } from '@shared/workflow'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
@@ -70,7 +71,7 @@ import {
 import { useLocalHostLabel } from '@renderer/stores/hosts'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openSession, taskPanel } from '@renderer/stores/view'
+import { taskPanel } from '@renderer/stores/view'
 import { updateTask } from './actions'
 import { CardRoomContext, useZoneRoom } from './card-room'
 import { DeliverableRows } from './deliverables'
@@ -316,7 +317,7 @@ function StepOverBar({ source }: { source: SourceState }) {
           variant="outline"
           className="min-w-0 shrink gap-0 rounded-(--button-radius-sm) whitespace-pre"
           title={sessionTitle(session)}
-          onClick={() => openSession(session.id, session.projectPath)}
+          onClick={() => openSessionHome(session)}
         >
           {withPart(
             (name) => t('return.backTo', { name }),

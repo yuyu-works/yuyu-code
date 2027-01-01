@@ -14,7 +14,7 @@ import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import { ComputerLiveViewers } from './computer-live'
 import { ExpiryEvents } from './expiry-events'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { open, stat, type FileHandle } from 'node:fs/promises'
+import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import type { ArtifactTypeInfo } from '@shared/artifact-types'
@@ -202,6 +202,7 @@ import { forbiddenDeviceRequest } from './device-requests'
 import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
 import type { DeviceStore, RemovedDevice } from './devices'
 import { bytesSource, chunkStreamSource, Downloads, fileSource } from './downloads'
+import { openDownload } from './download-checks'
 import {
   defaultArchiveFilename,
   resolveHostPath,
@@ -3352,44 +3353,16 @@ class DeviceSession {
     let streaming = false
     let handle: FileHandle | null = null
     try {
-      let info
-      try {
-        info = await stat(targetPath)
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | undefined)?.code
-        const kind: FileReadResult['kind'] =
-          code === 'EACCES' || code === 'EPERM' ? 'forbidden' : 'not_found'
-        return reply({ type: 'response', id, result: { kind } satisfies FileReadResult })
-      }
-      if (info.isDirectory()) {
-        return reply({
-          type: 'response',
-          id,
-          result: { kind: 'is_directory' } satisfies FileReadResult,
-        })
-      }
-      if (!info.isFile()) {
-        return reply({
-          type: 'response',
-          id,
-          result: { kind: 'not_found' } satisfies FileReadResult,
-        })
-      }
-      try {
-        handle = await open(targetPath, 'r')
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | undefined)?.code
-        const kind: FileReadResult['kind'] =
-          code === 'EACCES' || code === 'EPERM' ? 'forbidden' : 'not_found'
-        return reply({ type: 'response', id, result: { kind } satisfies FileReadResult })
-      }
+      const opened = await openDownload(targetPath)
+      if (opened.kind !== 'opened') return reply({ type: 'response', id, result: opened })
+      handle = opened.handle
       if (!this.live) {
         await handle.close().catch(() => {})
         handle = null
         return
       }
       const statInfo = await handle.stat()
-      if (!statInfo.isFile()) {
+      if (!this.live || !statInfo.isFile()) {
         await handle.close().catch(() => {})
         handle = null
         return reply({
@@ -3407,7 +3380,7 @@ class DeviceSession {
       const ownedHandle = handle
       handle = null
       const { stream, finished } = this.downloads.open(
-        fileSource(ownedHandle, range.offset, length, targetPath, statInfo),
+        fileSource(ownedHandle, range.offset, length, targetPath, statInfo, this.downloads.checks),
       )
       streaming = true
       void finished.then(() => this.fileReads--)

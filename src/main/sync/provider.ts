@@ -302,6 +302,8 @@ export const PORTABLE_SETTINGS_KEYS = [
   // other synced computers away from stable.
   'updates.autoUpdateSafeExtensions',
   'updates.checkAgents',
+  'remoteDesktop.shortcuts.mac',
+  'remoteDesktop.shortcuts.windows',
   'memory.providers',
 ] as const
 
