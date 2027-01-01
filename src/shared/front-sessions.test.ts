@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  botChatJustLoaded,
   FrontBotTracker,
   FrontSessionsTracker,
   OpenedSessionsTracker,
@@ -543,5 +544,53 @@ describe('OpenedSessionsTracker', () => {
     tracker.note(view(['a']))
     expect(tracker.note(view(['a'], ['a', 'b']))).toEqual([])
     expect(tracker.note(view(['a', 'b']))).toEqual(['b'])
+  })
+})
+
+describe('botChatJustLoaded', () => {
+  it('counts switching from the blank new-chat page back to an existing chat as opened', () => {
+    const tracker = new OpenedSessionsTracker()
+    tracker.note({ shown: [], held: [], focused: null })
+    const previous = { botId: 'bot-a', chat: null, starting: true }
+    const next = { botId: 'bot-a', chat: 'chat-old' }
+    const chatRead = botChatJustLoaded(previous, next)
+    const opened = tracker.note({ shown: [next.chat], held: [], focused: null })
+    expect(chatRead).toBe(false)
+    expect(chatRead ? opened.filter((id) => id !== next.chat) : opened).toEqual(['chat-old'])
+  })
+
+  it('does not count a chat as opened when the Bot chat list just loaded', () => {
+    const tracker = new OpenedSessionsTracker()
+    tracker.note({ shown: [], held: [], focused: null })
+    const previous = { botId: 'bot-a', chat: null, starting: false }
+    const next = { botId: 'bot-a', chat: 'chat-1' }
+    const chatRead = botChatJustLoaded(previous, next)
+    const opened = tracker.note({ shown: [next.chat], held: [], focused: null })
+    expect(chatRead).toBe(true)
+    expect(chatRead ? opened.filter((id) => id !== next.chat) : opened).toEqual([])
+  })
+
+  it('counts switching to another Bot as opened', () => {
+    expect(
+      botChatJustLoaded(
+        { botId: 'bot-a', chat: null, starting: false },
+        { botId: 'bot-b', chat: 'chat-b' },
+      ),
+    ).toBe(false)
+    expect(
+      botChatJustLoaded(
+        { botId: null, chat: null, starting: false },
+        { botId: 'bot-b', chat: 'chat-b' },
+      ),
+    ).toBe(false)
+  })
+
+  it('counts switching from one chat to another on the same Bot as opened', () => {
+    expect(
+      botChatJustLoaded(
+        { botId: 'bot-a', chat: 'chat-1', starting: false },
+        { botId: 'bot-a', chat: 'chat-2' },
+      ),
+    ).toBe(false)
   })
 })

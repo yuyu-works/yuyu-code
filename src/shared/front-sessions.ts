@@ -154,6 +154,29 @@ export class OpenedSessionsTracker {
   }
 }
 
+export interface ShownBotView {
+  botId: string | null
+  chat: string | null
+  starting: boolean
+}
+
+/**
+ * Whether a Bot's chat only just became known after its list loaded while the Bot page was already
+ * in view, rather than the user opening a chat from the blank new-chat page or elsewhere.
+ */
+export function botChatJustLoaded(
+  previous: ShownBotView,
+  next: Pick<ShownBotView, 'botId' | 'chat'>,
+): boolean {
+  return (
+    next.botId !== null &&
+    next.chat !== null &&
+    previous.botId === next.botId &&
+    previous.chat === null &&
+    !previous.starting
+  )
+}
+
 /** Input for syncing the active Bot workbench (`bots.show`) across local and paired hosts. */
 export interface FrontBotSyncInput {
   hostId: string | null
