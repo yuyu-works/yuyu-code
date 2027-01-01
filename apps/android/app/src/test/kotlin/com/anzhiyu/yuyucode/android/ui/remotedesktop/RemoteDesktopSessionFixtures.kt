@@ -264,6 +264,7 @@ internal fun TestScope.createHarness(
     paused: Boolean = false,
     place: RemoteDesktopReturn = RemoteDesktopReturn(),
     qualityChoice: DesktopQualityChoice? = null,
+    muteChoice: DesktopMuteChoice? = null,
     confirm: suspend (String) -> Boolean = { false },
     cursorPicturesFactory: (CoroutineScope, MutableStateFlow<RemoteDesktopSessionUiState>) -> RemoteDesktopCursorPictures =
         { s, u -> RemoteDesktopCursorPictures(s, u) },
@@ -285,6 +286,7 @@ internal fun TestScope.createHarness(
         pausedByLifecycle = paused,
         place = place,
         qualityChoice = qualityChoice,
+        muteChoice = muteChoice,
         confirmRdRelay = confirm,
         remoteTransport = transport,
         mainExecutor = mainExecutor,

@@ -107,6 +107,7 @@ internal data class RemoteDesktopSessionUiState(
     /** What the computer said it takes for this connection, beyond what every version does. */
     val capabilities: List<String> = emptyList(),
     val privacy: RemoteDesktopPrivacy = RemoteDesktopPrivacy(),
+    val muteRemote: Boolean? = null,
     val sharesClipboard: Boolean = false,
     val imageProgress: Int? = null,
 ) {
@@ -157,6 +158,7 @@ internal data class RemoteDesktopSessionUiState(
         noticeMessage = null,
         cursorImageId = null,
         cursorPicture = null,
+        muteRemote = null,
     )
 
     /** With a picture on screen, which ends a notice whose own end may never come. */

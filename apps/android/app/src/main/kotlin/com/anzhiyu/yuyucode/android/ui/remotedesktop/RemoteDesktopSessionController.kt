@@ -92,6 +92,7 @@ internal class RemoteDesktopSessionController(
     private var pausedByLifecycle: Boolean = false,
     val place: RemoteDesktopReturn = RemoteDesktopReturn(),
     private val qualityChoice: DesktopQualityChoice? = null,
+    private val muteChoice: DesktopMuteChoice? = null,
     private val newTrace: (Boolean) -> RdDesktopTrace? = { null },
     cursorPicturesFactory: (CoroutineScope, MutableStateFlow<RemoteDesktopSessionUiState>) -> RemoteDesktopCursorPictures =
         { s, u -> RemoteDesktopCursorPictures(s, u) },
@@ -189,6 +190,7 @@ internal class RemoteDesktopSessionController(
     }
 
     val clipboardAccess = RemoteDesktopClipboardAccess(::releaseHeldInputs, { clipboard?.loseFocus() }) { clipboard?.interrupt() }
+    private val mute = RemoteDesktopMuteController(scope, _uiState, sound, clipboardAccess, muteChoice, { if (!stopped && !pausedByLifecycle) binarySession?.send(it) }, onToast) { binarySession?.pendingMode }
     val screenInput = RemoteDesktopInput(scope, { uiState.value.takesClicks }, ::sendScreenInput).apply {
         onDeferredClick = { clipboard?.cancelImagePaste() }
     }
@@ -789,6 +791,8 @@ internal class RemoteDesktopSessionController(
         _uiState.update { it.copy(privacy = it.privacy.reconnecting()) }
     }
 
+    fun toggleMuteRemote() { if (!stopped && !pausedByLifecycle) mute.toggle() }
+
     private fun takeNotice(code: String, message: String, afterSeq: Long? = null) {
         val before = _uiState.value
         if (code == "display_asleep" && before.hostWait.display == code) return
@@ -1199,7 +1203,7 @@ internal class RemoteDesktopSessionController(
                 _uiState.update { it.copy(privacy = it.privacy.changed(message.state, message.removable)) }
             }
 
-            is RemoteDesktopHostToViewerControl.AudioMuteState -> Unit
+            is RemoteDesktopHostToViewerControl.AudioMuteState -> mute.onStatus(message)
 
             is RemoteDesktopHostToViewerControl.Notice -> {
                 clipboard?.notice(message.code)

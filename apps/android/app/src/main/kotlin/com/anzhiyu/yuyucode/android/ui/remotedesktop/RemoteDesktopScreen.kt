@@ -247,6 +247,7 @@ fun RemoteDesktopScreen(
             onToast = { message -> app.showToast(message) },
             confirmRdRelay = confirmNode,
             sound = sound,
+            muteChoice = DesktopMuteChoice({ prefs.muteRemote(host.id) }, { prefs.setMuteRemote(host.id, it) }),
             media = DesktopMediaPeer.factory(app),
             mediaCostChanges = app.desktopCostChanges,
             metered = {
@@ -736,6 +737,7 @@ fun RemoteDesktopScreen(
                     mouseKeysShown = mouseKeysShown,
                     showsLatency = showsLatency,
                     sound = soundSelected,
+                    muteRemote = session.muteRemote,
                     zoomed = zoomed,
                 ),
                 actions = RemoteDesktopPanelActions(
@@ -753,6 +755,7 @@ fun RemoteDesktopScreen(
                         if (otherController != null) controller.takeOver() else controller.requestControl()
                     },
                     onSound = sound::toggle,
+                    onMuteRemote = controller::toggleMuteRemote,
                     onVoice = {
                         panelOpen = false
                         voice.startOrAsk(context)
@@ -970,6 +973,10 @@ internal class RemoteDesktopPrefs(private val prefs: SharedPreferences, private 
     fun sound(hostId: String): Boolean = prefs.getBoolean("sound-$hostId", false)
 
     fun setSound(hostId: String, enabled: Boolean) = prefs.edit { putBoolean("sound-$hostId", enabled) }
+
+    fun muteRemote(hostId: String): Boolean = prefs.getBoolean("mute-remote-$hostId", false)
+
+    fun setMuteRemote(hostId: String, enabled: Boolean) = prefs.edit { putBoolean("mute-remote-$hostId", enabled) }
 
     fun qualityChoice(server: String, owner: DesktopOwner, current: () -> Boolean) =
         DesktopQualityChoice(prefs, server, owner, current)

@@ -8,6 +8,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 internal class RemoteDesktopClipboardAccess(
     private val releaseInputs: (keepPasteRepeat: Boolean) -> Unit,
@@ -39,6 +42,9 @@ internal class RemoteDesktopClipboardAccess(
     var viewOnly by mutableStateOf(false)
         private set
 
+    private val _viewOnlyFlow = MutableStateFlow(false)
+    val viewOnlyFlow: StateFlow<Boolean> = _viewOnlyFlow.asStateFlow()
+
     private var locked by mutableStateOf(false)
     private var blockedNow: () -> Boolean = { false }
     val allowed get() = !viewOnly && !locked && !blockedNow()
@@ -54,6 +60,7 @@ internal class RemoteDesktopClipboardAccess(
 
     fun setLocalViewOnly(value: Boolean) {
         viewOnly = value
+        _viewOnlyFlow.value = value
         if (value) {
             interrupt()
             releaseInputs(false)
