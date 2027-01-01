@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo } from 'react'
 import { useStore } from 'zustand'
 import { createStore } from 'zustand/vanilla'
+import { foldedHost } from '@shared/remote/hosts'
 import { SIGNED_OUT } from '@shared/account'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import type { Platform } from '@shared/platform'
@@ -76,6 +77,14 @@ export function useShortcutSettings(
   const owner = useAccountStore((s) =>
     screen ? null : shortcutAccountId(direct ? SIGNED_OUT : s.status, sites),
   )
+  const current = useAccountStore((s) =>
+    s.status?.state === 'signed-in' ? s.status.account.id : null,
+  )
+  const foreign = useHostsStore((s) => {
+    if (screen || direct) return false
+    const host = primary ?? s.status?.hosts?.find((h) => h.id === hostId)
+    return !!host && foldedHost(host, current)
+  })
   const link = useHostsStore((s) => {
     if (screen || (!web && !hostId)) return null
     const host = primary ?? s.status?.hosts?.find((h) => h.id === hostId && !h.removed)
@@ -90,12 +99,23 @@ export function useShortcutSettings(
     const scope = screen
       ? async () => {
           const [id, bound] = await Promise.all([screen.shortcutAccount(), screen.target()])
-          return bound && bound.hostId === hostId && bound.platform === target ? key(id) : ''
+          return {
+            key: bound && bound.hostId === hostId && bound.platform === target ? key(id) : '',
+            readOnly: bound?.shortcutsReadOnly,
+          }
         }
       : key(owner)
     return createShortcutList(os, sourceFor(hostId, os, screen), scope)
   }, [os, viewer, computer, screen, owner, hostId, target, link])
   const state = useStore(list?.store ?? empty)
   useLayoutEffect(() => (open ? list?.watch() : undefined), [open, list, editing])
-  return { os, link, ...state, update: list?.update ?? (() => {}), reload: list?.reload }
+  return {
+    os,
+    link,
+    ...state,
+    editable: !foreign && !state.readOnly,
+    update: list?.update ?? (() => {}),
+    reload: list?.reload,
+    clearValidation: list?.clearValidation,
+  }
 }

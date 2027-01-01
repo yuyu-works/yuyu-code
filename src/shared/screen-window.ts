@@ -102,6 +102,7 @@ export interface ScreenHandover extends ScreenChoice {
   displayIndex?: number
   /** A parallel display never takes the place of the main page. */
   additional?: boolean
+  shortcutsReadOnly?: boolean
   requestId?: string
   hostId: string
   hostName: string
@@ -205,6 +206,7 @@ export interface ScreenWindowInvokes {
   'remote-desktop:read-clipboard': { args: ['image' | undefined]; result: ClipboardText }
   'remote-desktop:clipboard-sequence': { args: []; result: number | null }
   'remote-desktop:write-clipboard': { args: [value: string | PageImageRequest]; result: void }
+  'remote-desktop:recording': { args: [enabled: boolean]; result: void }
   'remote-desktop:system-keys': { args: [id: number, enabled: boolean]; result: void }
   'remote-desktop:open-accessibility': { args: []; result: void }
 }

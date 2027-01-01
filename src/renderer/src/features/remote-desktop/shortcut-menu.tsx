@@ -1,5 +1,11 @@
 import { useTranslation } from 'react-i18next'
-import type { ShortcutKey } from '@shared/remote-desktop-shortcuts'
+import { isWindows } from '@renderer/lib/platform'
+import {
+  MAX_SHORTCUTS,
+  desktopMenuShortcuts,
+  shortcutGroups,
+  type ShortcutKey,
+} from '@shared/remote-desktop-shortcuts'
 import { shortcutText } from './shortcut-text'
 import {
   DropdownMenuCheckboxItem,
@@ -30,22 +36,30 @@ export function ShortcutMenuItems({
   capture: boolean
   toggle(pointer: boolean): void
   send?: (key: ShortcutKey) => void
-  edit(): void
+  edit?: (create: boolean) => void
 }) {
   const { t } = useTranslation('remoteDesktop')
   const { t: common } = useTranslation('common')
   const { os, items, error, reload } = settings
+  const groups = os && items && shortcutGroups(items, os)
+  const full = !!groups && groups.hand.length + groups.others.length >= MAX_SHORTCUTS
   return (
     <>
       <DropdownMenuCheckboxItem
         checked={capture}
+        aria-label={t('viewer.captureShortcuts')}
         disabled={!canCapture}
         onCheckedChange={(_, { event }) =>
           toggle(event instanceof MouseEvent && event.detail !== 0)
         }
         closeOnClick
       >
-        {t('viewer.captureShortcuts')}
+        <span className="grid gap-0.5">
+          <span>{t('viewer.captureShortcuts')}</span>
+          <span className="text-small text-tertiary whitespace-normal">
+            {t('shortcuts.captureHint', { keys: os === 'windows' && isWindows ? 'Ctrl+W' : '⌘W' })}
+          </span>
+        </span>
       </DropdownMenuCheckboxItem>
       <DropdownMenuSeparator />
       <DropdownMenuGroup>
@@ -53,7 +67,7 @@ export function ShortcutMenuItems({
           <span className="truncate">{t('shortcuts.sendTo', { host })}</span>
         </DropdownMenuLabel>
         {os && items ? (
-          items.map((item) => {
+          desktopMenuShortcuts(items, os).map((item) => {
             const { name, key, symbol } = shortcutText(item, os, t)
             const blocked = !literal && needsLiteralControl(os, key)
             return (
@@ -89,10 +103,18 @@ export function ShortcutMenuItems({
           </DropdownMenuItem>
         )}
       </DropdownMenuGroup>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem disabled={!items} onClick={edit}>
-        {t('shortcuts.edit')}
-      </DropdownMenuItem>
+      {edit && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem disabled={!items || full} onClick={() => edit(true)}>
+            {t('shortcuts.addMenu')}
+            {full && <DropdownMenuShortcut>{t('shortcuts.limit')}</DropdownMenuShortcut>}
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={!items} onClick={() => edit(false)}>
+            {t('shortcuts.edit')}
+          </DropdownMenuItem>
+        </>
+      )}
     </>
   )
 }

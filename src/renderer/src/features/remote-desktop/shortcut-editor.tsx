@@ -1,198 +1,32 @@
-import { useId, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useState, type RefObject } from 'react'
 import { DragDropProvider } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
-import {
-  Add01Icon,
-  ArrowLeft01Icon,
-  Cancel01Icon,
-  DragDropVerticalIcon,
-} from '@hugeicons/core-free-icons'
+import { Add01Icon, MinusSignIcon, DragDropVerticalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { RemoteDesktopModifier } from '@shared/remote-desktop'
 import {
-  isShortcutCode,
   MAX_SHORTCUT_NAME,
   MAX_SHORTCUTS,
   newShortcutId,
-  shortcutPresets,
-  shortcutSymbol,
+  shortcutGroups,
   type RemoteDesktopShortcut,
-  type ShortcutKey,
   type ShortcutOS,
+  type ShortcutEdit,
 } from '@shared/remote-desktop-shortcuts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { GlideList } from '@renderer/components/glide-list'
 import { tabSensors } from '@renderer/components/tab-sensors'
 import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
-import { Input } from '@renderer/components/ui/input'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { needsLiteralControl } from '@renderer/stores/remote-desktop-shortcut-input'
 import { shortcutText } from './shortcut-text'
+import { ShortcutForm, type ShortcutFormValue } from './shortcut-form'
 import type { useShortcutSettings } from './shortcut-settings'
 
-const modifiers = ['ctrl', 'alt', 'shift', 'meta'] as const
-const faces = { mac: ['⌃', '⌥', '⇧', '⌘'], windows: ['Ctrl', 'Alt', 'Shift', 'Win'] }
-const special = [
-  'Escape',
-  'Tab',
-  'Space',
-  'Enter',
-  'Backspace',
-  'Delete',
-  'ArrowUp',
-  'ArrowDown',
-  'ArrowLeft',
-  'ArrowRight',
-  ...Array.from({ length: 12 }, (_, i) => 'F' + (i + 1)),
-]
-
-type CustomShortcut = { name: string; key: ShortcutKey; submittedId?: string }
-const emptyShortcut: CustomShortcut = { name: '', key: { code: '', modifiers: [] } }
-
-function CreateShortcut({
-  form: { name, key },
-  change,
-  os,
-  literal,
-  send,
-  add,
-}: {
-  form: CustomShortcut
-  change: (value: CustomShortcut) => void
-  os: ShortcutOS
-  literal: boolean
-  send?: (key: ShortcutKey) => void
-  add?: (item: RemoteDesktopShortcut) => void
-}) {
-  const { t } = useTranslation('remoteDesktop')
-  const { t: settings } = useTranslation('settings')
-  const description = useId()
-  const [draft, setDraft] = useState<RemoteDesktopModifier[] | null>(null)
-  const recording = draft !== null
-  const { code, modifiers: held } = key
-  const symbol = (value: ShortcutKey) => shortcutSymbol(value, os, t('shortcuts.space'))
-  const blocked = !literal && needsLiteralControl(os, key)
-  const spoken = {
-    ctrl: 'Control',
-    alt: os === 'mac' ? 'Option' : 'Alt',
-    shift: 'Shift',
-    meta: os === 'mac' ? 'Command' : 'Windows',
-  }
-  const keys = [
-    ...(draft ?? held).map((mod) => spoken[mod]),
-    ...(!recording && code
-      ? [code === 'Space' ? t('shortcuts.space') : code.replace(/^(Key|Digit)/, '')]
-      : []),
-  ].join(' + ')
-  const record = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (!recording) return
-    event.stopPropagation()
-    event.preventDefault()
-    if (event.repeat || event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (event.key === 'Escape') return setDraft(null)
-    const next = modifiers.filter((m) => event[`${m}Key`] || (!code && held.includes(m)))
-    if (!isShortcutCode(event.code)) return setDraft(next)
-    change({ name, key: { code: event.code, modifiers: next } })
-    setDraft(null)
-  }
-  return (
-    <>
-      <Button
-        variant="outline"
-        className="h-12"
-        aria-label={t('shortcuts.record')}
-        data-shortcut-recorder={recording ? 'recording' : 'idle'}
-        aria-pressed={recording}
-        aria-describedby={description}
-        onClick={(event) => {
-          event.currentTarget.focus()
-          setDraft(recording ? null : [])
-        }}
-        onBlur={() => setDraft(null)}
-        onKeyDown={record}
-      >
-        {recording
-          ? settings('shortcuts.recording')
-          : code
-            ? symbol(key)
-            : settings('shortcuts.clickToRecord')}
-      </Button>
-      <span id={description} className="sr-only" aria-live="polite">
-        {recording
-          ? t('shortcuts.recording', { keys })
-          : code
-            ? t('shortcuts.recorded', { keys })
-            : settings('shortcuts.clickToRecord')}
-      </span>
-      <p className="text-small text-muted-foreground">{t('shortcuts.recordHint')}</p>
-      <div className="grid grid-cols-4 gap-1.5">
-        {modifiers.map((mod, i) => (
-          <Button
-            key={mod}
-            variant={held.includes(mod) ? 'default' : 'outline'}
-            size="sm"
-            aria-pressed={held.includes(mod)}
-            onClick={() => {
-              const next = modifiers.filter((m) => held.includes(m) !== (m === mod))
-              change({ name, key: { code, modifiers: next } })
-            }}
-          >
-            {faces[os][i]}
-          </Button>
-        ))}
-      </div>
-      <div className="flex flex-wrap gap-1.5">
-        {special.map((value) => (
-          <Button
-            key={value}
-            variant={code === value ? 'default' : 'secondary'}
-            size="sm"
-            className="grow"
-            aria-pressed={code === value}
-            onClick={() => change({ name, key: { code: value, modifiers: held } })}
-          >
-            {symbol({ code: value, modifiers: [] })}
-          </Button>
-        ))}
-      </div>
-      <Input
-        placeholder={t('shortcuts.name')}
-        aria-label={t('shortcuts.name')}
-        value={name}
-        onChange={(event) =>
-          change({ key, name: [...event.target.value].slice(0, MAX_SHORTCUT_NAME).join('') })
-        }
-      />
-      {blocked && !recording && (
-        <p className="text-small text-muted-foreground">{t('shortcuts.oldControl')}</p>
-      )}
-      <div
-        className="flex justify-end gap-2"
-        onPointerDownCapture={(event) => {
-          if (recording) event.preventDefault()
-        }}
-      >
-        <Button
-          variant="outline"
-          size="md"
-          disabled={recording || blocked || !code || !send}
-          onClick={() => !recording && !blocked && send?.(key)}
-        >
-          {t('shortcuts.tryIt')}
-        </Button>
-        <Button
-          size="md"
-          disabled={recording || !code || !add}
-          onClick={() =>
-            add?.({ id: newShortcutId(), key, ...(name.trim() ? { name: name.trim() } : {}) })
-          }
-        >
-          {t('shortcuts.add')}
-        </Button>
-      </div>
-    </>
-  )
+const emptyShortcut: ShortcutFormValue = {
+  name: '',
+  nameChanged: false,
+  key: { code: '', modifiers: [] },
+  hand: false,
 }
 
 function Row({
@@ -200,81 +34,118 @@ function Row({
   os,
   index,
   disabled,
-  remove,
+  toggle,
+  edit,
   move,
 }: {
   item: RemoteDesktopShortcut
   os: ShortcutOS
   index: number
   disabled?: boolean
-  remove(): void
+  toggle(): void
+  edit(): void
   move(to: number): void
 }) {
   const { t } = useTranslation('remoteDesktop')
   const { name, symbol } = shortcutText(item, os, t)
-  const { ref, handleRef } = useSortable({ id: item.id, index, disabled })
+  const { ref, handleRef } = useSortable({ id: item.id, index, disabled: disabled || !item.hand })
   return (
-    <li ref={ref} className="flex min-h-row items-center gap-2 rounded-lg">
-      <button
-        type="button"
-        ref={handleRef}
+    <li ref={item.hand ? ref : undefined} className="flex min-h-row items-center gap-1 rounded-lg">
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        className={item.hand ? 'text-destructive' : 'text-primary'}
         disabled={disabled}
-        className="flex size-7 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground focus-ring"
-        aria-label={t('shortcuts.reorder', { name: name ?? symbol })}
-        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-        onKeyDown={(event) => {
-          if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
-          event.preventDefault()
-          move(index + (event.key === 'ArrowUp' ? -1 : 1))
-        }}
+        onClick={toggle}
+        aria-description={item.hand ? undefined : t('shortcuts.keep')}
+        title={item.hand ? t('shortcuts.remove', { name: name ?? symbol }) : t('shortcuts.keep')}
+        aria-label={item.hand ? t('shortcuts.remove', { name: name ?? symbol }) : (name ?? symbol)}
       >
-        <Icon icon={DragDropVerticalIcon} size={15} />
-      </button>
-      <span className="min-w-0 flex-1 truncate" title={name}>
-        {name ?? symbol}
-      </span>
-      {name && <span className="text-small text-muted-foreground">{symbol}</span>}
+        <Icon icon={item.hand ? MinusSignIcon : Add01Icon} size={15} />
+      </Button>
       <Button
         variant="ghost"
-        size="icon-sm"
-        aria-label={t('shortcuts.remove', { name: name ?? symbol })}
+        size="md"
+        className="min-w-0 flex-1 justify-between px-1.5 font-normal"
         disabled={disabled}
-        onClick={remove}
+        onClick={edit}
       >
-        <Icon icon={Cancel01Icon} size={14} />
+        <span className="min-w-0 truncate" title={name ?? symbol}>
+          {name ?? symbol}
+        </span>
+        {name && <span className="shrink-0 text-small text-tertiary">{symbol}</span>}
       </Button>
+      {item.hand && (
+        <button
+          type="button"
+          ref={handleRef}
+          disabled={disabled}
+          className="flex size-7 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground focus-ring"
+          aria-label={t('shortcuts.reorder', { name: name ?? symbol })}
+          aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+          onKeyDown={(event) => {
+            if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
+            event.preventDefault()
+            move(index + (event.key === 'ArrowUp' ? -1 : 1))
+          }}
+        >
+          <Icon icon={DragDropVerticalIcon} size={15} />
+        </button>
+      )}
     </li>
   )
 }
-
 export function ShortcutEditor({
   settings,
   literal,
-  send,
+  create,
   close,
   finalFocus,
 }: {
   settings: ReturnType<typeof useShortcutSettings>
   literal: boolean
-  send?: (key: ShortcutKey) => void
+  create: boolean
   close(): void
   finalFocus: RefObject<HTMLElement | null>
 }) {
   const { t } = useTranslation('remoteDesktop')
-  const { t: common } = useTranslation('common')
-  const [creating, setCreating] = useState(false)
-  const [form, setForm] = useState(emptyShortcut)
-  if (form.submittedId && settings.items?.some((item) => item.id === form.submittedId))
-    setForm(emptyShortcut)
-  const { os, items = [], update, local, saving } = settings
+  const [form, setForm] = useState<ShortcutFormValue | null>(create ? emptyShortcut : null)
+  const [draft, setDraft] = useState(emptyShortcut)
+  const { os, items, update, local, saving, error } = settings
   if (!os) return null
-  const available = shortcutPresets(os).filter((id) => !items.some((item) => item.id === id))
-  const full = items.length >= MAX_SHORTCUTS
-  const canAdd = !!settings.items && !full && !saving
+  const { hand, others } = shortcutGroups(items ?? [], os)
+  const full = hand.length + others.length >= MAX_SHORTCUTS
+  const busy = !items || !!saving
   const move = (from: number, to: number) => {
-    if (!items[from] || !items[to] || from === to) return
-    update({ kind: 'move', item: items[from], target: items[to].id, after: from < to })
+    if (!hand[from] || !hand[to] || from === to) return
+    update({ kind: 'move', id: hand[from].id, target: hand[to].id, after: from < to })
   }
+  const back = () => {
+    settings.clearValidation?.()
+    if (create) close()
+    else setForm(null)
+  }
+  function apply(edit: ShortcutEdit) {
+    update(edit, () => {
+      if (edit.kind === 'add') setDraft(emptyShortcut)
+      back()
+    })
+  }
+  const row = (item: RemoteDesktopShortcut, index: number) => (
+    <Row
+      key={item.id}
+      item={item}
+      index={index}
+      disabled={busy}
+      os={os}
+      toggle={() => update({ kind: item.hand ? 'unpin' : 'pin', id: item.id })}
+      edit={() => {
+        const { name, key } = shortcutText(item, os, t)
+        setForm({ id: item.id, name: name ?? '', nameChanged: !!item.key, key, hand: !!item.hand })
+      }}
+      move={(to) => move(index, to)}
+    />
+  )
   return (
     <Dialog
       open
@@ -282,61 +153,77 @@ export function ShortcutEditor({
         if (!open) close()
       }}
     >
-      <DialogContent size="confirm" showCloseButton finalFocus={finalFocus}>
+      <DialogContent
+        size="confirm"
+        className="gap-4 overflow-y-auto p-5 sm:max-w-100"
+        showCloseButton={!form}
+        finalFocus={finalFocus}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-1.5">
             {saving && <Spinner />}
-            {creating && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={common('actions.back')}
-                onClick={() => setCreating(false)}
-              >
-                <Icon icon={ArrowLeft01Icon} size={16} />
-              </Button>
-            )}
-            {t(creating ? 'shortcuts.create' : 'shortcuts.title')}
+            {t(!form ? 'shortcuts.title' : form.id ? 'shortcuts.editTitle' : 'shortcuts.create')}
           </DialogTitle>
         </DialogHeader>
         {local && <p className="text-small text-muted-foreground">{t('shortcuts.local')}</p>}
-        {settings.items && settings.error === 'save' && (
+        {items && error === 'save' && (
           <p role="alert" className="text-small text-destructive">
             {t('shortcuts.saveError')}
           </p>
         )}
-        {full && (
-          <p className="text-small text-muted-foreground">
-            {t('shortcuts.limit', { count: MAX_SHORTCUTS })}
+        {form && error === 'duplicate' && (
+          <p role="alert" className="text-small text-destructive">
+            {t('shortcuts.duplicate')}
           </p>
         )}
-        {settings.error === 'read' ? (
+        {(full || error === 'full') && !form?.id && (
+          <p className="text-small text-muted-foreground">{t('shortcuts.limit')}</p>
+        )}
+        {error === 'read' ? (
           <Button variant="outline" onClick={settings.reload}>
             {t('shortcuts.loadError')}
           </Button>
-        ) : !settings.items ? (
+        ) : !items ? (
           <Spinner className="mx-auto" />
         ) : null}
-        {creating ? (
-          <CreateShortcut
+        {form ? (
+          <ShortcutForm
             form={form}
-            change={setForm}
+            change={(value) => {
+              settings.clearValidation?.()
+              setForm(value)
+            }}
             os={os}
             literal={literal}
-            send={settings.items && send}
-            add={
-              !canAdd
-                ? undefined
-                : (item) => {
-                    setForm({ ...form, submittedId: item.id })
-                    update({ kind: 'add', item })
-                    setCreating(false)
-                  }
-            }
+            disabled={busy || (!form.id && full)}
+            saving={!!saving}
+            cancel={() => {
+              if (!form.id) setDraft(form)
+              back()
+            }}
+            save={() => {
+              const name = [...form.name.trim()].slice(0, MAX_SHORTCUT_NAME).join('')
+              const item = {
+                id: newShortcutId(),
+                key: form.key,
+                ...(name ? { name } : {}),
+                ...(form.hand ? { hand: true as const } : {}),
+              }
+              apply(
+                form.id
+                  ? { kind: 'edit', id: form.id, item }
+                  : { kind: 'add', item, nameChanged: form.nameChanged },
+              )
+            }}
+            remove={form.id ? () => apply({ kind: 'delete', id: form.id! }) : undefined}
           />
-        ) : settings.items ? (
+        ) : items ? (
           <>
-            {items.length > 0 && (
+            <GlideList
+              rows="li"
+              className="max-h-[min(55vh,26rem)] overflow-y-auto overscroll-contain"
+            >
+              <h3 className="mb-1 text-small font-medium text-tertiary">{t('shortcuts.hand')}</h3>
               <DragDropProvider
                 sensors={tabSensors}
                 onDragEnd={({ operation, canceled }) => {
@@ -344,61 +231,24 @@ export function ShortcutEditor({
                   if (
                     !canceled &&
                     isSortable(source) &&
-                    source.id === items[source.initialIndex]?.id
+                    source.id === hand[source.initialIndex]?.id
                   )
                     move(source.initialIndex, source.index)
                 }}
               >
-                <GlideList rows="li" className="max-h-56 overflow-y-auto overscroll-contain">
-                  <ol aria-label={t('shortcuts.title')}>
-                    {items.map((item, index) => (
-                      <Row
-                        key={item.id}
-                        item={item}
-                        index={index}
-                        disabled={saving}
-                        os={os}
-                        move={(to) => move(index, to)}
-                        remove={() => update({ kind: 'remove', item })}
-                      />
-                    ))}
-                  </ol>
-                </GlideList>
+                <ol aria-label={t('shortcuts.hand')}>{hand.map(row)}</ol>
               </DragDropProvider>
-            )}
-            {available.length > 0 && (
-              <div className="grid gap-2 border-t pt-3">
-                <h3 className="text-small font-medium text-muted-foreground">
-                  {t('shortcuts.addPreset')}
-                </h3>
-                <div className="flex flex-wrap gap-1.5">
-                  {available.map((id) => {
-                    const { name, symbol } = shortcutText({ id }, os, t)
-                    return (
-                      <Button
-                        key={id}
-                        size="sm"
-                        variant="secondary"
-                        title={symbol}
-                        disabled={!canAdd}
-                        onClick={() => update({ kind: 'add', item: { id, hand: true } })}
-                      >
-                        {name}
-                      </Button>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-            <Button
-              variant="outline"
-              size="md"
-              disabled={!canAdd}
-              onClick={() => setCreating(true)}
-            >
-              <Icon icon={Add01Icon} size={14} />
-              {t('shortcuts.create')}
-            </Button>
+              <h3 className="mt-2 mb-1 border-t pt-3 text-small font-medium text-tertiary">
+                {t('shortcuts.others')}
+              </h3>
+              <ol aria-label={t('shortcuts.others')}>{others.map(row)}</ol>
+            </GlideList>
+            <div className="flex justify-end">
+              <Button size="md" disabled={busy || full} onClick={() => setForm(draft)}>
+                <Icon icon={Add01Icon} size={14} />
+                {t('shortcuts.add')}
+              </Button>
+            </div>
           </>
         ) : null}
       </DialogContent>

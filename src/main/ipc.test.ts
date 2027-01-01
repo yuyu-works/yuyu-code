@@ -205,6 +205,7 @@ it.each(['phone', 'desktop'])(
     registerIpcHandlers({ settings } as Parameters<typeof registerIpcHandlers>[0])
     const admin = new HostAdmin({
       settings,
+      remoteStatus: () => ({ devices: [{ id: 'a'.repeat(32), kind: 'ios' }] }),
       marketKeys: { editedBy: <T>(_from: string, edit: () => T) => edit() },
     } as ConstructorParameters<typeof HostAdmin>[0])
     const shown = settings.get().disabledAgents
@@ -273,6 +274,7 @@ describe.each(['local', 'paired', 'session'])(
             }
             const admin = new HostAdmin({
               settings,
+              remoteStatus: () => ({ devices: [{ id: 'a'.repeat(32), kind: 'ios' }] }),
               marketKeys: {
                 versions: new MarketKeyVersions(),
                 editedBy: <T>(_from: string, edit: () => T) => edit(),
@@ -318,6 +320,29 @@ describe.each(['local', 'paired', 'session'])(
         }
       },
     )
+  },
+)
+
+it.each(['blur', 'did-start-loading', 'render-process-gone', 'stop'])(
+  'restores local menu shortcuts on %s',
+  async (end) => {
+    const contents = Object.assign(new FakeContents(), {
+      isFocused: vi.fn(() => true),
+      setIgnoreMenuShortcuts: vi.fn(),
+    })
+    watch(contents)
+    registerIpcHandlers({} as Parameters<typeof registerIpcHandlers>[0])
+    const record = ipcHandlers.get('remote-desktop:recording')!
+    const event = eventFrom(contents)
+    await record(event, true)
+    await record(event, true)
+    expect(contents.setIgnoreMenuShortcuts).toHaveBeenCalledExactlyOnceWith(true)
+    if (end !== 'stop') contents.emit(end)
+    await record(event, false)
+    contents.isFocused.mockReturnValue(false)
+    await record(event, true)
+    expect(contents.setIgnoreMenuShortcuts.mock.calls).toEqual([[true], [false]])
+    expect(contents.listenerCount('blur')).toBe(0)
   },
 )
 
@@ -1240,6 +1265,7 @@ describe('mayUse', () => {
       'remote-desktop:write-clipboard',
       'remote-desktop:clip-files',
       'remote-desktop:system-keys',
+      'remote-desktop:recording',
       'remote-desktop:open-accessibility',
       'screen-window:target',
       'screen-window:small',

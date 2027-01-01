@@ -10,6 +10,7 @@ export const SCREEN_CHANNELS = new Set<string>([
   'remote-desktop:write-clipboard',
   'remote-desktop:clip-files',
   'remote-desktop:system-keys',
+  'remote-desktop:recording',
   'remote-desktop:open-accessibility',
   'screen-window:target',
   'screen-window:small',

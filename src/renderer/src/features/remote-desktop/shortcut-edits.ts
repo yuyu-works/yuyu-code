@@ -1,6 +1,7 @@
 import { createStore } from 'zustand/vanilla'
 import {
-  MAX_SHORTCUTS,
+  applyShortcutEdit,
+  type ShortcutEdit,
   readRemoteDesktopShortcuts,
   shortcutsFor,
   type RemoteDesktopShortcut,
@@ -9,15 +10,13 @@ import {
 } from '@shared/remote-desktop-shortcuts'
 
 type List = RemoteDesktopShortcut[]
-type Edit = { item: RemoteDesktopShortcut } & (
-  { kind: 'add' | 'remove' } | { kind: 'move'; target: string; after: boolean }
-)
 export type ShortcutListState = {
   items?: List
   local?: boolean
   scope?: string
   saving?: boolean
-  error?: 'read' | 'save'
+  error?: 'read' | 'save' | 'duplicate' | 'full'
+  readOnly?: boolean
 }
 
 export type ShortcutSource = {
@@ -26,28 +25,13 @@ export type ShortcutSource = {
   subscribe?: (reload: () => void) => () => void
 }
 
-// The standalone window may find a different order on its last read.
-function apply(base: List, edit: Edit) {
-  const items = base.slice()
-  const index = items.findIndex((item) => item.id === edit.item.id)
-  if (edit.kind === 'add' && index < 0) items.push(edit.item)
-  if (edit.kind === 'remove' && index >= 0) items.splice(index, 1)
-  if (edit.kind === 'move' && index >= 0) {
-    const target = items.findIndex((item) => item.id === edit.target)
-    if (target < 0) return base
-    const [item] = items.splice(index, 1)
-    items.splice(target - Number(index < target) + Number(edit.after), 0, item)
-  }
-  return items
-}
-
 // A new viewer in this window must wait for the previous viewer's one outstanding write.
 let writing: Promise<void> | undefined
 
 export function createShortcutList(
   os: ShortcutOS,
   source: ShortcutSource,
-  scope: string | undefined | (() => Promise<string | undefined>),
+  scope: string | undefined | (() => Promise<{ key?: string; readOnly?: boolean }>),
 ) {
   const store = createStore<ShortcutListState>(() => ({}))
   let revision = 0
@@ -60,10 +44,11 @@ export function createShortcutList(
     const id = ++revision
     store.setState({ error }, true)
     try {
-      const key = typeof scope === 'function' ? await scope() : scope
+      const { key, readOnly } =
+        typeof scope === 'function' ? await scope() : { key: scope, readOnly: false }
       if (id !== revision) return
       if (!key) return store.setState({ scope: key, error: 'read' })
-      store.setState({ scope: key })
+      store.setState({ scope: key, readOnly })
       await writing
       if (id !== revision) return
       const value = await source.get()
@@ -73,34 +58,47 @@ export function createShortcutList(
     }
   }
 
-  async function save(edit: Edit, base: List, key: string, local: boolean) {
+  async function save(
+    edit: ShortcutEdit,
+    base: List,
+    key: string,
+    local: boolean,
+    done?: () => void,
+  ) {
     const id = ++revision
     store.setState({ saving: true, error: undefined })
     try {
       if (typeof scope === 'function') {
         const value = await source.get()
-        const owner = await scope()
+        const { key: owner, readOnly } = await scope()
         if (id !== revision) return
         if (owner === undefined) throw new Error('Shortcut account unavailable')
-        if (owner !== key) return store.setState({ scope: owner, error: 'read' }, true)
+        if (readOnly || owner !== key)
+          return store.setState({ scope: owner, readOnly, error: 'read' }, true)
         base = read(value, key)
         local = value === undefined
       }
-      const next = apply(base, edit)
-      if (next.length > MAX_SHORTCUTS) throw new Error('Shortcut list is full')
+      const result = applyShortcutEdit(base, os, edit)
+      if ('error' in result) {
+        if (result.error === 'invalid') throw new Error('Shortcut unavailable')
+        return store.setState({ items: base, local, saving: false, error: result.error })
+      }
+      const next = result.items
       if (local) localStorage.setItem(key, JSON.stringify({ [os]: next }))
       const saved = local ? undefined : await source.set(next)
-      if (id === revision)
+      if (id === revision) {
         store.setState({ items: saved ? read(saved, key) : next, local, saving: false })
+        done?.()
+      }
     } catch {
       if (id === revision) void load('save')
     }
   }
 
-  function update(edit: Edit) {
+  function update(edit: ShortcutEdit, done?: () => void) {
     const { items, scope: key, local } = store.getState()
-    if (key && items && !writing)
-      writing = save(edit, items, key, !!local).finally(() => {
+    if (key && items && !writing && !store.getState().readOnly)
+      writing = save(edit, items, key, !!local, done).finally(() => {
         writing = undefined
       })
   }
@@ -121,5 +119,9 @@ export function createShortcutList(
       store.setState({}, true)
     }
   }
-  return { store, watch, reload, update }
+  function clearValidation() {
+    const { error } = store.getState()
+    if (error === 'duplicate' || error === 'full') store.setState({ error: undefined })
+  }
+  return { store, watch, reload, update, clearValidation }
 }

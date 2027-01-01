@@ -538,6 +538,7 @@ export function registerScreenWindowIpc(
   hosts: Pick<HostSessions, 'call'>,
   status: () => AccountStatus,
   sites?: () => InstancesSnapshot | null,
+  mayEdit: (hostId: string) => boolean = () => true,
 ): void {
   on('screen-window:display', (event, value) => screenWindows.display(event.sender, value))
   handle('screen-windows:list', 0, () => screenWindows.list())
@@ -570,7 +571,10 @@ export function registerScreenWindowIpc(
     const hostId = screenHostId(id)
     if (hostId) screenWindows.releaseSound(event.sender, hostId, requestId)
   })
-  handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
+  handle('screen-window:target', 0, ({ event }) => {
+    const target = screenWindows.targetOf(event.sender)
+    return target && !mayEdit(target.hostId) ? { ...target, shortcutsReadOnly: true } : target
+  })
   handle('screen-window:shortcut-account', 0, ({ event }) => {
     if (!screenWindows.targetOf(event.sender)) throw new Error('No screen target')
     return shortcutAccountId(status(), sites?.())
@@ -578,6 +582,7 @@ export function registerScreenWindowIpc(
   handle('screen-window:shortcuts', 1, async ({ event }, items) => {
     const target = screenWindows.targetOf(event.sender)
     if (!target?.platform) throw new Error('No screen target')
+    if (items !== undefined && !mayEdit(target.hostId)) throw new Error('Not the owner')
     if (items !== undefined && !Array.isArray(items)) throw new Error('Invalid shortcuts')
     const os = shortcutOS(target.platform)
     const settings = (await (items === undefined

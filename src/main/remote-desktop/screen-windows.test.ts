@@ -595,6 +595,7 @@ it('only reads and edits shortcuts for the computer bound to the calling screen'
     routeKind: 'direct',
   })
   const handle = vi.fn()
+  const mayEdit = vi.fn(() => true)
   const call = vi.fn().mockResolvedValue({
     remoteDesktop: { shortcuts: { mac: [{ id: 'save', hand: true }] }, enabled: true },
   })
@@ -608,6 +609,8 @@ it('only reads and edits shortcuts for the computer bound to the calling screen'
         state: 'signed-in',
         account: { id: 'account-a' },
       }) as AccountStatus,
+    undefined,
+    mayEdit,
   )
   const ipc = handle.mock.calls.find(([name]) => name === 'screen-window:shortcuts')?.[2]
   expect(ipc).toBeDefined()
@@ -629,6 +632,9 @@ it('only reads and edits shortcuts for the computer bound to the calling screen'
   })
   await expect(ipc({ event: { sender: {} } }, [])).rejects.toThrow()
   await expect(ipc({ event: { sender } }, { enabled: true, hostId: 'elsewhere' })).rejects.toThrow()
+  mayEdit.mockReturnValue(false)
+  await expect(api.screen.shortcuts([])).rejects.toThrow()
+  expect(mayEdit).toHaveBeenCalledWith('studio')
   expect(call).toHaveBeenCalledTimes(2)
   call.mockResolvedValueOnce({ remoteDesktop: { enabled: true } })
   await expect(api.screen.shortcuts()).resolves.toBeUndefined()
