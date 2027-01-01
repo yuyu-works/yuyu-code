@@ -540,6 +540,7 @@ class RemoteDesktopControlDecoder(
                     RemoteDesktopBinaryException.Reason.INVALID_CONTROL_JSON,
                     "Invalid JSON object on rd/control",
                 )
+                if (length > RemoteDesktopCursorImage.MAX_BYTES && decoded.str("type") == "cursor.image") continue
                 messages.add(decoded)
             }
         } finally {
@@ -718,6 +719,7 @@ sealed class RemoteDesktopHostToViewerControl {
     ) : RemoteDesktopHostToViewerControl()
 
     data class CursorState(val cursor: RemoteDesktopCursorState) : RemoteDesktopHostToViewerControl()
+    data class CursorImage(val image: RemoteDesktopCursorImage) : RemoteDesktopHostToViewerControl()
 
     data class ModeChanged(
         val viewerId: String,
@@ -801,15 +803,17 @@ sealed class RemoteDesktopHostToViewerControl {
                         activeDisplayIndex = obj.int("activeDisplayIndex") ?: 0,
                     )
                 }
+                "cursor.image" -> RemoteDesktopCursorImage.fromJson(obj)?.let(::CursorImage)
                 "cursor.state" -> {
-                    val x = obj.double("x") ?: return null
-                    val y = obj.double("y") ?: return null
+                    val x = obj.double("x")?.takeIf { it.isFinite() } ?: return null
+                    val y = obj.double("y")?.takeIf { it.isFinite() } ?: return null
                     CursorState(
                         RemoteDesktopCursorState(
                             x = x.coerceIn(0.0, 1.0),
                             y = y.coerceIn(0.0, 1.0),
                             visible = obj.bool("visible") ?: true,
                             shape = obj.str("shape") ?: "arrow",
+                            image = RemoteDesktopCursorImage.identifier(obj["image"]),
                         ),
                     )
                 }

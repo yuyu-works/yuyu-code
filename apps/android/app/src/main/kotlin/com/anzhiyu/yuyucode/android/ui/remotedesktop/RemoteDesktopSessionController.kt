@@ -1170,6 +1170,8 @@ internal class RemoteDesktopSessionController(
                 updateDisplays(message.displays, message.activeDisplayIndex)
             }
 
+            is RemoteDesktopHostToViewerControl.CursorImage -> Unit
+
             is RemoteDesktopHostToViewerControl.CursorState -> {
                 _uiState.update { cur ->
                     cur.copy(
