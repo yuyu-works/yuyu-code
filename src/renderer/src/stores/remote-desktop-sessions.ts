@@ -1061,7 +1061,7 @@ function openViewer(entry: ManagedSession, epoch: number, options?: ConnectionOp
           break
         case 'remoteDesktop.modeChanged':
           if (event.viewerId !== entry.snapshot.viewerId) return
-          commitSnapshot(entry, entry.access.changed(entry.snapshot, event))
+          commitSnapshot(entry, entry.access.changed(entry, event))
           applyHandoff(entry)
           break
         case 'remoteDesktop.notice':
@@ -1176,7 +1176,7 @@ function openViewer(entry: ManagedSession, epoch: number, options?: ConnectionOp
       }
       case 'mode.changed':
         if (entry.snapshot.viewerId && msg.viewerId !== entry.snapshot.viewerId) return
-        commitSnapshot(entry, entry.access.changed(entry.snapshot, msg))
+        commitSnapshot(entry, entry.access.changed(entry, msg))
         applyHandoff(entry)
         break
       case 'audio.mute.state':

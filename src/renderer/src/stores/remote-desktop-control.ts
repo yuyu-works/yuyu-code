@@ -217,7 +217,7 @@ export class ViewerAccess {
   }
 
   changed(
-    snapshot: Snapshot,
+    { snapshot, sink }: ManagedSession,
     { mode, activeController, viewerId }: Pick<Snapshot, 'mode' | 'activeController' | 'viewerId'>,
   ): Partial<Snapshot> {
     if (this.probe) this.probe.modeChanged = true
@@ -248,9 +248,13 @@ export class ViewerAccess {
       if (this.intent !== 'pane-watch') {
         if (this.action?.state === 'sent') this.action.state = 'granted'
         this.intent = 'desktop'
-        // A single viewer has no sibling that can relay a newer owner decision.
+        // A fresh grant on a legacy desktop viewer is authoritative. A pane can still
+        // receive a late grant while its explicit takeover is being cancelled.
         if (
           snapshot.watchOnly === 'owner' &&
+          sink &&
+          sink.interactive === undefined &&
+          !this.action?.pending &&
           !snapshot.capabilities.includes(REMOTE_DESKTOP_CONTROL_FROM)
         )
           Object.assign(patch, choice())
@@ -663,10 +667,7 @@ export function createViewerControl(
   ) {
     const { mode, activeController } = reply
     if (mode === 'control') {
-      commitSnapshot(
-        entry,
-        entry.access.changed(entry.snapshot, { mode, activeController, viewerId }),
-      )
+      commitSnapshot(entry, entry.access.changed(entry, { mode, activeController, viewerId }))
       applyHandoff(entry)
     } else {
       if (action && entry.access.action !== action) return
