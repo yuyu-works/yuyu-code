@@ -23,7 +23,7 @@ public enum RemoteDesktopShortcutList {
     case delete(id: String)
     case move(id: String, target: String, after: Bool)
     case add(item: RemoteDesktopShortcut, nameChanged: Bool)
-    case edit(id: String, item: RemoteDesktopShortcut)
+    case edit(id: String, item: RemoteDesktopShortcut, nameChanged: Bool = true)
   }
 
   private struct RecognizedSpec: Sendable {
@@ -119,7 +119,6 @@ public enum RemoteDesktopShortcutList {
   }
 
   /// Localization catalog lookup for any preset or recognized shortcut ID.
-  /// `allWindows` and `showDesktop` reuse the mobile toolbar's existing wording.
   public static func titleKey(for knownId: String) -> (table: String, key: String)? {
     switch knownId {
     case "copy": ("Localizable", "Copy")
@@ -128,9 +127,9 @@ public enum RemoteDesktopShortcutList {
     case "switchApp": ("Localizable", "Switch app")
     case "search": ("Yuyu", "Spotlight")
     case "startMenu": ("Yuyu", "Start menu")
-    case "allWindows": ("Yuyu", "All windows")
+    case "allWindows": ("Yuyu", "Mission Control")
     case "taskView": ("Yuyu", "Task view")
-    case "showDesktop": ("Yuyu", "Desktop (remote desktop)")
+    case "showDesktop": ("Yuyu", "Show desktop")
     case "screenshot": ("Yuyu", "Capture a selection")
     case "forceQuit": ("Yuyu", "Force quit")
     case "taskManager": ("Yuyu", "Task Manager")
@@ -183,28 +182,31 @@ public enum RemoteDesktopShortcutList {
       guard let item = RemoteDesktopShortcut(json: rawItem.json, isMac: isMac), item.isCustom else {
         return .failure(.invalid)
       }
-      if rows.count >= RemoteDesktopShortcut.limit { return .failure(.full) }
       let key = item.key(isMac: isMac)
       let match = rows.first { $0.key(isMac: isMac).matches(key) }
+      if let match, match.isCustom || nameChanged || match.isAtHand || !item.isAtHand {
+        return .failure(.duplicate)
+      }
+      if rows.count >= RemoteDesktopShortcut.limit { return .failure(.full) }
       let preset = RemoteDesktopShortcut.presets(isMac: isMac).first { $0.key(isMac: isMac).matches(key) }
-      if let preset, !nameChanged, match?.isCustom != true {
-        if match?.isAtHand != true {
-          remove(preset.id)
-          if item.isAtHand { items.append(preset.with(hand: true)) }
-        }
+      if let preset, !nameChanged {
+        remove(preset.id)
+        if item.isAtHand { items.append(preset.with(hand: true)) }
         return .success(items)
       }
-      if match != nil { return .failure(.duplicate) }
       if items.contains(where: { $0.id == item.id }) { return .failure(.invalid) }
       items.append(item)
       return .success(items)
 
-    case .edit(let id, let rawItem):
+    case .edit(let id, let rawItem, let nameChanged):
       guard let item = RemoteDesktopShortcut(json: rawItem.json, isMac: isMac), item.isCustom else {
         return .failure(.invalid)
       }
       guard let old = rows.first(where: { $0.id == id }) else { return .failure(.invalid) }
       let key = item.key(isMac: isMac)
+      if !old.isCustom, !nameChanged, old.key(isMac: isMac).matches(key) {
+        return .success(base)
+      }
       if let match = rows.first(where: { $0.key(isMac: isMac).matches(key) }), match.id != id {
         return .failure(.duplicate)
       }
@@ -278,17 +280,15 @@ public enum RemoteDesktopShortcutList {
     in stored: [RemoteDesktopShortcut],
     isMac: Bool,
     excluding editingId: String? = nil,
-    nameChanged: Bool = true
+    nameChanged: Bool = true,
+    atHand: Bool = true
   ) -> Bool {
     let rows = groups(from: stored, isMac: isMac).all
     let match = rows.first { $0.key(isMac: isMac).matches(key) }
     if let editingId {
       return match != nil && match?.id != editingId
     }
-    let preset = RemoteDesktopShortcut.presets(isMac: isMac).first { $0.key(isMac: isMac).matches(key) }
-    if preset != nil && !nameChanged && match?.isCustom != true {
-      return false
-    }
-    return match != nil
+    guard let match else { return false }
+    return match.isCustom || nameChanged || match.isAtHand || !atHand
   }
 }

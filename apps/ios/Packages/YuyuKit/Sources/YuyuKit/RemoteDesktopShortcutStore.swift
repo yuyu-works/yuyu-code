@@ -171,9 +171,9 @@ private extension HostClient {
     let key = item.key(isMac: hostIsMacOS)
     editor.draft = RemoteDesktopShortcutDraft(key: key)
     editor.name = item.isPreset ? title : (item.name ?? "")
-    editor.nameEdited = true
+    editor.nameEdited = item.isCustom
     editor.atHand = item.isAtHand
-    editor.tab = RemoteDesktopShortcutDraft.tab(for: key.code)
+    editor.tab = key.code == "MetaLeft" ? .lettersAndNumbers : RemoteDesktopShortcutDraft.tab(for: key.code)
     editor.validationError = nil
     editor.mode = .edit(id: item.id, originalHand: item.isAtHand)
   }
@@ -211,7 +211,7 @@ private extension HostClient {
     case .add:
       guard
         let custom = RemoteDesktopShortcut.custom(
-          name: editor.name, key: key, hand: editor.atHand, avoiding: existing)
+          name: editor.name, key: key, hand: editor.atHand, isMac: hostIsMacOS, avoiding: existing)
       else {
         editor.validationError = .invalid
         return false
@@ -233,40 +233,41 @@ private extension HostClient {
         return false
       }
       let checkedName = RemoteDesktopShortcut.cleanName(editor.name)
-      if old.isPreset, checkedName.valid, key.matches(old.key(isMac: hostIsMacOS)),
-        let defaultName = presetTitle?(old.id), checkedName.cleaned == defaultName
-      {
-        if editor.atHand != originalHand {
-          _ = apply(editor.atHand ? .pin(id: old.id) : .unpin(id: old.id))
+      let nameChanged: Bool =
+        if old.isPreset, let defaultName = presetTitle?(old.id) {
+          !(checkedName.valid && checkedName.cleaned == defaultName)
+        } else {
+          editor.nameEdited
         }
-        editor.validationError = nil
-        editor.mode = .list
-        return true
-      }
       let candidateId = old.isCustom ? old.id : nil
       let custom: RemoteDesktopShortcut? =
         if let candidateId {
-          RemoteDesktopShortcut.custom(id: candidateId, name: editor.name, key: key, hand: originalHand)
+          RemoteDesktopShortcut.custom(
+            id: candidateId, name: editor.name, key: key, hand: originalHand, isMac: hostIsMacOS)
         } else {
-          RemoteDesktopShortcut.custom(name: editor.name, key: key, hand: originalHand, avoiding: existing)
+          RemoteDesktopShortcut.custom(
+            name: editor.name, key: key, hand: originalHand, isMac: hostIsMacOS, avoiding: existing)
         }
       guard let custom else {
         editor.validationError = .invalid
         return false
       }
-      switch RemoteDesktopShortcutList.apply(.edit(id: id, item: custom), to: items, isMac: hostIsMacOS) {
+      switch RemoteDesktopShortcutList.apply(
+        .edit(id: id, item: custom, nameChanged: nameChanged), to: items, isMac: hostIsMacOS)
+      {
       case .failure(let error):
         editor.validationError = error
         return false
       case .success(var next):
         if editor.atHand != originalHand {
-          let targetId = old.isCustom ? old.id : custom.id
+          let keptPreset = old.isPreset && !nameChanged && old.key(isMac: hostIsMacOS).matches(key)
+          let targetId = (old.isCustom || keptPreset) ? old.id : custom.id
           let pinEdit: RemoteDesktopShortcutList.Edit = editor.atHand ? .pin(id: targetId) : .unpin(id: targetId)
           if case .success(let updated) = RemoteDesktopShortcutList.apply(pinEdit, to: next, isMac: hostIsMacOS) {
             next = updated
           }
         }
-        replace(next)
+        if next != items { replace(next) }
         editor.validationError = nil
         editor.mode = .list
         return true

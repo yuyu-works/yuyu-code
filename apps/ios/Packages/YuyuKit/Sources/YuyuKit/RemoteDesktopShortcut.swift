@@ -43,7 +43,7 @@ public struct RemoteDesktopShortcut: Identifiable, Hashable, Sendable {
     /// The accepted non-modifier codes and their legends. Space is localized.
     private static let faces: [String: (mac: String, windows: String)] = {
       var faces: [String: (mac: String, windows: String)] = [
-        "Tab": ("⇥", "Tab"), "Escape": ("⎋", "Esc"), "Enter": ("↩", "Enter"),
+        "Tab": ("⇥", "Tab"), "Escape": ("Esc", "Esc"), "Enter": ("↩", "Enter"),
         "Backspace": ("⌫", "Backspace"), "Delete": ("⌦", "Del"),
       ]
       let punctuation = [
@@ -67,14 +67,20 @@ public struct RemoteDesktopShortcut: Identifiable, Hashable, Sendable {
       return faces
     }()
 
-    /// Custom shortcuts may never select a modifier key alone.
+    /// Non-modifier keys that complete a chord on keydown.
     public var isValid: Bool {
       code.utf8.allSatisfy { $0 < 128 } && (code == "Space" || Self.faces[code] != nil)
         && modifiers.count <= 4 && Set(modifiers).count == modifiers.count
     }
 
-    /// Only the built-in Windows Start menu preset uses standalone `MetaLeft`.
-    fileprivate var isValidForPreset: Bool {
+    /// On Windows, a bare Win key (`MetaLeft` with no other modifiers) is a complete shortcut.
+    /// On macOS, a standalone modifier key is never valid.
+    public func isValid(isMac: Bool) -> Bool {
+      if code == "MetaLeft" { return !isMac && modifiers.isEmpty }
+      return isValid
+    }
+
+    fileprivate var isValidForEvents: Bool {
       isValid || (code == "MetaLeft" && modifiers.isEmpty)
     }
 
@@ -101,7 +107,7 @@ public struct RemoteDesktopShortcut: Identifiable, Hashable, Sendable {
     public var events: [RemoteDesktopInputEvent] { events(literal: false) }
 
     public func events(literal: Bool) -> [RemoteDesktopInputEvent] {
-      guard isValidForPreset else { return [] }
+      guard isValidForEvents else { return [] }
       var held: [RemoteDesktopModifier] = []
       var messages: [RemoteDesktopInputEvent] = []
       for modifier in modifiers {
@@ -214,21 +220,25 @@ public struct RemoteDesktopShortcut: Identifiable, Hashable, Sendable {
   }
 
   /// Creates a validated custom shortcut with an explicit `u-xxxxxxxx` identifier.
-  public static func custom(id: String, name: String? = nil, key: Key, hand: Bool = false) -> Self? {
-    guard id.utf8.count == 10, id.wholeMatch(of: /u-[a-z0-9]{8}/) != nil, key.isValid else { return nil }
+  public static func custom(
+    id: String, name: String? = nil, key: Key, hand: Bool = false, isMac: Bool = true
+  ) -> Self? {
+    guard id.utf8.count == 10, id.wholeMatch(of: /u-[a-z0-9]{8}/) != nil, key.isValid(isMac: isMac) else { return nil }
     let checked = cleanName(name)
     guard checked.valid else { return nil }
     return Self(id: id, name: checked.cleaned, isAtHand: hand, isOff: false, binding: .custom(key))
   }
 
   /// Creates a validated custom shortcut with a freshly generated `u-xxxxxxxx` identifier.
-  public static func custom(name: String, key: Key, hand: Bool = false, avoiding existing: Set<String> = []) -> Self? {
+  public static func custom(
+    name: String, key: Key, hand: Bool = false, isMac: Bool = true, avoiding existing: Set<String> = []
+  ) -> Self? {
     let alphabet = Array("abcdefghijklmnopqrstuvwxyz0123456789")
     for _ in 0..<16 {
       let suffix = String((0..<8).map { _ in alphabet[Int.random(in: alphabet.indices)] })
       let id = "u-" + suffix
       if !existing.contains(id) {
-        return custom(id: id, name: name, key: key, hand: hand)
+        return custom(id: id, name: name, key: key, hand: hand, isMac: isMac)
       }
     }
     return nil
@@ -283,7 +293,7 @@ public struct RemoteDesktopShortcut: Identifiable, Hashable, Sendable {
       modifiers.append(modifier)
     }
     let key = Key(code: code, modifiers: modifiers)
-    guard key.isValid else { return nil }
+    guard key.isValid(isMac: isMac) else { return nil }
     let rawName: String?
     if let value = obj["name"] {
       guard let text = value.stringValue else { return nil }

@@ -16,6 +16,7 @@ import Testing
       let os: String
       let input: JSONValue
       let expected: [JSONValue]
+      let expectedWindows: [JSONValue]
     }
     struct GroupCase: Decodable {
       let os: String
@@ -30,6 +31,7 @@ import Testing
       let edit: JSONValue
       let expected: [JSONValue]?
       let error: String?
+      let noWrite: Bool?
     }
     struct KeySpec: Decodable {
       let code: String
@@ -50,6 +52,7 @@ import Testing
       let key: JSONValue
       let symbol: String
       let symbolEn: String
+      let literal: Bool
       let events: [JSONValue]
     }
     let version: Int
@@ -115,14 +118,15 @@ import Testing
         after: try #require(raw["after"]?.boolValue))
     case "add":
       let json = try #require(raw["item"])
-      let item = try #require(Shortcut(json: json, isMac: isMac))
+      let item = try #require(Shortcut(json: json, isMac: isMac) ?? Shortcut(json: json, isMac: !isMac))
       let nameChanged = raw["nameChanged"]?.boolValue ?? false
       return .add(item: item, nameChanged: nameChanged)
     case "edit":
       let id = try #require(raw["id"]?.stringValue)
       let json = try #require(raw["item"])
-      let item = try #require(Shortcut(json: json, isMac: isMac))
-      return .edit(id: id, item: item)
+      let item = try #require(Shortcut(json: json, isMac: isMac) ?? Shortcut(json: json, isMac: !isMac))
+      let nameChanged = raw["nameChanged"]?.boolValue ?? true
+      return .edit(id: id, item: item, nameChanged: nameChanged)
     default:
       Issue.record("Unknown edit kind: \(kind)")
       return .delete(id: "")
@@ -133,7 +137,7 @@ import Testing
     let vectors = try Self.loadVectors()
     let tables = try Self.loadCatalogs()
     let yuyu = try #require(tables["Yuyu"])
-    #expect(vectors.version == 2)
+    #expect(vectors.version == 3)
 
     // 1. Systems: presets and desktop menu order for mac & windows
     for (os, system) in vectors.systems {
@@ -142,9 +146,11 @@ import Testing
       #expect(List.desktopMenu(from: [], isMac: mac).map(\.id) == system.menu)
     }
 
-    // 2. Normalization (24-char names, hand+off->off, invalid/wrong-OS drops, MetaLeft custom rejected)
-    let clean = try #require(Shortcut.read(vectors.normalize.input, isMac: vectors.normalize.os == "mac"))
-    #expect(clean.map(\.json) == vectors.normalize.expected)
+    // 2. Normalization for both macOS and Windows (24-scalar names incl. 24x 🎨, hand+off->off, bare Win on Windows)
+    let cleanMac = try #require(Shortcut.read(vectors.normalize.input, isMac: vectors.normalize.os == "mac"))
+    #expect(cleanMac.map(\.json) == vectors.normalize.expected)
+    let cleanWindows = try #require(Shortcut.read(vectors.normalize.input, isMac: false))
+    #expect(cleanWindows.map(\.json) == vectors.normalize.expectedWindows)
 
     // 3. Groups and desktop menu + mobile Actions panel ordering
     for entry in vectors.groups {
@@ -164,12 +170,17 @@ import Testing
       #expect(List.panelItems(from: stored, isMac: mac, ready: false).map(\.id) == List.panelFixedIds)
     }
 
-    // 4. All 17 edit vectors (pin, unpin, move, add, edit, delete, duplicate, full)
+    // 4. All 26 edit vectors (pin, unpin, move, add, edit, delete, duplicate, full, invalid, noWrite)
     for (index, entry) in vectors.edits.enumerated() {
       let mac = entry.os == "mac"
       let base = try #require(Shortcut.read(entry.input, isMac: mac))
       let edit = try Self.decodeEdit(entry.edit, isMac: mac)
       let result = List.apply(edit, to: base, isMac: mac)
+      if case .add(let item, let nameChanged) = edit, item.key(isMac: mac).isValid(isMac: mac) {
+        let duplicate = List.isDuplicate(
+          item.key(isMac: mac), in: base, isMac: mac, nameChanged: nameChanged, atHand: item.isAtHand)
+        #expect(duplicate == (entry.error == "duplicate"), "isDuplicate edit[\(index)]")
+      }
       if let expectedError = entry.error {
         let error = try #require(List.EditError(rawValue: expectedError))
         #expect(result == .failure(error), "edit[\(index)]")
@@ -178,6 +189,9 @@ import Testing
         switch result {
         case .success(let items):
           #expect(items.map(\.json) == expected, "edit[\(index)]")
+          if entry.noWrite == true {
+            #expect(items == base, "noWrite edit[\(index)]")
+          }
         case .failure(let error):
           Issue.record("edit[\(index)] unexpectedly failed with \(error)")
         }
@@ -198,8 +212,7 @@ import Testing
       #expect(try table.text(titleKey.key, in: "en") == entry.nameEn)
     }
 
-    // 6. All 27 cases: key, wire events (with literal check on Mac Ctrl), symbols, and zh/en titles
-    let mobileToolbarEnglish = ["allWindows": "All windows", "showDesktop": "Desktop"]
+    // 6. All 27 cases: key, literal flag, wire events, symbols (incl. Mac Esc), and zh/en titles
     for example in vectors.cases {
       try #require(example.os == "mac" || example.os == "windows")
       let mac = example.os == "mac"
@@ -207,6 +220,7 @@ import Testing
       #expect(item.json == example.item)
       let key = item.key(isMac: mac)
       #expect(key.json == example.key)
+      #expect(key.needsLiteralControl(isMac: mac) == example.literal, "literal \(example.os) \(item.id)")
 
       let messages = try key.events.map { event -> JSONValue in
         var message = try #require(event.json.objectValue)
@@ -215,9 +229,7 @@ import Testing
       }
       #expect(messages == example.events, "\(example.os) \(item.id)")
 
-      // Mac Ctrl shortcuts must tag every down/up event with literal: true when sent.
-      if mac && key.modifiers.contains(.ctrl) {
-        #expect(key.needsLiteralControl(isMac: true))
+      if example.literal {
         let literalMessages = try key.events(literal: true).map { event -> JSONValue in
           var message = try #require(event.json.objectValue)
           if message["modifiers"] == nil { message["modifiers"] = [] }
@@ -228,9 +240,7 @@ import Testing
           message["literal"] = .bool(true)
           return .object(message)
         }
-        #expect(literalMessages == expectedLiteral, "literal \(example.os) \(item.id)")
-      } else {
-        #expect(!key.needsLiteralControl(isMac: mac))
+        #expect(literalMessages == expectedLiteral, "literal events \(example.os) \(item.id)")
       }
 
       let label = item.titleKey(isMac: mac)
@@ -246,12 +256,7 @@ import Testing
         } else {
           title = item.name ?? symbol
         }
-        let expectedTitle =
-          if language == "en", let override = mobileToolbarEnglish[item.id] {
-            override
-          } else {
-            language == "en" ? example.nameEn : example.name
-          }
+        let expectedTitle = language == "en" ? example.nameEn : example.name
         #expect(title == expectedTitle, "\(example.os) \(item.id) \(language)")
       }
     }
@@ -282,13 +287,14 @@ import Testing
 
   @Test func namesUse24UnicodeScalarsAndCustomKeysRoundTrip() throws {
     let key = Shortcut.Key(code: "NumpadEnter", modifiers: [.alt, .ctrl])
-    let name = String(repeating: "🦊", count: 24)
+    let name = String(repeating: "🎨", count: 24)
     let item = try #require(Shortcut.custom(name: "\u{FEFF} \(name)", key: key, hand: true))
     #expect(item.name == name && item.isAtHand)
     #expect(item.id.wholeMatch(of: /u-[a-z0-9]{8}/) != nil)
     #expect(Shortcut.read([item.json], isMac: true) == [item])
     #expect(item.key(isMac: true) == item.key(isMac: false))
-    #expect(Shortcut.custom(name: String(repeating: "🦊", count: 25), key: key) == nil)
+    #expect(Shortcut.custom(name: String(repeating: "🎨", count: 25), key: key) == nil)
+    #expect(Shortcut.custom(name: String(repeating: "e\u{301}", count: 12), key: key) != nil)
     #expect(Shortcut.custom(name: String(repeating: "e\u{301}", count: 13), key: key) == nil)
     #expect(Shortcut.custom(name: "Switch to previous input", key: key)?.name == "Switch to previous input")
     #expect(Shortcut.custom(name: "Switch to previous inputs", key: key) == nil)
@@ -314,6 +320,11 @@ import Testing
     #expect(single.symbol(isMac: true, space: "Space") == "]")
     #expect(single.events == [.key(code: "BracketRight", action: .down), .key(code: "BracketRight", action: .up)])
 
+    // Mac Esc uses "Esc", never "⎋".
+    let forceQuit = try #require(Shortcut.preset("forceQuit", isMac: true))
+    #expect(forceQuit.key(isMac: true).symbol(isMac: true, space: "Space") == "⌥⌘Esc")
+
+    // Bare Win key is valid on Windows (preset and custom), rejected on macOS.
     let startMenu = try #require(Shortcut.preset("startMenu", isMac: false, hand: true))
     #expect(Shortcut.preset("startMenu", isMac: true) == nil)
     #expect(
@@ -321,6 +332,14 @@ import Testing
         .key(code: "MetaLeft", action: .down, modifiers: [.meta]),
         .key(code: "MetaLeft", action: .up, modifiers: []),
       ])
+    let bareWin = Shortcut.Key(code: "MetaLeft")
+    #expect(bareWin.isValid(isMac: false) && !bareWin.isValid(isMac: true))
+    #expect(Shortcut.custom(id: "u-single00", name: "Menu", key: bareWin, isMac: false) != nil)
+    #expect(Shortcut.custom(id: "u-single00", name: "Menu", key: bareWin, isMac: true) == nil)
+    #expect(Shortcut.custom(id: "u-single22", key: .init(code: "MetaLeft", modifiers: [.ctrl]), isMac: false) == nil)
+    for bad in ["ControlLeft", "AltLeft", "ShiftLeft", "MetaRight"] {
+      #expect(Shortcut.custom(name: "", key: .init(code: bad), isMac: false) == nil)
+    }
   }
 
   @Test func macCtrlShortcutsRequireLiteralCapabilityAndTagEveryEdge() throws {
@@ -399,6 +418,22 @@ import Testing
     let hitUp = draft.recordHardwareKey(hidUsage: 0x52, modifiers: [.ctrl])
     #expect(hitUp)
     #expect(draft.code == "ArrowUp")
+
+    // Windows bare Win key works both by toggling Win alone and via hardware keyboard capture.
+    var winDraft = RemoteDesktopShortcutDraft()
+    winDraft.toggle(.meta)
+    #expect(winDraft.key(isMac: true) == nil)
+    #expect(winDraft.key(isMac: false) == .init(code: "MetaLeft", modifiers: []))
+    winDraft.toggle(.ctrl)
+    #expect(winDraft.key(isMac: false) == nil)
+    let winFromPreset = RemoteDesktopShortcutDraft(key: .init(code: "MetaLeft"))
+    #expect(winFromPreset.hasModifier(.meta) && winFromPreset.code == nil)
+    #expect(winFromPreset.key(isMac: false) == .init(code: "MetaLeft", modifiers: []))
+    var hwWin = RemoteDesktopShortcutDraft()
+    let hwWinHit = hwWin.recordHardwareKey(hidUsage: 0xE3, modifiers: [.meta], isMac: false)
+    #expect(hwWinHit && hwWin.key(isMac: false) == .init(code: "MetaLeft", modifiers: []))
+    let hwWinCtrl = hwWin.recordHardwareKey(hidUsage: 0xE3, modifiers: [.ctrl, .meta], isMac: false)
+    #expect(!hwWinCtrl)
 
     #expect(RemoteDesktopShortcutDraft.tab(for: "KeyZ") == .lettersAndNumbers)
     #expect(RemoteDesktopShortcutDraft.tab(for: "Digit9") == .lettersAndNumbers)

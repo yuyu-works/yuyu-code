@@ -232,7 +232,7 @@ import Testing
     try await wait { phone.isReady && !phone.items.contains(where: { $0.id == buildId }) }
   }
 
-  @Test func editingWindowsStartMenuCanPinAndUnpinWithoutBecomingCustom() async throws {
+  @Test func unchangedPresetSaveWritesNothingAndWindowsStartMenuSupportsCustomEditAndRestore() async throws {
     let host = ShortcutComputer(["windows": []])
     let phone = viewer(host, mac: false)
     defer { phone.stop() }
@@ -240,11 +240,59 @@ import Testing
     try await wait { phone.isReady }
     let startMenu = try #require(phone.groups.others.first(where: { $0.id == "startMenu" }))
     let editor = try #require(phone.editor)
+
+    // Opening a preset and saving with unchanged key, name, and atHand writes nothing (noWrite).
+    phone.startEditing(startMenu, title: "Start menu")
+    #expect(phone.saveDraft(presetTitle: { $0 == "startMenu" ? "Start menu" : nil }))
+    #expect(host.writes.isEmpty && editor.mode == .list && phone.items.isEmpty)
+
+    // Toggling only atHand pins the preset without converting it to custom.
     phone.startEditing(startMenu, title: "Start menu")
     editor.atHand = true
     #expect(phone.saveDraft(presetTitle: { $0 == "startMenu" ? "Start menu" : nil }))
     try await wait { phone.isReady && phone.handItems.map(\.id) == ["startMenu"] }
     #expect(phone.items == [RemoteDesktopShortcut.preset("startMenu", isMac: false, hand: true)!])
+
+    // Re-adding a preset already at hand fails with .duplicate without writing.
+    let writesAfterPin = host.writes.count
+    phone.startAdding()
+    editor.draft.toggle(.meta)
+    editor.name = "Start menu"
+    editor.nameEdited = false
+    editor.atHand = true
+    #expect(!phone.saveDraft())
+    #expect(editor.validationError == .duplicate && host.writes.count == writesAfterPin)
+
+    // Adding an existing Others preset with atHand = false also fails with .duplicate.
+    phone.startAdding()
+    editor.draft.toggle(.ctrl)
+    editor.draft.select("KeyV")
+    editor.name = "Paste"
+    editor.nameEdited = false
+    editor.atHand = false
+    #expect(!phone.saveDraft())
+    #expect(editor.validationError == .duplicate && host.writes.count == writesAfterPin)
+
+    // Renaming startMenu on Windows converts it to a custom bare-Win shortcut + startMenu off.
+    let pinnedStart = try #require(phone.groups.hand.first(where: { $0.id == "startMenu" }))
+    phone.startEditing(pinnedStart, title: "Start menu")
+    editor.name = "我的菜单"
+    editor.nameEdited = true
+    #expect(phone.saveDraft(presetTitle: { $0 == "startMenu" ? "Start menu" : nil }))
+    try await wait { phone.isReady && phone.items.contains(where: { $0.id == "startMenu" && $0.isOff }) }
+    let renamed = try #require(phone.handItems.first)
+    #expect(renamed.isCustom && renamed.name == "我的菜单" && renamed.key(isMac: false) == .init(code: "MetaLeft"))
+
+    // Deleting custom bare-Win then adding bare Win with unchanged name restores startMenu.
+    phone.delete(renamed.id)
+    try await wait { phone.isReady && phone.handItems.isEmpty }
+    phone.startAdding()
+    editor.draft.toggle(.meta)
+    editor.name = "Start menu"
+    editor.nameEdited = false
+    editor.atHand = false
+    #expect(phone.saveDraft())
+    try await wait { phone.isReady && phone.items.isEmpty }
   }
 
   @Test func oldComputersKeepSeparateLocalEditsUntilTheyOfferSharedSettings() async throws {

@@ -127,7 +127,11 @@ public struct RemoteDesktopShortcutDraft: Equatable, Sendable {
 
   public init(key: RemoteDesktopShortcut.Key? = nil) {
     if let key {
-      set(code: key.code, modifiers: key.modifiers)
+      if key.code == "MetaLeft", key.modifiers.isEmpty {
+        set(code: nil, modifiers: [.meta])
+      } else {
+        set(code: key.code, modifiers: key.modifiers)
+      }
     }
   }
 
@@ -140,7 +144,13 @@ public struct RemoteDesktopShortcutDraft: Equatable, Sendable {
   }
 
   public func key(isMac: Bool) -> RemoteDesktopShortcut.Key? {
-    code.map { .init(code: $0, modifiers: modifiers(isMac: isMac)) }
+    if let code {
+      return .init(code: code, modifiers: modifiers(isMac: isMac))
+    }
+    if !isMac, selected == [.meta] {
+      return .init(code: "MetaLeft", modifiers: [])
+    }
+    return nil
   }
 
   public mutating func toggle(_ modifier: RemoteDesktopModifier) {
@@ -159,9 +169,17 @@ public struct RemoteDesktopShortcutDraft: Equatable, Sendable {
   }
 
   /// Maps a USB HID Keyboard Usage Page (0x07) code from an external keyboard (e.g. iPad)
-  /// into a W3C `KeyboardEvent.code`, ignoring pure modifier presses.
+  /// into a W3C `KeyboardEvent.code`. Accepts bare Left Win (`0xE3`) on Windows only; ignores
+  /// all other pure modifier presses.
   @discardableResult
-  public mutating func recordHardwareKey(hidUsage: Int, modifiers: [RemoteDesktopModifier]) -> Bool {
+  public mutating func recordHardwareKey(
+    hidUsage: Int, modifiers: [RemoteDesktopModifier], isMac: Bool = true
+  ) -> Bool {
+    if !isMac, hidUsage == 0xE3, modifiers.allSatisfy({ $0 == .meta }) {
+      self.code = nil
+      self.selected = [.meta]
+      return true
+    }
     guard let mapped = Self.code(forHidUsage: hidUsage) else { return false }
     self.code = mapped
     self.selected = Set(modifiers)

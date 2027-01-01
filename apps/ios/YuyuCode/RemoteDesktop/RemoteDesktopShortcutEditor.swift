@@ -25,30 +25,18 @@ struct RemoteDesktopShortcutEditor: View {
     editor.draft.key(isMac: mac)
   }
 
-  private var isEditingPresetUnchangedKey: Bool {
-    guard case .edit(let id, _) = editor.mode,
-      let old = groups.all.first(where: { $0.id == id }),
-      old.isPreset,
-      let key = selectedKey,
-      key.matches(old.key(isMac: mac)),
-      let defaultName = Shortcut.localizedTitle(for: old.id),
-      Shortcut.cleanName(editor.name).valid,
-      Shortcut.cleanName(editor.name).cleaned == defaultName
-    else { return false }
-    return true
-  }
-
   private var isDuplicateKey: Bool {
     guard let key = selectedKey else { return false }
     return RemoteDesktopShortcutList.isDuplicate(
-      key, in: store.items, isMac: mac, excluding: editor.editingId, nameChanged: editor.nameEdited)
+      key, in: store.items, isMac: mac, excluding: editor.editingId,
+      nameChanged: editor.nameEdited, atHand: editor.atHand)
   }
 
   private var canSaveDraft: Bool {
     guard store.isReady, !store.isSaving, let key = selectedKey else { return false }
     if editor.mode == .add && full { return false }
     if isDuplicateKey { return false }
-    return key.isValid || isEditingPresetUnchangedKey
+    return key.isValid(isMac: mac)
   }
 
   var body: some View {
@@ -346,7 +334,7 @@ struct RemoteDesktopShortcutEditor: View {
     .scrollDismissesKeyboard(.interactively)
     .background {
       HardwareShortcutCaptureView(active: editor.isComposing && focus != .name) { usage, modifiers in
-        guard editor.draft.recordHardwareKey(hidUsage: usage, modifiers: modifiers) else { return false }
+        guard editor.draft.recordHardwareKey(hidUsage: usage, modifiers: modifiers, isMac: mac) else { return false }
         if let code = editor.draft.code {
           editor.tab = RemoteDesktopShortcutDraft.tab(for: code)
         }
