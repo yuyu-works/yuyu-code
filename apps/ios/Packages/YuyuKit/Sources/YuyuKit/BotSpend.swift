@@ -233,8 +233,19 @@ public struct BotSpend: Codable, Hashable, Sendable {
   }
 }
 
+/// A Bot's daily spend tagged with the local day boundary (`from` epoch ms) it belongs to.
+public struct StampedBotSpend: Equatable, Sendable {
+  public var spend: BotSpend
+  public var dayStart: Double
+
+  public init(spend: BotSpend, dayStart: Double) {
+    self.spend = spend
+    self.dayStart = dayStart
+  }
+}
+
 /// Guards daily Bot spend display and polling against stale host/Bot responses, unsupported
-/// hosts, rapid page transitions, and refreshes more frequent than once per minute.
+/// hosts, midnight day rollovers, rapid page transitions, and refreshes more frequent than once per minute.
 public struct BotSpendTracker: Equatable, Sendable {
   public struct Target: Equatable, Sendable {
     public var hostId: String
@@ -252,17 +263,66 @@ public struct BotSpendTracker: Equatable, Sendable {
 
   private var loadedTarget: Target?
   private var loadedSpend: BotSpend?
+  private var loadedDayStart: Double?
   private var lastFetchAt: Date?
   private var lastFetchTarget: Target?
+  private var lastFetchDayStart: Double?
 
   public init() {}
 
-  /// Returns the spend to display for `(hostId, botId)`, or `nil` when unsupported or from another target.
-  public func displayed(hostId: String, botId: String, supported: Bool) -> BotSpend? {
-    guard supported, let loadedTarget, loadedTarget.hostId == hostId, loadedTarget.botId == botId else {
+  /// Local start-of-day epoch ms (`from`) for `date`.
+  public static func dayStart(for date: Date, calendar: UsageCalendar = UsageCalendar()) -> Double {
+    BotSpend.todayRange(now: date.timeIntervalSince1970 * 1000, calendar: calendar).from
+  }
+
+  /// Seconds remaining from `now` until `todayRange.to` (the next local midnight).
+  public static func delayUntilNextMidnight(now: Date, todayRange: DayRange) -> TimeInterval {
+    max(0, (todayRange.to - now.timeIntervalSince1970 * 1000) / 1000)
+  }
+
+  /// Returns the spend to display for `(hostId, botId)` on `todayStart`, or `nil` when
+  /// unsupported, from another target, or recorded on an earlier day.
+  public func displayed(
+    hostId: String, botId: String, supported: Bool, todayStart: Double
+  ) -> BotSpend? {
+    guard supported,
+      let loadedTarget,
+      loadedTarget.hostId == hostId,
+      loadedTarget.botId == botId,
+      loadedDayStart == todayStart
+    else {
       return nil
     }
     return loadedSpend
+  }
+
+  /// Returns the day-stamped spend entry for `(hostId, botId)` on `todayStart`, or `nil`.
+  public func displayedEntry(
+    hostId: String, botId: String, supported: Bool, todayStart: Double
+  ) -> StampedBotSpend? {
+    guard let spend = displayed(hostId: hostId, botId: botId, supported: supported, todayStart: todayStart) else {
+      return nil
+    }
+    return StampedBotSpend(spend: spend, dayStart: todayStart)
+  }
+
+  /// Clears cached spend and cadence state if they belong to a different local day than `todayStart`.
+  /// Returns `true` when previously cached spend was cleared.
+  @discardableResult
+  public mutating func expireIfDayChanged(todayStart: Double) -> Bool {
+    var clearedSpend = false
+    if let loadedDayStart, loadedDayStart != todayStart {
+      clearedSpend = loadedSpend != nil
+      self.loadedTarget = nil
+      self.loadedSpend = nil
+      self.loadedDayStart = nil
+    }
+    if let lastFetchDayStart, lastFetchDayStart != todayStart {
+      self.lastFetchTarget = nil
+      self.lastFetchAt = nil
+      self.lastFetchDayStart = nil
+    }
+    return clearedSpend
   }
 
   /// Drops any cached spend or cadence state that belongs to another `(hostId, botId)`.
@@ -270,38 +330,252 @@ public struct BotSpendTracker: Equatable, Sendable {
     if let loadedTarget, loadedTarget.hostId != hostId || loadedTarget.botId != botId {
       self.loadedTarget = nil
       self.loadedSpend = nil
+      self.loadedDayStart = nil
     }
     if let lastFetchTarget, lastFetchTarget.hostId != hostId || lastFetchTarget.botId != botId {
       self.lastFetchTarget = nil
       self.lastFetchAt = nil
+      self.lastFetchDayStart = nil
     }
   }
 
-  /// Seconds to wait before the next automatic read for `target` (`0` means read now).
-  public func delayBeforeNextRead(for target: Target, now: Date) -> TimeInterval {
-    guard lastFetchTarget == target, let lastFetchAt else { return 0 }
+  /// Seconds to wait before the next automatic read for `target` on `todayStart` (`0` means read now).
+  public func delayBeforeNextRead(for target: Target, now: Date, todayStart: Double) -> TimeInterval {
+    guard lastFetchTarget == target, lastFetchDayStart == todayStart, let lastFetchAt else { return 0 }
     let elapsed = now.timeIntervalSince(lastFetchAt)
     guard elapsed >= 0 else { return 0 }
     return max(0, Self.refreshInterval - elapsed)
   }
 
-  /// Records that a read for `target` settled at `now`.
-  public mutating func recordAttempt(for target: Target, at now: Date) {
+  /// Seconds until the next scheduled wake for `target`, capped at `todayRange.to` so yesterday's
+  /// spend clears promptly at midnight instead of waiting out the rest of a 60-second window.
+  public func nextWakeDelay(for target: Target, now: Date, todayRange: DayRange) -> TimeInterval {
+    let wait = delayBeforeNextRead(for: target, now: now, todayStart: todayRange.from)
+    guard wait > 0 else { return 0 }
+    return min(wait, Self.delayUntilNextMidnight(now: now, todayRange: todayRange))
+  }
+
+  /// Records that a read for `target` on `dayStart` settled at `now`.
+  public mutating func recordAttempt(for target: Target, dayStart: Double, at now: Date) {
     lastFetchTarget = target
+    lastFetchDayStart = dayStart
     lastFetchAt = now
   }
 
-  /// Applies a completed read only if the current target, connection generation, and support still match.
+  /// Applies a completed read only if the current target, connection generation, local day, and
+  /// host capability still match.
   @discardableResult
   public mutating func accept(
     _ spend: BotSpend,
     from requested: Target,
+    requestedDayStart: Double,
     current: Target,
+    currentDayStart: Double,
     supported: Bool
   ) -> Bool {
-    guard supported, requested == current else { return false }
+    guard supported, requested == current, requestedDayStart == currentDayStart else { return false }
     loadedTarget = requested
     loadedSpend = spend
+    loadedDayStart = requestedDayStart
     return true
+  }
+
+  /// Clears all cached spend and cadence state.
+  public mutating func clear() {
+    loadedTarget = nil
+    loadedSpend = nil
+    loadedDayStart = nil
+    lastFetchAt = nil
+    lastFetchTarget = nil
+    lastFetchDayStart = nil
+  }
+}
+
+/// Shared per-host Bot spend state machine: coordinates multiple viewers per Bot, deduplicates
+/// polling and in-flight requests, expires stale days across midnight, and reports only actual
+/// published display changes so SwiftUI does not redraw unchanged pages.
+public struct BotSpendRegistry: Equatable, Sendable {
+  public struct ReadOutcome: Equatable, Sendable {
+    public var accepted: Bool
+    public var publishedChanged: Bool
+    public var published: StampedBotSpend?
+
+    public init(accepted: Bool, publishedChanged: Bool, published: StampedBotSpend?) {
+      self.accepted = accepted
+      self.publishedChanged = publishedChanged
+      self.published = published
+    }
+  }
+
+  private struct Slot: Equatable, Sendable {
+    var viewers: Set<UUID> = []
+    var tracker = BotSpendTracker()
+    var inFlight = false
+    var published: StampedBotSpend?
+  }
+
+  private var slots: [String: Slot] = [:]
+
+  public init() {}
+
+  /// Registers a foreground viewer for `botId`. Returns `true` when active viewers transition `0 -> 1`.
+  @discardableResult
+  public mutating func addViewer(_ token: UUID, botId: String) -> Bool {
+    var slot = slots[botId, default: Slot()]
+    let wasEmpty = slot.viewers.isEmpty
+    slot.viewers.insert(token)
+    slots[botId] = slot
+    return wasEmpty
+  }
+
+  /// Unregisters a viewer for `botId`. Returns `true` when active viewers transition `1 -> 0`.
+  @discardableResult
+  public mutating func removeViewer(_ token: UUID, botId: String) -> Bool {
+    guard var slot = slots[botId] else { return false }
+    let hadViewers = !slot.viewers.isEmpty
+    slot.viewers.remove(token)
+    slots[botId] = slot
+    return hadViewers && slot.viewers.isEmpty
+  }
+
+  public func hasViewers(for botId: String) -> Bool {
+    !(slots[botId]?.viewers.isEmpty ?? true)
+  }
+
+  public func viewerCount(for botId: String) -> Int {
+    slots[botId]?.viewers.count ?? 0
+  }
+
+  public var watchedBotIds: [String] {
+    slots.compactMap { $0.value.viewers.isEmpty ? nil : $0.key }.sorted()
+  }
+
+  public func isInFlight(botId: String) -> Bool {
+    slots[botId]?.inFlight ?? false
+  }
+
+  public func published(for botId: String) -> StampedBotSpend? {
+    slots[botId]?.published
+  }
+
+  public func displayed(
+    hostId: String, botId: String, supported: Bool, todayStart: Double
+  ) -> BotSpend? {
+    slots[botId]?.tracker.displayed(
+      hostId: hostId, botId: botId, supported: supported, todayStart: todayStart)
+  }
+
+  /// Clears cached spend for `botId` if its recorded day is no longer `todayStart`.
+  /// Returns `true` only when the published value changed from non-nil to `nil`.
+  @discardableResult
+  public mutating func expireIfDayChanged(botId: String, todayStart: Double) -> Bool {
+    guard var slot = slots[botId] else { return false }
+    _ = slot.tracker.expireIfDayChanged(todayStart: todayStart)
+    let nextPublished = slot.published?.dayStart == todayStart ? slot.published : nil
+    let changed = slot.published != nextPublished
+    slot.published = nextPublished
+    slots[botId] = slot
+    return changed
+  }
+
+  /// Expires stale days across every Bot slot and returns the Bot IDs whose published value changed.
+  @discardableResult
+  public mutating func expireAllIfDayChanged(todayStart: Double) -> [String] {
+    var changed: [String] = []
+    for botId in slots.keys.sorted() {
+      if expireIfDayChanged(botId: botId, todayStart: todayStart) {
+        changed.append(botId)
+      }
+    }
+    return changed
+  }
+
+  /// Attempts to claim a read for `target`. Rejects overlapping in-flight requests and, unless
+  /// `force` is `true`, reads still inside the 60-second cadence for the same target and day.
+  public mutating func beginRead(
+    for target: BotSpendTracker.Target, dayStart: Double, now: Date, force: Bool = false
+  ) -> Bool {
+    var slot = slots[target.botId, default: Slot()]
+    slot.tracker.align(hostId: target.hostId, botId: target.botId)
+    guard !slot.inFlight else {
+      slots[target.botId] = slot
+      return false
+    }
+    if !force && slot.tracker.delayBeforeNextRead(for: target, now: now, todayStart: dayStart) > 0 {
+      slots[target.botId] = slot
+      return false
+    }
+    slot.inFlight = true
+    slots[target.botId] = slot
+    return true
+  }
+
+  /// Clears an in-flight flag after cancellation without advancing the 60-second throttle.
+  public mutating func cancelInFlight(botId: String) {
+    slots[botId]?.inFlight = false
+  }
+
+  /// Finishes an in-flight read (pass `nil` on error) and reports whether the displayed value changed.
+  public mutating func finishRead(
+    _ spend: BotSpend?,
+    from requested: BotSpendTracker.Target,
+    requestedDayStart: Double,
+    current: BotSpendTracker.Target,
+    currentDayStart: Double,
+    supported: Bool,
+    at now: Date
+  ) -> ReadOutcome {
+    var slot = slots[requested.botId, default: Slot()]
+    slot.inFlight = false
+    _ = slot.tracker.expireIfDayChanged(todayStart: currentDayStart)
+    if requested == current && requestedDayStart == currentDayStart {
+      slot.tracker.recordAttempt(for: requested, dayStart: requestedDayStart, at: now)
+    }
+    let accepted: Bool
+    if let spend {
+      accepted = slot.tracker.accept(
+        spend,
+        from: requested,
+        requestedDayStart: requestedDayStart,
+        current: current,
+        currentDayStart: currentDayStart,
+        supported: supported
+      )
+    } else {
+      accepted = false
+    }
+    let nextPublished = slot.tracker.displayedEntry(
+      hostId: current.hostId,
+      botId: requested.botId,
+      supported: supported,
+      todayStart: currentDayStart
+    )
+    let changed = slot.published != nextPublished
+    slot.published = nextPublished
+    slots[requested.botId] = slot
+    return ReadOutcome(accepted: accepted, publishedChanged: changed, published: nextPublished)
+  }
+
+  /// Seconds until the next scheduled wake for `target`, capped at `todayRange.to`.
+  public func nextSleepDelay(
+    for target: BotSpendTracker.Target, now: Date, todayRange: DayRange
+  ) -> TimeInterval {
+    slots[target.botId]?.tracker.nextWakeDelay(for: target, now: now, todayRange: todayRange) ?? 0
+  }
+
+  /// Clears cached spend and cadence state across all Bots and returns the IDs whose display cleared.
+  @discardableResult
+  public mutating func clearAll() -> [String] {
+    var cleared: [String] = []
+    for botId in slots.keys.sorted() {
+      guard var slot = slots[botId] else { continue }
+      let hadPublished = slot.published != nil
+      slot.tracker.clear()
+      slot.inFlight = false
+      slot.published = nil
+      slots[botId] = slot
+      if hadPublished { cleared.append(botId) }
+    }
+    return cleared
   }
 }

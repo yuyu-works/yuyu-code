@@ -247,6 +247,14 @@ final class HostModel: Identifiable {
   @ObservationIgnored private(set) lazy var threadRefs = ThreadRefDirectory(host: self)
   /// Its load, while something on screen follows it.
   @ObservationIgnored private(set) lazy var load = HostLoadModel(host: self)
+  @ObservationIgnored private var createdBotSpends: BotSpendStore?
+  /// Shared per-Bot daily spend cache and poller while any Bot page on this host is in front.
+  var botSpends: BotSpendStore {
+    if let createdBotSpends { return createdBotSpends }
+    let store = BotSpendStore(host: self)
+    createdBotSpends = store
+    return store
+  }
 
   @ObservationIgnored private var sessionModels: [String: SessionModel] = [:]
   /// The sessions whose screens were in front last, the latest last: their threads stay when no
@@ -364,6 +372,11 @@ final class HostModel: Identifiable {
 
   /// Whether the host advertises `bot-work-spend` (`Bot.work` and `bots.spend`).
   var supportsBotWorkSpend: Bool { BotWorkModel.isSupported(features: features) }
+
+  /// Live agent order synced from settings, falling back to admin settings when already loaded.
+  var effectiveAgentOrder: [String] {
+    agentOrder.isEmpty ? (adminIfCreated?.settings?.agentOrder ?? []) : agentOrder
+  }
 
   /// Where terminal requests go: the host's own channel.
   var terminalChannel: any HostChannel { client.channel }
@@ -1198,6 +1211,7 @@ final class HostModel: Identifiable {
     task = nil
     readAhead?.stop()
     readAhead = nil
+    createdBotSpends?.stopAll()
     screens.disconnected()
     connectionRecovery.stop()
     resumedSettingsTask?.cancel()
@@ -2725,6 +2739,7 @@ final class HostModel: Identifiable {
         followers.values.forEach { $0.yield(resuming ? .resumed : .connected) }
         references.connected()
         load.connected()
+        createdBotSpends?.connectionChanged()
         removeUnusedAttachments()
         app?.pairingRequests.connected(self)
         if !resuming {
@@ -2775,6 +2790,7 @@ final class HostModel: Identifiable {
         sessionModels.values.forEach { $0.sendHeld() }
         app?.flushOfflineBotShares(for: id)
       } else {
+        createdBotSpends?.connectionChanged()
         app?.announceQueuedBotShares(for: id)
       }
     case .reach(let reach):
@@ -2805,6 +2821,7 @@ final class HostModel: Identifiable {
       if app?.host(id) === self { app?.agentInbox.cancelMarkAllRead(hostId: id) }
       connectionRecovery.resetSidebarPins()
       self.features = features
+      createdBotSpends?.connectionChanged()
       if state.isConnected {
         desktopStopping = false
         remoteDesktopFeeds.values.forEach { $0.yield(.features(features)) }

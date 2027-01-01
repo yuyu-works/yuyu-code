@@ -1361,6 +1361,82 @@ public struct BotWorkModel: Codable, Hashable, Sendable {
     return BotWorkModel(agentId: agentId, model: model, effort: resolved)
   }
 
+  /// One selectable agent row for dispatched work, disambiguating duplicate display names and
+  /// preserving a deleted agent's original name or ID instead of an anonymous fallback.
+  public struct AgentChoice: Equatable, Identifiable, Sendable {
+    public var id: String
+    public var label: String
+    public var isDeletedFallback: Bool
+
+    public init(id: String, label: String, isDeletedFallback: Bool = false) {
+      self.id = id
+      self.label = label
+      self.isDeletedFallback = isDeletedFallback
+    }
+  }
+
+  /// Builds the ordered list of agents eligible for dispatched work, excluding external agents
+  /// rejected by the host, disambiguating accounts that share a display name with their
+  /// `registrationLabel`, and appending a fallback entry when a saved agent was disabled or deleted.
+  public static func agentChoices(
+    from agents: [AgentStatus],
+    agentOrder: [String] = [],
+    savedAgentId: String? = nil
+  ) -> [AgentChoice] {
+    let live = agents.inAgentOrder(agentOrder).menuAgents.filter { StepAgents.canDoSteps($0.id) }
+    var entries: [(id: String, rawName: String, hasKnownName: Bool, isDeletedFallback: Bool)] = live.map {
+      let trimmed = $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+      return (
+        id: $0.id,
+        rawName: trimmed.isEmpty ? $0.id : trimmed,
+        hasKnownName: !trimmed.isEmpty,
+        isDeletedFallback: false
+      )
+    }
+    if let saved = savedAgentId?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !saved.isEmpty,
+      !entries.contains(where: { $0.id == saved })
+    {
+      let knownName = agents.first(where: { $0.id == saved })?.name
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      if let knownName, !knownName.isEmpty {
+        entries.append((id: saved, rawName: knownName, hasKnownName: true, isDeletedFallback: true))
+      } else {
+        entries.append((id: saved, rawName: saved, hasKnownName: false, isDeletedFallback: true))
+      }
+    }
+    var nameCounts: [String: Int] = [:]
+    for entry in entries where entry.hasKnownName {
+      nameCounts[entry.rawName.lowercased(), default: 0] += 1
+    }
+    return entries.map { entry in
+      let label: String
+      if entry.hasKnownName, (nameCounts[entry.rawName.lowercased()] ?? 0) > 1 {
+        label = "\(entry.rawName) · \(entry.id)"
+      } else {
+        label = entry.rawName
+      }
+      return AgentChoice(id: entry.id, label: label, isDeletedFallback: entry.isDeletedFallback)
+    }
+  }
+
+  /// Resolves the human-readable agent label for a Bot's dispatched work summary, disambiguating
+  /// duplicate display names and falling back to the saved ID when the agent was removed.
+  public static func displayAgentName(
+    for agentId: String,
+    in agents: [AgentStatus],
+    agentOrder: [String] = []
+  ) -> String {
+    let trimmed = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return agentId }
+    if let match = agentChoices(from: agents, agentOrder: agentOrder, savedAgentId: trimmed)
+      .first(where: { $0.id == trimmed })
+    {
+      return match.label
+    }
+    return trimmed
+  }
+
   private static func normalizedOptional(_ value: String?) -> String? {
     guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
       return nil
@@ -1989,7 +2065,7 @@ public struct BotChanges: Codable, Hashable, Sendable {
     description = try c.decodeIfPresent(String.self, forKey: .description)
     avatar = try c.decodeIfPresent(BotAvatar.self, forKey: .avatar)
     work = try? c.decodeIfPresent(BotWorkModel.self, forKey: .work)
-    clearWork = (try? c.decodeNil(forKey: .work)) == true && work == nil
+    clearWork = c.contains(.work) && (try? c.decodeNil(forKey: .work)) == true && work == nil
     agentId = try c.decodeIfPresent(String.self, forKey: .agentId)
     model = try c.decodeIfPresent(String.self, forKey: .model)
     effort = try c.decodeIfPresent(String.self, forKey: .effort)

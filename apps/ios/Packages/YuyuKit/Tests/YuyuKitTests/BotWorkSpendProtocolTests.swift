@@ -128,6 +128,9 @@ import Testing
     let unrelatedPayload = try JSONValue(encoding: BotChanges(name: "Renamed"))
     #expect(unrelatedPayload == ["name": "Renamed"])
     #expect(unrelatedPayload["work"] == nil)
+    let roundTrippedUnrelated = try unrelatedPayload.decode(as: BotChanges.self)
+    #expect(roundTrippedUnrelated.work == nil)
+    #expect(roundTrippedUnrelated.clearWork == false)
   }
 
   @Test func updatesBotWorkModelAndEffortWhileDroppingIncompatibleEfforts() {
@@ -329,43 +332,420 @@ import Testing
     )
 
     let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-    #expect(tracker.delayBeforeNextRead(for: hostA, now: t0) == 0)
+    let dayStart = BotSpendTracker.dayStart(for: t0)
+    #expect(tracker.delayBeforeNextRead(for: hostA, now: t0, todayStart: dayStart) == 0)
 
     // Accepting for current supported target shows the value and enforces 60s throttle.
-    tracker.recordAttempt(for: hostA, at: t0)
-    let acceptedInitial = tracker.accept(spendA, from: hostA, current: hostA, supported: true)
+    tracker.recordAttempt(for: hostA, dayStart: dayStart, at: t0)
+    let acceptedInitial = tracker.accept(
+      spendA, from: hostA, requestedDayStart: dayStart, current: hostA, currentDayStart: dayStart, supported: true)
     #expect(acceptedInitial)
-    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true) == spendA)
-    #expect(tracker.delayBeforeNextRead(for: hostA, now: t0.addingTimeInterval(25)) == 35)
-    #expect(tracker.delayBeforeNextRead(for: hostA, now: t0.addingTimeInterval(60)) == 0)
+    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true, todayStart: dayStart) == spendA)
+    #expect(tracker.delayBeforeNextRead(for: hostA, now: t0.addingTimeInterval(25), todayStart: dayStart) == 35)
+    #expect(tracker.delayBeforeNextRead(for: hostA, now: t0.addingTimeInterval(60), todayStart: dayStart) == 0)
 
-    // A failed read records the attempt time but leaves the last spend intact.
-    tracker.recordAttempt(for: hostA, at: t0.addingTimeInterval(60))
-    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true) == spendA)
+    // A failed read on the same day records the attempt time but leaves the last spend intact.
+    tracker.recordAttempt(for: hostA, dayStart: dayStart, at: t0.addingTimeInterval(60))
+    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true, todayStart: dayStart) == spendA)
 
     // If the host loses bot-work-spend support, nothing is displayed and late answers are ignored.
-    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: false) == nil)
-    let acceptedUnsupported = tracker.accept(spendB, from: hostA, current: hostA, supported: false)
+    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: false, todayStart: dayStart) == nil)
+    let acceptedUnsupported = tracker.accept(
+      spendB, from: hostA, requestedDayStart: dayStart, current: hostA, currentDayStart: dayStart, supported: false)
     #expect(!acceptedUnsupported)
 
     // Late answer from an older connection generation is rejected.
-    let acceptedStaleGen = tracker.accept(spendB, from: hostA, current: hostAReconnected, supported: true)
+    let acceptedStaleGen = tracker.accept(
+      spendB, from: hostA, requestedDayStart: dayStart, current: hostAReconnected, currentDayStart: dayStart,
+      supported: true)
     #expect(!acceptedStaleGen)
-    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true) == spendA)
+    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true, todayStart: dayStart) == spendA)
 
     // Switching to another Bot or another host never shows hostA/bot-1's spend and rejects late hostA replies.
-    #expect(tracker.displayed(hostId: "host-a", botId: "bot-2", supported: true) == nil)
-    #expect(tracker.displayed(hostId: "host-b", botId: "bot-1", supported: true) == nil)
+    #expect(tracker.displayed(hostId: "host-a", botId: "bot-2", supported: true, todayStart: dayStart) == nil)
+    #expect(tracker.displayed(hostId: "host-b", botId: "bot-1", supported: true, todayStart: dayStart) == nil)
     tracker.align(hostId: "host-b", botId: "bot-1")
-    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true) == nil)
-    let acceptedOtherHost = tracker.accept(spendA, from: hostA, current: hostB, supported: true)
+    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true, todayStart: dayStart) == nil)
+    let acceptedOtherHost = tracker.accept(
+      spendA, from: hostA, requestedDayStart: dayStart, current: hostB, currentDayStart: dayStart, supported: true)
     #expect(!acceptedOtherHost)
-    let acceptedOtherBot = tracker.accept(spendA, from: hostABot2, current: hostB, supported: true)
+    let acceptedOtherBot = tracker.accept(
+      spendA, from: hostABot2, requestedDayStart: dayStart, current: hostB, currentDayStart: dayStart, supported: true)
     #expect(!acceptedOtherBot)
-    #expect(tracker.delayBeforeNextRead(for: hostB, now: t0.addingTimeInterval(10)) == 0)
-    let acceptedHostB = tracker.accept(spendB, from: hostB, current: hostB, supported: true)
+    #expect(tracker.delayBeforeNextRead(for: hostB, now: t0.addingTimeInterval(10), todayStart: dayStart) == 0)
+    let acceptedHostB = tracker.accept(
+      spendB, from: hostB, requestedDayStart: dayStart, current: hostB, currentDayStart: dayStart, supported: true)
     #expect(acceptedHostB)
-    #expect(tracker.displayed(hostId: "host-b", botId: "bot-1", supported: true) == spendB)
+    #expect(tracker.displayed(hostId: "host-b", botId: "bot-1", supported: true, todayStart: dayStart) == spendB)
+  }
+
+  // MARK: - Review fix #1: midnight day rollover
+
+  @Test func spendClearsAcrossMidnightDoesNotThrottleNextDayAndRejectsLateYesterdayResponse() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "Asia/Shanghai"))
+    let usageCalendar = UsageCalendar(calendar)
+
+    let beforeMidnight = try #require(
+      calendar.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 23, minute: 59, second: 30)))
+    let nearMidnight = try #require(
+      calendar.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 23, minute: 59, second: 58)))
+    let afterMidnight = try #require(
+      calendar.date(from: DateComponents(year: 2027, month: 1, day: 2, hour: 0, minute: 0, second: 10)))
+
+    let day1Range = BotSpend.todayRange(now: beforeMidnight.timeIntervalSince1970 * 1000, calendar: usageCalendar)
+    let day2Range = BotSpend.todayRange(now: afterMidnight.timeIntervalSince1970 * 1000, calendar: usageCalendar)
+    #expect(day1Range.from != day2Range.from)
+
+    let target = BotSpendTracker.Target(hostId: "host-a", botId: "bot-1", generation: 1)
+    let yesterdaySpend = BotSpend(
+      chat: SessionSpend(costs: ["USD": 12.3], tokens: 100_000, unpricedTokens: 0),
+      work: .zero,
+      missingHosts: []
+    )
+
+    var tracker = BotSpendTracker()
+    tracker.recordAttempt(for: target, dayStart: day1Range.from, at: beforeMidnight)
+    let acceptedDay1 = tracker.accept(
+      yesterdaySpend,
+      from: target,
+      requestedDayStart: day1Range.from,
+      current: target,
+      currentDayStart: day1Range.from,
+      supported: true
+    )
+    #expect(acceptedDay1)
+    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true, todayStart: day1Range.from) == yesterdaySpend)
+
+    // Sleep before midnight must cap at remaining time until 00:00 (30s), not the full 60s refresh window.
+    #expect(tracker.nextWakeDelay(for: target, now: beforeMidnight, todayRange: day1Range) == 30)
+
+    // Past midnight, yesterday's spend MUST NOT display even if the host is offline or the new read fails.
+    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true, todayStart: day2Range.from) == nil)
+
+    // Crossing midnight clears the 60s throttle immediately (23:59:30 -> 00:00:10 waits 0s, not 20s).
+    #expect(tracker.delayBeforeNextRead(for: target, now: afterMidnight, todayStart: day2Range.from) == 0)
+
+    // A request dispatched at 23:59:58 whose response arrives at 00:00:10 is rejected for day 2.
+    let lateAccepted = tracker.accept(
+      yesterdaySpend,
+      from: target,
+      requestedDayStart: BotSpendTracker.dayStart(for: nearMidnight, calendar: usageCalendar),
+      current: target,
+      currentDayStart: day2Range.from,
+      supported: true
+    )
+    #expect(!lateAccepted)
+    #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true, todayStart: day2Range.from) == nil)
+
+    // Registry also clears published spend on midnight failure without throttling the new day.
+    var registry = BotSpendRegistry()
+    let startedDay1 = registry.beginRead(for: target, dayStart: day1Range.from, now: beforeMidnight)
+    #expect(startedDay1)
+    let day1Outcome = registry.finishRead(
+      yesterdaySpend,
+      from: target,
+      requestedDayStart: day1Range.from,
+      current: target,
+      currentDayStart: day1Range.from,
+      supported: true,
+      at: beforeMidnight
+    )
+    #expect(day1Outcome.publishedChanged)
+    #expect(day1Outcome.published == StampedBotSpend(spend: yesterdaySpend, dayStart: day1Range.from))
+
+    // Failed post-midnight read clears yesterday's published spend and leaves day 2 unthrottled when requested on day 1.
+    let startedNearMidnight = registry.beginRead(for: target, dayStart: day1Range.from, now: nearMidnight, force: true)
+    #expect(startedNearMidnight)
+    let rolloverFail = registry.finishRead(
+      nil,
+      from: target,
+      requestedDayStart: day1Range.from,
+      current: target,
+      currentDayStart: day2Range.from,
+      supported: true,
+      at: afterMidnight
+    )
+    #expect(!rolloverFail.accepted)
+    #expect(rolloverFail.publishedChanged)
+    #expect(rolloverFail.published == nil)
+    #expect(registry.nextSleepDelay(for: target, now: afterMidnight, todayRange: day2Range) == 0)
+  }
+
+  // MARK: - Review fix #2: shared per-host registry, dedup polling, isolated redraw
+
+  @Test func spendRegistryDeduplicatesConcurrentViewersSuppressesNoOpPublishesAndLivesOutsideBotAboutViewState() throws {
+    let target = BotSpendTracker.Target(hostId: "host-a", botId: "bot-1", generation: 1)
+    let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+    let dayStart = BotSpendTracker.dayStart(for: t0)
+    let spend1 = BotSpend(
+      chat: SessionSpend(costs: ["USD": 8.1], tokens: 100_000, unpricedTokens: 0),
+      work: .zero,
+      missingHosts: []
+    )
+    let spend2 = BotSpend(
+      chat: SessionSpend(costs: ["USD": 9.4], tokens: 120_000, unpricedTokens: 0),
+      work: .zero,
+      missingHosts: []
+    )
+
+    var registry = BotSpendRegistry()
+    let viewerSidebar = UUID()
+    let viewerDetail = UUID()
+
+    // Two concurrent views for the same Bot start only ONE watcher loop.
+    let startedBySidebar = registry.addViewer(viewerSidebar, botId: "bot-1")
+    let startedByDetail = registry.addViewer(viewerDetail, botId: "bot-1")
+    #expect(startedBySidebar == true)
+    #expect(startedByDetail == false)
+    #expect(registry.viewerCount(for: "bot-1") == 2)
+
+    // In-flight request deduplicates concurrent reads.
+    let beganFirst = registry.beginRead(for: target, dayStart: dayStart, now: t0)
+    let beganDuplicate = registry.beginRead(for: target, dayStart: dayStart, now: t0)
+    #expect(beganFirst == true)
+    #expect(beganDuplicate == false)
+
+    // First response publishes a change.
+    let first = registry.finishRead(
+      spend1,
+      from: target,
+      requestedDayStart: dayStart,
+      current: target,
+      currentDayStart: dayStart,
+      supported: true,
+      at: t0
+    )
+    #expect(first.accepted)
+    #expect(first.publishedChanged)
+    #expect(first.published?.spend == spend1)
+
+    // Leaving one view keeps polling active; leaving both stops it while keeping today's cache.
+    let stoppedAfterSidebar = registry.removeViewer(viewerSidebar, botId: "bot-1")
+    #expect(stoppedAfterSidebar == false)
+    #expect(registry.hasViewers(for: "bot-1"))
+    let stoppedAfterDetail = registry.removeViewer(viewerDetail, botId: "bot-1")
+    #expect(stoppedAfterDetail == true)
+    #expect(!registry.hasViewers(for: "bot-1"))
+
+    // Re-opening 10s later reuses cached spend and does NOT re-fetch within the 60s window.
+    let viewerReopened = UUID()
+    let startedOnReopen = registry.addViewer(viewerReopened, botId: "bot-1")
+    #expect(startedOnReopen == true)
+    #expect(registry.displayed(hostId: "host-a", botId: "bot-1", supported: true, todayStart: dayStart) == spend1)
+    let beganWithinMinute = registry.beginRead(for: target, dayStart: dayStart, now: t0.addingTimeInterval(10))
+    #expect(beganWithinMinute == false)
+
+    // At 60s, a poll returning the exact same spend MUST NOT flag a UI redraw.
+    let beganAt60 = registry.beginRead(for: target, dayStart: dayStart, now: t0.addingTimeInterval(60))
+    #expect(beganAt60 == true)
+    let unchanged = registry.finishRead(
+      spend1,
+      from: target,
+      requestedDayStart: dayStart,
+      current: target,
+      currentDayStart: dayStart,
+      supported: true,
+      at: t0.addingTimeInterval(60)
+    )
+    #expect(unchanged.accepted)
+    #expect(!unchanged.publishedChanged)
+
+    // At 120s, a failed poll keeps spend1 and MUST NOT flag a UI redraw.
+    let beganAt120 = registry.beginRead(for: target, dayStart: dayStart, now: t0.addingTimeInterval(120))
+    #expect(beganAt120 == true)
+    let failed = registry.finishRead(
+      nil,
+      from: target,
+      requestedDayStart: dayStart,
+      current: target,
+      currentDayStart: dayStart,
+      supported: true,
+      at: t0.addingTimeInterval(120)
+    )
+    #expect(!failed.accepted)
+    #expect(!failed.publishedChanged)
+    #expect(failed.published?.spend == spend1)
+
+    // At 180s, a changed spend DOES flag a publish update.
+    let beganAt180 = registry.beginRead(for: target, dayStart: dayStart, now: t0.addingTimeInterval(180))
+    #expect(beganAt180 == true)
+    let changed = registry.finishRead(
+      spend2,
+      from: target,
+      requestedDayStart: dayStart,
+      current: target,
+      currentDayStart: dayStart,
+      supported: true,
+      at: t0.addingTimeInterval(180)
+    )
+    #expect(changed.accepted)
+    #expect(changed.publishedChanged)
+    #expect(changed.published?.spend == spend2)
+
+    // Source contract: BotAboutView must not own @State BotSpendTracker; polling lives on HostModel.botSpends
+    // and only an isolated spend row subview subscribes to it.
+    let iosRoot = Self.iosRootURL()
+    let aboutSource = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Bots/BotAboutView.swift"), encoding: .utf8)
+    let hostModelSource = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/App/HostModel.swift"), encoding: .utf8)
+    #expect(!aboutSource.contains("@State private var spendTracker"))
+    #expect(aboutSource.contains("struct BotSpendHeaderRow"))
+    #expect(aboutSource.contains("host.botSpends"))
+    #expect(hostModelSource.contains("var botSpends: BotSpendStore"))
+  }
+
+  // MARK: - Review fix #3: accessibility large text wrapping on SetRow / MenuValue / BotChoiceRow
+
+  @Test func settingsRowsAndMenuValuesStackAndAllowMultiLineWrappingAtAccessibilitySizes() throws {
+    // 1. Line limit allows unlimited wrapping at accessibility sizes and stays 1 line at regular sizes.
+    #expect(SettingsRowLayoutMath.valueLineLimit(isAccessibilitySize: false) == 1)
+    #expect(SettingsRowLayoutMath.valueLineLimit(isAccessibilitySize: true) == nil)
+
+    // 2. At accessibility size (AX5), a long model summary stacks beneath the title and constrains width
+    //    within [leadingInset, totalWidth] so wrapped text never clips or overflows.
+    let stacked = SettingsRowLayoutMath.arrange(
+      totalWidth: 320,
+      wordsIdealWidth: 180,
+      endIdealWidth: 460,
+      leadingInset: 32,
+      spacing: 12,
+      large: true
+    )
+    #expect(stacked.stackedUnder)
+    #expect(stacked.wordsWidth == 320)
+    #expect(stacked.endX == 32)
+    #expect(stacked.endWidth == 288)
+    #expect(stacked.endX + stacked.endWidth <= 320)
+    #expect(stacked.constrainEndWidth)
+
+    // 3. Even when value is <= totalWidth / 4, if title + value overflow totalWidth at accessibility size,
+    //    stacking underneath gives both lines full room instead of squeezing either to half a word.
+    let tightTitle = SettingsRowLayoutMath.arrange(
+      totalWidth: 320,
+      wordsIdealWidth: 270,
+      endIdealWidth: 70,
+      leadingInset: 0,
+      spacing: 12,
+      large: true
+    )
+    #expect(tightTitle.stackedUnder)
+    #expect(tightTitle.wordsWidth == 320)
+    #expect(tightTitle.endWidth == 70)
+
+    // 4. Regular text size keeps single-row horizontal layout.
+    let regular = SettingsRowLayoutMath.arrange(
+      totalWidth: 320,
+      wordsIdealWidth: 120,
+      endIdealWidth: 140,
+      leadingInset: 0,
+      spacing: 12,
+      large: false
+    )
+    #expect(!regular.stackedUnder)
+    #expect(regular.endX == 180)
+    #expect(regular.endWidth == 140)
+
+    // 5. Source contract: SetRow, SetValue, MenuValue, and BotChoiceRow all honor isAccessibilitySize.
+    let iosRoot = Self.iosRootURL()
+    let setRowSource = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Hosts/SetRow.swift"), encoding: .utf8)
+    let formPartsSource = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Common/FormParts.swift"), encoding: .utf8)
+    let botPagePartsSource = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Bots/BotPageParts.swift"), encoding: .utf8)
+
+    #expect(setRowSource.contains("SettingsRowLayoutMath.arrange("))
+    #expect(setRowSource.contains("SettingsRowLayoutMath.valueLineLimit(isAccessibilitySize:"))
+
+    let menuValueStart = try #require(formPartsSource.range(of: "struct MenuValue: View"))
+    let menuValueEnd = try #require(formPartsSource.range(of: "struct DestructiveRow: View"))
+    let menuValueSlice = String(formPartsSource[menuValueStart.lowerBound..<menuValueEnd.lowerBound])
+    #expect(menuValueSlice.contains("isAccessibilitySize"))
+    #expect(!menuValueSlice.contains(".lineLimit(1)"))
+
+    let choiceRowStart = try #require(botPagePartsSource.range(of: "struct BotChoiceRow: View"))
+    let choiceRowEnd = try #require(botPagePartsSource.range(of: "struct BotAccessSwitch: View"))
+    let choiceRowSlice = String(botPagePartsSource[choiceRowStart.lowerBound..<choiceRowEnd.lowerBound])
+    #expect(choiceRowSlice.contains("isAccessibilitySize"))
+    #expect(choiceRowSlice.contains("VStack("))
+  }
+
+  // MARK: - Review fix #4: duplicate account disambiguation, order/filter, deleted agent fallback
+
+  @Test func workAgentChoicesDisambiguateDuplicateNamesOrderFilterExternalAndPreserveDeletedNameOrId() throws {
+    func makeAgent(
+      _ id: String, name: String, disabled: Bool = false
+    ) throws -> AgentStatus {
+      try JSONValue.object([
+        "id": .string(id),
+        "name": .string(name),
+        "state": "ready",
+        "canStart": true,
+        "registered": true,
+        "disabled": .bool(disabled),
+        "capabilities": [:],
+        "limits": [],
+      ]).decode(as: AgentStatus.self)
+    }
+
+    let claudeMain = try makeAgent("claude-code", name: "Claude Code")
+    let claudeWork = try makeAgent("claude-code~work", name: "Work")
+    let codexWork = try makeAgent("codex~work", name: "Work")
+    let gemini = try makeAgent("gemini", name: "Gemini CLI")
+    let external = try makeAgent("external~slack", name: "External")
+    let disabledOld = try makeAgent("codex~retired", name: "Legacy Work", disabled: true)
+
+    let agents = [claudeMain, claudeWork, codexWork, gemini, external, disabledOld]
+    let order = ["gemini", "codex~work", "claude-code~work", "claude-code"]
+
+    // 1. Respects agentOrder, excludes external~* agents, and disambiguates duplicate "Work" names.
+    let choices = BotWorkModel.agentChoices(from: agents, agentOrder: order, savedAgentId: nil)
+    #expect(choices.map(\.id) == ["gemini", "codex~work", "claude-code~work", "claude-code"])
+    #expect(choices[0].label == "Gemini CLI")
+    #expect(choices[1].label == "Work · codex~work")
+    #expect(choices[2].label == "Work · claude-code~work")
+    #expect(choices[3].label == "Claude Code")
+    #expect(!choices.contains(where: { $0.id == "external~slack" }))
+
+    // 2. Deleted agent completely absent from host.agents shows its saved ID, never anonymous "the agent".
+    let withDeleted = BotWorkModel.agentChoices(from: agents, agentOrder: order, savedAgentId: "codex~deleted")
+    let deletedChoice = try #require(withDeleted.last)
+    #expect(deletedChoice == BotWorkModel.AgentChoice(id: "codex~deleted", label: "codex~deleted", isDeletedFallback: true))
+    #expect(BotWorkModel.displayAgentName(for: "codex~deleted", in: agents, agentOrder: order) == "codex~deleted")
+
+    // 3. Disabled/uninstalled agent still listed in host.agents keeps its original name.
+    let withDisabled = BotWorkModel.agentChoices(from: agents, agentOrder: order, savedAgentId: "codex~retired")
+    let disabledChoice = try #require(withDisabled.last)
+    #expect(disabledChoice == BotWorkModel.AgentChoice(id: "codex~retired", label: "Legacy Work", isDeletedFallback: true))
+    #expect(BotWorkModel.displayAgentName(for: "codex~retired", in: agents, agentOrder: order) == "Legacy Work")
+
+    // 4. Summary display name also disambiguates duplicate account names.
+    #expect(BotWorkModel.displayAgentName(for: "claude-code~work", in: agents, agentOrder: order) == "Work · claude-code~work")
+    #expect(BotWorkModel.displayAgentName(for: "claude-code", in: agents, agentOrder: order) == "Claude Code")
+
+    // 5. Source contract: BotWorkModelPage draws AgentMark and uses BotWorkModel.agentChoices;
+    //    BotDisplay.workModelSummary uses BotWorkModel.displayAgentName.
+    let iosRoot = Self.iosRootURL()
+    let settingsSource = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Bots/BotSettingsPages.swift"), encoding: .utf8)
+    let badgesSource = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Bots/BotBadges.swift"), encoding: .utf8)
+    let workPageStart = try #require(settingsSource.range(of: "struct BotWorkModelPage: View"))
+    let workPageSlice = String(settingsSource[workPageStart.lowerBound...])
+    #expect(workPageSlice.contains("AgentMark(option.id, size: 18)"))
+    #expect(workPageSlice.contains("BotWorkModel.agentChoices("))
+    #expect(badgesSource.contains("BotWorkModel.displayAgentName("))
+  }
+
+  private static func iosRootURL() -> URL {
+    URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
   }
 
   // MARK: - Localization catalog coverage

@@ -413,10 +413,14 @@ struct ChoiceRow: View {
 /// A row's value that opens a menu: the value, then the up-down mark.
 struct MenuValue: View {
   let text: Text
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     HStack(spacing: 5) {
-      text.lineLimit(1)
+      text
+        .lineLimit(SettingsRowLayoutMath.valueLineLimit(isAccessibilitySize: typeSize.isAccessibilitySize))
+        .fixedSize(horizontal: false, vertical: true)
+        .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
       Image(icon: .upDown).font(Typography.icon(14))
     }
     .foregroundStyle(Palette.ink2)

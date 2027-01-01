@@ -302,7 +302,11 @@ enum BotDisplay {
     guard let work = bot.work else {
       return String(localized: "Same as main chat", table: "Yuyu")
     }
-    let agentName = host.agentName(work.agentId)
+    let agentName = BotWorkModel.displayAgentName(
+      for: work.agentId,
+      in: host.agents,
+      agentOrder: host.effectiveAgentOrder
+    )
     let modelName = work.model.map { host.modelTitle($0, agentId: work.agentId).words }
     let effortName = effortDisplayName(agentId: work.agentId, model: work.model, effort: work.effort, on: host)
     return [agentName, modelName == agentName ? nil : modelName, effortName]

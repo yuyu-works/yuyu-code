@@ -1098,11 +1098,6 @@ struct BotWorkModelPage: View {
   let host: HostModel
   let botId: String
 
-  private struct AgentOption: Identifiable {
-    let id: String
-    let name: String
-  }
-
   private var bot: BotView? { host.bot(botId) }
   private var online: Bool { host.state.isConnected }
   private var supported: Bool { host.supportsBotWorkSpend }
@@ -1136,6 +1131,8 @@ struct BotWorkModelPage: View {
           HStack(spacing: 12) {
             Text("Same as main chat", tableName: "Yuyu")
               .foregroundStyle(Palette.ink)
+              .multilineTextAlignment(.leading)
+              .fixedSize(horizontal: false, vertical: true)
               .frame(maxWidth: .infinity, alignment: .leading)
             BotPickMark(on: work == nil)
           }
@@ -1154,8 +1151,11 @@ struct BotWorkModelPage: View {
             }
           } label: {
             HStack(spacing: 12) {
-              Text(verbatim: option.name)
+              AgentMark(option.id, size: 18)
+              Text(verbatim: option.label)
                 .foregroundStyle(Palette.ink)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
               BotPickMark(on: selected)
             }
@@ -1254,11 +1254,11 @@ struct BotWorkModelPage: View {
     }
   }
 
-  private func agentOptions(for bot: BotView) -> [AgentOption] {
-    var items = host.agents.menuAgents.map { AgentOption(id: $0.id, name: $0.name) }
-    if let savedId = bot.work?.agentId, !items.contains(where: { $0.id == savedId }) {
-      items.append(AgentOption(id: savedId, name: host.agentName(savedId)))
-    }
-    return items
+  private func agentOptions(for bot: BotView) -> [BotWorkModel.AgentChoice] {
+    BotWorkModel.agentChoices(
+      from: host.agents,
+      agentOrder: host.effectiveAgentOrder,
+      savedAgentId: bot.work?.agentId
+    )
   }
 }

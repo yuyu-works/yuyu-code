@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import YuyuKit
 
 /// What a Bot is and can do, opened from its picture: its tasks, memory, files and the chat's
@@ -15,22 +16,14 @@ struct BotAboutView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.openBotPage) private var openPage
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.scenePhase) private var scenePhase
   @State private var space: BotSpaceList?
   @State private var routinesOn: Int?
-  @State private var spendTracker = BotSpendTracker()
   @State private var dispatching = false
   @State private var turnedAway = false
   @State private var pokeToken = 0
 
   private var bot: BotView? { host.bot(botId) }
   private var online: Bool { host.state.isConnected }
-  private var displayedSpend: BotSpend? {
-    spendTracker.displayed(hostId: host.id, botId: botId, supported: host.supportsBotWorkSpend)
-  }
-  private var spendWatchKey: String {
-    "\(host.id)/\(botId)/\(bot != nil)/\(online)/\(host.supportsBotWorkSpend)/\(host.welcomeGeneration)/\(scenePhase == .active)"
-  }
   /// The session whose terminals the Terminal tile opens; nil without the tile.
   private var terminalsOf: String? {
     BotChatTerminals.session(ofChat: chatSessionId, allowed: host.terminalAllowed, online: online)
@@ -40,11 +33,7 @@ struct BotAboutView: View {
     Group {
       if let bot { page(bot) } else { BotMissing() }
     }
-    .onChange(of: "\(host.id)/\(botId)") { _, _ in
-      spendTracker.align(hostId: host.id, botId: botId)
-    }
     .task(id: "\(host.id)/\(botId)/\(online)") { await read() }
-    .task(id: spendWatchKey) { await watchSpend() }
     .drawer(isPresented: $dispatching) {
       if let bot { BotJobDrawer(host: host, bot: bot) }
     }
@@ -91,7 +80,7 @@ struct BotAboutView: View {
     }
     .refreshable {
       async let base: Void = read()
-      async let spendRefresh: Void = refreshSpendNow()
+      async let spendRefresh: Void = host.botSpends.refreshNow(botId: botId)
       _ = await (base, spendRefresh)
     }
     .toolbar {
@@ -148,10 +137,7 @@ struct BotAboutView: View {
           .multilineTextAlignment(.center)
           .padding(.top, 6)
       }
-      if let spend = displayedSpend, let display = BotDisplay.spendDisplay(for: spend) {
-        BotSpendBlock(display: display)
-          .padding(.top, 6)
-      }
+      BotSpendHeaderRow(host: host, botId: bot.id)
       if let calls = bot.pausedCalls?.count, calls > 0 {
         Button("\(calls) calls turned away") { turnedAway = true }
           .buttonStyle(.secondary(.small))
@@ -379,54 +365,41 @@ struct BotAboutView: View {
     }
     _ = await (proposals, targets, servers)
   }
+}
 
-  private func watchSpend() async {
-    spendTracker.align(hostId: host.id, botId: botId)
-    guard bot != nil, online, host.supportsBotWorkSpend, scenePhase == .active else { return }
-    let target = BotSpendTracker.Target(hostId: host.id, botId: botId, generation: host.welcomeGeneration)
-    while !Task.isCancelled {
-      let wait = spendTracker.delayBeforeNextRead(for: target, now: .now)
-      if wait > 0 {
-        do {
-          try await Task.sleep(for: .seconds(wait))
-        } catch {
-          return
-        }
-      }
-      guard !Task.isCancelled else { return }
-      await readSpend(target: target)
-      do {
-        try await Task.sleep(for: .seconds(BotSpendTracker.refreshInterval))
-      } catch {
-        return
+/// Isolated spend subscriber so periodic refreshes update only this header row without
+/// re-evaluating `BotAboutView.body`, and multiple views share one poller on `host.botSpends`.
+private struct BotSpendHeaderRow: View {
+  let host: HostModel
+  let botId: String
+  @Environment(\.scenePhase) private var scenePhase
+
+  private struct WatchKey: Equatable {
+    let host: ObjectIdentifier
+    let botId: String
+    let active: Bool
+  }
+
+  private var watchActive: Bool {
+    scenePhase == .active && host.supportsBotWorkSpend && !host.wasRemoved
+  }
+
+  var body: some View {
+    let spend = host.botSpends.displayedSpend(for: botId)
+    ZStack {
+      Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+      if let spend, let display = BotDisplay.spendDisplay(for: spend) {
+        BotSpendBlock(display: display)
+          .padding(.top, 6)
       }
     }
-  }
-
-  private func refreshSpendNow() async {
-    guard bot != nil, online, host.supportsBotWorkSpend else { return }
-    let target = BotSpendTracker.Target(hostId: host.id, botId: botId, generation: host.welcomeGeneration)
-    await readSpend(target: target)
-  }
-
-  private func readSpend(target: BotSpendTracker.Target) async {
-    guard bot != nil, online, host.supportsBotWorkSpend, !host.wasRemoved else { return }
-    let range = BotSpend.todayRange(now: Date.now.timeIntervalSince1970 * 1000)
-    let features = host.features
-    do {
-      let fresh = try await host.client.botSpend(target.botId, from: range.from, to: range.to, features: features)
-      guard !Task.isCancelled else { return }
-      let current = BotSpendTracker.Target(hostId: host.id, botId: botId, generation: host.welcomeGeneration)
-      spendTracker.recordAttempt(for: target, at: .now)
-      if let fresh {
-        spendTracker.accept(
-          fresh, from: target, current: current, supported: host.supportsBotWorkSpend && !host.wasRemoved)
-      }
-    } catch is CancellationError {
-      return
-    } catch {
-      guard !Task.isCancelled else { return }
-      spendTracker.recordAttempt(for: target, at: .now)
+    .task(id: WatchKey(host: ObjectIdentifier(host), botId: botId, active: watchActive)) {
+      guard watchActive else { return }
+      await host.botSpends.watch(botId: botId)
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+      guard watchActive else { return }
+      host.botSpends.significantTimeChanged(botId: botId)
     }
   }
 }
