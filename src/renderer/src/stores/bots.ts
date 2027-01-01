@@ -893,6 +893,11 @@ function resolveLegacyGrants(raw: BotView): BotGrant[] {
   return grantsFromAuthorizedHosts(hosts, fallbackLevel)
 }
 
+/** Only a successful list from this Bot's own computer can establish its absence. */
+export function botMissing(state: Pick<BotsStore, 'byId' | 'loadedHosts'>, botId: string): boolean {
+  return !state.byId[botId] && state.loadedHosts[hostOfBotKey(botId) ?? ''] === true
+}
+
 export { resolveShownBotChatSession }
 
 /** The session of the chat a Bot's page shows: the picked one while open, else the first open chat. */
