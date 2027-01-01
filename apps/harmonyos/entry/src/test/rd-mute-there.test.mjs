@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import {
-  ClientDataLane, DATA_LANE_FEATURE, REMOTE_DESKTOP_REPLACES, RemoteDesktopControlDecoder,
-  StreamMux, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
+  ClientDataLane, DATA_LANE_FEATURE, REMOTE_DESKTOP_REPLACES, RemoteDesktopBinarySession,
+  RemoteDesktopControlDecoder, StreamMux, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
 } from '@yuyu/kit';
 import { DesktopMuteThere } from '../main/ets/state/DesktopMuteThere.ts';
 import * as kit from '@yuyu/kit';
@@ -1203,4 +1203,55 @@ test('clears requested when listening stops while hidden so re-entering never ap
   assert.deepEqual(saved.sync({ listening: true, control: true, capable: true }), {
     visible: true, active: false, pending: true, send: true,
   });
+});
+
+test('late failure from an earlier mute send does not clear a newer pending send', async t => {
+  const savedSound = new Map([['one', true]]);
+  const savedMute = new Map();
+  const f = await viewerSession(t, { savedSound, savedMute });
+  assert.equal(f.state.canMuteThere, true);
+  assert.equal(f.state.mutedThere, false);
+
+  const sends = [];
+  t.mock.method(RemoteDesktopBinarySession.prototype, 'muteThere', on => new Promise((resolve, reject) => {
+    sends.push({ on, resolve, reject });
+  }));
+
+  // First send is still in flight when audio restarts and a second send begins.
+  f.viewer.toggleMuteThere();
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0].on, true);
+
+  f.viewer.toggleAudio();
+  await setImmediate();
+  f.viewer.toggleAudio();
+  await setImmediate();
+
+  f.viewer.toggleMuteThere();
+  assert.equal(sends.length, 2);
+  assert.equal(sends[1].on, true);
+
+  // First send rejects after the second send has started: second send must stay pending.
+  sends[0].reject(new Error('stale send failed'));
+  await setImmediate();
+  f.viewer.toggleMuteThere();
+  assert.equal(sends.length, 2);
+
+  // Host confirmation still matches the intact second pending send and persists saved=true.
+  sends[1].resolve();
+  await f.sendControl({ type: 'audio.mute.state', state: 'on', requested: true });
+  await setImmediate();
+  assert.equal(f.state.mutedThere, true);
+  assert.equal(savedMute.get('one'), true);
+
+  // Failure of the current send still clears pending so the user can retry.
+  f.viewer.toggleMuteThere();
+  assert.equal(sends.length, 3);
+  assert.equal(sends[2].on, false);
+  sends[2].reject(new Error('current send failed'));
+  await setImmediate();
+  f.viewer.toggleMuteThere();
+  assert.equal(sends.length, 4);
+  assert.equal(sends[3].on, false);
+  sends[3].resolve();
 });

@@ -192,6 +192,7 @@ export class RemoteDesktopViewer {
   private binary?: RemoteDesktopBinarySession;
   private audio?: DesktopListening;
   private readonly mute = new DesktopMuteThere();
+  private muteSendId = 0;
   private speaking = false;
   private readonly clipboard = new RemoteDesktopClipboardShare();
   private supportsImages = false;
@@ -1453,7 +1454,10 @@ export class RemoteDesktopViewer {
     const host = this.binding?.link.hostId;
     if (step.save !== undefined && host) this.output.audio?.saveMute?.(host, step.save);
     if (step.send !== undefined && this.binary?.canMuteThere && this.state.control) {
-      void this.binary.muteThere(step.send).catch((): void => { this.mute.clearPending(); });
+      const sendId = ++this.muteSendId;
+      void this.binary.muteThere(step.send).catch((): void => {
+        if (this.muteSendId === sendId) this.mute.clearPending();
+      });
     }
     if (step.notice !== undefined && !this.closed) this.output.muteNotice?.(step.notice);
   }
