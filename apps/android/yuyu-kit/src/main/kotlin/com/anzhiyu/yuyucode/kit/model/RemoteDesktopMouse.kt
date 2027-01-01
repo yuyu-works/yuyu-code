@@ -111,6 +111,11 @@ class RemoteDesktopMouse(
         clearWheel()
     }
 
+    /** Something else came between two clicks. A button still down keeps its press. */
+    fun endClicks() {
+        if (press?.lifted != null) press = null
+    }
+
     fun leave() {
         // Android may send hover exit immediately before each down in a double click.
         overPicture = false

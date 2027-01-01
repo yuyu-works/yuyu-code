@@ -52,6 +52,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopLatency
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModeResult
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopNoticeEffect
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopOpenEventBuffer
@@ -253,7 +254,8 @@ internal class RemoteDesktopSessionController(
         if (stopped || _uiState.value.phase !is RemoteDesktopSessionUiState.Phase.Live) return
         if (watching) binarySession?.pictureShown()
         pictureGeneration++
-        if (!_uiState.value.hasCurrentPicture) {
+        val first = !_uiState.value.hasCurrentPicture
+        if (first) {
             place.displayed(_uiState.value)
             nodeChange?.let { change ->
                 nodeChange = null
@@ -263,8 +265,9 @@ internal class RemoteDesktopSessionController(
             retry.pictureCame()
             cancelFirstFrameWatchdog()
         }
+        val fresh = captures.answers(frame.seq.toUInt(), frame.capturedUs)
         _uiState.update { current ->
-            val picture = current.withPicture(frame.jpeg, frame.cursorIncluded)
+            val picture = current.withPicture(frame.jpeg, frame.cursorIncluded, fresh)
             if (frame.width == null && frame.height == null && !picture.reconnecting) picture
             else picture.copy(
                 reconnecting = false,
@@ -272,6 +275,7 @@ internal class RemoteDesktopSessionController(
                 videoHeight = frame.height ?: picture.videoHeight,
             )
         }
+        if (first && _uiState.value.checkingPermission) startFirstFrameWatchdog(generation, immediate = true)
     }
 
     fun visibilityChanged(blocked: Boolean, hidden: Boolean = blocked, current: () -> Boolean) {
@@ -532,8 +536,10 @@ internal class RemoteDesktopSessionController(
     fun wakeDisplay(localTouchLocked: Boolean, movement: RemoteDesktopInputEvent.MouseMove? = null) {
         if (stopped || pausedByLifecycle || !clipboardAccess.acceptsInput || binarySession?.pendingMode == RemoteDesktopMode.VIEW) return
         if (!_uiState.value.canWake(localTouchLocked)) return
-        val mouseRetry = movement != null && _uiState.value.wake == DisplayWake.TIMED_OUT
-        _uiState.update { it.copy(wake = if (mouseRetry) DisplayWake.MOUSE_RETRY else DisplayWake.REQUESTED) }
+        // The line may already belong to the next viewer while the sleep shown here is the last one's.
+        if (binarySession?.let { it.viewerId != _uiState.value.viewerId } == true) return
+        val again = _uiState.value.wake == DisplayWake.TIMED_OUT
+        _uiState.update { it.copy(wake = if (again) DisplayWake.REQUESTED_AGAIN else DisplayWake.REQUESTED) }
         dispatchSingleInput(movement ?: RemoteDesktopInputEvent.Key("ShiftLeft"))
         wakeJob?.cancel()
         wakeJob = scope.launch {
@@ -710,49 +716,26 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    fun takeOver() {
-        if (stopped || _uiState.value.takingOver) return
-        claim.asked()
-        val bin = binarySession
-        if (bin != null && !bin.isClosed) {
-            _uiState.update { it.copy(takingOver = true) }
-            bin.send(RemoteDesktopViewerToHostControl.SessionTakeOver)
-            scope.launch {
-                delay(1_500L)
-                _uiState.update { it.copy(takingOver = false) }
-            }
-            return
-        }
-        val vid = _uiState.value.viewerId ?: return
-        if (usingLegacyRpc) {
-            _uiState.update { it.copy(takingOver = true) }
-            scope.launch {
-                runCatching { host.remoteDesktop.takeOver(vid) }
-                    .onSuccess { res ->
-                        claim.granted(res.mode, null, false)
-                        _uiState.update {
-                            it.copy(
-                                mode = res.mode,
-                                activeController = res.activeController,
-                                takingOver = false,
-                            )
-                        }
-                    }
-                    .onFailure { err ->
-                        _uiState.update { it.copy(takingOver = false) }
-                        onToast(err.message ?: YuyuStrings.t("Couldn't take over control"))
-                    }
-            }
-        }
-    }
+    fun takeOver() = claimControl(
+        RemoteDesktopViewerToHostControl.SessionTakeOver, YuyuStrings.t("Couldn't take over control"),
+    ) { host.remoteDesktop.takeOver(it) }
 
-    fun requestControl() {
+    fun requestControl() = claimControl(
+        RemoteDesktopViewerToHostControl.SessionSetMode(RemoteDesktopMode.CONTROL),
+        YuyuStrings.t("Couldn't switch to control mode"),
+    ) { host.remoteDesktop.setMode(it, RemoteDesktopMode.CONTROL) }
+
+    private fun claimControl(
+        message: RemoteDesktopViewerToHostControl,
+        failure: String,
+        ask: suspend (String) -> RemoteDesktopModeResult,
+    ) {
         if (stopped || _uiState.value.takingOver) return
         claim.asked()
         val bin = binarySession
         if (bin != null && !bin.isClosed) {
             _uiState.update { it.copy(takingOver = true) }
-            bin.send(RemoteDesktopViewerToHostControl.SessionSetMode(RemoteDesktopMode.CONTROL))
+            bin.send(message)
             scope.launch {
                 delay(1_500L)
                 _uiState.update { it.copy(takingOver = false) }
@@ -760,24 +743,21 @@ internal class RemoteDesktopSessionController(
             return
         }
         val vid = _uiState.value.viewerId ?: return
-        if (usingLegacyRpc) {
-            _uiState.update { it.copy(takingOver = true) }
-            scope.launch {
-                runCatching { host.remoteDesktop.setMode(vid, RemoteDesktopMode.CONTROL) }
-                    .onSuccess { res ->
-                        claim.granted(res.mode, null, false)
-                        _uiState.update {
-                            it.copy(
-                                mode = res.mode,
-                                activeController = res.activeController,
-                                takingOver = false,
-                            )
-                        }
-                    }
-                    .onFailure { err ->
-                        _uiState.update { it.copy(takingOver = false) }
-                        onToast(err.message ?: YuyuStrings.t("Couldn't switch to control mode"))
-                    }
+        if (!usingLegacyRpc) return
+        val gen = generation
+        _uiState.update { it.copy(takingOver = true) }
+        scope.launch {
+            val result = runCatching { ask(vid) }
+            // The answer is for the viewer that asked. A newer one has its own mode and controller.
+            if (stopped || generation != gen || _uiState.value.viewerId != vid) return@launch
+            result.onSuccess { res ->
+                claim.granted(res.mode, null, false)
+                _uiState.update {
+                    it.copy(mode = res.mode, activeController = res.activeController, takingOver = false)
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(takingOver = false) }
+                onToast(err.message ?: failure)
             }
         }
     }
@@ -802,7 +782,11 @@ internal class RemoteDesktopSessionController(
     private fun takeNotice(code: String, message: String, afterSeq: Long? = null) {
         val before = _uiState.value
         if (code == "display_asleep" && before.hostWait.display == code) return
-        if (code == "capture_failed") releaseHeldInputs()
+        if (code == "permission_lost" && !before.permissionLost) {
+            captures.check(lastVideoSeq)
+            clipboard?.interrupt()
+        }
+        if (code == "capture_failed" || code == "permission_lost") releaseHeldInputs()
         val effect = before.noticeEffect(code, message)
         _uiState.update { it.withNotice(code, effect, host.state.value.name, afterSeq) }
         val after = _uiState.value
@@ -813,7 +797,7 @@ internal class RemoteDesktopSessionController(
             startFirstFrameWatchdog(generation, immediate = true)
         } else if (captures.interrupted(code)) {
             beginDisplaySwitch(before.activeDisplayIndex)
-        } else if (before.needsFirstFrame != after.needsFirstFrame ||
+        } else if (before.pictureHasDeadline != after.pictureHasDeadline ||
             before.waitingForLockPicture != after.waitingForLockPicture
         ) {
             startFirstFrameWatchdog(generation, immediate = true)
@@ -1592,20 +1576,23 @@ internal class RemoteDesktopSessionController(
             if (!awaitingFirstFrame(gen)) return@launch
             requestFreshKeyframe()
             // A locked computer gets the two follow-ups but no terminal first-picture timeout.
-            if (!_uiState.value.needsFirstFrame) return@launch
+            if (!_uiState.value.pictureHasDeadline) return@launch
             delay(FIRST_FRAME_TIMEOUT_MS - 4_000L)
             resumed.first { it }
-            if (!awaitingFirstFrame(gen) || !_uiState.value.needsFirstFrame) return@launch
+            if (!awaitingFirstFrame(gen) || !_uiState.value.pictureHasDeadline) return@launch
             // The keyframe requests brought no picture: end with a reason rather than wait on.
             watchdogJob = null
             trace?.finish(RdDesktopTrace.Result.TIMEOUT)
-            if (_uiState.value.activeDisplayIndex >= 0 && follow(Ending.MISSED)) return@launch
+            val denied = _uiState.value.permissionLost
+            if (!denied && _uiState.value.activeDisplayIndex >= 0 && follow(Ending.MISSED)) return@launch
             generation++
             clearLifecycleAndReconnectState()
             if (!tearDownSession(closeRemoteViewer = true, resetPhase = false)) return@launch
             _uiState.update {
                 it.copy(
-                    phase = RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout),
+                    phase = RemoteDesktopSessionUiState.Phase.Failed(
+                        if (denied) RemoteDesktopFailure.PermissionsMissing else RemoteDesktopFailure.FirstFrameTimeout,
+                    ),
                     viewerId = null,
                     takingOver = false,
                     rdNodeName = null,
@@ -1616,7 +1603,7 @@ internal class RemoteDesktopSessionController(
 
     private fun awaitingFirstFrame(gen: Int): Boolean =
         !stopped && generation == gen && !pausedByLifecycle &&
-            (_uiState.value.needsFirstFrame || _uiState.value.waitingForLockPicture)
+            _uiState.value.let { it.pictureHasDeadline || it.waitingForLockPicture || it.checkingPermission }
 
     private fun requestFreshKeyframe(force: Boolean = false, fromDecoder: Boolean = false, recovery: Boolean = false) {
         val state = _uiState.value

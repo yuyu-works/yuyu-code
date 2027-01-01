@@ -5,6 +5,7 @@ import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopTouchMode.DIRE
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopTouchMode.TRACKPAD
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
@@ -173,6 +174,43 @@ class RemoteDesktopPrefsTest {
             )
         } finally {
             h.tearDown()
+        }
+    }
+
+    @Test
+    fun anAutomaticReconnectTakesAQualityBeforeItsPictureEvenWhileTheComputerSleepsOrIsLocked() = runTest {
+        for (code in listOf("display_asleep", "screen_locked")) {
+            val h = createHarness()
+            try {
+                val c = h.controller
+                c.start()
+                runCurrent()
+                val sessions = requireNotNull(h.transport).openedSessions
+                val first = sessions.single()
+                bringToLive(first, RemoteDesktopRouteKind.DIRECT)
+                renderVideo(first)
+                first.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+                runCurrent()
+                val next = sessions.last()
+                assertTrue(next !== first)
+                assertFalse(c.uiState.value.canSelectQuality)
+                bringToLive(next, RemoteDesktopRouteKind.DIRECT)
+                notify(h, code)
+                assertTrue(c.uiState.value.reconnecting)
+                assertTrue(c.uiState.value.canSelectQuality)
+                c.setQuality(RemoteDesktopQuality.SMOOTH)
+                assertEquals(RemoteDesktopQuality.SMOOTH, c.uiState.value.quality)
+                assertTrue(next.sentMessages.contains(
+                    RemoteDesktopViewerToHostControl.SessionSetQuality(RemoteDesktopQuality.SMOOTH),
+                ))
+                // The choice changes neither the wait nor what it holds back.
+                assertTrue(c.uiState.value.waitingForPicture)
+                assertFalse(c.uiState.value.canControl)
+                c.sendInput(RemoteDesktopInputEvent.Text("blocked"))
+                assertTrue(next.sentMessages.none { it is RemoteDesktopViewerToHostControl.Input })
+            } finally {
+                h.tearDown()
+            }
         }
     }
 
