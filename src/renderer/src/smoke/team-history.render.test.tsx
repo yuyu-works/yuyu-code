@@ -147,11 +147,18 @@ async function play(actions: Action[], count: number, follows: boolean) {
   const can: typeof canShow = follows
     ? canShow
     : (place) => ('teamId' in place ? !main.left.has(place.teamId) : canShow(place))
-  const log: { shown: string; active: string | null; page: string | null; moved: boolean }[] = []
+  const log: {
+    shown: string
+    active: string | null
+    page: string | null
+    moved: boolean
+    chose: boolean
+  }[] = []
   for (const [at, action] of actions.entries()) {
     const { kind, n } = action
     const team = main.ids[n % main.ids.length]
     const { history } = useViewStore.getState()
+    const chose = kind === 'computer' || (kind === 'team' && !!team && !main.left.has(team))
     if (kind === 'back') {
       if (follows) back()
       else view.goBack(can)
@@ -182,6 +189,7 @@ async function play(actions: Action[], count: number, follows: boolean) {
       active: useTeamsStore.getState().snapshot?.activeTeamId ?? null,
       page: 'teamId' in now.main ? now.main.teamId : null,
       moved,
+      chose,
     })
   }
   return log
@@ -191,7 +199,7 @@ it.each([0, 1, 2])(
   'goes through the history as without teams, but for the team selected with its page (%i teams)',
   async (count) => {
     let followed = 0
-    for (let seed = 0; seed < 150; seed++) {
+    for (let seed = 0; seed < 500; seed++) {
       const actions = actionsOf(seed)
       const plain = await play(actions, count, false)
       const actual = await play(actions, count, true)
@@ -202,7 +210,7 @@ it.each([0, 1, 2])(
         const before = plain[at]!
         expect(now.shown, where).toBe(before.shown)
         if (now.moved) byHistory = now.page
-        else if (kind === 'team' || kind === 'computer') byHistory = null
+        else if (now.chose) byHistory = null
         if (quick && at < actions.length - 1) continue
         if (now.moved && now.page) expect(now.active, where).toBe(now.page)
         if (now.active !== before.active) {
