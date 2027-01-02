@@ -524,6 +524,53 @@ class CardHomeReorderTest {
                 initialKeys = visible, finalKeys = afterUp,
             )
             assertEquals(listOf("b", "run-b", "a", "run-a", "c"), dropUp)
+
+            // Two+ workflows under the same session: every workflow's Move up and Move down produces a new order.
+            val multiSessions = listOf(
+                session("x", 400.0, status = SessionStatus.RUNNING),
+                session("a", 300.0),
+                session("b", 100.0),
+            )
+            val multiTasks = listOf(
+                TaskSummary(
+                    id = "run-1", projectPath = "/p", title = "Run 1", workflowId = "wf", workflowName = "WF",
+                    status = TaskStatus.RUNNING, running = true, updatedAt = 290.0, from = TaskFrom("a"),
+                ),
+                TaskSummary(
+                    id = "run-2", projectPath = "/p", title = "Run 2", workflowId = "wf", workflowName = "WF",
+                    status = TaskStatus.RUNNING, running = true, updatedAt = 280.0, from = TaskFrom("a"),
+                ),
+                TaskSummary(
+                    id = "run-3", projectPath = "/p", title = "Run 3", workflowId = "wf", workflowName = "WF",
+                    status = TaskStatus.RUNNING, running = true, updatedAt = 270.0, from = TaskFrom("a"),
+                ),
+            )
+            val multiState = host.state.value.copy(projects = listOf(project), sessions = multiSessions, tasks = multiTasks, loaded = true)
+            val multiSnap = HomeProjectsSnapshot.build(
+                listOf(host to multiState), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
+                showEmpty = true, flatOrder = emptyList(),
+            )
+            val multiSection = cardHomeRows(multiSnap, emptyList(), emptyList()).projects.single()
+            val multiList = multiSection.plan(HomeListLimits(max = 10, short = 1), emptyMap())
+            val multiVisible = multiList.plan.full
+            val multiFollows = projectFollowsByKey(multiSection)
+            assertEquals(listOf("x", "a", "run-1", "run-2", "run-3", "b"), multiVisible.map { multiList.byKey.getValue(it).itemId })
+            for (wfIndex in 2..4) {
+                val wfKey = multiVisible[wfIndex]
+                val upKeys = checkNotNull(stepHomeRowOrder(multiVisible, multiFollows, wfKey, -1))
+                val upOrder = computeProjectSessionDropOrder(
+                    multiSection, multiList, fromIndex = wfIndex, toIndex = upKeys.indexOf(wfKey),
+                    initialKeys = multiVisible, finalKeys = upKeys,
+                )
+                assertNotNull(upOrder, "Move up for ${multiVisible[wfIndex]} must produce a new order")
+
+                val downKeys = checkNotNull(stepHomeRowOrder(multiVisible, multiFollows, wfKey, 1))
+                val downOrder = computeProjectSessionDropOrder(
+                    multiSection, multiList, fromIndex = wfIndex, toIndex = downKeys.indexOf(wfKey),
+                    initialKeys = multiVisible, finalKeys = downKeys,
+                )
+                assertNotNull(downOrder, "Move down for ${multiVisible[wfIndex]} must produce a new order")
+            }
         } finally {
             host.stop()
         }
@@ -593,7 +640,7 @@ class CardHomeReorderTest {
             // Drag d (idx 3) to idx 2 -> [a, b, d, c]
             val botFinalNonMain = listOf(botInitNonMain[0], botInitNonMain[1], botInitNonMain[3], botInitNonMain[2])
 
-            val botLive = botBefore.copy(chats = botBefore.chats.filterNot { it.id == "b" })
+            val botLive = botBefore.copy(chats = botBefore.chats.orEmpty().filterNot { it.id == "b" })
             val botStateLive = host.state.value.copy(bots = listOf(botLive))
             val botSnapLive = HomeProjectsSnapshot.build(
                 listOf(host to botStateLive), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
@@ -655,19 +702,22 @@ class CardHomeReorderTest {
         assertFalse(sameAccount.clearOrders)
         assertEquals("alice", sameAccount.nextOwnerAccountId)
 
-        // Explicit sign-out then signing in as a DIFFERENT account Bob: clears orders and switches owner.
+        // Explicit sign-out keeps orders; signing back into Alice keeps orders, while signing into Bob clears them.
         val signedOut = evaluateBotChatOrderAccountChange(
             ownerAccountId = "alice",
             nextStatus = AccountStatus.SignedOut(reason = SignedOutReason.ACCOUNT_PAGE),
         )
         assertFalse(signedOut.clearOrders)
         assertEquals("alice", signedOut.nextOwnerAccountId)
+        val backToAlice = evaluateBotChatOrderAccountChange(ownerAccountId = signedOut.nextOwnerAccountId, nextStatus = alice)
+        assertFalse(backToAlice.clearOrders)
+        assertEquals("alice", backToAlice.nextOwnerAccountId)
         val switchToBob = evaluateBotChatOrderAccountChange(ownerAccountId = signedOut.nextOwnerAccountId, nextStatus = bob)
         assertTrue(switchToBob.clearOrders)
         assertEquals("bob", switchToBob.nextOwnerAccountId)
     }
 
-    @Test fun collapsedHeadingIndicesMatchLazyColumnLayoutForScrollCompensation() {
+    @Test fun homeLazyItemsLayoutComputesCollapsedAndExpandedIndicesForScrollAnchoring() {
         val host = HostModel(
             knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 31 }),
             channel = FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined,
@@ -675,6 +725,11 @@ class CardHomeReorderTest {
         try {
             val state = host.state.value.copy(
                 projects = listOf(Project(path = "/a", name = "A"), Project(path = "/b", name = "B")),
+                sessions = listOf(
+                    session("s1", 30.0, "/a"),
+                    session("s2", 20.0, "/a"),
+                    session("s3", 10.0, "/a"),
+                ),
                 loaded = true,
             )
             val snapshot = HomeProjectsSnapshot.build(
@@ -682,21 +737,47 @@ class CardHomeReorderTest {
                 showEmpty = true, flatOrder = emptyList(),
             )
             val sections = cardHomeRows(snapshot, emptyList(), emptyList()).projects
+            val lists = sections.associate { it.key to it.plan(HomeListLimits(max = 5, short = 1), emptyMap()) }
             val groupKey = "host:${host.id}"
             val orders = mapOf(groupKey to CardSectionsOrder(sections, mapOf("projects" to sections.map { it.key })))
-            val indices = computeCollapsedHeadingIndices(
+
+            val collapsed = computeHomeLazyItemsLayout(
                 grouped = true,
                 groups = snapshot.groups,
                 sectionOrders = orders,
                 folds = emptyMap(),
-                pinnedCount = 0,
-                sharesCount = 0,
+                expandedMap = emptyMap(),
+                lists = lists,
+                showAll = emptyMap(),
+                recordSince = 0L,
+                pinnedKeys = emptyList(),
+                shareHostIds = emptyList(),
                 showBots = false,
                 nowMs = 1_000L,
+                collapsed = true,
             )
-            // Index 0 = home-notices, Index 1 = host stickyHeader, Index 2 = /a, Index 3 = /b.
-            assertEquals(2, indices[sections[0].key])
-            assertEquals(3, indices[sections[1].key])
+            // Collapsed: 0=notices, 1=host stickyHeader, 2=/a, 3=/b.
+            assertEquals(2, collapsed.indexByKey[sections[0].key])
+            assertEquals(3, collapsed.indexByKey[sections[1].key])
+
+            val expanded = computeHomeLazyItemsLayout(
+                grouped = true,
+                groups = snapshot.groups,
+                sectionOrders = orders,
+                folds = emptyMap(),
+                expandedMap = mapOf(sections[0].key to true),
+                lists = lists,
+                showAll = emptyMap(),
+                recordSince = 0L,
+                pinnedKeys = emptyList(),
+                shareHostIds = emptyList(),
+                showBots = false,
+                nowMs = 1_000L,
+                collapsed = false,
+            )
+            // Expanded: 0=notices, 1=host stickyHeader, 2=/a, 3..5=s1..s3, 6=tail(/a shorten), 7=/b.
+            assertEquals(2, expanded.indexByKey[sections[0].key])
+            assertEquals(7, expanded.indexByKey[sections[1].key])
         } finally {
             host.stop()
         }

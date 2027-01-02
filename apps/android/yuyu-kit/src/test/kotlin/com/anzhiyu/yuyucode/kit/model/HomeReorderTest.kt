@@ -70,5 +70,15 @@ class HomeReorderTest {
         // Single block cannot move down even though its workflow follows at index 1.
         val singleBlock = listOf("a", "run-a")
         assertNull(stepHomeRowOrder(singleBlock, mapOf("run-a" to "a"), "a", 1))
+
+        // Multiple workflows under the same session: every workflow's Move up and Move down responds.
+        val multiVisible = listOf("x", "a", "run-1", "run-2", "run-3", "b")
+        val multiFollows = mapOf("run-1" to "a", "run-2" to "a", "run-3" to "a")
+        for (wf in listOf("run-1", "run-2", "run-3")) {
+            val up = stepHomeRowOrder(multiVisible, multiFollows, wf, -1)
+            val down = stepHomeRowOrder(multiVisible, multiFollows, wf, 1)
+            assertEquals(true, up != null && up != multiVisible, "Move up for $wf")
+            assertEquals(true, down != null && down != multiVisible, "Move down for $wf")
+        }
     }
 }

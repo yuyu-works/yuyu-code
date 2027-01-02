@@ -1206,6 +1206,54 @@ private fun LazyListLayoutInfo.toVerticalDragLayoutSnapshot(): VerticalDragLayou
         viewportEndOffset = viewportEndOffset,
     )
 
+/** Item index lookup and estimated/measured heights (px) of a LazyColumn for scroll anchoring. */
+internal data class HomeLazyItemsLayout(
+    val indexByKey: Map<String, Int>,
+    val heightsPx: List<Int>,
+)
+
+/**
+ * Computes `(firstVisibleItemIndex, firstVisibleItemScrollOffset)` so the item at [targetIndex]
+ * lands at viewport offset [desiredOffsetPx] using [itemHeightsPx], without depending on whether
+ * the target item's composable is currently mounted on screen. Clamps to `(0, 0)` if total height
+ * above [targetIndex] is smaller than [desiredOffsetPx].
+ */
+internal fun computeAnchorScrollPosition(
+    itemHeightsPx: List<Int>,
+    targetIndex: Int,
+    desiredOffsetPx: Int,
+): Pair<Int, Int> {
+    if (targetIndex <= 0 || itemHeightsPx.isEmpty()) return 0 to 0
+    val clampedTarget = targetIndex.coerceAtMost(itemHeightsPx.size)
+    var remaining = desiredOffsetPx.coerceAtLeast(0)
+    for (i in (clampedTarget - 1) downTo 0) {
+        val h = itemHeightsPx[i].coerceAtLeast(0)
+        if (h >= remaining) {
+            return i to (h - remaining)
+        }
+        remaining -= h
+    }
+    return 0 to 0
+}
+
+/** Clamps a post-drop target offset so the dropped heading stays completely inside the viewport. */
+internal fun computePostDropViewportOffset(
+    desiredOffsetPx: Int,
+    itemSizePx: Int,
+    viewportStartPx: Int,
+    viewportEndPx: Int,
+): Int {
+    val maxOffset = (viewportEndPx - itemSizePx.coerceAtLeast(0)).coerceAtLeast(viewportStartPx)
+    return desiredOffsetPx.coerceIn(viewportStartPx, maxOffset)
+}
+
+/** Pending scroll restore executed after collapsed sections re-expand when a heading drag ends. */
+internal data class PendingHeadingDropRestore(
+    val key: String,
+    val desiredOffsetPx: Int,
+    val nonce: Long,
+)
+
 /**
  * Outcome of compensating scroll position after collapsing other sections at the start of a
  * Bot or Project heading drag.
@@ -1266,7 +1314,7 @@ internal class VerticalDragReorderState internal constructor(
     private val pinViewport: () -> Unit,
     private val onStartHaptic: () -> Unit,
     private val onSwapHaptic: () -> Unit,
-    private val requestScrollToIndex: ((Int) -> Unit)? = null,
+    private val requestScrollToPosition: ((index: Int, scrollOffset: Int) -> Unit)? = null,
 ) {
     constructor(
         listState: LazyListState,
@@ -1281,7 +1329,7 @@ internal class VerticalDragReorderState internal constructor(
         },
         onStartHaptic = { haptics.threshold() },
         onSwapHaptic = { haptics.segmentTick() },
-        requestScrollToIndex = { index -> listState.requestScrollToItem(index, 0) },
+        requestScrollToPosition = { index, offset -> listState.requestScrollToItem(index, offset) },
     )
 
     /** Currently dragged group identifier (restricts swaps strictly within the group). */
@@ -1320,18 +1368,30 @@ internal class VerticalDragReorderState internal constructor(
     internal var swapGuardRemainingPx: Float = 0f
         private set
 
-    private var headingCollapsedIndexLookup: ((String) -> Int?)? = null
+    /** Non-null after a heading drag ends so collapsed sections re-expanding keep the dropped row on screen. */
+    internal var pendingDropRestore by mutableStateOf<PendingHeadingDropRestore?>(null)
+        private set
+
+    private var headingCollapseActive: Boolean = false
+    private var dropRestoreNonce: Long = 0L
+    private var headingLayoutResolver: ((collapsed: Boolean) -> HomeLazyItemsLayout)? = null
     private var initialOrder: List<String> = emptyList()
     private var commitCallback: ((fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit)? = null
     private var awaitingLayoutSync: Boolean = false
     private var pendingLayoutOffsetShift: Float = 0f
 
-    internal fun setHeadingCollapsedIndexLookup(lookup: ((String) -> Int?)?) {
-        headingCollapsedIndexLookup = lookup
+    internal fun setHeadingLayoutResolver(resolver: ((collapsed: Boolean) -> HomeLazyItemsLayout)?) {
+        headingLayoutResolver = resolver
     }
 
-    internal fun lookupCollapsedHeadingIndex(itemKey: String): Int? =
-        headingCollapsedIndexLookup?.invoke(itemKey)
+    internal fun resolveHeadingLayout(collapsed: Boolean): HomeLazyItemsLayout? =
+        headingLayoutResolver?.invoke(collapsed)
+
+    internal fun clearPendingDropRestore(nonce: Long) {
+        if (pendingDropRestore?.nonce == nonce) {
+            pendingDropRestore = null
+        }
+    }
 
     /** Reorders [items] according to [workingOrder] when [groupKey] is active; returns [items] otherwise. */
     fun <T> orderedForGroup(
@@ -1397,6 +1457,7 @@ internal class VerticalDragReorderState internal constructor(
         val preSnapshot = if (collapseOtherSections) layoutSnapshot() else null
         val beforeOffset = preSnapshot?.visibleItems?.firstOrNull { it.key == itemKey }?.offset
         holdingItemKey = null
+        pendingDropRestore = null
         activeGroupKey = groupKey
         draggingItemKey = itemKey
         initialOrder = groupItemKeys
@@ -1405,15 +1466,21 @@ internal class VerticalDragReorderState internal constructor(
         overscrollVelocity = 0f
         awaitingLayoutSync = false
         pendingLayoutOffsetShift = 0f
+        headingCollapseActive = collapseOtherSections
         headingAnchorOffset = beforeOffset
         awaitingCollapseCompensation = collapseOtherSections && beforeOffset != null
         swapGuardRemainingPx = 0f
         commitCallback = onCommit
-        if (collapseOtherSections && preSnapshot != null) {
-            val collapsedIndex = headingCollapsedIndexLookup?.invoke(itemKey)
-            val firstVisible = preSnapshot.visibleItems.minOfOrNull { it.index } ?: 0
-            if (collapsedIndex != null && collapsedIndex < firstVisible) {
-                requestScrollToIndex?.invoke(collapsedIndex)
+        if (collapseOtherSections && beforeOffset != null) {
+            val collapsedLayout = headingLayoutResolver?.invoke(true)
+            val targetIndex = collapsedLayout?.indexByKey?.get(itemKey)
+            if (collapsedLayout != null && targetIndex != null) {
+                val (firstIdx, scrollOffset) = computeAnchorScrollPosition(
+                    itemHeightsPx = collapsedLayout.heightsPx,
+                    targetIndex = targetIndex,
+                    desiredOffsetPx = beforeOffset,
+                )
+                requestScrollToPosition?.invoke(firstIdx, scrollOffset)
             }
         }
         onStartHaptic()
@@ -1472,6 +1539,21 @@ internal class VerticalDragReorderState internal constructor(
         val finalList = workingOrder
         val startList = initialOrder
         val commit = commitCallback
+        val wasHeadingCollapse = headingCollapseActive
+        val preDropAnchor = if (wasHeadingCollapse && draggedKey != null) {
+            val snap = layoutSnapshot()
+            val slot = snap.visibleItems.firstOrNull { it.key == draggedKey }
+            if (slot != null) {
+                computePostDropViewportOffset(
+                    desiredOffsetPx = slot.offset + kotlin.math.round(dragOffsetY).toInt(),
+                    itemSizePx = slot.size,
+                    viewportStartPx = snap.viewportStartOffset,
+                    viewportEndPx = snap.viewportEndOffset,
+                )
+            } else {
+                headingAnchorOffset ?: snap.viewportStartOffset
+            }
+        } else null
 
         activeGroupKey = null
         draggingItemKey = null
@@ -1481,6 +1563,7 @@ internal class VerticalDragReorderState internal constructor(
         overscrollVelocity = 0f
         awaitingLayoutSync = false
         pendingLayoutOffsetShift = 0f
+        headingCollapseActive = false
         awaitingCollapseCompensation = false
         headingAnchorOffset = null
         swapGuardRemainingPx = 0f
@@ -1493,6 +1576,25 @@ internal class VerticalDragReorderState internal constructor(
             if (fromIndex >= 0 && toIndex >= 0 && fromIndex != toIndex) {
                 commit(fromIndex, toIndex, startList, finalList)
             }
+        }
+
+        if (wasHeadingCollapse && draggedKey != null && preDropAnchor != null) {
+            val expandedLayout = headingLayoutResolver?.invoke(false)
+            val expandedIndex = expandedLayout?.indexByKey?.get(draggedKey)
+            if (expandedLayout != null && expandedIndex != null) {
+                val (firstIdx, scrollOffset) = computeAnchorScrollPosition(
+                    itemHeightsPx = expandedLayout.heightsPx,
+                    targetIndex = expandedIndex,
+                    desiredOffsetPx = preDropAnchor,
+                )
+                requestScrollToPosition?.invoke(firstIdx, scrollOffset)
+            }
+            dropRestoreNonce += 1L
+            pendingDropRestore = PendingHeadingDropRestore(
+                key = draggedKey,
+                desiredOffsetPx = preDropAnchor,
+                nonce = dropRestoreNonce,
+            )
         }
     }
 
@@ -1574,8 +1676,8 @@ internal class VerticalDragReorderState internal constructor(
             viewportStart = snapshot.viewportStartOffset.toFloat(),
             viewportEnd = snapshot.viewportEndOffset.toFloat(),
             edgeThresholdPx = edgeThresholdPx,
-            allowUp = !(currentIdx == 0 && currentInfo.bottom >= snapshot.viewportEndOffset),
-            allowDown = !(currentIdx == order.lastIndex && currentInfo.offset <= snapshot.viewportStartOffset),
+            allowUp = currentIdx > 0 || currentInfo.offset < snapshot.viewportStartOffset,
+            allowDown = currentIdx < order.lastIndex || currentInfo.bottom > snapshot.viewportEndOffset,
         )
     }
 
@@ -1677,9 +1779,15 @@ internal fun rememberVerticalDragReorderState(
             if (anchorOffset != null) {
                 var slot = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == draggedKey }
                 if (slot == null) {
-                    val targetIdx = state.lookupCollapsedHeadingIndex(draggedKey)
-                    if (targetIdx != null) {
-                        listState.scrollToItem(targetIdx, 0)
+                    val collapsedLayout = state.resolveHeadingLayout(collapsed = true)
+                    val targetIdx = collapsedLayout?.indexByKey?.get(draggedKey)
+                    if (collapsedLayout != null && targetIdx != null) {
+                        val (firstIdx, scrollOffset) = computeAnchorScrollPosition(
+                            itemHeightsPx = collapsedLayout.heightsPx,
+                            targetIndex = targetIdx,
+                            desiredOffsetPx = anchorOffset,
+                        )
+                        listState.scrollToItem(firstIdx, scrollOffset)
                         slot = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == draggedKey }
                     }
                 }
@@ -1709,6 +1817,33 @@ internal fun rememberVerticalDragReorderState(
                 }
             }
         }
+    }
+
+    LaunchedEffect(state.pendingDropRestore) {
+        val restore = state.pendingDropRestore ?: return@LaunchedEffect
+        withFrameNanos { }
+        if (state.draggingItemKey != null) return@LaunchedEffect
+        var slot = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == restore.key }
+        if (slot == null) {
+            val expandedLayout = state.resolveHeadingLayout(collapsed = false)
+            val targetIdx = expandedLayout?.indexByKey?.get(restore.key)
+            if (expandedLayout != null && targetIdx != null) {
+                val (firstIdx, scrollOffset) = computeAnchorScrollPosition(
+                    itemHeightsPx = expandedLayout.heightsPx,
+                    targetIndex = targetIdx,
+                    desiredOffsetPx = restore.desiredOffsetPx,
+                )
+                listState.scrollToItem(firstIdx, scrollOffset)
+                slot = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == restore.key }
+            }
+        }
+        if (slot != null) {
+            val delta = computeHeadingCollapseScrollDelta(restore.desiredOffsetPx, slot.offset)
+            if (delta != 0f) {
+                listState.scrollBy(delta)
+            }
+        }
+        state.clearPendingDropRestore(restore.nonce)
     }
     return state
 }

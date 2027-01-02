@@ -14,6 +14,7 @@ import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -41,6 +42,7 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
 import com.anzhiyu.yuyucode.android.ui.home.HomeHostEmptyProjectsNote
 import com.anzhiyu.yuyucode.android.ui.home.HomeHostNoProjectsHint
 import com.anzhiyu.yuyucode.android.ui.home.HomeHostProjectGroup
+import com.anzhiyu.yuyucode.android.ui.home.HomeLazyItemsLayout
 import com.anzhiyu.yuyucode.android.ui.home.HomeProject
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.android.ui.home.VerticalDragReorderState
@@ -188,26 +190,38 @@ internal fun CardHome(
     val botPaging = rememberHomeBotPaging(app)
     val live = remember { CardHomeLiveSnapshot() }
     val sectionsByKey = remember(sections) { sections.associateBy { it.key } }
-    val collapsedHeadingIndices = remember(grouped, groups, sectionOrders, folds, pinned.size, shares.size, showBots, nowMs) {
-        computeCollapsedHeadingIndices(
-            grouped = grouped,
-            groups = groups,
-            sectionOrders = sectionOrders,
-            folds = folds,
-            pinnedCount = pinned.size,
-            sharesCount = shares.size,
-            showBots = showBots,
-            nowMs = nowMs,
-        )
-    }
+    val density = LocalDensity.current
+    val defaultHeights = remember(density) { HomeLazyItemHeightDefaults.fromDensity(density) }
+    val measuredHeights = remember { HashMap<Any, Int>() }
     DisposableEffect(reorder) {
-        onDispose { reorder.setHeadingCollapsedIndexLookup(null) }
+        onDispose { reorder.setHeadingLayoutResolver(null) }
     }
     SideEffect {
         live.sections = sectionsByKey
         live.lists = lists
         live.botChatOrders = botChatOrders
-        reorder.setHeadingCollapsedIndexLookup { key -> collapsedHeadingIndices[key] }
+        reorder.setHeadingLayoutResolver { collapsed ->
+            for (info in listState.layoutInfo.visibleItemsInfo) {
+                measuredHeights[info.key] = info.size
+            }
+            computeHomeLazyItemsLayout(
+                grouped = grouped,
+                groups = groups,
+                sectionOrders = sectionOrders,
+                folds = folds,
+                expandedMap = expanded,
+                lists = lists,
+                showAll = showAll,
+                recordSince = record.since,
+                pinnedKeys = pinned.map { it.key },
+                shareHostIds = shares.map { it.first },
+                showBots = showBots,
+                nowMs = nowMs,
+                collapsed = collapsed,
+                measuredHeights = measuredHeights,
+                defaults = defaultHeights,
+            )
+        }
     }
     val state = remember(
         app, actions, folds, reorder, grouped, sort, nowMs, expanded, lists, opened, motion, record, showAll, botPaging, live, zone, today, sectionOrders,
@@ -432,24 +446,83 @@ internal fun cardHomeOfflineCopy(
     detail = directOnlyHomeHint(host, isTablet = isTablet, nowMs = nowMs),
 )
 
+internal data class HomeLazyItemHeightDefaults(
+    val noticesPx: Int,
+    val sharePx: Int,
+    val pinnedHeadingPx: Int,
+    val pinnedRowPx: Int,
+    val gapPx: Int,
+    val deviceHeaderPx: Int,
+    val connectionPx: Int,
+    val botHeadingPx: Int,
+    val folderHeadingPx: Int,
+    val movedPx: Int,
+    val cardRowPx: Int,
+    val tailPx: Int,
+    val emptyPx: Int,
+) {
+    companion object {
+        fun fromDensity(density: androidx.compose.ui.unit.Density): HomeLazyItemHeightDefaults = with(density) {
+            HomeLazyItemHeightDefaults(
+                noticesPx = 12.dp.roundToPx(),
+                sharePx = 68.dp.roundToPx(),
+                pinnedHeadingPx = 46.dp.roundToPx(),
+                pinnedRowPx = 74.dp.roundToPx(),
+                gapPx = 14.dp.roundToPx(),
+                deviceHeaderPx = 48.dp.roundToPx(),
+                connectionPx = 60.dp.roundToPx(),
+                botHeadingPx = 66.dp.roundToPx(),
+                folderHeadingPx = 60.dp.roundToPx(),
+                movedPx = 56.dp.roundToPx(),
+                cardRowPx = 74.dp.roundToPx(),
+                tailPx = 48.dp.roundToPx(),
+                emptyPx = 44.dp.roundToPx(),
+            )
+        }
+    }
+}
+
 /**
- * Maps each Bot or Project heading key to its LazyColumn item index while all sections are
- * collapsed during a heading drag, so scroll compensation can keep the dragged heading anchored
- * under the user's finger even when many expanded sections above it collapse.
+ * Computes LazyColumn item indices and row heights for both the collapsed state (while dragging a
+ * Bot or Project heading) and the expanded state (after dropping it), using measured heights when
+ * known and [defaults] otherwise so scroll anchoring never depends on whether the heading widget
+ * remained mounted after sections above collapsed or re-expanded.
  */
-internal fun computeCollapsedHeadingIndices(
+internal fun computeHomeLazyItemsLayout(
     grouped: Boolean,
     groups: List<HomeHostProjectGroup>,
     sectionOrders: Map<String, CardSectionsOrder>,
     folds: Map<String, Boolean>,
-    pinnedCount: Int,
-    sharesCount: Int,
+    expandedMap: Map<String, Boolean>,
+    lists: Map<String, CardList>,
+    showAll: Map<String, Boolean>,
+    recordSince: Long,
+    pinnedKeys: List<String>,
+    shareHostIds: List<String>,
     showBots: Boolean,
     nowMs: Long,
-): Map<String, Int> {
+    collapsed: Boolean,
+    measuredHeights: Map<Any, Int> = emptyMap(),
+    defaults: HomeLazyItemHeightDefaults = HomeLazyItemHeightDefaults(
+        noticesPx = 12, sharePx = 68, pinnedHeadingPx = 46, pinnedRowPx = 74, gapPx = 14,
+        deviceHeaderPx = 48, connectionPx = 60, botHeadingPx = 66, folderHeadingPx = 60,
+        movedPx = 56, cardRowPx = 74, tailPx = 48, emptyPx = 44,
+    ),
+): HomeLazyItemsLayout {
     val indices = HashMap<String, Int>()
-    var idx = 1 + sharesCount
-    if (pinnedCount > 0) idx += 1 + pinnedCount
+    val heights = ArrayList<Int>(64)
+
+    fun addItem(key: String, defaultHeight: Int) {
+        indices[key] = heights.size
+        heights.add(measuredHeights[key] ?: defaultHeight)
+    }
+
+    addItem("home-notices", defaults.noticesPx)
+    for (hostId in shareHostIds) addItem("shares:$hostId", defaults.sharePx)
+    if (pinnedKeys.isNotEmpty()) {
+        addItem("pinned-heading", defaults.pinnedHeadingPx)
+        for (pinKey in pinnedKeys) addItem(pinKey, defaults.pinnedRowPx)
+    }
 
     fun hasConnectionBanner(group: HomeHostProjectGroup): Boolean {
         val host = group.hostState
@@ -458,27 +531,60 @@ internal fun computeCollapsedHeadingIndices(
             linkVisual == HostLinkVisual.Failed || linkVisual == HostLinkVisual.Offline
     }
 
+    fun emitConnectionBanner(group: HomeHostProjectGroup) {
+        val host = group.hostState
+        val linkVisual = host.effectiveLinkVisual(nowMs)
+        when {
+            host.linkVisual != HostLinkVisual.Online && host.isActivelyRestartingForUpdate(nowMs) ->
+                addItem("restart:${group.id}", defaults.connectionPx)
+            linkVisual == HostLinkVisual.Failed || linkVisual == HostLinkVisual.Offline ->
+                addItem("retry:${group.id}", defaults.connectionPx)
+        }
+    }
+
+    fun isSectionOpen(section: CardHomeSection): Boolean {
+        if (collapsed || section.rows.isEmpty()) return false
+        return folds[section.key] ?: expandedMap[section.key] ?: lists[section.key]?.plan?.opensByItself ?: true
+    }
+
     fun emitSection(key: String, group: HomeHostProjectGroup?, botList: Boolean) {
-        idx += 1
-        if (group != null && hasConnectionBanner(group)) idx += 1
+        addItem(key, defaults.deviceHeaderPx)
+        if (group != null) emitConnectionBanner(group)
         if (folds[key] == false) return
         val ordered = sectionOrders[key]?.ordered.orEmpty()
         for (sec in ordered) {
-            indices[sec.key] = idx
-            idx += 1
+            addItem(sec.key, if (sec.bot != null) defaults.botHeadingPx else defaults.folderHeadingPx)
+            if (isSectionOpen(sec)) {
+                val moved = sec.project?.movedToRecord(recordSince).orEmpty()
+                if (sec.project != null && moved.isNotEmpty()) {
+                    addItem("moved:${sec.key}", defaults.movedPx)
+                }
+                val list = lists[sec.key]
+                if (list != null) {
+                    val visible = list.visibleRowKeys(sec.key, folds, showAll)
+                    for (rowKey in visible) addItem(rowKey, defaults.cardRowPx)
+                    val remaining = (list.totalRows - visible.size).coerceAtLeast(0)
+                    val showingExtra = showAll[sec.key] == true && list.allKeys.size > list.plan.full.size
+                    val hasPrimaryTail = remaining > 0 || showingExtra || (showAll[sec.key] != true && list.plan.canShorten)
+                    if (hasPrimaryTail) addItem("tail:${sec.key}", defaults.tailPx)
+                    if (sec.bot != null && sec.dispatched.isNotEmpty()) {
+                        addItem("dispatched:${sec.key}", defaults.tailPx)
+                    }
+                }
+            }
         }
-        if (ordered.isEmpty() && !botList) idx += 1
+        if (ordered.isEmpty() && !botList) addItem("empty:$key", defaults.emptyPx)
     }
 
     if (grouped) {
         groups.forEachIndexed { i, group ->
-            if (i > 0) idx += 1
+            if (i > 0) addItem("gap:${group.id}", defaults.gapPx)
             emitSection(homeHostFoldKey(group.id), group, botList = false)
         }
     } else {
-        groups.forEach { if (hasConnectionBanner(it)) idx += 1 }
+        groups.forEach { if (hasConnectionBanner(it)) emitConnectionBanner(it) }
         if (showBots) emitSection(HOME_BOTS_FOLD_KEY, null, botList = true)
         emitSection("card-projects", null, botList = false)
     }
-    return indices
+    return HomeLazyItemsLayout(indexByKey = indices, heightsPx = heights)
 }
