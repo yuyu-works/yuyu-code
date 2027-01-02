@@ -1542,13 +1542,7 @@ fun BotChatScreen(
     }
 
     fun openWorkSession(targetHostId: String?, workSessionId: String?) {
-        if (workSessionId.isNullOrBlank()) return
-        val targetHost = resolveTargetHost(targetHostId)
-        if (targetHost != null) {
-            onNavigate(AppRoute.Session(SessionRef(targetHost.id, workSessionId)))
-        } else {
-            app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
-        }
+        openBotWorkSession(app, host, targetHostId, workSessionId, onNavigate)
     }
 
     fun sendBotMessage(steerNow: Boolean = false) {
