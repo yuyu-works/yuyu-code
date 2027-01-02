@@ -1859,6 +1859,9 @@ export class RoutinesManager {
       live.lastTurn = decision.merged
       live.waitingChildren = true
       this.pauseWorking(live)
+      const saved = savedTurnRunEnd(decision.merged)
+      live.run = { ...live.run, ...saved, output: cutOutput(saved.output ?? null) }
+      this.persist(live.run)
       this.arm(live)
       if (routine?.botId) this.deps.bots?.slotChanged?.(sessionId, true)
       this.setWorking()
@@ -1936,7 +1939,13 @@ export class RoutinesManager {
       live.abort?.abort()
       live.releaseBotStartLock?.()
       this.stopClock(live)
-      const next = { ...endedRun(live.run, 'interrupted', this.now()), seen: false }
+      const saved = savedTurnRunEnd(live.lastTurn)
+      const next: RoutineRun = {
+        ...endedRun(live.run, 'interrupted', this.now()),
+        ...saved,
+        ...(saved.output !== undefined ? { output: cutOutput(saved.output) } : {}),
+        seen: false,
+      }
       this.persist(next)
       this.emit(next)
     }
