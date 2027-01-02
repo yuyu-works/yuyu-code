@@ -165,7 +165,6 @@ extension UsagePageRules {
       if !balances.isEmpty { return BalanceTitle(kind: "sum", sums: balances, failed: failed) }
       if !limits.isEmpty { return BalanceTitle(kind: "keys", sums: limits, failed: failed) }
       let kinds = Set(pairs.filter { !hasWallet || $0.scope == .account }.map(\.value.kind))
-      if !hasWallet, kinds.contains("keyQuota") { return BalanceTitle(kind: "keys", failed: failed) }
       let kind =
         kinds.contains("unlimited")
         ? "unlimited"

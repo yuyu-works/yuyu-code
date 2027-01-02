@@ -17,7 +17,8 @@
   /// Release build.
   enum HomeGallery {
     private static let modes: Set<String> = [
-      "home", "home-pins", "home-tree", "home-new", "home-cards", "home-one", "home-ready", "home-bots", "home-gaps",
+      "home", "home-pins", "home-tree", "home-new", "home-cards", "home-more-paged", "home-more-manual",
+      "home-one", "home-ready", "home-bots", "home-gaps",
       "home-offline", "home-commands",
       "overview", "remote-desktop",
     ]
@@ -127,7 +128,7 @@
           (homeHostFoldKey("home-mac"), true),
           (homeProjectFoldKey(hostId: "home-mac", projectPath: "/官网"), true),
         ])
-      case "home-new", "home-cards":
+      case "home-new", "home-cards", "home-more-paged", "home-more-manual":
         app.folds.setMany([
           (homeHostFoldKey("home-mac"), true), (homeHostFoldKey("home-studio"), true),
           ("bot:home-mac/release", true), ("bot:home-studio/assistant", page == "home-cards"),
@@ -138,6 +139,18 @@
           (homeProjectFoldKey(hostId: "home-studio", projectPath: "/客服知识库"), false),
           (homeProjectFoldKey(hostId: "home-studio", projectPath: "/产品文档"), false),
         ])
+        if page == "home-more-manual" {
+          // Put quiet older chats ahead of running ones to showcase manual Bot chat ordering.
+          let order = BotChatOrder(
+            ids: [
+              "release-0", "release-8", "release-5", "release-4", "release-3",
+              "release-2", "release-1", "release-6", "release-7", "release-9",
+              "release-10", "release-11",
+            ],
+            newest: Date.now.timeIntervalSince1970 * 1000
+          )
+          app.botChatOrders.set(order, hostId: "home-mac", botId: "release")
+        }
       case "overview":
         app.showOverview()
       case "remote-desktop":
@@ -319,7 +332,7 @@
       if pinsOnly { return pinHosts() }
       let now = Date.now.timeIntervalSince1970 * 1000
       if page == "home-commands" { return [homeHost(mac: true, now: now)] }
-      if page == "home-new" || page == "home-cards" {
+      if page == "home-new" || page == "home-cards" || page == "home-more-paged" || page == "home-more-manual" {
         return [homeHost(mac: true, now: now), homeHost(mac: false, now: now)]
       }
       let base = ComputersGallery.answers()
@@ -786,7 +799,9 @@
         kind: mac ? .laptop : .desktop, system: "macOS", version: "0.2.4")
       let botId = mac ? "release" : "assistant"
       let agent = mac ? "codex" : "claude-code"
-      let cards = page == "home-cards"
+      let paged = page == "home-more-paged"
+      let manual = page == "home-more-manual"
+      let cards = page == "home-cards" || paged || manual
       var titles =
         mac
         ? [
@@ -794,7 +809,8 @@
           "整理客服常见问题", "安卓推送收不到", "首页加载慢的原因", "发票抬头校验规则", "夜间模式配色", "老用户迁移脚本",
           "活动页倒计时", "整理发布清单", "搜索结果排序", "注册页文案", "备份恢复演练", "本周反馈",
         ] : ["把会议记录整理成了文档", "本周安排", "整理需求"]
-      if cards && mac { titles += (1...28).map { "整理第 \($0) 周的更新" } }
+      if (page == "home-cards" || paged) && mac { titles += (1...28).map { "整理第 \($0) 周的更新" } }
+      if manual && mac { titles = Array(titles.prefix(12)) }
       var sessions: [Session] = []
       var chats: [BotChat] = []
       for (index, title) in titles.enumerated() {
@@ -867,10 +883,58 @@
         }
       }
       var answers = ComputersGallery.answers()
-      answers["projects.list"] = projects(paths.map { ($0, .null) })
+      if manual && mac {
+        let manualOrder: [JSONValue] = [
+          .string("a-menu"),
+          .string("bot-work:release:/官网"),
+          .string("product"),
+          .string("a-site"),
+          .string(taskId),
+        ]
+        answers["projects.list"] = .array(
+          paths.enumerated().map { index, path in
+            [
+              "path": .string(path),
+              "name": .string(URL(fileURLWithPath: path).lastPathComponent),
+              "icon": .null,
+              "folders": [.string(path)],
+              "missing": false,
+              "lastOpenedAt": .double(1_795_351_000_000 - Double(index) * 60_000),
+              "pinnedAt": nil,
+              "archivedAt": nil,
+              "order": .int(index),
+              "sessionSort": index == 0 ? "custom" : "activity",
+              "sessionOrder": index == 0 ? .array(manualOrder) : [],
+              "repositories": [["path": .string(path), "name": "root", "source": "root", "git": .bool(index != 1)]],
+            ]
+          })
+      } else {
+        answers["projects.list"] = projects(paths.map { ($0, .null) })
+      }
       answers["projects.noProject"] = ["pinnedAt": nil, "sessionSort": "activity", "sessionOrder": []]
       answers["sessions.list"] = .array(sessions.map { $0.summary(now) })
-      answers["bots.list"] = ["bots": (try? JSONValue(encoding: bots)) ?? [], "requests": [], "channels": []]
+      var pagedMoreChats: [BotChat] = []
+      if paged && mac, chats.count > 20 {
+        let initialChats = Array(chats.prefix(20))
+        pagedMoreChats = Array(chats.dropFirst(20))
+        if let last = initialChats.last,
+          var botJSON = (try? JSONValue(encoding: bot)),
+          case .object(var dict) = botJSON
+        {
+          dict["chats"] = (try? JSONValue(encoding: initialChats)) ?? []
+          dict["chatPage"] = [
+            "open": ["total": .int(chats.count), "before": ["at": .double(last.updatedAt), "id": .string(last.id)]],
+            "archived": ["total": 0, "before": nil],
+            "removed": [],
+          ]
+          botJSON = .object(dict)
+          answers["bots.list"] = ["bots": [botJSON], "requests": [], "channels": []]
+        } else {
+          answers["bots.list"] = ["bots": (try? JSONValue(encoding: bots)) ?? [], "requests": [], "channels": []]
+        }
+      } else {
+        answers["bots.list"] = ["bots": (try? JSONValue(encoding: bots)) ?? [], "requests": [], "channels": []]
+      }
       var withNewChat = bot
       withNewChat.chats = chats + [BotChat(id: "new", kind: .user, createdAt: now, updatedAt: now)]
       answers["bots.newChat"] = try? JSONValue(encoding: BotNewChatResult(chatId: "new", bot: withNewChat))
@@ -888,8 +952,12 @@
       let reach: HostReach =
         mac
         ? .direct(DirectAddress(host: "192.0.2.1", port: 51760)) : .relay(origin: "https://relay.example", region: nil)
-      return HostModel(
-        info: info, channel: HomeChannel(fixture: FixtureChannel(answers: answers, offline: false), reach: reach))
+      let fixture = FixtureChannel(answers: answers, offline: false)
+      let channel: any HostChannel =
+        pagedMoreChats.isEmpty
+        ? HomeChannel(fixture: fixture, reach: reach)
+        : PagedBotHomeChannel(fixture: fixture, reach: reach, extraChats: pagedMoreChats)
+      return HostModel(info: info, channel: channel)
     }
 
     /// -KettuGallery home-commands: two long commands, an idle row and a workflow with inline progress.
@@ -948,6 +1016,30 @@
 
       func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
         try await fixture.request(method, params)
+      }
+
+      func messages() -> AsyncStream<ChannelMessage> {
+        AsyncStream { events in
+          events.yield(.reach(reach))
+          events.yield(.state(.connected))
+        }
+      }
+    }
+
+    private struct PagedBotHomeChannel: HostChannel {
+      let fixture: FixtureChannel
+      let reach: HostReach
+      let extraChats: [BotChat]
+
+      func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+        if method == "bots.chats" {
+          try await Task.sleep(for: .milliseconds(600))
+          return [
+            "chats": (try? JSONValue(encoding: extraChats)) ?? [],
+            "before": nil,
+          ]
+        }
+        return try await fixture.request(method, params)
       }
 
       func messages() -> AsyncStream<ChannelMessage> {
@@ -1617,7 +1709,7 @@
           ("review", "检查代码"), ("test", "写测试"),
         ]
       }
-      if page == "home-cards" {
+      if page == "home-cards" || page == "home-more-paged" || page == "home-more-manual" {
         return [
           ("spec", "定方案"), ("design", "设计界面"), ("build", "写代码"), ("review", "检查代码"), ("test", "写测试"), ("ship", "合并"),
         ]
@@ -1643,9 +1735,10 @@
           "endedAt": index == 0 || (index == 1 && !designing) ? .double(times[index].1) : nil,
         ]
       }
+      let chineseCard = page == "home-cards" || page == "home-more-paged" || page == "home-more-manual"
       return [
-        "id": .string(taskId), "projectPath": .string(page == "home-cards" || designing ? "/官网" : tracker),
-        "title": designing ? "调整导航栏布局" : page == "home-cards" ? "导出支持两种格式" : "Export shortcut",
+        "id": .string(taskId), "projectPath": .string(chineseCard || designing ? "/官网" : tracker),
+        "title": designing ? "调整导航栏布局" : chineseCard ? "导出支持两种格式" : "Export shortcut",
         "workflowId": "feature-development", "workflowName": "Feature development", "status": "running",
         "end": nil, "steps": .array(steps), "at": 2, "needsYou": .bool(!designing), "error": false, "running": true,
         "branch": "kettu/export-shortcut", "worktreePath": nil, "agents": ["claude-code"], "pinnedAt": nil,

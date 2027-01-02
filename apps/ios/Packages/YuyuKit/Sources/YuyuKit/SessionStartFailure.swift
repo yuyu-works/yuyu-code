@@ -54,4 +54,20 @@ public enum SessionStartFailure: Equatable, Sendable {
         showStartOver: canAct && error?.canStartOver == true
       ))
   }
+
+  /// Resolves the agent name shown on a session start failure card:
+  /// hides custom account labels behind the canonical harness name only when `hideAccountNames`
+  /// is enabled; otherwise shows the registered agent's own name.
+  public static func displayAgentName(
+    agentId: String?,
+    agents: [AgentStatus],
+    hideAccountNames: Bool,
+    fallbackAgentName: (String?) -> String
+  ) -> String {
+    if hideAccountNames {
+      return AgentHarnessNaming.resolve(
+        agentId: agentId, agents: agents, fallbackAgentName: fallbackAgentName)
+    }
+    return agents.first(where: { $0.id == agentId })?.name ?? fallbackAgentName(agentId)
+  }
 }

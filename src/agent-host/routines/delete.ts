@@ -59,7 +59,7 @@ export async function clearUnseenForDisabledRoutines(
 ): Promise<void> {
   if (!threads || routineIds.length === 0) return
   await Promise.allSettled(
-    routineIds.map(async (routineId) => threads.routine('markSeen', { routineId })),
+    routineIds.map(async (routineId) => threads.routine('markSeen', { routineId, unopened: true })),
   )
 }
 
@@ -102,7 +102,7 @@ export function clearRunsForDelete<T extends DeletableLiveRun>(
 }
 
 type RunSession = Pick<RoutineRun, 'sessionId'> &
-  Partial<Pick<RoutineRun, 'status' | 'endedAt' | 'seen'>>
+  Partial<Pick<RoutineRun, 'status' | 'endedAt' | 'seen' | 'unopened'>>
 
 interface RunSessionSource {
   readPage: (
@@ -118,10 +118,14 @@ export async function collectRunSessions({ readPage, liveSessionIds }: RunSessio
   let before: number | null = null
   for (;;) {
     const page = await readPage(before, RUNS_PAGE)
-    for (const { sessionId, status, endedAt, seen } of page.runs) {
+    for (const { sessionId, status, endedAt, seen, unopened } of page.runs) {
       if (!sessionId) continue
       // A session ID alone still needs inspection. An explicit null means the run hasn't ended.
-      if (seen || endedAt === null || (status !== undefined && status !== 'succeeded')) {
+      if (
+        (seen && !unopened) ||
+        endedAt === null ||
+        (status !== undefined && status !== 'succeeded')
+      ) {
         collected.set(sessionId, 'keep')
       } else if (!collected.has(sessionId)) collected.set(sessionId, 'inspect')
     }

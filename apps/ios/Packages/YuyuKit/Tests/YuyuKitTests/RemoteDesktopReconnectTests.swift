@@ -590,3 +590,46 @@ import Testing
     #expect(claim.replaces == nil)
   }
 }
+
+@Suite struct RemoteDesktopStatusStateTests {
+  @Test func staleUnsupportedFailureAfterReconnectPreservesNewStatus() {
+    let available = RemoteDesktopHostStatus(
+      supported: true, installed: true, enabled: true, permissionsReady: true)
+    var state = RemoteDesktopStatusState()
+
+    let appliedGen2 = state.apply(status: available, forGeneration: 2, currentGeneration: 2)
+    #expect(appliedGen2)
+    #expect(state.status == available)
+    #expect(!state.unsupported)
+    #expect(state.generation == 2)
+
+    // A late unsupported/forbidden failure from connection generation 1 must be ignored.
+    let staleFailed = state.markUnsupported(forGeneration: 1, currentGeneration: 2)
+    #expect(!staleFailed)
+    #expect(state.status == available)
+    #expect(!state.unsupported)
+    #expect(state.generation == 2)
+
+    // A matching-generation failure still marks remote desktop unsupported and clears status.
+    let currentFailed = state.markUnsupported(forGeneration: 2, currentGeneration: 2)
+    #expect(currentFailed)
+    #expect(state.status == nil)
+    #expect(state.unsupported)
+    #expect(state.generation == nil)
+  }
+
+  @Test func hostModelChecksGenerationBeforeMarkingRemoteDesktopUnsupported() throws {
+    let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let hostModel = try String(contentsOf: root.appending(path: "YuyuCode/App/HostModel.swift"), encoding: .utf8)
+    let start = try #require(hostModel.range(of: "func refreshRemoteDesktopStatus() async {"))
+    let end = try #require(hostModel[start.upperBound...].range(of: "func requestsMayDiffer("))
+    let body = hostModel[start.lowerBound..<end.lowerBound]
+    let catchRange = try #require(body.range(of: "error.isUnsupportedMethod || error.code == \"forbidden\""))
+    let catchBody = body[catchRange.upperBound...]
+    let checksGenerationOnCatch =
+      catchBody.contains("next.markUnsupported(forGeneration: generation, currentGeneration: welcomeGeneration)")
+    #expect(checksGenerationOnCatch)
+  }
+}

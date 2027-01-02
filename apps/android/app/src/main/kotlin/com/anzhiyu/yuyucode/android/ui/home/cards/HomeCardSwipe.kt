@@ -68,6 +68,8 @@ internal fun HomeCardSwipe(
     val context = LocalContext.current
     val animate = remember(context) { isSystemAnimationEnabled(context) }
     val width = remember { SwipeWidth() }
+    // Restarts a gesture on resize. The first measurement is not a resize: counting it would compose every new row twice.
+    var resized by remember { mutableIntStateOf(0) }
     var drag by remember { mutableStateOf<Float?>(null) }
     var side by remember { mutableIntStateOf(0) }
     val latestArchive by rememberUpdatedState(archive)
@@ -100,7 +102,7 @@ internal fun HomeCardSwipe(
             if (provideActionsToChild) Modifier
             else Modifier.semantics { customActions = a11yActions },
         )
-        .pointerInput(key, left, right) {
+        .pointerInput(key, left, right, resized) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 if (latestDragBlocked()) return@awaitEachGesture
@@ -138,7 +140,11 @@ internal fun HomeCardSwipe(
                 }
             }
         }
-    Box(modifier.fillMaxWidth().clipToBounds().onSizeChanged { width.px = it.width }.then(gestures)) {
+    val measured = Modifier.onSizeChanged {
+        if (width.px != 0 && width.px != it.width) resized++
+        width.px = it.width
+    }
+    Box(modifier.fillMaxWidth().clipToBounds().then(measured).then(gestures)) {
         if (abs(x) > 1f) {
             val full = homeArchiveDistance(width.px, insetPx, right, slot)
             val end = x < 0

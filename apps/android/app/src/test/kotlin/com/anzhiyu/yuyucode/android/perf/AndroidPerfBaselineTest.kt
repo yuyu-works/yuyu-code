@@ -107,6 +107,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -143,6 +144,24 @@ import java.util.zip.DeflaterOutputStream
 @Config(sdk = [35], qualifiers = "w411dp-h891dp-mdpi", application = Application::class, manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AndroidPerfBaselineTest {
+
+    /**
+     * Wraps a [JsonArray] so each element read during JSON decoding records the executing thread.
+     * Unlike checking `Job.isCompleted` right after `launch`, this remains deterministic even when
+     * `withContext(Dispatchers.Default)` completes on a worker before the main thread suspends.
+     */
+    private fun recordingJsonArray(
+        delegate: JsonArray,
+        threads: CopyOnWriteArrayList<Thread>,
+    ): JsonArray = JsonArray(
+        object : AbstractList<JsonElement>() {
+            override val size: Int get() = delegate.size
+            override fun get(index: Int): JsonElement {
+                threads.add(Thread.currentThread())
+                return delegate[index]
+            }
+        },
+    )
 
     private class RecompositionCounters {
         private val counts = ConcurrentHashMap<String, AtomicInteger>()
@@ -735,16 +754,27 @@ class AndroidPerfBaselineTest {
                 )
                 val initialSummary = counters.summary()
 
-                // Measure whether agentInboxListResponse decodes synchronously on Main thread.
+                // Measure whether agentInboxListResponse decodes JSON off Main thread.
+                val mainThread = Looper.getMainLooper().thread
+                val inboxDecodeThreads = CopyOnWriteArrayList<Thread>()
+                val decodePayload = buildJsonObject {
+                    put("items", recordingJsonArray(YuyuJson.encodeToJsonElement(initialItems) as JsonArray, inboxDecodeThreads))
+                    put("muted", YuyuJson.encodeToJsonElement(mutedList))
+                }
+                channel.handle("agentInbox.list") { decodePayload }
                 val decodeCheckStart = System.nanoTime()
                 val decodeJob: Job = CoroutineScope(Dispatchers.Main.immediate).launch {
                     host.client.agentInboxListResponse(status = AgentInboxListStatus.ALL, finished = true)
                 }
-                val inboxDecodedSyncOnMain = decodeJob.isCompleted
                 val inboxDecodeMainBlockNs = System.nanoTime() - decodeCheckStart
-                if (!decodeJob.isCompleted) {
-                    assertTrue("agentInboxListResponse did not finish", pumpUntil { decodeJob.isCompleted })
+                try {
+                    if (!decodeJob.isCompleted) {
+                        assertTrue("agentInboxListResponse did not finish", pumpUntil { decodeJob.isCompleted })
+                    }
+                } finally {
+                    channel.handle("agentInbox.list") { currentPayload }
                 }
+                val inboxDecodedOnMain = inboxDecodeThreads.isEmpty() || inboxDecodeThreads.any { it === mainThread }
 
                 // Measure pure applyAgentInboxList reference reuse & timing when unchanged.
                 val stateBefore = app.agentInbox.state.value
@@ -798,13 +828,14 @@ class AndroidPerfBaselineTest {
                 val metrics = buildString {
                     appendLine("PERF_METRIC[3_INBOX_200_REFRESH]")
                     appendLine("  initial(200 items, threads=$threadsCount): $initialSummary")
-                    appendLine("  agentInboxListResponse(200): syncOnMain=$inboxDecodedSyncOnMain, mainBlock=${fmtMs(inboxDecodeMainBlockNs)}ms")
+                    appendLine("  agentInboxListResponse(200): decodedOnMain=$inboxDecodedOnMain, decodeReads=${inboxDecodeThreads.size}, mainBlock=${fmtMs(inboxDecodeMainBlockNs)}ms")
                     appendLine("  applyAgentInboxList(unchanged): sameRef=$unchangedSameRef, time=${fmtMs(applyUnchangedNs)}ms")
                     appendLine("  visibleInboxThreads(200): time=${fmtMs(threadsNs)}ms")
                     appendLine("  refresh_unchanged: syncOnMain=$loadUnchangedSyncOnMain, mainBlock=${fmtMs(loadUnchangedMainBlockNs)}ms, newStateRef=$unchangedEmittedNewRef, total=${fmtMs(unchangedNs)}ms | $unchangedReport")
                     appendLine("  refresh_1_changed: mainBlock=${fmtMs(loadOneMainBlockNs)}ms, total=${fmtMs(oneChangedNs)}ms | $oneChangedReport")
                 }
-                assertFalse("agentInboxListResponse(200) must decode JSON off Main thread\n$metrics", inboxDecodedSyncOnMain)
+                assertTrue("agentInboxListResponse(200) did not observe JSON item decoding\n$metrics", inboxDecodeThreads.isNotEmpty())
+                assertFalse("agentInboxListResponse(200) must decode JSON off Main thread\n$metrics", inboxDecodedOnMain)
                 assertTrue("applyAgentInboxList must return identical state when unchanged\n$metrics", unchangedSameRef)
                 assertFalse("Unchanged inbox refresh must not emit a new state ref\n$metrics", unchangedEmittedNewRef)
             }
@@ -1199,10 +1230,12 @@ class AndroidPerfBaselineTest {
             val draft50MainNs = System.nanoTime() - draftStart
 
             // 5B. HostClient.sessionsDelta(1000) JSON decoding thread check
+            val mainThread = Looper.getMainLooper().thread
+            val deltaDecodeThreads = CopyOnWriteArrayList<Thread>()
             val deltaJson = buildJsonObject {
                 put("revision", 42)
                 put("full", true)
-                put("changed", YuyuJson.encodeToJsonElement(summaries1000))
+                put("changed", recordingJsonArray(YuyuJson.encodeToJsonElement(summaries1000) as JsonArray, deltaDecodeThreads))
                 put("removed", JsonArray(emptyList()))
             }
             val deltaChannel = FixtureChannel(features = setOf(SESSION_LIST_DELTA_FEATURE))
@@ -1212,7 +1245,6 @@ class AndroidPerfBaselineTest {
             val deltaJob = CoroutineScope(Dispatchers.Main.immediate).launch {
                 deltaClient.sessionsDelta()
             }
-            val sessionsDeltaSyncOnMain = deltaJob.isCompleted
             val sessionsDeltaMainNs = System.nanoTime() - deltaStart
             val main = shadowOf(Looper.getMainLooper())
             if (!deltaJob.isCompleted) {
@@ -1223,13 +1255,19 @@ class AndroidPerfBaselineTest {
                 }
             }
             assertTrue("sessionsDelta(1000) did not finish", deltaJob.isCompleted)
+            val sessionsDeltaDecodedOnMain = deltaDecodeThreads.isEmpty() || deltaDecodeThreads.any { it === mainThread }
 
             // 5C. SessionModel.loadOlderPage(100 entries) JSON decoding thread check
             app.loadDemoHostIfEmpty(bench = true)
             val host = app.state.value.hosts.single()
             val hostChannel = host.channel as FixtureChannel
+            val olderPageDecodeThreads = CopyOnWriteArrayList<Thread>()
             val page100Entries = BenchThread.entries(nowMs - 3_600_000.0).take(100).mapIndexed { idx, obj ->
-                JsonObject(obj + ("id" to JsonPrimitive("older-$idx")))
+                JsonObject(
+                    obj.mapValues { (_, v) ->
+                        if (v is JsonArray && v.isNotEmpty()) recordingJsonArray(v, olderPageDecodeThreads) else v
+                    } + ("id" to JsonPrimitive("older-$idx")),
+                )
             }
             val openSnapWithOlder = buildOpenSessionSnapshot("sess-older", nowMs, entries300, older = 100)
             hostChannel.respond("sessions.list", YuyuJson.encodeToJsonElement(summaries1000.take(300)))
@@ -1257,7 +1295,6 @@ class AndroidPerfBaselineTest {
             assertEquals(300, olderSession.state.value.entries.size)
             val loadOlderStart = System.nanoTime()
             val loadOlderJob = olderSession.loadOlderPage()!!
-            val loadOlderSyncOnMain = loadOlderJob.isCompleted
             val loadOlderMainNs = System.nanoTime() - loadOlderStart
             if (!loadOlderJob.isCompleted) {
                 repeat(60) {
@@ -1266,6 +1303,8 @@ class AndroidPerfBaselineTest {
                     Thread.sleep(10)
                 }
             }
+            assertTrue("loadOlderPage(100) did not finish", loadOlderJob.isCompleted)
+            val loadOlderDecodedOnMain = olderPageDecodeThreads.isEmpty() || olderPageDecodeThreads.any { it === mainThread }
 
             // 5D. ThreadState.apply 50 EntryAppendText chunks on a 300-entry thread (re-decoding JSON each chunk)
             val streamThread = ThreadState.fromSnapshot(snapshot300)
@@ -1330,8 +1369,8 @@ class AndroidPerfBaselineTest {
                 appendLine("  DeviceCache.save(lists 1000): mainBlock=${fmtMs(saveListsMainNs)}ms, syncDiskWrite=$listsWrittenSyncOnMain")
                 appendLine("  DeviceCache.save(thread 300): mainBlock=${fmtMs(saveThreadMainNs)}ms, syncDiskWrite=$threadWrittenSyncOnMain")
                 appendLine("  DraftStore.save x50:          mainBlock=${fmtMs(draft50MainNs)}ms (${fmtMs(draft50MainNs / 50)}ms/op)")
-                appendLine("  HostClient.sessionsDelta(1000): syncOnMain=$sessionsDeltaSyncOnMain, mainBlock=${fmtMs(sessionsDeltaMainNs)}ms")
-                appendLine("  SessionModel.loadOlderPage(100): syncOnMain=$loadOlderSyncOnMain, mainBlock=${fmtMs(loadOlderMainNs)}ms, entriesAfter=${olderSession.state.value.entries.size}")
+                appendLine("  HostClient.sessionsDelta(1000): decodedOnMain=$sessionsDeltaDecodedOnMain, decodeReads=${deltaDecodeThreads.size}, mainBlock=${fmtMs(sessionsDeltaMainNs)}ms")
+                appendLine("  SessionModel.loadOlderPage(100): decodedOnMain=$loadOlderDecodedOnMain, decodeReads=${olderPageDecodeThreads.size}, mainBlock=${fmtMs(loadOlderMainNs)}ms, entriesAfter=${olderSession.state.value.entries.size}")
                 appendLine("  ThreadState.apply(50 appendText on 300-entry): total=${fmtMs(append50Ns)}ms (${fmtMs(append50Ns / 50)}ms/chunk)")
                 appendLine("  HostModel 36 session.summary (300 sessions): total=${fmtMs(hostEvents36Ns)}ms (${fmtMs(hostEvents36Ns / 36)}ms/ev)")
                 appendLine("  DeviceCache.save(lists) x100 (incl hashId): total=${fmtMs(hash100Ns)}ms")
@@ -1340,8 +1379,10 @@ class AndroidPerfBaselineTest {
 
             assertFalse("DeviceCache.save(lists) must not write to disk on main thread\n$metrics", listsWrittenSyncOnMain)
             assertFalse("DeviceCache.save(thread) must not write to disk on main thread\n$metrics", threadWrittenSyncOnMain)
-            assertFalse("HostClient.sessionsDelta(1000) must decode JSON off main thread\n$metrics", sessionsDeltaSyncOnMain)
-            assertFalse("SessionModel.loadOlderPage(100) must decode older page off main thread\n$metrics", loadOlderSyncOnMain)
+            assertTrue("HostClient.sessionsDelta(1000) did not observe JSON decoding\n$metrics", deltaDecodeThreads.isNotEmpty())
+            assertFalse("HostClient.sessionsDelta(1000) must decode JSON off main thread\n$metrics", sessionsDeltaDecodedOnMain)
+            assertTrue("SessionModel.loadOlderPage(100) did not observe older page decoding\n$metrics", olderPageDecodeThreads.isNotEmpty())
+            assertFalse("SessionModel.loadOlderPage(100) must decode older page off main thread\n$metrics", loadOlderDecodedOnMain)
             assertEquals("loadOlderPage(100) must prepend all 100 entries\n$metrics", 400, olderSession.state.value.entries.size)
         } finally {
             deviceCache.stopWriting()

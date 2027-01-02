@@ -19,6 +19,9 @@ final class HomeFolds {
 
   @ObservationIgnored private var shortenedKeys = Set<String>()
 
+  /// Groups expanded inline to show every row for this app session only; never persisted.
+  private var everyKeys = Set<String>()
+
   private struct Choice: Codable {
     var key: String
     var open: Bool
@@ -62,6 +65,37 @@ final class HomeFolds {
   func isShortened(key: String) -> Bool {
     _ = choices.count
     return shortenedKeys.contains(key)
+  }
+
+  func isEvery(key: String) -> Bool {
+    everyKeys.contains(key)
+  }
+
+  func setEvery(key: String, _ every: Bool) {
+    if every {
+      everyKeys.insert(key)
+    } else {
+      everyKeys.remove(key)
+    }
+  }
+
+  func length(for key: String) -> HomeListLength {
+    if everyKeys.contains(key) { return .every }
+    if isShortened(key: key) { return .shortened }
+    return .normal
+  }
+
+  func clearEvery(hostId: String) {
+    let botPrefix = "bot:\(hostId)/"
+    let projectPrefix = "project:\(hostId)/"
+    let hostPrefix = "\(hostId)/"
+    everyKeys = everyKeys.filter {
+      !$0.hasPrefix(botPrefix) && !$0.hasPrefix(projectPrefix) && !$0.hasPrefix(hostPrefix)
+    }
+  }
+
+  func clearAllEvery() {
+    everyKeys.removeAll()
   }
 
   /// Only a length control supplies shortened. Folding a heading keeps its last length.

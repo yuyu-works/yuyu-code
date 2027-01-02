@@ -44,6 +44,8 @@ export type SyncBackendErrorCode =
   | 'aborted'
   /** This computer could not save what sync needs on its own disk. */
   | 'write_failed'
+  /** The system's keychain is locked or missing, and sync goes on once it opens. */
+  | 'keyring_unavailable'
 
 export class SyncBackendError extends Error {
   readonly code: SyncBackendErrorCode

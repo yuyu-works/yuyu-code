@@ -1,4 +1,5 @@
 import {
+  actionableTaskNeeds,
   displayWorkflowServerName,
   displayWorkflowSkillName,
   isWorkflowBackArrow,
@@ -15,6 +16,8 @@ import {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   HostMessage,
+  TaskNeedSummary,
+  TaskViewSummary,
   HostMessageParam,
   PendingWorkflowRead,
   PendingWorkflowVersion,
@@ -29,8 +32,9 @@ import type {
   WorkflowStepChangeKind,
   WorkflowVersionDiff,
 } from '../../../../../yuyu_kit/src/main/ets/index';
-import { HostCallError } from '../state/HostSessions';
+import { HostCallError, HostRequestNotStarted } from '../state/HostSessions';
 import type { HostSessions } from '../state/HostSessions';
+import { yuyuSecurityText } from './YuyuSecurityText';
 
 export function workflowLimitsText(workflow: WorkflowDefinition, lang: string): string {
   const zh = lang.toLowerCase().startsWith('zh');
@@ -123,6 +127,18 @@ export function targetComputerNotPairedText(language: string): string {
   return language.toLowerCase().startsWith('zh')
     ? '目标电脑尚未与此设备配对。'
     : 'Target computer is not paired on this device.';
+}
+
+export type MissingTargetComputerKind = 'unread' | 'damaged' | 'unpaired';
+
+export function missingTargetComputerKind(
+  hostId: string,
+  hostsUnread?: boolean,
+  unreadableHostIds?: string[],
+): MissingTargetComputerKind {
+  if (hostsUnread === true) return 'unread';
+  if (hostId.length > 0 && unreadableHostIds !== undefined && unreadableHostIds.includes(hostId)) return 'damaged';
+  return 'unpaired';
 }
 
 export function workflowUsage(language: string, count: number, enabled: boolean): string {
@@ -626,4 +642,56 @@ export function workflowVersionStepReviewLines(
     if (line.length > 0) lines.push(line);
   }
   return lines.join('\n');
+}
+
+
+export function taskStepChangedText(language: string): string {
+  return language.toLowerCase().startsWith('zh') ? '这一步已经变了' : 'This step has changed';
+}
+
+function taskStepNeedKey(need: TaskNeedSummary): string {
+  return `${need.kind}/${need.stepId ?? ''}/${need.roundId ?? ''}`;
+}
+
+export function taskHasWaitingNeed(view: TaskViewSummary | undefined, need: TaskNeedSummary | undefined): boolean {
+  if (view === undefined || need === undefined) return false;
+  const key = taskStepNeedKey(need);
+  return actionableTaskNeeds(view, true).some((item: TaskNeedSummary): boolean => taskStepNeedKey(item) === key);
+}
+
+function isUnlockRequiredError(error: Error): boolean {
+  if (!(error instanceof HostRequestNotStarted)) return false;
+  return error.message === yuyuSecurityText('en').unlockFirst ||
+    error.message === yuyuSecurityText('zh-CN').unlockFirst;
+}
+
+export interface TaskStepMovedContext {
+  error: Error;
+  need: TaskNeedSummary | undefined;
+  blockedByGuard: boolean;
+  hostOnline: boolean;
+  current: () => TaskViewSummary | undefined;
+  reread: () => Promise<TaskViewSummary | undefined>;
+}
+
+/**
+ * Whether a failed task dock action was rejected because its step has moved on, either caught
+ * locally before sending or refused by the computer and confirmed by re-reading the task.
+ */
+export async function taskStepMoved(context: TaskStepMovedContext): Promise<boolean> {
+  if (!context.hostOnline || isUnlockRequiredError(context.error)) return false;
+  if (context.blockedByGuard) {
+    return context.current() !== undefined;
+  }
+  if (context.need === undefined) return false;
+  if (context.error instanceof HostRequestNotStarted) {
+    const live = context.current();
+    return live !== undefined && !taskHasWaitingNeed(live, context.need);
+  }
+  if (context.error instanceof HostCallError) {
+    const now = await context.reread();
+    if (now === undefined) return false;
+    return !taskHasWaitingNeed(now, context.need);
+  }
+  return false;
 }

@@ -31,7 +31,7 @@ import { askArtifactDialog, deleteArtifact, restoreArtifact } from '@renderer/st
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useHostHas } from '@renderer/lib/host-features'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
-import { openSessionWithArtifact } from '@renderer/stores/view'
+import { openSessionWithArtifact } from '@renderer/features/bots/open-bot-chat'
 import { useArtifactPublished } from './artifact-host'
 import { savedVersion, takeVersion } from './saved-version'
 import { removeCard } from './card-dust'
@@ -396,7 +396,7 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
       key: 'session',
       label: t('menu.openSession'),
       icon: Message01Icon,
-      run: () => openSessionWithArtifact(session.id, session.projectPath, target.id),
+      run: () => openSessionWithArtifact(session, target.id),
     })
   }
   entries.push({

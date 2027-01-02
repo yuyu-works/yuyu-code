@@ -1,7 +1,7 @@
 import SwiftUI
 import YuyuKit
 
-/// The unlisted work of a Bot belongs in its last stack, never a second stack underneath.
+/// Dispatched work of a Bot not already listed inside a project on Home.
 struct HomeDispatch: Equatable {
   var count = 0
   var waiting = 0
@@ -44,63 +44,5 @@ struct HomeDispatch: Equatable {
       }
     }
     return result
-  }
-}
-
-struct HomePreviewTail<Row: Identifiable & Equatable>: View where Row.ID == String {
-  let preview: HomePreview<Row>
-  let title: Text
-  let shortened: Bool
-  let dim: Bool
-  let visibleCells: Int
-  var dispatch = HomeDispatch()
-  var workRunning = 0
-  var leading: () -> Int = { 0 }
-  let agent: (Row) -> String?
-  let name: (Row) -> String
-  let toggle: () -> Void
-  let open: () -> Void
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var motion = HomeFoldMotion()
-
-  var body: some View {
-    let stack = preview.stack(shortened: shortened)
-    let changeLength: () -> Void = {
-      motion.revealHeading(rows: leading() + visibleCells, reduceMotion: reduceMotion)
-      toggle()
-    }
-    if stack != nil || dispatch.count > 0 {
-      let marks = (stack?.marks ?? []).map { preview.rows[$0].flatMap(agent) } + dispatch.agents
-      let workOnly = stack == nil
-      HomeCardStack(
-        mark: .grid(marks), title: workOnly ? Text("\(dispatch.count) dispatched sessions", tableName: "Yuyu") : title,
-        detail: detail(stack), dim: dim, shortened: shortened && preview.plan.canShorten,
-        toggle: preview.plan.canShorten ? changeLength : nil, open: open
-      )
-      .homeCardPile().homeCardInsets(bottom: 13)
-      .background(HomeTailAnchor(motion: motion))
-      .transition(HomeTailTransition()).zIndex(-1).homeListRow()
-    } else if preview.plan.canShorten {
-      HomeShowFewer(action: changeLength).homeCardInsets(bottom: 0)
-        .background(HomeTailAnchor(motion: motion))
-        .transition(.identity).zIndex(-1).homeListRow()
-    }
-  }
-
-  private func detail(_ stack: HomeListPlan.Stack?) -> Text {
-    let running = (stack?.running ?? 0) + workRunning
-    let waiting = (stack?.waiting ?? 0) + dispatch.waiting
-    let fresh = (stack?.fresh ?? 0) + dispatch.fresh
-    if running + waiting + fresh == 0 {
-      let names = (stack?.names ?? []).compactMap { preview.rows[$0].map(name) } + dispatch.names
-      return Text(verbatim: names.prefix(3).joined(separator: " · "))
-    }
-    return HomeCardStatus.joined([
-      running > 0
-        ? (stack == nil ? Text("\(running) running") : Text("\(running) more running", tableName: "Yuyu"))
-          .foregroundStyle(Palette.ink).fontWeight(.medium) : nil,
-      waiting > 0 ? Text("\(waiting) need you").foregroundStyle(Palette.att) : nil,
-      fresh > 0 ? Text("\(fresh) new", tableName: "Yuyu") : nil,
-    ])
   }
 }

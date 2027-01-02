@@ -279,7 +279,7 @@ test('alternate plain text on this or a later record wins before any picture is 
     assert.deepEqual(await desktopPaste(active, false), { text: 'notes', shareable: true });
     assert.deepEqual(reads, records.map(() => 'text/plain'));
     data.getProperty = () => ({ shareOption: 1 });
-    assert.equal(await desktopPaste(active, false), undefined);
+    assert.deepEqual(await desktopPaste(active, false), { text: '', shareable: false, notice: 'localOnly' });
     assert.equal(reads.length, records.length);
   }
 });

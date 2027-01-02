@@ -70,6 +70,11 @@ public final class BotScreens {
   private var synced: Synced = .unknown
   private var generation = 0
   private var showTail: Task<Void, Never>?
+  private var markSeenTasks: [UUID: Task<Void, Never>] = [:]
+  /// Called on the main actor when a queued `bots.show` RPC settles, with its generation token and success flag.
+  public var onShowSettled: (@MainActor (Int, Bool) -> Void)?
+  /// Called on the main actor when a per-chat `sessions.markUnread(false)` from `markSeen` settles.
+  public var onChatMarkReadSettled: (@MainActor (_ token: Int, _ sessionId: String, _ succeeded: Bool) -> Void)?
 
   public init(client: HostClient) {
     self.client = client
@@ -85,15 +90,17 @@ public final class BotScreens {
   public func isShowing(_ botId: String) -> Bool { claims.isShowing(botId) }
 
   /// 页面出现或目标变更时登记/更新其前台声明；若已连接且栈顶目标变化则立即同步给主机。
-  public func appear(_ screen: UUID, botId: String, chatSessionId: String? = nil) {
+  @discardableResult
+  public func appear(_ screen: UUID, botId: String, chatSessionId: String? = nil) -> Int? {
     _ = claims.appear(screen, botId: botId, chatSessionId: chatSessionId)
-    syncIfNeeded()
+    return syncIfNeeded()
   }
 
   /// 页面离开时撤销其前台声明；若已连接且栈顶目标变化则同步给主机。
-  public func disappear(_ screen: UUID) {
+  @discardableResult
+  public func disappear(_ screen: UUID) -> Int? {
     _ = claims.disappear(screen)
-    syncIfNeeded()
+    return syncIfNeeded()
   }
 
   /// 连接断开时暂停发送，等待后续重连或恢复。
@@ -103,36 +110,87 @@ public final class BotScreens {
 
   /// 建立全新连接（主机已清空旧端口的 `shownBots` 状态）：
   /// 重置同步快照，若当前仍有 Bot 页面在前台则立即补发 `bots.show`。
-  public func reconnected() {
+  @discardableResult
+  public func reconnected() -> Int? {
     connected = true
     // 新连接下主机端初始状态即为空，因此无 Bot 在屏时无需额外发送 `bots.show(nil)`。
     synced = .sent(nil)
-    syncIfNeeded()
+    return syncIfNeeded()
   }
 
   /// 连接通过 `resumed` 恢复：
   /// 若当前有 Bot 页面在前台、或断线期间发生了页面切换、或前次同步失败，则补发最新状态；
   /// 若始终不在 Bot 页面则不产生额外 RPC。
-  public func resumed() {
+  @discardableResult
+  public func resumed() -> Int? {
     connected = true
     if claims.active != nil || synced != .sent(nil) {
       synced = .unknown
     }
-    syncIfNeeded()
+    return syncIfNeeded()
   }
 
-  /// 等待当前排队的 `bots.show` 请求全部执行完成（供测试验证发送顺序与内容）。
-  func flush() async {
-    while let tail = showTail {
-      await tail.value
-      if showTail == tail { break }
+  /// Marks a Bot and all of its given unread open chat sessions as read:
+  /// keeps `bots.show(botId)` (then `nil`) for the Bot's own unread/failure flags, and calls
+  /// `sessions.markUnread(id, unread: false)` for each unread open chat session.
+  /// Returns the pending token and whether `bots.show` is in flight, or `nil` if disconnected.
+  @discardableResult
+  public func markSeen(
+    _ botId: String,
+    chatSessionIds: [String]
+  ) -> (token: Int, waitingForShow: Bool)? {
+    guard connected else { return nil }
+    let screen = UUID()
+    let showToken = appear(screen, botId: botId)
+    _ = disappear(screen)
+    let token: Int
+    let waitingForShow: Bool
+    if let showToken {
+      token = showToken
+      waitingForShow = true
+    } else {
+      generation += 1
+      token = generation
+      waitingForShow = false
+    }
+    var seen: Set<String> = []
+    let uniqueIds = chatSessionIds.filter { !$0.isEmpty && seen.insert($0).inserted }
+    if !uniqueIds.isEmpty {
+      let client = client
+      let taskId = UUID()
+      let task = Task { @MainActor [weak self] in
+        defer { self?.markSeenTasks[taskId] = nil }
+        for sessionId in uniqueIds {
+          do {
+            try await client.markUnread(sessionId, unread: false)
+            self?.onChatMarkReadSettled?(token, sessionId, true)
+          } catch {
+            self?.onChatMarkReadSettled?(token, sessionId, false)
+          }
+        }
+      }
+      markSeenTasks[taskId] = task
+    }
+    return (token, waitingForShow)
+  }
+
+  /// 等待当前排队的 `bots.show` 与批量已读请求全部执行完成（供测试验证发送顺序与内容）。
+  public func flush() async {
+    while true {
+      if let tail = showTail {
+        await tail.value
+        if showTail != tail { continue }
+      }
+      let pending = Array(markSeenTasks.values)
+      if pending.isEmpty { break }
+      for task in pending { await task.value }
     }
   }
 
-  private func syncIfNeeded() {
-    guard connected else { return }
+  private func syncIfNeeded() -> Int? {
+    guard connected else { return nil }
     let target = claims.active
-    guard synced != .sent(target) else { return }
+    guard synced != .sent(target) else { return nil }
     synced = .sent(target)
     generation += 1
     let currentGen = generation
@@ -142,12 +200,15 @@ public final class BotScreens {
       _ = await previous?.value
       do {
         try await client.showBot(target?.botId, chatSessionId: target?.chatSessionId)
+        self?.onShowSettled?(currentGen, true)
       } catch {
         // 若发送失败且期间没有更新的目标覆盖，则标记为待重试，供后续重连或恢复补发。
         if let self, self.generation == currentGen {
           self.synced = .unknown
         }
+        self?.onShowSettled?(currentGen, false)
       }
     }
+    return target != nil ? currentGen : nil
   }
 }

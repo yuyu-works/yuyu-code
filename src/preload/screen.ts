@@ -63,6 +63,8 @@ const api: ScreenWindowApi = {
     target: () => invoke('screen-window:target'),
     shortcutAccount: () => invoke('screen-window:shortcut-account'),
     shortcuts: (items) => invoke('screen-window:shortcuts', items),
+    onShortcutsChanged: (listener) =>
+      subscribe('screen-window:shortcuts-changed')(() => listener()),
     onHostOnline: subscribe('screen-window:host-online'),
     taken: (watchOnly, choiceAt) => send('screen-window:taken', watchOnly, choiceAt),
     failed: (error) => send('screen-window:failed', error),

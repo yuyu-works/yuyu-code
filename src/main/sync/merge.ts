@@ -18,6 +18,7 @@ import {
   type SyncOptionalDomains,
 } from '@shared/config-sync'
 import { SyncBackendError, syncErrorKind } from './cloud-backend'
+import { SnapshotUnreadableError, type SealedState, type SnapshotSeal } from './snapshot-seal'
 import { differingHostKeys } from './ssh-bookmarks'
 import { writeForSync } from './synced-files'
 
@@ -686,6 +687,12 @@ export interface StoredBackupPayload<TState = unknown> {
   state: TState
 }
 
+/** The file of a snapshot, whose state is encrypted while the rest can be listed without a key. */
+interface SealedBackupFile {
+  snapshot: StoredSnapshot
+  sealed: SealedState
+}
+
 function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
 }
@@ -695,13 +702,13 @@ function unreadable(path: string, error: unknown): SyncBackendError {
   return new SyncBackendError('write_failed', message)
 }
 
-/** A file's content, or null for one that is missing or damaged. */
+/** A file's content: undefined when it is missing, null when it is damaged. */
 async function readStored(path: string): Promise<unknown> {
   let text: string
   try {
     text = await readFile(path, 'utf8')
   } catch (error) {
-    if (isMissing(error)) return null
+    if (isMissing(error)) return undefined
     throw unreadable(path, error)
   }
   try {
@@ -728,22 +735,32 @@ function snapshotOf(value: unknown): StoredSnapshot | null {
  * 本地落盘前增量快照与一键回滚存储：
  * 每次把远端同步变更写入本机前先原子保存一份快照，按时间保留最近 `maxBackups` 份（默认 10 份）；
  * 自动同步产生的快照单独计数，不会顶掉手动同步前的快照。
+ *
+ * The state is encrypted, in `<id>.sealed.json`: a version that only knows `<id>.json` finds no
+ * such snapshot, rather than one without content. Earlier snapshots stay readable as they are.
  */
 export class SyncBackupStore<TState = Record<string, unknown>> {
   private readonly indexPath: string
 
   constructor(
     private readonly backupDir: string,
+    private readonly seal: SnapshotSeal,
     private readonly maxBackups = SYNC_MAX_BACKUPS,
   ) {
     this.indexPath = join(backupDir, 'index.json')
   }
 
-  private snapshotPath(snapshotId: string): string {
+  private snapshotPath(snapshotId: string, ending: 'sealed.json' | 'json'): string {
     if (!SNAPSHOT_ID_RE.test(snapshotId)) {
       throw new Error(`Invalid backup snapshot id: ${snapshotId}`)
     }
-    return join(this.backupDir, `${snapshotId}.json`)
+    return join(this.backupDir, `${snapshotId}.${ending}`)
+  }
+
+  private async removeSnapshot(snapshotId: string): Promise<void> {
+    for (const ending of ['sealed.json', 'json'] as const) {
+      await rm(this.snapshotPath(snapshotId, ending), { force: true }).catch(() => undefined)
+    }
   }
 
   private async readIndex(): Promise<StoredSnapshot[]> {
@@ -769,10 +786,13 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
     )
     const found: StoredSnapshot[] = []
     for (const entry of entries) {
-      const [id = '', ...ending] = entry.name.split('.')
-      if (!entry.isFile() || ending.join('.') !== 'json' || !SNAPSHOT_ID_RE.test(id)) continue
-      const snapshot = snapshotOf((await this.readBackup(id))?.snapshot)
-      if (snapshot) found.push(snapshot)
+      const [id = '', ...rest] = entry.name.split('.')
+      const ending = rest.join('.')
+      if (ending !== 'json' && ending !== 'sealed.json') continue
+      if (!entry.isFile() || !SNAPSHOT_ID_RE.test(id)) continue
+      const stored = await readStored(this.snapshotPath(id, ending))
+      const snapshot = snapshotOf((stored as { snapshot?: unknown } | null | undefined)?.snapshot)
+      if (snapshot?.id === id) found.push(snapshot)
     }
     return found.sort((a, b) => b.createdAt - a.createdAt)
   }
@@ -802,29 +822,24 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
     const existing = await this.readIndex()
     const createdAt = params.now ?? Date.now()
     const id = `snap_${createdAt}_${randomUUID().slice(0, 8)}`
-    const bodyWithoutSize: StoredBackupPayload<TState> = {
-      snapshot: {
-        id,
-        createdAt,
-        reason: params.reason,
-        domains: [...new Set(params.domains)],
-        ...(params.optionalDomains ? { optionalDomains: { ...params.optionalDomains } } : {}),
-        itemCount: params.itemCount,
-        sizeBytes: 0,
-        ...(params.automatic ? { automatic: true as const } : {}),
-        ...(params.hasDeletions ? { hasDeletions: true } : {}),
-        ...(params.hasReplacements ? { hasReplacements: true as const } : {}),
-      },
-      state: structuredClone(params.state),
+    const state = JSON.stringify(params.state)
+    const snapshot: StoredSnapshot = {
+      id,
+      createdAt,
+      reason: params.reason,
+      domains: [...new Set(params.domains)],
+      ...(params.optionalDomains ? { optionalDomains: { ...params.optionalDomains } } : {}),
+      itemCount: params.itemCount,
+      sizeBytes: Buffer.byteLength(state, 'utf8'),
+      ...(params.automatic ? { automatic: true as const } : {}),
+      ...(params.hasDeletions ? { hasDeletions: true } : {}),
+      ...(params.hasReplacements ? { hasReplacements: true as const } : {}),
     }
-    const serialized = `${JSON.stringify(bodyWithoutSize, null, 2)}\n`
-    const sizeBytes = Buffer.byteLength(serialized, 'utf8')
-    const snapshot: StoredSnapshot = { ...bodyWithoutSize.snapshot, sizeBytes }
-    const finalPayload: StoredBackupPayload<TState> = { snapshot, state: bodyWithoutSize.state }
-
+    const key = await this.seal.keyForWriting()
+    const file: SealedBackupFile = { snapshot, sealed: this.seal.seal(key, snapshot, state) }
     await writeForSync(
-      this.snapshotPath(id),
-      `${JSON.stringify(finalPayload, null, 2)}\n`,
+      this.snapshotPath(id, 'sealed.json'),
+      `${JSON.stringify(file, null, 2)}\n`,
       BACKUP_FILE_MODE,
     )
 
@@ -858,11 +873,11 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
     try {
       await this.writeIndex(updated.filter((item) => kept.has(item)))
     } catch (error) {
-      await rm(this.snapshotPath(id), { force: true }).catch(() => undefined)
+      await this.removeSnapshot(id)
       throw error
     }
     for (const old of evicted) {
-      await rm(this.snapshotPath(old.id), { force: true }).catch(() => undefined)
+      await this.removeSnapshot(old.id)
     }
     return snapshot
   }
@@ -872,10 +887,23 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
     return this.readIndex()
   }
 
-  /** 读取指定快照中保存的完整本地状态。 */
+  /**
+   * The whole local state a snapshot holds, or null when there is none. One that is there and does
+   * not open throws, as it must not look like a snapshot that is gone.
+   */
   async readBackup(snapshotId: string): Promise<StoredBackupPayload<TState> | null> {
-    const stored = await readStored(this.snapshotPath(snapshotId))
-    const parsed = stored as StoredBackupPayload<TState> | null
+    const sealedPath = this.snapshotPath(snapshotId, 'sealed.json')
+    const file = await readStored(sealedPath).catch((error: unknown) => {
+      throw new SnapshotUnreadableError(error)
+    })
+    if (file !== undefined) {
+      const { snapshot, sealed } = (file ?? {}) as Partial<SealedBackupFile>
+      if (snapshotOf(snapshot)?.id !== snapshotId) throw new SnapshotUnreadableError()
+      const state = await this.seal.open(snapshot!, sealed)
+      return { snapshot: snapshot!, state: JSON.parse(state) as TState }
+    }
+    const stored = await readStored(this.snapshotPath(snapshotId, 'json'))
+    const parsed = stored as StoredBackupPayload<TState> | null | undefined
     return parsed?.snapshot?.id === snapshotId ? parsed : null
   }
 

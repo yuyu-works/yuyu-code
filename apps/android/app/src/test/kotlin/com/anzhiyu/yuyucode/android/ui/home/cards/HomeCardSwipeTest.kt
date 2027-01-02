@@ -37,6 +37,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -98,6 +99,52 @@ class HomeCardSwipeTest {
         touch(MotionEvent.ACTION_CANCEL, Offset(30f, 36f))
         assertEquals(0, archived)
         assertNull(opened.value)
+    }
+
+    @Test
+    fun wideningMidSwipeCancelsIt() = withSwipeRow(initialWidth = 360.dp) {
+        // 240 px passes full at 360 dp (208.32 px) but not at 460 dp (270.32 px).
+        swipeLeft(startX = 320f, distance = 240f, release = false)
+        repeat(4) { advance(16) } // The drawn position trails the finger by a frame or two.
+        assertTrue(hasText(YuyuStrings.t("Release to archive")))
+        setWidth(460.dp)
+        assertSwipeCancelled(Offset(80f, 36f))
+
+        assertArchivesOnlyPastFull(startX = 440f, short = 240f, long = 300f)
+    }
+
+    @Test
+    fun narrowingMidSwipeCancelsIt() = withSwipeRow(initialWidth = 460.dp) {
+        swipeLeft(startX = 440f, distance = 300f, release = false)
+        repeat(4) { advance(16) } // The drawn position trails the finger by a frame or two.
+        assertTrue(hasText(YuyuStrings.t("Release to archive")))
+        setWidth(260.dp)
+        // The row springs back while the finger is still down.
+        repeat(35) { advance(16) }
+        assertFalse(hasText(YuyuStrings.t("Release to archive")))
+        assertSwipeCancelled(Offset(140f, 36f))
+
+        // Full at 260 dp is 176.4 px.
+        assertArchivesOnlyPastFull(startX = 240f, short = 160f, long = 200f)
+    }
+
+    private fun Harness.assertSwipeCancelled(finger: Offset) {
+        touch(MotionEvent.ACTION_UP, finger)
+        assertEquals(0, archived)
+        assertNull(opened.value)
+        repeat(35) { advance(16) }
+        assertFalse(hasText("Delete"))
+    }
+
+    private fun Harness.assertArchivesOnlyPastFull(startX: Float, short: Float, long: Float) {
+        swipeLeft(startX = startX, distance = short, release = true)
+        assertEquals(0, archived)
+        assertEquals("row-1", opened.value)
+        opened.value = null
+        repeat(35) { advance(16) }
+
+        swipeLeft(startX = startX, distance = long, release = true)
+        assertEquals(1, archived)
     }
 
     private class Harness(

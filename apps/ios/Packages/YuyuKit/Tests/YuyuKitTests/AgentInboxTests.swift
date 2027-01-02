@@ -2355,4 +2355,376 @@ private func sampleInboxItemJSON(
     let body = model[start.lowerBound..<end.lowerBound]
     #expect(body.contains("if usesSplitSelection, section == .home, case .session(let ref) = route"))
   }
+
+  @Test func remoteStepMessagesFollowOwningTaskArchiveStateWithoutGuessingOfflineHosts() throws {
+    let archivedTaskJSON: JSONValue = [
+      "id": "t-remote",
+      "projectPath": "/repo",
+      "title": "Remote pipeline",
+      "workflowId": "wf-1",
+      "workflowName": "Release",
+      "status": "done",
+      "steps": [
+        [
+          "id": "step-1",
+          "name": "Build on worker",
+          "state": "done",
+          "rounds": 2,
+          "agentId": "claude-code",
+          "sessionId": "s-remote-current",
+          "hostId": "worker",
+          "roundSessions": [
+            ["roundId": "r1", "sessionId": "s-remote-r1", "hostId": "worker"],
+            ["roundId": "r2", "sessionId": "s-remote-current", "hostId": "worker"],
+          ],
+        ]
+      ],
+      "needsYou": false,
+      "error": false,
+      "running": false,
+      "agents": ["claude-code"],
+      "archivedAt": 5_000,
+      "unread": false,
+      "createdAt": 1_000,
+      "updatedAt": 5_000,
+    ]
+    let archivedTask: TaskSummary = try archivedTaskJSON.decode()
+    var activeTask = archivedTask
+    activeTask.archivedAt = nil
+
+    let hintedItem = AgentInboxItem(
+      id: "m-hinted",
+      sessionId: "s-remote-current",
+      taskId: "t-remote",
+      sender: AgentInboxSender(kind: .session, id: "s-remote-current"),
+      kind: .handOff,
+      renderKind: .question,
+      title: "Needs review on worker",
+      taskTitle: "Build on worker",
+      createdAt: 4_000,
+      updatedAt: 4_000,
+      unread: true,
+      status: .open
+    )
+    let unhintedRoundItem = AgentInboxItem(
+      id: "m-r1",
+      sessionId: "s-remote-r1",
+      sender: AgentInboxSender(kind: .session, id: "s-remote-r1"),
+      kind: .report,
+      renderKind: .question,
+      title: "Round 1 report",
+      taskTitle: "Build on worker",
+      createdAt: 3_000,
+      updatedAt: 3_000,
+      unread: true,
+      status: .open
+    )
+
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "worker", items: [hintedItem, unhintedRoundItem], muted: [])
+
+    // 1. Owning computer archived the task -> both remote step messages leave Inbox and tabDot.
+    let archivedHosts: [(hostId: String, tasks: [TaskSummary])] = [
+      (hostId: "owner", tasks: [archivedTask]),
+      (hostId: "worker", tasks: []),
+    ]
+    let isTaskArchivedWhenArchived: (String, String) -> Bool = { hostId, taskId in
+      archivedHosts.first(where: { $0.hostId == hostId })?.tasks.first(where: { $0.id == taskId })?.archivedAt != nil
+    }
+    let ownerLookupArchived: (String, String, String?) -> InboxTaskOwner? = { hostId, sessionId, hint in
+      InboxTaskOwner.resolve(sessionHostId: hostId, sessionId: sessionId, hintedTaskId: hint, tasksByHost: archivedHosts)
+    }
+    let threadsWhenArchived = state.senderThreads(
+      isTaskArchived: isTaskArchivedWhenArchived,
+      taskOwnerForSession: ownerLookupArchived
+    )
+    let dotWhenArchived = state.tabDot(
+      isTaskArchived: isTaskArchivedWhenArchived,
+      taskOwnerForSession: ownerLookupArchived
+    )
+    let detailWhenArchived = state.detail(
+      for: .sender(hostId: "worker", sender: AgentInboxSender(kind: .session, id: "s-remote-current")),
+      isTaskArchived: isTaskArchivedWhenArchived,
+      taskOwnerForSession: ownerLookupArchived
+    )
+    #expect(threadsWhenArchived.isEmpty)
+    #expect(dotWhenArchived == .none)
+    #expect(detailWhenArchived == nil)
+
+    // 2. Owning computer has the task unarchived -> remote step messages stay visible.
+    let activeHosts: [(hostId: String, tasks: [TaskSummary])] = [
+      (hostId: "owner", tasks: [activeTask]),
+      (hostId: "worker", tasks: []),
+    ]
+    let isTaskArchivedWhenActive: (String, String) -> Bool = { hostId, taskId in
+      activeHosts.first(where: { $0.hostId == hostId })?.tasks.first(where: { $0.id == taskId })?.archivedAt != nil
+    }
+    let ownerLookupActive: (String, String, String?) -> InboxTaskOwner? = { hostId, sessionId, hint in
+      InboxTaskOwner.resolve(sessionHostId: hostId, sessionId: sessionId, hintedTaskId: hint, tasksByHost: activeHosts)
+    }
+    let threadsWhenActive = state.senderThreads(
+      isTaskArchived: isTaskArchivedWhenActive,
+      taskOwnerForSession: ownerLookupActive
+    )
+    let dotWhenActive = state.tabDot(
+      isTaskArchived: isTaskArchivedWhenActive,
+      taskOwnerForSession: ownerLookupActive
+    )
+    #expect(threadsWhenActive.count == 2)
+    #expect(dotWhenActive == .waiting)
+
+    // 3. Owning computer is offline / unknown (tasks not loaded) -> treated as not archived.
+    let unknownHosts: [(hostId: String, tasks: [TaskSummary])] = [
+      (hostId: "worker", tasks: []),
+    ]
+    let isTaskArchivedWhenUnknown: (String, String) -> Bool = { hostId, taskId in
+      unknownHosts.first(where: { $0.hostId == hostId })?.tasks.first(where: { $0.id == taskId })?.archivedAt != nil
+    }
+    let ownerLookupUnknown: (String, String, String?) -> InboxTaskOwner? = { hostId, sessionId, hint in
+      InboxTaskOwner.resolve(sessionHostId: hostId, sessionId: sessionId, hintedTaskId: hint, tasksByHost: unknownHosts)
+    }
+    let threadsWhenUnknown = state.senderThreads(
+      isTaskArchived: isTaskArchivedWhenUnknown,
+      taskOwnerForSession: ownerLookupUnknown
+    )
+    let dotWhenUnknown = state.tabDot(
+      isTaskArchived: isTaskArchivedWhenUnknown,
+      taskOwnerForSession: ownerLookupUnknown
+    )
+    #expect(threadsWhenUnknown.count == 2)
+    #expect(dotWhenUnknown == .waiting)
+  }
+
+  @Test func inboxTaskOwnerIndexMatchesResolveAcrossRandomizedTasksAndHints() throws {
+    struct SeededRNG {
+      var state: UInt64 = 0x5EED_CAFE_0222
+      mutating func next() -> UInt64 {
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return state
+      }
+      mutating func int(in upperBound: Int) -> Int {
+        Int(next() % UInt64(upperBound))
+      }
+    }
+
+    var rng = SeededRNG()
+    let onlineHosts = ["h-a", "h-b", "h-c"]
+    let allHosts = ["h-a", "h-b", "h-c", "h-offline"]
+
+    for round in 0..<25 {
+      var tasksByHost: [(hostId: String, tasks: [TaskSummary])] = []
+      var sessionPool: [(hostId: String, sessionId: String)] = []
+      var taskIds: [String] = []
+      let sharedSessionId = "s-shared-\(round)"
+      let sharedHost = onlineHosts[rng.int(in: onlineHosts.count)]
+
+      for ownerHost in onlineHosts {
+        let taskCount = 1 + rng.int(in: 4)
+        var tasks: [TaskSummary] = []
+        for taskIdx in 0..<taskCount {
+          let taskId = "t-\(round)-\(ownerHost)-\(taskIdx)"
+          taskIds.append(taskId)
+          let stepCount = 1 + rng.int(in: 4)
+          var stepsJSON: [JSONValue] = []
+          for stepIdx in 0..<stepCount {
+            let useShared = rng.int(in: 12) == 0
+            let execHost: String? =
+              useShared
+              ? sharedHost
+              : (rng.int(in: 3) == 0 ? nil : allHosts[rng.int(in: allHosts.count)])
+            let currentSid =
+              useShared ? sharedSessionId : "s-\(round)-\(ownerHost)-\(taskIdx)-\(stepIdx)-cur"
+            let resolvedExecHost = execHost ?? ownerHost
+            sessionPool.append((resolvedExecHost, currentSid))
+
+            let priorCount = rng.int(in: 3)
+            var roundSessionsJSON: [JSONValue] = []
+            for rIdx in 0..<priorCount {
+              let priorHost: String? = rng.int(in: 2) == 0 ? execHost : allHosts[rng.int(in: allHosts.count)]
+              let priorSid = "s-\(round)-\(ownerHost)-\(taskIdx)-\(stepIdx)-r\(rIdx)"
+              sessionPool.append((priorHost ?? ownerHost, priorSid))
+              var entry: [String: JSONValue] = [
+                "roundId": .string("r\(rIdx)"),
+                "sessionId": .string(priorSid),
+              ]
+              if let priorHost { entry["hostId"] = .string(priorHost) }
+              roundSessionsJSON.append(.object(entry))
+            }
+
+            var stepObj: [String: JSONValue] = [
+              "id": .string("step-\(stepIdx)"),
+              "name": .string("Step \(stepIdx)"),
+              "state": "done",
+              "rounds": .int(max(1, priorCount + 1)),
+              "agentId": "claude-code",
+              "sessionId": .string(currentSid),
+            ]
+            if let execHost { stepObj["hostId"] = .string(execHost) }
+            if !roundSessionsJSON.isEmpty { stepObj["roundSessions"] = .array(roundSessionsJSON) }
+            stepsJSON.append(.object(stepObj))
+          }
+
+          let taskJSON: JSONValue = [
+            "id": .string(taskId),
+            "projectPath": "/repo",
+            "title": .string("Task \(taskId)"),
+            "workflowId": "wf-1",
+            "workflowName": "Pipeline",
+            "status": "done",
+            "steps": .array(stepsJSON),
+            "needsYou": false,
+            "error": false,
+            "running": false,
+            "agents": ["claude-code"],
+            "archivedAt": rng.int(in: 2) == 0 ? 5_000 : nil,
+            "unread": false,
+            "createdAt": 1_000,
+            "updatedAt": 5_000,
+          ]
+          tasks.append(try taskJSON.decode())
+        }
+        tasksByHost.append((hostId: ownerHost, tasks: tasks))
+      }
+
+      // Include sessions owned by an offline host (not in tasksByHost), plain sessions, and empty sessionId.
+      sessionPool.append(("h-a", "s-owned-by-offline-\(round)"))
+      sessionPool.append(("h-offline", "s-plain-\(round)"))
+      sessionPool.append(("h-b", ""))
+
+      let index = InboxTaskOwnerIndex(tasksByHost: tasksByHost)
+      let hints: [String?] = [
+        nil,
+        "",
+        taskIds.first,
+        taskIds.last,
+        "t-from-offline-host",
+      ]
+
+      for query in sessionPool {
+        for hint in hints {
+          let indexed = index.resolve(sessionHostId: query.hostId, sessionId: query.sessionId, hintedTaskId: hint)
+          let direct = InboxTaskOwner.resolve(
+            sessionHostId: query.hostId,
+            sessionId: query.sessionId,
+            hintedTaskId: hint,
+            tasksByHost: tasksByHost
+          )
+          #expect(indexed == direct)
+        }
+      }
+    }
+  }
+
+  @Test func senderThreadsEvaluatesStepSessionsOncePerTaskNotPerMessage() throws {
+    var tasksByHost: [(hostId: String, tasks: [TaskSummary])] = []
+    var archivedTaskIds: Set<String> = []
+    let taskCountPerHost = 6
+    let hosts = ["owner-1", "owner-2"]
+
+    for host in hosts {
+      var tasks: [TaskSummary] = []
+      for i in 0..<taskCountPerHost {
+        let taskId = "t-\(host)-\(i)"
+        let archived = i % 2 == 0
+        if archived { archivedTaskIds.insert("\(host)/\(taskId)") }
+        let taskJSON: JSONValue = [
+          "id": .string(taskId),
+          "projectPath": "/repo",
+          "title": .string("Task \(i)"),
+          "workflowId": "wf-1",
+          "workflowName": "Release",
+          "status": "done",
+          "steps": [
+            [
+              "id": "step-1",
+              "name": "Remote step",
+              "state": "done",
+              "rounds": 2,
+              "agentId": "claude-code",
+              "sessionId": .string("s-\(taskId)-cur"),
+              "hostId": "worker",
+              "roundSessions": [
+                ["roundId": "r1", "sessionId": .string("s-\(taskId)-r1"), "hostId": "worker"]
+              ],
+            ]
+          ],
+          "needsYou": false,
+          "error": false,
+          "running": false,
+          "agents": ["claude-code"],
+          "archivedAt": archived ? 5_000 : nil,
+          "unread": false,
+          "createdAt": 1_000,
+          "updatedAt": 5_000,
+        ]
+        tasks.append(try taskJSON.decode())
+      }
+      tasksByHost.append((hostId: host, tasks: tasks))
+    }
+
+    var inboxItems: [AgentInboxItem] = []
+    // 48 plain non-task messages + 12 remote-step messages = 60 messages across 12 tasks.
+    for i in 0..<48 {
+      inboxItems.append(
+        AgentInboxItem(
+          id: "plain-\(i)",
+          sessionId: "s-plain-\(i)",
+          sender: AgentInboxSender(kind: .session, id: "s-plain-\(i)"),
+          kind: .report,
+          renderKind: .question,
+          title: "Plain \(i)",
+          taskTitle: "Plain",
+          createdAt: Double(1_000 + i),
+          updatedAt: Double(1_000 + i),
+          unread: true,
+          status: .open
+        )
+      )
+    }
+    for host in hosts {
+      for i in 0..<taskCountPerHost {
+        let taskId = "t-\(host)-\(i)"
+        let sid = i % 2 == 0 ? "s-\(taskId)-r1" : "s-\(taskId)-cur"
+        inboxItems.append(
+          AgentInboxItem(
+            id: "step-\(taskId)",
+            sessionId: sid,
+            sender: AgentInboxSender(kind: .session, id: sid),
+            kind: .handOff,
+            renderKind: .question,
+            title: "Step \(taskId)",
+            taskTitle: "Remote step",
+            createdAt: Double(2_000 + i),
+            updatedAt: Double(2_000 + i),
+            unread: true,
+            status: .open
+          )
+        )
+      }
+    }
+
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "worker", items: inboxItems, muted: [])
+
+    var stepSessionCalls = 0
+    let index = InboxTaskOwnerIndex(tasksByHost: tasksByHost) { task, ownerHostId in
+      stepSessionCalls += 1
+      return task.stepSessions(on: ownerHostId)
+    }
+    let lookup: (String, String, String?) -> InboxTaskOwner? = { hostId, sessionId, hint in
+      index.resolve(sessionHostId: hostId, sessionId: sessionId, hintedTaskId: hint)
+    }
+    let isTaskArchived: (String, String) -> Bool = { hostId, taskId in
+      archivedTaskIds.contains("\(hostId)/\(taskId)")
+    }
+
+    let threads = state.senderThreads(isTaskArchived: isTaskArchived, taskOwnerForSession: lookup)
+    let dot = state.tabDot(isTaskArchived: isTaskArchived, taskOwnerForSession: lookup)
+
+    let totalTasks = hosts.count * taskCountPerHost
+    let expectedVisibleThreads = 48 + (totalTasks / 2)
+    #expect(stepSessionCalls == totalTasks)
+    #expect(threads.count == expectedVisibleThreads)
+    #expect(dot == .waiting)
+  }
 }

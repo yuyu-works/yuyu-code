@@ -52,7 +52,8 @@ struct WorkflowRecord: View {
             app.open(TaskRef(hostId: host.id, taskId: task.id))
           } label: {
             HomeCardLabel(
-              mark: .workflow(task, on: host), title: Text(verbatim: task.title), detail: HomeCardDetail(text: line(task)), end: .opens
+              mark: .workflow(task, on: host), title: Text(verbatim: task.title),
+              detail: HomeCardDetail(text: line(task)), end: .opens
             )
             .homeCardSurface(dim: host.isOffline)
           }
@@ -90,6 +91,11 @@ struct WorkflowMovedNotice: View {
     if store.object(forKey: key) == nil { store.set(Date.now.timeIntervalSince1970 * 1000, forKey: key) }
     return store.double(forKey: key)
   }()
+
+  /// Whether the user has dismissed the notice (`since == 0`), read without observing host summaries.
+  static var isDismissed: Bool {
+    (UserDefaults.standard.object(forKey: key) as? Double ?? firstRun) == 0
+  }
 
   static func rowCount(for item: HomeProject) -> Int {
     let since = UserDefaults.standard.object(forKey: key) as? Double ?? firstRun

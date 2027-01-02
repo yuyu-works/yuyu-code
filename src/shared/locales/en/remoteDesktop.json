@@ -114,6 +114,7 @@
     "mute_local": "Someone there changed the sound, so it’s no longer muted.",
     "mute_unsupported": "That computer can’t be muted on its own.",
     "mute_denied": "Take control to mute that computer.",
+    "mute_unanswered": "That computer didn’t respond. Try again.",
     "privacyScreen": "Privacy screen",
     "coverScreen": "Cover screen",
     "uncoverScreen": "Uncover screen",

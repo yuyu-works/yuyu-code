@@ -43,7 +43,7 @@ import {
   switchActiveInstance,
   useInstancesStore,
 } from '@renderer/stores/instances'
-import { useTeamsStore } from '@renderer/stores/teams'
+import { useTeamOpening, useTeamsStore } from '@renderer/stores/teams'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import {
   openSettings,
@@ -124,7 +124,13 @@ function SpaceSwitcher() {
   const companyNote = activeCompany
     ? companyTopNoteOf(activeCompany, snapshot, computerOffline, ty)
     : undefined
-  const teamNote = activeTeam ? teamTopNoteOf(activeTeam, teamsSnapshot, tw, ty) : undefined
+  // Its server cannot be called unreachable before it has answered.
+  const teamReading = useTeamOpening(activeTeam?.teamId) === 'reading'
+  const teamNote = !activeTeam
+    ? undefined
+    : teamReading
+      ? activeTeam.instanceName
+      : teamTopNoteOf(activeTeam, teamsSnapshot, tw, ty)
   const hostNote = noteTextOf(ts, badge.indicator.noteKind)
   const topName = activeTeam ? activeTeam.name : activeCompany ? activeCompany.name : badge.name
   const topNote = activeTeam ? teamNote : activeCompany ? companyNote : hostNote
@@ -242,7 +248,9 @@ function SpaceMenu({
   ]
 
   const canCreate = useHostedTeams()
+  const teamReading = useTeamOpening(activeTeamId) === 'reading'
   const teamItems = buildTeamSectionItems({
+    teamReading,
     canCreate: TEAM_INSTANCES || canCreate === true,
     snapshot,
     teamsSnapshot,
@@ -315,6 +323,8 @@ function HostedHostBadge() {
 }
 
 function buildTeamSectionItems(options: {
+  /** Whether the active team is being read for the first time. */
+  teamReading: boolean
   canCreate: boolean
   snapshot: ReturnType<typeof useInstancesStore.getState>['snapshot']
   teamsSnapshot: ReturnType<typeof useTeamsStore.getState>['snapshot']
@@ -344,9 +354,13 @@ function buildTeamSectionItems(options: {
 
   const teamRows: MenuItem[] = joinedTeams.map((team) => {
     const request = teamsSnapshot?.byTeamId[team.teamId]?.myPendingEnrollment
+    const status =
+      options.teamReading && activeTeamId === team.teamId
+        ? tw('teamWorkspace.common.loadingTeam')
+        : teamStatusText(team, tw, ty, request)
     return {
       label: team.name,
-      description: `${team.instanceName} · ${teamStatusText(team, tw, ty, request)}`,
+      description: `${team.instanceName} · ${status}`,
       logo: <TeamTile />,
       checked: activeTeamId === team.teamId,
       onSelect: () => {

@@ -123,6 +123,7 @@ import { useInsecureState } from '@renderer/stores/insecure-notice'
 import { useActiveCompanyInstance, useInstancesStore } from '@renderer/stores/instances'
 import {
   useActiveTeamDetail,
+  useTeamOpening,
   useTeamListState,
   useTeamsForInstance,
   useTeamsStore,
@@ -367,6 +368,7 @@ export function SidebarList() {
   useSidebarGlide(listRef)
   const activeCompany = useActiveCompanyInstance()
   const activeTeam = useActiveTeamDetail()
+  const teamOpening = useTeamOpening(activeTeam?.summary.teamId)
   const teamSwitchEpoch = useTeamsStore((s) => s.switchEpoch)
   const isWebShrinkOnly = useTeamsStore((s) => s.snapshot?.isWebShrinkOnly ?? false) || isWeb
   const companyTeams = useTeamsForInstance(activeCompany?.id)
@@ -569,9 +571,15 @@ export function SidebarList() {
       !isWebShrinkOnly &&
       summary.myDeviceStatus === 'approved' &&
       (summary.myRole === 'owner' || summary.myRole === 'admin')
-    // The names of projects are read with the team's keys.
-    const projectsNote =
-      summary.myDeviceStatus === 'keyring-unavailable'
+    // The names of projects are read with the team's keys. Until something of the team was read,
+    // nobody knows whether this computer has to be approved.
+    const projectsNote = teamOpening
+      ? tw(
+          teamOpening === 'reading'
+            ? 'teamWorkspace.common.loadingTeam'
+            : 'teamWorkspace.common.notRead',
+        )
+      : summary.myDeviceStatus === 'keyring-unavailable'
         ? tw('teamWorkspace.common.keyringUnavailableTitle')
         : needsTeamDevice(summary)
           ? summary.projectCount > 0

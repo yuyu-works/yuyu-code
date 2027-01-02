@@ -253,14 +253,13 @@ extension AppModel {
   /// Only the Overview/Inbox tab carries a dot: orange when a request or hand-off waits, else blue when unread.
   func tabMark(_ section: AppSection) -> TabMark? {
     guard section == .inbox else { return nil }
-    if requests.digest(in: self).any || agentInbox.tabDot == .waiting
-      || (teamInstancesEnabled && !teams.waiting.isEmpty)
-    {
+    if requests.digest(in: self).any || (teamInstancesEnabled && !teams.waiting.isEmpty) {
       return .waiting
     }
-    if agentInbox.tabDot == .unread {
-      return .unread
+    switch agentInbox.tabDot {
+    case .waiting: return .waiting
+    case .unread: return .unread
+    case .none: return nil
     }
-    return nil
   }
 }

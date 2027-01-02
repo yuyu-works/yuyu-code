@@ -14,6 +14,7 @@ import {
   SyncBackupStore,
   type ScalarFieldMap,
 } from './merge'
+import { sealWith } from './test-devices'
 
 const tempDirs: string[] = []
 
@@ -425,7 +426,7 @@ describe('sync merge engine & local backup rollback', () => {
 
   it('creates capped incremental local backups atomically and rolls back cleanly', async () => {
     const dir = await makeTempDir()
-    const store = new SyncBackupStore<{ theme: string; count: number }>(dir, 3)
+    const store = new SyncBackupStore<{ theme: string; count: number }>(dir, sealWith(), 3)
 
     const s1 = await store.createBackup({
       reason: 'pre-sync-1',
@@ -475,7 +476,7 @@ describe('sync merge engine & local backup rollback', () => {
 
   it('recovers earlier snapshots when index.json is corrupted before creating a new backup (#7570)', async () => {
     const dir = await makeTempDir()
-    const store = new SyncBackupStore<{ theme: string; count: number }>(dir, 10)
+    const store = new SyncBackupStore<{ theme: string; count: number }>(dir, sealWith(), 10)
 
     const s1 = await store.createBackup({
       reason: 'pre-sync-1',
@@ -539,7 +540,7 @@ describe('sync merge engine & local backup rollback', () => {
 
   it('applies maxBackups retention cleanly across recovered snapshots when index.json is malformed', async () => {
     const dir = await makeTempDir()
-    const store = new SyncBackupStore<{ count: number }>(dir, 3)
+    const store = new SyncBackupStore<{ count: number }>(dir, sealWith(), 3)
 
     const s1 = await store.createBackup({
       reason: 'pre-sync-1',
@@ -601,7 +602,7 @@ describe('sync merge engine & local backup rollback', () => {
   it('distinguishes first use from missing index.json with existing snapshots on disk', async () => {
     const emptyParent = await makeTempDir()
     const freshDir = join(emptyParent, 'not-created-yet')
-    const store = new SyncBackupStore<{ step: number }>(freshDir, 10)
+    const store = new SyncBackupStore<{ step: number }>(freshDir, sealWith(), 10)
 
     // Genuine first use (missing directory) returns empty list cleanly.
     expect(await store.listBackups()).toEqual([])
@@ -637,7 +638,7 @@ describe('sync merge engine & local backup rollback', () => {
 
   it('rejects real filesystem non-ENOENT errors (EISDIR) and preserves earlier snapshots', async () => {
     const dir = await makeTempDir()
-    const store = new SyncBackupStore<{ count: number }>(dir, 10)
+    const store = new SyncBackupStore<{ count: number }>(dir, sealWith(), 10)
 
     const s1 = await store.createBackup({
       reason: 'pre-sync-1',
@@ -663,12 +664,12 @@ describe('sync merge engine & local backup rollback', () => {
 
     // Snapshot s1 stayed intact and no orphaned s2 file was created.
     expect((await store.readBackup(s1.id))?.state).toEqual({ count: 1 })
-    expect((await readdir(dir)).sort()).toEqual(['index.json', `${s1.id}.json`].sort())
+    expect((await readdir(dir)).sort()).toEqual(['index.json', `${s1.id}.sealed.json`].sort())
   })
 
   it('preserves future-version index.json and surfaces an unsupported-version error', async () => {
     const dir = await makeTempDir()
-    const store = new SyncBackupStore<{ count: number }>(dir, 10)
+    const store = new SyncBackupStore<{ count: number }>(dir, sealWith(), 10)
     const indexPath = join(dir, 'index.json')
     const futurePayload = JSON.stringify({ version: 2, snapshots: [] })
     await writeFileAtomic(indexPath, futurePayload)
@@ -690,7 +691,7 @@ describe('sync merge engine & local backup rollback', () => {
     const DAY = 86_400_000
     const now = 100 * DAY
     const dir = await makeTempDir()
-    const store = new SyncBackupStore<string>(dir)
+    const store = new SyncBackupStore<string>(dir, sealWith())
     const take = (reason: string, at: number, hasDeletions: boolean) =>
       store.createBackup({
         reason,

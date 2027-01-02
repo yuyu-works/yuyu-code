@@ -24,6 +24,7 @@ import { formatStorageBytes } from '@renderer/stores/remote-data-services'
 import {
   cancelTransfer,
   clearCompletedTransfers,
+  clearFailedTransfers,
   dismissTransfer,
   retryTransfer,
   startTransferListener,
@@ -87,7 +88,8 @@ export function TransferTray() {
   if (items.length === 0) return null
 
   const activeCount = items.filter((item) => item.state === 'running').length
-  const hasFinished = items.some((item) => item.state !== 'running')
+  const hasClearable = items.some((item) => item.state !== 'running' && item.state !== 'error')
+  const failedCount = items.filter((item) => item.state === 'error').length
 
   return (
     <aside
@@ -113,7 +115,7 @@ export function TransferTray() {
               : t('transfer.trayTitle')}
           </span>
         </button>
-        {hasFinished && (
+        {hasClearable ? (
           <button
             type="button"
             className="shrink-0 rounded px-1.5 py-0.5 text-xs text-tertiary transition-colors hover:bg-muted hover:text-foreground"
@@ -121,6 +123,16 @@ export function TransferTray() {
           >
             {t('transfer.clearDone')}
           </button>
+        ) : (
+          failedCount >= 2 && (
+            <button
+              type="button"
+              className="shrink-0 rounded px-1.5 py-0.5 text-xs text-tertiary transition-colors hover:bg-muted hover:text-foreground"
+              onClick={clearFailedTransfers}
+            >
+              {t('transfer.clearFailed')}
+            </button>
+          )
         )}
       </div>
       {!collapsed && (

@@ -14,6 +14,7 @@ export class DesktopChoices {
   scope = '';
   privacy = new RemoteDesktopPrivacy();
   privacyHost = '';
+  muteOffHost = '';
   quality?: RemoteDesktopQuality;
   smoothOnce = false;
   qualityCurrent?: (hostId: string) => boolean;
@@ -45,6 +46,7 @@ export class DesktopChoices {
     this.refusal = '';
     this.privacy = this.privacy.end();
     this.privacyHost = '';
+    this.muteOffHost = '';
     this.lostId = '';
     this.replaces = undefined;
     this.lastRoute = undefined;

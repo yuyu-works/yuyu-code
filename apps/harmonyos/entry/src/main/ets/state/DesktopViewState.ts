@@ -66,6 +66,8 @@ export class DesktopViewState {
   cursorIncluded = false;
   /** The computer takes which click in a row one is, so that none has to wait for the next. */
   countsClicks = false;
+  /** The computer accepts back and forward mouse buttons. */
+  sideButtons = false;
   /** The computer keeps Ctrl literal on key events marked literal. */
   literalKeys = false;
 }
@@ -76,10 +78,11 @@ export interface DesktopPaste {
   change?: number;
   image?: DesktopImageRead;
   keyboardDenied?: boolean;
+  notice?: DesktopClipboardNotice;
 }
 
 export type DesktopPasteReader = (active: () => boolean) => Promise<DesktopPaste | undefined>;
-export type DesktopClipboardNotice = 'tooLong' | 'writeFailed' | 'readFailed' | 'pasteButton' | 'large' | 'stored' | 'imageFailed';
+export type DesktopClipboardNotice = 'tooLong' | 'writeFailed' | 'readFailed' | 'localOnly' | 'inputDropped' | 'pasteButton' | 'large' | 'stored' | 'imageFailed';
 
 export interface DesktopOutput {
   watching?(): boolean;

@@ -125,14 +125,11 @@ public struct ProviderEndpoints: Codable, Hashable, Sendable {
     return trimmed
   }
 
-  public var primaryHost: String? {
-    for proto in ProviderProtocol.allCases {
-      if let raw = url(for: proto), let host = URL(string: raw)?.host {
-        return host
-      }
-    }
-    return nil
+  public var hosts: [String] {
+    ProviderProtocol.allCases.compactMap { proto in url(for: proto).flatMap { URL(string: $0)?.host } }
   }
+
+  public var primaryHost: String? { hosts.first }
 
   public var json: JSONValue {
     var obj: JSONObject = [:]
@@ -560,6 +557,7 @@ public struct HostModelProvider: Codable, Hashable, Sendable, Identifiable {
   public var presetId: String?
   public var followPresetUpdates: Bool
   public var isLocal: Bool
+  public var disabled: Bool
   public var endpoints: ProviderEndpoints
   public var authKind: ProviderAuthKind
   public var headers: [String: String]
@@ -576,8 +574,8 @@ public struct HostModelProvider: Codable, Hashable, Sendable, Identifiable {
 
   public init(
     id: String, name: String, icon: String = "", kind: ProviderKind = .custom, presetId: String? = nil,
-    followPresetUpdates: Bool = true, isLocal: Bool = false, endpoints: ProviderEndpoints = ProviderEndpoints(),
-    authKind: ProviderAuthKind = .bearer, headers: [String: String] = [:],
+    followPresetUpdates: Bool = true, isLocal: Bool = false, disabled: Bool = false,
+    endpoints: ProviderEndpoints = ProviderEndpoints(), authKind: ProviderAuthKind = .bearer, headers: [String: String] = [:],
     key: ProviderKeySummary = ProviderKeySummary(), currency: String? = nil,
     balanceSpec: ProviderBalanceSpec? = nil, balance: HostProviderBalance? = nil, budget: ProviderBudget? = nil,
     status: ProviderStatus = ProviderStatus(), models: [ProviderModel] = [],
@@ -591,6 +589,7 @@ public struct HostModelProvider: Codable, Hashable, Sendable, Identifiable {
     self.presetId = presetId
     self.followPresetUpdates = followPresetUpdates
     self.isLocal = isLocal
+    self.disabled = disabled
     self.endpoints = endpoints
     self.authKind = authKind
     self.headers = headers
@@ -607,7 +606,7 @@ public struct HostModelProvider: Codable, Hashable, Sendable, Identifiable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case id, name, icon, kind, presetId, followPresetUpdates, isLocal, endpoints, authKind
+    case id, name, icon, kind, presetId, followPresetUpdates, isLocal, disabled, endpoints, authKind
     case headers, key, currency, balanceSpec, balance, budget, status, models, modelsPicked, createdAt, updatedAt
   }
 
@@ -620,6 +619,7 @@ public struct HostModelProvider: Codable, Hashable, Sendable, Identifiable {
     presetId = try c.decodeIfPresent(String.self, forKey: .presetId)
     followPresetUpdates = try c.decodeIfPresent(Bool.self, forKey: .followPresetUpdates) ?? false
     isLocal = try c.decodeIfPresent(Bool.self, forKey: .isLocal) ?? false
+    disabled = try c.decodeIfPresent(Bool.self, forKey: .disabled) ?? false
     endpoints = try c.decodeIfPresent(ProviderEndpoints.self, forKey: .endpoints) ?? ProviderEndpoints()
     authKind = try c.decodeIfPresent(ProviderAuthKind.self, forKey: .authKind) ?? .bearer
     headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]

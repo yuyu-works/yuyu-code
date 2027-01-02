@@ -113,6 +113,7 @@
     "mute_local": "那边有人调了声音，已恢复现场的设置",
     "mute_unsupported": "那台电脑不支持单独静音",
     "mute_denied": "要先接管，才能让那边静音",
+    "mute_unanswered": "那边没有回应，请再试一次",
     "privacyScreen": "隐私屏",
     "coverScreen": "盖住屏幕",
     "uncoverScreen": "撤掉隐私屏",

@@ -1122,7 +1122,7 @@ function prepareAll(db: DatabaseSync) {
       'SELECT seq, run_id, routine_id, json FROM routine_runs WHERE session_id = ?',
     ),
     unseenRuns: sql(
-      "SELECT seq, run_id, json FROM routine_runs WHERE routine_id = ? AND json_extract(json, '$.seen') = 0 AND status IN ('succeeded', 'failed', 'timed_out', 'cancelled', 'interrupted')",
+      "SELECT seq, run_id, json FROM routine_runs WHERE routine_id = ? AND (json_extract(json, '$.seen') = 0 OR json_extract(json, '$.unopened')) AND status IN ('succeeded', 'failed', 'timed_out', 'cancelled', 'interrupted')",
     ),
     deleteRoutineRuns: sql('DELETE FROM routine_runs WHERE routine_id = ?'),
     putTask: sql(`
@@ -3708,6 +3708,7 @@ export class ThreadDb {
   routineMarkSeen({
     routineId,
     sessionId,
+    unopened,
   }: RoutineCalls['markSeen']['params']): RoutineCalls['markSeen']['result'] {
     return this.must((sql, db) =>
       this.transaction(db, () => {
@@ -3719,9 +3720,11 @@ export class ThreadDb {
         const marked: RoutineRun[] = []
         for (const row of rows) {
           const run = this.runOf(row.json)
-          if (!run || run.seen) continue
+          if (!run || (unopened && run.seen)) continue
           if (sessionId !== undefined && run.sessionId !== sessionId) continue
           const next: RoutineRun = { ...run, seen: true }
+          if (unopened) next.unopened = true
+          else delete next.unopened
           sql.updateRun.run(next.sessionId, next.status, JSON.stringify(next), next.id)
           marked.push(next)
         }

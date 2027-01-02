@@ -39,7 +39,7 @@ it('combines synced provider cards, agents and totals using the latest successfu
     agents: ['codex', 'gemini'],
     showHost: false,
   })
-  expect(result.totals.sums).toEqual([{ currency: 'USD', amount: 12 }])
+  expect(result.title.sums).toEqual([{ currency: 'USD', amount: 12 }])
   expect(result.readAt).toBe(20)
 })
 it('collapses duplicate configurations on the same computer and counts each shown alert once', () => {
@@ -47,12 +47,12 @@ it('collapses duplicate configurations on the same computer and counts each show
   const result = usageWallets([local, empty, { ...empty, id: 'alias', name: 'Other' }], online)
   expect(result.visible).toHaveLength(2)
   expect(result.needs).toBe(2)
-  expect(result.totals.sums).toEqual([])
+  expect(result.title.sums).toEqual([{ currency: 'USD', amount: 0 }])
 })
 it('retains different names and charges the account only once', () => {
   const result = usageWallets([{ ...remote, name: 'Alias' }, local], online)
   expect(result.visible.map((w) => w.name)).toEqual(['Alias', 'Shared'])
-  expect(result.totals.sums).toEqual([{ currency: 'USD', amount: 12 }])
+  expect(result.title.sums).toEqual([{ currency: 'USD', amount: 12 }])
 })
 it.each([null, '', '   '])('keeps lookalikes separate when the key suffix is %j', (last4) => {
   const result = usageWallets(
@@ -60,23 +60,32 @@ it.each([null, '', '   '])('keeps lookalikes separate when the key suffix is %j'
     online,
   )
   expect(result.visible.map((w) => w.showHost)).toEqual([true, true])
-  expect(result.totals.sums).toEqual([{ currency: 'USD', amount: 21 }])
+  expect(result.title).toEqual({ kind: 'separate', failed: 0 })
 })
 it('separates currencies, presets and key suffixes even with matching labels', () => {
   const result = usageWallets(
     [
       local,
       { ...remote, balance: { ...remote.balance, currency: 'CNY' } },
-      { ...remote, id: 'other', provider: { ...remote.provider, presetId: 'other' } },
+      {
+        ...remote,
+        id: 'other',
+        provider: {
+          ...remote.provider,
+          presetId: 'other',
+          endpoints: { chat: 'https://b.example' },
+        },
+      },
       { ...remote, id: 'key', provider: { ...remote.provider, key: { set: true, last4: '5678' } } },
     ],
     online,
   )
   expect(result.all.map((w) => w.showHost)).toEqual([true, true, true, true])
-  expect(result.totals.sums).toEqual([
+  expect(result.title.sums).toEqual([
     { currency: 'CNY', amount: 12 },
-    { currency: 'USD', amount: 33 },
+    { currency: 'USD', amount: 12 },
   ])
+  expect(result.separate).toBe(true)
 })
 it('matches custom providers by hostname instead of path, port or case', () => {
   const custom = (id: string, url: string) => ({
@@ -95,16 +104,33 @@ it('matches custom providers by hostname instead of path, port or case', () => {
     online,
   )
   expect(result.visible).toHaveLength(4)
-  expect(result.totals.sums).toEqual([{ currency: 'USD', amount: 36 }])
+  expect(result.title.sums).toEqual([{ currency: 'USD', amount: 36 }])
 })
-it('prefers a success over a later failure and the most recent error if all failed', () => {
+it('takes the newest success, even from a copy whose refresh failed since', () => {
   const failed = wallet('err', 'studio', 30, 18, 'read failed')
-  const success = usageWallets([failed, local], online)
-  expect(success.visible[0]).toMatchObject({
-    hostId: null,
-    provider: { id: 'a' },
-    balance: { total: 9, error: null },
+  const stale = usageWallets([failed, local], online)
+  expect(stale.visible[0]).toMatchObject({
+    hostId: 'studio',
+    provider: { id: 'err' },
+    balance: { total: 18, fetchedAt: 30, error: 'read failed' },
   })
+  expect(stale.title).toEqual({ kind: 'failed', failed: 1 })
+  for (const at of [5, 10]) {
+    const older = { ...failed, balance: { ...failed.balance, fetchedAt: at } }
+    for (const copies of [
+      [older, local],
+      [local, older],
+    ])
+      expect(usageWallets(copies, online).title.sums).toEqual([{ currency: 'USD', amount: 9 }])
+  }
+  const never = { ...failed, balance: { ...failed.balance, total: null } }
+  expect(usageWallets([never, local], online).visible[0]!.balance).toMatchObject({ total: 9 })
+  const unread = { ...local, balance: null }
+  for (const copies of [
+    [never, unread],
+    [unread, never],
+  ])
+    expect(usageWallets(copies, online).title.kind).toBe('failed')
   const both = usageWallets([failed, wallet('a', null, 10, 11, 'offline')], online)
   expect(both.visible[0]).toMatchObject({
     hostId: 'studio',
@@ -141,17 +167,20 @@ it.each([
   const key = {
     ...wallet('key', 'studio', 10, 30),
     reader: 'new-api',
-    provider: { ...remote.provider, presetId: 'gateway' },
+    provider: {
+      ...remote.provider,
+      presetId: 'gateway',
+      endpoints: { chat: 'https://gateway.example' },
+    },
     balance: { ...remote.balance, total: 30, ...reading },
   }
-  expect(usageWallets([account, key], online).totals).toEqual({
-    kind: 'sum',
-    sums: [{ currency: 'USD', amount: 10 }],
-  })
-  expect(usageWallets([key], online).totals).toEqual({
-    kind: 'keys',
-    sums: [{ currency: 'USD', amount: 30 }],
-  })
+  const both = usageWallets([account, key], online)
+  expect(both.title).toMatchObject({ kind: 'sum', sums: [{ currency: 'USD', amount: 10 }] })
+  expect(both.keysOnly).toBe(false)
+  const only = usageWallets([key], online)
+  expect(only.title.sums).toEqual(reading.error ? undefined : [{ currency: 'USD', amount: 30 }])
+  expect(only.title.kind).toBe(reading.error ? 'failed' : 'keys')
+  expect(only.keysOnly).toBe(true)
 })
 
 it('honors the account scope even when a gateway reports a limit', () => {
@@ -160,8 +189,9 @@ it('honors the account scope even when a gateway reports a limit', () => {
     reader: 'sub2api',
     balance: { ...local.balance, scope: 'account' as const, limit: 50 },
   }
-  expect(usageWallets([account], online).totals).toEqual({
+  expect(usageWallets([account], online).title).toEqual({
     kind: 'sum',
+    failed: 0,
     sums: [{ currency: 'USD', amount: 9 }],
   })
 })

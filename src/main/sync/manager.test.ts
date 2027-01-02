@@ -77,6 +77,7 @@ import {
   type PortableSecretItem,
   type PortableTasksBoardItem,
 } from './provider'
+import { sealWith } from './test-devices'
 
 const tempDirs: string[] = []
 
@@ -5636,7 +5637,7 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
 
   it('keeps the snapshots of automatic syncs from pushing out the others', async () => {
     const dir = await makeTempDir('kettu-sync-snapshots-')
-    const store = new SyncBackupStore<{ step: string }>(dir, 2)
+    const store = new SyncBackupStore<{ step: string }>(dir, sealWith(), 2)
     let now = 1_709_000_000_000
     const take = async (step: string, flags: { automatic?: boolean; hasDeletions?: boolean }) => {
       const { id } = await store.createBackup({

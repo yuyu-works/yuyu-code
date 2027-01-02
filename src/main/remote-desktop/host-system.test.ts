@@ -20,6 +20,9 @@ import {
 } from './host-system'
 import { LOCK_RECHECK_MS, ScreenLockNotices, type ScreenLockViewer } from './screen-lock-notices'
 
+/** A click whose change number is not known. */
+const operation = { at: Promise.resolve(null), from: Promise.resolve(null) }
+
 vi.mock('../events', () => ({ sendEvent: vi.fn() }))
 vi.mock('../../agent-host/plugins/mac-app', () => ({ markDownloaded: vi.fn() }))
 vi.mock('./clipboard-sequence', () => ({ clipboardSequence: vi.fn(async () => 7) }))
@@ -102,7 +105,7 @@ it.each([
   const clip = { link, files, aim() {}, start() {}, close() {}, picture() {}, blur() {} }
   const share = new ClipboardShare({ ...ownClipboard(clipboard), sequence }, vi.fn())
   const peer = { viewerId: 'v', clip: () => clip, send }
-  const poll = () => share['look'](peer, true)
+  const poll = () => share['look'](peer, operation)
   onTestFinished(() => {
     share.follow(null)
     link.close()

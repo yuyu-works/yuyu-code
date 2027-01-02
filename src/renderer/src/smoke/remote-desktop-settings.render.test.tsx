@@ -797,3 +797,108 @@ it('keeps the independent automation switch available while screen sharing is of
     act(() => useSettingsStore.setState({ update: previous }))
   }
 })
+
+it('keeps the permission status and focus while Mac permission polling rechecks', async () => {
+  keepAwake()
+  const missing: RemoteDesktopHostStatus = {
+    ...status,
+    permissions: { screenRecording: false, accessibility: true },
+    permissionsReady: false,
+  }
+  const initial = Promise.withResolvers<RemoteDesktopHostStatus>()
+  request.mockReturnValueOnce(initial.promise)
+  const group = await showReadiness()
+  const row = within(group.getByText('Remote Desktop').closest<HTMLElement>('[data-setting-row]')!)
+  expect(row.getByText('Checking…')).toBeTruthy()
+  vi.useFakeTimers()
+  try {
+    await act(async () => initial.resolve(missing))
+    const button = row.getByRole('button', { name: 'Go to setting' })
+    button.focus()
+    expect(document.activeElement).toBe(button)
+    const firstPoll = Promise.withResolvers<RemoteDesktopHostStatus>()
+    request.mockReturnValueOnce(firstPoll.promise)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500)
+    })
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(row.queryByText('Checking…')).toBeNull()
+    expect(row.getByRole('button', { name: 'Go to setting' })).toBe(button)
+    expect(document.activeElement).toBe(button)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500)
+    })
+    expect(request).toHaveBeenCalledTimes(2)
+    await act(async () => firstPoll.resolve({ ...missing }))
+    expect(row.getByRole('button', { name: 'Go to setting' })).toBe(button)
+    expect(document.activeElement).toBe(button)
+    request.mockResolvedValueOnce({ ...status })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500)
+    })
+    expect(group.getByText(connected)).toBeTruthy()
+    expect(row.queryByRole('button', { name: 'Go to setting' })).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps the readiness login write error across rereads until login turns on', async () => {
+  keepAwake()
+  const off: LoginItemStatus = { available: true, enabled: false, requiresApproval: false }
+  login.mockResolvedValueOnce(off)
+  const group = await showReadiness()
+  const row = within(
+    group
+      .getByText('Open Yuyu Code automatically at login')
+      .closest<HTMLElement>('[data-setting-row]')!,
+  )
+  update.mockRejectedValueOnce(new Error('Permission denied'))
+  const afterWrite = Promise.withResolvers<LoginItemStatus>()
+  login.mockReturnValueOnce(afterWrite.promise)
+  fireEvent.click(row.getByRole('button', { name: 'Turn on' }))
+  await settle()
+  await act(async () => afterWrite.resolve(off))
+  expect(row.getByRole('alert').textContent).toBe('Permission denied')
+  expect(row.getByRole('button', { name: 'Turn on' })).toBeTruthy()
+  const onFocus = Promise.withResolvers<LoginItemStatus>()
+  login.mockReturnValueOnce(onFocus.promise)
+  fireEvent.focus(window)
+  expect(row.getByRole('alert').textContent).toBe('Permission denied')
+  await act(async () => onFocus.resolve(off))
+  expect(row.getByRole('alert').textContent).toBe('Permission denied')
+  login.mockResolvedValueOnce(approved)
+  fireEvent.focus(window)
+  await settle()
+  expect(row.queryByRole('alert')).toBeNull()
+  expect(group.getByText(connected)).toBeTruthy()
+})
+
+it('does not show a false login success when leaving mid-write and returning', async () => {
+  keepAwake()
+  const off: LoginItemStatus = { available: true, enabled: false, requiresApproval: false }
+  login.mockResolvedValueOnce(off)
+  const group = await showReadiness()
+  const write = Promise.withResolvers<typeof DEFAULT_SETTINGS>()
+  update.mockReturnValueOnce(write.promise)
+  fireEvent.click(group.getByRole('button', { name: 'Turn on' }))
+  act(() => openSettings('general'))
+  await act(async () => {
+    const current = useSettingsStore.getState().settings
+    write.resolve({ ...current, general: { ...current.general, openAtLogin: true } })
+  })
+  const reentry = Promise.withResolvers<LoginItemStatus>()
+  login.mockReturnValueOnce(reentry.promise)
+  act(() => openSettings('remote'))
+  expect(group.queryByText(connected)).toBeNull()
+  const row = within(
+    group
+      .getByText('Open Yuyu Code automatically at login')
+      .closest<HTMLElement>('[data-setting-row]')!,
+  )
+  expect(row.getByText('Checking…')).toBeTruthy()
+  expect(row.queryByText('On')).toBeNull()
+  await act(async () => reentry.resolve(off))
+  expect(row.getByText('Off')).toBeTruthy()
+  expect(group.queryByText(connected)).toBeNull()
+})
