@@ -27,14 +27,17 @@ public struct HomeListPlan: Equatable, Sendable {
   }
 
   public struct Stack: Equatable, Decodable, Sendable {
+    public let more: Int
     public let running: Int
     public let waiting: Int
     public let fresh: Int
     public let marks: [String]
     public let names: [String]
 
-    fileprivate init?(_ items: [Item], excluding shown: [String]) {
-      guard items.count > shown.count else { return nil }
+    fileprivate init?(_ items: [Item], excluding shown: [String], total all: Int) {
+      let more = all - shown.count
+      guard more > 0 else { return nil }
+      self.more = more
       let visible = Set(shown)
       let hidden = items.filter { !visible.contains($0.id) }
       running = hidden.reduce(0) { $0 + $1.running }
@@ -53,33 +56,73 @@ public struct HomeListPlan: Equatable, Sendable {
   public let shortStack: Stack?
   public var canShorten: Bool { short != nil }
 
-  public init(kind: Kind, items: [Item], max: Int = defaultMax, short: Int = defaultShort) {
-    let activeOnly = kind == .bot && items.count > max
+  public init(
+    kind: Kind,
+    items: [Item],
+    max: Int = defaultMax,
+    short: Int = defaultShort,
+    total: Int? = nil,
+    keeping: String? = nil
+  ) {
+    let limit = Swift.max(1, max)
+    let all = Swift.max(total ?? items.count, items.count)
     let active = items.contains { $0.state != .read || $0.running > 0 }
-    opensByItself = !activeOnly || active
-    let candidates =
-      activeOnly && active
-      ? items.filter { $0.id == items.first?.id || $0.state != .read || $0.running > 0 }
-      : items
+    opensByItself = kind != .bot || all <= limit || active
 
-    func take(_ count: Int) -> [String] {
-      let rows = candidates.prefix(Swift.max(1, count))
-      var ids = rows.map(\.id)
-      if !rows.contains(where: { $0.state == .wait }), let waiting = candidates.first(where: { $0.state == .wait }) {
-        ids.append(waiting.id)
+    func take(_ count: Int) -> [Item] {
+      let prefixCount = Swift.min(items.count, Swift.max(1, count))
+      var picked = Set(0..<prefixCount)
+      if !items.prefix(prefixCount).contains(where: { $0.state == .wait }),
+        let waitingIndex = items.firstIndex(where: { $0.state == .wait })
+      {
+        picked.insert(waitingIndex)
       }
-      return ids
+      if let keeping, let keptIndex = items.firstIndex(where: { $0.id == keeping }) {
+        picked.insert(keptIndex)
+      }
+      return items.enumerated().compactMap { picked.contains($0.offset) ? $0.element : nil }
     }
 
-    var expanded = take(max)
-    if items.count - expanded.count == 1, let last = items.first(where: { !expanded.contains($0.id) }) {
-      expanded.append(last.id)
+    var expanded = take(limit)
+    if all == items.count && items.count - expanded.count == 1 {
+      expanded = items
     }
-    full = expanded
-    fullStack = Stack(items, excluding: expanded)
+    let fullIds = expanded.map(\.id)
+    full = fullIds
+    fullStack = Stack(items, excluding: fullIds, total: all)
     let fewer = take(short)
-    let canShorten = expanded.count > fewer.count && items.count - fewer.count > 1
-    self.short = canShorten ? fewer : nil
-    shortStack = canShorten ? Stack(items, excluding: fewer) : nil
+    let canShorten = expanded.count > fewer.count && all - fewer.count > 1
+    let shortIds = fewer.map(\.id)
+    self.short = canShorten ? shortIds : nil
+    shortStack = canShorten ? Stack(items, excluding: shortIds, total: all) : nil
+  }
+}
+
+/// Action taken when tapping "Show X more" under a Bot on Home.
+public enum HomeBotExpandAction: Equatable, Sendable {
+  /// Show already-loaded chats in place without requesting more pages.
+  case showLoadedOnly
+  /// Show already-loaded chats in place and fetch remaining pages from the host.
+  case showLoadedAndFetch
+  /// Already showing every loaded chat; fetch remaining pages from the host.
+  case fetchMore
+  /// Already showing every loaded chat, but the host is offline so show the offline notice.
+  case showOfflineNotice
+
+  public static func resolve(
+    showingAll: Bool,
+    shownCount: Int,
+    loadedCount: Int,
+    hasUnloaded: Bool,
+    connected: Bool
+  ) -> HomeBotExpandAction {
+    let hasHiddenLoaded = !showingAll && shownCount < loadedCount
+    if hasHiddenLoaded {
+      return (connected && hasUnloaded) ? .showLoadedAndFetch : .showLoadedOnly
+    }
+    if hasUnloaded {
+      return connected ? .fetchMore : .showOfflineNotice
+    }
+    return .showLoadedOnly
   }
 }

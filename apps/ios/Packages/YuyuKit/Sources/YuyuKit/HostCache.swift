@@ -376,7 +376,8 @@ public struct HostCache: Sendable {
   public mutating func dropPrepared() { prepared = nil }
 
   /// The sessions as the host listed them all, with what was known of the `unread` ones.
-  private mutating func replace(sessions: [SessionSummary], keeping unread: [String] = [], clearPrepared: Bool = false) {
+  private mutating func replace(sessions: [SessionSummary], keeping unread: [String] = [], clearPrepared: Bool = false)
+  {
     // The host lists no step session, so a reload keeps the ones known, which their task's page
     // and its row read; they go with their task.
     let unread = Set(unread)
@@ -896,6 +897,68 @@ public struct HostCache: Sendable {
     guard var current = noProject, current.pinnedProjectOrder == applied else { return }
     current.pinnedProjectOrder = previous
     noProject = current
+  }
+
+  /// Optimistically applies a per-project or No project session sort and custom order, returning
+  /// the prior `(sort, order)` for rollback if the host rejects the write.
+  @discardableResult
+  public mutating func setSessionSort(
+    _ sort: SessionSort?, order: [String]?, for group: SessionSortGroup
+  ) -> (sort: SessionSort?, order: [String]?)? {
+    switch group {
+    case .project(let path):
+      guard let index = projects.firstIndex(where: { $0.path == path }) else { return nil }
+      let prior = (projects[index].sessionSort, projects[index].sessionOrder)
+      projects[index].sessionSort = sort
+      if let order { projects[index].sessionOrder = order }
+      return prior
+    case .noProject:
+      let prior = (noProject?.sessionSort, noProject?.sessionOrder)
+      var current = noProject ?? NoProject()
+      current.sessionSort = sort
+      if let order { current.sessionOrder = order }
+      noProject = current
+      return prior
+    case .pinned:
+      let prior = (noProject?.pinnedSessionSort, noProject?.pinnedSessionOrder)
+      var current = noProject ?? NoProject()
+      current.pinnedSessionSort = sort
+      if let order { current.pinnedSessionOrder = order }
+      noProject = current
+      return prior
+    }
+  }
+
+  /// Restores the prior session sort/order after a failed write if no newer state overwrote it.
+  public mutating func restoreSessionSort(
+    _ previousSort: SessionSort?, order previousOrder: [String]?, for group: SessionSortGroup,
+    ifSort appliedSort: SessionSort?, ifOrder appliedOrder: [String]?
+  ) {
+    switch group {
+    case .project(let path):
+      guard let index = projects.firstIndex(where: { $0.path == path }),
+        projects[index].sessionSort == appliedSort,
+        appliedOrder == nil || projects[index].sessionOrder == appliedOrder
+      else { return }
+      projects[index].sessionSort = previousSort
+      projects[index].sessionOrder = previousOrder
+    case .noProject:
+      guard var current = noProject,
+        current.sessionSort == appliedSort,
+        appliedOrder == nil || current.sessionOrder == appliedOrder
+      else { return }
+      current.sessionSort = previousSort
+      current.sessionOrder = previousOrder
+      noProject = current
+    case .pinned:
+      guard var current = noProject,
+        current.pinnedSessionSort == appliedSort,
+        appliedOrder == nil || current.pinnedSessionOrder == appliedOrder
+      else { return }
+      current.pinnedSessionSort = previousSort
+      current.pinnedSessionOrder = previousOrder
+      noProject = current
+    }
   }
 
   public mutating func upsert(project: Project) {

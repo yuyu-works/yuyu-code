@@ -21,6 +21,14 @@ struct HomeRow: Identifiable, Equatable {
   let botId: String?
   /// One session or task, or the Bot's sessions, the latest first.
   let nodes: [HomeNode]
+
+  /// Wire ID shared across all clients without the host prefix (`sessionId`, `taskId`, or `bot-work:<botId>:<path>`).
+  var wireId: String {
+    if let hostId = nodes.first?.host.id, id.hasPrefix("\(hostId)/") {
+      return String(id.dropFirst(hostId.count + 1))
+    }
+    return id
+  }
 }
 
 /// A project's sessions and tasks in the order its computer keeps for it, as the desktop sidebar

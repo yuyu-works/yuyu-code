@@ -10,6 +10,7 @@ struct HomeTaskRow<Label: View>: View {
   /// The row holds buttons of its own, so it is tapped as a whole instead of being one button.
   var holdsButtons = false
   var ownsButtons = false
+  var drag: HomeRowDrag? = nil
   @ViewBuilder let label: () -> Label
   @Environment(AppModel.self) private var app
   @State private var deleting = false
@@ -19,7 +20,7 @@ struct HomeTaskRow<Label: View>: View {
   var body: some View {
     Group {
       if ownsButtons {
-        label().homeCardPreview()
+        label().homeCardPreview(enabled: drag == nil)
       } else if holdsButtons {
         label()
           .onTapGesture(perform: open)
@@ -30,7 +31,20 @@ struct HomeTaskRow<Label: View>: View {
           .accessibilityElement(children: .combine)
       }
     }
-    .contextMenu { menu }
+    .homeRowInteraction(
+      drag: drag,
+      uiMenu: {
+        HomeContextMenus.taskMenu(
+          host: host,
+          task: task,
+          toggleUnread: { update { _ = try await host.client.updateTask(task.id, unread: !task.unread) } },
+          archive: archive,
+          delete: { deleting = true },
+          app: app
+        )
+      },
+      swiftUIMenu: { menu }
+    )
     .alert(Text("Delete “\(task.title)”?"), isPresented: $deleting) {
       Button("Delete", role: .destructive) {
         DustCoordinator.shared.deleteTask(host: host, taskId: task.id)

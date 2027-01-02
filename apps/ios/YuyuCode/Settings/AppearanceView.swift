@@ -67,7 +67,7 @@ struct AppearanceView: View {
       } footer: {
         FormFootnoteMark {
           Text(
-            "How many each Bot or project lists on Home. The rest go into the last stack. If none of the listed ones needs you, one that does is added.",
+            "How many each Bot or project lists on Home. Tap Show more for the rest. If none of the listed ones needs you, one that does is added.",
             tableName: "Yuyu")
         }
       }
