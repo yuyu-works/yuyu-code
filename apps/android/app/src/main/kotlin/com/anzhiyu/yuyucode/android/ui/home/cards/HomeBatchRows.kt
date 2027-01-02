@@ -27,13 +27,13 @@ import java.time.ZoneId
 
 internal const val HOME_BATCH_INITIAL_ROWS = 5
 
-/** Running sessions lead an expanded Bot work batch, then waiting, then newest activity first. */
+/** Waiting sessions lead an expanded Bot work batch, then running, then newest activity first. */
 internal fun orderBatchRows(rows: List<CardHomeRow>): List<CardHomeRow> =
     rows.sortedWith(
         compareBy<CardHomeRow> {
             when {
-                it.running > 0 -> 0
-                it.waiting > 0 -> 1
+                it.waiting > 0 -> 0
+                it.running > 0 -> 1
                 else -> 2
             }
         }.thenByDescending { it.node.updatedAt }.thenBy { it.key },

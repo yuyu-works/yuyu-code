@@ -9,12 +9,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.home.VerticalDragReorderState
 import com.anzhiyu.yuyucode.kit.model.HomeListItem
 import com.anzhiyu.yuyucode.kit.model.HomeListKind
 import com.anzhiyu.yuyucode.kit.model.HomeListPlan
 import com.anzhiyu.yuyucode.kit.model.HomeListState
 import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.chatCursor
+import com.anzhiyu.yuyucode.kit.model.computeHomeRowStepAvailability
 import com.anzhiyu.yuyucode.kit.model.homeListPlan
 import com.anzhiyu.yuyucode.kit.model.orderHomeCards
 import com.anzhiyu.yuyucode.kit.model.stepHomeRowOrder
@@ -104,6 +106,35 @@ internal fun rememberCardLists(sections: List<CardHomeSection>): Map<String, Car
     return lists
 }
 
+/**
+ * Resolves the exact row keys drawn for a project or Bot section:
+ * - For a Bot section, pins [mainChatKey] first and applies live drag ordering only to the
+ *   remaining chats so the main chat never drops to the bottom mid-drag.
+ * - While a row in [rowGroupKey] is actively being dragged, keeps it in the list (if still present
+ *   in [existingKeys]) even if another row became active and bumped it past the top-N slice.
+ */
+internal fun resolveDisplayHomeRows(
+    baseRows: List<String>,
+    existingKeys: Set<String>,
+    mainChatKey: String?,
+    rowGroupKey: String,
+    reorder: VerticalDragReorderState,
+): List<String> {
+    val draggingInGroup = reorder.activeGroupKey == rowGroupKey
+    val draggedKey = if (draggingInGroup) reorder.draggingItemKey else null
+    val retainedBase = if (draggedKey != null && draggedKey !in baseRows && draggedKey in existingKeys) {
+        baseRows + draggedKey
+    } else {
+        baseRows
+    }
+    if (!draggingInGroup) return retainedBase
+    if (mainChatKey != null && mainChatKey in retainedBase) {
+        val rest = retainedBase.filter { it != mainChatKey }
+        return listOf(mainChatKey) + reorder.orderedForGroup(rowGroupKey, rest) { it }
+    }
+    return reorder.orderedForGroup(rowGroupKey, retainedBase) { it }
+}
+
 internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeState, reveal: CardReveal?) {
     val list = state.lists.getValue(section.key)
     val plan = list.plan
@@ -133,12 +164,18 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
         visible
     }
     val rowGroupKey = "rows:${section.key}"
-    val rows = state.reorder.orderedForGroup(rowGroupKey, baseRows) { it }
     val botItem = section.bot
     val projectItem = section.project
     val mainChatKey = if (botItem != null) {
         botItem.bot.defaultChat?.id?.let { "chat:${botItem.key}/$it" } ?: list.allKeys.firstOrNull()
     } else null
+    val rows = resolveDisplayHomeRows(
+        baseRows = baseRows,
+        existingKeys = list.byKey.keys,
+        mainChatKey = mainChatKey,
+        rowGroupKey = rowGroupKey,
+        reorder = state.reorder,
+    )
     val groupDragEnabled = when {
         projectItem != null -> canDragProjectSessions(section)
         botItem != null -> canDragBotChats(section)
@@ -149,6 +186,7 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
         botItem != null -> rows.filter { it != mainChatKey }
         else -> rows
     }
+    val draggableKeySet = if (draggableKeys.isEmpty()) emptySet() else draggableKeys.toHashSet()
     val onRowCommit: (Int, Int, List<String>, List<String>) -> Unit = { fromIdx, toIdx, initialKeys, finalKeys ->
         val liveSection = state.live.sections[section.key]
         val liveList = state.live.lists[section.key]
@@ -182,6 +220,9 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
     }
 
     val followsByKey = if (groupDragEnabled && projectItem != null) projectFollowsByKey(section) else emptyMap()
+    val stepAvailability = if (groupDragEnabled && draggableKeys.size > 1) {
+        computeHomeRowStepAvailability(draggableKeys, followsByKey)
+    } else null
     val lastRowIndex = rows.lastIndex
     rows.forEachIndexed { idx, key ->
         val animIdx = reveal?.indexOf(key)
@@ -190,15 +231,13 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
         } else Modifier
         // Lift the tail line 5dp closer to the last card (3dp instead of 8dp gap).
         val bottom = if (hasAnyTail && idx == lastRowIndex) 3.dp else 8.dp
-        val rowDraggable = groupDragEnabled && key in draggableKeys && draggableKeys.size > 1
-        val stepUp = if (rowDraggable) stepHomeRowOrder(draggableKeys, followsByKey, key, -1) else null
-        val stepDown = if (rowDraggable) stepHomeRowOrder(draggableKeys, followsByKey, key, 1) else null
+        val rowDraggable = groupDragEnabled && draggableKeys.size > 1 && key in draggableKeySet
         val dragSpec = CardRowDragSpec(
             groupKey = rowGroupKey,
             groupItemKeys = draggableKeys,
             dragEnabled = rowDraggable,
-            canMoveUp = stepUp != null,
-            canMoveDown = stepDown != null,
+            canMoveUp = rowDraggable && stepAvailability?.canMoveUp(key) == true,
+            canMoveDown = rowDraggable && stepAvailability?.canMoveDown(key) == true,
             onCommit = onRowCommit,
             onAccessibilityStep = { delta ->
                 val cur = draggableKeys.indexOf(key)

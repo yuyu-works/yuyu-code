@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.home
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +10,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,24 +50,35 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -1288,15 +1303,70 @@ internal fun computeHeadingCollapseCompensation(
     )
 }
 
+internal const val MAX_POST_DROP_ALIGN_PASSES = 5
+
 /**
- * Normal finger releases (`PointerEventType.Release` with `!stillPressed`) commit the latest
- * reordered slot regardless of where on screen the finger landed (gaps, tail rows, headings, or
- * blank space). Only non-release cancellations cancel an active drag.
+ * Measure -> adjust -> re-measure loop run after collapsed sections re-expand when a heading drag
+ * ends, capped at [maxPasses] so tall expanded cards or large fonts settle cleanly on screen.
+ */
+internal suspend fun runPostDropAlignLoop(
+    desiredOffsetPx: Int,
+    maxPasses: Int = MAX_POST_DROP_ALIGN_PASSES,
+    tolerancePx: Float = 2f,
+    awaitFrame: suspend () -> Boolean,
+    currentSlotOffset: () -> Int?,
+    scrollToEstimatedAnchor: suspend () -> Boolean,
+    scrollBy: suspend (Float) -> Float,
+): Int {
+    var passes = 0
+    while (passes < maxPasses) {
+        if (!awaitFrame()) return passes
+        passes++
+        val offset = currentSlotOffset()
+        if (offset == null) {
+            if (!scrollToEstimatedAnchor()) return passes
+            continue
+        }
+        val delta = computeHeadingCollapseScrollDelta(desiredOffsetPx, offset)
+        if (abs(delta) <= tolerancePx) return passes
+        val consumed = scrollBy(delta)
+        if (abs(consumed) < 0.5f) return passes
+    }
+    return passes
+}
+
+/**
+ * In Compose, `MotionEvent.ACTION_CANCEL` (system gesture, incoming call, notification shade)
+ * arrives as a release event with `change.isConsumed == true`, whereas a normal finger lift
+ * anywhere on screen (gaps, tail rows, headings, top/bottom bars, blank space) arrives unconsumed.
  */
 internal fun shouldCancelDragOnPointerEnd(
-    eventType: PointerEventType,
     stillPressed: Boolean,
-): Boolean = stillPressed || eventType != PointerEventType.Release
+    isConsumed: Boolean,
+): Boolean = stillPressed || isConsumed
+
+/**
+ * Rounded-rectangle shape inset horizontally so lift shadow, border, and fill match the card
+ * bounds inside full-width swipe rows rather than painting full-bleed gutters.
+ */
+internal class HorizontalInsetRoundedShape(
+    private val horizontalInset: Dp,
+    private val cornerRadius: Dp,
+) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val insetPx = with(density) { horizontalInset.toPx() }.coerceAtMost(size.width / 2f)
+        val radiusPx = with(density) { cornerRadius.toPx() }
+        return Outline.Rounded(
+            RoundRect(
+                left = insetPx,
+                top = 0f,
+                right = (size.width - insetPx).coerceAtLeast(insetPx),
+                bottom = size.height,
+                cornerRadius = CornerRadius(radiusPx, radiusPx),
+            ),
+        )
+    }
+}
 
 /**
  * Group-isolated vertical drag-to-reorder state machine for [LazyColumn]:
@@ -1821,28 +1891,32 @@ internal fun rememberVerticalDragReorderState(
 
     LaunchedEffect(state.pendingDropRestore) {
         val restore = state.pendingDropRestore ?: return@LaunchedEffect
-        withFrameNanos { }
-        if (state.draggingItemKey != null) return@LaunchedEffect
-        var slot = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == restore.key }
-        if (slot == null) {
-            val expandedLayout = state.resolveHeadingLayout(collapsed = false)
-            val targetIdx = expandedLayout?.indexByKey?.get(restore.key)
-            if (expandedLayout != null && targetIdx != null) {
-                val (firstIdx, scrollOffset) = computeAnchorScrollPosition(
-                    itemHeightsPx = expandedLayout.heightsPx,
-                    targetIndex = targetIdx,
-                    desiredOffsetPx = restore.desiredOffsetPx,
-                )
-                listState.scrollToItem(firstIdx, scrollOffset)
-                slot = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == restore.key }
-            }
-        }
-        if (slot != null) {
-            val delta = computeHeadingCollapseScrollDelta(restore.desiredOffsetPx, slot.offset)
-            if (delta != 0f) {
-                listState.scrollBy(delta)
-            }
-        }
+        runPostDropAlignLoop(
+            desiredOffsetPx = restore.desiredOffsetPx,
+            awaitFrame = {
+                withFrameNanos { }
+                state.draggingItemKey == null
+            },
+            currentSlotOffset = {
+                listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == restore.key }?.offset
+            },
+            scrollToEstimatedAnchor = {
+                val expandedLayout = state.resolveHeadingLayout(collapsed = false)
+                val targetIdx = expandedLayout?.indexByKey?.get(restore.key)
+                if (expandedLayout != null && targetIdx != null) {
+                    val (firstIdx, scrollOffset) = computeAnchorScrollPosition(
+                        itemHeightsPx = expandedLayout.heightsPx,
+                        targetIndex = targetIdx,
+                        desiredOffsetPx = restore.desiredOffsetPx,
+                    )
+                    listState.scrollToItem(firstIdx, scrollOffset)
+                    true
+                } else {
+                    false
+                }
+            },
+            scrollBy = { delta -> listState.scrollBy(delta) },
+        )
         state.clearPendingDropRestore(restore.nonce)
     }
     return state
@@ -1855,12 +1929,17 @@ internal fun Modifier.homeDragVisual(
     scale: Float = 1.03f,
     cornerRadius: Dp = 18.dp,
     horizontalPadding: Dp = 0.dp,
+    horizontalInset: Dp = 0.dp,
 ): Modifier = composed {
     val isDragging = reorderState.draggingItemKey == itemKey
     val isLifted = isDragging || reorderState.holdingItemKey == itemKey
     if (!isLifted) return@composed this
     val colors = Palette.colors
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape: Shape = remember(horizontalInset, cornerRadius) {
+        if (horizontalInset > 0.dp) HorizontalInsetRoundedShape(horizontalInset, cornerRadius)
+        else RoundedCornerShape(cornerRadius)
+    }
+    val borderColor = colors.control.copy(alpha = 0.35f)
     this
         .zIndex(10f)
         .graphicsLayer {
@@ -1877,9 +1956,22 @@ internal fun Modifier.homeDragVisual(
             ambientAlphaDark = 0.30f,
             spotAlphaDark = 0.50f,
         )
-        .clip(shape)
-        .background(colors.card)
-        .border(0.5.dp, colors.control.copy(alpha = 0.35f), shape)
+        .then(
+            if (horizontalInset > 0.dp) {
+                Modifier
+                    .background(colors.card, shape)
+                    .drawWithContent {
+                        drawContent()
+                        val outline = shape.createOutline(size, layoutDirection, this)
+                        drawOutline(outline, color = borderColor, style = Stroke(width = 1.dp.toPx()))
+                    }
+            } else {
+                Modifier
+                    .clip(shape)
+                    .background(colors.card)
+                    .border(0.5.dp, borderColor, shape)
+            },
+        )
 }
 
 /**
@@ -1959,8 +2051,10 @@ internal fun Modifier.inPlaceHoldDragProject(
     } else {
         emptyList()
     }
+    val interactionSource = remember(itemKey) { MutableInteractionSource() }
     val mergedActions = mergeSwipeAccessibilityActions(swipeActions, reorderActions)
     val a11yModifier = Modifier.semantics(mergeDescendants = true) {
+        role = Role.Button
         if (accessibilityStateDescription != null) {
             stateDescription = accessibilityStateDescription
         }
@@ -1991,105 +2085,131 @@ internal fun Modifier.inPlaceHoldDragProject(
 
     this
         .then(visuals)
+        .indication(interactionSource, LocalIndication.current)
         .pointerInput(itemKey) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
-                val touchSlop = viewConfiguration.touchSlop
-                var releasedBeforeLongPress = false
-                var movedBeforeLongPress = false
-                var tapConsumedByChild = false
-                val timeout = minOf(viewConfiguration.longPressTimeoutMillis, holdTimeoutMs)
+                // If an ancestor (such as a flinging LazyColumn stopping scroll) already consumed
+                // the press, ignore this gesture completely so tapping to stop scroll never opens.
+                if (down.isConsumed) return@awaitEachGesture
 
-                withTimeoutOrNull(timeout) {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            releasedBeforeLongPress = true
-                            if (change.isConsumed) {
-                                tapConsumedByChild = true
-                            } else {
-                                change.consume()
+                val press = PressInteraction.Press(down.position)
+                var pressEnded = false
+                interactionSource.tryEmit(press)
+                fun endPress(released: Boolean) {
+                    if (pressEnded) return
+                    pressEnded = true
+                    interactionSource.tryEmit(
+                        if (released) PressInteraction.Release(press) else PressInteraction.Cancel(press),
+                    )
+                }
+
+                try {
+                    val touchSlop = viewConfiguration.touchSlop
+                    var releasedBeforeLongPress = false
+                    var movedBeforeLongPress = false
+                    var tapConsumedByChild = false
+                    val timeout = minOf(viewConfiguration.longPressTimeoutMillis, holdTimeoutMs)
+
+                    withTimeoutOrNull(timeout) {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                releasedBeforeLongPress = true
+                                if (change.isConsumed) {
+                                    tapConsumedByChild = true
+                                } else {
+                                    change.consume()
+                                }
+                                break
                             }
-                            break
-                        }
-                        val dx = abs(change.position.x - down.position.x)
-                        val dy = abs(change.position.y - down.position.y)
-                        if (dx > touchSlop || dy > touchSlop) {
-                            movedBeforeLongPress = true
-                            break
+                            val dx = abs(change.position.x - down.position.x)
+                            val dy = abs(change.position.y - down.position.y)
+                            if (dx > touchSlop || dy > touchSlop) {
+                                movedBeforeLongPress = true
+                                break
+                            }
                         }
                     }
-                }
 
-                if (releasedBeforeLongPress) {
-                    if (!tapConsumedByChild) latestOnTap()
-                    return@awaitEachGesture
-                }
-                if (movedBeforeLongPress) {
-                    return@awaitEachGesture
-                }
+                    if (releasedBeforeLongPress) {
+                        endPress(released = !tapConsumedByChild)
+                        if (!tapConsumedByChild) latestOnTap()
+                        return@awaitEachGesture
+                    }
+                    if (movedBeforeLongPress) {
+                        endPress(released = false)
+                        return@awaitEachGesture
+                    }
 
-                // Long-press threshold (~0.4s) reached while held stationary.
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                val canDragNow = latestDragEnabled && latestGroupKeys.size > 1
-                if (!canDragNow) {
-                    latestOnLongPressMenu()
-                    return@awaitEachGesture
-                }
+                    // Long-press threshold (~0.4s) reached while held stationary.
+                    endPress(released = false)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    val canDragNow = latestDragEnabled && latestGroupKeys.size > 1
+                    if (!canDragNow) {
+                        latestOnLongPressMenu()
+                        return@awaitEachGesture
+                    }
 
-                val liveDismissMenu = latestOnDismissMenu
-                var dragStarted = false
-                var accumDy = 0f
-                reorderState.beginHold(itemKey)
-                latestOnHoldChanged?.invoke(true)
-                if (liveDismissMenu != null) {
-                    latestOnLongPressMenu()
-                }
-                try {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            if (dragStarted) {
-                                val cancelled = shouldCancelDragOnPointerEnd(event.type, change.pressed)
-                                change.consume()
-                                reorderState.endDrag(cancelled = cancelled)
-                            } else if (!change.isConsumed && liveDismissMenu == null) {
-                                latestOnLongPressMenu()
+                    val liveDismissMenu = latestOnDismissMenu
+                    var dragStarted = false
+                    var accumDy = 0f
+                    reorderState.beginHold(itemKey)
+                    latestOnHoldChanged?.invoke(true)
+                    if (liveDismissMenu != null) {
+                        latestOnLongPressMenu()
+                    }
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (dragStarted) {
+                                    val cancelled = shouldCancelDragOnPointerEnd(
+                                        stillPressed = change.pressed,
+                                        isConsumed = change.isConsumed,
+                                    )
+                                    if (!cancelled) change.consume()
+                                    reorderState.endDrag(cancelled = cancelled)
+                                } else if (!change.isConsumed && liveDismissMenu == null) {
+                                    latestOnLongPressMenu()
+                                }
+                                break
                             }
-                            break
+                            val dy = change.position.y - change.previousPosition.y
+                            if (!dragStarted) {
+                                accumDy += dy
+                                val totalDx = abs(change.position.x - down.position.x)
+                                val totalDy = abs(change.position.y - down.position.y)
+                                if (hypot(totalDx, totalDy) > touchSlop) {
+                                    dragStarted = true
+                                    liveDismissMenu?.invoke()
+                                    latestOnHoldChanged?.invoke(false)
+                                    change.consume()
+                                    reorderState.startDrag(
+                                        groupKey = latestGroupKey,
+                                        itemKey = itemKey,
+                                        groupItemKeys = latestGroupKeys,
+                                        collapseOtherSections = latestCollapsesSections,
+                                        onCommit = { from, to, init, fin -> latestOnCommit(from, to, init, fin) },
+                                    )
+                                    reorderState.onDragDelta(accumDy, edgeThresholdPx)
+                                }
+                            } else {
+                                change.consume()
+                                reorderState.onDragDelta(dy, edgeThresholdPx)
+                            }
                         }
-                        val dy = change.position.y - change.previousPosition.y
-                        if (!dragStarted) {
-                            accumDy += dy
-                            val totalDx = abs(change.position.x - down.position.x)
-                            val totalDy = abs(change.position.y - down.position.y)
-                            if (hypot(totalDx, totalDy) > touchSlop) {
-                                dragStarted = true
-                                liveDismissMenu?.invoke()
-                                latestOnHoldChanged?.invoke(false)
-                                change.consume()
-                                reorderState.startDrag(
-                                    groupKey = latestGroupKey,
-                                    itemKey = itemKey,
-                                    groupItemKeys = latestGroupKeys,
-                                    collapseOtherSections = latestCollapsesSections,
-                                    onCommit = { from, to, init, fin -> latestOnCommit(from, to, init, fin) },
-                                )
-                                reorderState.onDragDelta(accumDy, edgeThresholdPx)
-                            }
-                        } else {
-                            change.consume()
-                            reorderState.onDragDelta(dy, edgeThresholdPx)
+                    } finally {
+                        reorderState.endHold(itemKey)
+                        latestOnHoldChanged?.invoke(false)
+                        if (dragStarted && reorderState.draggingItemKey == itemKey) {
+                            reorderState.endDrag(cancelled = true)
                         }
                     }
                 } finally {
-                    reorderState.endHold(itemKey)
-                    latestOnHoldChanged?.invoke(false)
-                    if (dragStarted && reorderState.draggingItemKey == itemKey) {
-                        reorderState.endDrag(cancelled = true)
-                    }
+                    endPress(released = false)
                 }
             }
         }

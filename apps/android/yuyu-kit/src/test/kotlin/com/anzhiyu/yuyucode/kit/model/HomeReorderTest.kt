@@ -3,10 +3,13 @@ package com.anzhiyu.yuyucode.kit.model
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
+import kotlin.random.Random
 
 class HomeReorderTest {
     @Serializable
@@ -80,5 +83,64 @@ class HomeReorderTest {
             assertEquals(true, up != null && up != multiVisible, "Move up for $wf")
             assertEquals(true, down != null && down != multiVisible, "Move down for $wf")
         }
+    }
+
+    @Test
+    fun stepAvailabilityMatchesStepHomeRowOrderAcrossRandomGraphsAndScalesTo200Rows() {
+        val rng = Random(20270102)
+        repeat(400) { trial ->
+            val sessionCount = rng.nextInt(1, 14)
+            val visible = ArrayList<String>(sessionCount * 2)
+            val follows = LinkedHashMap<String, String>()
+            for (s in 0 until sessionCount) {
+                val sid = "s$s"
+                visible.add(sid)
+                val wfCount = when (rng.nextInt(10)) {
+                    0, 1, 2 -> 1
+                    3 -> 2
+                    4 -> 3
+                    else -> 0
+                }
+                for (w in 0 until wfCount) {
+                    val wid = "w${s}_$w"
+                    visible.add(wid)
+                    follows[wid] = sid
+                }
+            }
+            if (rng.nextInt(4) == 0) {
+                // Orphan workflow whose source is not in visible.
+                val pos = rng.nextInt(0, visible.size + 1)
+                visible.add(pos, "orphan")
+                follows["orphan"] = "missing"
+            }
+            val avail = computeHomeRowStepAvailability(visible, follows)
+            for (id in visible) {
+                val expectedUp = stepHomeRowOrder(visible, follows, id, -1) != null
+                val expectedDown = stepHomeRowOrder(visible, follows, id, 1) != null
+                assertEquals(expectedUp, avail.canMoveUp(id), "trial=$trial up id=$id visible=$visible follows=$follows")
+                assertEquals(expectedDown, avail.canMoveDown(id), "trial=$trial down id=$id visible=$visible follows=$follows")
+            }
+        }
+
+        // 200 rows with 40 trailing workflows runs in linear O(N) time and matches exact endpoints.
+        val largeVisible = ArrayList<String>(200)
+        val largeFollows = LinkedHashMap<String, String>(40)
+        for (i in 0 until 160) {
+            val sid = "s$i"
+            largeVisible.add(sid)
+            if (i % 4 == 0) {
+                val wid = "w$i"
+                largeVisible.add(wid)
+                largeFollows[wid] = sid
+            }
+        }
+        assertEquals(200, largeVisible.size)
+        val largeAvail = computeHomeRowStepAvailability(largeVisible, largeFollows)
+        assertFalse(largeAvail.canMoveUp("s0"))
+        assertTrue(largeAvail.canMoveDown("s0"))
+        assertTrue(largeAvail.canMoveUp("w0"))
+        assertTrue(largeAvail.canMoveDown("w0"))
+        assertTrue(largeAvail.canMoveUp("s159"))
+        assertFalse(largeAvail.canMoveDown("s159"))
     }
 }

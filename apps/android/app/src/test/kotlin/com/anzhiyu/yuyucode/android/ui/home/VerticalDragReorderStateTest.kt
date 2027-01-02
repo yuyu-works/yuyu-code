@@ -1,6 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.home
 
-import androidx.compose.ui.input.pointer.PointerEventType
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -458,10 +458,11 @@ class VerticalDragReorderStateTest {
     }
 
     @Test
-    fun `normal release over gap tail header top bar or bottom bar commits while non-release cancels`() {
-        assertFalse(shouldCancelDragOnPointerEnd(PointerEventType.Release, stillPressed = false))
-        assertTrue(shouldCancelDragOnPointerEnd(PointerEventType.Unknown, stillPressed = false))
-        assertTrue(shouldCancelDragOnPointerEnd(PointerEventType.Move, stillPressed = true))
+    fun `normal release over gap tail header top bar or bottom bar commits while consumed cancel reverts`() {
+        // Compose delivers ACTION_CANCEL as !pressed + isConsumed == true; normal release has isConsumed == false.
+        assertFalse(shouldCancelDragOnPointerEnd(stillPressed = false, isConsumed = false))
+        assertTrue(shouldCancelDragOnPointerEnd(stillPressed = false, isConsumed = true))
+        assertTrue(shouldCancelDragOnPointerEnd(stillPressed = true, isConsumed = false))
 
         val initial = listOf("s1", "s2", "s3")
         // Tail row and header sit outside the draggable group keys; dragging onto top bar / bottom tab bar
@@ -513,7 +514,7 @@ class VerticalDragReorderStateTest {
         // Finger moves onto bottom tab bar (way past viewportEnd=500): already at lastIndex & visible -> no overscroll!
         state.onDragDelta(350f, 68f)
         assertEquals(0f, state.overscrollVelocity, 0.001f)
-        state.endDrag(cancelled = shouldCancelDragOnPointerEnd(PointerEventType.Release, stillPressed = false))
+        state.endDrag(cancelled = shouldCancelDragOnPointerEnd(stillPressed = false, isConsumed = false))
         assertEquals(CommitRecord(0, 2, initial, listOf("s2", "s3", "s1")), commit)
 
         // Drag s3 up to index 0 and keep moving onto top bar (y < 0): stops upward overscroll and commits on release.
@@ -530,8 +531,36 @@ class VerticalDragReorderStateTest {
         state.onFrame(68f)
         state.onDragDelta(-300f, 68f) // onto top bar above viewportStart
         assertEquals(0f, state.overscrollVelocity, 0.001f)
-        state.endDrag(cancelled = shouldCancelDragOnPointerEnd(PointerEventType.Release, stillPressed = false))
+        state.endDrag(cancelled = shouldCancelDragOnPointerEnd(stillPressed = false, isConsumed = false))
         assertEquals(CommitRecord(2, 0, initial, listOf("s3", "s1", "s2")), commit)
+    }
+
+    @Test
+    fun `post-drop align loop retries measure-adjust-remeasure up to 5 passes`() = runBlocking {
+        // Off-screen on pass 1 (estimated jump), off by 90px on pass 2 (scrollBy), exact on pass 3.
+        val offsets = ArrayDeque<Int?>(listOf(null, 510, 420))
+        var jumps = 0
+        val scrollDeltas = mutableListOf<Float>()
+        val passes = runPostDropAlignLoop(
+            desiredOffsetPx = 420,
+            awaitFrame = { true },
+            currentSlotOffset = { offsets.removeFirst() },
+            scrollToEstimatedAnchor = { jumps++; true },
+            scrollBy = { delta -> scrollDeltas.add(delta); delta },
+        )
+        assertEquals(3, passes)
+        assertEquals(1, jumps)
+        assertEquals(listOf(90f), scrollDeltas)
+
+        // Never exceeds MAX_POST_DROP_ALIGN_PASSES (5) even if layout keeps shifting.
+        val capped = runPostDropAlignLoop(
+            desiredOffsetPx = 420,
+            awaitFrame = { true },
+            currentSlotOffset = { 600 },
+            scrollToEstimatedAnchor = { true },
+            scrollBy = { delta -> delta },
+        )
+        assertEquals(MAX_POST_DROP_ALIGN_PASSES, capped)
     }
 
     @Test

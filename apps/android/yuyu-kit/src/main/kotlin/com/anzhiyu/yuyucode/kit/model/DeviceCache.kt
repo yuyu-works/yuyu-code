@@ -341,6 +341,13 @@ class HostCache {
         return previous
     }
 
+    fun setPinnedProjectOrder(order: List<String>?): List<String>? {
+        val current = noProject ?: NoProject()
+        val previous = current.pinnedProjectOrder
+        noProject = current.copy(pinnedProjectOrder = order)
+        return previous
+    }
+
     /**
      * Optimistically moves [path] immediately before [before] (or last when null), matching
      * `projects.move`. Returns false if either path is not found or they are identical.

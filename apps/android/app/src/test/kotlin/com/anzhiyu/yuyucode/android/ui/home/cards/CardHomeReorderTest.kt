@@ -782,4 +782,81 @@ class CardHomeReorderTest {
             host.stop()
         }
     }
+
+    @Test fun resolveDisplayHomeRowsKeepsBotMainChatFirstAndRetainsBumpedDraggedRow() {
+        val layout = VerticalDragLayoutSnapshot(
+            visibleItems = listOf("A", "B", "C", "D").mapIndexed { i, k ->
+                VerticalDragItemSlot(key = k, index = i + 1, offset = (i + 1) * 80, size = 80)
+            },
+            viewportStartOffset = 0,
+            viewportEndOffset = 800,
+        )
+        val reorder = VerticalDragReorderState({ layout }, {}, {}, {})
+        reorder.startDrag("rows:bot", "B", listOf("A", "B", "C", "D")) { _, _, _, _ -> }
+        reorder.onDragDelta(-85f, 68f)
+        assertEquals(listOf("B", "A", "C", "D"), reorder.workingOrder)
+
+        // Main chat stays at index 0 while non-main rows follow live drag order.
+        val botDrawn = resolveDisplayHomeRows(
+            baseRows = listOf("main", "A", "B", "C", "D"),
+            existingKeys = setOf("main", "A", "B", "C", "D"),
+            mainChatKey = "main",
+            rowGroupKey = "rows:bot",
+            reorder = reorder,
+        )
+        assertEquals(listOf("main", "B", "A", "C", "D"), botDrawn)
+
+        // If the dragged row is bumped out of top-N by a newly active row, it stays mounted while dragging.
+        val retained = resolveDisplayHomeRows(
+            baseRows = listOf("main", "E", "A", "C", "D"),
+            existingKeys = setOf("main", "A", "B", "C", "D", "E"),
+            mainChatKey = "main",
+            rowGroupKey = "rows:bot",
+            reorder = reorder,
+        )
+        assertEquals(listOf("main", "B", "A", "C", "D", "E"), retained)
+
+        // If the dragged row was genuinely deleted (absent from existingKeys), it is not fabricated.
+        val deleted = resolveDisplayHomeRows(
+            baseRows = listOf("main", "E", "A", "C", "D"),
+            existingKeys = setOf("main", "A", "C", "D", "E"),
+            mainChatKey = "main",
+            rowGroupKey = "rows:bot",
+            reorder = reorder,
+        )
+        assertEquals(listOf("main", "A", "C", "D", "E"), deleted)
+        reorder.endDrag(cancelled = true)
+    }
+
+    @Test fun savePinnedProjectOrderUpdatesOptimisticallyAndRollsBackOnFailure() = runTest {
+        val channel = FixtureChannel()
+            .handle("projects.list") { YuyuJson.encodeToJsonElement(emptyList<Project>()) }
+            .handle("sessions.list") { YuyuJson.encodeToJsonElement(emptyList<SessionSummary>()) }
+            .respondOk("projects.setPinnedOrder")
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 33 }),
+            channel = channel, deviceCache = null,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            runCurrent()
+            channel.clearRecorded()
+
+            val ok = host.savePinnedProjectOrder(listOf("/b", "/a"))
+            runCurrent()
+            assertTrue(ok.isSuccess)
+            assertEquals(listOf("/b", "/a"), host.state.value.noProject?.pinnedProjectOrder)
+            assertEquals(1, channel.recorded.count { it.method == "projects.setPinnedOrder" })
+            assertEquals(0, channel.recorded.count { it.method == "projects.list" })
+
+            // Failure rolls back to the prior order.
+            channel.fail("projects.setPinnedOrder", "internal", "Denied")
+            val failed = host.savePinnedProjectOrder(listOf("/a", "/b"))
+            runCurrent()
+            assertTrue(failed.isFailure)
+            assertEquals(listOf("/b", "/a"), host.state.value.noProject?.pinnedProjectOrder)
+        } finally {
+            host.stop()
+        }
+    }
 }

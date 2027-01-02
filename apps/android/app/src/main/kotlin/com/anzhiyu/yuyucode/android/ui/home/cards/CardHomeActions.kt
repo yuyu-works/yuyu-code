@@ -107,7 +107,7 @@ internal fun CardHomeControls(
     ) else null
 
     val liftModifier = if (dragSpec != null) {
-        modifier.homeDragVisual(row.key, state.reorder, cornerRadius = 18.dp)
+        modifier.homeDragVisual(row.key, state.reorder, cornerRadius = 18.dp, horizontalInset = 12.dp)
     } else {
         modifier
     }

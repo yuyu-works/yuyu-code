@@ -175,6 +175,7 @@ import com.anzhiyu.yuyucode.kit.client.pinProject as rpcPinProject
 import com.anzhiyu.yuyucode.kit.client.pluginRefs
 import com.anzhiyu.yuyucode.kit.client.removeProject as rpcRemoveProject
 import com.anzhiyu.yuyucode.kit.client.setPinnedBotOrder as rpcSetPinnedBotOrder
+import com.anzhiyu.yuyucode.kit.client.setPinnedProjectOrder as rpcSetPinnedProjectOrder
 import com.anzhiyu.yuyucode.kit.client.setSessionSort as rpcSetSessionSort
 import com.anzhiyu.yuyucode.kit.client.updateRoutine as rpcUpdateRoutine
 import com.anzhiyu.yuyucode.kit.client.updateTask as rpcUpdateTask
@@ -5153,6 +5154,25 @@ class HostModel(
             throw e
         } catch (e: Throwable) {
             hostCache.setPinnedBotOrder(previous)
+            publishCache()
+            persistLists()
+            reportActionError(e.message)
+            Result.failure(e)
+        }
+    }
+
+    /** Optimistically saves pinned project order on this host via a single `projects.setPinnedOrder` RPC. */
+    suspend fun savePinnedProjectOrder(order: List<String>): Result<Unit> {
+        val previous = hostCache.setPinnedProjectOrder(order)
+        publishCache()
+        persistLists()
+        return try {
+            client.rpcSetPinnedProjectOrder(order)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            hostCache.setPinnedProjectOrder(previous)
             publishCache()
             persistLists()
             reportActionError(e.message)

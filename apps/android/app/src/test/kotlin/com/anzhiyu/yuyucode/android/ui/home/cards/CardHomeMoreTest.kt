@@ -262,7 +262,7 @@ class CardHomeMoreTest {
         }
     }
 
-    @Test fun batchRowsPutRunningFirstAndSliceInitialFiveWithShowAllToggle() {
+    @Test fun batchRowsPutWaitingThenRunningFirstAndSliceInitialFiveWithShowAllToggle() {
         val host = HostModel(
             knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 11 }),
             channel = FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined,
@@ -283,13 +283,16 @@ class CardHomeMoreTest {
                 add(row("run-old", updatedAt = 100.0, running = 1))
                 add(row("wait-mid", updatedAt = 200.0, waiting = 1))
                 add(row("run-new", updatedAt = 300.0, running = 1))
-                for (i in 1..21) add(row("q$i", updatedAt = i.toDouble()))
+                for (i in 1..6) add(row("run-extra-$i", updatedAt = (10 + i).toDouble(), running = 1))
+                for (i in 1..15) add(row("q$i", updatedAt = i.toDouble()))
             }
             val ordered = orderBatchRows(rows)
-            assertEquals(listOf("run-new", "run-old", "wait-mid", "quiet-new"), ordered.take(4).map { it.title })
+            // Waiting session always leads (even when 6+ sessions are running), then running, then quiet.
+            assertEquals(listOf("wait-mid", "run-new", "run-old"), ordered.take(3).map { it.title })
 
             val (initial, hidden) = visibleBatchRows(ordered, showAll = false)
             assertEquals(5, initial.size)
+            assertEquals("wait-mid", initial.first().title)
             assertEquals(20, hidden)
 
             val (expanded, expandedHidden) = visibleBatchRows(ordered, showAll = true)

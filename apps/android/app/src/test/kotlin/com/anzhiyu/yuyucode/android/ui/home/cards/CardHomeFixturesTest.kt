@@ -7,11 +7,13 @@ import com.anzhiyu.yuyucode.kit.model.HomeListStack
 import com.anzhiyu.yuyucode.kit.model.HomeListState
 import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.botWorkGroupKey
+import com.anzhiyu.yuyucode.kit.model.computeHomeRowStepAvailability
 import com.anzhiyu.yuyucode.kit.model.homeListPlan
 import com.anzhiyu.yuyucode.kit.model.moveBotChat
 import com.anzhiyu.yuyucode.kit.model.orderBotChats
 import com.anzhiyu.yuyucode.kit.model.orderHomeCards
 import com.anzhiyu.yuyucode.kit.model.reorderHome
+import com.anzhiyu.yuyucode.kit.model.stepHomeRowOrder
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -19,6 +21,7 @@ import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
 import java.io.File
+import kotlin.random.Random
 
 /**
  * Runs the three shared home fixtures from the app unit test suite so CI/and-unit runs over
@@ -209,5 +212,29 @@ class CardHomeFixturesTest {
         assertEquals(listOf("r1", "w1", "run1"), orderHomeCards(rows, null, emptyMap(), SessionSort.CUSTOM).map { it.id })
         assertEquals(listOf("r1", "w1", "run1"), orderHomeCards(rows, "r1", emptyMap(), null, manualOrder = true).map { it.id })
         assertEquals("bot-work:b1:/repo", botWorkGroupKey("b1", "/repo"))
+    }
+
+    @Test
+    fun stepAvailabilityMatchesStepHomeRowOrderRandomly() {
+        val rng = Random(20270102)
+        repeat(200) { trial ->
+            val count = rng.nextInt(1, 14)
+            val visible = ArrayList<String>(count * 2)
+            val follows = LinkedHashMap<String, String>()
+            for (s in 0 until count) {
+                val sid = "s$s"
+                visible.add(sid)
+                repeat(rng.nextInt(0, 4)) { w ->
+                    val wid = "w${s}_$w"
+                    visible.add(wid)
+                    follows[wid] = sid
+                }
+            }
+            val avail = computeHomeRowStepAvailability(visible, follows)
+            for (id in visible) {
+                assertEquals(stepHomeRowOrder(visible, follows, id, -1) != null, avail.canMoveUp(id), "trial=$trial up=$id")
+                assertEquals(stepHomeRowOrder(visible, follows, id, 1) != null, avail.canMoveDown(id), "trial=$trial down=$id")
+            }
+        }
     }
 }
