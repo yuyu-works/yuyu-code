@@ -1335,7 +1335,7 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
       ) : (
         retry.field
       )}
-      <CancelTaskDialog {...stop.dialog} />
+      <CancelTaskDialog {...stop.dialog} step={view.steps.find((s) => s.id === need.stepId)} />
     </Card>
   )
 }

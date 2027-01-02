@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import type { TaskSummary } from '@shared/workflow'
+import type { TaskStepSummary, TaskSummary } from '@shared/workflow'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -25,11 +25,18 @@ import { useWorkflowSource } from './use-workflow-source'
 const BUTTON = 'rounded-(--button-radius-sm)'
 
 /** The step that stops, what it leaves, and the conversation to go back to. */
-function StopsAt({ task, source }: { task: TaskSummary; source: SessionSummary }) {
+function StopsAt({
+  task,
+  source,
+  step = currentStep(task),
+}: {
+  task: TaskSummary
+  source: SessionSummary
+  step?: TaskStepSummary
+}) {
   const { t } = useTranslation('tasks')
   const view = useTasksStore((s) => s.views[task.id])
-  const step = currentStep(task)
-  const name = step ? stepTitle(view?.workflow, step.id, step.name) : task.title
+  const name = step ? stepTitle(view?.workflow, step.id, step.displayName ?? step.name) : task.title
   return (
     <>
       <span className="block">
@@ -46,6 +53,7 @@ function StopsAt({ task, source }: { task: TaskSummary; source: SessionSummary }
  */
 export function CancelTaskDialog({
   task,
+  step,
   open,
   onOpenChange,
   onCancelStart,
@@ -54,6 +62,8 @@ export function CancelTaskDialog({
   onCancelSettled,
 }: {
   task: TaskSummary
+  /** The step it was asked from, where several can wait at once. */
+  step?: TaskStepSummary
   open: boolean
   onOpenChange: (open: boolean) => void
   onCancelStart?: (task: TaskSummary) => boolean | void
@@ -96,7 +106,7 @@ export function CancelTaskDialog({
           </AlertDialogTitle>
           <AlertDialogDescription className="text-control leading-[calc(21px*var(--ui-scale))] text-secondary">
             {source ? (
-              <StopsAt task={task} source={source} />
+              <StopsAt task={task} source={source} step={step} />
             ) : (
               t(task.branch ? 'menu.cancelBodyBranch' : 'menu.cancelBody')
             )}
