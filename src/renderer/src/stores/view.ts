@@ -6233,12 +6233,28 @@ function move(direction: Direction, canShow: CanShow): void {
   else apply()
 }
 
+type TeamStepListener = (teamId: string | null, undo: () => boolean) => void
+
+let teamStepListener: TeamStepListener | null = null
+
+/** Registers what selects the team of a step that Back or Forward shows, null on a page of none. */
+export function registerTeamStepListener(listener: TeamStepListener): void {
+  teamStepListener = listener
+}
+
 /** Applies the changes of Back or Forward; with `shown`, what they show counts as returned to. */
 function showAgain(s: ViewStore, changes: Partial<ViewStore>, shown: boolean): void {
   if (shown) {
     const next = { ...s, ...changes }
     const page = pageOf(next.main)
     returned = new Set(page ? [viewKey(page)] : allPanes(next.layout).map((p) => viewKey(p.view)))
+    // Takes the step back, unless the history went on since.
+    teamStepListener?.('teamId' in next.main ? next.main.teamId : null, () => {
+      if (useViewStore.getState().history !== changes.history) return false
+      const before = Object.keys(changes).map((key) => [key, s[key as keyof ViewStore]])
+      inPlace(() => useViewStore.setState(Object.fromEntries(before) as Partial<ViewStore>))
+      return true
+    })
   }
   inPlace(() => useViewStore.setState(changes))
 }

@@ -96,6 +96,7 @@ function Project({
   detail,
 }: TeamProjectPageProps & { detail: TeamDetailSnapshot | null }) {
   const loaded = useTeamsStore((s) => s.loaded)
+  const syncing = useTeamsStore((s) => s.syncing)
   const { t } = useTeamWorkspaceText(detail?.summary.company === false)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
 
@@ -1195,6 +1196,24 @@ function Project({
               </Button>
             </TeamLine>
           ))}
+        {canManageProjectDesktop && !infoReadOnly && project.pendingInviteesUnread && (
+          <TeamQuiet
+            text={
+              project.pendingInvitees?.length
+                ? t('teamWorkspace.project.invitePendingPartly')
+                : t('teamWorkspace.project.invitePendingUnread')
+            }
+          >
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={syncing || busy !== null}
+              onClick={() => void syncSingleTeam(detail.summary.instanceId, teamId)}
+            >
+              {t('teamWorkspace.common.retry')}
+            </Button>
+          </TeamQuiet>
+        )}
         {canManageProjectDesktop && nonProjectTeamMembers.length > 0 && (
           <TeamLine title={t('teamWorkspace.project.membersAddLabel')}>
             <SettingSelect
