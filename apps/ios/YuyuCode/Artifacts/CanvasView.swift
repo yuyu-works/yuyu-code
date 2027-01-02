@@ -191,7 +191,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
   private var failed: Set<Int> = [], autoRetried: Set<Int> = [], loadedPages: Set<Int> = []
   private var autoAttempts: [Int: Int] = [:]
   private var snapshotTasks: [Int: Task<Void, Never>] = [:]
-  private var capturing: Int?
+  private var capturing: Int?, legacyPage: Int?
   private var generation = 0, lastReconnects = 0
   private var legacyLoaded = false, inBackground = false, lastConnected = true
   private var memoryWarningAt: TimeInterval?
@@ -314,7 +314,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
 
   private func releasePages() {
     stopGlide()
-    (legacyLoaded, capturing) = (false, nil)
+    (legacyLoaded, capturing, legacyPage) = (false, nil, nil)
     loadedPages.removeAll()
     focusView?.removeFromSuperview()
     focusView = nil
@@ -325,6 +325,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     snapshotTasks.removeValue(forKey: index)?.cancel()
     loadedPages.remove(index)
     if capturing == index { capturing = nil }
+    if isLegacyCanvas { legacyPage = nil }
     live.removeValue(forKey: index)?.retire()
     if pageViews.indices.contains(index) {
       pageViews[index].showName(stopped: stopped.contains(index), failed: failed.contains(index))
@@ -739,8 +740,9 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     guard let frame = makeFrame?(layout.pages[index].page), let url = frame.guardian.home else { return nil }
     let (guardian, gen) = (frame.guardian, generation)
     let current = { [weak self, weak guardian] () -> (Int, CanvasFrame)? in
-      guard let self, let guardian else { return nil }
-      let at = isLegacyCanvas ? (controls.focused ?? selected) : index
+      guard let self, let guardian,
+        let at = isLegacyCanvas ? live.first(where: { $0.value.guardian === guardian })?.key : index
+      else { return nil }
       return isCurrent(at, guardian, gen) ? live[at].map { (at, $0) } : nil
     }
     guardian.onStopped = { [weak self] in
@@ -771,7 +773,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
     if automatic { autoAttempts[index, default: 0] += 1 }
     live[index] = frame
-      frame.view.load(URLRequest(url: url))
+    frame.view.load(URLRequest(url: url))
     return live[index]
   }
 
@@ -789,8 +791,10 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
           if !inBackground { startReadyFlow(index: index, frame: frame, sweep: false) }
         }
       }
+      guard ok(), layout.pages.indices.contains(index) else { return }
       await readyPage(frame.view, page: layout.pages[index].page, legacy: legacy)
       guard ok() else { return }
+      if legacy { legacyPage = index }
       if capturing != index { showOnCanvas(frame, at: index, ready: true) }
       if needsStill(index),
         !(await captureStill(frame.view, at: index, canTake: { ok() && !self.inBackground && !self.softPaused }))
@@ -798,12 +802,15 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
       if legacy && sweep {
         var tried: Set<Int> = [index]
         while ok(), !capturePaused, window != nil, stills[index] != nil,
-          let next = nextCapture(viewport, live: tried), pageViews.indices.contains(next)
+          let next = nextCapture(viewport, live: tried), layout.pages.indices.contains(next),
+          pageViews.indices.contains(next)
         {
           tried.insert(next)
           borrowed = true
           showOnCanvas(frame, at: next, ready: false)
           await readyPage(frame.view, page: layout.pages[next].page, legacy: true)
+          guard ok() else { break }
+          legacyPage = next
           if !(await captureStill(frame.view, at: next, canTake: { ok() && !self.capturePaused })) { break }
         }
       } else if capturing == index {
@@ -833,7 +840,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
   }
 
   private func readyPage(_ view: WKWebView, page: CanvasPage, legacy: Bool) async {
-    if legacy { view.scrollView.contentOffset = .zero }
+    if legacy { (legacyPage, view.scrollView.contentOffset) = (nil, .zero) }
     let args: [String: Any] = legacy ? ["css": Artifacts.pageStyle(group: page.group, index: page.index)] : [:]
     await withCheckedContinuation { continuation in
       let once = CanvasWaitOnce(continuation)
@@ -900,7 +907,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     guard let index, layout.pages.indices.contains(index) else {
       focusView?.removeFromSuperview()
       focusView = nil
-      if let frame = live[selected] { showOnCanvas(frame, at: selected, ready: loadedPages.contains(selected)) }
+      let ready = loadedPages.contains(selected) && (!isLegacyCanvas || legacyPage == selected)
+      if let frame = live[selected] { showOnCanvas(frame, at: selected, ready: ready) }
       controls.focused = nil
       controls.chromeHidden = false
       controls.canFillHeight = false
@@ -929,15 +937,15 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     pauseCapture()
     focusView?.removeFromSuperview()
     focusView = nil
-    if let reused = moveLegacyFrame(to: index), legacyLoaded { startReadyFlow(index: index, frame: reused) }
+    _ = moveLegacyFrame(to: index)
     for other in Array(live.keys) where other != index { release(other) }
     controls.chromeHidden = false
     let page = layout.pages[index].page
     let frame = page.blank ? nil : (live[index] ?? mount(index, automatic: false))
     guard page.blank || frame != nil else { return }
-    if let frame, loadedPages.contains(index), needsStill(index), snapshotTasks[index] == nil {
-      startReadyFlow(index: index, frame: frame)
-    }
+    if let frame, loadedPages.contains(index), snapshotTasks[index] == nil,
+      needsStill(index) || (isLegacyCanvas && legacyPage != index)
+    { startReadyFlow(index: index, frame: frame, sweep: false) }
     frame?.view.isUserInteractionEnabled = true
     let view = FocusedPageView(
       page: page, frame: frame, name: name(page),
