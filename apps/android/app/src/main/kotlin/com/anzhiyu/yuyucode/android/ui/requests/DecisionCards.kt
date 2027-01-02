@@ -56,11 +56,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -162,6 +164,7 @@ internal fun DecisionPreviewView(
     val cacheKey = remember(host?.id, sessionId, blobId) {
         if (host != null && !blobId.isNullOrBlank()) imageBlobCacheKey(host.id, sessionId, blobId) else null
     }
+    val lastLoadedCacheKey = remember(cacheKey, inlineImageData) { AtomicReference<String?>(null) }
     var imageBytes by remember(cacheKey, inlineImageData) {
         mutableStateOf(cacheKey?.let { sessionBlobCache.get(it) })
     }
@@ -217,10 +220,12 @@ internal fun DecisionPreviewView(
                 val targetWidthPx = if (constraints.hasBoundedWidth) constraints.maxWidth.coerceAtLeast(1) else fallbackPx
                 val targetHeightPx = if (constraints.hasBoundedHeight) constraints.maxHeight.coerceAtLeast(1) else fallbackPx
                 val sizedCacheKey = cacheKey?.let { "$it:${targetWidthPx}x${targetHeightPx}" }
+                val placeholderCacheKey = lastLoadedCacheKey.get()?.takeIf { it != sizedCacheKey }
                 val request = remember(context, imageBytes, sizedCacheKey, targetWidthPx, targetHeightPx) {
                     ImageRequest.Builder(context)
                         .data(imageBytes)
                         .memoryCacheKey(sizedCacheKey)
+                        .apply { if (placeholderCacheKey != null) placeholderMemoryCacheKey(placeholderCacheKey) }
                         .size(targetWidthPx, targetHeightPx)
                         .scale(Scale.FIT)
                         .crossfade(false)
@@ -230,6 +235,10 @@ internal fun DecisionPreviewView(
                     model = request,
                     contentDescription = option.label,
                     contentScale = ContentScale.Fit,
+                    onSuccess = { state ->
+                        val key = state.result.memoryCacheKey?.key ?: sizedCacheKey
+                        if (key != null) lastLoadedCacheKey.set(key)
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -1243,11 +1252,7 @@ internal fun DecisionCompareSheet(
                                         }
                                     },
                             ) {
-                                val fullWidth = maxWidth
-                                val fullHeight = maxHeight
-                                val splitWidth = fullWidth * splitRatio
-                                val density = LocalDensity.current
-                                val splitPx = with(density) { splitWidth.roundToPx() }
+                                val fullWidthPx = constraints.maxWidth
 
                                 // Right option full background
                                 DecisionPreviewView(
@@ -1259,27 +1264,27 @@ internal fun DecisionCompareSheet(
                                     modifier = Modifier.fillMaxSize(),
                                 )
 
-                                // Left option clipped to [0, splitWidth]
-                                Box(
+                                // Left option keeps full stage constraints so Coil reuses a single sized cache key;
+                                // clip only the drawn pixels to [0, splitRatio] while dragging.
+                                DecisionPreviewView(
+                                    option = leftOption,
+                                    letter = entry.optionLetter(leftOption.id),
+                                    sessionId = sessionId,
+                                    host = host,
+                                    fallbackImage = entry.fallbackImageFor(leftOption.id, ordered.indexOf(leftOption)),
                                     modifier = Modifier
-                                        .width(splitWidth)
-                                        .height(fullHeight)
-                                        .clipToBounds(),
-                                ) {
-                                    DecisionPreviewView(
-                                        option = leftOption,
-                                        letter = entry.optionLetter(leftOption.id),
-                                        sessionId = sessionId,
-                                        host = host,
-                                        fallbackImage = entry.fallbackImageFor(leftOption.id, ordered.indexOf(leftOption)),
-                                        modifier = Modifier.size(fullWidth, fullHeight),
-                                    )
-                                }
+                                        .fillMaxSize()
+                                        .drawWithContent {
+                                            clipRect(right = size.width * splitRatio) {
+                                                this@drawWithContent.drawContent()
+                                            }
+                                        },
+                                )
 
                                 // Vertical divider line
                                 Box(
                                     modifier = Modifier
-                                        .offset { IntOffset(splitPx - 1.dp.roundToPx(), 0) }
+                                        .offset { IntOffset((fullWidthPx * splitRatio).roundToInt() - 1.dp.roundToPx(), 0) }
                                         .width(2.dp)
                                         .fillMaxHeight()
                                         .background(Color.White.copy(alpha = 0.94f)),
@@ -1289,7 +1294,7 @@ internal fun DecisionCompareSheet(
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.CenterStart)
-                                        .offset { IntOffset(splitPx - 15.dp.roundToPx(), 0) }
+                                        .offset { IntOffset((fullWidthPx * splitRatio).roundToInt() - 15.dp.roundToPx(), 0) }
                                         .size(30.dp)
                                         .clip(CircleShape)
                                         .background(colors.card)

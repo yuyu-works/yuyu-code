@@ -50,10 +50,6 @@ import com.anzhiyu.yuyucode.kit.model.UserContent
 // ============================================================================
 
 /**
- * 基于 [HostChannel] 的强类型 Kettu 主机 RPC 客户端。
- * 所有方法名、参数键名与返回值结构与桌面端 / iOS 协议 1:1 对齐。
- */
-/**
  * Runs CPU-bound JSON decoding on [Dispatchers.Default] when invoked from a real UI/main
  * dispatcher, while keeping unconfined and virtual-time test dispatchers inline.
  */
@@ -64,6 +60,10 @@ internal suspend inline fun <T> decodeOffMain(crossinline block: () -> T): T =
         block()
     }
 
+/**
+ * 基于 [HostChannel] 的强类型 Kettu 主机 RPC 客户端。
+ * 所有方法名、参数键名与返回值结构与桌面端 / iOS 协议 1:1 对齐。
+ */
 class HostClient(
     val channel: HostChannel,
     internal val cloudSharing: Boolean = YuyuBrand.CLOUD_SHARING,
