@@ -661,6 +661,7 @@ internal data class ShortcutDraft(
     val nameEdited: Boolean = false,
     val hand: Boolean = true,
     val tab: ShortcutKeyTab = ShortcutKeyTab.LETTERS_NUMBERS,
+    val deletedElsewhere: Boolean = false,
     val sessionId: Long = nextShortcutDraftSessionId++,
 ) {
     val isEditing: Boolean get() = targetId != null

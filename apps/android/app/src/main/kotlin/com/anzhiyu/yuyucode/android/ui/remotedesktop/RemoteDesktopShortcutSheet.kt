@@ -238,8 +238,18 @@ internal fun ColumnScope.RemoteDesktopShortcutSheetContent(
                                 }
                             }
                         }
+                        if (current.targetId != null && !current.deletedElsewhere) {
+                            val visible = hand + others
+                            if (visible.none { it.id == current.targetId }) {
+                                onDraftChange(current.copy(deletedElsewhere = true))
+                                onDraftErrorChange(
+                                    YuyuStrings.t("This shortcut was deleted. Save again to add it as a new one."),
+                                )
+                                return@clickable
+                            }
+                        }
                         onDraftErrorChange(null)
-                        val result = if (current.targetId == null) {
+                        val result = if (current.targetId == null || current.deletedElsewhere) {
                             shortcuts.addShortcut(key, current.name, current.hand, current.nameEdited, finish)
                         } else {
                             shortcuts.editShortcut(
@@ -292,7 +302,7 @@ internal fun ColumnScope.RemoteDesktopShortcutSheetContent(
                     onDraftErrorChange(null)
                     onDraftChange(next)
                 },
-                onDelete = current.targetId?.let { id ->
+                onDelete = current.targetId?.takeUnless { current.deletedElsewhere }?.let { id ->
                     {
                         if (shortcuts.canEdit) {
                             val submittedId = current.sessionId

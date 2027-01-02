@@ -1266,4 +1266,157 @@ class RemoteDesktopShortcutMakerTest {
             host.stop()
         }
     }
+
+    @Test
+    fun savingShortcutDeletedElsewhereWarnsThenAddsAsNewWithDuplicateAndLimitChecks() {
+        val original = RemoteShortcutEntry.Custom(
+            id = "u-1234abcd",
+            name = "Build",
+            key = RemoteShortcutKey("KeyB", listOf(META)),
+            hand = true,
+        )
+        var confirmed = buildJsonObject {
+            put("remoteDesktop", buildJsonObject {
+                put("enabled", true)
+                put("shortcuts", buildJsonObject {
+                    put("mac", RemoteShortcut.encode(listOf(original)))
+                    put("windows", JsonArray(emptyList()))
+                })
+            })
+        }
+        val channel = FakeHostChannel()
+            .handle("settings.get") { _, _ -> confirmed }
+            .handle("settings.update") { _, params ->
+                val shortcutsObj = params.getValue("patch").jsonObject
+                    .getValue("remoteDesktop").jsonObject
+                    .getValue("shortcuts").jsonObject
+                confirmed = buildJsonObject {
+                    put("remoteDesktop", buildJsonObject {
+                        put("enabled", true)
+                        put("shortcuts", shortcutsObj)
+                    })
+                }
+                confirmed
+            }
+        val host = HostModel(KnownHost(name = "Studio", publicKey = ByteArray(32) { 1 }), channel, deviceCache = null)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val list = DesktopShortcutList(
+            host = host,
+            prefs = RemoteDesktopPrefs(settings(hashMapOf()), tablet = false),
+            server = "one",
+            mac = true,
+            account = AccountStatus.PlainSignedOut,
+            scope = scope,
+        ) { true }
+        val draft = mutableStateOf<ShortcutDraft?>(null)
+        val draftError = mutableStateOf<String?>(null)
+        try {
+            scope.launch { list.watch() }
+            list.open()
+            LargeTextAndNarrowLayoutTest().withScene(402, 874, 1f, content = {
+                Column(Modifier.fillMaxSize()) {
+                    RemoteDesktopShortcutSheetContent(
+                        mac = true,
+                        shortcuts = list,
+                        draft = draft.value,
+                        draftError = draftError.value,
+                        onDraftChange = { draft.value = it },
+                        onDraftErrorChange = { draftError.value = it },
+                        onClose = {},
+                    )
+                }
+            }) {
+                val saveLabel = YuyuStrings.t("Save (shortcut)")
+                val deletedNotice = YuyuStrings.t("This shortcut was deleted. Save again to add it as a new one.")
+                val duplicateNotice = YuyuStrings.t("You already have this one")
+                val limitNotice = YuyuStrings.t("50 at most")
+                fun click(label: String) {
+                    assertTrue(assertButtonOnScreen(label).config[SemanticsActions.OnClick].action!!.invoke())
+                    settle()
+                }
+                fun pushHostEntries(entries: List<RemoteShortcutEntry>) {
+                    confirmed = buildJsonObject {
+                        put("remoteDesktop", buildJsonObject {
+                            put("enabled", true)
+                            put("shortcuts", buildJsonObject {
+                                put("mac", RemoteShortcut.encode(entries))
+                                put("windows", JsonArray(emptyList()))
+                            })
+                        })
+                    }
+                    channel.emit(buildJsonObject { put("type", "settings.changed") })
+                    settle()
+                }
+
+                // 1. Deleted elsewhere -> first Save warns and keeps draft, second Save adds as new.
+                val item = list.hand.single { it.id == original.id }
+                draft.value = ShortcutDraft.forEdit(item, mac = true).editName("Build App")
+                settle()
+                pushHostEntries(emptyList())
+
+                click(saveLabel)
+                assertEquals(deletedNotice, draftError.value)
+                assertTrue(hasText(deletedNotice))
+                assertTrue(draft.value?.deletedElsewhere == true)
+                assertEquals("Build App", draft.value?.name)
+                assertEquals(0, channel.count("settings.update"))
+
+                click(saveLabel)
+                assertNull(draft.value)
+                assertNull(draftError.value)
+                assertEquals(1, channel.count("settings.update"))
+                assertTrue(list.hand.any { it.name == "Build App" })
+
+                // 2. Deleted elsewhere + another item uses the same combo -> second Save reports duplicate.
+                val added = list.hand.single { it.name == "Build App" }
+                draft.value = ShortcutDraft.forEdit(added, mac = true)
+                settle()
+                val collider = RemoteShortcutEntry.Custom(
+                    id = "u-9999aaaa",
+                    name = "Other",
+                    key = RemoteShortcutKey("KeyB", listOf(META)),
+                    hand = true,
+                )
+                pushHostEntries(listOf(collider))
+                click(saveLabel)
+                assertEquals(deletedNotice, draftError.value)
+                click(saveLabel)
+                assertEquals(duplicateNotice, draftError.value)
+                assertTrue(hasText(duplicateNotice))
+                assertEquals("Build App", draft.value?.name)
+
+                // 3. Deleted elsewhere + list filled to 50 -> second Save reports 50 at most.
+                val target = RemoteShortcutEntry.Custom(
+                    id = "u-8888bbbb",
+                    name = "Target",
+                    key = RemoteShortcutKey("KeyG", listOf(META)),
+                    hand = true,
+                )
+                pushHostEntries(listOf(target))
+                draft.value = ShortcutDraft.forEdit(list.hand.single { it.id == target.id }, mac = true)
+                settle()
+                val needed = RemoteShortcut.LIMIT - RemoteShortcut.presetsFor(mac = true).size
+                val fullEntries = (0 until needed).map { idx ->
+                    val code = "F${(idx % 24) + 1}"
+                    val mods = if (idx < 24) listOf(CTRL) else listOf(ALT, CTRL)
+                    RemoteShortcutEntry.Custom(
+                        id = "u-" + idx.toString().padStart(8, '0'),
+                        name = "Key$idx",
+                        key = RemoteShortcutKey(code, mods),
+                        hand = false,
+                    )
+                }
+                pushHostEntries(fullEntries)
+                click(saveLabel)
+                assertEquals(deletedNotice, draftError.value)
+                click(saveLabel)
+                assertEquals(limitNotice, draftError.value)
+                assertTrue(hasText(limitNotice))
+                assertEquals("Target", draft.value?.name)
+            }
+        } finally {
+            scope.cancel()
+            host.stop()
+        }
+    }
 }
