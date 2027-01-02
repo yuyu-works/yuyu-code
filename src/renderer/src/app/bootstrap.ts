@@ -1,13 +1,12 @@
 import { CLOUD_SYNC, HOSTED_TEAMS, TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
 import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import { hasValidAgentId, type AgentId } from '@shared/agents'
+import { botChats } from '@shared/bots'
 import { botChatCount } from '@shared/bot-paging'
 import {
-  botChatJustLoaded,
   FrontBotTracker,
   FrontSessionsTracker,
   OpenedSessionsTracker,
-  type ShownBotView,
 } from '@shared/front-sessions'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { consumePageRecoveryHash } from '@shared/page-recovery'
@@ -219,6 +218,7 @@ import { sessionFolder } from '@renderer/lib/session-folder'
 import { loadSiteDomains } from '@renderer/lib/site-domain'
 import { whenIdle } from '@renderer/lib/when-idle'
 import { receiveBotGroups } from '@renderer/stores/bot-groups'
+import { shownBotChat } from '@renderer/stores/bot-chat-views'
 import {
   botsHostClosed,
   botsHostOpened,
@@ -1062,7 +1062,6 @@ const frontSessions = new FrontSessionsTracker()
 const frontBot = new FrontBotTracker()
 const openedSessions = new OpenedSessionsTracker()
 let lastShownTask: string | null = null
-let lastShownBot: ShownBotView = { botId: null, chat: null, read: false }
 // Keep main-window hidden state so minimized/hidden windows do not report foreground sessions.
 let windowHidden = false
 
@@ -1111,20 +1110,28 @@ function noteOpened(): string[] {
     if (taskId !== null && !automatic) noteTaskOpened(taskId)
   }
   const botId = shownBotId(state)
-  const chat = shownBotChatSession(botId)
-  const read = botId !== null && useBotsStore.getState().byId[botId] !== undefined
-  // The chat of a Bot that was in view before its chats were read.
-  const chatRead = botChatJustLoaded(lastShownBot, { botId, chat })
-  lastShownBot = { botId, chat, read }
+  const botsState = useBotsStore.getState()
+  const { chatId, sessionId: chat, read } = shownBotChat(botsState, botId)
   const sessions = !state.settings.open && sessionsShown(state.main)
   const view = focusedPane(state.layout).view
-  const opened = openedSessions.note({
+  return openedSessions.note({
     shown: [...new Set([...shownLayoutSessions(state), ...(chat ? [chat] : [])])],
     held: sessions ? layoutSessions(state.layout) : [],
     focused: sessions && view.kind === 'session' ? view.sessionId : null,
     automatic,
+    bot: {
+      botId,
+      chat,
+      chatId,
+      read,
+      hasOpenChat: (id, openChatId) => {
+        const current = useBotsStore.getState().byId[id]
+        return Boolean(
+          current && botChats(current).some((item) => !item.archived && item.id === openChatId),
+        )
+      },
+    },
   })
-  return chatRead ? opened.filter((id) => id !== chat) : opened
 }
 
 /**
@@ -1394,6 +1401,7 @@ export function bootstrap(): Promise<unknown> {
       nextBot?.chats !== prevBot?.chats ||
       state.chatShown?.[activeBotId] !== prev.chatShown?.[activeBotId] ||
       state.startingChat?.[activeBotId] !== prev.startingChat?.[activeBotId] ||
+      state.loadingChat?.[activeBotId] !== prev.loadingChat?.[activeBotId] ||
       state.homes?.[activeBotId] !== prev.homes?.[activeBotId] ||
       (nextBot?.unread === true && prevBot?.unread !== true)
     ) {

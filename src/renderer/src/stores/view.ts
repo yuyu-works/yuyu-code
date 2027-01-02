@@ -2075,6 +2075,11 @@ export function registerOpenAgainListener(listener: OpenAgainListener): void {
   openAgainListener = listener
 }
 
+/** Notifies the open-again listener when the user clicks a session or Bot chat already in view. */
+export function notifySessionOpenedAgain(sessionId: string): void {
+  openAgainListener?.({ sessionId })
+}
+
 export function guardViewChange(
   proceed: () => void,
   options?: { leavesSettings?: boolean; leavesMain?: boolean },
@@ -5200,14 +5205,6 @@ export function artifactPageShown(panel: string, seq: number): void {
     const sideArtifactPage = { ...s.sideArtifactPage }
     delete sideArtifactPage[panel]
     return { sideArtifactPage }
-  })
-}
-
-/** The session, with the artifact beside its thread. */
-export function openSessionWithArtifact(sessionId: string, projectPath: string, id: string): void {
-  guardViewChange(() => {
-    openSession(sessionId, projectPath)
-    openArtifactTab(sessionId, id)
   })
 }
 

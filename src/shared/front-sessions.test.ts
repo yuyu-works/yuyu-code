@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { resolveShownBotChatSession } from './bots'
+import { botChats, resolveShownBotChatSession, type Bot } from './bots'
 import {
-  botChatJustLoaded,
   FrontBotTracker,
   FrontSessionsTracker,
   OpenedSessionsTracker,
@@ -548,98 +547,169 @@ describe('OpenedSessionsTracker', () => {
   })
 })
 
-describe('botChatJustLoaded', () => {
+describe('OpenedSessionsTracker Bot chat opened tracking', () => {
+  type TestBot = Pick<Bot, 'id' | 'mainSessionId' | 'defaultChatId' | 'createdAt' | 'chats'>
+
+  function makeHarness() {
+    const openedTracker = new OpenedSessionsTracker()
+    const front = new FrontSessionsTracker()
+    let bots: Record<string, TestBot> = {}
+    let chatShown: Record<string, string> = {}
+    let activeBotId: string | null = null
+    const sent: Array<{ sessionIds: string[]; opened: string[] }> = []
+
+    const sync = () => {
+      const bot = activeBotId ? bots[activeBotId] : undefined
+      const open = bot ? botChats(bot).filter((item) => !item.archived) : []
+      const shownId = activeBotId ? chatShown[activeBotId] : undefined
+      const active = (shownId ? open.find((item) => item.id === shownId) : undefined) ?? open[0]
+      const chat = bot ? resolveShownBotChatSession(bot, chatShown) : null
+      const sessionIds = chat ? [chat] : []
+      const opened = openedTracker.note({
+        shown: sessionIds,
+        held: [],
+        focused: null,
+        bot: {
+          botId: activeBotId,
+          chat,
+          chatId: active?.id ?? null,
+          read: bot !== undefined,
+          hasOpenChat: (id, openChatId) =>
+            Boolean(
+              bots[id] &&
+              botChats(bots[id]).some((item) => !item.archived && item.id === openChatId),
+            ),
+        },
+      })
+      front.sync({
+        sessionIds,
+        key: sessionIds.join('\n'),
+        openedSessionIds: opened,
+        send: async (ids) => {
+          sent.push({ sessionIds: ids, opened })
+        },
+      })
+      return opened
+    }
+
+    return {
+      setBots(next: Record<string, TestBot>) {
+        bots = next
+      },
+      setChatShown(next: Record<string, string>) {
+        chatShown = next
+      },
+      setActiveBot(id: string | null) {
+        activeBotId = id
+      },
+      sync,
+      sent,
+      takeOpened() {
+        return sent.splice(0).flatMap((entry) => entry.opened)
+      },
+    }
+  }
+
+  const chat = (id: string, sessionId: string | null, kind: 'main' | 'user' = 'user') => ({
+    id,
+    kind,
+    sessionId,
+    title: id,
+    archived: false,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+  })
+
+  const bot = (id: string, chats: ReturnType<typeof chat>[], mainSessionId: string | null) => ({
+    id,
+    mainSessionId,
+    defaultChatId: chats[0]?.id ?? 'main',
+    createdAt: 1_700_000_000_000,
+    chats,
+  })
+
   it('counts switching from a blank chat on a loaded Bot back to an existing chat as opened', () => {
-    const tracker = new OpenedSessionsTracker()
-    tracker.note({ shown: [], held: [], focused: null })
-    const previous = { botId: 'bot-a', chat: null, read: true }
-    const next = { botId: 'bot-a', chat: 'chat-old' }
-    const chatRead = botChatJustLoaded(previous, next)
-    const opened = tracker.note({ shown: [next.chat], held: [], focused: null })
-    expect(chatRead).toBe(false)
-    expect(chatRead ? opened.filter((id) => id !== next.chat) : opened).toEqual(['chat-old'])
+    const h = makeHarness()
+    h.setBots({
+      'bot-a': bot('bot-a', [chat('old', 'chat-old', 'main'), chat('blank', null)], 'chat-old'),
+    })
+    h.setChatShown({ 'bot-a': 'blank' })
+    h.setActiveBot('bot-a')
+    h.sync()
+    expect(h.takeOpened()).toEqual([])
+
+    h.setChatShown({ 'bot-a': 'old' })
+    h.sync()
+    expect(h.takeOpened()).toEqual(['chat-old'])
   })
 
   it('does not count a chat as opened when the Bot chat list just loaded', () => {
-    const tracker = new OpenedSessionsTracker()
-    tracker.note({ shown: [], held: [], focused: null })
-    const previous = { botId: 'bot-a', chat: null, read: false }
-    const next = { botId: 'bot-a', chat: 'chat-1' }
-    const chatRead = botChatJustLoaded(previous, next)
-    const opened = tracker.note({ shown: [next.chat], held: [], focused: null })
-    expect(chatRead).toBe(true)
-    expect(chatRead ? opened.filter((id) => id !== next.chat) : opened).toEqual([])
+    const h = makeHarness()
+    h.setActiveBot('bot-a')
+    h.sync()
+    expect(h.takeOpened()).toEqual([])
+
+    h.setBots({ 'bot-a': bot('bot-a', [chat('c1', 'chat-1', 'main')], 'chat-1') })
+    h.sync()
+    expect(h.takeOpened()).toEqual([])
+  })
+
+  it('does not count auto-fallback to an old chat as opened when a blank new chat disappears', () => {
+    const h = makeHarness()
+    const oldChat = chat('old', 'bot-sess-old', 'main')
+    const blankChat = chat('blank', null, 'user')
+    h.setBots({ 'bot-a': bot('bot-a', [oldChat, blankChat], 'bot-sess-old') })
+    h.setChatShown({ 'bot-a': 'blank' })
+    h.setActiveBot('bot-a')
+    h.sync()
+    expect(h.takeOpened()).toEqual([])
+
+    // Blank chat disappears from the Bot snapshot and chatShown falls back to old.
+    h.setBots({ 'bot-a': bot('bot-a', [oldChat], 'bot-sess-old') })
+    h.setChatShown({ 'bot-a': 'old' })
+    h.sync()
+    expect(h.takeOpened()).toEqual([])
   })
 
   it('counts switching to another Bot as opened', () => {
-    expect(
-      botChatJustLoaded(
-        { botId: 'bot-a', chat: null, read: false },
-        { botId: 'bot-b', chat: 'chat-b' },
-      ),
-    ).toBe(false)
-    expect(
-      botChatJustLoaded(
-        { botId: null, chat: null, read: false },
-        { botId: 'bot-b', chat: 'chat-b' },
-      ),
-    ).toBe(false)
+    const h = makeHarness()
+    h.setBots({ 'bot-b': bot('bot-b', [chat('b1', 'chat-b', 'main')], 'chat-b') })
+    h.setActiveBot('bot-a')
+    h.sync()
+    expect(h.takeOpened()).toEqual([])
+
+    h.setActiveBot('bot-b')
+    h.sync()
+    expect(h.takeOpened()).toEqual(['chat-b'])
   })
 
   it('counts switching from one chat to another on the same Bot as opened', () => {
-    expect(
-      botChatJustLoaded(
-        { botId: 'bot-a', chat: 'chat-1', read: true },
-        { botId: 'bot-a', chat: 'chat-2' },
-      ),
-    ).toBe(false)
+    const h = makeHarness()
+    h.setBots({
+      'bot-a': bot('bot-a', [chat('c1', 'chat-1', 'main'), chat('c2', 'chat-2')], 'chat-1'),
+    })
+    h.setChatShown({ 'bot-a': 'c1' })
+    h.setActiveBot('bot-a')
+    h.sync()
+    expect(h.takeOpened()).toEqual(['chat-1'])
+
+    h.setChatShown({ 'bot-a': 'c2' })
+    h.sync()
+    expect(h.takeOpened()).toEqual(['chat-2'])
   })
 
   it('counts leaving a blank user chat resolved via resolveShownBotChatSession as opened', () => {
-    const bot = {
-      id: 'bot-1',
-      mainSessionId: 'bot-sess-old',
-      defaultChatId: 'old-chat',
-      createdAt: 1_700_000_000_000,
-      chats: [
-        {
-          id: 'old-chat',
-          kind: 'main' as const,
-          sessionId: 'bot-sess-old',
-          title: 'Main',
-          archived: false,
-          createdAt: 1_700_000_000_000,
-          updatedAt: 1_700_000_000_000,
-        },
-        {
-          id: 'blank-chat',
-          kind: 'user' as const,
-          sessionId: null,
-          title: '',
-          archived: false,
-          createdAt: 1_700_000_001_000,
-          updatedAt: 1_700_000_001_000,
-        },
-      ],
-    }
-    const startingChat: Record<string, true> = {}
-    const blankChat = resolveShownBotChatSession(bot, { [bot.id]: 'blank-chat' }, startingChat)
-    const existingChat = resolveShownBotChatSession(bot, { [bot.id]: 'old-chat' }, startingChat)
-    expect(blankChat).toBeNull()
-    expect(existingChat).toBe('bot-sess-old')
+    const h = makeHarness()
+    const oldChat = chat('old-chat', 'bot-sess-old', 'main')
+    const blankChat = chat('blank-chat', null, 'user')
+    h.setBots({ 'bot-1': bot('bot-1', [oldChat, blankChat], 'bot-sess-old') })
+    h.setChatShown({ 'bot-1': 'blank-chat' })
+    h.setActiveBot('bot-1')
+    h.sync()
+    expect(h.takeOpened()).toEqual([])
 
-    const tracker = new OpenedSessionsTracker()
-    tracker.note({ shown: [], held: [], focused: null })
-    const chatRead = botChatJustLoaded(
-      { botId: bot.id, chat: blankChat, read: true },
-      { botId: bot.id, chat: existingChat },
-    )
-    const opened = tracker.note({
-      shown: existingChat ? [existingChat] : [],
-      held: [],
-      focused: null,
-    })
-    expect(chatRead).toBe(false)
-    expect(chatRead ? opened.filter((id) => id !== existingChat) : opened).toEqual(['bot-sess-old'])
+    h.setChatShown({ 'bot-1': 'old-chat' })
+    h.sync()
+    expect(h.takeOpened()).toEqual(['bot-sess-old'])
   })
 })

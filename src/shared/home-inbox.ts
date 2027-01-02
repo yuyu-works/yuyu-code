@@ -30,6 +30,7 @@ import {
 import type { RoutineRun, RoutineView } from './routines'
 import { userWaitingCount } from './session-groups'
 import type { TaskStatus, TaskSummary } from './workflow'
+import { remoteStepTask } from './workflow-step-rows'
 
 export type HomeTab = 'open' | 'done'
 export type HomeTagTone = AgentInboxTone
@@ -409,7 +410,9 @@ export function selectOpenAgentInboxItems(
   byId: Readonly<Record<string, AgentInboxItem>>,
   now: number,
   options?: {
-    tasksById?: Readonly<Record<string, Pick<TaskSummary, 'archivedAt'>>>
+    tasksById?: Readonly<
+      Record<string, Pick<TaskSummary, 'archivedAt'> & Partial<Pick<TaskSummary, 'steps'>>>
+    >
     sessionsById?: Readonly<
       Record<string, { archivedAt: number | null; task?: { taskId: string } | null }>
     >
@@ -422,7 +425,10 @@ export function selectOpenAgentInboxItems(
     const session = sessionsById?.[item.sessionId]
     if (session?.archivedAt != null && item.autoArchiveSummary !== true) return false
     const taskId = item.taskId ?? session?.task?.taskId
-    if (taskId && tasksById?.[taskId]?.archivedAt != null) return false
+    const task =
+      (taskId ? tasksById?.[taskId] : undefined) ??
+      (tasksById ? remoteStepTask(tasksById, item.sessionId) : undefined)
+    if (task?.archivedAt != null) return false
     return true
   })
   return open.sort((a, b) => {

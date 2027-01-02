@@ -17,7 +17,7 @@ import { appendComposerText } from '@renderer/features/session/composer/use-prom
 import { closeBotSwarm, openBotSwarm } from '@renderer/stores/bot-panel'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { observeSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
-import { openSession, toggleSidePane, useViewStore } from '@renderer/stores/view'
+import { guardViewChange, openSession, toggleSidePane, useViewStore } from '@renderer/stores/view'
 import {
   buildCoordinatorActionDraft,
   resolveMemberSessionId,
@@ -177,13 +177,21 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
           ? (targetSummary.bot?.botId ?? null)
           : null
       if (botId) {
-        if (view.main.kind !== 'bot' || view.main.botId !== botId) {
-          backTo({ kind: 'bot', botId }, () => openBotChat(botId, targetId))
-        }
-        selectBotChatSession(botId, targetId)
-        if (keepSwarmOpen) {
-          openBotSwarm(targetId, botId)
-        }
+        const leavesMain =
+          view.main.kind !== 'bot' || view.main.botId !== botId || view.botManage !== null
+        guardViewChange(
+          () => {
+            const current = useViewStore.getState()
+            if (current.main.kind !== 'bot' || current.main.botId !== botId) {
+              backTo({ kind: 'bot', botId }, () => openBotChat(botId, targetId))
+            }
+            selectBotChatSession(botId, targetId)
+            if (keepSwarmOpen) {
+              openBotSwarm(targetId, botId)
+            }
+          },
+          { leavesMain },
+        )
         return true
       }
       openSession(targetId, targetSummary.projectPath)
@@ -207,11 +215,19 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
           : null
       if (botId) {
         const view = useViewStore.getState()
-        if (view.main.kind !== 'bot' || view.main.botId !== botId) {
-          backTo({ kind: 'bot', botId }, () => openBotChat(botId, coordinatorSessionId))
-        }
-        selectBotChatSession(botId, coordinatorSessionId)
-        openBotSwarm(coordinatorSessionId, botId)
+        const leavesMain =
+          view.main.kind !== 'bot' || view.main.botId !== botId || view.botManage !== null
+        guardViewChange(
+          () => {
+            const current = useViewStore.getState()
+            if (current.main.kind !== 'bot' || current.main.botId !== botId) {
+              backTo({ kind: 'bot', botId }, () => openBotChat(botId, coordinatorSessionId))
+            }
+            selectBotChatSession(botId, coordinatorSessionId)
+            openBotSwarm(coordinatorSessionId, botId)
+          },
+          { leavesMain },
+        )
       } else {
         openSession(coordinatorSessionId, coordSummary.projectPath)
         toggleSidePane(coordinatorSessionId, 'swarm', true)

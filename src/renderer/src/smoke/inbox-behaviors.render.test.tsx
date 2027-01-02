@@ -31,6 +31,7 @@ import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import {
   inboxSenderHostKey,
   inboxUndoQueue,
+  openInboxItem,
   openInboxRequest,
   openInboxSender,
   useInboxUiStore,
@@ -42,7 +43,7 @@ import {
   useInboxBadge,
   useInboxSenders,
 } from '@renderer/features/inbox/senders-model'
-import { clearDraft, readDraft } from '@renderer/features/session/composer/drafts'
+import { clearDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { useTimeAsk } from '@renderer/features/reminders/model'
 import OverviewPage from '@renderer/features/overview/overview-page'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -52,6 +53,7 @@ import { botChats } from '@shared/bots'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import * as sessions from '@renderer/stores/sessions'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -2573,5 +2575,542 @@ describe('Inbox review fixes (items 2–13)', () => {
     })
     await settle()
     expect(screen.getByTestId('badge-watch').textContent).toBe('0:0')
+  })
+  it.each([
+    { state: 'focused', source: 'archived', keep: true },
+    { state: 'focused', source: 'work', keep: true },
+    { state: 'draft', source: 'archived', keep: true },
+    { state: 'draft', source: 'work', keep: true },
+    { state: 'idle', source: 'archived', keep: false },
+    { state: 'idle', source: 'work', keep: false },
+  ] as const)(
+    'stays on Bot chat when $state on arrival from $source, otherwise switches to message view',
+    async ({ state, source, keep }) => {
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      const markItem = vi
+        .spyOn(useAgentInboxStore.getState(), 'markRead')
+        .mockResolvedValue(undefined)
+      const markSession = vi.spyOn(sessions, 'markSessionUnread').mockResolvedValue(undefined)
+      const bot = useBotsStore.getState().byId['release-bot']!
+      const main = botChats(bot)[0]!
+      const archivedChat = {
+        ...main,
+        id: 'archived-chat',
+        sessionId: 'bot-archived',
+        kind: 'user' as const,
+        archived: true,
+      }
+      useBotsStore.setState({
+        byId: { [bot.id]: { ...bot, unread: false, chats: [main, archivedChat] } },
+        chatShown: { [bot.id]: main.id },
+      })
+      const baseMain = useSessionsStore.getState().byId['bot-main']!
+      const workSession = {
+        ...useSessionsStore.getState().byId.running!,
+        id: 'bot-work-1',
+        origin: 'bot_work' as const,
+        bot: { botId: bot.id, role: 'work' as const },
+        archivedAt: null,
+      }
+      useSessionsStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          'bot-main': { ...baseMain, attention: 'none', manualUnread: undefined },
+          'bot-work-1': workSession,
+        },
+      }))
+      useThreadsStore.setState({
+        replicas: {
+          'bot-main': {
+            status: 'ready',
+            seq: 1,
+            error: null,
+            older: null,
+            loadingOlder: false,
+            olderFailure: null,
+            gap: null,
+            plan: null,
+            writingStalled: false,
+            state: {
+              order: [],
+              byId: {},
+              session: {
+                ...baseMain,
+                swarm: null,
+                config: [],
+                commands: [],
+                queue: [],
+                queuePaused: false,
+                usage: null,
+                error: null,
+                turnStartedAt: null,
+                turnStartUsed: null,
+                subagent: null,
+              },
+            },
+          },
+        },
+      })
+      const initial = makeItem({
+        id: 'bot-msg-initial',
+        sessionId: 'bot-main',
+        botId: bot.id,
+        sender: { kind: 'bot', id: bot.id },
+        unread: false,
+      })
+      useAgentInboxStore.setState({
+        byId: { [initial.id]: initial },
+        hosts: { [initial.id]: null },
+        loaded: true,
+      })
+      openInboxSender('local:bot:release-bot')
+
+      function Badge() {
+        const badge = useInboxBadge()
+        return <span data-testid="badge-keep">{`${badge.handOffs}:${badge.unread}`}</span>
+      }
+
+      const { container } = render(
+        <TooltipProvider>
+          <Badge />
+          <InboxSenderList variant="activity" />
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      const composer = container.querySelector<HTMLElement>('.cm-content')!
+      expect(composer).not.toBeNull()
+      const editor = EditorView.findFromDOM(composer)!
+
+      try {
+        if (state === 'focused') {
+          act(() => editor.focus())
+          expect(document.activeElement).toBe(composer)
+        } else if (state === 'draft') {
+          act(() => {
+            writeDraft('bot-main', 'Unsent draft text')
+            composer.blur()
+          })
+          expect(document.activeElement).not.toBe(composer)
+        } else {
+          act(() => {
+            clearDraft('bot-main')
+            composer.blur()
+          })
+          expect(document.activeElement).not.toBe(composer)
+        }
+
+        const incoming =
+          source === 'archived'
+            ? makeItem({
+                id: 'bot-msg-archived',
+                sessionId: archivedChat.sessionId,
+                botId: bot.id,
+                sender: { kind: 'bot', id: bot.id },
+                title: 'Update from archived chat',
+                sessionArchived: true,
+                unread: true,
+                createdAt: initial.createdAt + 10,
+                updatedAt: initial.updatedAt + 10,
+              })
+            : makeItem({
+                id: 'bot-msg-work',
+                sessionId: workSession.id,
+                botId: bot.id,
+                sender: { kind: 'bot', id: bot.id },
+                title: 'Update from dispatched work',
+                unread: true,
+                createdAt: initial.createdAt + 10,
+                updatedAt: initial.updatedAt + 10,
+              })
+
+        act(() => {
+          useAgentInboxStore.setState({
+            byId: { [initial.id]: initial, [incoming.id]: incoming },
+            hosts: { [initial.id]: null, [incoming.id]: null },
+          })
+        })
+        await settle()
+
+        if (keep) {
+          expect(container.querySelector('.k-ib-read')).toBeNull()
+          expect(container.querySelector('.cm-content')).toBe(composer)
+          expect(
+            container.querySelector('[data-card-session]')?.getAttribute('data-card-session'),
+          ).toBe('bot-main')
+          expect(shownBotId(useViewStore.getState())).toBe(bot.id)
+          if (state === 'focused') expect(document.activeElement).toBe(composer)
+          expect(markItem).not.toHaveBeenCalledWith(incoming.id, false)
+          expect(markSession).not.toHaveBeenCalledWith(incoming.sessionId, false)
+          expect(screen.getByTestId('badge-keep').textContent).toBe('0:1')
+
+          // Clicking the active Bot row explicitly opens the hidden message view.
+          const currentRow = container.querySelector<HTMLButtonElement>(
+            '[data-inbox-sender="local:bot:release-bot"][aria-current="true"]',
+          )!
+          fireEvent.click(currentRow)
+          await settle()
+          expect(container.querySelector('.k-ib-read')?.textContent).toContain(incoming.title)
+          expect(shownBotId(useViewStore.getState())).toBeNull()
+        } else {
+          expect(container.querySelector('.k-ib-read')?.textContent).toContain(incoming.title)
+          expect(shownBotId(useViewStore.getState())).toBeNull()
+        }
+      } finally {
+        clearDraft('bot-main')
+      }
+    },
+  )
+
+  it('keeps the held Bot chat mounted after losing focus or sending the message', async () => {
+    const originalAgents = window.kettu.agents
+    const sendSpy = vi.fn(() => Promise.resolve({ sessionId: 'bot-main' }))
+    Object.assign(window.kettu, {
+      agents: new Proxy(originalAgents, {
+        get: (target, key) =>
+          key === 'request'
+            ? (
+                method: Parameters<typeof originalAgents.request>[0],
+                params: Parameters<typeof originalAgents.request>[1],
+              ) => {
+                if (method === 'sessions.queue' || method === 'bots.sendChat') return sendSpy()
+                return originalAgents.request(method, params)
+              }
+            : Reflect.get(target, key),
+      }),
+    })
+
+    const bot = useBotsStore.getState().byId['release-bot']!
+    const main = botChats(bot)[0]!
+    useBotsStore.setState({
+      byId: { [bot.id]: { ...bot, unread: false, chats: [main] } },
+      chatShown: { [bot.id]: main.id },
+    })
+    const baseMain = useSessionsStore.getState().byId['bot-main']!
+    const workSession = {
+      ...useSessionsStore.getState().byId.running!,
+      id: 'bot-work-1',
+      origin: 'bot_work' as const,
+      bot: { botId: bot.id, role: 'work' as const },
+      archivedAt: null,
+    }
+    useSessionsStore.setState((state) => ({
+      byId: {
+        ...state.byId,
+        'bot-main': { ...baseMain, attention: 'none', manualUnread: undefined },
+        'bot-work-1': workSession,
+      },
+    }))
+    useThreadsStore.setState({
+      replicas: {
+        'bot-main': {
+          status: 'ready',
+          seq: 1,
+          error: null,
+          older: null,
+          loadingOlder: false,
+          olderFailure: null,
+          gap: null,
+          plan: null,
+          writingStalled: false,
+          state: {
+            order: [],
+            byId: {},
+            session: {
+              ...baseMain,
+              swarm: null,
+              config: [],
+              commands: [],
+              queue: [],
+              queuePaused: false,
+              usage: null,
+              error: null,
+              turnStartedAt: null,
+              turnStartUsed: null,
+              subagent: null,
+            },
+          },
+        },
+      },
+    })
+    const initial = makeItem({
+      id: 'bot-msg-initial',
+      sessionId: 'bot-main',
+      botId: bot.id,
+      sender: { kind: 'bot', id: bot.id },
+      unread: false,
+    })
+    useAgentInboxStore.setState({
+      byId: { [initial.id]: initial },
+      hosts: { [initial.id]: null },
+      loaded: true,
+    })
+    openInboxSender('local:bot:release-bot')
+
+    const { container } = render(
+      <TooltipProvider>
+        <InboxSenderList variant="activity" />
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    const composer = container.querySelector<HTMLElement>('.cm-content')!
+    const editor = EditorView.findFromDOM(composer)!
+
+    try {
+      // 1. Focus composer with a draft and receive a work message -> stays on Bot chat.
+      act(() => {
+        editor.focus()
+        editor.dispatch({
+          changes: { from: 0, to: editor.state.doc.length, insert: 'Reply in progress' },
+          userEvent: 'input.type',
+        })
+      })
+      expect(document.activeElement).toBe(composer)
+      expect(readDraft('bot-main')).toBe('Reply in progress')
+
+      const incoming = makeItem({
+        id: 'bot-msg-work-stay',
+        sessionId: workSession.id,
+        botId: bot.id,
+        sender: { kind: 'bot', id: bot.id },
+        title: 'Work update while typing',
+        unread: true,
+        createdAt: initial.createdAt + 10,
+        updatedAt: initial.updatedAt + 10,
+      })
+      act(() => {
+        useAgentInboxStore.setState({
+          byId: { [initial.id]: initial, [incoming.id]: incoming },
+          hosts: { [initial.id]: null, [incoming.id]: null },
+        })
+      })
+      await settle()
+      expect(container.querySelector('.k-ib-read')).toBeNull()
+      expect(container.querySelector('[data-card-session="bot-main"]')).not.toBeNull()
+
+      // 2. Blur composer (losing focus) and re-render -> still stays on Bot chat.
+      act(() => {
+        composer.blur()
+        useSessionsStore.setState((state) => ({ byId: { ...state.byId } }))
+      })
+      await settle()
+      expect(document.activeElement).not.toBe(composer)
+      expect(container.querySelector('.k-ib-read')).toBeNull()
+      expect(container.querySelector('[data-card-session="bot-main"]')).not.toBeNull()
+
+      // 3. Send the message (clearing the draft) and re-render -> still stays on Bot chat.
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await settle()
+      expect(sendSpy).toHaveBeenCalled()
+      expect(readDraft('bot-main')).toBe('')
+      act(() => {
+        composer.blur()
+        useSessionsStore.setState((state) => ({ byId: { ...state.byId } }))
+      })
+      await settle()
+      expect(document.activeElement).not.toBe(composer)
+      expect(container.querySelector('.k-ib-read')).toBeNull()
+      expect(container.querySelector('[data-card-session="bot-main"]')).not.toBeNull()
+      expect(shownBotId(useViewStore.getState())).toBe(bot.id)
+    } finally {
+      Object.assign(window.kettu, { agents: originalAgents })
+      clearDraft('bot-main')
+    }
+  })
+})
+
+describe('remote workflow step archived task hiding', () => {
+  function makeRemoteTask(overrides: Partial<TaskSummary> = {}): TaskSummary {
+    const r1 = `kettu-host:${REMOTE_HOST}:step-r1`
+    const r2 = `kettu-host:${REMOTE_HOST}:step-r2`
+    return {
+      id: 'task-remote-1',
+      projectPath: '/repo',
+      title: 'Remote release check',
+      workflowId: 'wf-1',
+      workflowName: 'Release check',
+      status: 'done',
+      end: 'done',
+      steps: [
+        {
+          id: 'verify',
+          name: 'Verify',
+          state: 'done',
+          rounds: 2,
+          agentId: 'codex',
+          hostId: REMOTE_HOST,
+          sessionId: r2,
+          startedAt: 1000,
+          endedAt: 2000,
+          roundSessions: [
+            { roundId: 'round-1', n: 1, sessionId: r1, agentId: 'codex', hostId: REMOTE_HOST },
+            { roundId: 'round-2', n: 2, sessionId: r2, agentId: 'codex', hostId: REMOTE_HOST },
+          ],
+        },
+      ],
+      at: 1,
+      needsYou: false,
+      needKinds: [],
+      error: false,
+      running: false,
+      branch: null,
+      worktreePath: null,
+      agents: ['codex'],
+      pinnedAt: null,
+      archivedAt: null,
+      unread: false,
+      createdAt: 900,
+      updatedAt: 2000,
+      endedAt: 2000,
+      from: null,
+      ...overrides,
+    }
+  }
+
+  function Probe() {
+    const { senders, badge: listBadge } = useInboxSenders()
+    const navBadge = useInboxBadge()
+    return (
+      <div>
+        <span data-testid="remote-step-senders">{senders.map((row) => row.key).join(',')}</span>
+        <span data-testid="remote-step-list-badge">{`${listBadge.handOffs}:${listBadge.unread}`}</span>
+        <span data-testid="remote-step-nav-badge">{`${navBadge.handOffs}:${navBadge.unread}`}</span>
+      </div>
+    )
+  }
+
+  it('keeps remote step messages visible while the task list has not arrived and hides both list and badge once archived', async () => {
+    const r1 = `kettu-host:${REMOTE_HOST}:step-r1`
+    const r2 = `kettu-host:${REMOTE_HOST}:step-r2`
+    const baseSession = useSessionsStore.getState().byId['running']!
+    const msgR1 = makeItem({
+      id: 'ibx-remote-r1',
+      sessionId: r1,
+      title: 'Round 1 note',
+      unread: true,
+    })
+    const msgR2 = makeItem({
+      id: 'ibx-remote-r2',
+      sessionId: r2,
+      title: 'Round 2 note',
+      unread: true,
+    })
+
+    // Remote host's sessions have no local `session.task`, and inbox items have no `taskId`.
+    useSessionsStore.setState((state) => ({
+      byId: {
+        ...state.byId,
+        [r1]: { ...baseSession, id: r1, task: undefined, archivedAt: null },
+        [r2]: { ...baseSession, id: r2, task: undefined, archivedAt: null },
+      },
+    }))
+    useAgentInboxStore.setState({
+      byId: { [msgR1.id]: msgR1, [msgR2.id]: msgR2 },
+      hosts: { [msgR1.id]: REMOTE_HOST, [msgR2.id]: REMOTE_HOST },
+      supportsV2ByHost: { local: true, [REMOTE_HOST]: true },
+      loadedHosts: { local: true, [REMOTE_HOST]: true },
+      loaded: true,
+    })
+    useTasksStore.setState({ summaries: {} })
+
+    render(<Probe />)
+    await settle()
+
+    // Task host offline / task summary absent -> treated as not archived.
+    expect(screen.getByTestId('remote-step-senders').textContent).toContain(
+      `${REMOTE_HOST}:session:step-r2`,
+    )
+    expect(screen.getByTestId('remote-step-senders').textContent).toContain(
+      `${REMOTE_HOST}:session:step-r1`,
+    )
+    expect(screen.getByTestId('remote-step-list-badge').textContent).toBe('0:2')
+    expect(screen.getByTestId('remote-step-nav-badge').textContent).toBe('0:2')
+    expect(openInboxItem(msgR2.id, REMOTE_HOST, r2)).toBe(true)
+
+    // Task list arrives unarchived -> still visible.
+    const activeTask = makeRemoteTask({ archivedAt: null })
+    act(() => {
+      useTasksStore.setState({ summaries: { [activeTask.id]: activeTask } })
+    })
+    await settle()
+    expect(screen.getByTestId('remote-step-list-badge').textContent).toBe('0:2')
+    expect(screen.getByTestId('remote-step-nav-badge').textContent).toBe('0:2')
+
+    // Unrelated task updates must not trigger redundant badge recomputations.
+    const computesBeforeUnrelated = _getInboxBadgeComputeCountForTests()
+    act(() => {
+      useTasksStore.setState({
+        summaries: {
+          [activeTask.id]: activeTask,
+          'task-unrelated': makeRemoteTask({ id: 'task-unrelated', steps: [] }),
+        },
+      })
+    })
+    await settle()
+    expect(_getInboxBadgeComputeCountForTests()).toBe(computesBeforeUnrelated)
+
+    // Task is archived -> both current and earlier round messages disappear from list and badge.
+    act(() => {
+      useTasksStore.setState({
+        summaries: { [activeTask.id]: makeRemoteTask({ archivedAt: 1_770_000_500_000 }) },
+      })
+    })
+    await settle()
+    expect(screen.getByTestId('remote-step-senders').textContent).toBe('')
+    expect(screen.getByTestId('remote-step-list-badge').textContent).toBe('0:0')
+    expect(screen.getByTestId('remote-step-nav-badge').textContent).toBe('0:0')
+    expect(openInboxItem(msgR2.id, REMOTE_HOST, r2)).toBe(false)
+    expect(openInboxItem(msgR1.id, REMOTE_HOST, r1)).toBe(false)
+
+    // Task unarchived or host disconnects -> visible again.
+    act(() => {
+      useTasksStore.setState({ summaries: {} })
+    })
+    await settle()
+    expect(screen.getByTestId('remote-step-list-badge').textContent).toBe('0:2')
+    expect(screen.getByTestId('remote-step-nav-badge').textContent).toBe('0:2')
+  })
+
+  it('hides remote step message immediately when an offline host reconnects with the task already archived', async () => {
+    const r2 = `kettu-host:${REMOTE_HOST}:step-r2`
+    const baseSession = useSessionsStore.getState().byId['running']!
+    const msg = makeItem({
+      id: 'ibx-remote-offline-first',
+      sessionId: r2,
+      title: 'Late arrival check',
+      unread: true,
+    })
+
+    useSessionsStore.setState((state) => ({
+      byId: { ...state.byId, [r2]: { ...baseSession, id: r2, task: undefined, archivedAt: null } },
+    }))
+    useAgentInboxStore.setState({
+      byId: { [msg.id]: msg },
+      hosts: { [msg.id]: REMOTE_HOST },
+      supportsV2ByHost: { local: true, [REMOTE_HOST]: true },
+      loadedHosts: { local: true, [REMOTE_HOST]: true },
+      loaded: true,
+    })
+    useTasksStore.setState({ summaries: {} })
+
+    render(<Probe />)
+    await settle()
+    expect(screen.getByTestId('remote-step-senders').textContent).toBe(
+      `${REMOTE_HOST}:session:step-r2`,
+    )
+    expect(screen.getByTestId('remote-step-nav-badge').textContent).toBe('0:1')
+
+    // Reconnect delivers the task already archived in one snapshot.
+    const archivedTask = makeRemoteTask({ archivedAt: 1_770_000_900_000 })
+    act(() => {
+      useTasksStore.setState({ summaries: { [archivedTask.id]: archivedTask } })
+    })
+    await settle()
+    expect(screen.getByTestId('remote-step-senders').textContent).toBe('')
+    expect(screen.getByTestId('remote-step-list-badge').textContent).toBe('0:0')
+    expect(screen.getByTestId('remote-step-nav-badge').textContent).toBe('0:0')
   })
 })
