@@ -222,18 +222,19 @@ struct HomeContent: Equatable {
         var project = HomeProject(host: item.host, project: item.project, nodes: nodes, sessionCount: total)
         project.workflowHistory = item.workflowHistory
         project.workflowMovedNoticeRows = WorkflowMovedNotice.rowCount(for: project)
+        let blocks = project.blocks
         let keeping: String? =
           switch splitSelection {
           case .session(let hostId, let sessionId)? where hostId == item.host.id:
-            project.rows.first { row in row.nodes.contains { $0.session?.id == sessionId } }?.id
+            blocks.lazy.flatMap(\.self).first { row in row.nodes.contains { $0.session?.id == sessionId } }?.id
           case .task(let hostId, let taskId)? where hostId == item.host.id:
-            project.rows.first { row in row.nodes.contains { $0.task?.id == taskId } }?.id
+            blocks.lazy.flatMap(\.self).first { row in row.nodes.contains { $0.task?.id == taskId } }?.id
           default:
             nil
           }
         let manual = project.currentSessionSort == .custom
         project.preview = HomePreview(
-          project.blocks, kind: .project, limits: limits, manual: manual, keeping: keeping,
+          blocks, kind: .project, limits: limits, manual: manual, keeping: keeping,
           previous: !manual && project.currentSessionSort == .activity ? oldProjects[item.id] ?? [] : []
         ) { $0.homeItem }
         return project

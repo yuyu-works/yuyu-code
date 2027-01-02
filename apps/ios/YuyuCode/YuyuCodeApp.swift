@@ -30,7 +30,21 @@ struct YuyuCodeApp: App {
   init() {
     // The boot screen's three seconds count from here.
     _ = BootClock.start
-    Typography.registerFonts()
+    _ = LaunchSignposts.shared
+    #if DEBUG
+      let deferFonts = LaunchFontFilter.shouldDeferExtraFonts(
+        welcomeFinished: UserDefaults.standard.bool(forKey: "welcomeFinished"),
+        isBench: SessionBench.isOn,
+        hasThemeFontOverrides: Typography.hasThemeFontOverrides
+      )
+    #else
+      let deferFonts = LaunchFontFilter.shouldDeferExtraFonts(
+        welcomeFinished: UserDefaults.standard.bool(forKey: "welcomeFinished"),
+        isBench: false,
+        hasThemeFontOverrides: Typography.hasThemeFontOverrides
+      )
+    #endif
+    Typography.registerFonts(deferRegistration: deferFonts)
     BotFigures.prewarm()
     ProjectIconImageCache.registerSvgRasterizer { svg in
       await BlockRenderer.shared.renderSvg(svg)?.image
@@ -44,6 +58,7 @@ struct YuyuCodeApp: App {
     Typography.replySizeTraits = TextSizeChoice.traits(replyTextSize)
     Typography.codeSizeTraits = TextSizeChoice.traits(codeTextSize)
     _drawnTextSize = State(initialValue: textSize)
+    LaunchSignposts.shared.markAppInitFinished()
   }
 
   var body: some Scene {
@@ -123,7 +138,7 @@ struct YuyuCodeApp: App {
       #endif
     }
     .onChange(of: reportActivity, initial: true) { _, activity in
-      CrashReports.shared.store.record(activity)
+      CrashReports.shared.recordActivity(activity)
     }
   }
 
@@ -300,6 +315,7 @@ struct RootView: View {
     }
     // Over the pages, under their sheets, alerts and the lock's own window.
     .overlay { BootScreen() }
+    .onAppear { LaunchSignposts.shared.scheduleFirstFrame() }
     .onChange(of: app.phase == .main || app.pairingLinks.hasTarget, initial: true) { _, guarded in
       app.lock.showsMain(guarded)
     }

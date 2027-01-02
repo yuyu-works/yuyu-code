@@ -35,11 +35,23 @@ final class CrashReports: NSObject, MXMetricManagerSubscriber {
       defaults: .standard)
   }()
   private var started = false
+  private var pendingActivity: CrashReportStore.Activity?
+
+  /// Records foreground activity, latching the latest value until `start()` runs after first frame.
+  func recordActivity(_ activity: CrashReportStore.Activity?) {
+    pendingActivity = activity
+    if started {
+      store.record(activity)
+    }
+  }
 
   func start() {
     guard !started else { return }
     started = true
     restore(nil)
+    if let pendingActivity {
+      store.record(pendingActivity)
+    }
     #if DEBUG
       if YouGallery.interrupted { return }
     #endif

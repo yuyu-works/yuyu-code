@@ -16,13 +16,13 @@ nonisolated enum TextSizeRole: Hashable, Sendable {
 /// falls back to the system font in every role. Every size follows Dynamic Type.
 enum Typography {
   private nonisolated(unsafe) static var contentSizeObserver: NSObjectProtocol?
+  private nonisolated static let extraFontRegistration = Mutex<(started: Bool, completed: Bool)>((false, false))
 
-  /// The bundled faces carry only their Latin subset; other scripts fall back to the system font.
-  static func registerFonts() {
-    let urls = Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: nil) ?? []
-    for url in urls {
-      CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
-    }
+  /// Registers the Dynamic Type observer immediately and skips fonts already declared in
+  /// `Info.plist` (`UIAppFonts`, including the 2.5 MB terminal Nerd Font). When `deferRegistration`
+  /// is true (returning launches to Home, which uses system fonts), the remaining bundled Latin
+  /// fonts are registered off the main thread after the first frame via `registerDeferredFonts()`.
+  static func registerFonts(deferRegistration: Bool = false) {
     if contentSizeObserver == nil {
       contentSizeObserver = NotificationCenter.default.addObserver(
         forName: UIContentSizeCategory.didChangeNotification, object: nil, queue: nil
@@ -30,6 +30,69 @@ enum Typography {
         clearScaledFonts()
       }
     }
+    if !deferRegistration {
+      registerExtraBundledFontsNow()
+    }
+  }
+
+  /// Ensures bundled fonts outside `Info.plist` (`UIAppFonts`) are registered synchronously before
+  /// applying a theme that explicitly requests one of them (e.g. JetBrains Mono or Frost UI Serif).
+  static func ensureExtraBundledFontsRegisteredNow() {
+    registerExtraBundledFontsNow()
+  }
+
+  /// Registers bundled fonts not already listed in `Info.plist` (`UIAppFonts`) off the main thread,
+  /// clearing `scaledFonts` and notifying `onComplete` once registration finishes so any view that
+  /// rendered before completion picks up the registered face.
+  static func registerDeferredFonts(onComplete: (@MainActor () -> Void)? = nil) {
+    let urls = extraBundledFontURLs()
+    guard !urls.isEmpty else { return }
+    let shouldStart = extraFontRegistration.withLock { state -> Bool in
+      guard !state.completed, !state.started else { return false }
+      state.started = true
+      return true
+    }
+    guard shouldStart else { return }
+    Task.detached(priority: .utility) {
+      for url in urls {
+        CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+      }
+      extraFontRegistration.withLock { state in
+        state.started = true
+        state.completed = true
+      }
+      clearScaledFonts()
+      if let onComplete {
+        await MainActor.run { onComplete() }
+      }
+    }
+  }
+
+  private static func registerExtraBundledFontsNow() {
+    let urls = extraBundledFontURLs()
+    guard !urls.isEmpty else { return }
+    let alreadyDone = extraFontRegistration.withLock { $0.completed }
+    guard !alreadyDone else { return }
+    for url in urls {
+      CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+    }
+    extraFontRegistration.withLock { state in
+      state.started = true
+      state.completed = true
+    }
+    clearScaledFonts()
+  }
+
+  private static func extraBundledFontURLs() -> [URL] {
+    let urls = Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: nil) ?? []
+    let infoPlistFonts = Bundle.main.object(forInfoDictionaryKey: "UIAppFonts") as? [String] ?? []
+    let needed = Set(
+      LaunchFontFilter.fontsToRegister(
+        bundleFontNames: urls.map(\.lastPathComponent),
+        infoPlistFonts: infoPlistFonts
+      ).map { $0.lowercased() }
+    )
+    return urls.filter { needed.contains($0.lastPathComponent.lowercased()) }
   }
 
   /// Empties the scaled font cache, e.g. after any text size setting or system category changes.
@@ -79,6 +142,11 @@ enum Typography {
 
   /// Active theme font family overrides per role (nil means built-in default; text size is never overridden).
   nonisolated private static let themeFontFamilies = Mutex<YuyuProtectedThemePolicy.FontFamilies>(.builtIn)
+
+  /// True when the active theme overrides any font family (such as JetBrains Mono or Frost UI Serif).
+  nonisolated static var hasThemeFontOverrides: Bool {
+    themeFontFamilies.withLock { $0 != .builtIn }
+  }
 
   /// Applies optional theme font family overrides without altering user-configured text size.
   nonisolated static func applyThemeFonts(ui: String?, prose: String?, code: String?, heading: String?) {

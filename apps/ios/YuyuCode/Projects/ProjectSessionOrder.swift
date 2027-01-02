@@ -64,6 +64,52 @@ enum ProjectSessionOrder {
       )
     }
   }
+
+  /// Ordered rows for Home without Calendar day/month bucketing.
+  static func orderedRows(
+    _ nodes: [HomeNode], foldingIn projectPath: String? = nil, sort: SessionSort, order: [String]?,
+    pinnedSort: SessionSort, pinnedOrder: [String]?
+  ) -> [HomeRow] {
+    guard let host = nodes.first?.host else { return [] }
+    let byId = Dictionary(nodes.map { ($0.core.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let untitled = String(localized: "New session")
+    return HomeProjectSessionOrder.orderedRows(
+      nodes.map(\.core),
+      foldingIn: projectPath,
+      sort: sort,
+      order: order,
+      pinnedSort: pinnedSort,
+      pinnedOrder: pinnedOrder,
+      untitledSessionTitle: untitled
+    )
+    .map { row in
+      HomeRow(id: "\(host.id)/\(row.id)", botId: row.botId, nodes: row.nodes.compactMap { byId[$0.id] })
+    }
+  }
+
+  /// Workflow-placed row blocks for Home without Calendar day/month bucketing or duplicate placement.
+  static func orderedBlocks(
+    _ nodes: [HomeNode], foldingIn projectPath: String? = nil, sort: SessionSort, order: [String]?,
+    pinnedSort: SessionSort, pinnedOrder: [String]?
+  ) -> [[HomeRow]] {
+    guard let host = nodes.first?.host else { return [] }
+    let byId = Dictionary(nodes.map { ($0.core.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let untitled = String(localized: "New session")
+    return HomeProjectSessionOrder.orderedBlocks(
+      nodes.map(\.core),
+      foldingIn: projectPath,
+      sort: sort,
+      order: order,
+      pinnedSort: pinnedSort,
+      pinnedOrder: pinnedOrder,
+      untitledSessionTitle: untitled
+    )
+    .map { block in
+      block.map { row in
+        HomeRow(id: "\(host.id)/\(row.id)", botId: row.botId, nodes: row.nodes.compactMap { byId[$0.id] })
+      }
+    }
+  }
 }
 
 extension HomeNode {

@@ -33,12 +33,16 @@
     static var isOpen: Bool { which == "open" }
     static var isHome: Bool { which == "home" }
     static var isUsage: Bool { which == "usage" }
+    static var isLaunch: Bool { which == "launch" }
+    static var isLaunchSeed: Bool { which == "launch-seed" }
     /// The scroll bench's thread on a computer with the home bench's sessions at work.
     static var isBusy: Bool { which == "busy" }
     /// The thread moved by hand, sent in pages.
     static var isHand: Bool { which == "hand" || which == "live" }
     /// The scroll and stream benches, which run on `BenchThread`'s session.
-    static var opensThread: Bool { isOn && !isMemory && !isIdle && !isCode && !isOpen && !isHome && !isUsage }
+    static var opensThread: Bool {
+      isOn && !isMemory && !isIdle && !isCode && !isOpen && !isHome && !isUsage && !isLaunch && !isLaunchSeed
+    }
     private static var which: String? { UserDefaults.standard.string(forKey: "KettuBench") }
     /// The latest draw of a saved thread, and the latest Open session and First frame intervals as
     /// their signposts time them, in ms.
@@ -56,10 +60,16 @@
     /// The gallery computer's device cache in the scroll, stream, open and home benches, in a folder
     /// of its own each launch, as a paired computer has one.
     static let cache: DeviceCache? =
-      isOn && !isMemory && !isIdle && !isCode && !isUsage
+      isOn && !isMemory && !isIdle && !isCode && !isUsage && !isLaunch && !isLaunchSeed
       ? DeviceCache(
         folder: URL.temporaryDirectory.appending(path: "bench-cache-\(UUID().uuidString)", directoryHint: .isDirectory))
       : nil
+
+    /// Persistent device cache shared across the `launch-seed` run and the 10 cold `launch` runs.
+    static let launchCacheFolder: URL =
+      URL.documentsDirectory.appending(path: "bench/launch-cache", directoryHint: .isDirectory)
+
+    static let launchCache: DeviceCache = DeviceCache(folder: launchCacheFolder, delay: 0.1, longestWait: 0.2)
 
     /// The bench moves the thread's list, which the session's screen takes for a finger's drag.
     private(set) var driving = false
@@ -92,6 +102,14 @@
       }
       if Self.isUsage {
         Task { await usage() }
+        return
+      }
+      if Self.isLaunchSeed {
+        Task { await seedLaunchCache(accountId: app.account.signedInId.value) }
+        return
+      }
+      if Self.isLaunch {
+        Task { await launch() }
         return
       }
       Task {
@@ -484,6 +502,98 @@
       sending.cancel()
       result.contentHeight = Double(list.contentSize.height.rounded())
       Self.write(result)
+    }
+
+    /// Seeds the persistent `launchCache` with cached lists for 3 computers (350 sessions,
+    /// 6 projects) and writes `Documents/bench/launch-seeded.json` once flushed to disk.
+    private func seedLaunchCache(accountId: String?) async {
+      let cache = Self.launchCache
+      cache.removeAll()
+      let base = ComputersGallery.answers()
+      let agents: [AgentStatus] = (try? base["agents.list"]?.decode()) ?? []
+      let options: [AgentOptions] = (try? base["agents.options"]?.decode()) ?? []
+      let now = Date.now.timeIntervalSince1970 * 1000
+      let savedAt = Date.now.addingTimeInterval(-120)
+      for spec in BenchThread.launchHostSpecs {
+        let sessions: [SessionSummary] =
+          (try? BenchThread.launchSessions(for: spec, now: now, fresh: false).decode()) ?? []
+        let projects: [Project] = (try? BenchThread.launchProjects(for: spec).decode()) ?? []
+        let lists = CachedLists(
+          savedAt: savedAt,
+          sessions: sessions,
+          projects: projects,
+          agents: agents,
+          agentOptions: options,
+          known: [.sessions, .projects, .agents, .agentOptions, .tasks, .bots]
+        )
+        cache.save(lists, for: spec.id, accountId: accountId)
+      }
+      cache.flush()
+      for _ in 0..<100 {
+        if cache.bytesWritten > 0 {
+          let reloaded = DeviceCache(folder: Self.launchCacheFolder)
+          if BenchThread.launchHostSpecs.allSatisfy({ reloaded.lists($0.id, accountId: accountId) != nil }) { break }
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+      }
+      let marker: [String: Int] = [
+        "hosts": BenchThread.launchHostSpecs.count,
+        "projects": BenchThread.launchHostSpecs.reduce(0) { $0 + $1.projectNames.count },
+        "sessions": BenchThread.launchHostSpecs.reduce(0) { $0 + $1.totalSessionCount },
+        "inboxItems": BenchThread.launchHostSpecs.reduce(0) { $0 + $1.inboxCount },
+      ]
+      Self.writeBenchFile(marker, named: "launch-seeded.json")
+    }
+
+    /// Waits for all five cold-launch milestones to record and writes this run's `LaunchSample` to
+    /// `Documents/bench/launch-run.json`. `tools/bench.sh` repeats this 10 times and aggregates.
+    private func launch() async {
+      let tracker = LaunchSignposts.shared
+      if !tracker.completed {
+        await withCheckedContinuation { continuation in
+          var resumed = false
+          let resume: @MainActor () -> Void = {
+            guard !resumed else { return }
+            resumed = true
+            continuation.resume()
+          }
+          tracker.onLaunchComplete = resume
+          Task {
+            try? await Task.sleep(for: .seconds(20))
+            tracker.onLaunchComplete = nil
+            resume()
+          }
+        }
+      }
+      let specs = BenchThread.launchHostSpecs
+      let sample = LaunchSample(
+        appInitMs: tracker.appInitMs ?? 0,
+        firstFrameMs: tracker.firstFrameMs ?? 0,
+        cachedHomeMs: tracker.cachedHomeMs ?? tracker.freshHomeMs ?? 0,
+        connectedMs: tracker.connectedMs ?? 0,
+        freshHomeMs: tracker.freshHomeMs ?? 0,
+        mainThreadToCachedHomeMs: tracker.mainThreadToCachedHomeMs ?? 0,
+        mainThreadToFreshHomeMs: tracker.mainThreadToFreshHomeMs ?? 0,
+        hosts: specs.count,
+        projects: specs.reduce(0) { $0 + $1.projectNames.count },
+        sessions: specs.reduce(0) { $0 + $1.totalSessionCount },
+        inboxItems: specs.reduce(0) { $0 + $1.inboxCount }
+      )
+      Self.writeBenchFile(sample, named: "launch-run.json")
+    }
+
+    private static func writeBenchFile<T: Encodable>(_ value: T, named name: String) {
+      do {
+        let folder = URL.documentsDirectory.appending(path: "bench", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(value)
+        try data.write(to: folder.appending(path: name), options: .atomic)
+        Logger.bench.notice("\(name, privacy: .public): \(String(decoding: data, as: UTF8.self), privacy: .public)")
+      } catch {
+        Logger.bench.error("Could not write \(name, privacy: .public): \(error.localizedDescription)")
+      }
     }
 
     /// Scrolls a list from its top to its end and back, a fixed step each frame.

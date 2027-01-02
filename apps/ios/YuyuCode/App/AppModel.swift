@@ -159,6 +159,7 @@ final class AppModel {
     var networkCost: ThreadReadAhead.Network?
     @ObservationIgnored var foreground = false
     @ObservationIgnored var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    @ObservationIgnored let launchDeferral = LaunchDeferral()
 
     init(sample: Bool = false) {
       isSample = sample
@@ -924,6 +925,44 @@ final class AppModel {
     }
   }
 
+  /// Defers non-first-frame services until after the first frame commits (with a bounded fallback
+  /// timer for background push wakes where no window renders).
+  private func scheduleDeferredLaunchWork() {
+    let deferral = core.launchDeferral
+    deferral.enqueue { [weak self] in
+      guard let self else { return }
+      Typography.registerDeferredFonts { @MainActor in
+        ThemeStore.shared.notifyFontsRegistered()
+      }
+      ThemeStore.shared.finishDeferredBoot()
+      self.deviceCache.removeLegacyUnscopedLists()
+      self.loadOwnRelayDiscoveriesAsync()
+      NotificationsModel.shared.startDeferredServices()
+      CrashReports.shared.start()
+      MetricReports.shared.start()
+      Task { [weak self] in await self?.syncAppGroup() }
+    }
+    LaunchSignposts.shared.afterFirstFrame { [weak self] in
+      self?.core.launchDeferral.markFirstFrameRendered()
+    }
+    deferral.armFallback()
+  }
+
+  /// Loads saved self-hosted relay discovery summaries off the main thread so Keychain XPC never
+  /// blocks the first frame; discards stale results if the store changed or the server switched.
+  private func loadOwnRelayDiscoveriesAsync() {
+    let store = ownRelayDiscoveryStore
+    let instanceId = activeInstance.id
+    let revision = ownRelayDiscoveryRevision
+    Task.detached(priority: .utility) { [weak self] in
+      let loaded = (try? store.list()) ?? []
+      await MainActor.run {
+        guard let self, self.activeInstance.id == instanceId, self.ownRelayDiscoveryRevision == revision else { return }
+        self.ownRelayDiscoveries = loaded
+      }
+    }
+  }
+
   /// What this device says it is in each hello.
   private var client: ClientInfo {
     ClientInfo(
@@ -949,7 +988,6 @@ final class AppModel {
     LegacyDefaults.remove(from: defaults)
     ShownLanguage.show(language.localization)
     language.storeShared()
-    ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     if defaults.bool(forKey: "welcomeFinished") { phase = .main }
     readOwnComputers()
     teams.serverChanged()
@@ -963,12 +1001,10 @@ final class AppModel {
     }
     followAccount()
     followNetwork()
-    Task { await syncAppGroup() }
     NotificationsModel.shared.attach(self)
     applyInstancePolicy()
     followPolicyExpiry()
-    CrashReports.shared.start()
-    MetricReports.shared.start()
+    scheduleDeferredLaunchWork()
     NotificationCenter.default.addObserver(
       forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
     ) { [weak self] _ in
@@ -1587,25 +1623,45 @@ final class AppModel {
         if signedIn == false && now { allHosts.forEach { host in Task { await host.remote?.retry() } } }
         // Hosts of another account than this one end their connections; the others are tried again.
         if status != .signingIn && id != accountId {
+          let previousAccountId = accountId
           if botChatOrders.handleAccountChange(id) {
             folds.clearAllEvery()
           }
           var filteredHostIds: Set<String> = []
+          var pendingAccountUpdates: [(host: HostModel, wasConnected: Bool, clearGeneration: Int)] = []
           for host in allHosts {
             host.isolateHeldShares(for: id)
+            let wasConnected = host.state.isConnected
+            let shouldHydrate = !host.belongsElsewhere(signedIn: id) && !wasConnected
+            let clearGeneration = host.resetForAccountChange(to: id, hydrate: shouldHydrate)
+            pendingAccountUpdates.append((host, wasConnected, clearGeneration))
             agentInbox.clearPendingReads(hostId: host.id)
             if host.belongsElsewhere(signedIn: id) {
               agentInbox.removeHost(host.id)
               filteredHostIds.insert(host.id)
             }
           }
+          // Purge the previous account's cached lists only after every host has switched off
+          // `previousAccountId`, so events arriving during the await above cannot write them back.
+          if let previousAccountId {
+            deviceCache.removeLists(accountId: previousAccountId)
+          }
           if !filteredHostIds.isEmpty {
             pruneFilteredHostNavigation(for: filteredHostIds)
           }
           // What was queued while signed out waits for a computer this iPhone keeps after signing in.
-          if accountId != nil { prunePendingSharesForAccountChange(activeAccountId: id) }
+          if previousAccountId != nil { prunePendingSharesForAccountChange(activeAccountId: id) }
           accountId = id
-          allHosts.forEach { host in Task { await host.remote?.accountChanged() } }
+          for (host, wasConnected, clearGeneration) in pendingAccountUpdates {
+            Task {
+              await host.remote?.accountChanged()
+              host.completeAccountChange(
+                for: id,
+                wasConnected: wasConnected,
+                clearGeneration: clearGeneration
+              )
+            }
+          }
         }
         if now && instancePolicy.allowsOfficialDomains {
           allHosts.forEach { $0.maybeBackfillDaemonAccount() }
@@ -1876,7 +1932,7 @@ final class AppModel {
           YouGallery.isOn
           ? YouGallery.hosts()
           : PanelGallery.isOn
-            ? PanelGallery.hosts()
+            ? PanelGallery.hosts(accountId: account.signedInId.value)
             : RoutinesGallery.isOn
               ? RoutinesGallery.hosts()
               : ArtifactsGallery.isOn
@@ -1888,6 +1944,10 @@ final class AppModel {
         if UsageGallery.isOn { paths[.home] = [.usage(hostId: nil)] }
         if ArtifactsGallery.isOn { section = .library }
         allHosts.forEach { $0.app = self }
+        if SessionBench.isLaunch {
+          let activeAccountId = account.signedInId.value
+          allHosts.forEach { $0.hydrateCachedLists(accountId: activeAccountId) }
+        }
         phase = .main
         if RoutinesGallery.isOn {
           section = .library
@@ -1911,16 +1971,24 @@ final class AppModel {
     let known = knownHosts.hosts.filter { seenIds.insert($0.id).inserted }
     guard !known.isEmpty else { return }
     let deviceKeys = deviceKeys
-    allHosts += known.map { host in
+    let activeAccountId = account.signedInId.value
+    let created = known.map { host in
       let channel = RemoteChannel(
         host: host, client: client, deviceKey: { try deviceKeys.key() }, store: knownHosts,
         relay: account.relayAccess, account: account.signedInId.read, cellularOnly: cellularOnly, peers: peerSystem)
       let model = HostModel(
         info: host.info, channel: channel, deviceName: host.deviceName, deviceCache: deviceCache,
-        drafts: draftStore)
+        drafts: draftStore, accountId: activeAccountId)
       model.app = core.rootApp ?? self
       model.remember(host)
       return model
+    }
+    allHosts += created
+    // Hydrate cached lists off the main thread only for hosts visible under the current account.
+    for model in created {
+      if !model.belongsElsewhere(signedIn: activeAccountId) {
+        model.hydrateCachedLists(accountId: activeAccountId)
+      }
     }
     // The computer chosen last time, while this device still shows it for the signed-in account.
     if let id = defaults.string(forKey: activeInstance.storageScope.hostFilterDefaultsKey),
@@ -2121,7 +2189,7 @@ final class AppModel {
     }
     let model = HostModel(
       info: host.info, channel: channel, deviceName: host.deviceName, deviceCache: deviceCache,
-      drafts: draftStore)
+      drafts: draftStore, accountId: account.signedInId.value)
     model.app = core.rootApp ?? self
     model.remember(host)
     allHosts.append(model)

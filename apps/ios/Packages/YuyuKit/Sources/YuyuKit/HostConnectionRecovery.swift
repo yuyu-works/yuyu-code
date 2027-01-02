@@ -47,6 +47,10 @@ public struct HostConnectionRecovery: Equatable, Sendable {
   public private(set) var needsReload = false
   /// The last reload of this connection ended without all of the lists, so Retry has something to do.
   public private(set) var lacksLists = false
+  /// True while Phase 2 secondary host metadata (providers, agent providers, bot targets, settings,
+  /// inbox, remote status, remote desktop status) has not yet completed for the current connection,
+  /// so a resumed reconnect re-runs Phase 2 instead of leaving secondary state stale or empty.
+  public private(set) var needsSecondaryReload = false
 
   /// Only a live NoProject reply or event can enable scoped pins. A welcome can replace
   /// the transport without changing the displayed state.
@@ -102,6 +106,7 @@ public struct HostConnectionRecovery: Equatable, Sendable {
     }
     if !resuming || needsReload {
       needsReload = true
+      needsSecondaryReload = true
       reloadGeneration += 1
       return reloadGeneration
     }
@@ -113,6 +118,33 @@ public struct HostConnectionRecovery: Equatable, Sendable {
     reloadGeneration == generation && displayedState == .connected
   }
 
+  /// Invalidates any in-flight reload when in-memory lists are cleared (for example during an
+  /// account change). Keeps `needsReload` and `needsSecondaryReload` armed when connected so any
+  /// disconnect-and-resume before the replacement reload finishes still performs a full reload.
+  public mutating func invalidateInFlightReload() {
+    reloadGeneration += 1
+    lacksLists = false
+    if displayedState == .connected {
+      resetSidebarPins()
+      needsReload = true
+      needsSecondaryReload = true
+    }
+  }
+
+  /// Requests a full in-place reload on a still-connected host (for example after an account
+  /// change clears in-memory lists while a direct or self-hosted relay connection stays up).
+  /// Invalidates any in-flight reload, sets `needsReload = true`, and returns the new generation;
+  /// returns `nil` if the host is not currently connected.
+  @discardableResult
+  public mutating func requestReload() -> Int? {
+    guard displayedState == .connected else { return nil }
+    needsReload = true
+    needsSecondaryReload = true
+    lacksLists = false
+    reloadGeneration += 1
+    return reloadGeneration
+  }
+
   /// Marks `generation`'s reload complete if it is still current.
   /// Returns `false` when the reload was superseded or the host is no longer connected.
   @discardableResult
@@ -120,6 +152,22 @@ public struct HostConnectionRecovery: Equatable, Sendable {
     guard isCurrentReload(generation) else { return false }
     needsReload = false
     return true
+  }
+
+  /// Marks Phase 2 secondary list sync complete if `generation` is still current on a connected
+  /// host. Returns `false` when superseded or disconnected so the owed flag stays armed.
+  @discardableResult
+  public mutating func secondaryReloadSucceeded(generation: Int) -> Bool {
+    guard isCurrentReload(generation) else { return false }
+    needsSecondaryReload = false
+    return true
+  }
+
+  /// Returns the active generation when a clean resumed connection still owes Phase 2 secondary
+  /// host metadata because a disconnect cancelled Phase 2 before it completed.
+  public func resumedSecondaryReloadGeneration() -> Int? {
+    guard displayedState == .connected, !needsReload, needsSecondaryReload else { return nil }
+    return reloadGeneration
   }
 
   /// Marks `generation`'s reload as ended without all of the lists, if it is still current. The host
@@ -141,6 +189,7 @@ public struct HostConnectionRecovery: Equatable, Sendable {
     if hasRemote && forceReconnect { return .reconnectTransport }
     guard lacksLists else { return .none }
     lacksLists = false
+    needsSecondaryReload = true
     reloadGeneration += 1
     return .reloadInPlace(generation: reloadGeneration)
   }

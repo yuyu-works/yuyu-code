@@ -182,6 +182,7 @@ final class NotificationsModel {
   @ObservationIgnored private var inMemorySoundLedger = NotificationSoundLedger()
   @ObservationIgnored private var followed: [String: Task<Void, Never>] = [:]
   @ObservationIgnored private var syncing: Task<Void, Never>?
+  @ObservationIgnored private var deferredServicesStarted = false
   /// Whether vendor APNs registration and remote push target delivery are permitted under the active instance policy.
   @ObservationIgnored private var allowsVendorPush = false
   /// Serializes `push-hosts.json` writes and supports synchronous flushing before backgrounding.
@@ -263,12 +264,21 @@ final class NotificationsModel {
     self.app = app
     waiting.forEach { $0.resume(returning: app) }
     waiting = []
-    persistSoundPreferences()
     ThemeSoundManager.shared.onSoundsChanged = { [weak self] in
       self?.syncAll()
     }
     UNUserNotificationCenter.current().setNotificationCategories(Self.categories())
-    // Ensure the dedicated Live Activity decryption key exists in the App Group container early.
+    if UIApplication.shared.applicationState == .background {
+      startDeferredServices()
+    }
+  }
+
+  /// Starts Live Activities, notification authorization refresh, host watchers, and sound
+  /// preference migration after the first frame commits (or immediately on background push wake).
+  func startDeferredServices() {
+    guard !deferredServicesStarted, app != nil else { return }
+    deferredServicesStarted = true
+    // Ensure the dedicated Live Activity decryption key exists in the App Group container.
     _ = try? LiveActivityKeyStore.shared.key()
     activities.start(
       changed: { [weak self] in self?.syncAll() },
@@ -276,6 +286,15 @@ final class NotificationsModel {
     Task { await refreshAuthorization() }
     Task { await followHosts() }
     Task { await keepTidy() }
+    // Ensure App Group carries sound preferences if they were only stored in UserDefaults before.
+    let currentPrefs = soundPreferences
+    Task.detached(priority: .utility) {
+      if let container = AppGroup.container,
+        AppGroupFile.notificationSounds(in: container).read() == nil
+      {
+        try? AppGroupFile.notificationSounds(in: container).write(currentPrefs)
+      }
+    }
     // A change of App Lock or Face ID before allowing changes what notifications and Live Activities offer.
     Task {
       var allowing = UserDefaults.standard.bool(forKey: AppLock.allowKey)

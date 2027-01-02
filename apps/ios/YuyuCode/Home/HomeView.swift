@@ -183,6 +183,13 @@ struct HomeView: View {
     if opening == .lists && content.activity == nil && !(content.isEmpty && app.homeOnly == .all) {
       recordSectionAnchors(content, open: open)
     }
+    if !LaunchSignposts.shared.completed {
+      let hasRows = opening == .lists && !content.isEmpty
+      let allHydrated = hosts.allSatisfy(\.cacheHydrated)
+      let hasCached = allHydrated && hosts.contains { $0.loaded && $0.cachedAt != nil }
+      let allFresh = !hosts.isEmpty && hosts.allSatisfy { $0.loaded && $0.cachedAt == nil }
+      LaunchSignposts.shared.observeHome(hasRows: hasRows, hasCached: hasCached, allFresh: allFresh)
+    }
     return List {
       notices
       // Under its own heading where the computer has one.

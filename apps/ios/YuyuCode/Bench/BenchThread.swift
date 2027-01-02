@@ -147,6 +147,161 @@
 
     static let homeProjectNames = ["habit-tracker", "notes-api", "sync-worker", "web-app", "cli", "infra"]
 
+    /// Spec for one computer in the cold-launch benchmark (3 computers, 6 projects, 350 sessions,
+    /// 200 inbox items in total, matching the `home` benchmark's session mix).
+    struct LaunchHostSpec {
+      let id: String
+      let name: String
+      let kind: HostInfo.Kind
+      let system: String
+      let projectNames: [String]
+      let topLevelCount: Int
+      let runningCount: Int
+      let waitingCount: Int
+      let subSessionCount: Int
+      let archivedCount: Int
+      let inboxCount: Int
+
+      var totalSessionCount: Int { topLevelCount + runningCount + subSessionCount + archivedCount }
+    }
+
+    static let launchHostSpecs: [LaunchHostSpec] = [
+      LaunchHostSpec(
+        id: "bench-launch-mac",
+        name: "MacBook Pro",
+        kind: .laptop,
+        system: "macOS",
+        projectNames: ["habit-tracker", "notes-api", "sync-worker"],
+        topLevelCount: 138,
+        runningCount: 12,
+        waitingCount: 2,
+        subSessionCount: 16,
+        archivedCount: 34,
+        inboxCount: 100
+      ),
+      LaunchHostSpec(
+        id: "bench-launch-studio",
+        name: "Mac Studio",
+        kind: .desktop,
+        system: "macOS",
+        projectNames: ["web-app", "cli"],
+        topLevelCount: 68,
+        runningCount: 6,
+        waitingCount: 1,
+        subSessionCount: 10,
+        archivedCount: 16,
+        inboxCount: 60
+      ),
+      LaunchHostSpec(
+        id: "bench-launch-linux",
+        name: "Linux Box",
+        kind: .server,
+        system: "Linux",
+        projectNames: ["infra"],
+        topLevelCount: 34,
+        runningCount: 2,
+        waitingCount: 1,
+        subSessionCount: 4,
+        archivedCount: 10,
+        inboxCount: 40
+      ),
+    ]
+
+    static func launchProjects(for spec: LaunchHostSpec) -> JSONValue {
+      .array(
+        spec.projectNames.enumerated().map { index, name in
+          [
+            "path": .string("/Users/me/Dev/\(name)"), "name": .string(name), "missing": false,
+            "lastOpenedAt": .double(1_795_351_000_000 - Double(index) * 60_000), "pinnedAt": nil, "archivedAt": nil,
+            "order": .int(index),
+          ]
+        })
+    }
+
+    static func launchSessions(for spec: LaunchHostSpec, now: Double, fresh: Bool) -> JSONValue {
+      let projects = spec.projectNames
+      let titles = [
+        "Add a --json flag to the report", "Paginate GET /notes", "Retry sync on a 503", "Speed up the batch writer",
+        "Fix the streak at midnight", "Shell completions for zsh", "Weekly habit grid", "Move CI to the new runners",
+      ]
+      let runningStride = max(1, spec.topLevelCount / max(1, spec.runningCount))
+      let runningIndices = Set((0..<spec.runningCount).map { min(spec.topLevelCount - 1, $0 * runningStride + 1) })
+      let waitingStride = max(1, spec.topLevelCount / max(1, spec.waitingCount))
+      let waitingIndices = Set((0..<spec.waitingCount).map { min(spec.topLevelCount - 1, $0 * waitingStride + 3) })
+
+      func sessionId(_ index: Int) -> String { "\(spec.id)-s-\(index)" }
+
+      func summary(
+        _ index: Int, parent: String? = nil, origin: String = "user", running: Bool = false, waits: Bool = false,
+        archived: Bool = false
+      ) -> JSONValue {
+        let ago = Double(index) * 2_700_000
+        let at = running ? now - (fresh ? 1_000 : 5_000) : now - ago
+        let suffix = fresh && index == 0 ? " (live)" : ""
+        return [
+          "id": .string(sessionId(index)), "agentId": index % 3 == 0 ? "codex" : "claude-code",
+          "projectPath": .string("/Users/me/Dev/\(projects[index % projects.count])"), "scratch": false,
+          "title": .string("\(titles[index % titles.count]) \(index)\(suffix)"),
+          "status": .string(running ? "running" : waits ? "awaiting_permission" : "ready"),
+          "attention": .string(waits ? "permission" : "none"), "permissionCount": .int(waits ? 1 : 0),
+          "createdAt": .double(now - ago - 600_000), "updatedAt": .double(at),
+          "parentId": parent.map(JSONValue.string) ?? nil, "origin": .string(origin), "routine": nil, "task": nil,
+          "description": origin == "subagent" ? "Explore" : nil,
+          "missing": false, "branch": .string("feat/change-\(index)"), "pr": nil, "prs": [], "cache": nil,
+          "model": nil, "pinnedAt": index % 40 == 3 ? .double(now - Double(index) * 1000) : nil,
+          "archivedAt": archived ? .double(now - ago) : nil, "acpSessionId": nil, "plan": nil,
+          "turnStartedAt": running ? .double(now - 60_000) : nil, "activity": nil, "phase": nil, "lastTurn": nil,
+        ]
+      }
+
+      var all: [JSONValue] = []
+      all.reserveCapacity(spec.totalSessionCount)
+      for index in 0..<spec.topLevelCount {
+        let isRunning = runningIndices.contains(index)
+        let isWaiting = !isRunning && waitingIndices.contains(index)
+        all.append(summary(index, running: isRunning, waits: isWaiting))
+        if isRunning {
+          all.append(summary(1000 + index, parent: sessionId(index), origin: "subagent", running: true))
+        }
+      }
+      let subStart = spec.topLevelCount
+      for offset in 0..<spec.subSessionCount {
+        let parentIndex = (offset * 7) % max(1, spec.topLevelCount)
+        all.append(summary(subStart + offset, parent: sessionId(parentIndex)))
+      }
+      let archStart = subStart + spec.subSessionCount
+      for offset in 0..<spec.archivedCount {
+        all.append(summary(archStart + offset, archived: true))
+      }
+      return .array(all)
+    }
+
+    static func launchInbox(for spec: LaunchHostSpec, now: Double) -> JSONValue {
+      let projects = spec.projectNames
+      let items: [JSONValue] = (0..<spec.inboxCount).map { index in
+        let isHandOff = index % 7 == 0
+        let unread = index < spec.inboxCount / 2
+        let at = now - Double(index + 1) * 90_000
+        return [
+          "id": .string("\(spec.id)-inbox-\(index)"),
+          "sessionId": .string("\(spec.id)-s-\(index % max(1, spec.topLevelCount))"),
+          "projectPath": .string("/Users/me/Dev/\(projects[index % projects.count])"),
+          "agentId": index % 2 == 0 ? "claude-code" : "codex",
+          "agentName": index % 2 == 0 ? "Claude Code" : "Codex",
+          "kind": .string(isHandOff ? "hand_off" : "report"),
+          "renderKind": .string(isHandOff ? "question" : "report"),
+          "title": .string("Bench inbox item \(index)"),
+          "taskTitle": .string("Task \(index)"),
+          "context": .string("Synthetic inbox entry \(index) for cold-launch measurement."),
+          "createdAt": .double(at),
+          "updatedAt": .double(at),
+          "unread": .bool(unread),
+          "status": .string(isHandOff ? "open" : "done"),
+        ]
+      }
+      return ["items": .array(items), "muted": []]
+    }
+
     /// The six projects the home bench's sessions are in, in the computer's order.
     static func homeProjects() -> JSONValue {
       .array(

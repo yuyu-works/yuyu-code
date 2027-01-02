@@ -17,6 +17,27 @@ final class ObservedByKey<Key: Hashable, Value> {
     set { slot(key).value = newValue }
   }
 
+  /// Returns the observed value for `key`, creating its backing slot lazily on first access so
+  /// untouched keys allocate no `ObservedValue` instances during cold launch.
+  func value(for key: Key, initial: () -> Value?) -> Value? {
+    if let existing = slots[key] { return existing.value }
+    let created = ObservedValue<Value>(initial())
+    slots[key] = created
+    return created.value
+  }
+
+  /// Updates an existing slot only if a view has already observed `key`.
+  func updateIfTracked(_ key: Key, to value: Value?) {
+    slots[key]?.value = value
+  }
+
+  /// Updates every already-observed slot using `lookup`.
+  func updateAllTracked(_ lookup: (Key) -> Value?) {
+    for (key, slot) in slots {
+      slot.value = lookup(key)
+    }
+  }
+
   private func slot(_ key: Key) -> ObservedValue<Value> {
     if let slot = slots[key] { return slot }
     let slot = ObservedValue<Value>()
@@ -28,6 +49,10 @@ final class ObservedByKey<Key: Hashable, Value> {
 @Observable
 final class ObservedValue<Value> {
   var value: Value?
+
+  init(_ value: Value? = nil) {
+    self.value = value
+  }
 
   // Explicit nonisolated deinit avoids the same Swift 6.3 EarlyPerfInliner crash on generic
   // classes with default MainActor isolation (swiftlang/swift#87462).
