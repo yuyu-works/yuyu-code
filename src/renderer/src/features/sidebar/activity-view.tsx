@@ -520,7 +520,7 @@ const ActivitySection = memo(function ActivitySection({
       >
         <ActivityOrderContext value={rangeOrder}>
           <RenameScope value={scope}>
-            <AnimatePresence initial={false}>
+            <AnimatePresence initial={false} presenceAffectsLayout={false}>
               {items.map((item) =>
                 item.kind === 'task' ? (
                   <ActivityTaskItem

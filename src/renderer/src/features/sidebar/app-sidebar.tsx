@@ -161,7 +161,10 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { openComputerSettings } from '@renderer/features/settings/host-sections'
-import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
+import {
+  registerSidebarSortGroup,
+  useSidebarGroupLayoutActive,
+} from '@renderer/features/split/sidebar-reorder'
 import { useProjectWorkflows } from './use-project-workflows'
 import { WorkflowRecord } from './workflow-record'
 import { placeWorkflows } from '@shared/workflow-step-rows'
@@ -2234,16 +2237,18 @@ export const ProjectGroup = memo(function ProjectGroup({
     [customOrder, hasStatusFilters, name, persistSort, rows, sortMode, t],
   )
 
+  const sortGroupKey = canSort && !hasStatusFilters && rows.length > 1 ? key : undefined
+  const sortLayoutActive = useSidebarGroupLayoutActive(sortGroupKey)
   const listRef = useRef<HTMLUListElement>(null)
   useEffect(() => {
     const element = listRef.current
-    if (!open || !canSort || hasStatusFilters || !element || rows.length < 2) {
+    if (!open || !sortGroupKey || !element) {
       registerSidebarSortGroup(key, null)
       return
     }
     registerSidebarSortGroup(key, { element, onReorder: handleReorder })
     return () => registerSidebarSortGroup(key, null)
-  }, [key, open, canSort, hasStatusFilters, rows.length, handleReorder])
+  }, [key, open, sortGroupKey, handleReorder])
   const folderSummary = useMemo(() => {
     if (!hasStatusFilters) {
       return collapsedFolderStatus(tree, {
@@ -2610,14 +2615,14 @@ export const ProjectGroup = memo(function ProjectGroup({
       <SidebarFold open={open}>
         <ul ref={listRef} className="ui-as-chat-folder__chats">
           <RenameScope value={key}>
-            <AnimatePresence initial={false}>
+            <AnimatePresence initial={false} presenceAffectsLayout={sortLayoutActive}>
               {limited.rows.map((row, index) => (
                 <GroupRow
                   defer={!isWeb && !customRow && limited.rows.length > 100 && index >= 32}
                   key={row.id}
                   row={row}
                   indent
-                  sortGroupKey={canSort && !hasStatusFilters && rows.length > 1 ? key : undefined}
+                  sortGroupKey={sortGroupKey}
                   pastLimit={limited.hidden > 0 && index >= ROWS_SHOWN}
                 />
               ))}

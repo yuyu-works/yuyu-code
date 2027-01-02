@@ -143,7 +143,9 @@ export const HostHeading = memo(function HostHeading({
         <Glyph icon={ArrowRight01Icon} size={13} />
       </span>
       <RowEnd empty={!status && !state}>
-        <AnimatePresence initial={false}>{bots}</AnimatePresence>
+        <AnimatePresence initial={false} presenceAffectsLayout={false}>
+          {bots}
+        </AnimatePresence>
         <span className="kettu-host-row__end">
           {status}
           {state}

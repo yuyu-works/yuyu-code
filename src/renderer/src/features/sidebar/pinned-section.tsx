@@ -58,7 +58,10 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
-import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
+import {
+  registerSidebarSortGroup,
+  useSidebarGroupLayoutActive,
+} from '@renderer/features/split/sidebar-reorder'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
@@ -366,16 +369,19 @@ export const PinnedSectionBody = memo(function PinnedSectionBody({
     ],
   )
 
+  const sortGroupKey =
+    canSortSess && !hasStatusFilters && model.rows.length > 1 ? PINNED_GROUP : undefined
+  const sortLayoutActive = useSidebarGroupLayoutActive(sortGroupKey)
   const listRef = useRef<HTMLUListElement>(null)
   useEffect(() => {
     const element = listRef.current
-    if (!canSortSess || hasStatusFilters || !element || model.rows.length < 2) {
+    if (!sortGroupKey || !element) {
       registerSidebarSortGroup(PINNED_GROUP, null)
       return
     }
     registerSidebarSortGroup(PINNED_GROUP, { element, onReorder: handleRowReorder })
     return () => registerSidebarSortGroup(PINNED_GROUP, null)
-  }, [canSortSess, hasStatusFilters, model.rows.length, handleRowReorder])
+  }, [sortGroupKey, handleRowReorder])
 
   const parentHover = useContext(HostHoverContext)
   const pinsHover = useMemo(
@@ -464,28 +470,12 @@ export const PinnedSectionBody = memo(function PinnedSectionBody({
       {hasSessionsBlock && (
         <ul ref={listRef} data-pinned-rows="" className="kettu-pins-block">
           <RenameScope value={PINNED_GROUP}>
-            <AnimatePresence initial={false}>
+            <AnimatePresence initial={false} presenceAffectsLayout={sortLayoutActive}>
               {model.rows.map((row) =>
                 row.kind === 'session' ? (
-                  <SessionRow
-                    key={row.id}
-                    node={row.node}
-                    sortGroupKey={
-                      canSortSess && !hasStatusFilters && model.rows.length > 1
-                        ? PINNED_GROUP
-                        : undefined
-                    }
-                  />
+                  <SessionRow key={row.id} node={row.node} sortGroupKey={sortGroupKey} />
                 ) : row.kind === 'task' ? (
-                  <TaskRow
-                    key={row.id}
-                    task={row.task}
-                    sortGroupKey={
-                      canSortSess && !hasStatusFilters && model.rows.length > 1
-                        ? PINNED_GROUP
-                        : undefined
-                    }
-                  />
+                  <TaskRow key={row.id} task={row.task} sortGroupKey={sortGroupKey} />
                 ) : null,
               )}
             </AnimatePresence>
