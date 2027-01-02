@@ -214,7 +214,7 @@ function TeamSidebar() {
     <TooltipProvider>
       <HostSwitcher />
       <nav>
-        {nav.map(({ label, end }) => (
+        {nav?.map(({ label, end }) => (
           <div key={label}>
             {label}
             {end}
@@ -233,6 +233,9 @@ it('asks for approval in the sidebar only once the team was read', async () => {
   const read = Promise.withResolvers<unknown>()
   api.setActiveTeam.mockImplementation(async (id) => snapshot(id, unread))
   api.syncTeam.mockReturnValueOnce(read.promise)
+  // The sidebar asks the host for more than the team pages do.
+  const value = Object.create(kettu, { teams: { value: api } })
+  Object.defineProperty(window, 'kettu', { configurable: true, value })
   const { container } = render(<TeamSidebar />)
   const note = () => container.querySelector('.ui-as-side__empty')?.textContent
   const top = () => container.querySelector('.kettu-host-switcher__note')?.textContent
