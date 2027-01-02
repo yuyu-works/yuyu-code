@@ -43,12 +43,19 @@ vi.mock('@renderer/lib/platform', () => ({
   isMac: true,
   TITLE_ROW: 44,
 }))
-vi.mock('@renderer/stores/view', () => ({
-  openSession: vi.fn(),
-  NO_PROJECT_GROUP: 'no-project',
-  PINNED_GROUP: 'pinned',
-  THIS_COMPUTER: 'this-computer',
-}))
+vi.mock('@renderer/stores/view', () => {
+  const state = { main: { kind: 'overview' as const }, botManage: null }
+  return {
+    openSession: vi.fn(),
+    useViewStore: Object.assign(<T>(selector: (s: typeof state) => T) => selector(state), {
+      getState: () => state,
+      subscribe: vi.fn(() => () => {}),
+    }),
+    NO_PROJECT_GROUP: 'no-project',
+    PINNED_GROUP: 'pinned',
+    THIS_COMPUTER: 'this-computer',
+  }
+})
 
 function request(id: string, question?: string): ToolEntry {
   return {
