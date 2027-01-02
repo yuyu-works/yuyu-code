@@ -24,7 +24,9 @@ import type {
   RoutineSchedule,
   SessionConfig,
 } from '@yuyu/kit';
+import { accountSession } from '../state/AccountState';
 import type { AppStore } from '../state/AppStore';
+import { securityLock } from '../state/SecurityLockStore';
 import type { AgentStartOptions } from '../state/BotProtocol';
 import type { LiveAgent } from '../state/LiveSessions';
 import { friendlyErrorWords } from '../state/ErrorWords';
@@ -397,6 +399,14 @@ export struct NewRoutinePage {
 
   private async submit(): Promise<void> {
     if (!this.canSubmit()) return;
+    const owner = typeof this.store.workflowOwner === 'function' ? this.store.workflowOwner() : '';
+    const accountGen = accountSession.sessionGeneration;
+    const locks = securityLock.lockCount;
+    const sameContext = (): boolean =>
+      (typeof this.store.workflowOwner !== 'function' || this.store.workflowOwner() === owner) &&
+      accountSession.sessionGeneration === accountGen &&
+      !securityLock.isLocked &&
+      securityLock.lockCount === locks;
     this.saving = true;
     this.errorText = '';
     try {
@@ -418,12 +428,18 @@ export struct NewRoutinePage {
         this.botGone(),
       );
       const created = await this.store.createRoutine(this.hostId, draft);
-      if (this.closed) return;
+      if (this.closed || !sameContext()) return;
       this.onCreated(created);
     } catch (e) {
       const message = friendlyErrorWords(e, this.lang);
       if (this.closed) {
-        this.store.showToast(message, '', undefined, 'alert');
+        if (sameContext()) {
+          this.store.showToast(message, '', undefined, 'alert');
+        }
+        return;
+      }
+      if (!sameContext()) {
+        this.saving = false;
         return;
       }
       this.errorText = message;

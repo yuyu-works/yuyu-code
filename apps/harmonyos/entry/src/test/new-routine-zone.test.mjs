@@ -15,7 +15,11 @@ const OFFSETS = { 'Asia/Tokyo': 9 * HOUR, 'Asia/Kolkata': 5.5 * HOUR, 'America/N
 const NOW = Date.UTC(2026, 11, 30, 3, 10);
 
 let picker;
+const accountSession = { sessionGeneration: 1 };
+const securityLock = { isLocked: false, lockCount: 0 };
 const scope = {
+  accountSession,
+  securityLock,
   ...kit, ...model, ...cards, ...routineText, ...load('theme/RoutineStrings.ets', kit), ...load('theme/Strings.ets'),
   i18n: { getTimeZone: name => ({ getOffset: () => OFFSETS[name] }) },
   scaledFont: n => n, routineLargeText: () => false, MONO_FONT_FAMILY: 'mono',
@@ -1058,4 +1062,83 @@ test('RoutineWhereRows agents load failure row has 48vp Retry target, scaled fon
     assert.equal(spokenRow.accessibilityGroup?.[0], true);
     assert.match(spokenRow.accessibilityText[0], expected);
   }
+});
+
+
+test('NewRoutinePage suppresses late toast and callbacks after account switch, owner change, or lock', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+
+  for (const kind of ['owner', 'session', 'locked', 'relocked']) {
+    for (const outcome of ['reject', 'resolve']) {
+      accountSession.sessionGeneration = 1;
+      securityLock.isLocked = false;
+      securityLock.lockCount = 0;
+      let owner = '["official","acct-a"]';
+      const pending = deferred();
+      const createdCalls = [];
+      const toasts = [];
+      const store = {
+        hosts: [{ id: 'tokyo', signal: 'connected' }],
+        hostAgentsByHost: { tokyo: [{ id: 'codex' }] },
+        selectedHostId: 'tokyo',
+        isHostConnected: () => true,
+        routineZoneByHost: { tokyo: 'Asia/Tokyo' },
+        workflowOwner: () => owner,
+        showToast: (...args) => toasts.push(args),
+        createRoutine: () => pending.promise,
+      };
+      const page = open(NewRoutinePage, {
+        store, palette: {}, lang: 'zh-CN', onCreated: r => createdCalls.push(r),
+      });
+      page.prompt = 'Nightly check';
+      const submitting = page.submit();
+      page.aboutToDisappear();
+      if (kind === 'owner') owner = '["official","acct-b"]';
+      if (kind === 'session') accountSession.sessionGeneration += 1;
+      if (kind === 'locked') securityLock.isLocked = true;
+      if (kind === 'relocked') securityLock.lockCount += 1;
+
+      if (outcome === 'reject') pending.reject(new Error('Host is offline'));
+      else pending.resolve({ id: 'r-new', hostId: 'tokyo' });
+      await submitting;
+
+      assert.deepEqual(createdCalls, [], `${kind}/${outcome}: onCreated must not fire`);
+      assert.deepEqual(toasts, [], `${kind}/${outcome}: late toast must not show`);
+      assert.equal(page.errorText, '', `${kind}/${outcome}: errorText must stay empty`);
+    }
+  }
+
+  // Even if the page has not yet closed when an account switch or lock occurs, late results stay silent.
+  accountSession.sessionGeneration = 10;
+  securityLock.isLocked = false;
+  securityLock.lockCount = 5;
+  const pending = deferred();
+  const createdCalls = [];
+  const toasts = [];
+  const store = {
+    hosts: [{ id: 'tokyo', signal: 'connected' }],
+    hostAgentsByHost: { tokyo: [{ id: 'codex' }] },
+    selectedHostId: 'tokyo',
+    isHostConnected: () => true,
+    routineZoneByHost: { tokyo: 'Asia/Tokyo' },
+    workflowOwner: () => '["official","acct-a"]',
+    showToast: (...args) => toasts.push(args),
+    createRoutine: () => pending.promise,
+  };
+  const page = open(NewRoutinePage, {
+    store, palette: {}, lang: 'en', onCreated: r => createdCalls.push(r),
+  });
+  page.prompt = 'Nightly check';
+  const submitting = page.submit();
+  securityLock.lockCount += 1;
+  pending.reject(new Error('Host is offline'));
+  await submitting;
+  assert.deepEqual(createdCalls, []);
+  assert.deepEqual(toasts, []);
+  assert.equal(page.errorText, '');
+  assert.equal(page.saving, false);
+
+  accountSession.sessionGeneration = 1;
+  securityLock.isLocked = false;
+  securityLock.lockCount = 0;
 });
