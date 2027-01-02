@@ -41,7 +41,7 @@ import {
   type QuotaWindowItem,
 } from './use-plan-quota'
 import type { Board } from './yuyu-board'
-import { walletTotal, walletWord, type Wallets } from './yuyu-money'
+import { walletNotes, walletTotal, walletWord, type Wallets } from './yuyu-money'
 import { compactDial } from './yuyu-rings'
 import './yuyu-top-cards.css'
 
@@ -110,6 +110,7 @@ export function UsageTopCards({
     : [
         visible.length && y('usagePage.providers', { count: visible.length }),
         needs && y('usagePage.attention', { n: needs }),
+        ...walletNotes(wallets, y),
       ]
         .filter(Boolean)
         .join(' · ') || y('usagePage.blind')

@@ -140,6 +140,17 @@ export function walletTotal({ title }: Pick<Wallets, 'title'>) {
   return (title.sums ?? []).map((v) => amount(v.amount, v.currency)).join(' + ')
 }
 
+/** What the total leaves out, said beside it. */
+export function walletNotes(
+  { title, separate }: Pick<Wallets, 'title' | 'separate'>,
+  t: TFunction<'yuyu'>,
+) {
+  return [
+    separate && t('usagePage.separate'),
+    title.failed > 0 && t('usagePage.unreadCount', { n: title.failed }),
+  ].filter((note) => note !== false)
+}
+
 /** What stands in for a total that has no amount. */
 export function walletWord({ title }: Pick<Wallets, 'title'>, t: TFunction<'yuyu'>) {
   if (title.kind === 'unlimited') return t('usagePage.unlimited')

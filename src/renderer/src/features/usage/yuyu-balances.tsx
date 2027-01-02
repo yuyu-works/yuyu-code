@@ -11,7 +11,14 @@ import { syncHostModelProviderBalance } from '@renderer/stores/agent-providers'
 import { useHostName } from '@renderer/stores/window-host'
 import { setUsageView, useUsageStore } from '@renderer/stores/usage'
 import type { PlanQuotaState } from './use-plan-quota'
-import { amount, walletTotal, walletWord, type Wallet, type Wallets } from './yuyu-money'
+import {
+  amount,
+  walletNotes,
+  walletTotal,
+  walletWord,
+  type Wallet,
+  type Wallets,
+} from './yuyu-money'
 import './yuyu-balances.css'
 
 function settings(w: Wallet) {
@@ -253,7 +260,7 @@ function Spend({ data }: { data: Wallets }) {
         <h3>
           {t(blind ? 'usagePage.lastMonth' : data.keysOnly ? 'usagePage.keys' : 'usagePage.sum')}
         </h3>
-        {!blind && <small>{t('usagePage.known')}</small>}
+        {!blind && <small>{[t('usagePage.known'), ...walletNotes(data, t)].join(' · ')}</small>}
       </header>
       {currencies.map((currency) => {
         const values = days.map((d) => d.costs?.find((v) => v.currency === currency)?.amount)
@@ -305,9 +312,14 @@ export function WalletStrip({ data }: { data: Wallets }) {
       <header className="y-heading">
         <h2>{data.keysOnly ? y('usagePage.keys') : t('limits.balance')}</h2>
         <span className="y-meta">
-          {data.needs
-            ? y('usagePage.attention', { n: data.needs })
-            : walletTotal(data) || walletWord(data, y)}
+          {[
+            data.needs
+              ? y('usagePage.attention', { n: data.needs })
+              : walletTotal(data) || (data.title.kind !== 'failed' && walletWord(data, y)),
+            ...walletNotes(data, y),
+          ]
+            .filter(Boolean)
+            .join(' · ')}
         </span>
       </header>
       <div className="k-u-card y-wallet-strip">
