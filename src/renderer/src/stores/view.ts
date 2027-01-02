@@ -5203,14 +5203,6 @@ export function artifactPageShown(panel: string, seq: number): void {
   })
 }
 
-/** The session, with the artifact beside its thread. */
-export function openSessionWithArtifact(sessionId: string, projectPath: string, id: string): void {
-  guardViewChange(() => {
-    openSession(sessionId, projectPath)
-    openArtifactTab(sessionId, id)
-  })
-}
-
 function isPhoneViewport(): boolean {
   return isPhoneWindow()
 }

@@ -31,7 +31,8 @@ import {
 } from '@renderer/stores/artifact-viewer'
 import { setPaneSelection } from '@renderer/stores/artifacts'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { openSessionWithArtifact, useViewStore } from '@renderer/stores/view'
+import { openSessionWithArtifact } from '@renderer/features/bots/open-bot-chat'
+import { useViewStore } from '@renderer/stores/view'
 import { anchorLabel, anchorOf, anchorsOfGroup, normalizeAnchorForHost } from './anchors'
 import { AskPop } from './ask-pop'
 import {
@@ -1253,7 +1254,7 @@ export function useViewerTools(input: ToolsInput) {
 
   const openSession = (sessionId: string) => {
     const session = useSessionsStore.getState().byId[sessionId]
-    if (session) openSessionWithArtifact(session.id, session.projectPath, id)
+    if (session) openSessionWithArtifact(session, id)
     // Its panel, maximized, covers the session.
     if (sessionId === beside?.panel) useViewStore.setState({ sidePaneMaximized: false })
     setAsk(null)
@@ -1279,7 +1280,7 @@ export function useViewerTools(input: ToolsInput) {
       emitAppEvent({ kind: 'draft-written', draft: attachSession.id })
     }
     setAsk(null)
-    openSessionWithArtifact(attachSession.id, attachSession.projectPath, id)
+    openSessionWithArtifact(attachSession, id)
     requestAnimationFrame(() =>
       emitAppEvent({ kind: 'focus-composer', sessionId: attachSession.id }),
     )

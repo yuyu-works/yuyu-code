@@ -3,13 +3,21 @@ import { botHasMoreChats } from '@shared/bot-paging'
 import { botChatOfSession, botChats, type BotView } from '@shared/bots'
 import { emitAppEvent } from '@renderer/app/events'
 import { backTo } from '@renderer/app/history'
-import { botKey, errorMessage, hostOfBotKey } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { artifactHost, botHost, botKey, errorMessage, hostOfBotKey } from '@renderer/lib/host'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { ensureBotChat } from '@renderer/stores/bot-pages'
+import { openBotArtifactPreview } from '@renderer/stores/bot-panel'
 import { botMissing, useBotsStore } from '@renderer/stores/bots'
 import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { guardViewChange, openBot, openSession, useViewStore } from '@renderer/stores/view'
+import {
+  guardViewChange,
+  openArtifactTab,
+  openBot,
+  openSession,
+  useViewStore,
+} from '@renderer/stores/view'
 
 /**
  * Selects the unarchived chat owning `sessionId` inside `botId` when present. A chat the Bot's view
@@ -144,6 +152,36 @@ export function backToSession(session: SessionHome): void {
       backTo({ kind: 'bot', botId }, () => openSessionHome(session))
       // The step back shows the Bot on whichever chat it showed last.
       selectBotChatSession(botId, session.id)
+    },
+    { leavesMain },
+  )
+}
+
+/** Opens a session where it lives, with the artifact open beside its thread. */
+export function openSessionWithArtifact(session: SessionHome, id: string): void {
+  const botId = botOfChatSession(session)
+  const before = useViewStore.getState()
+  const leavesMain = botId
+    ? before.main.kind !== 'bot' || before.main.botId !== botId || before.botManage !== null
+    : before.main.kind !== 'session' || before.main.sessionId !== session.id
+  guardViewChange(
+    () => {
+      openSessionHome(session)
+      openArtifactTab(session.id, id)
+      if (botId) {
+        const { list, deleted } = useArtifactsStore.getState()
+        const art = list?.find((item) => item.id === id) ?? deleted?.find((item) => item.id === id)
+        const artHost = artifactHost(id)
+        const botHome = useBotsStore.getState().homes[botId] ?? botHost(botId)
+        openBotArtifactPreview({
+          botId,
+          artifactId: id,
+          title: art?.title,
+          hostId: artHost && artHost === botHome ? null : artHost,
+          sessionId: session.id,
+          projectPath: art?.project ?? (session.projectPath ? hostPath(session.projectPath) : null),
+        })
+      }
     },
     { leavesMain },
   )
