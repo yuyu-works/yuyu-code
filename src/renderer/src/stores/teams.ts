@@ -2,16 +2,20 @@
 
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
+import { OFFICIAL_INSTANCE_ID } from '@shared/instances'
 import type {
   TeamActionResult,
   TeamDetailSnapshot,
   TeamsSnapshot,
   TeamSummary,
 } from '@shared/teams'
+import { toast } from '@renderer/components/ui/toast'
+import { teamWorkspaceText } from '@renderer/features/team/team-i18n'
 import { errorMessage } from '@renderer/lib/host'
 import { isPageHidden } from '@renderer/lib/page-visibility'
-import { retryInstanceAccess } from './instances'
-import { useViewStore } from './view'
+import { useAccountStore } from './account'
+import { retryInstanceAccess, useInstancesStore } from './instances'
+import { placeNewSession, useViewStore } from './view'
 
 const EMPTY_TEAMS: TeamSummary[] = []
 
@@ -83,6 +87,25 @@ function isOnTeam(teamId: string): boolean {
   return 'teamId' in main && main.teamId === teamId
 }
 
+function isSignedOut(instanceId: string): boolean {
+  const session =
+    instanceId === OFFICIAL_INSTANCE_ID
+      ? useAccountStore.getState().status
+      : useInstancesStore.getState().snapshot?.accounts[instanceId]
+  return session?.state === 'signed-out'
+}
+
+/** Gives up a team that can no longer be read, for this computer. Settings stays open over it. */
+function leaveOpening(teamId: string, gone: boolean): void {
+  const shown = isOnTeam(teamId)
+  void selectActiveTeam(null, true)
+  if (!shown) return
+  placeNewSession(null, null)
+  if (gone) {
+    toast(teamWorkspaceText('teamWorkspace.errors.not_found'), undefined, { tone: 'warning' })
+  }
+}
+
 /** Shows `teamId` as the active team ahead of main's answer. */
 function showActive(teamId: string | null): Partial<TeamsStore> {
   const { snapshot, switchEpoch } = useTeamsStore.getState()
@@ -112,6 +135,12 @@ export function applyTeamsSnapshot(snapshot: TeamsSnapshot): void {
         ? prev.switchEpoch + 1
         : prev.switchEpoch,
   }))
+  if (opening) {
+    const { teamId, instanceId } = opening
+    const listed = (from: TeamsSnapshot | null) => from?.teams.some((t) => t.teamId === teamId)
+    const gone = Boolean(listed(before) && !listed(snapshot))
+    if (gone || isSignedOut(instanceId)) return leaveOpening(teamId, gone)
+  }
   // Main could not select the team while it had nothing of it.
   if (read && confirmed !== opening.teamId) void selectActiveTeam(opening.teamId, true)
   if (chosen === undefined || opening || wanted !== undefined) return
@@ -143,10 +172,18 @@ export async function initTeams(): Promise<void> {
         void syncAllTeams()
       }
     }
+    const followSignOut = () => {
+      const { opening } = useTeamsStore.getState()
+      if (opening && isSignedOut(opening.instanceId)) leaveOpening(opening.teamId, false)
+    }
+    const offAccount = useAccountStore.subscribe(followSignOut)
+    const offInstances = useInstancesStore.subscribe(followSignOut)
     window.addEventListener('online', refresh)
     window.addEventListener('offline', refresh)
     unsubscribe = () => {
       off()
+      offAccount()
+      offInstances()
       window.removeEventListener('online', refresh)
       window.removeEventListener('offline', refresh)
     }
@@ -301,6 +338,9 @@ export async function readChosenTeam({ teamId, instanceId, name }: ChosenTeam): 
     const snapshot = await api.setActiveTeam(teamId)
     if (!current()) return
     applyTeamsSnapshot(snapshot)
+    if (current() && failure.code === 'not_found' && !snapshot.byTeamId[teamId]) {
+      return leaveOpening(teamId, true)
+    }
   } catch (error) {
     console.warn('Could not read the chosen team', error)
   }

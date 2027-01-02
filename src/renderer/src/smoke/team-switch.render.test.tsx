@@ -10,8 +10,14 @@ import TeamInvitePage from '@renderer/features/team/invite-page'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAccountStore } from '@renderer/stores/account'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { applyTeamsSnapshot, useTeamsStore } from '@renderer/stores/teams'
-import { openNewSession, openSession, openTeamMembers, useViewStore } from '@renderer/stores/view'
+import { applyTeamsSnapshot, initTeams, resetTeams, useTeamsStore } from '@renderer/stores/teams'
+import {
+  openNewSession,
+  openSession,
+  openSettings,
+  openTeamMembers,
+  useViewStore,
+} from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 vi.mock('@renderer/stores/git', async (original) => ({
@@ -81,6 +87,8 @@ function snapshot(activeTeamId: string | null, lotus: Partial<TeamSummary> = {})
 }
 
 const api = {
+  onChanged: vi.fn(),
+  snapshot: vi.fn<() => Promise<TeamsSnapshot>>(),
   setActiveTeam: vi.fn<(id: string | null) => Promise<TeamsSnapshot>>(),
   syncAll: vi.fn<() => Promise<TeamsSnapshot>>(),
   syncTeam: vi.fn(),
@@ -454,3 +462,43 @@ it('selects a team that came while its page was still open', async () => {
   expect(api.setActiveTeam).toHaveBeenCalledExactlyOnceWith('Lotus')
   expect(useTeamsStore.getState().snapshot?.activeTeamId).toBe('Lotus')
 })
+
+it.each(['signs out', 'signs out with Settings open', 'is out of the team', 'is told it is gone'])(
+  'returns to this computer when the user %s and the team was never read',
+  async (how) => {
+    const toast = vi.spyOn(toasts, 'toast').mockImplementation(() => {})
+    await open()
+    api.onChanged.mockReturnValue(() => {})
+    api.snapshot.mockResolvedValue(snapshot('Harbor'))
+    await act(initTeams)
+    const missing = snapshot(null)
+    delete missing.byTeamId.Lotus
+    if (how === 'is told it is gone') missing.teams.pop()
+    api.setActiveTeam.mockResolvedValue(missing)
+    const code = how === 'is told it is gone' ? 'not_found' : 'network'
+    api.syncTeam.mockResolvedValueOnce({ ok: false, code })
+    await act(() => openTeam('Lotus', { instanceId: 'official', name: 'Lotus' }))
+    if (how !== 'is told it is gone') {
+      expect(useTeamsStore.getState().opening).toMatchObject({ failure: { code: 'network' } })
+      expect(screen.getByRole('alert')).toBeTruthy()
+    }
+    if (how === 'signs out with Settings open') act(() => openSettings('account'))
+    if (how.startsWith('signs out')) {
+      act(() =>
+        useAccountStore.setState({ status: { state: 'signed-out', reason: null, failure: null } }),
+      )
+    } else if (how === 'is out of the team') {
+      const without = snapshot(null)
+      without.teams.pop()
+      delete without.byTeamId.Lotus
+      act(() => applyTeamsSnapshot(without))
+    }
+    await settle()
+    expect(useTeamsStore.getState().opening).toBeNull()
+    expect(ownPage()).toMatchObject([{ kind: 'new' }, null])
+    expect(useViewStore.getState().settings.open).toBe(how === 'signs out with Settings open')
+    expect(api.setActiveTeam).toHaveBeenLastCalledWith(null)
+    expect(toast).toHaveBeenCalledTimes(how.startsWith('signs out') ? 0 : 1)
+    resetTeams()
+  },
+)
