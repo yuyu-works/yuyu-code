@@ -1179,7 +1179,7 @@ struct HomeView: View {
         order: order,
         onSuccess: switchedToManual
           ? {
-            app.toast = Toast(message: String(localized: "Switched to manual order", tableName: "Yuyu")) {
+            app.toast = Toast(message: String(localized: "Switched to manual order", table: "Yuyu")) {
               withAnimation(.snappy(duration: 0.2)) {
                 item.setSessionSort(previousSort, order: previousOrder ?? [])
               }
