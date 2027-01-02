@@ -13,8 +13,10 @@ type Output = (packet: RemoteDesktopVideoPacket, bytes: Uint8Array) => void
 
 const MAX_WAIT_MS = 1_000
 const MAX_INPUTS = 256
+/** Puts a paste in its place among the input, or drops it with the rest of the queue. */
+type Place = (kept: boolean) => void
 type Handover = {
-  queue: (Control | (() => void))[]
+  queue: (Control | Place)[]
   send: (message: Control) => Promise<void>
   release: () => void
   releasesOnly?: boolean
@@ -64,11 +66,11 @@ export class CaptureGate {
   }
 
   /** Watch the transfer immediately, but let earlier input reach its target first. */
-  placePaste(attach: () => void): void {
+  placePaste(place: Place): void {
     const handover = this.handover
-    if (!handover?.queue.length) attach()
-    else if (handover.queue.length >= MAX_INPUTS) this.cancelHandover(handover)
-    else handover.queue.push(attach)
+    if (!handover?.queue.length) return place(true)
+    handover.queue.push(place)
+    if (handover.queue.length > MAX_INPUTS) this.cancelHandover(handover)
   }
 
   resetInput(): void {
@@ -90,12 +92,20 @@ export class CaptureGate {
       this.handover = { queue: [], send, release }
   }
 
+  /** Ends a switch that is out of time, even while the timer itself is late. */
+  expire(): boolean {
+    const handover = this.handover
+    if (handover?.deadline === undefined || performance.now() < handover.deadline) return false
+    this.cancelHandover(handover)
+    return true
+  }
+
   private cancelHandover(expired?: Handover): void {
     const handover = this.handover
     if (!handover || (expired && expired !== handover)) return
     this.handover = undefined
     clearTimeout(handover.timer)
-    handover.queue.length = 0
+    for (const item of handover.queue.splice(0)) if (typeof item === 'function') item(false)
     // The current send can still be waiting on the clipboard or a plugin write.
     if ((expired || this.acknowledged) && !this.viewer.closing && this.viewer.mode === 'control')
       handover.release()
@@ -132,10 +142,8 @@ export class CaptureGate {
       handover.deadline = performance.now() + MAX_WAIT_MS
       handover.timer = setTimeout(() => this.cancelHandover(handover), MAX_WAIT_MS)
     }
-    if (handover.deadline !== undefined && performance.now() >= handover.deadline) {
-      this.cancelHandover(handover)
-      return true
-    }
+    if (this.expire()) return true
+    if (message.type === 'clipboard' && !message.paste) this.viewer.clip?.came?.(message)
     const { queue } = handover
     const last = queue.at(-1)
     // A paste has its own position in the queue, even while its bytes are in flight.
@@ -164,12 +172,12 @@ export class CaptureGate {
 
   private async flush(handover: Handover): Promise<void> {
     // Input arriving during a paste still belongs behind everything already received.
-    while (this.handover === handover && handover.queue.length) {
+    while (this.handover === handover) {
       // A write can finish after the deadline but before the timer gets a turn.
-      if (handover.deadline !== undefined && performance.now() >= handover.deadline)
-        return this.cancelHandover(handover)
-      const next = handover.queue.shift()!
-      if (typeof next === 'function') next()
+      if (this.expire()) return
+      const next = handover.queue.shift()
+      if (!next) break
+      if (typeof next === 'function') next(true)
       else {
         const sent = handover.send(next).catch(() => this.cancelHandover(handover))
         // Once the marker owns input ordering, the image has its own deadline.
