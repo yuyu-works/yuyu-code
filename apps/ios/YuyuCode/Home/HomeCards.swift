@@ -403,7 +403,7 @@ struct HomeCardStack: View {
   }
 }
 
-private struct HomeSizeArrow: View {
+struct HomeSizeArrow: View {
   let shortened: Bool
   var standalone = false
   var body: some View {
@@ -411,21 +411,6 @@ private struct HomeSizeArrow: View {
       .rotationEffect(.degrees(shortened ? 90 : -90))
       .frame(width: 30, height: 30).background(standalone ? Palette.card : Palette.subtle, in: Circle())
       .overlay { if standalone { Circle().strokeBorder(Palette.line, lineWidth: 0.5) } }
-  }
-}
-
-struct HomeShowFewer: View {
-  let action: () -> Void
-  var body: some View {
-    Button(action: action) {
-      HStack(spacing: 9) {
-        Text("Show fewer", tableName: "Yuyu").font(Typography.scaled(14, relativeTo: .subheadline))
-          .foregroundStyle(Palette.ink3)
-        HomeSizeArrow(shortened: false, standalone: true)
-      }
-      .padding(.trailing, 11).frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
-      .contentShape(Rectangle())
-    }.buttonStyle(.plain)
   }
 }
 

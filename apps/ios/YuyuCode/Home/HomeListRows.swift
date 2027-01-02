@@ -11,6 +11,7 @@ struct HomeProjectRow: View {
   var dragging = false
   var joinedAbove = false
   var joinedBelow = false
+  var drag: HomeRowDrag? = nil
   let toggle: () -> Void
   @Environment(AppModel.self) private var app
   @State private var removing = false
@@ -47,13 +48,24 @@ struct HomeProjectRow: View {
       item.startNewSession(in: app)
     }
     .homeTitleSurface(dim: host.isOffline, open: open, joinedAbove: joinedAbove, joinedBelow: joinedBelow)
-    .contentShape(open ? [] : .contextMenuPreview, homeCardOutline(joinedAbove: joinedAbove, joinedBelow: joinedBelow))
-    .contextMenu {
-      HomeProjectContextMenu(
-        item: item, includeOpenProject: true, onEditProject: { editing = true },
-        onRequestArchive: { archiving = true }, onRequestRemove: { removing = true })
-    }
-    .homeCardInsets(bottom: open || joinedBelow ? 0 : 8)
+    .contentShape(
+      (open || drag != nil) ? [] : .contextMenuPreview,
+      homeCardOutline(joinedAbove: joinedAbove, joinedBelow: joinedBelow)
+    )
+    .homeCardInsets(bottom: 0)
+    .homeRowInteraction(
+      drag: drag,
+      uiMenu: {
+        HomeContextMenus.projectMenu(
+          item: item, includeOpenProject: true, onEditProject: { editing = true },
+          onRequestArchive: { archiving = true }, onRequestRemove: { removing = true }, app: app)
+      },
+      swiftUIMenu: {
+        HomeProjectContextMenu(
+          item: item, includeOpenProject: true, onEditProject: { editing = true },
+          onRequestArchive: { archiving = true }, onRequestRemove: { removing = true })
+      }
+    )
     .opacity(dragging ? 0.6 : 1)
     .swipeActions(edge: .leading) {
       if host.state.isConnected && item.hasUnread {
@@ -97,6 +109,7 @@ struct HomeNodeRow: View {
   /// In a list of several computers' rows, the one it is on.
   var computer: String?
   var selected = false
+  var drag: HomeRowDrag? = nil
 
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var regular
@@ -108,10 +121,12 @@ struct HomeNodeRow: View {
     Group {
       switch node.kind {
       case .session(let summary):
-        HomeSessionRow(host: host, summary: summary, hasKids: !node.children.isEmpty, ownsButtons: true) { label }
-          .dustAnchor(key: DustKey.session(hostId: host.id, sessionId: summary.id), background: Palette.app)
+        HomeSessionRow(host: host, summary: summary, hasKids: !node.children.isEmpty, ownsButtons: true, drag: drag) {
+          label
+        }
+        .dustAnchor(key: DustKey.session(hostId: host.id, sessionId: summary.id), background: Palette.app)
       case .task(let task):
-        HomeTaskRow(host: host, task: task, ownsButtons: true) { label }
+        HomeTaskRow(host: host, task: task, ownsButtons: true, drag: drag) { label }
           .dustAnchor(key: DustKey.task(hostId: host.id, taskId: task.id), background: Palette.app)
       }
     }
@@ -268,40 +283,6 @@ private struct HomeEntryCard<Mark: View, Content: View>: View {
     .frame(minHeight: 66)
     .contentShape(Rectangle())
     .homeCardSurface()
-  }
-}
-
-/// The way to the rest of a project's sessions or a Bot's chats.
-struct HomeMoreRow: View {
-  let count: Int
-  let dim: Bool
-  var hiddenRunningCount = 0
-  let open: () -> Void
-
-  @ViewBuilder private var title: some View {
-    if hiddenRunningCount > 0 {
-      Text("All \(count) · \(hiddenRunningCount) more running", tableName: "Yuyu")
-        .multilineTextAlignment(.leading)
-        .lineLimit(nil)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 4)
-    } else {
-      Text("All \(count)")
-    }
-  }
-
-  var body: some View {
-    Button(action: open) {
-      HStack(spacing: 9) {
-        Image(icon: .more).font(Typography.icon(17)).foregroundStyle(Palette.ink3).frame(width: 18)
-        title.font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.ink3)
-          .monospacedDigit()
-        Spacer(minLength: 8)
-        Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.faint).frame(width: 18)
-      }
-      .homeRow(leading: HomeSize.session, dim: dim)
-    }
-    .buttonStyle(RowPressStyle())
   }
 }
 
