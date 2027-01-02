@@ -56,7 +56,11 @@ import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.resolveHomeTreeExpanded
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
+@Stable
 internal class CardHomeActions(
     val navigate: (AppRoute) -> Unit,
     val openProject: (HomeProject) -> Unit,
@@ -77,6 +81,7 @@ internal class CardHomeActions(
     val projectMenu: @Composable (HomeProject, Boolean, () -> Unit) -> Unit,
 )
 
+@Stable
 internal class CardHomeState(
     val app: AppModel,
     val actions: CardHomeActions,
@@ -90,6 +95,9 @@ internal class CardHomeState(
     val opened: MutableState<String?>,
     val motion: CardHomeMotion,
     val record: WorkflowRecordNotice,
+    val zone: ZoneId = ZoneId.systemDefault(),
+    val today: LocalDate = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate(),
+    val sectionOrders: Map<String, CardSectionsOrder> = emptyMap(),
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -128,25 +136,63 @@ internal fun CardHome(
         val all = if (showBots) rows.bots + rows.projects else rows.projects
         if (activeOnly) all.mapNotNull { it.activeOnly() } else all
     }
-    val pinned = rows.pinned.filter { (showBots || it.chat == null) && (!activeOnly || it.priority < 3) }
-    val expanded = resolveHomeTreeExpanded(
-        sections.filter { it.project != null }.map { HomeTreeProjectMeta(it.key, it.rows.isEmpty(), it.running + it.waiting > 0) }, folds,
-    )
+    val pinned = remember(rows, showBots, activeOnly) {
+        rows.pinned.filter { (showBots || it.chat == null) && (!activeOnly || it.priority < 3) }
+    }
+    val expanded = remember(sections, folds) {
+        resolveHomeTreeExpanded(
+            sections.filter { it.project != null }.map { HomeTreeProjectMeta(it.key, it.rows.isEmpty(), it.running + it.waiting > 0) }, folds,
+        )
+    }
     val opened = remember(grouped) { mutableStateOf<String?>(null) }
     LaunchedEffect(listState, opened) {
         snapshotFlow { listState.isScrollInProgress }.collect { if (it) opened.value = null }
     }
-    val state = CardHomeState(
-        app, actions, folds, reorder, grouped, sort, nowMs, expanded, rememberCardLists(sections), opened,
-        rememberCardMotion(listState), rememberWorkflowRecordNotice(),
-    )
-    val groups = snapshot.groups.distinctBy { it.id }
-    val foldKeys = sections.map { it.key } + if (grouped) groups.map { homeHostFoldKey(it.id) }
+    val groups = remember(snapshot) { snapshot.groups.distinctBy { it.id } }
+    val groupsById = remember(groups) { groups.associateBy { it.id } }
+    val foldKeys = remember(sections, grouped, groups) {
+        sections.map { it.key } + if (grouped) groups.map { homeHostFoldKey(it.id) }
         else listOf(HOME_BOTS_FOLD_KEY, "card-projects")
+    }
+    val sectionGroups = remember(grouped, groups, sections, showBots) {
+        if (grouped) {
+            val byHost = sections.groupBy { it.host.id }
+            groups.map { group -> homeHostFoldKey(group.id) to byHost[group.id].orEmpty() }
+        } else {
+            buildList {
+                if (showBots) add(HOME_BOTS_FOLD_KEY to sections.filter { it.bot != null })
+                add("card-projects" to sections.filter { it.project != null })
+            }
+        }
+    }
+    val sectionChildrenByKey = remember(sectionGroups) { sectionGroups.toMap() }
+    val sectionOrders = rememberCardSectionsOrders(sectionGroups, reorder)
+    val nonChatPins = remember(pinned) { pinned.filter { it.chat == null } }
+    val nonChatPinsByHost = remember(nonChatPins, grouped) {
+        if (grouped) nonChatPins.groupBy { it.node.host.id } else emptyMap()
+    }
+    val waitingByHost = remember(needs) { needs.groupingBy { it.host.id }.eachCount() }
+    val zone = ZoneId.systemDefault()
+    val today = remember(nowMs, zone) { Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate() }
+    val lists = rememberCardLists(sections)
+    val motion = rememberCardMotion(listState)
+    val record = rememberWorkflowRecordNotice()
+    val state = remember(
+        app, actions, folds, reorder, grouped, sort, nowMs, expanded, lists, opened, motion, record, zone, today, sectionOrders,
+    ) {
+        CardHomeState(
+            app, actions, folds, reorder, grouped, sort, nowMs, expanded, lists, opened,
+            motion, record, zone, today, sectionOrders,
+        )
+    }
+    val onToggleActiveOnly = remember { { activeOnly = !activeOnly } }
+    val onRetryShare = remember(app) { { shareId: String -> app.retryPendingBotShare(shareId) } }
+    val onCancelShare = remember(app) { { shareId: String -> app.cancelPendingBotShare(shareId) } }
+    val onShowAllEmpty = remember(app) { { app.setHomeShowEmptyProjects(true) } }
     val menu: @Composable (HomeHostProjectGroup?, () -> Unit) -> Unit = { group, dismiss ->
         CardHomeMenu(
             state, group, groups.size > 1, foldKeys, showBots, showEmpty, activeOnly, idleBots,
-            onFilter = { activeOnly = !activeOnly }, dismiss = dismiss,
+            onFilter = onToggleActiveOnly, dismiss = dismiss,
         )
     }
     LazyColumn(
@@ -157,16 +203,16 @@ internal fun CardHome(
         ).padding(top = top),
         contentPadding = PaddingValues(top = if (sidebar) 0.dp else 6.dp, bottom = bottom),
     ) {
-        item("home-notices") { Column { header() } }
-        for ((hostId, pending) in shares) item("shares:$hostId") {
+        item("home-notices", contentType = "notices") { Column { header() } }
+        for ((hostId, pending) in shares) item("shares:$hostId", contentType = "shares") {
             PendingBotSharesStrip(
-                items = pending, isOnline = groups.firstOrNull { it.id == hostId }?.host?.isOnline == true,
-                onRetry = { app.retryPendingBotShare(it) }, onCancel = { app.cancelPendingBotShare(it) },
+                items = pending, isOnline = groupsById[hostId]?.host?.isOnline == true,
+                onRetry = onRetryShare, onCancel = onCancelShare,
                 namesBot = true, modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
         if (pinned.isNotEmpty()) {
-            item("pinned-heading") {
+            item("pinned-heading", contentType = "pinned-heading") {
                 Row(
                     Modifier.padding(horizontal = 20.dp, vertical = 12.dp).semantics { heading() },
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
@@ -180,12 +226,14 @@ internal fun CardHome(
 
         fun connection(group: HomeHostProjectGroup) {
             val host = group.hostState
+            val linkVisual = host.effectiveLinkVisual(nowMs)
             when {
                 host.linkVisual != HostLinkVisual.Online && host.isActivelyRestartingForUpdate(nowMs) ->
-                    item("restart:${group.id}") { restarting(host.name) }
-                host.effectiveLinkVisual(nowMs) in listOf(HostLinkVisual.Failed, HostLinkVisual.Offline) ->
-                    item("retry:${group.id}") {
+                    item("restart:${group.id}", contentType = "restart") { restarting(host.name) }
+                linkVisual == HostLinkVisual.Failed || linkVisual == HostLinkVisual.Offline ->
+                    item("retry:${group.id}", contentType = "retry") {
                         val copy = cardHomeOfflineCopy(host, grouped = grouped, isTablet = isTablet, nowMs = nowMs)
+                        val onRetry = remember(group.host) { { group.host.remote?.retry(); Unit } }
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
                                 .background(Palette.colors.card, androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
@@ -199,7 +247,7 @@ internal fun CardHome(
                                     Text(detail, style = YuyuType.facts, color = Palette.colors.ink3)
                                 }
                             }
-                            TextButton(onClick = { group.host.remote?.retry() }) {
+                            TextButton(onClick = onRetry) {
                                 Text(YuyuStrings.t("Retry"), color = Palette.colors.control)
                             }
                         }
@@ -212,9 +260,18 @@ internal fun CardHome(
             val visual = host?.effectiveLinkVisual(nowMs)
             val open = folds[key] != false
             val offline = visual == HostLinkVisual.Failed || visual == HostLinkVisual.Offline
-            val ownPins = pinned.filter { it.chat == null && !botList && (group == null || it.node.host.id == group.id) }
-            stickyHeader(key = key) {
+            val ownPins = if (botList) emptyList() else if (group != null) nonChatPinsByHost[group.id].orEmpty() else nonChatPins
+            stickyHeader(key = key, contentType = "device-header") {
                 var options by remember { mutableStateOf(false) }
+                val anyOnline = groups.any { it.host.isOnline }
+                val onToggleFold = remember(app, key, open) { { app.setHomeFold(key, !open) } }
+                val onOpenMenu = remember { { options = true } }
+                val onAdd: (() -> Unit)? = remember(offline, anyOnline, botList, actions, group?.id) {
+                    if (offline || !anyOnline) null else ({
+                        if (botList) actions.navigate(AppRoute.NewBot())
+                        else actions.navigate(AppRoute.NewSession(NewSessionTarget(hostId = group?.id)))
+                    })
+                }
                 Box(Modifier.fillMaxWidth().background(Palette.colors.desk).padding(horizontal = 12.dp)) {
                     HomeDeviceHeader(
                         name = host?.name ?: YuyuStrings.t(if (botList) "Bots" else "Projects"),
@@ -222,16 +279,13 @@ internal fun CardHome(
                         optionalDetail = visual == HostLinkVisual.Online &&
                             host?.linkVisual == HostLinkVisual.Online && !host.needsYuyuUpdate,
                         running = children.sumOf { it.runningAt(nowMs) } + ownPins.sumOf { it.runningAt(nowMs) },
-                        waiting = if (group != null) needs.count { it.host.id == group.id }
+                        waiting = if (group != null) waitingByHost[group.id] ?: 0
                             else children.sumOf { it.waiting } + ownPins.sumOf { it.waiting },
                         expanded = open, offline = offline,
                         reconnecting = visual == HostLinkVisual.Reconnecting || visual == HostLinkVisual.Connecting,
-                        onClick = { app.setHomeFold(key, !open) },
-                        onLongClick = { options = true },
-                        onAdd = if (offline || groups.none { it.host.isOnline }) null else ({
-                            if (botList) actions.navigate(AppRoute.NewBot())
-                            else actions.navigate(AppRoute.NewSession(NewSessionTarget(hostId = group?.id)))
-                        }),
+                        onClick = onToggleFold,
+                        onLongClick = onOpenMenu,
+                        onAdd = onAdd,
                     )
                     if (options) menu(group) { options = false }
                 }
@@ -241,13 +295,13 @@ internal fun CardHome(
             cardSections(children, state, key)
             if (children.isEmpty() && !botList) {
                 val hidden = group?.hiddenEmptyCount ?: snapshot.hiddenEmptyCount
-                item("empty:$key") {
+                item("empty:$key", contentType = "empty") {
                     when {
                         activeOnly -> Text(
                             YuyuStrings.t("Nothing running or waiting right now."),
                             Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = Palette.colors.ink3,
                         )
-                        hidden > 0 -> HomeHostEmptyProjectsNote(hiddenCount = hidden, onShowAll = { app.setHomeShowEmptyProjects(true) })
+                        hidden > 0 -> HomeHostEmptyProjectsNote(hiddenCount = hidden, onShowAll = onShowAllEmpty)
                         host != null && host.loaded && host.projects.isNotEmpty() ->
                             HomeHostNoProjectsHint(hostState = host, nowMs = nowMs)
                     }
@@ -257,15 +311,16 @@ internal fun CardHome(
 
         if (grouped) {
             groups.forEachIndexed { index, group ->
-                if (index > 0) item("gap:${group.id}") { Spacer(Modifier.height(14.dp)) }
-                section(homeHostFoldKey(group.id), group, sections.filter { it.host.id == group.id }, false)
+                if (index > 0) item("gap:${group.id}", contentType = "gap") { Spacer(Modifier.height(14.dp)) }
+                val key = homeHostFoldKey(group.id)
+                section(key, group, sectionChildrenByKey[key].orEmpty(), false)
             }
         } else {
             groups.forEach { connection(it) }
-            if (showBots) section(HOME_BOTS_FOLD_KEY, null, sections.filter { it.bot != null }, true)
-            section("card-projects", null, sections.filter { it.project != null }, false)
+            if (showBots) section(HOME_BOTS_FOLD_KEY, null, sectionChildrenByKey[HOME_BOTS_FOLD_KEY].orEmpty(), true)
+            section("card-projects", null, sectionChildrenByKey["card-projects"].orEmpty(), false)
         }
-        item("empty-home") { empty() }
+        item("empty-home", contentType = "empty-home") { empty() }
     }
 }
 

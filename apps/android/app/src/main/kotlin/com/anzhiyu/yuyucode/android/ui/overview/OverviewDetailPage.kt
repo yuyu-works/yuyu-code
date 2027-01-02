@@ -183,6 +183,8 @@ private fun WorkflowBody(
     val host = item.host
     val colors = Palette.colors
     val online = host.isOnline
+    val note = remember(host, task.id) { host.workflowNote(task.id) }
+    CheckWorkflowNote(app, host, note)
     val requests by app.requests.state.collectAsState()
     var loaded by remember(item.id, item.state.accountId) { mutableStateOf<TaskView?>(null) }
     LaunchedEffect(host, task.updatedAt, online, item.state.connectionEpoch) {
@@ -241,7 +243,7 @@ private fun WorkflowBody(
                 }
             }
         }
-        if (task.isActiveWorkflowTask && view.needs.isEmpty() && online) WorkflowNoteField(app, host, view)
+        if (task.isActiveWorkflowTask && view.needs.isEmpty() && online) WorkflowNoteField(app, host, view, note)
     }
     task.overviewFooter(item.title)?.let { Text(it, color = colors.ink2, style = YuyuType.facts) }
 }
@@ -336,10 +338,8 @@ private fun WorkflowAnswer(
 }
 
 @Composable
-private fun WorkflowNoteField(app: AppModel, host: HostModel, view: TaskView) {
-    val note = remember(host, view.id) { host.workflowNote(view.id) }
+private fun WorkflowNoteField(app: AppModel, host: HostModel, view: TaskView, note: WorkflowNote) {
     val typed by note.state.collectAsState()
-    CheckWorkflowNote(app, host, note)
     val label = YuyuStrings.t("Your note")
     NoteBar(
         text = typed.text, onText = note::write, placeholder = label, spoken = label,

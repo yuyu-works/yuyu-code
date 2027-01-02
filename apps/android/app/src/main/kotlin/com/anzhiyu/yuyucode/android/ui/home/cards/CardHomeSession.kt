@@ -48,6 +48,8 @@ import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
 import com.anzhiyu.yuyucode.kit.model.homeCommand
 import com.anzhiyu.yuyucode.kit.model.workflowStep
 import com.anzhiyu.yuyucode.kit.model.deriveSwarmSidebarMembers
+import java.time.LocalDate
+import java.time.ZoneId
 
 @Composable
 internal fun CardHomeSession(
@@ -57,25 +59,32 @@ internal fun CardHomeSession(
     modifier: Modifier,
 ) {
     val node = row.node
-    val subtitle = row.statusLine(state.nowMs).withContext(
+    val subtitle = row.statusLine(state.nowMs, state.zone, state.today).withContext(
         (row.project?.displayName ?: row.bot?.bot?.name)?.takeIf { pinned },
         node.hostState.name.takeIf { pinned && !state.grouped },
     )
+    val onSession = remember(state.actions, node.host.id) {
+        { id: String -> state.actions.navigate(AppRoute.Session(SessionRef(node.host.id, id))) }
+    }
+    val onStep = remember(state.app, state.actions, node.host.id) {
+        { child: HomeChild, sessionId: String ->
+            val route = resolveStepSessionRoute(node.host.id, child.hostId, sessionId) { state.app.hostById(it) != null }
+            if (route != null) {
+                state.actions.navigate(route)
+            } else {
+                state.app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
+            }
+        }
+    }
     CardHomeControls(row, state, modifier) { onOpen, onLongClick ->
         CardSessionTree(
             node, row.title, subtitle, row.agent, row.waiting, row.running > 0, row.fresh,
             onOpen = onOpen, onLongClick = onLongClick,
-            onSession = { state.actions.navigate(AppRoute.Session(SessionRef(node.host.id, it))) },
-            onStep = { child, sessionId ->
-                val route = resolveStepSessionRoute(node.host.id, child.hostId, sessionId) { state.app.hostById(it) != null }
-                if (route != null) {
-                    state.actions.navigate(route)
-                } else {
-                    state.app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
-                }
-            },
+            onSession = onSession,
+            onStep = onStep,
             channel = row.channel, channelIcon = row.channelIcon, dispatchedBy = row.bot?.bot?.takeIf { row.chat == null },
             batch = row.batch.isNotEmpty(), nowMs = state.nowMs,
+            zone = state.zone, today = state.today,
         )
     }
 }
@@ -99,6 +108,8 @@ internal fun CardSessionTree(
     nowMs: Long = System.currentTimeMillis(),
     channelIcon: String? = null,
     onStep: (HomeChild, String) -> Unit = { _, id -> onSession(id) },
+    zone: ZoneId = ZoneId.systemDefault(),
+    today: LocalDate? = null,
 ) {
     val session = node.session
     val snapshot = session?.let { SwarmUiCoordinator.cachedSnapshot(node.host.id, it.id) }
@@ -114,7 +125,9 @@ internal fun CardSessionTree(
     val offline = node.hostState.isAway(nowMs)
     // What a computer out of reach said last about a workflow at work may be long over.
     val unseen = run != null && offline
-    val agents = node.subagents.filterNot { sub -> members.any { it.sessionId == sub.id } }
+    val agents = remember(node.subagents, members) {
+        node.subagents.filterNot { sub -> members.any { it.sessionId == sub.id } }
+    }
     val tagTitle = when {
         batch || steps.isNotEmpty() -> null
         members.isNotEmpty() -> YuyuStrings.tf("^[%lld member](inflect: true) (Home)", members.size)
@@ -186,7 +199,7 @@ internal fun CardSessionTree(
                     detail = if (round != null) YuyuStrings.tf("Round %lld", round)
                         else summary?.currentWorkText(),
                     status = status, unread = item.showsUnreadDot,
-                    time = summary?.updatedAt?.let { formatCardTime(it, nowMs) },
+                    time = summary?.updatedAt?.let { formatCardTime(it, nowMs, zone, today) },
                 ) {
                     val mark = item.agentId
                     when {

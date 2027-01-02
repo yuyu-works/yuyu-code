@@ -33,6 +33,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxListStatus
 import com.anzhiyu.yuyucode.kit.model.InboxSenderThread
 import com.anzhiyu.yuyucode.kit.model.InboxDetailReadTracker
 import com.anzhiyu.yuyucode.kit.model.InboxArchiveState
+import com.anzhiyu.yuyucode.kit.model.InboxTaskArchiveIndex
 import com.anzhiyu.yuyucode.kit.model.LegacyUnarchiveFallback
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
@@ -69,14 +70,19 @@ private fun HostModel.ownsInbox(epoch: Long): Boolean = scopeJob?.isActive != fa
 internal fun AgentInboxStoreState.visibleInboxThreads(
     states: Map<String, HostUiState>,
     hostFilter: String? = null,
-): List<InboxSenderThread> = senderThreads { scoped ->
-    scoped.hostId in states && (hostFilter == null || hostFilter == scoped.hostId) &&
-        InboxArchiveState.isVisibleInInbox(
-            scoped,
-            { hostId, id -> states[hostId]?.isSessionArchived(id) == true },
-            { hostId, id -> states[hostId]?.tasks?.any { it.id == id && it.archivedAt != null } == true },
-            { hostId, id -> states[hostId]?.session(id)?.task?.taskId },
-        )
+): List<InboxSenderThread> {
+    if (byKey.isEmpty()) return emptyList()
+    val taskIndex = InboxTaskArchiveIndex.build(states.mapValues { it.value.tasks })
+    return senderThreads { scoped ->
+        scoped.hostId in states && (hostFilter == null || hostFilter == scoped.hostId) &&
+            InboxArchiveState.isVisibleInInbox(
+                scoped = scoped,
+                isSessionArchived = { hostId, id -> states[hostId]?.isSessionArchived(id) == true },
+                isTaskArchived = taskIndex::isTaskArchived,
+                taskIdForSession = { hostId, id -> states[hostId]?.session(id)?.task?.taskId },
+                taskRefForSession = taskIndex::resolveTaskRef,
+            )
+    }
 }
 
 private suspend fun <T> HostModel.withInboxRestore(item: AgentInboxItem, action: suspend (Boolean) -> T): T {

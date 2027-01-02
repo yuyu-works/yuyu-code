@@ -39,6 +39,7 @@ import com.anzhiyu.yuyucode.kit.model.openChatCount
 import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.model.workflowStep
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -46,20 +47,25 @@ import java.util.Locale
 
 private val homeMonthDayZh = DateTimeFormatter.ofPattern("M月d日", Locale.SIMPLIFIED_CHINESE)
 private val homeMonthDayEn = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+private val homeMediumDateZh = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.SIMPLIFIED_CHINESE)
+private val homeMediumDateEn = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.US)
 
-internal fun formatCardTime(epochMs: Double, nowMs: Long): String {
+internal fun formatCardTime(
+    epochMs: Double,
+    nowMs: Long,
+    zone: ZoneId = ZoneId.systemDefault(),
+    today: LocalDate? = null,
+): String {
     if (epochMs <= 0.0) return ""
     val age = nowMs - epochMs.toLong()
     if (age < 60_000L) return YuyuStrings.t("Now")
     if (age < 86_400_000L) return YuyuStrings.tf("%@ ago", formatShortAgo(epochMs, nowMs))
-    val zone = ZoneId.systemDefault()
     val day = Instant.ofEpochMilli(epochMs.toLong()).atZone(zone).toLocalDate()
-    val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
-    if (day == today.minusDays(1)) return YuyuStrings.t("Yesterday")
+    val currentDay = today ?: Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+    if (day == currentDay.minusDays(1)) return YuyuStrings.t("Yesterday")
     val chinese = YuyuStrings.isChinese()
-    if (day.year == today.year) return day.format(if (chinese) homeMonthDayZh else homeMonthDayEn)
-    val locale = if (chinese) Locale.SIMPLIFIED_CHINESE else Locale.US
-    return day.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
+    if (day.year == currentDay.year) return day.format(if (chinese) homeMonthDayZh else homeMonthDayEn)
+    return day.format(if (chinese) homeMediumDateZh else homeMediumDateEn)
 }
 
 internal fun SessionSummary.currentWorkText(): String? =
@@ -139,10 +145,14 @@ internal data class CardHomeRow(
 
     fun subtitle(nowMs: Long): String = statusLine(nowMs).spoken
 
-    fun statusLine(nowMs: Long): HomeCardLine {
-        node.task?.let { return HomeCardLine(workflowLine(it, nowMs)) }
+    fun statusLine(
+        nowMs: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+        today: LocalDate? = null,
+    ): HomeCardLine {
+        node.task?.let { return HomeCardLine(workflowLine(it, nowMs, zone, today)) }
         val session = if (running > 0) node.runningSession?.takeUnless { it.blockedOnApproval } else node.session
-        val time = formatCardTime(session?.updatedAt ?: chat?.updatedAt ?: node.updatedAt, nowMs)
+        val time = formatCardTime(session?.updatedAt ?: chat?.updatedAt ?: node.updatedAt, nowMs, zone, today)
         val runningChildren = if (running > 0 && waiting == 0 && !node.ownCardRun && batch.isEmpty()) {
             node.children.count { it.cardRunning }
         } else 0
@@ -179,7 +189,7 @@ internal data class CardHomeRow(
                         else -> "Workflow stopped"
                     },
                 ),
-                formatCardTime(node.endedRun.endedAt ?: node.endedRun.updatedAt, nowMs),
+                formatCardTime(node.endedRun.endedAt ?: node.endedRun.updatedAt, nowMs, zone, today),
             ).joinToString(" · ")
             node.stoppedReason != null -> listOfNotNull(
                 YuyuStrings.t("Failed (Home)"), formatAbnormalTurnLine(session?.lastTurn, nowMs)?.first,
@@ -191,10 +201,10 @@ internal data class CardHomeRow(
     }
 
     /** How a workflow stands and the step it is at. Its own row outlives it only while its result stays here. */
-    private fun workflowLine(run: TaskSummary, nowMs: Long): String {
+    private fun workflowLine(run: TaskSummary, nowMs: Long, zone: ZoneId, today: LocalDate?): String {
         val step = run.workflowStep
         val asking = node.children.firstOrNull { it.step != null && it.waits }?.step ?: step
-        val ended = formatCardTime(run.endedAt ?: run.updatedAt, nowMs)
+        val ended = formatCardTime(run.endedAt ?: run.updatedAt, nowMs, zone, today)
         return when {
             run.status == TaskStatus.DONE -> listOf(
                 YuyuStrings.t("Done (workflow)"),
