@@ -4673,3 +4673,68 @@ it.each(['additional', 'peer'] as const)(
     }
   },
 )
+
+it('stacks shortcut rows into two lines in narrow dialogs while keeping the wide row intact', async () => {
+  mockShortcutHost({
+    windows: [
+      { id: 'taskManager', hand: true },
+      { id: 'u-custom01', key: { code: 'KeyK', modifiers: ['ctrl', 'alt'] }, hand: true },
+      { id: 'screenshot' },
+    ],
+  })
+  mount({}, { hostPlatform: 'win32' })
+  await editList()
+
+  const dialog = screen.getByRole('dialog')
+  const list = dialog.querySelector<HTMLElement>('.k-rd-shortcut-list')
+  expect(list).not.toBeNull()
+  expect(list!.classList.contains('-mx-1')).toBe(true)
+  expect(list!.classList.contains('px-1')).toBe(true)
+
+  const handRows = [
+    ...within(screen.getByRole('list', { name: 'At hand' })).getAllByRole('listitem'),
+  ]
+  expect(handRows.length).toBe(2)
+  for (const row of handRows) {
+    expect(row.classList.contains('k-rd-shortcut-row')).toBe(true)
+    expect(row.classList.contains('flex')).toBe(true)
+    expect(row.classList.contains('items-center')).toBe(true)
+    // Toggle stays first (left), edit middle, drag handle last (right) in DOM/focus order.
+    const buttons = [...row.querySelectorAll('button')]
+    expect(buttons).toHaveLength(3)
+    expect(buttons[1]!.classList.contains('k-rd-shortcut-edit')).toBe(true)
+    expect(row.querySelector('.k-rd-shortcut-name')).not.toBeNull()
+  }
+  expect(handRows[0]!.querySelector('.k-rd-shortcut-symbol')?.textContent).toBe('Ctrl+Shift+Esc')
+  // Nameless custom shortcuts keep a single line without an empty second row.
+  expect(handRows[1]!.querySelector('.k-rd-shortcut-symbol')).toBeNull()
+
+  const otherRows = [
+    ...within(screen.getByRole('list', { name: 'Others' })).getAllByRole('listitem'),
+  ]
+  const screenshotRow = otherRows.find((row) =>
+    row.querySelector('.k-rd-shortcut-symbol')?.textContent?.includes('Win+Shift+S'),
+  )
+  expect(screenshotRow).toBeTruthy()
+  expect(screenshotRow!.querySelectorAll('button')).toHaveLength(2)
+
+  const cssRel = '../features/remote-desktop/shortcut-editor.css'
+  const css = readFileSync(new URL(cssRel, import.meta.url), 'utf8')
+  expect(css).toMatch(
+    /\.k-rd-shortcut-list\s*\{[^}]*container:\s*k-rd-shortcuts\s*\/\s*inline-size/,
+  )
+  const narrowBlock = css.match(
+    /@container\s+k-rd-shortcuts\s*\(max-width:\s*\d+em\)\s*\{([\s\S]*)\}/,
+  )
+  expect(narrowBlock).not.toBeNull()
+  expect(narrowBlock![1]).toMatch(
+    /\.k-rd-shortcut-edit:has\(\.k-rd-shortcut-symbol\)\s*\{[^}]*flex-direction:\s*column/,
+  )
+  expect(narrowBlock![1]).toMatch(/\.k-rd-shortcut-symbol\s*\{[^}]*text-overflow:\s*ellipsis/)
+  expect(narrowBlock![1]).not.toMatch(/display:\s*grid/)
+
+  // Clicking the row edit button still opens the edit form.
+  fireEvent.click(handRows[0]!.querySelector<HTMLButtonElement>('.k-rd-shortcut-edit')!)
+  await settle()
+  expect(screen.getByRole('textbox')).toBeTruthy()
+})

@@ -22,19 +22,24 @@ export function useOwnRemoteDesktopStatus(active: boolean) {
   const [status, setStatus] = useState<RemoteDesktopHostStatus | null>(null)
   const [phase, setPhase] = useState<'checking' | 'read' | 'failed'>('checking')
   const seq = useRef(0)
+  const reading = useRef(false)
   const waiting = on && isMac && status !== null && status.installed && !status.permissionsReady
 
   // A plugin can publish status before failing to start. Only a probe can confirm this read.
   const read = useEffectEvent(() => {
     const id = ++seq.current
+    reading.current = true
     window.kettu.remoteDesktop.request('remoteDesktop.probePermissions', {}).then(
       (next) => {
         if (id !== seq.current) return
+        reading.current = false
         setStatus(next)
         setPhase('read')
       },
       () => {
-        if (id === seq.current) setPhase('failed')
+        if (id !== seq.current) return
+        reading.current = false
+        setPhase('failed')
       },
     )
   })
@@ -49,14 +54,15 @@ export function useOwnRemoteDesktopStatus(active: boolean) {
     return () => {
       live = false
       seq.current += 1
+      reading.current = false
       setPhase('checking')
       off()
     }
   }, [active, on])
 
+  // Keep the previous result visible while polling so the readiness row and focus stay put.
   const poll = useEffectEvent(() => {
-    if (phase === 'checking') return
-    setPhase('checking')
+    if (reading.current) return
     read()
   })
   useEffect(() => {

@@ -330,6 +330,7 @@ async function createBotRoutineHarness(options?: {
   const findWork = async (id: string) => (await bots.workOf(bot.id)).find((r) => r.id === id)!
 
   return {
+    dir,
     bots,
     routines,
     routineSessions,
@@ -1212,5 +1213,119 @@ describe('allowSubsessions Bot Routine lifecycle (#12918)', () => {
     expect(settledParent.status).toBe('failed')
     expect(settledParent.error).toContain('Worker Bot lost connection')
     expect(alertSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves accumulated turn output, usage, and changed files on shutdown while waiting for children', async () => {
+    const h = await createBotRoutineHarness()
+    const created = await h.routines.create({
+      name: 'Shutdown Routine',
+      prompt: 'Dispatch child and summarize.',
+      agentId: 'claude-code',
+      projectPath: APP,
+      botId: h.bot.id,
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: NOW } },
+      scope: { level: 'commands', web: false },
+      allowSubsessions: true,
+      timeLimitMinutes: 30,
+      keptRunSessions: 25,
+    })
+
+    const run = await h.routines.runNow(created.id)
+    const sid = await h.waitForRunReady(run.id)
+    h.routines.hooks.turnStarted(sid)
+
+    h.sessionStates.set(sid, 'ready')
+    h.routines.hooks.turnEnded(sid, {
+      stopReason: 'end_turn',
+      error: null,
+      output: 'Dispatched child work for module A.',
+      usage: { total: 150, input: 100, output: 50, thought: null, cacheRead: 20, cacheWrite: null },
+      changedFiles: ['src/a.ts'],
+      openChildWork: true,
+    })
+    await h.settle()
+    expect(h.store.runs.get(run.id)?.status).toBe('running')
+
+    await h.routines.shutdown()
+
+    expect(h.store.runs.get(run.id)).toMatchObject({
+      status: 'interrupted',
+      output: 'Dispatched child work for module A.',
+      usage: { total: 150, input: 100, output: 50, thought: null, cacheRead: 20, cacheWrite: null },
+      changedFiles: ['src/a.ts'],
+      seen: false,
+    })
+  })
+
+  it('persists accumulated turn output, usage, and changed files on child-wait so crash recovery keeps them', async () => {
+    const h = await createBotRoutineHarness()
+    const created = await h.routines.create({
+      name: 'Crash Recovery Routine',
+      prompt: 'Dispatch child and wait.',
+      agentId: 'claude-code',
+      projectPath: APP,
+      botId: h.bot.id,
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: NOW } },
+      scope: { level: 'commands', web: false },
+      allowSubsessions: true,
+      timeLimitMinutes: 30,
+      keptRunSessions: 25,
+    })
+
+    const run = await h.routines.runNow(created.id)
+    const sid = await h.waitForRunReady(run.id)
+    h.routines.hooks.turnStarted(sid)
+
+    h.sessionStates.set(sid, 'ready')
+    h.routines.hooks.turnEnded(sid, {
+      stopReason: 'end_turn',
+      error: null,
+      output: 'Waiting on module B report.',
+      usage: { total: 240, input: 160, output: 80, thought: 10, cacheRead: null, cacheWrite: 5 },
+      changedFiles: ['src/b.ts', 'src/c.ts'],
+      openChildWork: true,
+    })
+    await h.settle()
+
+    // Simulate SIGKILL: drop the old manager from teardown cleanup without calling shutdown().
+    const idx = routineManagers.indexOf(h.routines)
+    if (idx !== -1) routineManagers.splice(idx, 1)
+
+    const restarted = new RoutinesManager({
+      userDataPath: h.dir,
+      file: routinesFile(h.dir, () => {}),
+      threads: h.store as unknown as ThreadStore,
+      sessions: h.routineSessions,
+      agents: {
+        limits: () => [],
+        modelOption: () => undefined,
+        readLimits: async () => {},
+        name: () => 'Claude Code',
+      },
+      log: () => {},
+      events: {
+        changed: () => {},
+        removed: () => {},
+        run: () => {},
+        working: () => {},
+        attention: () => {},
+        paused: () => {},
+      },
+      resolveProject: async (p) => p,
+      now: () => NOW + 5_000,
+    })
+    routineManagers.push(restarted)
+    await restarted.load()
+    await h.settle()
+
+    expect(h.store.runs.get(run.id)).toMatchObject({
+      status: 'interrupted',
+      output: 'Waiting on module B report.',
+      usage: { total: 240, input: 160, output: 80, thought: 10, cacheRead: null, cacheWrite: 5 },
+      changedFiles: ['src/b.ts', 'src/c.ts'],
+      seen: false,
+    })
   })
 })
