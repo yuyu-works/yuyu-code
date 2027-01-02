@@ -532,4 +532,40 @@ describe('hostsReadFailed deep-link retry', () => {
       vi.useRealTimers()
     }
   })
+
+  it('opens immediately on Retry when the computer list already recovered', async () => {
+    const { remoteSession, toastSpy, sendRemoteLink, pushRecovered } = setupHostsReadFailed()
+    const consoleError = vi.spyOn(console, 'error')
+    const errors: unknown[] = []
+    const onError = (event: ErrorEvent) => {
+      errors.push(event.error ?? event.message)
+    }
+    window.addEventListener('error', onError)
+    try {
+      sendRemoteLink()
+      const retryButton = await waitFor(() => {
+        const btn = liveRetryButton()
+        expect(btn).not.toBeNull()
+        return btn!
+      })
+      expect(toastSpy).toHaveBeenCalledTimes(1)
+
+      // The computers list recovers on its own before the user clicks Retry.
+      pushRecovered()
+      await settle()
+
+      fireEvent.click(retryButton)
+      await waitFor(() => {
+        expect(useViewStore.getState().main).toEqual({
+          kind: 'session',
+          sessionId: remoteSession.id,
+        })
+      })
+      expect(toastSpy).toHaveBeenCalledTimes(1)
+      expect(consoleError).not.toHaveBeenCalled()
+      expect(errors).toEqual([])
+    } finally {
+      window.removeEventListener('error', onError)
+    }
+  })
 })

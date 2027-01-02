@@ -473,13 +473,13 @@ export function useAppCommands(): void {
 
     const startHostsRetry = (command: DeepLinkNavigationCommand): void => {
       stopHostsRetry()
-      let active = true
+      let done = false
       const cancel = waitForHostsRetry(() => {
-        active = false
-        if (cancelHostsRetry === cancel) cancelHostsRetry = null
+        done = true
+        cancelHostsRetry = null
         submitNavigation(command)
       })
-      cancelHostsRetry = active ? cancel : null
+      if (!done) cancelHostsRetry = cancel
     }
 
     const commandHostId = (hostId?: string | null): string | null => {
