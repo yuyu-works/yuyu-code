@@ -9,6 +9,8 @@ export type ClipEvent = {
   open?: boolean
   files?: boolean
   data?: Uint8Array
+  /** The text with this number never left for the computer. */
+  unsent?: number
 }
 
 export type ClipWrite = (viewerId: string, data: Uint8Array) => Promise<false | void>

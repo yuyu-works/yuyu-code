@@ -10183,6 +10183,54 @@ describe('media controls on the video port', () => {
     }
   })
 
+  it.each([
+    ['paste', 999],
+    ['paste', 1_000],
+    ['paste', 1_050],
+    ['paste and key', 999],
+    ['paste and key', 1_050],
+    ['key behind a handoff', 999],
+    ['key behind a handoff', 1_050],
+  ])('keeps the deadline of a switch while the timer is late (%s, %i ms)', async (what, wait) => {
+    const t = await switchRoute()
+    const gate = Promise.withResolvers<void>()
+    const handoff = what === 'key behind a handoff'
+    if (handoff)
+      void t.service['viewers'].get('rd_media')!.writes.send(async () => {}, gate.promise)
+    else t.send(pastePart)
+    if (what !== 'paste') t.key('KeyB')
+    const before = t.releases()
+    if (handoff) {
+      t.handle.emitVideo(picture('jpeg', 2))
+      t.confirm(2)
+      await vi.advanceTimersByTimeAsync(0)
+    } else await t.startPaste()
+    const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + wait)
+    try {
+      gate.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      t.finishPaste().catch(() => {})
+      for (let i = 0; i < 20; i++) await Promise.resolve()
+      const sent = handoff ? ['KeyB'] : ['KeyV']
+      expect(t.keys()).toEqual(wait < 1_000 ? sent : [])
+      expect(t.releases()).toBe(before + Number(wait >= 1_000))
+    } finally {
+      now.mockRestore()
+    }
+    await vi.advanceTimersByTimeAsync(300)
+    t.send({ type: 'session.setMode', mode: 'view' })
+    t.send({ type: 'session.takeOver' })
+    await vi.advanceTimersByTimeAsync(0)
+    const released = t.releases()
+    t.key('KeyD')
+    await vi.advanceTimersByTimeAsync(900)
+    t.handle.emitVideo(picture('jpeg', 3))
+    t.confirm(3)
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(t.keys().at(-1)).toBe('KeyD')
+    expect(t.releases()).toBe(released)
+  })
+
   const offer = { type: 'clipboard', id: 2, part: 0, parts: 1, text: 'abc' }
   const shortcut = { type: 'input', event: { ...enter, code: 'KeyV', modifiers: ['meta'] } }
 
