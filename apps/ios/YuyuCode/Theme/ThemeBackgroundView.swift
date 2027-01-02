@@ -110,24 +110,22 @@ struct ThemeBackgroundLayer: View {
 final class ThemeBackgroundImageCache {
   static let shared = ThemeBackgroundImageCache()
 
-  private nonisolated final class DecodeSlot: @unchecked Sendable {
+  private final class DecodeSlot: @unchecked Sendable {
     let token = UUID()
     let result = Mutex<UIImage?>(nil)
-    nonisolated init() {}
-    nonisolated deinit {}
   }
 
-  private nonisolated struct InFlight: @unchecked Sendable {
+  private struct InFlight: @unchecked Sendable {
     let slot: DecodeSlot
     let workItem: DispatchWorkItem
   }
 
-  private nonisolated struct State: @unchecked Sendable {
+  private struct State: @unchecked Sendable {
     var generation: UInt64 = 0
     var inFlight: [String: InFlight] = [:]
   }
 
-  private nonisolated final class Backing: @unchecked Sendable {
+  private final class Backing: @unchecked Sendable {
     let cache = NSCache<NSString, UIImage>()
     let state = Mutex(State())
     let queue = DispatchQueue(
@@ -136,11 +134,9 @@ final class ThemeBackgroundImageCache {
       attributes: .concurrent
     )
 
-    nonisolated init() {
+    init() {
       cache.countLimit = 8
     }
-
-    nonisolated deinit {}
   }
 
   private let backing = Backing()
