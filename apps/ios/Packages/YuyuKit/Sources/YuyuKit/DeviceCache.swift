@@ -273,10 +273,48 @@ public final class DeviceCache: Sendable {
 
   // MARK: Reading
 
-  public func lists(_ hostId: String) -> CachedLists? {
-    let file = listsFile(hostId)
+  public func lists(_ hostId: String, accountId: String? = nil) -> CachedLists? {
+    let file = listsFile(hostId, accountId: accountId)
     if case .lists(let lists)? = state.withLock({ $0.pending[file]?.content }) { return lists }
-    return read(CachedLists.self, from: file)
+    return readLists(from: file)
+  }
+
+  /// Reads cached lists for `hostId` and `accountId` off the caller's thread. File I/O serializes
+  /// on `queue`, while JSON decoding runs on the caller's concurrent executor so multiple hosts
+  /// hydrate in parallel without blocking the main thread.
+  public func loadListsAsync(_ hostId: String, accountId: String? = nil) async -> CachedLists? {
+    let file = listsFile(hostId, accountId: accountId)
+    if case .lists(let lists)? = state.withLock({ $0.pending[file]?.content }) { return lists }
+    enum ReadResult: Sendable {
+      case pending(CachedLists)
+      case data(Data)
+      case missing
+    }
+    let readResult: ReadResult = await withCheckedContinuation { continuation in
+      queue.async {
+        guard !self.isDiscarded else {
+          continuation.resume(returning: .missing)
+          return
+        }
+        if case .lists(let lists)? = self.state.withLock({ $0.pending[file]?.content }) {
+          continuation.resume(returning: .pending(lists))
+          return
+        }
+        if let data = try? Data(contentsOf: file) {
+          continuation.resume(returning: .data(data))
+        } else {
+          continuation.resume(returning: .missing)
+        }
+      }
+    }
+    switch readResult {
+    case .pending(let lists):
+      return lists
+    case .data(let data):
+      return decodeLists(from: data, of: file)
+    case .missing:
+      return nil
+    }
   }
 
   public func thread(_ sessionId: String, on hostId: String) -> CachedThread? {
@@ -331,6 +369,21 @@ public final class DeviceCache: Sendable {
     return notes
   }
 
+  private func readLists(from file: URL) -> CachedLists? {
+    // Missing, or unreadable while the phone is locked.
+    guard let data = try? Data(contentsOf: file) else { return nil }
+    return decodeLists(from: data, of: file)
+  }
+
+  private func decodeLists(from data: Data, of file: URL) -> CachedLists? {
+    // Direct Codable decode avoids allocating an intermediate JSONSerialization + JSONValue tree
+    // for hundreds of cached sessions; fall back only for payloads containing lone surrogates.
+    if let saved = try? JSONDecoder().decode(File<CachedLists>.self, from: data) {
+      return saved.version == 1 ? saved.content : nil
+    }
+    return decode(CachedLists.self, from: data, of: file)
+  }
+
   private func read<T: Codable>(_ type: T.Type, from file: URL) -> T? {
     // Missing, or unreadable while the phone is locked.
     guard let data = try? Data(contentsOf: file) else { return nil }
@@ -370,8 +423,34 @@ public final class DeviceCache: Sendable {
     }
   }
 
-  public func save(_ lists: CachedLists, for hostId: String) {
-    put(.lists(lists), at: listsFile(hostId), for: hostId)
+  public func save(_ lists: CachedLists, for hostId: String, accountId: String? = nil) {
+    put(.lists(lists), at: listsFile(hostId, accountId: accountId), for: hostId)
+  }
+
+  /// Removes cached lists for `accountId` (or the signed-out `"local"` scope when `nil`) across
+  /// every host on disk and in the pending write queue, plus any legacy unscoped `lists.json`.
+  public func removeLists(accountId: String?) {
+    let scope = Self.listScopeName(accountId)
+    let fileName = "\(scope).json"
+    state.withLock { state in
+      for (url, item) in state.pending {
+        if case .lists = item.content,
+          url.lastPathComponent == fileName || url.lastPathComponent == "lists.json"
+        {
+          state.pending[url] = nil
+          state.changes[url, default: 0] += 1
+        }
+      }
+    }
+    queue.async {
+      guard !self.isDiscarded else { return }
+      let folders =
+        (try? FileManager.default.contentsOfDirectory(at: self.folder, includingPropertiesForKeys: nil)) ?? []
+      for hostDir in folders {
+        try? FileManager.default.removeItem(at: hostDir.appending(path: "lists/\(fileName)"))
+        try? FileManager.default.removeItem(at: hostDir.appending(path: "lists.json"))
+      }
+    }
   }
 
   /// Saves the thread's session and its latest entries, as many as the limits allow.
@@ -832,6 +911,10 @@ public final class DeviceCache: Sendable {
     switch content {
     case .lists(let lists):
       try write(JSONEncoder().encode(File(content: lists)), to: file)
+      let legacy = legacyListsFile(hostId)
+      if FileManager.default.fileExists(atPath: legacy.path) {
+        try? FileManager.default.removeItem(at: legacy)
+      }
     case .thread(let thread, let savedAt):
       // Nothing fits: the copy saved before stays.
       guard let cached = trimmed(thread, savedAt: savedAt, file: file) else { return }
@@ -1001,8 +1084,21 @@ public final class DeviceCache: Sendable {
     folder.appending(path: Self.fileName(hostId), directoryHint: .isDirectory)
   }
 
-  private func listsFile(_ hostId: String) -> URL {
+  private func listsFolder(_ hostId: String) -> URL {
+    hostFolder(hostId).appending(path: "lists", directoryHint: .isDirectory)
+  }
+
+  private func legacyListsFile(_ hostId: String) -> URL {
     hostFolder(hostId).appending(path: "lists.json")
+  }
+
+  private func listsFile(_ hostId: String, accountId: String?) -> URL {
+    listsFolder(hostId).appending(path: "\(Self.listScopeName(accountId)).json")
+  }
+
+  private static func listScopeName(_ accountId: String?) -> String {
+    guard let accountId, !accountId.isEmpty else { return "local" }
+    return fileName(accountId)
   }
 
   private func threadsFolder(_ hostId: String) -> URL {

@@ -70,8 +70,17 @@ final class HostModel: Identifiable {
   /// The host's lists as this device keeps them. Views read the copies of each list below, so a
   /// change to one session's summary redraws only what reads the summaries.
   @ObservationIgnored private var cache = HostCache() {
-    didSet { publish() }
+    didSet {
+      if !suppressCachePublish { publish() }
+    }
   }
+  @ObservationIgnored private var suppressCachePublish = false
+  /// Account ID whose scoped list cache this host reads and writes (`nil` when signed out).
+  @ObservationIgnored private var cacheAccountId: String?
+  @ObservationIgnored private var hydrationGeneration = 0
+  @ObservationIgnored private var hydrationTask: Task<Void, Never>?
+  /// True once initial off-main cache hydration has finished (or no disk cache is attached).
+  private(set) var cacheHydrated = true
   private(set) var summaries: [String: SessionSummary] = [:]
   /// The same summaries, each observed on its own, for the rows that show one session's.
   @ObservationIgnored private let summaryById = ObservedByKey<String, SessionSummary>()
@@ -480,15 +489,15 @@ final class HostModel: Identifiable {
     var moved = false
     var touched: Set<String> = []
     if cache.summaryRevision != summaryRevision {
-      // Only the sessions the cache says changed are compared, unless any may have.
-      let changed = cache.changedSessions(since: summaryRevision)
+      // Only the sessions the cache says changed are compared, unless any may have or the cache was reset.
+      let changed = summaryRevision < cache.summaryRevision ? cache.changedSessions(since: summaryRevision) : nil
       summaryRevision = cache.summaryRevision
       let before = summaries
       summaries = cache.summaries
       var waitingBotMainTouched = false
       var acpSessionIdTouched = false
       for id in changed ?? Set(before.keys).union(summaries.keys) where before[id] != summaries[id] {
-        summaryById[id] = summaries[id]
+        summaryById.updateIfTracked(id, to: summaries[id])
         touched.insert(id)
         if WaitingBotMainSessions.matches(before[id]) || WaitingBotMainSessions.matches(summaries[id]) {
           waitingBotMainTouched = true
@@ -699,7 +708,9 @@ final class HostModel: Identifiable {
 
   /// One session's summary, which a view that reads it here is drawn again for only when that
   /// summary changes, where reading `summaries` draws it again on any session's change.
-  func summary(_ id: String) -> SessionSummary? { summaryById[id] }
+  func summary(_ id: String) -> SessionSummary? {
+    summaryById.value(for: id) { cache.summaries[id] }
+  }
 
   /// Maps requested `acpSessionId` values to matching session IDs without observing the whole
   /// `summaries` dictionary; callers subscribe to `acpSessionIdGeneration` instead.
@@ -731,7 +742,7 @@ final class HostModel: Identifiable {
 
   init(
     info: HostInfo, channel: any HostChannel, deviceName: String? = nil, deviceCache: DeviceCache? = nil,
-    drafts: DraftStore? = nil
+    drafts: DraftStore? = nil, accountId: String? = nil
   ) {
     self.info = info
     let artifactCache = ArtifactCache(diskFolder: deviceCache != nil ? ArtifactCache.diskFolder(for: info.id) : nil)
@@ -746,16 +757,9 @@ final class HostModel: Identifiable {
     self.deviceName = deviceName
     self.deviceCache = deviceCache
     self.drafts = drafts
-    if let saved = deviceCache?.lists(info.id) {
-      if saved.known?.contains(.agents) != false { previousShareAgents = (saved.savedAt, saved.agents) }
-      cache.load(saved)
-      cachedAt = saved.savedAt
-      // Its assistant stays marked and first until the computer says what it has.
-      if saved.personalAgent == true { features = [personalAgentV1Feature] }
-    }
+    self.cacheAccountId = accountId
+    self.cacheHydrated = true
     botOrderUnsent = HomeBotOrder.isUnsent(for: info.id)
-    // An initializer's own assignments run no observers.
-    publish()
     screens.onUnwatch = { [weak self] sessionId in
       self?.sessionModels[sessionId]?.unwatched()
       self?.scheduleReleaseThreads()
@@ -763,6 +767,148 @@ final class HostModel: Identifiable {
     asking.onSlow { [weak self] in self?.answersSlowly = $0 }
     readAhead = threadReadAhead(over: channel)
     asking.onWait { [weak self] in self?.app?.allHosts.forEach { $0.readAhead?.update() } }
+  }
+
+  /// Hydrates this host's cached lists off the main thread for `accountId`, skipping disk I/O,
+  /// JSON decoding, and tree construction before the first frame.
+  func hydrateCachedLists(accountId: String?) {
+    cacheAccountId = accountId
+    hydrationTask?.cancel()
+    hydrationTask = nil
+    hydrationGeneration += 1
+    let generation = hydrationGeneration
+    guard let store = deviceCache, !wasRemoved else {
+      cacheHydrated = true
+      return
+    }
+    cacheHydrated = false
+    let hostId = id
+    hydrationTask = Task.detached(priority: .userInitiated) { [weak self] in
+      let loaded = await store.loadListsAsync(hostId, accountId: accountId)
+      guard !Task.isCancelled else { return }
+      let prepared = loaded.map { HostCacheHydration.prepare($0, accountId: accountId) }
+      guard !Task.isCancelled else { return }
+      await MainActor.run {
+        guard let self, self.hydrationGeneration == generation else { return }
+        self.hydrationTask = nil
+        if let prepared,
+          HostCacheHydration.shouldApply(
+            loadedAccountId: prepared.accountId,
+            currentAccountId: self.cacheAccountId,
+            hasLiveData: self.hasLiveSessionSync || (self.loaded && self.cachedAt == nil),
+            hostRemoved: self.wasRemoved || self.deviceCache == nil,
+            belongsElsewhere: self.belongsElsewhere(signedIn: self.cacheAccountId)
+          )
+        {
+          self.applyPreparedCache(prepared)
+        }
+        self.cacheHydrated = true
+        if self.app?.hosts.allSatisfy(\.cacheHydrated) ?? true {
+          HomeBoard.refreshNow()
+        }
+      }
+    }
+  }
+
+  /// Applies pre-built off-main cache hydration results directly without rebuilding `HomeTree`.
+  private func applyPreparedCache(_ hydrated: PreparedHostLists) {
+    suppressCachePublish = true
+    cache = hydrated.cache
+    suppressCachePublish = false
+
+    summaryRevision = hydrated.cache.summaryRevision
+    summaries = hydrated.cache.summaries
+    summaryById.updateAllTracked { hydrated.cache.summaries[$0] }
+    if waitingBotMainSessions != hydrated.waitingBotMainSessions {
+      waitingBotMainSessions = hydrated.waitingBotMainSessions
+    }
+    if hydrated.cache.summaries.values.contains(where: { $0.acpSessionId != nil }) {
+      acpSessionIdGeneration += 1
+    }
+    summaryMutationSeq += 1
+    summaryBaselineSeq = summaryMutationSeq
+    summaryMutationById.removeAll()
+    for model in sessionModels.values { model.summaryChanged(summaries[model.id]) }
+    if cachedPermissionCount != hydrated.permissionCount { cachedPermissionCount = hydrated.permissionCount }
+    if cachedPermissionCountByProject != hydrated.permissionCountByProject {
+      cachedPermissionCountByProject = hydrated.permissionCountByProject
+    }
+    tasks = hydrated.cache.tasks
+    publishedBotsById = hydrated.cache.bots
+    botById.updateAllTracked { hydrated.cache.bots[$0] }
+    for (botId, newBot) in hydrated.cache.bots {
+      syncBotAvatarCache(botId: botId, before: nil, after: newBot)
+    }
+    if bots != hydrated.orderedBots {
+      bots = hydrated.orderedBots
+      app?.retryDeferredBotShares()
+    }
+    if botRequests != hydrated.sortedBotRequests {
+      let before = botRequests
+      botRequests = hydrated.sortedBotRequests
+      let index = { (requests: [BotRequest]) in Dictionary(requests.map { ($0.id, $0) }) { first, _ in first } }
+      Self.publish(index(hydrated.sortedBotRequests), before: index(before), into: botRequestById)
+      Self.publish(
+        ThreadRefs.workBySession(hydrated.sortedBotRequests), before: ThreadRefs.workBySession(before),
+        into: botRequestBySession)
+    }
+    if botChannels != hydrated.cache.botChannels { botChannels = hydrated.cache.botChannels }
+    if personalBotId != hydrated.cache.personalBotId { personalBotId = hydrated.cache.personalBotId }
+    if botRoutingMode != hydrated.cache.botRoutingMode { botRoutingMode = hydrated.cache.botRoutingMode }
+    let nextBotOrder = botOrderUnsent ? nil : hydrated.cache.botOrder
+    if botOrder != nextBotOrder { botOrder = nextBotOrder }
+    if botPins != hydrated.cache.botPins { botPins = hydrated.cache.botPins }
+    if botMemoryProposals != hydrated.cache.botMemoryProposals { botMemoryProposals = hydrated.cache.botMemoryProposals }
+    if projects != hydrated.cache.projects { projects = hydrated.cache.projects }
+    if homeIndex != hydrated.treeIndex { homeIndex = hydrated.treeIndex }
+    let nodes = hydrated.treeNodes.map { HomeNode(host: self, core: $0) }
+    cachedHomeTree = nodes
+    let groups = HomeGroups(nodes)
+    homeGroups = groups
+    if cachedNeedsYou != groups.needsYou { cachedNeedsYou = groups.needsYou }
+    setHomeTotals(HomeTotals(nodes))
+    if requestRounds != hydrated.cache.requestRounds { requestRounds = hydrated.cache.requestRounds }
+    if noProject != hydrated.cache.noProject { noProject = hydrated.cache.noProject }
+    if agents != hydrated.cache.agents { agents = hydrated.cache.agents }
+    if agentOptions != hydrated.cache.agentOptions { agentOptions = hydrated.cache.agentOptions }
+    if prepared != hydrated.cache.prepared { prepared = hydrated.cache.prepared }
+    if known != hydrated.cache.known { known = hydrated.cache.known }
+    if boardListReady != hydrated.cache.boardListReady { boardListReady = hydrated.cache.boardListReady }
+    cachedAt = hydrated.cached.savedAt
+    if hydrated.cached.known?.contains(.agents) != false {
+      previousShareAgents = (hydrated.cached.savedAt, hydrated.cached.agents)
+    }
+    // Its assistant stays marked and first until the computer says what it has.
+    if hydrated.cached.personalAgent == true && features.isEmpty {
+      features = [personalAgentV1Feature]
+    }
+  }
+
+  /// Clears in-memory lists when the signed-in account changes or signs out, and hydrates only from
+  /// the new account's scoped cache when this host remains visible.
+  func resetForAccountChange(to accountId: String?, hydrate: Bool) {
+    hydrationTask?.cancel()
+    hydrationTask = nil
+    hydrationGeneration += 1
+    cacheAccountId = accountId
+    clearCachedListsInMemory()
+    if hydrate {
+      hydrateCachedLists(accountId: accountId)
+    } else {
+      cacheHydrated = true
+    }
+    HomeBoard.refreshNow()
+  }
+
+  private func clearCachedListsInMemory() {
+    hasLiveSessionSync = false
+    hasLiveBotsSync = false
+    botListFailed = false
+    previousShareAgents = nil
+    cachedAt = nil
+    listsDropped = false
+    if !state.isConnected { features = [] }
+    cache = HostCache()
   }
 
   /// Reads beside `client`, whose requests are what the user waits for.
@@ -809,6 +955,10 @@ final class HostModel: Identifiable {
   /// Stops every pending or future cache write for this host when its server is removed.
   /// Pass `deleteSharedDiskCaches: false` when another remaining server still knows this host.
   func discardCaches(deleteSharedDiskCaches: Bool = true) {
+    hydrationTask?.cancel()
+    hydrationTask = nil
+    hydrationGeneration += 1
+    cacheHydrated = true
     savedUsage = nil
     readAhead?.stop()
     readAhead = nil
@@ -822,6 +972,10 @@ final class HostModel: Identifiable {
   /// Deletes what this device saved of the host, its sessions' drafts included, and saves nothing
   /// of it from now on.
   func deleteCache() {
+    hydrationTask?.cancel()
+    hydrationTask = nil
+    hydrationGeneration += 1
+    cacheHydrated = true
     savedUsage = nil
     cache.resetSessionsRevision()
     hasLiveSessionSync = false
@@ -930,7 +1084,7 @@ final class HostModel: Identifiable {
   /// Only lists the host sent are saved, not saved ones with events on top.
   private func saveLists() {
     guard loaded, cachedAt == nil else { return }
-    deviceCache?.save(cache.cached(personalAgent: supportsPersonalAgent), for: id)
+    deviceCache?.save(cache.cached(personalAgent: supportsPersonalAgent), for: id, accountId: cacheAccountId)
   }
 
   /// What is shown stops being live, and carries the time it was last current until the host sends
@@ -1301,6 +1455,9 @@ final class HostModel: Identifiable {
     task = nil
     readAhead?.stop()
     readAhead = nil
+    hydrationTask?.cancel()
+    hydrationTask = nil
+    hydrationGeneration += 1
     createdBotSpends?.stopAll()
     screens.disconnected()
     connectionRecovery.stop()
@@ -2970,13 +3127,16 @@ final class HostModel: Identifiable {
       connectionRecovery.roundMissed()
       cache.closed(reason)
       if reason == .otherAccount {
-        cache.resetSessionsRevision()
-        hasLiveSessionSync = false
+        hydrationTask?.cancel()
+        hydrationTask = nil
+        hydrationGeneration += 1
+        cacheHydrated = true
+        clearCachedListsInMemory()
         app?.prunePendingShares(forHost: id)
-        hasLiveBotsSync = false
         if belongsElsewhere(signedIn: app?.account.account?.profile.id) {
           app?.pruneFilteredHostNavigation(for: [id])
         }
+        HomeBoard.refreshNow()
       }
       if reason.forgetsDevice {
         browserTabs.clear()

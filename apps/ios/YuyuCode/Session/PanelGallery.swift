@@ -44,9 +44,9 @@
       ]
     }
 
-    static func hosts() -> [HostModel] {
+    static func hosts(accountId: String? = nil) -> [HostModel] {
       if SessionBench.isLaunch || SessionBench.isLaunchSeed {
-        return launchHosts()
+        return launchHosts(accountId: accountId)
       }
       var answers = ComputersGallery.answers()
       let now = Date.now.timeIntervalSince1970 * 1000
@@ -133,7 +133,7 @@
       ]
     }
 
-    static func launchHosts() -> [HostModel] {
+    static func launchHosts(accountId: String? = nil) -> [HostModel] {
       let base = ComputersGallery.answers()
       let now = Date.now.timeIntervalSince1970 * 1000
       return BenchThread.launchHostSpecs.map { spec in
@@ -158,7 +158,8 @@
         return HostModel(
           info: HostInfo(id: spec.id, name: spec.name, kind: spec.kind, system: spec.system, version: "0.2.4"),
           channel: channel,
-          deviceCache: SessionBench.isLaunchSeed ? nil : SessionBench.launchCache
+          deviceCache: SessionBench.isLaunchSeed ? nil : SessionBench.launchCache,
+          accountId: accountId
         )
       }
     }

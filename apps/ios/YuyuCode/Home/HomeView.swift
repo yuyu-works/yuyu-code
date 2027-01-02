@@ -185,7 +185,8 @@ struct HomeView: View {
     }
     if !LaunchSignposts.shared.completed {
       let hasRows = opening == .lists && !content.isEmpty
-      let hasCached = hosts.contains { $0.loaded && $0.cachedAt != nil }
+      let allHydrated = hosts.allSatisfy(\.cacheHydrated)
+      let hasCached = allHydrated && hosts.contains { $0.loaded && $0.cachedAt != nil }
       let allFresh = !hosts.isEmpty && hosts.allSatisfy { $0.loaded && $0.cachedAt == nil }
       LaunchSignposts.shared.observeHome(hasRows: hasRows, hasCached: hasCached, allFresh: allFresh)
     }

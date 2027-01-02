@@ -105,7 +105,7 @@
         return
       }
       if Self.isLaunchSeed {
-        Task { await seedLaunchCache() }
+        Task { await seedLaunchCache(accountId: app.account.signedInId.value) }
         return
       }
       if Self.isLaunch {
@@ -506,7 +506,7 @@
 
     /// Seeds the persistent `launchCache` with cached lists for 3 computers (350 sessions,
     /// 6 projects) and writes `Documents/bench/launch-seeded.json` once flushed to disk.
-    private func seedLaunchCache() async {
+    private func seedLaunchCache(accountId: String?) async {
       let cache = Self.launchCache
       cache.removeAll()
       let base = ComputersGallery.answers()
@@ -526,13 +526,13 @@
           agentOptions: options,
           known: [.sessions, .projects, .agents, .agentOptions, .tasks, .bots]
         )
-        cache.save(lists, for: spec.id)
+        cache.save(lists, for: spec.id, accountId: accountId)
       }
       cache.flush()
       for _ in 0..<100 {
         if cache.bytesWritten > 0 {
           let reloaded = DeviceCache(folder: Self.launchCacheFolder)
-          if BenchThread.launchHostSpecs.allSatisfy({ reloaded.lists($0.id) != nil }) { break }
+          if BenchThread.launchHostSpecs.allSatisfy({ reloaded.lists($0.id, accountId: accountId) != nil }) { break }
         }
         try? await Task.sleep(for: .milliseconds(50))
       }

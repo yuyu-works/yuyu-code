@@ -1575,6 +1575,7 @@ final class AppModel {
         if status != .signingIn, accountId != nil, id != accountId {
           NotificationsModel.shared.clearSubscriptionAlerts()
           deviceCache.removeUsage()
+          deviceCache.removeLists(accountId: accountId)
           for host in allHosts { host.savedUsage = nil }
         }
         pairingLinks.accountChanged()
@@ -1593,8 +1594,10 @@ final class AppModel {
           var filteredHostIds: Set<String> = []
           for host in allHosts {
             host.isolateHeldShares(for: id)
+            let filtered = host.belongsElsewhere(signedIn: id)
+            host.resetForAccountChange(to: id, hydrate: !filtered)
             agentInbox.clearPendingReads(hostId: host.id)
-            if host.belongsElsewhere(signedIn: id) {
+            if filtered {
               agentInbox.removeHost(host.id)
               filteredHostIds.insert(host.id)
             }
@@ -1851,7 +1854,7 @@ final class AppModel {
           YouGallery.isOn
           ? YouGallery.hosts()
           : PanelGallery.isOn
-            ? PanelGallery.hosts()
+            ? PanelGallery.hosts(accountId: account.signedInId.value)
             : RoutinesGallery.isOn
               ? RoutinesGallery.hosts()
               : ArtifactsGallery.isOn
@@ -1863,6 +1866,10 @@ final class AppModel {
         if UsageGallery.isOn { paths[.home] = [.usage(hostId: nil)] }
         if ArtifactsGallery.isOn { section = .library }
         allHosts.forEach { $0.app = self }
+        if SessionBench.isLaunch {
+          let activeAccountId = account.signedInId.value
+          allHosts.forEach { $0.hydrateCachedLists(accountId: activeAccountId) }
+        }
         phase = .main
         if RoutinesGallery.isOn {
           section = .library
@@ -1886,16 +1893,24 @@ final class AppModel {
     let known = knownHosts.hosts.filter { seenIds.insert($0.id).inserted }
     guard !known.isEmpty else { return }
     let deviceKeys = deviceKeys
-    allHosts += known.map { host in
+    let activeAccountId = account.signedInId.value
+    let created = known.map { host in
       let channel = RemoteChannel(
         host: host, client: client, deviceKey: { try deviceKeys.key() }, store: knownHosts,
         relay: account.relayAccess, account: account.signedInId.read, cellularOnly: cellularOnly, peers: peerSystem)
       let model = HostModel(
         info: host.info, channel: channel, deviceName: host.deviceName, deviceCache: deviceCache,
-        drafts: draftStore)
+        drafts: draftStore, accountId: activeAccountId)
       model.app = core.rootApp ?? self
       model.remember(host)
       return model
+    }
+    allHosts += created
+    // Hydrate cached lists off the main thread only for hosts visible under the current account.
+    for model in created {
+      if !model.belongsElsewhere(signedIn: activeAccountId) {
+        model.hydrateCachedLists(accountId: activeAccountId)
+      }
     }
     // The computer chosen last time, while this device still shows it for the signed-in account.
     if let id = defaults.string(forKey: activeInstance.storageScope.hostFilterDefaultsKey),
@@ -2096,7 +2111,7 @@ final class AppModel {
     }
     let model = HostModel(
       info: host.info, channel: channel, deviceName: host.deviceName, deviceCache: deviceCache,
-      drafts: draftStore)
+      drafts: draftStore, accountId: account.signedInId.value)
     model.app = core.rootApp ?? self
     model.remember(host)
     allHosts.append(model)
