@@ -268,6 +268,7 @@ export class RemoteDesktopViewer {
     this.replacing = this.modern && !!choices.replaces;
     this.returning = choices.screen !== undefined;
     const hostId = binding.link.hostId;
+    if (choices.muteOffHost === hostId) this.mute.load(false, true);
     const current = (): boolean => choices.qualityCurrent?.(hostId) !== false;
     if (!smooth && current()) this.state.quality = choices.quality;
     const quality = (): RemoteDesktopQuality | undefined =>
@@ -1438,6 +1439,10 @@ export class RemoteDesktopViewer {
   private muteStep(step: DesktopMuteStep): void {
     const host = this.binding?.link.hostId;
     if (!this.mute.pending) this.clearMuteTimer();
+    if (host) {
+      if (this.mute.turnedOff) this.choices.muteOffHost = host;
+      else if (this.choices.muteOffHost === host) this.choices.muteOffHost = '';
+    }
     if (step.save !== undefined && host) this.output.audio?.saveMute?.(host, step.save);
     if (step.send !== undefined) {
       if (this.binary?.canMuteThere && this.state.control) {

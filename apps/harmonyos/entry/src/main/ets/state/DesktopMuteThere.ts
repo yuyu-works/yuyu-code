@@ -26,6 +26,8 @@ export class DesktopMuteThere {
   private saved: boolean;
   private requested = false;
   private pendingTarget?: boolean;
+  private pendingManual = false;
+  private wantedOff = false;
   private unsupported = false;
   private deniedShown = false;
   private autoSent = false;
@@ -50,18 +52,26 @@ export class DesktopMuteThere {
     return this.saved;
   }
 
-  load(saved: boolean): void {
+  get turnedOff(): boolean {
+    return this.wantedOff;
+  }
+
+  load(saved: boolean, turnedOff?: boolean): void {
     this.saved = saved;
+    if (turnedOff !== undefined) this.wantedOff = turnedOff;
   }
 
   clearPending(): void {
     this.pendingTarget = undefined;
+    this.pendingManual = false;
   }
 
   timeout(): DesktopMuteStep {
     if (this.pendingTarget === undefined) return this.step();
+    const manual = this.pendingManual;
     this.pendingTarget = undefined;
-    return this.step(undefined, this.visible ? 'timeout' : undefined);
+    this.pendingManual = false;
+    return this.step(undefined, manual && this.visible ? 'timeout' : undefined);
   }
 
   private step(send?: boolean, notice?: DesktopMuteNotice, save?: boolean): DesktopMuteStep {
@@ -88,14 +98,17 @@ export class DesktopMuteThere {
       if (wasVisible || (wasListening && !this.listening) || (hadControl && !this.control) || !this.capable) {
         this.requested = false;
         this.pendingTarget = undefined;
+        this.pendingManual = false;
         this.autoSent = false;
         this.deniedShown = false;
       }
       return this.step();
     }
-    if (!wasVisible && this.saved && !this.requested && this.pendingTarget === undefined && !this.autoSent) {
+    if (!wasVisible && this.saved && !this.wantedOff && !this.requested &&
+      this.pendingTarget === undefined && !this.autoSent) {
       this.autoSent = true;
       this.pendingTarget = true;
+      this.pendingManual = false;
       this.deniedShown = false;
       return this.step(true);
     }
@@ -106,13 +119,25 @@ export class DesktopMuteThere {
     if (!this.visible || this.pendingTarget !== undefined) return this.step();
     const next = !this.requested;
     this.pendingTarget = next;
+    this.pendingManual = true;
+    this.wantedOff = !next;
     this.autoSent = true;
     this.deniedShown = false;
     return this.step(next);
   }
 
   receive(status: RemoteDesktopMuteStatus): DesktopMuteStep {
-    if (!this.capable || !this.listening) return this.step();
+    if (!this.capable) return this.step();
+    if (!this.listening) {
+      if (this.wantedOff && status.state !== 'unsupported' && !status.denied && !status.requested) {
+        this.wantedOff = false;
+        if (this.saved) {
+          this.saved = false;
+          return this.step(undefined, undefined, false);
+        }
+      }
+      return this.step();
+    }
     const wasRequested = this.requested;
     const affected = wasRequested || this.pendingTarget === true || (this.visible && this.saved);
 
@@ -121,6 +146,7 @@ export class DesktopMuteThere {
       this.requested = status.requested;
       this.unsupported = true;
       this.pendingTarget = undefined;
+      this.pendingManual = false;
       this.deniedShown = false;
       return this.step(undefined, first && affected ? 'unsupported' : undefined);
     }
@@ -130,6 +156,7 @@ export class DesktopMuteThere {
       this.requested = status.requested;
       this.deniedShown = true;
       this.pendingTarget = undefined;
+      this.pendingManual = false;
       return this.step(undefined, first ? 'denied' : undefined);
     }
 
@@ -137,8 +164,24 @@ export class DesktopMuteThere {
 
     if (status.state === 'local' && !status.requested) {
       this.requested = false;
-      if (!wasRequested) return this.step();
+      if (!wasRequested) {
+        let save: boolean | undefined;
+        if (this.wantedOff) {
+          this.wantedOff = false;
+          if (this.saved) {
+            this.saved = false;
+            save = false;
+          }
+        }
+        if (this.pendingTarget === false) {
+          this.pendingTarget = undefined;
+          this.pendingManual = false;
+        }
+        return this.step(undefined, undefined, save);
+      }
       this.pendingTarget = undefined;
+      this.pendingManual = false;
+      this.wantedOff = false;
       let save: boolean | undefined;
       if (this.saved) {
         this.saved = false;
@@ -153,9 +196,17 @@ export class DesktopMuteThere {
     if (this.pendingTarget !== undefined && status.requested === this.pendingTarget) {
       const confirmed = this.pendingTarget;
       this.pendingTarget = undefined;
+      this.pendingManual = false;
+      if (!confirmed) this.wantedOff = false;
       if (confirmed !== this.saved) {
         this.saved = confirmed;
         save = confirmed;
+      }
+    } else if (this.wantedOff && !status.requested) {
+      this.wantedOff = false;
+      if (this.saved) {
+        this.saved = false;
+        save = false;
       }
     }
     return this.step(undefined, undefined, save);
