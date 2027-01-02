@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { baseBotChatScreenOrder, botWorkGroupKey, computeCustomDragStep, computeDragAutoScrollDelta, nudgeTargetIndex, reorderHome, resolveLiveDropNeighbors, stripHostPrefix } from '../../../yuyu_kit/src/main/ets/model/HomeReorder.ts';
+import { baseBotChatScreenOrder, botWorkGroupKey, computeCustomDragStep, computeDragAutoScrollDelta, nudgeTargetIndex, reorderHome, resolveLiveDropNeighbors, shouldStopDragAutoScroll, stripHostPrefix } from '../../../yuyu_kit/src/main/ets/model/HomeReorder.ts';
 
 const cases = JSON.parse(readFileSync(new URL('./home-reorder-cases.json', import.meta.url), 'utf8'));
 assert.equal(cases.length, 14);
@@ -73,6 +73,22 @@ test('computeDragAutoScrollDelta scrolls near top and bottom edges and stops ins
   assert.ok(computeDragAutoScrollDelta(120, 100, 700) < 0);
   assert.ok(computeDragAutoScrollDelta(685, 100, 700) > 0);
   assert.equal(computeDragAutoScrollDelta(300, 100, 100), 0);
+});
+
+test('shouldStopDragAutoScroll stops at group first/last slot before scrolling the card off screen', () => {
+  // Middle of group: keep scrolling in both directions
+  assert.equal(shouldStopDragAutoScroll(8, 2, 0, 5, 400, 74, 100, 700), false);
+  assert.equal(shouldStopDragAutoScroll(-8, 2, 0, 5, 400, 74, 100, 700), false);
+  // At last slot (maxIndex=5) scrolling down: still below viewport -> keep scrolling to bring it into view
+  assert.equal(shouldStopDragAutoScroll(8, 5, 0, 5, 680, 74, 100, 700), false);
+  // At last slot fully in view or nearing top edge -> STOP so the card never scrolls off top!
+  assert.equal(shouldStopDragAutoScroll(8, 5, 0, 5, 600, 74, 100, 700), true);
+  assert.equal(shouldStopDragAutoScroll(8, 5, 0, 5, 120, 74, 100, 700), true);
+  // At first slot (minIndex=0) scrolling up: still above viewport -> keep scrolling to bring it into view
+  assert.equal(shouldStopDragAutoScroll(-8, 0, 0, 5, 40, 74, 100, 700), false);
+  // At first slot fully in view or nearing bottom edge -> STOP so the card never scrolls off bottom!
+  assert.equal(shouldStopDragAutoScroll(-8, 0, 0, 5, 110, 74, 100, 700), true);
+  assert.equal(shouldStopDragAutoScroll(-8, 0, 0, 5, 640, 74, 100, 700), true);
 });
 
 test('baseBotChatScreenOrder preserves drag-start screen order and appends new chats', () => {

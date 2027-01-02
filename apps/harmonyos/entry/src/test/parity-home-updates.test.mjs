@@ -2110,30 +2110,62 @@ test('dragging to tail, top bar, or bottom tab bar saves clamped order and stops
   textOn(page);
   const s1Ctrl = findDragControl(page, c => c.label.includes('s1'));
   const rect1 = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['project:a//code', 'a/s1']));
-  // Drag s1 past Show 2 more tail into bottom tab bar (y=750 > listBottom=700)
+  // Drag s1 past Show 2 more tail into bottom tab bar (y=750 > listBottom=700):
+  // s1 jumps to last slot (already fully inside [100..700]), so auto-scroll stays stopped instead of scrolling s1 off screen!
   s1Ctrl.drag.onAction(finger(rect1.windowOffset.y + 20));
   s1Ctrl.drag.start(finger(rect1.windowOffset.y + 26));
   s1Ctrl.drag.update(finger(750));
-  assert.ok(page.autoScrollSpeed > 0, 'near bottom edge must activate downward auto-scroll');
+  assert.equal(page.autoScrollSpeed, 0, 'already at last slot inside view: must not scroll the group off screen');
+  assert.equal(page.autoScrollTimer, -1);
   s1Ctrl.drag.end(finger(750));
-  assert.equal(page.autoScrollTimer, -1, 'lift must stop auto-scroll');
-  assert.equal(page.autoScrollSpeed, 0);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0][2], ['s2', 's3', 's4', 's5', 's1', 's6', 's7']);
 
   // Sync snapshot before starting second drag (as AppStore optimistic update does in production)
   setPageInput(page, makeSessInput());
-  // Drag s3 up over top bar (y=20 < listTop=100)
+  // Drag s3 up over top bar (y=20 < listTop=100): reaches first slot already inside view -> commits cleanly without scrolling off screen
   const s3Ctrl = findDragControl(page, c => c.label.includes('s3'));
   const rect3 = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['project:a//code', 'a/s3']));
   s3Ctrl.drag.onAction(finger(rect3.windowOffset.y + 20));
   s3Ctrl.drag.start(finger(rect3.windowOffset.y + 14));
   s3Ctrl.drag.update(finger(20));
-  assert.ok(page.autoScrollSpeed < 0, 'near top edge must activate upward auto-scroll');
+  assert.equal(page.autoScrollSpeed, 0, 'already at first slot inside view: must not scroll the group off screen');
   s3Ctrl.drag.end(finger(20));
   assert.equal(page.autoScrollTimer, -1);
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[1][2], ['s3', 's1', 's2', 's4', 's5', 's6', 's7']);
+});
+
+test('edge auto-scroll runs while more group slots lie off-screen and stops once the boundary slot enters view', () => {
+  const h = createHomeHarness();
+  const ids = Array.from({ length: 14 }, (_, i) => 's' + (i + 1));
+  const page = openHome(h, makeInput({
+    projectsByHost: { a: [makeProject('Tall', '/tall', { sessionSort: 'custom', sessionOrder: ids })] },
+    sessions: ids.map((id, i) => makeSession('a', id, { title: 'Row ' + (i + 1), projectPath: '/tall', projectName: 'Tall', updatedAt: NOW - i * 1000 })),
+  }), { maxCount: 10, onReadAll: () => true });
+  attachLiveGeometry(page, 100, 500); // viewport [100..600]; 14 rows span ~1036vp
+  textOn(page);
+  const s1Ctrl = findDragControl(page, c => c.label.includes('Row 1'));
+  const rect1 = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['project:a//tall', 'a/s1']));
+  s1Ctrl.drag.onAction(finger(rect1.windowOffset.y + 20));
+  s1Ctrl.drag.start(finger(rect1.windowOffset.y + 26));
+  // Near bottom edge (y=585 in [528..600]): currentIndex < maxIndex -> auto-scroll activates!
+  s1Ctrl.drag.update(finger(585));
+  assert.ok(page.autoScrollSpeed > 0, 'must auto-scroll down while later group slots are still below viewport');
+  // Simulate list scrolling down until the last slot (maxIndex) is inside [100..600]
+  page.list.yOffset = 700;
+  s1Ctrl.drag.update(finger(585));
+  assert.equal(page.autoScrollSpeed, 0, 'must stop downward auto-scroll once last slot is visible in viewport');
+  assert.equal(page.autoScrollTimer, -1);
+  // Now drag toward top edge (y=115 in [100..172]) while scrollY=700 -> first slot is above viewport -> upward auto-scroll activates!
+  s1Ctrl.drag.update(finger(115));
+  assert.ok(page.autoScrollSpeed < 0, 'must auto-scroll up while earlier group slots are above viewport');
+  // Once scrolled back to 0, first slot enters view -> stops upward auto-scroll!
+  page.list.yOffset = 0;
+  s1Ctrl.drag.update(finger(115));
+  assert.equal(page.autoScrollSpeed, 0, 'must stop upward auto-scroll once first slot is visible in viewport');
+  assert.equal(page.autoScrollTimer, -1);
+  s1Ctrl.drag.cancel();
 });
 
 

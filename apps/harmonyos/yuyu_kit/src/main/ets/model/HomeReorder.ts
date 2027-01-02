@@ -246,6 +246,33 @@ export function computeDragAutoScrollDelta(
   return 0;
 }
 
+/**
+ * Stops edge auto-scrolling when the dragged card is already at its group's first/last slot
+ * and scrolling further would carry that slot out of the visible viewport.
+ */
+export function shouldStopDragAutoScroll(
+  speed: number,
+  currentIndex: number,
+  minIndex: number,
+  maxIndex: number,
+  slotTop: number,
+  slotHeight: number,
+  viewTop: number,
+  viewBottom: number,
+): boolean {
+  if (speed === 0 || viewBottom <= viewTop) return true;
+  const safeHeight = slotHeight > 0 ? slotHeight : 0;
+  const slotBottom = slotTop + safeHeight;
+  const guard = Math.min(safeHeight, 48);
+  if (speed > 0 && currentIndex >= maxIndex) {
+    return slotBottom <= viewBottom || slotTop <= viewTop + guard;
+  }
+  if (speed < 0 && currentIndex <= minIndex) {
+    return slotTop >= viewTop || slotBottom >= viewBottom - guard;
+  }
+  return false;
+}
+
 export interface IdentifiableItem {
   id: string;
 }

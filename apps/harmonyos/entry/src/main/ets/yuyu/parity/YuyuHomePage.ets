@@ -14,7 +14,7 @@ import { WorkflowRecordList } from '../../components/WorkflowRecord';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { backSteps } from '../../state/BackSteps';
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
-import { baseBotChatScreenOrder, computeCustomDragStep, computeDragAutoScrollDelta, computeHomeProjectReorder, homeBotOrderId, moveBotChat, nudgeTargetIndex, reorderHome, resolveLiveDropNeighbors } from '@yuyu/kit';
+import { baseBotChatScreenOrder, computeCustomDragStep, computeDragAutoScrollDelta, computeHomeProjectReorder, homeBotOrderId, moveBotChat, nudgeTargetIndex, reorderHome, resolveLiveDropNeighbors, shouldStopDragAutoScroll } from '@yuyu/kit';
 import type { BotChatOrder, BotView, HomeProjectReorderAction, HomeProjectRowModel, HostSummary, OrderedBotChat, SessionSort } from '@yuyu/kit';
 import { relativeTimeText } from '../../theme/BotV2Strings';
 import type { ThemePalette } from '../../theme/Palette';
@@ -1380,7 +1380,13 @@ export struct YuyuHomePage {
     this.dragTranslateY = step.translateY;
   }
 
-  private updateAutoScroll(fingerY: number): void {
+  private dragSlotWindowTop(drag: ActiveHomeDrag, index: number): number {
+    let offset = 0;
+    for (let i = 0; i < index && i < drag.heights.length; i++) offset += drag.heights[i];
+    return drag.laneOriginWindowY + offset - this.currentScrollY();
+  }
+
+  private autoScrollSpeedFor(drag: ActiveHomeDrag, fingerY: number): number {
     let listTop = 0;
     let listBottom = 0;
     try {
@@ -1395,6 +1401,23 @@ export struct YuyuHomePage {
       listBottom = 0;
     }
     const speed = computeDragAutoScrollDelta(fingerY, listTop, listBottom);
+    if (speed === 0) return 0;
+    const slotTop = this.dragSlotWindowTop(drag, drag.currentIndex);
+    const slotHeight = drag.heights[drag.currentIndex] ?? 0;
+    if (shouldStopDragAutoScroll(speed, drag.currentIndex, drag.minIndex, drag.maxIndex,
+      slotTop, slotHeight, listTop, listBottom)) {
+      return 0;
+    }
+    return speed;
+  }
+
+  private updateAutoScroll(fingerY: number): void {
+    const active = this.activeDrag;
+    if (active === null || active.cancelled) {
+      this.stopAutoScroll();
+      return;
+    }
+    const speed = this.autoScrollSpeedFor(active, fingerY);
     this.autoScrollSpeed = speed;
     if (speed === 0) {
       this.stopAutoScroll();
@@ -1403,20 +1426,29 @@ export struct YuyuHomePage {
     if (this.autoScrollTimer < 0) {
       this.autoScrollTimer = setInterval((): void => {
         const drag = this.activeDrag;
-        if (drag === null || drag.cancelled || this.isDragBlocked() || this.autoScrollSpeed === 0) {
+        if (drag === null || drag.cancelled || this.isDragBlocked()) {
+          this.stopAutoScroll();
+          return;
+        }
+        const nextSpeed = this.autoScrollSpeedFor(drag, drag.lastFingerY);
+        this.autoScrollSpeed = nextSpeed;
+        if (nextSpeed === 0) {
           this.stopAutoScroll();
           return;
         }
         try {
-          this.list.scrollBy(0, this.autoScrollSpeed);
+          this.list.scrollBy(0, nextSpeed);
         } catch {
           try {
-            this.list.scrollTo({ xOffset: 0, yOffset: Math.max(0, this.currentScrollY() + this.autoScrollSpeed) });
+            this.list.scrollTo({ xOffset: 0, yOffset: Math.max(0, this.currentScrollY() + nextSpeed) });
           } catch {
             // Headless scroller without scrollBy/scrollTo.
           }
         }
         this.updateCustomDragPosition(drag.lastFingerY);
+        const afterSpeed = this.autoScrollSpeedFor(drag, drag.lastFingerY);
+        this.autoScrollSpeed = afterSpeed;
+        if (afterSpeed === 0) this.stopAutoScroll();
       }, 16);
     }
   }
