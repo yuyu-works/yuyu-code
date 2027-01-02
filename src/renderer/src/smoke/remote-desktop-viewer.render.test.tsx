@@ -4688,6 +4688,8 @@ it('stacks shortcut rows into two lines in narrow dialogs while keeping the wide
   const dialog = screen.getByRole('dialog')
   const list = dialog.querySelector<HTMLElement>('.k-rd-shortcut-list')
   expect(list).not.toBeNull()
+  expect(list!.classList.contains('-mx-1')).toBe(true)
+  expect(list!.classList.contains('px-1')).toBe(true)
 
   const handRows = [
     ...within(screen.getByRole('list', { name: 'At hand' })).getAllByRole('listitem'),

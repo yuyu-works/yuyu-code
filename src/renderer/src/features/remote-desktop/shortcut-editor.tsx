@@ -234,7 +234,7 @@ export function ShortcutEditor({
           <>
             <GlideList
               rows="li"
-              className="k-rd-shortcut-list max-h-[min(55vh,26rem)] overflow-y-auto overscroll-contain"
+              className="k-rd-shortcut-list -mx-1 max-h-[min(55vh,26rem)] overflow-y-auto overscroll-contain px-1"
             >
               <h3 className="mb-1 text-small font-medium text-tertiary">{t('shortcuts.hand')}</h3>
               <DragDropProvider
