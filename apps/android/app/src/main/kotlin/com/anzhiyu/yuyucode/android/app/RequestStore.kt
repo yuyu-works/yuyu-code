@@ -37,6 +37,7 @@ import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
+import com.anzhiyu.yuyucode.kit.model.activeWorkflowNeeds
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
@@ -173,7 +174,7 @@ internal data class NeedItem(
         )
         is Kind.Session -> {
             val needBot = bot(hostStatesById)
-            val canOpenHome = needBot != null && hostStatesById[needBot.hostId]?.isPairedBotHomeHost == true
+            val canOpenHome = needBot != null && hostStatesById[needBot.hostId].canOpenBotOnHost(needBot.botId)
             when {
                 kind.summary.isBotMain && canOpenHome -> AppRoute.BotChat(
                     hostId = needBot!!.hostId,
@@ -211,7 +212,53 @@ internal data class NeedItem(
 
     /** Selects the actionable human-facing [TaskNeed] (including a step's own `Asking` question). */
     fun taskNeed(view: TaskView?): TaskNeed? =
-        view?.needs?.lastOrNull { need -> need.isOwnTaskNeed }
+        view?.let(::activeWorkflowNeeds)?.lastOrNull { need -> need.isOwnTaskNeed }
+}
+
+/** Result of looking up the step session for a workflow task's active question. */
+internal sealed interface TaskQuestionSessionLookup {
+    data class Ready(val session: SessionRef) : TaskQuestionSessionLookup
+    data class UnpairedHost(val hostId: String, val sessionId: String) : TaskQuestionSessionLookup
+    data object None : TaskQuestionSessionLookup
+}
+
+/**
+ * Resolves the step session for a workflow task's active question, distinguishing an unpaired
+ * remote computer from a task that has no open question.
+ */
+internal fun resolveTaskQuestionSession(
+    hostId: String,
+    task: TaskSummary,
+    view: TaskView?,
+    knownHostIds: Set<String>,
+): TaskQuestionSessionLookup {
+    if (view != null) {
+        val primaryNeed = activeWorkflowNeeds(view).lastOrNull { it.isOwnTaskNeed } as? TaskNeed.Asking
+            ?: return TaskQuestionSessionLookup.None
+        if (primaryNeed.question.isNullOrBlank() || primaryNeed.sessionId.isBlank()) {
+            return TaskQuestionSessionLookup.None
+        }
+        val remoteHostId = primaryNeed.hostId?.takeIf { it.isNotBlank() }
+        return when {
+            remoteHostId == null || remoteHostId == hostId ->
+                TaskQuestionSessionLookup.Ready(SessionRef(hostId, primaryNeed.sessionId))
+            remoteHostId in knownHostIds ->
+                TaskQuestionSessionLookup.Ready(SessionRef(remoteHostId, primaryNeed.sessionId))
+            else ->
+                TaskQuestionSessionLookup.UnpairedHost(remoteHostId, primaryNeed.sessionId)
+        }
+    }
+    val step = task.askingQuestionStep ?: return TaskQuestionSessionLookup.None
+    val sid = step.sessionId?.takeIf { it.isNotBlank() } ?: return TaskQuestionSessionLookup.None
+    val remoteHostId = step.hostId?.takeIf { it.isNotBlank() }
+    return when {
+        remoteHostId == null || remoteHostId == hostId ->
+            TaskQuestionSessionLookup.Ready(SessionRef(hostId, sid))
+        remoteHostId in knownHostIds ->
+            TaskQuestionSessionLookup.Ready(SessionRef(remoteHostId, sid))
+        else ->
+            TaskQuestionSessionLookup.UnpairedHost(remoteHostId, sid)
+    }
 }
 
 /**
@@ -224,27 +271,33 @@ internal fun resolveTaskQuestionSessionTarget(
     task: TaskSummary,
     view: TaskView?,
     knownHostIds: Set<String>,
-): SessionRef? {
-    if (view != null) {
-        val primaryNeed = view.needs.lastOrNull { it.isOwnTaskNeed } as? TaskNeed.Asking ?: return null
-        if (primaryNeed.question.isNullOrBlank() || primaryNeed.sessionId.isBlank()) return null
-        val remoteHostId = primaryNeed.hostId?.takeIf { it.isNotBlank() }
-        val resolvedHostId = when {
-            remoteHostId == null -> hostId
-            remoteHostId in knownHostIds -> remoteHostId
-            else -> return null
-        }
-        return SessionRef(resolvedHostId, primaryNeed.sessionId)
+): SessionRef? = (resolveTaskQuestionSession(hostId, task, view, knownHostIds) as? TaskQuestionSessionLookup.Ready)?.session
+
+/** True when this waiting item asks the user to reply in a step session on an unpaired computer. */
+internal fun NeedItem.isUnpairedTaskQuestionReply(
+    hostStatesById: Map<String, HostUiState>,
+    taskView: TaskView? = null,
+): Boolean {
+    val taskKind = kind as? NeedItem.Kind.Task ?: return false
+    return resolveTaskQuestionSession(host.id, taskKind.task, taskView, hostStatesById.keys) is TaskQuestionSessionLookup.UnpairedHost
+}
+
+/**
+ * Resolves the session route for a workflow step on [taskHostId] or [stepHostId]; returns null
+ * when the step runs on a remote computer that is not paired on this device.
+ */
+internal fun resolveStepSessionRoute(
+    taskHostId: String,
+    stepHostId: String?,
+    sessionId: String,
+    isHostPaired: (String) -> Boolean,
+): AppRoute.Session? {
+    val target = stepHostId?.trim()?.takeIf { it.isNotEmpty() } ?: taskHostId
+    return if (target == taskHostId || isHostPaired(target)) {
+        AppRoute.Session(SessionRef(target, sessionId))
+    } else {
+        null
     }
-    val step = task.askingQuestionStep ?: return null
-    val sid = step.sessionId?.takeIf { it.isNotBlank() } ?: return null
-    val remoteHostId = step.hostId?.takeIf { it.isNotBlank() }
-    val resolvedHostId = when {
-        remoteHostId == null -> hostId
-        remoteHostId in knownHostIds -> remoteHostId
-        else -> return null
-    }
-    return SessionRef(resolvedHostId, sid)
 }
 
 /**
@@ -554,6 +607,21 @@ class RequestStore(
     internal fun isCurrent(host: HostModel, sessionId: String, epoch: Long): Boolean =
         host.isOnline && host.state.value.connectionEpoch == epoch &&
             askReads.isCurrent("${host.id}/$sessionId", epoch)
+
+    /** Whether [host] no longer waits for [requestId]; false while it has yet to say what the session waits for. */
+    internal fun hasEnded(host: HostModel, sessionId: String, requestId: String): Boolean {
+        val current = host.state.value
+        if (isCurrent(host, sessionId, current.connectionEpoch)) {
+            return state.value.waitingRequestsFor(host.id, sessionId, botRequests = current.botRequests).none {
+                it.answerKey == requestId || it.id == requestId ||
+                    (it as? ThreadRequest.BotDelivery)?.entry?.requestId == requestId
+            }
+        }
+        // A session that waits for nothing is not read, except a Bot's main chat.
+        if (!host.isOnline || host.sessionsPending) return false
+        val summary = host.sessionSummary(sessionId) ?: return true
+        return summary.permissionCount == 0 && !summary.isWaitingUser && summary.origin != SessionOrigin.BOT_MAIN
+    }
 
     internal fun requireReview(hostId: String, sessionId: String) {
         _answerSessions.update { it - "$hostId/$sessionId" }

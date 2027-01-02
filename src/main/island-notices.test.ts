@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentOptions, AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
+import { attentionTarget } from '@shared/attention'
 import type { LimitView } from '@shared/plan-limits'
 import type { HostAttention } from '@shared/remote/host-admin'
 import { alertText } from '@shared/template-text'
@@ -390,6 +391,54 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
     expect(reachedB[0]?.level).toBe('reached')
     expect(reachedB[0]?.agentId).toBe('claude-code~b')
     expect(reachedB[0]?.key).not.toBe(reachedA[0]?.key)
+  })
+
+  it('revalidates a delayed notice using the same bounded key and plan tier', () => {
+    const tracker = new LimitNotices()
+    const status = (usedPercent: number, tier = '5x') =>
+      makeAgent({
+        id: 'claude-code',
+        harnessId: 'claude-code',
+        name: 'Claude',
+        account: { kind: 'account', label: 'Claude Max', email: 'dev@example.com', tier },
+        limits: [makeLimit({ window: 'w'.repeat(200), label: 'Weekly', usedPercent })],
+      })
+    expect(tracker.observe(status(20), NOW)).toEqual([])
+    const current = status(100)
+    const [notice] = tracker.observe(current, NOW)
+    expect(notice!.key.length).toBeLessThanOrEqual(200)
+    expect(tracker.stillReached(notice!, current, NOW)).toBe(true)
+    expect(tracker.stillReached(notice!, status(100, '20x'), NOW)).toBe(false)
+    expect(tracker.stillReached(notice!, status(20), NOW)).toBe(false)
+  })
+
+  it('scopes LimitNotices by plan and tier within the 200-char key limit', () => {
+    const tracker = new LimitNotices()
+    const base = { kind: 'plan-limit' as const, usedPercent: 100, title: 't', body: 'b' }
+    for (const i of [0, 1, 2]) {
+      const email = `${i === 1 ? 'a'.repeat(157) : `u${i}`}@example.com`
+      const window = i === 2 ? 'w'.repeat(200) : 'seven_day'
+      const obs = (id: AgentStatus['id'], label: string, usedPercent: number, tier?: string) => {
+        const harnessId = id.startsWith('antigravity') ? 'antigravity' : 'claude-code'
+        const account = { kind: 'account' as const, label, email, ...(tier ? { tier } : {}) }
+        const limits = [makeLimit({ window, label: 'Weekly', usedPercent })]
+        return tracker.observe(makeAgent({ id, harnessId, name: id, account, limits }), NOW)
+      }
+      const c = 'claude-code'
+      const m = (id: AgentStatus['id'], u: number, tier = '5x') => obs(id, 'Claude Max', u, tier)
+      const t = (u: number) => obs(`${c}~team`, 'Claude Team', u)
+      expect([...m(c, 50), ...m(`${c}~b`, 50), ...t(20), ...m(`${c}~c`, 20, '20x')]).toEqual([])
+      const [max] = m(c, 100)
+      expect([...t(20), ...m(`${c}~c`, 20, '20x'), ...m(c, 100), ...m(`${c}~b`, 100)]).toEqual([])
+      const [team] = t(100)
+      for (const n of [max!, team!]) {
+        const ok = max!.key !== team!.key && (i === 2 || n.key.endsWith(`:${window}`))
+        expect(ok && n.level === 'reached' && !!attentionTarget({ ...base, ...n })).toBe(true)
+      }
+      const a = (u: number, t: string, id: AgentStatus['id'] = 'antigravity') => obs(id, 'AI', u, t)
+      expect([...a(50, '5x'), ...a(50, '20x', 'antigravity~2')]).toEqual([])
+      expect([a(100, '5x').length, a(100, '20x', 'antigravity~2').length]).toEqual([1, 0])
+    }
   })
 
   it('reports Used up when Gemini primary itself is exhausted', () => {

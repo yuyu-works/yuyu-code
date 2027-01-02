@@ -1,13 +1,17 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
+import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.NeedItem
 import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
+import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
+import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
 import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
@@ -19,7 +23,9 @@ import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.waitingEntrySummaryLine
 import com.anzhiyu.yuyucode.kit.model.AgentInboxArtifact
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
+import com.anzhiyu.yuyucode.kit.model.isAgentInboxDeferred
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
+import com.anzhiyu.yuyucode.kit.model.AgentInboxSenderKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
 import com.anzhiyu.yuyucode.kit.model.BotDelivery
 import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
@@ -371,8 +377,7 @@ internal fun buildOverviewReviewGroups(
     )
     for (hosted in openInbox) {
         val (host, state) = hostsById[hosted.hostId] ?: continue
-        val laterAt = hosted.item.laterAt
-        val deferred = laterAt != null && laterAt > nowMs.toDouble()
+        val deferred = isAgentInboxDeferred(hosted.item, nowMs, state.clockOffsetMs)
         allItems.add(
             OverviewReviewItem.InboxMessage(
                 key = "inbox:${hosted.compositeKey}",
@@ -437,12 +442,42 @@ internal data class OverviewReviewRowPresentation(
     val wholeTitle: String = title,
 )
 
+internal fun resolveInboxBotName(
+    botId: String?,
+    sessionId: String,
+    hostState: HostUiState,
+    allHostStates: Map<String, HostUiState>,
+    botHomeSnapshots: List<BotHomeHostSnapshot>? = null,
+): String? {
+    val cleanBotId = botId?.takeIf { it.isNotBlank() } ?: return null
+    hostState.bot(cleanBotId)?.name?.takeIf { it.isNotBlank() }?.let { return it }
+    val botRef = hostState.session(sessionId)?.bot ?: return null
+    val hasHost = hostState.id in allHostStates
+    val effectiveStates = if (hasHost) allHostStates else allHostStates + (hostState.id to hostState)
+    val effectiveSnapshots = botHomeSnapshots?.takeIf { hasHost }
+    val homeId = resolveBotHomeHostId(
+        sessionHostId = hostState.id,
+        botRef = botRef,
+        hostStatesById = effectiveStates,
+        snapshots = effectiveSnapshots,
+    )
+    val homeBotId = botRef.botId.ifBlank { cleanBotId }
+    effectiveStates[homeId]
+        ?.takeIf { it.isPairedBotHomeHost }
+        ?.bot(homeBotId)
+        ?.name
+        ?.takeIf { it.isNotBlank() }
+        ?.let { return it }
+    return botRef.botName?.takeIf { it.isNotBlank() }
+}
+
 internal fun buildReviewRowPresentation(
     item: OverviewReviewItem,
     allHostStates: Map<String, HostUiState>,
     snapshot: RequestStore.Snapshot,
     answersByHost: Map<String, Map<String, SessionAnswers>>,
     showHost: Boolean,
+    botHomeSnapshots: List<BotHomeHostSnapshot>? = null,
 ): OverviewReviewRowPresentation = when (item) {
     is OverviewReviewItem.Blocking -> {
         val entry = item.entry
@@ -500,8 +535,15 @@ internal fun buildReviewRowPresentation(
     }
     is OverviewReviewItem.InboxMessage -> {
         val msg = item.item
-        val bot = msg.botId?.let { item.hostState.bot(it) }
-        val source = bot?.name
+        val botId = msg.effectiveSender.takeIf { it.kind == AgentInboxSenderKind.BOT }?.id ?: msg.botId
+        val botName = resolveInboxBotName(
+            botId = botId,
+            sessionId = msg.sessionId,
+            hostState = item.hostState,
+            allHostStates = allHostStates,
+            botHomeSnapshots = botHomeSnapshots,
+        )
+        val source = botName
             ?: msg.agentName?.takeIf { it.isNotBlank() }
             ?: msg.agentId?.let { item.hostState.agentName(it) }
             ?: msg.taskTitle.takeIf { it.isNotBlank() }
@@ -646,6 +688,7 @@ internal data class OverviewLiveJob(
     val canStop: Boolean,
     val canResume: Boolean,
     val taskBranch: String? = null,
+    val activeStepName: String? = null,
 )
 
 /** The jobs at work now, without the ones that wait for an answer, wait on background tasks, are queued, or are paused. */
@@ -742,19 +785,23 @@ internal fun buildOverviewLiveJobs(
             val done = task.steps.count { it.state == StepState.DONE }
             val total = task.steps.size
             val front = task.steps.firstOrNull {
-                it.state == StepState.NEEDS_YOU || it.state == StepState.ERROR
+                it.heldByUser == null && (it.state == StepState.NEEDS_YOU || it.state == StepState.ERROR)
             } ?: task.steps.firstOrNull {
                 it.state == StepState.RUNNING
             } ?: task.steps.firstOrNull { it.state != StepState.DONE }
             for (s in task.steps) {
                 s.sessionId?.let { seenSessions.add("${host.id}/$it") }
             }
+            val unheldError = task.error && !(task.heldStep != null && task.steps.none { it.state == StepState.ERROR && it.heldByUser == null })
+            val unheldNeedsYou = task.needsYou && !(task.heldStep != null && task.steps.none { it.state == StepState.NEEDS_YOU && it.heldByUser == null })
             val jobState = when {
-                task.needsYou -> OverviewLiveJobState.NeedsYou
-                task.error -> OverviewLiveJobState.Paused
+                unheldNeedsYou -> OverviewLiveJobState.NeedsYou
+                unheldError -> OverviewLiveJobState.Paused
+                task.heldStep != null && task.steps.none { it.state == StepState.RUNNING && it.heldByUser == null } -> OverviewLiveJobState.Paused
                 else -> OverviewLiveJobState.Running
             }
             val stepProgress = if (total > 0) "$done/$total" else null
+            val activeStepName = com.anzhiyu.yuyucode.kit.model.resolveActiveWorkflowStepName(task)
             out.add(
                 OverviewLiveJob(
                     id = "task:${host.id}/${task.id}",
@@ -786,6 +833,7 @@ internal fun buildOverviewLiveJobs(
                     canStop = jobState == OverviewLiveJobState.Running,
                     canResume = false,
                     taskBranch = task.branch?.takeIf { it.isNotBlank() },
+                    activeStepName = activeStepName,
                 ),
             )
         }
@@ -926,6 +974,77 @@ internal enum class OverviewContextTab {
     Diff,
     Artifact,
     Thread,
+}
+
+internal data class OverviewDeliveryHost(
+    val hostId: String,
+    val host: HostModel?,
+    val hostState: HostUiState?,
+)
+
+internal sealed interface OverviewSourceAction {
+    data class Navigate(val route: AppRoute) : OverviewSourceAction
+    data object UnpairedTarget : OverviewSourceAction
+    data object None : OverviewSourceAction
+}
+
+internal fun resolveDeliverySessionHost(
+    item: OverviewReviewItem.BotWorktreeDelivery,
+    allHostStates: Map<String, HostUiState>,
+    hostById: (String) -> HostModel?,
+): OverviewDeliveryHost {
+    val rawTargetId = item.request.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+    if (rawTargetId == null || rawTargetId == item.host.id) {
+        return OverviewDeliveryHost(item.host.id, item.host, item.hostState)
+    }
+    val targetHost = hostById(rawTargetId)
+    val targetState = targetHost?.let { allHostStates[it.id] ?: it.state.value }
+    return OverviewDeliveryHost(rawTargetId, targetHost, targetState)
+}
+
+internal fun resolveDeliverySourceAction(
+    item: OverviewReviewItem.BotWorktreeDelivery,
+    allHostStates: Map<String, HostUiState>,
+    hostById: (String) -> HostModel?,
+): Pair<String, OverviewSourceAction> {
+    val req = item.request
+    val sid = req.sessionId?.takeIf { it.isNotBlank() }
+    if (sid != null) {
+        val target = resolveDeliverySessionHost(item, allHostStates, hostById)
+        val action = if (target.host != null) {
+            OverviewSourceAction.Navigate(AppRoute.Session(SessionRef(target.host.id, sid)))
+        } else {
+            OverviewSourceAction.UnpairedTarget
+        }
+        return YuyuStrings.t("Open session") to action
+    }
+    return YuyuStrings.t("Open Bot") to OverviewSourceAction.Navigate(AppRoute.BotPage(item.host.id, req.botId))
+}
+
+internal fun resolveInboxMessageSourceAction(
+    item: OverviewReviewItem.InboxMessage,
+    conversationRoute: (HostModel, SessionSummary) -> AppRoute,
+): Pair<String, OverviewSourceAction>? {
+    val msg = item.item
+    val msgTaskId = msg.taskId?.takeIf { it.isNotBlank() }
+    if (msgTaskId != null) {
+        return YuyuStrings.t("Open task") to OverviewSourceAction.Navigate(AppRoute.Task(TaskRef(item.host.id, msgTaskId)))
+    }
+    if (msg.sessionId.isNotBlank()) {
+        val session = item.hostState.session(msg.sessionId)
+        val route = if (session != null) {
+            conversationRoute(item.host, session)
+        } else {
+            AppRoute.Session(SessionRef(item.host.id, msg.sessionId))
+        }
+        val label = if (route is AppRoute.BotChat) YuyuStrings.t("Open Bot") else YuyuStrings.t("Open session")
+        return label to OverviewSourceAction.Navigate(route)
+    }
+    val msgBotId = msg.botId?.takeIf { it.isNotBlank() }
+    if (msgBotId != null && item.hostState.bot(msgBotId) != null) {
+        return YuyuStrings.t("Open Bot") to OverviewSourceAction.Navigate(AppRoute.BotPage(item.host.id, msgBotId))
+    }
+    return null
 }
 
 internal data class OverviewContextSubject(

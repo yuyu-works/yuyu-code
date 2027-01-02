@@ -277,6 +277,8 @@ export struct ThreadEntryView {
       Image(image.source)
         .constraintSize({ maxHeight: 260 })
         .objectFit(ImageFit.Contain)
+        .autoResize(true)
+        .interpolation(ImageInterpolation.Medium)
         .borderRadius(8)
         .onAppear((): void => { if (image.waiting !== undefined) this.onEnsureBlob(image.waiting.hash); })
         .onClick((): void => {
@@ -663,7 +665,13 @@ export struct StoreThreadEntryView {
 
   /** Changes with what the lists hold of a workflow, for its card to read the rest again. */
   private taskStamp(taskId: string): string {
-    return `${this.startedTask(taskId)?.updatedAt ?? 0}/${this.online}`;
+    const task = this.startedTask(taskId);
+    let stamp = `${task?.updatedAt ?? 0}/${task?.status ?? ''}/${this.online}`;
+    const steps = task?.steps ?? [];
+    for (let i = 0; i < steps.length; i++) {
+      if (steps[i].heldByUser !== undefined) stamp += `/${steps[i].id}:${steps[i].heldByUser}`;
+    }
+    return stamp;
   }
 
   private workflowSuggestionFor(cardId: string): WorkflowSuggestionItem | undefined {

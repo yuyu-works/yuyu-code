@@ -47,6 +47,7 @@ import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRoutingMode
 import com.anzhiyu.yuyucode.kit.model.BotSendMainResult
 import com.anzhiyu.yuyucode.kit.model.BotSpaceList
+import com.anzhiyu.yuyucode.kit.model.BotSpend
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.BotWebhookInput
 import com.anzhiyu.yuyucode.kit.model.BotWebhookSecretResult
@@ -57,6 +58,7 @@ import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.PinScope
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.WorktreeInspection
+import com.anzhiyu.yuyucode.kit.remote.BOT_WORK_SPEND_FEATURE
 
 // ============================================================================
 // HostClient RPC extensions for Kettu Bots v2, multi-chat, space, webhooks,
@@ -86,6 +88,26 @@ suspend fun HostClient.bot(botId: String): BotView = call(
     "bots.get",
     buildJsonObject { put("botId", botId) },
 )
+
+/**
+ * Fetches daily spend for a Bot across conversations and dispatched work (`bots.spend`).
+ * Never sent to a host without `bot-work-spend`; returns null when unsupported.
+ */
+suspend fun HostClient.botSpend(botId: String, from: Long, to: Long): BotSpend? {
+    if (!channel.hasFeature(BOT_WORK_SPEND_FEATURE)) return null
+    return try {
+        call<BotSpend>(
+            "bots.spend",
+            buildJsonObject {
+                put("botId", botId)
+                put("from", from)
+                put("to", to)
+            },
+        )
+    } catch (e: HostRpcException) {
+        if (e.isMethodUnavailable) null else throw e
+    }
+}
 
 /** Fetches one page of older open or archived chats for a Bot (`bots.chats`). */
 suspend fun HostClient.botChats(
@@ -170,22 +192,32 @@ suspend fun HostClient.showBot(botId: String?, chatSessionId: String? = null) {
 }
 
 /** Creates a new Bot on this host (`bots.create`). */
-suspend fun HostClient.createBot(draft: BotDraft): BotView = call(
-    "bots.create",
-    draft.toJsonObject(),
-)
+suspend fun HostClient.createBot(draft: BotDraft): BotView {
+    if (draft.work != null && !channel.hasFeature(BOT_WORK_SPEND_FEATURE)) {
+        throw HostRpcException("unsupported", "Host does not support Bot work model")
+    }
+    return call(
+        "bots.create",
+        draft.toJsonObject(),
+    )
+}
 
 /** Updates an existing Bot's identity, grants, runtime, limits, collab/notify, or ROLE.md (`bots.update`). */
-suspend fun HostClient.updateBot(botId: String, changes: BotChanges): BotView = call(
-    "bots.update",
-    buildJsonObject {
-        put("botId", botId)
-        put("changes", changes.toJsonObject())
-        changes.baseGrants?.let { grants ->
-            put("baseGrants", JsonArray(grants.map { it.toJsonObject() }))
-        }
-    },
-)
+suspend fun HostClient.updateBot(botId: String, changes: BotChanges): BotView {
+    if ((changes.work != null || changes.clearWork) && !channel.hasFeature(BOT_WORK_SPEND_FEATURE)) {
+        throw HostRpcException("unsupported", "Host does not support Bot work model")
+    }
+    return call(
+        "bots.update",
+        buildJsonObject {
+            put("botId", botId)
+            put("changes", changes.toJsonObject())
+            changes.baseGrants?.let { grants ->
+                put("baseGrants", JsonArray(grants.map { it.toJsonObject() }))
+            }
+        },
+    )
+}
 
 /** Deletes a Bot on this host, optionally keeping historical work sessions (`bots.delete`). */
 suspend fun HostClient.deleteBot(botId: String, keepSessions: Boolean = true) {

@@ -104,6 +104,7 @@ import {
   markSessionLocal,
   rawSessionId,
   relinkBotWork,
+  resolveBotHomeHost,
   resolveRecordTargetHost,
 } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
@@ -692,7 +693,7 @@ export function followBotOrders(take: typeof takesOrder): void {
  * terms, null being the home host itself, and this computer by its id.
  */
 function seenFrom(home: string | null, request: BotRequest): BotRequest {
-  return scopeBotRequestForWindow(home, request, connectsTo)
+  return scopeBotRequestForWindow(home, request, resolveBotHomeHost)
 }
 
 // An action answer can overtake queued pushes. A full list starts a new baseline.
@@ -892,12 +893,18 @@ function resolveLegacyGrants(raw: BotView): BotGrant[] {
   return grantsFromAuthorizedHosts(hosts, fallbackLevel)
 }
 
+/** Only a successful list from this Bot's own computer can establish its absence. */
+export function botMissing(state: Pick<BotsStore, 'byId' | 'loadedHosts'>, botId: string): boolean {
+  return !state.byId[botId] && state.loadedHosts[hostOfBotKey(botId) ?? ''] === true
+}
+
 export { resolveShownBotChatSession }
 
 /** The session of the chat a Bot's page shows: the picked one while open, else the first open chat. */
-export function shownBotChatSession(botId: string): string | null {
+export function shownBotChatSession(botId: string | null): string | null {
+  if (botId === null) return null
   const state = useBotsStore.getState()
-  return resolveShownBotChatSession(state.byId[botId], state.chatShown)
+  return resolveShownBotChatSession(state.byId[botId], state.chatShown, state.startingChat)
 }
 
 /**

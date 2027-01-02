@@ -2,14 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as kit from '@yuyu/kit';
-import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
+import * as rolesProtocol from '../main/ets/state/RolesProtocol.ts';
+import * as sessionRoles from '../main/ets/state/SessionRoles.ts';
+import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { openApp } from './app-store.mjs';
+import { launch } from './external-arrival.mjs';
 
+const { AdaptiveShellLayout } = load('components/AdaptiveShellLayout.ets', kit);
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
-  ...kit, homeNewSessionStrings: () => ({}), attachmentsReady, ATTACHMENT_COUNT: 20, NEW_SESSION_DRAFT: 'new-session',
+  ...kit, ...rolesProtocol, ...sessionRoles, personalAgentCopy,
+  homeNewSessionStrings: () => ({}), attachmentsReady, ATTACHMENT_COUNT: 20, NEW_SESSION_DRAFT: 'new-session',
 });
 const account = (id) => ({
   id, name: 'Work', state: 'ready', registered: true, isDefault: id === 'codex',
@@ -18,11 +24,11 @@ const account = (id) => ({
 const [A, B, C] = ['codex', 'codex~b', 'codex~c'];
 const turn = () => new Promise(setImmediate);
 
-async function paired() {
-  const { store } = openApp();
+async function paired(system = {}) {
+  const { store } = openApp(new Map(), system);
   const mac = {
     settings: { general: { defaultAgent: A }, disabledAgents: ['other'], agentOrder: [A, B, C] },
-    agents: [A, B, C].map(account), calls: [], store,
+    agents: [A, B, C].map(account), roles: [], projects: [{ path: '/project', name: 'Project' }], calls: [], store,
   };
   const client = new HostSessions('h1', 'Mac', async (raw, upload, response, canSend) => {
     const { id, method, params } = JSON.parse(raw);
@@ -59,6 +65,8 @@ async function paired() {
       if (mac.dropRefresh) mac.failList = true;
       return reply(null);
     }
+    if (method === 'roles.list') return reply({ roles: mac.roles });
+    if (method === 'projects.list') return reply(mac.projects);
     if (method === 'sessions.prepare' || method === 'sessions.create') {
       if (method === 'sessions.prepare' && mac.starting) {
         client.receive({ type: 'agent.status', status: { ...account(params.agentId), state: 'starting' } });
@@ -736,6 +744,44 @@ async function openComposer(mac, share) {
   return page;
 }
 
+test('project and share badges follow the new session choice even with the same home snapshot', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  const first = 'claude-code';
+  mac.agents = [first, A].map(account);
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: A },
+    disabledAgents: [], agentOrder: [first, A],
+  };
+  await store.refreshHostSettings('h1');
+  await store.refreshHostAgents('h1');
+  const source = load('yuyu/parity/YuyuHomeSource.ets', kit);
+  const home = source.emptyHome();
+  const { YuyuProjectListRoute } = load('yuyu/parity/YuyuProjectListRoute.ets', {
+    ...source, HomeSource: class { read() { return home; } },
+  });
+  const { ProjectPage } = load('pages/ProjectPage.ets', { ...kit, WorkflowRecords: class {}, ListScroller: class {} });
+  const { SystemShareSheet } = load('components/SystemShareSheet.ets', kit);
+  const route = Object.assign(new YuyuProjectListRoute.struct(), { store, hostId: 'h1', path: '/project' });
+  const project = Object.assign(new ProjectPage.struct(), { store, hostId: 'h1' });
+  const share = Object.assign(new SystemShareSheet.struct(), {
+    store, selectedHostId: 'h1', newSession: true, projectPath: '/project',
+  });
+  const page = await openComposer(mac);
+  const badges = () => {
+    route.sync();
+    return [project.defaultAgent()?.id, route.input.defaultAgent, share.pickedAgentId()];
+  };
+  assert.equal(page.agentId, A);
+  assert.deepEqual(badges(), Array(3).fill(page.agentId));
+  mac.settings.general.lastUsedAgent = first;
+  mac.push();
+  page.syncAgentsFromStore();
+  assert.equal(page.agentId, first);
+  assert.deepEqual(badges(), Array(3).fill(page.agentId));
+  assert.equal(share.selectedAgentId, '');
+});
+
 test('a shared draft follows the host default but never rebinds a picked login', async () => {
   const mac = await paired();
   mac.settings.general.defaultAgent = B;
@@ -977,5 +1023,486 @@ test('legacy composer reselecting the original registration keeps only its still
     await page.start();
     const created = mac.calls.find(([m]) => m === 'sessions.create')[1];
     assert.deepEqual(created.provider, choice === 'same' ? provider : undefined);
+  }
+});
+
+
+test('new session follows host lastUsedAgent when defaultAgentUnset is last without altering fixed default', async () => {
+  const D = 'codex~d';
+  const mac = await paired();
+  const { store } = mac;
+  mac.agents = [A, B, C, D].map(account);
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+    disabledAgents: [],
+    agentOrder: [A, B, C, D],
+  };
+  await store.refreshHostSettings('h1');
+  await store.refreshHostAgents('h1');
+
+  // Settings page mark stays empty (not treating lastUsedAgent as fixed default).
+  assert.equal(store.configuredStartAgentId('h1'), '');
+
+  // 1. First item and saved automatic agent are A, computer policy is last with lastUsedAgent B -> opens & prepares B.
+  store.setDraft(store.newSessionDraftId, 'Hello');
+  store.setDraftOptions(store.newSessionDraftId, { hostId: 'h1', agentId: A, automaticAgent: true, projectPath: '/project' });
+  const page = await openComposer(mac);
+  assert.equal(page.agentId, B);
+  assert.equal(page.explicitAgent, false);
+  assert.equal(page.preparedId, 'held-' + B);
+  assert.equal(mac.calls.findLast(([m]) => m === 'sessions.prepare')?.[1].agentId, B);
+
+  // Fixed default C takes precedence over lastUsedAgent B.
+  mac.settings = {
+    general: { defaultAgent: C, defaultAgentUnset: 'last', lastUsedAgent: B },
+    disabledAgents: [],
+    agentOrder: [A, B, C, D],
+  };
+  mac.push();
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.agentId, C);
+  assert.equal(store.configuredStartAgentId('h1'), C);
+
+  // Disabled fixed default C falls back to A rather than jumping to lastUsedAgent B.
+  mac.settings = {
+    general: { defaultAgent: C, defaultAgentUnset: 'last', lastUsedAgent: B },
+    disabledAgents: [C],
+    agentOrder: [A, B, C, D],
+  };
+  mac.push();
+  await store.refreshHostAgents('h1');
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.agentId, A);
+
+  // Manual pick D wins over both lastUsedAgent B and late-arriving settings.
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+    disabledAgents: [],
+    agentOrder: [A, B, C, D],
+  };
+  mac.push();
+  await store.refreshHostAgents('h1');
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.agentId, B);
+  assert.equal(page.chooseAgent(D), true);
+  await turn();
+  assert.equal(page.agentId, D);
+  assert.equal(page.explicitAgent, true);
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: C },
+    disabledAgents: [],
+    agentOrder: [A, B, C, D],
+  };
+  mac.push();
+  page.syncAgentsFromStore();
+  assert.equal(page.agentId, D);
+
+  // 2. Switching computers on the same page uses target computer's own lastUsedAgent and clears on host removal.
+  const h2Settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: C },
+    disabledAgents: [],
+    agentOrder: [A, B, C, D],
+  };
+  const client2 = new HostSessions('h2', 'Mini', async (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    const reply = result => client2.receive({ id, type: 'response', result: structuredClone(result) });
+    if (method === 'settings.get') return reply(h2Settings);
+    if (method === 'agents.list') return reply([A, B, C, D].map(account));
+    if (method === 'sessions.prepare') {
+      return reply({ id: 'held-h2-' + params.agentId, agentId: params.agentId, status: 'ready', projectPath: '/project' });
+    }
+    return reply(null);
+  }, update => store.receiveUpdate('h2', update));
+  store.clients.set('h2', client2);
+  store.hosts = [...store.hosts, { id: 'h2', name: 'Mini', connection: 'local' }];
+  page.hosts = store.hosts;
+  page.explicitAgent = false;
+  page.agentId = A;
+  await page.chooseHost('h2', true);
+  await turn();
+  assert.equal(page.hostId, 'h2');
+  assert.equal(page.agentId, C);
+  assert.equal(page.preparedId, 'held-h2-' + C);
+
+  // Removing h2 drops its cached host settings (including lastUsedAgent).
+  store.demoHosts.add('h2');
+  store.refreshDevices = () => {};
+  await store.removeHost('h2');
+  assert.equal(store.hostSettingsByHost.h2, undefined);
+
+  // Switch back to h1; disabled or removed B falls back to A, and unavailable explicit pick is never substituted.
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+    disabledAgents: [B],
+    agentOrder: [A, B, C, D],
+  };
+  await store.refreshHostSettings('h1');
+  await store.refreshHostAgents('h1');
+  await page.chooseHost('h1', true);
+  await turn();
+  assert.equal(page.agentId, A);
+
+  mac.agents = [A, C, D].map(account);
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+    disabledAgents: [],
+    agentOrder: [A, C, D],
+  };
+  mac.push();
+  await store.refreshHostAgents('h1');
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.agentId, A);
+
+  // Late settings arrival updates automatic selection without overwriting a manual choice.
+  mac.agents = [A, B, C, D].map(account);
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'ask', lastUsedAgent: B },
+    disabledAgents: [],
+    agentOrder: [A, B, C, D],
+  };
+  await store.refreshHostSettings('h1');
+  await store.refreshHostAgents('h1');
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.agentId, A);
+  assert.equal(store.configuredStartAgentId('h1'), '');
+
+  // Late settings.changed switches policy to last -> automatic selection moves to B and prepares B.
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+    disabledAgents: [],
+    agentOrder: [A, B, C, D],
+  };
+  mac.push();
+  assert.equal(page.selectionCurrent('h1', A), false);
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.agentId, B);
+  assert.equal(page.preparedId, 'held-' + B);
+
+  // Explicit choice whose login changes stays unavailable and is never replaced by lastUsedAgent B.
+  assert.equal(page.chooseAgent(D), true);
+  await turn();
+  store.receiveUpdate('h1', { richAgentChanged: { ...account(D), account: { id: 'changed-login', label: 'Work' } } });
+  assert.equal(page.accountUnavailable(), true);
+  page.syncAgentsFromStore();
+  assert.equal(page.agentId, D);
+
+  // 3. Older host missing defaultAgentUnset/lastUsedAgent keeps prior fallback A and empty fixed default.
+  mac.settings = { general: { defaultAgent: null }, disabledAgents: [], agentOrder: [A, B, C, D] };
+  await store.refreshHostSettings('h1');
+  await store.refreshHostAgents('h1');
+  page.explicitAgent = false;
+  page.agentId = '';
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.agentId, A);
+  assert.equal(store.configuredStartAgentId('h1'), '');
+});
+
+test('shared and ordinary new session pages sync lastUsedAgent through workflowListChanged while keeping manual, draft, and role guards', async () => {
+  const shownAgent = (page) => (page.accountUnavailable() ? '' : page.agentId);
+  async function setup(share) {
+    const mac = await paired();
+    mac.settings = {
+      general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+      disabledAgents: [],
+      agentOrder: [A, B, C],
+    };
+    mac.store.hostSettingsByHost = {};
+    const page = await openComposer(mac, share);
+    page.onCreated = () => {};
+    if (share) {
+      const key = mac.store.newDraftKey('item');
+      mac.store.setDraft(key, page.prompt);
+      mac.store.changeDraft(key, { sharedFileIds: [], attachmentHost: 'h1' });
+      mac.store.persistDraft = async () => true;
+      page.keepOptions();
+    }
+    return { mac, page };
+  }
+
+  for (const kind of ['ordinary', 'automatic-share', 'manual-share']) {
+    const share = kind === 'ordinary' ? undefined : kind === 'automatic-share' ? {} : { agentId: B, agentAccountId: B };
+    const { mac, page } = await setup(share);
+    assert.equal(shownAgent(page), B, kind);
+    assert.equal(page.preparedId, 'held-' + B, kind);
+
+    mac.settings.general.lastUsedAgent = C;
+    mac.push();
+    page.workflowListChanged();
+    await turn();
+
+    const expected = kind === 'manual-share' ? B : C;
+    assert.equal(shownAgent(page), expected, kind);
+    assert.equal(page.preparedId, 'held-' + expected, kind);
+
+    const beforeCreate = mac.calls.length;
+    await page.start();
+    const created = mac.calls.slice(beforeCreate).filter(([m]) => m === 'sessions.create');
+    assert.deepEqual(created.map(([, params]) => [params.agentId, params.preparedId]), [[expected, 'held-' + expected]], kind);
+  }
+
+  // A shared draft with a stale picked login stays blocked across workflowListChanged.
+  {
+    const { mac, page } = await setup({ agentId: B, agentAccountId: 'previous-login' });
+    assert.equal(page.accountUnavailable(), true);
+    assert.equal(page.preparedId, '');
+    mac.settings.general.lastUsedAgent = C;
+    mac.push();
+    page.workflowListChanged();
+    await turn();
+    assert.equal(page.agentId, B);
+    assert.equal(page.accountUnavailable(), true);
+    assert.equal(page.preparedId, '');
+    const beforeCreate = mac.calls.length;
+    await page.start();
+    assert.deepEqual(mac.calls.slice(beforeCreate).filter(([m]) => m === 'sessions.create'), []);
+  }
+
+  // An active role chosen on an automatic share page is preserved across workflowListChanged.
+  {
+    const { mac, page } = await setup({});
+    page.chooseRole({ ref: 'r1', title: 'Role', description: '', suggests: {}, origin: { kind: 'user', id: 'u1' } });
+    assert.equal(page.selectedRole?.role.ref, 'r1');
+    mac.settings.general.lastUsedAgent = C;
+    mac.push();
+    page.workflowListChanged();
+    await turn();
+    assert.equal(shownAgent(page), B);
+    assert.equal(page.preparedId, 'held-' + B);
+  }
+});
+
+test('submitting right after a lastUsedAgent push updates the page and aborts instead of creating with an unseen account', async () => {
+  const shownAgent = (page) => (page.accountUnavailable() ? '' : page.agentId);
+  for (const share of [undefined, {}]) {
+    const label = share ? 'automatic-share' : 'ordinary';
+    const mac = await paired();
+    mac.settings = {
+      general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+      disabledAgents: [],
+      agentOrder: [A, B, C],
+    };
+    mac.store.hostSettingsByHost = {};
+    const page = await openComposer(mac, share);
+    page.onCreated = () => {};
+    if (share) {
+      const key = mac.store.newDraftKey('item');
+      mac.store.setDraft(key, page.prompt);
+      mac.store.changeDraft(key, { sharedFileIds: [], attachmentHost: 'h1' });
+      mac.store.persistDraft = async () => true;
+      page.keepOptions();
+    }
+    assert.equal(shownAgent(page), B, label);
+    assert.equal(page.preparedId, 'held-' + B, label);
+
+    // Settings push lands right before submit, before the watcher has synced the page.
+    mac.settings.general.lastUsedAgent = C;
+    mac.push();
+    const beforeFirstTap = mac.calls.length;
+    await page.start();
+    await turn();
+
+    assert.deepEqual(mac.calls.slice(beforeFirstTap).filter(([m]) => m === 'sessions.create'), [], label);
+    assert.equal(shownAgent(page), C, label);
+    assert.equal(page.preparedId, 'held-' + C, label);
+    assert.equal(page.prompt, 'Test', label);
+    assert.equal(page.starting, false, label);
+
+    // Once the user sees C and taps send again, creation proceeds with C and its preparation.
+    const beforeSecondTap = mac.calls.length;
+    await page.start();
+    const created = mac.calls.slice(beforeSecondTap).filter(([m]) => m === 'sessions.create');
+    assert.deepEqual(created.map(([, params]) => [params.agentId, params.preparedId]), [[C, 'held-' + C]], label);
+  }
+});
+
+
+test('entering from a real share and choosing a role with a suggested agent switches the selected agent', async () => {
+  const shownAgent = (page) => (page.accountUnavailable() ? '' : page.agentId);
+  const claude = 'claude-code~work';
+  const owner = '["official",""]';
+
+  async function openSharedComposer({ shareId, agents = [A, B, C], order = [A, B, C], initialShare = {}, role, allowSave = true }) {
+    const payload = {
+      id: shareId, items: [], fileItems: [], imageCount: 0, fileCount: 0, combinedText: 'Test', oversizedNames: [],
+    };
+    let shares = [{
+      owner, payload, note: '', newSession: true, hostId: 'h1', projectPath: '/project', ...initialShare,
+    }];
+    const shareSystem = {
+      shareOwner: () => owner,
+      pendingShares: () => shares,
+      savePendingShare: (next) => {
+        if (!allowSave) return false;
+        shares = shares.filter(item => item.owner !== next.owner || item.payload.id !== next.payload.id).concat([next]);
+        return true;
+      },
+      removePendingShare: (id) => {
+        shares = shares.filter(item => item.payload.id !== id);
+        return true;
+      },
+    };
+    const mac = await paired(shareSystem);
+    const { store } = mac;
+    mac.agents = agents.map(account);
+    mac.roles = [role];
+    mac.settings = {
+      general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+      disabledAgents: [],
+      agentOrder: order,
+    };
+    await store.refreshHostSettings('h1');
+    await store.refreshHostAgents('h1');
+    Object.assign(store, {
+      refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions: async () => true,
+      refreshPluginRefs() {}, workflowOwner: () => 'user', projectWorkflow: () => '',
+      isHostConnected: (id) => id === 'h1',
+      activeSessionId: null, overviewReadyCount: () => 0, subagentListSessionId: '',
+      pairing: { active: false }, pairingReviews: [], newlyPairedHostId: '', frontPairingRequest: null,
+    });
+    const key = store.newDraftKey(shareId);
+    store.setDraft(key, 'Test');
+    store.changeDraft(key, { sharedFileIds: [], attachmentHost: 'h1' });
+    store.persistDraft = async () => true;
+
+    let sheetProps;
+    let formProps;
+    const { page: index } = launch({
+      AdaptiveShellLayout,
+      BOTTOM_DOCK_HEIGHT: 0,
+      computeDockContentClearance: () => 0,
+      computeHdsTabBarBottomMargin: () => 0,
+      computeRequestBarBottomOffset: () => 0,
+      ...shareSystem,
+      teamInFront: () => undefined,
+      accountScopeKey: () => 'official',
+      SystemShareSheet: props => { sheetProps = props; },
+      NewSessionPage: props => { formProps = props; },
+    });
+    Object.assign(index, {
+      store, shellReady: true, viewportWidth: 390, topInset: 0, bottomInset: 0,
+      palette: () => ({}), protectedPalette: () => ({}), isDark: () => false, overviewCount: () => 0,
+      shareView: { open: true, loading: false, payload, error: '' },
+      shareIntake: {
+        close: () => {
+          index.shareView = { open: false, loading: false, payload: null, error: '' };
+          return true;
+        },
+      },
+    });
+    index.instanceState.gate = '';
+
+    // Enter through the real share sheet handoff into Index -> NewSessionPage.
+    all(index, 'Stack');
+    assert.ok(sheetProps);
+    sheetProps.onNewSession('h1', '/project', shareId);
+    all(index, 'Stack');
+    assert.ok(formProps);
+    assert.equal(formProps.shareId, shareId);
+
+    const created = [];
+    const page = Object.assign(new NewSessionPage.struct(), formProps, {
+      strings: { language: 'en' }, palette: {}, refreshGitSummary() {}, onCreated: (id) => created.push(id),
+    });
+    page.aboutToAppear();
+    for (let i = 0; i < 6 && (page.loading || !page.optionsReady || page.roles.length === 0); i++) {
+      await turn();
+    }
+    return { mac, store, page, created };
+  }
+
+  const cases = [
+    {
+      label: 'automatic share switches to exact suggested account',
+      agents: [A, B, C],
+      order: [A, B, C],
+      initialShare: {},
+      role: { ref: 'review-c', title: 'Review C', description: '', suggests: { agent: C }, origin: { kind: 'user', id: 'u1' } },
+      beforeAgent: B,
+      expectedAgent: C,
+      expectedRoleRef: 'user:review-c',
+    },
+    {
+      label: 'automatic share switches to suggested harness account',
+      agents: [A, B, claude],
+      order: [A, B, claude],
+      initialShare: {},
+      role: { ref: 'claude-review', title: 'Claude Review', description: '', suggests: { agent: 'claude-code' }, origin: { kind: 'user', id: 'u1' } },
+      beforeAgent: B,
+      expectedAgent: claude,
+      expectedRoleRef: 'user:claude-review',
+    },
+    {
+      label: 'share with a picked agent switches when a role suggests another agent',
+      agents: [A, B, C],
+      order: [A, B, C],
+      initialShare: { agentId: A, agentAccountId: A },
+      role: { ref: 'review-c', title: 'Review C', description: '', suggests: { agent: C }, origin: { kind: 'user', id: 'u1' } },
+      beforeAgent: A,
+      expectedAgent: C,
+      expectedRoleRef: 'user:review-c',
+    },
+  ];
+
+  for (const scenario of cases) {
+    const shareId = 'share-role-1';
+    const { mac, store, page, created } = await openSharedComposer({ shareId, ...scenario });
+    assert.equal(page.loading, false, scenario.label);
+    assert.equal(page.optionsReady, true, scenario.label);
+    assert.equal(page.roles.length, 1, scenario.label);
+    assert.equal(shownAgent(page), scenario.beforeAgent, scenario.label);
+    assert.equal(page.preparedId, 'held-' + scenario.beforeAgent, scenario.label);
+
+    // Choose the loaded role through NewSessionPage's real selection entry point.
+    page.chooseRole(page.roles[0]);
+    await turn();
+
+    assert.equal(page.failed, false, scenario.label);
+    assert.equal(page.agentId, scenario.expectedAgent, scenario.label);
+    assert.equal(shownAgent(page), scenario.expectedAgent, scenario.label);
+    assert.equal(page.explicitAgent, true, scenario.label);
+    assert.equal(page.selectedRole?.role.ref, scenario.role.ref, scenario.label);
+    assert.equal(page.preparedId, 'held-' + scenario.expectedAgent, scenario.label);
+    assert.equal(store.shareTarget(shareId, 'h1', '/project')?.agentId, scenario.expectedAgent, scenario.label);
+    assert.equal(store.shareTarget(shareId, 'h1', '/project')?.agentAccountId, scenario.expectedAgent, scenario.label);
+
+    // Later lastUsedAgent updates must not overwrite the role-selected agent.
+    mac.settings.general.lastUsedAgent = A;
+    mac.push();
+    page.workflowListChanged();
+    await turn();
+    assert.equal(shownAgent(page), scenario.expectedAgent, scenario.label);
+    assert.equal(page.preparedId, 'held-' + scenario.expectedAgent, scenario.label);
+
+    // Starting the shared session sends the switched agent, its preparation, and the role.
+    const beforeCreate = mac.calls.length;
+    await page.start();
+    const sent = mac.calls.slice(beforeCreate).filter(([m]) => m === 'sessions.create');
+    assert.deepEqual(
+      sent.map(([, params]) => [params.agentId, params.preparedId, params.role]),
+      [[scenario.expectedAgent, 'held-' + scenario.expectedAgent, scenario.expectedRoleRef]],
+      scenario.label,
+    );
+    assert.equal(created.length, 1, scenario.label);
+  }
+
+  // If persisting the share's new agent fails, chooseRole does not switch the agent or apply the role.
+  {
+    const { page } = await openSharedComposer({
+      shareId: 'share-role-refused',
+      role: { ref: 'review-c', title: 'Review C', description: '', suggests: { agent: C }, origin: { kind: 'user', id: 'u1' } },
+      allowSave: false,
+    });
+    page.chooseRole(page.roles[0]);
+    await turn();
+    assert.equal(page.failed, true);
+    assert.equal(shownAgent(page), B);
+    assert.equal(page.selectedRole, null);
   }
 });

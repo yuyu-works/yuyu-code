@@ -130,6 +130,36 @@ describe('the other computers of a page', () => {
     })
   })
 
+  it('routes workflows.removeBroken to the selected computer with its original file and hash', async () => {
+    const { pool, link } = await open()
+    link.become(connected(studio))
+    const method = 'workflows.removeBroken'
+    const params = { workflowId: 'draft', file: '/flows/draft.yml', hash: 'b'.repeat(64) }
+    await expect(pool.api.request(STUDIO, method, params)).resolves.toBe(method + ' answered')
+    expect(link.asked).toEqual([[method, params]])
+  })
+
+  it('keeps the file selected for removal and stops when the computer lacks that method', async () => {
+    const { workflowRemoval, requestWorkflowRemoval } = await import('../lib/workflow-removal')
+    const { pool, link } = await open()
+    link.become(connected(studio))
+    const entry = { id: 'draft', workflow: null, file: '/flows/draft.yml', hash: 'a'.repeat(64) }
+    const target = workflowRemoval(entry)
+    entry.file = '/flows/draft.yaml'
+    entry.hash = 'b'.repeat(64)
+    vi.spyOn(link, 'request').mockRejectedValue({ code: 'unknown_method' })
+    const request = (method: string, params: unknown) => pool.request(STUDIO, method, params)
+    expect(await requestWorkflowRemoval(request, target)).toBe('unsupported')
+    expect(link.request).toHaveBeenCalledOnce()
+    expect(vi.mocked(link.request).mock.calls[0]?.slice(0, 2)).toEqual([
+      'workflows.removeBroken',
+      { workflowId: 'draft', file: '/flows/draft.yml', hash: 'a'.repeat(64) },
+    ])
+    const unknown = workflowRemoval({ ...entry, hash: '' })
+    expect(await requestWorkflowRemoval(request, unknown)).toBe('unidentified')
+    expect(link.request).toHaveBeenCalledOnce()
+  })
+
   it('refuses a method no window may ask another computer', async () => {
     const { pool, link } = await open()
     link.become(connected(studio))
@@ -186,11 +216,81 @@ describe('the other computers of a page', () => {
     expect(heard).toHaveLength(1)
   })
 
-  it('forgets a computer that removed this browser', async () => {
-    const { link, forgotten } = await open()
+  it('shows a stop during a kept handshake without ending the session', async () => {
+    const { pool, link, heard } = await open()
+    const connection = async () => (await pool.api.status()).hosts![0]!.connection
+    const retry = (reason: 'stopping' | 'unavailable' | null) => {
+      const state = { kind: 'reconnecting', kept: true, reason }
+      link.become(state)
+    }
     link.become(connected(studio))
+    retry(null)
+    link.options.retryDelay(1)
+    retry('stopping')
+    link.options.retryDelay(2)
+    expect(await connection()).toEqual({ state: 'offline', closing: 'stopping' })
+    retry(null)
+    link.options.retryDelay(3)
+    expect(await connection()).toEqual({ state: 'offline', closing: 'stopping' })
+    retry('unavailable')
+    expect(await connection()).toEqual({ state: 'offline' })
+    retry('stopping')
+    link.become(connected(studio))
+    expect(await connection()).not.toHaveProperty('closing')
+    expect(heard).toEqual([[STUDIO, { kind: 'open' }]])
+  })
+
+  it('forgets a computer that removed this browser and marks its status removed', async () => {
+    const { pool, link, forgotten } = await open([home, studio, computer(3, 'Office')])
+    const officeLink = links.FakeLink.made[1]!
+    const updates: unknown[] = []
+    pool.api.onChanged((status) => updates.push(status.hosts))
+    link.become(connected(studio))
+    officeLink.become(connected(computer(3, 'Office')))
+    expect((await pool.api.status()).hosts).toMatchObject([
+      { id: STUDIO, removed: false },
+      { name: 'Office', removed: false },
+    ])
+
     link.become({ kind: 'stopped', reason: 'removed' } as { kind: string })
+    officeLink.become({ kind: 'stopped', reason: 'update_host' } as { kind: string })
     expect(forgotten).toEqual(['Studio'])
+    expect((await pool.api.status()).hosts).toMatchObject([
+      { id: STUDIO, removed: true, connection: { state: 'stopped', reason: 'removed' } },
+      { name: 'Office', removed: false, connection: { state: 'stopped', reason: 'update_host' } },
+    ])
+    expect(updates.at(-1)).toMatchObject([
+      { id: STUDIO, removed: true, connection: { state: 'stopped', reason: 'removed' } },
+      { name: 'Office', removed: false, connection: { state: 'stopped', reason: 'update_host' } },
+    ])
+  })
+
+  it('reports only newly hidden computers once, even when changes share a notification', async () => {
+    const { pool, link } = await open([home, studio, computer(3, 'Office'), computer(4, 'Desk')])
+    const otherAccount = { kind: 'stopped', reason: 'other_account' }
+    const removed = { kind: 'stopped', reason: 'removed' }
+    const folded: string[][] = []
+    try {
+      // Office was already hidden before the page first read its list.
+      links.FakeLink.made[1]!.become(otherAccount)
+      const initial = await pool.api.status()
+      expect(initial.hosts?.map((host) => host.name)).toEqual(['Studio', 'Desk'])
+      pool.api.onChanged((status) => {
+        if (status.newlyFolded) folded.push(status.newlyFolded)
+      })
+      link.become(otherAccount)
+      links.FakeLink.made[2]!.become(removed)
+      // A direct read neither reveals nor consumes the next change.
+      const current = await pool.api.status()
+      expect(current.newlyFolded).toBeUndefined()
+      expect(current.hosts?.map((host) => host.name)).toEqual(['Desk'])
+      expect(folded).toEqual([[STUDIO]])
+      pool.changed()
+      await Promise.resolve()
+      expect(folded).toEqual([[STUDIO]])
+    } finally {
+      pool.stop()
+    }
   })
 
   it('is silent once it stopped, so nothing is kept again after the browser is cleared', async () => {

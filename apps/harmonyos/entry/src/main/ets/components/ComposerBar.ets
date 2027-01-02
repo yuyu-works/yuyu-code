@@ -23,6 +23,7 @@ import {
   choiceForValue,
   choiceNameForValue,
   composerControls,
+  effectiveContextSize,
   extractComposerLinkChips,
   filterSlashCommands,
   formatModelChoiceLabel,
@@ -242,6 +243,7 @@ export struct ComposerBar {
   @Prop textSizeIndex: number = 2;
   @Prop online: boolean = false;
   @Prop canSend: boolean = false;
+  @Prop botPermissionSync: string = '';
   @Prop items: DraftTile[] = [];
   @Prop draftHost: string = '';
   @Prop draftOwner: string = '';
@@ -936,6 +938,7 @@ export struct ComposerBar {
   }
 
   private modeOption(): SessionConfig | undefined {
+    if (this.botPermissionSync.length > 0) return undefined;
     return this.config().find((option: SessionConfig): boolean => option.category === 'mode' && !isBooleanOption(option));
   }
 
@@ -1058,7 +1061,7 @@ export struct ComposerBar {
 
   private hasContext(): boolean {
     const usage = this.thread.usage;
-    if (usage !== undefined && (usage.size > 0 || usage.pending === true)) return true;
+    if (usage !== undefined && (effectiveContextSize(usage) > 0 || usage.pending === true)) return true;
     return (this.thread.contextPercent ?? this.session.contextPercent) > 0;
   }
 
@@ -1069,8 +1072,9 @@ export struct ComposerBar {
   private contextShare(): number {
     if (this.contextPending()) return 0;
     const usage = this.thread.usage;
-    if (usage !== undefined && usage.size > 0) {
-      return Math.min(1, Math.max(0, usage.used / usage.size));
+    const cap = usage === undefined ? 0 : effectiveContextSize(usage);
+    if (usage !== undefined && cap > 0) {
+      return Math.min(1, Math.max(0, usage.used / cap));
     }
     const percent = this.thread.contextPercent ?? this.session.contextPercent;
     return Math.min(1, Math.max(0, percent / 100));
@@ -1966,7 +1970,9 @@ export struct ComposerBar {
 
   @Builder
   private ModeChip() {
-    if (this.modeOption() !== undefined) {
+    if (this.botPermissionSync.length > 0) {
+      Text(this.botPermissionSync).fontSize(14).fontColor(this.palette.ink3);
+    } else if (this.modeOption() !== undefined) {
       Row({ space: 4 }) {
         YuyuIcon({
           icon: modeIconOf(this.modeChipValue(), this.modeChipName(), this.session.agentId),

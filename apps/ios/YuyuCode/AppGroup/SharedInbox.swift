@@ -71,6 +71,7 @@ extension DraftAttachments {
   /// restored or new draft takes them.
   func addNewSessionShares(opening: UUID?, slot: Int) {
     guard let shareStore, let host, let app = host.app, app.lock.canProcessShares, !host.wasRemoved else { return }
+    guard newSessionOwner === app.newSessionOwner, newSessionOwner?.id == app.account.signedInId.value else { return }
     let entries = PendingSharePlanner.newSessionEntries(shareStore.pendingEntries(), hostId: host.id, opening: opening)
     for entry in entries {
       guard app.canPlace(entry.share, on: host) else { continue }
@@ -154,6 +155,7 @@ extension AppModel {
   }
 
   private func place(_ pending: [PendingShareEntry], from store: PendingShareStore) {
+    claimNewSessionDrafts()
     // The inbox is oldest first. A second share must not replace a composer on either column.
     waitingForNewSession = false
     var emptyDrafts: [EmptyBotDraft] = []
@@ -271,7 +273,8 @@ extension AppModel {
         guard share.effectiveAction == .draft, !entry.progress.opened, !openedShareIds.contains(share.id) else {
           continue
         }
-        guard !isOpeningNewSession, share.files.count <= AttachmentLimits.count,
+        guard newSessionOwner.id == account.signedInId.value, !isOpeningNewSession,
+          share.files.count <= AttachmentLimits.count,
           draftStore.canPlaceNewSessionShare(share, slot: newSessionDraftSlot)
         else {
           waitingForNewSession = true
@@ -693,15 +696,6 @@ extension AppModel {
   func deferShare(_ id: UUID) { openedShareIds.remove(id) }
 
   private var isOpeningNewSession: Bool { hasOpenNewSessionInAnyWindow }
-}
-
-extension DraftStore {
-  /// A crash can leave a durable draft whose placement receipt has not reached the inbox.
-  func canPlaceNewSessionShare(_ share: PendingShare, slot: Int) -> Bool {
-    guard case .newSession = share.destination, share.effectiveAction == .draft else { return false }
-    if let owner = newSessionShareSlot(share) { return owner == slot }
-    return canReceiveNewSessionDraft(slot: slot)
-  }
 }
 
 extension SessionModel {

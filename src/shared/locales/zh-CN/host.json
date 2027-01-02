@@ -80,6 +80,7 @@
     "heldOutside": "这个会话还开在终端里。先在那边输入 /exit 再试，或者复制一份在 Kettu 里接着做。",
     "cannotList": "{{agent}} 无法列出它的会话",
     "notInAgent": "{{agent}} 在这个文件夹里没有这个会话，它可能已被删除。",
+    "internalNotResumable": "这条 {{agent}} 内部会话（子代理或审阅）不支持原生热接续。",
     "configBetweenTurns": "{{option}} 只能在两轮对话之间更改",
     "providerHandoffWhileRunning": "跨协议或跨官方服务商切换需要交接新建原生会话，请等待当前回合结束或新建会话后再切换。",
     "ultracodeDescription": "大型任务的工作流",
@@ -763,6 +764,7 @@
     "keyInSettings": "{{method}} 要在设置 › 智能体里 {{agent}} 的页面上填写",
     "signInOnComputer": "{{agent}} 在它所在的电脑上打开浏览器登录，请到那台电脑上登录。",
     "signInCancelled": "{{agent}} 的登录已取消。",
+    "externalSignIn": "{{agent}} 在应用外换了账号。请到设置里刷新账号或重新登录，再启动会话。",
     "geminiAccountMoved": "Gemini CLI 不再支持个人 Google 账号：Google 已把它们转到 Google Antigravity。这个账号请在 Google Antigravity 里使用；Gemini CLI 仍可用于 Gemini Code Assist Standard 或 Enterprise，以及付费的 Gemini API 或 Vertex AI key。",
     "noOptions": "{{agent}} 在 {{seconds}} 秒内没有给出模型",
     "noModelsKept": "Kettu 还没见过 {{agent}} 的模型",
@@ -1438,6 +1440,11 @@
     }
   },
   "doubao": {
+    "openElsewhere": "这个豆包 CLI 会话已在别处打开，请先在那里关闭，再重试。",
+    "modeUnavailable": "豆包 CLI 的「{{mode}}」权限档已不可用。",
+    "savedModeUnavailable": "这个会话保存的豆包 CLI 权限档已不可用。",
+    "reopened": "已改用「{{mode}}」继续对话。",
+    "continued": "豆包 CLI 无法恢复这个会话。原消息都还在，已带着前文用「{{mode}}」新开一段。",
     "auth": {
       "login": "使用豆包账号登录",
       "loginDescription": "在终端运行 `doubao login` 扫码登录"
@@ -2259,6 +2266,9 @@
     "unusable": "{{name}} 用不了：{{problem}}",
     "notApproved": "先批准 {{name}}，才能用它开始需求",
     "notFound": "没有这个 工作流",
+    "deletePreserved": "文件无法放回原处，已保留在 {{file}}。",
+    "linkedDirectory": "工作流目录是符号链接，无法在应用内删除此文件。请到链接指向的实际目录核对文件。",
+    "changedSinceDelete": "文件已更改或已不存在，请重新查看工作流后再删除。",
     "changedSinceShown": "这个 工作流 在你看过之后改了，请再看一遍再批准。",
     "copyFailed": "没能保存你那一版的副本，所以什么都没替换：{{error}}",
     "undoGone": "你那一版的副本已经不在了",
@@ -3230,6 +3240,9 @@
     "noGroup": "未找到该项目分组"
   },
   "paths": {
+    "windowsNameChars": "“{{name}}”中有 Windows 文件夹名不允许的字符。",
+    "windowsNameEnding": "Windows 文件夹名不能以句点或空格结尾。",
+    "singleFolderName": "请只输入一个文件夹名，不能含有斜杠或反斜杠，也不能只用空格和点。",
     "alreadyExists": "这里已经存在名为“{{name}}”的文件夹或文件",
     "permissionDenied": "无法在 {{path}} 中创建文件夹：没有权限",
     "parentNotFound": "上级文件夹不存在：{{path}}",

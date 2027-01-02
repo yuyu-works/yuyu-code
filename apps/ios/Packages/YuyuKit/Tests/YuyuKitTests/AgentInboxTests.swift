@@ -632,7 +632,7 @@ private func sampleInboxItemJSON(
       notice.sessionId = second.sessionId
       #expect(clears(notice))
       notice.inboxItemId = nil
-      #expect(clears(notice))
+      #expect(!clears(notice))
       notice.typed = "Unsent reply"
       #expect(!clears(notice))
       notice.typed = nil
@@ -1227,6 +1227,21 @@ private func sampleInboxItemJSON(
     #expect(threads.allSatisfy { $0.supportsSenderActions })
   }
 
+  @Test func deniedBotCardWithNoteReopensInInbox() throws {
+    let bot = AgentInboxSender(kind: .bot, id: "b")
+    let item = makeItem(id: "ask", sender: bot, kind: .handOff, status: .done, unread: false)
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "mac", items: [item], muted: [])
+    let row = try #require(state.senderThread(hostId: "mac", sender: bot))
+    var note = InboxReplyDraft()
+    note.text = "Keep this"
+    let drafts: [InboxDetailRoute: InboxReplyDraft] = [.message(hostId: "mac", itemId: item.id): note]
+    let route = try #require(row.inboxRoute(drafts: drafts))
+    let detail = try #require(state.detail(for: route))
+    #expect(drafts[detail.draftKey]?.unsentText == note.text)
+    #expect(row.inboxRoute() == nil)
+  }
+
   @Test func botQuestionsStayInInboxAcrossNewerReportsCompletionDeferralAndMute() throws {
     let botSender = AgentInboxSender(kind: .bot, id: "b-1")
     let handOff = makeItem(
@@ -1256,7 +1271,7 @@ private func sampleInboxItemJSON(
     #expect(doneThread.opensBotPage == true)
     #expect(doneThread.inboxRoute() == nil)
 
-    // 3. Deferring hides the Inbox indicators, but the open hand-off stays in Overview.
+    // 3. The deferred hand-off returns to Overview and Inbox at the same time.
     let nowMs = Date.now.timeIntervalSince1970 * 1000
     let deferredFuture = makeItem(
       id: "b-handoff", sessionId: "b-s1", botId: "b-1", sender: botSender, kind: .handOff, status: .open,
@@ -1266,7 +1281,7 @@ private func sampleInboxItemJSON(
     #expect(deferredThread.hasWaitingHandOff == false)
     #expect(deferredThread.opensBotPage == false)
     #expect(state.tabDot == .none)
-    #expect(OverviewWaitingDeduplicator.waitingThread(deferredThread) { _ in false }?.latest == deferredFuture)
+    #expect(OverviewWaitingDeduplicator.waitingThread(deferredThread) { _ in false } == nil)
 
     let deferredBoundary = makeItem(
       id: "b-handoff", sessionId: "b-s1", botId: "b-1", sender: botSender, kind: .handOff, status: .open,
@@ -1277,7 +1292,9 @@ private func sampleInboxItemJSON(
     #expect(boundaryThread.waitingMessage(nowMs: 100)?.id == "b-handoff")
     #expect(state.tabDot(nowMs: 90) == .none)
     #expect(state.tabDot(nowMs: 100) == .waiting)
-    #expect(OverviewWaitingDeduplicator.waitingThread(boundaryThread) { _ in false }?.latest == deferredBoundary)
+    #expect(OverviewWaitingDeduplicator.waitingThread(boundaryThread, nowMs: 90) { _ in false } == nil)
+    #expect(
+      OverviewWaitingDeduplicator.waitingThread(boundaryThread, nowMs: 100) { _ in false }?.latest == deferredBoundary)
 
     let deferredExpired = makeItem(
       id: "b-handoff", sessionId: "b-s1", botId: "b-1", sender: botSender, kind: .handOff, status: .open,
@@ -1301,6 +1318,47 @@ private func sampleInboxItemJSON(
     #expect(mutedThread.hasWaitingHandOff == false)
     #expect(mutedThread.waitingMessage(nowMs: 300) == nil)
     #expect(mutedThread.opensBotPage == false)
+  }
+
+  @Test @MainActor func idleLaterSamplesOncePerConnection() {
+    let clock = HostClock()
+    var inbox = AgentInboxReducerState()
+    inbox.applyList(hostId: "other", items: [makeItem(id: "x", laterAt: 40)], muted: [])
+    #expect(clock.laterSession(in: inbox, hostId: "mac", connection: 1) == nil)
+    let item = makeItem(id: "later", sessionId: "idle", laterAt: 75)
+    inbox.applyList(hostId: "mac", items: [makeItem(id: "plain"), item], muted: [])
+    #expect(clock.laterSession(in: inbox, hostId: "mac", connection: 1) == "idle")
+    #expect(clock.laterSession(in: inbox, hostId: "mac", connection: 1) == nil)
+    #expect(clock.laterSession(in: inbox, hostId: "mac", connection: 2) == "idle")
+    clock.read(hostNow: 1000, at: Date(timeIntervalSince1970: 1))
+    #expect(clock.laterSession(in: inbox, hostId: "mac", connection: 3) == nil)
+  }
+
+  @Test @MainActor func laterUsesEachHostClockForWakeBadgeAndRoute() throws {
+    let local = 100_000.0
+    let now = Date(timeIntervalSince1970: local / 1000)
+    for skew in [-30_000.0, 30_000.0] {
+      let host = HostClock()
+      host.read(hostNow: local + skew, at: now)
+      let bot = AgentInboxSender(kind: .bot, id: "b")
+      let item = makeItem(id: "ask", sender: bot, kind: .handOff, unread: false, laterAt: host.hostMs(now) + 5000)
+      let report = makeItem(id: "news", sender: bot, unread: false, createdAt: 2000)
+      var state = AgentInboxReducerState()
+      state.clockOffsets["mac"] = host.offset
+      state.applyList(hostId: "mac", items: [item, report], muted: [])
+      var delay: Double?
+      let clock = InboxDeferralClock(now: { local }) { ms, _ in
+        delay = ms; return {}
+      }
+      clock.update(state)
+      #expect(delay == 5000)
+      let row = try #require(state.senderThread(hostId: "mac", sender: bot))
+      #expect(state.tabDot(nowMs: local) == .none)
+      #expect(row.indicator(nowMs: local) == .none)
+      #expect(row.inboxRoute(nowMs: local) == row.messageRoute(for: report))
+      #expect(state.tabDot(nowMs: local + 5000) == .waiting)
+      #expect(row.inboxRoute(nowMs: local + 5000) == row.messageRoute(for: item))
+    }
   }
 
   @Test @MainActor func deferralWakeRestoresBothIndicatorsAndCancelsObsoleteDeadlines() throws {
@@ -1367,6 +1425,54 @@ private func sampleInboxItemJSON(
     clock.reschedule()
     #expect(pending.isEmpty)
     #expect(state.tabDot(nowMs: clock.nowMs) == .waiting)
+  }
+
+  @Test @MainActor func laterUsesEachComputersClockAcrossRowsBadgesAndWakeups() throws {
+    let host = HostClock()
+    let start = Date(timeIntervalSince1970: 6_000)
+    host.read(hostNow: 5_400_000, at: start)
+    let source = makeItem(id: "slow", kind: .handOff)
+    var delayed = try #require(InboxItemAction.later.optimisticUpdate(of: source, nowMs: host.hostMs(start)))
+    #expect(delayed.laterAt == 9_000_000)
+    delayed.unread = true
+    var time = 9_050_000.0
+    var pending: [Double: @MainActor () -> Void] = [:]
+    let clock = InboxDeferralClock(now: { time }) { delay, wake in
+      let deadline = time + delay
+      pending[deadline] = wake
+      return { pending[deadline] = nil }
+    }
+    var state = AgentInboxReducerState()
+    state.clockOffsets["mac"] = host.offset
+    state.clockOffsets["fast"] = -600_000
+    state.applyList(hostId: "mac", items: [delayed])
+    state.applyList(hostId: "pc", items: [makeItem(id: "same", kind: .handOff, laterAt: 9_750_000)])
+    state.applyList(hostId: "fast", items: [makeItem(id: "fast", kind: .handOff, laterAt: 10_300_000)])
+    clock.update(state)
+    let row = try #require(state.senderThread(hostId: "mac", sender: delayed.resolvedSender))
+    let pinned = try #require(state.messageThread(hostId: "mac", itemId: delayed.id, sessionId: delayed.sessionId))
+    let rows = state.senderThreads()
+    #expect(state.openItems(nowMs: time).map(\.hostId) == ["mac", "fast", "pc"])
+    #expect(state.tabDot(nowMs: time) == .none)
+    #expect(row.indicator(nowMs: time) == .none)
+    #expect(pinned.indicator(nowMs: time) == .none)
+    #expect(OverviewWaitingDeduplicator.waitingThread(row, nowMs: time) { _ in false } == nil)
+    #expect(OverviewBadgeState.resolve(waitingCount: 0, threads: rows, nowMs: time) == .hidden)
+    #expect(Array(pending.keys) == [9_600_000])
+    time = 9_600_000
+    let wake = try #require(pending[time])
+    wake()
+    #expect(state.tabDot(nowMs: clock.nowMs) == .waiting)
+    #expect(row.indicator(nowMs: clock.nowMs) == .waiting)
+    #expect(rows.filter { $0.waitingMessage(nowMs: clock.nowMs) != nil }.map(\.hostId) == ["mac"])
+    #expect(Array(pending.keys) == [9_700_000])
+    time = 9_700_000
+    let next = try #require(pending[time])
+    next()
+    #expect(Set(rows.filter { $0.waitingMessage(nowMs: clock.nowMs) != nil }.map(\.hostId)) == ["mac", "fast"])
+    #expect(Array(pending.keys) == [9_750_000])
+    state.removeHost("mac")
+    #expect(state.clockOffsets["mac"] == nil)
   }
 
   @Test func nonBotWaitingHandOffSurvivesANewerReport() throws {
@@ -1558,6 +1664,27 @@ private func sampleInboxItemJSON(
     #expect(state.replaceItem(hostId: "h1", expected: liveAnswered, with: first) == false)
     #expect(state.items["h1/m-1"] == nil)
     #expect(state.items["h1/m-2"]?.item == sibling)
+  }
+
+  @Test func badgesUseOnlyVisibleDueMessagesAndPrioritizeWaiting() throws {
+    var state = AgentInboxReducerState()
+    let muted = AgentInboxSender(kind: .session, id: "quiet")
+    let due = makeItem(id: "later", sessionId: "later", kind: .handOff, laterAt: 500)
+    let hidden = makeItem(id: "hidden", sessionId: "archived")
+    let items = [due, hidden, makeItem(id: "quiet", sessionId: "quiet", sender: muted)]
+    state.applyList(hostId: "mac", items: items, muted: [muted])
+    let archived: (String, String) -> Bool = { _, session in session == "archived" }
+    let row = try #require(state.senderThread(hostId: "mac", sender: due.resolvedSender))
+    #expect(row.indicator(nowMs: 400) == .none)
+    #expect(state.tabDot(nowMs: 400, isSessionArchived: archived) == .none)
+    #expect(state.tabDot(nowMs: 500, isSessionArchived: archived) == .waiting)
+    state.applyList(hostId: "pc", items: [makeItem(id: "a"), makeItem(id: "b"), makeItem(id: "c", status: .done)])
+    let rows = state.senderThreads(isSessionArchived: archived)
+    #expect(OverviewBadgeState.resolve(waitingCount: 0, threads: rows, nowMs: 400).count == 3)
+    #expect(OverviewBadgeState.resolve(waitingCount: 1, threads: rows, nowMs: 500) == .waiting(1))
+    state.applyEvent(hostId: "pc", event: AgentInboxChangedEvent(allRead: true))
+    let remaining = state.senderThreads(isSessionArchived: archived)
+    #expect(OverviewBadgeState.resolve(waitingCount: 0, threads: remaining, nowMs: 400) == .hidden)
   }
 
   @Test func tabDotPrioritizesWaitingHandOffOverUnreadAndIgnoresMutedSenders() {
@@ -2114,6 +2241,15 @@ private func sampleInboxItemJSON(
     return try String(contentsOf: ios.appending(path: "YuyuCode/Overview/" + file), encoding: .utf8)
   }
 
+  @Test func offlineUnreadCannotDismissDetail() throws {
+    let source = try source("InboxDetailPage.swift")
+    let row = try #require(source.components(separatedBy: #"String(localized: "Mark as unread")"#).last)
+    let action = try #require(row.components(separatedBy: "readTracker.didMarkUnread").first)
+    #expect(action.contains("disabled: disabled || archiveState == .message"))
+    // The connection may drop with the menu already open.
+    #expect(action.contains("host.state.isConnected"))
+  }
+
   @Test func messageActionsRecheckThePresentedItemAndRetainDraftsUntilAcknowledgement() throws {
     let page = try source("InboxDetailPage.swift")
     #expect(page.contains(".holdsAnswers(ofCards: [item.answerKey("))
@@ -2138,7 +2274,9 @@ private func sampleInboxItemJSON(
     let list = try source("InboxView.swift")
     let page = try source("InboxDetailPage.swift")
     let store = try source("AgentInboxStore.swift")
-    #expect(list.contains("thread.inboxRoute()"))
+    #expect(list.contains("thread.inboxRoute(drafts: app.agentInbox.drafts)"))
+    #expect(list.contains("detail.unreadOnReselection(of: selected, in: thread)"))
+    #expect(list.contains("app.agentInbox.markRead(host: host, item: item)"))
     #expect(page.contains("app.agentInbox.detail(for: current)"))
     #expect(page.contains("readTracker.automaticReads("))
     #expect(!page.contains("markSenderRead("))
@@ -2159,8 +2297,9 @@ private func sampleInboxItemJSON(
     #expect(page.contains("perform(.later, detail: detail, host: host)"))
     #expect(page.contains("perform(.archive, detail: detail, host: host)"))
     #expect(page.contains("draft: app.agentInbox[draft: detail.draftKey]"))
-    #expect(page.contains("icon: .mailOpen, disabled: sending"))
-    #expect(store.contains("!unread || pendingItemActions[snapshot.id] == nil"))
+    #expect(page.contains("let disabled = host?.state.isConnected != true || sending"))
+    #expect(page.contains("icon: .mailOpen, disabled: disabled || archiveState == .message"))
+    #expect(store.contains("!unread || !isSending(hostId: host.id, itemId: item.id)"))
     #expect(store.contains("archiveState(previous, on: host).allowsItemActions"))
   }
 
@@ -2182,5 +2321,38 @@ private func sampleInboxItemJSON(
     #expect(inbox.contains("TeamInboxGroup()"))
     #expect(inbox.contains("TeamInboxGroup(isDone: true)"))
     #expect(inbox.contains("threads.isEmpty && !teamWaiting && !teamHandled"))
+  }
+
+  @Test func botThreadsAndFullSessionShareBotTargetResolution() throws {
+    let list = try source("InboxView.swift")
+    let page = try source("InboxDetailPage.swift")
+    #expect(list.contains("app.inboxBotTarget(for: thread)"))
+    #expect(page.contains("app.inboxBotTarget(for: thread)"))
+    #expect(!list.contains("BotRef(hostId: thread.hostId"))
+    #expect(!page.contains("BotRef(hostId: host.id, botId: thread.sender.id)"))
+  }
+
+  @Test func detailContextUsesMarkdownTextWithArtifactHost() throws {
+    let page = try source("InboxDetailPage.swift")
+    let section = try #require(page.components(separatedBy: "if let context = item.context, !context.isEmpty {").last)
+    let body = try #require(section.components(separatedBy: "if !isSummary, let options = item.options").first)
+    #expect(body.contains("MarkdownText("))
+    #expect(body.contains(#"\.artifactLinkHost"#))
+    #expect(body.contains(#"\.threadRefs"#))
+    #expect(body.contains("host?.threadRefs"))
+    #expect(body.contains("tallAt: contextBodySize"))
+    #expect(body.contains("projectPath: item.projectPath ?? info.summary?.projectPath"))
+    #expect(!body.contains("Text(verbatim: context)"))
+  }
+
+  @Test func splitOpenInPlaceOnlyUsesSelectionOnHome() throws {
+    let ios = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let model = try String(contentsOf: ios.appending(path: "YuyuCode/App/AppModel.swift"), encoding: .utf8)
+    let start = try #require(model.range(of: "func openInPlace(_ route: AppRoute)"))
+    let end = try #require(model[start.upperBound...].range(of: "func replaceTop(_ route: AppRoute)"))
+    let body = model[start.lowerBound..<end.lowerBound]
+    #expect(body.contains("if usesSplitSelection, section == .home, case .session(let ref) = route"))
   }
 }

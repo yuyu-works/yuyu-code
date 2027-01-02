@@ -349,7 +349,7 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
     } else if (node.kind === 'task' && node.task !== undefined) {
       const task = node.task;
       const taskTitle = task.title.trim().length > 0 ? task.title.trim() : task.workflowName;
-      if (node.ownWaits) {
+      if (node.ownWaits && task.status !== 'cancelled') {
         const key = `${node.hostId}/task/${task.id}`;
         if (!seenTaskIds.has(key)) {
           seenTaskIds.add(key);
@@ -376,6 +376,7 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
       }
       for (let j = 0; j < node.children.length; j++) {
         const ch = node.children[j];
+        if (task.status === 'cancelled' && ch.kind === 'step') continue;
         if (ch.session !== undefined && isSessionPending(ch.session)) {
           pushSessionItem(ch.session, taskTitle);
         }

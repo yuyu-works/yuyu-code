@@ -41,6 +41,7 @@ export const useHostShortageStore = create<HostShortageStore>()(() => ({
 interface Watch {
   hostId: string | null
   count: number
+  pending?: boolean
   timer: ReturnType<typeof setInterval>
   /** Whether the host was last asked to list the processes. */
   list: boolean | null
@@ -59,19 +60,22 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
 function ask(key: string): void {
   const watch = watches.get(key)
   // A hidden window shows no notice: its watch runs out, and the host stops reading.
-  if (!watch || document.visibilityState === 'hidden') return
+  if (!watch || watch.pending || document.visibilityState === 'hidden') return
   const { short, dismissed } = useHostShortageStore.getState()
   const list = !short[key] || undismissed(short[key], dismissed[key]) !== null
+  watch.pending = true
   watch.list = list
   shortageAnswer(hostAt(watch.hostId, 'host.shortage.watch', { list })).then(
     ({ shortage, app }) => {
+      watch.pending = false
       warned.delete(key)
       if (watches.get(key) !== watch) return
       if (app !== undefined) receiveAppIssue(watch.hostId, app)
       receive(key, shortage)
     },
     (error: unknown) => {
-      if (warned.has(key)) return
+      watch.pending = false
+      if (watches.get(key) !== watch || warned.has(key)) return
       warned.add(key)
       console.warn(`Could not ask a host about its memory and disk: ${errorMessage(error)}`)
     },

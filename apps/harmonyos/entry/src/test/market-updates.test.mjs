@@ -502,7 +502,14 @@ test('initialAnswer only opens the waiting review without replying or installing
   assert.equal(page.reviewMcpOpen, true);
   assert.equal(page.reviewServerId, 'same');
   assert.deepEqual(opened, []);
-  assert.equal(calls.length, 13);
+  // Only read installed state, including saved key names. Opening a review must not reply or install.
+  assert.equal(calls.length, 14);
+  assert.deepEqual(new Set(calls), new Set([
+    'settings.get', 'mcp.status', 'market.mcpChecks', 'market.connections',
+    'market.mcpToolChanges', 'market.discoverMcp', 'plugins.list', 'market.skills',
+    'workflows.list', 'market.communityInstalled', 'market.ownPlugins',
+    'market.checkSkillUpdates', 'themes.get', 'market.keys',
+  ]));
   page.reviewMcpOpen = false;
   await page.loadInstalled();
   assert.equal(page.reviewMcpOpen, false);

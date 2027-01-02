@@ -116,12 +116,10 @@ import type {
 import { settingsPatchForLog } from '@shared/log/report-bundle'
 import { THEME_ID, type ThemesState } from '@shared/themes'
 import {
-  isReleaseHighlightLang,
-  isReleaseHighlightTheme,
-  type ReleaseHighlightRequestOptions,
-  type ReleaseNotesRangeRequestOptions,
-  type ReleaseNotesRequestOptions,
-} from '@shared/updates'
+  releaseHighlightOptions,
+  releaseNotesOptions,
+  releaseNotesRangeOptions,
+} from './release-options'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { isHarnessId, type HarnessId } from '@shared/thread'
@@ -204,12 +202,14 @@ import {
   type AdminStorage,
 } from './host-admin'
 import { t } from './i18n'
-import { applyLoginItemChange, loginItemStatus } from './login-item'
+import { applyLoginItemChange, loginItemStatus, openLoginItems } from './login-item'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { parseActionBatch } from './action-records'
 import { clearVerboseRecords } from './app-log'
 import { registerCrashIpc } from './crash-ipc'
+import { markStartupStage, recordMainIpcTiming } from './perf'
+import { registerPerfIpc } from './perf-ipc'
 import { registerGitMenuIpc } from './git-menu'
 import type { MediaGrants } from './media'
 import { copyImage, openExternalMedia, revealMedia, saveMediaAs } from './media-actions'
@@ -230,8 +230,11 @@ import {
   mergeSettings,
   validateSettingsPatch,
 } from './settings-schema'
+import { registerFileClipboard } from './remote-desktop/file-clipboard-system'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
+import { SCREEN_CHANNELS } from './remote-desktop/screen-channels'
 import { registerScreenWindowIpc, type ScreenWindows } from './remote-desktop/screen-windows'
+import { foldedHost } from '@shared/remote/hosts'
 import { launchSystemKeys, SystemKeyCapture } from './remote-desktop/system-keys'
 import { createLocalOwnerGuard, registerDeviceKeyIpc } from './device-key-approval'
 import type { HostPairingListener, RemoteHost } from './remote-host'
@@ -308,7 +311,7 @@ import {
   reloadMainWindow,
   syncWindowColorMode,
 } from './window'
-import { userAtWindow } from './presence'
+import { recheckPresence, userAtWindow } from './presence'
 
 const log = createLogger('ipc')
 const actionLog = createLogger('action')
@@ -477,8 +480,7 @@ export function whenSettled<T>(
 /** The most of a failed start's error that is searched for blocked paths. */
 const START_ERROR_LIMIT = 16_384
 
-// What the menu bar panel's page may call: the reads it shares with the window, its host port and
-// its own calls. Its preload exposes no other, and main refuses the rest from it all the same.
+// Restrict the menu bar panel to shared reads, its host port and its own calls.
 const PANEL_CHANNELS = new Set<string>([
   'settings:get',
   'themes:get',
@@ -496,34 +498,13 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:save-widgets',
   'tray:limits-due',
   'tray:host-agents',
-])
-
-// What the page of a window that shows a computer's screen may call: the look and the language, the
-// connection to a computer, and its own window.
-const SCREEN_CHANNELS = new Set<string>([
-  'settings:get',
-  'themes:get',
-  'themes:read-css',
-  'themes:read-components',
-  'remote-desktop:open-viewer',
-  'remote-desktop:read-clipboard',
-  'remote-desktop:write-clipboard',
-  'remote-desktop:system-keys',
-  'remote-desktop:open-accessibility',
-  'screen-window:target',
-  'screen-window:needs-consent',
-  'screen-window:taken',
-  'screen-window:failed',
-  'screen-window:last-frame',
-  'screen-window:give-back',
-  'screen-window:close-own',
+  'app:check-presence',
 ])
 
 /** The panel is told by its window, since a page can change its URL with history.pushState. */
 const fromPanel = (event: IpcMainInvokeEvent | IpcMainEvent): boolean =>
   isPanel(event.sender) || rendererPage(event.senderFrame?.url) === 'tray'
 
-/** Whether the sender may use `channel`: any for the window's page, the panel's few for its own. */
 export function mayUse(event: IpcMainInvokeEvent | IpcMainEvent, channel: string): boolean {
   // The overlays' pages talk only to their own channels, which each checks itself.
   const page = rendererPage(event.senderFrame?.url)
@@ -547,7 +528,7 @@ function handle<C extends IpcInvokeChannel>(
 ): void {
   ipcMain.handle(channel, async (event, ...args: unknown[]) => {
     const deferred = hasPendingFrame(event.sender)
-    return whenSettled(event, (trusted) => {
+    return whenSettled(event, async (trusted) => {
       if (!trusted || !mayUse(event, channel)) {
         throw new Error(`Rejected "${channel}" call from untrusted sender`)
       }
@@ -555,10 +536,19 @@ function handle<C extends IpcInvokeChannel>(
         throw new Error(`"${channel}" takes ${arity} argument(s), got ${args.length}`)
       }
       log.debug(channel)
-      return handler(
-        { window: BrowserWindow.fromWebContents(event.sender), event, deferred },
-        ...args,
-      )
+      const started = performance.now()
+      let ok = true
+      try {
+        return await handler(
+          { window: BrowserWindow.fromWebContents(event.sender), event, deferred },
+          ...args,
+        )
+      } catch (error) {
+        ok = false
+        throw error
+      } finally {
+        recordMainIpcTiming(channel, performance.now() - started, ok)
+      }
     })
   })
 }
@@ -579,68 +569,6 @@ function harnessId(value: unknown): HarnessId {
   if (!isHarnessId(value) || isRetiredHarness(value))
     throw new Error(`Unknown harness "${String(value)}"`)
   return value
-}
-
-function releaseHighlightOptions(value: unknown): ReleaseHighlightRequestOptions {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('Release highlight options must be an object')
-  }
-  const record = value as { lang?: unknown; theme?: unknown; revalidate?: unknown }
-  if (!isReleaseHighlightLang(record.lang)) {
-    throw new Error('Release highlight "lang" must be "zh" or "en"')
-  }
-  if (!isReleaseHighlightTheme(record.theme)) {
-    throw new Error('Release highlight "theme" must be "light" or "dark"')
-  }
-  if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
-    throw new Error('Release highlight "revalidate" must be a boolean')
-  }
-  return {
-    lang: record.lang,
-    theme: record.theme,
-    ...(record.revalidate ? { revalidate: true } : {}),
-  }
-}
-
-function releaseNotesOptions(value: unknown): ReleaseNotesRequestOptions | undefined {
-  if (value === undefined || value === null) return undefined
-  if (typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('Release notes options must be an object')
-  }
-  const revalidate = (value as { revalidate?: unknown }).revalidate
-  if (revalidate !== undefined && typeof revalidate !== 'boolean') {
-    throw new Error('Release notes "revalidate" must be a boolean')
-  }
-  return revalidate ? { revalidate: true } : undefined
-}
-
-function releaseNotesRangeOptions(value: unknown): ReleaseNotesRangeRequestOptions | undefined {
-  if (value === undefined || value === null) return undefined
-  if (typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('Release notes range options must be an object')
-  }
-  const record = value as { revalidate?: unknown; fromVersion?: unknown; limit?: unknown }
-  if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
-    throw new Error('Release notes "revalidate" must be a boolean')
-  }
-  if (
-    record.fromVersion !== undefined &&
-    record.fromVersion !== null &&
-    typeof record.fromVersion !== 'string'
-  ) {
-    throw new Error('Release notes "fromVersion" must be a string or null')
-  }
-  if (
-    record.limit !== undefined &&
-    (typeof record.limit !== 'number' || !Number.isFinite(record.limit) || record.limit <= 0)
-  ) {
-    throw new Error('Release notes "limit" must be a positive number')
-  }
-  return {
-    ...(record.revalidate ? { revalidate: true } : {}),
-    ...(record.fromVersion !== undefined ? { fromVersion: record.fromVersion } : {}),
-    ...(record.limit !== undefined ? { limit: record.limit } : {}),
-  }
 }
 
 const SESSION_ID_MAX_CHARS = 256
@@ -1280,8 +1208,8 @@ export function registerIpcHandlers({
   handle('settings:remove-agent', 3, (_, id, trash, options) =>
     agentFolders.remove(id, trash, options),
   )
-  handle('login-item:status', 0, () => loginItemStatus())
-
+  handle('login-item:status', 0, loginItemStatus)
+  handle('login-item:open-settings', 0, openLoginItems)
   handle('themes:get', 0, () => themes.refresh())
   handle('themes:refresh', 0, () => themes.refresh({ force: true }))
   handle('themes:install', 0, ({ window }) => installThemeFile(themes, window))
@@ -1649,6 +1577,7 @@ export function registerIpcHandlers({
     return null
   })
   registerCrashIpc(handle, on, quit)
+  registerPerfIpc(handle, on)
 
   handle('diagnostics:clear-verbose', 0, async () => {
     const until = settings.get().diagnostics.verboseUntil
@@ -2285,7 +2214,6 @@ export function registerIpcHandlers({
     }
     return inspectLocalSshKeyFile(filePath)
   })
-
   handle('remote:status', 0, () => remoteStatus())
   // Each code belongs to the page that opened it, which alone hears it and answers it.
   const codeOwners = new PageOwners<WebContents>((id) => remoteHost.closePairing(id))
@@ -2446,6 +2374,29 @@ export function registerIpcHandlers({
   handle('remote:activity', 1, (_, id) => remoteHost.activity(deviceIdArg(id)))
   handle('remote:reset', 0, () => remoteHost.reset())
   handle('remote:retry-direct', 0, () => remoteHost.retryDirect())
+  let firewall: Promise<import('./windows-firewall').WindowsFirewall> | undefined
+  const localFirewall = () => {
+    if (process.platform !== 'win32' || !app.isPackaged) return
+    return (firewall ??= import('./windows-firewall').then(
+      ({ WindowsFirewall }) =>
+        new WindowsFirewall(
+          () => {
+            const { state, direct } = remoteStatus()
+            return state === 'on' && direct.state === 'listening'
+              ? { port: direct.port, since: remoteHost.listeningSince, on: direct.on }
+              : null
+          },
+          () => log.warn('Could not determine Windows Firewall status'),
+        ),
+    ))
+  }
+  handle(
+    'remote:check-firewall',
+    0,
+    async () => (await localFirewall())?.check() ?? { state: 'unknown' },
+  )
+  handle('remote:allow-firewall', 0, async () => (await localFirewall())?.allow() ?? 'unknown')
+  handle('remote:open-firewall', 0, async () => (await localFirewall())?.open())
   handle('remote:listen-choices', 0, () => listenChoices(networkInterfaces()))
   handle('remote:retry-relay', 0, () => {
     onRetryRelay?.()
@@ -3245,19 +3196,51 @@ export function registerIpcHandlers({
     )
   })
   registerPageClipboardIpc(handle, clipboard)
+  registerFileClipboard(handle, remoteHost)
   const keys = new SystemKeyCapture(
     process.platform,
     () => launchSystemKeys(app),
     (window, id, event) =>
       sendEvent(liveContents(window), 'remote-desktop:system-key', { id, event }),
   )
+  const recording = new WeakMap<WebContents, () => void>()
+  handle('remote-desktop:recording', 1, ({ event }, enabled) => {
+    const contents = event.sender
+    if (enabled !== true) return recording.get(contents)?.()
+    if (recording.has(contents) || !contents.isFocused()) return
+    // Loading a subframe must not re-enable Quit while the recorder still has focus.
+    const navigate = (event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
+      if (event.isMainFrame && !event.isSameDocument) reset()
+    }
+    const reset = () => {
+      recording.delete(contents)
+      contents.off('blur', reset)
+      contents.off('did-start-navigation', navigate)
+      contents.off('render-process-gone', reset)
+      if (!contents.isDestroyed()) contents.setIgnoreMenuShortcuts(false)
+    }
+    recording.set(contents, reset)
+    contents.once('blur', reset)
+    contents.on('did-start-navigation', navigate)
+    contents.once('render-process-gone', reset)
+    contents.setIgnoreMenuShortcuts(true)
+  })
   handle('remote-desktop:system-keys', 2, ({ window }, id, enabled) =>
     keys.update(window, id, enabled),
   )
   handle('remote-desktop:open-accessibility', 0, () =>
     requestMacPermission({ permission: 'accessibility', both: false }),
   )
-  registerScreenWindowIpc(handle, on, screenWindows)
+  const screenUser = () => {
+    const value = account.status()
+    return hosted?.status(value) ?? value
+  }
+  const sites = TEAM_INSTANCES ? () => instances?.snapshot() ?? null : undefined
+  registerScreenWindowIpc(handle, on, screenWindows, hostSessions, screenUser, sites, (id) => {
+    const host = remoteHost.hosts?.find((h) => h.id === id)
+    const user = screenUser()
+    return !!host && !foldedHost(host, user.state === 'signed-in' ? user.account.id : null)
+  })
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)
@@ -3287,6 +3270,8 @@ export function registerIpcHandlers({
     const window = BrowserWindow.fromWebContents(event.sender)
     if (window) onPageVisibility?.(window.id, hidden)
   })
+
+  on('app:check-presence', () => recheckPresence())
 
   on('window:color-mode', (event, mode) => {
     if (mode !== 'light' && mode !== 'dark') {
@@ -3371,6 +3356,7 @@ export function registerIpcHandlers({
     const ms = Math.round(process.uptime() * 1000)
     if (launchToInteractiveMs === null) {
       launchToInteractiveMs = ms
+      markStartupStage('firstInteractive')
       log.info(`perf:interactive ${ms} ms after launch`)
     } else {
       log.info(`perf:interactive again (a reload) at ${ms} ms`)

@@ -61,6 +61,7 @@ export function syncConflictBadge(
 
 /** What a snapshot was taken before. */
 export function syncSnapshotKind(t: TFunction<'settings'>, snapshot: SyncBackupSnapshot): string {
+  if (snapshot.reason === 'pre-rollback') return t('sync.dialogs.conflict.kind.rollback')
   if (snapshot.automatic) return t('sync.dialogs.conflict.kind.automatic')
   return snapshot.reason === 'pre-approval-apply'
     ? t('sync.dialogs.conflict.kind.approval')

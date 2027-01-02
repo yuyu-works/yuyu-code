@@ -11,10 +11,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { botSyncMode, isBlankBotClone } from '@shared/bots'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
-  CONFIG_SYNC_DOMAINS,
   decodeSyncItemId,
   type ConfigSyncDomain,
-  type SyncOptionalDomains,
 } from '@shared/config-sync'
 import {
   isPortableAgent,
@@ -76,6 +74,9 @@ import { SshCredentialSourceConflictError, type SshVault } from '../ssh-vault'
 import type { ThemeStore } from '../themes'
 import { folderScope, optionalDomainKeyOf, SyncGaps } from './availability'
 import { canCopyConflictValue } from './conflict-copy'
+import { planCommandUndo } from './command-rollback'
+import { readForRollback, skippedDeletes } from './rollback-backup'
+import { rollbackDomains } from './rollback-keys'
 import { canonicalJson, computeSyncChecksum } from './merge'
 import { matchesSecretSource } from './plugin-ids'
 import { hasPlaces, placeNameOf, SyncRanges } from './read-ranges'
@@ -98,6 +99,7 @@ import {
   type SyncRestoreContext,
   type SyncRollbackOperation,
 } from './manager'
+import { isLocalBundleItem, portableVault } from './local-bundles'
 import {
   applySyncedCustomSkillUpserts,
   mergeMarketChanges,
@@ -108,7 +110,6 @@ import {
 } from './market-apply'
 import {
   CLIENT_PREFS_KEYS,
-  exportPortableWorkspace,
   isAddedAgentEnv,
   isClearedSetting,
   memoryItemId,
@@ -417,7 +418,11 @@ export async function readWorkflowsDir(
     const stem = name.replace(/\.(?:ya?ml|md)$/, '')
     const lowerStem = stem.toLowerCase()
     if (pluginWorkflowIds.has(stem) || pluginWorkflowIds.has(lowerStem)) continue
-    if (seenStems.has(lowerStem)) continue
+    if (seenStems.has(lowerStem)) {
+      const first = entries.find((entry) => entry.id.toLowerCase() === lowerStem)
+      if (first) first.hasSiblings = true
+      continue
+    }
     if (wanted && !wanted.has(stem)) continue
     try {
       const content = await readListedFile(join(dir, name), fs)
@@ -826,7 +831,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           unavailableScopes.push('secrets.cloudflare')
         }
       }
-      secretsVault = vault
+      secretsVault = portableVault(vault, (item) => unavailableItems.push(item))
     }
 
     // 主机/网络/中继偏好输入（无私钥元数据）
@@ -1228,6 +1233,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
 
     for (const upsert of batch.upserts) {
+      if (isLocalBundleItem(upsert.domain, upsert.itemId, upsert.value)) continue
       if (upsert.domain === 'themes') {
         const themeItem = upsert.value as PortableThemeItem
         if (themeItem && themeItem.kind === 'tweak' && THEME_ID.test(themeItem.themeId)) {
@@ -1307,6 +1313,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           customSkillUpserts.push({
             kind: 'custom',
             id: skillItem.id,
+            ...(upsert.expectedSkillDigest && { expectedSkillDigest: upsert.expectedSkillDigest }),
             name: skillItem.name,
             description: skillItem.description,
             agents: skillItem.agents === 'all' ? 'all' : [...skillItem.agents],
@@ -1629,6 +1636,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
 
     for (const del of batch.deletes) {
+      if (isLocalBundleItem(del.domain, del.itemId)) continue
       const itemId = decodeSyncItemId(del.itemId) ?? del.itemId
       if (del.domain === 'themes') {
         if (itemId.startsWith(THEME_TWEAK_SYNC_PREFIX)) {
@@ -1821,6 +1829,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     // Write commands, roles, and workflow files only after settings validation has isolated any bad fields.
     const workflowsTouched = await applySyncFileOps({
+      commandWrites: batch.commandWrites,
+      undoCommands: batch.undoCommands,
       commandsDir: this.commandsDir,
       rolesDir: this.rolesDir,
       workflowsDir: this.workflowsDir,
@@ -2786,36 +2796,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
   }
 
-  /**
-   * 完整回滚到指定快照状态（覆盖 7 核心域 + 4 可选扩展域）：
-   * - 按快照记录的域范围与可选扩展开关计算差集删除同步后新增的条目，同时还原快照内已有条目；
-   * - 严禁删除未启用同步的可选扩展域数据、本地开发插件与插件自带资产；
-   * - 复用 `applyRemoteChanges` 遵守全部安全红线（不覆盖本机密钥/敏感头/渠道绑定、Routine 不误开启）。
-   */
-  async restoreBackupState(
-    snapshotState: ExportedSyncItems,
-    context?: SyncRestoreContext,
-  ): Promise<void> {
-    const restoreDomains = new Set<ConfigSyncDomain>(
-      context?.domains && context.domains.length > 0 ? context.domains : CONFIG_SYNC_DOMAINS,
-    )
-    const effectiveOptional: SyncOptionalDomains = context?.optionalDomains
-      ? {
-          botPersonas: context.optionalDomains.botPersonas === true,
-          routines: context.optionalDomains.routines === true,
-          sshBookmarks: context.optionalDomains.sshBookmarks === true,
-          modelProviders: context.optionalDomains.modelProviders === true,
-        }
-      : {
-          botPersonas: restoreDomains.has('optional'),
-          routines: restoreDomains.has('optional'),
-          sshBookmarks: restoreDomains.has('optional'),
-          modelProviders: restoreDomains.has('optional'),
-        }
-
-    const currentExported = exportPortableWorkspace(await this.readLocalInput(), {
-      optionalDomains: effectiveOptional,
-    })
+  /** Plan once for retention and again against the last verified read before applying. */
+  planRestore(snapshotState: ExportedSyncItems, context: SyncRestoreContext) {
+    const { restoreDomains, effectiveOptional } = rollbackDomains(context)
+    const currentExported = context.current
+    if (!currentExported) throw new Error('Missing local state for restore')
     // What the snapshot could not read then was on this computer all the same.
     const gapsNow = new SyncGaps(currentExported)
     const gaps = [gapsNow, SyncGaps.fromSnapshot(snapshotState)]
@@ -2846,7 +2831,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       settings[key] = { ...modes, ...Object.fromEntries(since.map((id) => [id, null])) }
     }
     const batch: SyncApplyBatch = { settings, upserts: [], deletes: [] }
-    const unread: SyncApplyItemOutcome[] = []
+    const unread = retries ? [] : skippedDeletes(gapsNow, snapshotState, restoreDomains)
     const blocked: SyncApplyItemOutcome[] = []
 
     for (const domain of CONFIG_SYNC_COLLECTION_DOMAINS) {
@@ -2869,13 +2854,20 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       const currentMap = (currentExported[domain] ?? {}) as Record<string, unknown>
 
       // 1. Delete the items here that the snapshot does not have.
+      const commands = domain === 'commands-roles' && context?.undoCommands
+      if (commands) {
+        const wants = (id: string) => !asked || asked.has(refOf('delete', domain, id))
+        planCommandUndo(commands, snapshotState, currentExported, wants, batch, unread)
+      }
       for (const { operation, domain: of, itemId } of retries ?? []) {
+        if (commands && (decodeSyncItemId(itemId) ?? itemId).startsWith('command:')) continue
         // Nobody can tell whether it is here, so it stays to be deleted.
         if (operation === 'delete' && of === domain && gapsNow.has(domain, itemId)) {
           unread.push({ domain, itemId, status: 'failed', reason: 'not_readable' })
         }
       }
       for (const [itemId, currentVal] of Object.entries(currentMap)) {
+        if (commands && itemId.startsWith('command:')) continue
         if (asked && !asked.has(refOf('delete', domain, itemId))) continue
         if (domain === 'mcp' && itemId === '_kettu-builtin') continue
         if (domain === 'skills' && itemId === '_builtin-disabled') continue
@@ -2913,10 +2905,21 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
 
+    return { batch, unread, blocked, isAsNow }
+  }
+
+  async restoreBackupState(snapshotState: ExportedSyncItems, context: SyncRestoreContext = {}) {
+    const current =
+      context.current ??
+      (await readForRollback(this, rollbackDomains(context).effectiveOptional, snapshotState))
+    const { batch, unread, blocked, isAsNow } = this.planRestore(snapshotState, {
+      ...context,
+      current,
+    })
     const result = await this.applyRemoteChanges(batch, snapshotState)
     const lost = (result.upserts ?? []).filter(({ domain, itemId }) => {
       const then = (snapshotState[domain] ?? {}) as Record<string, unknown>
-      const now = (currentExported[domain] ?? {}) as Record<string, unknown>
+      const now = (current[domain] ?? {}) as Record<string, unknown>
       return !isAsNow(now, itemId, then[itemId])
     })
     lost.push(...blocked)

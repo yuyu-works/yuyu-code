@@ -1,6 +1,7 @@
 // What the session manager is given: its timings and the parts of the host it calls.
 
 import type { BotTargets } from '../bots/bot-targets'
+import type { CompactChat } from '../bots/compact-chat'
 import type { HarnessId } from '@shared/agents'
 import type { PlanLimitNoticeLevel } from '@shared/plan-limits'
 import type { AttentionParts } from '@shared/attention-parts'
@@ -238,6 +239,8 @@ export interface SessionEvents {
   ): void
   /** To every port, or to `portIds` alone for a prepared session. */
   summary(summary: SessionSummary, portIds?: readonly string[], rev?: number): void
+  /** A chat's unread bit changed without a public summary event. */
+  chatUnreadChanged?(botId: string, sessionId: string): void
   /** To every port. `prepared`: it was one window's alone and never listed. */
   removed(sessionId: string, rev?: number, prepared?: boolean): void
   /** Sessions archived or deleted: what belongs to them outside this host, their terminals, ends. */
@@ -314,6 +317,8 @@ export interface SessionMcp {
   ): McpServer[]
   /** Whether this build has the bridge that takes an agent without MCP over HTTP there. */
   bridged?(): boolean
+  codexStdio?(sessionId: string): import('../mcp-router/codex-stdio').StdioAccess | undefined
+  revokeCodexStdio?(sessionId: string): void
   /**
    * Resolves the session's upfront direct MCP tool names (e.g. for Pi deferred-exposure sync
    * with `#4435` empty-memory deferring). Optional for tests and non-deferred hosts.
@@ -355,7 +360,7 @@ export interface SessionMcp {
    * The session left memory or its agent: its token ends. One that `stays` may open again, so for
    * an agent whose process keeps it open the token only reaches nothing until then.
    */
-  detached(sessionId: string, stays?: boolean): void
+  detached(sessionId: string, stays?: boolean, keepSubagents?: boolean): void
   /**
    * Whether the session's current Kettu HTTP MCP grant has received at least one authenticated
    * request from its agent; `null` when the session has no active own-server grant.
@@ -750,6 +755,7 @@ export interface SessionManagerDeps {
   ): Promise<BotGrantLevel | null>
   /** Returns the workspace-scoped permission boundary restored for one of a Bot's chats. */
   botMainScope?(botId: string, agentId: AgentId, sessionId: string): PermissionScope | null
+  botCompactChat?(botId: string, sessionId: string, chatId?: string): CompactChat | null
   /** The level one of a Bot's chats runs at, which a new agent taking it over starts at too. */
   botChatLevel?(botId: string, sessionId: string): BotGrantLevel | null
   /** 返回 Bot 对话的入口权限上限，用于群聊对话原生模式切换的安全校验。 */
@@ -820,6 +826,8 @@ export interface SessionManagerDeps {
   botMainHasActiveWork?(sessionId: string): boolean
   /** Whether `sessionId` is currently answering a cross-Bot or `@handle` hand-off turn. */
   botMainServingHandoff?(sessionId: string): boolean
+  /** Whether `sessionId` is a Bot chat bound to an external channel (group or direct DM). */
+  botMainChannelChat?(sessionId: string): boolean
   /**
    * Local `bot_work` session IDs whose work belonged to `sessionId` (or was handed off from it)
    * and has settled/reported back, so user continuation can resolve residual auto inbox cards.

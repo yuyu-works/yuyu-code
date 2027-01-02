@@ -3,6 +3,7 @@ import remarkMath from 'remark-math'
 import type { StreamdownProps } from 'streamdown'
 import { artifactLinks } from './artifact-links'
 import { bareHostLinks } from './bare-host-links'
+import { bindPluginTuple } from './bind-plugin'
 import { cjkPlugin, defaultRemarkPluginsNoSingleTilde } from './cjk-plugin'
 import { codexCitations } from './codex-citations'
 import { emojiShortcodes } from './emoji-shortcodes'
@@ -23,7 +24,7 @@ export { cjkPlugin }
 export const remarkPlugins: RemarkPlugins = [
   ...defaultRemarkPluginsNoSingleTilde,
   gluedLinks,
-  [remarkMath, { singleDollarTextMath: false }],
+  bindPluginTuple([remarkMath, { singleDollarTextMath: false }] as RemarkPlugins[number]),
   replyMath,
   restoreTableMathPipes,
   remarkBreaks,

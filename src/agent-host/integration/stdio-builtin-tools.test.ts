@@ -60,6 +60,7 @@ interface ScriptedOptions {
   refuses?(servers: McpServer[]): void | Promise<void>
   /** Whether its process keeps each session open until it ends, and loads none it has open. */
   keeps?: boolean
+  refuseSavedMode?: boolean
 }
 
 /** An agent that records what its sessions are handed, and may refuse them for it. */
@@ -129,6 +130,8 @@ class ScriptedAgent {
     ): Promise<void> => {
       this.asked.push({ method, servers })
       await this.takes.refuses?.(servers)
+      if (method === 'load' && this.takes.refuseSavedMode)
+        throw new RequestError(-32602, 'This permission mode is unavailable.')
       if (this.takes.keeps && open.has(sessionId)) {
         const data = { reason: 'session_already_open' }
         throw new RequestError(-32901, 'The session is busy.', data)
@@ -149,6 +152,14 @@ class ScriptedAgent {
       .onRequest(methods.agent.session.new, async (ctx) => {
         const sessionId = `scripted-${++this.sessions}`
         await take('new', sessionId, ctx.params.mcpServers)
+        if (this.takes.refuseSavedMode)
+          return {
+            sessionId,
+            modes: {
+              currentModeId: 'default',
+              availableModes: [{ id: 'default', name: 'Always ask' }],
+            },
+          }
         return { sessionId }
       })
       .onRequest(methods.agent.session.load, async (ctx) => {
@@ -356,7 +367,8 @@ it('follows the built-in reply card setting in each new session', async () => {
   }
   expect(automatic).not.toContain('ui table')
   expect(automatic).toContain('Default to plain Markdown')
-  expect(automatic).toContain('Use a card sparingly')
+  expect(automatic).toContain('Draw one only when the reply')
+  expect(automatic).toContain('Never wrap up work with a card')
   expect(automatic).not.toContain('Use one without being asked')
   expect(automatic).not.toMatch(/ui [\w-]+\//)
   expect(cards()).toEqual({ mode: 'auto', offers: [] })
@@ -485,6 +497,26 @@ describe('an agent that keeps its sessions open until its process ends', () => {
       expect(await worksFor(tools)).toBe(id)
     },
   )
+
+  it('retires the old bridge when Doubao continues in a new session after refusing a mode', async () => {
+    const { chat, id, scripted, reopen, window } = await start({
+      keeps: true,
+      refuseSavedMode: true,
+    })
+    await chat('first')
+    const old = await bridge(scripted.asked[0]!.servers[0])
+    const closed = vi.fn()
+    old.onclose = closed
+    await reopen()
+    await window.request('sessions.prompt', {
+      sessionId: id,
+      content: [{ type: 'text', text: 'next' }],
+    })
+    await window.untilStatus(id, 'ready', 'failed')
+    expect(scripted.asked.map((a) => a.method)).toEqual(['new', 'load', 'load', 'new'])
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce())
+    expect(await worksFor(await bridge(scripted.asked.at(-1)!.servers[0]))).toBe(id)
+  })
 
   it('ends the token of one deleted while it is let go', async () => {
     const { id, release, server, tools, window } = await open()

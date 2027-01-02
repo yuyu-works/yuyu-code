@@ -24,6 +24,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { SHEET } from '@renderer/features/shell/sheet'
 import { TopBar } from '@renderer/features/shell/top-bar'
 import { cn } from '@renderer/lib/utils'
+import { hostPaired, useHostsStore } from '@renderer/stores/hosts'
 import { useViewStore } from '@renderer/stores/view'
 
 export function BotUnavailable({
@@ -43,11 +44,12 @@ export function BotUnavailable({
   retrying: boolean
   onRetry: () => void
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'common'])
   const canGoBack = useViewStore((s) => s.history.back.length > 0)
   const kind = resolveBotUnavailableKind({
     hostId,
     hostOffline: offline,
+    hostPaired: useHostsStore((s) => hostPaired(s, hostId)),
     hostLoading,
     botsLoaded,
   })
@@ -62,20 +64,24 @@ export function BotUnavailable({
     )
 
   const title =
-    kind === 'offline'
-      ? t('unavailable.offlineTitle', { host: hostName ?? t('state.relocatedOtherComputer') })
-      : kind === 'loading'
-        ? t('unavailable.loadingTitle')
-        : t('unavailable.title')
+    kind === 'unpaired'
+      ? t('common:deepLink.hostUnpaired')
+      : kind === 'offline'
+        ? t('unavailable.offlineTitle', { host: hostName ?? t('state.relocatedOtherComputer') })
+        : kind === 'loading'
+          ? t('unavailable.loadingTitle')
+          : t('unavailable.title')
 
   const description =
-    kind === 'offline'
-      ? t('unavailable.offlineBody', { host: hostName ?? t('state.relocatedOtherComputer') })
-      : kind === 'loading'
-        ? hostId !== null && hostName
-          ? t('unavailable.loadingHostBody', { host: hostName })
-          : t('unavailable.loadingBody')
-        : t('unavailable.body')
+    kind === 'unpaired'
+      ? t('unavailable.unpairedBody')
+      : kind === 'offline'
+        ? t('unavailable.offlineBody', { host: hostName ?? t('state.relocatedOtherComputer') })
+        : kind === 'loading'
+          ? hostId !== null && hostName
+            ? t('unavailable.loadingHostBody', { host: hostName })
+            : t('unavailable.loadingBody')
+          : t('unavailable.body')
 
   return (
     <div

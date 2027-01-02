@@ -20,6 +20,7 @@ export interface ScreenLockNoticesHost<V extends ScreenLockViewer> {
   isScreenLocked?: () => Promise<boolean | null>
   /** `locked` is not what it was. */
   lockChanged?(): void
+  requireAnswer?(): boolean
   viewers(): readonly V[]
   notice(viewer: V, code: RemoteDesktopNoticeCode, message: string): void
   /** Ends the wait of an agent for a picture that will not come. */
@@ -53,7 +54,9 @@ export class ScreenLockNotices<V extends ScreenLockViewer> {
     const answer = (await this.host.isScreenLocked?.().catch(() => null)) ?? null
     this.asking = null
     const old = changes !== this.changes
-    if (!old && (answer !== null || this.locked === null)) this.keep(answer === true)
+    if (!old && (answer !== null || (this.locked === null && !this.host.requireAnswer?.()))) {
+      this.keep(answer === true)
+    }
     this.watch()
     return old ? this.locked : answer
   }
@@ -87,6 +90,9 @@ export class ScreenLockNotices<V extends ScreenLockViewer> {
     if (this.locked === locked) return
     this.locked = locked
     this.host.lockChanged?.()
+    if (this.host.requireAnswer?.()) {
+      for (const viewer of locked ? this.host.viewers() : [...this.told]) this.tell(viewer, locked)
+    }
   }
 
   /**
@@ -94,7 +100,7 @@ export class ScreenLockNotices<V extends ScreenLockViewer> {
    * was told of the lock or goes without the clipboard because of it.
    */
   private watch(): void {
-    if (this.told.size === 0 && !(this.locked && this.host.viewers().length > 0)) {
+    if (this.told.size === 0 && !(this.locked !== false && this.host.viewers().length > 0)) {
       if (this.timer) clearTimeout(this.timer)
       this.timer = null
     } else if (!this.timer && !this.asking && this.host.isScreenLocked) {
@@ -120,6 +126,7 @@ export class ScreenLockNotices<V extends ScreenLockViewer> {
       this.host.notice(viewer, 'screen_unlocked', UNLOCKED_MESSAGE)
       return
     }
+    if (this.told.has(viewer) && this.host.requireAnswer?.()) return
     this.told.add(viewer)
     this.host.notice(viewer, 'screen_locked', LOCKED_MESSAGE)
     this.host.rejectFrameWaiters(viewer.viewerId, LOCKED_MESSAGE)

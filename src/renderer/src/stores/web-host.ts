@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { Platform } from '@shared/platform'
 import type { HostInfo } from '@shared/remote/host-admin'
-import type { ClientRelayNodes, HostConnection } from '@shared/remote/hosts'
+import { offlineConnection, type ClientRelayNodes, type HostConnection } from '@shared/remote/hosts'
 import type { LinkState } from '@shared/remote/link'
 import type { DirectAddress } from '@shared/remote/protocol'
 
@@ -107,7 +107,7 @@ export function reduceWebHost(
     case 'reconnecting':
       return {
         ...previous,
-        connection: { state: 'offline' },
+        connection: offlineConnection(previous.connection, state.reason),
         lastOnlineAt: previous.connection.state === 'online' ? now : previous.lastOnlineAt,
       }
     case 'stopped':

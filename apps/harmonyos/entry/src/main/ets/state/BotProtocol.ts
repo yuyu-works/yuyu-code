@@ -19,6 +19,7 @@ import type {
   BotChangeOutcomeKind,
   BotChanges,
   BotChannelBinding,
+  BotChannelHold,
   BotChannelBindingPatch,
   BotChannelCapabilities,
   BotChannelConfig,
@@ -117,7 +118,10 @@ import type {
   BotRoutingTarget,
   BotSendMainResult,
   BotSessionRef,
+  BotSessionSpend,
   BotSpaceList,
+  BotSpend,
+  BotSpendCost,
   BotSshAccessCurrent,
   BotSshAccessEntry,
   BotSshAccessOutcome,
@@ -140,6 +144,7 @@ import type {
   BotWebhookDeliveryOutcome,
   BotWebhookInput,
   BotWebhookSecretResult,
+  BotWorkModel,
   BotWorkPermissionResult,
   BotWorkRequestEntry,
   BotWorkRequestLocation,
@@ -1424,7 +1429,10 @@ function parseBotChannelBinding(value: unknown): BotChannelBinding | undefined {
   if (start !== undefined) binding.start = start;
   const project = parseBotChannelProject(raw.project);
   if (project !== undefined) binding.project = project;
-  if (asObj(raw.access) !== undefined) binding.choosesWhoAsks = true;
+  if (asObj(raw.access) !== undefined) {
+    binding.choosesWhoAsks = true;
+    binding.access = strMap(raw.access);
+  }
   return binding;
 }
 
@@ -1545,6 +1553,83 @@ function parseBotAuthorizedHosts(value: unknown): BotAuthorizedHost[] | undefine
   return out;
 }
 
+export function parseBotWorkModel(value: unknown): BotWorkModel | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const agentId = str(raw.agentId).trim();
+  if (agentId.length === 0) return undefined;
+  const model = optStr(raw.model);
+  const effort = optStr(raw.effort);
+  const parsed: BotWorkModel = {
+    agentId,
+    model: model !== undefined && model.length > 0 ? model : null,
+    effort: effort !== undefined && effort.length > 0 ? effort : null,
+  };
+  return parsed;
+}
+
+export interface BotSpendRequestParams {
+  botId: string;
+  from: number;
+  to: number;
+}
+
+export function buildBotSpendParams(botId: string, from: number, to: number): BotSpendRequestParams {
+  const params: BotSpendRequestParams = { botId, from, to };
+  return params;
+}
+
+function parseBotSessionSpend(value: unknown): BotSessionSpend | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const rawCosts = asObj(raw.costs);
+  if (rawCosts === undefined) return undefined;
+  const tokens = optNum(raw.tokens);
+  const unpricedTokens = optNum(raw.unpricedTokens);
+  if (tokens === undefined || tokens < 0 || unpricedTokens === undefined || unpricedTokens < 0) return undefined;
+  const costs: BotSpendCost[] = [];
+  const keys = Object.keys(rawCosts);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const code = key.trim().toUpperCase();
+    const amount = rawCosts[key];
+    if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) return undefined;
+    if (code.length > 0 && amount > 0) {
+      const entry: BotSpendCost = { currency: code, amount };
+      costs.push(entry);
+    }
+  }
+  const parsed: BotSessionSpend = {
+    costs,
+    tokens: Math.min(Number.MAX_SAFE_INTEGER, Math.round(tokens)),
+    unpricedTokens: Math.min(Number.MAX_SAFE_INTEGER, Math.round(unpricedTokens)),
+  };
+  return parsed;
+}
+
+export function parseBotSpend(value: unknown): BotSpend | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const chat = parseBotSessionSpend(raw.chat);
+  const work = parseBotSessionSpend(raw.work);
+  if (chat === undefined || work === undefined) return undefined;
+  if (raw.missingHosts !== undefined && !Array.isArray(raw.missingHosts)) return undefined;
+  const missingHosts: string[] = [];
+  const seen = new Set<string>();
+  const rawMissing = Array.isArray(raw.missingHosts) ? raw.missingHosts : [];
+  for (let i = 0; i < rawMissing.length; i++) {
+    const item = rawMissing[i];
+    if (typeof item !== 'string') return undefined;
+    const name = item.trim();
+    if (name.length > 0 && !seen.has(name)) {
+      seen.add(name);
+      missingHosts.push(name);
+    }
+  }
+  const parsed: BotSpend = { chat, work, missingHosts };
+  return parsed;
+}
+
 export function parseBotView(value: unknown, hostId: string): BotView | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
@@ -1552,6 +1637,16 @@ export function parseBotView(value: unknown, hostId: string): BotView | undefine
   const name = str(raw.name);
   if (id.length === 0 || name.length === 0) return undefined;
   const paused = bool(raw.paused, false);
+  let grantHolds: BotChannelHold[] | undefined;
+  if (Array.isArray(raw.grantHolds)) {
+    grantHolds = [];
+    for (const item of raw.grantHolds) {
+      const hold = asObj(item);
+      if (hold?.kind === 'channel' && typeof hold.channelKey === 'string') {
+        grantHolds.push({ kind: 'channel', channelKey: hold.channelKey });
+      }
+    }
+  }
   let channels: BotChannelsConfig | undefined;
   const rawChannels = asObj(raw.channels);
   if (rawChannels !== undefined) {
@@ -1617,6 +1712,7 @@ export function parseBotView(value: unknown, hostId: string): BotView | undefine
     handle: str(raw.handle).replace(/^@+/, ''),
     description: str(raw.description),
     avatar: parseBotAvatar(raw.avatar),
+    work: parseBotWorkModel(raw.work),
     agentId: str(raw.agentId, 'claude-code'),
     model: optStr(raw.model),
     effort: optStr(raw.effort),
@@ -1630,6 +1726,7 @@ export function parseBotView(value: unknown, hostId: string): BotView | undefine
     ownerPermissionMode: optStr(raw.ownerPermissionMode),
     limits: parseBotLimits(raw.limits),
     channels,
+    grantHolds,
     webhooks,
     paused,
     mainSessionId: optStr(raw.mainSessionId),
@@ -2511,6 +2608,8 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
     requestedProjectPath: optStr(raw.requestedProjectPath),
     requestedProjectName: optStr(raw.requestedProjectName),
     requestedFolder: optBool(raw.requestedFolder),
+    grantRevision: typeof raw.grantRevision === 'number' && Number.isSafeInteger(raw.grantRevision) &&
+      raw.grantRevision > 0 ? raw.grantRevision : undefined,
     grantsChecked: raw.grantsChecked === true ? true : undefined,
     registerProjectOnly: optBool(raw.registerProjectOnly),
     unregisterProjectOnly: optBool(raw.unregisterProjectOnly),
@@ -3100,6 +3199,14 @@ function encodeBotLimits(limits: Partial<BotLimits>): WireObj {
   return out;
 }
 
+function encodeBotWorkModel(work: BotWorkModel): WireObj {
+  return {
+    agentId: work.agentId,
+    model: work.model,
+    effort: work.effort,
+  };
+}
+
 export function encodeBotDraft(draft: BotDraft): WireObj {
   const obj: WireObj = {
     name: draft.name,
@@ -3108,6 +3215,7 @@ export function encodeBotDraft(draft: BotDraft): WireObj {
   if (draft.handle !== undefined) obj.handle = draft.handle;
   if (draft.description !== undefined) obj.description = draft.description;
   if (draft.avatar !== undefined) obj.avatar = encodeAvatar(draft.avatar);
+  if (draft.work !== undefined) obj.work = encodeBotWorkModel(draft.work);
   if (draft.model !== undefined) obj.model = draft.model;
   if (draft.effort !== undefined) obj.effort = draft.effort;
   if (draft.grants !== undefined) obj.grants = encodeBotGrants(draft.grants);
@@ -3134,6 +3242,11 @@ export function encodeBotChanges(changes: BotChanges): WireObj {
   if (changes.handle !== undefined) obj.handle = changes.handle;
   if (changes.description !== undefined) obj.description = changes.description;
   if (changes.avatar !== undefined) obj.avatar = encodeAvatar(changes.avatar);
+  if (changes.work === null) {
+    obj.work = null;
+  } else if (changes.work !== undefined) {
+    obj.work = encodeBotWorkModel(changes.work);
+  }
   if (changes.agentId !== undefined) obj.agentId = changes.agentId;
   if (changes.clearModel === true) {
     obj.model = null;

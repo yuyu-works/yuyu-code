@@ -207,6 +207,7 @@ import type { AgentId, HarnessId } from './thread'
 import type * as tray from './tray'
 import type { CaretPart } from './caret-blink'
 import type { CrashInvokes, CrashSends, GraphicsApi } from './crashes'
+import type { PerfEvents, PerfInvokes, PerfSends, RendererPerfRecord } from './perf'
 import type { WindowMainKind, WindowSideKind } from './window-content'
 import type {
   BetaVerificationSnapshot,
@@ -384,9 +385,11 @@ export type AppCommand =
   /** Cmd+W: the page closes the part used last, else the shown session, else the window. */
   | { kind: 'close'; browser?: true }
   /** Report a problem, from the Help menu or the end of a recording, with its span then. */
-  | { kind: 'report-problem'; span?: { from: number; to: number } }
+  | { kind: 'report-problem'; span?: { from: number; to: number }; perf?: true }
   /** A computer's screen comes back from the window of its own that shows it. */
   | { kind: 'show-screen'; handover: screens.ScreenHandover }
+  /** Show a computer's screen that the main window already holds, or its small window. */
+  | { kind: 'open-remote-desktop'; hostId: string }
   /** An area capture finished, which `area-capture:take` hands over. */
   | { kind: 'area-captured' }
   /** Stop reporting foreground sessions. A window away only by focus is still on screen. */
@@ -498,6 +501,13 @@ export type AppIconDockStatus = 'unsupported' | 'not-pinned' | 'active' | 'legac
 export type AppIconBundleStatus =
   'unsupported' | 'idle' | 'applied' | 'reset' | 'unwritable' | 'not-packaged' | 'failed'
 
+export type FirewallStatus =
+  | { state: 'unknown' | 'clear' | 'settings' }
+  | { state: 'blocked' }
+  | { state: 'pending'; retryAfterMs: number }
+
+export type FirewallChange = 'clear' | 'cancelled' | 'failed' | 'unknown'
+
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract
   extends
@@ -532,6 +542,7 @@ export interface IpcInvokeContract
   'settings:test-proxy': { args: [url: string]; result: ProxyTestResult }
   'settings:update': { args: [patch: SettingsUpdate]; result: SettingsFile }
   'login-item:status': { args: []; result: LoginItemStatus }
+  'login-item:open-settings': { args: []; result: void }
   'themes:get': { args: []; result: ThemesState }
   'themes:refresh': { args: []; result: ThemesState }
   'themes:install': { args: []; result: ThemeInstallResult }
@@ -644,6 +655,9 @@ export interface IpcInvokeContract
     result: GrantedAttachment[] | null
   }
   'diagnostics:clear-verbose': { args: []; result: void }
+  'perf:get-sampling': PerfInvokes['perf:get-sampling']
+  'perf:recording': PerfInvokes['perf:recording']
+  'perf:record': PerfInvokes['perf:record']
   'storage:scan': { args: []; result: StorageScanResult }
   'storage:clean': { args: [categories: CleanableStorageCategoryId[]]; result: StorageCleanResult }
   'debug:get': { args: []; result: DebugStatus }
@@ -1110,6 +1124,9 @@ export interface IpcInvokeContract
   'remote:disconnect-device': { args: [id: string]; result: 'not_disconnected' | null }
   'remote:activity': { args: [id: string]; result: DeviceActivity[] }
   'remote:reset': { args: []; result: void }
+  'remote:check-firewall': { args: []; result: FirewallStatus }
+  'remote:allow-firewall': { args: []; result: FirewallChange }
+  'remote:open-firewall': { args: []; result: void }
   // Listens for direct connections again on the same port, as after the port was in use.
   'remote:retry-direct': { args: []; result: void }
   // This computer's interfaces and addresses, to pick where direct connections listen.
@@ -1479,7 +1496,11 @@ export interface IpcEventContract
   'window:fullscreen': boolean
   /** The window gained or lost the system's focus. */
   'window:focus': boolean
+  /** Whether the user is at this computer (unlocked and recently active). */
+  'app:presence': boolean
   'report:recording-changed': ReportRecording | null
+  'perf:sampling-changed': PerfEvents['perf:sampling-changed']
+  'perf:recording-changed': PerfEvents['perf:recording-changed']
   'app:shortcut': ForwardedKey
   'artifact:blocked': ArtifactBlockedEvent
   'artifact:stopped': ArtifactStoppedEvent
@@ -1583,6 +1604,7 @@ export interface IpcSendContract
   /** The window's port to the sessions on other hosts, as `host-sessions:port`. */
   'host-sessions:connect': []
   'perf:interactive': []
+  'perf:records': PerfSends['perf:records']
   'diagnostics:actions': [actions: ActionReport[]]
   /** The page has no `onConfirmQuit` listener, so main asks with a native dialog instead. */
   'app:confirm-quit-unhandled': [id: number]
@@ -1600,6 +1622,8 @@ export interface IpcSendContract
   'app:set-unsaved-guards': [names: string[]]
   /** 渲染进程上报当前窗口页面的 document.hidden 状态，用于按窗口独立控制隐藏态推流节拍。 */
   'app:page-visibility': [hidden: boolean]
+  /** Asks main to re-check OS idle state when a window sees user input while marked away. */
+  'app:check-presence': []
   /** Windows 渲染端在主题翻转帧上报生效明暗模式，用于将 titleBarOverlay 符号色与页面过渡对齐。 */
   'window:color-mode': [mode: 'light' | 'dark']
   /** What the page shows, by kind only, for the log to name when it stops responding. */
@@ -1747,6 +1771,10 @@ export interface YuyuApi
     onFullScreen?(listener: (fullScreen: boolean) => void): () => void
     /** Whether the window has the system's focus, replayed to a new listener; desktop only. */
     onWindowFocus?(listener: (focused: boolean) => void): () => void
+    /** Whether the user is at this computer, replayed to a new listener; desktop only. */
+    onPresence?(listener: (present: boolean) => void): () => void
+    /** Re-checks OS idle state immediately after user input while away; desktop only. */
+    checkPresence?(): void
     /** A session's turn ended, failed or waits for the user while this window is in front. */
     onAttention(listener: (notice: AttentionNotice) => void): () => void
     reportInteractive(): void
@@ -1982,6 +2010,12 @@ export interface YuyuApi
     reset(): Promise<void>
     /** Tries the direct connections' port again. */
     retryDirect(): Promise<void>
+    /** Only available to the local desktop window. */
+    firewall?: {
+      check(): Promise<FirewallStatus>
+      allow(): Promise<FirewallChange>
+      open(): Promise<void>
+    }
     /** This computer's interfaces with the addresses direct connections can listen on. */
     listenChoices(): Promise<ListenChoice[]>
     /** Tries every relay again. */
@@ -2144,7 +2178,8 @@ export interface YuyuApi
     onSession(listener: (hostId: string, change: HostSessionChange) => void): () => void
   }
   settings: {
-    get(): Promise<SettingsFile>
+    /** On the web, startup can use defaults while a fresh read must come from the host. */
+    get(mode?: 'initial' | 'fresh'): Promise<SettingsFile>
     testProxy(url: string): Promise<ProxyTestResult>
     update(patch: SettingsUpdate): Promise<SettingsFile>
     onChanged(listener: (settings: SettingsFile) => void): () => void
@@ -2241,6 +2276,7 @@ export interface YuyuApi
   }
   loginItem: {
     getStatus(): Promise<LoginItemStatus>
+    openSettings(): Promise<void>
   }
   dialogs: {
     openProject(): Promise<string | null>
@@ -2331,6 +2367,18 @@ export interface YuyuApi
     clearVerbose(): Promise<void>
     /** Adds what the user did to the log, in batches. */
     recordActions(actions: ActionReport[]): void
+    /** Sends batched local-only renderer performance metrics to main's log folder. */
+    recordPerf(records: RendererPerfRecord[]): void
+    /** Whether L1 local performance sampling is active in this run. */
+    isPerfSampling(): Promise<boolean>
+    /** Fires when L1 local performance sampling turns on or off. */
+    onPerfSamplingChanged(listener: (on: boolean) => void): () => void
+    /** Active independent local performance recording, or null when idle. */
+    perfRecording(): Promise<ReportRecording | null>
+    /** Starts or stops independent local performance recording; stopping opens the report dialog. */
+    recordPerfSession(on: boolean): Promise<ReportRecording | null>
+    /** Fires when independent local performance recording starts or stops. */
+    onPerfRecording(listener: (recording: ReportRecording | null) => void): () => void
   }
   /** Lossless local storage scan and safe cleanup (never modifies threads.db). */
   storage: {

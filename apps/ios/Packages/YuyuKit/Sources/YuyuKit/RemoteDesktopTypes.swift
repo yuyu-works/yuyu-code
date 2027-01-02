@@ -197,7 +197,7 @@ public struct RemoteDesktopSessionStats: Codable, Hashable, Sendable {
 
 /// A physical or virtual monitor attached to the host computer.
 public struct RemoteDesktopDisplay: Codable, Hashable, Sendable, Identifiable {
-  public var id: Int
+  public var id: Int?
   public var index: Int
   public var name: String
   public var width: Int
@@ -223,7 +223,7 @@ public struct RemoteDesktopDisplay: Codable, Hashable, Sendable, Identifiable {
 
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
-    id = try container.decode(Int.self, forKey: .id)
+    id = try container.decodeIfPresent(Int.self, forKey: .id)
     index = try container.decodeIfPresent(Int.self, forKey: .index) ?? 0
     name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
     width = try container.decodeIfPresent(Int.self, forKey: .width) ?? 0
@@ -374,7 +374,11 @@ public struct RemoteDesktopHostStatus: Codable, Hashable, Sendable {
 public struct RemoteDesktopCapabilities: Codable, Hashable, Sendable {
   /// Takes `clicks` on a `mouseButton` event.
   public static let clicks = "input.clicks"
+  /// Delivers a `key` event with `literal: true` without swapping Ctrl and Command on macOS.
+  public static let inputLiteral = "input.literal"
   public static let privacyScreen = "privacy.screen"
+  public static let audioListen = "audio.listen"
+  static let audioMute = "audio.mute"
 
   public var names: Set<String>
 
@@ -400,12 +404,14 @@ public struct RemoteDesktopCapabilities: Codable, Hashable, Sendable {
   }
 
   public var countsClicks: Bool { names.contains(Self.clicks) }
+  public var supportsLiteralInput: Bool { names.contains(Self.inputLiteral) }
 }
 
 /// Result returned by `remoteDesktop.open`.
 public struct RemoteDesktopOpenResult: Codable, Hashable, Sendable {
   public var viewerId: String
   public var mode: RemoteDesktopMode
+  var hasDisplayList = true
   public var displays: [RemoteDesktopDisplay]
   public var activeDisplayIndex: Int
   public var codec: RemoteDesktopCodec
@@ -448,7 +454,9 @@ public struct RemoteDesktopOpenResult: Codable, Hashable, Sendable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     viewerId = try container.decode(String.self, forKey: .viewerId)
     mode = try container.decodeIfPresent(RemoteDesktopMode.self, forKey: .mode) ?? .view
-    displays = try container.decodeIfPresent([RemoteDesktopDisplay].self, forKey: .displays) ?? []
+    let list = try container.decodeIfPresent([RemoteDesktopDisplay].self, forKey: .displays)
+    hasDisplayList = list != nil
+    displays = list ?? []
     activeDisplayIndex = try container.decodeIfPresent(Int.self, forKey: .activeDisplayIndex) ?? 0
     codec = try container.decodeIfPresent(RemoteDesktopCodec.self, forKey: .codec) ?? .h264
     hardwareEncoder = try container.decodeIfPresent(Bool.self, forKey: .hardwareEncoder) ?? false
@@ -475,7 +483,7 @@ public struct RemoteDesktopModeResult: Codable, Hashable, Sendable {
 /// Result returned by `remoteDesktop.selectDisplay`.
 public struct RemoteDesktopSelectDisplayResult: Codable, Hashable, Sendable {
   public var activeDisplayIndex: Int
-  public var display: RemoteDesktopDisplay
+  public var display: RemoteDesktopDisplay?
 
   public init(activeDisplayIndex: Int, display: RemoteDesktopDisplay) {
     self.activeDisplayIndex = activeDisplayIndex
@@ -503,12 +511,14 @@ public struct RemoteDesktopCursorState: Codable, Hashable, Sendable {
   public var y: Double
   public var visible: Bool
   public var shape: Shape
+  public var image: String?
 
-  public init(x: Double, y: Double, visible: Bool = true, shape: Shape = .arrow) {
+  public init(x: Double, y: Double, visible: Bool = true, shape: Shape = .arrow, image: String? = nil) {
     self.x = Self.clampUnit(x)
     self.y = Self.clampUnit(y)
     self.visible = visible
     self.shape = shape
+    self.image = image
   }
 
   public init(from decoder: any Decoder) throws {
@@ -517,6 +527,7 @@ public struct RemoteDesktopCursorState: Codable, Hashable, Sendable {
     y = Self.clampUnit(try container.decodeIfPresent(Double.self, forKey: .y) ?? 0.5)
     visible = try container.decodeIfPresent(Bool.self, forKey: .visible) ?? true
     shape = try container.decodeIfPresent(Shape.self, forKey: .shape) ?? .arrow
+    image = RemoteDesktopCursorImage.identifier(try? container.decode(JSONValue.self, forKey: .image))
   }
 
   /// Whether the phone draws the pointer over the picture. `steering` is true where a finger moves it
@@ -588,7 +599,8 @@ public enum RemoteDesktopInputEvent: Hashable, Sendable {
   /// Scroll wheel delta in logical pixels at an optional normalized position.
   case wheel(deltaX: Double, deltaY: Double, x: Double? = nil, y: Double? = nil)
   /// Standard W3C `KeyboardEvent.code` transition with optional modifiers.
-  case key(code: String, action: KeyAction, modifiers: [RemoteDesktopModifier] = [])
+  /// `literal` is sent only when true, keeping Ctrl unmapped on macOS hosts with `input.literal`.
+  case key(code: String, action: KeyAction, modifiers: [RemoteDesktopModifier] = [], literal: Bool = false)
   /// Atomic Unicode text injection (e.g. IME sentences or dictation).
   case text(String)
 
@@ -632,7 +644,7 @@ public enum RemoteDesktopInputEvent: Hashable, Sendable {
         object["y"] = .double(Self.clampUnit(y))
       }
       return .object(object)
-    case .key(let code, let action, let modifiers):
+    case .key(let code, let action, let modifiers, let literal):
       var object: JSONObject = [
         "kind": "key",
         "code": .string(code),
@@ -640,6 +652,9 @@ public enum RemoteDesktopInputEvent: Hashable, Sendable {
       ]
       if !modifiers.isEmpty {
         object["modifiers"] = .array(modifiers.map { .string($0.rawValue) })
+      }
+      if literal {
+        object["literal"] = .bool(true)
       }
       return .object(object)
     case .text(let value):
@@ -724,6 +739,7 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
   case displayReady = "display_ready"
   case displayAsleep = "display_asleep"
   case noActiveDisplay = "no_active_display"
+  case captureFailed = "capture_failed"
   case privacyCovered = "privacy_covered"
   case privacyUncovered = "privacy_uncovered"
   case unknown
@@ -737,13 +753,47 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
     case .uipiCleared: [.uipiBlocked]
     case .screenSaverCleared: [.screenSaverViewOnly, .screenSaverProtected, .screenSaverActive]
     case .screenUnlocked: [.screenLocked]
-    case .displayReady: [.displayWaiting]
+    case .displayReady: [.displayWaiting, .displayAsleep, .noActiveDisplay, .captureFailed]
     default: nil
     }
   }
 
   /// Whether a picture shown after it ends it too, as the notice that ends it may never come.
-  public var endsWithPicture: Bool { self == .displayWaiting }
+  public var endsWithPicture: Bool {
+    self == .screenLocked || Self.displayReady.ends?.contains(self) == true
+  }
+
+  public var offersRetry: Bool { self == .captureFailed || self == .noActiveDisplay || self == .permissionLost }
+
+  /// Only a successful open retires the previous viewer's permission and lock notices.
+  public static func viewerReady(
+    _ viewer: String, previous: String?, showing code: Self?, repeated: inout Set<String>
+  ) -> Effect {
+    guard viewer != previous else { return .keep }
+    repeated.remove(Self.permissionLost.rawValue)
+    return code == .permissionLost || code == .screenLocked ? .clear : .keep
+  }
+
+  /// Whether the user was already told this before the picture went and it is on its way back. A lock
+  /// or a wait is about the new picture, so it is told each time.
+  public func isRepeat(_ rawCode: String, of repeated: inout Set<String>) -> Bool {
+    repeated.remove(rawCode) != nil && self != .screenLocked && self != .displayWaiting
+  }
+
+  public func pictureMessage(hasControl: Bool) -> String? {
+    switch self {
+    case .displayAsleep:
+      hasControl
+        ? t("The display is asleep. Tap Wake to continue.")
+        : t("The display is asleep. The picture returns when it wakes.")
+    case .noActiveDisplay:
+      t("No display is on at that computer. Connect one or open the lid, and the picture will appear.")
+    case .permissionLost: HostMessage("rd_permissions_missing").text
+    case .captureFailed:
+      t("That computer can’t capture its screen right now. Retrying automatically.")
+    default: nil
+    }
+  }
 
   /// What a viewer does with the notice it shows once this one arrives.
   public enum Effect: Hashable, Sendable {
@@ -755,6 +805,7 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
 
   public func effect(on shown: RemoteDesktopNoticeCode?, message: String) -> Effect {
     if self == .privacyCovered || self == .privacyUncovered { return .keep }
+    if self == .displayWaiting, shown?.offersRetry == true || shown == .displayAsleep { return .keep }
     if let ends { return shown.map(ends.contains) == true ? .clear : .keep }
     guard self == .unknown else { return .show }
     // Without a message it most likely ends another. With one it says something, but not more than a
@@ -766,6 +817,22 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
   /// Whether it still says something once the screen has ended: a permission taken away can be why
   /// it did. The rest are about a picture that is gone.
   public var staysAfterEnd: Bool { self == .permissionLost }
+}
+
+/// A brief message can expire while the condition underneath changes or ends.
+public struct RemoteDesktopNotices<Notice: Identifiable> {
+  public var current: Notice? {
+    didSet { if current != nil { brief = nil } }
+  }
+  public var brief: Notice?
+  public var visible: Notice? { brief ?? current }
+
+  public init() {}
+
+  public mutating func dismiss(_ id: Notice.ID) {
+    guard visible?.id == id else { return }
+    if brief != nil { brief = nil } else { current = nil }
+  }
 }
 
 /// Whether the pointer is drawn on this device rather than in the picture, as the user chose here
@@ -785,16 +852,16 @@ public enum RemoteDesktopPointerPreference {
 /// The line under the computer's name: how fast its screen comes.
 public enum RemoteDesktopMetricsLine {
   /// Nil when there is nothing to say of the speed, as once the screen has ended. `connecting`
-  /// stands in for the frame rate until there is one.
+  /// stands in for the frame rate until there is one. Decode time belongs only in the details.
   public static func text(
-    ended: Bool, rttMs: Double?, decodeMs: Double?, fps: Double?, connecting: String? = nil, jpeg: Bool = false
+    ended: Bool, rttMs: Double?, decodeMs _: Double? = nil, fps: Double?, connecting: String? = nil, jpeg: Bool = false
   ) -> String? {
     guard !ended else { return nil }
     var parts: [String] = []
-    if let ms = rttMs ?? decodeMs {
+    if let ms = rttMs, ms.isFinite, ms >= 0 {
       parts.append(String(format: "%.0f ms", max(1, ms.rounded())))
     }
-    if let fps, fps > 0 {
+    if let fps, fps.isFinite, fps > 0 {
       parts.append(String(format: "%.0f fps", fps.rounded()))
     } else if let connecting {
       parts.append(connecting)
@@ -847,7 +914,7 @@ public enum RemoteDesktopEvent: Hashable, Sendable {
   case cursor(viewerId: String, cursor: RemoteDesktopCursorState)
   case displays(viewerId: String, displays: [RemoteDesktopDisplay], activeDisplayIndex: Int)
   case modeChanged(viewerId: String, mode: RemoteDesktopMode, activeController: RemoteDesktopControllerInfo?)
-  case notice(viewerId: String, code: RemoteDesktopNoticeCode, rawCode: String, message: String)
+  case notice(viewerId: String, code: RemoteDesktopNoticeCode, rawCode: String, message: String, afterSeq: Int? = nil)
   case stats(viewerId: String, stats: RemoteDesktopSessionStats)
   case closed(viewerId: String, reason: RemoteDesktopCloseReason, rawReason: String)
   case other(type: String)
@@ -869,7 +936,7 @@ public enum RemoteDesktopEvent: Hashable, Sendable {
     case .cursor(let viewerId, _),
       .displays(let viewerId, _, _),
       .modeChanged(let viewerId, _, _),
-      .notice(let viewerId, _, _, _),
+      .notice(let viewerId, _, _, _, _),
       .stats(let viewerId, _),
       .closed(let viewerId, _, _):
       viewerId
@@ -973,7 +1040,8 @@ public enum RemoteDesktopEvent: Hashable, Sendable {
       }
       let code = RemoteDesktopNoticeCode(rawValue: rawCode) ?? .unknown
       let message = json["message"]?.stringValue ?? ""
-      self = .notice(viewerId: viewerId, code: code, rawCode: rawCode, message: message)
+      self = .notice(
+        viewerId: viewerId, code: code, rawCode: rawCode, message: message, afterSeq: json["afterSeq"]?.intValue)
 
     case "remoteDesktop.stats":
       guard let viewerId = json["viewerId"]?.stringValue,
@@ -1001,6 +1069,7 @@ public enum RemoteDesktopEvent: Hashable, Sendable {
 
 /// Gates H.264 frames so delta frames wait for a keyframe after start, reconfigure, or decode error.
 public struct RemoteDesktopFrameGate: Sendable {
+  private static let untimedWaitUs: Int64 = 3_000_000
   public enum Step: Hashable, Sendable {
     /// New `avcC` configuration record: rebuild the VideoToolbox decoder.
     case configure
@@ -1013,8 +1082,58 @@ public struct RemoteDesktopFrameGate: Sendable {
   }
 
   public private(set) var waitingForKey = true
+  /// Configuration or a failed decode must not hide another display's queued or shown frame.
+  public private(set) var earlyIndices: Set<Int> = []
+  private var lastCaptureUs: Int64 = 0
+  private var captureOffsetUs: Int64?
 
   public init() {}
+
+  /// Carry the display generation and rendering decision through the asynchronous decoder.
+  public struct Job: Sendable {
+    public let step: Step
+    public let generation: Int
+    public let dropStaleDisplay: Bool
+  }
+
+  public mutating func receive(
+    _ frame: RemoteDesktopFrame, display: RemoteDesktopDisplaySwitch, showingJPEG: Bool, atUs: Int64 = 0,
+    requestKeyframe: (Duration) -> Void = { _ in }
+  ) -> Job? {
+    guard display.accepts(frame) else { return nil }
+    // A keyframe can be prefixed with a configuration recorded much earlier.
+    if frame.kind != .config && !fresh(frame.timestampUs, received: max(0, atUs), display: display) {
+      if display.needsPicture, let loss = display.lostAtUs {
+        let wait = frame.timestampUs == 0 ? Self.untimedWaitUs + 1 - (max(0, atUs) - loss) : 0
+        requestKeyframe(.microseconds(wait))
+      }
+      return nil
+    }
+    if !display.hasTarget { earlyIndices.insert(frame.displayIndex) }
+    // A skipped enqueue still reports a successful decode. The first H.264 image must actually
+    // replace what is on screen, including a JPEG covering the video layer.
+    return Job(
+      step: admit(frame.kind), generation: display.generation, dropStaleDisplay: !display.needsPicture && !showingJPEG)
+  }
+
+  /// As on the desktop, estimate the capture clock from the shortest transit on this connection.
+  /// Only a display loss sets a cutoff. A restarted capture clock starts a new estimate.
+  private mutating func fresh(_ capture: Int64, received: Int64, display: RemoteDesktopDisplaySwitch) -> Bool {
+    let offset = captureOffsetUs
+    let previous = lastCaptureUs
+    let restarted = capture > 0 && capture < previous
+    if capture > 0 {
+      lastCaptureUs = capture
+      let gap = received - capture
+      captureOffsetUs = restarted ? gap : min(offset ?? gap, gap)
+    }
+    guard let loss = display.lostAtUs, loss > 0 else { return true }
+    if capture == 0 { return received - loss > Self.untimedWaitUs }
+    // A first or restarted clock supplies a baseline, not evidence about that same frame.
+    // Keep checking through skipped deltas and failed decodes until rendered() clears the cutoff.
+    guard let offset, capture > previous else { return false }
+    return capture - loss > -offset
+  }
 
   public mutating func admit(_ kind: RemoteDesktopFrame.Kind) -> Step {
     switch kind {
@@ -1077,6 +1196,7 @@ public struct RemoteDesktopAcks: Sendable {
 /// button clicks, key events, or Unicode text.
 public struct RemoteDesktopInputQueue: Sendable {
   private var waiting: [RemoteDesktopInputEvent] = []
+  private var sentKeys: Set<String> = []
 
   public init() {}
 
@@ -1096,7 +1216,10 @@ public struct RemoteDesktopInputQueue: Sendable {
         return
       }
     case .wheel(let dx, let dy, let x, let y):
-      if case .wheel(let prevDx, let prevDy, let prevX, let prevY)? = waiting.last, prevX == x, prevY == y {
+      // Preserve both steps when their sum would be rejected as a single oversized wheel.
+      if case .wheel(let prevDx, let prevDy, let prevX, let prevY)? = waiting.last, prevX == x, prevY == y,
+        abs(prevDx + dx) <= RemoteDesktopScroll.longestStep, abs(prevDy + dy) <= RemoteDesktopScroll.longestStep
+      {
         waiting[waiting.count - 1] = .wheel(deltaX: prevDx + dx, deltaY: prevDy + dy, x: x, y: y)
         return
       }
@@ -1106,12 +1229,40 @@ public struct RemoteDesktopInputQueue: Sendable {
     waiting.append(event)
   }
 
-  public mutating func next() -> RemoteDesktopInputEvent? {
-    waiting.isEmpty ? nil : waiting.removeFirst()
+  /// A picture can go away while an earlier request is still being sent.
+  public mutating func next(canControl: Bool = true) -> RemoteDesktopInputEvent? {
+    while !waiting.isEmpty {
+      let event = waiting.removeFirst()
+      switch event {
+      case .key(let code, .down, _, _) where canControl:
+        sentKeys.insert(code)
+        return event
+      case .key(let code, .up, _, _):
+        sentKeys.remove(code)
+        return event
+      case .mouseButton(_, .up, _, _, _, _): return event
+      default: if canControl { return event }
+      }
+    }
+    return nil
+  }
+
+  /// Discard only the unmatched tail. A queued up belongs to an earlier, complete pair.
+  public mutating func releaseKeyboardKeys(_ releases: [RemoteDesktopInputEvent]) -> [RemoteDesktopInputEvent] {
+    releases.filter { event in
+      guard case .key(let code, .up, _, _) = event else { return false }
+      for index in waiting.indices.reversed() {
+        guard case .key(let key, let edge, _, _) = waiting[index], key == code else { continue }
+        if edge == .up { return false }
+        if edge == .down { waiting.remove(at: index) }
+      }
+      return sentKeys.contains(code)
+    }
   }
 
   public mutating func clear() {
     waiting.removeAll()
+    sentKeys.removeAll()
   }
 }
 
@@ -1274,6 +1425,7 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
   /// without visibly jittering the local overlay).
   public static let convergenceTolerance: Double = 0.015
 
+  /// Prediction moves the hotspot only. Visibility and shape belong to the last host report.
   public private(set) var cursor: RemoteDesktopCursorState
   public private(set) var isInteracting = false
   public private(set) var hasLocalControl = false
@@ -1344,7 +1496,6 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
     )
     cursor.x = projected.x
     cursor.y = projected.y
-    cursor.visible = true
     hasLocalControl = true
     if now.isFinite { lastLocalInputTime = now }
     pendingRemoteReconciliation = nil
@@ -1363,7 +1514,6 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
     let ny = y.isFinite ? min(1.0, max(0.0, y)) : 0.5
     cursor.x = nx
     cursor.y = ny
-    cursor.visible = true
     hasLocalControl = true
     if now.isFinite { lastLocalInputTime = now }
     pendingRemoteReconciliation = nil
@@ -1399,10 +1549,12 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
       return .applied
     }
 
+    // Appearance is current even when a predicted position wins over a delayed echo.
+    cursor.shape = remote.shape
+    cursor.visible = remote.visible
+    cursor.image = remote.image
     // Never pull the cursor backwards while a finger is actively dragging on the trackpad.
     if isInteracting {
-      cursor.shape = remote.shape
-      cursor.visible = remote.visible
       pendingRemoteReconciliation = nil
       return .suppressed
     }
@@ -1413,8 +1565,6 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
     if let lastInput = lastLocalInputTime, now.isFinite {
       let elapsed = now - lastInput
       if elapsed >= 0 && elapsed < holdOff {
-        cursor.shape = remote.shape
-        cursor.visible = remote.visible
         if distToLocal <= Self.convergenceTolerance {
           // The pointer may only have passed here on its way out and back, with later echoes of that way
           // still to come. A click that does not wait must not go to one of those, so keep settling.
@@ -1434,8 +1584,6 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
     // Ignore shape-only or quantization echoes near the already-converged local cursor.
     let hostMoved = previousHostPos.map { hypot(remote.x - $0.x, remote.y - $0.y) } ?? .infinity
     if distToLocal <= Self.convergenceTolerance && hostMoved <= Self.convergenceTolerance {
-      cursor.shape = remote.shape
-      cursor.visible = remote.visible
       return .suppressed
     }
 

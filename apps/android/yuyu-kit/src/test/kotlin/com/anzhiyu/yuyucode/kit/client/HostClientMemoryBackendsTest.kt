@@ -3,9 +3,8 @@ package com.anzhiyu.yuyucode.kit.client
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -42,44 +41,6 @@ class HostClientMemoryBackendsTest {
 
     private val mem0BackendId = "plugin:p1234567890ab:mem0"
     private val notionBackendId = "plugin:pabcdef123456:notion-kb"
-
-    @Test
-    fun `memory overview preserves both Bot switch values apart from an unsupported host`() {
-        for (enabled in listOf(false, true)) {
-            for (bots in listOf(null, false, true)) {
-                val payload = buildJsonObject {
-                    put("enabled", enabled)
-                    if (bots != null) put("botEnabled", bots)
-                }
-                val overview = ModelJson.decodeFromString<MemoryOverview>(payload.toString())
-                assertEquals(enabled, overview.enabled)
-                assertEquals(bots, overview.botEnabled)
-                assertEquals(
-                    bots?.let { JsonPrimitive(it) },
-                    ModelJson.encodeToJsonElement(overview).jsonObject["botEnabled"],
-                )
-            }
-        }
-    }
-
-    @Test
-    fun `host and Bot memory switches send separate boolean requests`() = runTest {
-        val channel = FixtureChannel()
-            .respondOk("memory.setEnabled")
-            .respondOk("memory.setBotEnabled")
-        val client = HostClient(channel)
-        client.setMemoryEnabled(false)
-        client.setBotMemoryEnabled(true)
-        client.setBotMemoryEnabled(false)
-        assertEquals(
-            listOf(
-                RecordedRequest("memory.setEnabled", buildJsonObject { put("enabled", false) }),
-                RecordedRequest("memory.setBotEnabled", buildJsonObject { put("enabled", true) }),
-                RecordedRequest("memory.setBotEnabled", buildJsonObject { put("enabled", false) }),
-            ),
-            channel.recorded,
-        )
-    }
 
     @Test
     fun `decodes full MemoryOverview with providers, backends, layers, readOnly, externalUrl, and countUnknown`() {
@@ -252,6 +213,7 @@ class HostClientMemoryBackendsTest {
         assertNull(legacyOverview.providers)
         assertNull(legacyOverview.availableBackends)
         assertNull(legacyOverview.layers)
+        assertNull(legacyOverview.botEnabled)
         assertEquals(BUILTIN_MEMORY_BACKEND_ID, legacyOverview.effectiveProviders.defaultBackend)
         assertNull(legacyOverview.effectiveProviders.layerOverrides)
         assertFalse(legacyOverview.global.first().isReadOnly)
@@ -557,5 +519,50 @@ class HostClientMemoryBackendsTest {
             HostAdminEvent.PluginsChanged,
             HostAdminEvent.fromJson(buildJsonObject { put("type", "plugins.changed") }),
         )
+    }
+
+    @Test
+    fun `decodes MemoryOverview botEnabled distinctly for absent, true, and false`() {
+        val absent = ModelJson.decodeFromString<MemoryOverview>(
+            """{"enabled":true,"global":[],"projects":[],"importable":0}""",
+        )
+        val enabled = ModelJson.decodeFromString<MemoryOverview>(
+            """{"enabled":false,"global":[],"projects":[],"importable":0,"botEnabled":true}""",
+        )
+        val disabled = ModelJson.decodeFromString<MemoryOverview>(
+            """{"enabled":true,"global":[],"projects":[],"importable":0,"botEnabled":false}""",
+        )
+
+        assertNull(absent.botEnabled)
+        assertEquals(true, enabled.botEnabled)
+        assertEquals(false, disabled.botEnabled)
+    }
+
+    @Test
+    fun `setMemoryEnabled and setBotMemoryEnabled send distinct methods with only enabled`() = runTest {
+        val channel = FixtureChannel()
+            .respondOk("memory.setEnabled")
+            .respondOk("memory.setBotEnabled")
+        val client = HostClient(channel)
+
+        client.setMemoryEnabled(false)
+        client.setBotMemoryEnabled(true)
+        client.setBotMemoryEnabled(false)
+        client.setMemoryEnabled(true)
+
+        assertEquals(
+            listOf(
+                "memory.setEnabled",
+                "memory.setBotEnabled",
+                "memory.setBotEnabled",
+                "memory.setEnabled",
+            ),
+            channel.recorded.map { it.method },
+        )
+        val expectedEnabled = listOf(false, true, false, true)
+        channel.recorded.zip(expectedEnabled).forEach { (req, expected) ->
+            assertEquals(setOf("enabled"), req.params.keys)
+            assertEquals(expected, req.params["enabled"]!!.jsonPrimitive.boolean)
+        }
     }
 }

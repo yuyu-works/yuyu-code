@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto'
 import type { AgentSessionHooks } from './deps'
 import { busySessionCount } from './hidden-activity'
+import { KIRO_USER_PREFIX } from '../vendor-usage/kiro'
 import { RenewalDueError } from '../vendor-usage/stored-sign-in'
 import type { Slot } from './slot'
 
@@ -82,12 +83,32 @@ export function settleLimitsOwner(slot: Slot): boolean {
   return moved && before !== UNKNOWN_OWNER
 }
 
-/** The owner of limits kept from an earlier run; ones of another account than the kept are dropped. */
-export function restoreLimitsOwner(slot: Slot, kept: LimitsOwner | undefined): void {
+/** Restore the owner, reporting whether an obsolete Kiro identity needs to be removed from disk. */
+export function restoreLimitsOwner(slot: Slot, kept: LimitsOwner | undefined): boolean {
+  let pruned = false
+  if (slot.def.id === 'kiro') {
+    if (slot.account?.id && !slot.account.id.startsWith(KIRO_USER_PREFIX)) {
+      slot.account = { ...slot.account }
+      delete slot.account.id
+      pruned = true
+    }
+    if (kept?.id && !kept.id.startsWith(KIRO_USER_PREFIX)) {
+      kept = kept.email ? { email: kept.email } : undefined
+      pruned = true
+    }
+    const owner = slot.subscription?.owner
+    if (slot.subscription && owner?.id && !owner.id.startsWith(KIRO_USER_PREFIX)) {
+      slot.subscription = { ...slot.subscription }
+      if (owner.email) slot.subscription.owner = { email: owner.email }
+      else delete slot.subscription.owner
+      pruned = true
+    }
+  }
   const known = kept ?? accountOwner(slot)
   const unnamed = slot.def.id === 'antigravity' && slot.limits.size > 0
   slot.limitsOwner = known ?? (unnamed ? UNKNOWN_OWNER : null)
   settleLimitsOwner(slot)
+  return pruned
 }
 
 /** The owner to keep with the limits. */
@@ -121,11 +142,17 @@ export async function readForCurrentAccount<T>(
 }
 
 /**
- * Whether the running `agy` may still hold the sign-in from before a switch: a busy turn keeps its
- * process until it ends, and that process goes on reporting the old account's limits.
+ * Whether the running process may still hold the sign-in from before a switch: a busy turn keeps
+ * its process until it ends, and that process goes on reporting the old account's limits.
  */
 export function runsOnOldAccount(slot: Slot): boolean {
-  return slot.def.id === 'antigravity' && slot.accountEpoch !== slot.runEpoch
+  if (slot.def.id === 'antigravity' || slot.def.id === 'claude-code') {
+    return slot.accountEpoch !== slot.runEpoch
+  }
+  if (slot.def.id === 'codex') {
+    return slot.codexRestartPending && slot.accountEpoch !== slot.runEpoch
+  }
+  return false
 }
 
 /**

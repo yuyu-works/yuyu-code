@@ -60,6 +60,8 @@ class Copies {
 
 const barriers = new Set<Control['type']>([
   'clipboard',
+  'clipboard.target',
+  'clipboard.cancel',
   'input.releaseAll',
   'session.setMode',
   'session.takeOver',
@@ -127,6 +129,10 @@ export class InputGate {
   private held = new Map<number, Copy>()
 
   constructor(private readonly apply: (message: Record<string, unknown>) => void) {}
+
+  discardPending(): void {
+    this.held.clear()
+  }
 
   reliable(message: Record<string, unknown>): void {
     if (message.n === undefined) return this.apply(message)

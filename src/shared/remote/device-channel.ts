@@ -36,7 +36,7 @@ export interface DeviceChannel {
   /** Settles once the connection has ended and every message that came before it is handled. */
   readonly closed: Promise<void>
   send(value: unknown): Promise<void>
-  sendBytes(stream: number, data: Uint8Array): Promise<void>
+  sendBytes(stream: number, data: Uint8Array, start?: () => boolean): Promise<void>
   /** What the transport holds that has not left yet, and when it has, as `Transport` says. */
   buffered(): number
   drained(): Promise<void>
@@ -116,9 +116,9 @@ export async function startDeviceChannel(
       if (!channel) throw new Error('The handshake is not done')
       await channel.send({ kind: 'json', value })
     },
-    sendBytes: async (stream, data) => {
+    sendBytes: async (stream, data, start) => {
       if (!channel) throw new Error('The handshake is not done')
-      await channel.send({ kind: 'bytes', stream, data })
+      await channel.send({ kind: 'bytes', stream, data }, start ? { start } : undefined)
     },
     buffered: () => transport.buffered(),
     drained: () => transport.drained(),

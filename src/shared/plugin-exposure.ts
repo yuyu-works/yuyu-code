@@ -551,6 +551,11 @@ export const HOST_METHODS_OPEN = {
   ],
 } as const satisfies Partial<Record<FixedPermission, readonly HostMethod[]>>
 
+/** Each permission is required. These methods cannot be covered by any single grant. */
+export const HOST_METHODS_REQUIRE_ALL = {
+  'bots.spend': ['usage.read', 'workspace.read'],
+} as const satisfies Partial<Record<HostMethod, readonly FixedPermission[]>>
+
 export const HOST_METHODS_CLOSED = {
   credentials: [
     'agents.authenticate',
@@ -796,6 +801,7 @@ export const HOST_METHODS_CLOSED = {
     'migration.cancelScan',
     'migration.inspectOffline',
     'migration.apply',
+    'migration.cancelApply',
   ],
   trust: [
     // Both can switch a read-only side chat to the main session's access.
@@ -811,6 +817,20 @@ export const HOST_METHODS_CLOSED = {
     'cards.remove',
     'cards.keep',
     'cards.drop',
+    'botTemplates.list',
+    'botTemplates.preview',
+    'botTemplates.installMarketplace',
+    'botTemplates.installFolder',
+    'botTemplates.remove',
+    'botTemplates.exportFromBot',
+    'botTemplates.preparePublishFromBot',
+    'roles.listMarket',
+    'roles.previewMarketplace',
+    'roles.installMarketplace',
+    'roles.installFolder',
+    'roles.setMarketEnabled',
+    'roles.uninstallMarket',
+    'roles.preparePublish',
     'market.people',
     'sessions.rereadHistory',
     'projects.changeFolder',
@@ -872,6 +892,7 @@ export const HOST_METHODS_CLOSED = {
     'workflows.approve',
     'workflows.keepMine',
     'workflows.undoApprove',
+    'workflows.removeBroken',
     'workflows.answerSuggestion',
     'tasks.review',
     'tasks.answer',
@@ -944,6 +965,7 @@ export const HOST_METHODS_CLOSED = {
     'git.resolvePullRequestDiscussion',
   ],
   safety: [
+    'usage.sessions',
     'plugins.inspect',
     'plugins.install',
     'plugins.discard',
@@ -971,6 +993,7 @@ export const HOST_METHODS_CLOSED = {
 } as const satisfies Record<ClosedReason, readonly HostMethod[]>
 
 type Placed =
+  | keyof typeof HOST_METHODS_REQUIRE_ALL
   | (typeof HOST_METHODS_OPEN)[keyof typeof HOST_METHODS_OPEN][number]
   | (typeof HOST_METHODS_CLOSED)[ClosedReason][number]
 

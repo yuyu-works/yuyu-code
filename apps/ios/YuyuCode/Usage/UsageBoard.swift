@@ -117,9 +117,7 @@ struct UsageBoard {
     let calendar = page.calendar
     let scope = ask.scope
     let days = page.days(agent: nil)
-    let fine = page.hours.map {
-      (starts: $0.starts, totals: calendar.dayTotals($0.summary, starts: $0.starts, agent: nil))
-    }
+    let fine = page.figureBuckets(span: ask.span, now: now)
     let hourly = fine.map { Self.isHourly($0.starts) } ?? false
     // A plan window starts and ends within a day, so its days are the clipped ones.
     let clipped = ask.span != nil ? fine?.totals : nil
@@ -156,7 +154,7 @@ struct UsageBoard {
     dayCount = inRange.count
     units =
       hourly
-      ? max(1, fine?.totals.count { $0.day <= now } ?? 1)
+      ? max(1, fine?.begun ?? 1)
       : max(1, activeDays)
 
     // The figures, and what they are against.
@@ -192,7 +190,10 @@ struct UsageBoard {
     self.figures = figures
 
     // The trend, a stack of agents.
-    let ids = UsageCalendar.series(bars, order: names.order)
+    // Size the pending legend from the agents already known for this day.
+    let legendBars =
+      needsHours && hourly ? calendar.trend(inRange, range: page.range, metric: metric, scope: scope).bars : bars
+    let ids = UsageCalendar.series(legendBars, order: names.order)
     let series = ids.map { id in
       Trend.Series(id: id, color: names.order.firstIndex(of: id) ?? names.order.count)
     }

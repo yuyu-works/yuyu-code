@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.android.ui.common.ModelMenuText
 import com.anzhiyu.yuyucode.android.ui.common.ModelWithOrigin
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -47,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,7 +101,8 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
-import com.anzhiyu.yuyucode.kit.client.routines
+import com.anzhiyu.yuyucode.android.ui.routines.BotRoutinesPage
+import com.anzhiyu.yuyucode.android.ui.routines.rememberBotRoutines
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotChanges
 import com.anzhiyu.yuyucode.kit.model.BotChatLevelSelectionAction
@@ -182,7 +185,8 @@ fun BotSettingsScreen(
     }
 
     var spaceSummary by remember(host.id, botId) { mutableStateOf<BotSpaceList?>(null) }
-    var botRoutines by remember(host.id, botId) { mutableStateOf<List<Routine>>(emptyList()) }
+    val botRoutines = rememberBotRoutines(host, botId)
+    var showRoutines by rememberSaveable(host.id, botId) { mutableStateOf(false) }
 
     var avatarPickerOpen by remember { mutableStateOf(false) }
     var identitySheetOpen by remember { mutableStateOf(false) }
@@ -231,14 +235,15 @@ fun BotSettingsScreen(
             host.refreshBotChannels()
             host.refreshAgentOptions()
             host.botSpaceList(botId).onSuccess { spaceSummary = it }
-            runCatching { host.client.routines() }
-                .onSuccess { list -> botRoutines = list.routines.filter { it.botId == botId } }
         }
     }
 
-    LaunchedEffect(isOnline, bot?.agentId) {
+    LaunchedEffect(isOnline, bot?.agentId, bot?.work?.agentId) {
         val currentBot = bot
-        if (isOnline && currentBot != null && hostState.agentOptions.none { it.agentId == currentBot.agentId }) {
+        val missingMain = currentBot != null && hostState.agentOptions.none { it.agentId == currentBot.agentId }
+        val workAgentId = currentBot?.work?.agentId
+        val missingWork = workAgentId != null && hostState.agentOptions.none { it.agentId == workAgentId }
+        if (isOnline && (missingMain || missingWork)) {
             host.refreshAgentOptions()
         }
     }
@@ -250,6 +255,12 @@ fun BotSettingsScreen(
                 listState.scrollToItem(initialAnchor.ordinal + 1)
             }
         }
+    }
+
+    if (showRoutines && bot != null) {
+        BackHandler { showRoutines = false }
+        BotRoutinesPage(host, bot, botRoutines, onNavigate, onBack = { showRoutines = false })
+        return
     }
 
     val allHostPairs = collectKeyedHostStates(appState.hosts)
@@ -462,7 +473,8 @@ fun BotSettingsScreen(
                     host = host,
                     hostState = hostState,
                     bot = bot,
-                    botRoutines = botRoutines,
+                    botRoutines = botRoutines.rows,
+                    onOpenRoutines = { showRoutines = true },
                     isOnline = isOnline,
                     onNewWebhook = { newWebhookOpen = true },
                     onUpdateCollab = { next -> instantUpdate(BotChanges(collab = next)) },
@@ -1449,6 +1461,7 @@ private fun BotModelSettingsCard(
     var modelMenuOpen by remember { mutableStateOf(false) }
     var effortMenuOpen by remember { mutableStateOf(false) }
     var levelMenuOpen by remember { mutableStateOf(false) }
+    var workPickerOpen by remember(bot.id) { mutableStateOf(false) }
 
     val availableAgents = remember(hostState.agents) {
         val listed = hostState.agents.menuAgents()
@@ -1469,6 +1482,10 @@ private fun BotModelSettingsCard(
     val effortChoices = effortOption?.choices.orEmpty()
         .filterNot { it.value.equals("default", ignoreCase = true) }
 
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
     BotFormSectionCard(
         title = YuyuStrings.t("Model"),
         footer = botChatLevelSettingsFooter(bot.chatLevel),
@@ -1711,6 +1728,49 @@ private fun BotModelSettingsCard(
                 }
             }
         }
+    }
+
+        if (hostState.supportsBotWorkSpend) {
+            BotFormSectionCard(
+                footer = YuyuStrings.t("Same as main chat by default. Pick a cheaper one to save."),
+            ) {
+                val workSummary = botWorkModelSummary(hostState, bot.work)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { workPickerOpen = true }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = YuyuStrings.t("Dispatched work (Bot)"),
+                        style = YuyuType.facts,
+                        color = colors.ink3,
+                    )
+                    Text(
+                        text = workSummary,
+                        style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                        modifier = Modifier.weight(1f),
+                    )
+                    YuyuIconView(icon = YuyuIcon.ChevronRight, size = 14.dp, tint = colors.faint)
+                }
+            }
+        }
+    }
+
+    if (workPickerOpen && hostState.supportsBotWorkSpend) {
+        BotWorkModelPickerSheet(
+            hostState = hostState,
+            bot = bot,
+            isOnline = isOnline,
+            onUpdate = onUpdate,
+            onDismiss = { workPickerOpen = false },
+        )
     }
 }
 
@@ -2106,6 +2166,7 @@ private fun BotWhoCanCallSettingsBlock(
     hostState: HostUiState,
     bot: BotView,
     botRoutines: List<Routine>,
+    onOpenRoutines: () -> Unit,
     isOnline: Boolean,
     onNewWebhook: () -> Unit,
     onUpdateCollab: (BotCollab) -> Unit,
@@ -2318,7 +2379,18 @@ private fun BotWhoCanCallSettingsBlock(
             }
             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
 
-            // Routines bound to this Bot
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenRoutines)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                YuyuIconView(icon = YuyuIcon.Routines, size = 16.dp, tint = colors.ink2)
+                Text(YuyuStrings.t("Bound routines"), Modifier.weight(1f), style = YuyuType.rowTitle, color = colors.ink)
+                YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+
             botRoutines.forEach { routine ->
                 Row(
                     modifier = Modifier

@@ -33,7 +33,7 @@ struct UsageTrendCard: View {
     let plot = UsagePlot(trend, hidden: hidden)
     let bar = picked.flatMap { trend.bars.indices.contains($0) ? trend.bars[$0] : nil }
     UsageCard(title: Text(verbatim: title)) {
-      if let picked, let bar {
+      if !board.needsHours, let picked, let bar {
         UsageRead(name: name(bar), value: valueText(plot.totals[picked]))
       } else {
         UsageMeta(text: Text(verbatim: rangeText))
@@ -50,6 +50,18 @@ struct UsageTrendCard: View {
         .buttonStyle(.plain)
         .padding(.top, 6)
       }
+      chart(plot, bar)
+        .opacity(board.needsHours ? 0 : 1)
+        .allowsHitTesting(!board.needsHours)
+        .accessibilityHidden(board.needsHours)
+    }
+    .sensoryFeedback(.selection, trigger: picked)
+    .onChange(of: trend.bars) { picked = nil }
+    .onChange(of: trend.series.map(\.id)) { hidden = [] }
+  }
+
+  private func chart(_ plot: UsagePlot, _ bar: UsageBoard.Trend.Bar?) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
       UsagePlotView(
         plot: plot, picked: picked, labels: labels, currency: activeCurrency, currencySymbols: board.currencySymbols
       ) { index, tapped in
@@ -64,9 +76,6 @@ struct UsageTrendCard: View {
       legend(plot, bar)
       foot(plot)
     }
-    .sensoryFeedback(.selection, trigger: picked)
-    .onChange(of: trend.bars) { picked = nil }
-    .onChange(of: trend.series.map(\.id)) { hidden = [] }
   }
 
   // MARK: Legend
@@ -166,7 +175,8 @@ struct UsageTrendCard: View {
 
   private func foot(_ plot: UsagePlot) -> some View {
     UsageFoot {
-      if let best = plot.best {
+      // Reserve the peak label in the hidden footer too, so large type can wrap it.
+      if let best = plot.best ?? (board.needsHours && !trend.series.isEmpty ? trend.bars.indices.first : nil) {
         let bar = trend.bars[best]
         let when =
           switch trend.unit {

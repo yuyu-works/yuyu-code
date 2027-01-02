@@ -37,6 +37,8 @@ peer_source(libdatachannel libdatachannel paullouisageneau/libdatachannel refs/t
     319a49bce81255bbac4ee28d1e3a8e12b1466030705319de4a4ed566541dc34a)
 peer_source(libjuice libdatachannel/deps/libjuice paullouisageneau/libjuice
     9924b454794e00237192c799b7d07d9c7b00af2e fae77ffe265e7d0634d70b19fe4d1b19de7268a2f89b48691a49768095f00338)
+peer_source(libsrtp libdatachannel/deps/libsrtp cisco/libsrtp
+    d33b8ffb1491a0b4b58a206889f09800cf7310ab bf507d546bb041288293fd626543f99dda02e44c80d6ab9acb5d3840838262cc)
 peer_source(usrsctp libdatachannel/deps/usrsctp paullouisageneau/usrsctp
     6a768c4618ca2442cfda21064075f84ff94c1863 ffa7076ee8b93d10a7048af9a45be38bf45f3b05cecfa4334c087120898be1ed)
 peer_source(plog libdatachannel/deps/plog SergiusTheBest/plog

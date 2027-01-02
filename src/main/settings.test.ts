@@ -38,6 +38,7 @@ import {
   INBOX_MIN_FREE_BYTES_MAX,
   isOnboardingModeSelected,
   normalizeCustomProxyUrl,
+  questionLayoutOf,
   resolveEffectiveAgentProxy,
   stepZoom,
   PET_CHOICES,
@@ -1591,6 +1592,22 @@ describe('removed automatic account switching on plan limits', () => {
 })
 
 describe('when idle sessions let their agent go', () => {
+  it('advertises Bot main compaction on upgrade and keeps its independent opt-out', async () => {
+    await save({ version: 1, idleSessions: { compact: false } })
+    const store = await SettingsStore.load(dir)
+    expect(hostSettings(store.get(), 'en').idleSessions.compactBotMain).toBe(true)
+    const patch = validateSettingsPatch({ idleSessions: { compactBotMain: false } })
+    expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
+    store.update(patch)
+    store.update({ idleSessions: { compact: true } })
+    await store.flush()
+    const again = await SettingsStore.load(dir)
+    expect(hostSettings(again.get(), 'en').idleSessions).toMatchObject({
+      compact: true,
+      compactBotMain: false,
+    })
+  })
+
   it('keeps short caches for an old idle compact choice until explicitly disabled', async () => {
     await save({ version: 1, idleSessions: { compact: true } })
     const store = await SettingsStore.load(dir)
@@ -1626,6 +1643,7 @@ describe('when idle sessions let their agent go', () => {
       compactMinPercent: 50,
       compactLeadMinutes: 5,
       compactShortCache: false,
+      compactBotMain: true,
     })
     expect(hostSettings(store.get(), 'en').idleSessions).toEqual(store.get().idleSessions)
   })
@@ -1672,6 +1690,8 @@ describe('when idle sessions let their agent go', () => {
       { limit: 1.5 },
       { compact: 'on' },
       { compact: null },
+      { compactBotMain: 'yes' },
+      { compactBotMain: null },
       { compactMinPercent: 25 },
       { compactMinPercent: 55 },
       { compactMinPercent: '50' },
@@ -1697,6 +1717,7 @@ describe('when idle sessions let their agent go', () => {
       compactMinPercent: 50,
       compactLeadMinutes: 5,
       compactShortCache: false,
+      compactBotMain: true,
     })
     expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
   })
@@ -1715,6 +1736,7 @@ describe('when idle sessions let their agent go', () => {
       compactMinPercent: 50,
       compactLeadMinutes: 5,
       compactShortCache: false,
+      compactBotMain: true,
     })
     await save({ version: 1, idleSessions: 'never' })
     expect((await SettingsStore.load(dir)).get().idleSessions.release).toBe('auto')
@@ -1919,6 +1941,20 @@ describe('MCP project scope edits', () => {
     expect(restored.marketplace.mcp[0]!.title).toBe('Previous')
     const masked = JSON.stringify(withMaskedMcpServers(pending.marketplace))
     expect(masked).not.toContain(pending.marketplace.mcpExpectedRevision)
+  })
+
+  it('limits Undo confirmation to one unconditional MCP put', () => {
+    const mcpEdit = { put: [hostSettingsPart(base).marketplace.mcp[0]!] }
+    const checked = validateSettingsPatch({ marketplace: { mcpEdit, mcpUndo: true } })
+    expect(checked.marketplace?.mcpUndo).toBe(true)
+    for (const patch of [
+      { mcpEdit, mcpUndo: false },
+      { mcpEdit, mcpExpectedRevision: mcpProjectRevision(server) },
+      { mcpEdit: { remove: [server.id] } },
+      { mcpEdit, mcp: [] },
+    ]) {
+      expect(() => validateSettingsPatch({ marketplace: { mcpUndo: true, ...patch } })).toThrow()
+    }
   })
 
   it('requires exactly one MCP put for a conditional restore', () => {
@@ -4916,6 +4952,46 @@ describe('thread auto-expand settings', () => {
   })
 })
 
+describe('question layout setting', () => {
+  it('keeps questions together for missing or invalid layouts and loads explicit choices', async () => {
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('all')
+    expect(questionLayoutOf(undefined)).toBe('all')
+    expect(questionLayoutOf('unknown')).toBe('all')
+    expect(questionLayoutOf('steps')).toBe('steps')
+    expect(questionLayoutOf('all')).toBe('all')
+
+    await save({ version: 1, thread: { questionLayout: 'all' } })
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('all')
+    await save({ version: 1, thread: { questionLayout: 'steps' } })
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('steps')
+    for (const bad of ['tiled', 'one', 1, true, null, {}]) {
+      await save({ version: 1, thread: { questionLayout: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('all')
+    }
+  })
+
+  it('validates, merges and persists the layout on this client only', async () => {
+    const patch = validateSettingsPatch({ thread: { questionLayout: 'steps' } })
+    expect(patch).toEqual({ thread: { questionLayout: 'steps' } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.thread.questionLayout).toBe('steps')
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).thread.questionLayout).toBe(
+      'steps',
+    )
+    expect(PORTABLE_SETTINGS_KEYS).not.toContain('thread.questionLayout')
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('steps')
+
+    for (const bad of ['tiled', '', 1, true, null, []]) {
+      expect(() => validateSettingsPatch({ thread: { questionLayout: bad } })).toThrow()
+    }
+  })
+})
+
 describe('guided questions setting', () => {
   it('defaults to false, loads stored booleans, and falls back to false on invalid values', async () => {
     expect((await SettingsStore.load(dir)).get().thread.guidedQuestions).toBe(false)
@@ -7278,12 +7354,12 @@ describe('agents.pi.permissionModes setting', () => {
 })
 
 describe('agents.antigravity.autoCompactThreshold setting', () => {
-  it('defaults to 85% for omitted/old files, validates thresholds and off only for Antigravity, persists, and syncs to hosts', async () => {
+  it('defaults to off for omitted/old files, validates thresholds and off only for Antigravity, persists explicit percents including 85%, and syncs to hosts', async () => {
     const store = await SettingsStore.load(dir)
     expect(store.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
-    expect(antigravityAutoCompactThreshold(store.get())).toBe(85)
+    expect(antigravityAutoCompactThreshold(store.get())).toBeNull()
 
-    // Old settings file without the field keeps the default 85% threshold.
+    // Omitted and explicitly disabled thresholds both leave compaction to the agent.
     const legacyDir = await mkdtemp(join(tmpdir(), 'yuyu-settings-compact-legacy-'))
     try {
       await writeFile(
@@ -7292,7 +7368,18 @@ describe('agents.antigravity.autoCompactThreshold setting', () => {
       )
       const legacy = await SettingsStore.load(legacyDir)
       expect(legacy.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
-      expect(antigravityAutoCompactThreshold(legacy.get())).toBe(85)
+      expect(antigravityAutoCompactThreshold(legacy.get())).toBeNull()
+
+      await writeFile(
+        join(legacyDir, 'settings.json'),
+        JSON.stringify({
+          version: 1,
+          agents: { antigravity: { enabled: true, autoCompactThreshold: false } },
+        }),
+      )
+      const legacyOff = await SettingsStore.load(legacyDir)
+      expect(legacyOff.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
+      expect(antigravityAutoCompactThreshold(legacyOff.get())).toBeNull()
     } finally {
       await rm(legacyDir, { recursive: true, force: true })
     }
@@ -7337,21 +7424,20 @@ describe('agents.antigravity.autoCompactThreshold setting', () => {
     expect(antigravityAutoCompactThreshold(hostSettings(store.get(), 'en'))).toBe(70)
     expect(hostSettingsPart(store.get()).agents.antigravity?.autoCompactThreshold).toBe(70)
 
-    // Turning off stores false and resolves to null.
-    store.update({ agents: { antigravity: { autoCompactThreshold: false } } })
-    await store.flush()
-    expect(store.get().agents.antigravity?.autoCompactThreshold).toBe(false)
-    expect(antigravityAutoCompactThreshold(store.get())).toBeNull()
-    expect((await SettingsStore.load(dir)).get().agents.antigravity?.autoCompactThreshold).toBe(
-      false,
-    )
-    expect(antigravityAutoCompactThreshold(hostSettings(store.get(), 'en'))).toBeNull()
-
-    // Resetting to 85% (default) or null omits the stored key cleanly.
+    // Explicit 85% must also be persisted (no longer stripped as an implicit default).
     store.update({ agents: { antigravity: { autoCompactThreshold: 85 } } })
     await store.flush()
-    expect(store.get().agents.antigravity).toBeUndefined()
+    expect(store.get().agents.antigravity?.autoCompactThreshold).toBe(85)
     expect(antigravityAutoCompactThreshold(store.get())).toBe(85)
+    expect((await SettingsStore.load(dir)).get().agents.antigravity?.autoCompactThreshold).toBe(85)
+
+    // Turning off with false (or null) omits the stored key cleanly and resolves to null.
+    store.update({ agents: { antigravity: { autoCompactThreshold: false } } })
+    await store.flush()
+    expect(store.get().agents.antigravity).toBeUndefined()
+    expect(antigravityAutoCompactThreshold(store.get())).toBeNull()
+    expect((await SettingsStore.load(dir)).get().agents.antigravity).toBeUndefined()
+    expect(antigravityAutoCompactThreshold(hostSettings(store.get(), 'en'))).toBeNull()
 
     // On-disk invalid harness key is ignored while valid Antigravity values load.
     await save({

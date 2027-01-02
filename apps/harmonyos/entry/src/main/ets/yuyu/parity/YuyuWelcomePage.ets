@@ -318,6 +318,7 @@ export struct YuyuWelcomePage {
         if (this.step() === 'welcome') {
           Text(this.strings.onbAnyNetwork + ' · ' + this.strings.onbEncrypted)
             .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
+          this.fields();
         } else if (this.step() === 'choose') {
           this.Choice('account');
           this.Choice('local');

@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BOT_AVATAR_PALETTES, DEFAULT_BOT_LIMITS } from '@shared/bots'
 import type { IdleSessionsSettings } from '@shared/idle-release'
 import type { AgentId, SlashCommand } from '@shared/thread'
 import type { AgentManager } from '../agents'
@@ -47,6 +48,8 @@ afterEach(async () => {
 })
 
 interface Options {
+  chat?: 'main' | 'sibling'
+  compactDuringTurn?: boolean
   agentId?: AgentId
   compact?: boolean
   release?: Partial<IdleSessionsSettings>
@@ -149,6 +152,7 @@ function setup(options: Options = {}) {
         add(target, 'completed')
         return DONE
       }
+      if (options.compactDuringTurn) add(target, 'completed')
       answer(target)
       return options.onTurn ? options.onTurn(text) : DONE
     }),
@@ -227,6 +231,10 @@ function setup(options: Options = {}) {
         startedSessions: { working: null, reports: null, unarchived: null },
       }) as never,
     idleRelease,
+    botCompactChat: () =>
+      options.chat
+        ? { main: options.chat === 'main', chatId: options.chat, workspace: repo }
+        : null,
     runsHeld: options.runsHeld,
   })
   changed = () => sessions.idleRulesChanged()
@@ -247,7 +255,32 @@ function setup(options: Options = {}) {
     })
   const start = async (): Promise<string> => {
     await sessions.load()
-    const { id } = await sessions.create({ agentId, projectPath: repo })
+    const id = options.chat
+      ? (
+          await sessions.createBotMainSession({
+            bot: {
+              id: 'bot-1',
+              name: 'Bot',
+              handle: 'bot',
+              description: '',
+              avatar: { kind: 'preset', preset: 'whale', palette: BOT_AVATAR_PALETTES[0] },
+              agentId,
+              model: null,
+              effort: null,
+              grants: [],
+              limits: { ...DEFAULT_BOT_LIMITS },
+              paused: false,
+              mainSessionId: null,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            },
+            workspaceDir: repo,
+            workspaceScoped: true,
+            title: 'Bot',
+            chatId: options.chat,
+          })
+        ).sessionId
+      : (await sessions.create({ agentId, projectPath: repo })).id
     await sessions.prompt(id, [{ type: 'text', text: 'turn 1' }])
     await ready(id, 1)
     return id
@@ -346,6 +379,76 @@ describe('when an idle session is due for a compaction', () => {
     expect(idleCompactPlan('claude-code', null)).toBeNull()
     expect(idleCompactPlan('codex', usage(150_000, HOUR))).toBeNull()
     expect(idleCompactPlan('antigravity', usage(150_000, HOUR))).toBeNull()
+  })
+})
+
+describe('independent Bot main chat compaction', () => {
+  it('does not compact again after Claude compacted within the turn', async () => {
+    const h = setup({ chat: 'main', compact: false, compactDuringTurn: true })
+    await h.start()
+    await pass(2 * HOUR)
+    expect(h.compacts()).toBe(0)
+  })
+
+  it('does not follow a manual compact with another idle compact', async () => {
+    const h = setup({ chat: 'main', compact: false })
+    const id = await h.start()
+    await h.sessions.prompt(id, say('/compact'))
+    await vi.waitFor(() => expect(h.compacts()).toBe(1))
+    await h.ready(id, 1)
+    await pass(2 * HOUR)
+    expect(h.compacts()).toBe(1)
+  })
+
+  it('waits for a fresh turn after an idle compaction', async () => {
+    const h = setup({ chat: 'main', compact: false })
+    const id = await h.start()
+    await pass(56 * MINUTE)
+    expect(h.compacts()).toBe(1)
+    await pass(2 * HOUR)
+    expect(h.compacts()).toBe(1)
+    await h.sessions.prompt(id, say('turn 2'))
+    await h.ready(id, 2)
+    await pass(56 * MINUTE)
+    expect(h.compacts()).toBe(2)
+  })
+
+  for (const compact of [true, false]) {
+    for (const compactBotMain of [true, false]) {
+      it(`uses compact=${compact} and compactBotMain=${compactBotMain} separately`, async () => {
+        for (const chat of ['main', 'sibling', undefined] as const) {
+          const h = setup({ chat, compact, release: { compactBotMain } })
+          await h.start()
+          await pass(2 * HOUR)
+          expect(h.compacts()).toBe(Number(chat === 'main' ? compactBotMain : compact))
+        }
+      })
+    }
+  }
+
+  it('defaults on for one-hour caches at 120k tokens regardless of window share', async () => {
+    for (const [used, ttl, expected] of [
+      [119_999, HOUR, 0],
+      [120_000, HOUR, 1],
+      [120_000, 5 * MINUTE, 0],
+      [120_000, 30 * MINUTE, 0],
+    ]) {
+      const h = setup({
+        chat: 'main',
+        compact: false,
+        used,
+        ttl,
+        release: { compactShortCache: true, compactMinPercent: 90, compactLeadMinutes: 10 },
+      })
+      await h.start()
+      await pass(49 * MINUTE)
+      expect(h.compacts()).toBe(0)
+      await pass(MINUTE)
+      expect(h.compacts()).toBe(expected)
+      h.idleRelease.notify()
+      await pass(2 * HOUR)
+      expect(h.compacts()).toBe(expected)
+    }
   })
 })
 
@@ -516,8 +619,8 @@ describe('compacting an idle session before its prompt cache expires (#9167)', (
     expect(h.compacts()).toBe(0)
   })
 
-  it('waits for work that ends in time, and compacts then', async () => {
-    const h = setup()
+  it.each([undefined, 'main'] as const)('waits for work that ends in time (%s)', async (chat) => {
+    const h = setup({ chat })
     await h.start()
     const running = (on: boolean) =>
       h.targets.get('acp-1')!.apply({
@@ -564,9 +667,10 @@ describe('compacting an idle session before its prompt cache expires (#9167)', (
     expect(h.compacts()).toBe(1)
   })
 
-  it('stops for a message sent meanwhile, which goes out once', async () => {
+  it.each([undefined, 'main'] as const)('yields to a message, sent once (%s)', async (chat) => {
     let stop = (): void => {}
     const h = setup({
+      chat,
       onCompact: (target) => {
         h.add(target, 'in_progress')
         return new Promise((resolve) => {
@@ -591,23 +695,27 @@ describe('compacting an idle session before its prompt cache expires (#9167)', (
     ).toHaveLength(2)
   })
 
-  it('does not try again after a failure, and keeps the context', async () => {
-    const h = setup({
-      onCompact: async (target) => {
-        h.add(target, 'in_progress')
-        throw new Error('no luck')
-      },
-    })
-    const id = await h.start()
-    await pass(56 * MINUTE)
-    expect(await h.dividers(id)).toEqual([{ status: 'failed', trigger: 'idle' }])
-    h.idleRelease.notify()
-    await pass(3 * HOUR)
-    expect(h.compacts()).toBe(1)
-    const { session } = await h.sessions.open(id)
-    expect(session.status).toBe('ready')
-    expect(session.usage?.used).toBe(120_000)
-  })
+  it.each([undefined, 'main'] as const)(
+    'keeps context without retry on failure (%s)',
+    async (chat) => {
+      const h = setup({
+        chat,
+        onCompact: async (target) => {
+          h.add(target, 'in_progress')
+          throw new Error('no luck')
+        },
+      })
+      const id = await h.start()
+      await pass(56 * MINUTE)
+      expect(await h.dividers(id)).toEqual([{ status: 'failed', trigger: 'idle' }])
+      h.idleRelease.notify()
+      await pass(3 * HOUR)
+      expect(h.compacts()).toBe(1)
+      const { session } = await h.sessions.open(id)
+      expect(session.status).toBe('ready')
+      expect(session.usage?.used).toBe(120_000)
+    },
+  )
 })
 
 describe('a session whose agent was let go before it was due (#9167)', () => {

@@ -65,6 +65,7 @@ import {
   syncErrorKind,
   YuyuCloudSyncBackend,
 } from './cloud-backend'
+import { conflictChoiceId, skillChoiceId } from './conflict-copy'
 import {
   encodeRecoveryCode,
   masterKeyFingerprint,
@@ -411,15 +412,6 @@ function enabledDomainsFromConfig(config: PersistedSyncConfig): ConfigSyncDomain
     out.push('optional')
   }
   return out
-}
-
-// The opaque local version keeps the remote checksum private. A change on either side
-// makes an earlier choice unusable, even if the masked text is identical.
-function pluginChoiceId(id: string, version: string, remoteChecksum: string): string {
-  const tag = createHash('sha256')
-    .update(JSON.stringify([id, version, remoteChecksum]))
-    .digest('hex')
-  return `${id}.${tag}`
 }
 
 /** The name of an item, the title of a memory, or the alias of an SSH server. */
@@ -1489,13 +1481,14 @@ export class ConfigSyncService {
       return (
         !!preview &&
         !!current?.(pluginId) &&
-        input.id === pluginChoiceId(id, preview.version, remoteChecksum)
+        input.id === conflictChoiceId(id, preview.version, remoteChecksum)
       )
     }
     const acct = await this.current()
     const manager = await this.requireManager(acct)
     try {
-      await manager.resolveConflict(id, input.strategy, undefined, matches)
+      const result = await manager.resolveConflict(id, input.strategy, undefined, matches, input.id)
+      if (result.domain === 'skills' && !result.resolved) return this.emitChanged(acct)
     } catch (error) {
       if (id !== input.id) await this.emitChanged(acct)
       throw error
@@ -1528,28 +1521,32 @@ export class ConfigSyncService {
       const retries = this.snapshotRetries
       if (!retries || manager !== this.manager) throw unavailable()
       const snapshots = await manager.listBackups()
-      let entries = await retries.read(snapshots)
-      this.requireCurrent(acct)
-      if (!entries || manager !== this.manager) throw unavailable()
-      if (entries === 'corrupt') {
-        // Only a confirmed full restore can retire an unreadable list of failed items.
-        if (retry || !snapshots.some(({ id }) => id === snapshotId)) throw unavailable()
+      const entries = await retries.read(snapshots)
+      const checkRestore = () => {
+        this.requireCurrent(acct)
         this.requireNoReset(acct)
-        if (!(await retries.quarantine())) throw unavailable()
-        entries = []
+        if (manager !== this.manager) throw unavailable()
       }
-      const pending = entries.find((entry) => entry.snapshotId === snapshotId)
+      checkRestore()
+      if (!entries) throw unavailable()
+      const corrupt = entries === 'corrupt'
+      if (corrupt && (retry || !snapshots.some(({ id }) => id === snapshotId))) throw unavailable()
+      const attempts = corrupt ? [] : entries
+      const pending = attempts.find((entry) => entry.snapshotId === snapshotId)
       if (retry && (!pending || retry.token !== pending.token)) throw unavailable()
-      // Retire the previous attempt before either action can change local data. A crash must
-      // never make the next click reapply a field that already succeeded.
-      const others = entries.filter((entry) => entry.snapshotId !== snapshotId)
-      if (pending && !(await retries.save(others))) throw unavailable()
-      this.requireCurrent(acct)
-      this.requireNoReset(acct)
-      if (manager !== this.manager) throw unavailable()
+      const others = attempts.filter((entry) => entry.snapshotId !== snapshotId)
+      // Keep the last attempt until the backup is safe, then retire it before changing local data.
+      const beforeRestore = async () => {
+        checkRestore()
+        if (corrupt && !(await retries.quarantine())) throw unavailable()
+        if (pending && !(await retries.save(others))) throw unavailable()
+        checkRestore()
+      }
       try {
-        if (retry) await manager.rollback(snapshotId, { retryItems: pending!.items })
-        else await manager.rollback(snapshotId)
+        await manager.rollback(snapshotId, {
+          beforeRestore,
+          retryItems: retry ? pending!.items : undefined,
+        })
       } catch (error) {
         if (!(error instanceof SyncRollbackError)) throw error
         let code: ConfigSyncServiceErrorCode = error.code
@@ -2526,7 +2523,9 @@ export class ConfigSyncService {
       }
       return {
         ...hostKeysOf(c),
-        id: plugin ? pluginChoiceId(c.id, plugin.version, c.remoteChecksum) : c.id,
+        id: plugin
+          ? conflictChoiceId(c.id, plugin.version, c.remoteChecksum)
+          : (skillChoiceId(c) ?? c.id),
         domain: c.domain,
         itemId: c.itemId,
         ...(c.entry ? { entry: c.entry } : {}),

@@ -1,8 +1,8 @@
 // The Kettu Marketplace as the host installs from it: its public listings and the account's own
 // Only me ones, read through main or the daemon; a version's files, downloaded for install or preview and
 // each checked against the SHA-256 the service gave before anything is written; and the workflows,
-// written into the workflow library to wait for the user's approval. Plugin listings are left out:
-// Kettu no longer installs the harnesses' plugins.
+// written into the workflow library to wait for the user's approval. Standings include installed
+// Marketplace plugins alongside the other listing kinds.
 
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -49,6 +49,7 @@ import type {
   MarketPeopleCall,
 } from '@shared/market-people'
 import type { CatalogServer } from '@shared/marketplace'
+import type { InstalledYuyuPlugin } from '@shared/plugins'
 import {
   WORKFLOW_FILE_BYTES,
   type Workflow,
@@ -66,10 +67,7 @@ import { WORKFLOW_FILE, publishLimitsFor, utf8 } from './publish-check'
 import { askAgainWhenLimited, type Wait } from './limited-calls'
 import { MarketCallError } from './publish-tools'
 import { catalogServer } from './registry'
-import { MARKETPLACE_CARDS, MARKETPLACE_PEOPLE } from '@shared/yuyu/features'
-
-const availableKind = (kind: string): boolean =>
-  kind !== 'plugin' && (kind !== 'card' || MARKETPLACE_CARDS)
+import { MARKETPLACE_PEOPLE } from '@shared/yuyu/features'
 
 const DIRECTORY_MS = 5 * 60_000
 const STANDING_MS = 10 * 60_000
@@ -222,6 +220,7 @@ export interface CommunityDeps {
   ): Promise<MarketResults[K]>
   /** The listings of the skills and MCP servers the settings keep from the Kettu Marketplace. */
   kept(): string[]
+  plugins?(): Promise<InstalledYuyuPlugin[]>
   /**
    * Writes a workflow listing's file into the workflow library, unapproved, or refuses it; `updated`
    * when it replaced the version the library had.
@@ -446,7 +445,7 @@ export class MarketCommunityService {
     }
     const items = await this.withIcons(
       picks
-        .filter((listing) => listing.visibility === 'public' && availableKind(listing.kind))
+        .filter((listing) => listing.visibility === 'public' && isPublishableKind(listing.kind))
         .map((listing) => [itemOf(listing), listing.icon, listing.theme?.image] as const),
     )
     this.featuredPicks = { at: this.now(), items }
@@ -475,10 +474,7 @@ export class MarketCommunityService {
     const account = this.deps.account()
     const signedIn = account !== null
     // Legacy harness plugins (`plugin`) are never listed or installable.
-    if (
-      query.kind !== undefined &&
-      (!isPublishableKind(query.kind) || !availableKind(query.kind))
-    ) {
+    if (query.kind !== undefined && !isPublishableKind(query.kind)) {
       return { signedIn, items: [], next: null, yours: [], error: null }
     }
     const group = [
@@ -538,7 +534,9 @@ export class MarketCommunityService {
       page.status === 'fulfilled'
         ? await this.withIcons(
             page.value.items
-              .filter((listing) => listing.visibility === 'public' && availableKind(listing.kind))
+              .filter(
+                (listing) => listing.visibility === 'public' && isPublishableKind(listing.kind),
+              )
               .map((listing) => [itemOf(listing), listing.icon, listing.theme?.image] as const),
           )
         : []
@@ -549,7 +547,7 @@ export class MarketCommunityService {
               .filter(
                 (listing) =>
                   listing.visibility === 'private' &&
-                  availableKind(listing.kind) &&
+                  isPublishableKind(listing.kind) &&
                   listing.current !== null &&
                   listing.takenDown === null,
               )
@@ -1025,7 +1023,7 @@ export class MarketCommunityService {
     files: DownloadedFile[]
     pluginReview?: MarketPluginReview
   }> {
-    if (!isPublishableKind(kind) || !availableKind(kind)) {
+    if (!isPublishableKind(kind)) {
       throw refuse(t('marketCommunity.otherKind'))
     }
     const ask: Ask = (call) =>
@@ -1195,7 +1193,9 @@ export class MarketCommunityService {
     const standings: Record<string, CommunityStanding> = {}
     if (!this.isCatalogEnabled()) return { plugins: [], standings }
     const themeIds = await readThemeMarketplaceIds(this.deps.userDataPath)
-    const ids = [...new Set([...this.deps.kept(), ...themeIds])]
+    const plugins = (await this.deps.plugins?.().catch(() => [])) ?? []
+    const pluginIds = plugins.flatMap(({ source }) => (source.kind === 'kettu' ? [source.id] : []))
+    const ids = [...new Set([...this.deps.kept(), ...themeIds, ...pluginIds])]
     if (ids.length === 0) return { plugins: [], standings }
     const pending: string[] = []
     for (const id of ids) {
@@ -1276,7 +1276,7 @@ export class MarketCommunityService {
       if (call.do !== 'author') return { result } as MarketPeopleAnswer
       const { author, listings } = result as { author: MarketAuthor; listings: MarketListing[] }
       const shown = listings.filter(
-        (listing) => listing.visibility === 'public' && availableKind(listing.kind),
+        (listing) => listing.visibility === 'public' && isPublishableKind(listing.kind),
       )
       return {
         result: {
@@ -1365,7 +1365,7 @@ export class MarketCommunityService {
       }
       throw this.failure(error)
     }
-    if (listing.id !== id || !availableKind(listing.kind)) {
+    if (listing.id !== id || !isPublishableKind(listing.kind)) {
       return { state: 'gone' }
     }
     // Another account's Only me listing never shows, whatever answered.

@@ -39,6 +39,7 @@ import { useSettingsStore } from './settings'
 import { mergeStructural } from './settings-store'
 import { reattachTerminals } from './terminals'
 import { registerOnDemandHostWaker } from './host-wake'
+import { registerRemoteDesktopHosts } from './remote-desktop-return'
 import { THIS_COMPUTER, useViewStore } from './view'
 import { useWebHostStore } from './web-host'
 
@@ -122,6 +123,7 @@ export const useHostsStore = create<HostsStore>()(() => ({
   sshUpdates: {},
   wslUpdates: {},
 }))
+registerRemoteDesktopHosts(useHostsStore)
 
 export function useBrowserProfileHostName(): string | undefined {
   return useHostsStore(({ status }) => browserProfileHostName(status?.self.name, status?.hosts))
@@ -335,6 +337,15 @@ export function otherHosts(state: HostsStore): OtherHost[] {
 
 export function useOtherHosts(): OtherHost[] {
   return useHostsStore(otherHosts)
+}
+
+/** Null while waiting for the list, undefined when the device key or host list could not be read. */
+export function hostPaired(state: HostsStore, hostId: string | null): boolean | null | undefined {
+  if (hostId === null) return true
+  if (!multiHost) return false
+  if (state.status?.keyFailed || state.status?.hostsReadFailed) return undefined
+  if (!state.status?.hosts) return null
+  return state.status.hosts.some((host) => host.id === hostId && !host.removed)
 }
 
 /** Another host by its id, or null once this computer no longer knows it. */
@@ -740,6 +751,7 @@ function mergeHostsStatus(prev: HostsStatus | null, incoming: HostsStatus): Host
     incoming.keyFailed === prev.keyFailed &&
     incoming.keyResettable === prev.keyResettable &&
     incoming.otherAccount === prev.otherAccount &&
+    incoming.newlyFolded === prev.newlyFolded &&
     relayNodes === prev.relayNodes
   ) {
     return prev
@@ -753,6 +765,7 @@ function mergeHostsStatus(prev: HostsStatus | null, incoming: HostsStatus): Host
     keyFailed: incoming.keyFailed,
     keyResettable: incoming.keyResettable,
     ...(incoming.otherAccount !== undefined ? { otherAccount: incoming.otherAccount } : {}),
+    ...(incoming.newlyFolded ? { newlyFolded: incoming.newlyFolded } : {}),
     ...(relayNodes !== undefined ? { relayNodes } : {}),
   }
 }

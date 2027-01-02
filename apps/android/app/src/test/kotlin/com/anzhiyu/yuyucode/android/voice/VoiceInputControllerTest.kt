@@ -10,6 +10,7 @@ import com.anzhiyu.yuyucode.kit.account.AccountService
 import com.anzhiyu.yuyucode.kit.account.AccountStore
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -31,6 +32,32 @@ import org.robolectric.shadows.ShadowSpeechRecognizer
 @Config(sdk = [35], application = Application::class, manifest = Config.NONE)
 @OptIn(ExperimentalCoroutinesApi::class)
 class VoiceInputControllerTest {
+    @Test
+    fun microphoneWaitsForDesktopPlaybackAndCancellationReleasesIt() = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true)
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val quiet = CompletableDeferred<Unit>()
+            val changes = mutableListOf<Boolean>()
+            val gate = VoicePlaybackGate({ changes.add(it) }, { quiet.await() })
+            val voice = VoiceInputController(app, backgroundScope, null, gate) { _, _ -> }
+            voice.start("en", false)
+            advanceTimeBy(1500)
+            assertEquals(VoicePhase.PREPARING, voice.phase)
+            assertEquals(listOf(true), changes)
+            quiet.complete(Unit)
+            advanceTimeBy(1001)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(VoicePhase.RECORDING, voice.phase)
+            voice.cancel()
+            assertEquals(listOf(true, false), changes)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test
     fun endingTheOwnerKeepsOnlyTheDisplayedWordsOnceAndNeverSends() = interrupted(resultInFlight = false)
 

@@ -85,8 +85,11 @@ const DEFAULT_AI_PREFS: WorkflowAiPrefs = {
   allowParallel: true,
 }
 
-function loadRecord(storageKey: string): Record<string, string> {
-  const parsed = readJson<unknown>(storageKey, {})
+function loadRecord(
+  storageKey: string,
+  read: <T>(key: string, fallback: T) => T = readJson,
+): Record<string, string> {
+  const parsed = read<unknown>(storageKey, {})
   if (typeof parsed !== 'object' || parsed === null) return {}
   return Object.fromEntries(
     Object.entries(parsed).filter(
@@ -95,22 +98,10 @@ function loadRecord(storageKey: string): Record<string, string> {
   )
 }
 
-function loadRecent(): string[] {
-  const parsed = readJson<unknown>(RECENT_KEY, [])
+function loadRecent(read: <T>(key: string, fallback: T) => T = readJson): string[] {
+  const parsed = read<unknown>(RECENT_KEY, [])
   if (!Array.isArray(parsed)) return []
   return parsed.filter((item): item is string => typeof item === 'string').slice(0, 12)
-}
-
-function loadModes(chosen: Record<string, string>): Record<string, NewSessionMode> {
-  const saved = loadRecord(MODE_KEY)
-  const modes: Record<string, NewSessionMode> = {}
-  for (const [projectPath, workflowId] of Object.entries(chosen)) {
-    if (workflowId) modes[projectPath] = 'workflow'
-  }
-  for (const [projectPath, value] of Object.entries(saved)) {
-    if (value === 'chat' || value === 'workflow') modes[projectPath] = value
-  }
-  return modes
 }
 
 interface WorkflowChoiceStore {
@@ -137,23 +128,45 @@ interface WorkflowChoiceStore {
   aiPlans: Record<string, ProjectAiPlanState>
 }
 
-const initialChosen = loadRecord(KEY)
+function loadModes(
+  chosen: Record<string, string>,
+  read: typeof readJson,
+): Record<string, NewSessionMode> {
+  const saved = loadRecord(MODE_KEY, read)
+  const modes: Record<string, NewSessionMode> = {}
+  for (const [projectPath, workflowId] of Object.entries(chosen)) {
+    if (workflowId) modes[projectPath] = 'workflow'
+  }
+  for (const [projectPath, value] of Object.entries(saved)) {
+    if (value === 'chat' || value === 'workflow') modes[projectPath] = value
+  }
+  return modes
+}
 
-export const useWorkflowChoice = create<WorkflowChoiceStore>(() => ({
-  chosen: initialChosen,
-  modes: loadModes(initialChosen),
-  selections: Object.fromEntries(
-    Object.entries(initialChosen).map(([projectPath, workflowId]) => [
-      projectPath,
-      { kind: 'library', workflowId } satisfies WorkflowSelection,
-    ]),
-  ),
-  recentIds: loadRecent(),
-  draftOverrides: {},
-  roleChecks: {},
-  aiPrefs: { ...DEFAULT_AI_PREFS },
-  aiPlans: {},
-}))
+export function createInitialWorkflowChoiceState(
+  read: <T>(key: string, fallback: T) => T = readJson,
+): WorkflowChoiceStore {
+  const initialChosen = loadRecord(KEY, read)
+  return {
+    chosen: initialChosen,
+    modes: loadModes(initialChosen, read),
+    selections: Object.fromEntries(
+      Object.entries(initialChosen).map(([projectPath, workflowId]) => [
+        projectPath,
+        { kind: 'library', workflowId } satisfies WorkflowSelection,
+      ]),
+    ),
+    recentIds: loadRecent(read),
+    draftOverrides: {},
+    roleChecks: {},
+    aiPrefs: { ...DEFAULT_AI_PREFS },
+    aiPlans: {},
+  }
+}
+
+export const useWorkflowChoice = create<WorkflowChoiceStore>(() =>
+  createInitialWorkflowChoiceState(),
+)
 
 /** 记录最近使用的本地工作流，保持去重且最新靠前。 */
 function recordRecent(current: readonly string[], workflowId: string): string[] {
@@ -162,7 +175,7 @@ function recordRecent(current: readonly string[], workflowId: string): string[] 
   return next
 }
 
-/** 切换指定项目的新建会话模式（Chat / Workflow）。 */
+/** Switches a project's New Session mode. */
 export function chooseNewSessionMode(projectPath: string, mode: NewSessionMode): void {
   useWorkflowChoice.setState((s) => ({
     modes: { ...s.modes, [projectPath]: mode },
@@ -563,7 +576,7 @@ export async function runWorkflowAiPlan(
   }
 }
 
-/** 任务发出后重置一次性临时覆写。 */
+/** Resets one-shot launch overrides without changing the project's mode or chosen workflow. */
 export function taskStarted(projectPath?: string): void {
   const cancelled: AiPlanPendingRequest[] = []
   useWorkflowChoice.setState((s) => {

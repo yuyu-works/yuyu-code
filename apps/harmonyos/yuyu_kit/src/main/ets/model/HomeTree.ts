@@ -3,7 +3,7 @@
 import type { Project, SessionSummary } from './DomainModels';
 import type { PinScope } from './PinModels';
 import type { TaskStepSummary, TaskSummary } from './WorkflowModels';
-import { hasOwnBlockingTaskNeed, startedTaskSteps, taskStepSessions } from './WorkflowModels';
+import { hasActiveTaskError, hasOwnBlockingTaskNeed, startedTaskSteps, stepSessionKey, taskStepSessions } from './WorkflowModels';
 import { WorkflowSources } from './WorkflowReturn';
 
 export type HomeGroupKind = 'needs_you' | 'running' | 'recent';
@@ -72,11 +72,6 @@ function rawSessionId(session: SessionSummary): string {
 function rawParentId(session: SessionSummary): string | undefined {
   if (session.parentId === undefined || session.parentId.length === 0) return undefined;
   return stripHostPrefix(session.hostId, session.parentId);
-}
-
-function fullSessionId(hostId: string, rawId: string): string {
-  const prefix = hostId + '/';
-  return rawId.startsWith(prefix) ? rawId : prefix + rawId;
 }
 
 function sessionWaits(s: SessionSummary): boolean {
@@ -323,9 +318,9 @@ function makeStepChild(
   subagents: SessionSummary[]
 ): HomeChild {
   const waits = (session !== undefined && sessionWaits(session)) || subagents.some(sessionWaits);
-  const running = step.state === 'running' || subagents.some(sessionWorking);
+  const running = (step.state === 'running' && step.heldByUser === undefined) || subagents.some(sessionWorking);
   const sid = step.sessionId !== undefined && step.sessionId.length > 0
-    ? fullSessionId(hostId, step.sessionId)
+    ? stepSessionKey(hostId, step.sessionId)
     : undefined;
   return {
     kind: 'step',
@@ -523,24 +518,28 @@ function buildHostTree(
       for (let k = 0; k < nested.length; k++) children.push(nested[k]);
     }
     annotatePlaces(children);
-    const stepSessionWaits = children.some((c: HomeChild): boolean => c.kind === 'step' && c.waits);
-    const needsYouSteps = task.steps.filter((s: TaskStepSummary): boolean => s.state === 'needs_you');
+    // A cancelled workflow's steps never put the stopped workflow back into Needs you or Running.
+    const activeChildren = task.status === 'cancelled'
+      ? children.filter((c: HomeChild): boolean => c.kind !== 'step')
+      : children;
+    const stepSessionWaits = activeChildren.some((c: HomeChild): boolean => c.kind === 'step' && c.waits);
+    const needsYouSteps = task.steps.filter((s: TaskStepSummary): boolean => s.state === 'needs_you' && s.heldByUser === undefined);
     let hasUnloadedNeedsYouStep = false;
     if (needsYouSteps.length === 0) {
-      hasUnloadedNeedsYouStep = !children.some((c: HomeChild): boolean => c.kind === 'step' && c.session !== undefined);
+      hasUnloadedNeedsYouStep = !activeChildren.some((c: HomeChild): boolean => c.kind === 'step' && c.session !== undefined);
     } else {
       hasUnloadedNeedsYouStep = needsYouSteps.some((step: TaskStepSummary): boolean =>
-        !children.some((c: HomeChild): boolean =>
+        !activeChildren.some((c: HomeChild): boolean =>
           c.kind === 'step' && c.step?.id === step.id && c.session !== undefined));
     }
-    const ownWaits = hasOwnBlockingTaskNeed(task, stepSessionWaits, hasUnloadedNeedsYouStep) ||
-      (task.status === 'running' && !!task.error);
+    const failed = hasActiveTaskError(task);
+    const ownWaits = hasOwnBlockingTaskNeed(task, stepSessionWaits, hasUnloadedNeedsYouStep) || failed;
     const ownRuns = task.status === 'running' && task.running;
-    const needsYou = ownWaits || children.some((c: HomeChild): boolean => c.waits);
-    const running = ownRuns || children.some((c: HomeChild): boolean => c.running);
+    const needsYou = ownWaits || activeChildren.some((c: HomeChild): boolean => c.waits);
+    const running = ownRuns || activeChildren.some((c: HomeChild): boolean => c.running);
     let requests = ownWaits ? 1 : 0;
-    for (let j = 0; j < children.length; j++) {
-      const child = children[j];
+    for (let j = 0; j < activeChildren.length; j++) {
+      const child = activeChildren[j];
       if (child.session !== undefined && sessionWaits(child.session)) requests += 1;
       for (let k = 0; k < child.subagents.length; k++) {
         if (sessionWaits(child.subagents[k])) requests += 1;
@@ -573,7 +572,7 @@ function buildHostTree(
       ownWaits,
       running,
       requests,
-      failed: task.status === 'running' && task.error,
+      failed,
       opensByItself: false,
       group,
     });
@@ -677,8 +676,10 @@ export function homeNodeAskingSession(node: HomeNode): SessionSummary | undefine
     const a = node.subagents[i];
     if (a.phase === 'needs_you' || a.pendingRequestCount > 0) return a;
   }
+  const skipSteps = node.kind === 'task' && node.task?.status === 'cancelled';
   for (let i = 0; i < node.children.length; i++) {
     const child = node.children[i];
+    if (skipSteps && child.kind === 'step') continue;
     if (!child.waits) continue;
     if (child.session !== undefined && (child.session.phase === 'needs_you' || child.session.pendingRequestCount > 0)) {
       return child.session;

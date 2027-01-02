@@ -37,7 +37,7 @@ steps:
     next: done
 `
 
-describe('AgentHost market.communityNeeds version comparison', () => {
+describe('AgentHost Marketplace queries', () => {
   const hosts: TestHost[] = []
 
   afterEach(async () => {
@@ -53,6 +53,15 @@ describe('AgentHost market.communityNeeds version comparison', () => {
   ): Promise<TestHost> {
     let ref: TestHost | null = null
     const answerCall = (call: MarketCall): unknown => {
+      if (call.kind === 'install') return null
+      if (call.kind === 'standings') {
+        return Object.fromEntries(
+          call.ids.map((id) => [
+            id,
+            { state: 'listed', current: '1.1.0', versions: ['1.0.0', '1.1.0'] },
+          ]),
+        )
+      }
       if (call.kind === 'listing') {
         const found = listings[call.id]
         if (!found) throw new Error(`missing listing ${call.id}`)
@@ -97,6 +106,27 @@ describe('AgentHost market.communityNeeds version comparison', () => {
     hosts.push(started)
     return started
   }
+
+  it('queries standings for an installed Marketplace plugin with no other installed items', async () => {
+    const id = 'abcdefgh23'
+    const files = {
+      'plugin.json': JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+        name: 'ship',
+        version: '1.0.0',
+        extensions: { 'sh.kettu': { format: 1 } },
+      }),
+      'sh.kettu/commands/ship.md': '---\ndescription: Ships it.\n---\nShip.',
+    }
+    const started = await bootHost(KETTU_VERSION, { [id]: makeListing({ id }) }, { [id]: files })
+    const port = started.connect()
+    const { token } = await port.request('plugins.inspect', { source: { kind: 'kettu', id } })
+    await port.request('plugins.install', { token })
+    const { standings } = await port.request('market.communityInstalled', { refresh: true })
+    expect(standings).toEqual({
+      [id]: { state: 'listed', current: '1.1.0', versions: ['1.0.0', '1.1.0'] },
+    })
+  })
 
   it('compares plugin extensions["sh.kettu"].kettu against KETTU_VERSION rather than appVersion', async () => {
     // The app would satisfy the first range, but its bundled Kettu must not.

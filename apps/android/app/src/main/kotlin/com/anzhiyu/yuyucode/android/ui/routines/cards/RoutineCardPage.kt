@@ -563,7 +563,8 @@ internal fun DeleteRoutineDialog(page: RoutinePageState, base: Routine, zh: Bool
 internal fun routineWaitTitle(wait: Routine.Wait): String = when (wait) {
     Routine.Wait.PLAN_LIMIT -> t("Waiting for limit")
     Routine.Wait.OVERLAP -> t("Waiting for last run")
-    Routine.Wait.BOT_SLOTS, Routine.Wait.BOT_DAILY -> t("Waiting for its Bot")
+    Routine.Wait.BOT_SLOTS -> t("Waiting for its Bot")
+    Routine.Wait.BOT_DAILY -> t("Waiting for the Bot’s daily limit to reset")
     Routine.Wait.OTHER -> ""
 }
 

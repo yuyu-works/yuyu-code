@@ -21,6 +21,49 @@ import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 
 class HostFolderPathTest {
+    @Test
+    fun singleFolderNames() {
+        for (name in listOf("", "   ", ".", "..", " . . ", "a/b", "a\\b", "a\u0000b")) {
+            assertFalse(HostFolderPath.isValidNewFolderName(name), name)
+        }
+        for (name in listOf(".notes 2", "a..b", "v1.0..v1.1", "2026-01..2026-03")) {
+            assertTrue(HostFolderPath.isValidNewFolderName(name), name)
+        }
+    }
+
+    private val windowsNames = mapOf(
+        "draft." to HostFolderPath.WindowsNameProblem.ENDING,
+        "draft " to HostFolderPath.WindowsNameProblem.ENDING,
+        "a:b" to HostFolderPath.WindowsNameProblem.CHARACTERS,
+        "what?" to HostFolderPath.WindowsNameProblem.CHARACTERS,
+        "<new>" to HostFolderPath.WindowsNameProblem.CHARACTERS,
+        "a\\b" to HostFolderPath.WindowsNameProblem.CHARACTERS,
+        "CON" to HostFolderPath.WindowsNameProblem.RESERVED,
+        "nul.txt" to HostFolderPath.WindowsNameProblem.RESERVED,
+        "Com1" to HostFolderPath.WindowsNameProblem.RESERVED,
+    )
+
+    @Test
+    fun windowsComputersTakeNoFolderNameWindowsRefuses() {
+        val platform = HostFolderPlatform.detect("Windows 11")
+        for ((name, problem) in windowsNames) assertEquals(problem, HostFolderPath.windowsNameProblem(name, platform), name)
+        for (name in listOf("config", "com10", "a.b", "nul-old", "新建")) {
+            assertNull(HostFolderPath.windowsNameProblem(name, platform), name)
+        }
+    }
+
+    @Test
+    fun macComputersKeepTheNamesWindowsRefuses() {
+        val platform = HostFolderPlatform.detect("macOS 26.1 (arm64)")
+        for (name in windowsNames.keys) assertNull(HostFolderPath.windowsNameProblem(name, platform), name)
+    }
+
+    @Test
+    fun linuxAndUnknownComputersKeepTheNamesWindowsRefuses() {
+        for (platform in listOf(HostFolderPlatform.detect("Ubuntu 24.04.1 LTS"), HostFolderPlatform.detect(null))) {
+            for (name in windowsNames.keys) assertNull(HostFolderPath.windowsNameProblem(name, platform), name)
+        }
+    }
 
     private class StubChannel(private val response: JsonElement) : HostChannel {
         val methods = mutableListOf<String>()

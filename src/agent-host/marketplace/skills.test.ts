@@ -536,7 +536,7 @@ describe('MarketSkillsService GitHub ref, subfolder, and HEAD updates (#6000, #6
       if (url === 'https://codeload.github.com/example/solo/tar.gz/release') {
         return new Response(
           gzTar(
-            [{ name: 'solo-release/SKILL.md', data: SKILL_MD('solo', 'Release.') }],
+            [{ name: 'solo-release/SKILL.md', data: SKILL_MD('solo', branchCommit) }],
             branchCommit,
           ),
         )
@@ -569,12 +569,18 @@ describe('MarketSkillsService GitHub ref, subfolder, and HEAD updates (#6000, #6
     })
 
     branchCommit = COMMIT_B
+    const files = () => branchService.skillFiles({ id: released.id, kind: 'installed' })
+    const before = await files()
+    expect((await branchService.reloadSkill(released.id)).version).toBe(COMMIT_A)
+    expect(await files()).toEqual(before)
     const updatedBranch = await branchService.add({
       kind: 'github',
       url: githubSkillUpdateUrl(released),
     })
     expect(updatedBranch.origin).toBe('https://github.com/example/solo/tree/release')
     expect(updatedBranch.version).toBe(COMMIT_B)
+    expect((await files()).skillMd).toContain(COMMIT_B)
+    expect(before.skillMd).toContain(COMMIT_A)
     expect(branchFetches).toEqual([
       'https://codeload.github.com/example/solo/tar.gz/release',
       'https://api.github.com/repos/example/solo/commits/release',
@@ -658,6 +664,19 @@ describe('MarketSkillsService GitHub ref, subfolder, and HEAD updates (#6000, #6
         'https://codeload.github.com/example/kit/tar.gz/HEAD',
         'https://api.github.com/repos/example/kit/commits/HEAD',
       ])
+
+      // Batch checkSkillUpdates() skips disabled skills while single-skill checks still inspect them.
+      kept[0] = { ...installed, on: false }
+      const batchOff = await service.checkSkillUpdates()
+      expect(batchOff.updates).toEqual({})
+
+      const targetedOff = await service.checkSkillUpdates([installed.id])
+      expect(targetedOff.updates[installed.id]).toEqual({
+        id: installed.id,
+        current: COMMIT_A,
+        latest: COMMIT_B,
+        hasUpdate: true,
+      })
     }
   })
 })
@@ -884,11 +903,12 @@ describe('a refused or failed skill change', () => {
   const ID = 'kettu:lst-fd'
 
   /** A skill at v2 with its v1 to roll back to; `next` is what the Marketplace then lists. */
-  async function updatedSkill() {
+  async function updatedSkill(now = Date.now) {
     const kept: MarketSkill[] = []
     const next = { name: 'alpha', version: '1.0.0' }
     const log = () => {}
     const service = new MarketSkillsService({
+      now,
       userDataPath,
       file: skillsCatalogFile(userDataPath, log),
       log,
@@ -938,6 +958,35 @@ describe('a refused or failed skill change', () => {
     return { files, entries }
   }
 
+  it.each(['3.0.0', '2.0.0'])(
+    'keeps a replacement skill backup until it is confirmed (%s)',
+    async (version) => {
+      let clock = Date.now()
+      const { service, kept, save, next } = await updatedSkill(() => clock)
+      const [shown] = await service.recentUpdates()
+      expect(shown!.fromVersion).toBe('1.0.0')
+      clock++
+      next.version = version
+      await service.add({ kind: 'kettu', id: 'lst-fd' }, save)
+      const settings = structuredClone(kept)
+      const before = await state(service)
+      await expect(service.rollBackSkill(ID, save, shown!.updatedAt)).rejects.toMatchObject({
+        code: 'not_found',
+      })
+      expect(kept).toEqual(settings)
+      expect(await state(service)).toEqual(before)
+      const [replacement] = await service.recentUpdates()
+      expect(replacement).toMatchObject({
+        fromVersion: '2.0.0',
+        toVersion: version,
+        updatedAt: clock,
+      })
+      await service.rollBackSkill(ID, save, replacement!.updatedAt)
+      expect(kept[0]!.version).toBe('2.0.0')
+      expect(await service.recentUpdates()).toEqual([])
+    },
+  )
+
   it('refuses a rollback to a taken name before touching anything', async () => {
     const { service, kept, save } = await updatedSkill()
     kept.push({ ...kept[0]!, id: 'local:other', name: 'alpha', origin: '/elsewhere' })
@@ -980,6 +1029,32 @@ describe('a refused or failed skill change', () => {
 
     await service.rollBackSkill(ID, save)
     expect(kept[0]).toMatchObject({ name: 'alpha', version: '1.0.0', agents: ['codex'], on: false })
+    expect((await state(service)).files).toHaveLength(1)
+  })
+
+  it('rolls a reinstall of the same version back to the copy it replaced', async () => {
+    const { service, kept, save } = await updatedSkill()
+    const file = path.join(service.managedSkillDir(kept[0]!), 'SKILL.md')
+    const edited = `${await readFile(file, 'utf8')}\nMy own note.\n`
+    await writeFile(file, edited)
+    const settings = structuredClone(kept)
+    const before = await state(service)
+    await expect(
+      service.add({ kind: 'kettu', id: 'lst-fd' }, async () => {
+        throw new Error('settings refused')
+      }),
+    ).rejects.toThrow('settings refused')
+    expect(await state(service)).toEqual(before)
+    expect(kept).toEqual(settings)
+
+    await service.add({ kind: 'kettu', id: 'lst-fd' }, save)
+    expect(await readFile(file, 'utf8')).not.toContain('My own note.')
+    expect((await state(service)).files).toHaveLength(2)
+
+    await service.rollBackSkill(ID, save)
+    expect(kept).toEqual(settings)
+    expect(kept[0]).toMatchObject({ name: 'beta', version: '2.0.0', agents: ['codex'], on: false })
+    expect(await readFile(file, 'utf8')).toBe(edited)
     expect((await state(service)).files).toHaveLength(1)
   })
 

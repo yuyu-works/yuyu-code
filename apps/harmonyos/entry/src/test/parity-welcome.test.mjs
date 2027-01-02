@@ -133,7 +133,14 @@ function show({ disk = new Map(), enabled = true, teams = false, lang = 'en', st
       (async () => ({ status: 'ok', rawValue: 'pair:scanned' })),
   };
   const { YuyuWelcomePage } = load('yuyu/parity/YuyuWelcomePage.ets', parts);
-  const { WelcomeView } = load('pages/WelcomeView.ets', { ...parts, YuyuWelcomePage });
+  const emptyAccountComputers = () => ({ status: 'loading', computers: [] });
+  const { AccountComputersSection } = load('components/AccountComputersSection.ets', {
+    ...parts, emptyAccountComputers, emptyOwnRelayDiscoverySummary: () => ({ configured: false }),
+    emptyOwnRelayComputers: () => ({ computers: [] }), sessionStrings: () => ({ loading: 'Loading' }),
+  }, { get account() { return page.account; }, get devices() { return page.devices; } });
+  const { WelcomeView } = load('pages/WelcomeView.ets', {
+    ...parts, YuyuWelcomePage, emptyAccountComputers, AccountComputersSection,
+  });
   const page = open(WelcomeView, {
     store, initialStep, strings: stringsFor(lang), palette: dark ? DARK_PALETTE : LIGHT_PALETTE,
     isDark: dark, account: state, getUIContext: () => ({ getHostContext: () => ({}) }),
@@ -541,5 +548,151 @@ test('every welcome step uses the expected sea illustration, keeps boats visible
   for (const rel of ['components/LaunchSplash.ets', 'pages/Index.ets', 'components/NewSessionBlocks.ets', 'yuyu/parity/YuyuNewSessionPage.ets']) {
     const content = readFileSync(join(etsRoot, rel), 'utf8');
     assert.ok(content.includes('YuyuFish'), `expected YuyuFish in ${rel}`);
+  }
+});
+
+function unpairedStore(accountSession, deps = {}) {
+  const { store } = openApp(new Map(), { accountSession, ...deps });
+  store.hosts = [];
+  store.clients.clear();
+  store.connections.clear();
+  store.closePairingSheet = () => {};
+  return store;
+}
+
+test('offline discovery settles even when every failure publishes a new signed-in snapshot', async () => {
+  const { page, tap, s } = show({ state: kit.initialAccountState(), lang: 'zh-CN' });
+  const reading = { account: { id: 'one', email: 'one@example.invalid' }, subscription: { status: 'active' } };
+  const vault = { read: () => JSON.stringify({ reading, refreshToken: 'saved', pending: null }), write() {} };
+  let requests = 0;
+  let publications = 0;
+  let online = false;
+  let lists = 0;
+  const service = new kit.AccountService({
+    async request(path) {
+      requests++;
+      if (!online) throw new Error('offline');
+      if (path === '/api/v1/me/clients') {
+        lists++;
+        return { status: 200, body: '{"clients":[]}' };
+      }
+      return { status: 200, body: JSON.stringify({ access_token: 'access', refresh_token: 'new', expires_in: 3600 }) };
+    },
+  });
+  const session = new kit.AccountSession(service, vault, {}, state => {
+    // Bound a broken feedback loop so a regression fails without starving the test runner.
+    if (++publications > 64) return;
+    store.accountChanged();
+    page.account = state;
+    textOn(page);
+  });
+  const relayRegions = {
+    accountChanged() {}, registerOwnRelays() {}, relayOn: true,
+    discoveryEndpoints: () => [{ url: kit.RELAY_URL }],
+    mainCredential: () => session.mainRelayCredential(), relayCredentialCheck: () => ({ canSend: () => true }),
+  };
+  const computers = load('state/AccountComputers.ets', {
+    ...kit, accountSession: session, relayRegions,
+    http: { RequestMethod: {}, HttpDataType: {}, createHttp: () => ({
+      request: async () => ({ responseCode: 200, result: '{"hosts":[]}' }), destroy() {},
+    }) },
+    AppStorage: { get: () => page.devices, setOrCreate: (_, state) => { page.devices = state; } },
+  });
+  const store = unpairedStore(session, {
+    relayRegions, refreshAccountComputers: computers.refreshAccountComputers, refreshOwnRelayComputers() {},
+  });
+  page.store.refreshDevices = () => store.refreshDevices();
+  assert.ok(session.initialize());
+  for (let i = 0; i < 40; i++) await Promise.resolve();
+  const first = requests;
+  assert.ok(first > 0 && publications > 1);
+  for (let i = 0; i < 80; i++) await Promise.resolve();
+  assert.equal(requests, first);
+  assert.ok(publications < 64);
+  assert.equal(page.devices.status, 'unavailable');
+  assert.ok(textOn(page).includes(page.strings.acctUnreachable));
+  tap(s.onbGetStarted);
+  assert.deepEqual(page.stepStack, ['welcome', 'choose']);
+  page.goBack();
+  online = true;
+  store.networkChanged(false);
+  for (let i = 0; i < 80; i++) await Promise.resolve();
+  assert.equal(lists, 1);
+  assert.equal(page.devices.status, 'ready');
+  assert.ok(!textOn(page).includes(page.strings.acctUnreachable));
+});
+
+test('welcome and host account observers share one refresh per login, switch and foreground return', () => {
+  const { page, session } = show();
+  const store = unpairedStore(session, { relayRegions: { accountChanged() {} } });
+  const reads = [];
+  page.store.refreshDevices = store.refreshDevices = () => {
+    if (session.state.status === 'signedIn') reads.push(session.state.reading.account.id);
+  };
+  function publish(id) {
+    page.account = session.state = id ? { ...signedIn, reading: { account: { id } } } : { ...signedOut };
+    store.accountChanged();
+    textOn(page);
+  }
+  publish('one');
+  publish('one');
+  publish('two');
+  publish('two');
+  publish('');
+  publish('two');
+  assert.deepEqual(reads, ['one', 'two', 'two']);
+  store.foreground = false;
+  store.setForeground(true);
+  publish('two');
+  assert.deepEqual(reads, ['one', 'two', 'two', 'two']);
+});
+
+test('entering Computers retries an unavailable list once per visit on the same network', async () => {
+  const state = { ...signedIn, reading: { account: { id: 'one' } } };
+  const { page, store, s, tap, backSteps } = show({ state, lang: 'zh-CN' });
+  const failed = { owner: 'one', status: 'unavailable', computers: [] };
+  page.devices = failed;
+  let reads = 0;
+  let online = false;
+  store.refreshDevices = async () => {
+    if (++reads > 3) return;
+    await Promise.resolve();
+    page.devices = { ...failed, status: online ? 'ready' : 'unavailable' };
+    page.account = { ...state };
+    textOn(page);
+  };
+  assert.ok(textOn(page).includes(page.strings.acctUnreachable));
+  tap(s.onbGetStarted);
+  assert.equal(reads, 0);
+  tap(s.onbContinue);
+  assert.equal(page.currentStep(), 'computers');
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(reads, 1);
+  assert.ok(textOn(page).includes(page.strings.acctUnreachable));
+  assert.ok(textOn(page).includes(page.strings.retry));
+  page.resumeSteps([...account]);
+  online = true;
+  page.account = structuredClone(state);
+  textOn(page);
+  assert.equal(reads, 1);
+  assert.ok(backSteps.back());
+  tap(s.onbContinue);
+  await Promise.resolve();
+  assert.equal(reads, 2);
+  assert.ok(!textOn(page).includes(page.strings.acctUnreachable));
+  assert.ok(backSteps.back());
+  tap(s.onbContinue);
+  assert.equal(reads, 2);
+});
+
+test('entering Computers never retries another account’s unavailable list or an ongoing read', () => {
+  for (const [owner, status] of [['two', 'unavailable'], ['one', 'loading']]) {
+    const state = { ...signedIn, reading: { account: { id: 'one' } } };
+    const { page, store, s, tap } = show({ state });
+    page.devices = { owner, status, computers: [] };
+    store.refreshDevices = () => assert.fail('unexpected discovery');
+    tap(s.onbGetStarted);
+    tap(s.onbContinue);
+    assert.equal(page.currentStep(), 'computers');
   }
 });

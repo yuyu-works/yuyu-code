@@ -1284,6 +1284,167 @@ public struct BotLimits: Codable, Hashable, Sendable {
   }
 }
 
+/// Separate agent, model, and reasoning effort used for a Bot's dispatched work sessions.
+/// When absent on a Bot, dispatched work follows the dispatching conversation.
+public struct BotWorkModel: Codable, Hashable, Sendable {
+  public var agentId: String
+  public var model: String?
+  public var effort: String?
+
+  public init(agentId: String, model: String? = nil, effort: String? = nil) {
+    self.agentId = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+    self.model = Self.normalizedOptional(model)
+    self.effort = Self.normalizedOptional(effort)
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case agentId, model, effort
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let rawAgentId = try c.decode(String.self, forKey: .agentId).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !rawAgentId.isEmpty else {
+      throw DecodingError.dataCorruptedError(forKey: .agentId, in: c, debugDescription: "Empty work agentId")
+    }
+    agentId = rawAgentId
+    model = Self.normalizedOptional(try c.decodeIfPresent(String.self, forKey: .model))
+    effort = Self.normalizedOptional(try c.decodeIfPresent(String.self, forKey: .effort))
+  }
+
+  /// Always encodes the complete `{ agentId, model, effort }` object with explicit nulls.
+  public func encode(to encoder: any Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(agentId, forKey: .agentId)
+    if let model {
+      try c.encode(model, forKey: .model)
+    } else {
+      try c.encodeNil(forKey: .model)
+    }
+    if let effort {
+      try c.encode(effort, forKey: .effort)
+    } else {
+      try c.encodeNil(forKey: .effort)
+    }
+  }
+
+  /// Whether the connected host advertises `bot-work-spend`.
+  public static func isSupported(features: Set<String>) -> Bool {
+    features.contains(botWorkSpendFeature)
+  }
+
+  /// Returns a `BotChanges` payload setting `work`, or `nil` when `bot-work-spend` is absent.
+  public static func changesToSet(_ work: BotWorkModel, features: Set<String>) -> BotChanges? {
+    guard isSupported(features: features), !work.agentId.isEmpty else { return nil }
+    return BotChanges(work: work)
+  }
+
+  /// Returns a `BotChanges` payload clearing `work` to `null`, or `nil` when `bot-work-spend` is absent.
+  public static func changesToReset(features: Set<String>) -> BotChanges? {
+    guard isSupported(features: features) else { return nil }
+    return BotChanges(clearWork: true)
+  }
+
+  /// Updates the model while clearing effort if the model resets to agent default or no longer supports it.
+  public func updatingModel(_ nextModel: String?, validEfforts: Set<String>) -> BotWorkModel {
+    guard let normalized = Self.normalizedOptional(nextModel) else {
+      return BotWorkModel(agentId: agentId, model: nil, effort: nil)
+    }
+    let keptEffort = effort.flatMap { validEfforts.contains($0) ? $0 : nil }
+    return BotWorkModel(agentId: agentId, model: normalized, effort: keptEffort)
+  }
+
+  /// Updates the reasoning effort (`nil` or `"default"` clears to model default).
+  public func updatingEffort(_ nextEffort: String?) -> BotWorkModel {
+    let normalized = Self.normalizedOptional(nextEffort)
+    let resolved = normalized == "default" ? nil : normalized
+    return BotWorkModel(agentId: agentId, model: model, effort: resolved)
+  }
+
+  /// One selectable agent row for dispatched work, disambiguating duplicate display names and
+  /// preserving a deleted agent's original name or ID instead of an anonymous fallback.
+  public struct AgentChoice: Equatable, Identifiable, Sendable {
+    public var id: String
+    public var label: String
+    public var isDeletedFallback: Bool
+
+    public init(id: String, label: String, isDeletedFallback: Bool = false) {
+      self.id = id
+      self.label = label
+      self.isDeletedFallback = isDeletedFallback
+    }
+  }
+
+  /// Builds the ordered list of agents eligible for dispatched work, excluding external agents
+  /// rejected by the host, disambiguating accounts that share a display name with their
+  /// `registrationLabel`, and appending a fallback entry when a saved agent was disabled or deleted.
+  public static func agentChoices(
+    from agents: [AgentStatus],
+    agentOrder: [String] = [],
+    savedAgentId: String? = nil
+  ) -> [AgentChoice] {
+    let live = agents.inAgentOrder(agentOrder).menuAgents.filter { StepAgents.canDoSteps($0.id) }
+    var entries: [(id: String, rawName: String, hasKnownName: Bool, isDeletedFallback: Bool)] = live.map {
+      let trimmed = $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+      return (
+        id: $0.id,
+        rawName: trimmed.isEmpty ? $0.id : trimmed,
+        hasKnownName: !trimmed.isEmpty,
+        isDeletedFallback: false
+      )
+    }
+    if let saved = savedAgentId?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !saved.isEmpty,
+      !entries.contains(where: { $0.id == saved })
+    {
+      let knownName = agents.first(where: { $0.id == saved })?.name
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      if let knownName, !knownName.isEmpty {
+        entries.append((id: saved, rawName: knownName, hasKnownName: true, isDeletedFallback: true))
+      } else {
+        entries.append((id: saved, rawName: saved, hasKnownName: false, isDeletedFallback: true))
+      }
+    }
+    var nameCounts: [String: Int] = [:]
+    for entry in entries where entry.hasKnownName {
+      nameCounts[entry.rawName.lowercased(), default: 0] += 1
+    }
+    return entries.map { entry in
+      let label: String
+      if entry.hasKnownName, (nameCounts[entry.rawName.lowercased()] ?? 0) > 1 {
+        label = "\(entry.rawName) · \(entry.id)"
+      } else {
+        label = entry.rawName
+      }
+      return AgentChoice(id: entry.id, label: label, isDeletedFallback: entry.isDeletedFallback)
+    }
+  }
+
+  /// Resolves the human-readable agent label for a Bot's dispatched work summary, disambiguating
+  /// duplicate display names and falling back to the saved ID when the agent was removed.
+  public static func displayAgentName(
+    for agentId: String,
+    in agents: [AgentStatus],
+    agentOrder: [String] = []
+  ) -> String {
+    let trimmed = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return agentId }
+    if let match = agentChoices(from: agents, agentOrder: agentOrder, savedAgentId: trimmed)
+      .first(where: { $0.id == trimmed })
+    {
+      return match.label
+    }
+    return trimmed
+  }
+
+  private static func normalizedOptional(_ value: String?) -> String? {
+    guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+      return nil
+    }
+    return trimmed
+  }
+}
+
 /// 宿主机下发的完整 Bot 视图，汇总配置、ROLE.md、统一授权、多对话、外部入口与实时统计。
 public struct BotView: Codable, Hashable, Sendable, Identifiable {
   /// 30 天无工作判定阈值（毫秒）。
@@ -1296,6 +1457,8 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   public var handle: String
   public var description: String
   public var avatar: BotAvatar
+  /// Absent to follow the dispatching conversation.
+  public var work: BotWorkModel?
   public var agentId: String
   public var model: String?
   public var effort: String?
@@ -1313,6 +1476,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   public var limits: BotLimits
   /// Per-Bot plugin channel bindings keyed by `plugin:<pluginId>:<channelId>`.
   public var channels: BotChannelsConfig?
+  private var grantHolds: [JSONValue]?
   /// Bot 挂载的 Webhook 入口列表。
   public var webhooks: [BotWebhook]?
   public var paused: Bool
@@ -1367,7 +1531,8 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
 
   public init(
     id: String, name: String, handle: String, description: String = "",
-    avatar: BotAvatar = .preset(preset: .fox, palette: .fox), agentId: String = "claude-code",
+    avatar: BotAvatar = .preset(preset: .fox, palette: .fox), work: BotWorkModel? = nil,
+    agentId: String = "claude-code",
     model: String? = nil, effort: String? = nil, grants: [BotGrant]? = nil,
     authorizedHosts: [BotAuthorizedHost]? = nil,
     unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil, targetMode: BotTargetMode? = nil,
@@ -1392,6 +1557,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     self.handle = handle
     self.description = description
     self.avatar = avatar
+    self.work = work
     self.agentId = agentId
     self.model = model
     self.effort = effort
@@ -1444,6 +1610,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     handle = try c.decodeIfPresent(String.self, forKey: .handle) ?? ""
     description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
     avatar = try c.decodeIfPresent(BotAvatar.self, forKey: .avatar) ?? .preset(preset: .fox, palette: .fox)
+    work = try? c.decodeIfPresent(BotWorkModel.self, forKey: .work)
     agentId = try c.decodeIfPresent(String.self, forKey: .agentId) ?? "claude-code"
     model = try c.decodeIfPresent(String.self, forKey: .model)
     effort = try c.decodeIfPresent(String.self, forKey: .effort)
@@ -1455,6 +1622,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     scope = try c.decodeIfPresent(PermissionScope.self, forKey: .scope) ?? .standard
     ownerPermissionMode = try c.decodeIfPresent(String.self, forKey: .ownerPermissionMode)
     limits = try c.decodeIfPresent(BotLimits.self, forKey: .limits) ?? .standard
+    grantHolds = try? c.decodeIfPresent([JSONValue].self, forKey: .grantHolds)
     // Tolerate legacy host channel maps by decoding per-entry bindings leniently.
     if let rawChannels = try? c.decodeIfPresent([String: JSONValue].self, forKey: .channels) {
       var parsed: BotChannelsConfig = [:]
@@ -1660,10 +1828,16 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     return allChats.first { $0.sessionId == sessionId }
   }
 
-  /// 计算某条对话允许的最高级别（外部渠道按入口 `maxLevel` 上限配置，缺省 `read`，可放开到 `full`；其余为 `full`）。
+  /// The owner's current group limit, including temporary channel holds.
   public func chatCeiling(for chat: BotChat?) -> BotGrantLevel {
     guard let chat, chat.isOutsideGroup, let key = chat.channel?.channelKey else { return .full }
-    return channels?[key]?.maxLevel ?? .read
+    if grantHolds?.contains(where: { $0["kind"] == .string("channel") && $0["channelKey"] == .string(key) }) == true {
+      return .read
+    }
+    let binding = channels?[key]
+    let owner = binding?.access?["owner"]
+    if owner == "ask" || owner == "ignore" { return .read }
+    return binding?.maxLevel ?? .read
   }
 
   /// 计算某条对话实际生效的权限级别（永不超过其 ceiling）。
@@ -1742,6 +1916,7 @@ public struct BotDraft: Codable, Hashable, Sendable {
   public var handle: String?
   public var description: String?
   public var avatar: BotAvatar?
+  public var work: BotWorkModel?
   public var agentId: String
   public var model: String?
   public var effort: String?
@@ -1762,6 +1937,7 @@ public struct BotDraft: Codable, Hashable, Sendable {
 
   public init(
     name: String, handle: String? = nil, description: String? = nil, avatar: BotAvatar? = nil,
+    work: BotWorkModel? = nil,
     agentId: String = "claude-code", model: String? = nil, effort: String? = nil,
     grants: [BotGrant]? = nil, authorizedHosts: [BotAuthorizedHost]? = nil,
     unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil, targetMode: BotTargetMode? = nil,
@@ -1774,6 +1950,7 @@ public struct BotDraft: Codable, Hashable, Sendable {
     self.handle = handle
     self.description = description
     self.avatar = avatar
+    self.work = work
     self.agentId = agentId
     self.model = model
     self.effort = effort
@@ -1794,12 +1971,15 @@ public struct BotDraft: Codable, Hashable, Sendable {
   }
 }
 
-/// Partial update payload for `bots.update` supporting explicit null clearing for model and effort.
+/// Partial update payload for `bots.update` supporting explicit null clearing for model, effort, and work.
 public struct BotChanges: Codable, Hashable, Sendable {
   public var name: String?
   public var handle: String?
   public var description: String?
   public var avatar: BotAvatar?
+  public var work: BotWorkModel?
+  /// When true, explicitly encodes `"work": null` to follow the dispatching conversation.
+  public var clearWork: Bool
   public var agentId: String?
   public var model: String?
   public var effort: String?
@@ -1829,13 +2009,15 @@ public struct BotChanges: Codable, Hashable, Sendable {
   public var showWorkInProjects: Bool?
 
   enum CodingKeys: String, CodingKey {
-    case name, handle, description, avatar, agentId, model, effort, grants, authorizedHosts, unassignedTargetPolicy,
+    case name, handle, description, avatar, work, agentId, model, effort, grants, authorizedHosts,
+      unassignedTargetPolicy,
       targetMode, targets, scope, ownerPermissionMode, limits, channels, roleMarkdown, paused, chatLevel, notify,
       collab, routing, showWorkInProjects
   }
 
   public init(
     name: String? = nil, handle: String? = nil, description: String? = nil, avatar: BotAvatar? = nil,
+    work: BotWorkModel? = nil, clearWork: Bool = false,
     agentId: String? = nil, model: String? = nil, effort: String? = nil, clearModel: Bool = false,
     clearEffort: Bool = false, grants: [BotGrant]? = nil, authorizedHosts: [BotAuthorizedHost]? = nil,
     unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil, targetMode: BotTargetMode? = nil,
@@ -1849,6 +2031,8 @@ public struct BotChanges: Codable, Hashable, Sendable {
     self.handle = handle
     self.description = description
     self.avatar = avatar
+    self.work = work
+    self.clearWork = clearWork
     self.agentId = agentId
     self.model = model
     self.effort = effort
@@ -1880,6 +2064,8 @@ public struct BotChanges: Codable, Hashable, Sendable {
     handle = try c.decodeIfPresent(String.self, forKey: .handle)
     description = try c.decodeIfPresent(String.self, forKey: .description)
     avatar = try c.decodeIfPresent(BotAvatar.self, forKey: .avatar)
+    work = try? c.decodeIfPresent(BotWorkModel.self, forKey: .work)
+    clearWork = c.contains(.work) && (try? c.decodeNil(forKey: .work)) == true && work == nil
     agentId = try c.decodeIfPresent(String.self, forKey: .agentId)
     model = try c.decodeIfPresent(String.self, forKey: .model)
     effort = try c.decodeIfPresent(String.self, forKey: .effort)
@@ -1911,6 +2097,11 @@ public struct BotChanges: Codable, Hashable, Sendable {
     try c.encodeIfPresent(handle, forKey: .handle)
     try c.encodeIfPresent(description, forKey: .description)
     try c.encodeIfPresent(avatar, forKey: .avatar)
+    if clearWork {
+      try c.encodeNil(forKey: .work)
+    } else {
+      try c.encodeIfPresent(work, forKey: .work)
+    }
     try c.encodeIfPresent(agentId, forKey: .agentId)
     if clearModel {
       try c.encodeNil(forKey: .model)

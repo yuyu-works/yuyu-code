@@ -6,6 +6,7 @@ import { UsagePicker } from './UsagePicker';
 import { usageStyle } from './UsageStyle';
 import { accountFamily, publishUsageNames, UsageNumbers, usageHarness } from './UsageNames';
 import type { UsageAlias } from './UsageNames';
+import { LengthMetrics } from '@kit.ArkUI';
 import { i18n } from '@kit.LocalizationKit';
 import { currentCryptoPrimitives, encodeHex, utf8Encode } from '@yuyu/kit';
 import { GlassButton } from '../../components/GlassParts';
@@ -24,7 +25,9 @@ import { QuotaDrawer } from './QuotaDrawer';
 import { QuotaCard } from './QuotaCard';
 import { QuotaMap } from './QuotaMap';
 import { QuotaBoard } from './QuotaBoard';
-import type { Rollup } from './QuotaBoard';
+import type { QuotaItem, Rollup } from './QuotaBoard';
+import { USAGE_TILE_MIN_HEIGHT, USAGE_TILE_PAD_H, usageTileInnerWidth } from './UsageTileModel';
+import { UsageTileRings, UsageTileSpark } from './UsageTileParts';
 import { UsageRows } from './UsageRows';
 import { usageText } from '../../components/UsageFormat';
 import { YuyuIcon } from '../../components/YuyuIcon';
@@ -123,13 +126,19 @@ export struct YuyuUsagePage {
   onOpenRecords: (hostId: string, action: 'logs' | 'clear') => void = () => {};
   @State private providers: ProviderBoard = new ProviderBoard();
   @Prop balanceBusy: boolean = false;
+  @Prop @Watch('update') failedBalances: string[] = [];
   onBalances: (rows: ProviderRow[]) => void = () => {};
   onProviderSettings: (row: ProviderRow) => void = () => {};
   onProviderSite: (row: ProviderRow) => void = () => {};
   @Prop exporting: boolean = false;
   onExport: (file: UsageFile) => void = () => {};
-  @StorageLink(SORT_KEY) sort: QuotaSort = 'risk';
-  @StorageLink(ORDER_KEY) saved: string = '';
+  @StorageLink(SORT_KEY) @Watch('refreshTilePreview') sort: QuotaSort = 'risk';
+  @StorageLink(ORDER_KEY) @Watch('refreshTilePreview') saved: string = '';
+  @State private tileRings: QuotaItem[] = [];
+  private previewQuota: QuotaBoard | undefined = undefined;
+  private previewSort: QuotaSort = 'risk';
+  private previewIds: Map<string, string> | undefined = undefined;
+  private previewSaved: string = '';
   @State private board: UsageBoard = emptyUsageBoard();
   @State private hostId: string = '';
   @State private agent: string = '';
@@ -217,7 +226,7 @@ export struct YuyuUsagePage {
     this.quotaStamp = stamp;
     const hosts = input.hosts.filter(h => !this.hostId || h.id === this.hostId);
     this.providers = new ProviderBoard(hosts, this.store.hostProvidersByHost, this.store.agentProvidersByHost,
-      this.focus ? null : this.board.page, this.language);
+      this.focus ? null : this.board.page, this.language, this.failedBalances, i18n.System.is24HourClock());
     const count = this.providers.cards.length + this.providers.none.length;
     const known = this.board.accounts.length > 0 || ((this.board.quota === 'ready' || this.board.quota === 'empty') &&
       !this.input?.busy && !this.failedHosts().length && (count > 0 || this.providers.loaded));
@@ -289,6 +298,7 @@ export struct YuyuUsagePage {
       publishUsageNames(aliases, this.board.accounts);
       this.ids = ids;
       if (this.hidden) this.buildQuota();
+      this.refreshTilePreview();
       this.maskNames();
       if (!this.hidden && this.many() && this.sort === 'custom') this.applyFilter();
     } catch {
@@ -307,9 +317,22 @@ export struct YuyuUsagePage {
       this.board.accounts.every(card => this.ids.has(card.key));
   }
 
+  private refreshTilePreview(): void {
+    const sameCustom = this.sort !== 'custom' || (this.previewIds === this.ids && this.previewSaved === this.saved);
+    if (this.previewQuota === this.quota && this.previewSort === this.sort && sameCustom) return;
+    this.previewQuota = this.quota;
+    this.previewSort = this.sort;
+    this.previewIds = this.ids;
+    this.previewSaved = this.saved;
+    this.tileRings = this.quota.list(this.sort, this.ids, this.saved)
+      .slice(0, 8)
+      .map((account): QuotaItem => this.quota.items.get(account.id)!);
+  }
+
   private move(from: number, to: number): void {
     if (!this.canMove()) return;
     this.saved = moveQuota(this.cards(), this.ids, this.saved, from, to);
+    this.refreshTilePreview();
     if (this.many()) this.applyFilter();
   }
 
@@ -318,6 +341,7 @@ export struct YuyuUsagePage {
       this.saved = this.cards().map(card => this.ids.get(card.key) ?? '').join('\n');
     }
     this.sort = sort;
+    this.refreshTilePreview();
     if (this.many()) this.applyFilter();
   }
 
@@ -399,6 +423,7 @@ export struct YuyuUsagePage {
   }
 
   private second(): string {
+    if (this.lastBalance && this.providers.page.title.kind === 'keys') return this.t('Key quota', '密钥可用额度');
     return this.lastBalance ? this.words().balance() : this.words().quota;
   }
 
@@ -525,55 +550,79 @@ export struct YuyuUsagePage {
     return usageLastRead(card.readAt!, this.now, this.language, i18n.System.is24HourClock(), host?.online === false);
   }
 
+  private tileHasVisual(stats: boolean): boolean {
+    return stats ? this.board.spark.length > 0 : !this.lastBalance && this.tileRings.length > 0;
+  }
+
   @Builder
   private Tile(stats: boolean) {
-    Column({ space: 8 }) {
-      Row({ space: 6 }) {
-        YuyuIcon({ icon: stats ? 'chart-line' : 'speed', iconSize: 18, tint: this.palette.ink2 });
-        Text(stats ? this.words().stats : this.second()).fontColor(this.palette.ink2)
-          .fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).layoutWeight(1);
-      }.width('100%');
-      if (!stats && this.lastBalance) {
-        Text(this.providers.total || this.providers.heading).fontColor(this.palette.ink)
-          .fontSize(scaledFont(TypeSize.title, this.textSizeIndex)).fontWeight(this.providers.total ? 600 : FontWeight.Medium)
-          .fontFamily(this.providers.total ? usageNumberFont() : 'sans-serif')
-          .letterSpacing(this.providers.total ? usageTracking(scaledFont(TypeSize.title, this.textSizeIndex)) : 0)
-          .minFontSize(scaledFont(12, this.textSizeIndex)).maxFontSize(scaledFont(TypeSize.title, this.textSizeIndex))
-          .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST).maxLines(2);
-      } else {
-        Text() {
-          ForEach(this.tileParts(stats), (part: string, index: number) => {
-            if (index === 1) {
-              Span(part).fontFamily(usageNumberFont()).fontWeight(600)
-                .letterSpacing(usageTracking(scaledFont(TypeSize.title, this.textSizeIndex)));
-            } else {
-              Span(part);
-            }
-          }, (part: string, index: number): string => index + ':' + part);
-        }.fontColor(this.palette.ink)
-          .fontSize(scaledFont(TypeSize.title, this.textSizeIndex)).fontWeight(FontWeight.Medium);
-      }
-      if (stats && (this.board.windowTotal !== null || this.board.month > 0)) {
-        Text() {
-          Span((this.board.windowTotal !== null ? this.words().thisWindow : this.words().month) + ' · ');
-          Span(UsageFormat.figure(this.board.windowTotal ?? this.board.month, this.language))
-            .fontFamily(usageNumberFont()).fontWeight(600).letterSpacing(usageTracking(scaledFont(TypeSize.facts, this.textSizeIndex)));
-        }.fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
-      } else if (!stats && this.lastBalance) {
-        Text(this.providers.summary).fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
-      } else if (!stats && this.quota.reasons.length) {
-        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-          ForEach(this.quota.reasons, (reason: string, index: number) => {
-            Text(reason + (index + 1 < this.quota.reasons.length ? '\u00a0·' : ''))
-              .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.small, this.textSizeIndex))
-              .maxLines(1).flexShrink(0).margin({ right: index + 1 < this.quota.reasons.length ? 3 : 0 });
-          }, (reason: string, index: number): string => this.quota.reasons.length + ':' + index + ':' + reason);
+    Column() {
+      Column({ space: 8 }) {
+        Row({ space: 6 }) {
+          YuyuIcon({ icon: stats ? 'chart-line' : 'speed', iconSize: 18, tint: this.palette.ink2 });
+          Text(stats ? this.words().stats : this.second()).fontColor(this.palette.ink2)
+            .fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).layoutWeight(1);
         }.width('100%');
-      } else if (!stats && this.board.fullest?.card.readAt) {
-        Text(this.quotaRead(this.board.fullest!.card))
-          .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
+        if (!stats && this.lastBalance) {
+          Text(this.providers.total || this.providers.heading).fontColor(this.palette.ink)
+            .fontSize(scaledFont(TypeSize.title, this.textSizeIndex)).fontWeight(this.providers.total ? 600 : FontWeight.Medium)
+            .fontFamily(this.providers.total ? usageNumberFont() : 'sans-serif')
+            .letterSpacing(this.providers.total ? usageTracking(scaledFont(TypeSize.title, this.textSizeIndex)) : 0)
+            .minFontSize(scaledFont(12, this.textSizeIndex)).maxFontSize(scaledFont(TypeSize.title, this.textSizeIndex))
+            .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST).maxLines(2);
+        } else {
+          Text() {
+            ForEach(this.tileParts(stats), (part: string, index: number) => {
+              if (index === 1) {
+                Span(part).fontFamily(usageNumberFont()).fontWeight(600)
+                  .letterSpacing(usageTracking(scaledFont(TypeSize.title, this.textSizeIndex)));
+              } else {
+                Span(part);
+              }
+            }, (part: string, index: number): string => index + ':' + part);
+          }.fontColor(this.palette.ink)
+            .fontSize(scaledFont(TypeSize.title, this.textSizeIndex)).fontWeight(FontWeight.Medium);
+        }
+        if (stats && (this.board.windowTotal !== null || this.board.month > 0)) {
+          Text() {
+            Span((this.board.windowTotal !== null ? this.words().thisWindow : this.words().month) + ' · ');
+            Span(UsageFormat.figure(this.board.windowTotal ?? this.board.month, this.language))
+              .fontFamily(usageNumberFont()).fontWeight(600).letterSpacing(usageTracking(scaledFont(TypeSize.facts, this.textSizeIndex)));
+          }.fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
+        } else if (!stats && this.lastBalance) {
+          Text(this.providers.summary).fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
+        } else if (!stats && this.quota.reasons.length) {
+          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+            ForEach(this.quota.reasons, (reason: string, index: number) => {
+              Text(reason + (index + 1 < this.quota.reasons.length ? '\u00a0·' : ''))
+                .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.small, this.textSizeIndex))
+                .maxLines(1).flexShrink(0).margin({ right: index + 1 < this.quota.reasons.length ? 3 : 0 });
+            }, (reason: string, index: number): string => this.quota.reasons.length + ':' + index + ':' + reason);
+          }.width('100%');
+        } else if (!stats && this.board.fullest?.card.readAt) {
+          Text(this.quotaRead(this.board.fullest!.card))
+            .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
+        }
+      }.alignItems(HorizontalAlign.Start).width('100%')
+        .padding({ bottom: this.tileHasVisual(stats) ? 8 : 0 });
+      if (stats && this.board.spark.length > 0) {
+        UsageTileSpark({ values: this.board.spark, palette: this.palette });
+      } else if (!stats && !this.lastBalance && this.tileRings.length > 0) {
+        UsageTileRings({
+          items: this.tileRings,
+          total: this.quota.items.size,
+          contentWidth: usageTileInnerWidth(this.widthVp, this.textSizeIndex),
+          palette: this.palette,
+          dark: this.isDark,
+          step: this.textSizeIndex,
+          language: this.language,
+        });
       }
-    }.alignItems(HorizontalAlign.Start).padding(14).width('100%')
+    }.alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.SpaceBetween)
+    .padding({ top: 14, bottom: 12, left: USAGE_TILE_PAD_H, right: USAGE_TILE_PAD_H })
+    .width(this.textSizeIndex > 3 ? '100%' : 'calc(50% - 4vp)')
+    .flexGrow(this.textSizeIndex > 3 ? 0 : 1)
+    .constraintSize({ minHeight: USAGE_TILE_MIN_HEIGHT })
     .backgroundColor(stats === this.stats ? this.palette.card : this.palette.subtle)
     .border({ color: stats === this.stats ? this.palette.control : this.palette.lineSubtle, width: 1 })
     .borderRadius(DrawerSize.groupRadius).accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
@@ -588,10 +637,10 @@ export struct YuyuUsagePage {
         this.Tile(false);
       }.width('100%');
     } else {
-      Row({ space: BarSize.gap }) {
-        Column() { this.Tile(true); }.layoutWeight(1);
-        Column() { this.Tile(false); }.layoutWeight(1);
-      }.width('100%').alignItems(VerticalAlign.Top);
+      Flex({ alignItems: ItemAlign.Stretch, space: { main: LengthMetrics.vp(BarSize.gap) } }) {
+        this.Tile(true);
+        this.Tile(false);
+      }.width('100%');
     }
   }
 
@@ -655,6 +704,7 @@ export struct YuyuUsagePage {
     if (this.drawerKey && !next.items.has(this.drawerKey)) this.drawerKey = '';
     if (next.changed || !this.quota.counts.length) this.quota = next;
     else return;
+    this.refreshTilePreview();
     if (!this.many()) {
       this.searching = false;
       return;
@@ -1138,7 +1188,7 @@ export struct YuyuUsagePage {
           .fontColor(this.palette.dangerStrong).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       }
       if (this.board.page && this.board.stats === 'ready') {
-        UsageDashboard({ page: this.board.page!, metric: this.metric, agentId: this.agent || null,
+        UsageDashboard({ loading: this.usage()?.loading === true, page: this.board.page!, metric: this.metric, agentId: this.agent || null,
           agentNames: this.dashboardNames(), agentOrder: Array.from(this.board.names.keys()), palette: this.palette,
           language: this.language, textSizeIndex: this.textSizeIndex });
       } else {

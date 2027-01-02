@@ -204,6 +204,8 @@ final class HostModel {
   let client: HostClient
   let screens: SessionScreens
   var info: HostInfo
+  var id: String { info.id }
+  var deletedSessions = Set<String>()
   var cache = HostCache() { didSet { publish() } }
   var boardListReady = false
   var gaps: [HostList: HostListGap] = [:]
@@ -213,6 +215,8 @@ final class HostModel {
   var boardListRecovery = BoardListRecovery()
   var sessionsRefreshPending = false, sessionsRefreshForceFull = false
   var readingLists = false, hasLiveSessionSync = false, hasLiveBotsSync = false, hasCompleteAgentList = false
+  var botListFailed = false
+  var botsLoadedLive: Bool { state.isConnected && hasLiveBotsSync && gaps[.bots] == nil }
   var reportsRunState = false, triedAgain = false
   var account, refusedAccount, relayId: String?
   var directAddresses: [DirectAddress] = []
@@ -224,9 +228,10 @@ final class HostModel {
   static let keptThreads = 5
   let features: Set<String> = [sessionListDeltaFeature]
   let welcomeGeneration = 1
-  let app: HostModel? = nil, readAhead: HostModel? = nil
+  weak var app: AlertApp?
+  let readAhead: HostModel? = nil
   let remote: RemoteChannel? = nil, closing: ClosingReason? = nil, ownRelayEndpoint: OwnRelayEndpoint? = nil
-  let isOffline = false, isRestartingForUpdate = false, needsSessionAccountPick = false, foreground = true
+  let isOffline = false, isRestartingForUpdate = false, needsSessionAccountPick = false
   var arrival = HostArrival()
 
   init(info: HostInfo, channel: BoardChannel) {
@@ -250,13 +255,13 @@ final class HostModel {
 
   func reopenScreens(generation: Int) async {}
   func scheduleReleaseThreads() {}
+  func refreshBotsAfterWelcome() {}
   func readResumedSettings() {}
-  func syncOwnRelays() {}
   func synced() {}
   func saveLists() {}
   func deleteSavedThreads(of: Set<String>) {}
   func discardDrafts(of: Set<String>) {}
-  func forgetPictures(ofSessionsDeletedSince: [String: SessionSummary], explicitlyRemoved: Set<String>) {}
+  func forgetPictures(of: Set<String>, explicitlyRemoved: Set<String>) {}
 }
 
 final class SessionModel {

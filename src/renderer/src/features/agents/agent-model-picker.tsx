@@ -58,6 +58,7 @@ import { recentFillIds, resolveModelPickerFillList } from '@shared/model-picker-
 import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import {
   defaultProviderModelId,
+  isModelMissingUpstream,
   providerModelsCleared,
   type ModelProvider,
   type ProviderProtocol,
@@ -232,6 +233,7 @@ const HOUR_MS = 60 * 60_000
 
 const REASONING_MODEL_RE = /reasoner|thinking|\br1\b|\bo1\b|\bo3\b|\bo4\b/i
 const ROLE_MODEL_PREFIX = 'role:'
+const FOLLOW_CHAT_ID = '__follow_chat__'
 const ROLE_EXIT_ID = '__role_exit__'
 const EMPTY_PROVIDER_CONFIG: AgentProvidersConfig = { bindings: [] }
 
@@ -322,6 +324,7 @@ export interface AgentModelPickerProps {
   ) => void
   /** Bot-mode choice update callback. */
   onBotChange?: (next: BotAgentChoice) => void
+  follow?: { label: string; active: boolean; onSelect: () => void }
   /** Additional loading state for the currently active agent (e.g. prepared session opening). */
   readingCurrent?: boolean
   /** Hide the trigger button when opened from `@` or an inline assignment chip. */
@@ -354,6 +357,21 @@ export interface AgentModelPickerProps {
   onConfirmPick?: (next: BotAgentChoice) => void
   /** Optional footer idle caption override. */
   idleCaptionOverride?: string
+  /** Whether picking a model persists as the agent's global default (false in side chats). */
+  rememberSelection?: boolean
+  /** Optional "Main chat" tag shown beside the main conversation's active model. */
+  mainModelTag?: {
+    agentId: AgentId
+    modelId: string
+    providerId: string | null
+    label: string
+  } | null
+  /** Optional context-too-long disabling for models of the same agent whose window is known. */
+  tooLongContext?: {
+    agentId: AgentId
+    used: number
+    label: string
+  } | null
 }
 
 const isModelOption = (o: ConfigOption): o is SelectOption => o.category === 'model' && isSelect(o)
@@ -445,6 +463,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   onChangeOption,
   onPickProvider,
   onBotChange,
+  follow,
   readingCurrent = false,
   hideTrigger = false,
   anchorRef,
@@ -461,6 +480,9 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   onEscape,
   onConfirmPick,
   idleCaptionOverride,
+  rememberSelection = true,
+  mainModelTag = null,
+  tooLongContext = null,
 }: AgentModelPickerProps) {
   const { t, i18n } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
@@ -1578,7 +1600,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         const displayName = resolveProviderModelName(entry.id, entry.name, shownLists.all)
         const rating = isRouterAuto ? null : modelRating({ value: entry.id, name: displayName })
         const ctx = providerModelEnds(entry, shownHarnessId) || null
-        const gone = !trouble && entry.missingUpstream === true
+        const gone = !trouble && isModelMissingUpstream(entry)
         const reason = trouble?.label ?? (gone ? tSettings('providers.models.gone') : null)
         const caption = isDown
           ? entry.id
@@ -1815,8 +1837,55 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     changeOpen,
   })
 
-  const groupedModels = groupedSplit.direct
-  const groupedMore = groupedSplit.more
+  const decorateRow = useCallback(
+    (row: PickerModel): PickerModel => {
+      let next = row
+      if (mainModelTag && shownId === mainModelTag.agentId) {
+        const expectedId = mainModelTag.providerId
+          ? encodeProviderModelChoice(mainModelTag.providerId, mainModelTag.modelId)
+          : mainModelTag.modelId
+        if (next.id === expectedId) {
+          next = { ...next, tag: mainModelTag.label }
+        }
+      }
+      if (
+        tooLongContext &&
+        shownId === tooLongContext.agentId &&
+        tooLongContext.used > 0 &&
+        !next.disabled
+      ) {
+        const decoded = decodeProviderModelChoice(next.id)
+        const cw = decoded
+          ? hostProviders
+              .find((p) => p.id === decoded.providerId)
+              ?.models.find((m) => m.id === decoded.modelId)?.contextWindow
+          : basePicker.byValue.get(next.id)?.choice.contextWindow
+        if (typeof cw === 'number' && cw > 0 && cw < tooLongContext.used) {
+          next = {
+            ...next,
+            disabled: true,
+            description: tooLongContext.label,
+            caption: tooLongContext.label,
+            speed: undefined,
+            quality: undefined,
+            cost: undefined,
+            hideUnratedLabel: true,
+          }
+        }
+      }
+      return next
+    },
+    [mainModelTag, tooLongContext, shownId, hostProviders, basePicker.byValue],
+  )
+  const groupedModels = useMemo(
+    () =>
+      mainModelTag || tooLongContext ? groupedSplit.direct.map(decorateRow) : groupedSplit.direct,
+    [groupedSplit.direct, mainModelTag, tooLongContext, decorateRow],
+  )
+  const groupedMore = useMemo(
+    () => (mainModelTag || tooLongContext ? groupedSplit.more.map(decorateRow) : groupedSplit.more),
+    [groupedSplit.more, mainModelTag, tooLongContext, decorateRow],
+  )
   const rowSources = groupedSplit.sources
   // Room the favorites leave goes to the models used last, never to ones the user has not picked.
   const showsPins = Boolean(shownPins.some((id) => groupedModels.some((row) => row.id === id)))
@@ -2480,6 +2549,10 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       }
       return
     }
+    if (follow && pickedId === FOLLOW_CHAT_ID) {
+      follow.onSelect()
+      return
+    }
     if (!shownId || stopped) return
     const fromProvider = decodeProviderModelChoice(pickedId)
     if (officialStopped && !fromProvider) return
@@ -2519,11 +2592,13 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         currentHasReasoning: currentReasoning,
       })
       const modelEntry = provider.models.find((m) => m.id === decoded.modelId)
-      void rememberAgentModelSelection(hostId, shownId, {
-        kind: 'provider',
-        providerId: provider.id,
-        model: decoded.modelId,
-      })
+      if (rememberSelection) {
+        void rememberAgentModelSelection(hostId, shownId, {
+          kind: 'provider',
+          providerId: provider.id,
+          model: decoded.modelId,
+        })
+      }
       onPickProvider?.(
         shownId,
         {
@@ -2539,8 +2614,9 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     }
     // Remember switching back to official only when this agent already uses providers (preserves zero-intrusion passthrough).
     if (
-      shownProviderConfig.defaultSelection?.kind === 'provider' ||
-      shownProviderConfig.bindings.length > 0
+      rememberSelection &&
+      (shownProviderConfig.defaultSelection?.kind === 'provider' ||
+        shownProviderConfig.bindings.length > 0)
     ) {
       void rememberAgentModelSelection(hostId, shownId, {
         kind: 'official',
@@ -2621,7 +2697,17 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     return t('agentPicker.switchNewSession', { agent: shownStatus.name })
   })()
 
-  const selectedListValue = activeMenuSelectionId
+  const selectedListValue = follow?.active ? FOLLOW_CHAT_ID : activeMenuSelectionId
+  const menuModels = useMemo(
+    () =>
+      follow
+        ? [
+            { id: FOLLOW_CHAT_ID, name: follow.label, icon: false, hideUnratedLabel: true },
+            ...groupedModels,
+          ]
+        : groupedModels,
+    [follow, groupedModels],
+  )
 
   const busyText = reading
     ? shownNeed === 'installing'
@@ -2631,6 +2717,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
 
   const triggerFullName = namedModelText({ origin: activeSource, name: triggerModelName })
   const triggerAriaLabel = (() => {
+    if (follow?.active) return follow.label
     if (outOfCredit) return t('controls.modelOutOfCredit')
     if (!activeAgentId) return t('agentPicker.labelEmpty')
     const agName = nameOf(activeAgentId)
@@ -2642,6 +2729,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   })()
 
   const triggerTitle = (() => {
+    if (follow?.active) return follow.label
     if (!activeAgentId) return tSession('newSession.chooseAgentShort')
     if (!triggerEffortLabel) return triggerFullName
     const model = t('controls.modelTriggerTitle', {
@@ -2705,7 +2793,25 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           onOpenChange={changeOpen}
           cardKey={viewed}
           cardEnter={cardEnter}
-          cardBody={cardBody}
+          cardBody={
+            cardBody && follow ? (
+              <>
+                <button
+                  type="button"
+                  className="ui-mdpc__option"
+                  onClick={() => {
+                    follow.onSelect()
+                    changeOpen(false)
+                  }}
+                >
+                  {follow.label}
+                </button>
+                {cardBody}
+              </>
+            ) : (
+              cardBody
+            )
+          }
           fillList={
             (!isRolesView && Boolean(fillOnly?.length)) ||
             resolveModelPickerFillList({
@@ -2716,9 +2822,15 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             })
           }
           fillOnly={fillOnly}
-          order={useGroupedMenu ? groupedSplit.order : undefined}
+          order={
+            useGroupedMenu && groupedSplit.order
+              ? follow
+                ? [FOLLOW_CHAT_ID, ...groupedSplit.order]
+                : groupedSplit.order
+              : undefined
+          }
           allowReselect={isRolesView || !closeOnSelect}
-          triggerMorphKey={triggerMorphKey}
+          triggerMorphKey={follow?.active ? FOLLOW_CHAT_ID : triggerMorphKey}
           focusListToken={focusListToken}
           onFocusRail={focusRail}
           hideTrigger={hideTrigger}
@@ -2746,9 +2858,13 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           onFlyOpenChange={onFlyOpenChange}
           closeFlyToken={closeFlyToken}
           onEscape={onEscape}
-          triggerLead={outOfCredit ? <span aria-hidden className="kettu-model-warn" /> : undefined}
+          triggerLead={
+            !follow && outOfCredit ? <span aria-hidden className="kettu-model-warn" /> : undefined
+          }
           trigger={
-            activeAgentId ? (
+            follow ? (
+              <span className="ui-mdpc__name">{follow.active ? follow.label : triggerTitle}</span>
+            ) : activeAgentId ? (
               <>
                 <span className="ui-mdpc__glyph kettu-agent-picker__glyph" aria-hidden="true">
                   <span
@@ -2888,7 +3004,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           )}
           busy={busyText}
           idleCaption={idleCaption}
-          models={isRolesView ? roleRows : reading || cardBody ? [] : groupedModels}
+          models={isRolesView ? roleRows : reading || cardBody ? [] : menuModels}
           more={isRolesView || reading || cardBody ? [] : groupedMore}
           searchMore={isRolesView || reading || cardBody ? [] : searchMore}
           moreOrder={useGroupedMenu ? groupedSplit.moreOrder : undefined}

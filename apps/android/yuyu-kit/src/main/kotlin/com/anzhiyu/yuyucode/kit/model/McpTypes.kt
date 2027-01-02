@@ -116,7 +116,7 @@ object McpCommand {
             if (open != null) {
                 when {
                     ch == open -> quote = null
-                    ch == '\\' && open == '"' && i + 1 < line.length -> {
+                    ch == '\\' && open == '"' && i + 1 < line.length && line[i + 1] == '"' -> {
                         i++
                         word.append(line[i])
                     }
@@ -128,7 +128,8 @@ object McpCommand {
                         quote = ch
                         has = true
                     }
-                    ch == '\\' && i + 1 < line.length -> {
+                    ch == '\\' && i + 1 < line.length &&
+                        (line[i + 1].isWhitespace() || line[i + 1] == '"' || line[i + 1] == '\'') -> {
                         i++
                         word.append(line[i])
                         has = true

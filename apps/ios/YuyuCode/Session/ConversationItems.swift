@@ -209,6 +209,8 @@ indirect enum ConversationItem: Identifiable, Equatable {
       case .user(let e): items.append(.user(e))
       case .agent(let e): items.append(contentsOf: reply(e))
       case .subagent(let e): items.append(.subagent(e))
+      // Legacy background-ended markers divide rounds without drawing a notice card.
+      case .notice(let e) where e.backgroundEnded == true: break
       case .notice(let e): items.append(.notice(e))
       case .turnEnd(let e):
         // The latest turn stays open while its background work runs, and can go on with a reply.

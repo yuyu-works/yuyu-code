@@ -54,6 +54,8 @@ jobs:
           package-manager-cache: false
       - name: Check iOS strings
         run: node tools/yuyu/ios-strings.mjs --check
+      - name: Check extension icons
+        run: node apps/ios/tools/icons/check.mjs
       - name: Check iOS release notes
         run: node apps/ios/tools/release-notes.mjs
       # Release builds use Xcode 27.2. Pick it when the image has it; otherwise pick the newest

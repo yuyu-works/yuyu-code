@@ -1094,6 +1094,32 @@ private object RoundStateSerializer : KSerializer<RoundState> {
     override fun deserialize(decoder: Decoder): RoundState = RoundState.fromRaw(decoder.decodeString())
 }
 
+/**
+ * The user holds the step: they stopped it, or spoke into it. It waits until they let it go on.
+ * Unknown non-null values from newer hosts default to [TALKING].
+ */
+@Serializable(with = HeldByUserSerializer::class)
+enum class HeldByUser(val rawValue: String) {
+    STOPPED("stopped"),
+    TALKING("talking");
+
+    companion object {
+        fun fromRaw(raw: String?): HeldByUser? = when (raw) {
+            null -> null
+            STOPPED.rawValue -> STOPPED
+            TALKING.rawValue -> TALKING
+            else -> TALKING
+        }
+    }
+}
+
+private object HeldByUserSerializer : KSerializer<HeldByUser> {
+    override val descriptor = PrimitiveSerialDescriptor("HeldByUser", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: HeldByUser) = encoder.encodeString(value.rawValue)
+    override fun deserialize(decoder: Decoder): HeldByUser =
+        HeldByUser.fromRaw(decoder.decodeString()) ?: HeldByUser.TALKING
+}
+
 @Serializable(with = StuckReasonSerializer::class)
 enum class StuckReason(val rawValue: String) {
     SEND_BACK_LIMIT("send_back_limit"),
@@ -1164,6 +1190,7 @@ data class RoundView(
     val stuck: Stuck? = null,
     val asking: Boolean = false,
     val awaitingUser: Boolean = false,
+    val heldByUser: HeldByUser? = null,
     val pausedByCircuitBreaker: Boolean = false,
     /** What it asks the user and waits for; absent otherwise and from an older host. */
     val question: String? = null,
@@ -1556,6 +1583,7 @@ data class TaskStepSummary(
     val name: String,
     val state: StepState = StepState.NOT_REACHED,
     val question: String? = null,
+    val heldByUser: HeldByUser? = null,
     val rounds: Int = 0,
     val agentId: String? = null,
     val sessionId: String? = null,
@@ -1654,7 +1682,15 @@ data class TaskSummary(
     /** First step carrying a direct user question while this task is running (host 0.1.103+). */
     val askingQuestionStep: TaskStepSummary?
         get() = if (status == TaskStatus.RUNNING) {
-            steps.firstOrNull { !it.question.isNullOrBlank() }
+            steps.firstOrNull { !it.question.isNullOrBlank() && it.heldByUser == null }
+        } else {
+            null
+        }
+
+    /** First step currently held by the user while this task is running. */
+    val heldStep: TaskStepSummary?
+        get() = if (status == TaskStatus.RUNNING) {
+            steps.firstOrNull { it.heldByUser != null }
         } else {
             null
         }

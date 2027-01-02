@@ -29,6 +29,7 @@ import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.android.ui.home.*
+import com.anzhiyu.yuyucode.android.ui.newsession.newSessionStartingAgentId
 import com.anzhiyu.yuyucode.android.ui.newsession.resolveNewSessionAgentId
 import com.anzhiyu.yuyucode.android.ui.projects.*
 import com.anzhiyu.yuyucode.kit.client.gitStatus
@@ -147,8 +148,10 @@ private fun CardProjectPage(
     LaunchedEffect(online, state.hostSettingsLoaded) {
         if (online && !state.hostSettingsLoaded) host.refreshHostSettings()
     }
-    val agent = remember(state.agents, state.defaultAgentId, state.disabledAgentIds) {
-        resolveNewSessionAgentId(state.agents.menuAgents(), state.defaultAgentId, disabledAgentIds = state.disabledAgentIds)
+    val agent = remember(
+        state.agents, state.defaultAgentId, state.defaultAgentUnset, state.lastUsedAgentId, state.disabledAgentIds,
+    ) {
+        resolveNewSessionAgentId(state.agents.menuAgents(), state.newSessionStartingAgentId(), disabledAgentIds = state.disabledAgentIds)
     }
     val waiting = remember(item.nodes, online) {
         if (!online) emptyList() else item.nodes.mapNotNull { node ->

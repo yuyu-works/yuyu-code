@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { resolveLocale } from '@shared/locale'
 import type { TrayPanelApi } from '@shared/tray'
 import { ThemeUiIconsProvider } from '@renderer/lib/themed-hugeicons'
+import { followUserPresence } from '@renderer/lib/view-attention'
 import { applyAppearance, applyTheme, followSystemMode } from './appearance'
 import { showLanguage } from './i18n'
 import { trayController, useTrayStore } from './store'
@@ -38,6 +39,10 @@ followSystemMode(() => {
 
 api.tray.onShown(() => controller.open())
 api.tray.onHidden(() => controller.close())
+followUserPresence(
+  api.tray.onPresence ? (listener) => api.tray.onPresence!(listener) : undefined,
+  api.tray.checkPresence ? () => api.tray.checkPresence!() : undefined,
+)
 // A new page starts as shown.
 controller.open()
 

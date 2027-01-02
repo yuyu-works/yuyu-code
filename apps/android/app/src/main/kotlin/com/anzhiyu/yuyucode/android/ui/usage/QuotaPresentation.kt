@@ -83,10 +83,17 @@ private fun accountRow(card: PlanCardItem, name: String, now: Double, today: Loc
             limits.any { l -> l.window.endsWith("resource_pack") && (l.usedPercent ?: 0.0) < 100 })
     }
     val windows = analyzed.mapValues { (limit, a) ->
-        PageWindow(shortWindowLabel(limit, YuyuStrings.isChinese()), limit.quotaLength?.div(60000)?.toInt(),
-            a.percent, a.reached, a.covered, limit.amount != null, limit.resetsAt?.takeIf { it > now }, a.pace?.outAt, a)
+        val money = limit.amount != null
+        val budget = limit.isEnterpriseBudget(card.harness, card.planTier)
+        val name = if (budget) words("Monthly budget", "月预算")
+            else shortWindowLabel(limit, YuyuStrings.isChinese())
+        // A rounded percentage alone does not mean the host blocked spending.
+        val reached = a.reached && (!money || limit.state == PlanLimit.State.REACHED)
+        PageWindow(name, limit.quotaLength?.div(60000)?.toInt(),
+            a.percent, reached, a.covered, money, limit.resetsAt?.takeIf { it > now }, a.pace?.outAt, a, enterpriseBudget = budget)
     }
-    val main = limits.leadCardWindows(now).map { it.limit }.filterNot { it.isExtraUsage }
+    val blocked = windows.filterValues { it.enterpriseBudget && it.reached && !it.covered }.keys
+    val main = (limits.leadCardWindows(now).map { it.limit }.filterNot { it.isExtraUsage } + blocked).distinct()
     val groups = buildList {
         if (main.isNotEmpty()) add(PageGroup("main", null, main.mapNotNull(windows::get)))
         limits.filterNot { it in main }.cardGroups(now).forEach { g ->

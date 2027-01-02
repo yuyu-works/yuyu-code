@@ -17,6 +17,8 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -71,6 +74,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
@@ -90,6 +94,7 @@ import com.anzhiyu.yuyucode.kit.remote.ListedRegion
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutItem
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -115,6 +120,11 @@ internal data class RemoteDesktopPanelState(
     val pointerSpeed: Float,
     val mouseKeysShown: Boolean,
     val showsLatency: Boolean,
+    val mac: Boolean = false,
+    val shortcuts: List<RemoteShortcutItem> = emptyList(),
+    val canManageShortcuts: Boolean = false,
+    val sound: Boolean?,
+    val muteRemote: Boolean? = null,
     val zoomed: Boolean,
 )
 
@@ -126,6 +136,8 @@ internal class RemoteDesktopPanelActions(
     val onTogglePrivacy: () -> Unit,
     val onTakeOver: () -> Unit,
     val onVoice: () -> Unit,
+    val onSound: () -> Unit,
+    val onMuteRemote: () -> Unit = {},
     val onFitScreen: () -> Unit,
     val onSelectDisplay: (Int) -> Unit,
     val onSelectNode: (String?) -> Unit,
@@ -133,7 +145,8 @@ internal class RemoteDesktopPanelActions(
     val onPointerSpeed: (Float) -> Unit,
     val onMouseKeysShown: (Boolean) -> Unit,
     val onShowsLatency: (Boolean) -> Unit,
-    val onShortcut: (RemoteDesktopShortcut) -> Unit,
+    val onShortcut: (RemoteShortcutItem) -> Unit = {},
+    val onManageShortcuts: () -> Unit = {},
     val onQuality: (RemoteDesktopQuality) -> Unit,
     val onLocalCursor: (Boolean) -> Unit,
 )
@@ -348,15 +361,22 @@ private fun PanelContent(
                 onClick = actions.onVoice,
             ),
         )
-        if (session.displays.size > 1) {
+        state.sound?.let { selected ->
+            add(PanelTile(YuyuIcon.Volume, YuyuStrings.t("Sound"), on = selected, onClick = actions.onSound))
+        }
+        state.muteRemote?.let { selected ->
+            add(PanelTile(YuyuIcon.VolumeOff, YuyuStrings.t("Mute remote"), on = selected, onClick = actions.onMuteRemote))
+        }
+        if (session.hasOtherDisplay) {
             add(
                 PanelTile(
                     icon = YuyuIcon.Computer,
                     label = YuyuStrings.t("Switch display"),
-                    // Two displays need no list to choose from.
+                    enabled = session.canSelectDisplay,
+                    // A single alternative needs no picker.
                     onClick = {
                         showNodes = false
-                        val other = session.displays.singleOrNull { it.index != session.activeDisplayIndex }
+                        val other = session.singleOtherDisplay
                         if (other != null) actions.onSelectDisplay(other.index) else showDisplays = !showDisplays
                     },
                 ),
@@ -395,7 +415,7 @@ private fun PanelContent(
         }
     }
     AnimatedVisibility(
-        visible = showDisplays && session.displays.size > 2,
+        visible = showDisplays && session.canSelectDisplay && session.singleOtherDisplay == null,
         modifier = inset,
         enter = expandVertically(tween(200)) + fadeIn(tween(200)),
         exit = shrinkVertically(tween(200)) + fadeOut(tween(200)),
@@ -442,6 +462,20 @@ private fun PanelContent(
             selected = state.touchMode,
             onSelect = actions.onTouchMode,
         )
+    }
+
+    PanelShortcutsSection(
+        panelWidth = width,
+        items = state.shortcuts,
+        mac = state.mac,
+        canControl = state.canControl && session.allowsShortcuts,
+        supportsLiteral = session.supportsLiteralInput,
+        canManage = state.canManageShortcuts,
+        onSend = actions.onShortcut,
+        onManage = actions.onManageShortcuts,
+    )
+
+    Column(inset.fillMaxWidth().clip(PanelShape).background(PanelFill)) {
         PointerSpeedRow(
             speed = state.pointerSpeed,
             enabled = state.touchMode == RemoteDesktopTouchMode.TRACKPAD,
@@ -455,37 +489,143 @@ private fun PanelContent(
         ToggleRow(YuyuStrings.t("Show latency"), state.showsLatency, actions.onShowsLatency)
     }
 
-    val shortcuts = listOf(
-        RemoteDesktopShortcut.COPY to YuyuStrings.t("Copy"),
-        RemoteDesktopShortcut.PASTE to YuyuStrings.t("Paste"),
-        RemoteDesktopShortcut.UNDO to YuyuStrings.t("Undo"),
-        RemoteDesktopShortcut.SWITCH_APP to YuyuStrings.t("Switch App"),
-    )
-    Row(
-        modifier = inset.fillMaxWidth().height(IntrinsicSize.Min),
-        horizontalArrangement = Arrangement.spacedBy(RemoteDesktopMetrics.PANEL_GAP.dp),
-    ) {
-        for ((shortcut, label) in shortcuts) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .heightIn(min = RemoteDesktopMetrics.PANEL_BUTTON.dp)
-                    .clip(PanelShape)
-                    .background(PanelFill)
-                    .clickable(enabled = state.canControl, role = Role.Button) { actions.onShortcut(shortcut) }
-                    .alpha(if (state.canControl) 1f else 0.4f),
-                contentAlignment = Alignment.Center,
-            ) {
-                val gaps = RemoteDesktopMetrics.PANEL_GAP * (shortcuts.size - 1)
-                CellLabel(label, (inner - gaps) / shortcuts.size, HudInk)
+    DesktopQualityRow(inner, session, actions.onQuality, inset)
+}
+
+@Composable
+private fun PanelShortcutsSection(
+    panelWidth: Float,
+    items: List<RemoteShortcutItem>,
+    mac: Boolean,
+    canControl: Boolean,
+    supportsLiteral: Boolean,
+    canManage: Boolean,
+    onSend: (RemoteShortcutItem) -> Unit,
+    onManage: () -> Unit,
+) {
+    val style = YuyuType.button.copy(fontSize = 13.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+    val labels = items.map { it.label(mac) }
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val widths = remember(items, labels, style, density, measurer, panelWidth, mac) {
+        val natural = items.indices.map { idx ->
+            measureShortcutChipWidthDp(
+                item = items[idx],
+                label = labels[idx],
+                mac = mac,
+                style = style,
+                iconSize = 16.dp,
+                gap = 3.dp,
+                horizontalPadding = 13.dp,
+                minWidthDp = 81f,
+                density = density,
+                measurer = measurer,
+            )
+        }
+        shortcutWidths(panelWidth, natural, gap = RemoteDesktopMetrics.PANEL_GAP, padding = RemoteDesktopMetrics.PANEL_PADDING)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = RemoteDesktopMetrics.PANEL_PADDING.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = YuyuStrings.t("Shortcuts"),
+                style = YuyuType.facts.copy(fontSize = 12.5.sp),
+                color = Color.White.copy(alpha = 0.6f),
+                modifier = Modifier.padding(start = 2.dp),
+            )
+            if (canManage) {
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                        .clickable(role = Role.Button, onClick = onManage)
+                        .padding(horizontal = 2.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Text(
+                        text = YuyuStrings.t("Manage"),
+                        style = YuyuType.buttonSmall.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                        color = DarkYuyuColors.control,
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = RemoteDesktopMetrics.PANEL_PADDING.dp)
+                .alpha(if (canControl) 1f else 0.4f),
+            horizontalArrangement = Arrangement.spacedBy(RemoteDesktopMetrics.PANEL_GAP.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (index in items.indices) {
+                val item = items[index]
+                val label = labels[index]
+                val source = remember(item.id) { MutableInteractionSource() }
+                val pressed by source.collectIsPressedAsState()
+                val itemEnabled = canControl && item.key.canSend(mac, supportsLiteral)
+                val description = YuyuStrings.tf("Shortcut, %@", label)
+                val fill = if (pressed && itemEnabled) DarkYuyuColors.control else PanelFill
+                val ink = if (pressed && itemEnabled) DarkYuyuColors.onFill else HudInk
+                Box(
+                    modifier = Modifier
+                        .width(widths[index].dp)
+                        .heightIn(min = RemoteDesktopMetrics.PANEL_BUTTON.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(fill)
+                        .clickable(
+                            interactionSource = source,
+                            indication = null,
+                            enabled = itemEnabled,
+                            role = Role.Button,
+                        ) { onSend(item) }
+                        .semantics {
+                            contentDescription = description
+                            if (!itemEnabled) stateDescription = YuyuStrings.t("Unavailable")
+                        }
+                        .alpha(if (canControl && !itemEnabled) 0.38f else 1f)
+                        .padding(horizontal = 13.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!item.hasDisplayName) {
+                        ShortcutKeyFace(
+                            key = item.key,
+                            mac = mac,
+                            style = style,
+                            color = ink,
+                            iconSize = 16.dp,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
+                    } else {
+                        Text(
+                            text = label,
+                            style = style,
+                            color = ink,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
+                    }
+                }
             }
         }
     }
+}
 
-    Column(inset.fillMaxWidth().clip(PanelShape).background(PanelFill)) {
+@Composable
+internal fun DesktopQualityRow(
+    width: Float,
+    session: RemoteDesktopSessionUiState,
+    onSelect: (RemoteDesktopQuality) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val qualityLabel = YuyuStrings.t("Quality (remote desktop)")
+    Column(modifier.fillMaxWidth().clip(PanelShape).background(PanelFill).semantics { contentDescription = qualityLabel }) {
         Segments(
-            width = inner,
+            width = width,
             options = listOf(
                 RemoteDesktopQuality.SMOOTH to YuyuStrings.t("Smooth"),
                 RemoteDesktopQuality.AUTO to YuyuStrings.t("Auto"),
@@ -493,7 +633,8 @@ private fun PanelContent(
                 RemoteDesktopQuality.NATIVE to YuyuStrings.t("Native"),
             ),
             selected = session.quality,
-            onSelect = actions.onQuality,
+            enabled = session.canSelectQuality,
+            onSelect = onSelect,
         )
     }
 }
@@ -508,10 +649,11 @@ private fun CellLabel(label: String, width: Float, color: Color) {
 private fun <T> Segments(
     width: Float,
     options: List<Pair<T, String>>,
-    selected: T,
+    selected: T?,
+    enabled: Boolean = true,
     onSelect: (T) -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup().alpha(if (enabled) 1f else 0.4f)) {
         for ((value, label) in options) {
             val on = value == selected
             Box(
@@ -519,7 +661,7 @@ private fun <T> Segments(
                     .weight(1f)
                     .fillMaxHeight()
                     .heightIn(min = RemoteDesktopMetrics.PANEL_BUTTON.dp)
-                    .selectable(selected = on, role = Role.RadioButton) { onSelect(value) }
+                    .selectable(selected = on, enabled = enabled, role = Role.RadioButton) { onSelect(value) }
                     // The whole half reacts; the highlight leaves a margin around itself.
                     .padding(4.dp)
                     .clip(RoundedCornerShape(10.dp))
@@ -778,15 +920,17 @@ internal fun connectionSummary(session: RemoteDesktopSessionUiState): String {
         when (session.routeKind) {
             null -> null
             RemoteDesktopRouteKind.RD_RELAY -> videoRouteLabel(session.rdNodeName)
-            else -> routeDisplayName(session.routeKind)
+            else -> session.videoTransport()
         },
-        (session.displayRttMs ?: session.displayDecodeMs)?.let { "${max(1, it.roundToInt())} ms" },
+        session.displayRttMs?.let { "${max(1, it.roundToInt())} ms" },
         session.displayFps?.takeIf { it > 0.0 }?.let { "${it.roundToInt()} fps" },
         "JPEG".takeIf { session.usingJpegFallback },
     ).joinToString(" · ").ifEmpty { YuyuStrings.t("Active") }
 }
 
-/** Names the sponsored node that relays the picture, which may see traffic but no content. */
+internal fun RemoteDesktopSessionUiState.videoTransport(): String =
+    if (mediaActive) videoRouteLabel(routeDisplayName(RemoteDesktopRouteKind.P2P)) else routeDisplayName(routeKind)
+
 internal fun videoRouteLabel(node: String?): String =
     YuyuStrings.tf("Video via %@", node ?: YuyuNodes.sponsoredNode())
 
@@ -800,7 +944,7 @@ private fun Diagnostics(
         modifier = Modifier.fillMaxWidth().clip(PanelShape).background(PanelFill).padding(top = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (session.routeKind == RemoteDesktopRouteKind.RD_RELAY) {
+        if (session.mediaActive || session.routeKind == RemoteDesktopRouteKind.RD_RELAY) {
             Text(
                 text = YuyuStrings.tf("Session connection · %@", controlRoute),
                 style = YuyuType.facts,
@@ -809,7 +953,7 @@ private fun Diagnostics(
             )
         }
         for ((left, right) in listOf(
-            (YuyuStrings.t("Transport") to routeDisplayName(session.routeKind)) to
+            (YuyuStrings.t("Transport") to session.videoTransport()) to
                 (YuyuStrings.t("E2E RTT") to formatMs(session.displayRttMs)),
             (YuyuStrings.t("Encode") to formatEncode(session)) to
                 (YuyuStrings.t("Decode") to formatMs(session.displayDecodeMs)),

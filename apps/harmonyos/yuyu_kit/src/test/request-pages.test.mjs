@@ -14,6 +14,7 @@ import { botWorkAskedInChats } from '../../../entry/src/main/ets/state/RequestSt
 import * as overviewNote from '../../../entry/src/main/ets/state/OverviewDecisionNote.ts';
 import * as swarmProtocol from '../../../entry/src/main/ets/state/SwarmProtocol.ts';
 import { pendingErrorMessage } from '../../../entry/src/main/ets/yuyu/YuyuPendingText.ts';
+import { targetComputerNotPairedText } from '../../../entry/src/main/ets/yuyu/YuyuWorkflowText.ts';
 import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 import * as stopText from '../../../entry/src/main/ets/yuyu/YuyuTaskStopText.ts';
 import * as teamText from '../../../entry/src/main/ets/yuyu/YuyuTeamViewText.ts';
@@ -33,7 +34,7 @@ const { open, settled, realTimers: useRealTimers } = answerPageClock();
 const parts = {
   ownAnswers, formatCount, ...botFeedback, ...requestFeedback, ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle: () => {},
   ...needModel, needWords, securityLock: { lockCount: 0 }, popMenuOptions: () => ({}),
-  ...kit, ...overviewNote, ...swarmProtocol, ...serverCopy, ...stopText, ...teamText, pendingErrorMessage, formatFileCount, yuyuUiCopy, botAsksText, botWorkAskedInChats, QuestionCard, RequestDock, BotWorkRequestCard: QuestionCard, BotChannelReplyCard: QuestionCard, BotDeliveryCard: QuestionCard, $r: name => name,
+  ...kit, ...overviewNote, ...swarmProtocol, ...serverCopy, ...stopText, ...teamText, pendingErrorMessage, targetComputerNotPairedText, formatFileCount, yuyuUiCopy, botAsksText, botWorkAskedInChats, QuestionCard, RequestDock, BotWorkRequestCard: QuestionCard, BotChannelReplyCard: QuestionCard, BotDeliveryCard: QuestionCard, $r: name => name,
   LengthMetrics: { vp: n => n },
   scaledFont: size => size, stringsFor: () => ({}), showsAskedAccess: () => false,
   resolveProtectedPalette: () => ({ subtle: '#ffffff' }),
@@ -45,6 +46,7 @@ for (const path of [
   'theme/RoutineStrings.ets', 'theme/WorkflowStrings.ets',
   'theme/BotStrings.ets', 'theme/BotV2Strings.ets', 'theme/WorktreeStrings.ets', 'yuyu/YuyuBotDiscard.ets',
   'yuyu/YuyuOverviewNoteStrings.ets',
+  'theme/ThreadRefStrings.ets', 'state/ThreadRefDirectory.ets',
   'state/WorktreeQuestions.ets',
   'components/ReviewItemTitle.ets', 'components/DockActionRow.ets', 'components/PermissionTargetBox.ets',
   'components/RequestCopy.ets', 'components/RequestCardParts.ets', 'components/OverviewReviewTypes.ets', 'yuyu/parity/YuyuNeedActions.ets',
@@ -398,14 +400,19 @@ for (const [name, messages, detail, muted, keepDefault] of [
   test('Bot inbox row: ' + name, async t => {
     const reads = [], opened = [];
     const store = Object.assign(waiting(), {
-      messages, bots: [{ id: 'bot', hostId: 'mac' }], globalNeedItems: () => [],
+      messages,
+      bots: [{ id: 'bot', hostId: 'mac', mainSessionId: 's' }],
+      sessions: [{ id: 'mac/s', hostId: 'mac', origin: 'bot_main', bot: { botId: 'bot', role: 'main' } }],
+      globalNeedItems: () => [],
       onHostConnectionChange: () => () => {}, hostPairingKey: () => 'paired', hostConnectionGeneration: () => 1,
       inboxThreads: () => kit.inboxSenderThreads(store.openAgentInboxItems(),
         muted ? new Map([['mac', [{ kind: 'bot', id: 'bot' }]]]) : undefined),
       markInboxThread: (thread, unread) => reads.push(...thread.allItems.map(item => [item.id, unread])),
     });
     const page = open(YuyuNeedRoute, {
-      store, palette: {}, onOpenBot: (host, id) => opened.push([host, 'bot', id]),
+      store, palette: {},
+      onOpenBot: (host, id) => opened.push([host, 'bot', id]),
+      onOpenBotChat: (host, id, chat) => opened.push([host, 'botChat', id, chat]),
       onSelectTarget(host, key) {
         opened.push([host, 'detail', key]);
         page.targetHostId = host;
@@ -415,7 +422,7 @@ for (const [name, messages, detail, muted, keepDefault] of [
     t.after(() => page.aboutToDisappear());
     const [row] = mountedComponent(page, YuyuNeedPage).view.messages;
     controls(page).find(button => button.label.includes(row.title)).press();
-    assert.deepEqual(opened, [detail ? ['mac', 'detail', 'msg:mac/' + detail] : ['mac', 'bot', 'bot']]);
+    assert.deepEqual(opened, [detail ? ['mac', 'detail', 'msg:mac/' + detail] : ['mac', 'botChat', 'bot', 'main']]);
     if (detail) {
       const card = mountedComponent(page, YuyuInboxDetailPage);
       assert.equal(card.view.item.inboxItem.id, detail);
@@ -605,7 +612,7 @@ test('Inbox clears each computer warning only when that computer recovers', () =
 test('the task dock answers the need it shows', async () => {
   const sent = [];
   const steps = [{ id: 'plan', name: 'Plan' }, { id: 'pick', name: 'Pick' }, { id: 'build', name: 'Build' }];
-  const task = (...needs) => ({ summary: { id: 'task' }, workflow: { steps }, needs });
+  const task = (...needs) => ({ summary: { id: 'task', steps }, workflow: { steps }, needs, rounds: [] });
   const plan = { kind: 'review', stepId: 'plan', roundId: 'n1' };
   const pick = { kind: 'person', stepId: 'pick', roundId: 'n2' };
   const build = { kind: 'blocked', stepId: 'build' };
@@ -629,13 +636,14 @@ test('the task dock answers the need it shows', async () => {
   dock.taskView = task(build);
   assert.equal(asks(), 'Build,Retry step');
   await press(dock, 'refresh Retry step');
-  assert.deepEqual(sent[1], ['build', undefined]);
+  assert.deepEqual(sent[1], ['build', kit.taskRetryIdentity(dock.taskView, build), undefined]);
 });
 
 test('the task dock keeps its place while needs come, go and change', () => {
   const steps = ['Plan', 'Pick', 'Build', 'Ship'].map(name => ({ id: name, name }));
   const task = (...needs) => ({
-    summary: { id: 'task' }, workflow: { steps }, needs, fullRounds: [{ id: 'n1', stepId: 'Plan', state: 'reviewing', note: 'Two pages' }],
+    summary: { id: 'task', steps }, workflow: { steps }, needs, rounds: [],
+    fullRounds: [{ id: 'n1', stepId: 'Plan', state: 'reviewing', note: 'Two pages' }],
   });
   const plan = { kind: 'review', stepId: 'Plan', roundId: 'n1' };
   const pick = { kind: 'person', stepId: 'Pick', roundId: 'n2' };

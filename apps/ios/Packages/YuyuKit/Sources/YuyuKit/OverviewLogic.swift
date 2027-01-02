@@ -36,13 +36,41 @@ public enum OverviewLink: Equatable, Sendable {
 
 /// Only a list selection carries its sender. Notifications and review links stay single-message.
 public enum InboxDetailRoute: Hashable, Sendable {
+  case pendingSummary(hostId: String, notice: PushNotice)
   case sender(hostId: String, sender: AgentInboxSender)
   case message(hostId: String, itemId: String, sessionId: String? = nil, fromSender: AgentInboxSender? = nil)
+
+  /// Tapping the row again reopens the displayed message without changing the split view's route.
+  public func unreadOnReselection(of selected: Self, in thread: InboxSenderThread) -> AgentInboxItem? {
+    guard self == selected, case .message(let host, let id, let session, _) = self, host == thread.hostId else {
+      return nil
+    }
+    return thread.allItems.first { $0.unread && $0.id == id && $0.sessionId == session }
+  }
+}
+
+extension PushNotice {
+  /// Keep the signed target until the corresponding computer has supplied its inbox.
+  public func inboxRoute(on hostId: String, in state: AgentInboxReducerState) -> InboxDetailRoute? {
+    guard kind == .turnEnded, let id = inboxItemId, !id.isEmpty, sessionId?.isEmpty == false else { return nil }
+    if let item = inboxSummary(state.items["\(hostId)/\(id)"], on: hostId) {
+      return .message(hostId: hostId, itemId: item.id, sessionId: item.sessionId)
+    }
+    return state.loadedHosts.contains(hostId) ? nil : .pendingSummary(hostId: hostId, notice: self)
+  }
+}
+
+/// What a Bot sender's row opens when none of its messages needs a page of its own.
+public enum InboxBotTarget: Hashable, Sendable {
+  case bot(hostId: String, botId: String)
+  case session(hostId: String, sessionId: String)
 }
 
 extension InboxSenderThread {
   /// A nil route opens the Bot chat. Waiting hand-offs take precedence over open choices.
-  public func inboxRoute(nowMs: Double = Date.now.timeIntervalSince1970 * 1000) -> InboxDetailRoute? {
+  public func inboxRoute(
+    nowMs: Double = Date.now.timeIntervalSince1970 * 1000, drafts: [InboxDetailRoute: InboxReplyDraft] = [:]
+  ) -> InboxDetailRoute? {
     if latest.autoArchiveSummary == true {
       return .message(hostId: hostId, itemId: latest.id, sessionId: latest.sessionId)
     }
@@ -53,16 +81,41 @@ extension InboxSenderThread {
     }) {
       return messageRoute(for: choice)
     }
-    if sender.kind == .bot {
-      // Muted or deferred hand-offs remain accessible from the latest message.
-      guard items.contains(where: { $0.kind == .handOff && $0.status == .open }) else { return nil }
-      return messageRoute(for: latest)
+    if sender.kind == .bot, !drafts.isEmpty,
+      let unsent = items.first(where: { item in
+        drafts[.message(hostId: hostId, itemId: item.id)]?.unsentText.isEmpty == false
+      })
+    {
+      return messageRoute(for: unsent)
     }
-    return .sender(hostId: hostId, sender: sender)
+    if sender.kind == .bot, !items.contains(where: { $0.kind == .handOff && $0.status == .open }) { return nil }
+    // Keep history and sender actions available without marking the other messages read.
+    return messageRoute(for: latest)
   }
 
   public func messageRoute(for item: AgentInboxItem) -> InboxDetailRoute {
     .message(hostId: hostId, itemId: item.id, sessionId: item.sessionId, fromSender: sender)
+  }
+
+  /// Resolves whether a Bot sender opens the Bot's page (here or where it moved) or the message's
+  /// own session on `hostId`. Dispatched work sessions always open the session.
+  public func botTarget(
+    summary: SessionSummary?,
+    bot: BotView?,
+    homeHostId: (BotSessionRef) -> String? = { _ in nil }
+  ) -> InboxBotTarget {
+    let session = InboxBotTarget.session(hostId: hostId, sessionId: latest.sessionId)
+    guard sender.kind == .bot, !sender.id.isEmpty, summary?.isBotWork != true else { return session }
+    if let bot {
+      guard bot.chat(forSessionId: latest.sessionId) != nil || summary?.isBotMain == true else {
+        return session
+      }
+      return .bot(hostId: hostId, botId: sender.id)
+    }
+    guard summary?.isBotMain == true, let ref = summary?.bot,
+      let home = homeHostId(ref), !home.isEmpty
+    else { return session }
+    return .bot(hostId: home, botId: sender.id)
   }
 }
 
@@ -99,6 +152,7 @@ extension AgentInboxReducerState {
         taskIdForSession: taskIdForSession)
     }
     switch route {
+    case .pendingSummary: return nil
     case .sender(let hostId, let sender):
       guard let row = source(hostId, sender) else { return nil }
       return InboxDetail(thread: row, source: row, pinnedRoute: row.messageRoute(for: row.latest))
@@ -122,7 +176,8 @@ extension SessionSummary {
   /// turnStartedAt, so use the timestamp of the summary the user saw in that case.
   public func matchesOverviewTurn(_ shown: SessionSummary) -> Bool {
     guard id == shown.id, createdAt == shown.createdAt, agentId == shown.agentId, origin == shown.origin,
-      projectPath == shown.projectPath, turnStartedAt == shown.turnStartedAt else { return false }
+      projectPath == shown.projectPath, turnStartedAt == shown.turnStartedAt
+    else { return false }
     return turnStartedAt != nil || updatedAt == shown.updatedAt
   }
 }
@@ -755,11 +810,16 @@ public enum OverviewWaitingKey: Hashable, Sendable {
 public enum OverviewWaitingDeduplicator {
   /// In the review queue, an unrelated newer report must never receive the answer to a hand-off.
   public static func waitingThread(
-    _ thread: InboxSenderThread, isArchived: (AgentInboxItem) -> Bool
+    _ thread: InboxSenderThread, nowMs: Double = Date.now.timeIntervalSince1970 * 1000,
+    isArchived: (AgentInboxItem) -> Bool
   ) -> InboxSenderThread? {
     guard !thread.isMuted else { return nil }
     let items = thread.allItems
-    guard let handOff = items.first(where: { $0.kind == .handOff && $0.status == .open && !isArchived($0) })
+    guard
+      let handOff = items.first(where: {
+        $0.kind == .handOff && $0.status == .open && !$0.isDeferred(nowMs: nowMs - thread.clockOffset)
+          && !isArchived($0)
+      })
     else { return nil }
     var result = thread
     result.latest = handOff
@@ -1218,5 +1278,19 @@ public final class DeferredWorkflowAnswerCoordinator {
   private func appendDeferredFailure(_ failure: SendFailure) {
     deferredForegroundFailures.removeAll { $0.id == failure.id }
     deferredForegroundFailures.append(failure)
+  }
+}
+
+/// Display label priority for a session's agent/Bot row: live resolved Bot name, then the name
+/// recorded on the session, then the harness agent name.
+public enum SessionActorLabel {
+  public static func resolve(
+    resolvedBotName: String?,
+    recordedBotName: String?,
+    agentName: String
+  ) -> String {
+    if let resolvedBotName, !resolvedBotName.isEmpty { return resolvedBotName }
+    if let recordedBotName, !recordedBotName.isEmpty { return recordedBotName }
+    return agentName
   }
 }

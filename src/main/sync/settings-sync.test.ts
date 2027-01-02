@@ -1164,6 +1164,7 @@ describe('settings newer than 0.1.96 (#9593)', () => {
     expect(idle['idleSessions.compactMinPercent']).toBeUndefined()
     expect(idle['idleSessions.compactLeadMinutes']).toBeUndefined()
     expect(idle['idleSessions.compactShortCache']).toBeUndefined()
+    expect(idle['idleSessions.compactBotMain']).toBeUndefined()
   })
 
   it('uploads what 0.1.96 refuses under keys it skips', async () => {
@@ -1182,6 +1183,7 @@ describe('settings newer than 0.1.96 (#9593)', () => {
     b.set('idleSessions.compactMinPercent', 70)
     b.set('idleSessions.compactLeadMinutes', 10)
     b.set('idleSessions.compactShortCache', true)
+    b.set('idleSessions.compactBotMain', false)
     b.set('usage.indicators', ['context'])
     await b.sync()
     await settle(vault, [a, b])
@@ -1193,6 +1195,7 @@ describe('settings newer than 0.1.96 (#9593)', () => {
         compactMinPercent: 70,
         compactLeadMinutes: 10,
         compactShortCache: true,
+        compactBotMain: false,
       },
     })
     const syncedIdle = await cloud('agent-defaults')
@@ -1200,6 +1203,7 @@ describe('settings newer than 0.1.96 (#9593)', () => {
     expect(syncedIdle['idleSessions.compactMinPercent']?.value).toBe(70)
     expect(syncedIdle['idleSessions.compactLeadMinutes']?.value).toBe(10)
     expect(syncedIdle['idleSessions.compactShortCache']?.value).toBe(true)
+    expect(syncedIdle['idleSessions.compactBotMain']?.value).toBe(false)
   })
 
   it('keeps them when 0.1.96 writes the settings they belong to', async () => {

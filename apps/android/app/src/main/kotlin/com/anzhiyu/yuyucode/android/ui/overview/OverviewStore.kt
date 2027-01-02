@@ -24,6 +24,7 @@ import com.anzhiyu.yuyucode.android.ui.home.displayTitle
 import com.anzhiyu.yuyucode.android.ui.home.hasOpenTurn
 import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
 import com.anzhiyu.yuyucode.android.ui.home.isWorking
+import com.anzhiyu.yuyucode.android.ui.workflow.conversationRoute
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
@@ -137,14 +138,16 @@ internal data class OverviewWorkItem(
     }
     val canResume: Boolean get() = !canStop && session != null && !session.isBotMain && !session.isBotWork &&
         bucket == Bucket.STOPPED && (session.isInterrupted || session.endedReason == LastTurn.Reason.CANCELLED)
-    val destination: AppRoute? get() = when {
+    fun destination(conversationRoute: (HostModel, SessionSummary) -> AppRoute): AppRoute? = when {
         task != null -> AppRoute.Task(TaskRef(host.id, task.id))
         routine != null -> AppRoute.RoutineDetail(host.id, routine.id)
-        session != null -> AppRoute.Session(SessionRef(host.id, session.id))
+        session != null -> conversationRoute(host, session)
         job?.sessionId != null -> AppRoute.Session(SessionRef(host.id, job.sessionId))
         job?.botId != null && job.botHost != null -> AppRoute.BotPage(job.botHost.id, job.botId)
         else -> waiting
     }
+
+    fun destination(app: AppModel): AppRoute? = destination { h, s -> app.conversationRoute(h, s) }
 }
 
 internal data class OverviewProjectGroup(

@@ -1029,6 +1029,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     ['ordinary', 'read', 'full', 'read'],
     ['migration', 'read', 'full', 'read'],
     ['migration', 'full', 'read', 'read'],
+    ['twice', 'full', 'read', 'read'],
     ['folder', 'full', 'full', 'read'],
     ['folder', 'full', 'full', undefined],
     ['folder', 'full', undefined, 'full'],
@@ -1036,7 +1037,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
   ] as const)(
     'checks %s access before confirming a project (%s to %s, requested %s)',
     async (kind, before, after, requested) => {
-      const migration = kind === 'migration'
+      const migration = kind === 'migration' || kind === 'twice'
       const ordinary = kind === 'ordinary'
       const hostId = migration ? 'peer-1' : null
       const dir = migration ? '/srv/demo' : path.join(fakeHome, 'workspace', 'app')
@@ -1113,7 +1114,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       if (card.registerProjectOnly) {
         expect(card.level).toBe(before === 'full' || requested === 'full' ? 'full' : 'read')
       }
-      const answer = async (revision?: number) =>
+      const answer = async (revision?: number, reviewed = false) =>
         sessions.answerBotTargetAccess(
           sessionId,
           card.entryId,
@@ -1124,7 +1125,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
           sessions.pendingBotTargetAsks(bot.id)[0]?.level,
           !migration,
           undefined,
-          undefined,
+          reviewed ? ['grantOutcome'] : undefined,
           revision,
         )
       const entry = async () =>
@@ -1148,7 +1149,9 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         } else {
           await edit()
         }
-        await expect(answer()).rejects.toThrow(/access.*changed/i)
+        await expect(answer(undefined, migration && before === 'full')).rejects.toThrow(
+          /access.*changed/i,
+        )
         expect(addProject).not.toHaveBeenCalled()
         expect((await manager.get(bot.id)).grants).toEqual(current)
         expect(await entry()).toMatchObject({ outcome: null })
@@ -1168,7 +1171,31 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
             : refreshed[0]?.existingFolderGrantLevel,
         ).toBe(after)
       }
-      await answer(sessions.pendingBotTargetAsks(bot.id)[0]?.grantRevision)
+      if (kind === 'twice') {
+        await manager.update(bot.id, { grants: grants('full') })
+        await expect(answer(1, true)).rejects.toThrow(/access.*changed/i)
+        expect(await entry()).toMatchObject({ outcome: null, grantRevision: 2 })
+        await expect(answer(1, true)).rejects.toThrow(/access.*changed/i)
+        await expect(answer(2)).rejects.toMatchObject({ code: 'restricted' })
+        await answer(2, true)
+        expect((await result).structuredContent).toMatchObject({
+          outcome: 'allow_permanent',
+          level: 'full',
+        })
+        expect(addProject).not.toHaveBeenCalled()
+        return
+      }
+      const latest = sessions.pendingBotTargetAsks(bot.id)[0]!
+      if (level === 'full' && latest.level === 'read') {
+        const grantsBefore = (await manager.get(bot.id)).grants
+        await expect(answer(latest.grantRevision)).rejects.toMatchObject({ code: 'restricted' })
+        expect(addProject).not.toHaveBeenCalled()
+        expect((await manager.get(bot.id)).grants).toEqual(grantsBefore)
+        expect(await entry()).toMatchObject({ outcome: null })
+        await answer(latest.grantRevision, true)
+      } else {
+        await answer(latest.grantRevision)
+      }
       expect((await result).structuredContent).toMatchObject({ level, outcome: 'allow_permanent' })
       expect(addProject).toHaveBeenCalledTimes(migration ? 0 : 1)
       expect(await entry()).toMatchObject({ outcome: { decision: 'allow_permanent', level } })
@@ -1225,7 +1252,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     })
     if (inspected.kind !== 'ask') throw new Error('expected a registration card')
     const { entryId, answer } = sessions.botTargetAccessAsked(sessionId, inspected.card, 60_000)!
-    const confirm = async () =>
+    const confirm = async (reviewed = false) =>
       sessions.answerBotTargetAccess(
         sessionId,
         entryId,
@@ -1235,6 +1262,8 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         undefined,
         options.level ?? 'read',
         true,
+        undefined,
+        reviewed ? ['grantOutcome'] : undefined,
       )
     const decline = () => sessions.answerBotTargetAccess(sessionId, entryId, 'decline')
     const { storage } = manager as unknown as { storage: BotStorage }
@@ -1254,6 +1283,31 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       grants,
     }
   }
+
+  it.each(['computer', 'folder'] as const)(
+    'reviews higher %s access before registration',
+    async (source) => {
+      const h = await registrationCard({
+        grants: (dir) =>
+          source === 'computer'
+            ? [{ kind: 'computer', hostId: null, level: 'full' }]
+            : [{ kind: 'folder', hostId: null, path: dir, level: 'write' }],
+      })
+      const before = await h.grants()
+      await expect(h.confirm()).rejects.toMatchObject({ code: 'restricted' })
+      expect(h.projects.list()).toEqual([])
+      expect(await h.grants()).toEqual(before)
+      expect(h.sessions.pendingBotTargetAsks(h.botId)).toHaveLength(1)
+      await h.confirm(true)
+      expect(await h.answer).toMatchObject({
+        decision: 'allow_permanent',
+        level: source === 'computer' ? 'full' : 'write',
+      })
+      expect(h.projects.list()).toHaveLength(1)
+      await expect(h.confirm(true)).rejects.toMatchObject({ code: 'not_found' })
+      await h.file.flush()
+    },
+  )
 
   it('keeps registration pending when the reviewed directory changes', async () => {
     const h = await registrationCard()
@@ -1378,7 +1432,8 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         h.file.readOnly = true
       }
 
-      await h.confirm()
+      await expect(h.confirm()).rejects.toMatchObject({ code: 'restricted' })
+      await h.confirm(true)
       await edit
       expect(h.projects.list()).toEqual([])
       expect((await h.manager.checkDispatchTarget(target)).verdict).toMatchObject({

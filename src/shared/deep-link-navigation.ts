@@ -6,7 +6,7 @@
 import type { Project, SessionSummary } from './agent-host'
 import type { ArtifactPlace } from './artifact-links'
 import type { BotRequest } from './bots'
-import type { HostConnection } from './remote/hosts'
+import type { HostConnection, HostStop } from './remote/hosts'
 import {
   pickProjectNavigationSession,
   resolveExistingSessionTargetMatch,
@@ -28,6 +28,8 @@ export type DeepLinkFailureReason =
   | 'project_archived'
   | 'project_ambiguous'
   | 'host_unavailable'
+  | 'host_unpaired'
+  | 'host_offline'
   | 'load_failed'
   | 'timed_out'
 
@@ -66,7 +68,7 @@ export type DeepLinkNavigationCommand =
 export interface DeepLinkRemoteHostInfo {
   id: string
   removed?: boolean
-  connection: Pick<HostConnection, 'state'>
+  connection: Pick<HostConnection, 'state'> & { reason?: HostStop }
 }
 
 export type DeepLinkSessionLike = Pick<
@@ -168,7 +170,8 @@ export function normalizeDeepLinkHostScope(hostId: string | undefined): DeepLink
   return { kind: 'remote', hostId }
 }
 
-type RemoteHostWaitState = 'pending' | 'ready' | 'unavailable' | 'failed'
+type RemoteHostWaitState =
+  'pending' | 'ready' | 'host_unavailable' | 'host_unpaired' | 'host_offline' | 'failed'
 
 function classifyRemoteHostState<
   S extends DeepLinkSessionLike,
@@ -189,20 +192,21 @@ function classifyRemoteHostState<
       ? (snapshot.isRemoteHostBotsFailed?.(id) ?? snapshot.isRemoteHostListsFailed(id))
       : snapshot.isRemoteHostListsFailed(id)
   if (snapshot.remoteHostsDisabled || snapshot.remoteHostsKeyFailed) {
-    return isReady(hostId) ? 'ready' : 'unavailable'
+    return isReady(hostId) ? 'ready' : 'host_unavailable'
   }
   if (snapshot.remoteHosts === null) {
     return isReady(hostId) ? 'ready' : 'pending'
   }
   const host = snapshot.remoteHosts.find((entry) => entry.id === hostId)
+  if (!host || host.removed) return 'host_unpaired'
   if (
-    !host ||
-    host.removed ||
-    host.connection.state === 'stopped' ||
-    host.connection.state === 'offline'
+    host.connection.state === 'stopped' &&
+    (host.connection.reason === 'update_client' || host.connection.reason === 'update_host')
   ) {
-    return 'unavailable'
+    return 'host_unavailable'
   }
+  if (host.connection.state === 'stopped' || host.connection.state === 'offline')
+    return 'host_offline'
   if (host.connection.state === 'connecting') {
     return 'pending'
   }
@@ -483,7 +487,7 @@ export function createDeepLinkNavigationCoordinator<
         ...(command.sideSessionId ? { sideSessionId: command.sideSessionId } : {}),
       }
     }
-    const notify = Boolean(command.fromDeepLink)
+    const notify = true
     if (match.status === 'ambiguous') {
       return { kind: 'failed', reason: 'session_ambiguous', notify }
     }
@@ -521,11 +525,12 @@ export function createDeepLinkNavigationCoordinator<
     if (scope.kind === 'remote') {
       const hostState = classifyRemoteHostState(snapshot, scope.hostId)
       if (hostState === 'pending') return 'wait'
-      if (hostState === 'unavailable') {
-        return { kind: 'failed', reason: 'host_unavailable', notify }
-      }
-      if (hostState === 'failed') {
-        return { kind: 'failed', reason: 'load_failed', notify }
+      if (hostState !== 'ready') {
+        return {
+          kind: 'failed',
+          reason: hostState === 'failed' ? 'load_failed' : hostState,
+          notify,
+        }
       }
       const hydrated = ensureHydration(scope.hostId)
       if (hydrated === 'wait') return 'wait'
@@ -628,7 +633,7 @@ export function createDeepLinkNavigationCoordinator<
     }
     return {
       kind: 'failed',
-      reason: hostState === 'unavailable' ? 'host_unavailable' : 'load_failed',
+      reason: hostState === 'failed' ? 'load_failed' : hostState,
       notify: true,
     }
   }
@@ -719,11 +724,12 @@ export function createDeepLinkNavigationCoordinator<
     if (scope.kind === 'remote') {
       const hostState = classifyRemoteHostState(snapshot, scope.hostId, 'bots')
       if (hostState === 'pending') return 'wait'
-      if (hostState === 'unavailable') {
-        return { kind: 'failed', reason: 'host_unavailable', notify }
-      }
-      if (hostState === 'failed') {
-        return { kind: 'failed', reason: 'load_failed', notify }
+      if (hostState !== 'ready') {
+        return {
+          kind: 'failed',
+          reason: hostState === 'failed' ? 'load_failed' : hostState,
+          notify,
+        }
       }
       return { kind: 'failed', reason: 'request_not_found', notify }
     }

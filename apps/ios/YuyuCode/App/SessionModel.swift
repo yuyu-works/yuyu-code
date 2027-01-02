@@ -27,7 +27,7 @@ final class SessionModel {
 
   var boardWork: SessionBoardWork {
     SessionBoardWork(
-      id: id, summaries: host.summaries, index: host.homeIndex,
+      id: id, summary: { host.summary($0) }, index: host.homeIndex,
       tasks: session?.id == id ? session?.background ?? [] : [],
       connected: host.signal == .online, connecting: host.boardConnecting, loaded: host.boardListReady,
       listCached: host.cachedAt != nil, listGap: host.gaps[.sessions] != nil, sessionCached: cachedAt != nil,
@@ -222,16 +222,22 @@ final class SessionModel {
   /// The side chat's sheet.
   var sideChatOpen = false
 
-  var offersBotSideChat: Bool {
-    guard let session, session.origin == .botMain, session.sideChat != nil else { return false }
-    let chat: BotChat?
-    if let botId = session.bot?.botId ?? summary?.bot?.botId {
-      chat = host.bot(botId)?.chat(forSessionId: id)
+  private var botChat: BotChat? {
+    if let botId = session?.bot?.botId ?? summary?.bot?.botId {
+      return host.bot(botId)?.chat(forSessionId: id)
     } else {
       // Older hosts may omit the session's Bot reference.
-      chat = host.bots.lazy.compactMap { $0.chat(forSessionId: self.id) }.first
+      return host.bots.lazy.compactMap { $0.chat(forSessionId: self.id) }.first
     }
-    return session.offersBotSideChat(in: chat?.kind)
+  }
+
+  var syncingGroupPermissions: Bool {
+    host.state.isConnected && !host.botsLoadedLive && session?.origin == .botMain && botChat?.isOutsideGroup == true
+  }
+
+  var offersBotSideChat: Bool {
+    guard let session, session.origin == .botMain, session.sideChat != nil else { return false }
+    return session.offersBotSideChat(in: botChat?.kind)
   }
 
   /// An empty question opens the sheet without asking the host.
@@ -406,7 +412,7 @@ final class SessionModel {
     self.host = host
     self.id = id
     attachments = DraftAttachments(host: host, kept: true)
-    summary = host.summaries[id]
+    summary = host.summary(id)
     mirrorSummary()
     // Here rather than when the screen appears, so its first frame is the saved thread.
     drawCached()
@@ -564,7 +570,7 @@ final class SessionModel {
     let folder = summary?.folder ?? projectPath
     if self.folder != folder { self.folder = folder }
     if pr != summary?.pr { pr = summary?.pr }
-    let parent = session?.parentId.flatMap { host.summaries[$0]?.agentId } ?? session?.agentId
+    let parent = session?.parentId.flatMap { host.summary($0)?.agentId } ?? session?.agentId
     if parentAgentId != parent { parentAgentId = parent }
   }
 
@@ -1696,7 +1702,7 @@ final class SessionModel {
   /// Whether the draft can go: text or attachments, every attachment added, to a live thread that
   /// is not being handed to another agent, rewinding, putting back, or editing a queued item.
   var canSend: Bool {
-    !rewinding && !puttingBack && !queueEdit.isEditing && hasDraftContent
+    !syncingGroupPermissions && !rewinding && !puttingBack && !queueEdit.isEditing && hasDraftContent
       && attachments.isReady && (cachedAt == nil || host.signal.isBusy) && handover?.isSending != true
   }
 
@@ -1793,7 +1799,7 @@ final class SessionModel {
   /// Fills the composer with `text` and sends it immediately via the standard send pipeline.
   func sendSuggestion(_ text: String, runningMode: RunningSendMode? = nil) {
     guard !rewinding, !puttingBack, !queueEdit.isEditing else { return }
-    guard let accepted = PromptSuggestion.acceptedText(text) else { return }
+    guard !syncingGroupPermissions, let accepted = PromptSuggestion.acceptedText(text) else { return }
     draft = accepted
     send(runningMode: runningMode)
   }
@@ -2067,7 +2073,9 @@ final class SessionModel {
     then follow: Follow,
     afterEntryId: String?
   ) async throws -> Bool {
-    guard message.taken.belongs(to: host.app?.account.signedInId.value) else { throw CancellationError() }
+    guard !syncingGroupPermissions, message.taken.belongs(to: host.app?.account.signedInId.value) else {
+      throw CancellationError()
+    }
     let content = message.content(on: host)
     let requestId = message.send.requestId
     let skipOptimistic = message.again || message.restored
@@ -2377,7 +2385,9 @@ final class SessionModel {
     drainHeldTask = Task {
       defer { drainHeldTask = nil }
       var taken: Set<String> = []
-      while !Task.isCancelled, host.state.isConnected, let thread, let next = held.first(where: \.isWaiting) {
+      while !Task.isCancelled, host.state.isConnected, !syncingGroupPermissions, let thread,
+        let next = held.first(where: \.isWaiting)
+      {
         guard next.taken.belongs(to: host.app?.account.signedInId.value) else { return }
         if let sent = next.sent {
           guard cachedAt == nil, !awaitingSnapshot, !needsRead else { return }
@@ -2827,6 +2837,7 @@ final class SessionModel {
   /// 立即发送指定队列消息：若智能体支持实时插入则直接并入当前轮次，否则由主机停止当前轮次并作为下一轮发送。
   /// 在途期间忽略重复触发；操作失败时保留队列消息并展示错误原因。
   func sendNow(_ itemId: String) {
+    guard !syncingGroupPermissions else { return }
     guard !PendingQueuedPrompt.isOptimistic(id: itemId) else { return }
     guard !queueSend.isSending else { return }
     actionFailure = nil
