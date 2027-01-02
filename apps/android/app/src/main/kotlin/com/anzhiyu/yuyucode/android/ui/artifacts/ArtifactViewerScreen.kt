@@ -1003,167 +1003,52 @@ fun ArtifactViewerScreen(
             )
         }
 
-        // 主体内容隔离查看区
-        Box(
+        // 主体内容隔离查看区（拆成独立子组件，给 ArtifactViewerScreen 留出充足 DEX 寄存器余量）
+        ArtifactViewerPayloadBody(
+            loading = loading,
+            errorText = errorText,
+            payload = payload,
+            titleText = titleText,
+            sandboxHostId = proxyHostId ?: host.id,
+            artifactId = artifactId,
+            host = host,
+            isHostOnline = hostUi.linkVisual == HostLinkVisual.Online,
+            isReadOnlyProxy = isReadOnlyProxy,
+            desktopView = desktopView,
+            showDocumentSource = showDocumentSource,
+            isLandscape = isLandscape,
+            slidesImmersive = slidesImmersive,
+            selectedCanvasSheetId = selectedCanvasSheetId,
+            parsedInitialPlace = parsedInitialPlace,
+            reloadNonce = reloadNonce,
+            runtimeScript = runtimeScript,
+            threads = threads,
+            activeSessions = activeSessions,
+            fetchArtifactFile = ::fetchArtifactFile,
+            onRetryLoad = { reloadNonce++ },
+            onToggleSlidesChrome = {
+                slidesChromeHidden = slidesChromeHiddenAfterTap(
+                    currentHidden = slidesChromeHidden,
+                    isLandscape = isLandscape,
+                )
+            },
+            onRuntimeMessage = ::handlePageRuntimeRequest,
+            onLinkClick = ::handleArtifactLink,
+            onSelectCanvasSheet = { selectedCanvasSheetId = it },
+            onCurrentCanvasPageChanged = { currentCanvasPage = it },
+            onLongPressCanvasPin = { draft ->
+                if (!isReadOnlyProxy) {
+                    canvasPinDraft = draft
+                    canvasPinCommentText = ""
+                }
+            },
+            onTapCanvasPin = { if (!isReadOnlyProxy) activeSheet = ViewerSheetKind.COMMENTS },
+            onOpenSession = { sid -> onNavigate(AppRoute.Session(SessionRef(host.id, sid))) },
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .then(if (slidesImmersive) Modifier else Modifier.navigationBarsPadding()),
-        ) {
-            when {
-                loading && payload == null -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 24.dp, color = colors.ink3, animated = true)
-                    }
-                }
-                errorText != null && payload == null -> {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        YuyuIconView(icon = YuyuIcon.Alert, size = 30.dp, tint = colors.dangerStrong)
-                        SelectionContainer {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text(
-                                    text = YuyuStrings.t("Could not open this artifact"),
-                                    style = YuyuType.navTitle,
-                                    color = colors.ink,
-                                )
-                                Text(text = errorText.orEmpty(), style = YuyuType.facts, color = colors.ink3)
-                            }
-                        }
-                        YuyuButton(
-                            text = YuyuStrings.t("Retry"),
-                            style = YuyuButtonStyle.Subtle,
-                            compact = true,
-                            onClick = { reloadNonce++ },
-                        )
-                    }
-                }
-                else -> {
-                    when (val p = payload) {
-                        is ViewerPayload.Page -> {
-                            SandboxedArtifactWebView(
-                                hostId = proxyHostId ?: host.id,
-                                artifactId = artifactId,
-                                html = p.html,
-                                version = p.content.version,
-                                desktopView = desktopView,
-                                runtimeScript = runtimeScript,
-                                pins = ArtifactComments.pins(threads),
-                                fetchFile = { v, path -> fetchArtifactFile(v, path) },
-                                onRuntimeMessage = ::handlePageRuntimeRequest,
-                                onExternalLink = ::handleArtifactLink,
-                                entryPath = p.entryPath,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        is ViewerPayload.Document -> {
-                            DocumentArtifactView(
-                                markdown = p.markdown,
-                                initialSection = parsedInitialPlace as? YuyuLink.Artifact.Place.Section,
-                                showSource = showDocumentSource,
-                                onLinkClick = ::handleArtifactLink,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        is ViewerPayload.Slides -> {
-                            val startSlideIndex = remember(p.deck, parsedInitialPlace) {
-                                (parsedInitialPlace as? YuyuLink.Artifact.Place.Slide)
-                                    ?.let { YuyuLink.resolveSlideIndex(p.deck.slides, it) }
-                                    ?: 0
-                            }
-                            SlidesArtifactView(
-                                deck = p.deck,
-                                version = p.content.version,
-                                fetchFile = { v, path -> fetchArtifactFile(v, path) },
-                                initialSlideIndex = startSlideIndex,
-                                isLandscape = isLandscape,
-                                chromeHidden = slidesImmersive,
-                                onToggleChrome = {
-                                    slidesChromeHidden = slidesChromeHiddenAfterTap(
-                                        currentHidden = slidesChromeHidden,
-                                        isLandscape = isLandscape,
-                                    )
-                                },
-                                onLinkClick = ::handleArtifactLink,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        is ViewerPayload.Sheet -> {
-                            SheetArtifactView(
-                                workbook = p.workbook,
-                                initialRange = parsedInitialPlace as? YuyuLink.Artifact.Place.Range,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        is ViewerPayload.Diagram -> {
-                            DiagramArtifactView(
-                                diagram = p.diagram,
-                                initialPageId = (parsedInitialPlace as? YuyuLink.Artifact.Place.Page)?.id,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        is ViewerPayload.Board -> {
-                            val activeSheetId = selectedCanvasSheetId ?: p.document.canvases.firstOrNull()?.id.orEmpty()
-                            val layout = remember(p.document, activeSheetId, p.files) {
-                                p.document.layout(activeSheetId) { it in p.files }
-                            }
-                            InteractiveCanvasArtifactView(
-                                sandboxHostId = proxyHostId ?: host.id,
-                                artifactId = artifactId,
-                                document = p.document,
-                                layout = layout,
-                                initialFrameId = (parsedInitialPlace as? YuyuLink.Artifact.Place.Frame)?.id,
-                                version = p.content.version,
-                                activeSheetId = activeSheetId,
-                                runtimeScript = runtimeScript,
-                                threads = threads,
-                                activeSessions = activeSessions,
-                                host = host,
-                                fetchFile = { v, path -> fetchArtifactFile(v, path) },
-                                onRuntimeMessage = ::handlePageRuntimeRequest,
-                                onExternalLink = ::handleArtifactLink,
-                                onSelectSheet = { selectedCanvasSheetId = it },
-                                onCurrentPageChanged = { currentCanvasPage = it },
-                                onLongPressPin = { draft ->
-                                    if (!isReadOnlyProxy) {
-                                        canvasPinDraft = draft
-                                        canvasPinCommentText = ""
-                                    }
-                                },
-                                onTapPin = { if (!isReadOnlyProxy) activeSheet = ViewerSheetKind.COMMENTS },
-                                onOpenSession = { sid ->
-                                    onNavigate(AppRoute.Session(SessionRef(host.id, sid)))
-                                },
-                                contentSignature = "${p.content.version}|${p.content.files.joinToString(",") { "${it.path}:${it.size}" }}|$reloadNonce",
-                                isHostOnline = hostUi.linkVisual == HostLinkVisual.Online,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        is ViewerPayload.UnknownType -> {
-                            UnknownArtifactTypeView(
-                                title = titleText,
-                                typeName = p.typeName,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        is ViewerPayload.Unreadable -> {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(text = p.reason, style = YuyuType.body, color = colors.ink3)
-                            }
-                        }
-                        null -> Unit
-                    }
-                }
-            }
-        }
+        )
     }
 
     // ------------------------------------------------------------------------
@@ -1305,6 +1190,192 @@ fun ArtifactViewerScreen(
             openExternalUrl(context, url)
         },
     )
+}
+
+/**
+ * Artifact 查看器主体分发组件：独立承接加载态、错误态与全部 payload 视图，
+ * 避免 `ArtifactViewerScreen` 超过 DEX 256 寄存器限制触发 ART `VerifyError`。
+ */
+@Composable
+private fun ArtifactViewerPayloadBody(
+    loading: Boolean,
+    errorText: String?,
+    payload: ViewerPayload?,
+    titleText: String,
+    sandboxHostId: String,
+    artifactId: String,
+    host: HostModel,
+    isHostOnline: Boolean,
+    isReadOnlyProxy: Boolean,
+    desktopView: Boolean,
+    showDocumentSource: Boolean,
+    isLandscape: Boolean,
+    slidesImmersive: Boolean,
+    selectedCanvasSheetId: String?,
+    parsedInitialPlace: YuyuLink.Artifact.Place?,
+    reloadNonce: Int,
+    runtimeScript: String,
+    threads: List<CommentThread>,
+    activeSessions: List<ArtifactSession>,
+    fetchArtifactFile: suspend (Int, String) -> ByteArray,
+    onRetryLoad: () -> Unit,
+    onToggleSlidesChrome: () -> Unit,
+    onRuntimeMessage: (String, (String) -> Unit) -> Unit,
+    onLinkClick: (String) -> Unit,
+    onSelectCanvasSheet: (String) -> Unit,
+    onCurrentCanvasPageChanged: (Pair<CommentAnchor.Page, String>?) -> Unit,
+    onLongPressCanvasPin: (CanvasPinDraft) -> Unit,
+    onTapCanvasPin: () -> Unit,
+    onOpenSession: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    Box(modifier = modifier) {
+        when {
+            loading && payload == null -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    DotMatrix(size = 24.dp, color = colors.ink3, animated = true)
+                }
+            }
+            errorText != null && payload == null -> {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    YuyuIconView(icon = YuyuIcon.Alert, size = 30.dp, tint = colors.dangerStrong)
+                    SelectionContainer {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = YuyuStrings.t("Could not open this artifact"),
+                                style = YuyuType.navTitle,
+                                color = colors.ink,
+                            )
+                            Text(text = errorText, style = YuyuType.facts, color = colors.ink3)
+                        }
+                    }
+                    YuyuButton(
+                        text = YuyuStrings.t("Retry"),
+                        style = YuyuButtonStyle.Subtle,
+                        compact = true,
+                        onClick = onRetryLoad,
+                    )
+                }
+            }
+            else -> {
+                when (val p = payload) {
+                    is ViewerPayload.Page -> {
+                        SandboxedArtifactWebView(
+                            hostId = sandboxHostId,
+                            artifactId = artifactId,
+                            html = p.html,
+                            version = p.content.version,
+                            desktopView = desktopView,
+                            runtimeScript = runtimeScript,
+                            pins = ArtifactComments.pins(threads),
+                            fetchFile = fetchArtifactFile,
+                            onRuntimeMessage = onRuntimeMessage,
+                            onExternalLink = onLinkClick,
+                            entryPath = p.entryPath,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    is ViewerPayload.Document -> {
+                        DocumentArtifactView(
+                            markdown = p.markdown,
+                            initialSection = parsedInitialPlace as? YuyuLink.Artifact.Place.Section,
+                            showSource = showDocumentSource,
+                            onLinkClick = onLinkClick,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    is ViewerPayload.Slides -> {
+                        val startSlideIndex = remember(p.deck, parsedInitialPlace) {
+                            (parsedInitialPlace as? YuyuLink.Artifact.Place.Slide)
+                                ?.let { YuyuLink.resolveSlideIndex(p.deck.slides, it) }
+                                ?: 0
+                        }
+                        SlidesArtifactView(
+                            deck = p.deck,
+                            version = p.content.version,
+                            fetchFile = fetchArtifactFile,
+                            initialSlideIndex = startSlideIndex,
+                            isLandscape = isLandscape,
+                            chromeHidden = slidesImmersive,
+                            onToggleChrome = onToggleSlidesChrome,
+                            onLinkClick = onLinkClick,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    is ViewerPayload.Sheet -> {
+                        SheetArtifactView(
+                            workbook = p.workbook,
+                            initialRange = parsedInitialPlace as? YuyuLink.Artifact.Place.Range,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    is ViewerPayload.Diagram -> {
+                        DiagramArtifactView(
+                            diagram = p.diagram,
+                            initialPageId = (parsedInitialPlace as? YuyuLink.Artifact.Place.Page)?.id,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    is ViewerPayload.Board -> {
+                        val activeSheetId = selectedCanvasSheetId ?: p.document.canvases.firstOrNull()?.id.orEmpty()
+                        val layout = remember(p.document, activeSheetId, p.files) {
+                            p.document.layout(activeSheetId) { it in p.files }
+                        }
+                        val sig = remember(p.content, reloadNonce) {
+                            "${p.content.version}|${p.content.files.joinToString(",") { "${it.path}:${it.size}" }}|$reloadNonce"
+                        }
+                        InteractiveCanvasArtifactView(
+                            sandboxHostId = sandboxHostId,
+                            artifactId = artifactId,
+                            document = p.document,
+                            layout = layout,
+                            initialFrameId = (parsedInitialPlace as? YuyuLink.Artifact.Place.Frame)?.id,
+                            version = p.content.version,
+                            activeSheetId = activeSheetId,
+                            runtimeScript = runtimeScript,
+                            threads = threads,
+                            activeSessions = activeSessions,
+                            host = host,
+                            fetchFile = fetchArtifactFile,
+                            onRuntimeMessage = onRuntimeMessage,
+                            onExternalLink = onLinkClick,
+                            onSelectSheet = onSelectCanvasSheet,
+                            onCurrentPageChanged = onCurrentCanvasPageChanged,
+                            onLongPressPin = if (isReadOnlyProxy) { _ -> } else onLongPressCanvasPin,
+                            onTapPin = if (isReadOnlyProxy) { {} } else onTapCanvasPin,
+                            onOpenSession = onOpenSession,
+                            contentSignature = sig,
+                            isHostOnline = isHostOnline,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    is ViewerPayload.UnknownType -> {
+                        UnknownArtifactTypeView(
+                            title = titleText,
+                            typeName = p.typeName,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    is ViewerPayload.Unreadable -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(text = p.reason, style = YuyuType.body, color = colors.ink3)
+                        }
+                    }
+                    null -> Unit
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -4616,36 +4687,21 @@ internal fun InteractiveCanvasArtifactView(
     }
 
     val stillStore = remember(sandboxHostId, artifactId, version, activeSheetId, contentSignature) { CanvasStillStore() }
-    var stillVersion by remember(stillStore) { mutableIntStateOf(0) }
-    var viewportEpoch by remember(stillStore) { mutableIntStateOf(0) }
-    var capturingIndex by remember(stillStore) { mutableStateOf<Int?>(null) }
-    var failedIndices by remember(stillStore) { mutableStateOf<Set<Int>>(emptySet()) }
-    var autoRetriedIndices by remember(stillStore) { mutableStateOf<Set<Int>>(emptySet()) }
-    var stoppedIndices by remember(stillStore) { mutableStateOf<Set<Int>>(emptySet()) }
-    var autoOpenCounts by remember(stillStore) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
-    var retryNonces by remember(stillStore) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
-    var isInteracting by remember(stillStore) { mutableStateOf(false) }
+    val st = remember(stillStore) { CanvasStillRuntimeState(isHostOnline) }
     var inBackground by remember { mutableStateOf(false) }
-    var lowMemoryPaused by remember(stillStore) { mutableStateOf(false) }
-    var lowMemorySeq by remember(stillStore) { mutableIntStateOf(0) }
-    var wasHostOnline by remember(stillStore) { mutableStateOf(isHostOnline) }
 
     DisposableEffect(stillStore, lifecycleOwner, appContext) {
-        val onTrim: () -> Unit = {
-            lowMemoryPaused = true
-            lowMemorySeq++
-        }
         val obs = LifecycleEventObserver { _, e ->
             if (e == Lifecycle.Event.ON_STOP) inBackground = true
             else if (e == Lifecycle.Event.ON_START) {
                 inBackground = false
-                lowMemoryPaused = false
+                st.lowMemoryPaused = false
             }
         }
         val cb = object : ComponentCallbacks2 {
-            override fun onTrimMemory(level: Int) { if (isCanvasLowMemoryTrimLevel(level)) onTrim() }
+            override fun onTrimMemory(level: Int) { if (isCanvasLowMemoryTrimLevel(level)) st.triggerLowMemory() }
             override fun onConfigurationChanged(newConfig: Configuration) = Unit
-            @Deprecated("Deprecated in Java") override fun onLowMemory() { onTrim() }
+            @Deprecated("Deprecated in Java") override fun onLowMemory() { st.triggerLowMemory() }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         appContext.registerComponentCallbacks(cb)
@@ -4656,27 +4712,16 @@ internal fun InteractiveCanvasArtifactView(
         }
     }
     LaunchedEffect(lowMemorySignal, stillStore) {
-        if (lowMemorySignal > 0) {
-            lowMemoryPaused = true
-            lowMemorySeq++
-        }
+        if (lowMemorySignal > 0) st.triggerLowMemory()
     }
-    LaunchedEffect(stillStore, lowMemorySeq) {
-        if (lowMemorySeq > 0 && lowMemoryPaused) {
+    LaunchedEffect(stillStore, st.lowMemorySeq) {
+        if (st.lowMemorySeq > 0 && st.lowMemoryPaused) {
             delay(lowMemoryPauseMs)
-            lowMemoryPaused = false
+            st.lowMemoryPaused = false
         }
     }
     LaunchedEffect(isHostOnline, stillStore) {
-        val cameOnline = !wasHostOnline && isHostOnline
-        wasHostOnline = isHostOnline
-        val toRetry = if (cameOnline) planCanvasReconnectRetries(failedIndices, autoRetriedIndices) else emptySet()
-        if (toRetry.isNotEmpty()) {
-            autoRetriedIndices = autoRetriedIndices + toRetry
-            failedIndices = failedIndices - toRetry
-            autoOpenCounts = autoOpenCounts + toRetry.associateWith { clampAutoOpenCountForRetry(autoOpenCounts[it] ?: 0) }
-            retryNonces = retryNonces + toRetry.associateWith { (retryNonces[it] ?: 0) + 1 }
-        }
+        st.handleHostOnlineChange(isHostOnline)
     }
 
     // 聚焦单页时按系统返回键优先退出聚焦回到画布
@@ -4723,8 +4768,8 @@ internal fun InteractiveCanvasArtifactView(
             zoom = fitAllZoom
             panX = (viewportW - contentW * fitAllZoom) / 2f - layout.x.toFloat() * fitAllZoom
             panY = (viewportH - contentH * fitAllZoom) / 2f - layout.y.toFloat() * fitAllZoom
-            lowMemoryPaused = false
-            viewportEpoch++
+            st.lowMemoryPaused = false
+            st.viewportEpoch++
         }
 
         fun focusPage(index: Int) {
@@ -4736,7 +4781,7 @@ internal fun InteractiveCanvasArtifactView(
             zoom = fitZ
             panX = (viewportW - pw * fitZ) / 2f - placed.x.toFloat() * fitZ
             panY = (viewportH - ph * fitZ) / 2f - placed.y.toFloat() * fitZ
-            viewportEpoch++
+            st.viewportEpoch++
         }
 
         fun zoomAroundViewportCenter(factor: Float) {
@@ -4751,7 +4796,7 @@ internal fun InteractiveCanvasArtifactView(
             zoom = next.zoom
             panX = next.panX
             panY = next.panY
-            viewportEpoch++
+            st.viewportEpoch++
         }
 
         LaunchedEffect(sandboxHostId, artifactId, activeSheetId, layout, viewportW, viewportH) {
@@ -4768,19 +4813,19 @@ internal fun InteractiveCanvasArtifactView(
             }
         }
 
-        val hardPaused = focusedPageIndex != null || inBackground || lowMemoryPaused || !initialized
-        LaunchedEffect(stillStore, stillVersion, lowMemorySeq, isInteracting, viewportEpoch) {
+        val hardPaused = focusedPageIndex != null || inBackground || st.lowMemoryPaused || !initialized
+        LaunchedEffect(stillStore, st.stillVersion, st.lowMemorySeq, st.isInteracting, st.viewportEpoch) {
             val plan = planCanvasStillTrim(
                 latestFrameRects,
                 latestViewport,
                 stillStore.entries(),
-                lowMemory = lowMemoryPaused,
+                lowMemory = st.lowMemoryPaused,
             )
-            if (isInteracting) {
-                if (lowMemoryPaused && stillStore.evictOnly(plan.evict)) stillVersion++
+            if (st.isInteracting) {
+                if (st.lowMemoryPaused && stillStore.evictOnly(plan.evict)) st.stillVersion++
                 return@LaunchedEffect
             }
-            if (stillStore.evictOnly(plan.evict)) stillVersion++
+            if (stillStore.evictOnly(plan.evict)) st.stillVersion++
             val jobs = stillStore.beginShrinks(plan.shrink)
             if (jobs.isNotEmpty()) {
                 trimScope.launch {
@@ -4791,61 +4836,50 @@ internal fun InteractiveCanvasArtifactView(
                             }.getOrNull()
                         }
                         if (stillStore.finishShrink(item.index, origBmp, scaled)) {
-                            stillVersion++
+                            st.stillVersion++
                         }
                     }
                 }
             }
         }
         LaunchedEffect(
-            stillStore, stillVersion, hardPaused, isInteracting, safeSelectedIndex,
-            failedIndices, stoppedIndices, autoOpenCounts, viewportEpoch, viewportW, viewportH, capturingIndex,
+            stillStore, st.stillVersion, hardPaused, st.isInteracting, safeSelectedIndex,
+            st.failedIndices, st.stoppedIndices, st.autoOpenCounts, st.viewportEpoch, viewportW, viewportH, st.capturingIndex,
         ) {
             val captured = stillStore.snapshotKeys()
-            val shrunk = if (lowMemoryPaused) emptySet() else stillStore.shrunkKeys()
+            val shrunk = if (st.lowMemoryPaused) emptySet() else stillStore.shrunkKeys()
             val kept = resolveInFlightCanvasCapture(
-                latestFrameRects, latestViewport, safeSelectedIndex, capturingIndex,
-                captured, failedIndices, stoppedIndices, isInteracting, hardPaused, shrunk,
+                latestFrameRects, latestViewport, safeSelectedIndex, st.capturingIndex,
+                captured, st.failedIndices, st.stoppedIndices, st.isInteracting, hardPaused, shrunk,
             )
             if (kept != null) {
-                capturingIndex = kept
+                st.capturingIndex = kept
                 return@LaunchedEffect
             }
-            val next = if (hardPaused || isInteracting) null else selectNextCanvasCapture(
-                latestFrameRects, latestViewport, safeSelectedIndex, captured, failedIndices, stoppedIndices, false, autoOpenCounts, shrunk = shrunk,
+            val next = if (hardPaused || st.isInteracting) null else selectNextCanvasCapture(
+                latestFrameRects, latestViewport, safeSelectedIndex, captured, st.failedIndices, st.stoppedIndices, false, st.autoOpenCounts, shrunk = shrunk,
             )
-            if (next != null) autoOpenCounts = autoOpenCounts + (next to ((autoOpenCounts[next] ?: 0) + 1))
-            capturingIndex = next
+            if (next != null) st.autoOpenCounts = st.autoOpenCounts + (next to ((st.autoOpenCounts[next] ?: 0) + 1))
+            st.capturingIndex = next
         }
-        LaunchedEffect(stillStore, capturingIndex, isInteracting) {
-            val idx = capturingIndex ?: return@LaunchedEffect
-            if (isInteracting) return@LaunchedEffect
+        LaunchedEffect(stillStore, st.capturingIndex, st.isInteracting) {
+            val idx = st.capturingIndex ?: return@LaunchedEffect
+            if (st.isInteracting) return@LaunchedEffect
             delay(12_000L)
-            if (capturingIndex == idx && (stillStore.get(idx) == null || stillStore.isShrunk(idx))) {
-                failedIndices = failedIndices + idx
-                capturingIndex = null
+            if (st.capturingIndex == idx && (stillStore.get(idx) == null || stillStore.isShrunk(idx))) {
+                st.onFrameOutcome(idx, stopped = false)
             }
         }
         val plannedLive = selectLiveCanvasFrames(
-            frameRects, canvasViewport, safeSelectedIndex, capturingIndex,
-            failedIndices, stoppedIndices, focusedPageIndex != null, inBackground, lowMemoryPaused,
+            frameRects, canvasViewport, safeSelectedIndex, st.capturingIndex,
+            st.failedIndices, st.stoppedIndices, focusedPageIndex != null, inBackground, st.lowMemoryPaused,
         ).toSet()
-        var stableLive by remember(stillStore) { mutableStateOf(emptySet<Int>()) }
-        val livePageIndices = if (isInteracting && focusedPageIndex == null) {
-            stableLive.filterTo(LinkedHashSet()) { it !in failedIndices && it !in stoppedIndices }
+        val livePageIndices = if (st.isInteracting && focusedPageIndex == null) {
+            st.stableLive.filterTo(LinkedHashSet()) { it !in st.failedIndices && it !in st.stoppedIndices }
         } else {
-            plannedLive.also { stableLive = it }
+            plannedLive.also { st.stableLive = it }
         }
-        val activeCaptureIdx = capturingIndex?.takeIf { it in livePageIndices && it != safeSelectedIndex }
-        val onStillReady: (Int, Bitmap) -> Unit = { idx, bmp ->
-            stillStore.put(idx, bmp)
-            stillVersion++
-            if (capturingIndex == idx) capturingIndex = null
-        }
-        val onFrameOutcome: (Int, Boolean) -> Unit = { idx, stopped ->
-            if (stopped) stoppedIndices = stoppedIndices + idx else failedIndices = failedIndices + idx
-            if (capturingIndex == idx) capturingIndex = null
-        }
+        val activeCaptureIdx = st.capturingIndex?.takeIf { it in livePageIndices && it != safeSelectedIndex }
         val capPlaced = activeCaptureIdx?.let { layout.pages.getOrNull(it) }
         val capFile = capPlaced?.page?.file
         if (activeCaptureIdx != null && capPlaced != null && !capFile.isNullOrBlank()) {
@@ -4853,13 +4887,16 @@ internal fun InteractiveCanvasArtifactView(
             val sc = min(1f, min(viewportW / sz.widthPx, viewportH / sz.heightPx))
             val sw = (sz.widthPx * sc).roundToInt().coerceAtLeast(1)
             val sh = (sz.heightPx * sc).roundToInt().coerceAtLeast(1)
-            key("cap", stillStore, activeCaptureIdx, retryNonces[activeCaptureIdx] ?: 0) {
+            val capNonce = st.retryNonces[activeCaptureIdx] ?: 0
+            key("cap", stillStore, activeCaptureIdx, capNonce) {
                 CanvasFramePreviewWebView(
                     sandboxHostId, artifactId, version, capFile,
                     capPlaced.page.width.toInt().coerceAtLeast(64), capPlaced.page.height.toInt().coerceAtLeast(64),
                     sw, sh, fetchFile, Modifier.size(with(density) { sw.toDp() }, with(density) { sh.toDp() }),
-                    sz, true, true, retryNonces[activeCaptureIdx] ?: 0, activeCaptureIdx, previewRenderer, {},
-                    { onStillReady(activeCaptureIdx, it) }, { onFrameOutcome(activeCaptureIdx, false) }, { onFrameOutcome(activeCaptureIdx, true) },
+                    sz, true, true, capNonce, activeCaptureIdx, previewRenderer, {},
+                    { st.onStillReady(stillStore, activeCaptureIdx, it) },
+                    { st.onFrameOutcome(activeCaptureIdx, false) },
+                    { st.onFrameOutcome(activeCaptureIdx, true) },
                 )
             }
         }
@@ -4878,13 +4915,13 @@ internal fun InteractiveCanvasArtifactView(
                             val ev = awaitPointerEvent(PointerEventPass.Initial)
                             if (!active && (ev.changes.count { it.pressed } >= 2 || ev.changes.any { it.positionChanged() })) {
                                 active = true
-                                isInteracting = true
+                                st.isInteracting = true
                             }
                         } while (ev.changes.any { it.pressed })
                         if (active) {
-                            isInteracting = false
-                            lowMemoryPaused = false
-                            viewportEpoch++
+                            st.isInteracting = false
+                            st.lowMemoryPaused = false
+                            st.viewportEpoch++
                         }
                     }
                 }
@@ -5101,8 +5138,8 @@ internal fun InteractiveCanvasArtifactView(
                     }
 
                     val pageFile = placed.page.file
-                    val stillBmp = stillVersion.let { stillStore.get(idx) }
-                    val showRetry = !placed.page.blank && !pageFile.isNullOrBlank() && stillBmp == null && (idx in failedIndices || idx in stoppedIndices)
+                    val stillBmp = st.stillVersion.let { stillStore.get(idx) }
+                    val showRetry = !placed.page.blank && !pageFile.isNullOrBlank() && stillBmp == null && (idx in st.failedIndices || idx in st.stoppedIndices)
                     Box(
                         modifier = Modifier
                             .canvasWorldPlacement(
@@ -5121,12 +5158,9 @@ internal fun InteractiveCanvasArtifactView(
                                 shape = RoundedCornerShape(8.dp),
                             )
                             .clickable {
-                                lowMemoryPaused = false
+                                st.lowMemoryPaused = false
                                 if (showRetry) {
-                                    failedIndices = failedIndices - idx
-                                    stoppedIndices = stoppedIndices - idx
-                                    autoOpenCounts = autoOpenCounts - idx
-                                    retryNonces = retryNonces + (idx to ((retryNonces[idx] ?: 0) + 1))
+                                    st.retryManual(idx)
                                     selectedPageIndex = idx
                                 } else if (safeSelectedIndex == idx && !placed.page.blank && !pageFile.isNullOrBlank()) {
                                     focusedPageIndex = idx
@@ -5151,8 +5185,8 @@ internal fun InteractiveCanvasArtifactView(
                             }
                         }
                         if (!placed.page.blank && !pageFile.isNullOrBlank() && idx in livePageIndices && idx != activeCaptureIdx) {
-                            val nonce = retryNonces[idx] ?: 0
-                            val needsFreshStill = stillBmp == null || (stillStore.isShrunk(idx) && !lowMemoryPaused)
+                            val nonce = st.retryNonces[idx] ?: 0
+                            val needsFreshStill = stillBmp == null || (stillStore.isShrunk(idx) && !st.lowMemoryPaused)
                             key(stillStore, placed.page.id ?: pageFile, nonce) {
                                 var painted by remember(stillStore, idx, nonce) { mutableStateOf(false) }
                                 CanvasFramePreviewWebView(
@@ -5160,7 +5194,10 @@ internal fun InteractiveCanvasArtifactView(
                                     placed.page.width.toInt().coerceAtLeast(64), placed.page.height.toInt().coerceAtLeast(64),
                                     frame.widthPx, frame.heightPx, fetchFile, Modifier.fillMaxSize().alpha(if (painted) 1f else 0.004f),
                                     stillSizeFor(placed), false, needsFreshStill, nonce, idx, previewRenderer,
-                                    { painted = true }, { onStillReady(idx, it) }, { onFrameOutcome(idx, false) }, { onFrameOutcome(idx, true) },
+                                    { painted = true },
+                                    { st.onStillReady(stillStore, idx, it) },
+                                    { st.onFrameOutcome(idx, false) },
+                                    { st.onFrameOutcome(idx, true) },
                                 )
                             }
                         }

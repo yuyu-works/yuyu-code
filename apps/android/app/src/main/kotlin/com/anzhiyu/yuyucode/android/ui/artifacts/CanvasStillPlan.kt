@@ -5,6 +5,11 @@ import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
 import android.view.View
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -355,5 +360,57 @@ internal class CanvasStillStore {
 
     fun clear() {
         records.clear()
+    }
+}
+
+@Stable
+internal class CanvasStillRuntimeState(initialOnline: Boolean) {
+    var stillVersion by mutableIntStateOf(0)
+    var viewportEpoch by mutableIntStateOf(0)
+    var capturingIndex by mutableStateOf<Int?>(null)
+    var failedIndices by mutableStateOf<Set<Int>>(emptySet())
+    var autoRetriedIndices by mutableStateOf<Set<Int>>(emptySet())
+    var stoppedIndices by mutableStateOf<Set<Int>>(emptySet())
+    var autoOpenCounts by mutableStateOf<Map<Int, Int>>(emptyMap())
+    var retryNonces by mutableStateOf<Map<Int, Int>>(emptyMap())
+    var isInteracting by mutableStateOf(false)
+    var lowMemoryPaused by mutableStateOf(false)
+    var lowMemorySeq by mutableIntStateOf(0)
+    var wasHostOnline by mutableStateOf(initialOnline)
+    var stableLive by mutableStateOf<Set<Int>>(emptySet())
+
+    fun triggerLowMemory() {
+        lowMemoryPaused = true
+        lowMemorySeq++
+    }
+
+    fun handleHostOnlineChange(isHostOnline: Boolean) {
+        val cameOnline = !wasHostOnline && isHostOnline
+        wasHostOnline = isHostOnline
+        val toRetry = if (cameOnline) planCanvasReconnectRetries(failedIndices, autoRetriedIndices) else emptySet()
+        if (toRetry.isNotEmpty()) {
+            autoRetriedIndices = autoRetriedIndices + toRetry
+            failedIndices = failedIndices - toRetry
+            autoOpenCounts = autoOpenCounts + toRetry.associateWith { clampAutoOpenCountForRetry(autoOpenCounts[it] ?: 0) }
+            retryNonces = retryNonces + toRetry.associateWith { (retryNonces[it] ?: 0) + 1 }
+        }
+    }
+
+    fun onStillReady(store: CanvasStillStore, idx: Int, bmp: Bitmap) {
+        store.put(idx, bmp)
+        stillVersion++
+        if (capturingIndex == idx) capturingIndex = null
+    }
+
+    fun onFrameOutcome(idx: Int, stopped: Boolean) {
+        if (stopped) stoppedIndices = stoppedIndices + idx else failedIndices = failedIndices + idx
+        if (capturingIndex == idx) capturingIndex = null
+    }
+
+    fun retryManual(idx: Int) {
+        failedIndices = failedIndices - idx
+        stoppedIndices = stoppedIndices - idx
+        autoOpenCounts = autoOpenCounts - idx
+        retryNonces = retryNonces + (idx to ((retryNonces[idx] ?: 0) + 1))
     }
 }
