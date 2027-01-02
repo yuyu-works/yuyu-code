@@ -255,6 +255,21 @@ enum AppRoute: Hashable {
       return nil
     }
   }
+
+  /// The session this route displays, used to pop open pages across windows after deletion.
+  var deletedSessionRef: SessionRef? {
+    switch self {
+    case .session(let ref), .sessionPanel(let ref, _), .workbenchPanel(let ref, _),
+      .botTerminals(let ref), .newSubSession(let ref):
+      return ref
+    case .routineRun(let ref):
+      return SessionRef(hostId: ref.hostId, sessionId: ref.sessionId)
+    case .overviewDetail(.session(let hostId, let sessionId)):
+      return SessionRef(hostId: hostId, sessionId: sessionId)
+    default:
+      return nil
+    }
+  }
 }
 
 /// The whole window: the tabs with pages pushed over them, or, where there is room, the tabs as a

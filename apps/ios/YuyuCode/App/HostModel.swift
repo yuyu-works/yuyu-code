@@ -1793,6 +1793,7 @@ final class HostModel: Identifiable {
       deleteSavedThreads(of: sessionIds)
       discardDrafts(of: sessionIds)
       client.pictures.forget(sessions: sessionIds)
+      app?.pruneDeletedSessionNavigation(hostId: self.id, sessionIds: sessionIds)
     }
   }
 
@@ -3070,6 +3071,7 @@ final class HostModel: Identifiable {
           MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
           discardDrafts(of: [sessionId])
           client.pictures.forget(sessions: [sessionId])
+          app?.pruneDeletedSessionNavigation(hostId: id, sessionIds: [sessionId])
         case .botRemoved(let botId):
           AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
           botAvatarVersions[botId, default: 0] &+= 1

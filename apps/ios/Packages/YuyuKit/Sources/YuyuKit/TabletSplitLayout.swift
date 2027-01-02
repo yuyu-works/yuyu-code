@@ -419,6 +419,61 @@ public enum FilteredHostNavigation {
 extension FilteredHostNavigation.Result: Sendable
 where Selection: Sendable, Route: Sendable, Section: Sendable {}
 
+/// Pure navigation pruning rules when one or more sessions are deleted. Clears matching split
+/// selections and pops deleted session routes (and routes stacked above them) across every window
+/// without changing unrelated windows or switching tabs.
+public enum DeletedSessionNavigation {
+  public struct Result<Selection: Equatable, Route: Equatable, Section: Hashable>: Equatable {
+    public var selection: Selection?
+    public var paths: [Section: [Route]]
+    public var changed: Bool
+
+    public init(selection: Selection?, paths: [Section: [Route]], changed: Bool) {
+      self.selection = selection
+      self.paths = paths
+      self.changed = changed
+    }
+  }
+
+  public static func prune<Selection: Hashable, Route: Equatable, Section: Hashable>(
+    selection: Selection?,
+    paths: [Section: [Route]],
+    deletedSessions: Set<Selection>,
+    routeSession: (Route) -> Selection?
+  ) -> Result<Selection, Route, Section> {
+    guard !deletedSessions.isEmpty else {
+      return Result(selection: selection, paths: paths, changed: false)
+    }
+
+    var nextSelection = selection
+    var changed = false
+    if let selected = selection, deletedSessions.contains(selected) {
+      nextSelection = nil
+      changed = true
+    }
+
+    var nextPaths = paths
+    for (tab, stack) in paths {
+      guard !stack.isEmpty else { continue }
+      let trimmed = Array(
+        stack.prefix { route in
+          guard let ref = routeSession(route) else { return true }
+          return !deletedSessions.contains(ref)
+        }
+      )
+      if trimmed.count != stack.count {
+        nextPaths[tab] = trimmed
+        changed = true
+      }
+    }
+
+    return Result(selection: nextSelection, paths: nextPaths, changed: changed)
+  }
+}
+
+extension DeletedSessionNavigation.Result: Sendable
+where Selection: Sendable, Route: Sendable, Section: Sendable {}
+
 /// Pure, idempotent state machine governing Column 3 (Workbench / Artifacts / Bot / Inbox detail)
 /// panel transitions and single-source animation policy.
 public enum TabletWorkbenchPanelMachine {
