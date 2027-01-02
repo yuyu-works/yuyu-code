@@ -14509,7 +14509,7 @@ object YuyuStrings {
         m["This session is open in a terminal. Exit it there with %@, and its conversation shows up here."] = "这个会话正在终端里打开。在那里用 %@ 退出后，对话会显示在这里。"
         m["This session is using the full screen. Only a single window can be shown here."] = "当前在操作整个屏幕，这里只能显示单个窗口。"
         m["This session's worktree and its branch were removed, so it can't continue."] = "这个会话的工作树和分支已被删除，无法继续。"
-        m["This shortcut was deleted. Save again to add it as a new one."] = "这个快捷键已经删掉了。再点「保存」，会当新的加上。"
+        m["This shortcut was deleted. Save again to add it as a new one."] = "这个快捷键已经删掉了。再点「存好」，会当新的加上。"
         m["This sign-in expired. Try again."] = "本次登录已过期，请重试。"
         m["This sign-in session has expired. Close and try signing in again."] = "本次登录已过期，请关闭后重新发起登录。"
         m["This skill is no longer installed on this computer."] = "此 Skill 已不在这台电脑上。"

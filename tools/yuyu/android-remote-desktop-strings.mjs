@@ -74,7 +74,7 @@ export const DESKTOP_SHORTCUT_TEXT = [
   ['Couldn’t load. Try again.', '读不到，再试一次'],
   [
     'This shortcut was deleted. Save again to add it as a new one.',
-    '这个快捷键已经删掉了。再点「保存」，会当新的加上。',
+    '这个快捷键已经删掉了。再点「存好」，会当新的加上。',
   ],
   ['Shortcut, %@', '快捷键，%@'],
   ['Space', '空格'],

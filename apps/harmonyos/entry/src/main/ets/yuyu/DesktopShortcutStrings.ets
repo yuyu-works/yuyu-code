@@ -101,7 +101,7 @@ const ZH_SHORTCUTS: DesktopShortcutStrings = {
   name: '名字',
   limitReached: '最多 50 个',
   duplicate: '已经有这一个了',
-  deletedElsewhere: '这个快捷键已经删掉了。再点「保存」，会当新的加上。',
+  deletedElsewhere: '这个快捷键已经删掉了。再点「存好」，会当新的加上。',
   failed: '读不到，再试一次',
   notSaved: '没存上，再试一次',
   pin: '放到手边，',

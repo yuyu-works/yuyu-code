@@ -874,7 +874,7 @@ test('save and delete wait for host confirmation, stay with error on failure, sk
 test('saving a shortcut deleted elsewhere warns while keeping draft, then follows Add path with duplicate and 50-item checks', () => {
   const original = { id: 'u-1234abcd', name: '构建', key: { code: 'KeyB', modifiers: ['meta'] }, hand: true };
   const f = fixture({ language: 'zh-CN', os: 'mac', items: [original] });
-  const deletedNotice = '这个快捷键已经删掉了。再点「保存」，会当新的加上。';
+  const deletedNotice = '这个快捷键已经删掉了。再点「存好」，会当新的加上。';
 
   // 1. Deleted elsewhere -> first Save warns and keeps draft, second Save adds as new.
   f.tagged('Row', '快捷键，构建').onClick[0]();
