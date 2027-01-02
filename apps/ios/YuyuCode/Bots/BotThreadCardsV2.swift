@@ -93,11 +93,13 @@ struct BotDeliveryCard: View {
             .foregroundStyle(Palette.ink3)
         }
         Spacer(minLength: 4)
-        if let sid = entry.sessionId {
+        if let sid = entry.sessionId, !sid.isEmpty {
           Button("Session") {
-            if let targetHost {
-              app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: splitCanDockColumns)
-            }
+            app.openBotWorkSession(
+              sid,
+              targetHostId: entry.targetHostId,
+              fallbackHost: model.host,
+              regular: splitCanDockColumns)
           }
           .font(Typography.scaled(12, .semibold, relativeTo: .caption))
           .foregroundStyle(Palette.primaryInk)
@@ -187,15 +189,11 @@ struct BotNoticeCard: View {
       }
 
       Button {
-        let sid = live?.sessionId ?? entry.job.sessionId
-        if let sid {
-          let targetHost =
-            (live?.targetHostId ?? entry.job.targetHostId).flatMap { app.host($0) }
-            ?? ((live?.targetHostId ?? entry.job.targetHostId) == nil ? model.host : nil)
-          if let targetHost {
-            app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: splitCanDockColumns)
-          }
-        }
+        app.openBotWorkSession(
+          live?.sessionId ?? entry.job.sessionId,
+          targetHostId: live?.targetHostId ?? entry.job.targetHostId,
+          fallbackHost: model.host,
+          regular: splitCanDockColumns)
       } label: {
         HStack(spacing: 8) {
           if status == .running {
@@ -296,6 +294,26 @@ private struct BotAskCard<Answers: View>: View {
   }
 }
 
+struct BotProjectGrantNote: View {
+  let preview: BotTargetGrantPreview
+
+  var body: some View {
+    let level = BotV2Labels.grantLevelTitle(preview.level)
+    Group {
+      if preview.computer {
+        Text("Project access: \(level) (existing computer grant)", tableName: "Yuyu")
+      } else if preview.pathGrant {
+        Text("Project access: \(level) (existing path grant)", tableName: "Yuyu")
+      } else {
+        Text("Project access: \(level) (selected level)", tableName: "Yuyu")
+      }
+    }
+    .yuyuFont(.facts)
+    .foregroundStyle(preview.level == .full ? Palette.dangerStrong : Palette.ink)
+    .fixedSize(horizontal: false, vertical: true)
+  }
+}
+
 struct BotTargetAccessCard: View {
   let entry: BotTargetAccessEntry
   let model: SessionModel
@@ -341,6 +359,9 @@ struct BotTargetAccessCard: View {
         }
       } else {
         // A lower level than the one asked for can be given, never a higher one.
+        let preview = entry.projectGrantPreview(at: chosenLevel)
+        let projectLevel = preview?.level ?? chosenLevel
+        if let preview { BotProjectGrantNote(preview: preview) }
         let levels = entry.registerProjectOnly ? [] : BotGrantLevel.upTo(entry.requestedLevel)
         if levels.count > 1 {
           PopButton {
@@ -365,10 +386,10 @@ struct BotTargetAccessCard: View {
           Button("Deny", image: .close) { answer(.decline) }.buttonStyle(BotAnswerStyle(role: .decline, large: true))
           if entry.registerProjectOnly {
             Button {
-              answer(.allowPermanent, registerProject: true)
+              answer(.allowPermanent, registerProject: true, preview: preview)
             } label: {
               Label {
-                Text("Register (\(BotV2Labels.grantLevelTitle(chosenLevel)))", tableName: "Yuyu")
+                Text("Register (\(BotV2Labels.grantLevelTitle(projectLevel)))", tableName: "Yuyu")
               } icon: {
                 Image(icon: .check)
               }
@@ -381,10 +402,10 @@ struct BotTargetAccessCard: View {
         }
         if !entry.registerProjectOnly {
           Button {
-            answer(.allowPermanent)
+            answer(.allowPermanent, preview: preview)
           } label: {
             Label {
-              Text(verbatim: BotTargetAccessCopy.permanentAllowTitle(for: entry, level: chosenLevel))
+              Text(verbatim: BotTargetAccessCopy.permanentAllowTitle(for: entry, level: chosenLevel, preview: preview))
             } icon: {
               Image(icon: .checkDouble)
             }
@@ -393,10 +414,10 @@ struct BotTargetAccessCard: View {
         }
         if entry.canPromoteLocalFolderToProject {
           Button {
-            answer(.allowPermanent, registerProject: true)
+            answer(.allowPermanent, registerProject: true, preview: preview)
           } label: {
             Label {
-              Text("Add as project & always allow (\(BotV2Labels.grantLevelTitle(chosenLevel)))", tableName: "Yuyu")
+              Text("Add as project & always allow (\(BotV2Labels.grantLevelTitle(projectLevel)))", tableName: "Yuyu")
                 .fixedSize(horizontal: false, vertical: true)
             } icon: {
               Image(icon: .folderAdd)
@@ -415,7 +436,9 @@ struct BotTargetAccessCard: View {
     .failureAlert($failure)
   }
 
-  private func answer(_ decision: BotTargetAccessDecision, registerProject: Bool? = nil) {
+  private func answer(
+    _ decision: BotTargetAccessDecision, registerProject: Bool? = nil, preview: BotTargetGrantPreview? = nil
+  ) {
     guard !entry.unregisterProjectOnly || decision == .decline else { return }
     if decision != .decline, foldGate.revealIfFolded() { return }
     busy = true
@@ -441,7 +464,7 @@ struct BotTargetAccessCard: View {
           projectMode: decision == .decline ? nil : mode,
           projectPaths: decision == .decline ? nil : paths,
           level: decision == .decline ? nil : reviewedLevel,
-          registerProject: decision == .allowPermanent ? registerProject : nil
+          registerProject: decision == .allowPermanent ? registerProject : nil, reviewed: entry, preview: preview
         )
       } catch {
         failure = model.host.words(for: error)
@@ -1559,17 +1582,15 @@ struct BotWorkReadOnlyPermissionCard: View {
 
       AskedAccessRows(tool: tool)
 
-      if escalated, let homeHost, let botId = botRef?.botId {
-        let target = bot.map { BotWorkApprovalTarget.resolve(bot: $0, request: workRequest, bots: homeHost.bots) }
+      if escalated, let homeHost, let bot {
+        let target = BotWorkApprovalTarget.resolve(bot: bot, request: workRequest, bots: homeHost.bots)
         Button {
-          app.open(
-            .botChat(
-              BotChatRoute(hostId: homeHost.id, botId: target?.botId ?? botId, chatId: target?.chatId ?? "main")))
+          app.open(.botChat(BotChatRoute(hostId: homeHost.id, botId: target.botId, chatId: target.chatId)))
         } label: {
           Label(
             forceFallbackBanner
               ? String(localized: "Answer in Bot chat")
-              : String(localized: "Open \(target.flatMap { homeHost.bot($0.botId)?.name } ?? botName)"),
+              : String(localized: "Open \(homeHost.bot(target.botId)?.name ?? botName)"),
             image: .external
           )
           .frame(maxWidth: .infinity)
@@ -1684,8 +1705,8 @@ struct BotWorkReadOnlyBar: View {
           .disabled(copying)
       }
       ViewThatFits(in: .horizontal) {
-        HStack(spacing: 8) { actions(homeHost, botName: botName, horizontal: true) }
-        VStack(spacing: 6) { actions(homeHost, botName: botName, horizontal: false) }
+        HStack(spacing: 8) { actions(homeHost, bot: bot, botName: botName, horizontal: true) }
+        VStack(spacing: 6) { actions(homeHost, bot: bot, botName: botName, horizontal: false) }
       }
     }
     .padding(.horizontal, 14)
@@ -1707,7 +1728,9 @@ struct BotWorkReadOnlyBar: View {
     .failureAlert($failure)
   }
 
-  @ViewBuilder private func actions(_ homeHost: HostModel?, botName: String, horizontal: Bool) -> some View {
+  @ViewBuilder private func actions(
+    _ homeHost: HostModel?, bot: BotView?, botName: String, horizontal: Bool
+  ) -> some View {
     if isRunning {
       Button {
         model.stop()
@@ -1719,15 +1742,15 @@ struct BotWorkReadOnlyBar: View {
       .disabled(!model.host.state.isConnected)
     }
 
-    if let homeHost, let botId = botRef?.botId {
+    if let bot, let homeHost {
       Button {
         let title = session.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let quote =
           title.isEmpty
           ? String(localized: "About this session: ", table: "Yuyu")
           : String(localized: "About “\(title)”: ", table: "Yuyu")
-        let chatId = resolveSourceChatId(botId: botId, on: homeHost)
-        app.open(.botChat(BotChatRoute(hostId: homeHost.id, botId: botId, chatId: chatId, draftQuote: quote)))
+        let chatId = resolveSourceChatId(botId: bot.id, on: homeHost)
+        app.open(.botChat(BotChatRoute(hostId: homeHost.id, botId: bot.id, chatId: chatId, draftQuote: quote)))
       } label: {
         Label("Tell \(botName)", image: .chat).wrapsLargeText()
           .fixedSize(horizontal: horizontal, vertical: false)

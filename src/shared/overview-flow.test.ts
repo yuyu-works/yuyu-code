@@ -3,13 +3,18 @@ import {
   MAX_OUTCOMES,
   MAX_WORKFLOW_PARALLEL,
   MAX_WORKFLOW_STEPS,
+  type StepState,
+  type TaskStatus,
   type TaskStepSummary,
   type TaskSummaryEdge,
 } from './workflow'
 import {
   buildOverviewFlow,
   defaultOverviewFlowStep,
+  estimateOverviewFlowStripHeight,
   formatCjkBoundaries,
+  overviewFlowStepState,
+  wasWorkflowStepStarted,
   type OverviewFlowLabels,
 } from './overview-flow'
 
@@ -266,14 +271,73 @@ describe('buildOverviewFlow', () => {
     }
   })
 
-  it('picks waiting, then running, then stopped step by default', () => {
+  it('picks waiting, then held, then running, then stopped step by default', () => {
     expect(defaultOverviewFlowStep({ steps: threeWaySteps, status: 'running' })).toBe('web')
+    expect(
+      defaultOverviewFlowStep({
+        steps: [
+          makeStep('find', 'Find', 'done'),
+          makeStep('edit', 'Edit', 'waiting', { heldByUser: 'stopped' }),
+          makeStep('verify', 'Verify', 'running'),
+        ],
+        status: 'running',
+      }),
+    ).toBe('edit')
+    expect(
+      overviewFlowStepState(
+        'waiting',
+        'running',
+        makeStep('edit', 'Edit', 'waiting', { heldByUser: 'stopped' }),
+      ),
+    ).toBe('cut')
     expect(
       defaultOverviewFlowStep({
         steps: [makeStep('a', 'A', 'done'), makeStep('b', 'B', 'running')],
         status: 'cancelled',
       }),
     ).toBe('b')
+  })
+
+  it('maps started-then-stopped steps on cancelled workflows to cut while keeping unreached steps todo', () => {
+    const steps: TaskStepSummary[] = [
+      makeStep('build', 'Build', 'done'),
+      // Matches summaryOf() output when engine stops a running round: state is not_reached,
+      // but rounds > 0 / startedAt / sessionId record that this step actually started.
+      makeStep('deploy', 'Deploy', 'not_reached', {
+        rounds: 1,
+        agentId: 'claude-code',
+        sessionId: 'sess-deploy',
+        startedAt: 2_000,
+        endedAt: 3_000,
+      }),
+      makeStep('verify', 'Verify', 'not_reached'),
+    ]
+    const edges: TaskSummaryEdge[] = [
+      { from: 'build', outcome: 'Done', to: ['deploy'], back: false, taken: 1 },
+      { from: 'deploy', outcome: 'Done', to: ['verify'], back: false, taken: 0 },
+      { from: 'verify', outcome: 'Done', to: [], end: 'done', back: false, taken: 0 },
+    ]
+
+    expect(wasWorkflowStepStarted(steps[1]!)).toBe(true)
+    expect(wasWorkflowStepStarted(steps[2]!)).toBe(false)
+    expect(overviewFlowStepState('not_reached', 'cancelled', steps[1])).toBe('cut')
+    expect(overviewFlowStepState('not_reached', 'cancelled', steps[2])).toBe('todo')
+
+    const layout = buildOverviewFlow({
+      steps,
+      edges,
+      sendBackLimit: 3,
+      taskStatus: 'cancelled',
+      mode: 'vertical',
+      availableWidth: 400,
+      labels: LABELS,
+    })
+    expect(layout.kind).toBe('graph')
+    if (layout.kind !== 'graph') return
+    expect(layout.nodes.find((n) => n.id === 'build')?.state).toBe('done')
+    expect(layout.nodes.find((n) => n.id === 'deploy')?.state).toBe('cut')
+    expect(layout.nodes.find((n) => n.id === 'verify')?.state).toBe('todo')
+    expect(defaultOverviewFlowStep({ steps, status: 'cancelled' })).toBe('deploy')
   })
 
   it('drops trailing vertical icons before truncating step names when three parallel columns hold long R2 steps', () => {
@@ -315,6 +379,298 @@ describe('buildOverviewFlow', () => {
     expect(webNode.showIcon).toBe(false)
     // Short single-word step still has room for its icon.
     expect(ruleNode.showIcon).toBe(true)
+  })
+
+  it('matches buildOverviewFlow height across 300 seeded realistic workflows in compact and expanded modes', () => {
+    // Mulberry32 PRNG with fixed seed so layout formula changes reliably break this test.
+    let state = 0x517cc1b7
+    const next = (): number => {
+      state = (state + 0x6d2b79f5) | 0
+      let t = Math.imul(state ^ (state >>> 15), 1 | state)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296
+    }
+    const randInt = (max: number): number => Math.floor(next() * max)
+    const pick = <T>(items: readonly T[]): T => items[randInt(items.length)]!
+
+    const statuses: readonly TaskStatus[] = ['running', 'done', 'dropped', 'cancelled']
+    const activeStates: readonly StepState[] = [
+      'done',
+      'running',
+      'needs_you',
+      'waiting',
+      'error',
+      'not_reached',
+    ]
+    const widths = [320, 460, 640, 820, 1100] as const
+    const names = [
+      ['Plan', '计划'],
+      ['Backend', '服务端'],
+      ['Web UI', '网页'],
+      ['Mobile', '手机'],
+      ['Verify', '校验'],
+      ['Review', '审查'],
+      ['Release', '发布'],
+    ] as const
+
+    let compactFastGraphs = 0
+    let compactTakenBackGraphs = 0
+    let compactSkipGraphs = 0
+    let expandedStayedExpanded = 0
+    let expandedDegradedCompact = 0
+    let maxParallel3Graphs = 0
+
+    for (let g = 0; g < 300; g++) {
+      const segmentCount = 1 + randInt(5)
+      const taskStatus = pick(statuses)
+      const sendBackLimit = 2 + randInt(3)
+      const availableWidth = pick(widths)
+
+      const layers: string[][] = []
+      const stepLayer = new Map<string, number>()
+      const stepIds: string[] = []
+      const rawEdges: TaskSummaryEdge[] = []
+
+      const pushStep = (id: string, layerIdx: number): void => {
+        stepIds.push(id)
+        stepLayer.set(id, layerIdx)
+      }
+
+      let prevExitIds: string[] = []
+
+      for (let seg = 0; seg < segmentCount; seg++) {
+        const parallel = 1 + randInt(3)
+        // A leading parallel fork needs a single entry step so its branches share one rank.
+        if (seg === 0 && parallel > 1) {
+          const startId = 'start'
+          const layerIdx = layers.length
+          layers.push([startId])
+          pushStep(startId, layerIdx)
+          prevExitIds = [startId]
+        }
+
+        const segLayerIdx = layers.length
+        const segIds: string[] = []
+        for (let lane = 0; lane < parallel; lane++) {
+          const id = `s${seg}_${lane}`
+          segIds.push(id)
+          pushStep(id, segLayerIdx)
+        }
+        layers.push(segIds)
+
+        for (const fromId of prevExitIds) {
+          rawEdges.push({
+            from: fromId,
+            outcome: 'Done',
+            to: [...segIds],
+            back: false,
+            taken: 0,
+          })
+        }
+
+        let exitIds = segIds
+        // Occasionally extend one parallel lane by one step to exercise pass-through branches.
+        if (parallel >= 2 && next() < 0.25) {
+          const extLayerIdx = layers.length
+          const extId = `s${seg}_0_ext`
+          layers.push([extId])
+          pushStep(extId, extLayerIdx)
+          rawEdges.push({
+            from: segIds[0]!,
+            outcome: 'Next',
+            to: [extId],
+            back: false,
+            taken: 0,
+          })
+          exitIds = [extId, ...segIds.slice(1)]
+        }
+
+        // Join multi-lane segments back into one step (unless a 1-step next segment already joins).
+        if (parallel > 1 && (seg === segmentCount - 1 ? next() < 0.85 : next() < 0.65)) {
+          const joinLayerIdx = layers.length
+          const joinId = `j${seg}`
+          layers.push([joinId])
+          pushStep(joinId, joinLayerIdx)
+          for (const fromId of exitIds) {
+            rawEdges.push({
+              from: fromId,
+              outcome: 'Join',
+              to: [joinId],
+              back: false,
+              taken: 0,
+            })
+          }
+          exitIds = [joinId]
+        }
+
+        prevExitIds = exitIds
+      }
+
+      // Assign traversal progress across layers so both traversed and untraversed graphs occur.
+      const frontier = randInt(layers.length + 1)
+      const steps: TaskStepSummary[] = stepIds.map((id) => {
+        const layerIdx = stepLayer.get(id)!
+        const [name, displayName] = pick(names)
+        let stepState: StepState
+        if (layerIdx < frontier) {
+          stepState = 'done'
+        } else if (layerIdx === frontier) {
+          stepState = pick(activeStates)
+        } else {
+          stepState = 'not_reached'
+        }
+        return makeStep(id, name, stepState, {
+          ...(next() < 0.5 ? { displayName } : {}),
+          ...(next() < 0.25 ? { mode: 'review' } : {}),
+          rounds: stepState === 'not_reached' ? 0 : 1 + randInt(3),
+        })
+      })
+
+      const stateById = new Map(steps.map((s) => [s.id, s.state]))
+
+      // Set forward edge traversal counts to mix traversed and untraversed branches.
+      for (const edge of rawEdges) {
+        const fromState = stateById.get(edge.from)
+        edge.taken = fromState === 'done' ? (next() < 0.85 ? 1 : 0) : 0
+      }
+
+      let hasSkipEdge = false
+      let hasTakenBackEdge = false
+
+      // Random forward skip edges across 2+ layers.
+      if (layers.length >= 3 && next() < 0.45) {
+        const skipCount = 1 + randInt(2)
+        for (let k = 0; k < skipCount; k++) {
+          const fromLayer = randInt(layers.length - 2)
+          const toLayer = fromLayer + 2 + randInt(layers.length - fromLayer - 2)
+          const fromId = pick(layers[fromLayer]!)
+          const toId = pick(layers[toLayer]!)
+          const taken = fromLayer < frontier && next() < 0.6 ? 1 : 0
+          rawEdges.push({
+            from: fromId,
+            outcome: `Skip${k}`,
+            label: '跳过',
+            to: [toId],
+            back: false,
+            taken,
+          })
+          hasSkipEdge = true
+        }
+      }
+
+      // Random back edges (both untaken and taken).
+      if (layers.length >= 2 && next() < 0.55) {
+        const backCount = 1 + randInt(2)
+        for (let k = 0; k < backCount; k++) {
+          const fromLayer = 1 + randInt(layers.length - 1)
+          const toLayer = randInt(fromLayer)
+          const fromId = pick(layers[fromLayer]!)
+          const toId = pick(layers[toLayer]!)
+          const taken = fromLayer <= frontier && next() < 0.55 ? 1 + randInt(sendBackLimit) : 0
+          if (taken > 0) hasTakenBackEdge = true
+          rawEdges.push({
+            from: fromId,
+            outcome: `Retry${k}`,
+            label: '退回',
+            to: [toId],
+            back: true,
+            taken,
+            limit: sendBackLimit,
+          })
+        }
+      }
+
+      // End outcomes on final layer plus optional early terminations on earlier layers.
+      for (const exitId of prevExitIds) {
+        const endKind = next() < 0.85 ? 'done' : 'dropped'
+        const taken =
+          frontier >= layers.length && (taskStatus === 'done' || taskStatus === 'dropped')
+            ? 1
+            : next() < 0.25
+              ? 1
+              : 0
+        rawEdges.push({
+          from: exitId,
+          outcome: endKind === 'done' ? 'Finish' : 'Drop',
+          to: [],
+          end: endKind,
+          back: false,
+          taken,
+        })
+      }
+      if (layers.length >= 2 && next() < 0.35) {
+        const earlyLayer = randInt(layers.length - 1)
+        const fromId = pick(layers[earlyLayer]!)
+        rawEdges.push({
+          from: fromId,
+          outcome: 'Abort',
+          to: [],
+          end: next() < 0.7 ? 'dropped' : 'done',
+          back: false,
+          taken: earlyLayer <= frontier && next() < 0.4 ? 1 : 0,
+        })
+      }
+
+      const compact = buildOverviewFlow({
+        steps,
+        edges: rawEdges,
+        sendBackLimit,
+        taskStatus,
+        mode: 'compact',
+        availableWidth,
+        labels: LABELS,
+      })
+      expect(compact.kind).toBe('graph')
+      if (compact.kind !== 'graph') continue
+      expect(
+        estimateOverviewFlowStripHeight({
+          steps,
+          edges: rawEdges,
+          sendBackLimit,
+          taskStatus,
+          mode: 'compact',
+          availableWidth,
+        }),
+      ).toBe(compact.height)
+
+      if (!hasTakenBackEdge && !hasSkipEdge) compactFastGraphs++
+      if (hasTakenBackEdge) compactTakenBackGraphs++
+      if (hasSkipEdge) compactSkipGraphs++
+      if (compact.maxParallel >= 3) maxParallel3Graphs++
+
+      const expanded = buildOverviewFlow({
+        steps,
+        edges: rawEdges,
+        sendBackLimit,
+        taskStatus,
+        mode: 'expanded',
+        availableWidth,
+        labels: LABELS,
+      })
+      expect(expanded.kind).toBe('graph')
+      if (expanded.kind !== 'graph') continue
+      expect(
+        estimateOverviewFlowStripHeight({
+          steps,
+          edges: rawEdges,
+          sendBackLimit,
+          taskStatus,
+          mode: 'expanded',
+          availableWidth,
+        }),
+      ).toBe(expanded.height)
+
+      if (expanded.mode === 'expanded') expandedStayedExpanded++
+      else expandedDegradedCompact++
+    }
+
+    // Ensure the seeded generator covered fast-path, back/skip fallback, 3-lane, and both expanded outcomes.
+    expect(compactFastGraphs).toBeGreaterThan(50)
+    expect(compactTakenBackGraphs).toBeGreaterThan(30)
+    expect(compactSkipGraphs).toBeGreaterThan(50)
+    expect(maxParallel3Graphs).toBeGreaterThan(50)
+    expect(expandedStayedExpanded).toBeGreaterThan(30)
+    expect(expandedDegradedCompact).toBeGreaterThan(30)
   })
 
   it('spaces CJK/Latin template boundaries without mutating commands, paths, questions, or names', () => {

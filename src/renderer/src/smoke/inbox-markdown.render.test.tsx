@@ -2,7 +2,7 @@
 // headings, lists, tables, code, and https links render cleanly while titles stay plain text and
 // scripts, remote images, raw HTML, inline SVG, and javascript: links never run or load.
 
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInboxItem } from '@shared/agent-inbox'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -12,7 +12,12 @@ import { loadMarkdown } from '@renderer/features/session/markdown/preload'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useRemindersStore } from '@renderer/stores/reminders'
-import { openOverview } from '@renderer/stores/view'
+import { SafeMarkdown } from '@renderer/features/session/markdown/safe-markdown'
+import { focusedPane } from '@renderer/features/split/layout'
+import { useBotsStore } from '@renderer/stores/bots'
+import { botKey } from '@renderer/lib/host'
+import type { BotRequest } from '@shared/bots'
+import { openOverview, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 beforeEach(async () => {
@@ -51,6 +56,62 @@ afterEach(() => {
 })
 
 describe('Inbox message Markdown rendering and safety', () => {
+  it('opens inbox links on the message host and leaves other safe Markdown inert', async () => {
+    const id = 'req-123456abcdef'
+    const context = `[Work](yuyu://session/running) [Request](kettu://request/${id}) [Other](yuyu://session/unknown/work)`
+    const item: AgentInboxItem = {
+      id: 'report',
+      sessionId: 'kettu-host:studio:report',
+      kind: 'report',
+      renderKind: 'report',
+      title: 'Report',
+      context,
+      taskTitle: 'Work',
+      createdAt: 1,
+      updatedAt: 1,
+      unread: true,
+      status: 'open',
+    }
+    useAgentInboxStore.setState({ byId: { report: item }, hosts: { report: 'studio' } })
+    useBotsStore.setState({
+      requestsById: {
+        [id]: {
+          id,
+          botId: botKey('studio', 'bot'),
+          title: 'Request',
+          status: 'running',
+          targetHostId: 'studio',
+          sessionId: 'kettu-host:studio:job',
+          projectPath: '/job',
+          archivedAt: null,
+        } as BotRequest,
+      },
+    })
+    const { container } = render(
+      <TooltipProvider>
+        <InboxPage />
+        <div data-other>
+          <SafeMarkdown markdown={context} />
+        </div>
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(container.querySelector('[data-other] button')).toBeNull()
+    const body = container.querySelector('.k-ib-read__body')!
+    expect(body.querySelector('[title*="not paired"]')?.textContent).toBe('Other')
+    const links = body.querySelectorAll('button')
+    fireEvent.click(links[0]!)
+    expect(focusedPane(useViewStore.getState().layout).view).toMatchObject({
+      kind: 'session',
+      sessionId: 'kettu-host:studio:running',
+    })
+    fireEvent.click(links[1]!)
+    expect(focusedPane(useViewStore.getState().layout).view).toMatchObject({
+      kind: 'session',
+      sessionId: 'kettu-host:studio:job',
+    })
+  })
+
   it('renders headings, lists, tables, code, and links while blocking scripts, remote images, raw HTML, and keeping titles plain text', async () => {
     const xssGlobal = window as unknown as Record<string, unknown>
     delete xssGlobal['__inboxXss']

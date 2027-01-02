@@ -1,0 +1,64 @@
+{
+  "channel": "rd/audio",
+  "meta": { "viewerId": "viewer-1", "v": 1 },
+  "encoding": "hex",
+  "cases": [
+    {
+      "name": "single",
+      "chunks": ["01000003000000000000000000000000fcfffe"],
+      "packets": [{ "flags": 0, "seq": 0, "timestampUs": 0, "payload": "fcfffe" }]
+    },
+    {
+      "name": "joined",
+      "chunks": ["01000003000000000000000000000000fcfffe01000003000000010000000000004e20fcfffe"],
+      "packets": [
+        { "flags": 0, "seq": 0, "timestampUs": 0, "payload": "fcfffe" },
+        { "flags": 0, "seq": 1, "timestampUs": 20000, "payload": "fcfffe" }
+      ]
+    },
+    {
+      "name": "split",
+      "chunks": ["010000", "03000000010000000000004e20fc", "fffe"],
+      "packets": [{ "flags": 0, "seq": 1, "timestampUs": 20000, "payload": "fcfffe" }]
+    },
+    {
+      "name": "discontinuity",
+      "chunks": ["01010003000000020000000100000000fcfffe"],
+      "packets": [{ "flags": 1, "seq": 2, "timestampUs": 4294967296, "payload": "fcfffe" }]
+    },
+    {
+      "name": "unknown-flag",
+      "chunks": ["01800003000000000000000000000000fcfffe"],
+      "packets": [{ "flags": 128, "seq": 0, "timestampUs": 0, "payload": "fcfffe" }]
+    },
+    {
+      "name": "wrap",
+      "chunks": [
+        "01000003ffffffff0000000000000000fcfffe",
+        "01000003000000000000000000004e20fcfffe"
+      ],
+      "packets": [
+        { "flags": 0, "seq": 4294967295, "timestampUs": 0, "payload": "fcfffe" },
+        { "flags": 0, "seq": 0, "timestampUs": 20000, "payload": "fcfffe" }
+      ]
+    },
+    {
+      "name": "empty",
+      "chunks": ["01000000000000000000000000000000"],
+      "packets": [],
+      "error": "audio_failed"
+    },
+    {
+      "name": "oversize",
+      "chunks": ["010004fc000000000000000000000000"],
+      "packets": [],
+      "error": "audio_failed"
+    },
+    {
+      "name": "version",
+      "chunks": ["02000003000000000000000000000000fcfffe"],
+      "packets": [],
+      "error": "audio_failed"
+    }
+  ]
+}

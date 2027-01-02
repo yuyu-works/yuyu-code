@@ -42,8 +42,8 @@ struct UsageTiles: View {
       }
       .usageReading($day, count: tile.map { $0.month > 0 ? $0.spark.count : 0 } ?? 0, width: width)
       .environment(\.tileWraps, wraps)
-    if quota.balanceOnly {
-      card(.quota, icon: icons ? .speed : nil, name: "Balance") {
+    if quota.showsProviders {
+      card(.quota, icon: icons ? .speed : nil, name: quota.balanceOnly ? "Balance" : "Plan quota") {
         UsageBalanceTile(balances: quota.balances)
       }
       .environment(\.tileWraps, wraps)

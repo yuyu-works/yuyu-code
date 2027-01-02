@@ -1810,7 +1810,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
 
   it('routes all remote Bot calls and their results', async () => {
     const onlineHost = {
-      ...makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      ...makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE, 'bot-work-spend']),
       version: BOT_MOVE_VERIFIED_SINCE ?? '99.0.0',
     }
     const accountContext: BotAccountContextData = {
@@ -1871,6 +1871,8 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
               { kind: 'agent', markdown: 'Latest reply' },
             ],
           }
+        case 'usage.sessions':
+          return { costs: { USD: 2 }, tokens: 42, unpricedTokens: 0 }
         case 'sessions.requests':
           return { entries: [{ kind: 'tool', id: 'entry-1', permission: { requestId: 'perm-1' } }] }
         case 'sessions.toolRespondPermission':
@@ -1952,6 +1954,13 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         hostId: HOST_ID,
         op: 'versions',
         id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+      },
+      session_spend: {
+        kind: 'session_spend',
+        hostId: HOST_ID,
+        sessionIds: ['work-1'],
+        from: 1,
+        to: 2,
       },
       read_work_requests: { kind: 'read_work_requests', hostId: HOST_ID, sessionId: 'work-1' },
       respond_permission: {
@@ -2037,6 +2046,12 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       data: { sessionId: 'remote-work-1', branch: 'bot/fix' },
     })
     expect(results.read_session_reply).toEqual({ ok: true, data: 'Latest reply' })
+    expect(results.session_spend).toMatchObject({ ok: true, data: { tokens: 42 } })
+    expect(rpcCalls).toContainEqual({
+      hostId: HOST_ID,
+      method: 'usage.sessions',
+      payload: { sessionIds: ['work-1'], from: 1, to: 2 },
+    })
     expect(results.read_work_requests).toEqual({
       ok: true,
       data: [{ kind: 'tool', id: 'entry-1', permission: { requestId: 'perm-1' } }],

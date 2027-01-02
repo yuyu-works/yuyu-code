@@ -28,22 +28,17 @@ struct StatsView: View {
             UsageFigureGrid(board: board, metric: model.metric, previousRange: model.behind ? rangeText(board) : nil) {
               model.choose(metric: $0)
             }
-            if board.needsHours {
-              if model.loading && (board.readingHours || model.showingSaved || board.isPreview) {
-                Text("Reading…").foregroundStyle(Palette.ink3)
-              } else if hosts.contains(where: \.state.isConnected) {
-                HStack {
-                  Text("By hour").foregroundStyle(Palette.ink3)
-                  UsageAction(title: Text("Try again")) { model.load() }
-                }
-              } else {
-                Text("Not known for this range while the computer is offline.").foregroundStyle(Palette.ink3)
-              }
-            } else if !board.isPreview {
+            if board.needsHours && board.ask.span != nil {
+              hourStatus(board)
+            } else if board.needsHours || !board.isPreview {
               UsageTrendCard(
                 board: board, names: names, rangeText: rangeText(board), currencies: board.currencies,
                 currency: board.currency,
-                onChooseCurrency: { model.choose(currency: $0) })
+                onChooseCurrency: { model.choose(currency: $0) }
+              )
+              .overlay {
+                if board.needsHours { hourStatus(board).padding(.horizontal, 14) }
+              }
             }
             if !board.isPreview {
               UsageBreakdownCard(
@@ -71,6 +66,19 @@ struct StatsView: View {
           if model.error != nil { UsageAction(title: Text("Try again")) { model.load() } }
         }
       }
+    }
+  }
+
+  @ViewBuilder private func hourStatus(_ board: UsageBoard) -> some View {
+    if model.loading && (board.readingHours || model.showingSaved || board.isPreview) {
+      Text("Reading…").foregroundStyle(Palette.ink3)
+    } else if hosts.contains(where: \.state.isConnected) {
+      HStack {
+        Text("By hour").foregroundStyle(Palette.ink3)
+        UsageAction(title: Text("Try again")) { model.load() }
+      }
+    } else {
+      Text("Not known for this range while the computer is offline.").foregroundStyle(Palette.ink3)
     }
   }
 
@@ -477,7 +485,9 @@ struct UsageFigureGrid: View {
     let on = its == metric
     let figure = board.figures[its]
     let bars = figure?.spark ?? []
-    let bar = read[its].flatMap { bars.indices.contains($0) ? bars[$0] : nil }
+    let waiting = board.needsHours && board.ask.span == nil
+    let index = waiting ? nil : read[its]
+    let bar = index.flatMap { bars.indices.contains($0) ? bars[$0] : nil }
     let kind = its.kind(board.ask.scope)
     let shownValue: String =
       if let bar {
@@ -496,7 +506,8 @@ struct UsageFigureGrid: View {
       UsageFigureBox(icon: icon(its), name: name(its), on: on, change: figure?.change) {
         value(shownValue)
         Spacer(minLength: 6)
-        UsageSpark(values: bars.map(\.value), current: board.current, height: 34, read: read[its])
+        UsageSpark(values: bars.map(\.value), current: board.current, height: 34, read: index)
+          .frame(width: board.hourly && board.ask.span == nil && bars.count == 1 ? 8 : nil)
         (bar.map { Text(verbatim: UsageWords.bar($0, board.calendar)) } ?? line(its)).modifier(FigureLine())
       }
     }
@@ -506,7 +517,7 @@ struct UsageFigureGrid: View {
     } action: {
       width = $0
     }
-    .usageReading(Binding(get: { read[its] }, set: { read[its] = $0 }), count: bars.count, width: width)
+    .usageReading(Binding(get: { read[its] }, set: { read[its] = $0 }), count: waiting ? 0 : bars.count, width: width)
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
   }

@@ -58,9 +58,10 @@ export class ShellNav {
 
   openBot: (hostId: string, botId: string) => void = () => {};
   newBotChat: (hostId: string, botId: string) => void = () => {};
-  openBotChat: (hostId: string, botId: string, chatId: string, hit?: SearchHit) => void = () => {};
+  openBotChat: (hostId: string, botId: string, chatId: string, hit?: SearchHit | string) => void = () => {};
   dispatchBot: (hostId: string, botId: string) => void = () => {};
   openBotPanel: (hostId: string, botId: string, panel: BotAboutPanel) => void = () => {};
+  openBotTasks: (hostId: string, botId: string, requestId?: string) => void = () => {};
   openBotSettings: (hostId: string, botId: string, tab: BotSettingsTab, row: BotAboutRow) => void = () => {};
   openPausedCalls: (hostId: string, botId: string) => void = () => {};
 

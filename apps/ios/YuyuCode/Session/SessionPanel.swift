@@ -732,8 +732,10 @@ private struct SessionToolsGrid: View {
       SubSessionsRow(host: host, sessionId: sessionId) { onSelectPanel(.subSessions) }
     }
     DrawerRow(icon: .info, title: Text("Session info"), action: onInfo) {
-      if let usage = session.session?.usage, usage.size > 0 {
-        Text("Context \((Double(usage.used) / Double(usage.size)).formatted(.percent.precision(.fractionLength(0))))")
+      if let usage = session.session?.usage, usage.effectiveSize > 0 {
+        Text(
+          "Context \((min(1, Double(usage.used) / Double(usage.effectiveSize))).formatted(.percent.precision(.fractionLength(0))))"
+        )
       }
     }
     DrawerLine()
@@ -780,7 +782,7 @@ private struct BoardTile: View {
     let waiting = work.live ? work.waitingAgents.count : 0
     let running = work.runningCount
     SessionToolTile(.overview, Text("Board"), waiting: waiting > 0, action: action) {
-      if !work.live && work.hasWork {
+      if work.hasHiddenRows {
         Text(verbatim: work.statusLabel())
       } else if waiting > 0 {
         Text("\(waiting) need you")

@@ -45,6 +45,9 @@
 # BouncyCastle 仅在 Noise.kt 中直接静态引用 Ed25519/X25519 轻量原语，交由 R8 按可达性自动裁剪其余未使用包（约省 4+ MB）
 -dontwarn org.bouncycastle.**
 
+# Native media callbacks look up receive() by name.
+-keep class com.anzhiyu.yuyucode.android.system.DesktopMediaPeer { *; }
+
 # Keep WebRTC JNI classes and callbacks used for P2P DataChannel NAT traversal
 -keep class org.webrtc.** { *; }
 -dontwarn org.webrtc.**

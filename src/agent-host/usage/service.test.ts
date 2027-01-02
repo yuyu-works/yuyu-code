@@ -1,9 +1,10 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId } from '@shared/thread'
 import { NO_USAGE } from '@shared/usage'
+import * as perf from '../perf'
 import { inUsageWorker } from '../testing/usage-worker'
 import type { SourceMap, SourceStats } from './db'
 import { UsageManager } from './manager'
@@ -44,6 +45,49 @@ function makeRow(
     ...overrides,
   }
 }
+
+it('distinguishes an unavailable usage store from an empty one', async () => {
+  const home = tempDir()
+  const options = {
+    readers: [],
+    fromComputer: true,
+    platform: process.platform,
+    home,
+    env: async () => ({}),
+    isScratch: () => false,
+    log: () => {},
+    changed: () => {},
+    status: () => {},
+  }
+  const read = (manager: UsageManager) =>
+    manager.summary([0, 86_400_000], 0, 86_400_000, 'computer')
+  const missing = new UsageManager({ ...options, store: null })
+  try {
+    expect(await read(missing)).toMatchObject({ unavailable: true, days: [] })
+  } finally {
+    await missing.close()
+  }
+  const store = new UsageStore({
+    file: path.join(home, 'usage.db'),
+    createWorker: (file) => inUsageWorker(file, []),
+    log: () => {},
+    onChanged: () => {},
+    onProgress: () => {},
+    onStatus: () => {},
+  })
+  const manager = new UsageManager({ ...options, store })
+  try {
+    await store.ready
+    manager.storeStatus('unavailable')
+    expect(await read(manager)).toMatchObject({ unavailable: true, days: [] })
+    manager.storeStatus('ok')
+    const empty = await read(manager)
+    expect(empty.days).toEqual([])
+    expect(empty.unavailable).toBeUndefined()
+  } finally {
+    await manager.close()
+  }
+})
 
 describe('usage log scan error handling (#7697)', () => {
   it('returns found: null instead of found: true when reader.scan throws', async () => {
@@ -527,6 +571,54 @@ describe('usage log scan error handling (#7697)', () => {
       await manager.close()
     }
   })
+})
+
+it('keeps worker replies independent of local timing and drops late results after a restart', async () => {
+  const timing = vi.spyOn(perf, 'recordHostDbTiming').mockImplementation(() => {
+    throw new Error('diagnostics unavailable')
+  })
+  let stop!: (error: Error | null) => void
+  const store = new UsageStore({
+    file: path.join(tempDir(), 'usage.db'),
+    createWorker: () => {
+      let send!: (reply: UsageReply) => void
+      return {
+        onMessage(listener) {
+          send = listener
+          queueMicrotask(() => send({ type: 'ready', status: 'ok' }))
+        },
+        onExit(listener) {
+          stop = listener
+        },
+        postMessage({ id, op }) {
+          queueMicrotask(() => {
+            if (op === 'write') send({ type: 'error', id, message: 'write failed' })
+            else send({ type: 'result', id, value: ['/private/project'] })
+          })
+        },
+        terminate: async () => {},
+      }
+    },
+    log: () => {},
+    onChanged: () => {},
+    onProgress: () => {},
+    onStatus: () => {},
+  })
+  try {
+    await store.ready
+    const interrupted = store.projects()
+    stop(new Error('worker exited'))
+    await expect(interrupted).rejects.toThrow()
+    await expect(store.write([])).rejects.toThrow('write failed')
+    await expect(store.projects()).resolves.toEqual(['/private/project'])
+    expect(timing.mock.calls).toEqual([
+      ['usage', 'write', expect.any(Number), 0, false],
+      ['usage', 'projects', expect.any(Number), 0, true],
+    ])
+  } finally {
+    timing.mockRestore()
+    await store.close()
+  }
 })
 
 describe('usage requests during a burst of log writes', () => {

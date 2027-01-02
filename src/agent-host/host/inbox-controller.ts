@@ -98,6 +98,7 @@ export class HostInboxController {
   private readonly finishedPorts = new Set<string>()
   /** Re-entry guard so bidirectional read-state sync never loops or duplicates events. */
   private syncingReadState = false
+  readingItemId?: string
 
   constructor(private readonly deps: HostInboxControllerDeps) {}
 
@@ -163,10 +164,12 @@ export class HostInboxController {
     if (!this.syncingReadState && sessions.has(item.sessionId)) {
       this.syncingReadState = true
       try {
+        this.readingItemId = unread ? undefined : id
         sessions.markUnread(item.sessionId, unread, true)
       } catch {
         // Ignore subagent / archived / gone sessions.
       } finally {
+        this.readingItemId = undefined
         this.syncingReadState = false
       }
     }

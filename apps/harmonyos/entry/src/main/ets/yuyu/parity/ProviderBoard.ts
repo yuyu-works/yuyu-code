@@ -1,9 +1,10 @@
 import type { AgentProvidersConfig, HostModelProvider } from '../../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
+import { usageLastRead } from './YuyuUsageText';
 import { emptyParts } from '../../state/UsageTypes';
 import type { UsageHost, UsagePage } from '../../state/UsageTypes';
 import { addUsageParts, usageCurrencies, usageDayTotals } from '../../components/UsageStats';
 import { UsageFormat, usageText } from '../../components/UsageFormat';
-import { balancePage, balanceSums, currencyRank, money } from './UsageBalances';
+import { balancePage, balanceSums, currencyRank, keyBalance, money } from './UsageBalances';
 import type { BalancePage, Reading, UsageProvider } from './UsageBalances';
 
 export interface ProviderRow {
@@ -54,27 +55,35 @@ interface Copy {
   provider: HostModelProvider;
   agents: string[];
   service: string;
+  origins: string[];
   currency: string;
+  refreshFailed: boolean;
+  scope?: 'account' | 'key';
 }
 
-function serviceKey(provider: HostModelProvider, id: string): string {
-  const suffix = provider.last4?.trim();
-  if (suffix) {
-    const preset = provider.presetId?.trim();
-    if (preset) return JSON.stringify(['preset', preset, suffix]);
-    const urls = provider.endpoints;
+function serviceOrigins(provider: HostModelProvider): string[] {
+  const origins: string[] = [];
+  const preset = provider.presetId?.trim();
+  if (preset) origins.push(JSON.stringify(['preset', preset]));
+  const urls = provider.endpoints;
+  if (urls) {
     for (const url of [urls.anthropic, urls.openaiChat, urls.openaiResponses, urls.gemini]) {
       const match = /^https?:\/\/(\[[\da-f:.]+\]|[^\s:/?#@\\]+)(?::\d+)?(?:[/?#]|$)/i.exec(url?.trim() ?? '');
-      if (match) return JSON.stringify(['host', match[1].toLowerCase(), suffix]);
+      const host = match?.[1].toLowerCase().replace(/\.$/, '');
+      if (host) origins.push(JSON.stringify(['host', host]));
     }
   }
-  return JSON.stringify(['single', id]);
+  return origins;
 }
 
 function newer(a: Copy, b: Copy): Copy {
   const left = a.provider.balance;
   const right = b.provider.balance;
   if (!!left !== !!right) return left ? a : b;
+  // A timed-out request says nothing about the validity of a cached amount.
+  const validLeft = !!left && !left.error && (left.unlimited || (left.total ?? left.remaining) != null);
+  const validRight = !!right && !right.error && (right.unlimited || (right.total ?? right.remaining) != null);
+  if (validLeft !== validRight) return validLeft ? a : b;
   if (!!left?.error !== !!right?.error) return left?.error ? b : a;
   const at = left?.fetchedAt ?? left?.updatedAt ?? 0;
   const bt = right?.fetchedAt ?? right?.updatedAt ?? 0;
@@ -84,8 +93,8 @@ function newer(a: Copy, b: Copy): Copy {
 
 function reading(copy: Copy, id: string): UsageProvider {
   const b = copy.provider.balance;
-  const balance = b && copy.currency ? { ...b, currency: copy.currency } : b;
-  return { id, reader: copy.provider.balanceReader, balance };
+  const balance = b ? { ...b, currency: copy.currency || b.currency, scope: copy.scope } : b;
+  return { id, reader: copy.provider.balanceReader, balance, failed: copy.refreshFailed };
 }
 
 export class ProviderBoard {
@@ -103,7 +112,7 @@ export class ProviderBoard {
 
   constructor(hosts: UsageHost[] = [], providers: Record<string, HostModelProvider[]> = {},
     configs: Record<string, Record<string, AgentProvidersConfig>> = {}, stats: UsagePage | null = null,
-    language: string = 'en') {
+    language: string = 'en', failedReads: string[] = [], hour24: boolean = true) {
     const rows = new Map<string, ProviderRow>();
     const sources: UsageProvider[] = [];
     const copies: Copy[] = [];
@@ -123,24 +132,45 @@ export class ProviderBoard {
       for (const item of providers[host.id] ?? []) {
         if (item.isLocal || item.category === 'local' || !item.enabled) continue;
         const id = JSON.stringify([host.id, item.id]);
-        const service = serviceKey(item, id);
+        const origins = serviceOrigins(item);
+        const suffix = item.last4?.trim();
+        const service = suffix && origins.length ? JSON.stringify([origins[0], suffix]) : id;
+        if (!origins.length) origins.push(JSON.stringify(['reader', item.balanceReader]));
         const currency = (item.balance?.currency ?? item.currency ?? '').trim().toUpperCase();
         if (currency) {
           const known = currencies.get(service);
           // A loading copy can inherit one known currency, never guess between two.
           currencies.set(service, known === undefined || known === currency ? currency : '');
         }
-        copies.push({ id, host, provider: item, agents: bindings.get(item.id) ?? [], service, currency });
+        const refreshFailed = failedReads.includes(JSON.stringify([host.id, item.id, item.balance?.fetchedAt]));
+        copies.push({ id, host, provider: item, agents: bindings.get(item.id) ?? [], service, origins, currency, refreshFailed });
       }
+    }
+
+    // Older computers may omit the scope. Resolve it across synchronized copies before selecting a reading.
+    const scopes = new Map<string, 'account' | 'key' | 'mixed'>();
+    for (const copy of copies) {
+      if (!copy.currency) copy.currency = currencies.get(copy.service) ?? '';
+      const scope = copy.provider.balance?.scope;
+      if (!scope) continue;
+      const group = JSON.stringify([copy.service, copy.currency]);
+      const previous = scopes.get(group);
+      scopes.set(group, previous === undefined || previous === scope ? scope : 'mixed');
     }
 
     // Billing identity and card labels are independent. Only opaque source IDs reach the UI.
     const accounts = new Map<string, Copy>();
+    const originsByAccount = new Map<string, Set<string>>();
     const groups = new Map<string, Copy[]>();
     const names = new Map<string, number>();
     for (const copy of copies) {
-      if (!copy.currency) copy.currency = currencies.get(copy.service) ?? '';
-      const account = JSON.stringify([copy.service, copy.currency]);
+      const scope = scopes.get(JSON.stringify([copy.service, copy.currency]));
+      copy.scope = copy.provider.balance?.scope ?? (scope === 'mixed' ? undefined : scope);
+      const key = copy.scope ? copy.scope === 'key' : keyBalance(copy.provider.balance);
+      const account = JSON.stringify([copy.service, copy.currency, key]);
+      const origins = originsByAccount.get(account) ?? new Set<string>();
+      for (const origin of copy.origins) origins.add(origin);
+      originsByAccount.set(account, origins);
       const previous = accounts.get(account);
       accounts.set(account, previous ? newer(previous, copy) : copy);
       const name = copy.provider.name;
@@ -160,6 +190,8 @@ export class ProviderBoard {
       const item = target.provider;
       const agents = new Set<string>();
       for (const copy of group) for (const agent of copy.agents) agents.add(agent);
+      // The retry target can be online even when the freshest cache is offline.
+      source.refreshFailed = source.refreshFailed || target.refreshFailed;
       const value = reading(source, id);
       sources.push(value);
       rows.set(id, { id, host: target.host.id, hostName: names.get(item.name)! > 1 ? target.host.name : '',
@@ -167,20 +199,54 @@ export class ProviderBoard {
         read: money(value), reader: item.balanceReader ?? '', agents: Array.from(agents),
         toppedUp: value.balance?.toppedUp, granted: value.balance?.granted });
     }
-    const totals = Array.from(accounts.values()).map(copy => money(reading(copy, copy.id)));
+    // Different keys can draw from one wallet. Neither a key nor its amount identifies that wallet.
+    const wallets = new Map<string, Reading[]>();
+    const totals: Reading[] = [];
+    for (const account of Array.from(accounts.keys())) {
+      const copy = accounts.get(account)!;
+      const value = money(reading(copy, copy.id));
+      totals.push(value);
+      if (value.keyQuota || (value.amount == null && value.old == null)) continue;
+      for (const origin of Array.from(originsByAccount.get(account)!)) {
+        const group = JSON.stringify([origin, copy.currency]);
+        const members: Reading[] = wallets.get(group) ?? [];
+        members.push(value);
+        wallets.set(group, members);
+      }
+    }
+    let separate = false;
+    for (const members of Array.from(wallets.values())) {
+      if (members.length < 2) continue;
+      separate = true;
+      for (const member of members) member.separate = true;
+    }
     this.page = balancePage(sources, totals);
     this.cards = this.page.order.cards.map(id => rows.get(id)!);
     this.none = this.page.order.none.map(id => rows.get(id)!);
     const values = balanceSums(totals, false);
-    const sums = values.length ? values : balanceSums(totals, true);
-    this.total = sums.map(row => balanceAmount(row.amount, row.currency, language)).join(' + ');
+    this.total = values.map(row => balanceAmount(row.amount, row.currency, language)).join(' + ');
     const count = this.cards.length + this.none.length;
     this.summary = t(count === 1 ? '1 model provider' : count + ' model providers', count + ' 家模型服务商');
+    const caution = t('Balances that may share a wallet are not added together', '可能共用钱包的余额已分开列出');
+    if (separate) this.summary += ' · ' + caution;
+    const failures = this.cards.filter(row => row.read.kind === 'failed');
+    if (failures.length) {
+      this.summary += ' · ' + t(failures.length + ' failed to refresh', failures.length + ' 家没刷到');
+      const old = failures.filter(row => row.read.old != null);
+      const dates = old.map(row => row.read.at ?? 0);
+      if (dates.length) {
+        const at = Math.min(...dates);
+        this.summary += ' · ' + (at ? usageLastRead(at, Date.now(), language, hour24, false) :
+          t('Previous reading', '上次的读数'));
+      }
+    }
     const needs = this.page.needs;
     if (needs) this.summary += ' · ' + t(needs === 1 ? '1 needs attention' : needs + ' need attention', needs + ' 家要处理');
     const title = this.page.title;
     const notes: string[] = [];
+    if (separate) notes.push(caution);
     switch (title.kind) {
+      case 'separate': this.heading = t('See individual balances', '分别查看余额'); break;
       case 'need':
         this.heading = t(title.count === 1 ? '1 needs attention' : title.count + ' need attention', title.count + ' 家要你处理');
         if (title.out) notes.push(t(title.out + ' used up', title.out + ' 家用完了'));
@@ -191,7 +257,7 @@ export class ProviderBoard {
         if (title.sums) {
           this.amounts = title.sums.map(s => balanceAmount(s.amount, s.currency, language));
           this.heading = this.amounts.join(' + ');
-          const n = totals.filter(r => title.kind === 'keys' ? (r.left ?? 0) > 0 :
+          const n = totals.filter(r => !r.separate).filter(r => title.kind === 'keys' ? (r.left ?? 0) > 0 :
             (r.amount ?? r.old ?? 0) > 0).length;
           notes.push(title.kind === 'keys' ? t('Remaining quota', '密钥剩余额度') : t(n === 1 ? '1 account' : n + ' accounts', n + ' 个账户加起来'));
           const avg = recent(stats, 7, title.sums.map(c => c.currency), language).total;

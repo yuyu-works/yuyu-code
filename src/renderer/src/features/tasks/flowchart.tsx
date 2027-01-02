@@ -41,6 +41,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { WHOLE_MODEL_LINE, type ModelLine } from '@shared/model-line'
+import { resolveDefaultTaskStepId } from '@shared/task-workbench'
 import {
   stepModeOf,
   stepPrefixOf,
@@ -473,14 +474,12 @@ function Canvas({ view, source, selectedStepId, onSelectStep }: ChartProps) {
         })),
     [layout, view],
   )
-  // The step at work, which a tall chart centers vertically around.
+  // The step at work (or held/stopped), which a tall chart centers vertically around.
   const focusY = useMemo(() => {
-    const lit = view.steps.find(
-      (s) => s.state === 'running' || s.state === 'needs_you' || s.state === 'error',
-    )
-    const node = layout.nodes.find((n) => n.id === (lit ?? view.steps[0])?.id)
+    const focusId = resolveDefaultTaskStepId(view)
+    const node = layout.nodes.find((n) => n.id === (focusId ?? view.steps[0]?.id))
     return node ? node.y + node.length / 2 : 0
-  }, [view.steps, layout])
+  }, [view, layout])
 
   const box = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState<{ width: number; height: number } | null>(null)
@@ -1006,6 +1005,7 @@ function StateChip({ facts }: { facts: StepFacts }) {
   const { look, round } = facts
   const took = round?.startedAt != null ? (round.endedAt ?? now) - round.startedAt : null
   const words = (): string => {
+    if (facts.word === 'stopped') return t('state.stopped')
     switch (look) {
       case 'done':
         return took === null ? t('state.done') : runningFor(took)

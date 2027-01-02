@@ -9,7 +9,7 @@ export const CODEX_BUNDLED_COMPUTER_USE_PLUGINS = [
   'computer-use@openai-bundled',
 ] as const
 
-const CODEX_COMPUTER_USE_PLUGIN_RE = /(?:^|[-_/@])computer[-_]?use(?:$|[-_/@])|cua_repl/i
+export const CODEX_COMPUTER_USE_PLUGIN_RE = /(?:^|[-_/@])computer[-_]?use(?:$|[-_/@])|cua_repl/i
 export const CODEX_COMPUTER_USE_MCP_SERVERS = ['cua_repl', 'cua'] as const
 
 type McpServerTransport = { command: string } | { url: string }

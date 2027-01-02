@@ -3,7 +3,7 @@
 
 import { useCanPublishNow } from './published-hooks'
 import { MARKET_PEOPLE } from './market-kinds'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   ArrowReloadHorizontalIcon,
   ArrowUp02Icon,
@@ -32,6 +32,8 @@ import { busyKey } from '@renderer/stores/marketplace'
 import { useHostAway } from '@renderer/stores/window-host'
 import { cancelSkillInstall, reloadKeptSkill, removeSkill, setSkillOn } from './actions'
 import { useBotRow } from './bots-here'
+import { ConfirmDialog } from './dialogs'
+import { skillRollbackAction, type SkillRollbackPrompt } from './skill-rollback'
 import { checkInstalledSkillUpdate } from './detail-update-check'
 import { useGiveFeedback } from './use-feedback'
 import { useBusy, useSkillProgress } from './hooks'
@@ -320,6 +322,14 @@ function SkillHere({
   const pluginOff = usePluginItemOff(skill.id)
   const local = skill.source === 'local'
   const { update } = thing
+  const [rollback, setRollback] = useState<SkillRollbackPrompt | null>(null)
+  const { useMarketplaceStore } = scope
+  const previous = useMarketplaceStore((s) =>
+    s.recentSkillUpdates.find((entry) => entry.id === skill.id),
+  )
+  useEffect(() => {
+    if (!offline && !fromPlugin && !local) void useMarketplaceStore.getState().loadSkillUsage(true)
+  }, [useMarketplaceStore, skill.id, offline, fromPlugin, local])
 
   const notice =
     reading ??
@@ -392,6 +402,7 @@ function SkillHere({
                     })
                   },
                 },
+            skillRollbackAction(scope, skill, thing.name, previous, busy || offline, setRollback),
             local
               ? {
                   label: t(known ? 'skills.source.sync' : 'skills.reload'),
@@ -453,6 +464,18 @@ function SkillHere({
       <SkillTextShelf files={thing.files} />
       {thing.computers}
       {dialog}
+      {rollback && (
+        <ConfirmDialog
+          open
+          onOpenChange={() => setRollback(null)}
+          tile={thing.tile('row')}
+          title={t('updatesPage.rollBackTitle', { name: thing.name })}
+          body={t('updatesPage.rollBackBody', { when: rollback.when })}
+          confirm={t('plugin.menu.rollBack')}
+          variant="default"
+          action={rollback.action}
+        />
+      )}
       {local && <LocalSkillSyncDialog />}
       <LeaveDialog
         open={removing}

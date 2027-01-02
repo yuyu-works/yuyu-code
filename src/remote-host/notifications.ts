@@ -921,8 +921,8 @@ export class DeviceNotifications {
     this.notifier.setActivity(activity)
   }
 
-  seen(sessionId: string): void {
-    this.notifier.seen(sessionId)
+  seen(sessionId: string, inboxItemId?: string): void {
+    this.notifier.seen(sessionId, inboxItemId)
   }
 
   setPresent(present: boolean): void {

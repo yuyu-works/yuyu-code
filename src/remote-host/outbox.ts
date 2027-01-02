@@ -53,6 +53,10 @@ export const OUTBOX_LIMITS: OutboxLimits = {
 /** 视为大块消息的字节阈值，高于该值的 JSON 回答排入低优大块通道。 */
 const BULK_MESSAGE_BYTES = 64 * 1024
 
+/** Let small text deltas of recently closed phone sessions share a padded frame. */
+const OFFSCREEN_TEXT_MS = 120
+const OFFSCREEN_TEXT_BYTES = 4096
+
 /**
  * Where a message waits, most urgent first, as a slow link may take minutes for all that waits:
  * - `control`: signaling of other connections.
@@ -410,15 +414,15 @@ export class Outbox {
     return skipped
   }
 
-  private cancelTabSelection(sessionId: string): void {
-    const key = `browser.selectTab:${sessionId}`
-    // A resumed link keeps the desktop's main port, so its last tab report is still valid there.
-    // Only unnumbered entries can be removed before the peer sends its last receipt.
+  private cancelEvents(matches: (entry: Entry) => boolean): void {
+    // Retain the sequence and byte counts of numbered entries until the peer's last receipt.
     for (const entry of this.unacked) {
-      if (entry.key === key) entry.cancelled = true
+      if (!matches(entry)) continue
+      entry.cancelled = true
+      entry.message = { kind: 'json', value: null }
     }
     this.queued = this.queued.filter((entry) => {
-      if (entry.key !== key) return true
+      if (!matches(entry)) return true
       this.queuedBytes -= entry.size
       this.queuedOther--
       return false
@@ -435,12 +439,33 @@ export class Outbox {
     if (message.kind === 'bytes') {
       size = message.data.length
     } else {
-      const { type, event } = (message.value ?? {}) as {
+      const { type, event, viewerId } = (message.value ?? {}) as {
         type?: unknown
+        viewerId?: unknown
         event?: { type?: unknown; sessionId?: unknown }
       }
       if (type === 'event' && event?.type === 'browser.cancelTabSelection') {
-        if (typeof event.sessionId === 'string') this.cancelTabSelection(event.sessionId)
+        if (typeof event.sessionId === 'string') {
+          const key = `browser.selectTab:${event.sessionId}`
+          this.cancelEvents((entry) => entry.key === key)
+        }
+        return Promise.resolve()
+      }
+      if (type === 'remoteDesktop.discardPictures') {
+        if (typeof viewerId === 'string') {
+          this.cancelEvents(({ message: queued }) => {
+            if (queued.kind !== 'json') return false
+            const rpc = queued.value as {
+              type?: unknown
+              event?: { type?: unknown; viewerId?: unknown }
+            } | null
+            return (
+              rpc?.type === 'event' &&
+              rpc.event?.type === 'remoteDesktop.frame' &&
+              rpc.event.viewerId === viewerId
+            )
+          })
+        }
         return Promise.resolve()
       }
       if (this.options.acks) batch = batchOf(message.value)
@@ -853,9 +878,10 @@ export class Outbox {
     const connection = this.connection
     if (!connection || this.closed || !this.options.acks) return
     while (this.queued.length > 0 && this.unacked.length < this.limits.inFlight) {
-      // Patches keep their pace while nothing else waits.
-      const due = this.queuedOther === 0 ? this.lastPatches + this.paceMs - this.now() : 0
-      if (this.paceMs > 0 && due > 0) return this.schedulePace(due)
+      if (this.queuedOther === 0) {
+        const due = this.patchDelay()
+        if (due > 0) return this.schedulePace(due)
+      }
       const entry = this.next()
       if (!entry) break
       entry.seq = ++this.written
@@ -871,6 +897,21 @@ export class Outbox {
     if (this.queuedBytes <= this.limits.queuedBytes) {
       this.overflowBytesAt = Math.min(this.limits.queuedBytes, this.limits.keptBytes)
     }
+  }
+
+  private patchDelay(): number {
+    if (this.paceMs > 0) return this.lastPatches + this.paceMs - this.now()
+    if (!this.shown || this.queuedBytes > OFFSCREEN_TEXT_BYTES) return 0
+    const wait = this.queued[0]!.enqueuedAt + OFFSCREEN_TEXT_MS - this.now()
+    if (wait <= 0 || wait > OFFSCREEN_TEXT_MS) return 0
+    for (const entry of this.queued) {
+      const batch = entry.batch
+      if (!batch || entry.seq || batch.closed || this.isFront(batch.sessionId)) return 0
+      for (const part of batch.parts) {
+        if (part.patches.some((patch) => patch.op !== 'entry.appendText')) return 0
+      }
+    }
+    return wait
   }
 
   /**

@@ -196,6 +196,34 @@ function companySession(id: string, state = 'signed-in') {
   return { accounts: { company: { state, account: { id } } } } as unknown as InstancesSnapshot
 }
 
+it('offers another request on a computer signed out from another device', async () => {
+  await applyLanguage('en')
+  seedStores()
+  useInstancesStore.setState({ snapshot: companySession('owner') })
+  const summary = {
+    instanceId: 'company',
+    teamId: 'team',
+    name: 'Example',
+    myAccountId: 'owner',
+    myDeviceStatus: 'removed',
+    removedInfo: { deviceRevoked: 'self' },
+    connection: 'online',
+    lockState: { level: 'none' },
+  }
+  useTeamsStore.setState({
+    loaded: true,
+    snapshot: { byTeamId: { team: { summary } } } as unknown as TeamsSnapshot,
+  })
+  render(
+    <TooltipProvider>
+      <TeamDevicesPage teamId="team" />
+    </TooltipProvider>,
+  )
+  expect(screen.getByText('Computer signed out')).toBeTruthy()
+  expect(screen.getByText('You signed this computer out from another device')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Request again' }).hasAttribute('disabled')).toBe(false)
+})
+
 async function confirmReplacement() {
   fireEvent.click(screen.getByText('Next'))
   await settle()

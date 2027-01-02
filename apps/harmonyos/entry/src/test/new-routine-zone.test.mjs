@@ -6,7 +6,8 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuRoutineCardsModel.ts';
 import * as cards from '../main/ets/yuyu/parity/YuyuRoutineCards.ts';
 import * as routineText from '../main/ets/yuyu/YuyuRoutineText.ts';
-import { controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
+import { all, controls, load, mountedComponent, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
 const HOUR = 3600000;
 const OFFSETS = { 'Asia/Tokyo': 9 * HOUR, 'Asia/Kolkata': 5.5 * HOUR, 'America/New_York': -5 * HOUR };
@@ -15,12 +16,12 @@ const NOW = Date.UTC(2026, 11, 30, 3, 10);
 
 let picker;
 const scope = {
-  ...kit, ...model, ...cards, ...routineText, ...load('theme/RoutineStrings.ets', kit),
+  ...kit, ...model, ...cards, ...routineText, ...load('theme/RoutineStrings.ets', kit), ...load('theme/Strings.ets'),
   i18n: { getTimeZone: name => ({ getOffset: () => OFFSETS[name] }) },
   scaledFont: n => n, routineLargeText: () => false, MONO_FONT_FAMILY: 'mono',
   TimePickerDialog: { show: options => { picker = options; } },
   CalendarPickerDialog: { show: options => { picker = options; } },
-  friendlyErrorWords: error => String(error),
+  friendlyErrorWords,
 };
 Object.assign(scope, load('components/ComposerParts.ets', scope));
 Object.assign(scope, load('components/RoutineForm.ets', scope));
@@ -101,7 +102,8 @@ function form(t, props = {}) {
   const page = open(NewRoutinePage, {
     store: {
       hosts: [{ id: 'tokyo', signal: 'connected' }, { id: 'york', signal: 'connected' }, { id: 'new', signal: 'connected' }],
-      hostAgentsByHost: {}, selectedHostId: 'tokyo', isHostConnected: () => true,
+      hostAgentsByHost: { tokyo: [{ id: 'codex' }], york: [{ id: 'codex' }], new: [{ id: 'codex' }] },
+      selectedHostId: 'tokyo', isHostConnected: () => true,
       routineZoneByHost: { tokyo: 'Asia/Tokyo', york: 'America/New_York' },
       createRoutine: async (hostId, draft) => { drafts.push([hostId, draft]); return { id: 'made' }; },
     },
@@ -207,6 +209,7 @@ function copyForm({ bot = ops, duplicateFrom = baseBotRoutine() } = {}) {
     agentOptionsByHost: { tokyo: agentOptions, york: agentOptions },
     selectedHostId: 'tokyo',
     isHostConnected: () => true,
+    hasCurrentBotList: () => false,
     botById: (hostId, botId) => store.bots.find(b => b.hostId === hostId && b.id === botId),
     agentDisplayName: (_hostId, agentId) => ({ 'claude-code': 'Claude Code', codex: 'Codex' }[agentId] ?? agentId),
     selectableModelChoices: (hostId, agentId) => {
@@ -292,11 +295,30 @@ test('a missing Bot still follows and its name updates on the same page', async 
   assertFollowing(page, 'Bot');
 });
 
+test('a confirmed deletion switches the copy to the selected agent, a paused Bot stays linked', async () => {
+  const { page, store, drafts } = copyForm({ bot: null });
+  assertFollowing(page, 'Bot');
+  store.hasCurrentBotList = () => true;
+  store.bots = [{ ...ops, paused: true, status: 'paused' }];
+  assertFollowing(page, 'Ops');
+  await page.submit();
+  assert.equal(drafts[0][1].botId, 'bot-1');
+  assert.equal(drafts[0][1].inheritBotAgent, true);
+  page.saving = false;
+  store.bots = [];
+  assert.match(textOn(page), /Agent Codex.*Bot was deleted/);
+  button(page, /Agent /).press();
+  button(page, /^Claude Code$/).press();
+  await page.submit();
+  assert.equal(drafts[1][1].agentId, 'claude-code');
+  assert.equal(drafts[1][1].botId, undefined);
+});
+
 test('picking Claude Code and a model fixes the runner while retaining the Bot', async () => {
   const { page, drafts, store } = copyForm();
   button(page, /Agent /).press();
   button(page, /^Claude Code$/).press();
-  assert.match(textOn(page), /Agent Claude Code.*Model Default.*Effort Default/);
+  assert.match(textOn(page), /Agent Claude Code.*Model Claude Sonnet 4.6.*Effort High/);
   button(page, /Model /).press();
   button(page, /^Claude Opus 4\.6$/).press();
   store.bots = [{ ...ops, name: 'Changed', agentId: 'codex' }];
@@ -367,10 +389,135 @@ test('creating on another computer drops the original Bot', async () => {
   assert.equal(draft.agentId, 'codex');
 });
 
-test('returning to the original computer resumes following unless a runner was picked', async () => {
+test('switching computers keeps the followed agent even when it comes second and clears options', async () => {
+  const { page, store, drafts } = copyForm({
+    bot: { ...ops, agentId: 'codex' }, duplicateFrom: baseBotRoutine({ agentId: 'claude-code' }),
+  });
+  assertFollowing(page, 'Ops');
+  store.hostAgentsByHost.york = store.hostAgentsByHost.tokyo;
+  button(page, /Computer /).press();
+  button(page, /^York$/).press();
+  assert.match(textOn(page), /Agent Codex/);
+  await page.submit();
+  assert.equal(drafts[0][1].agentId, 'codex');
+  assert.deepEqual(drafts[0][1].options, []);
+});
+
+test('a copy waits for the target computer’s first agent and submits the one shown', async () => {
+  const { page, store, drafts } = copyForm();
+  delete store.hostAgentsByHost.york;
+  button(page, /Computer /).press();
+  button(page, /^York$/).press();
+  assert.equal(page.canSubmit(), false);
+  assert.ok(!controls(page).some(entry => entry.label === 'Create'));
+  await page.submit();
+  assert.deepEqual(drafts, []);
+  store.hostAgentsByHost = { ...store.hostAgentsByHost, york: store.hostAgentsByHost.tokyo };
+  assert.match(textOn(page), /Agent Claude Code/);
+  assert.equal(page.canSubmit(), true);
+  button(page, /^Create$/).press();
+  assert.equal(drafts[0][1].agentId, 'claude-code');
+});
+
+test('switching computers keeps a matching second choice even when the list arrives late', async () => {
+  const { page, store, drafts } = copyForm({ bot: { ...ops, agentId: 'codex' } });
+  delete store.hostAgentsByHost.york;
+  button(page, /Computer /).press();
+  button(page, /^York$/).press();
+  assert.equal(page.canSubmit(), false);
+  assert.doesNotMatch(textOn(page), /No agents/);
+  store.hostAgentsByHost.york = store.hostAgentsByHost.tokyo;
+  assert.match(textOn(page), /Agent Codex/);
+  await page.submit();
+  assert.equal(drafts[0][1].agentId, 'codex');
+  assert.deepEqual(drafts[0][1].options, []);
+});
+
+test('a fixed copy replaces an unlisted agent on the original computer', async () => {
+  const { page, drafts } = copyForm({ duplicateFrom: baseBotRoutine({ agentId: 'hidden', botId: undefined }) });
+  await page.submit();
+  assert.equal(drafts[0][1].agentId, 'claude-code');
+  assert.deepEqual(drafts[0][1].options, []);
+});
+
+test('after Bot deletion a missing agent falls back to the first choice without its old model', async () => {
+  const { page, store, drafts } = copyForm({ bot: null });
+  store.hostAgentsByHost.tokyo = [store.hostAgentsByHost.tokyo[0], { id: 'pi', name: 'Pi' }];
+  assertFollowing(page, 'Bot');
+  store.hasCurrentBotList = () => true;
+  assert.match(textOn(page), /Agent Claude Code.*Bot was deleted.*Model Default/);
+  button(page, /^Create$/).press();
+  const [, draft] = drafts[0];
+  assert.equal(draft.agentId, 'claude-code');
+  assert.deepEqual(draft.options, []);
+  assert.equal(draft.botId, undefined);
+  assert.equal(draft.inheritBotAgent, undefined);
+});
+
+test('an empty agent list blocks Create and explains why only when the copy needs an agent', async () => {
+  const { page, store, drafts } = copyForm();
+  store.hasCurrentBotList = () => true;
+  store.hostAgentsByHost.tokyo = [];
+  assertFollowing(page, 'Ops');
+  assert.equal(page.canSubmit(), true);
+  assert.doesNotMatch(textOn(page), /No agents/);
+  store.bots = [];
+  assert.equal(page.canSubmit(), false);
+  assert.ok(!controls(page).some(c => c.label === 'Create'));
+  await page.submit();
+  assert.deepEqual(drafts, []);
+  assert.match(textOn(page), /No agents are available on this computer\./);
+  assert.doesNotMatch(textOn(page), /Codex|Model GPT-5/);
+  page.lang = 'zh-CN';
+  assert.match(textOn(page), /这台电脑上没有可用的智能体。/);
+  page.lang = 'en';
+  store.hostAgentsByHost.york = [{ id: 'pi', name: 'Pi' }, { id: 'codex', name: 'Codex' }];
+  button(page, /Computer /).press();
+  button(page, /^York$/).press();
+  assert.match(textOn(page), /Agent Codex/);
+  assert.equal(page.canSubmit(), true);
+});
+
+test('a copy waits for the agent list without discarding the saved agent and model', async () => {
+  const { page, store, drafts } = copyForm({ bot: null });
+  store.hasCurrentBotList = () => true;
+  const agents = store.hostAgentsByHost.tokyo;
+  delete store.hostAgentsByHost.tokyo;
+  assert.match(textOn(page), /Agent Codex.*Model GPT-5/);
+  assert.doesNotMatch(textOn(page), /No agents/);
+  await page.submit();
+  assert.deepEqual(drafts, []);
+  store.hostAgentsByHost.tokyo = agents;
+  button(page, /^Create$/).press();
+  assert.equal(drafts[0][1].agentId, 'codex');
+  assert.deepEqual(drafts[0][1].options, [{ id: 'model', value: 'gpt-5' }]);
+});
+
+test('an offline computer cannot replace a manual pick until it reconnects', async () => {
+  const { page, store, drafts } = copyForm();
+  button(page, /Agent /).press();
+  button(page, /^Codex$/).press();
+  store.hosts[0].signal = 'offline';
+  store.isHostConnected = id => id === 'york';
+  store.hostAgentsByHost.tokyo = [store.hostAgentsByHost.tokyo[0]];
+  assert.match(textOn(page), /Agent Codex/);
+  await page.submit();
+  assert.deepEqual(drafts, []);
+  store.hostAgentsByHost.tokyo = [];
+  assert.doesNotMatch(textOn(page), /No agents/);
+  store.hosts[0].signal = 'connected';
+  store.isHostConnected = () => true;
+  store.hostAgentsByHost.tokyo = [{ id: 'claude-code', name: 'Claude Code' }];
+  assert.match(textOn(page), /Agent Claude Code/);
+  await page.submit();
+  assert.equal(drafts[0][1].agentId, 'claude-code');
+  assert.equal(drafts[0][1].inheritBotAgent, undefined);
+});
+
+test('returning to the original computer resumes following even after picking on another computer', async () => {
   for (const pick of [null, /Model /, /Effort /]) {
     const { page, drafts, store } = copyForm();
-    store.hostAgentsByHost.york = store.hostAgentsByHost.tokyo;
+    store.hostAgentsByHost.york = [store.hostAgentsByHost.tokyo[0]];
     button(page, /Computer /).press();
     button(page, /^York$/).press();
     assert.match(textOn(page), /Agent Claude Code/);
@@ -380,11 +527,10 @@ test('returning to the original computer resumes following unless a runner was p
     }
     button(page, /Computer /).press();
     button(page, /^Tokyo$/).press();
-    if (pick) assert.match(textOn(page), /Agent Claude Code/);
-    else assertFollowing(page, 'Ops');
+    assertFollowing(page, 'Ops');
     await page.submit();
     assert.equal(drafts[0][1].botId, 'bot-1');
-    assert.equal(drafts[0][1].inheritBotAgent, pick ? undefined : true);
+    assert.equal(drafts[0][1].inheritBotAgent, true);
   }
 });
 
@@ -398,5 +544,518 @@ test('fixed copies keep their own runner with or without a Bot', async () => {
     assert.equal(draft.inheritBotAgent, undefined);
     assert.equal(draft.agentId, 'codex');
     assert.deepEqual(draft.options, [{ id: 'model', value: 'gpt-5' }]);
+  }
+});
+
+test('a manually reselected Bot agent previews inherited settings without writing overrides', async () => {
+  const { page, drafts } = copyForm({ bot: { ...ops, model: 'claude-opus-4-6' } });
+  button(page, /Agent /).press();
+  button(page, /^Claude Code$/).press();
+  assert.match(textOn(page), /Model Claude Opus 4.6.*Effort High/);
+  button(page, /Model /).press();
+  button(page, /^Claude Sonnet 4.6$/).press();
+  assert.match(textOn(page), /Model Claude Sonnet 4.6.*Effort Default/);
+  button(page, /Model /).press();
+  button(page, /Default.*check$|^Default/).press();
+  assert.match(textOn(page), /Model Claude Opus 4.6.*Effort High/);
+  await page.submit();
+  assert.deepEqual(drafts[0][1].options, []);
+});
+
+test('switching computers keeps the selected runner and only compatible choices', async () => {
+  const { page, store, drafts } = copyForm({ duplicateFrom: baseBotRoutine({ botId: undefined,
+    inheritBotAgent: false, projectPath: '/build', options: [{ id: 'model', value: 'gpt-5-mini' }, { id: 'old', value: true }] }) });
+  store.hostAgentsByHost.york = store.hostAgentsByHost.tokyo;
+  store.hostProjectsByHost.york = [{ name: 'Build', path: '/build' }];
+  for (const name of [/^York$/, /^Tokyo$/]) {
+    button(page, /Computer /).press();
+    button(page, name).press();
+    assert.match(textOn(page), /Project Build.*Agent Codex.*Model GPT-5 mini/);
+    assert.deepEqual(page.options, [{ id: 'model', value: 'gpt-5-mini' }]);
+  }
+  await page.submit();
+  assert.equal(drafts[0][1].agentId, 'codex');
+});
+
+test('an offline original computer still offers the only online destination', async () => {
+  const { page, store, drafts } = copyForm();
+  store.hosts[0].signal = 'offline';
+  store.isHostConnected = id => id === 'york';
+  assert.equal(page.canSubmit(), false);
+  button(page, /Computer /).press();
+  button(page, /^York$/).press();
+  await page.submit();
+  assert.equal(drafts[0][0], 'york');
+  assert.equal(drafts[0][1].botId, undefined);
+});
+
+test('switching away from a fixed Claude routine to a Codex-only computer and back restores agent, project and model', async () => {
+  const { page, drafts } = copyForm({
+    duplicateFrom: baseBotRoutine({
+      botId: undefined,
+      inheritBotAgent: false,
+      projectPath: '/build',
+      agentId: 'claude-code',
+      options: [{ id: 'model', value: 'claude-opus-4-6' }],
+    }),
+  });
+  assert.match(textOn(page), /Project Build.*Agent Claude Code.*Model Claude Opus 4.6/);
+  button(page, /Computer /).press();
+  button(page, /^York$/).press();
+  assert.match(textOn(page), /Project No project.*Agent Codex/);
+  button(page, /Computer /).press();
+  button(page, /^Tokyo$/).press();
+  assert.match(textOn(page), /Project Build.*Agent Claude Code.*Model Claude Opus 4.6/);
+  await page.submit();
+  const [host, draft] = drafts[0];
+  assert.equal(host, 'tokyo');
+  assert.equal(draft.projectPath, '/build');
+  assert.equal(draft.agentId, 'claude-code');
+  assert.deepEqual(draft.options, [{ id: 'model', value: 'claude-opus-4-6' }]);
+});
+
+test('picking an agent on another computer keeps Bot following on the original computer, while editing on the original stays edited', async () => {
+  // 1. Follow Bot on Tokyo -> switch to York -> pick agent on York -> return to Tokyo: still follows Bot Ops.
+  {
+    const { page, store, drafts } = copyForm();
+    store.hostAgentsByHost.york = store.hostAgentsByHost.tokyo;
+    assertFollowing(page, 'Ops');
+    button(page, /Computer /).press();
+    button(page, /^York$/).press();
+    button(page, /Agent /).press();
+    button(page, /^Codex$/).press();
+    assert.match(textOn(page), /Agent Codex/);
+    button(page, /Computer /).press();
+    button(page, /^Tokyo$/).press();
+    assertFollowing(page, 'Ops');
+    await page.submit();
+    assert.equal(drafts[0][1].botId, 'bot-1');
+    assert.equal(drafts[0][1].inheritBotAgent, true);
+  }
+
+  // 2. Edit agent on Tokyo -> switch to York -> return to Tokyo: stays edited (not following Bot).
+  {
+    const { page, drafts } = copyForm();
+    button(page, /Agent /).press();
+    button(page, /^Claude Code$/).press();
+    button(page, /Model /).press();
+    button(page, /^Claude Opus 4.6$/).press();
+    button(page, /Computer /).press();
+    button(page, /^York$/).press();
+    button(page, /Computer /).press();
+    button(page, /^Tokyo$/).press();
+    assert.match(textOn(page), /Agent Claude Code.*Model Claude Opus 4.6/);
+    await page.submit();
+    assert.equal(drafts[0][1].botId, 'bot-1');
+    assert.equal(drafts[0][1].inheritBotAgent, undefined);
+    assert.equal(drafts[0][1].agentId, 'claude-code');
+    assert.deepEqual(drafts[0][1].options, [{ id: 'model', value: 'claude-opus-4-6' }]);
+  }
+});
+
+test('returning to a computer whose saved agent or project was removed falls back to default, while unloaded lists preserve saved choices', async () => {
+  // Removed agent and project fall back to default.
+  {
+    const { page, store, drafts } = copyForm({
+      duplicateFrom: baseBotRoutine({
+        botId: undefined,
+        inheritBotAgent: false,
+        projectPath: '/build',
+        agentId: 'claude-code',
+        options: [{ id: 'model', value: 'claude-opus-4-6' }],
+      }),
+    });
+    button(page, /Computer /).press();
+    button(page, /^York$/).press();
+    store.hostAgentsByHost.tokyo = [{ id: 'codex', name: 'Codex' }];
+    store.hostProjectsByHost.tokyo = [];
+    button(page, /Computer /).press();
+    button(page, /^Tokyo$/).press();
+    assert.match(textOn(page), /Project No project.*Agent Codex/);
+    await page.submit();
+    assert.equal(drafts[0][1].projectPath, null);
+    assert.equal(drafts[0][1].agentId, 'codex');
+    assert.deepEqual(drafts[0][1].options, []);
+  }
+
+  // Unloaded lists preserve saved agent, project and model until loaded.
+  {
+    const { page, store } = copyForm({
+      duplicateFrom: baseBotRoutine({
+        botId: undefined,
+        inheritBotAgent: false,
+        projectPath: '/build',
+        agentId: 'claude-code',
+        options: [{ id: 'model', value: 'claude-opus-4-6' }],
+      }),
+    });
+    button(page, /Computer /).press();
+    button(page, /^York$/).press();
+    delete store.hostAgentsByHost.tokyo;
+    delete store.hostProjectsByHost.tokyo;
+    delete store.agentOptionsByHost.tokyo;
+    button(page, /Computer /).press();
+    button(page, /^Tokyo$/).press();
+    assert.equal(page.projectPath, '/build');
+    assert.equal(page.agentId, 'claude-code');
+    assert.deepEqual(page.options, [{ id: 'model', value: 'claude-opus-4-6' }]);
+  }
+});
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+
+function retryForm(availableAgents, overrides = {}) {
+  const drafts = [];
+  const store = {
+    bots: [],
+    hosts: [
+      { id: 'tokyo', name: 'Tokyo', signal: 'connected' },
+      { id: 'york', name: 'York', signal: 'connected' },
+    ],
+    hostAgentsByHost: { york: [{ id: 'codex', name: 'Codex' }] },
+    hostProjectsByHost: {},
+    agentOptionsByHost: {},
+    selectedHostId: 'tokyo',
+    isHostConnected: id => store.hosts.some(h => h.id === id && h.signal === 'connected'),
+    hasCurrentBotList: () => false,
+    botById: () => undefined,
+    agentDisplayName: (_hostId, agentId) => ({ 'claude-code': 'Claude Code', codex: 'Codex' }[agentId] ?? agentId),
+    selectableModelChoices: () => [],
+    selectableEffortOption: () => undefined,
+    modelWordsFor: (_h, _a, raw) => kit.modelNameOnly(raw),
+    formatEffortChoiceLabel: (_h, _a, _m, raw) => raw,
+    routineZoneByHost: { tokyo: 'Asia/Tokyo', york: 'America/New_York' },
+    availableAgents,
+    createRoutine: async (hostId, draft) => { drafts.push([hostId, draft]); return { id: 'made' }; },
+    ...overrides,
+  };
+  const page = open(NewRoutinePage, { store, palette: {}, lang: 'en' });
+  return { page, store, drafts };
+}
+
+test('first agent-list failure shows error and Retry, disables Create, and retrying loads agents without clearing fields', async () => {
+  const calls = [];
+  const first = deferred();
+  const second = deferred();
+  const { page, store, drafts } = retryForm(hostId => {
+    calls.push(hostId);
+    return calls.length === 1 ? first.promise : second.promise;
+  });
+
+  // Still loading on initial connect: not treated as failed yet.
+  page.name = 'Morning digest';
+  page.prompt = 'Check nightly runs';
+  page.schedule = { kind: 'weekly', days: [1, 3, 5], time: '08:30' };
+  assert.deepEqual(calls, ['tokyo']);
+  assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+  assert.equal(page.canSubmit(), false);
+
+  // First load fails -> shows message and Retry in EN and ZH, Create stays disabled.
+  first.reject(new Error('timeout'));
+  await flush();
+  assert.match(textOn(page), /Couldn’t read agents.*Retry/);
+  assert.equal(page.canSubmit(), false);
+  assert.ok(!controls(page).some(c => c.label === 'Create'));
+  page.lang = 'zh-CN';
+  assert.match(textOn(page), /没读到智能体.*重试/);
+  page.lang = 'en';
+
+  // Tap Retry -> switches to loading state and cannot double-tap.
+  button(page, /^Retry$/).press();
+  assert.deepEqual(calls, ['tokyo', 'tokyo']);
+  assert.ok(!controls(page).some(c => c.label === 'Retry'));
+  assert.ok(all(page, 'TurnDots').length > 0);
+  page.retryAgents?.();
+  assert.deepEqual(calls, ['tokyo', 'tokyo']);
+
+  // Retry succeeds -> error disappears, first agent shown, Create enabled, filled fields intact.
+  const loaded = [{ id: 'claude-code', name: 'Claude Code' }, { id: 'codex', name: 'Codex' }];
+  store.hostAgentsByHost = { ...store.hostAgentsByHost, tokyo: loaded };
+  second.resolve(loaded);
+  await flush();
+  assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+  assert.match(textOn(page), /Agent Claude Code/);
+  assert.equal(page.canSubmit(), true);
+  assert.equal(page.name, 'Morning digest');
+  assert.equal(page.prompt, 'Check nightly runs');
+  assert.deepEqual(page.schedule, { kind: 'weekly', days: [1, 3, 5], time: '08:30' });
+  button(page, /^Create$/).press();
+  assert.equal(drafts[0][0], 'tokyo');
+  assert.equal(drafts[0][1].agentId, 'claude-code');
+  assert.equal(drafts[0][1].name, 'Morning digest');
+  assert.equal(drafts[0][1].prompt, 'Check nightly runs');
+  assert.deepEqual(drafts[0][1].schedule, { kind: 'weekly', days: [1, 3, 5], time: '08:30' });
+});
+
+test('switching computers clears previous failure, ignores late in-flight failure, and deduplicates concurrent reads', async () => {
+  // 1. After failure on Tokyo, switching to York does not show Tokyo’s failure.
+  {
+    const first = deferred();
+    const { page } = retryForm(() => first.promise);
+    page.prompt = 'Check';
+    first.reject(new Error('boom'));
+    await flush();
+    assert.match(textOn(page), /Couldn’t read agents.*Retry/);
+    button(page, /Computer /).press();
+    button(page, /^York$/).press();
+    assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+    assert.match(textOn(page), /Agent Codex/);
+    assert.equal(page.canSubmit(), true);
+  }
+
+  // 2. Switching away mid-flight ignores a late failure on the old computer.
+  {
+    const pending = deferred();
+    const { page } = retryForm(() => pending.promise);
+    page.prompt = 'Check';
+    button(page, /Computer /).press();
+    button(page, /^York$/).press();
+    pending.reject(new Error('late'));
+    await flush();
+    assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+    assert.equal(page.canSubmit(), true);
+  }
+
+  // 3. Returning while the same computer’s read is still in flight reuses it and still surfaces its failure.
+  {
+    const calls = [];
+    const pending = deferred();
+    const { page } = retryForm(hostId => {
+      calls.push(hostId);
+      return pending.promise;
+    });
+    button(page, /Computer /).press();
+    button(page, /^York$/).press();
+    button(page, /Computer /).press();
+    button(page, /^Tokyo$/).press();
+    assert.deepEqual(calls, ['tokyo']);
+    pending.reject(new Error('still failed'));
+    await flush();
+    assert.match(textOn(page), /Couldn’t read agents.*Retry/);
+  }
+
+  // 4. Closing the page discards a late failure.
+  {
+    const pending = deferred();
+    const { page } = retryForm(() => pending.promise);
+    page.aboutToDisappear?.();
+    pending.reject(new Error('closed'));
+    await flush();
+    assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+  }
+});
+
+test('reconnect auto-retries once after failure and a late host list clears the failure', async () => {
+  // 1. Agents arriving on their own clear a prior failure.
+  {
+    const first = deferred();
+    const { page, store } = retryForm(() => first.promise);
+    page.prompt = 'Check';
+    first.reject(new Error('fail'));
+    await flush();
+    assert.match(textOn(page), /Couldn’t read agents.*Retry/);
+    store.hostAgentsByHost = { ...store.hostAgentsByHost, tokyo: [{ id: 'codex', name: 'Codex' }] };
+    assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+    assert.match(textOn(page), /Agent Codex/);
+    assert.equal(page.canSubmit(), true);
+  }
+
+  // 2. Disconnecting and reconnecting triggers one automatic retry.
+  {
+    const calls = [];
+    const first = deferred();
+    const second = deferred();
+    const { page, store } = retryForm(hostId => {
+      calls.push(hostId);
+      return calls.length === 1 ? first.promise : second.promise;
+    });
+    page.prompt = 'Check';
+    first.reject(new Error('first fail'));
+    await flush();
+    assert.match(textOn(page), /Couldn’t read agents.*Retry/);
+
+    // Disconnect Tokyo.
+    store.hosts = [
+      { id: 'tokyo', name: 'Tokyo', signal: 'offline' },
+      { id: 'york', name: 'York', signal: 'connected' },
+    ];
+    assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+
+    // Reconnect Tokyo -> auto-retries once, not failed while in flight.
+    store.hosts = [
+      { id: 'tokyo', name: 'Tokyo', signal: 'connected' },
+      { id: 'york', name: 'York', signal: 'connected' },
+    ];
+    assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+    assert.deepEqual(calls, ['tokyo', 'tokyo']);
+
+    const loaded = [{ id: 'claude-code', name: 'Claude Code' }];
+    store.hostAgentsByHost = { ...store.hostAgentsByHost, tokyo: loaded };
+    second.resolve(loaded);
+    await flush();
+    assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+    assert.match(textOn(page), /Agent Claude Code/);
+    assert.equal(page.canSubmit(), true);
+  }
+});
+
+
+test('closing NewRoutinePage mid-submit skips onCreated on success and toasts without writing errorText on failure', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+
+  // 1. In-flight submit resolves after page disappears: routine is still created, onCreated is not called.
+  {
+    const pending = deferred();
+    const createdCalls = [];
+    const toasts = [];
+    const routines = [];
+    const store = {
+      hosts: [{ id: 'tokyo', signal: 'connected' }],
+      hostAgentsByHost: { tokyo: [{ id: 'codex' }] },
+      selectedHostId: 'tokyo',
+      isHostConnected: () => true,
+      routineZoneByHost: { tokyo: 'Asia/Tokyo' },
+      showToast: (...args) => toasts.push(args),
+      createRoutine: async (hostId, draft) => {
+        const result = await pending.promise;
+        routines.push({ hostId, draft, id: result.id });
+        return result;
+      },
+    };
+    const page = open(NewRoutinePage, {
+      store, palette: {}, lang: 'en', onCreated: r => createdCalls.push(r),
+    });
+    page.prompt = 'Nightly check';
+    const submitting = page.submit();
+    page.aboutToDisappear();
+    pending.resolve({ id: 'r-new', hostId: 'tokyo' });
+    await submitting;
+    assert.equal(routines.length, 1);
+    assert.deepEqual(createdCalls, []);
+    assert.equal(page.errorText, '');
+    assert.deepEqual(toasts, []);
+  }
+
+  // 2. In-flight submit fails after page disappears: errorText stays empty and a failure toast is shown.
+  for (const lang of ['en', 'zh-CN']) {
+    const pending = deferred();
+    const createdCalls = [];
+    const toasts = [];
+    const store = {
+      hosts: [{ id: 'tokyo', signal: 'connected' }],
+      hostAgentsByHost: { tokyo: [{ id: 'codex' }] },
+      selectedHostId: 'tokyo',
+      isHostConnected: () => true,
+      routineZoneByHost: { tokyo: 'Asia/Tokyo' },
+      showToast: (...args) => toasts.push(args),
+      createRoutine: () => pending.promise,
+    };
+    const page = open(NewRoutinePage, {
+      store, palette: {}, lang, onCreated: r => createdCalls.push(r),
+    });
+    page.prompt = 'Nightly check';
+    const submitting = page.submit();
+    page.aboutToDisappear();
+    const err = new Error('Host is offline');
+    pending.reject(err);
+    await submitting;
+    assert.deepEqual(createdCalls, []);
+    assert.equal(page.errorText, '');
+    assert.deepEqual(toasts, [[friendlyErrorWords(err, lang), '', undefined, 'alert']]);
+  }
+
+  // 3. Submit fails while page is still open: errorText is written, saving resets, no toast.
+  {
+    const pending = deferred();
+    const toasts = [];
+    const store = {
+      hosts: [{ id: 'tokyo', signal: 'connected' }],
+      hostAgentsByHost: { tokyo: [{ id: 'codex' }] },
+      selectedHostId: 'tokyo',
+      isHostConnected: () => true,
+      routineZoneByHost: { tokyo: 'Asia/Tokyo' },
+      showToast: (...args) => toasts.push(args),
+      createRoutine: () => pending.promise,
+    };
+    const page = open(NewRoutinePage, { store, palette: {}, lang: 'zh-CN' });
+    page.prompt = 'Nightly check';
+    const submitting = page.submit();
+    const err = new Error('Host is offline');
+    pending.reject(err);
+    await submitting;
+    assert.equal(page.errorText, friendlyErrorWords(err, 'zh-CN'));
+    assert.equal(page.saving, false);
+    assert.deepEqual(toasts, []);
+  }
+});
+
+
+
+test('RoutineWhereRows agents load failure row has 48vp Retry target, scaled fonts, and retrying screen-reader label', () => {
+  const typography = load('theme/Typography.ets');
+  const { RoutineWhereRows: RealRoutineWhereRows } = load('components/RoutineForm.ets', {
+    ...scope,
+    scaledFont: typography.scaledFont,
+  });
+
+  const make = (lang, agentsLoadStatus, textSizeIndex) => {
+    const store = {
+      hosts: [{ id: 'tokyo', name: 'Tokyo', signal: 'connected' }],
+      hostAgentsByHost: {},
+      hostProjectsByHost: {},
+      agentOptionsByHost: {},
+      textSizeIndex,
+      isHostConnected: () => true,
+      agentDisplayName: (_h, id) => id,
+    };
+    return open(RealRoutineWhereRows, {
+      store,
+      hostId: 'tokyo',
+      allowHostChange: false,
+      projectPath: null,
+      agentId: '',
+      noAgents: false,
+      agentsLoadStatus,
+      onRetryAgents: () => {},
+      options: [],
+      palette: {},
+      lang,
+    });
+  };
+
+  // 1. Failed state: Retry hit target height >= 48 and fonts scale with store.textSizeIndex.
+  const normal = make('en', 'failed', 2);
+  const large = make('en', 'failed', 6);
+  const retryNormal = textNodes(normal).find(t => t.text === 'Retry');
+  const retryLarge = textNodes(large).find(t => t.text === 'Retry');
+  const msgNormal = textNodes(normal).find(t => t.text === routineText.yuyuRoutineText('en').agentsLoadFailed);
+  const msgLarge = textNodes(large).find(t => t.text === routineText.yuyuRoutineText('en').agentsLoadFailed);
+  assert.ok(retryNormal && retryLarge && msgNormal && msgLarge);
+  assert.ok((retryNormal.set.constraintSize?.[0]?.minHeight ?? 0) >= 48, 'Retry minHeight should be >= 48');
+  assert.ok((retryNormal.set.constraintSize?.[0]?.minWidth ?? 0) >= 48, 'Retry minWidth should be >= 48');
+  assert.equal(msgNormal.set.fontSize?.[0], typography.scaledFont(13, 2));
+  assert.equal(msgLarge.set.fontSize?.[0], typography.scaledFont(13, 6));
+  assert.ok(msgLarge.set.fontSize[0] > msgNormal.set.fontSize[0]);
+  assert.equal(retryNormal.set.fontSize?.[0], typography.scaledFont(13.5, 2));
+  assert.equal(retryLarge.set.fontSize?.[0], typography.scaledFont(13.5, 6));
+  assert.ok(retryLarge.set.fontSize[0] > retryNormal.set.fontSize[0]);
+
+  // 2. Retrying state: screen reader announces retrying in EN and ZH.
+  for (const [lang, expected] of [['en', /retrying/i], ['zh-CN', /正在重试|重试中/]]) {
+    const retrying = make(lang, 'retrying', 2);
+    const spokenRow = all(retrying, 'Row').find(r => typeof r.accessibilityText?.[0] === 'string' && r.accessibilityText[0].length > 0);
+    assert.ok(spokenRow, `retrying row should have accessibilityText in ${lang}`);
+    assert.equal(spokenRow.accessibilityGroup?.[0], true);
+    assert.match(spokenRow.accessibilityText[0], expected);
   }
 });

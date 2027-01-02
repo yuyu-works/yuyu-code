@@ -22,10 +22,12 @@ struct HomeFamilyCard: View {
     let agents = node.subagents.filter { showFinished || $0.working }
     let tag = disclosure(members: members.count, agents: agents.count)
     let status = HomeCardStatus(node: node, run: run, decides: node.onlyDecides(in: app))
-    let detail = status.line(replacing: childStatus, context: [
-      pinned ? (node.scratch ? Text("No project") : Text(verbatim: host.projectName(node.projectPath))) : nil,
-      computer.map { Text(verbatim: $0) },
-    ])
+    let detail = status.line(
+      replacing: childStatus,
+      context: [
+        pinned ? (node.scratch ? Text("No project") : Text(verbatim: host.projectName(node.projectPath))) : nil,
+        computer.map { Text(verbatim: $0) },
+      ])
     let muted =
       node.session.map { NotificationsModel.shared.states[host.id]?.choices.muted.contains($0.id) == true } ?? false
     let name = Text(verbatim: node.title)
@@ -88,11 +90,16 @@ struct HomeFamilyCard: View {
   }
 
   private func open(_ id: String) {
-    app.open(SessionRef(hostId: host.id, sessionId: id), regular: regular)
+    if let target = app.stepHost(for: id, in: nil, summary: node.task, from: host) {
+      app.open(SessionRef(hostId: target.id, sessionId: id), regular: regular)
+    } else {
+      app.showComputerNotPaired()
+    }
   }
 
   private func isSelected(_ id: String?) -> Bool {
-    id.map { app.selection == SessionRef(hostId: host.id, sessionId: $0) } ?? false
+    guard let id, let target = app.stepHost(for: id, in: nil, summary: node.task, from: host) else { return false }
+    return app.selection == SessionRef(hostId: target.id, sessionId: id)
   }
 
   private var childStatus: Text? {
@@ -133,17 +140,12 @@ struct HomeFamilyCard: View {
   }
 
   private func workflowRows(_ task: TaskSummary) -> [HomeChild] {
-    // The tree only includes started steps. Fill in future and human steps from the workflow.
-    let branches = Dictionary(grouping: node.children.indices.filter { node.children[$0].level > 1 }) { index in
-      node.children[..<index].last(where: { $0.level == 1 })?.id
-    }
-    let steps = task.steps.map { step in
-      node.children.first { $0.id == "step/\(step.id)" }
-        ?? HomeChild(kind: .step(step, session: step.sessionId.flatMap { host.summary($0) }), level: 1)
-    }
-    // The last visible mark can belong to a descendant of the final step.
-    return steps.flatMap { child in
-      [child] + (branches[child.id] ?? []).map { node.children[$0] }
+    // The tree only includes started steps and local summaries. Fill in missing steps and remote
+    // step sessions from each step's executing computer so the card shows what the step is doing.
+    HomeChild.workflowRows(for: task, children: node.children) { step in
+      guard let id = step.sessionId, !id.isEmpty else { return nil }
+      let other = (step.hostId?.isEmpty == false ? step.hostId : nil) ?? task.otherHost(of: id)
+      return app.stepHost(otherHostId: other, from: host)?.summary(id)
     }
   }
 

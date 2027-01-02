@@ -7,6 +7,7 @@
 // - Active chat: embeds SessionDetailPage with BotLiveWorkStrip and BotWorkApprovalDock.
 // - Visibility & unread sync via store.botAppear / store.botDisappear.
 
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { showAppAlert } from '../state/AppAlert';
 import { securityLock } from '../state/SecurityLockStore';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
@@ -808,11 +809,20 @@ export struct BotChatPage {
     return chat !== undefined && isBotChatOutsideGroup(chat);
   }
 
+  private syncingGroupPermissions(): boolean {
+    return this.isOutsideGroup() && this.hostConnected() && !this.store.hasCurrentBotList(this.hostId);
+  }
+
+  private groupSyncFailed(): boolean {
+    const status = this.store.homeListReads[this.hostId + '/bots'];
+    return status === 'failed' || status === 'unsupported';
+  }
+
   private chatCeiling(): BotGrantLevel | '' {
     const bot = this.liveBot();
     const chat = this.liveChat();
     if (bot === undefined || chat === undefined) return '';
-    if (!isBotChatOutsideGroup(chat)) return '';
+    if (!isBotChatOutsideGroup(chat) || this.syncingGroupPermissions()) return '';
     return botChatCeiling(bot, chat);
   }
 
@@ -827,6 +837,7 @@ export struct BotChatPage {
 
   /** Display-only permission mode aligned with what the computer will actually start in. */
   private effectiveModeValue(): string {
+    if (this.syncingGroupPermissions()) return '';
     const cfg = this.modeConfig();
     if (cfg === undefined || cfg.choices.length === 0) return '';
     const fallback = typeof cfg.value === 'string' ? cfg.value : '';
@@ -855,6 +866,7 @@ export struct BotChatPage {
 
   /** The name as shown; the icon and full access go by the computer's own. */
   private effectiveModeLabel(): string {
+    if (this.syncingGroupPermissions()) return yuyuUiCopy(this.lang()).botPermissionSync;
     const val = this.effectiveModeValue();
     const hit = val.length > 0
       ? this.modeConfig()?.choices.find((c: ConfigChoice): boolean => c.value === val)
@@ -866,6 +878,7 @@ export struct BotChatPage {
   }
 
   private isModeChoiceLocked(choice: ConfigChoice): boolean {
+    if (this.syncingGroupPermissions()) return true;
     const ceiling = this.chatCeiling();
     if (ceiling === '' || ceiling === 'full') return false;
     return !isBotPermissionModeAllowed(this.effectiveAgentId(), choice.value, ceiling, this.hostVersion());
@@ -929,7 +942,7 @@ export struct BotChatPage {
   }
 
   private canSendFirst(hasText: boolean = this.firstDraft.trim().length > 0): boolean {
-    if (this.isSendingFirst() || !this.hostConnected() || this.liveBot()?.paused === true) return false;
+    if (this.isSendingFirst() || !this.hostConnected() || this.syncingGroupPermissions() || this.liveBot()?.paused === true) return false;
     if (this.firstBox !== null && !this.firstBox.ready) return false;
     return hasText || this.firstTiles.length > 0;
   }
@@ -1311,6 +1324,7 @@ export struct BotChatPage {
   }
 
   private firstModeMenuItems(): ChoiceMenuItem[] {
+    if (this.syncingGroupPermissions()) return [];
     const cfg = this.modeConfig();
     if (cfg === undefined) return [];
     const active = this.effectiveModeValue();
@@ -1507,6 +1521,26 @@ export struct BotChatPage {
     return botStarterSuggestions(bot, this.hostName(), botActiveChannels(bot, this.store.botChannels), this.lang());
   }
 
+  private starterAppends(idx: number): boolean {
+    return idx < 2 && this.isPersonalAssistant();
+  }
+
+  private canTapStarter(idx: number): boolean {
+    if (this.isSendingFirst() || !this.hostConnected() || this.currentBotPaused()) return false;
+    return this.starterAppends(idx) || (this.firstDraft.trim().length === 0 && this.firstTiles.length === 0);
+  }
+
+  private tapStarter(item: BotStarterSuggestion, idx: number): void {
+    if (!this.canTapStarter(idx)) return;
+    if (this.starterAppends(idx)) {
+      if (!this.firstDraft.includes(item.text)) {
+        this.handleFirstDraftChange(joinDraftText(this.firstDraft, `${item.text}\n`));
+      }
+    } else {
+      void this.sendFirstMessage(item.text, `starter:${item.text}`);
+    }
+  }
+
   @Builder
   private NavBar() {
     Row({ space: 8 }) {
@@ -1634,6 +1668,14 @@ export struct BotChatPage {
   @Builder
   private StatusBanners() {
     Column({ space: 0 }) {
+      if (this.syncingGroupPermissions() && this.groupSyncFailed()) {
+        Text(yuyuUiCopy(this.lang()).botPermissionRetry)
+          .fontSize(scaledFont(12, this.store.textSizeIndex))
+          .fontColor(this.palette.warning)
+          .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick((): void => { void this.store.refreshBots(this.hostId); });
+      }
       if (this.firstUnsure && this.rawSessionId().length > 0) {
         Text(this.personalCopy().shareSendUnconfirmed).fontSize(scaledFont(12, this.store.textSizeIndex))
           .fontColor(this.palette.warning)
@@ -1853,17 +1895,8 @@ export struct BotChatPage {
                 .padding({ left: 13, right: 13, top: 11, bottom: 11 })
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(14)
-                .opacity(!this.isSendingFirst() && this.hostConnected() && !this.currentBotPaused() ? 1 : 0.45)
-                .onClick((): void => {
-                  if (this.isSendingFirst() || !this.hostConnected() || this.currentBotPaused()) return;
-                  if (this.isPersonalAssistant() && idx < 2) {
-                    if (!this.firstDraft.includes(item.text)) {
-                      this.handleFirstDraftChange(joinDraftText(this.firstDraft, `${item.text}\n`));
-                    }
-                  } else {
-                    void this.sendFirstMessage(item.text, `starter:${item.text}`);
-                  }
-                });
+                .opacity(this.canTapStarter(idx) ? 1 : 0.45)
+                .onClick((): void => this.tapStarter(item, idx));
               },
               (item: BotStarterSuggestion): string => item.text,
             );
@@ -2060,7 +2093,11 @@ export struct BotChatPage {
             .bindMenu(this.FirstPlusMenu);
 
             // Native Permission Mode picker
-            if (this.modeConfig() !== undefined && this.modeConfig()!.choices.length > 0) {
+            if (this.syncingGroupPermissions()) {
+              Text(this.effectiveModeLabel())
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            } else if (this.modeConfig() !== undefined && this.modeConfig()!.choices.length > 0) {
               Row({ space: 4 }) {
                 YuyuIcon({
                   icon: modeIconOf(this.effectiveModeValue(), this.effectiveModeName(), this.effectiveAgentId()),
@@ -2170,6 +2207,7 @@ export struct BotChatPage {
   }
 
   private modeFooterNote(): string {
+    if (this.syncingGroupPermissions()) return '';
     const s = botV2Strings(this.lang());
     if (this.isOutsideGroupCapped()) {
       const ceiling = this.chatCeiling();
@@ -2497,6 +2535,7 @@ export struct BotChatPage {
                   isDark: this.isDark,
                   topInset: this.topInset,
                   botChatCeiling: this.chatCeiling(),
+                  botPermissionSync: this.syncingGroupPermissions() ? yuyuUiCopy(this.lang()).botPermissionSync : '',
                   botHostVersion: this.hostVersion() ?? '',
                   modeFooterNote: this.modeFooterNote(),
                   modeFooterActionTitle: this.isOutsideGroupCapped()

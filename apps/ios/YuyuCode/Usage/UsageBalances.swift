@@ -5,6 +5,7 @@ struct UsageBalances {
   struct Entry: Identifiable {
     let card: UsageBalanceAccounts.Card
     let host: HostModel
+    let previousReading: String?
     let hostLabel: String?
     var id: String { card.id }
     var provider: HostModelProvider { card.source.provider }
@@ -15,6 +16,9 @@ struct UsageBalances {
 
   let entries: [String: Entry]
   let page: UsagePageRules.BalancePage
+  let walletCount: Int
+  let keyTile: UsagePageRules.Money?
+  let hasSeparateBalances: Bool
   let codes: [String]
 
   init(_ hosts: [HostModel]) {
@@ -35,10 +39,24 @@ struct UsageBalances {
     var entries: [String: Entry] = [:]
     for card in result.cards {
       guard let host = byID[card.target.hostId] else { continue }
-      let label = card.showHost ? byID[card.source.hostId]?.displayName : nil
-      entries[card.id] = Entry(card: card, host: host, hostLabel: label)
+      let label = card.labelHostId.flatMap { byID[$0]?.displayName }
+      var previous: String?
+      if card.reading.old != nil {
+        if let at = card.reading.at, at.isFinite, at > 0 {
+          let local = byID[card.source.hostId]?.clock.local(at) ?? at
+          let time = Date(timeIntervalSince1970: local / 1000)
+            .formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(ShownLanguage.locale))
+          previous = String(localized: "Last reading: \(time)", table: "Yuyu")
+        } else {
+          previous = String(localized: "Last reading", table: "Yuyu")
+        }
+      }
+      entries[card.id] = Entry(card: card, host: host, previousReading: previous, hostLabel: label)
     }
     self.entries = entries
+    walletCount = result.walletCount
+    keyTile = result.keyTile
+    hasSeparateBalances = result.hasSeparateBalances
     page = result.page
     codes =
       result.cards.compactMap(\.reading.currency)
@@ -62,20 +80,52 @@ struct UsageBalanceTile: View {
     amount.font(Typography.scaled(22, .semibold, relativeTo: .title2))
       .lineLimit(2).allowsTightening(true).minimumScaleFactor(0.68)
       .fixedSize(horizontal: false, vertical: true).frame(minHeight: 34).padding(.top, 8)
+    if balances.walletCount == 0, balances.keyTile?.left != nil || balances.page.title.sums?.isEmpty == false {
+      Text("Available key quota", tableName: "Yuyu").font(Typography.facts).foregroundStyle(Palette.ink3)
+      if let key = balances.keyTile, let percent = key.percent {
+        let ink = key.out ? Palette.limitBad : key.tone == "warn" ? Palette.limitWarn : Palette.limitOk
+        QuotaRing(progress: Double(percent) / 100, elapsed: 0, ink: ink, weight: 3)
+          .frame(width: 34, height: 34).padding(.top, 8)
+      }
+    } else if let previous = last?.previousReading {
+      Text("Read failed", tableName: "Yuyu").font(Typography.facts).foregroundStyle(Palette.usageWarn)
+      Text(verbatim: previous).font(Typography.facts).foregroundStyle(Palette.usageWarn)
+    } else if balances.page.title.failed > 0 && balances.page.title.sums?.isEmpty == false {
+      Text("Some balances couldn’t be refreshed", tableName: "Yuyu")
+        .font(Typography.facts).foregroundStyle(Palette.usageWarn)
+    } else if balances.hasSeparateBalances && balances.page.title.sums?.isEmpty == false {
+      Text("Some balances are shown separately", tableName: "Yuyu")
+        .font(Typography.facts).foregroundStyle(Palette.ink3)
+    }
     Text(verbatim: needs > 0 ? providers + " · " + action : providers)
       .font(Typography.scaled(12.5, relativeTo: .caption)).tracking(-0.12).monospacedDigit()
       .foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
   }
 
+  private var last: UsageBalances.Entry? {
+    guard balances.walletCount == 1, let entry = balances.entries.values.first(where: { $0.card.scope == .account }),
+      entry.previousReading != nil
+    else { return nil }
+    return entry
+  }
+
   private var amount: some View {
     let title = balances.page.title
+    if let key = balances.keyTile, let left = key.left, let code = key.currency {
+      return UsageNumber.text(UsageFormat.money(left, code, symbols: symbols), 22)
+    }
     let values = (title.sums ?? []).map { UsageFormat.money($0.amount, $0.currency, symbols: symbols) }
     if let first = values.first {
       let primary = UsageNumber.text(first, 22)
       guard values.count > 1 else { return primary }
       return primary + UsageNumber.text(" + " + values.dropFirst().joined(separator: " + "), 15)
     }
+    if let last, let old = last.reading.old, let code = last.reading.currency {
+      return UsageNumber.text(UsageFormat.money(old, code, symbols: symbols), 22)
+    }
+    if balances.hasSeparateBalances { return Text("Shown separately", tableName: "Yuyu") }
     switch title.kind {
+    case "keys": return Text("Available key quota", tableName: "Yuyu")
     case "reading": return Text("Reading…")
     case "failed": return Text("Couldn’t read balance", tableName: "Yuyu")
     case "need": return Text("Balance unavailable", tableName: "Yuyu")
@@ -105,9 +155,13 @@ struct UsageBalanceSection: View {
       } else {
         recentCost
       }
+      if balances.hasSeparateBalances {
+        Text("Balances that may share a wallet are shown separately and left out of the total.", tableName: "Yuyu")
+          .font(Typography.facts).foregroundStyle(Palette.ink3)
+      }
       providerCards
       unavailable
-      if !mixed { explanation }
+      if !mixed && balances.walletCount > 0 { explanation }
     }
     .onGeometryChange(for: CGFloat.self) {
       $0.size.width
@@ -236,6 +290,9 @@ private struct UsageBalanceCard: View {
         VStack(alignment: .leading, spacing: 0) {
           name.frame(minHeight: 20)
           content.frame(maxWidth: .infinity, minHeight: 62, alignment: .leading).padding(.top, 12)
+          if let previous = item.previousReading {
+            Text(verbatim: previous).foregroundStyle(Palette.usageWarn)
+          }
           Spacer(minLength: 12)
           footer.frame(minHeight: 17)
         }
@@ -289,6 +346,10 @@ private struct UsageBalanceCard: View {
   @ViewBuilder private var content: some View {
     if reading.kind == "quota", let percent = reading.percent, let limit = reading.limit {
       keyRing(percent, limit)
+    } else if reading.kind == "keyQuota", let left = reading.left {
+      message(
+        Text(verbatim: money(left)), Text("Available key quota", tableName: "Yuyu"),
+        ink: reading.out ? Palette.usageBad : Palette.ink)
     } else if reading.kind == "key" {
       message(Text("Invalid API key", tableName: "Yuyu"),
         Text("\(item.provider.name) doesn’t recognize this key", tableName: "Yuyu"), ink: Palette.usageWarn)
@@ -297,7 +358,11 @@ private struct UsageBalanceCard: View {
     } else if reading.kind == "unread" || (reading.kind == "failed" && reading.old == nil) {
       Text("No reading", tableName: "Yuyu").foregroundStyle(Palette.ink3)
     } else if let amount = reading.amount ?? reading.old {
-      balance(amount).opacity(reading.kind == "failed" ? 0.42 : 1)
+      if item.card.scope == .key {
+        message(Text(verbatim: money(amount)), Text("Available key quota", tableName: "Yuyu"))
+      } else {
+        balance(amount)
+      }
     }
   }
 
@@ -387,7 +452,7 @@ private struct UsageBalanceCard: View {
       retryRow
     } else {
       HStack(spacing: 3) {
-        if let left = reading.left {
+        if reading.kind == "quota", let left = reading.left {
           Text("\(UsageNumber.text(money(left), compact ? 12 : 12.5, relativeTo: .footnote)) left", tableName: "Yuyu")
             .foregroundStyle(reading.tone == "warn" ? Palette.usageWarn : Palette.ink2)
         } else if item.agents.isEmpty {
@@ -409,10 +474,6 @@ private struct UsageBalanceCard: View {
       if reading.kind == "failed" || error {
         VStack(alignment: .leading, spacing: 1) {
           Text("Read failed", tableName: "Yuyu").foregroundStyle(Palette.usageBad)
-          if let at = reading.at, at.isFinite, at > 0, reading.old != nil {
-            Text("Reading from \(UsageFormat.agoShort(at, now: .now))", tableName: "Yuyu")
-              .font(Typography.scaled(12, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
-          }
         }.frame(maxWidth: .infinity, alignment: .leading)
       }
       Button {
@@ -440,11 +501,7 @@ private struct UsageBalanceCard: View {
   private func retry() async {
     busy = true
     defer { busy = false }
-    do {
-      _ = try await item.host.client.refreshProviderBalance(item.actionProvider.id)
-      await item.host.refreshProviders()
-      error = false
-    } catch { self.error = true }
+    error = !(await item.host.refreshUsageBalance(item.actionProvider))
   }
 }
 

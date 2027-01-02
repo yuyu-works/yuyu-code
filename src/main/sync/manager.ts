@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { DEFAULT_BOT_LIMITS, isBotSyncMode } from '@shared/bots'
-import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
+import { customSkillFilesDigest, type SyncUnavailableScope } from '@shared/config-sync-bridge'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
@@ -55,7 +55,9 @@ import {
   type MarketKeyValues,
   type PluginVersionCheck,
 } from '../market-keys'
+import * as skillWrites from './skill-writes'
 import { readJsonFile, UnreadFileError } from '../json-file'
+import { additionsSince, type CommandUndo, type CommandWrites } from './command-rollback'
 import { t } from '../i18n'
 import {
   folderScope,
@@ -76,7 +78,7 @@ import {
   type Exchanges,
 } from './back-and-forth'
 import { SyncBackendError, type SyncBackendErrorCode } from './cloud-backend'
-import { canCopyConflictValue, syncedCopyIds } from './conflict-copy'
+import { canCopyConflictValue, skillChoiceId, syncedCopyIds } from './conflict-copy'
 import {
   decodeKeyHandoff,
   decodeRecoveryCode,
@@ -90,6 +92,7 @@ import {
   type SyncKeyStore,
 } from './crypto'
 import { isSameRevision, lostPlugins, mayStillExist, unreadGaps, wasUninstalled } from './deletions'
+import { isLocalBundleItem } from './local-bundles'
 import * as projectDeletes from './project-deletions'
 import { RemoteReads } from './remote-reads'
 import {
@@ -201,6 +204,7 @@ import {
   trackSettingConflicts,
   type PersistedSettingsGroupState,
 } from './settings-groups'
+import { saveForRollback, backupStateOf } from './rollback-backup'
 import { portableAtLimit, runningSendFields, takeLatestSend } from './split-settings'
 import { losesContent, mergesSetting, sameValue, settingOf } from './settings-merge'
 import {
@@ -213,7 +217,12 @@ import {
   updateKeptBookmarks,
 } from './ssh-bookmarks'
 import { writeForSync, type FolderIssue, type SyncedFilesLoss } from './synced-files'
-import { itemKey, rollbackOutcomeLookupKeys, resolveRollbackSettings } from './rollback-keys'
+import {
+  formatSyncRollbackErrorMessage,
+  itemKey,
+  rollbackOutcomeLookupKeys,
+  resolveRollbackSettings,
+} from './rollback-keys'
 
 const STATE_FILE_VERSION = 1
 const STATE_FILE_MODE = 0o600
@@ -283,6 +292,8 @@ const HOST_SCOPES: Partial<
 
 /** 应用到本机的增量变更批次（经脱敏、合并与可执行门禁过滤）。 */
 export interface SyncApplyBatch {
+  commandWrites?: CommandWrites
+  undoCommands?: CommandUndo
   settings: Record<string, unknown>
   upserts: Array<{
     domain: Exclude<ConfigSyncDomain, 'settings'>
@@ -292,6 +303,7 @@ export interface SyncApplyBatch {
     approved?: true
     /** The user chose this version over the one here, whose host key or edits then give way. */
     replaces?: boolean
+    expectedSkillDigest?: string
   }>
   expectedPluginSecrets?: MarketKeyValues
   expectedMemories?: ExportedSyncItems['memory']
@@ -348,6 +360,7 @@ export type SyncRollbackFailureStatus = 'failed' | 'partial' | 'deferred'
 
 /** Options for `ConfigSyncManager.rollback`. */
 export interface SyncRollbackOptions {
+  beforeRestore?: () => Promise<void>
   /** Retry only the specified failed or deferred items without reapplying successful items. */
   retryItems?: readonly SyncRollbackItemRef[]
 }
@@ -421,34 +434,6 @@ const ROLLBACK_OUTCOME_PRIORITY: Record<SyncApplyItemStatus, number> = {
   applied: 0,
   deferred: 1,
   failed: 2,
-}
-
-function formatSyncRollbackErrorMessage(params: {
-  status: SyncRollbackFailureStatus
-  appliedCount: number
-  failed: readonly SyncRollbackItemOutcome[]
-  deferred: readonly SyncRollbackItemOutcome[]
-}): string {
-  const counts: string[] = []
-  if (params.appliedCount > 0) counts.push(`${params.appliedCount} applied`)
-  if (params.failed.length > 0) counts.push(`${params.failed.length} failed`)
-  if (params.deferred.length > 0) counts.push(`${params.deferred.length} deferred`)
-  const retryItems = [...params.failed, ...params.deferred]
-  const preview = retryItems
-    .slice(0, 5)
-    .map((item) => {
-      const detail = item.reason ? `${item.status}: ${item.reason}` : item.status
-      return `${item.domain}/${item.itemId} (${item.operation}, ${detail})`
-    })
-    .join(', ')
-  const suffix = retryItems.length > 5 ? `, and ${retryItems.length - 5} more` : ''
-  const heading =
-    params.status === 'partial'
-      ? 'Sync rollback partially completed'
-      : params.status === 'deferred'
-        ? 'Sync rollback deferred'
-        : 'Sync rollback failed'
-  return `${heading} (${counts.join(', ')}): ${preview}${suffix}`
 }
 
 function resolveRollbackOperationOutcomes(
@@ -582,6 +567,8 @@ export function assertSyncRollbackSucceeded(
 
 /** 快照回滚上下文：显式限定参与回滚的同步域与可选扩展开关，防止误触未启用域。 */
 export interface SyncRestoreContext {
+  current?: ExportedSyncItems
+  undoCommands?: CommandUndo
   domains?: readonly ConfigSyncDomain[]
   optionalDomains?: Partial<SyncOptionalDomains>
   /** Optional item allowlist for retrying failed/deferred items without reapplying applied ones. */
@@ -592,6 +579,7 @@ export interface SyncRestoreContext {
  * 本地工作区数据读写适配器：将主进程/host 的配置存储与配置同步引擎解耦。
  */
 export interface LocalSyncAdapter {
+  planRestore?(target: ExportedSyncItems, context: SyncRestoreContext): { batch: SyncApplyBatch }
   capturePluginVersions?(): PluginVersionCheck | null
   pluginClearState?: MarketKeys['pluginClearState']
   pluginConflictPreview?(id: string): ReturnType<MarketKeys['pluginConflictPreview']> | undefined
@@ -700,6 +688,8 @@ interface PersistedConflictCopy extends SyncConflictCopy {
 }
 
 export interface PersistedSyncState {
+  /** Local receipts for commands added by a particular snapshot's sync. */
+  commandAdditions?: CommandWrites['earlier']
   version: 1
   vaultGeneration: number
   cursor: number
@@ -1498,14 +1488,6 @@ export class ConfigSyncManager {
     return copy
   }
 
-  private backupStateOf(state: ExportedSyncItems, originals: LocalOriginals): ExportedSyncItems {
-    return {
-      ...state,
-      originals,
-      secrets: {},
-    }
-  }
-
   private async serializeStateForDisk(masterKeyOverride?: Uint8Array): Promise<PersistedSyncState> {
     const needsEncryptionKey =
       Object.values(this.state.items).some(
@@ -1835,6 +1817,7 @@ export class ConfigSyncManager {
       if (optKey !== null && !this.optionalDomains[optKey]) return false
     }
     // What earlier versions uploaded stays as it is: never taken, changed or deleted from here.
+    if (isLocalBundleItem(domain, itemId, value)) return false
     if (domain === 'secrets' && isAddedAgentEnv(itemId)) return false
     return true
   }
@@ -2017,7 +2000,7 @@ export class ConfigSyncManager {
             optionalDomains: { ...this.optionalDomains },
             itemCount: batch.upserts.length,
             hasReplacements: batch.upserts.some((item) => replacesItem(before, item)),
-            state: this.backupStateOf(before, localOriginals(rawBefore)),
+            state: backupStateOf(before, localOriginals(rawBefore)),
             now: this.now(),
           })
           settled.push(...(await this.gate.approve(applied.map((item) => item.approvalId))))
@@ -2167,11 +2150,16 @@ export class ConfigSyncManager {
     strategy: ConfigSyncConflictStrategy | 'custom',
     customValue?: unknown,
     pluginChoiceCurrent?: PluginChoiceCheck | null,
+    // The service pins the visible pair. Direct callers pin it before entering the queue.
+    choiceId = skillChoiceId(this.state.conflicts.find((c) => c.id === conflictId)),
   ): Promise<SyncConflictCopy> {
     const resolve = this.conflictResolution(conflictId, strategy, customValue, pluginChoiceCurrent)
     return this.runSerialized(async () => {
       if (!this.disposed) await this.ensureLoaded()
       const asked = this.state.conflicts.find((c) => c.id === conflictId)
+      if (asked?.domain === 'skills' && choiceId && choiceId !== skillChoiceId(asked)) {
+        return this.publicConflictCopy(asked)
+      }
       const twin = asked && twinConflict(this.state.conflicts, asked)
       const resolved = await resolve()
       // The user sees a bookmark once. What was chosen is here now, so the other of its two
@@ -2247,6 +2235,11 @@ export class ConfigSyncManager {
       }
       if (pair && local.gaps.has(pair.provider.domain, pair.provider.itemId)) {
         throw new Error('This item cannot be read on this computer right now')
+      }
+      if (strategy === 'remote' && skillWrites.refreshSkillChoice(conflict, local, this.now)) {
+        delete conflict.pendingChoice
+        await this.saveState()
+        return this.publicConflictCopy(conflict)
       }
       if (!approvedMcp && (strategy === 'remote' || strategy === 'both')) {
         const decision = await this.evaluateRemote(domain, itemId, remoteValue, remoteDeviceId, {
@@ -2367,7 +2360,7 @@ export class ConfigSyncManager {
             itemCount: 1,
             hasDeletions: chosenValue === null || chosenValue === undefined,
             hasReplacements: true,
-            state: this.backupStateOf(local.exported, local.originals),
+            state: backupStateOf(local.exported, local.originals),
             now: this.now(),
           })
         }
@@ -2501,7 +2494,8 @@ export class ConfigSyncManager {
           ? await this.applyLocally({
               ...batch,
               upserts: batch.upserts.map((item) =>
-                this.withSource(
+                this.withLocalContext(
+                  local,
                   this.withBeside(item, settled.get(itemKey(item.domain, item.itemId))),
                   source,
                   names,
@@ -2509,6 +2503,18 @@ export class ConfigSyncManager {
               ),
             })
           : undefined
+      const beforeChoice = conflict.localChecksum
+      const readLocal = () => this.readLocal(this.state)
+      if (
+        domain === 'skills' &&
+        local.exported.skills[itemId]?.kind === 'custom' &&
+        (await skillWrites.keepSkillChoiceOpen(conflict, batch, applyResult, readLocal, this.now))
+      ) {
+        delete conflict.pendingChoice
+        await this.saveState()
+        skillWrites.assertSkillSaved(conflict, beforeChoice)
+        return this.publicConflictCopy(conflict)
+      }
       if (batch.expectedPluginSecrets && (batch.upserts.length || batch.deletes.length)) {
         const outcomes = batch.deletes.length ? applyResult?.deletes : applyResult?.upserts
         if (
@@ -2565,7 +2571,7 @@ export class ConfigSyncManager {
         optionalDomains: { ...this.optionalDomains },
         itemCount: 1,
         hasReplacements: true,
-        state: this.backupStateOf(local.exported, local.originals),
+        state: backupStateOf(local.exported, local.originals),
         now,
       })
       const batch = { settings: { [key]: value }, upserts: [], deletes: [] }
@@ -2596,6 +2602,26 @@ export class ConfigSyncManager {
     return this.backupStore.listBackups()
   }
 
+  /** Tie successful command writes to their own snapshot, including after restarting. */
+  private async withCommandRollback(round: SyncRound, first: LocalRead, incoming: IncomingChanges) {
+    if (!this.enabledDomains.has('commands-roles')) {
+      return this.applyIncoming(round, first, incoming)
+    }
+    const additions: CommandWrites['added'] = {}
+    incoming.batch.commandWrites = { added: additions, earlier: round.state.commandAdditions }
+    const latest = await this.applyIncoming(round, first, incoming)
+    for (const id of Object.keys(additions)) {
+      if (Object.hasOwn(first.exported['commands-roles'], id)) delete additions[id]
+    }
+    if (round.backup?.domains.includes('commands-roles')) {
+      const receipts = (round.state.commandAdditions ??= {})
+      receipts[round.backup.id] = additions
+      const kept = new Set((await this.backupStore.listBackups()).map(({ id }) => id))
+      for (const id of Object.keys(receipts)) if (!kept.has(id)) delete receipts[id]
+    }
+    return latest
+  }
+
   /** 一键回滚到指定的本地快照状态。 */
   async rollback(snapshotId: string, options?: SyncRollbackOptions): Promise<SyncBackupSnapshot> {
     return this.runSerialized(async () => {
@@ -2603,12 +2629,26 @@ export class ConfigSyncManager {
       await this.ensureLoaded()
       return this.backupStore.rollback(snapshotId, async (snapshotState, snapshot) => {
         this.checkLive()
+        const optionalDomains = snapshot.optionalDomains ?? { ...this.optionalDomains }
+        const { adapter } = this.options
         try {
-          const result = await this.options.adapter.restoreBackupState(snapshotState, {
+          const context: SyncRestoreContext = {
             domains: snapshot.domains,
-            optionalDomains: snapshot.optionalDomains ?? { ...this.optionalDomains },
+            ...(snapshot.reason === 'pre-sync-apply' && {
+              undoCommands: {
+                dir: join(this.options.dataDir, 'backups', snapshot.id),
+                added: additionsSince(this.state.commandAdditions, snapshot.id),
+                retry: options?.retryItems,
+              },
+            }),
+            optionalDomains,
             ...(options?.retryItems !== undefined ? { retryItems: options.retryItems } : {}),
-          })
+          }
+          const { state, now } = this
+          const data = { snapshot, snapshotState, context, options, state, now, replacesItem }
+          context.current = await saveForRollback(this.backupStore, adapter, data)
+          this.checkLive()
+          const result = await adapter.restoreBackupState(snapshotState, context)
           assertSyncRollbackSucceeded(result, { snapshot })
         } catch (error) {
           if (error instanceof SyncRollbackError && !error.snapshot) {
@@ -2877,7 +2917,7 @@ export class ConfigSyncManager {
       takeLatestSend(round.state.settingsGroups.general?.fields, incoming.batch.settings)
       this.holdConflictedPreferences(round, incoming)
       const settings = Object.keys(incoming.batch.settings)
-      const latest = await this.applyIncoming(round, first, incoming).catch(
+      const latest = await this.withCommandRollback(round, first, incoming).catch(
         async (error: unknown) => {
           await this.noteNotWritten(round.state, settings).catch(() => {})
           throw error
@@ -2936,11 +2976,13 @@ export class ConfigSyncManager {
       if (round.rerun !== 'write') this.state.lastSyncAt = this.now()
       this.runState = 'idle'
       await this.saveState(masterKey)
-      // A server that still waits for the user needs the keys kept for it.
-      const waits = Object.values(this.state.items).some(
-        ({ record, gated, pendingApply }) =>
-          record.domain === 'mcp' && !record.deleted && (gated || pendingApply),
-      )
+      // Keep inputs for servers waiting for content, approval or a local write.
+      const waits =
+        round.reads.hasPending('mcp') ||
+        Object.values(this.state.items).some(
+          ({ record, gated, pendingApply }) =>
+            record.domain === 'mcp' && !record.deleted && (gated || pendingApply),
+        )
       if (!waits) await this.options.adapter.lostContentReturned?.()
       if (latest.folderIssues.some((issue) => issue.reason === 'folder_restored')) {
         await this.options.onFolderRestore?.()
@@ -3219,10 +3261,9 @@ export class ConfigSyncManager {
       knownPrefs,
       originals: localOriginals(raw),
       keyTargets: new Map(
-        Object.entries(raw.secretsVault?.mcpTargets ?? {}).map(([id, targets]) => [
-          `mcp-values:${id}`,
-          withoutDigests(targets),
-        ]),
+        Object.entries(raw.secretsVault?.mcpTargets ?? {})
+          .filter(([id]) => exported.secrets[`mcp-values:${id}`])
+          .map(([id, targets]) => [`mcp-values:${id}`, withoutDigests(targets)]),
       ),
       providers: new Map(
         (raw.optional?.modelProviders ?? []).map(
@@ -4296,6 +4337,7 @@ export class ConfigSyncManager {
       (snapshot) => Boolean(snapshot.automatic) === automatic,
     )
     if (!last || now - last.createdAt >= SAME_SNAPSHOT_MS) return null
+    if (last.reason === 'pre-rollback') return null
     if (hasDeletions && !last.hasDeletions) return null
     if (hasReplacements && !last.hasReplacements) return null
     if (!domains.every((domain) => last.domains.includes(domain))) return null
@@ -4348,7 +4390,7 @@ export class ConfigSyncManager {
               !local.unset.has(key) && losesContent(key, local.exported.settings[key], value),
           ),
         automatic: round.automatic,
-        state: this.backupStateOf(local.exported, local.originals),
+        state: backupStateOf(local.exported, local.originals),
         now: round.now,
       }
       const same = await this.sameSnapshot(params)
@@ -4397,7 +4439,12 @@ export class ConfigSyncManager {
       expectedRunningSend: before.exported.settings['general.runningSend.choice'],
       upserts: batch.upserts.map((item) => {
         const entry = state.items[itemKey(item.domain, item.itemId)]
-        return this.withSource(this.withBeside(item, entry), entry?.record.deviceId, names)
+        return this.withLocalContext(
+          before,
+          this.withBeside(item, entry),
+          entry?.record.deviceId,
+          names,
+        )
       }),
     })
     const applied = this.recordApplyOutcomes(batch.upserts, result, state)
@@ -4448,8 +4495,11 @@ export class ConfigSyncManager {
         if (write && !this.settleOtherKey(round, after, incoming, writes, write)) continue
       }
       const entry = state.items[itemKey(domain, itemId)]
-      const here = exportedItem(after.exported, domain, itemId)
-      if (entry) this.keepConcurrentChange(round, entry, here)
+      if (!entry) continue
+      const action = skillWrites.settleSkillChange(entry, before, after)
+      if (action === 'retry') round.rerun ||= 'folder'
+      if (action === 'conflict')
+        this.keepConcurrentChange(round, entry, exportedItem(after.exported, domain, itemId))
     }
     this.checkLanded(round, before, after, incoming, applied)
     return after
@@ -5075,12 +5125,17 @@ export class ConfigSyncManager {
     return (await this.options.deviceNames?.()) ?? new Map()
   }
 
-  /** A routine with the computer it comes from, which the host notes when it makes a copy. */
-  private withSource(
+  /** Pulls and explicit choices must check the version seen at the start of that write. */
+  private withLocalContext(
+    local: LocalRead,
     item: SyncUpsert,
     deviceId: string | null | undefined,
     names: ReadonlyMap<string, string>,
   ): SyncUpsert {
+    const skill = item.domain === 'skills' ? local.exported.skills[item.itemId] : undefined
+    if (skill?.kind === 'custom') {
+      return { ...item, expectedSkillDigest: customSkillFilesDigest(skill.files) }
+    }
     if (!isRoutineItem(item) || deviceId === this.options.deviceId) return item
     const known = deviceId && deviceId !== 'remote' ? deviceId : null
     const syncedFrom: RoutineSource = { deviceId: known, name: (known && names.get(known)) || null }
@@ -5442,6 +5497,7 @@ export class ConfigSyncManager {
         seen.add(itemId)
         this.reconcileItem(round, local, domain, itemId, value, includeUnknown)
       }
+      if (domain === 'skills' && includeUnknown) skillWrites.clearRemovedSkills(state, local)
       for (const [key, entry] of Object.entries(state.items)) {
         const { itemId } = entry.record
         if (entry.record.domain !== domain || seen.has(itemId) || entry.record.deleted) continue
@@ -6136,6 +6192,8 @@ export class ConfigSyncManager {
    */
   private async pushChanges(round: SyncRound, local: LocalRead): Promise<SyncRunResult | null> {
     const { state } = round
+    // Let the vault confirm the key before sending our changes while its content is pending.
+    if (!state.keyConfirmed && round.reads.hasPending()) return null
     const deletions: PersistedItemState[] = []
     const uploads: PersistedItemState[] = []
     for (const [key, entry] of Object.entries(state.items)) {

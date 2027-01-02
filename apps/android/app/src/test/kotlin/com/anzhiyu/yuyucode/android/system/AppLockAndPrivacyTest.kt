@@ -8,6 +8,10 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.core.app.NotificationCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import com.anzhiyu.yuyucode.android.ui.remotedesktop.DesktopSoundLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -32,7 +36,7 @@ import com.anzhiyu.yuyucode.android.widget.resolveWidgetSessionApproval
 
 class AppLockAndPrivacyTest {
 
-    private class FakeAppLockPrefs(
+    internal class FakeAppLockPrefs(
         private val booleans: MutableMap<String, Boolean> = mutableMapOf(),
         private val ints: MutableMap<String, Int> = mutableMapOf(),
     ) : AppLockPrefs {
@@ -196,6 +200,42 @@ class AppLockAndPrivacyTest {
         assertEquals(1, unlockedCalls)
     }
 
+    @Test
+    fun returningBeforeTimeoutClearsTheDepartureUntilTheLastTerminalLeaves() {
+        var now = 0L
+        val controller = AppLockController(prefs = FakeAppLockPrefs(), nowMs = { now })
+        controller.onEnterTerminal()
+        controller.onLeaveTerminal()
+        now += 4 * 60_000L
+        controller.onEnterTerminal()
+        now += 10 * 60_000L
+        assertFalse(controller.isTerminalLocked())
+        controller.onEnterTerminal()
+        controller.onLeaveTerminal()
+        now += 10 * 60_000L
+        assertFalse(controller.isTerminalLocked())
+        controller.onLeaveTerminal()
+        now += 5 * 60_000L
+        assertFalse(controller.isTerminalLocked())
+        now += 1L
+        controller.onEnterTerminal()
+        assertTrue(controller.isTerminalLocked())
+        assertTrue(controller.terminalLocked.value)
+    }
+
+    @Test
+    fun aLockDetectedByAnActionImmediatelyPublishesTheLockedState() {
+        var now = 0L
+        val controller = AppLockController(prefs = FakeAppLockPrefs(), nowMs = { now })
+        controller.onEnterTerminal()
+        controller.onLeaveTerminal()
+        now += 6 * 60_000L
+        assertTrue(controller.isTerminalLocked())
+        assertTrue(controller.terminalLocked.value)
+        controller.onEnterTerminal()
+        assertTrue(controller.terminalLocked.value)
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `terminal unlock, approval verification, and full-access verification fail closed when unavailable`() = runTest {
@@ -252,6 +292,65 @@ class AppLockAndPrivacyTest {
             assertFalse(controller.isTerminalLocked())
         } finally {
             Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun desktopResumeReadsTheCurrentLockBeforeTheUiCanObserveIt() = runTest {
+        var now = 1000L
+        val host = FakePromptHost()
+        val lock = AppLockController(
+            prefs = FakeAppLockPrefs(
+                mutableMapOf(AppLockController.KEY_LOCK_APP to true),
+                mutableMapOf(AppLockController.KEY_LOCK_DELAY_SECONDS to 5),
+            ),
+            authenticateOutcome = { _, _, _, done -> done(BiometricAuthOutcome.Confirmed) },
+            nowMs = { now },
+        )
+        lock.unlockInternal(host, "Unlock")
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry.createUnsafe(this)
+        }
+        val events = mutableListOf<Boolean>()
+        val observer = DesktopSoundLifecycle(owner.lifecycle, lock, { false }) { events += it }
+        val watching = observer.watch(backgroundScope)
+        owner.lifecycle.addObserver(observer)
+        try {
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            runCurrent()
+            assertFalse(events.last())
+            owner.lifecycle.currentState = Lifecycle.State.CREATED
+            lock.onEnterBackground()
+            runCurrent()
+            assertTrue(events.last())
+            now += 6000
+            lock.onEnterForeground()
+            assertTrue(lock.locked.value)
+            events.clear()
+            // Resume and a screen-on notification can both run before the lock collector.
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            observer.refresh()
+            runCurrent()
+            assertTrue(events.isNotEmpty())
+            assertTrue(events.all { it })
+            lock.unlockInternal(host, "Unlock")
+            runCurrent()
+            assertEquals(1, events.count { !it })
+            assertFalse(events.last())
+
+            owner.lifecycle.currentState = Lifecycle.State.CREATED
+            lock.onEnterBackground()
+            runCurrent()
+            events.clear()
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            assertTrue(events.last())
+            lock.onEnterForeground()
+            runCurrent()
+            assertFalse(events.last())
+        } finally {
+            watching.cancel()
+            owner.lifecycle.removeObserver(observer)
         }
     }
 

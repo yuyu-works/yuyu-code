@@ -314,6 +314,7 @@ private fun MetricTile(
 
 @Composable
 internal fun InteractiveTrendChartCard(
+    loadingHours: Boolean,
     bars: List<TrendBar>,
     unit: TrendUnit,
     seriesAgents: List<String>,
@@ -328,7 +329,7 @@ internal fun InteractiveTrendChartCard(
     scope: UsageScope,
     selectedIndex: Int?,
     onSelectIndex: (Int?) -> Unit,
-    figures: com.anzhiyu.yuyucode.kit.model.UsageFigures,
+    figures: UsageFigures?,
     isZh: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -343,7 +344,7 @@ internal fun InteractiveTrendChartCard(
         }.toMap()
     }
 
-    val barTotals = remember(bars, visibleAgents) {
+    val barTotals = remember(bars, visibleAgents, seriesAgents) {
         bars.map { bar ->
             if (visibleAgents.isEmpty() && seriesAgents.isEmpty()) {
                 bar.total
@@ -363,26 +364,17 @@ internal fun InteractiveTrendChartCard(
 
     YuyuCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            UsageRow(
+            Text(
+                text = trU(isZh, "Daily trend", "用量趋势"),
+                style = YuyuType.rowTitle,
+                color = colors.ink,
+            )
+            YuyuSegmentedControl(
+                options = trendMetrics(scope, isZh),
+                selected = metric,
+                onSelect = onSelectMetric,
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = trU(isZh, "Daily trend", "用量趋势"),
-                    style = YuyuType.rowTitle,
-                    color = colors.ink,
-                )
-                YuyuSegmentedControl(
-                    options = listOf(
-                        UsageMetric.COST to trU(isZh, "Cost", "费用"),
-                        UsageMetric.TOKENS to "Tokens",
-                    ),
-                    selected = metric,
-                    onSelect = onSelectMetric,
-                    modifier = if (largeUsageText) Modifier.fillMaxWidth() else Modifier.width(136.dp),
-                )
-            }
+            )
 
             if (metric == UsageMetric.COST && currencies.size > 1) {
                 var choosingCurrency by remember { mutableStateOf(false) }
@@ -404,7 +396,7 @@ internal fun InteractiveTrendChartCard(
                 }
             }
 
-            val activeBar = selectedIndex?.let { bars.getOrNull(it) }
+            val activeBar = if (loadingHours) null else selectedIndex?.let { bars.getOrNull(it) }
             val activeSum = selectedIndex?.let { barTotals.getOrNull(it) }
             if (activeBar != null && activeSum != null) {
                 Column(
@@ -479,7 +471,7 @@ internal fun InteractiveTrendChartCard(
                         }
                     }
                 }
-            } else {
+            } else if (figures != null) {
                 val showCostMetrics = metric != UsageMetric.COST || figures.priced
                 UsageRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -513,15 +505,21 @@ internal fun InteractiveTrendChartCard(
                 }
             }
 
-            if (bars.isEmpty() || barTotals.all { it <= 0.0 }) {
+            val empty = bars.isEmpty() || barTotals.all { it <= 0.0 }
+            val plotHeight = if (empty) 140.dp else 168.dp
+            if (loadingHours || empty) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp),
+                        .height(plotHeight),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (metric == UsageMetric.COST && figures.tokens > 0) {
+                        text = if (loadingHours) {
+                            YuyuStrings.t("Loading…")
+                        } else if (seriesAgents.isNotEmpty() && visibleAgents.isEmpty()) {
+                            trU(isZh, "Select an agent below to show its usage.", "点下方的智能体，就能重新看到用量。")
+                        } else if (metric == UsageMetric.COST && figures != null && figures.tokens > 0) {
                             YuyuStrings.t("No cost in this range.")
                         } else {
                             trU(isZh, "No activity in this range", "所选时间范围内暂无用量记录")
@@ -530,11 +528,13 @@ internal fun InteractiveTrendChartCard(
                         color = colors.ink3,
                     )
                 }
+                // Reserve the axis line at the current font scale.
+                if (!empty) Text("", style = YuyuType.tag.copy(fontSize = 10.sp).tabular)
             } else {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(168.dp),
+                        .height(plotHeight),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Column(
@@ -699,39 +699,39 @@ internal fun InteractiveTrendChartCard(
                         )
                     }
                 }
+            }
 
-                if (seriesAgents.size > 1) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        seriesAgents.forEach { aid ->
-                            val isHidden = aid in hiddenAgents
-                            val dotColor = agentColorMap[aid] ?: colors.chart
-                            Row(
+            if (showTrendLegend(seriesAgents, hiddenAgents)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    seriesAgents.forEach { aid ->
+                        val isHidden = aid in hiddenAgents
+                        val dotColor = agentColorMap[aid] ?: colors.chart
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (isHidden) Color.Transparent else colors.subtle)
+                                .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
+                                .clickable { onToggleAgent(aid) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (isHidden) Color.Transparent else colors.subtle)
-                                    .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
-                                    .clickable { onToggleAgent(aid) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isHidden) colors.disabled else dotColor),
-                                )
-                                Text(
-                                    text = agentNameMap[aid] ?: aid,
-                                    style = YuyuType.tag,
-                                    color = if (isHidden) colors.disabled else colors.ink2,
-                                )
-                            }
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isHidden) colors.disabled else dotColor),
+                            )
+                            Text(
+                                text = agentNameMap[aid] ?: aid,
+                                style = YuyuType.tag,
+                                color = if (isHidden) colors.disabled else colors.ink2,
+                            )
                         }
                     }
                 }
@@ -1592,3 +1592,12 @@ internal fun weekdayLabel(dow: Int, isZh: Boolean): String {
     }
     return names.getOrElse(dow) { "" }
 }
+
+internal fun showTrendLegend(agents: List<String>, hidden: Set<String>) =
+    agents.size > 1 || agents.any { it in hidden }
+
+internal fun trendMetrics(scope: UsageScope, isZh: Boolean) = listOf(
+    UsageMetric.COST to trU(isZh, "Cost", "费用"),
+    UsageMetric.TOKENS to "Tokens",
+    UsageMetric.REQUESTS to if (scope == UsageScope.KETTU) trU(isZh, "Turns", "轮次") else trU(isZh, "Requests", "请求"),
+)

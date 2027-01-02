@@ -203,12 +203,14 @@ struct MarketFleet {
 
   var needs: [MarketNeed] { models.flatMap(\.needs) }
 
-  /// The names of what has an update, each once.
-  var updates: [String] {
-    var seen: Set<String> = []
-    return models.filter { $0.host.state.isConnected }.flatMap(\.pendingUpdateNames)
-      .filter { seen.insert($0).inserted }
+  private var plan: [(model: MarketplaceModel, selection: MarketPendingUpdates.Selection)] {
+    let online = models.filter { $0.host.state.isConnected }
+    let byId = Dictionary(online.map { ($0.host.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let steps = MarketPendingUpdates.planHosts(online.map { ($0.host.id, $0.pendingUpdateSelection()) })
+    return steps.compactMap { step in byId[step.hostId].map { ($0, step.selection) } }
   }
+
+  var updates: [String] { plan.flatMap { $0.model.pendingUpdateNames(for: $0.selection) } }
 
   /// How many different things are installed, over all of them.
   var count: Int { models.reduce(into: Set<String>()) { $0.formUnion($1.installedIds) }.count }
@@ -216,25 +218,51 @@ struct MarketFleet {
   var read: Bool { models.contains(where: \.keptRead) }
   var updating: Bool { models.contains { $0.busy.contains("update-all") } }
 
-  func updateAll() {
-    let connected = models.filter { $0.host.state.isConnected }
-    let byHostId = Dictionary(connected.map { ($0.host.id, $0) }, uniquingKeysWith: { first, _ in first })
-    let captured = connected.map {
-      (hostId: $0.host.id, selection: $0.pendingUpdateSelection(), accountRevision: $0.accountRevision)
+  /// Capture the account and page selection before any of the computers starts.
+  struct Batch {
+    let model: MarketplaceModel
+    let expectedAccountRevision: Int
+    let isSelected: @MainActor () -> Bool
+
+    var current: Bool {
+      !Task.isCancelled && model.accountRevision == expectedAccountRevision
+        && model.host.state.isConnected && model.host.app?.host(model.host.id) === model.host
+        && model.canEditMarketplace && isSelected()
     }
-    let capturedByHostId = Dictionary(
-      captured.map { ($0.hostId, (selection: $0.selection, accountRevision: $0.accountRevision)) },
-      uniquingKeysWith: { first, _ in first })
-    let plan = MarketPendingUpdates.planHosts(captured.map { (hostId: $0.hostId, selection: $0.selection) })
-    for step in plan {
-      guard let model = byHostId[step.hostId], let snapshot = capturedByHostId[step.hostId] else { continue }
-      var selection = snapshot.selection
-      if !step.includeThemes { selection.themeIds = [] }
-      let revision = snapshot.accountRevision
-      Task {
-        await model.updateAll(
-          includeThemes: step.includeThemes, initial: selection, expectedAccountRevision: revision)
+  }
+
+  /// A return to the same shelf starts a new visit, even when the computer never disconnected.
+  @MainActor
+  final class UpdatePage {
+    private var revision = 0
+
+    func invalidate() { revision += 1 }
+
+    func updateAll(_ fleet: MarketFleet) {
+      fleet.updateAll { [revision] in self.revision == revision }
+    }
+  }
+
+  func updateAll(isSelected: @escaping @MainActor () -> Bool) {
+    guard !updating, isSelected() else { return }
+    let jobs = plan.map { model, selection in
+      let batch = Batch(model: model, expectedAccountRevision: model.accountRevision, isSelected: isSelected)
+      model.busy.insert("update-all")
+      return (batch, Task { await model.updateAll(selection, batch: batch) })
+    }
+    Task {
+      defer { for (batch, _) in jobs { batch.model.busy.remove("update-all") } }
+      var results: [(batch: Batch, summary: MarketUpdateBatchSummary)] = []
+      for (batch, job) in jobs {
+        if let summary = await job.value { results.append((batch, summary)) }
       }
+      // A faster computer may have changed accounts while a slower one was finishing.
+      let valid = results.filter { $0.batch.current }
+      guard let first = valid.first else { return }
+      let lines = valid.map { batch, summary in
+        "\(batch.model.host.displayName) · \(batch.model.updateAllMessage(for: summary))"
+      }
+      first.batch.model.show(lines.joined(separator: "\n"), ok: valid.allSatisfy { $0.summary.ok })
     }
   }
 

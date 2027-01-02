@@ -123,7 +123,7 @@ struct ComposerArea: View {
 
   /// Host-reported pending permission mode switch on the active session.
   private var pendingModeSwitch: (option: ConfigOption, pending: ConfigOption.Pending)? {
-    guard model.handover == nil, !switchingOtherAgent,
+    guard !model.syncingGroupPermissions, model.handover == nil, !switchingOtherAgent,
       let shown = model.config.first(where: { $0.category == .mode && !$0.isBoolean }),
       let pending = shown.pending,
       let live = session.config.first(where: { $0.id == shown.id }),
@@ -465,13 +465,15 @@ struct ComposerArea: View {
         .padding(.bottom, 7)
         .transition(.move(edge: .bottom).combined(with: .opacity))
       }
+      if model.syncingGroupPermissions { BotPermissionSyncNotice(host: model.host) }
       ComposerTray(dimmed: !connected && !reconnecting, folded: isKeyboardDocked || voice.phase.isActive) {
         if voice.phase.isActive, let recording = voice.recording {
           let hasAnyText =
             !voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           VoiceRecordingBar(
             controller: voice,
-            canSendDirectly: waiting == nil && (connected || reconnecting) && hasAnyText,
+            canSendDirectly: !model.syncingGroupPermissions && waiting == nil && (connected || reconnecting)
+              && hasAnyText,
             onCancel: { voice.cancel(recording) },
             onDoneToDraft: {
               voice.finishDraft(recording) { text in
@@ -745,7 +747,9 @@ struct ComposerArea: View {
       )
       .layoutPriority(3)
       .offline(!connected)
-      if let mode {
+      if model.syncingGroupPermissions {
+        Text("Syncing", tableName: "Yuyu").font(Typography.facts).foregroundStyle(Palette.faint)
+      } else if let mode {
         ModeButton(mode: mode, agentId: agentId) { modeItems }
           .layoutPriority(1)
           .offline(!connected || model.handover != nil)
@@ -1103,9 +1107,10 @@ struct ComposerArea: View {
             model.infoOpen = true
           }
           .layoutPriority(2)
-          if let usage = session.usage, usage.size > 0 || usage.pending == true {
+          if let usage = session.usage, usage.effectiveSize > 0 || usage.pending == true {
             let pending = usage.pending == true
-            let share = !pending && usage.size > 0 ? Double(usage.used) / Double(usage.size) : 0
+            let cap = usage.effectiveSize
+            let share = !pending && cap > 0 ? min(1, Double(usage.used) / Double(cap)) : 0
             let percent = Int((share * 100).rounded())
             Button {
               model.infoOpen = true
@@ -1142,22 +1147,18 @@ struct ComposerArea: View {
   }
 
   private var modeItems: [PopItem] {
-    guard let mode = options.first(where: { $0.category == .mode }) else { return [] }
-    let ceiling = isBotMainComposer ? botContext?.chatCeiling ?? .full : .full
-    let capped = botContext?.isOutsideGroup == true && ceiling != .full
-    let limits = botContext.flatMap { context -> (title: String, open: () -> Void)? in
-      guard isBotMainComposer else { return nil }
-      return capped
-        ? (String(localized: "Settings › Triggers"), context.onOpenEntries)
-        : (String(localized: "Settings › Access"), context.onOpenProjects)
+    guard !model.syncingGroupPermissions else { return [] }
+    if isBotMainComposer, let context = botContext {
+      return context.modeItems(sessionId: model.id, running: running, selection: { _ in
+        guard model.handover == nil, let mode = options.first(where: { $0.category == .mode && !$0.isBoolean })
+        else { return nil }
+        return (agentId, mode)
+      }) { _, id, value in
+        setOption(id, .string(value))
+      }
     }
-    let hostVersion = model.host.admin.details?.version ?? model.host.info.version
-    return ModeMenu.items(
-      mode, agentId: agentId, running: running,
-      isDisabled: ceiling == .full
-        ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling, hostVersion: hostVersion) },
-      limits: limits
-    ) { setOption(mode.id, .string($0)) }
+    guard let mode = options.first(where: { $0.category == .mode }) else { return [] }
+    return ModeMenu.items(mode, agentId: agentId, running: running) { setOption(mode.id, .string($0)) }
   }
 
   private func syncSlashPopover(text: String, caret: Int) {

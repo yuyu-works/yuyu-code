@@ -28,11 +28,21 @@ struct WorkflowPage: View {
   }
 
   @State private var fileSheet: FileSheet?
-  @State private var removing = false
+  @State private var removing: WorkflowRemoval?
+  @State private var unsupportedRemovalHost: String?
+  @State private var removalTask: Task<Void, Never>?
   @State private var checking = false
   @State private var checked: String?
   /// What the computer keeps and how its servers are connected, for what it uses.
-  @State private var kept: MarketSettings?
+  @State private var market: WorkflowMarketState?
+  @State private var readingConnection: String?
+  private var marketConnection: String? {
+    host.state.isConnected ? "\(host.id):\(host.welcomeGeneration)" : nil
+  }
+  private var kept: MarketSettings? {
+    guard let marketConnection, readingConnection == marketConnection else { return nil }
+    return market?.settings
+  }
   @State private var connections: [String: MarketConnection] = [:]
 
   private var library: WorkflowLibrary { WorkflowLibrary.of(host) }
@@ -45,6 +55,20 @@ struct WorkflowPage: View {
         if let about = entry.shownDescription, !about.isEmpty { lead(about) }
         if entry.awaitsApproval && entry.workflow != nil { approval(entry) }
         if !entry.problems.isEmpty { problems(entry) }
+        if entry.workflow == nil, let error = library.error {
+          Section {
+            Text(verbatim: error).foregroundStyle(Palette.danger)
+            Button("Try again") { Task { await library.load() } }
+              .disabled(!host.state.isConnected || removalTask != nil)
+          }
+        } else if entry.workflow == nil && entry.problems.isEmpty {
+          Section {
+            Text("This workflow couldn’t be read.", tableName: "Yuyu").foregroundStyle(Palette.danger)
+          }
+        }
+        if WorkflowRemoval.availability(entry, supportsBrokenRemoval: unsupportedRemovalHost != host.id) == .onComputer {
+          lead(yuyuVersionText("Remove this workflow file on that computer."))
+        }
         if let workflow = entry.workflow {
           steps(entry, workflow)
           uses(workflow)
@@ -82,12 +106,25 @@ struct WorkflowPage: View {
     }
     .ignoresSafeArea(.keyboard, edges: .bottom)
     .task { await library.follow() }
-    .task(id: host.state.isConnected) {
-      guard host.state.isConnected else { return }
-      async let settings = try? host.client.marketplace()
-      async let links = try? host.client.marketConnections()
-      kept = await settings
-      connections = await links ?? [:]
+    .task(id: marketConnection) {
+      guard let connection = marketConnection else { return }
+      let updates = host.updates()
+      let live = WorkflowMarketState()
+      market = live
+      readingConnection = connection
+      defer { live.stop() }
+      live.receive(.connected, from: host.client)
+      for await update in updates {
+        guard !Task.isCancelled, connection == marketConnection else { return }
+        live.receive(update, from: host.client)
+      }
+    }
+    .task(id: marketConnection) {
+      connections = [:]
+      guard let connection = marketConnection else { return }
+      let links = try? await host.client.marketConnections()
+      guard !Task.isCancelled, connection == marketConnection else { return }
+      connections = links ?? [:]
     }
     .drawer(item: $picking) { choice in
       if let entry { pinSheet(choice, entry: entry) }
@@ -114,12 +151,20 @@ struct WorkflowPage: View {
       }
     }
     .confirmationDialog(
-      Text("Delete \(entry?.shownName ?? "")?"), isPresented: $removing, titleVisibility: .visible
-    ) {
-      Button("Delete", role: .destructive) { remove() }
-    } message: {
-      Text("Its file and its pins are removed. Tasks already running through it carry on with their own copy.")
+      Text("Delete \(removing?.entry.shownName ?? "")?"),
+      isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+      titleVisibility: .visible, presenting: removing
+    ) { target in
+      Button("Delete", role: .destructive) { remove(target) }
+    } message: { target in
+      if target.entry.workflow == nil {
+        Text(verbatim: yuyuVersionText("Only this damaged workflow file will be removed."))
+      } else {
+        Text("Its file and its pins are removed. Tasks already running through it carry on with their own copy.")
+      }
     }
+    .onChange(of: [host.id, workflowId]) { cancelRemoval() }
+    .onDisappear { cancelRemoval() }
     .alert("Couldn't change the workflow", isPresented: Binding(get: { failure != nil }, set: { _ in failure = nil })) {
       Button("OK", role: .cancel) {}
     } message: {
@@ -309,12 +354,15 @@ struct WorkflowPage: View {
   /// Delete at the left, Approve at the right, while it waits for approval.
   private func approvalBar(_ entry: WorkflowEntry) -> some View {
     MarketBar {
-      Button {
-        removing = true
-      } label: {
-        Text("Delete").foregroundStyle(Palette.danger).frame(maxWidth: .infinity)
+      if canOfferRemoval(entry) {
+        Button {
+          openRemoval(entry)
+        } label: {
+          Text("Delete").foregroundStyle(Palette.danger).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.secondary(.large, fill: true))
+        .disabled(removalDisabled)
       }
-      .buttonStyle(.secondary(.large, fill: true))
       Button {
         approve(entry)
       } label: {
@@ -331,7 +379,7 @@ struct WorkflowPage: View {
         .frame(maxWidth: .infinity)
       }
       .buttonStyle(ApproveButtonStyle())
-      .disabled(approving || !host.state.isConnected)
+      .disabled(approving || !host.state.isConnected || removalTask != nil)
     }
     .yuyuProtectedSurface()
   }
@@ -503,7 +551,7 @@ struct WorkflowPage: View {
     if !servers.isEmpty || !skills.isEmpty {
       Section {
         ForEach(servers, id: \.self) { name in
-          let server = kept?.mcp.first { $0.name == name || $0.id == name }
+          let server = kept?.workflowServer(name)
           let shown = YuyuBrand.workflowServerUse(name: name, installedTitle: server?.title)
           useRow(
             art: server.map { MarketTileArt.of(.kept($0)) } ?? .glyph(MarketTileArt.server),
@@ -535,8 +583,9 @@ struct WorkflowPage: View {
   }
 
   private func serverState(_ server: MarketServer?) -> Text {
+    guard kept != nil else { return Text("Not checked yet").foregroundStyle(Palette.ink3) }
     guard let server else { return Text("Not installed").foregroundStyle(Palette.warning) }
-    if !server.on { return Text("Off") }
+    if let notice = MarketplaceModel.inputNotice(server, names: market?.inputs.saved) { return notice }
     guard server.spec.oauthFlow != nil else { return Text("Ready") }
     if case .connected? = connections[server.id] { return Text("Ready") }
     return Text("Not signed in").foregroundStyle(Palette.warning)
@@ -677,11 +726,13 @@ struct WorkflowPage: View {
           entry.approval == .changed ? String(localized: "View changes") : String(localized: "View file"), icon: .doc
         ) { fileSheet = .current })
     }
+    guard canOfferRemoval(entry) else { return items }
     if !items.isEmpty { items.append(.line) }
     items.append(
-      .row(String(localized: "Delete…"), icon: .trash, danger: true, disabled: !host.state.isConnected) {
-        removing = true
-      })
+      .row(
+        String(localized: "Delete…"), icon: .trash, danger: true,
+        disabled: removalDisabled
+      ) { openRemoval(entry) })
     return items
   }
 
@@ -720,14 +771,49 @@ struct WorkflowPage: View {
     }
   }
 
-  private func remove() {
-    Task {
+  private func canOfferRemoval(_ entry: WorkflowEntry) -> Bool {
+    WorkflowRemoval.canRemove(entry, supportsBrokenRemoval: unsupportedRemovalHost != host.id)
+  }
+
+  private var removalDisabled: Bool {
+    !host.state.isConnected || host.wasRemoved || approving || removalTask != nil || removing != nil
+  }
+
+  private func openRemoval(_ entry: WorkflowEntry) {
+    guard !removalDisabled, entry.id == workflowId, canOfferRemoval(entry) else { return }
+    removing = WorkflowRemoval(hostID: host.id, entry: entry)
+  }
+
+  private func cancelRemoval() {
+    removing = nil
+    removalTask?.cancel()
+    removalTask = nil
+  }
+
+  private func remove(_ target: WorkflowRemoval) {
+    guard removalTask == nil, !host.wasRemoved, host.state.isConnected else { return }
+    removalTask = Task {
+      defer { if !Task.isCancelled { removalTask = nil } }
+      guard !Task.isCancelled else { return }
       do {
-        try await host.client.removeWorkflow(workflowId)
-        library.drop(workflowId)
-        dismiss()
+        let outcome = try await target.confirm(on: host.client, hostID: host.id, current: library.entry(workflowId))
+        guard !Task.isCancelled, !host.wasRemoved else { return }
+        switch outcome {
+        case .dismiss:
+          library.drop(workflowId)
+          dismiss()
+        case .refresh:
+          await library.load()
+        case .changed:
+          failure = yuyuVersionText("This workflow file has changed. Check it again.")
+          await library.load()
+        case .onComputer:
+          if target.entry.workflow == nil { unsupportedRemovalHost = host.id }
+        }
       } catch {
+        guard !Task.isCancelled else { return }
         failure = error.localizedDescription
+        if target.entry.workflow == nil { await library.load() }
       }
     }
   }

@@ -47,7 +47,8 @@ struct TaskRing: View {
 
   init(task: TaskSummary, size: CGFloat = 18, line: CGFloat = 2.6) {
     self.init(
-      states: task.steps.map(\.state), ended: task.status == .dropped || task.status == .cancelled, size: size,
+      states: task.steps.map { $0.heldByUser != nil ? .waiting : $0.state },
+      ended: task.status == .dropped || task.status == .cancelled, size: size,
       line: line)
   }
 

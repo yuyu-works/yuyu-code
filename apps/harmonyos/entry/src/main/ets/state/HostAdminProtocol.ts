@@ -108,6 +108,12 @@ function optStr(v: unknown): string | undefined {
   return typeof v === 'string' && v.length > 0 ? v : undefined;
 }
 
+function optTrimmedStr(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const trimmed = v.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 function num(v: unknown, fallback: number = 0): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
@@ -237,6 +243,8 @@ function parseIdleSessions(idle: WireObject | undefined): HostSettingsIdleSessio
     compactLeadMinutes: optNum(idle.compactLeadMinutes),
     compactShortCache: optBool(idle.compactShortCache),
   };
+  const compactBotMain = optBool(idle.compactBotMain);
+  if (compactBotMain !== undefined) settings.compactBotMain = compactBotMain;
   if (idle.enabled !== undefined) settings.enabled = bool(idle.enabled, true);
   if (idle.minutes !== undefined) settings.minutes = Math.round(num(idle.minutes, 30));
   if (idle.maxLive !== undefined) settings.maxLive = optNum(idle.maxLive);
@@ -289,6 +297,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       themeId: str(gen.themeId),
       defaultAgent: gen.defaultAgent === null ? '' : optStr(gen.defaultAgent),
       defaultAgentUnset: optStr(gen.defaultAgentUnset),
+      lastUsedAgent: optTrimmedStr(gen.lastUsedAgent),
       sessionSort: str(gen.sessionSort),
       showAgentInList: bool(gen.showAgentInList, true),
       lightModel: lightModel(obj(gen.lightModel)),
@@ -498,6 +507,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.idleSessions.minutes !== undefined) idle.minutes = patch.idleSessions.minutes;
     if (patch.idleSessions.maxLive !== undefined) idle.maxLive = patch.idleSessions.maxLive;
     if (patch.idleSessions.compact !== undefined) idle.compact = patch.idleSessions.compact;
+    if (patch.idleSessions.compactBotMain !== undefined) idle.compactBotMain = patch.idleSessions.compactBotMain;
     if (patch.idleSessions.compactMinPercent !== undefined) idle.compactMinPercent = patch.idleSessions.compactMinPercent;
     if (patch.idleSessions.compactLeadMinutes !== undefined) idle.compactLeadMinutes = patch.idleSessions.compactLeadMinutes;
     if (patch.idleSessions.compactShortCache !== undefined) idle.compactShortCache = patch.idleSessions.compactShortCache;

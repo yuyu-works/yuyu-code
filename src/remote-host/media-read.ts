@@ -1,3 +1,4 @@
+import type { Stats } from 'node:fs'
 import { open, realpath, type FileHandle } from 'node:fs/promises'
 
 /** The part of a file a `media.read` asks for, or why its numbers are not one. */
@@ -20,15 +21,13 @@ export function mediaRange(params: unknown): { offset: number; length: number | 
  * The file the agent host authorized, open, when it is still a regular file at the same real
  * path; null otherwise, as when it was swapped for a link since.
  */
-export async function openMedia(
-  real: string,
-): Promise<{ handle: FileHandle; size: number; mtimeMs: number; ctimeMs: number } | null> {
+export async function openMedia(real: string): Promise<{ handle: FileHandle; info: Stats } | null> {
   try {
     if ((await realpath(real)) !== real) return null
     const handle = await open(real, 'r')
     const info = await handle.stat().catch(() => null)
     if (info?.isFile()) {
-      return { handle, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs }
+      return { handle, info }
     }
     await handle.close()
     return null

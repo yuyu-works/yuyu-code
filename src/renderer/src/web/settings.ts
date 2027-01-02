@@ -110,6 +110,7 @@ export class WebSettings {
   private client: SettingsFile
   private host: HostSettingsPart | null = null
   private link: SettingsLink | null = null
+  private connected = false
   /** Whether a read stops waiting for the host's part: it came, failed, or was waited for. */
   private settled = false
   private readonly waiters: (() => void)[] = []
@@ -133,8 +134,13 @@ export class WebSettings {
       if (event.type === 'settings.changed') this.takeHost(event.settings)
     })
     link.onState((state) => {
-      if (state.kind === 'connected') void this.read(link)
-      else if (state.kind === 'stopped') this.settle()
+      this.connected = state.kind === 'connected'
+      if (this.connected) {
+        void this.read(link).catch((error: unknown) => {
+          console.error("Could not read the host's settings", error)
+          this.settle()
+        })
+      } else if (state.kind === 'stopped') this.settle()
     })
   }
 
@@ -142,8 +148,11 @@ export class WebSettings {
    * The whole file. Once connected to a host, the first read waits a while for the host's part
    * and then answers with what it has; a part that comes later is told to `onChanged`.
    */
-  async get(): Promise<SettingsFile> {
-    if (this.link && !this.settled) {
+  async get(mode?: 'initial' | 'fresh'): Promise<SettingsFile> {
+    if (mode === 'fresh' || (mode !== 'initial' && this.connected && this.settled && !this.host)) {
+      if (!this.link) throw new Error('This page is not connected to the host')
+      await this.read(this.link)
+    } else if (this.link && !this.settled) {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(() => this.settle(), this.wait)
         this.waiters.push(() => {
@@ -209,12 +218,7 @@ export class WebSettings {
   }
 
   private async read(link: SettingsLink): Promise<void> {
-    try {
-      this.takeHost((await link.request('settings.get', undefined)) as HostSettingsPart)
-    } catch (error) {
-      console.error("Could not read the host's settings", error)
-      this.settle()
-    }
+    this.takeHost((await link.request('settings.get', undefined)) as HostSettingsPart)
   }
 
   private settle(): void {

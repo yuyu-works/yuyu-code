@@ -339,6 +339,10 @@ describe('Mermaid theme detection and config selection', () => {
     expect(config.themeVariables?.darkMode).toBe(true)
     expect(config.themeVariables?.primaryColor).toBe('#1b2538')
     expect(config.themeVariables?.background).toBe('#141416')
+    expect(config.themeVariables?.secondaryColor).toBe('#202026')
+    expect(config.themeVariables?.tertiaryColor).toBe('#1a1b20')
+    expect(config.themeVariables?.lineColor).toBe('#626977')
+    expect(config.themeCSS).toContain('stroke-dasharray: 4 3')
   })
 
   it('builds light base config with darkMode=false in light mode', () => {
@@ -586,6 +590,10 @@ describe('Mermaid cache keying and theme-change invalidation', () => {
     const darkEmptyKey = mermaidThemeKey({ darkMode: true, fontFamily: 'sans-serif' })
     expect(lightEmptyKey).not.toBe(darkEmptyKey)
     expect(mermaidCacheKey(code, lightEmptyKey)).not.toBe(mermaidCacheKey(code, darkEmptyKey))
+    expect(mermaidCacheKey(code, lightEmptyKey)).toBe(`${lightEmptyKey}\0${code}`)
+    expect(mermaidCacheKey(code, lightEmptyKey)).not.toBe(
+      mermaidCacheKey(code + 'x', lightEmptyKey),
+    )
 
     stubDocumentTheme({ dataTheme: 'dark', tokens: DARK_TOKENS, fontFamily: 'Inter, sans-serif' })
     const keyDarkInter = mermaidThemeKey(readMermaidThemeVariables(true))

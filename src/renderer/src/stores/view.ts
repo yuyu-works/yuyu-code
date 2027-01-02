@@ -1,3 +1,5 @@
+import { viewKey } from './view-key'
+export { viewKey } from './view-key'
 import { resolveBotSettingsPage, type BotSettingsPageId } from '@shared/bot-settings-sections'
 import { create } from 'zustand'
 import type { Project } from '@shared/agent-host'
@@ -113,11 +115,22 @@ import {
 } from '@renderer/features/session/composer/drafts'
 import { draftAttachments } from '@renderer/stores/attachments'
 import { isFolderMissing, useProjectsStore } from '@renderer/stores/projects'
+import { smallScreens, useScreenWindowsStore } from './screen-window-list'
+import {
+  getReenterableRemoteDesktopSession,
+  useRemoteDesktopSessionsStore,
+} from '@renderer/stores/remote-desktop-session-store'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desktop-sessions'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
-import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from '@shared/bots'
+import type {
+  BotAvatar,
+  BotCreatedBy,
+  BotExampleId,
+  BotGrant,
+  BotLimits,
+  BotWorkModel,
+} from '@shared/bots'
 import type { ExternalProvider } from '@shared/external-bots'
 import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { isAutomaticNavigation } from '@renderer/app/navigation-context'
@@ -184,6 +197,7 @@ export interface BotPrefillDraft {
   agentId: AgentId
   model: string | null
   effort: string | null
+  work?: BotWorkModel
   grants: BotGrant[]
   limits: BotLimits
   description?: string
@@ -3305,7 +3319,10 @@ export function openMarketplace(options?: {
           inheritedSubtab,
           s.marketplaceInstalledTab,
         )
-        const item = oldTools ? undefined : options.item
+        const item =
+          oldTools || options.tab === 'templates' || inheritedSubtab === 'templates'
+            ? undefined
+            : options.item
         const keptHost =
           hostId !== undefined
             ? hostId
@@ -3489,16 +3506,40 @@ export function openWorkflowEditor(workflowId: string | null, hostId?: string | 
 }
 
 /** Opens the built-in Remote Desktop viewer targeting `hostId` (`null` on web client). */
-export function openRemoteDesktop(hostId: string | null, hostName?: string): void {
-  guardViewChange(() => {
-    useViewStore.setState((s) => ({
-      main:
-        hostName !== undefined
-          ? { kind: 'remote-desktop', hostId, hostName }
-          : { kind: 'remote-desktop', hostId },
-      settings: { ...s.settings, open: false },
-    }))
-  })
+export function openRemoteDesktop(
+  hostId: string | null,
+  hostName?: string,
+  options?: { showMain?: boolean },
+): void {
+  if (hostId) {
+    const { windows, returning } = useScreenWindowsStore.getState()
+    const small = smallScreens.getState()[hostId]
+    if (!returning[hostId] && small) return small.focus()
+    if (!returning[hostId] && windows.some((w) => w.hostId === hostId && w.taken))
+      return window.kettu.screenWindows?.focus(hostId)
+  }
+  if (options?.showMain) window.kettu.screenWindows?.showMain()
+  const before = useViewStore.getState()
+  const samePage = before.main.kind === 'remote-desktop' && before.main.hostId === hostId
+  if (samePage && !before.settings.open && hostName === undefined) return
+  const resolvedName =
+    hostName ??
+    (samePage && before.main.kind === 'remote-desktop' ? before.main.hostName : undefined) ??
+    (hostId
+      ? useRemoteDesktopSessionsStore.getState().byKey[hostId]?.hostName || undefined
+      : undefined)
+  guardViewChange(
+    () => {
+      useViewStore.setState((s) => ({
+        main:
+          resolvedName !== undefined
+            ? { kind: 'remote-desktop', hostId, hostName: resolvedName }
+            : { kind: 'remote-desktop', hostId },
+        settings: { ...s.settings, open: false },
+      }))
+    },
+    { leavesMain: !samePage },
+  )
 }
 
 /**
@@ -5907,67 +5948,6 @@ let returned = new Set<string>()
  */
 export function returnedTo(view: HistoryView): boolean {
   return returned.has(viewKey(view))
-}
-
-/** A view's identity in the history: what it shows, not how. */
-export function viewKey(view: HistoryView): string {
-  switch (view.kind) {
-    case 'session':
-      return `session:${view.sessionId}`
-    case 'new':
-      return `new:${view.parentId ?? ''}`
-    case 'routine':
-      return `routine:${view.routineId ?? view.example ?? (view.duplicate ? `copy:${view.duplicate.sourceId}` : view.projectPath ? `project:${view.projectPath}` : '')}`
-    case 'bot':
-      return `bot:${view.botId}`
-    case 'bot-edit':
-      return `bot-edit:${view.botId ?? view.example ?? 'new'}${view.hostId ? `@${view.hostId}` : ''}${view.connect && view.connect !== 'choose' ? `+${view.connect}` : ''}`
-    case 'artifacts':
-      return view.deleted ? 'artifacts:deleted' : 'artifacts'
-    case 'marketplace': {
-      const host = view.hostId === undefined ? '' : `@${view.hostId ?? ''}`
-      // Links open Built into Kettu from anywhere, so Back must return from it to the page before.
-      const page = view.item ?? (view.subtab === 'builtin' ? 'installed-builtin' : null)
-      return page ? `marketplace${host}:${page}` : `marketplace${host}`
-    }
-    case 'artifact':
-      return `artifact:${view.id}`
-    case 'task':
-      return `task:${view.taskId}`
-    case 'workflow-editor':
-      return `workflow-editor:${view.hostId ?? ''}:${view.workflowId ?? 'new'}`
-    case 'remote-desktop-hub':
-      return 'remote-desktop-hub'
-    case 'remote-desktop':
-      return `remote-desktop:${view.hostId ?? 'self'}`
-    case 'plugin-page':
-      if (view.viewId !== undefined) {
-        return `plugin-page:${view.hostId ?? ''}/${view.pluginId}/${view.viewId}`
-      }
-      return `plugin-page:${view.hostId ?? ''}:${view.pluginId}:${view.pageId}:${JSON.stringify(view.params ?? {})}`
-    case 'team-server-add':
-      return `team-server-add:${view.initialUrl ?? ''}`
-    case 'team-server-info':
-      return `team-server-info:${view.instanceId}`
-    case 'team-invite':
-      return 'team-invite'
-    case 'team-create':
-      return `team-create:${view.instanceId ?? ''}`
-    case 'team-members':
-      return `team-members:${view.teamId}`
-    case 'team-project':
-      return `team-project:${view.teamId}:${view.projectId ?? 'new'}`
-    case 'team-resources':
-      return `team-resources:${view.teamId}:${view.projectId ?? 'team'}`
-    case 'team-models':
-      return `team-models:${view.teamId}`
-    case 'team-devices':
-      return `team-devices:${view.teamId}`
-    case 'team-tasks':
-      return `team-tasks:${view.teamId}:${view.projectId ?? ''}:${view.taskId ?? ''}:${view.page ?? ''}${view.recoverFrom ? ':' + view.recoverFrom : ''}`
-    default:
-      return view.kind
-  }
 }
 
 function pageOf(main: MainView): Page | null {

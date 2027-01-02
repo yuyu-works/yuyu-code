@@ -58,6 +58,7 @@ import {
   promptContent,
   type ClaudeConnectionOptions,
 } from './connection'
+import { compactHooks } from './compact-hooks'
 import { claudeSdkDriver } from './driver'
 import {
   ANSWER_IN_REPLY,
@@ -218,6 +219,7 @@ async function setup(
   const connection = driver.connect(context)
   const init = await connection.initialize('1.0.0')
   return {
+    hooks: context.hooks,
     sdk,
     connection,
     spawned,
@@ -294,6 +296,85 @@ function stream(query: FakeQuery, event: unknown, extra = {}): SdkMessage {
 const OWN_FLAGS = { showThinkingSummaries: true, env: { CLAUDE_CODE_EFFORT_LEVEL: '' } }
 
 describe('the Claude Agent SDK driver', () => {
+  it('appends compact instructions without replacing existing flag hooks', () => {
+    const existing = { hooks: [{ type: 'command', command: 'echo existing' }] }
+    const flags = { hooks: { PreCompact: [existing], PostCompact: [existing] } }
+    compactHooks(flags, '2.1.76', 'main', async () => {})
+    expect(flags.hooks.PreCompact).toEqual([existing, expect.any(Object)])
+    expect(flags.hooks.PostCompact).toEqual([existing])
+  })
+
+  it.each(['2.1.50', null])('leaves compaction alone on CLI %s', async (cliVersion) => {
+    const { connection, sdk } = await setup({}, {}, { cliVersion })
+    await connection.newSession('/repo', { onCompactSummary: async () => {} })
+    expect(sdk.last.flagSettings?.hooks).toBeUndefined()
+    expect(sdk.last.options.hooks?.PostCompact).toBeUndefined()
+  })
+
+  it.each(['unstructured summary', '', 'write failure'])(
+    'finishes /compact independently of the Bot summary sink (%s)',
+    async (summary) => {
+      const { connection, sdk, hooks } = await setup({}, {}, { cliVersion: '2.1.76' })
+      const traffic = vi.spyOn(hooks, 'traffic')
+      const saved: string[] = []
+      const { sessionId } = await connection.newSession('/repo', {
+        onCompactSummary: async (text) => {
+          saved.push(text)
+          if (text === 'write failure') throw new Error(text)
+        },
+      })
+      const target = new Target()
+      connection.register(sessionId, target)
+      const query = sdk.last
+      const flags = query.flagSettings?.hooks as {
+        PreCompact: { hooks: { command: string }[] }[]
+      }
+      const command = flags.PreCompact[0]!.hooks[0]!.command
+      expect(command).toMatch(/^echo [a-zA-Z .,]+$/)
+      expect(command.length).toBeLessThan(1500)
+      expect(command).toMatch(/Goals.*Progress.*Decisions.*quotes.*files and links.*Next steps/)
+      const post = query.options.hooks!.PostCompact![0]!.hooks[0]!
+      const input = {
+        hook_event_name: 'PostCompact' as const,
+        trigger: 'manual' as const,
+        session_id: sessionId,
+        compact_summary: summary,
+      }
+      await post({ ...input, agent_id: 'child' })
+      await post({ ...input, session_id: 'other' })
+      sdk.script = (q) => {
+        q.running()
+        void post(input).then(() => {
+          q.emit({
+            type: 'system',
+            subtype: 'compact_boundary',
+            session_id: sessionId,
+            uuid: 'boundary',
+          } as SdkMessage)
+          q.emit({
+            type: 'user',
+            isSynthetic: true,
+            session_id: sessionId,
+            parent_tool_use_id: null,
+            message: { role: 'user', content: 'Synthetic private summary' },
+          } as SdkMessage)
+          q.finish()
+        })
+      }
+      const result = await connection.prompt(sessionId, [{ type: 'text', text: '/compact' }])
+      expect(result.stopReason).toBe('end_turn')
+      expect(query.inputs).toHaveLength(1)
+      expect(JSON.stringify(traffic.mock.calls)).not.toContain('Synthetic private summary')
+      expect(JSON.stringify(target.entries())).not.toContain('Synthetic private summary')
+      expect(saved).toEqual(summary ? [summary] : [])
+      expect(target.entries()).toContainEqual(
+        expect.objectContaining({ kind: 'compaction', status: 'completed', summary: '' }),
+      )
+      expect(await post({ ...input, trigger: 'auto' })).toEqual({})
+      expect(saved).toEqual(summary ? [summary, summary] : [])
+    },
+  )
+
   it('answers initialize from the SDK it loads, without starting Claude Code', async () => {
     const { init, spawned, loaded, entry, sdk } = await setup()
     expect(loaded).toEqual([entry])
@@ -2102,7 +2183,7 @@ describe('a turn', () => {
       autoCompactWindow: 160_000,
     })
     expect(breakdown!.categories.find((c) => c.name === 'Free space')?.tokens).toBe(
-      1_000_000 - 25_500,
+      160_000 - 25_500,
     )
 
     // Switching to a model with `autoCompactWindow: "auto"` clears the threshold while keeping 1M max.
@@ -5510,6 +5591,46 @@ describe('a turn', () => {
       kind: 'auth_required',
       message: 'Not logged in. Please run /login',
     })
+  })
+
+  it('asks for the events of every hook only from a CLI known to take the option', async () => {
+    let cli = '/opt/claude/bin/claude'
+    const { sdk, connection } = await setup({}, {}, { currentCli: async () => cli })
+    const asks = async (claude_code_version: string, options = {}) => {
+      sdk.init = { ...sdk.init, claude_code_version }
+      await connection.newSession('/repo', options)
+      return sdk.last.options.includeHookEvents
+    }
+    expect(await asks('2.1.89', { hidden: 'side' })).toBe(false)
+    // Let a different CLI initialize before the in-flight query reports its own version.
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const create = sdk.query.bind(sdk)
+    sdk.query = (params) => {
+      const query = create(params)
+      sdk.query = create
+      const init = query.initializationResult.bind(query)
+      query.initializationResult = async () => {
+        const answer = await init()
+        started.resolve()
+        await release.promise
+        return answer
+      }
+      return query
+    }
+    const opening = connection.newSession('/repo', {})
+    await started.promise
+    const newer = sdk.last
+    try {
+      expect(newer.options.includeHookEvents).toBe(true)
+      cli = '/older/claude'
+      expect(await asks('2.1.88')).toBe(false)
+    } finally {
+      release.resolve()
+      await opening
+    }
+    newer.emit({ type: 'system', subtype: 'init' } as SdkMessage)
+    expect(await asks('2.1.88')).toBe(false)
   })
 })
 
@@ -11424,6 +11545,34 @@ describe('the connection', () => {
     const tempRead = await fresh.connection.readLimits?.()
     expect(tempRead?.length).toBeGreaterThan(0)
     expect(limitsResponseAt(tempRead!)).toBeGreaterThanOrEqual(beforeTemp)
+
+    // With { fresh: true }, readLimits bypasses open sessions and queries a temporary process.
+    const queriesBeforeFresh = s.sdk.queries.length
+    const freshRead = await s.connection.readLimits?.({ fresh: true })
+    expect(s.sdk.queries.length).toBe(queriesBeforeFresh + 1)
+    expect(freshRead).toBeDefined()
+  })
+
+  it('bounds claude auth logout with an AbortSignal timeout', async () => {
+    let seenSignal: AbortSignal | undefined
+    const s = await setup(
+      {},
+      {},
+      {
+        spawn: (options) => {
+          const child = new FakeChild()
+          if (options.args[0] === 'auth' && options.args[1] === 'logout') {
+            seenSignal = options.signal
+            queueMicrotask(() => child.emit('exit', 0))
+          } else {
+            queueMicrotask(() => child.emit('close', 0))
+          }
+          return child as never
+        },
+      },
+    )
+    await s.connection.logout()
+    expect(seenSignal).toBeInstanceOf(AbortSignal)
   })
 
   it('classifies auth status fallback as gateway when user settings.json configures ANTHROPIC_AUTH_TOKEN', async () => {

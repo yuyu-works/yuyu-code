@@ -44,7 +44,7 @@ import { RowBones } from './installed-bones'
 import { InstalledView, YourListingsPage } from './lazy-views'
 import { HomePage } from './market-home'
 import { KindPage } from './market-kind-page'
-import { LISTED_AS, MARKET_REPLY_CARDS } from './market-kinds'
+import { hiddenMarketTab, LISTED_AS, MARKET_REPLY_CARDS } from './market-kinds'
 import { SearchPage } from './market-search'
 import { MarketTrouble } from './market-trouble'
 import { useCategorySortPrefs } from './market-sort-prefs'
@@ -55,11 +55,11 @@ import { useInstalledSearchMatches, type InstalledSearchMatches } from './search
 
 const SEARCH_DELAY_MS = 260
 
-const tabToPublishKind = (tab: MarketplaceTab): PublishableKind | null =>
+const tabToPublishKind = (tab: MarketplaceTab | DiscoverKind): PublishableKind | null =>
   tab === 'all' || tab === 'installed' || tab === 'published' ? null : LISTED_AS[tab]
 
 function communityScopeFor(
-  tab: MarketplaceTab,
+  tab: MarketplaceTab | DiscoverKind,
   query: string,
   sortPrefs?: Readonly<Record<SortableMarketCategory, CatalogSort>>,
   pluginFilter: MarketplacePluginFilter = 'all',
@@ -156,7 +156,7 @@ export function Directory({
   const sortPrefs = useCategorySortPrefs()
 
   const effectiveSearchKind: DiscoverSearchKind =
-    isSearching && (MARKET_REPLY_CARDS || searchKind !== 'cards') ? searchKind : 'all'
+    isSearching && !hiddenMarketTab(searchKind) ? searchKind : 'all'
   const primaryCommunityScope = !isInstalledView
     ? communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery, sortPrefs, pluginFilter)
     : null

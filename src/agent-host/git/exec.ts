@@ -4,6 +4,7 @@ import { execFile, type ChildProcess, type ExecFileException } from 'node:child_
 import { stat } from 'node:fs/promises'
 import type { Platform } from '@shared/platform'
 import { t, tEnglish } from '../i18n'
+import { recordHostGitTiming } from '../perf'
 import {
   descendantsOf,
   processControl,
@@ -418,8 +419,13 @@ export function createExec(
     const queueDeadline = (separateQueueTimeout ? Date.now() : startedAt) + queueTimeoutMs
     const pool = pools[poolKind]
     const priority: ExecPriority = options.priority ?? 'normal'
+    const queueStartedAt = Date.now()
     const slot = await acquireSlot(pool, queueTimeoutMs, queueDeadline, options.signal, priority)
     if (!slot.granted) return slot.result
+    const queueMs = Math.max(0, Date.now() - queueStartedAt)
+    const parsedCmd = isGitExecutable(file)
+      ? (parseGitInvocation(args, undefined).subcommand ?? 'git')
+      : file.replace(/^.*[\\/]/, '').toLowerCase()
 
     try {
       if (stopped) return failed('killed', 'The git service was disposed')
@@ -441,7 +447,7 @@ export function createExec(
       const idleTimeoutMs = options.idleTimeoutMs
 
       const execStartedAt = Date.now()
-      return await new Promise<ExecResult>((resolve) => {
+      const result = await new Promise<ExecResult>((resolve) => {
         const elapsedMs = (): number => Math.max(0, Date.now() - execStartedAt)
         let child: ChildProcess
         let timer: ReturnType<typeof setTimeout> | undefined
@@ -590,6 +596,15 @@ export function createExec(
           child.stdin?.end()
         }
       })
+      recordHostGitTiming(
+        poolKind,
+        parsedCmd,
+        queueMs,
+        result.durationMs ?? Math.max(0, Date.now() - execStartedAt),
+        children.size + 1,
+        result.failure,
+      )
+      return result
     } finally {
       slot.release()
     }

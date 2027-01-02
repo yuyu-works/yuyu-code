@@ -123,9 +123,10 @@ const DEVICE_STATUS_TEXT: Partial<Record<TeamSummary['myDeviceStatus'], TeamWork
  */
 export function ownDeviceText(
   t: TeamWorkspaceTranslate,
-  { myDeviceStatus }: Pick<TeamSummary, 'myDeviceStatus'>,
+  { myDeviceStatus, removedInfo }: Pick<TeamSummary, 'myDeviceStatus' | 'removedInfo'>,
   request?: TeamDetailSnapshot['myPendingEnrollment'],
 ): string {
+  if (removedInfo?.deviceRevoked) return t('teamWorkspace.common.statusRevoked')
   const over = request?.expired || request?.sasTimedOut
   if (!over && myDeviceStatus === 'waiting-approval' && request?.safetyCode) {
     if (!request.codeConfirmed) return t('teamWorkspace.common.statusCodeAsked')
@@ -156,7 +157,7 @@ export function teamStatusText(
     case 'signed-out':
       return ty('teamInstances.switcher.rowExpired')
     case 'removed':
-      return t('teamWorkspace.common.statusRemoved')
+      return ownDeviceText(t, team)
     case 'locked':
       return t('teamWorkspace.common.statusLocked')
     case 'pending-device':

@@ -210,11 +210,35 @@ public struct NotificationsState: Hashable, Sendable {
     hostKey = key
   }
 
+  public func fromSwitchUpdate(_ update: NotificationsUpdate, on: Bool, before: [String]) -> NotificationsUpdate {
+    // A saved selection can be empty after filtering for an older host.
+    masterSwitchUpdate(update, turningOn: on && before.isEmpty)
+  }
+
   /// An unset plan switch still allows Live Activity hints. Only an explicit choice may change that.
-  public func masterSwitchUpdate(_ update: NotificationsUpdate) -> NotificationsUpdate {
+  public func masterSwitchUpdate(_ update: NotificationsUpdate, turningOn: Bool = false) -> NotificationsUpdate {
     var result = update
     if choices.planLimits == nil { result.planLimits = nil }
+    // Plan alerts are opt-in, so another host can have no transferable choices.
+    if turningOn,
+      ![
+        result.permission, result.turnEnded, result.errors, result.routines, result.updates, result.planLimits,
+        result.subscriptionExpiry, result.tasks, result.device,
+      ].contains(true)
+    {
+      result.permission = true
+      result.turnEnded = true
+      result.errors = true
+    }
     return result
+  }
+
+  /// Consume this computer's saved plan choice once the host confirms its restoration.
+  public func consumeRestoredPlanLimit(on hostId: String, defaults: UserDefaults = .standard) {
+    let key = "notifications.from.\(hostId)"
+    guard choices.planLimits == true, let saved = defaults.stringArray(forKey: key), saved.contains("planLimits")
+    else { return }
+    defaults.set(saved.filter { $0 != "planLimits" }, forKey: key)
   }
 
   /// Whether the host's recorded push target (including Live Activity tokens, version, and key) matches `target`.

@@ -34,6 +34,8 @@ function teamLanding({ summary, projects }: TeamDetailSnapshot): TeamView {
 
 /** What the main area shows: a team that is open without a page of its own shows its first one. */
 export function shownMain(main: MainView, team: TeamDetailSnapshot | null): MainView {
+  // The deferred main view can still point at the previous team after the selection changes.
+  if (team && 'teamId' in main && main.teamId !== team.summary.teamId) return teamLanding(team)
   // A sync can remove access while a project or its resources are still open.
   if (
     (main.kind === 'team-project' || main.kind === 'team-resources') &&

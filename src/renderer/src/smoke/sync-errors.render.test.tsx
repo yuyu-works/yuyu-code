@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   OFFICIAL_SYNC_BACKEND_ID,
   OWN_RELAY_SYNC_BACKEND_ID,
+  syncErrorText,
   type ConfigSyncBackendOption,
   type ConfigSyncState,
 } from '@shared/config-sync'
@@ -459,6 +460,120 @@ describe('Settings › Sync action error placement', () => {
       view.container.querySelector('[data-setting-row="backend"] [role="alert"]')?.textContent,
     ).toBe('saveConfig failed: disk full')
   })
+
+  it.each(['en', 'zh-CN'] as const)(
+    'shows what a full restore can change in %s',
+    async (language) => {
+      const state = makeSyncState()
+      installFakeConfigSync(state)
+      useConfigSyncStore.setState({ state, loaded: true })
+      await act(async () => applyLanguage(language))
+      render(<SyncPage />, guard.rootOptions)
+      act(() => useSyncDialogStore.getState().openConflict())
+      await settle()
+      const [dialog] = queryProtectedOverlayLayers('[role="dialog"]')
+      const zh = language === 'zh-CN'
+      const label = zh ? '还原到此快照' : 'Restore snapshot'
+      const button = Array.from(dialog!.querySelectorAll('button')).find(
+        (b) => b.textContent === label,
+      )
+      fireEvent.click(button!)
+      await settle()
+      const [confirmation] = queryProtectedOverlayLayers('[role="alertdialog"]')
+      const text = confirmation!.textContent
+      expect(text).toContain(zh ? '「还原前」' : 'Before restore')
+      expect(text).toContain(zh ? '替换或移除' : 'replace or remove')
+      expect(text).toContain(zh ? '带密钥的项目' : 'items with keys')
+      expect(text).toContain(zh ? '附件' : 'attachments')
+      expect(text).toContain(
+        zh ? '改动和删除也可能同步到其他电脑' : 'deletions may also sync to your other computers',
+      )
+      expect(text).not.toContain('{{kind}}')
+    },
+  )
+
+  it('shows why each backup kept commands and workflows after the restore warning closes', async () => {
+    const state = makeSyncState({
+      snapshotRetries: [
+        {
+          snapshotId: 'snap-1',
+          token: 'attempt',
+          count: 5,
+          kept: [
+            { reason: 'local_change', names: ['ship', 'one', 'two'], total: 4 },
+            { reason: 'unknown', names: ['release-flow'], total: 1 },
+          ],
+        },
+      ],
+    })
+    installFakeConfigSync(state)
+    useConfigSyncStore.setState({ state, loaded: true })
+    render(<SyncPage />, guard.rootOptions)
+    act(() => useSyncDialogStore.getState().openConflict())
+    await settle()
+    const text = () => queryProtectedOverlayLayers('[role="dialog"]')[0]?.textContent
+    expect(text()).toContain(
+      'You made changes, so we kept ship, one, two (4 items in all). ' +
+        'We couldn’t safely restore these items, so we kept release-flow.',
+    )
+    act(() =>
+      useConfigSyncStore.setState({
+        actionError: 'Snapshot restore incomplete [sync_rollback_partial]',
+        actionErrorFor: 'snapshot:retry:snap-1',
+      }),
+    )
+    expect(dialogAlert()?.textContent).toContain('5 items could not be restored')
+    expect(dialogAlert()?.textContent).toContain('ship')
+    expect(dialogAlert()?.textContent).not.toContain('disk space')
+    act(() => useSyncDialogStore.getState().close())
+    await settle()
+    await act(async () => applyLanguage('zh-CN'))
+    act(() => useSyncDialogStore.getState().openConflict())
+    await settle()
+    expect(text()).toContain(
+      '有 5 项没还原。你改过这些命令，已保留 ship、one、two 等 4 项。' +
+        '无法确认能安全还原，已保留 release-flow。',
+    )
+  })
+
+  it.each([
+    [
+      'zh-CN',
+      '采用远端',
+      '这个技能没能写到这台电脑，冲突还留着。检查磁盘和文件夹权限后再选一次。',
+      '稍后会自动再试',
+    ],
+    [
+      'en',
+      'Use remote',
+      'This computer couldn’t save the skill. The conflict is still open. Check disk space and folder permissions, then choose a version again.',
+      'It will be tried again',
+    ],
+  ] as const)(
+    'distinguishes a failed skill choice from automatic retries in %s',
+    async (locale, label, manual, automatic) => {
+      await applyLanguage(locale)
+      const state = makeSyncState({ status: 'error', errorCode: 'write_failed', lastSyncAt: null })
+      state.conflicts = [{ ...state.conflicts[0]!, domain: 'skills', itemId: 'custom:notes' }]
+      const api = installFakeConfigSync(
+        state,
+        syncErrorText('sync_skill_save_failed', 'The skill could not be saved here'),
+      )
+      useConfigSyncStore.setState({ state, loaded: true })
+      const view = render(<SyncPage />, guard.rootOptions)
+      await settle()
+      expect(view.container.textContent).toContain(automatic)
+      act(() => useSyncDialogStore.getState().openConflict())
+      await settle()
+      const remote = () =>
+        queryProtectedOverlayLayers('[role="dialog"] button').find((b) => b.textContent === label)
+      fireEvent.click(remote()!)
+      await settle()
+      expect(api.resolveConflict).toHaveBeenCalledWith({ id: 'conflict-1', strategy: 'remote' })
+      expect(dialogAlert()?.textContent).toBe(manual)
+      expect(remote()?.hasAttribute('disabled')).toBe(false)
+    },
+  )
 
   it('never leaks a prior switch error into gate, key, or conflict/snapshot dialogs', async () => {
     const state = makeSyncState()

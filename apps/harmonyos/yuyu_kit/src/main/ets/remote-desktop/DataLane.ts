@@ -53,7 +53,7 @@ const ERROR_CODES: Set<string> = new Set([
   'invalid_params', 'unknown_method', 'unsupported', 'not_found', 'busy', 'restricted',
   'forbidden', 'terminal_not_allowed', 'agent_unavailable', 'auth_required', 'agent_error',
   'git_error', 'conflict', 'host_restarted', 'window_revoked', 'unavailable', 'host_offline',
-  'timeout', 'internal',
+  'timeout', 'internal', 'audio_unsupported', 'audio_denied', 'audio_failed',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {

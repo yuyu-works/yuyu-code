@@ -249,6 +249,7 @@ export interface HostFsListDirResult {
   parent: string | null;
   entries: HostFsEntry[];
   truncated: boolean;
+  total?: number;
 }
 
 export interface HostFsWriteResult {

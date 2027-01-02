@@ -1,10 +1,17 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_MAX_CLICKS
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhysicalKeys
+import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -30,7 +37,20 @@ internal class RemoteDesktopInput(
     val takesClicks: () -> Boolean,
     private val sink: (RemoteDesktopInputEvent) -> Unit,
 ) {
-    enum class Source { PICTURE, KEY }
+    enum class Source { PICTURE, KEY, MOUSE }
+
+    // Some touchpads use a finger tool with a mouse source. Set during the initial event pass.
+    var touchpadSample = false
+    val physicalKeys = RemoteDesktopPhysicalKeys()
+    var onReset: () -> Unit = {}
+
+    var pictureTaps: RemoteDesktopTaps? = null
+
+    /** Send the lifted tap if still waiting, or end the sequence if it was already counted. */
+    var finishPictureTap: (() -> Unit)? = null
+
+    /** A tap can change the paste target even while waiting for the second tap. */
+    var onDeferredClick: () -> Unit = {}
 
     /** Presses of the left key in a row, which all go with the modifiers of the first one. */
     private class Presses(
@@ -62,8 +82,21 @@ internal class RemoteDesktopInput(
 
     private val held = HashMap<RemoteDesktopMouseButton, MutableSet<Source>>()
 
-    /** Which click in a row the left button is down for. */
-    private var leftClicks = 1
+    private val heldClicks = mutableMapOf<RemoteDesktopMouseButton, Int>()
+
+    var mousePointing by mutableStateOf(false)
+        private set
+
+    // The first physical owner presses, the last one releases. A disconnect only retires the mouse.
+    val mouse = RemoteDesktopMouse(onPointing = { mousePointing = it }) { event ->
+        when {
+            event !is RemoteDesktopInputEvent.MouseButton -> ordered(event)
+            event.action == RemoteDesktopMouseAction.DOWN ->
+                press(event.button, Source.MOUSE, event.modifiers, event.x, event.y, event.clicks ?: 1)
+            event.action == RemoteDesktopMouseAction.UP -> release(event.button, Source.MOUSE)
+            else -> send(event)
+        }
+    }
 
     /** Last known normalized pointer coordinates, for gauging absolute-move tremble between presses. */
     private var lastX: Double? = null
@@ -84,6 +117,12 @@ internal class RemoteDesktopInput(
         get() = pressing != null || held.values.any { Source.KEY in it }
 
     fun send(event: RemoteDesktopInputEvent) {
+        if (event is RemoteDesktopInputEvent.MouseButton && !held[event.button].isNullOrEmpty()) return
+        if (event is RemoteDesktopInputEvent.MouseMove || event is RemoteDesktopInputEvent.Wheel) mouse.touch()
+        ordered(event)
+    }
+
+    private fun ordered(event: RemoteDesktopInputEvent) {
         settle()
         presses = presses?.takeIf { it.outlast(event) }
         if (event is RemoteDesktopInputEvent.MouseMove) {
@@ -110,12 +149,15 @@ internal class RemoteDesktopInput(
         }
         val sources = held.getOrPut(button) { HashSet() }
         if (sources.isEmpty()) {
-            if (button == RemoteDesktopMouseButton.LEFT) leftClicks = clicks
+            if (button == RemoteDesktopMouseButton.LEFT || source == Source.MOUSE) heldClicks[button] = clicks
             sink(
                 RemoteDesktopInputEvent.MouseButton(
                     button, RemoteDesktopMouseAction.DOWN, x, y, modifiers, clicksOf(button),
                 ),
             )
+        } else if (source == Source.MOUSE && x != null && y != null) {
+            // The button is held, but its new location still belongs to this press.
+            ordered(RemoteDesktopInputEvent.MouseMove(x, y))
         }
         sources.add(source)
     }
@@ -123,16 +165,21 @@ internal class RemoteDesktopInput(
     fun release(button: RemoteDesktopMouseButton, source: Source, x: Double? = null, y: Double? = null) {
         val sources = held[button] ?: return
         if (!sources.remove(source) || sources.isNotEmpty()) return
-        settle()
-        if (x != null && y != null) {
+        if (source != Source.MOUSE) settle()
+        val movedByMouse = source == Source.PICTURE && mouse.pointing
+        if (!movedByMouse && x != null && y != null) {
             lastX = x
             lastY = y
         }
-        sink(RemoteDesktopInputEvent.MouseButton(button, RemoteDesktopMouseAction.UP, x, y, clicks = clicksOf(button)))
+        sink(RemoteDesktopInputEvent.MouseButton(
+            button, RemoteDesktopMouseAction.UP, x.takeUnless { movedByMouse }, y.takeUnless { movedByMouse },
+            clicks = clicksOf(button),
+        ))
+        heldClicks.remove(button)
     }
 
     private fun clicksOf(button: RemoteDesktopMouseButton): Int? =
-        leftClicks.takeIf { button == RemoteDesktopMouseButton.LEFT && takesClicks() }
+        heldClicks[button]?.takeIf { takesClicks() }
 
     /** [time] is when the finger came down, in milliseconds. */
     fun keyDown(button: RemoteDesktopMouseButton, modifiers: List<RemoteDesktopModifier>, time: Long) {
@@ -167,6 +214,7 @@ internal class RemoteDesktopInput(
         when {
             liftedAt == null -> settle()
             first == null -> {
+                onDeferredClick()
                 clicked = modifiers
                 settleAfter(DOUBLE_PRESS_MS)
             }
@@ -178,13 +226,57 @@ internal class RemoteDesktopInput(
         }
     }
 
-    /** Sends what the left key has kept to itself so far. */
-    private fun settle() {
+    /** The controller releases the wire state separately. Do not settle a click during a reset. */
+    fun reset(keepPasteRepeat: Boolean = false) {
+        physicalKeys.reset(keepPasteRepeat)
+        onReset()
         wait?.cancel()
+        pictureTaps?.forget()
+        pictureTaps = null
+        finishPictureTap = null
+        clicked = null
+        pressing = null
+        presses = null
+        lastX = null
+        lastY = null
+        held.clear()
+        heldClicks.clear()
+        mouse.interrupt()
+    }
+
+    fun beforeModifier(current: () -> StickyModifierState): StickyModifierState {
+        finishPictureTap?.invoke()
+        return current()
+    }
+
+    /** A paste may bypass send(), but still follows earlier input and breaks a click sequence. */
+    fun beforePaste() {
+        finishPictureTap?.invoke()
+        settle()
+        presses = null
+        mouse.endClicks()
+    }
+
+    fun openKeyboard(releaseKeys: () -> Unit, show: () -> Unit) {
+        finishPictureTap?.invoke()
+        // Only settle a lifted on-screen mouse key. A key still held is not a click.
+        if (pressing == null) wait?.cancel()
+        finishKeyClick()
+        releaseKeys()
+        show()
+    }
+
+    private fun finishKeyClick() {
         clicked?.let {
             clicked = null
             sink(click(RemoteDesktopMouseAction.CLICK, it))
         }
+    }
+
+    /** Sends what the left key has kept to itself so far. */
+    private fun settle() {
+        wait?.cancel()
+        finishKeyClick()
         pressing?.let {
             pressing = null
             press(RemoteDesktopMouseButton.LEFT, Source.KEY, it)
@@ -220,5 +312,45 @@ internal class RemoteDesktopInput(
 
         /** Equivalent normalized displacement bound for absolute [RemoteDesktopInputEvent.MouseMove] events. */
         const val DOUBLE_PRESS_NORM_DISTANCE: Double = 0.01
+    }
+}
+
+/** The host sees one button even while it has several owners on the phone. */
+internal class RemoteDesktopHeldInputs {
+    private val buttons = LinkedHashSet<RemoteDesktopMouseButton>()
+    private val keys = LinkedHashSet<String>()
+
+    fun contains(event: RemoteDesktopInputEvent): Boolean = when (event) {
+        is RemoteDesktopInputEvent.MouseButton -> event.button in buttons
+        is RemoteDesktopInputEvent.Key -> event.code in keys
+        else -> false
+    }
+
+    fun track(event: RemoteDesktopInputEvent) {
+        when (event) {
+            is RemoteDesktopInputEvent.MouseButton -> when (event.action) {
+                RemoteDesktopMouseAction.DOWN -> buttons.add(event.button)
+                RemoteDesktopMouseAction.UP -> buttons.remove(event.button)
+                else -> Unit
+            }
+            is RemoteDesktopInputEvent.Key -> when (event.action) {
+                RemoteDesktopKeyAction.DOWN -> keys.add(event.code)
+                RemoteDesktopKeyAction.UP -> keys.remove(event.code)
+                else -> Unit
+            }
+            else -> Unit
+        }
+    }
+
+    fun releaseButtons(send: (RemoteDesktopInputEvent) -> Unit) {
+        val held = buttons.toList()
+        buttons.clear()
+        for (button in held) send(RemoteDesktopInputEvent.MouseButton(button, RemoteDesktopMouseAction.UP))
+    }
+
+    fun releaseKeys(unsent: Set<String>, send: (RemoteDesktopInputEvent) -> Unit) {
+        val held = keys.filterNot { it in unsent }
+        keys.clear()
+        for (code in held.asReversed()) send(RemoteDesktopInputEvent.Key(code, RemoteDesktopKeyAction.UP))
     }
 }

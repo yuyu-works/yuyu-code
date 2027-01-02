@@ -104,6 +104,7 @@ class RemoteDesktopGesturesTest {
         zoom: Float = 1f,
         private val density: Float = 3f,
         private val type: PointerType = PointerType.Touch,
+        private val video: VideoCanvasRect = VideoCanvasRect(0f, 200 * density, 400 * density, 250 * density),
     ) {
         /** One word for each event, but only one for moves in a row. */
         val sent = ArrayList<String>()
@@ -153,7 +154,7 @@ class RemoteDesktopGesturesTest {
                     getPointerSpeed = { 1f },
                     getViewport = { viewport },
                     setViewport = { viewport = it },
-                    getVideoRect = { VideoCanvasRect(0f, 200 * density, 400 * density, 250 * density) },
+                    getVideoRect = { video },
                     getDisplay = { display },
                     isMac = { mac },
                     getActiveModifiers = { armed },
@@ -258,6 +259,32 @@ class RemoteDesktopGesturesTest {
             phone.rest(1_000)
             assertEquals(expected, phone.sent, "$what, for a computer that ${if (takesClicks) "takes" else "takes no"} clicks")
         }
+    }
+
+    @Test
+    fun directTapNearTopLeftOfPictureMissesShortcutRailAndClicksComputer() = runTest {
+        val layout = remoteDesktopLayout(
+            RemoteDesktopLayoutInput(
+                874f, 402f, computeLetterboxRect(874f, 402f, 1728, 1117).bounds,
+                hasHandShortcuts = true, showMouseKeys = false, latencyHeight = 48f,
+            ),
+        )
+        val picture = layout.picture
+        val tap = Offset(picture.left + 10f, picture.top + 16f)
+        assertTrue(!checkNotNull(layout.shortcuts).contains(tap))
+        val phone = Phone(
+            this, DIRECT, density = 1f,
+            video = VideoCanvasRect(picture.left, picture.top, picture.width, picture.height),
+        )
+        phone.down(tap.x, tap.y)
+        phone.rest(60)
+        phone.up()
+        phone.rest(500)
+        val click = phone.events.filterIsInstance<RemoteDesktopInputEvent.MouseButton>().single()
+        assertEquals(RemoteDesktopMouseButton.LEFT, click.button)
+        assertEquals(10.0 / picture.width, click.x!!, 0.001)
+        assertEquals(16.0 / picture.height, click.y!!, 0.001)
+        phone.leave()
     }
 
     @Test
@@ -1005,9 +1032,93 @@ class RemoteDesktopGesturesTest {
         }
     }
 
+
+    @Test
+    fun `a second finger after a long press or drag does not send an extra right click`() = runTest {
+        check(
+            DIRECT, "long press, then a brief second finger, then lift",
+            new = listOf("move", "right click at 100"),
+            old = listOf("move", "right click at 100"),
+        ) {
+            down()
+            rest(500)
+            down(x = 160f, finger = 2)
+            rest(60)
+            twoUp()
+        }
+        check(
+            DIRECT, "long press, then a second finger taps twice before the first lifts, then a clean two-finger tap",
+            new = listOf("move", "right click at 100", "move", "right click at 130"),
+            old = listOf("move", "right click at 100", "move", "right click at 130"),
+        ) {
+            down()
+            rest(500)
+            down(x = 160f, finger = 2)
+            rest(40)
+            up(finger = 2)
+            rest(40)
+            down(x = 160f, finger = 3)
+            rest(40)
+            up(finger = 3)
+            up()
+            rest(100)
+            twoFingerTap()
+        }
+        check(
+            DIRECT, "one-finger drag, then a brief second finger, then lift",
+            new = listOf("move", "left down 1 at 100", "move", "left up 1 at 180"),
+            old = listOf("move", "left down at 100", "move", "left up at 180"),
+        ) {
+            down()
+            slide(80f)
+            down(x = 240f, finger = 2)
+            rest(60)
+            twoUp()
+        }
+        check(
+            TRACKPAD, "pointer slide, then a brief second finger, then lift",
+            new = listOf("move"),
+            old = listOf("move"),
+        ) {
+            down()
+            slide(80f)
+            down(x = 240f, finger = 2)
+            rest(60)
+            twoUp()
+        }
+        check(
+            TRACKPAD, "pointer double-tap drag, then a brief second finger, then lift",
+            new = listOf("left click 1", "left down 1", "move", "left up 1"),
+            old = listOf("left down", "move", "left up"),
+        ) {
+            tap()
+            rest(100)
+            down()
+            rest(200)
+            slide(80f)
+            down(x = 240f, finger = 2)
+            rest(60)
+            twoUp()
+        }
+        check(
+            TRACKPAD, "clean two-finger tap still sends one right click",
+            new = listOf("right click"),
+            old = listOf("right click"),
+        ) {
+            twoFingerTap()
+        }
+        check(
+            DIRECT, "clean two-finger tap still sends one right click",
+            new = listOf("move", "right click at 130"),
+            old = listOf("move", "right click at 130"),
+        ) {
+            twoFingerTap()
+        }
+    }
+
     private companion object {
         fun screen(width: Int, scale: Double, index: Int = 0) =
-            RemoteDesktopDisplay(id = index, index = index, name = "", width = width, height = 2500, scaleFactor = scale)
+            RemoteDesktopDisplay(id = index.toLong(), index = index, name = "", width = width, height = 2500, scaleFactor = scale)
 
         /** In ten-thousandths of the desktop, or null for the pointer's own. */
         fun place(x: Double?, y: Double?) = x?.let { (it * 10_000).roundToInt() } to y?.let { (it * 10_000).roundToInt() }

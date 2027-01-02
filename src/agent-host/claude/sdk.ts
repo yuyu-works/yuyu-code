@@ -129,6 +129,14 @@ export interface SessionCronSummary {
   prompt: string
 }
 
+export type PostCompactHook = (input: {
+  hook_event_name: 'PostCompact'
+  session_id: string
+  agent_id?: string
+  trigger: 'manual' | 'auto'
+  compact_summary: string
+}) => Promise<Record<string, never>>
+
 /** The session's main thread stopped at the end of a turn. */
 export interface StopHookInput {
   hook_event_name: 'Stop'
@@ -221,6 +229,7 @@ export interface McpServerStatus {
 /** The settings layer a query adds on top of the files. */
 export interface FlagSettings {
   disableAllHooks?: boolean
+  hooks?: Record<string, unknown[]>
   ultracode?: boolean
   effortLevel?: string | null
   fastMode?: boolean
@@ -237,6 +246,8 @@ export interface QueryOptions {
   spawnClaudeCodeProcess: (options: SpawnOptions) => ChildProcess
   abortController?: AbortController
   includePartialMessages?: boolean
+  /** Sends the `hook_*` messages of every hook, not just those of SessionStart and Setup. */
+  includeHookEvents?: boolean
   forwardSubagentText?: boolean
   perTaskStopAffordance?: boolean
   /** The level the session starts at, until its flag settings name another. */
@@ -262,6 +273,7 @@ export interface QueryOptions {
     PreToolUse?: { matcher?: string; hooks: PreToolUseHook[] }[]
     PostToolUse?: { hooks: PostToolUseHook[] }[]
     PostModelSwitch?: { hooks: PostModelSwitchHook[] }[]
+    PostCompact?: { hooks: PostCompactHook[]; timeout: number }[]
     Stop?: { hooks: StopHook[] }[]
   }
   mcpServers?: Record<string, McpServerConfig>

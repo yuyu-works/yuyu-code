@@ -88,6 +88,24 @@ jobs:
         if: ${{ !cancelled() && steps.protocol.outcome != 'skipped' }}
         # The app has grown past the 4 GB Kotlin takes over from Gradle; the runner has 16.
         run: ./gradlew-retry --continue -Pkotlin.daemon.jvmargs=-Xmx6g :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+      - name: Measure native video library in the debug APK
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          apk = Path('app/build/outputs/apk/debug/app-debug.apk')
+          print('APK bytes', apk.stat().st_size)
+          with ZipFile(apk) as archive:
+              peers = [e for e in archive.infolist() if e.filename.endswith('/libyuyu_rd_media.so')]
+              for entry in peers:
+                  print(entry.filename, entry.compress_size, 'APK bytes')
+              print('Native video APK bytes', sum(e.compress_size for e in peers))
+              assert len(peers) == 4
+          for log in Path('app/.cxx/Debug').glob('*/*/.ninja_log'):
+              elapsed = max(int(line.split()[1]) for line in log.read_text().splitlines()[1:])
+              print(log.parent.name, elapsed, 'ms for native build')
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:

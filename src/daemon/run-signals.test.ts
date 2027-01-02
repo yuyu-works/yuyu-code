@@ -491,6 +491,32 @@ describe('runBoundedDaemonStop', () => {
     return { steps, stop, events, warn }
   }
 
+  it('waits for hosts, stores and control when stopping a watcher throws', async () => {
+    const { steps, events, warn } = fixture()
+    const failure = new Error('watcher failed')
+    const next = vi.fn()
+    await expect(
+      runBoundedDaemonStop(
+        {
+          ...steps,
+          watchers: [
+            [
+              'first',
+              () => {
+                throw failure
+              },
+            ],
+            ['second', next],
+          ],
+        },
+        DAEMON_SHUTDOWN_TIMEOUTS,
+        { warn },
+      ),
+    ).rejects.toBe(failure)
+    expect(next).toHaveBeenCalledOnce()
+    expect(events).toEqual(['hosts', 'stores', 'control'])
+  })
+
   it.each(['flushConfigSync', 'stopSyncAndAccount'] as const)(
     'continues after %s fails and preserves the original error',
     async (step) => {

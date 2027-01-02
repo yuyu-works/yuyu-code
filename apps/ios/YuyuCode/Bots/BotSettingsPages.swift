@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The page a row of About opens.
 struct BotSettingsPage: View {
@@ -477,6 +477,25 @@ struct BotAgentPage: View {
             "New chats, and channel chats whose entry picks none, start on it; each chat can switch in its composer.")
         }
       }
+      if host.supportsBotWorkSpend {
+        Section {
+          SetPush {
+            BotWorkModelPage(host: host, botId: bot.id)
+          } label: {
+            SetRow(
+              Text("Dispatched work", tableName: "Yuyu"),
+              value: Text(verbatim: BotDisplay.workModelSummary(for: bot, on: host))
+            )
+          }
+        } footer: {
+          FormFootnoteMark {
+            Text(
+              "Same as the main chat by default. Choose a cheaper one to spend less.",
+              tableName: "Yuyu"
+            )
+          }
+        }
+      }
       Section {
         let followWidensToFull =
           bot.chatLevel != .full
@@ -511,9 +530,13 @@ struct BotAgentPage: View {
       } footer: {
         FormFootnoteMark {
           if bot.chatLevel != nil {
-            Text("New chats of your own start at this level. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.")
+            Text(
+              "New chats of your own start at this level. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant."
+            )
           } else {
-            Text("New chats of your own follow each agent’s permission mode; pick a level to pin it. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.")
+            Text(
+              "New chats of your own follow each agent’s permission mode; pick a level to pin it. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant."
+            )
           }
         }
       }
@@ -1066,5 +1089,176 @@ extension AppModel {
       }
       if let index { paths[section] = Array(path.prefix(index)) }
     }
+  }
+}
+
+/// Picks a separate agent, model, and reasoning effort for work this Bot dispatches,
+/// or resets to following the dispatching conversation.
+struct BotWorkModelPage: View {
+  let host: HostModel
+  let botId: String
+
+  private var bot: BotView? { host.bot(botId) }
+  private var online: Bool { host.state.isConnected }
+  private var supported: Bool { host.supportsBotWorkSpend }
+  private var editable: Bool { online && supported }
+
+  var body: some View {
+    if let bot {
+      page(bot)
+    } else {
+      BotMissing()
+    }
+  }
+
+  private func page(_ bot: BotView) -> some View {
+    let work = bot.work
+    let entry = work.flatMap { current in host.agentOptions.first { $0.agentId == current.agentId } }
+    let models = entry?.config.first { $0.category == .model && !$0.isBoolean }
+    let effectiveModel = work.flatMap { $0.model?.isEmpty == false ? $0.model : nil } ?? models?.stringValue
+    let effort = work.flatMap { host.selectableEffortOption(agentId: $0.agentId, model: effectiveModel) }
+    let choices = work.map { host.modelPickerChoices(for: $0.agentId, currentModel: $0.model) } ?? []
+    let stops = effort?.effortStops.filter { !$0.isDefault } ?? []
+
+    return Form {
+      Section {
+        Button {
+          guard bot.work != nil else { return }
+          if let changes = BotWorkModel.changesToReset(features: host.features) {
+            host.saveBot(bot.id, changes)
+          }
+        } label: {
+          HStack(spacing: 12) {
+            Text("Same as main chat", tableName: "Yuyu")
+              .foregroundStyle(Palette.ink)
+              .multilineTextAlignment(.leading)
+              .fixedSize(horizontal: false, vertical: true)
+              .frame(maxWidth: .infinity, alignment: .leading)
+            BotPickMark(on: work == nil)
+          }
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(work == nil ? .isSelected : [])
+
+        ForEach(agentOptions(for: bot)) { option in
+          let selected = work?.agentId == option.id
+          Button {
+            guard !selected else { return }
+            let next = BotWorkModel(agentId: option.id, model: nil, effort: nil)
+            if let changes = BotWorkModel.changesToSet(next, features: host.features) {
+              host.saveBot(bot.id, changes)
+            }
+          } label: {
+            HStack(spacing: 12) {
+              AgentMark(option.id, size: 18)
+              Text(verbatim: option.label)
+                .foregroundStyle(Palette.ink)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+              BotPickMark(on: selected)
+            }
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityAddTraits(selected ? .isSelected : [])
+        }
+      } header: {
+        Text("Agent")
+      } footer: {
+        FormFootnoteMark {
+          Text(
+            "Same as the main chat by default. Choose a cheaper one to spend less.",
+            tableName: "Yuyu"
+          )
+        }
+      }
+      .disabled(!editable)
+
+      if let work, !choices.isEmpty || !stops.isEmpty {
+        Section {
+          if !choices.isEmpty {
+            BotChoiceRow(
+              title: Text("Model"),
+              value: work.model.map { host.modelTitle($0, agentId: work.agentId).words }
+                ?? String(localized: "Agent default")
+            ) {
+              [
+                .row(String(localized: "Agent default"), on: work.model == nil, disabled: !editable) {
+                  guard work.model != nil else { return }
+                  let next = work.updatingModel(nil, validEfforts: [])
+                  if let changes = BotWorkModel.changesToSet(next, features: host.features) {
+                    host.saveBot(bot.id, changes)
+                  }
+                }
+              ]
+                + choices.map { choice in
+                  .row(
+                    host.modelTitle(choice.value, agentId: work.agentId).words,
+                    on: work.model == choice.value,
+                    disabled: !editable
+                  ) {
+                    guard work.model != choice.value else { return }
+                    let nextEffort = host.selectableEffortOption(agentId: work.agentId, model: choice.value)
+                    let validEfforts = Set((nextEffort?.effortStops ?? []).map(\.value))
+                    let next = work.updatingModel(choice.value, validEfforts: validEfforts)
+                    if let changes = BotWorkModel.changesToSet(next, features: host.features) {
+                      host.saveBot(bot.id, changes)
+                    }
+                  }
+                }
+            }
+            .truncationMode(.head)
+          }
+
+          if !stops.isEmpty {
+            BotChoiceRow(
+              title: Text("Reasoning effort"),
+              value: BotDisplay.effortDisplayName(
+                agentId: work.agentId, model: work.model, effort: work.effort, on: host
+              ) ?? String(localized: "Model default")
+            ) {
+              [
+                .row(
+                  String(localized: "Model default"),
+                  on: work.effort == nil || work.effort == "default",
+                  disabled: !editable
+                ) {
+                  guard work.effort != nil else { return }
+                  let next = work.updatingEffort(nil)
+                  if let changes = BotWorkModel.changesToSet(next, features: host.features) {
+                    host.saveBot(bot.id, changes)
+                  }
+                }
+              ]
+                + stops.map { stop in
+                  .row(stop.name, on: work.effort == stop.value, disabled: !editable) {
+                    guard work.effort != stop.value else { return }
+                    let next = work.updatingEffort(stop.value)
+                    if let changes = BotWorkModel.changesToSet(next, features: host.features) {
+                      host.saveBot(bot.id, changes)
+                    }
+                  }
+                }
+            }
+          }
+        } header: {
+          Text("Model")
+        }
+      }
+    }
+    .botPage(Text("Dispatched work", tableName: "Yuyu"), bot: bot, on: host)
+    .task(id: "\(online)/\(work?.agentId ?? "")") {
+      if online { await host.refreshAgentOptions() }
+    }
+  }
+
+  private func agentOptions(for bot: BotView) -> [BotWorkModel.AgentChoice] {
+    BotWorkModel.agentChoices(
+      from: host.agents,
+      agentOrder: host.effectiveAgentOrder,
+      savedAgentId: bot.work?.agentId
+    )
   }
 }

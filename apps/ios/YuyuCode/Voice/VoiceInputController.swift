@@ -107,11 +107,9 @@ final class VoiceInputController {
   @ObservationIgnored private var preparation: Task<Void, Never>?
   @ObservationIgnored private var timer: Task<Void, Never>?
   @ObservationIgnored private var audioEngine: AVAudioEngine?
-  @ObservationIgnored private var sessionActive = false {
-    didSet { Self.holdsAudioSession = sessionActive }
-  }
+  private static var audioHolders = VoiceAudioHolders()
   /// True while a recording holds the app's audio session, which alert sounds must leave alone.
-  private(set) static var holdsAudioSession = false
+  static var holdsAudioSession: Bool { audioHolders.isHeld }
   @ObservationIgnored private var finishRecognition: (@MainActor () async throws -> String)?
   @ObservationIgnored private var cancelRecognition: (@MainActor () -> Void)?
   @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -747,13 +745,15 @@ final class VoiceInputController {
       cancel()
       return nil
     }
+    MediaAudioSessionCoordinator.shared.voiceInputChanged(true)
     do {
       let session = AVAudioSession.sharedInstance()
       try session.setCategory(
         .playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP])
       try session.setActive(true)
-      sessionActive = true
+      Self.audioHolders.take(self)
     } catch {
+      MediaAudioSessionCoordinator.shared.voiceInputChanged(Self.holdsAudioSession)
       fail(.audioSessionFailed("Audio session unavailable"))
       return nil
     }
@@ -768,9 +768,10 @@ final class VoiceInputController {
   }
 
   private func deactivateAudioSession() {
-    guard sessionActive else { return }
-    sessionActive = false
+    // Ending the session would also stop a recording in another window.
+    guard Self.audioHolders.giveBack(self) else { return }
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    MediaAudioSessionCoordinator.shared.voiceInputChanged(false)
   }
 
   private func startCapture(

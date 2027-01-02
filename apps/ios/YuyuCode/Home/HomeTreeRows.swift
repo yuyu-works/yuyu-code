@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // Session and workflow task child rows shared by Home, ProjectPage, and SessionListView:
 // an inline count + chevron toggle on the parent row, quiet vertical tree connectors with rounded
@@ -357,7 +357,12 @@ struct HomeChildRow: View {
 
   private func openStep() {
     if let sessionId = child.sessionId {
-      app.open(SessionRef(hostId: host.id, sessionId: sessionId), regular: splitCanDockColumns)
+      let other = child.step?.hostId ?? node.task?.otherHost(of: sessionId)
+      if let target = app.stepHost(otherHostId: other, from: host) {
+        app.open(SessionRef(hostId: target.id, sessionId: sessionId), regular: splitCanDockColumns)
+      } else {
+        app.showComputerNotPaired()
+      }
     } else if let task = node.task {
       app.open(TaskRef(hostId: host.id, taskId: task.id))
     }

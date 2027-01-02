@@ -31,7 +31,6 @@ import {
   type InstalledYuyuPlugin,
   type PluginContents,
   type PluginPlan,
-  type PluginRefusalCode,
   type PluginResource,
   type PluginSetting,
   type PluginSettingValue,
@@ -138,6 +137,8 @@ import { refusal, type PluginAppVersion } from './manifest'
 import { serverSpec } from './mcp'
 import { folderPaths } from './native-manifest'
 import { addressOf, requiredPlans, requirementsOf } from './requirements'
+import { incompatible } from './compatibility'
+import { shouldCheckPluginUpdate } from './update-check'
 import {
   chosenOf,
   keepChosen,
@@ -341,24 +342,6 @@ function taken(
     )
     return other ? [{ name: skill.name, from: other.origin }] : []
   })
-}
-
-// Refusals that say this host cannot run a package, not that the package is broken.
-const INCOMPATIBLE: ReadonlySet<PluginRefusalCode> = new Set([
-  'app_too_old',
-  'app_too_new',
-  'api_unsupported',
-  'format_unsupported',
-  'schema_unsupported',
-  'permission_unsupported',
-  'value_unsupported',
-])
-
-/** Whether an older published version might still fit where this one was refused. */
-function incompatible(error: unknown): boolean {
-  if (!(error instanceof HostError)) return false
-  const refused = (error.data as { refused?: unknown } | undefined)?.refused
-  return INCOMPATIBLE.has(refused as PluginRefusalCode)
 }
 
 function requiresReview(source: PluginSource): boolean {
@@ -1832,8 +1815,13 @@ export class PluginsService {
    * recall names is turned on only when `acceptRecall` is that recall's id: the user read why it
    * was stopped, and this host does not stop it for that again.
    */
-  setEnabled(id: string, enabled: boolean, acceptRecall?: string): Promise<InstalledYuyuPlugin> {
-    return this.withProgram(async () => {
+  async setEnabled(
+    id: string,
+    enabled: boolean,
+    acceptRecall?: string,
+  ): Promise<InstalledYuyuPlugin> {
+    let reEnabled = false
+    const result = await this.withProgram(async () => {
       const record = await this.record(id)
       const was = await this.snapshot(record)
       try {
@@ -1851,6 +1839,7 @@ export class PluginsService {
         if (replaced && (await this.deps.file.flushWritten?.()) === false) {
           throw new HostError('unavailable', t('plugins.notSaved'))
         }
+        if (enabled && changed && !record.development) reEnabled = true
       } catch (error) {
         await this.switchBack(record, was)
         throw error
@@ -1858,6 +1847,12 @@ export class PluginsService {
       await this.dropPrograms(record, [was.program])
       return this.installed(record)
     })
+    if (reEnabled && !this.stopped && this.timers.length > 0) {
+      void this.runUpdateChecks(id, false).catch((error: unknown) => {
+        this.deps.log('warn', `Could not check the plugin ${id} for updates: ${logText(error)}`)
+      })
+    }
+    return result
   }
 
   /** After a failed turn-on or turn-off: the record, its items and its program are as before. */
@@ -2018,13 +2013,20 @@ export class PluginsService {
    * script, asks for more permissions or lets agents do more without asking waits for the user
    * instead, with what it adds.
    */
-  async checkUpdates(only?: string): Promise<InstalledYuyuPlugin[]> {
+  checkUpdates(only?: string): Promise<InstalledYuyuPlugin[]> {
+    return this.runUpdateChecks(only, only !== undefined)
+  }
+
+  private async runUpdateChecks(
+    only: string | undefined,
+    manual: boolean,
+  ): Promise<InstalledYuyuPlugin[]> {
     const waiting: { id: string; needed: ProgramNeeded }[] = []
     const plugins = await this.queued(async () => {
       const file = await this.load()
       const records = only === undefined ? Object.values(file.plugins) : [await this.record(only)]
       for (const record of records) {
-        if (record.development) continue
+        if (!shouldCheckPluginUpdate(record, manual)) continue
         try {
           await this.update(record, false)
           record.updateError = null
@@ -2041,7 +2043,7 @@ export class PluginsService {
         await this.shelf.fetch(needed)
         await this.withProgram(async () => {
           const record = (await this.load()).plugins[id]
-          if (!record) return
+          if (!record || !shouldCheckPluginUpdate(record, manual)) return
           await this.update(record, false)
           record.updateError = null
           this.save()
@@ -2049,7 +2051,7 @@ export class PluginsService {
       } catch (error) {
         await this.queued(async () => {
           const record = (await this.load()).plugins[id]
-          if (!record) return
+          if (!record || !shouldCheckPluginUpdate(record, manual)) return
           this.notUpdated(record, error)
           this.save()
         })
@@ -2264,7 +2266,7 @@ export class PluginsService {
       if (agreed) throw new HostError('conflict', t('plugins.updateChanged'))
       return
     }
-    if (!agreed && this.deps.autoUpdateSafeExtensions?.() === false) {
+    if (!agreed && (!record.enabled || this.deps.autoUpdateSafeExtensions?.() === false)) {
       const prevAvail = record.availableUpdate ?? null
       record.availableUpdate = {
         version: fetched.pkg.contents.version,

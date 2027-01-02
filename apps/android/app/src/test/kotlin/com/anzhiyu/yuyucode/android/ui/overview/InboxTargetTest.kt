@@ -11,6 +11,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxRenderKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
+import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
 import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
 import com.anzhiyu.yuyucode.kit.model.DecisionOption
@@ -24,6 +25,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
+import com.anzhiyu.yuyucode.kit.model.applyAgentInboxList
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.Dispatchers
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -140,8 +142,48 @@ class InboxTargetTest {
         assertEquals(question, thread.waitingMessage(10L))
         assertNull(thread.copy(isMuted = true).waitingMessage(10L))
         val deferred = thread.copy(earlier = listOf(question.copy(laterAt = 100.0)))
+        val fastPhone = HostUiState("home", "Home", clockOffsetMs = 60_000)
+        assertNull(deferred.waitingMessage(60_090L, fastPhone))
+        assertEquals(question.id, deferred.waitingMessage(60_100L, fastPhone)?.id)
+        assertEquals(question.id, deferred.waitingMessage(90L, fastPhone.copy(clockOffsetMs = -60_000))?.id)
         assertNull(deferred.waitingMessage(90L))
         assertEquals(question.id, deferred.waitingMessage(100L)?.id)
+    }
+
+    @Test
+    fun aMessagePutOffComesBackInTheListAndTheBadgeAtOnceByItsComputersClock() {
+        val question = AgentInboxItem(
+            id = "q", sessionId = "s", kind = AgentInboxKind.HAND_OFF,
+            renderKind = AgentInboxRenderKind.QUESTION, title = "Choose the plan", laterAt = 40_000.5,
+        )
+        val inbox = applyAgentInboxList(AgentInboxStoreState(), "home", listOf(question))
+        val states = mapOf("home" to HostUiState("home", "Home", clockOffsetMs = 1_000))
+        val offsets = mapOf("home" to 1_000L)
+        assertEquals(30_000L, inbox.clockStepMs(1_000L, offsets))
+        // The step ends right when it is due, so neither waits for its next half minute.
+        val last = 31_000L
+        assertEquals(0 to 0, inbox.senderThreads().inboxCounts(last, states))
+        val due = last + inbox.clockStepMs(last, offsets)
+        assertEquals(41_001L, due)
+        assertEquals(question.id, inbox.senderThreads().single().waitingMessage(due, states["home"])?.id)
+        assertEquals(1 to 0, inbox.senderThreads().inboxCounts(due, states))
+        assertEquals(30_000L, inbox.clockStepMs(due, offsets))
+    }
+
+    @Test
+    fun theBadgeCountsASenderOnceForANewMessageBesideOnePutOff() {
+        val question = AgentInboxItem(
+            id = "q", sessionId = "s", kind = AgentInboxKind.HAND_OFF,
+            renderKind = AgentInboxRenderKind.QUESTION, title = "Choose the plan", laterAt = 100.0,
+        )
+        val report = question.copy(
+            id = "r", kind = AgentInboxKind.REPORT, renderKind = AgentInboxRenderKind.REPORT, laterAt = null, unread = true,
+        )
+        val thread = InboxSenderThread("home", report.effectiveSender, report, listOf(question), false, true)
+        assertEquals(0 to 1, listOf(thread).inboxCounts(90L, emptyMap()))
+        assertEquals(1 to 0, listOf(thread).inboxCounts(100L, emptyMap()))
+        assertEquals(0 to 0, listOf(thread.copy(isMuted = true)).inboxCounts(100L, emptyMap()))
+        assertEquals(0 to 0, listOf(thread.copy(latest = report.copy(unread = false))).inboxCounts(90L, emptyMap()))
     }
 
     @Test

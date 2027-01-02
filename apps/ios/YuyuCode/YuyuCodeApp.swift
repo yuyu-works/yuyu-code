@@ -31,6 +31,7 @@ struct YuyuCodeApp: App {
     // The boot screen's three seconds count from here.
     _ = BootClock.start
     Typography.registerFonts()
+    BotFigures.prewarm()
     ProjectIconImageCache.registerSvgRasterizer { svg in
       await BlockRenderer.shared.renderSvg(svg)?.image
     }

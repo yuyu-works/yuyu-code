@@ -1,6 +1,7 @@
 import { fenceBareMathIncremental, type BareMathState } from '@shared/markdown-bare-tex'
 import { maskTableMathPipesIncremental, type TableMathState } from '@shared/markdown-table-math'
 import { joinCodeNotes, mayHoldReplyCards } from '@shared/reply-cards'
+import { compactPrefix } from './compact-prefix'
 import { fenceInlineSvgIncremental, type InlineSvgState } from './inline-svg'
 import { fenceBracketMathIncremental, type BracketMathState } from './maths'
 
@@ -59,5 +60,13 @@ export function preprocessMarkdown(
     previous?.tableMath,
     bareAppended,
   )
-  return { markdown, live, output: tableMath.output, svg, math, bareMath, tableMath }
+  return {
+    markdown,
+    live,
+    output: tableMath.output,
+    svg: compactPrefix(svg, previous?.svg),
+    math: compactPrefix(math, previous?.math),
+    bareMath: compactPrefix(bareMath, previous?.bareMath),
+    tableMath: compactPrefix(tableMath, previous?.tableMath),
+  }
 }

@@ -293,6 +293,29 @@ public struct TaskDeliveryEntry: Decodable, Hashable, Sendable {
   public var publishAsked: Double?
 }
 
+extension TaskDeliveryEntry {
+  /// Whether this delivery entry is already represented by a started workflow suggestion card in
+  /// the same conversation and should be hidden so the stopped state is not shown twice.
+  ///
+  /// Only bare cancelled deliveries (empty `deliverables` and `written == nil`) are suppressed,
+  /// and only when the conversation contains a `.started` suggestion card for the same `taskId`
+  /// whose task is still present in `host.tasks`.
+  public func isHiddenByStartedSuggestion(
+    suggestions: some Sequence<WorkflowSuggestion>,
+    hasTaskInHost: Bool
+  ) -> Bool {
+    guard status == .cancelled, deliverables.isEmpty, written == nil, hasTaskInHost else {
+      return false
+    }
+    return suggestions.contains { suggestion in
+      if case .started(let startedTaskId, _) = suggestion.answer {
+        return startedTaskId == taskId
+      }
+      return false
+    }
+  }
+}
+
 extension HostClient {
   /// The workflow cards the session's agent left. Hosts before 0.1.15 throw `unknown_method`.
   public func workflowSuggestions(_ sessionId: String) async throws -> [WorkflowSuggestion] {

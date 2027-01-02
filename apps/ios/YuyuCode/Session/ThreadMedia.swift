@@ -131,7 +131,7 @@ struct CarriedPicture: View {
     return "\(width) × \(height)"
   }
 
-  private static func pixels(_ picture: FittedPicture) -> String {
+  static func pixels(_ picture: FittedPicture) -> String {
     "\(picture.media?.width ?? Int(picture.pixels.width)) × \(picture.media?.height ?? Int(picture.pixels.height))"
   }
 }
@@ -141,8 +141,11 @@ struct CarriedPicture: View {
 struct ToolPicture: View {
   let item: MediaItem
   let model: SessionModel
-  @State private var picture: LoadedPicture?
+  @State private var picture: FittedPicture?
   @State private var failed = false
+  @Environment(\.displayScale) private var displayScale
+
+  private static let maxSize = CGSize(width: 220, height: 160)
 
   var body: some View {
     Button {
@@ -151,7 +154,7 @@ struct ToolPicture: View {
       HStack(alignment: .bottom, spacing: 12) {
         Group {
           if let picture {
-            let fitted = Self.fitted(picture.image.size)
+            let fitted = Self.fitted(picture.pixels)
             Image(uiImage: picture.image)
               .resizable()
               .frame(width: fitted.width, height: fitted.height)
@@ -193,9 +196,13 @@ struct ToolPicture: View {
     .task(id: item.id) {
       guard picture == nil else { return }
       do {
-        picture = try await MediaLoading.picture(item, host: model.host)
+        let loaded = try await MediaLoading.picture(
+          item, host: model.host, fitting: Self.maxSize, scale: displayScale)
+        guard !Task.isCancelled else { return }
+        picture = loaded
       } catch is CancellationError {
       } catch {
+        guard !Task.isCancelled else { return }
         failed = true
       }
     }

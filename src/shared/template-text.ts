@@ -39,6 +39,7 @@ import {
   detect as detectEn,
   turnFailure as turnFailureEn,
   turnRetry as turnRetryEn,
+  yuyuMode as modesEn,
 } from './locales/en/yuyu.json'
 import {
   antigravity as antigravityZhCN,
@@ -76,6 +77,7 @@ import {
   detect as detectZhCN,
   turnFailure as turnFailureZhCN,
   turnRetry as turnRetryZhCN,
+  yuyuMode as modesZhCN,
 } from './locales/zh-CN/yuyu.json'
 import type { Locale } from './locale'
 import extra from './message-templates.json'
@@ -161,7 +163,12 @@ const CATALOGS: Record<Locale, Catalogs> = {
     },
     hosts: { push: pushEn },
     main: { market: marketEn },
-    yuyu: { detect: detectEn, turnFailure: turnFailureEn, turnRetry: turnRetryEn },
+    yuyu: {
+      detect: detectEn,
+      turnFailure: turnFailureEn,
+      turnRetry: turnRetryEn,
+      yuyuMode: modesEn,
+    },
   },
   'zh-CN': {
     host: {
@@ -196,7 +203,12 @@ const CATALOGS: Record<Locale, Catalogs> = {
     },
     hosts: { push: pushZhCN },
     main: { market: marketZhCN },
-    yuyu: { detect: detectZhCN, turnFailure: turnFailureZhCN, turnRetry: turnRetryZhCN },
+    yuyu: {
+      detect: detectZhCN,
+      turnFailure: turnFailureZhCN,
+      turnRetry: turnRetryZhCN,
+      yuyuMode: modesZhCN,
+    },
   },
 }
 

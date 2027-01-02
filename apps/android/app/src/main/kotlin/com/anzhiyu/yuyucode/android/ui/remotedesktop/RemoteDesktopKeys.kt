@@ -3,33 +3,28 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 import android.view.KeyEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutKey
 
-/** A key of the computer, by its W3C `KeyboardEvent.code`, and the modifiers held with it. */
-internal data class RemoteKey(
-    val code: String,
-    val modifiers: List<RemoteDesktopModifier> = emptyList(),
-)
+internal typealias RemoteKey = RemoteShortcutKey
+
+internal fun RemoteKey.withArmed(armed: List<RemoteDesktopModifier>): RemoteKey =
+    if (armed.isEmpty()) this else copy(modifiers = (armed + modifiers).distinct())
+
+internal fun RemoteKey.press(): RemoteDesktopInputEvent.Key =
+    RemoteDesktopInputEvent.Key(code, modifiers = modifiers)
 
 internal enum class RemoteDesktopShortcut { ALL_WINDOWS, DESKTOP, COPY, PASTE, UNDO, SWITCH_APP }
 
-/** The keys behind a shortcut on macOS or Windows. */
-internal fun shortcutKey(shortcut: RemoteDesktopShortcut, mac: Boolean): RemoteKey {
-    val primary = if (mac) RemoteDesktopModifier.META else RemoteDesktopModifier.CTRL
-    return when (shortcut) {
-        RemoteDesktopShortcut.ALL_WINDOWS ->
-            if (mac) {
-                RemoteKey("ArrowUp", listOf(RemoteDesktopModifier.CTRL))
-            } else {
-                RemoteKey("Tab", listOf(RemoteDesktopModifier.META))
-            }
-        RemoteDesktopShortcut.DESKTOP ->
-            if (mac) RemoteKey("F11") else RemoteKey("KeyD", listOf(RemoteDesktopModifier.META))
-        RemoteDesktopShortcut.COPY -> RemoteKey("KeyC", listOf(primary))
-        RemoteDesktopShortcut.PASTE -> RemoteKey("KeyV", listOf(primary))
-        RemoteDesktopShortcut.UNDO -> RemoteKey("KeyZ", listOf(primary))
-        RemoteDesktopShortcut.SWITCH_APP ->
-            RemoteKey("Tab", listOf(if (mac) RemoteDesktopModifier.META else RemoteDesktopModifier.ALT))
-    }
+/** Permanent toolbar actions and the shared preset key bindings. */
+internal fun shortcutKey(shortcut: RemoteDesktopShortcut, mac: Boolean): RemoteKey = when (shortcut) {
+    RemoteDesktopShortcut.COPY -> checkNotNull(RemoteShortcut.presetKey("copy", mac))
+    RemoteDesktopShortcut.PASTE -> checkNotNull(RemoteShortcut.presetKey("paste", mac))
+    RemoteDesktopShortcut.UNDO -> checkNotNull(RemoteShortcut.presetKey("undo", mac))
+    RemoteDesktopShortcut.SWITCH_APP -> checkNotNull(RemoteShortcut.presetKey("switchApp", mac))
+    RemoteDesktopShortcut.ALL_WINDOWS ->
+        checkNotNull(RemoteShortcut.presetKey(if (mac) "allWindows" else "taskView", mac))
+    RemoteDesktopShortcut.DESKTOP -> checkNotNull(RemoteShortcut.presetKey("showDesktop", mac))
 }
 
 private const val PLAIN_SYMBOLS = "`-=[]\\;',./"
@@ -39,7 +34,7 @@ private val SymbolCodes = listOf(
     "Semicolon", "Quote", "Comma", "Period", "Slash",
 )
 
-private fun keyOf(typed: Char): RemoteKey? = when (typed) {
+internal fun keyOf(typed: Char): RemoteKey? = when (typed) {
     // A capital may be the keyboard's own idea at the start of a sentence, so it adds no Shift.
     in 'a'..'z', in 'A'..'Z' -> RemoteKey("Key${typed.uppercaseChar()}")
     in '0'..'9' -> RemoteKey("Digit$typed")
@@ -104,6 +99,19 @@ internal fun externalKeyModifiers(
     if (meta) add(if (!mac && !ctrl) RemoteDesktopModifier.CTRL else RemoteDesktopModifier.META)
     if (alt) add(RemoteDesktopModifier.ALT)
     if (shift) add(RemoteDesktopModifier.SHIFT)
+}
+
+/** Physical modifiers as pressed, without trading Ctrl and Meta (used when recording shortcuts). */
+internal fun physicalKeyModifiers(
+    ctrl: Boolean,
+    alt: Boolean,
+    shift: Boolean,
+    meta: Boolean,
+): List<RemoteDesktopModifier> = buildList {
+    if (ctrl) add(RemoteDesktopModifier.CTRL)
+    if (alt) add(RemoteDesktopModifier.ALT)
+    if (shift) add(RemoteDesktopModifier.SHIFT)
+    if (meta) add(RemoteDesktopModifier.META)
 }
 
 /** The computer's key for an Android key code, or null for the keys that stay with this device. */

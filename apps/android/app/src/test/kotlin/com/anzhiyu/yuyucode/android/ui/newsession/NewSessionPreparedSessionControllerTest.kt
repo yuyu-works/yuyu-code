@@ -1,15 +1,23 @@
 package com.anzhiyu.yuyucode.android.ui.newsession
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -41,6 +49,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.startValues
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class NewSessionPreparedSessionControllerTest {
 
     private data class SetOptionCall(
@@ -91,7 +100,7 @@ class NewSessionPreparedSessionControllerTest {
     )
 
     private inner class FakePreparedChannel(
-        private val onPrepare: (PrepareCall, Int) -> SessionSummary,
+        private val onPrepare: suspend (PrepareCall, Int) -> SessionSummary,
         private val onSetConfigOption: suspend (SetOptionCall) -> Unit = {},
         private val onSetProvider: (sessionId: String, providerId: String?) -> Unit = { _, _ -> },
     ) : HostChannel {
@@ -205,12 +214,13 @@ class NewSessionPreparedSessionControllerTest {
 
     private suspend fun withPrepared(
         channel: FakePreparedChannel,
+        dispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         check: suspend (HostModel, NewSessionPreparedSessionController, String) -> Unit,
     ) {
         val host = HostModel(
             knownHost = testKnownHost(), channel = channel, deviceCache = null, dispatcher = Dispatchers.Unconfined,
         )
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
         val controller = NewSessionPreparedSessionController(scope)
         try {
             controller.syncTarget(host, "claude-code", "/work/repo", true, 1L)
@@ -238,7 +248,7 @@ class NewSessionPreparedSessionControllerTest {
                 )
                 assertEquals(medium, shown.config.startValues(shown.picks)["depth"])
                 assertTrue(channel.setOptionCalls.isEmpty())
-                val start = controller.optionsForStart(host, key, "claude-code", null, null, null)
+                val start = controller.optionsForStart(host, key, "claude-code", null, null, null)!!
                 assertEquals("warm", start.preparedId)
                 assertEquals(ConfigValue.Text("sonnet"), start.options["model"])
                 assertEquals(if (compatible) medium else ConfigValue.Text("low"), start.options["depth"])
@@ -266,7 +276,7 @@ class NewSessionPreparedSessionControllerTest {
             assertTrue(controller.state.value.optionPicks.isEmpty())
             val hints = RoleSuggests(model = "opus", effort = "high")
             val shown = resolveDraftOptions(host.state.value, controller.state.value, key, "claude-code", null, hints)
-            val start = controller.optionsForStart(host, key, "claude-code", null, "another", hints)
+            val start = controller.optionsForStart(host, key, "claude-code", null, "another", hints)!!
             assertEquals(model, start.options["model"])
             assertEquals(effort, start.options["depth"])
             assertEquals(shown.config.startValues(shown.picks), start.options)
@@ -274,7 +284,7 @@ class NewSessionPreparedSessionControllerTest {
             // Switch roles again before the host publishes its next model list.
             val pending = ConfigValue.Text("haiku")
             controller.pickOption(host, "claude-code", "model", pending)
-            val next = controller.optionsForStart(host, key, "claude-code", null, "third", hints)
+            val next = controller.optionsForStart(host, key, "claude-code", null, "third", hints)!!
             assertEquals(pending, next.options["model"])
             assertEquals(effort, next.options["depth"])
         }
@@ -296,13 +306,91 @@ class NewSessionPreparedSessionControllerTest {
             val sending = async(start = CoroutineStart.UNDISPATCHED) {
                 controller.optionsForStart(host, key, "claude-code", null, "writer", RoleSuggests(effort = "high"))
             }
-            assertFalse(sending.isCompleted)
-            gate.complete(Unit)
-            val start = sending.await()
-            assertEquals(listOf("mode", "model"), channel.setOptionCalls.map { it.optionId })
-            assertEquals(ConfigValue.Text("ask"), start.options["mode"])
-            assertEquals(ConfigValue.Text("sonnet"), start.options["model"])
-            assertEquals(ConfigValue.Text("high"), start.options["depth"])
+            try {
+                assertFalse(sending.isCompleted)
+                gate.complete(Unit)
+                val start = withTimeout(5_000) { sending.await()!! }
+                assertEquals(listOf("mode", "model"), channel.setOptionCalls.map { it.optionId })
+                assertEquals(ConfigValue.Text("ask"), start.options["mode"])
+                assertEquals(ConfigValue.Text("sonnet"), start.options["model"])
+                assertEquals(ConfigValue.Text("high"), start.options["depth"])
+            } finally {
+                gate.complete(Unit)
+                sending.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `a role alone does not wait forever for a session the computer took back`() = runTest {
+        val channel = FakePreparedChannel(
+            onPrepare = { _, attempt ->
+                if (attempt == 2) CompletableDeferred<Unit>().await()
+                startSummary(listOf("low", "high"))
+            },
+        )
+        withPrepared(channel, UnconfinedTestDispatcher(testScheduler)) { host, controller, key ->
+            channel.emitSessionRemoved("warm")
+            assertTrue(controller.state.value.preparing)
+            assertNull(controller.optionsForStart(host, key, "claude-code", null, "writer", null))
+            assertEquals(120_000L, currentTime)
+            assertFalse(controller.state.value.isRefreshingOptions)
+            assertTrue(controller.state.value.outOfTime)
+            assertNotNull(controller.state.value.error)
+            // Nothing was picked that the saved list could lack, so the next send goes without a session.
+            assertNotNull(controller.optionsForStart(host, key, "claude-code", null, "writer", null))
+            assertEquals(2, channel.prepareCalls.size)
+        }
+    }
+
+    @Test
+    fun `sessions taken back on the way share one limit and another try keeps what was picked`() = runTest {
+        val late = CompletableDeferred<Unit>()
+        val channel = FakePreparedChannel(
+            onPrepare = { call, attempt ->
+                if (attempt == 2) delay(50_000)
+                if (attempt == 3) late.await()
+                // The computer answers the last two requests with the one session it opened for both.
+                val model = if (attempt == 2) "sonnet" else call.options["model"] ?: "sonnet"
+                preparedSummary("prep-${if (attempt == 3) 4 else attempt}", model)
+            },
+            onSetConfigOption = { if (it.sessionId == "prep-2") throw HostRpcException("not_found", "Session not found") },
+        )
+        withPrepared(channel, UnconfinedTestDispatcher(testScheduler)) { host, controller, key ->
+            val opus = ConfigValue.Text("opus")
+            controller.pickOption(host, "claude-code", "model", opus)
+            channel.emitSessionRemoved("prep-1")
+            assertNull(controller.optionsForStart(host, key, "claude-code", null, null, null))
+            assertEquals(120_000L, currentTime)
+            assertEquals(3, channel.prepareCalls.size)
+            assertEquals(opus, controller.state.value.optionPicks["model"])
+
+            val again = controller.optionsForStart(host, key, "claude-code", null, null, null)!!
+            assertEquals("prep-4", again.preparedId)
+            assertEquals(opus, again.options["model"])
+            late.complete(Unit)
+            assertEquals("prep-4", controller.state.value.preparedSessionId)
+            assertFalse("prep-4" in channel.discardCalls)
+        }
+    }
+
+    @Test
+    fun `a slow session is still used and the next one has its own time`() = runTest {
+        val channel = FakePreparedChannel(
+            onPrepare = { call, attempt ->
+                if (attempt > 1) delay(100_000)
+                preparedSummary("prep-$attempt", call.options["model"] ?: "sonnet")
+            },
+        )
+        withPrepared(channel, UnconfinedTestDispatcher(testScheduler)) { host, controller, key ->
+            for (attempt in 2..3) {
+                channel.emitSessionRemoved("prep-${attempt - 1}")
+                val start = controller.optionsForStart(host, key, "claude-code", null, "writer", null)
+                assertEquals("prep-$attempt", start?.preparedId)
+            }
+            advanceTimeBy(200_000)
+            assertEquals("prep-3", controller.state.value.preparedSessionId)
+            assertFalse(controller.state.value.outOfTime)
         }
     }
 

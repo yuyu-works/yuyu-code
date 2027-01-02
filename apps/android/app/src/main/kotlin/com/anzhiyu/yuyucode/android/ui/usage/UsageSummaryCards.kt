@@ -45,6 +45,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal class QuotaSummaryData(accounts: List<PageAccount>, left: Boolean) {
+    val blockedBudget = accounts.firstNotNullOfOrNull { it.blockedBudget }
     val counts = pageCounts(accounts)
     val title = pageTitle(accounts, left)
     val early = accounts.count { it.kind == "early" && it.outAt != null }
@@ -53,7 +54,7 @@ internal class QuotaSummaryData(accounts: List<PageAccount>, left: Boolean) {
 @Composable
 internal fun UsageSummaryCards(
     days: List<DayTotal>, today: Long?, loading: Boolean, title: QuotaSummaryData, preview: List<AccountRow>,
-    count: Int, providers: UsageProviders?, left: Boolean,
+    count: Int, providers: UsageProviders, home: QuotaHome, left: Boolean,
     now: Double, quota: Boolean, onSelect: (Boolean) -> Unit,
 ) {
     val haptics = rememberYuyuHaptics()
@@ -74,11 +75,15 @@ internal fun UsageSummaryCards(
                 StatisticsSummary(days, today, loading, selected, width - 28.dp)
             }
             SummaryCard(modifier, quota, YuyuIcon.Usage.takeIf { icons },
-                if (providers == null) words("Plan quota", "套餐额度") else words("Balance", "余额"),
-                if (providers == null) visible else 0, 40.dp,
+                if (home == QuotaHome.BALANCE) words("Balance", "余额") else words("Plan quota", "套餐额度"),
+                if (home == QuotaHome.PLANS) visible else 0, 40.dp,
                 { if (!quota) { haptics.segmentTick(); onSelect(true) } }) { selected ->
-                if (providers != null) BalanceSummary(providers, width - 28.dp)
-                else QuotaSummary(title, preview.take(visible), count, selected, now, left, width - 28.dp)
+                when (home) {
+                    QuotaHome.BALANCE, QuotaHome.KEYS -> BalanceSummary(providers, width - 28.dp)
+                    QuotaHome.READING -> UsageHeading(words("Reading…", "正在读取"))
+                    QuotaHome.UNREAD -> UsageHeading(words("Couldn’t read plan limits", "没读到套餐额度"))
+                    QuotaHome.PLANS -> QuotaSummary(title, preview.take(visible), count, selected, now, left, width - 28.dp)
+                }
             }
         }
         if (stack) {
@@ -211,6 +216,25 @@ private fun BalanceSummary(providers: UsageProviders, width: Dp) {
     BasicText(amount, modifier = Modifier.fillMaxWidth().heightIn(min = 34.dp),
         style = usageLabel(23).copy(color = ink), maxLines = lines,
         autoSize = TextAutoSize.StepBased(minFontSize = 13.sp, maxFontSize = 23.sp))
+    val key = providers.keyTile
+    val sums = providers.page.title.sums
+    when {
+        providers.walletCount == 0 && (key?.left != null || sums.isNotEmpty()) -> {
+            UsageCaption(words("Available key quota", "密钥可用额度"))
+            if (key?.percent != null) {
+                Spacer(Modifier.height(8.dp))
+                KeyQuotaRing(key, 34.dp)
+            }
+        }
+        providers.previous != null -> {
+            UsageCaption(words("Read failed", "这次没读到"), color = usageColors.warn)
+            PreviousReading(providers.previous.at)
+        }
+        providers.page.title.failed > 0 && sums.isNotEmpty() ->
+            UsageCaption(words("Some balances couldn’t be refreshed", "有些余额没刷到"), color = usageColors.warn)
+        providers.hasSeparateBalances && sums.isNotEmpty() ->
+            UsageCaption(words("Some balances are shown separately", "部分余额分开显示"))
+    }
     UsageCaption(usageFigures(providers.subtitle()), Modifier.padding(top = 4.dp))
 }
 
@@ -262,6 +286,13 @@ private fun ColumnScope.QuotaSummary(
             SummaryFigure(held.ringLabel(left), held.name, colors.status(held, Palette.colors.ink))
             val window = held.previewRing?.source?.takeUnless { held.unavailable }
             AnnotatedString(listOfNotNull(window?.name, held.message.takeIf { it.isNotBlank() }).joinToString(" · "))
+        }
+        data.blockedBudget != null -> {
+            val budget = data.blockedBudget
+            val label = budget.name
+            Text(words("$label used up", "${label}已用完"), Modifier.heightIn(min = 34.dp),
+                style = usageLabel(22), color = colors.red)
+            AnnotatedString(budget.resetText(now) ?: words("Requests blocked", "暂时无法发送请求"))
         }
         need > 0 && detail != null -> {
             SummaryFigure(need.toString(), words(if (need == 1) "account needs attention" else "accounts need attention",

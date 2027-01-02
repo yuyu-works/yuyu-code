@@ -55,6 +55,7 @@ import {
   type BotRoutingProfile,
   type BotRoutingTarget,
   type BotWebhookInput,
+  type BotWorkModel,
 } from '@shared/bots'
 import { BOT_PAGE_MAX, type BotPageCursor } from '@shared/bot-paging'
 import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
@@ -338,6 +339,18 @@ export function botReassignTarget(value: unknown): BotReassignTarget {
   throw invalidParams('target.kind must be "bot" or "self"')
 }
 
+export function botWorkModel(value: unknown): BotWorkModel {
+  const o = fields(value)
+  for (const key of Object.keys(o)) {
+    if (!['agentId', 'model', 'effort'].includes(key)) throw invalidParams('Unknown work option')
+  }
+  return {
+    agentId: agentId(o),
+    model: o.model == null ? null : string(o, 'model', 200),
+    effort: o.effort == null ? null : string(o, 'effort', 200),
+  }
+}
+
 /** Validates input parameters for creating a Bot. */
 export function botDraft(value: unknown): BotDraft {
   const o = fields(value)
@@ -412,6 +425,7 @@ export function botDraft(value: unknown): BotDraft {
     ...(o.effort === undefined
       ? {}
       : { effort: o.effort === null ? null : string(o, 'effort', 200) }),
+    ...(o.work == null ? {} : { work: botWorkModel(o.work) }),
     ...(o.chatLevel === undefined ? {} : { chatLevel: grantLevel(o.chatLevel) }),
     ...(o.showWorkInProjects === undefined
       ? {}
@@ -477,6 +491,7 @@ export function botChanges(value: unknown): BotChanges {
     'agentId',
     'model',
     'effort',
+    'work',
     'grants',
     'authorizedHosts',
     'unassignedTargetPolicy',
@@ -501,6 +516,7 @@ export function botChanges(value: unknown): BotChanges {
     if (!known.has(key)) throw invalidParams(`Unknown Bot change "${key}"`)
   }
   const changes: BotChanges = {}
+  if (o.work !== undefined) changes.work = o.work === null ? null : botWorkModel(o.work)
   if (o.name !== undefined) changes.name = string(o, 'name', BOT_NAME_CHARS)
   if (o.handle !== undefined) {
     const handle = string(o, 'handle', 32).toLowerCase()

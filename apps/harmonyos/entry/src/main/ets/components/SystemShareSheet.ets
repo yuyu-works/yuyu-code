@@ -262,7 +262,7 @@ export struct SystemShareSheet {
   private pickedAgentId(): string | undefined {
     if (!this.newSession) return undefined;
     // Only the editor's fresh list can establish that a saved choice is gone.
-    return this.selectedAgentId || (this.projectPath ? this.store.defaultStartAgentForHost(this.selectedHostId)?.id : undefined);
+    return this.selectedAgentId || (this.projectPath ? this.store.newSessionStartAgent(this.selectedHostId)?.id : undefined);
   }
 
   private pickedAgentName(): string {

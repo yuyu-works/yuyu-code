@@ -882,6 +882,17 @@
         }
       }
     },
+    "The file changed during download. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件在下载时被改动，请重试。"
+          }
+        }
+      }
+    },
     "The other computer": {
       "extractionState": "manual",
       "localizations": {

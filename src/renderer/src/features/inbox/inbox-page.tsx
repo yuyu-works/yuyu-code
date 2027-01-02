@@ -4,6 +4,7 @@
 // - Leaving Inbox or removing the last message while Inbox is open returns the sidebar to Sessions.
 // - Keyboard shortcuts: ArrowUp/ArrowDown switch sender in visual group order, R focuses reply input.
 
+import './inbox.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { InboxIcon, TickDouble02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -16,21 +17,17 @@ import { SessionView } from '@renderer/features/session/session-view'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { TopBar } from '@renderer/features/shell/top-bar'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
-import { resolveShownBotChatSession, useBotsStore } from '@renderer/stores/bots'
+import { useBotsStore } from '@renderer/stores/bots'
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
 import { markSessionUnread, useSessionsStore } from '@renderer/stores/sessions'
-import {
-  openBot,
-  openNewSession,
-  openSession,
-  setInboxShownBot,
-  useViewStore,
-} from '@renderer/stores/view'
+import { openBot, openNewSession, openSession, useViewStore } from '@renderer/stores/view'
 import { InboxMessageView, InboxSenderTopBar } from './inbox-message-view'
 import { InboxSenderList, InboxUndoBannerBar } from './inbox-sidebar-list'
 import { useInboxUiStore } from './inbox-store'
+import { isTypingTarget } from './typing-target'
 import { RequestBar } from './request-bar'
 import { useInboxSenders } from './senders-model'
+import { useInboxBotChat } from './use-inbox-bot-chat'
 import './inbox.css'
 
 const BotWorkbench = lazyPart(() => import('@renderer/features/bots/bot-workbench'))
@@ -56,16 +53,6 @@ function useWindowForeground(): boolean {
     }
   }, [])
   return foreground
-}
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  return (
-    target.tagName === 'INPUT' ||
-    target.tagName === 'TEXTAREA' ||
-    target.isContentEditable ||
-    Boolean(target.closest('.cm-editor'))
-  )
 }
 
 function returnToSessionsView(): void {
@@ -102,7 +89,6 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
   const selectSender = useInboxUiStore((s) => s.selectSender)
   const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
   const setReadingPaneState = useInboxUiStore((s) => s.setReadingPaneState)
-  const botChatShown = useBotsStore((s) => s.chatShown)
   const replyInputRef = useRef<HTMLInputElement>(null)
   const hadSendersRef = useRef(false)
 
@@ -171,14 +157,7 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
   )
 
   // Tell `view` whenever a Bot is visibly open inside Inbox; in a narrow window, only after drilling in.
-  const visibleInboxBotId =
-    (!narrow || narrowOpened) && selectedSender?.sender.kind === 'bot' && selectedSender.bot
-      ? selectedSender.bot.id
-      : null
-  useLayoutEffect(() => {
-    setInboxShownBot(visibleInboxBotId)
-    return () => setInboxShownBot(null)
-  }, [visibleInboxBotId])
+  const botChat = useInboxBotChat(!narrow || narrowOpened ? selectedSender : null)
 
   // Sync default selection on wide windows so the sidebar row highlights the displayed sender.
   useEffect(() => {
@@ -207,10 +186,13 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
     if (heldUnreadSenderKey === selectedSender.key) return
 
     const unreadIds = [
-      ...(selectedSender.latest?.unread ? [selectedSender.latest.id] : []),
+      ...(!botChat?.latestHidden && selectedSender.latest?.unread
+        ? [selectedSender.latest.id]
+        : []),
       ...selectedSender.earlier.filter((m) => m.unread).map((m) => m.id),
     ]
     const sessionNeedsRead =
+      !botChat?.latestHidden &&
       Boolean(selectedSender.sessionId) &&
       (unreadIds.length > 0 ||
         (selectedSender.session?.attention === 'unread' && !selectedSender.session.manualUnread))
@@ -221,7 +203,14 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
     if (sessionNeedsRead && selectedSender.sessionId) {
       void markSessionUnread(selectedSender.sessionId, false).catch(() => {})
     }
-  }, [inForeground, selectedSender, narrow, narrowOpened, heldUnreadSenderKey])
+  }, [
+    inForeground,
+    selectedSender,
+    narrow,
+    narrowOpened,
+    heldUnreadSenderKey,
+    botChat?.latestHidden,
+  ])
 
   // Keyboard navigation: Up/Down change sender in visual group order, R focuses Reply.
   useEffect(() => {
@@ -367,26 +356,13 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
   }
 
   // Bot sender: opens the Bot's own chat directly inside the main sheet.
-  if (selectedSender.sender.kind === 'bot' && selectedSender.bot) {
-    const bot = selectedSender.bot
-    const shownSessionId = resolveShownBotChatSession(bot, botChatShown) ?? bot.mainSessionId
+  if (botChat) {
+    const { bot, shownSessionId } = botChat
     if (shownSessionId) {
       const botHeader = (
         <InboxSenderTopBar
           sender={selectedSender}
           narrow={narrow}
-          extraEnd={
-            selectedSender.pendingDeliveries.length > 0 ? (
-              <button
-                type="button"
-                className="k-ib-btn app-region-no-drag"
-                data-kind="main"
-                onClick={() => openBot(bot.id)}
-              >
-                {t('inbox.bot.reviewWork', { count: selectedSender.pendingDeliveries.length })}
-              </button>
-            ) : undefined
-          }
           onAfterRemove={handleAfterRemove}
         />
       )

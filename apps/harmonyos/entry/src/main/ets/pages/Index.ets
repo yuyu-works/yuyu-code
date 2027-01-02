@@ -122,6 +122,7 @@ import type { SessionCardLink } from '../form/SessionCardFeed';
 import { cardEditor, cardOptions, chooseCard, readCardUsage, sessionCardFeed, updateSessionCard } from '../form/SessionWidget';
 import type { CardEditor, CardOption } from '../form/SessionWidget';
 import { sessionCardText } from '../yuyu/YuyuSessionCardText';
+import { targetComputerNotPairedText } from '../yuyu/YuyuWorkflowText';
 import type { RevisionTarget } from '../state/ArtifactRevision';
 import { AppStore, resolveLanguage } from '../state/AppStore';
 import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppStore';
@@ -269,7 +270,7 @@ import { NewRoutinePage } from './NewRoutinePage';
 import { SubSessionsPage } from '../components/SubagentViews';
 import { SubagentsListOverlay } from '../components/SubagentRows';
 import { NewSubSessionPage } from './NewSubSessionPage';
-import type { SubSessionForm } from './NewSubSessionPage';
+import type { SubSessionForm, SubSessionSubmission } from './NewSubSessionPage';
 import { NewSessionPage } from './NewSessionPage';
 import type { CarriedDocument, CarriedWork, SessionRoleDraft, SessionTrial } from '../state/SessionRoles';
 import type { ReadingPlace } from '../state/ThreadPlace';
@@ -398,8 +399,16 @@ interface SettingsPosition {
   scroll: SettingsScroll<YouSubPage>;
 }
 
+interface PendingChild {
+  owner: string;
+  visit?: number;
+  submission?: SubSessionSubmission;
+  id: string;
+}
+
 interface NavRoute extends ReportRoute {
   childVisit?: number;
+  pendingChild?: PendingChild;
   settingsPosition?: SettingsPosition;
   computerPanel?: ComputerPanel;
   computerSection?: 'network';
@@ -1169,11 +1178,15 @@ struct Index {
     nav.openRoutine = (host, id) => run(() => this.openRoutine(host, id));
 
     nav.openBot = (host, bot) => run(() => this.openBot(host, bot));
-    nav.openBotChat = (host, bot, chat, hit) => run(() =>
-      this.openBotChat(host, bot, chat, '', hit?.entryId, !!hit?.entryId && this.topRoute()?.parity?.kind === 'search'));
+    nav.openBotChat = (host, bot, chat, hit) => run(() => {
+      const entryId = typeof hit === 'string' ? hit : (hit?.entryId ?? '');
+      const fromSearch = typeof hit !== 'string' && !!hit?.entryId && this.topRoute()?.parity?.kind === 'search';
+      this.openBotChat(host, bot, chat, '', entryId, fromSearch);
+    });
     nav.newBotChat = (host, bot) => run(() => { void this.handleHomeBotAction(host, bot, 'new_chat'); });
     nav.dispatchBot = (host, bot) => run(() => this.openBot(host, bot, 'dispatch'));
     nav.openBotPanel = (host, bot, panel) => run(() => this.openBotPanel(host, bot, panel));
+    nav.openBotTasks = (host, bot, reqId) => run(() => this.openBotPanel(host, bot, 'tasks', reqId ?? ''));
     nav.openBotSettings = (host, bot, tab, row) => run(() => this.openBotSettings(host, bot, tab, row));
     nav.openPausedCalls = (host, bot) => run(() => this.openBot(host, bot, 'pausedCalls'));
 
@@ -2379,12 +2392,31 @@ struct Index {
     this.openBot(hostId, botId);
   }
 
-  private childCreated(route: NavRoute): (id: string, visit?: number) => void {
+  private ownsChild(route: NavRoute, receipt: PendingChild): boolean {
+    if (receipt.owner !== this.shellKey()) return false;
+    const form = this.childForms.get(route.id);
+    if (!receipt.submission) return !form && receipt.visit === route.childVisit;
+    return form !== undefined && !form.discarded && form.submission === receipt.submission &&
+      form.draft === receipt.submission.draft;
+  }
+
+  private openPendingChild(): void {
+    const route = this.topRoute();
+    if (!route?.pendingChild || this.security.locked || securityLock.isLocked) return;
+    const pending = route.pendingChild;
+    route.pendingChild = undefined;
+    if (this.ownsChild(route, pending)) this.sessionCreated(route, pending.id);
+  }
+
+  private childCreated(route: NavRoute): (id: string, visit?: number, submission?: SubSessionSubmission) => void {
     const owner = this.shellKey();
-    return (id: string, visit?: number): void => {
-      // Returning to a covered route may mount a new form with its own draft.
-      if (visit !== route.childVisit) return;
-      if (owner !== this.shellKey() || this.security.locked || securityLock.isLocked) return;
+    return (id: string, visit?: number, submission?: SubSessionSubmission): void => {
+      const receipt: PendingChild = { owner, visit, submission, id };
+      if (!this.ownsChild(route, receipt) || !this.navStack.some((r: NavRoute): boolean => r.id === route.id)) return;
+      if (this.security.locked || securityLock.isLocked || (submission && this.topRoute()?.id !== route.id)) {
+        route.pendingChild = receipt;
+        return;
+      }
       this.sessionCreated(route, id);
     };
   }
@@ -2418,6 +2450,7 @@ struct Index {
 
   private openSessionInStack(fullSessionId: string, entryId: string = '', fromParitySearch: boolean = false): void {
     if (fullSessionId.length === 0) return;
+    if (this.rejectUnpairedHost(this.hostIdOfSession(fullSessionId))) return;
     this.activeBotHostId = '';
     this.activeBotId = '';
     this.sidebarOpenCompact = false;
@@ -2490,7 +2523,9 @@ struct Index {
 
   /** Keep the source page when possible. Only a cold jump needs synthetic parents. */
   private openSessionWithExternalPlan(fullSessionId: string, entryId: string = '', hintRoutine: boolean = false): void {
+    if (fullSessionId.length === 0) return;
     const summary = this.store.findSession(fullSessionId);
+    if (this.rejectUnpairedHost(summary?.hostId ?? this.hostIdOfSession(fullSessionId))) return;
     const resolvedBotHomeHostId = summary?.bot !== undefined
       ? this.store.resolveBotHomeHost(summary.hostId, summary.bot)
       : undefined;
@@ -2498,11 +2533,10 @@ struct Index {
       resolvedBotHomeHostId && this.store.hasPairedHost(resolvedBotHomeHostId)) {
       const bot = this.store.botById(resolvedBotHomeHostId, summary.bot.botId);
       if (bot) {
-        // A Bot profile must not leave a hidden active session behind on Back.
-        const chat = entryId ? botChatForSessionId(bot, rawSessionIdOf(fullSessionId, summary.hostId)) : undefined;
+        // Opening a Bot chat must not leave a hidden active session behind on Back.
+        const chat = botChatForSessionId(bot, rawSessionIdOf(fullSessionId, summary.hostId));
         if (chat) this.openBotChat(resolvedBotHomeHostId, summary.bot.botId, chat.id, '', entryId);
-        else if (entryId) this.openSessionInStack(fullSessionId, entryId);
-        else this.openBot(resolvedBotHomeHostId, summary.bot.botId);
+        else this.openSessionInStack(fullSessionId, entryId);
         return;
       }
     }
@@ -2568,12 +2602,14 @@ struct Index {
     }
     if (item.kind === 'bot_work' && item.botId !== undefined) {
       const homeId = item.botHomeHostId ?? item.hostId;
+      if (this.rejectUnpairedHost(homeId)) return;
       if (this.store.hasPairedHost(homeId)) {
         this.openBot(homeId, item.botId);
       }
       return;
     }
     if (item.kind === 'task' && item.task !== undefined) {
+      if (this.rejectUnpairedHost(item.hostId)) return;
       if (!IOS_PARITY_UI && this.store.homeProjectStyle === 'tree') {
         const taskPath: string | null = item.task.projectPath.length > 0 ? item.task.projectPath : null;
         this.store.ensureHomeProjectExpanded(item.hostId, taskPath);
@@ -2943,6 +2979,7 @@ struct Index {
         if (!this.linkHostsReady) {
           this.linkHostsReady = true;
           this.consumeDeepLink();
+          this.consumeNotificationAction();
         } else {
           this.resumeShortcut();
         }
@@ -2989,6 +3026,8 @@ struct Index {
     }
     this.newSessionRoutesChanged();
     this.syncRequestPlace();
+    // Let popRoute finish closing the covering session before opening its replacement.
+    if (this.topRoute()?.pendingChild) void Promise.resolve().then((): void => this.openPendingChild());
   }
 
   cancelWaitingCard(): void {
@@ -3072,6 +3111,7 @@ struct Index {
     if (this.security.locked) this.shareInbox = [];
     this.syncActiveMainTab();
     this.teamFlows?.update();
+    this.openPendingChild();
     if (!this.security.locked) {
       this.consumePairingLink();
       this.consumeDeepLink();
@@ -3489,6 +3529,22 @@ struct Index {
     return sessionId;
   }
 
+  private hostIdOfSession(fullSessionId: string): string {
+    const slash = fullSessionId.indexOf('/');
+    return slash > 0 ? fullSessionId.substring(0, slash) : '';
+  }
+
+  private rejectUnpairedHost(hostId: string): boolean {
+    if (hostId.length === 0) return false;
+    if (!this.linkHostsReady || !!this.restoringHosts ||
+      this.store.hostsUnread || this.store.unreadableHostIds.includes(hostId)) {
+      return false;
+    }
+    if (this.store.hostById(hostId) !== undefined) return false;
+    this.store.showToast(targetComputerNotPairedText(this.strings().language), '', undefined, 'alert');
+    return true;
+  }
+
   private parsePendingEnvelope(raw: string): SessionCardLink | null {
     if (raw.length === 0) return null;
     try {
@@ -3540,6 +3596,8 @@ struct Index {
     const link = this.parsePendingEnvelope(this.pendingDeepLink);
     this.waitingCardLink = link?.cardOwner !== undefined ? this.pendingDeepLink : '';
     if (link?.fromShortcut && (!this.hostForeground || securityLock.isLocked || this.restoringHosts !== null)) return;
+    if ((link?.kind === 'session' || link?.kind === 'task' || link?.kind === 'bot' || link?.kind === 'routine') &&
+      !this.linkHostsReady && !!this.restoringHosts) return;
     if ((link?.kind === 'marketplace' || link?.fromShortcut || link?.cardOwner !== undefined) &&
       (!this.linkHostsReady || this.account.status === 'loading' ||
       this.splashActive || this.isGated())) return;
@@ -3612,6 +3670,7 @@ struct Index {
 
   consumeNotificationAction(): void {
     if (this.security.locked || this.pendingNotificationAction.length === 0) return;
+    if (!this.linkHostsReady && !!this.restoringHosts) return;
     const raw = this.pendingNotificationAction;
     this.pendingNotificationAction = '';
     const press = resolvePendingPressEnvelope(raw, securityLock.nowMs());
@@ -3816,16 +3875,19 @@ struct Index {
     }
     if (link.kind === 'session') {
       const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
+      if (this.rejectUnpairedHost(link.hostId || this.hostIdOfSession(fullId))) return;
       if (fullId.length > 0) {
         this.openSessionWithExternalPlan(fullId, link.entryId ?? '');
       }
       return;
     }
     if (link.kind === 'task' && link.hostId !== undefined && link.taskId !== undefined) {
+      if (this.rejectUnpairedHost(link.hostId)) return;
       this.openTask(link.hostId, link.taskId);
       return;
     }
     if (link.kind === 'bot' && link.hostId !== undefined && link.botId !== undefined) {
+      if (this.rejectUnpairedHost(link.hostId)) return;
       if (link.requestId !== undefined && link.requestId.length > 0) {
         const chatId = link.chatId ?? this.store.botDefaultChatId(link.hostId, link.botId);
         this.openBotResult(link.hostId, link.botId, chatId, link.requestId);
@@ -3838,6 +3900,7 @@ struct Index {
     }
     if (link.kind === 'routine') {
       const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
+      if (this.rejectUnpairedHost(link.hostId || this.hostIdOfSession(fullId))) return;
       if (link.hostId && !link.routineId && !fullId) {
         if (IOS_PARITY_UI) {
           this.pushShell({ kind: 'routines', hostId: link.hostId });
@@ -6561,6 +6624,15 @@ struct Index {
   }
 
   @Builder
+  private ShellDetailSlot() {
+    if (this.topRoute()?.kind === 'host_desktop') {
+      this.FullScreenSlot();
+    } else {
+      this.SplitDetailSlot();
+    }
+  }
+
+  @Builder
   private MainTabs() {
     ForEach([this.shellOwner], (owner: string) => {
       WithTheme({ colorMode: this.isDark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
@@ -6572,13 +6644,7 @@ struct Index {
           wide: this.wideWindow(),
           hasDetail: this.topRoute() !== undefined || (this.currentTab === 0 &&
             (this.activeBotId.length > 0 || this.store.activeSessionId !== null)),
-          detail: (): void => {
-            if (this.topRoute()?.kind === 'host_desktop') {
-              this.FullScreenSlot();
-            } else {
-              this.SplitDetailSlot();
-            }
-          },
+          detail: (): void => { this.ShellDetailSlot(); },
           workbench: (): void => { this.SplitWorkbenchSlot(); },
           onToggleSidebar: (): void => this.toggleShellSidebar(),
           onToggleWorkbench: (): void => {

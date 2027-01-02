@@ -12,7 +12,7 @@ import * as toastModule from '@renderer/components/ui/toast'
 import { SearchDialog } from '@renderer/features/search/search-dialog'
 import { onHost } from '@renderer/lib/host-paths'
 import { applyLanguage } from '@renderer/lib/i18n'
-import { useBotsStore } from '@renderer/stores/bots'
+import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
 import {
   usePluginSurfacesStore,
@@ -21,6 +21,7 @@ import {
 } from '@renderer/stores/plugin-surfaces'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useRevealStore } from '@renderer/stores/reveal'
 import { useViewStore } from '@renderer/stores/view'
 import { seedStores } from './fixtures'
 
@@ -112,6 +113,49 @@ afterEach(() => {
   usePluginSurfacesStore.setState({ byHost: {} })
   useViewStore.setState({ searchOpen: false, searchInit: null } as never)
 })
+
+it.each(['sessions', 'conversations'])(
+  'opens the matching Bot chat from %s search',
+  async (scope) => {
+    const chat = session('chat-2', 'Pinecone review', {
+      origin: 'bot_main',
+      bot: { botId: 'helper', role: 'main' },
+    })
+    const bot = useBotsStore.getState().byId.helper!
+    const main = {
+      id: 'main',
+      kind: 'main' as const,
+      sessionId: 'chat-1',
+      archived: false,
+      title: 'First',
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    useBotsStore.setState({
+      byId: {
+        helper: {
+          ...bot,
+          mainSessionId: main.sessionId,
+          chats: [main, { ...main, id: 'second', kind: 'user', sessionId: chat.id }],
+        },
+      },
+      chatShown: {},
+    })
+    answers['sessions.search'] = () => ({ hits: [hit(chat)], indexing: null })
+    open([chat], scope)
+    type('pinecone')
+    await vi.waitFor(() => expect(titles()).toContain(chat.title))
+    fireEvent.click(rows()[titles().indexOf('Pinecone review')]!)
+    expect(useViewStore.getState().main).toMatchObject({ kind: 'bot', botId: 'helper' })
+    expect(shownBotChatSession('helper')).toBe(chat.id)
+    if (scope === 'conversations')
+      expect(useRevealStore.getState().target).toMatchObject({
+        sessionId: chat.id,
+        entryId: 'chat-2-1',
+        pos: 0,
+      })
+  },
+)
 
 describe('Bot work in what was said (#10116)', () => {
   it('lists and counts the work a project shows, by the rule of the titles', async () => {

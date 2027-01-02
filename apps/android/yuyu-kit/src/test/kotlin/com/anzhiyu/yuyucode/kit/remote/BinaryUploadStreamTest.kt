@@ -260,7 +260,7 @@ class BinaryUploadStreamTest {
             assertEquals("image", attachment.type)
             assertEquals("image/png", attachment.mimeType)
             assertEquals("Screenshot_20261127.png", attachment.name)
-            assertEquals(payloadSize, attachment.size)
+            assertEquals(payloadSize.toLong(), attachment.size)
 
             val req = receivedRequest.await()
             assertEquals("attachments.add", req.str("method"))
@@ -872,7 +872,7 @@ class BinaryUploadStreamTest {
                 HostClient(channel).addAttachment(payload, "image/jpeg", "resumed.jpg", null)
             }
             assertEquals("att-resumed", attachment.id)
-            assertEquals(payload.size, attachment.size)
+            assertEquals(payload.size.toLong(), attachment.size)
             assertEquals(2, attempts.get())
         } finally {
             channel.stop()

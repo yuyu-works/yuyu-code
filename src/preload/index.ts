@@ -125,6 +125,13 @@ ipcRenderer.on('window:focus', (_, focused: boolean) => {
   for (const listener of focusListeners) listener(lastFocused)
 })
 
+const presenceListeners = new Set<(present: boolean) => void>()
+let lastPresent: boolean | null = null
+ipcRenderer.on('app:presence', (_, present: boolean) => {
+  lastPresent = Boolean(present)
+  for (const listener of presenceListeners) listener(lastPresent)
+})
+
 const onSettingsChanged = subscribe('settings:changed')
 const onGlobalShortcutStatusChanged = subscribe('shortcuts:global-status-changed')
 const onThemesChanged = subscribe('themes:changed')
@@ -141,6 +148,8 @@ const onBetaChanged = subscribe('update:beta-changed')
 const onConfirmQuitResolved = subscribe('app:confirm-quit-resolved')
 const onDebugChanged = subscribe('debug:changed')
 const onRecordingChanged = subscribe('report:recording-changed')
+const onPerfSamplingChanged = subscribe('perf:sampling-changed')
+const onPerfRecordingChanged = subscribe('perf:recording-changed')
 const onShortcut = subscribe('app:shortcut')
 const onAttention = subscribe('app:attention')
 const onArtifactBlocked = subscribe('artifact:blocked')
@@ -260,6 +269,14 @@ const api: YuyuApi = {
         focusListeners.delete(listener)
       }
     },
+    onPresence: (listener) => {
+      presenceListeners.add(listener)
+      if (lastPresent !== null) listener(lastPresent)
+      return () => {
+        presenceListeners.delete(listener)
+      }
+    },
+    checkPresence: () => send('app:check-presence'),
     onAttention,
     reportInteractive: () => send('perf:interactive'),
     setUnsaved: (files) => send('app:set-unsaved', files),
@@ -326,6 +343,11 @@ const api: YuyuApi = {
     activity: (id) => invoke('remote:activity', id),
     reset: () => invoke('remote:reset'),
     retryDirect: () => invoke('remote:retry-direct'),
+    firewall: {
+      check: () => invoke('remote:check-firewall'),
+      allow: () => invoke('remote:allow-firewall'),
+      open: () => invoke('remote:open-firewall'),
+    },
     listenChoices: () => invoke('remote:listen-choices'),
     retryRelay: () => invoke('remote:retry-relay'),
     measureRelays: () => invoke('remote:measure-relays'),
@@ -724,6 +746,7 @@ const api: YuyuApi = {
   },
   loginItem: {
     getStatus: () => invoke('login-item:status'),
+    openSettings: () => invoke('login-item:open-settings'),
   },
   dialogs: {
     openProject: () => invoke('dialog:open-project'),
@@ -780,6 +803,12 @@ const api: YuyuApi = {
   diagnostics: {
     clearVerbose: () => invoke('diagnostics:clear-verbose'),
     recordActions: (actions) => send('diagnostics:actions', actions),
+    recordPerf: (records) => send('perf:records', records),
+    isPerfSampling: () => invoke('perf:get-sampling'),
+    onPerfSamplingChanged,
+    perfRecording: () => invoke('perf:recording'),
+    recordPerfSession: (on) => invoke('perf:record', on),
+    onPerfRecording: onPerfRecordingChanged,
   },
   storage: {
     scan: () => invoke('storage:scan'),
@@ -1053,6 +1082,9 @@ const api: YuyuApi = {
     saveCapture: (device, kind, data) => invoke('devices:save-capture', device, kind, data),
   } as YuyuApi['devices'],
   remoteDesktop: {
+    qualityPreference: (hostId, value) => invoke('screen-window:quality', hostId, value),
+    soundPreference: (hostId, value, mute) =>
+      invoke('screen-window:sound', hostId, value, mute === true),
     request: (method, params) => remoteDesktop.request(method, params),
     onEvent: (listener) => remoteDesktop.onEvent(listener),
     onConnection: (listener) => remoteDesktop.onConnection(listener),
@@ -1060,7 +1092,16 @@ const api: YuyuApi = {
     clipboard: ownClipboard,
     systemKeys,
   } as YuyuApi['remoteDesktop'],
+  smallScreen: (ratio) => invoke('screen-window:small', ratio),
+  displayWindows: {
+    select: (id, index) => invoke('screen-window:select', id, index),
+    send: (action) => send('screen-window:display', action),
+    subscribe: subscribe('screen-window:displays'),
+  },
   screenWindows: {
+    onDisconnect: subscribe('screen-window:disconnect'),
+    showMain: () => send('screen-window:show-main'),
+    soundReleased: (hostId, requestId) => send('screen-window:sound-released', hostId, requestId),
     list: () => invoke('screen-windows:list'),
     onChanged: subscribe('screen-windows:changed'),
     onOpenFailed: subscribe('screen-window:open-failed'),
@@ -1068,6 +1109,8 @@ const api: YuyuApi = {
     open: (handover) => send('screen-window:open', handover),
     focus: (hostId) => send('screen-window:focus', hostId),
     askBack: (hostId) => send('screen-window:ask-back', hostId),
+    handBack: (hostId, requestId, id, cancel) =>
+      invoke('screen-window:hand-back', hostId, requestId, id, cancel),
     close: (hostId, requestId) => send('screen-window:close', hostId, requestId),
   },
   caret: { usualBlink: () => invoke('caret:usual-blink') },

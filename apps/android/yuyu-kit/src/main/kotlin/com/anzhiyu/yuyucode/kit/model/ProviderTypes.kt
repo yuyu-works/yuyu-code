@@ -381,6 +381,9 @@ data class HostProviderBalance(
     val error: String? = null,
     val limit: Double? = null,
     val unlimited: Boolean? = null,
+    val scope: String? = null,
+    val accountId: String? = null,
+    @kotlinx.serialization.Transient val phoneRefreshFailed: Boolean = false,
 )
 
 @Serializable

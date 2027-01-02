@@ -813,7 +813,12 @@ describe('the addresses and the key of one provider', () => {
       await of.sync.sync()
     }
     const [backup] = await b.sync.listBackups()
-    await b.sync.rollback(backup!.id)
+    await expect(b.sync.rollback(backup!.id)).rejects.toMatchObject({
+      failed: [{ operation: 'upsert', itemId: 'model-provider:' + ID }],
+    })
+    expect(inUse(b)).toEqual(['https://b.moved.example/v1', KEY.b])
+    // Move the address explicitly to exercise the held key after the restore left it alone.
+    await point(b, AT.old)
     expect(inUse(b)).toEqual([AT.old, null])
     await a.providers().clearKey(ID)
     await a.sync.sync()
@@ -1085,7 +1090,7 @@ describe('the addresses and the key of one provider', () => {
     expect(inUse(b)).toEqual([AT.b, KEY.b])
   })
 
-  it('do not bring a key into use that a backup put out of use', async () => {
+  it('do not bring a key into use that a change of address put out of use', async () => {
     const { a, b } = await pair()
     await point(a, AT.a)
     await a.sync.sync()
@@ -1099,7 +1104,12 @@ describe('the addresses and the key of one provider', () => {
       await of.sync.sync()
     }
     const [backup] = await b.sync.listBackups()
-    await b.sync.rollback(backup!.id)
+    await expect(b.sync.rollback(backup!.id)).rejects.toMatchObject({
+      failed: [{ operation: 'upsert', itemId: 'model-provider:' + ID }],
+    })
+    expect(inUse(b)).toEqual(['https://b.moved.example/v1', KEY.b])
+    // Move the address explicitly to exercise the held key after the restore left it alone.
+    await point(b, AT.old)
     expect(inUse(b)).toEqual([AT.old, null])
     const [conflict] = await b.sync.listConflicts()
     await b.sync.resolveConflict(conflict!.id, 'local')

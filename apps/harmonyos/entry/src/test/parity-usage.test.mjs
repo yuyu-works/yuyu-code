@@ -4,10 +4,11 @@ import * as names from '../main/ets/yuyu/parity/UsageNames.ts';
 import * as quota from '../main/ets/yuyu/parity/QuotaBoard.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
 import * as limits from '../main/ets/state/UsageLimitsModel.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuUsageModel.ts';
+import * as tileModel from '../main/ets/yuyu/parity/UsageTileModel.ts';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuUsageText.ts';
@@ -610,6 +611,17 @@ test('quota status picks and recovery bars partition accounts without moving dat
   for (const [i, count] of board.dates.entries()) assert.equal(board.rows('date', '', '', i).length, count);
 });
 
+test('a key-only reading is labelled as quota on the tile and provider card', async () => {
+  const store = storeFor([a], await reading([a]));
+  store.usageLimits = { cards: [], unreported: [] };
+  store.usageLimitsPhase = 'empty';
+  store.hostProvidersByHost = { a: [{ id: 'p', enabled: true, name: 'Gateway', balanceReader: 'new-api',
+    balance: { total: 8, currency: 'USD', scope: 'key' } }] };
+  const page = open(usagePage(), { store, openQuota: true, palette: {} });
+  assert.match(textOn(page), /Key quota.*\$8.00.*Gateway.*Key quota.*\$8.00\s+left/);
+  assert.doesNotMatch(textOn(page), /Balance \$8.00|undefined%|Left in account/);
+});
+
 test('API-only, mixed and unavailable balances use provider bindings, not agent cost estimates', async () => {
   const store = storeFor([a], await reading([a]));
   const plan = store.usageLimits;
@@ -751,7 +763,7 @@ test('the balance tile keeps readable totals when a different provider needs att
   store.usageLimits = { cards: [], unreported: [] };
   store.usageLimitsPhase = 'empty';
   store.hostProvidersByHost = { a: [0, 20, 12].map((total, i) => ({
-    enabled: true, id: 'p' + i, name: 'Vendor ' + i, balanceReader: 'custom',
+    enabled: true, id: 'p' + i, name: 'Vendor ' + i, presetId: 'vendor-' + i, balanceReader: 'custom',
     balance: { total, currency: i === 2 ? 'USD' : 'CNY' },
   })) };
   const page = open(usagePage(), { store, openQuota: true, palette: {} });
@@ -794,4 +806,382 @@ test('the original dashboard uses masked labels only when names are hidden', asy
   textOn(page);
   assert.equal(shown.agentNames?.codex, page.board.names.get('codex'));
   assert.ok(shown.agentNames?.codex);
+});
+
+test('one turn using two models counts once per agent and once per model', () => {
+  const row = { agentId: 'codex', day: 0, parts: { ...types.emptyParts(), input: 8, turns: 1 } };
+  const page = { starts: [10], range: { from: 10, to: 20 }, scope: 'kettu',
+    summary: { days: [row], models: ['first', 'second'].map(model => ({ ...row, model })) } };
+  assert.equal(stats.usageBreakdown(page, 'agent', 'requests')[0].value, 1);
+  assert.deepEqual(stats.usageBreakdown(page, 'model', 'requests').map(r => r.value), [1, 1]);
+});
+
+test('Codex credits follow the computer with the newest limits', () => {
+  const first = computer(a, 'same@example.org', 30);
+  const latest = computer(b, 'same@example.org', 80);
+  first.agents[0].balances = [{ label: 'Balance', amount: 50, currency: 'credits' }];
+  latest.agents[0].balances = [{ label: 'Balance', amount: 0, currency: 'credits' }];
+  const card = () => limits.usageLimitsCards([first, latest]).cards[0];
+  assert.equal(card().readOn, 'b');
+  assert.equal(card().balances[0].amount, 0);
+  delete latest.agents[0].balances;
+  assert.deepEqual(card().balances, []);
+});
+
+test('new and legacy New API copies show one quota card and never add the old amount to the wallet', async () => {
+  const provider = (total, fetchedAt, scope) => ({
+    id: 'p', name: 'Gateway', enabled: true, last4: '1234', endpoints: { openaiChat: 'https://api.example/v1' },
+    balanceReader: 'new-api', balance: { total, fetchedAt, currency: 'USD', scope },
+  });
+  for (const hosts of [[a, b], [b, a]]) {
+    const store = storeFor(hosts, await reading(hosts));
+    store.usageLimits = { cards: [], unreported: [] };
+    store.usageLimitsPhase = 'empty';
+    store.hostProvidersByHost = { a: [provider(8, 2, 'key')], b: [provider(12, 1)] };
+    const page = open(usagePage(), { store, openQuota: true, palette: {} });
+    assert.equal(page.providers.cards.length, 1);
+    assert.match(textOn(page), /Key quota.*\$8.00.*Gateway.*Key quota.*\$8.00/);
+    store.hostProvidersByHost.a.push({ ...provider(30, 2, 'account'), id: 'w', name: 'Wallet',
+      endpoints: { openaiChat: 'https://different.example/v1' } });
+    page.update();
+    assert.equal(page.providers.cards.length, 2);
+    assert.equal(page.providers.total, '$30.00');
+    assert.match(textOn(page), /Balance.*\$30.00/);
+    assert.doesNotMatch(textOn(page), /\$12.00|\$42.00/);
+    assert.equal(store.hostProvidersByHost.b[0].balance.scope, undefined);
+  }
+});
+
+
+test('usageBoard spark carries 30 ordered daily totals ending at today, and stays empty for windows or zero usage', async () => {
+  let state;
+  const feed = new UsageFeed(async (_id, method, params) => {
+    if (method === 'usage.status') return { fromComputer: false, unavailable: false, logs: [], recordSince: now };
+    if (method !== 'usage.summary') return null;
+    const todayIndex = params.dayStarts.indexOf(params.from);
+    return {
+      days: [
+        { day: todayIndex - 29, agentId: 'codex', input: 10 },
+        { day: todayIndex - 2, agentId: 'codex', input: 25 },
+        { day: todayIndex, agentId: 'codex', input: 40 },
+      ],
+      models: [{ day: todayIndex, agentId: 'codex', model: 'example', input: 40 }],
+      projects: [], agents: ['codex'], pricesAsOf: '', sources: {}, first: params.from, clock: [],
+    };
+  }, value => { state = value; }, undefined, () => now);
+  try {
+    feed.open([a]);
+    await new Promise(resolve => setImmediate(resolve));
+  } finally {
+    feed.close();
+  }
+  const board = model.usageBoard(input([a], state, 'ready'), '', '', now);
+  assert.equal(board.spark.length, 30);
+  assert.equal(board.spark[0], 10);
+  assert.equal(board.spark[1], 0);
+  assert.equal(board.spark[27], 25);
+  assert.equal(board.spark[28], 0);
+  assert.equal(board.spark[29], board.today);
+  assert.equal(board.spark[29], 40);
+  assert.equal(board.spark.reduce((s, n) => s + n, 0), board.month);
+
+  // Zero usage -> empty spark
+  const emptyBoard = model.usageBoard(input([a], await reading([a], '', true), 'empty'), '', '', now);
+  assert.deepEqual(emptyBoard.spark, []);
+
+  // Reading / failed -> empty spark
+  assert.deepEqual(model.usageBoard(input([a], null, 'reading'), '', '', now).spark, []);
+  assert.deepEqual(model.usageBoard(input([a], await reading([a], a.id), 'failed'), '', '', now).spark, []);
+
+  // PlanCalendar window -> empty spark
+  const focus = { account: 'sub', places: [], window: { window: 'seven_day', resetsAt: now + 3600000 } };
+  const calendar = model.usageCalendar(state.page.calendar, focus);
+  let winUsage;
+  const winFeed = new UsageFeed(async (_, method) => {
+    if (method !== 'usage.summary') return null;
+    return {
+      days: [{ day: 0, agentId: 'codex', input: 120 }],
+      models: [], projects: [], agents: ['codex'], pricesAsOf: '', sources: {}, clock: [],
+    };
+  }, value => { winUsage = value; }, () => calendar, () => now);
+  try {
+    winFeed.open([a]);
+    await new Promise(resolve => setImmediate(resolve));
+  } finally {
+    winFeed.close();
+  }
+  const winBoard = model.usageBoard(input([a], winUsage, 'ready'), '', '', now);
+  assert.equal(winBoard.windowTotal, 120);
+  assert.deepEqual(winBoard.spark, []);
+});
+
+
+test('usageSparkBars scales 30 daily bars with minimum height 3, 0.78 fill width and today highlight', () => {
+  assert.deepEqual(tileModel.usageSparkBars([], 134), []);
+  assert.deepEqual(tileModel.usageSparkBars(new Array(30).fill(0), 134), []);
+  const values = new Array(30).fill(0);
+  values[0] = 50;
+  values[15] = 100;
+  values[29] = 1;
+  const bars = tileModel.usageSparkBars(values, 150, 34);
+  assert.equal(bars.length, 30);
+  assert.equal(bars[0].width, 5 * 0.78);
+  assert.equal(bars[0].height, 17);
+  assert.equal(bars[1].height, 3);
+  assert.equal(bars[1].y, 31);
+  assert.equal(bars[15].height, 34);
+  assert.equal(bars[15].y, 0);
+  assert.equal(bars[29].height, 3);
+  assert.equal(bars[29].today, true);
+  assert.equal(bars.filter(bar => bar.today).length, 1);
+});
+
+test('usageTileRingPlan fits counts, screen widths and text sizes without overflowing tile content width', () => {
+  const counts = [0, 1, 2, 3, 4, 15, 1000];
+  const widths = [320, 360, 390, 430, 760];
+  for (const width of widths) {
+    for (let step = 0; step <= 6; step++) {
+      const inner = tileModel.usageTileInnerWidth(width, step);
+      for (const count of counts) {
+        const plan = tileModel.usageTileRingPlan(count, inner, step);
+        assert.equal(plan.visible + plan.more, count, `sum mismatch w=${width} step=${step} n=${count}`);
+        assert.ok(plan.width <= inner, `overflow w=${width} step=${step} n=${count}: ${plan.width} > ${inner}`);
+        if (count === 0) {
+          assert.equal(plan.visible, 0);
+          assert.equal(plan.more, 0);
+        } else {
+          assert.ok(plan.visible >= 1);
+          assert.ok(plan.more === 0 || plan.more >= 2);
+        }
+      }
+    }
+  }
+  // 360vp default font fits 3 rings + "+12" for 15 accounts.
+  const at360 = tileModel.usageTileRingPlan(15, tileModel.usageTileInnerWidth(360, 2), 2);
+  assert.equal(at360.visible, 3);
+  assert.equal(at360.more, 12);
+  // Narrower 320vp or larger font step=3 reduces visible rings and updates remainder.
+  const at320 = tileModel.usageTileRingPlan(15, tileModel.usageTileInnerWidth(320, 2), 2);
+  assert.equal(at320.visible, 2);
+  assert.equal(at320.more, 13);
+  const at360Step3 = tileModel.usageTileRingPlan(15, tileModel.usageTileInnerWidth(360, 3), 3);
+  assert.equal(at360Step3.visible, 2);
+  assert.equal(at360Step3.more, 13);
+  // Stacked large text at 360vp step=5 uses full row width.
+  const at360Step5 = tileModel.usageTileRingPlan(15, tileModel.usageTileInnerWidth(360, 5), 5);
+  assert.equal(at360Step5.visible, 5);
+  assert.equal(at360Step5.more, 10);
+  // Wide 760vp uses the 8-slot tier (7 rings + "+8").
+  const at760 = tileModel.usageTileRingPlan(15, tileModel.usageTileInnerWidth(760, 2), 2);
+  assert.equal(at760.visible, 7);
+  assert.equal(at760.more, 8);
+});
+
+test('usageTileRing helpers format stopped, login, reading, unread, used and remaining states', () => {
+  const base = fakeAccounts(5);
+  base[0].limits = [{ ...plan, usedPercent: 35 }];
+  base[1].subscription = { renews: false, stoppedAt: now };
+  base[2].loginRequired = true;
+  base[3].state = 'reading';
+  base[3].limits = [];
+  base[4].state = 'failed';
+  base[4].limits = [];
+
+  for (const left of [false, true]) {
+    const board = new quota.QuotaBoard(base, now, 'en', left);
+    const items = base.map(card => board.items.get(card.key));
+
+    assert.equal(tileModel.usageTileRingArcs(items[0]).length, 1);
+    assert.equal(tileModel.usageTileRingLabel(items[0], 'en'), left ? '65%' : '35%');
+    assert.equal(tileModel.usageTileRingLabel(items[0], 'zh-CN'), left ? '65%' : '35%');
+    assert.equal(tileModel.usageTileRingTone(items[0]), 'normal');
+
+    assert.equal(tileModel.usageTileRingArcs(items[1]).length, 0);
+    assert.equal(tileModel.usageTileRingEmpty(items[1]), true);
+    assert.equal(tileModel.usageTileRingLabel(items[1], 'en'), 'Ended');
+    assert.equal(tileModel.usageTileRingLabel(items[1], 'zh-CN'), '停了');
+    assert.equal(tileModel.usageTileRingTone(items[1]), 'stopped');
+
+    assert.equal(tileModel.usageTileRingArcs(items[2]).length, 0);
+    assert.equal(tileModel.usageTileRingEmpty(items[2]), true);
+    assert.equal(tileModel.usageTileRingLabel(items[2], 'en'), 'Sign in');
+    assert.equal(tileModel.usageTileRingLabel(items[2], 'zh-CN'), '登录');
+    assert.equal(tileModel.usageTileRingTone(items[2]), 'login');
+
+    assert.equal(tileModel.usageTileRingArcs(items[3]).length, 0);
+    assert.equal(tileModel.usageTileRingEmpty(items[3]), false);
+    assert.equal(tileModel.usageTileRingLabel(items[3], 'en'), '…');
+
+    assert.equal(tileModel.usageTileRingArcs(items[4]).length, 0);
+    assert.equal(tileModel.usageTileRingEmpty(items[4]), true);
+    assert.equal(tileModel.usageTileRingLabel(items[4], 'en'), '–');
+  }
+});
+
+
+test('usage top tiles stretch side-by-side with minHeight 156, stack for large text, and render accessible spark and rings', async () => {
+  const store = storeFor([a], await reading([a]));
+  store.usageLimits.cards = fakeAccounts(15);
+  const page = open(usagePage(), { store, openQuota: true, palette: { limitOk: '#2A78D6', lineStrong: '#29000000' }, widthVp: 360 });
+  const text = textOn(page);
+  assert.match(text, /\+12/);
+  // Side-by-side Flex uses ItemAlign.Stretch and tiles enforce minHeight 156.
+  const flexNodes = all(page, 'Flex');
+  assert.ok(flexNodes.length >= 1);
+  const columns = all(page, 'Column');
+  const tileColumns = columns.filter(set => set.constraintSize?.[0]?.minHeight === 156 && set.accessibilitySelected !== undefined);
+  assert.equal(tileColumns.length, 2, 'both tiles must have minHeight 156');
+  assert.equal(tileColumns[0].justifyContent?.[0], 'FlexAlign.SpaceBetween');
+  assert.equal(tileColumns[1].justifyContent?.[0], 'FlexAlign.SpaceBetween');
+  // Sparkline canvas has accessibilityLevel no; rings container hides descendants from screen reader.
+  const sparkCanvas = all(page, 'Canvas').find(set => set.width?.[0] === '100%' && set.height?.[0] === 34);
+  assert.ok(sparkCanvas, 'usage sparkline Canvas (height 34) must be rendered');
+  assert.equal(sparkCanvas.accessibilityLevel?.[0], 'no');
+  const hiddenRingRow = all(page, 'Row').find(set => set.accessibilityLevel?.[0] === 'no-hide-descendants');
+  assert.ok(hiddenRingRow, 'quota rings row must hide descendants from screen reader');
+
+  // Stacked when textSizeIndex > 3 (step 5 at 360vp shows 5 rings + "+10").
+  page.textSizeIndex = 5;
+  assert.match(textOn(page), /\+10/);
+
+  // Hidden account names do not affect rings or leak account names.
+  page.textSizeIndex = 2;
+  page.toggleNames();
+  const masked = textOn(page);
+  assert.match(masked, /\+12/);
+  assert.doesNotMatch(masked, /Fixture|@example\.invalid/);
+
+  // Balance-only mode hides rings.
+  store.usageLimits = { cards: [], unreported: [] };
+  store.usageLimitsPhase = 'empty';
+  store.hostProvidersByHost = { a: [{ id: 'p', enabled: true, name: 'DeepSeek', balanceReader: 'deepseek',
+    balance: { total: 20, currency: 'CNY' } }] };
+  page.update();
+  assert.equal(page.lastBalance, true);
+  assert.equal(all(page, 'Row').find(set => set.accessibilityLevel?.[0] === 'no-hide-descendants'), undefined);
+
+  // Zero usage omits sparkline Canvas without leaving a placeholder.
+  const emptyPage = open(usagePage(), { store: storeFor([a], await reading([a], '', true)), palette: {}, widthVp: 360 });
+  assert.equal(all(emptyPage, 'Canvas').find(set => set.width?.[0] === '100%' && set.height?.[0] === 34), undefined);
+});
+
+test('usage top tiles pad the text block by 8 only when a spark chart or rings sit underneath', async () => {
+  const textBottomPaddings = page => {
+    const columns = all(page, 'Column');
+    const out = [];
+    for (let i = 0; i < columns.length; i++) {
+      if (columns[i].constraintSize?.[0]?.minHeight === 156 && columns[i].accessibilitySelected !== undefined) {
+        const textBlock = columns[i + 1];
+        assert.equal(textBlock.alignItems?.[0], 'HorizontalAlign.Start');
+        assert.equal(textBlock.width?.[0], '100%');
+        out.push(textBlock.padding?.[0]?.bottom ?? 0);
+      }
+    }
+    return out;
+  };
+
+  // Both tiles have visuals (spark chart + quota rings) -> [8, 8].
+  const store = storeFor([a], await reading([a]));
+  store.usageLimits.cards = fakeAccounts(4);
+  const page = open(usagePage(), { store, openQuota: true, palette: {}, widthVp: 390 });
+  assert.deepEqual(textBottomPaddings(page), [8, 8]);
+
+  // Balance-only right tile has no rings -> [8, 0].
+  store.usageLimits = { cards: [], unreported: [] };
+  store.usageLimitsPhase = 'empty';
+  store.hostProvidersByHost = { a: [{ id: 'p', enabled: true, name: 'DeepSeek', balanceReader: 'deepseek',
+    balance: { total: 20, currency: 'CNY' } }] };
+  page.update();
+  assert.equal(page.lastBalance, true);
+  assert.deepEqual(textBottomPaddings(page), [8, 0]);
+
+  // Zero usage on left tile (no spark chart), quota rings on right tile -> [0, 8].
+  const emptyUsageStore = storeFor([a], await reading([a], '', true));
+  emptyUsageStore.usageLimits.cards = fakeAccounts(1);
+  const emptyUsagePage = open(usagePage(), { store: emptyUsageStore, openQuota: true, palette: {}, widthVp: 360 });
+  assert.deepEqual(textBottomPaddings(emptyUsagePage), [0, 8]);
+
+  // Zero usage and no quota accounts -> [0, 0].
+  emptyUsageStore.usageLimits = { cards: [], unreported: [] };
+  emptyUsageStore.usageLimitsPhase = 'empty';
+  emptyUsagePage.update();
+  assert.deepEqual(textBottomPaddings(emptyUsagePage), [0, 0]);
+});
+
+test('quota tile rings show stopped, login, reading, unread, used and left states on the page', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const store = storeFor([a], await reading([a]));
+  const cards = fakeAccounts(5);
+  cards[0].subscription = { renews: false, stoppedAt: now };
+  cards[1].loginRequired = true;
+  cards[2].limits = [{ ...plan, usedPercent: 30, resetsAt: now + 3600000 }];
+  cards[3].state = 'reading';
+  cards[3].limits = [];
+  cards[4].state = 'failed';
+  cards[4].limits = [];
+  store.usageLimits.cards = cards;
+  const page = open(usagePage(), { store, openQuota: true, palette: {}, widthVp: 760, language: 'zh-CN' });
+  const zhText = textOn(page);
+  assert.match(zhText, /停了/);
+  assert.match(zhText, /登录/);
+  assert.match(zhText, /30%/);
+  assert.match(zhText, /…/);
+  assert.match(zhText, /–/);
+
+  // Switch to English + remaining display mode.
+  page.language = 'en';
+  store.planLimitDisplayMode = 'left';
+  page.update();
+  const enText = textOn(page);
+  assert.match(enText, /Ended/);
+  assert.match(enText, /Sign in/);
+  assert.match(enText, /70%/);
+  assert.match(enText, /…/);
+  assert.match(enText, /–/);
+  const marks = all(page, 'AgentMark');
+  assert.ok(marks.some(set => set.grayscale?.[0] === 1 && set.opacity?.[0] === 0.45), 'blocked ring icon must be gray and dimmed');
+  assert.ok(marks.some(set => set.grayscale?.[0] === 0 && set.opacity?.[0] === 1), 'normal ring icon must keep full color and opacity');
+});
+
+test('quota tile rings follow sort changes (reset and custom) and cache ordering for 1000 accounts', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const store = storeFor([a], await reading([a]));
+  const cards = fakeAccounts(4);
+  // Make risk order distinct from soonest-reset order and custom order.
+  cards[0].limits = [{ ...plan, usedPercent: 95, resetsAt: now + 4 * 3600000 }];
+  cards[1].limits = [{ ...plan, usedPercent: 15, resetsAt: now + 1 * 3600000 }];
+  cards[2].limits = [{ ...plan, usedPercent: 50, resetsAt: now + 3 * 3600000 }];
+  cards[3].limits = [{ ...plan, usedPercent: 30, resetsAt: now + 2 * 3600000 }];
+  store.usageLimits.cards = cards;
+  const page = open(usagePage(), { store, openQuota: true, palette: {}, widthVp: 760 });
+  assert.deepEqual(page.tileRings.map(item => item.id), page.cards().map(card => card.key));
+  assert.deepEqual(page.tileRings.map(item => item.id), [cards[0].key, cards[2].key, cards[3].key, cards[1].key]);
+
+  // Switch to soonest reset -> order follows reset time.
+  page.selectSort('reset');
+  assert.deepEqual(page.tileRings.map(item => item.id), [cards[1].key, cards[3].key, cards[2].key, cards[0].key]);
+
+  // Switch to custom order -> order follows saved keys.
+  page.ids = new Map(cards.map((card, i) => [card.key, 'id-' + i]));
+  page.saved = ['id-3', 'id-1', 'id-0', 'id-2'].join('\n');
+  page.selectSort('custom');
+  assert.deepEqual(page.tileRings.map(item => item.id), [cards[3].key, cards[1].key, cards[0].key, cards[2].key]);
+
+  // 1000 accounts: repeated renders do not re-sort quota.list.
+  const bigStore = storeFor([a], await reading([a]));
+  bigStore.usageLimits.cards = fakeAccounts(1000);
+  const bigPage = open(usagePage(), { store: bigStore, openQuota: true, palette: {}, widthVp: 360 });
+  let listCalls = 0;
+  const origList = bigPage.quota.list.bind(bigPage.quota);
+  bigPage.quota.list = (...args) => { listCalls++; return origList(...args); };
+  textOn(bigPage);
+  bigPage.widthVp = 390;
+  textOn(bigPage);
+  bigPage.changePart(true);
+  textOn(bigPage);
+  bigPage.changePart(false);
+  textOn(bigPage);
+  assert.equal(listCalls, 0, 'redraws without quota/sort/custom change must not re-sort 1000 accounts');
+  bigPage.selectSort('reset');
+  assert.ok(listCalls >= 1, 'sort change must recompute tile preview');
 });

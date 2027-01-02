@@ -629,7 +629,7 @@ function SyncKeyDialog({
 /** 3.3 文本并发冲突对比与最近 10 份本地回滚快照弹窗。 */
 function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useTranslation('settings')
-  const { t: own } = useTranslation('yuyu')
+  const { t: own, i18n } = useTranslation('yuyu')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
   const actionError = useSyncActionError('dialog-conflict')
@@ -646,9 +646,23 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
   const conflicts = state?.conflicts ?? []
   const snapshots = state?.snapshots ?? []
   const maxSnapshots = state?.maxSnapshots ?? 10
+  const retries = new Map(state?.snapshotRetries?.map((item) => [item.snapshotId, item]))
+  const failedId = useConfigSyncStore((s) =>
+    s.actionError?.includes('[sync_rollback_') ? s.actionErrorFor?.split(':').pop() : undefined,
+  )
+  const kept = (id: string) => {
+    const retry = retries.get(id)
+    if (!retry?.kept?.length) return null
+    const zh = i18n.language.startsWith('zh')
+    const details = retry.kept.map(({ reason, names, total }) => {
+      const more = total > names.length ? own('sync.keptMore', { total }) : ''
+      return own(`sync.kept_${reason}`, { names: names.join(zh ? '、' : ', ') + more })
+    })
+    return own('sync.keptCount', { count: retry.count, details: details.join(zh ? '' : ' ') })
+  }
 
   const snapshotActions = (snap: SyncBackupSnapshot, index: number) => {
-    const retry = state?.snapshotRetries?.find((item) => item.snapshotId === snap.id)
+    const retry = retries.get(snap.id)
     return (
       <div className="ks-handoff-actions">
         {retry && retry.count > 0 && retry.token && window.kettu.configSync.retrySnapshot && (
@@ -822,13 +836,16 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                           size: formatStorageBytes(snap.sizeBytes),
                         })}
                       </small>
+                      {snap.id !== failedId && (
+                        <small className="block break-all">{kept(snap.id)}</small>
+                      )}
                     </div>
                     {snapshotActions(snap, index)}
                   </div>
                 ))}
               </div>
             )}
-            <ControlError error={actionError} wrap />
+            <ControlError error={kept(failedId ?? '') ?? actionError} wrap />
           </SettingsDialogBody>
           <SettingsDialogFooter
             start={

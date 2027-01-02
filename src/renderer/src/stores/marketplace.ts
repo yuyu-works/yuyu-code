@@ -51,7 +51,7 @@ export type MarketplaceTab =
   'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'cards' | 'themes' | 'installed' | 'published'
 
 /** Routes of earlier versions that links may still name; each opens its new home. */
-export type MarketplaceTabLink = MarketplaceTab | 'updates' | 'builtin'
+export type MarketplaceTabLink = MarketplaceTab | 'updates' | 'builtin' | 'templates'
 
 /**
  * Maps a Marketplace route, old ones included, to the page it opens now: Updates opens Installed,
@@ -63,6 +63,7 @@ export function resolveMarketplaceRoute(
   subtab: MarketplaceInstalledTabLink | undefined,
   lastInstalledTab: MarketplaceInstalledTab,
 ): { tab: MarketplaceTab | undefined; subtab?: MarketplaceInstalledTab } {
+  if (tab === 'templates') return { tab: 'all' }
   if (tab === 'builtin' || subtab === 'builtin') {
     return { tab: 'installed', subtab: 'builtin' }
   }
@@ -324,7 +325,7 @@ export interface MarketplaceStore {
   /** Clears a skill's cached update entry and supersedes any earlier in-flight check for it. */
   clearSkillUpdate(skillId: string): void
   /** Loads per-skill usage timestamps and recent 7-day rollbackable updates from the host. */
-  loadSkillUsage(): Promise<void>
+  loadSkillUsage(ifStale?: boolean): Promise<void>
   /** Runs a combined update check across plugins, skills, community listings, and optional local native plugins. */
   checkAllUpdates(options?: {
     checkNative?: () => Promise<unknown>
@@ -727,7 +728,7 @@ export function createMarketplaceStore(
       if (installed) {
         if (auxStale('skillTerminal') || s.skillTerminalError) void s.loadSkillTerminal()
         if (auxStale('commandsAndRoles')) void s.loadCommandsAndRoles()
-        if (auxStale('skillUsage')) void s.loadSkillUsage()
+        void s.loadSkillUsage(true)
       }
     },
     async loadCatalog(refresh = false, cached = false) {
@@ -794,7 +795,7 @@ export function createMarketplaceStore(
           set({ keys, heldKeys, keysError: null })
         }
       } catch (e) {
-        if (id === keysRead) set({ keysError: errorMessage(e) })
+        if (id === keysRead) set({ keys: null, heldKeys: {}, keysError: errorMessage(e) })
       } finally {
         if (id === keysRead) auxInFlight.delete('keys')
       }
@@ -1313,7 +1314,8 @@ export function createMarketplaceStore(
         return { skillUpdates: next }
       })
     },
-    async loadSkillUsage() {
+    async loadSkillUsage(ifStale = false) {
+      if (ifStale && !auxStale('skillUsage')) return
       const read = ++skillUsageRead
       auxInFlight.add('skillUsage')
       try {
@@ -1481,7 +1483,7 @@ export function pluginProgressed(
 /** The host says the keys changed: a page that read them reads them again. */
 export function marketKeysChanged(store: MarketplaceStoreHook = useMarketplaceStore): void {
   const state = store.getState()
-  if (state.keys !== null) void state.loadKeys()
+  if (state.keys !== null || state.keysError !== null) void state.loadKeys()
 }
 
 /** The host says a plugin changed: read them again so badges and rows stay current. */

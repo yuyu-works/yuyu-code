@@ -217,6 +217,7 @@ data class RawFileRead(
     val length: Int,
     val bytes: ByteArray,
     val mtimeMs: Double? = null,
+    val fileId: String? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -227,6 +228,7 @@ data class RawFileRead(
             offset == other.offset &&
             length == other.length &&
             mtimeMs == other.mtimeMs &&
+            fileId == other.fileId &&
             bytes.contentEquals(other.bytes)
     }
 
@@ -238,6 +240,7 @@ data class RawFileRead(
         result = 31 * result + length
         result = 31 * result + bytes.contentHashCode()
         result = 31 * result + (mtimeMs?.hashCode() ?: 0)
+        result = 31 * result + (fileId?.hashCode() ?: 0)
         return result
     }
 }
@@ -298,6 +301,7 @@ data class HostFsListDirResult(
     val parent: String? = null,
     val entries: List<HostFsEntry> = emptyList(),
     val truncated: Boolean = false,
+    val total: Int? = null,
 )
 
 /** Result of `fs.write` (`FileWritten`): the saved file's new SHA-256 [version] and byte [size]. */
