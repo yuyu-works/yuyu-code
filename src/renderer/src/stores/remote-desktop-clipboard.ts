@@ -195,6 +195,7 @@ export class DesktopClipboard extends ViewerClipboard {
   }
   /** Releases the keys alone. A paste on its way goes on. */
   releaseKeys(tracker: RemoteDesktopKeyTracker) {
+    this.captured = undefined
     this.pasteHeld = false
     return tracker.releaseAll()
   }

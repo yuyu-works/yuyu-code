@@ -3953,6 +3953,29 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     ])
   })
 
+  it('pastes a text as it is after a paste shortcut was pressed on the locked screen', async () => {
+    const clipboard = { read: async () => ({ kind: 'none' }), write: vi.fn() }
+    vi.stubGlobal('window', {
+      kettu: { client: 'desktop', platform: 'win32', remoteDesktop: { clipboard } },
+    })
+    const t = await paintedSession()
+    t.control(imageSharing)
+    t.control({ type: 'notice', code: 'screen_locked', afterSeq: 1, message: '' })
+    t.frame(2)
+    await flushMicrotasks()
+    sendRemoteDesktopKeyEvent(
+      'pointer',
+      'down',
+      { ...ctrl, ctrlKey: true, code: 'KeyV' },
+      { captureShortcuts: true },
+    )
+    t.control({ type: 'notice', code: 'screen_unlocked', message: '' })
+    t.fake.sent.length = 0
+    pasteIntoRemoteDesktop('pointer', 'typed')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.fake.sent).toMatchObject([{ type: 'clipboard', text: 'typed', paste: true }])
+  })
+
   it.each([
     'a picture',
     'a local copy',
