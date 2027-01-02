@@ -37,6 +37,8 @@ import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.PluginsUnavailable
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
+import com.anzhiyu.yuyucode.kit.model.BotDeliveryEntry
+import com.anzhiyu.yuyucode.kit.model.FormValue
 import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
@@ -2451,5 +2453,250 @@ class RequestAnswererTest {
         assertEquals(listOf(fullTitle), prompts)
         assertEquals(3, channel.recorded.size)
         assertFalse(answers.of("s1").hides(botCreate))
+    }
+
+    @Test
+    fun `hanging post-conflict reload does not swallow decline and cancels when declined`() = runTest {
+        val reloadStarted = CompletableDeferred<Unit>()
+        val reloadGate = CompletableDeferred<Boolean>()
+        var reloadCancelled = false
+        var failFirst = true
+        val channel = FixtureChannel().handle("sessions.answerBotTargetAccess") {
+            if (failFirst) {
+                failFirst = false
+                throw HostRpcException("conflict", "Access changed elsewhere")
+            }
+            null
+        }
+        val rev1 = ThreadRequest.BotTargetAccess(
+            BotTargetAccessEntry(
+                id = "target-decline",
+                requestedProjectPath = "/repo",
+                level = BotGrantLevel.COMMANDS,
+                grantRevision = 1L,
+            ),
+        )
+        var answered = 0
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = this,
+            mayAuthorize = { _, _ -> true },
+            computerName = { "Studio" },
+            currentRequest = { _, _ -> rev1 },
+            refreshRequestsResult = {
+                reloadStarted.complete(Unit)
+                try {
+                    reloadGate.await()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    reloadCancelled = true
+                    throw e
+                }
+            },
+        )
+
+        assertTrue(
+            answers.answer(
+                "s1",
+                rev1,
+                "allow_permanent",
+                mapOf("level" to BotGrantLevel.COMMANDS),
+                onAnswered = { answered += 1 },
+            ),
+        )
+        runCurrent()
+        assertTrue(reloadStarted.isCompleted)
+        assertFalse(answers.isSending("s1", rev1.answerKey))
+        assertEquals(ConflictReloadStatus.REFRESHING, answers.of("s1").conflictReloadStatus(rev1))
+
+        // Stale Allow stays blocked while reload hangs, but Decline sends immediately.
+        assertFalse(answers.answer("s1", rev1, "allow_permanent", mapOf("level" to BotGrantLevel.COMMANDS)))
+        assertTrue(answers.answer("s1", rev1, "decline", onAnswered = { answered += 1 }))
+        runCurrent()
+
+        assertEquals(1, answered)
+        assertTrue(reloadCancelled)
+        assertTrue(answers.of("s1").hides(rev1))
+        assertNull(answers.of("s1").conflictReloadStatus(rev1))
+        assertEquals(
+            listOf("allow_permanent", "decline"),
+            channel.recorded.map { it.params["decision"]?.jsonPrimitive?.content },
+        )
+    }
+
+    @Test
+    fun `hanging post-conflict reload allows pushed new revision once even if reload completes mid-send`() = runTest {
+        val reloadStarted = CompletableDeferred<Unit>()
+        val reloadGate = CompletableDeferred<Boolean>()
+        val rev2SendGate = CompletableDeferred<Unit>()
+        var callIndex = 0
+        val channel = FixtureChannel().handle("sessions.answerBotTargetAccess") {
+            callIndex += 1
+            if (callIndex == 1) {
+                throw HostRpcException("conflict", "Access changed elsewhere")
+            }
+            rev2SendGate.await()
+            null
+        }
+        val rev1 = ThreadRequest.BotTargetAccess(
+            BotTargetAccessEntry(
+                id = "target-rev2",
+                requestedProjectPath = "/repo",
+                level = BotGrantLevel.COMMANDS,
+                grantRevision = 1L,
+            ),
+        )
+        val rev2 = ThreadRequest.BotTargetAccess(rev1.entry.copy(grantRevision = 2L))
+        var current: ThreadRequest = rev1
+        var answered = 0
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = this,
+            mayAuthorize = { _, _ -> true },
+            computerName = { "Studio" },
+            currentRequest = { _, _ -> current },
+            refreshRequestsResult = {
+                reloadStarted.complete(Unit)
+                reloadGate.await()
+            },
+        )
+
+        assertTrue(answers.answer("s1", rev1, "allow_permanent", mapOf("level" to BotGrantLevel.COMMANDS)))
+        runCurrent()
+        assertTrue(reloadStarted.isCompleted)
+        assertFalse(answers.isSending("s1", rev1.answerKey))
+        assertEquals(ConflictReloadStatus.REFRESHING, answers.of("s1").conflictReloadStatus(rev1))
+
+        // Host pushes revision 2 while the auto-reload is still hanging.
+        current = rev2
+        assertNull(answers.of("s1").conflictReloadStatus(rev2))
+
+        // First Allow on revision 2 starts immediately; a second tap while in flight is dropped.
+        assertTrue(
+            answers.answer(
+                "s1",
+                rev2,
+                "allow_permanent",
+                mapOf("level" to BotGrantLevel.COMMANDS),
+                onAnswered = { answered += 1 },
+            ),
+        )
+        runCurrent()
+        assertEquals(2, callIndex)
+        assertTrue(answers.isSending("s1", rev2.answerKey))
+        assertFalse(answers.answer("s1", rev2, "allow_permanent", mapOf("level" to BotGrantLevel.COMMANDS)))
+
+        // Completing the hanging reload mid-send must NOT clear sending for revision 2.
+        reloadGate.complete(true)
+        runCurrent()
+        assertTrue(answers.isSending("s1", rev2.answerKey))
+        assertFalse(answers.answer("s1", rev2, "allow_permanent", mapOf("level" to BotGrantLevel.COMMANDS)))
+
+        rev2SendGate.complete(Unit)
+        runCurrent()
+
+        assertEquals(1, answered)
+        assertFalse(answers.isSending("s1", rev2.answerKey))
+        assertTrue(answers.of("s1").hides(rev2))
+        assertNull(answers.of("s1").conflictReloadStatus(rev2))
+        assertEquals(
+            listOf("1", "2"),
+            channel.recorded.map { it.params["grantRevision"]?.jsonPrimitive?.content },
+        )
+    }
+
+    @Test
+    fun `hanging post-conflict reload times out after 15 seconds and enters failed Read again state`() = runTest {
+        val neverFinishes = CompletableDeferred<Boolean>()
+        val channel = FixtureChannel().handle("sessions.answerBotTargetAccess") {
+            throw HostRpcException("conflict", "Access changed elsewhere")
+        }
+        val rev1 = ThreadRequest.BotTargetAccess(
+            BotTargetAccessEntry(
+                id = "target-timeout",
+                requestedProjectPath = "/repo",
+                level = BotGrantLevel.COMMANDS,
+                grantRevision = 1L,
+            ),
+        )
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = this,
+            mayAuthorize = { _, _ -> true },
+            computerName = { "Studio" },
+            currentRequest = { _, _ -> rev1 },
+            refreshRequestsResult = { neverFinishes.await() },
+        )
+
+        assertTrue(answers.answer("s1", rev1, "allow_permanent", mapOf("level" to BotGrantLevel.COMMANDS)))
+        runCurrent()
+        assertFalse(answers.isSending("s1", rev1.answerKey))
+        assertEquals(ConflictReloadStatus.REFRESHING, answers.of("s1").conflictReloadStatus(rev1))
+
+        advanceTimeBy(CONFLICT_RELOAD_TIMEOUT_MS - 1L)
+        runCurrent()
+        assertEquals(ConflictReloadStatus.REFRESHING, answers.of("s1").conflictReloadStatus(rev1))
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(ConflictReloadStatus.FAILED, answers.of("s1").conflictReloadStatus(rev1))
+        assertTrue(answers.of("s1").blocksConfirmUntilReload(rev1))
+        assertFalse(answers.answer("s1", rev1, "allow_permanent", mapOf("level" to BotGrantLevel.COMMANDS)))
+        assertEquals(1, channel.recorded.size)
+    }
+
+    @Test
+    fun `answerDeclines recognizes rejections without treating questions or forms as declines`() {
+        val question = PendingQuestion(
+            header = "Choice",
+            question = "Pick an option",
+            options = listOf(PendingQuestion.Choice("A")),
+        )
+        val questionsReq = ThreadRequest.Questions(
+            tool = ToolEntry(id = "tool-q", title = "Ask", permission = permission),
+            permission = permission,
+            questions = listOf(question),
+        )
+        assertFalse(answerDeclines(questionsReq, "questions", mapOf("answers" to emptyList<QuestionAnswer>())))
+
+        val form = PendingElicitation.Form(server = "srv", message = "Fill", fields = emptyList())
+        val elicitationReq = ThreadRequest.Elicitation(
+            tool = ToolEntry(id = "tool-e", title = "Form", permission = permission),
+            permission = permission,
+            elicitation = form,
+        )
+        assertFalse(answerDeclines(elicitationReq, "submit", mapOf("values" to mapOf("name" to FormValue.Text("ok")))))
+        assertTrue(answerDeclines(elicitationReq, "reject_once", mapOf("optionId" to options.last().id)))
+
+        val workQuestion = ThreadRequest.BotWorkRequest(
+            BotWorkRequestEntry(id = "bw-q", permission = permission.copy(questions = listOf(question))),
+        )
+        assertFalse(answerDeclines(workQuestion, "questions", mapOf("answers" to emptyList<QuestionAnswer>())))
+
+        val workForm = ThreadRequest.BotWorkRequest(
+            BotWorkRequestEntry(id = "bw-f", permission = permission.copy(elicitation = form)),
+        )
+        assertFalse(answerDeclines(workForm, "submit", mapOf("values" to mapOf("k" to FormValue.Text("v")))))
+        assertTrue(answerDeclines(workForm, "reject_once", mapOf("optionId" to options.last().id)))
+
+        val targetAccess = ThreadRequest.BotTargetAccess(
+            BotTargetAccessEntry(id = "ta-1", requestedProjectPath = "/repo", level = BotGrantLevel.COMMANDS),
+        )
+        assertTrue(answerDeclines(targetAccess, "decline"))
+        assertFalse(answerDeclines(targetAccess, "allow_once", mapOf("level" to BotGrantLevel.READ)))
+        assertFalse(answerDeclines(targetAccess, "allow_permanent", mapOf("level" to BotGrantLevel.COMMANDS)))
+
+        assertTrue(answerDeclines(request, "reject_once", mapOf("optionId" to options.last().id)))
+        assertFalse(answerDeclines(request, "allow_once", mapOf("optionId" to options.first().id)))
+
+        val delivery = ThreadRequest.BotDelivery(BotDeliveryEntry(id = "bd-1", requestId = "r-1"))
+        assertTrue(answerDeclines(delivery, "discard"))
+        assertFalse(answerDeclines(delivery, "merge"))
+
+        val decisionReq = ThreadRequest.Decision(
+            DecisionEntry(id = "dec-1", title = "Pick", options = listOf(DecisionOption(id = "a", label = "A"))),
+        )
+        assertTrue(answerDeclines(decisionReq, DecisionAnswerKind.NONE.rawValue))
+        assertFalse(answerDeclines(decisionReq, DecisionAnswerKind.REVISE.rawValue))
+        assertFalse(answerDeclines(decisionReq, DecisionAnswerKind.PICK.rawValue))
     }
 }

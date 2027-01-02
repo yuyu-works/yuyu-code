@@ -24,9 +24,11 @@ import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.android.ui.workflow.lastOnlineText
 import com.anzhiyu.yuyucode.kit.model.BotChat
+import com.anzhiyu.yuyucode.kit.model.BotChatOrder
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.ProjectOrderItem
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionOrder
+import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepState
@@ -36,9 +38,11 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.model.homeCommand
 import com.anzhiyu.yuyucode.kit.model.homeProjectFoldKey
 import com.anzhiyu.yuyucode.kit.model.openChatCount
+import com.anzhiyu.yuyucode.kit.model.orderBotChats
 import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.model.workflowStep
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -46,20 +50,25 @@ import java.util.Locale
 
 private val homeMonthDayZh = DateTimeFormatter.ofPattern("M月d日", Locale.SIMPLIFIED_CHINESE)
 private val homeMonthDayEn = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+private val homeMediumDateZh = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.SIMPLIFIED_CHINESE)
+private val homeMediumDateEn = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.US)
 
-internal fun formatCardTime(epochMs: Double, nowMs: Long): String {
+internal fun formatCardTime(
+    epochMs: Double,
+    nowMs: Long,
+    zone: ZoneId = ZoneId.systemDefault(),
+    today: LocalDate? = null,
+): String {
     if (epochMs <= 0.0) return ""
     val age = nowMs - epochMs.toLong()
     if (age < 60_000L) return YuyuStrings.t("Now")
     if (age < 86_400_000L) return YuyuStrings.tf("%@ ago", formatShortAgo(epochMs, nowMs))
-    val zone = ZoneId.systemDefault()
     val day = Instant.ofEpochMilli(epochMs.toLong()).atZone(zone).toLocalDate()
-    val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
-    if (day == today.minusDays(1)) return YuyuStrings.t("Yesterday")
+    val currentDay = today ?: Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+    if (day == currentDay.minusDays(1)) return YuyuStrings.t("Yesterday")
     val chinese = YuyuStrings.isChinese()
-    if (day.year == today.year) return day.format(if (chinese) homeMonthDayZh else homeMonthDayEn)
-    val locale = if (chinese) Locale.SIMPLIFIED_CHINESE else Locale.US
-    return day.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
+    if (day.year == currentDay.year) return day.format(if (chinese) homeMonthDayZh else homeMonthDayEn)
+    return day.format(if (chinese) homeMediumDateZh else homeMediumDateEn)
 }
 
 internal fun SessionSummary.currentWorkText(): String? =
@@ -125,7 +134,9 @@ internal data class CardHomeRow(
     val decides: Boolean = false,
     val running: Int = if (node.cardRunning(waiting > 0)) 1 else 0,
     val fresh: Boolean = node.isUnread || chat?.unread == true,
+    val orderItemId: String? = null,
 ) : ProjectOrderItem by node {
+    override val itemId: String get() = orderItemId ?: node.itemId
     override val sortTitle: String get() = title
     val priority: Int get() = when {
         waiting > 0 -> 0
@@ -139,10 +150,14 @@ internal data class CardHomeRow(
 
     fun subtitle(nowMs: Long): String = statusLine(nowMs).spoken
 
-    fun statusLine(nowMs: Long): HomeCardLine {
-        node.task?.let { return HomeCardLine(workflowLine(it, nowMs)) }
+    fun statusLine(
+        nowMs: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+        today: LocalDate? = null,
+    ): HomeCardLine {
+        node.task?.let { return HomeCardLine(workflowLine(it, nowMs, zone, today)) }
         val session = if (running > 0) node.runningSession?.takeUnless { it.blockedOnApproval } else node.session
-        val time = formatCardTime(session?.updatedAt ?: chat?.updatedAt ?: node.updatedAt, nowMs)
+        val time = formatCardTime(session?.updatedAt ?: chat?.updatedAt ?: node.updatedAt, nowMs, zone, today)
         val runningChildren = if (running > 0 && waiting == 0 && !node.ownCardRun && batch.isEmpty()) {
             node.children.count { it.cardRunning }
         } else 0
@@ -179,7 +194,7 @@ internal data class CardHomeRow(
                         else -> "Workflow stopped"
                     },
                 ),
-                formatCardTime(node.endedRun.endedAt ?: node.endedRun.updatedAt, nowMs),
+                formatCardTime(node.endedRun.endedAt ?: node.endedRun.updatedAt, nowMs, zone, today),
             ).joinToString(" · ")
             node.stoppedReason != null -> listOfNotNull(
                 YuyuStrings.t("Failed (Home)"), formatAbnormalTurnLine(session?.lastTurn, nowMs)?.first,
@@ -191,10 +206,10 @@ internal data class CardHomeRow(
     }
 
     /** How a workflow stands and the step it is at. Its own row outlives it only while its result stays here. */
-    private fun workflowLine(run: TaskSummary, nowMs: Long): String {
+    private fun workflowLine(run: TaskSummary, nowMs: Long, zone: ZoneId, today: LocalDate?): String {
         val step = run.workflowStep
         val asking = node.children.firstOrNull { it.step != null && it.waits }?.step ?: step
-        val ended = formatCardTime(run.endedAt ?: run.updatedAt, nowMs)
+        val ended = formatCardTime(run.endedAt ?: run.updatedAt, nowMs, zone, today)
         return when {
             run.status == TaskStatus.DONE -> listOf(
                 YuyuStrings.t("Done (workflow)"),
@@ -218,15 +233,19 @@ internal data class CardHomeSection(
     val dispatched: List<CardHomeRow> = emptyList(),
     val count: Int = rows.sumOf { it.batch.size.coerceAtLeast(1) },
     val pinnedBot: Boolean = false,
+    val filtered: Boolean = false,
+    val manualOrder: Boolean = false,
 ) {
     val running = rows.sumOf { it.running } + dispatched.sumOf { it.running }
     val waiting = rows.sumOf { it.waiting } + dispatched.sumOf { it.waiting }
     fun runningAt(nowMs: Long) = rows.sumOf { it.runningAt(nowMs) } + dispatched.sumOf { it.runningAt(nowMs) }
     fun activeOnly(): CardHomeSection? {
         if (rows.none { it.priority < 3 } && dispatched.none { it.priority < 3 }) return null
+        val kept = rows.filterIndexed { index, row -> row.priority < 3 || (bot != null && index == 0) }
         return copy(
-            rows = rows.filterIndexed { index, row -> row.priority < 3 || (bot != null && index == 0) },
+            rows = kept,
             dispatched = dispatched.filter { it.priority < 3 },
+            filtered = true,
         )
     }
 }
@@ -281,6 +300,7 @@ internal fun cardHomeRows(
     snapshot: HomeProjectsSnapshot,
     bots: List<HomeBotItem>,
     needs: List<WaitingRequestEntry>,
+    botChatOrders: Map<String, BotChatOrder> = emptyMap(),
 ): CardHomeRows {
     val questions = Questions(needs)
     val dispatch = CardHomeDispatch(snapshot, bots, questions)
@@ -311,13 +331,15 @@ internal fun cardHomeRows(
             }
         }
         val work = dispatch.projectRows(project)
+        val savedOrder = if (project.project == null) project.hostState.noProject?.sessionOrder else project.project.sessionOrder
         val entries = if (work.isEmpty()) rows else ProjectSessionOrder.sorted(
-            items = rows + work, by = project.currentSessionSort, order = project.project?.sessionOrder,
+            items = rows + work, by = project.currentSessionSort, order = savedOrder,
             unlisted = ProjectSessionOrder.Unlisted.TOP,
         )
         CardHomeSection(
             homeProjectFoldKey(project.host.id, project.project?.path), project.host, entries, project = project,
             count = project.nodes.size + work.sumOf { it.batch.size.coerceAtLeast(1) },
+            manualOrder = project.currentSessionSort == SessionSort.CUSTOM,
         )
     }
     // DeviceCache has already applied BotChatsOrder. Use that snapshot for both marks and chat names.
@@ -327,8 +349,15 @@ internal fun cardHomeRows(
         val bot = item.bot
         val main = bot.defaultChat?.id
         val byId = sessions[item.host.id].orEmpty()
-        val chats = bot.allChats.filterNot { it.archived }.distinctBy { it.id }
-            .sortedWith(compareBy<BotChat> { it.id != main }.thenByDescending { it.updatedAt })
+        val savedBotOrder = botChatOrders[item.key]
+        val chats = orderBotChats(
+            chats = bot.allChats.filterNot { it.archived }.distinctBy { it.id },
+            mainId = main,
+            order = savedBotOrder,
+            idOf = { it.id },
+            createdAtOf = { it.createdAt },
+            activityAtOf = { it.updatedAt },
+        )
         val rows = chats.map { chat ->
             val session = chat.sessionId?.let(byId::get)
             val asks = questions.forChat(item, chat, chat.id == main)
@@ -352,6 +381,7 @@ internal fun cardHomeRows(
             count = maxOf(bot.openChatCount, rows.size),
             pinnedBot = item.key !in unpinned,
             dispatched = dispatch.byBot[item.key].orEmpty().sortedByDescending { it.node.updatedAt },
+            manualOrder = savedBotOrder != null,
         )
     }
     return CardHomeRows(botSections, projects, pinned.sortedByDescending { it.node.pinnedAt })

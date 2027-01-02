@@ -184,11 +184,15 @@ class CardWorkIndexTest {
         assertEquals(0, section.dispatched.single { it.node.parentId == forwarded.id }.waiting)
         assertEquals(entries.size, section.waiting)
         val list = section.plan(HomeListLimits(max = 5, short = 1), emptyMap())
-        val dispatched = stackDetail(list.plan.fullStack, list, section.dispatched)
-        val combined = stackDetail(list.plan.shortStack, list, section.dispatched)
-        assertEquals(2, dispatched.waiting)
-        assertEquals(3, combined.waiting)
-        assertEquals(0, combined.running)
+        val dispatchedWaiting = section.dispatched.sumOf { it.waiting }
+        val dispatchedRunning = section.dispatched.sumOf { it.running }
+        val shortStack = checkNotNull(list.plan.shortStack)
+        assertEquals(null, list.plan.fullStack)
+        assertEquals(2, dispatchedWaiting)
+        assertEquals(0, dispatchedRunning)
+        assertEquals(1, shortStack.waiting)
+        assertEquals(3, shortStack.waiting + dispatchedWaiting)
+        assertEquals(0, shortStack.running + dispatchedRunning)
     }
 
     @Test fun approvalInAssistantChatDoesNotMakeDispatchedWorkRun() = runBlocking {

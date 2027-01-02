@@ -81,6 +81,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -619,20 +621,13 @@ fun WelcomeScreen(
 
         // Top-left back button on steps after Welcome (hidden while full-screen scanner is open)
         if (backStack.size > 1 && !scannerVisible && !(step == WelcomeStep.PairOrDone && ui.hosts.isNotEmpty())) {
-            Box(
+            WelcomeBackButton(
+                onClick = ::pop,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .topSafeInsetPadding()
-                    .padding(start = 16.dp, top = 8.dp)
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(colors.card.copy(alpha = 0.86f))
-                    .border(0.5.dp, colors.line, CircleShape)
-                    .clickable(onClick = ::pop),
-                contentAlignment = Alignment.Center,
-            ) {
-                YuyuIconView(icon = YuyuIcon.Back, size = 18.dp, tint = colors.ink)
-            }
+                    .padding(start = 16.dp, top = 8.dp),
+            )
         }
 
         // Top-right language selector pill on the landing step
@@ -733,9 +728,30 @@ private fun OpenedInvitation(app: AppModel, activity: AppCompatActivity) {
     }
 }
 
+@Composable
+internal fun WelcomeBackButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val backLabel = YuyuStrings.t("Back")
+    Box(
+        modifier = modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(colors.card.copy(alpha = 0.86f))
+            .border(0.5.dp, colors.line, CircleShape)
+            .semantics(mergeDescendants = true) { contentDescription = backLabel }
+            .clickable(onClickLabel = backLabel, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        YuyuIconView(icon = YuyuIcon.Back, size = 18.dp, tint = colors.ink)
+    }
+}
+
 /** Welcome landing overlay: four agent tiles in the sky and greeting bubble above-left of the orange sail. */
 @Composable
-private fun BoxScope.WelcomeStageArt() {
+internal fun BoxScope.WelcomeStageArt() {
     val colors = Palette.colors
     val bubbleShape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 4.dp)
 
@@ -842,7 +858,7 @@ private fun BoxScope.WelcomeStageArt() {
 
 /** Choose-mode overlay: laptop and server tiles floating in the left and right sky over the lighthouse scene. */
 @Composable
-private fun BoxScope.ChooseStageArt() {
+internal fun BoxScope.ChooseStageArt() {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -870,7 +886,10 @@ private fun BoxScope.ChooseStageArt() {
 
 /** Sign-in / devices-full stage art: tilted `kettu.sh` browser sheet (`signin.html` & `devices-full.html`). */
 @Composable
-private fun BoxScope.SignInStageArt(deviceLimitHit: Boolean) {
+internal fun BoxScope.SignInStageArt(
+    deviceLimitHit: Boolean,
+    cardModifier: Modifier = Modifier,
+) {
     val colors = Palette.colors
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -881,7 +900,8 @@ private fun BoxScope.SignInStageArt(deviceLimitHit: Boolean) {
             .padding(bottom = 12.dp)
             .topSafeInsetPadding()
             .width(216.dp)
-            .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
+            .border(0.5.dp, colors.line, RoundedCornerShape(16.dp))
+            .then(cardModifier),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -963,7 +983,7 @@ private fun BoxScope.SignInStageArt(deviceLimitHit: Boolean) {
 
 /** Local-network stage art: computer window + phone + Wi-Fi tile (`g13-system/local-net.html`). */
 @Composable
-private fun BoxScope.LocalNetworkStageArt() {
+internal fun BoxScope.LocalNetworkStageArt(cardModifier: Modifier = Modifier) {
     val colors = Palette.colors
     Canvas(modifier = Modifier.fillMaxSize()) {
         val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 6.dp.toPx()))
@@ -991,7 +1011,8 @@ private fun BoxScope.LocalNetworkStageArt() {
     Column(
         modifier = Modifier
             .align(Alignment.BottomCenter)
-            .padding(bottom = 16.dp),
+            .padding(bottom = 16.dp)
+            .then(cardModifier),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
@@ -1064,13 +1085,17 @@ private fun FloatingAgentTile(
 
 /** Computers / Install stage art: connected computer icons or tilted `kettu.sh/download` card. */
 @Composable
-private fun BoxScope.ComputersStageArt(hasComputers: Boolean) {
+internal fun BoxScope.ComputersStageArt(
+    hasComputers: Boolean,
+    cardModifier: Modifier = Modifier,
+) {
     val colors = Palette.colors
     if (hasComputers) {
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .topSafeInsetPadding(),
+                .topSafeInsetPadding()
+                .then(cardModifier),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -1093,9 +1118,11 @@ private fun BoxScope.ComputersStageArt(hasComputers: Boolean) {
             modifier = Modifier
                 .align(Alignment.Center)
                 .topSafeInsetPadding()
+                .padding(horizontal = 60.dp)
                 .rotate(-3f)
                 .width(220.dp)
-                .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
+                .border(0.5.dp, colors.line, RoundedCornerShape(16.dp))
+                .then(cardModifier),
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -1167,13 +1194,14 @@ private fun ComputerStageTile(system: String, dotState: HostLinkVisual) {
  * compact lock-screen phone frame with Deny (left) and Kettu blue Allow (right) actions.
  */
 @Composable
-private fun BoxScope.NotificationsStageArt() {
+internal fun BoxScope.NotificationsStageArt(cardModifier: Modifier = Modifier) {
     val colors = Palette.colors
     Box(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .width(210.dp)
             .height(166.dp)
+            .then(cardModifier)
             .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
             .background(Color(0xFF16181D))
             .padding(start = 7.dp, end = 7.dp, top = 7.dp),
@@ -1269,7 +1297,10 @@ private fun BoxScope.NotificationsStageArt() {
 
 /** Pairing stage art: desktop QR window, or upper-right computer tile over the harbor fleet once paired. */
 @Composable
-private fun BoxScope.PairStageArt(paired: Boolean) {
+internal fun BoxScope.PairStageArt(
+    paired: Boolean,
+    cardModifier: Modifier = Modifier,
+) {
     val colors = Palette.colors
     if (paired) {
         BoxWithConstraints(
@@ -1321,7 +1352,8 @@ private fun BoxScope.PairStageArt(paired: Boolean) {
                 .padding(horizontal = 60.dp)
                 .rotate(-2.5f)
                 .width(248.dp)
-                .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
+                .border(0.5.dp, colors.line, RoundedCornerShape(16.dp))
+                .then(cardModifier),
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),

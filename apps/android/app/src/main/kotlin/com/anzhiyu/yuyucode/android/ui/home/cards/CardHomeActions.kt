@@ -6,6 +6,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.PopupProperties
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -16,6 +17,8 @@ import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
 import com.anzhiyu.yuyucode.android.ui.common.YuyuDialogTextField
 import com.anzhiyu.yuyucode.android.ui.home.HomeSessionContextMenuItems
 import com.anzhiyu.yuyucode.android.ui.home.archiveSessionWithUndo
+import com.anzhiyu.yuyucode.android.ui.home.homeDragVisual
+import com.anzhiyu.yuyucode.android.ui.home.inPlaceHoldDragProject
 
 private enum class ChatPrompt { Rename, Delete }
 
@@ -24,7 +27,9 @@ internal fun CardHomeControls(
     row: CardHomeRow,
     state: CardHomeState,
     modifier: Modifier,
-    content: @Composable (onOpen: () -> Unit, onLongClick: (() -> Unit)?) -> Unit,
+    dragSpec: CardRowDragSpec? = null,
+    onPrimaryTap: (() -> Unit)? = null,
+    content: @Composable (onOpen: () -> Unit, onLongClick: (() -> Unit)?, gesture: Modifier?) -> Unit,
 ) {
     val app = state.app
     val actions = state.actions
@@ -39,6 +44,7 @@ internal fun CardHomeControls(
     val unread = row.node.ownUnread || chat?.unread == true
     val canRemove = chat == null || (bot != null && (chat.sessionId != null || bot.allChats.count { !it.archived } > 1))
     var menu by remember(row.key) { mutableStateOf(false) }
+    var holding by remember(row.key) { mutableStateOf(false) }
     var prompt by remember(row.key) { mutableStateOf<ChatPrompt?>(null) }
 
     fun report(error: Throwable) = app.showToast(error.message ?: YuyuStrings.t("Action failed"))
@@ -100,13 +106,62 @@ internal fun CardHomeControls(
         YuyuIcon.Archive, YuyuStrings.t("Archive"), colors.info, onClick = ::archive,
     ) else null
 
-    HomeCardSwipe(row.key, state.opened, leading, erase, store, modifier, horizontalInset = 12.dp) { close ->
-        content(
-            { if (!close()) actions.navigate(row.route) },
-            if (!single) null else ({ close(); menu = true }),
+    val liftModifier = if (dragSpec != null) {
+        modifier.homeDragVisual(row.key, state.reorder, cornerRadius = 18.dp, horizontalInset = 12.dp)
+    } else {
+        modifier
+    }
+
+    HomeCardSwipe(
+        key = row.key,
+        opened = state.opened,
+        leading = leading,
+        delete = erase,
+        archive = store,
+        modifier = liftModifier,
+        horizontalInset = 12.dp,
+        dragBlocked = { state.reorder.draggingItemKey != null || state.reorder.holdingItemKey != null },
+        provideActionsToChild = dragSpec != null,
+    ) { close ->
+        val openAction: () -> Unit = {
+            if (!close()) {
+                if (onPrimaryTap != null) onPrimaryTap() else actions.navigate(row.route)
+            }
+        }
+        val canShowMenu = single || row.batch.isNotEmpty()
+        val longPressAction: (() -> Unit)? = if (!canShowMenu) null else ({ close(); menu = true })
+        val gesture: Modifier? = if (dragSpec == null) null else Modifier.inPlaceHoldDragProject(
+            itemKey = row.key,
+            groupKey = dragSpec.groupKey,
+            groupItemKeys = dragSpec.groupItemKeys,
+            dragEnabled = dragSpec.dragEnabled,
+            reorderState = state.reorder,
+            onTap = openAction,
+            onLongPressMenu = {
+                close()
+                if (canShowMenu) menu = true
+            },
+            onCommit = dragSpec.onCommit,
+            onAccessibilityStep = dragSpec.onAccessibilityStep,
+            canMoveUp = dragSpec.canMoveUp,
+            canMoveDown = dragSpec.canMoveDown,
+            onDismissMenu = { menu = false },
+            onHoldChanged = { holding = it },
+            applyLiftVisuals = false,
         )
-        if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
-            if (session != null && chat == null) {
+        content(openAction, longPressAction, gesture)
+        if (menu) DropdownMenu(
+            expanded = true,
+            onDismissRequest = { menu = false },
+            properties = PopupProperties(focusable = !holding),
+        ) {
+            if (!single && row.batch.isNotEmpty()) {
+                DropdownMenuItem(
+                    text = { Text(YuyuStrings.tf("All ^[%lld session](inflect: true)", row.batch.size), color = colors.ink) },
+                    leadingIcon = { YuyuIconView(YuyuIcon.ChevronRight, tint = colors.ink) },
+                    onClick = { menu = false; actions.navigate(row.route) },
+                )
+            } else if (session != null && chat == null) {
                 HomeSessionContextMenuItems(
                     app = app, host = host, session = session, hasKids = row.node.children.isNotEmpty(),
                     online = online, onDismiss = { menu = false }, onNavigate = actions.navigate,

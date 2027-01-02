@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,14 +27,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset as ComposeOffset
+import androidx.compose.ui.geometry.Size as ComposeSize
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -43,8 +51,16 @@ import androidx.compose.ui.graphics.vector.PathParser as ComposePathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.PathParser
@@ -56,6 +72,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** 缓存构建好的 Compose ImageVector，避免列表滚动重复解析 SVG 路径。 */
 private val iconVectorCache = ConcurrentHashMap<YuyuIcon, ImageVector>()
@@ -87,7 +104,74 @@ fun YuyuIcon.toImageVector(): ImageVector = iconVectorCache.getOrPut(this) {
     }.build()
 }
 
-/** 绘制 Kettu 套件线条图标（Hugeicons）。 */
+private const val MAX_ICON_BITMAP_CACHE_SIZE = 200
+
+private data class IconBitmapKey(val icon: YuyuIcon, val pxSize: Int)
+
+private class IconDrawSlot(
+    var px: Int = 0,
+    var bitmap: ImageBitmap? = null,
+)
+
+private val iconBitmapCache = object : LinkedHashMap<IconBitmapKey, ImageBitmap>(256, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<IconBitmapKey, ImageBitmap>?): Boolean =
+        size > MAX_ICON_BITMAP_CACHE_SIZE
+}
+private val iconBitmapCacheLock = Any()
+private val iconRasterDrawScope = CanvasDrawScope()
+
+/** Offscreen-rasterizes and caches a monochrome [YuyuIcon] alpha mask by icon and pixel size. */
+internal fun rasterizeYuyuIconCached(icon: YuyuIcon, pxSize: Int): ImageBitmap {
+    val safePx = max(1, pxSize)
+    val key = IconBitmapKey(icon, safePx)
+    synchronized(iconBitmapCacheLock) {
+        iconBitmapCache[key]?.let { return it }
+    }
+    val parsedPaths = icon.paths.mapNotNull { pathData ->
+        val path = try {
+            ComposePathParser().parsePathString(pathData.d).toPath()
+        } catch (_: Throwable) {
+            null
+        }
+        path?.let { it to pathData }
+    }
+    val image = ImageBitmap(safePx, safePx, ImageBitmapConfig.Alpha8)
+    val canvas = ComposeCanvas(image)
+    val drawSize = ComposeSize(safePx.toFloat(), safePx.toFloat())
+    val scaleFactor = safePx / 24f
+    synchronized(iconBitmapCacheLock) {
+        iconBitmapCache[key]?.let { return it }
+        iconRasterDrawScope.draw(
+            density = Density(1f, 1f),
+            layoutDirection = LayoutDirection.Ltr,
+            canvas = canvas,
+            size = drawSize,
+        ) {
+            scale(scaleX = scaleFactor, scaleY = scaleFactor, pivot = ComposeOffset.Zero) {
+                for ((path, p) in parsedPaths) {
+                    if (p.filled) {
+                        drawPath(path = path, color = Color.Black)
+                    } else {
+                        drawPath(
+                            path = path,
+                            color = Color.Black,
+                            style = ComposeStroke(
+                                width = p.strokeWidth,
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        image.prepareToDraw()
+        iconBitmapCache[key] = image
+        return image
+    }
+}
+
+/** Draws a monochrome Hugeicons vector icon using a shared LRU-cached alpha bitmap tinted at draw time. */
 @Composable
 fun YuyuIconView(
     icon: YuyuIcon,
@@ -96,11 +180,41 @@ fun YuyuIconView(
     tint: Color = LocalContentColor.current,
     contentDescription: String? = null,
 ) {
-    Icon(
-        imageVector = remember(icon) { icon.toImageVector() },
-        contentDescription = contentDescription,
-        modifier = modifier.size(size),
-        tint = tint,
+    val colorFilter = remember(tint) {
+        ColorFilter.tint(if (tint == Color.Unspecified) Color.Black else tint)
+    }
+    val slot = remember(icon) { IconDrawSlot() }
+    val semantics = if (contentDescription != null) {
+        Modifier.semantics {
+            this.contentDescription = contentDescription
+            this.role = Role.Image
+        }
+    } else {
+        Modifier
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawBehind {
+                val w = ceil(this.size.width).toInt()
+                val h = ceil(this.size.height).toInt()
+                if (w <= 0 || h <= 0) return@drawBehind
+                val px = min(w, h)
+                val bitmap = if (slot.px == px) slot.bitmap else null
+                val resolved = bitmap ?: rasterizeYuyuIconCached(icon, px).also {
+                    slot.px = px
+                    slot.bitmap = it
+                }
+                val left = ((this.size.width - px) / 2f).roundToInt()
+                val top = ((this.size.height - px) / 2f).roundToInt()
+                drawImage(
+                    image = resolved,
+                    dstOffset = IntOffset(left, top),
+                    dstSize = IntSize(px, px),
+                    colorFilter = colorFilter,
+                )
+            }
+            .then(semantics),
     )
 }
 

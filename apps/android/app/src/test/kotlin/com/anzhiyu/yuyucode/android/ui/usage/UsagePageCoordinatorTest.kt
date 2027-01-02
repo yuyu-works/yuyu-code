@@ -1555,6 +1555,139 @@ class UsagePageCoordinatorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `kettu scope ignores usageTotal, avoids flashing all-source total, and drops yesterday after midnight`() = runTest {
+        val cache = UsageSessionCacheStore()
+        val kettuGate = CompletableDeferred<Unit>()
+        val totalCalls = AtomicInteger(0)
+        val api = FakeUsageApi(
+            onSummary = { starts, from, to, scope, _ ->
+                if (scope == UsageScope.KETTU) {
+                    kettuGate.await()
+                    summaryForRange(starts, from, to, 120L)
+                } else {
+                    summaryForRange(starts, from, to, 900L)
+                }
+            },
+            onTotal = { _, _ ->
+                totalCalls.incrementAndGet()
+                UsageTotal(total = 900L, byAgent = mapOf("claude-code" to 900L))
+            },
+        )
+        val host = UsageHostTarget("host-1", true, api)
+        val coordinator = UsagePageCoordinator(backgroundScope, calendar, cache)
+
+        // 1. Load all-sources (COMPUTER) first: usage.total populates todayByHost with 900.
+        coordinator.load(listOf(host), UsageRange.Days(1), UsageScope.COMPUTER, todayMs)
+        testScheduler.runCurrent()
+        assertEquals(1, totalCalls.get())
+        assertEquals(UsageScope.COMPUTER, coordinator.state.value.todayScope)
+        assertEquals(900L, coordinator.state.value.todayByHost["host-1"]?.total?.total)
+        val compState = coordinator.state.value
+        val compTop = resolveUsageTopSummary(
+            targetHostIds = listOf("host-1"),
+            selectedScope = UsageScope.COMPUTER,
+            todayMs = todayMs,
+            pinnedAgent = null,
+            selectedAgentFilter = null,
+            pageState = compState,
+            activeSnapshot = compState.pageSnapshot,
+            days = compState.pageSnapshot!!.dayTotals(null),
+            cal = calendar,
+        )
+        assertEquals(900L, compTop.today)
+
+        // Before load(KETTU) runs, switching selectedScope to KETTU must not show COMPUTER's 900.
+        val beforeLoadTop = resolveUsageTopSummary(
+            targetHostIds = listOf("host-1"),
+            selectedScope = UsageScope.KETTU,
+            todayMs = todayMs,
+            pinnedAgent = null,
+            selectedAgentFilter = null,
+            pageState = compState,
+            activeSnapshot = compState.pageSnapshot,
+            days = compState.pageSnapshot!!.dayTotals(null),
+            cal = calendar,
+        )
+        assertNull(beforeLoadTop.today)
+        assertTrue(beforeLoadTop.recentDays.isEmpty())
+
+        // 2. Start loading KETTU: must NOT call usage.total and must NOT show COMPUTER's 900 while loading.
+        coordinator.load(listOf(host), UsageRange.Days(1), UsageScope.KETTU, todayMs)
+        testScheduler.runCurrent()
+        assertEquals(1, totalCalls.get())
+        assertEquals(UsageScope.KETTU, coordinator.state.value.todayScope)
+        assertTrue(coordinator.state.value.todayByHost.isEmpty())
+        val loadingKettu = coordinator.state.value
+        val loadingTop = resolveUsageTopSummary(
+            targetHostIds = listOf("host-1"),
+            selectedScope = UsageScope.KETTU,
+            todayMs = todayMs,
+            pinnedAgent = null,
+            selectedAgentFilter = null,
+            pageState = loadingKettu,
+            activeSnapshot = loadingKettu.pageSnapshot,
+            days = loadingKettu.pageSnapshot?.dayTotals(null).orEmpty(),
+            cal = calendar,
+        )
+        assertNull(loadingTop.today)
+
+        // 3. Complete KETTU load: top today and bottom Today stats both report 120.
+        kettuGate.complete(Unit)
+        testScheduler.runCurrent()
+        val kettuState = coordinator.state.value
+        assertEquals(1, totalCalls.get())
+        assertEquals(120L, kettuState.todayByHost["host-1"]?.total?.total)
+        val kettuSnap = requireNotNull(kettuState.pageSnapshot)
+        assertEquals(120L, calendar.figures(kettuSnap.dayTotals(null), kettuSnap.range).tokens)
+        val kettuTop = resolveUsageTopSummary(
+            targetHostIds = listOf("host-1"),
+            selectedScope = UsageScope.KETTU,
+            todayMs = todayMs,
+            pinnedAgent = null,
+            selectedAgentFilter = null,
+            pageState = kettuState,
+            activeSnapshot = kettuSnap,
+            days = kettuSnap.dayTotals(null),
+            cal = calendar,
+        )
+        assertEquals(120L, kettuTop.today)
+
+        // 4. Switching range within KETTU reuses already-read KETTU today total (120) without flashing 900.
+        val rangeGate = CompletableDeferred<Unit>()
+        val slowRangeApi = FakeUsageApi(
+            onSummary = { starts, from, to, _, _ ->
+                rangeGate.await()
+                summaryForRange(starts, from, to, 120L)
+            },
+            onTotal = { _, _ -> error("usageTotal must not be called for KETTU") },
+        )
+        coordinator.load(listOf(UsageHostTarget("host-1", true, slowRangeApi)), UsageRange.Days(30), UsageScope.KETTU, todayMs)
+        testScheduler.runCurrent()
+        assertEquals(120L, coordinator.state.value.todayByHost["host-1"]?.total?.total)
+
+        // 5. After midnight, yesterday's cached total is not reported as today's for either scope.
+        val tomorrowMs = calendar.addDays(1, todayMs)
+        val afterMidnightTop = resolveUsageTopSummary(
+            targetHostIds = listOf("host-1"),
+            selectedScope = UsageScope.KETTU,
+            todayMs = tomorrowMs,
+            pinnedAgent = null,
+            selectedAgentFilter = null,
+            pageState = kettuState,
+            activeSnapshot = kettuSnap,
+            days = kettuSnap.dayTotals(null),
+            cal = calendar,
+        )
+        assertNull(afterMidnightTop.today)
+
+        coordinator.load(listOf(UsageHostTarget("host-1", true, slowRangeApi)), UsageRange.Days(1), UsageScope.KETTU, tomorrowMs)
+        testScheduler.runCurrent()
+        assertTrue(coordinator.state.value.todayByHost.isEmpty())
+
+        coordinator.cancel()
+    }
 }
 
 class UsageRefreshTest {
