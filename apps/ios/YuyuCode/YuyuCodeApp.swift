@@ -30,6 +30,7 @@ struct YuyuCodeApp: App {
   init() {
     // The boot screen's three seconds count from here.
     _ = BootClock.start
+    _ = LaunchSignposts.shared
     Typography.registerFonts()
     BotFigures.prewarm()
     ProjectIconImageCache.registerSvgRasterizer { svg in
@@ -44,6 +45,7 @@ struct YuyuCodeApp: App {
     Typography.replySizeTraits = TextSizeChoice.traits(replyTextSize)
     Typography.codeSizeTraits = TextSizeChoice.traits(codeTextSize)
     _drawnTextSize = State(initialValue: textSize)
+    LaunchSignposts.shared.markAppInitFinished()
   }
 
   var body: some Scene {
@@ -300,6 +302,7 @@ struct RootView: View {
     }
     // Over the pages, under their sheets, alerts and the lock's own window.
     .overlay { BootScreen() }
+    .onAppear { LaunchSignposts.shared.scheduleFirstFrame() }
     .onChange(of: app.phase == .main || app.pairingLinks.hasTarget, initial: true) { _, guarded in
       app.lock.showsMain(guarded)
     }

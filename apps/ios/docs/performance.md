@@ -5,7 +5,7 @@ A change made for speed posts the same bench's numbers before and after it, on t
 ## The session benches
 
 ```sh
-tools/bench.sh [simulator id] [all|scroll|stream|memory|idle|code|open|home|usage|hand|live|busy]
+tools/bench.sh [simulator id] [all|scroll|stream|memory|idle|code|open|home|usage|hand|live|busy|launch]
 ```
 
 builds the Debug app, installs it on the simulator (the booted one by default) and launches it with `-KettuBench`, which opens the panel gallery's computer on a generated thread with no real data (`YuyuCode/Bench/BenchThread.swift`): about 2,250 entries over 100 turns, most of them tool calls, each turn ending on a reply long with code, a table and maths of its own (a formula on lines of its own and six within the text, all naming the turn), the last turn still running. Each turn also has the cards of a sub-agent and of a session its agent started, every other turn a workflow step's report card, and every fourth turn opens on Kettu's report that a started session's turn ended, the one two turns on from it on a message from another session, rather than on the user's message; these rows read the summaries of the gallery's other sessions. Once the thread is drawn, and until both benches end, two of those sessions send their summaries in turn every 500 ms, as the host does while they work, and:
@@ -31,6 +31,8 @@ Each writes to `Documents/bench/latest.json` in the app's container, which the s
 
 `hand` opens the same thread as `scroll` and times it for 20 s while you scroll it with a finger, or a UI test does. The computer sends this thread in pages, as a real one does, and takes 250 ms for each, where the other benches have all of it at hand. A list moved in code is also never dragged nor slowing down, so use this one to say how a change feels, on a phone when you can. It adds how the thread moved (`handMoves`): how far, the time it stood at the top of what was drawn while there was more above, the times it stopped dead with no finger on it, and the times a row jumped. `live` is the same while the running turn is written, as `stream` writes it.
 
+`launch` measures cold startup across 3 computers holding 350 sessions, 6 projects, and 200 inbox items (built with the same mix as `home`). It first seeds each computer's cached lists to disk (`-KettuBench launch-seed`), then cold-launches the app 10 times (`-KettuBench launch`, configurable via `LAUNCH_RUNS`, and with `BENCH_OPT=1` for `-O` builds). Each run records five milestones from process start (`kp_proc.p_starttime`) and their adjacent segments: process start to app init, to first frame, to cached Home rows, to host connection, and to fresh Home lists replacing the cache, along with main-thread CPU time. The script reports the median and maximum of each stage.
+
 ## What keeps the app smooth
 
 - **Marks that repeat run in the render server.** The working dots, the shimmer, a running step's arc, the light over a drawing and a connection's pulse are Core Animation loops on layers (`YuyuCode/Common/LoopLayers.swift`), so they take no main thread time and keep moving while a row is made. A `TimelineView` or a `Canvas` drawn again for each frame takes that time from every scroll. The widgets draw the same marks still (`YuyuWidgets/StillMarks.swift`).
@@ -48,7 +50,7 @@ Each writes to `Documents/bench/latest.json` in the app's container, which the s
 
 ## Signposts
 
-Every build marks intervals that Instruments shows under Points of Interest (`YuyuCode/Common/Signposts.swift`): **Open session**, from asking the host for a session to its thread being read; **First frame**, from a tap on a session to the first frame that draws its live thread; **Apply patches**, each batch of patches applied to an open thread; **Build rows**, the thread's entries made into rows.
+Every build marks intervals that Instruments shows under Points of Interest (`YuyuCode/Common/Signposts.swift`): **Cold launch**, **First frame**, **Cached home**, **Connect host**, and **Fresh home** for cold startup (no extra disk I/O or polling in Release builds); **Open session**, from asking the host for a session to its thread being read; **First frame**, from a tap on a session to the first frame that draws its live thread; **Apply patches**, each batch of patches applied to an open thread; **Build rows**, the thread's entries made into rows.
 
 ## MetricKit
 

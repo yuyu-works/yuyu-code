@@ -2848,6 +2848,7 @@ final class HostModel: Identifiable {
       // Trying again after the computer closed the connection: why it did may be settled by now.
       if state == .connecting { closing = nil }
       if state == .connected {
+        LaunchSignposts.shared.markHostConnected()
         desktopStopping = false
         closing = nil
         nextTry = nil
