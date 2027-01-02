@@ -10,12 +10,18 @@ import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatPage
+import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.BotWorkVisibility
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.model.Project
+import com.anzhiyu.yuyucode.kit.model.SessionOrigin
+import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.botWorkGroupKey
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.Dispatchers
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -132,6 +138,51 @@ class CardHomeRowTest {
             )
             val legacySection = cardHomeRows(legacySnapshot, listOf(HomeBotItem(host, legacyState, legacy)), emptyList()).bots.single()
             assertEquals(50, legacySection.count)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test fun botWorkBatchUsesDesktopGroupKeyInCustomSessionOrder() {
+        val host = HostModel(
+            knownHost = KnownHost(name = "Host", publicKey = ByteArray(32) { 3 }),
+            channel = FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val bot = BotView(id = "b1", name = "Worker")
+            val groupKey = botWorkGroupKey(bot.id, "/p")
+            val project = Project(
+                path = "/p",
+                name = "Project",
+                sessionSort = SessionSort.CUSTOM,
+                sessionOrder = listOf("s1", groupKey, "s2"),
+            )
+            val sessions = listOf(
+                SessionSummary(id = "s1", agentId = "a", projectPath = "/p", updatedAt = 10.0),
+                SessionSummary(id = "s2", agentId = "a", projectPath = "/p", updatedAt = 20.0),
+                SessionSummary(
+                    id = "w1", agentId = "a", projectPath = "/p", updatedAt = 30.0,
+                    origin = SessionOrigin.BOT_WORK,
+                    bot = BotSessionRef(bot.id, visibility = BotWorkVisibility.PROJECT),
+                ),
+                SessionSummary(
+                    id = "w2", agentId = "a", projectPath = "/p", updatedAt = 40.0,
+                    origin = SessionOrigin.BOT_WORK,
+                    bot = BotSessionRef(bot.id, visibility = BotWorkVisibility.PROJECT),
+                ),
+            )
+            val state = host.state.value.copy(projects = listOf(project), bots = listOf(bot), sessions = sessions)
+            val snapshot = HomeProjectsSnapshot.build(
+                listOf(host to state), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
+                showEmpty = true, flatOrder = emptyList(),
+            )
+            val section = cardHomeRows(snapshot, listOf(HomeBotItem(host, state, bot)), emptyList()).projects.single()
+            assertEquals(listOf("s1", groupKey, "s2"), section.rows.map { it.itemId })
+            val planned = section.plan(HomeListLimits(max = 5, short = 1), emptyMap())
+            assertEquals(
+                listOf("s1", groupKey, "s2"),
+                planned.ordered.map { planned.byKey.getValue(it.id).itemId },
+            )
         } finally {
             host.stop()
         }

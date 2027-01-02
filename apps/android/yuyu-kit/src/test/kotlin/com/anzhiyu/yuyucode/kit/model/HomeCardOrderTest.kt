@@ -31,13 +31,27 @@ class HomeCardOrderTest {
         )
     }
 
-    @Test fun explicitProjectSortKeepsTheHostOrderInEveryGroup() {
-        for (sort in SessionSort.entries - SessionSort.ACTIVITY) {
+    @Test fun explicitNonCustomProjectSortKeepsTheHostOrderInEveryGroup() {
+        for (sort in SessionSort.entries - SessionSort.ACTIVITY - SessionSort.CUSTOM) {
             assertEquals(
                 listOf("ask2", "ask1", "run2", "run1", "new2", "new1", "main", "recent", "older"),
                 orderHomeCards(rows, null, previous, projectSort = sort).map { it.id },
             )
         }
+    }
+
+    @Test fun customProjectSortKeepsInputOrderWithoutRegroupingByState() {
+        assertEquals(
+            rows.map { it.id },
+            orderHomeCards(rows, null, previous, projectSort = SessionSort.CUSTOM).map { it.id },
+        )
+    }
+
+    @Test fun manualBotOrderKeepsInputOrderWithoutRegroupingByState() {
+        assertEquals(
+            rows.map { it.id },
+            orderHomeCards(rows, "main", previous, projectSort = null, manualOrder = true).map { it.id },
+        )
     }
 
     @Test fun aRunningWorkflowStaysRightBelowItsConversation() {

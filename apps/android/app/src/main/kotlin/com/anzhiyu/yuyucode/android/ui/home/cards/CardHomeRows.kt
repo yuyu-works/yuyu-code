@@ -131,7 +131,9 @@ internal data class CardHomeRow(
     val decides: Boolean = false,
     val running: Int = if (node.cardRunning(waiting > 0)) 1 else 0,
     val fresh: Boolean = node.isUnread || chat?.unread == true,
+    val orderItemId: String? = null,
 ) : ProjectOrderItem by node {
+    override val itemId: String get() = orderItemId ?: node.itemId
     override val sortTitle: String get() = title
     val priority: Int get() = when {
         waiting > 0 -> 0
@@ -321,8 +323,9 @@ internal fun cardHomeRows(
             }
         }
         val work = dispatch.projectRows(project)
+        val savedOrder = if (project.project == null) project.hostState.noProject?.sessionOrder else project.project.sessionOrder
         val entries = if (work.isEmpty()) rows else ProjectSessionOrder.sorted(
-            items = rows + work, by = project.currentSessionSort, order = project.project?.sessionOrder,
+            items = rows + work, by = project.currentSessionSort, order = savedOrder,
             unlisted = ProjectSessionOrder.Unlisted.TOP,
         )
         CardHomeSection(

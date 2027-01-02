@@ -12,13 +12,14 @@ class HomeListPlanTest {
 
     @Serializable
     private data class Stack(
+        val more: Int,
         val running: Int,
         val waiting: Int,
         val fresh: Int,
         val marks: List<String>,
         val names: List<String>,
     ) {
-        fun expected() = HomeListStack(running, waiting, fresh, marks, names)
+        fun expected() = HomeListStack(more, running, waiting, fresh, marks, names)
     }
 
     @Serializable
@@ -38,6 +39,7 @@ class HomeListPlanTest {
         val max: Int,
         val short: Int,
         val items: List<Row>,
+        val total: Int? = null,
         val want: Expected,
     )
 
@@ -45,14 +47,15 @@ class HomeListPlanTest {
     fun sharedCases(): List<DynamicTest> {
         val data = checkNotNull(javaClass.getResource("/home-list-cases.json")).readText()
         val cases = Json.decodeFromString<List<Case>>(data)
-        assertEquals(26, cases.size)
+        assertEquals(32, cases.size)
         return cases.map { case ->
             DynamicTest.dynamicTest("${case.kind}: ${case.name}") {
                 val plan = homeListPlan(
-                    HomeListKind.valueOf(case.kind.uppercase()),
-                    case.items.map { HomeListItem(it.id, HomeListState.valueOf(it.state.uppercase()), it.running) },
-                    case.max,
-                    case.short,
+                    kind = HomeListKind.valueOf(case.kind.uppercase()),
+                    items = case.items.map { HomeListItem(it.id, HomeListState.valueOf(it.state.uppercase()), it.running) },
+                    max = case.max,
+                    short = case.short,
+                    total = case.total ?: case.items.size,
                 )
                 with(case.want) {
                     assertEquals(opensByItself, plan.opensByItself)
