@@ -45,6 +45,11 @@ struct HomeProject: Identifiable, Equatable {
     let ended = host.tasks.values.filter { $0.archivedAt == nil && $0.inWorkflowHistory(host.summaries) }.map {
       HomeTreeBuilder.taskNode($0, summaries: host.summaries, index: host.homeIndex)
     }
+    if ended.isEmpty {
+      return buckets.map { bucket in
+        HomeProject(host: host, project: bucket.project, nodes: bucket.nodes.map { HomeNode(host: host, core: $0) })
+      }
+    }
     let records = HomeProjectGrouping.rows(homeTree: ended, projects: host.projects, noProject: host.noProject)
     func record(_ project: Project?) -> [TaskSummary] {
       (records.first { $0.project?.path == project?.path }?.nodes ?? []).compactMap(\.task)
@@ -161,7 +166,7 @@ struct HomeProject: Identifiable, Equatable {
   var rows: [HomeRow] {
     let sort = (project == nil ? host.noProject?.sessionSort : project?.sessionSort) ?? .activity
     let order = project == nil ? host.noProject?.sessionOrder : project?.sessionOrder
-    return ProjectSessionOrder.groups(
+    return ProjectSessionOrder.orderedRows(
       nodes,
       foldingIn: project?.path,
       sort: sort,
@@ -169,12 +174,22 @@ struct HomeProject: Identifiable, Equatable {
       pinnedSort: host.noProject?.pinnedSessionSort ?? .pin,
       pinnedOrder: host.noProject?.pinnedSessionOrder
     )
-    .flatMap(\.rows)
   }
 
   /// `rows` as they are placed: a running workflow stays right below its conversation. An order set
   /// by hand gives every row a place of its own.
-  var blocks: [[HomeRow]] { currentSessionSort == .custom ? rows.map { [$0] } : rows.blocks }
+  var blocks: [[HomeRow]] {
+    let sort = (project == nil ? host.noProject?.sessionSort : project?.sessionSort) ?? .activity
+    let order = project == nil ? host.noProject?.sessionOrder : project?.sessionOrder
+    return ProjectSessionOrder.orderedBlocks(
+      nodes,
+      foldingIn: project?.path,
+      sort: sort,
+      order: order,
+      pinnedSort: host.noProject?.pinnedSessionSort ?? .pin,
+      pinnedOrder: host.noProject?.pinnedSessionOrder
+    )
+  }
 
   func visibleRows(_ folds: HomeFolds) -> [HomeRow] {
     preview?.shown(folds.length(for: foldKey)) ?? []
