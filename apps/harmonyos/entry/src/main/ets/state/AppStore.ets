@@ -1,7 +1,7 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
 import { AgentUpdates } from '../yuyu/parity/YuyuAgentUpdates';
-import { forgetBotChatOrder, forgetHomeModes } from '../yuyu/parity/YuyuHomeModeStore';
+import { forgetBotChatOrder, forgetHomeModes, pruneBotChatOrdersForHost } from '../yuyu/parity/YuyuHomeModeStore';
 import { parseDeviceActivityList } from './HostAdminProtocol';
 import { buildBotSpendParams, parseBotSpend } from './BotProtocol';
 import type { BotSpendRequestParams } from './BotProtocol';
@@ -9097,6 +9097,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
               }
             }
             this.botAvatarImages?.reconcileHost(id, liveImageBotIds);
+            if (IOS_PARITY_UI && !this.demoOnly) pruneBotChatOrdersForHost(this.workflowOwner(), id, liveBotIds);
             this.botListsRead.add(id);
             for (let i = 0; i < normalizedBots.length; i++) {
               this.syncBotAvatarForBot(normalizedBots[i]);

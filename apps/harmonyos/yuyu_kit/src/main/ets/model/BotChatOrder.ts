@@ -176,3 +176,43 @@ export function pruneBotChatLists(
   }
   return { all: nextAll, order: nextOrder };
 }
+
+
+export type OwnerOrdersTransition = 'same' | 'adopt' | 'hold' | 'separate';
+
+interface ParsedOwnerKey {
+  scope: string;
+  account: string;
+}
+
+function parseOwnerKey(owner: string): ParsedOwnerKey {
+  if (!owner) return { scope: '', account: '' };
+  try {
+    const parsed = JSON.parse(owner) as Object;
+    if (Array.isArray(parsed) && parsed.length >= 2) {
+      const items = parsed as Object[];
+      const scope = typeof items[0] === 'string' ? items[0] as string : '';
+      const account = typeof items[1] === 'string' ? items[1] as string : '';
+      return { scope, account };
+    }
+  } catch {
+    // Non-JSON legacy owner key: treat as scope with empty account.
+  }
+  return { scope: owner, account: '' };
+}
+
+/**
+ * Decides how stored Bot chat orders transition between `savedOwner` and `nextOwner`.
+ * Signed-out -> signed-in adopts existing orders; cold-start unreadable login holds them
+ * without clearing; only switching server scope or switching from one account to another separates.
+ */
+export function ownerOrdersTransition(savedOwner: string, nextOwner: string): OwnerOrdersTransition {
+  if (savedOwner === nextOwner) return 'same';
+  const saved = parseOwnerKey(savedOwner);
+  const next = parseOwnerKey(nextOwner);
+  if (saved.scope !== next.scope) return 'separate';
+  if (saved.account === next.account) return 'same';
+  if (saved.account === '' && next.account !== '') return 'adopt';
+  if (saved.account !== '' && next.account === '') return 'hold';
+  return 'separate';
+}

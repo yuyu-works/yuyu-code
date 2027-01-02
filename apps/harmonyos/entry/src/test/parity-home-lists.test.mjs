@@ -25,7 +25,7 @@ test('Appearance has independent choices and reads back changes to both counts',
   const rows = open(YuyuHomeCountRows, {
     palette: LIGHT_PALETTE, onMaxChange: n => seen.push(['max', n]), onShortChange: n => seen.push(['short', n]),
   });
-  assert.match(textOn(rows), /Sessions on Home Show at most 5.*Show when shortened 1/);
+  assert.match(textOn(rows), /Sessions on Home Show at most 5.*Show when shortened 1.*Tap Show more for the rest/);
   assert.equal(all(rows, 'Row').filter(row => row.bindMenu).length, 2);
   const max = rows.options(false);
   const short = rows.options(true);
@@ -36,7 +36,7 @@ test('Appearance has independent choices and reads back changes to both counts',
   short[1].action();
   assert.deepEqual(seen, [['max', 8], ['short', 2]]);
   Object.assign(rows, { max: 8, short: 2, language: 'zh-CN', textSizeIndex: 6, isDark: true, palette: DARK_PALETTE });
-  assert.match(textOn(rows), /首页的会话 展开时最多显示 8 个.*收短后显示 2 个/);
+  assert.match(textOn(rows), /首页的会话 展开时最多显示 8 个.*收短后显示 2 个.*其余的点「再显示」在原地列出来/);
   assert.equal(rows.options(true)[1].on, true);
 });
 

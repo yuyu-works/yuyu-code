@@ -1171,33 +1171,129 @@ test('Bot chat order persists locally per computer+Bot and clears on Bot delete,
   assert.deepEqual(render().inputBox.current.botChatOrders, {});
 });
 
-test('dragging a project out of recent sort switches to custom and Undo restores both sort and order', async () => {
+test('projects only reorder in custom sort; recent and name sorts ignore project drag without toast or switch', () => {
   const alpha = { ...project, name: 'Alpha', path: '/alpha', movable: true, order: 0 };
   const beta = { ...project, name: 'Beta', path: '/beta', movable: true, order: 1 };
-  const { store, render } = fixture('Home', {
+  const reorders = [];
+  const toasts = [];
+  const { store, page, render } = fixture('Home', {
     homeProjectSort: 'recent',
     hostProjectsByHost: { a: [alpha, beta] },
   });
-  const requests = [];
-  const toasts = [];
-  const client = store.clients.get('h1');
-  store.clients.set('a', client);
-  store.showToast = (message, actionLabel, onAction, icon) => toasts.push({ message, actionLabel, onAction, icon });
-  client.call = async (req) => {
-    requests.push(req);
-    return { projects: [beta, alpha] };
-  };
+  page.onReorder = change => reorders.push(change);
+  store.showToast = (message) => toasts.push(message);
   render().onReorder({ kind: 'host_move', hostId: 'a', projectPath: '/beta', beforePath: '/alpha' });
-  assert.equal(store.homeProjectSort, 'custom');
-  await new Promise(r => setImmediate(r));
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].method, 'projects.move');
-  assert.equal(toasts.length, 1);
-  assert.equal(toasts[0].message, 'Projects now use manual order');
-  assert.equal(toasts[0].actionLabel, 'Undo');
-  toasts[0].onAction();
-  await new Promise(r => setImmediate(r));
   assert.equal(store.homeProjectSort, 'recent');
-  assert.equal(requests.length, 2);
-  assert.deepEqual(requests[1].params, { path: '/beta', before: null });
+  assert.deepEqual(reorders, []);
+  assert.deepEqual(toasts, []);
+  store.homeProjectSort = 'name';
+  render().onReorder({ kind: 'host_move', hostId: 'a', projectPath: '/beta', beforePath: '/alpha' });
+  assert.equal(store.homeProjectSort, 'name');
+  assert.deepEqual(reorders, []);
+  // In custom sort, project drag forwards directly without switching or showing a toast
+  store.homeProjectSort = 'custom';
+  const change = { kind: 'host_move', hostId: 'a', projectPath: '/beta', beforePath: '/alpha' };
+  render().onReorder(change);
+  assert.deepEqual(reorders, [change]);
+  assert.deepEqual(toasts, []);
+});
+
+test('HomeModes.sync never scans store.bots; vanished Bots are pruned on bots.list completion via revision', () => {
+  const { store, parts, render } = fixture('Home', {
+    hosts: [host('a'), host('b')],
+    bots: [helper('a'), helper('b')],
+  });
+  const order = { ids: ['main', 'second'], newest: 50 };
+  render().onReorderBotChats('a', 'bot', order);
+  render().onReorderBotChats('b', 'bot', order);
+
+  // Trap store.bots on a fresh HomeModes instance: sync() must NEVER touch store.bots
+  const modes = new parts.HomeModes();
+  const trappedStore = Object.create(store);
+  Object.defineProperty(trappedStore, 'bots', {
+    get() { throw new Error('HomeModes.sync must not read store.bots'); },
+  });
+  modes.sync(trappedStore);
+  assert.deepEqual(modes.botChatOrders(), { 'a/bot': order, 'b/bot': order });
+
+  // Pruning happens when bots.list finishes for host a (with bot gone)
+  assert.equal(parts.pruneBotChatOrdersForHost(store.workflowOwner(), 'a', new Set(['other'])), true);
+  assert.equal(parts.pruneBotChatOrdersForHost(store.workflowOwner(), 'a', new Set(['other'])), false);
+  // Next sync picks up the pruned orders via revision without touching store.bots
+  modes.sync(trappedStore);
+  assert.deepEqual(modes.botChatOrders(), { 'b/bot': order });
+});
+
+test('Bot chat orders survive sign-in and cold-start unreadable login, separating only on real account switch', () => {
+  const { store, parts, scope, render } = fixture('Home', {
+    hosts: [host('a')],
+    bots: [helper('a')],
+  });
+  let currentAccount = '';
+  store.workflowOwner = () => JSON.stringify([scope.server, currentAccount]);
+  const order = { ids: ['main', 'second'], newest: 88 };
+
+  // 1. Save while signed out
+  render().onReorderBotChats('a', 'bot', order);
+  assert.deepEqual(render().inputBox.current.botChatOrders['a/bot'], order);
+
+  // 2. Sign in to alice: orders are adopted, NOT cleared
+  currentAccount = 'alice';
+  parts.accountSession.state = { status: 'signedIn' };
+  store.hosts = [host('a')];
+  assert.deepEqual(render().inputBox.current.botChatOrders['a/bot'], order);
+
+  // 3. Cold-start unreadable login (loading / storage error / transient empty account): orders held, NOT cleared
+  currentAccount = '';
+  parts.accountSession.state = { status: 'signedOut', error: 'storage' };
+  store.hosts = [host('a')];
+  assert.deepEqual(render().inputBox.current.botChatOrders['a/bot'], order);
+
+  // 4. Sign back into alice: still intact
+  currentAccount = 'alice';
+  parts.accountSession.state = { status: 'signedIn' };
+  store.hosts = [host('a')];
+  assert.deepEqual(render().inputBox.current.botChatOrders['a/bot'], order);
+
+  // 5. Switch from alice to bob: real account switch separates orders
+  currentAccount = 'bob';
+  store.hosts = [host('a')];
+  assert.deepEqual(render().inputBox.current.botChatOrders, {});
+});
+
+
+test('signing out keeps Bot chat orders even when account hosts vanish; only signing into a different account clears them', () => {
+  const { store, parts, scope, render } = fixture('Home', {
+    hosts: [host('a')],
+    bots: [helper('a')],
+  });
+  let currentAccount = 'alice';
+  parts.accountSession.state = { status: 'signedIn' };
+  store.workflowOwner = () => JSON.stringify([scope.server, currentAccount]);
+  const order = { ids: ['main', 'second'], newest: 123 };
+
+  render().onReorderBotChats('a', 'bot', order);
+  assert.deepEqual(render().inputBox.current.botChatOrders['a/bot'], order);
+
+  // Sign out: account clears and cloud-paired host vanishes from store.hosts
+  currentAccount = '';
+  parts.accountSession.state = { status: 'signedOut' };
+  store.hosts = [];
+  render();
+
+  // Sign back in as alice with host a restored: orders are still intact!
+  currentAccount = 'alice';
+  parts.accountSession.state = { status: 'signedIn' };
+  store.hosts = [host('a')];
+  assert.deepEqual(render().inputBox.current.botChatOrders['a/bot'], order);
+
+  // Sign out again, then sign in as bob: NOW separated and cleared
+  currentAccount = '';
+  parts.accountSession.state = { status: 'signedOut' };
+  store.hosts = [];
+  render();
+  currentAccount = 'bob';
+  parts.accountSession.state = { status: 'signedIn' };
+  store.hosts = [host('a')];
+  assert.deepEqual(render().inputBox.current.botChatOrders, {});
 });

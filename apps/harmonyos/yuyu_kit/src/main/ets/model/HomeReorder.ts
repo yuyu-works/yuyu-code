@@ -83,3 +83,156 @@ export function reorderHome(input: HomeReorderInput): string[] | null {
   }
   return order;
 }
+
+
+export interface LiveDropNeighbors {
+  prev: string | null;
+  next: string | null;
+}
+
+/**
+ * Resolves the surviving neighbors around `movedId` after a drop when one or more rows
+ * above or below the drop slot were archived/removed during the drag. Walks upward first
+ * so the drag still lands below the nearest surviving item above instead of failing.
+ */
+export function resolveLiveDropNeighbors(
+  afterIds: ReadonlyArray<string>,
+  liveIds: ReadonlyArray<string>,
+  movedId: string,
+): LiveDropNeighbors | null {
+  const liveSet = new Set<string>(liveIds);
+  if (!liveSet.has(movedId)) return null;
+  const pos = afterIds.indexOf(movedId);
+  if (pos < 0) return null;
+  let prev: string | null = null;
+  for (let i = pos - 1; i >= 0; i--) {
+    const id = afterIds[i];
+    if (id !== movedId && liveSet.has(id)) {
+      prev = id;
+      break;
+    }
+  }
+  let next: string | null = null;
+  for (let i = pos + 1; i < afterIds.length; i++) {
+    const id = afterIds[i];
+    if (id !== movedId && liveSet.has(id)) {
+      next = id;
+      break;
+    }
+  }
+  if (prev === null && next === null) return null;
+  return { prev, next };
+}
+
+/**
+ * Finds the nearest drop slot index in `peers` when nudging `movedId` by `delta` (-1 up, +1 down),
+ * treating a conversation together with its following workflows as one block so Move up / Move down
+ * never lands inside its own or a neighbor's workflow block as a silent no-op.
+ * Returns -1 when no move in that direction changes the order.
+ */
+export function nudgeTargetIndex(
+  peers: ReadonlyArray<string>,
+  follows: Record<string, string>,
+  movedId: string,
+  delta: -1 | 1,
+): number {
+  const from = peers.indexOf(movedId);
+  if (from < 0) return -1;
+  for (let to = from + delta; to >= 0 && to < peers.length; to += delta) {
+    const after: string[] = [];
+    for (let i = 0; i < peers.length; i++) {
+      if (i !== from) after.push(peers[i]);
+    }
+    after.splice(to, 0, movedId);
+    const prev = to > 0 ? after[to - 1] : null;
+    const next = to + 1 < after.length ? after[to + 1] : null;
+    const nextOrder = reorderHome({ shown: peers, follows, moved: movedId, prev, next });
+    if (nextOrder !== null && (nextOrder.indexOf(movedId) - from) * delta > 0) {
+      return to;
+    }
+  }
+  return -1;
+}
+
+export interface HeadingDragCompensation {
+  scrollY: number;
+  shortfall: number;
+  guardBeforeSwap: boolean;
+}
+
+/**
+ * Computes the same-frame scroll offset needed to keep the dragged heading stationary under
+ * the finger when blocks above it collapse to one line. When the list is too short to
+ * compensate fully (shortfall > 0), `guardBeforeSwap` tells the caller to wait for further
+ * finger movement before committing a swap.
+ */
+export function computeHeadingDragCompensation(
+  currentScrollY: number,
+  removedAbove: number,
+  maxScrollAfter: number = Number.POSITIVE_INFINITY,
+): HeadingDragCompensation {
+  const safeCurrent = currentScrollY > 0 ? currentScrollY : 0;
+  const safeRemoved = removedAbove > 0 ? removedAbove : 0;
+  const safeMax = maxScrollAfter >= 0 ? maxScrollAfter : 0;
+  const desired = safeCurrent - safeRemoved;
+  const scrollY = Math.max(0, Math.min(desired, safeMax));
+  const shortfall = Math.abs(desired - scrollY);
+  return { scrollY, shortfall, guardBeforeSwap: shortfall > 0.5 };
+}
+
+/**
+ * Computes the scroll offset after temporarily collapsed groups re-expand on drop,
+ * using purely list order and row heights (never recycled component geometry) so the
+ * freshly dropped heading stays visible at the same screen Y.
+ */
+export function computeHeadingDropRestoreScroll(
+  dropScrollY: number,
+  collapsedAbove: number,
+  expandedAbove: number,
+  maxScrollAfter: number = Number.POSITIVE_INFINITY,
+): number {
+  const safeDrop = dropScrollY > 0 ? dropScrollY : 0;
+  const safeCollapsed = collapsedAbove > 0 ? collapsedAbove : 0;
+  const safeExpanded = expandedAbove > 0 ? expandedAbove : 0;
+  const safeMax = maxScrollAfter >= 0 ? maxScrollAfter : 0;
+  const screenY = safeCollapsed - safeDrop;
+  const desired = safeExpanded - screenY;
+  return Math.max(0, Math.min(desired, safeMax));
+}
+
+/**
+ * Builds the full base chat list for a Bot's first manual drag: keeps the exact screen order
+ * seen when the drag began (filtered to still-live chats), appending any brand-new chats at
+ * the end, so unrelated chats never re-sort by time or status on the first drag.
+ */
+export interface IdentifiableItem {
+  id: string;
+}
+
+export function baseBotChatScreenOrder<T extends IdentifiableItem>(
+  beforeListed: ReadonlyArray<T>,
+  liveListed: ReadonlyArray<T>,
+): T[] {
+  const liveById = new Map<string, T>();
+  for (let i = 0; i < liveListed.length; i++) {
+    liveById.set(liveListed[i].id, liveListed[i]);
+  }
+  const out: T[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < beforeListed.length; i++) {
+    const id = beforeListed[i].id;
+    const live = liveById.get(id);
+    if (live !== undefined && !seen.has(id)) {
+      out.push(live);
+      seen.add(id);
+    }
+  }
+  for (let i = 0; i < liveListed.length; i++) {
+    const item = liveListed[i];
+    if (!seen.has(item.id)) {
+      out.push(item);
+      seen.add(item.id);
+    }
+  }
+  return out;
+}

@@ -5,6 +5,7 @@ import test from 'node:test';
 import {
   moveBotChat,
   orderBotChats,
+  ownerOrdersTransition,
   parseBotChatLists,
   pruneBotChatLists,
 } from '../../../yuyu_kit/src/main/ets/model/BotChatOrder.ts';
@@ -45,4 +46,17 @@ test('parseBotChatLists and pruneBotChatLists sanitize malformed values and prun
     all: {},
     order: { c: { ids: ['m'], newest: 0 } },
   });
+});
+
+
+test('ownerOrdersTransition keeps orders across sign-in and cold-start unreadable login, separating only real switches', () => {
+  const signedOut = JSON.stringify(['srv1', '']);
+  const alice = JSON.stringify(['srv1', 'alice']);
+  const bob = JSON.stringify(['srv1', 'bob']);
+  const otherServer = JSON.stringify(['srv2', 'alice']);
+  assert.equal(ownerOrdersTransition(alice, alice), 'same');
+  assert.equal(ownerOrdersTransition(signedOut, alice), 'adopt');
+  assert.equal(ownerOrdersTransition(alice, signedOut), 'hold');
+  assert.equal(ownerOrdersTransition(alice, bob), 'separate');
+  assert.equal(ownerOrdersTransition(alice, otherServer), 'separate');
 });

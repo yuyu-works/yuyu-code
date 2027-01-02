@@ -6,22 +6,19 @@ export interface HomeListWords {
   shortened: string;
   note: string;
   switchedToManual: string;
-  projectsSwitchedToManual: string;
 }
 
 const zh: HomeListWords = {
   settings: '首页的会话', maximum: '展开时最多显示', shortened: '收短后显示',
-  note: '一个 Bot、一个项目在首页列几个，其余的收在最后一叠。等你处理的没列进来时，会多列一个。',
+  note: '一个 Bot、一个项目在首页列几个，其余的点「再显示」在原地列出来。等你处理的没列进来时，会多列一个。',
   switchedToManual: '已改成手动排序',
-  projectsSwitchedToManual: '项目已改成手动排序',
 };
 
 const en: HomeListWords = {
   settings: 'Sessions on Home', maximum: 'Show at most', shortened: 'Show when shortened',
-  note: 'How many each Bot or project lists on Home. The rest go into the last stack. ' +
+  note: 'How many each Bot or project lists on Home. Tap Show more for the rest. ' +
     'If none of the listed ones needs you, one that does is added.',
   switchedToManual: 'Switched to manual order',
-  projectsSwitchedToManual: 'Projects now use manual order',
 };
 
 export function homeListWords(language: string): HomeListWords {

@@ -502,8 +502,18 @@ test('a project with only Bot work still opens, counting running sessions inside
   assert.equal(group.blocks[1].lines[0].batch, 3);
   assert.equal(group.blocks[1].open, true);
   const opened = [];
-  const page = makePage({ input: source, onOpenBotWork: (...args) => opened.push(args) });
+  const openedSessions = [];
+  const page = makePage({
+    input: source,
+    onOpenBotWork: (...args) => opened.push(args),
+    onOpenSession: (...args) => openedSessions.push(args),
+  });
   controls(page).find(c => c.label.includes('3 sessions')).press();
+  assert.deepEqual(opened, []);
+  assert.match(textOn(page), /w1.*w2.*w3.*All/);
+  controls(page).find(c => c.label.includes('w1')).press();
+  assert.deepEqual(openedSessions, [['a', 'a/w1']]);
+  all(page, 'Row').find(r => r.accessibilityText?.[0] === 'All 3 sessions').onClick[0]();
   assert.deepEqual(opened, [['a', 'helper', '/code']]);
   setHomeInput(page, input({ bots: [bot], shownBotIds: [bot.id], botSessions: work.slice(0, 1) }));
   assert.match(textOn(page), /w1/);
@@ -847,8 +857,18 @@ test('a remote batch disambiguates its Bot owner from its project computer', () 
     botSessions: ['first', 'second'].map(name => session('b', name, { origin: 'bot_work',
       bot: { role: 'work', botId: bot.id, homeHostId: 'a' }, phase: 'running' })),
   });
-  const page = makePage({ input: source, onOpenBotWork: (...args) => calls.push(args) });
+  const openedSessions = [];
+  const page = makePage({
+    input: source,
+    onOpenBotWork: (...args) => calls.push(args),
+    onOpenSession: (...args) => openedSessions.push(args),
+  });
   controls(page).find(c => c.label.includes('2 sessions')).press();
+  assert.deepEqual(calls, []);
+  assert.match(textOn(page), /first.*second.*All/);
+  controls(page).find(c => c.label.includes('first')).press();
+  assert.deepEqual(openedSessions, [['b', 'b/first']]);
+  all(page, 'Row').find(r => r.accessibilityText?.[0] === 'All 2 sessions').onClick[0]();
   assert.deepEqual(calls, [['b', 'helper', '/code', 'a']]);
 });
 
@@ -975,4 +995,258 @@ test('one-line tail drops status before All word and never truncates Show X more
   const shortenBtn = all(page, 'Stack').find(s => s.accessibilityText?.[0] === '收短');
   assert.ok(shortenBtn);
   assert.equal(shortenBtn.displayPriority[0], 3);
+});
+
+
+test('Bot work batch expands inline with 5 active-first rows, Show X more, Show less, and All', () => {
+  const work = Array.from({ length: 8 }, (_, i) => session('a', 'w' + i, {
+    origin: 'bot_work',
+    bot: { botId: bot.id, role: 'work' },
+    phase: i === 6 ? 'needs_you' : i === 7 ? 'running' : 'idle',
+    pendingRequestCount: i === 6 ? 1 : 0,
+    updatedAt: now - i * 1000,
+  }));
+  const openedSessions = [];
+  const openedBatch = [];
+  const page = makePage({
+    input: input({ bots: [bot], shownBotIds: [bot.id], botSessions: work }),
+    onOpenSession: (...args) => openedSessions.push(args),
+    onOpenBotWork: (...args) => openedBatch.push(args),
+  });
+  // Collapsed initially
+  assert.doesNotMatch(textOn(page), /w6/);
+  controls(page).find(c => c.label.includes('8 sessions')).press();
+  // Waiting (w6) and running (w7) appear first inside the initial 5; idle w3..w5 hidden behind Show 3 more
+  const firstFive = textOn(page);
+  assert.match(firstFive, /w6.*w7.*w0.*w1.*w2/);
+  assert.doesNotMatch(firstFive, /w5/);
+  assert.match(firstFive, /Show 3 more.*All/);
+  controls(page).find(c => c.label.includes('w6')).press();
+  assert.deepEqual(openedSessions, [['a', 'a/w6']]);
+  // Expand all inside batch
+  controls(page).find(c => c.label.includes('Show 3 more')).press();
+  const expandedAll = textOn(page);
+  assert.match(expandedAll, /w5.*Show less.*All/);
+  // Show less returns to 5
+  controls(page).find(c => c.label.includes('Show less')).press();
+  assert.match(textOn(page), /Show 3 more/);
+  assert.doesNotMatch(textOn(page), /w5/);
+  // All opens the full Bot work list
+  all(page, 'Row').find(r => r.accessibilityText?.[0] === 'All 8 sessions').onClick[0]();
+  assert.deepEqual(openedBatch, [['a', 'helper', '/code']]);
+  // Tapping card header collapses it again
+  controls(page).find(c => c.label.includes('8 sessions')).press();
+  assert.doesNotMatch(textOn(page), /w6/);
+});
+
+test('accessibility Move up / Move down menu and Alt+Up / Alt+Down share the drag save path', () => {
+  const reorderedSessions = [];
+  const reorderedChats = [];
+  const reorderedBots = [];
+  const bots = [
+    { ...bot, id: 'personal', name: 'Personal',
+      chats: [{ id: 'm0', title: 'Main', kind: 'main', archived: false, updatedAt: now }] },
+    { ...bot, id: 'b1', name: 'AlphaBot',
+      chats: [
+        { id: 'm1', title: 'Main1', kind: 'main', archived: false, updatedAt: now },
+        { id: 'c2', title: 'Chat2', kind: 'user', archived: false, updatedAt: now - 1000 },
+        { id: 'c3', title: 'Chat3', kind: 'user', archived: false, updatedAt: now - 2000 },
+      ] },
+    { ...bot, id: 'b2', name: 'BetaBot',
+      chats: [{ id: 'm2', title: 'Main2', kind: 'main', archived: false, updatedAt: now }] },
+  ];
+  const sessions = [
+    session('a', 's1', { updatedAt: now }),
+    session('a', 's2', { updatedAt: now - 1000 }),
+    session('a', 's3', { updatedAt: now - 2000 }),
+  ];
+  const page = makePage({
+    input: input({
+      hosts: [host('a', { personalAgentSupported: true })],
+      readings: [{ hostId: 'a', phase: 'ready', personalBotId: 'personal' }],
+      bots,
+      sessions: [...sessions, session('a', 'p1', { pinnedAt: 5 }), session('a', 'p2', { pinnedAt: 4 })],
+      projectsByHost: { a: [{ ...project, sessionSort: 'recent' }] },
+    }),
+    onReorderSessions: (...args) => reorderedSessions.push(args),
+    onReorderBotChats: (...args) => reorderedChats.push(args),
+    onReorderBot: (...args) => reorderedBots.push(args),
+    getUIContext: () => ({ px2vp: n => n, getComponentUtils: () => ({ getRectangleById: () => ({ size: { width: 360, height: 66 }, windowOffset: { x: 0, y: 0 } }) }) }),
+  });
+  textOn(page);
+  const lane = page.lanes.find(l => l.section.key === 'host:a');
+  const rowOf = pred => Array.from({ length: lane.rows.totalCount() }, (_, i) => lane.rows.getData(i)).find(pred);
+
+  // Project sessions: s1 down only, s2 up+down, s3 up only
+  const s1Row = rowOf(r => r.line?.key === 'a/s1');
+  const s2Row = rowOf(r => r.line?.key === 'a/s2');
+  const s3Row = rowOf(r => r.line?.key === 'a/s3');
+  assert.deepEqual([s1Row.canMoveUp, s1Row.canMoveDown], [false, true]);
+  assert.deepEqual([s2Row.canMoveUp, s2Row.canMoveDown], [true, true]);
+  assert.deepEqual([s3Row.canMoveUp, s3Row.canMoveDown], [true, false]);
+  page.rowMenu(s2Row);
+  const moveUpCmd = page.commands.find(c => c.name === 'Move up');
+  assert.ok(moveUpCmd);
+  assert.ok(page.commands.some(c => c.name === 'Move down'));
+  moveUpCmd.action();
+  assert.equal(reorderedSessions.length, 1);
+  assert.deepEqual(reorderedSessions[0][2], ['s2', 's1', 's3']);
+  assert.equal(reorderedSessions[0][3], 'recent');
+
+  // Keyboard Alt+Up on s3 dispatches same save path
+  const handled = page.handleRowKey(s3Row, {
+    type: 'KeyType.Down',
+    keyCode: 'KeyCode.KEYCODE_DPAD_UP',
+    getModifierKeyState: keys => keys.includes('Alt'),
+  });
+  assert.equal(handled, true);
+  assert.equal(reorderedSessions.length, 2);
+  assert.deepEqual(reorderedSessions[1][2], ['s1', 's3', 's2']);
+
+  // Bot main chat has no move actions; c2 has down only; c3 has up only
+  const mainRow = rowOf(r => r.line?.chat?.id === 'm1');
+  const c2Row = rowOf(r => r.line?.chat?.id === 'c2');
+  const c3Row = rowOf(r => r.line?.chat?.id === 'c3');
+  assert.equal(mainRow.draggable, false);
+  assert.ok(!(mainRow.actions ?? []).includes('moveUp'));
+  assert.ok(!(mainRow.actions ?? []).includes('moveDown'));
+  assert.deepEqual([c2Row.canMoveUp, c2Row.canMoveDown], [false, true]);
+  assert.deepEqual([c3Row.canMoveUp, c3Row.canMoveDown], [true, false]);
+  page.rowMenu(c3Row);
+  page.commands.find(c => c.name === 'Move up').action();
+  assert.deepEqual(reorderedChats, [['a', 'b1', { ids: ['m1', 'c3', 'c2'], newest: now }]]);
+  // Verify zh-CN menu labels show 上移 / 下移
+  page.language = 'zh-CN';
+  page.rowMenu(s2Row);
+  assert.ok(page.commands.some(c => c.name === '上移'));
+  assert.ok(page.commands.some(c => c.name === '下移'));
+  page.language = 'en';
+
+  // Personal Bot has no move actions; b1/b2 move within host band
+  const personalRow = rowOf(r => r.heading && r.block.bot?.id === 'personal');
+  const b2Row = rowOf(r => r.heading && r.block.bot?.id === 'b2');
+  assert.equal(personalRow.draggable, false);
+  assert.equal(b2Row.canMoveUp, true);
+  page.rowMenu(b2Row);
+  page.commands.find(c => c.name === 'Move up').action();
+  assert.deepEqual(reorderedBots, [['a', 'a/b2', 'a/b1', ['a/b1', 'a/b2']]]);
+  // Pinned section has no Move up / Move down
+  const pinnedLane = page.lanes.find(l => l.section.key === 'pinned');
+  const pinnedRows = Array.from({ length: pinnedLane.rows.totalCount() }, (_, i) => pinnedLane.rows.getData(i));
+  assert.ok(pinnedRows.every(r => !r.draggable && !(r.actions ?? []).includes('moveUp') && !(r.actions ?? []).includes('moveDown')));
+
+  // Offline / old host has no Move up / Move down
+  const offlinePage = makePage({
+    input: input({
+      hosts: [host('a', { connection: 'offline' })],
+      sessions,
+      projectsByHost: { a: [{ ...project, sessionSort: 'recent' }] },
+    }),
+  });
+  textOn(offlinePage);
+  const offLane = offlinePage.lanes.find(l => l.section.key === 'host:a');
+  const offRow = Array.from({ length: offLane.rows.totalCount() }, (_, i) => offLane.rows.getData(i))
+    .find(r => r.line?.key === 'a/s2');
+  assert.equal(offRow.draggable, false);
+  assert.ok(!(offRow.actions ?? []).includes('moveUp'));
+  assert.ok(!(offRow.actions ?? []).includes('moveDown'));
+});
+
+
+test('project headings are only draggable in custom sort; recent and name sorts keep long-press menu only', () => {
+  const alpha = { name: 'Alpha', path: '/alpha', lastOpenedAt: 2, movable: true, order: 0 };
+  const beta = { name: 'Beta', path: '/beta', lastOpenedAt: 1, movable: true, order: 1 };
+  for (const sort of ['recent', 'name', 'custom']) {
+    const reorders = [];
+    const page = makePage({
+      input: input({ sort, showEmpty: true, projectsByHost: { a: [alpha, beta] } }),
+      onReorder: change => reorders.push(change),
+    });
+    textOn(page);
+    const lane = page.lanes.find(l => l.section.key === 'host:a');
+    const headings = Array.from({ length: lane.rows.totalCount() }, (_, i) => lane.rows.getData(i))
+      .filter(r => r.heading && r.block.kind === 'project');
+    assert.equal(headings.length, 2);
+    const expectDrag = sort === 'custom';
+    assert.deepEqual(headings.map(h => h.draggable), [expectDrag, expectDrag]);
+    assert.equal((headings[0].actions ?? []).includes('moveDown'), expectDrag);
+    assert.equal(page.move(lane, 0, 1), expectDrag);
+    assert.equal(reorders.length, expectDrag ? 1 : 0);
+  }
+});
+
+test('Move up / Move down moves across a whole session+workflow block in one tap', () => {
+  const reorders = [];
+  const s1 = session('a', 's1', { updatedAt: now });
+  const s2 = session('a', 's2', { updatedAt: now - 5000 });
+  const w1 = { hostId: 'a', hostName: 'Computer a', id: 'w1', title: 'Flow 1', projectPath: project.path,
+    projectName: project.name, workflowName: 'Build', status: 'running', from: { sessionId: 's1' },
+    agents: [], steps: [], createdAt: now, updatedAt: now };
+  const w2 = { hostId: 'a', hostName: 'Computer a', id: 'w2', title: 'Flow 2', projectPath: project.path,
+    projectName: project.name, workflowName: 'Deploy', status: 'running', from: { sessionId: 's2' },
+    agents: [], steps: [], createdAt: now - 5000, updatedAt: now - 5000 };
+  const page = makePage({
+    input: input({
+      sessions: [s1, s2],
+      tasks: [w1, w2],
+      projectsByHost: { a: [{ ...project, sessionSort: 'activity' }] },
+    }),
+    onReorderSessions: (...args) => reorders.push(args),
+    getUIContext: () => ({ px2vp: n => n, getComponentUtils: () => ({ getRectangleById: () => ({ size: { width: 360, height: 66 }, windowOffset: { x: 0, y: 0 } }) }) }),
+  });
+  textOn(page);
+  const lane = page.lanes.find(l => l.section.key === 'host:a');
+  const rows = Array.from({ length: lane.rows.totalCount() }, (_, i) => lane.rows.getData(i));
+  const s1Row = rows.find(r => r.line?.key === 'a/s1');
+  const s2Row = rows.find(r => r.line?.key === 'a/s2');
+  // s1 can move down past [s2, w2]; s2 is already the last block so canMoveDown must be false
+  assert.deepEqual([s1Row.canMoveUp, s1Row.canMoveDown], [false, true]);
+  assert.deepEqual([s2Row.canMoveUp, s2Row.canMoveDown], [true, false]);
+  page.rowMenu(s1Row);
+  page.commands.find(c => c.name === 'Move down').action();
+  assert.equal(reorders.length, 1);
+  assert.deepEqual(reorders[0][2], ['s2', 'w2', 's1', 'w1']);
+  page.rowMenu(s2Row);
+  assert.equal(page.commands.some(c => c.name === 'Move down'), false);
+  page.commands.find(c => c.name === 'Move up').action();
+  assert.equal(reorders.length, 2);
+  assert.deepEqual(reorders[1][2], ['s2', 'w2', 's1', 'w1']);
+});
+
+
+test('every workflow under a session with 2+ workflows has working Move up and Move down', () => {
+  const reorders = [];
+  const s0 = session('a', 's0', { updatedAt: now + 5000 });
+  const s1 = session('a', 's1', { updatedAt: now });
+  const s2 = session('a', 's2', { updatedAt: now - 5000 });
+  const mkTask = (id, at) => ({
+    hostId: 'a', hostName: 'Computer a', id, title: 'Flow ' + id, projectPath: project.path,
+    projectName: project.name, workflowName: 'Flow', status: 'running', from: { sessionId: 's1' },
+    agents: [], steps: [], createdAt: at, updatedAt: at,
+  });
+  const page = makePage({
+    input: input({
+      sessions: [s0, s1, s2],
+      tasks: [mkTask('w1', now), mkTask('w2', now - 100), mkTask('w3', now - 200)],
+      projectsByHost: { a: [{ ...project, sessionSort: 'activity' }] },
+    }),
+    maxCount: 10,
+    onReorderSessions: (...args) => reorders.push(args),
+    getUIContext: () => ({ px2vp: n => n, getComponentUtils: () => ({ getRectangleById: () => ({ size: { width: 360, height: 66 }, windowOffset: { x: 0, y: 0 } }) }) }),
+  });
+  textOn(page);
+  const lane = page.lanes.find(l => l.section.key === 'host:a');
+  const rows = Array.from({ length: lane.rows.totalCount() }, (_, i) => lane.rows.getData(i));
+  for (const wf of ['w1', 'w2', 'w3']) {
+    const row = rows.find(r => r.line?.orderId === wf);
+    assert.ok(row && row.canMoveUp && row.canMoveDown, wf + ' must allow Move up and Move down');
+    const beforeCount = reorders.length;
+    page.rowMenu(row);
+    page.commands.find(c => c.name === 'Move up').action();
+    assert.equal(reorders.length, beforeCount + 1);
+    assert.ok(reorders.at(-1)[2].indexOf(wf) < reorders.at(-1)[2].indexOf('s1'), wf + ' Move up moved upward');
+    page.rowMenu(row);
+    page.commands.find(c => c.name === 'Move down').action();
+    assert.equal(reorders.length, beforeCount + 2);
+  }
 });

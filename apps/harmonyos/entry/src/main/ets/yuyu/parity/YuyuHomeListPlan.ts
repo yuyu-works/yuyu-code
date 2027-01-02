@@ -28,11 +28,20 @@ function isActiveRow(row: HomeListItem): boolean {
   return row.state !== 'read' || row.running > 0;
 }
 
-function takeRows(rows: ReadonlyArray<HomeListItem>, limit: number): HomeListItem[] {
-  const shown = rows.slice(0, limit);
+function takeRows(rows: ReadonlyArray<HomeListItem>, limit: number, selectedId?: string): HomeListItem[] {
+  const keep = new Set<HomeListItem>();
+  const count = Math.min(limit, rows.length);
+  for (let i = 0; i < count; i++) keep.add(rows[i]);
+  if (selectedId !== undefined) {
+    const selected = rows.find((row: HomeListItem): boolean => row.id === selectedId);
+    if (selected) keep.add(selected);
+  }
   const firstWait = rows.find((row: HomeListItem): boolean => row.state === 'wait');
-  if (firstWait && !shown.some((row: HomeListItem): boolean => row.state === 'wait')) shown.push(firstWait);
-  return shown;
+  if (firstWait && !Array.from(keep).some((row: HomeListItem): boolean => row.state === 'wait')) {
+    keep.add(firstWait);
+  }
+  // Preserve original list order rather than appending pulled-in rows at the end.
+  return rows.filter((row: HomeListItem): boolean => keep.has(row));
 }
 
 function stackFor(items: ReadonlyArray<HomeListItem>, shown: ReadonlyArray<HomeListItem>,
@@ -58,12 +67,12 @@ function stackFor(items: ReadonlyArray<HomeListItem>, shown: ReadonlyArray<HomeL
 // Input is already ordered, with the main chat first. Total is the full group count
 // including chats not yet loaded from the computer.
 export function homeListPlan(kind: 'bot' | 'project', items: ReadonlyArray<HomeListItem>, max: number = 5,
-  short: number = 1, total?: number): HomeListPlan {
+  short: number = 1, total?: number, selectedId?: string): HomeListPlan {
   const limit = Math.max(1, max);
   const all = Math.max(total ?? items.length, items.length);
-  let full = takeRows(items, limit);
+  let full = takeRows(items, limit, selectedId);
   if (all === items.length && items.length - full.length === 1) full = items.slice();
-  const fewer = takeRows(items, Math.max(1, short));
+  const fewer = takeRows(items, Math.max(1, short), selectedId);
   const canShorten = full.length > fewer.length && all - fewer.length > 1;
   const plan: HomeListPlan = {
     full: full.map((row: HomeListItem): string => row.id),

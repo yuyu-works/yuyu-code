@@ -385,7 +385,7 @@ export struct YuyuHomeCard {
         } else if (this.separateTotal()) {
           SplitCounts({ running: this.data.counts?.running, waiting: this.data.counts?.waiting,
             total: this.data.counts?.rest, palette: this.palette, textSizeIndex: this.textSizeIndex,
-            batch: true, chevron: 'chevron-right' });
+            batch: true, chevron: this.data.expanded ? 'chevron-down' : 'chevron-right' });
         } else if (!this.separateWaitingAction() || !!this.data.detail) {
           Text() {
             if (this.data.counts) {
@@ -423,7 +423,8 @@ export struct YuyuHomeCard {
               .maxLines(1).flexShrink(0);
           }
           if (this.data.stacked) {
-            YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.ink3 })
+            YuyuIcon({ icon: this.isBatch() && this.data.expanded ? 'chevron-down' : 'chevron-right',
+              iconSize: 13, tint: this.palette.ink3 })
               .margin({ left: this.isBatch() ? 4 : 0 });
           }
         }
@@ -450,7 +451,7 @@ export struct YuyuHomeCard {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      if (this.data.stacked) {
+      if (this.data.stacked && !this.data.expanded) {
         this.Edge(20, 0, 0.55);
         this.Edge(10, 6, 0.85);
       }
@@ -496,7 +497,7 @@ export struct YuyuHomeCard {
         }
       }.width('100%').borderRadius(18).backgroundColor(this.palette.card)
         .border({ width: 0.5, color: this.palette.lineSubtle })
-        .margin({ bottom: this.data.stacked ? 12 : 0 });
+        .margin({ bottom: this.data.stacked && !this.data.expanded ? 12 : 0 });
     }.width('100%');
   }
 }

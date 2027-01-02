@@ -903,6 +903,25 @@ function stepRow(step: TaskStepSummary, hostId: string, child?: HomeChild): Home
   };
 }
 
+export const BATCH_INLINE_INITIAL: number = 5;
+
+export function batchNested(line: HomeLine, showAll: boolean = false): HomeNested[] {
+  const items = line.batchItems;
+  if (!line.batch || !items || items.length === 0) return [];
+  const shown = showAll || items.length <= BATCH_INLINE_INITIAL ? items : items.slice(0, BATCH_INLINE_INITIAL);
+  return shown.map((item: HomeLine): HomeNested => ({
+    key: 'batch:' + item.key,
+    title: item.title,
+    level: 1,
+    agentId: item.agentId,
+    sessionId: item.session?.id,
+    session: item.session,
+    waiting: item.waiting > 0,
+    running: !item.waiting && item.running > 0,
+    done: !item.waiting && !item.running && !item.failed && !!item.session?.lastTurn,
+  }));
+}
+
 export function homeNested(line: HomeLine): HomeNested[] {
   const node = line.node;
   if (!node || (!node.task && !node.children.length && !node.subagents.length && !line.members?.length)) return [];
@@ -967,7 +986,8 @@ export type HomeAction =
   'openProject' | 'newSession' | 'allRead' | 'pinProject' | 'unpinProject' | 'editProject' | 'worktree' |
   'archived' | 'import' | 'files' | 'changes' | 'artifacts' | 'archiveProject' | 'removeProject' |
   'stop' | 'pin' | 'unpin' | 'read' | 'unread' | 'rename' | 'mute' | 'unmute' | 'fork' | 'subSession' |
-  'pullRequest' | 'copyResume' | 'archive' | 'archiveAll' | 'archiveOnly' | 'delete' | 'mainChat';
+  'pullRequest' | 'copyResume' | 'archive' | 'archiveAll' | 'archiveOnly' | 'delete' | 'mainChat' |
+  'moveUp' | 'moveDown';
 
 export interface HomeTarget {
   hostId: string;
