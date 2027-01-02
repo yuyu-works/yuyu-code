@@ -80,7 +80,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { useTasksStore } from '@renderer/stores/tasks'
+import { stopTaskOnce, useTasksStore, useTaskStopping } from '@renderer/stores/tasks'
 import { useCardRoom } from './card-room'
 import {
   blockedText,
@@ -1219,6 +1219,7 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
   const { t } = useTranslation('tasks')
   const [pinning, setPinning] = useState(false)
   const stop = useTaskStop(view)
+  const stopping = useTaskStopping(view.id)
   const { busy, error, run } = useTaskRequest(view.id)
   const retry = useRetry(view, need.stepId, taskNeedKey(need))
   const round = view.rounds.find((r) => r.id === need.roundId)
@@ -1230,6 +1231,7 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
     id: string
     label: string
     destructive?: boolean
+    disabled?: boolean
     onSelect: () => void
   }[] = []
   if (need.reason === 'send_back_limit') {
@@ -1266,6 +1268,7 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
     id: 'cancelTask',
     label: t('menu.cancel'),
     destructive: true,
+    disabled: stopping,
     onSelect: stop.request,
   }
   // A deleted session usually means the step was given up, so ending the task goes
@@ -1302,6 +1305,7 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
                     <DropdownMenuItem
                       key={item.id}
                       variant={item.destructive ? 'destructive' : 'default'}
+                      disabled={item.disabled}
                       onClick={item.onSelect}
                     >
                       {item.label}
@@ -1311,7 +1315,12 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
               </DropdownMenu>
             )}
             {primaryAlt && (
-              <Button size="sm" variant="outline" disabled={busy} onClick={primaryAlt.onSelect}>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || primaryAlt.disabled}
+                onClick={primaryAlt.onSelect}
+              >
                 {primaryAlt.label}
               </Button>
             )}
@@ -1400,6 +1409,7 @@ function CircuitBreakerCard({
   const amountInput = draft.choice ?? String(defaultAmount)
   const note = draft.text
   const { busy, error, run } = useTaskRequest(view.id)
+  const stopping = useTaskStopping(view.id)
 
   const parsedAmount = Number.parseInt(amountInput, 10)
   const validAmount =
@@ -1427,8 +1437,10 @@ function CircuitBreakerCard({
           <Button
             size="sm"
             variant="outline"
-            disabled={busy}
-            onClick={() => void run(() => host('tasks.cancel', { taskId: view.id }))}
+            disabled={busy || stopping}
+            onClick={() =>
+              void stopTaskOnce(view.id, () => run(() => host('tasks.cancel', { taskId: view.id })))
+            }
           >
             {t('menu.cancelConfirm')}
           </Button>

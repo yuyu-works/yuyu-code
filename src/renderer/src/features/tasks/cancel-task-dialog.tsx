@@ -1,4 +1,3 @@
-import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import type { TaskStepSummary, TaskSummary } from '@shared/workflow'
@@ -16,7 +15,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { sessionTitle } from '@renderer/stores/sessions'
-import { useTasksStore } from '@renderer/stores/tasks'
+import { stopTaskOnce, useTasksStore } from '@renderer/stores/tasks'
 import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { currentStep } from './current-step'
 import { stepTitle } from './model'
@@ -59,7 +58,6 @@ export function CancelTaskDialog({
   onCancelStart,
   beforeCancel,
   onCancelled,
-  onCancelSettled,
 }: {
   task: TaskSummary
   /** The step it was asked from, where several can wait at once. */
@@ -69,32 +67,27 @@ export function CancelTaskDialog({
   onCancelStart?: (task: TaskSummary) => boolean | void
   beforeCancel?: () => Promise<boolean>
   onCancelled?: (task: TaskSummary) => void
-  onCancelSettled?: (task: TaskSummary) => void
 }) {
   const { t } = useTranslation(['tasks', 'common'])
   const source = useWorkflowSource(task)
-  const inFlightIdsRef = useRef<Set<string>>(new Set())
   const cancel = async () => {
     const target = task
-    if (inFlightIdsRef.current.has(target.id)) return
-    if (onCancelStart?.(target) === false) {
+    if (useTasksStore.getState().stepActions[target.id] || onCancelStart?.(target) === false) {
       onOpenChange(false)
       return
     }
-    inFlightIdsRef.current.add(target.id)
     onOpenChange(false)
     try {
-      if (beforeCancel && !(await beforeCancel())) return
-      await useTasksStore
-        .getState()
-        .request(taskHost(target.id), () => host('tasks.cancel', { taskId: target.id }))
-      onCancelled?.(target)
-      if (source) openSessionHome(source)
+      await stopTaskOnce(target.id, async (held) => {
+        if (beforeCancel && !((await beforeCancel()) && held())) return
+        await useTasksStore
+          .getState()
+          .request(taskHost(target.id), () => host('tasks.cancel', { taskId: target.id }))
+        onCancelled?.(target)
+        if (source) openSessionHome(source)
+      })
     } catch (error) {
       toast(errorMessage(error))
-    } finally {
-      inFlightIdsRef.current.delete(target.id)
-      onCancelSettled?.(target)
     }
   }
   return (

@@ -4,6 +4,7 @@ import { sessionKey } from '@shared/session-keys'
 import type { SessionSnapshot, SessionView } from '@shared/thread'
 import type { HeldByUser, TaskView } from '@shared/workflow'
 import * as notifications from '@renderer/components/ui/toast'
+import { CancelTaskDialog } from '@renderer/features/tasks/cancel-task-dialog'
 import { ComposerTray } from '@renderer/features/session/composer-tray'
 import { learnTaskHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
@@ -46,10 +47,10 @@ function view(heldByUser?: HeldByUser, status: TaskView['status'] = 'running'): 
   } as unknown as TaskView
 }
 
-function tray(status: SessionView['status'] = 'ready') {
+function tray(status: SessionView['status'] = 'ready', id = sessionId) {
   return (
     <ComposerTray
-      session={{ id: sessionId, status } as SessionView}
+      session={{ id, status } as SessionView}
       agentId="codex"
       hostId={worker}
       computerView={null}
@@ -488,7 +489,7 @@ it.each(['stopped', 'talking'] as const)(
   },
 )
 
-it('lets go of a pressed step when its computer disconnects or the step moves on', async () => {
+it('lets go of a stop when its computer disconnects, not when the step moves on', async () => {
   const session = useSessionsStore.getState().byId[sessionId]!
   useSessionsStore.getState().upsert({ ...session, task: null })
   const task = { ...view('stopped'), projectPath: onHost(owner, '/work') }
@@ -513,8 +514,70 @@ it('lets go of a pressed step when its computer disconnects or the step moves on
   moved.rounds[0]!.id = 'next'
   const next = { ...moved, projectPath: task.projectPath, updatedAt: 2 }
   act(() => useTasksStore.getState().receive(next, owner))
-  expect(stop().disabled).toBe(false)
+  expect(stop().disabled).toBe(true)
   await act(async () => reply.reject(new Error('Could not stop')))
+  expect(stop().disabled).toBe(false)
+})
+
+it.each(['stopped', 'talking'] as const)(
+  'locks the stop of the whole workflow while one is on its way (%s)',
+  async (held) => {
+    const otherId = sessionKey(worker, 'other')
+    const session = useSessionsStore.getState().byId[sessionId]!
+    const otherRef = { ...ref, stepId: 'build', roundId: 'build-round' }
+    useSessionsStore.getState().upsert({ ...session, id: otherId, task: otherRef })
+    const task = view(held)
+    task.steps.push({ ...task.steps[0]!, id: 'build', name: 'Build', sessionId: otherId })
+    task.rounds.push({
+      ...task.rounds[0]!,
+      id: 'build-round',
+      stepId: 'build',
+      sessionId: otherId,
+    })
+    useTasksStore.getState().receive(task, null)
+    local.mockResolvedValueOnce(task)
+    const shown = render(tray())
+    fireEvent.click(button('Stop workflow'))
+    if (held === 'talking') {
+      const dialog = await screen.findByRole('alertdialog')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Stop workflow' }))
+    }
+    await settle()
+    const sent = ['tasks.get', 'tasks.cancel']
+    expect(local.mock.calls.map(([method]) => method)).toEqual(sent)
+
+    shown.rerender(tray('ready', otherId))
+    expect(row()?.textContent).toContain('Build')
+    expect(button('Stop workflow').disabled).toBe(true)
+    fireEvent.click(button('Stop workflow'))
+    // A confirmation opened elsewhere before the stop was sent sends no second one.
+    const elsewhere = render(<CancelTaskDialog task={task} open onOpenChange={() => {}} />)
+    const dialog = await screen.findByRole('alertdialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop workflow' }))
+    await settle()
+    expect(local.mock.calls.map(([method]) => method)).toEqual(sent)
+    elsewhere.unmount()
+
+    await act(async () => reply.reject(new Error('Could not stop')))
+    expect(button('Stop workflow').disabled).toBe(false)
+    shown.rerender(tray())
+    expect(row()?.textContent).toContain('Check')
+    expect(button('Stop workflow').disabled).toBe(false)
+  },
+)
+
+it('lets go of a stop once the whole workflow is seen to have stopped', async () => {
+  useTasksStore.getState().receive(view('stopped'), null)
+  local.mockResolvedValueOnce(view('stopped'))
+  render(tray())
+  fireEvent.click(button('Stop workflow'))
+  await settle()
+  expect(taskId in useTasksStore.getState().stepActions).toBe(true)
+  act(() =>
+    useTasksStore.getState().receive({ ...view(undefined, 'cancelled'), updatedAt: 2 }, null),
+  )
+  expect(useTasksStore.getState().stepActions).toEqual({})
+  await act(async () => reply.resolve(view(undefined, 'cancelled')))
 })
 
 it('names the step the stop was asked from when two steps wait', async () => {

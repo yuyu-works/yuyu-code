@@ -1,4 +1,3 @@
-import { useRef } from 'react'
 import { PauseCircleIcon, StopCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { hostOfSessionKey } from '@shared/session-keys'
@@ -17,6 +16,7 @@ import {
   endStepAction,
   stepActionHeld,
   stepActionKey,
+  stopTaskOnce,
   useTasksStore,
   type StepAction,
 } from '@renderer/stores/tasks'
@@ -50,8 +50,7 @@ function HeldActions({
   const source = useWorkflowSource(task)
   // Kept in the store, as leaving the session and coming back mounts the row anew.
   const key = stepActionKey(task.id, step)
-  const busy = useTasksStore((s) => s.stepActions[key]?.kind ?? null)
-  const confirmed = useRef<StepAction | null>(null)
+  const busy = useTasksStore((s) => (s.stepActions[task.id] ?? s.stepActions[key])?.kind ?? null)
   const sessionId = step.sessionId!
   const worker = hostOfSessionKey(sessionId)
   const online = (state = useHostsStore.getState()) =>
@@ -113,7 +112,8 @@ function HeldActions({
   }
 
   function available() {
-    if (useTasksStore.getState().stepActions[key]) return false
+    const { stepActions } = useTasksStore.getState()
+    if (stepActions[task.id] || stepActions[key]) return false
     if (taskHostAvailable(task)) return true
     toast(t('common:deepLink.hostUnavailable'))
     return false
@@ -126,16 +126,22 @@ function HeldActions({
       stop.request()
       return
     }
-    const pressed = beginStepAction(key, action, task.id)
     try {
-      if (!(await verify()) || !stepActionHeld(key, pressed)) return
-      if (action === 'retry') {
-        if (canResume()) await retryHeldStep(task.id, step.id)
-      } else await cancelWorkflowNow(task)
+      if (action === 'cancel') {
+        await stopTaskOnce(task.id, async (held) => {
+          if ((await verify()) && held()) await cancelWorkflowNow(task)
+        })
+        return
+      }
+      const pressed = beginStepAction(key, action, task.id)
+      try {
+        if ((await verify()) && stepActionHeld(key, pressed) && canResume())
+          await retryHeldStep(task.id, step.id)
+      } finally {
+        endStepAction(key, pressed)
+      }
     } catch (error) {
       toast(errorMessage(error))
-    } finally {
-      endStepAction(key, pressed)
     }
   }
 
@@ -162,17 +168,8 @@ function HeldActions({
         <CancelTaskDialog
           {...stop.dialog}
           step={step}
-          beforeCancel={async () => {
-            const pressed = confirmed.current
-            return (await verify()) && pressed !== null && stepActionHeld(key, pressed)
-          }}
-          onCancelStart={() => {
-            if (!available() || !stop.dialog.onCancelStart()) return false
-            confirmed.current = beginStepAction(key, 'cancel', task.id)
-          }}
-          onCancelSettled={() => {
-            if (confirmed.current) endStepAction(key, confirmed.current)
-          }}
+          beforeCancel={verify}
+          onCancelStart={() => available() && stop.dialog.onCancelStart()}
           onCancelled={(target) => afterWorkflowStopped(target, !source)}
         />
       )}

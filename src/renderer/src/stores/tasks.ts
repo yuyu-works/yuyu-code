@@ -50,7 +50,7 @@ import { useSessionsStore } from './sessions'
 
 export type TaskStepAttachmentDraft = SharedStepAttachmentDraft<File>
 
-/** One press of a held step's button; what it holds is let go of by the same press alone. */
+/** One press of retry or stop; what it holds is let go of by the same press alone. */
 export interface StepAction {
   kind: 'retry' | 'cancel'
   hostId: string | null
@@ -67,7 +67,7 @@ interface TasksStore {
   stepDraftVersions: TaskStepDraftVersionMap
   /** Unsent waiting card drafts (person input, review note, retry/breaker note) keyed by `(taskId, needKey)`. */
   needDrafts: TaskNeedDraftMap<TaskStepAttachmentDraft>
-  /** The held steps whose retry or stop is on its way, by `stepActionKey`. */
+  /** Retries on their way by `stepActionKey`, and stops by task ID: a stop is of the whole task. */
   stepActions: Record<string, StepAction>
   /** This computer's list was read. */
   loaded: boolean
@@ -690,6 +690,35 @@ export function endStepAction(key: string, action: StepAction): void {
   if (!stepActionHeld(key, action)) return
   useTasksStore.setState((state) => ({ stepActions: without(state.stepActions, key) }))
 }
+
+/** Runs a stop of the whole workflow unless one is on its way; `held` tells whether it still is. */
+export async function stopTaskOnce(
+  taskId: string,
+  stop: (held: () => boolean) => Promise<unknown>,
+): Promise<boolean> {
+  if (useTasksStore.getState().stepActions[taskId]) return false
+  const action = beginStepAction(taskId, 'cancel', taskId)
+  try {
+    await stop(() => stepActionHeld(taskId, action))
+    return true
+  } finally {
+    endStepAction(taskId, action)
+  }
+}
+
+/** Whether a stop of this workflow is on its way, wherever it was asked. */
+export function useTaskStopping(taskId: string): boolean {
+  return useTasksStore((s) => taskId in s.stepActions)
+}
+
+// A workflow that is seen to have stopped has no stop left to wait for.
+useTasksStore.subscribe(({ stepActions, summaries }, before) => {
+  if (summaries === before.summaries) return
+  for (const [taskId, action] of Object.entries(stepActions)) {
+    const task = summaries[taskId]
+    if (task && task.status !== 'running') endStepAction(taskId, action)
+  }
+})
 
 /** A connection to another host opened: its tasks are read again. */
 export function tasksHostOpened(hostId: string): void {
