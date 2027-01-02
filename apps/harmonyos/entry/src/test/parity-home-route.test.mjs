@@ -961,3 +961,418 @@ test('tapping a workflow step on an unpaired computer shows a notice on Home and
     }
   }
 });
+
+test('Home show-all stays session-only, pages older Bot chats until done, and handles failure or offline', async () => {
+  const mkChats = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => ({
+    id: 'c' + (from + i),
+    sessionId: 'c' + (from + i),
+    kind: from + i === 1 ? 'main' : 'user',
+    title: 'Chat ' + (from + i),
+    createdAt: 1000 - (from + i),
+    updatedAt: 1000 - (from + i),
+    archived: false,
+  }));
+  const pagedBot = (loaded, total) => ({
+    ...helper('a'),
+    createdAt: 100,
+    chats: mkChats(1, loaded),
+    chatPage: {
+      open: { total, before: loaded < total ? { at: 1000 - loaded, id: 'c' + loaded } : null },
+      archived: { total: 0, before: null },
+      removed: [],
+    },
+  });
+
+  // 1) Multi-page load succeeds: loadingBotKeys flips on during load, then off when done; show-all does not persist to disk.
+  {
+    const { store, disk, parts, render } = fixture('Home', { bots: [pagedBot(10, 25)] });
+    const loads = [];
+    const pending = [];
+    store.loadBotChats = (hostId, botId, archived, createdAt, isActive) => {
+      const p = Promise.withResolvers();
+      loads.push({ hostId, botId, archived, createdAt, isActive });
+      pending.push(p);
+      return p.promise;
+    };
+    const props = render();
+    props.onExpandMore('bot:a/bot', 'a', 'bot', true);
+    assert.equal(render().onReadAll('bot:a/bot'), true);
+    assert.deepEqual(render().loadingBotKeys, ['bot:a/bot']);
+    assert.equal(loads.length, 1);
+    assert.equal(loads[0].isActive(), true);
+    assert.equal(disk.has('homeListModes'), false);
+    // Page 1 returns "more", loop requests page 2
+    store.bots = [pagedBot(20, 25)];
+    pending[0].resolve('more');
+    await new Promise(r => setImmediate(r));
+    assert.equal(loads.length, 2);
+    assert.deepEqual(render().loadingBotKeys, ['bot:a/bot']);
+    // Page 2 returns "done"
+    store.bots = [pagedBot(25, 25)];
+    pending[1].resolve('done');
+    await new Promise(r => setImmediate(r));
+    assert.deepEqual(render().loadingBotKeys, []);
+    // Reopening HomeModes resets show-all back to false
+    const reopened = new parts.HomeModes();
+    reopened.sync(store);
+    assert.equal(reopened.isAll('bot:a/bot'), false);
+  }
+
+  // 2) Load failure keeps already-loaded chats, clears spinner, shows failure toast, and retry resumes.
+  {
+    const { store, render } = fixture('Home', { bots: [pagedBot(10, 25)] });
+    const toasts = [];
+    store.showToast = (...args) => toasts.push(args);
+    let calls = 0;
+    store.loadBotChats = async () => {
+      calls++;
+      if (calls === 1) {
+        store.bots = [pagedBot(15, 25)];
+        return 'failed';
+      }
+      store.bots = [pagedBot(25, 25)];
+      return 'done';
+    };
+    render().onExpandMore('bot:a/bot', 'a', 'bot', true);
+    await new Promise(r => setImmediate(r));
+    assert.equal(render().onReadAll('bot:a/bot'), true);
+    assert.deepEqual(render().loadingBotKeys, []);
+    assert.equal(toasts.length, 1);
+    // Retry tapping Show 10 more resumes loading
+    render().onExpandMore('bot:a/bot', 'a', 'bot', false);
+    await new Promise(r => setImmediate(r));
+    assert.equal(calls, 2);
+    assert.deepEqual(render().loadingBotKeys, []);
+  }
+
+  // 3) Offline Bot: expanding with no local hidden chats shows offline toast and does not call loadBotChats.
+  {
+    const { store, render } = fixture('Home', {
+      hosts: [{ ...host('a'), connection: 'offline', signal: 'offline' }],
+      bots: [pagedBot(3, 40)],
+    });
+    const toasts = [];
+    let loadCalls = 0;
+    store.showToast = (...args) => toasts.push(args);
+    store.loadBotChats = async () => { loadCalls++; return 'done'; };
+    render().onExpandMore('bot:a/bot', 'a', 'bot', false);
+    assert.equal(loadCalls, 0);
+    assert.equal(toasts.length, 1);
+    assert.match(toasts[0][0], /offline|离线/i);
+  }
+
+  // 4) Collapsing, locking, or disappearing cancels in-flight paging immediately.
+  {
+    const { store, scope, page, render } = fixture('Home', { bots: [pagedBot(10, 25)] });
+    let activeCheck;
+    const p = Promise.withResolvers();
+    store.loadBotChats = (_h, _b, _a, _c, isActive) => { activeCheck = isActive; return p.promise; };
+    render().onExpandMore('bot:a/bot', 'a', 'bot', true);
+    assert.equal(activeCheck(), true);
+    render().onWriteMode('bot:a/bot', 'closed');
+    assert.equal(activeCheck(), false);
+    assert.deepEqual(render().loadingBotKeys, []);
+    p.resolve('cancelled');
+    await new Promise(r => setImmediate(r));
+    // Lock cancels too
+    const p2 = Promise.withResolvers();
+    store.loadBotChats = (_h, _b, _a, _c, isActive) => { activeCheck = isActive; return p2.promise; };
+    render().onWriteMode('bot:a/bot', 'full');
+    render().onExpandMore('bot:a/bot', 'a', 'bot', true);
+    assert.equal(activeCheck(), true);
+    scope.locked = true;
+    page.securityChanged();
+    assert.equal(activeCheck(), false);
+    assert.deepEqual(render().loadingBotKeys, []);
+    p2.resolve('cancelled');
+    await new Promise(r => setImmediate(r));
+  }
+});
+
+test('session reorder updates optimistically, rolls back on failure, and offers Undo only when leaving non-custom sort', async () => {
+  const { store, render } = fixture('Home', {
+    hostProjectsByHost: { a: [{ ...project, sessionSort: 'activity' }] },
+    sessions: [summary('a', 's1'), summary('a', 's2')],
+  });
+  const requests = [];
+  const toasts = [];
+  const client = store.clients.get('h1');
+  store.clients.set('a', client);
+  store.showToast = (message, actionLabel, onAction, icon) => toasts.push({ message, actionLabel, onAction, icon });
+
+  // 1) Failure rolls back optimistic change and shows alert toast
+  client.call = async (req) => {
+    requests.push(req);
+    throw new Error('network_failed');
+  };
+  render().onReorderSessions('a', '/code', ['s2', 's1'], 'activity', []);
+  // Optimistic update applied immediately before RPC settles
+  assert.equal(store.hostProjectsByHost.a[0].sessionSort, 'custom');
+  assert.deepEqual(store.hostProjectsByHost.a[0].sessionOrder, ['s2', 's1']);
+  await new Promise(r => setImmediate(r));
+  // Rolled back after failure
+  assert.equal(store.hostProjectsByHost.a[0].sessionSort, 'activity');
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].icon, 'alert');
+
+  // 2) Success from non-custom sort shows Undo toast; Undo restores previous sort & empty order
+  toasts.length = 0;
+  requests.length = 0;
+  client.call = async (req) => {
+    requests.push(req);
+    return {
+      projects: [{ ...project, sessionSort: req.params.sort, sessionOrder: req.params.order }],
+    };
+  };
+  render().onReorderSessions('a', '/code', ['s2', 's1'], 'activity', []);
+  await new Promise(r => setImmediate(r));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, 'projects.setSessionSort');
+  assert.deepEqual(requests[0].params, { sort: 'custom', path: '/code', order: ['s2', 's1'] });
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].message, 'Switched to manual order');
+  assert.equal(toasts[0].actionLabel, 'Undo');
+  // Click Undo
+  toasts[0].onAction();
+  await new Promise(r => setImmediate(r));
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].params, { sort: 'activity', path: '/code', order: [] });
+
+  // 3) Reorder when already custom does NOT show Undo toast
+  toasts.length = 0;
+  render().onReorderSessions('a', '/code', ['s1', 's2'], 'custom', ['s2', 's1']);
+  await new Promise(r => setImmediate(r));
+  assert.equal(toasts.length, 0);
+});
+
+test('Bot chat order persists locally per computer+Bot and clears on Bot delete, host removal, or server switch', () => {
+  const { store, parts, disk, scope, render } = fixture('Home', {
+    hosts: [host('a'), host('b')],
+    bots: [helper('a'), helper('b')],
+  });
+  const order = { ids: ['main', 'second'], newest: 50 };
+  render().onReorderBotChats('a', 'bot', order);
+  render().onReorderBotChats('b', 'bot', order);
+  assert.deepEqual(render().inputBox.current.botChatOrders['a/bot'], order);
+  assert.ok(disk.has('homeBotChatOrders'));
+
+  // Deleting Bot a/bot clears only a/bot
+  parts.forgetBotChatOrder(store.workflowOwner(), 'a', 'bot');
+  assert.deepEqual(parts.readBotChatOrders(store.workflowOwner()), { 'b/bot': order });
+
+  // Removing host b clears b/bot
+  parts.forgetHomeModes(store.workflowOwner(), 'b');
+  assert.deepEqual(parts.readBotChatOrders(store.workflowOwner()), {});
+
+  // Switching account/server clears stored orders
+  render().onReorderBotChats('a', 'bot', order);
+  scope.server = 'two';
+  store.hosts = [host('a')];
+  assert.deepEqual(render().inputBox.current.botChatOrders, {});
+});
+
+test('projects only reorder in custom sort; recent and name sorts ignore project drag without toast or switch', () => {
+  const alpha = { ...project, name: 'Alpha', path: '/alpha', movable: true, order: 0 };
+  const beta = { ...project, name: 'Beta', path: '/beta', movable: true, order: 1 };
+  const reorders = [];
+  const toasts = [];
+  const { store, page, render } = fixture('Home', {
+    homeProjectSort: 'recent',
+    hostProjectsByHost: { a: [alpha, beta] },
+  });
+  page.onReorder = change => reorders.push(change);
+  store.showToast = (message) => toasts.push(message);
+  render().onReorder({ kind: 'host_move', hostId: 'a', projectPath: '/beta', beforePath: '/alpha' });
+  assert.equal(store.homeProjectSort, 'recent');
+  assert.deepEqual(reorders, []);
+  assert.deepEqual(toasts, []);
+  store.homeProjectSort = 'name';
+  render().onReorder({ kind: 'host_move', hostId: 'a', projectPath: '/beta', beforePath: '/alpha' });
+  assert.equal(store.homeProjectSort, 'name');
+  assert.deepEqual(reorders, []);
+  // In custom sort, project drag forwards directly without switching or showing a toast
+  store.homeProjectSort = 'custom';
+  const change = { kind: 'host_move', hostId: 'a', projectPath: '/beta', beforePath: '/alpha' };
+  render().onReorder(change);
+  assert.deepEqual(reorders, [change]);
+  assert.deepEqual(toasts, []);
+});
+
+test('HomeModes.sync never scans store.bots; vanished Bots are pruned on bots.list completion via revision', () => {
+  const { store, parts, render } = fixture('Home', {
+    hosts: [host('a'), host('b')],
+    bots: [helper('a'), helper('b')],
+  });
+  const order = { ids: ['main', 'second'], newest: 50 };
+  render().onReorderBotChats('a', 'bot', order);
+  render().onReorderBotChats('b', 'bot', order);
+
+  // Trap store.bots on a fresh HomeModes instance: sync() must NEVER touch store.bots
+  const modes = new parts.HomeModes();
+  const trappedStore = Object.create(store);
+  Object.defineProperty(trappedStore, 'bots', {
+    get() { throw new Error('HomeModes.sync must not read store.bots'); },
+  });
+  modes.sync(trappedStore);
+  assert.deepEqual(modes.botChatOrders(), { 'a/bot': order, 'b/bot': order });
+
+  // Pruning happens when bots.list finishes for host a (with bot gone)
+  assert.equal(parts.pruneBotChatOrdersForHost(store.workflowOwner(), 'a', new Set(['other'])), true);
+  assert.equal(parts.pruneBotChatOrdersForHost(store.workflowOwner(), 'a', new Set(['other'])), false);
+  // Next sync picks up the pruned orders via revision without touching store.bots
+  modes.sync(trappedStore);
+  assert.deepEqual(modes.botChatOrders(), { 'b/bot': order });
+});
+
+test('Bot chat orders survive sign-in and cold-start unreadable login, separating only on real account switch', () => {
+  const { store, parts, scope, render } = fixture('Home', {
+    hosts: [host('a')],
+    bots: [helper('a')],
+  });
+  let currentAccount = '';
+  store.workflowOwner = () => JSON.stringify([scope.server, currentAccount]);
+  const order = { ids: ['main', 'second'], newest: 88 };
+
+  // 1. Save while signed out
+  render().onReorderBotChats('a', 'bot', order);
+  assert.deepEqual(render().inputBox.current.botChatOrders['a/bot'], order);
+
+  // 2. Sign in to alice: orders are adopted, NOT cleared
+  currentAccount = 'alice';
+  parts.accountSession.state = { status: 'signedIn' };
+  store.hosts = [host('a')];
+  assert.deepEqual(render().inputBox.current.botChatOrders['a/bot'], order);
+
+  // 3. Cold-start unreadable login (loading / storage error / transient empty account): orders held, NOT cleared
+  currentAccount = '';
+  parts.accountSession.state = { status: 'signedOut', error: 'storage' };
+  store.hosts = [host('a')];
+  assert.deepEqual(render().inputBox.current.botChatOrders['a/bot'], order);
+
+  // 4. Sign back into alice: still intact
+  currentAccount = 'alice';
+  parts.accountSession.state = { status: 'signedIn' };
+  store.hosts = [host('a')];
+  assert.deepEqual(render().inputBox.current.botChatOrders['a/bot'], order);
+
+  // 5. Switch from alice to bob: real account switch separates orders
+  currentAccount = 'bob';
+  store.hosts = [host('a')];
+  assert.deepEqual(render().inputBox.current.botChatOrders, {});
+});
+
+
+test('signing out keeps Bot chat orders even when account hosts vanish; only signing into a different account clears them', () => {
+  const { store, parts, scope, render } = fixture('Home', {
+    hosts: [host('a')],
+    bots: [helper('a')],
+  });
+  let currentAccount = 'alice';
+  parts.accountSession.state = { status: 'signedIn' };
+  store.workflowOwner = () => JSON.stringify([scope.server, currentAccount]);
+  const order = { ids: ['main', 'second'], newest: 123 };
+
+  render().onReorderBotChats('a', 'bot', order);
+  assert.deepEqual(render().inputBox.current.botChatOrders['a/bot'], order);
+
+  // Sign out: account clears and cloud-paired host vanishes from store.hosts
+  currentAccount = '';
+  parts.accountSession.state = { status: 'signedOut' };
+  store.hosts = [];
+  render();
+
+  // Sign back in as alice with host a restored: orders are still intact!
+  currentAccount = 'alice';
+  parts.accountSession.state = { status: 'signedIn' };
+  store.hosts = [host('a')];
+  assert.deepEqual(render().inputBox.current.botChatOrders['a/bot'], order);
+
+  // Sign out again, then sign in as bob: NOW separated and cleared
+  currentAccount = '';
+  parts.accountSession.state = { status: 'signedOut' };
+  store.hosts = [];
+  render();
+  currentAccount = 'bob';
+  parts.accountSession.state = { status: 'signedIn' };
+  store.hosts = [host('a')];
+  assert.deepEqual(render().inputBox.current.botChatOrders, {});
+});
+
+
+test('tapping Show more while bots.list is still reading automatically loads older chats once bots.list finishes', async () => {
+  const bot = helper('a');
+  bot.chatPage = { open: { total: 12, before: { at: 50, id: 'second' } }, archived: { total: 0, before: null }, removed: [] };
+  const { scope, store, page, render } = fixture('Home', { bots: [bot] });
+  scope.ready = false; // bots.list still in flight
+  const loaded = [];
+  store.loadBotChats = async (hostId, botId) => {
+    loaded.push([hostId, botId]);
+    bot.chatPage.open.before = null;
+    return 'done';
+  };
+  render().onExpandMore('bot:a/bot', 'a', 'bot', false);
+  // Immediately shows loading state, does not issue loadBotChats before bots.list is ready
+  assert.deepEqual(render().loadingBotKeys, ['bot:a/bot']);
+  assert.deepEqual(loaded, []);
+  // bots.list finishes reading (even with identical bot array) -> sync() resumes loadBotChats automatically!
+  scope.ready = true;
+  page.sync();
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(loaded, [['a', 'bot']]);
+  assert.deepEqual(render().loadingBotKeys, []);
+});
+
+test('APP_INACTIVE_PRIVACY_KEY (losing focus / incoming call / control center) sets dragBlocked on Home', () => {
+  const { page, render } = fixture('Home', {});
+  assert.equal(render().dragBlocked, false);
+  page.inactive = true;
+  assert.equal(render().dragBlocked, true);
+  page.inactive = false;
+  assert.equal(render().dragBlocked, false);
+});
+
+
+test('bots.list failure while still connected stops Show more spinner, shows failure toast, and lets user retry', async () => {
+  const bot = helper('a');
+  bot.chatPage = { open: { total: 12, before: { at: 50, id: 'second' } }, archived: { total: 0, before: null }, removed: [] };
+  const { scope, store, page, render } = fixture('Home', { bots: [bot] });
+  scope.ready = false;
+  store.homeListReads = { 'a/bots': 'reading' };
+  const toasts = [];
+  const refreshed = [];
+  const loaded = [];
+  store.showToast = (msg) => toasts.push(msg);
+  store.refreshBots = async (hostId) => {
+    refreshed.push(hostId);
+    store.homeListReads = { ...store.homeListReads, [hostId + '/bots']: 'reading' };
+  };
+  store.loadBotChats = async (hostId, botId) => {
+    loaded.push([hostId, botId]);
+    bot.chatPage.open.before = null;
+    return 'done';
+  };
+
+  // Tap Show more while bots.list is reading -> spinner turns on
+  render().onExpandMore('bot:a/bot', 'a', 'bot', false);
+  assert.deepEqual(render().loadingBotKeys, ['bot:a/bot']);
+  assert.equal(toasts.length, 0);
+
+  // bots.list fails while host remains connected -> spinner stops and failure toast appears
+  store.homeListReads = { 'a/bots': 'failed' };
+  page.sync();
+  assert.deepEqual(render().loadingBotKeys, [], 'spinner must stop on bots.list failure');
+  assert.equal(toasts.length, 1, 'failure toast must be shown');
+  assert.match(toasts[0], /Couldn’t read sessions|没读到/);
+  assert.deepEqual(loaded, []);
+
+  // User taps Show more again -> retries refreshBots, shows spinner, then finishes loadBotChats once ready
+  render().onExpandMore('bot:a/bot', 'a', 'bot', false);
+  assert.deepEqual(refreshed, ['a'], 'retrying Show more after bots.list failure must trigger refreshBots');
+  assert.deepEqual(render().loadingBotKeys, ['bot:a/bot']);
+  scope.ready = true;
+  store.homeListReads = { 'a/bots': 'ready' };
+  page.sync();
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(loaded, [['a', 'bot']]);
+  assert.deepEqual(render().loadingBotKeys, []);
+});

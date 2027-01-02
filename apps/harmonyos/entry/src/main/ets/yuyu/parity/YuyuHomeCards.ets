@@ -16,6 +16,8 @@ import { workflowLineText, workflowRingStates, workflowRowLine } from '../YuyuWo
 import type { WorkflowLine } from '../YuyuWorkflowWords';
 import type { HomeRun } from './YuyuHomeModel';
 
+export const HOME_CARD_RADIUS: number = 18;
+
 export type HomeCardState = 'read' | 'new' | 'run' | 'wait' | 'error';
 
 export interface HomeFace {
@@ -303,11 +305,19 @@ export struct YuyuHomeCard {
   @Prop isDark: boolean = false;
   @Prop textSizeIndex: number = 2;
   @Prop reduceMotion: boolean = false;
+  @Prop dragEnabled: boolean = false;
   @BuilderParam childrenContent?: () => void;
   onTap: () => void = () => {};
   onTag: () => void = () => {};
   onToggle: () => void = () => {};
   onLongPress: () => void = () => {};
+  onReorderTouchDown: () => void = () => {};
+  onReorderHold: (event: GestureEvent) => void = () => {};
+  onReorderHoldEnd: () => void = () => {};
+  onReorderStart: (event: GestureEvent) => void = () => {};
+  onReorderMove: (event: GestureEvent) => void = () => {};
+  onReorderEnd: (event: GestureEvent) => void = () => {};
+  onReorderCancel: () => void = () => {};
 
   private spokenLabel(): string {
     if (this.data.accessibilityLabel) return this.data.accessibilityLabel;
@@ -384,7 +394,7 @@ export struct YuyuHomeCard {
         } else if (this.separateTotal()) {
           SplitCounts({ running: this.data.counts?.running, waiting: this.data.counts?.waiting,
             total: this.data.counts?.rest, palette: this.palette, textSizeIndex: this.textSizeIndex,
-            batch: true, chevron: 'chevron-right' });
+            batch: true, chevron: this.data.expanded ? 'chevron-down' : 'chevron-right' });
         } else if (!this.separateWaitingAction() || !!this.data.detail) {
           Text() {
             if (this.data.counts) {
@@ -422,7 +432,8 @@ export struct YuyuHomeCard {
               .maxLines(1).flexShrink(0);
           }
           if (this.data.stacked) {
-            YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.ink3 })
+            YuyuIcon({ icon: this.isBatch() && this.data.expanded ? 'chevron-down' : 'chevron-right',
+              iconSize: 13, tint: this.palette.ink3 })
               .margin({ left: this.isBatch() ? 4 : 0 });
           }
         }
@@ -449,34 +460,69 @@ export struct YuyuHomeCard {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      if (this.data.stacked) {
+      if (this.data.stacked && !this.data.expanded) {
         this.Edge(20, 0, 0.55);
         this.Edge(10, 6, 0.85);
       }
       Column() {
-        Row() {
-          YuyuHomeMark({ data: this.data, palette: this.palette, language: this.language,
-            isDark: this.isDark, reduceMotion: this.reduceMotion })
-            .opacity(this.data.away ? AWAY_LEFT : 1);
-          this.Copy();
-          if (this.data.toggleLabel) {
-            YuyuHomeShorten({ label: this.data.toggleLabel, shortened: this.data.shortened ?? false,
-              palette: this.palette, standalone: false, onTap: (): void => this.onToggle() });
-          } else {
-            YuyuHomeStatus({ state: this.data.state ?? (this.data.unread ? 'new' : 'read'),
-              waiting: this.data.waiting ?? 0, palette: this.palette, reduceMotion: this.reduceMotion });
-          }
-        }.width('100%').constraintSize({ minHeight: 66 })
-          .padding({ left: 13, right: this.data.toggleLabel ? 4 : 16, top: 8, bottom: 8 })
-          .accessibilityText(this.spokenLabel()).accessibilityRole(AccessibilityRoleType.BUTTON)
-          .onClick((): void => this.onTap())
-          .gesture(LongPressGesture().onAction((): void => this.onLongPress()));
+        if (this.dragEnabled) {
+          Row() {
+            YuyuHomeMark({ data: this.data, palette: this.palette, language: this.language,
+              isDark: this.isDark, reduceMotion: this.reduceMotion })
+              .opacity(this.data.away ? AWAY_LEFT : 1);
+            this.Copy();
+            if (this.data.toggleLabel) {
+              YuyuHomeShorten({ label: this.data.toggleLabel, shortened: this.data.shortened ?? false,
+                palette: this.palette, standalone: false, onTap: (): void => this.onToggle() });
+            } else {
+              YuyuHomeStatus({ state: this.data.state ?? (this.data.unread ? 'new' : 'read'),
+                waiting: this.data.waiting ?? 0, palette: this.palette, reduceMotion: this.reduceMotion });
+            }
+          }.width('100%').constraintSize({ minHeight: 66 })
+            .padding({ left: 13, right: this.data.toggleLabel ? 4 : 16, top: 8, bottom: 8 })
+            .accessibilityText(this.spokenLabel()).accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onTouch((event: TouchEvent): void => {
+              if (event.type === TouchType.Down) this.onReorderTouchDown();
+            })
+            .onClick((): void => this.onTap())
+            .priorityGesture(
+              GestureGroup(GestureMode.Sequence,
+                LongPressGesture({ repeat: false, duration: 400 })
+                  .onAction((event: GestureEvent): void => this.onReorderHold(event))
+                  .onActionEnd((): void => this.onReorderHoldEnd()),
+                PanGesture({ fingers: 1, distance: 5 })
+                  .onActionStart((event: GestureEvent): void => this.onReorderStart(event))
+                  .onActionUpdate((event: GestureEvent): void => this.onReorderMove(event))
+                  .onActionEnd((event: GestureEvent): void => this.onReorderEnd(event))
+                  .onActionCancel((): void => this.onReorderCancel()),
+              ).onCancel((): void => this.onReorderCancel()),
+            )
+            .gesture(LongPressGesture({ repeat: false, duration: 600 }).onAction((): void => this.onLongPress()));
+        } else {
+          Row() {
+            YuyuHomeMark({ data: this.data, palette: this.palette, language: this.language,
+              isDark: this.isDark, reduceMotion: this.reduceMotion })
+              .opacity(this.data.away ? AWAY_LEFT : 1);
+            this.Copy();
+            if (this.data.toggleLabel) {
+              YuyuHomeShorten({ label: this.data.toggleLabel, shortened: this.data.shortened ?? false,
+                palette: this.palette, standalone: false, onTap: (): void => this.onToggle() });
+            } else {
+              YuyuHomeStatus({ state: this.data.state ?? (this.data.unread ? 'new' : 'read'),
+                waiting: this.data.waiting ?? 0, palette: this.palette, reduceMotion: this.reduceMotion });
+            }
+          }.width('100%').constraintSize({ minHeight: 66 })
+            .padding({ left: 13, right: this.data.toggleLabel ? 4 : 16, top: 8, bottom: 8 })
+            .accessibilityText(this.spokenLabel()).accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onClick((): void => this.onTap())
+            .gesture(LongPressGesture({ repeat: false, duration: 400 }).onAction((): void => this.onLongPress()));
+        }
         if (this.data.expanded && this.childrenContent) {
           this.childrenContent();
         }
-      }.width('100%').borderRadius(18).backgroundColor(this.palette.card)
+      }.width('100%').borderRadius(HOME_CARD_RADIUS).backgroundColor(this.palette.card)
         .border({ width: 0.5, color: this.palette.lineSubtle })
-        .margin({ bottom: this.data.stacked ? 12 : 0 });
+        .margin({ bottom: this.data.stacked && !this.data.expanded ? 12 : 0 });
     }.width('100%');
   }
 }
@@ -490,11 +536,19 @@ export struct YuyuHomeHeading {
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
   @Prop reduceMotion: boolean = false;
+  @Prop dragEnabled: boolean = false;
   onTap: () => void = () => {};
   onAdd: () => void = () => {};
   onRecord: () => void = () => {};
   onReadMoved: () => void = () => {};
   onLongPress: () => void = () => {};
+  onReorderTouchDown: () => void = () => {};
+  onReorderHold: (event: GestureEvent) => void = () => {};
+  onReorderHoldEnd: () => void = () => {};
+  onReorderStart: (event: GestureEvent) => void = () => {};
+  onReorderMove: (event: GestureEvent) => void = () => {};
+  onReorderEnd: (event: GestureEvent) => void = () => {};
+  onReorderCancel: () => void = () => {};
 
   private card(): boolean {
     return !!this.data.collapsed && (this.data.kind === 'bot' || this.data.kind === 'project');
@@ -625,18 +679,48 @@ export struct YuyuHomeHeading {
         Divider().strokeWidth(0.5).color(this.palette.line).margin({ left: 65 });
       }
       Row() {
-        Row({ space: 8 }) {
-          if (this.data.kind === 'bot') {
-            this.Bot();
-          } else {
-            this.Title();
-          }
-        }.layoutWeight(1).constraintSize({ minHeight: this.heightForKind() })
-          .padding({ top: 5, bottom: 5 })
-          .accessibilityText(this.data.accessibilityLabel ?? this.data.title)
-          .accessibilityRole(AccessibilityRoleType.BUTTON)
-          .onClick((): void => this.onTap())
-          .gesture(LongPressGesture().onAction((): void => this.onLongPress()));
+        if (this.dragEnabled) {
+          Row({ space: 8 }) {
+            if (this.data.kind === 'bot') {
+              this.Bot();
+            } else {
+              this.Title();
+            }
+          }.layoutWeight(1).constraintSize({ minHeight: this.heightForKind() })
+            .padding({ top: 5, bottom: 5 })
+            .accessibilityText(this.data.accessibilityLabel ?? this.data.title)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onTouch((event: TouchEvent): void => {
+              if (event.type === TouchType.Down) this.onReorderTouchDown();
+            })
+            .onClick((): void => this.onTap())
+            .priorityGesture(
+              GestureGroup(GestureMode.Sequence,
+                LongPressGesture({ repeat: false, duration: 400 })
+                  .onAction((event: GestureEvent): void => this.onReorderHold(event))
+                  .onActionEnd((): void => this.onReorderHoldEnd()),
+                PanGesture({ fingers: 1, distance: 5 })
+                  .onActionStart((event: GestureEvent): void => this.onReorderStart(event))
+                  .onActionUpdate((event: GestureEvent): void => this.onReorderMove(event))
+                  .onActionEnd((event: GestureEvent): void => this.onReorderEnd(event))
+                  .onActionCancel((): void => this.onReorderCancel()),
+              ).onCancel((): void => this.onReorderCancel()),
+            )
+            .gesture(LongPressGesture({ repeat: false, duration: 600 }).onAction((): void => this.onLongPress()));
+        } else {
+          Row({ space: 8 }) {
+            if (this.data.kind === 'bot') {
+              this.Bot();
+            } else {
+              this.Title();
+            }
+          }.layoutWeight(1).constraintSize({ minHeight: this.heightForKind() })
+            .padding({ top: 5, bottom: 5 })
+            .accessibilityText(this.data.accessibilityLabel ?? this.data.title)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onClick((): void => this.onTap())
+            .gesture(LongPressGesture({ repeat: false, duration: 400 }).onAction((): void => this.onLongPress()));
+        }
         if (this.data.record) {
           WorkflowRecordPill({ count: this.data.record ?? 0, palette: this.palette, language: this.language,
             textSizeIndex: this.textSizeIndex, onTap: (): void => this.onRecord() })
@@ -658,8 +742,8 @@ export struct YuyuHomeHeading {
     }.width('100%')
       .backgroundColor(this.card() ? this.palette.card : (this.clearBackground ? Color.Transparent : this.palette.desk))
       .borderRadius(this.card() ? {
-        topLeft: this.data.joinAbove ? 0 : 18, topRight: this.data.joinAbove ? 0 : 18,
-        bottomLeft: this.data.joinBelow ? 0 : 18, bottomRight: this.data.joinBelow ? 0 : 18,
+        topLeft: this.data.joinAbove ? 0 : HOME_CARD_RADIUS, topRight: this.data.joinAbove ? 0 : HOME_CARD_RADIUS,
+        bottomLeft: this.data.joinBelow ? 0 : HOME_CARD_RADIUS, bottomRight: this.data.joinBelow ? 0 : HOME_CARD_RADIUS,
       } : 0);
   }
 }

@@ -422,7 +422,7 @@ test('total counts are used across tabs, Home, header menu, BotDeleteSheet, BotC
   assert.equal(archivedView.totalChats, 35);
   assert.equal(archivedView.hasMore, true);
 
-  // 2. Home model uses openChatCount (91) for block.total and homeStack.total, keeping Home preview limit unchanged.
+  // 2. Home model uses openChatCount (91) for block.total and homeMore.total, keeping Home preview limit unchanged.
   const hv = home.homeView(homeInput);
   const botBlock = hv.sections.flatMap(s => s.blocks).find(b => b.kind === 'bot');
   assert.ok(botBlock);
@@ -431,9 +431,10 @@ test('total counts are used across tabs, Home, header menu, BotDeleteSheet, BotC
   const choice = home.homeSelection(botBlock, 'full', 5, 1);
   assert.equal(choice.visible.length, 5);
   assert.equal(choice.hidden.length, 45);
-  const stack = home.homeStack(botBlock, choice);
-  assert.equal(stack.kind, 'chats');
-  assert.equal(stack.total, 91);
+  const more = home.homeMore(botBlock, choice);
+  assert.equal(more.kind, 'chats');
+  assert.equal(more.total, 91);
+  assert.equal(more.more, 86);
 
   // 3. YuyuBotChatHeader archived menu entry shows total 35.
   const headerParts = {

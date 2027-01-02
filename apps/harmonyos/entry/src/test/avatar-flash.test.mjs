@@ -64,7 +64,7 @@ function createAppStoreForAvatarTest() {
     'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation',
     'writeAppearancePref', 'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER',
-    'util', 'readDraft', 'writeDraft', 'normalizeLoadedDraft', 'SessionSendCoordinator',
+    'util', 'readDraft', 'writeDraft', 'normalizeLoadedDraft', 'SessionSendCoordinator', 'IOS_PARITY_UI', 'forgetBotChatOrder', 'pruneBotChatOrdersForHost',
     source + '\nreturn AppStore;',
   );
   const Store = factory(
@@ -76,7 +76,7 @@ function createAppStoreForAvatarTest() {
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, () => {}, () => true,
     () => {}, 'hostFilter', 'homeBotOrder',
     { generateRandomUUID: randomUUID }, () => ({ text: '', held: [] }), async () => {},
-    normalizeLoadedDraft, SessionSendCoordinator,
+    normalizeLoadedDraft, SessionSendCoordinator, true, () => {}, () => false,
   );
   return new Store();
 }
