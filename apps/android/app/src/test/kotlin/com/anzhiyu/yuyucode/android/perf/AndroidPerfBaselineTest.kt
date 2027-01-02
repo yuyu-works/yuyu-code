@@ -1950,6 +1950,163 @@ class AndroidPerfBaselineTest {
         }
     }
 
+    // =========================================================================
+    // 8. SubagentCard for a session_started entry whose target session has
+    //    parentId == null (another project / top-level / detached) must still
+    //    show its title and "Needs your answer" status, and stay live on updates
+    // =========================================================================
+    @Test
+    fun subagentCardShowsStartedTopLevelSessionTitleAndWaitingStatus() {
+        val nowMs = 1_764_000_000_000.0
+        val currentSessionId = "perf-caller-session"
+        val startedSessionId = "perf-started-top-level"
+        val unrelatedSessionId = "perf-unrelated-busy"
+        val app = AppModel(RuntimeEnvironment.getApplication())
+        val counters = RecompositionCounters()
+        try {
+            app.loadDemoHostIfEmpty(bench = true)
+            val host = app.state.value.hosts.single()
+            val channel = host.channel as FixtureChannel
+
+            val callerEntries = listOf(
+                buildJsonObject {
+                    put("kind", "user")
+                    put("id", "u-caller-1")
+                    put("content", buildJsonArray {
+                        add(buildJsonObject {
+                            put("type", "text")
+                            put("text", "Start a separate billing hotfix session.")
+                        })
+                    })
+                    put("at", nowMs - 20_000.0)
+                },
+                buildJsonObject {
+                    put("kind", "session_started")
+                    put("id", "sa-started-1")
+                    put("sessionId", startedSessionId)
+                },
+            )
+            val callerSnapshot = buildOpenSessionSnapshot(
+                sessionId = currentSessionId,
+                nowMs = nowMs,
+                entries = callerEntries,
+            )
+
+            // Target session has NO parentId (opened in another project / top-level) and waits for permission.
+            val startedSummaryWaiting = buildJsonObject {
+                put("id", startedSessionId)
+                put("agentId", "claude-code")
+                put("projectPath", "/Users/demo/Projects/BillingService")
+                put("title", "Deploy billing hotfix")
+                put("status", "awaiting_permission")
+                put("attention", "permission")
+                put("permissionCount", 1)
+                put("createdAt", nowMs - 15_000.0)
+                put("updatedAt", nowMs - 1_000.0)
+                put("origin", "user")
+                put("branch", "fix/billing")
+                put("model", "claude-sonnet-4-6")
+            }
+
+            channel.respond(
+                "sessions.list",
+                buildJsonArray {
+                    add(buildSessionSummaryJson(currentSessionId, "Caller session", "ready", nowMs))
+                    add(startedSummaryWaiting)
+                    add(buildSessionSummaryJson(unrelatedSessionId, "Unrelated busy", "running", nowMs - 500.0, nowMs - 30_000.0))
+                },
+            )
+            channel.handle("sessions.open") { callerSnapshot }
+            channel.handle("sessions.snapshot") { callerSnapshot }
+            channel.respondOk("sessions.watch")
+            channel.respondOk("sessions.unwatch")
+            channel.respondOk("sessions.show")
+            channel.respondOk("sessions.attachEarly")
+            host.scheduleRefresh()
+
+            val callerModel = host.sessionModel(currentSessionId)
+            withPerfScene(counters = counters, content = {
+                SessionScreen(
+                    app = app,
+                    host = host,
+                    sessionRef = SessionRef(host.id, currentSessionId),
+                    onBack = {},
+                    onNavigate = {},
+                )
+            }) {
+                assertTrue(
+                    "Caller session and started top-level summary did not load in time",
+                    pumpUntil {
+                        host.isOnline &&
+                            callerModel.state.value.entries.size == 2 &&
+                            host.state.value.session(startedSessionId)?.permissionCount == 1
+                    },
+                )
+                val initialTexts = allTexts()
+                assertTrue(
+                    "SubagentCard must show the started top-level session's title 'Deploy billing hotfix'; saw=$initialTexts",
+                    initialTexts.contains("Deploy billing hotfix"),
+                )
+                assertTrue(
+                    "SubagentCard must show 'Needs your answer' when started top-level session waits; saw=$initialTexts",
+                    initialTexts.contains("Needs your answer"),
+                )
+
+                // Unrelated session summary updates must still cause 0 SessionScreen recompositions.
+                counters.reset()
+                repeat(10) { i ->
+                    channel.tryEmitEvent(
+                        "session.summary",
+                        buildJsonObject {
+                            put("rev", 2000L + i)
+                            put(
+                                "summary",
+                                buildSessionSummaryJson(
+                                    id = unrelatedSessionId,
+                                    title = "Unrelated busy",
+                                    status = "running",
+                                    updatedAt = nowMs + (i + 1) * 100.0,
+                                    turnStartedAt = nowMs - 30_000.0,
+                                ),
+                            )
+                        },
+                    )
+                    pumpFrame(0L)
+                }
+                assertEquals(
+                    "Unrelated session updates must not recompose SessionScreen",
+                    0,
+                    counters.get("SessionScreen"),
+                )
+
+                // Updating the started top-level session itself must reflect immediately on the card.
+                channel.tryEmitEvent(
+                    "session.summary",
+                    buildJsonObject {
+                        put("rev", 2050L)
+                        put(
+                            "summary",
+                            buildSessionSummaryJson(
+                                id = startedSessionId,
+                                title = "Deploy billing hotfix",
+                                status = "running",
+                                updatedAt = nowMs + 5_000.0,
+                                turnStartedAt = nowMs,
+                            ),
+                        )
+                    },
+                )
+                assertTrue(
+                    "SubagentCard must immediately update to 'Working…' when started session resumes; saw=${allTexts()}",
+                    pumpUntil { allTexts().contains("Working…") },
+                )
+            }
+        } finally {
+            app.state.value.hosts.forEach { it.stop() }
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
     /** Generates a genuine uncompressed-RGB-source PNG of [width]x[height] without allocating a full Bitmap. */
     private fun generateSolidPng(width: Int, height: Int): ByteArray {
         val out = ByteArrayOutputStream(64 * 1024)
