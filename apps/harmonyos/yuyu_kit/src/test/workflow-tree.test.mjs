@@ -14,6 +14,7 @@ import {
   latestStepRound,
   newestWorkflow,
   orderProjectTreeNodes,
+  followTaskState,
   startedTaskSteps,
   workflowLocaleName,
   workflowNoteSession,
@@ -686,4 +687,100 @@ test('scratch workflow task classification follows origin, from, registered proj
   assert.equal(byTaskId.get('t-win-dir'), true);
   assert.equal(byTaskId.get('t-empty-path'), true);
   assert.equal(byTaskId.get('t-plain-other'), false);
+});
+
+
+test('remote workflow step attaches its subagents and nested sessions under the owning task across hosts', () => {
+  const stepSession = {
+    id: 'linux/s-remote',
+    hostId: 'linux',
+    hostName: 'Linux',
+    title: 'Deploy step',
+    projectName: 'app',
+    projectPath: '/srv/app',
+    agentId: 'codex',
+    agentName: 'Codex',
+    model: 'gpt-5',
+    effort: 'medium',
+    permissionMode: 'default',
+    phase: 'running',
+    pendingRequestCount: 0,
+    contextPercent: 10,
+    updatedAt: 200,
+    unread: false,
+    origin: 'task',
+  };
+  const remoteSubagent = {
+    ...stepSession,
+    id: 'linux/sub-1',
+    title: 'Inspect pods',
+    parentId: 's-remote',
+    origin: 'subagent',
+    phase: 'needs_you',
+    pendingRequestCount: 1,
+    updatedAt: 210,
+  };
+  const nestedUserChild = {
+    ...stepSession,
+    id: 'linux/kid-1',
+    title: 'Follow-up on Linux',
+    parentId: 'sub-1',
+    origin: 'user',
+    phase: 'idle',
+    pendingRequestCount: 0,
+    updatedAt: 220,
+  };
+  const task = {
+    id: 't-cross',
+    hostId: 'mac',
+    hostName: 'Mac',
+    projectPath: '/Users/me/app',
+    projectName: 'app',
+    title: 'Ship release',
+    workflowId: 'wf-ship',
+    workflowName: 'Ship',
+    status: 'running',
+    running: true,
+    needsYou: false,
+    unread: false,
+    agents: ['codex'],
+    createdAt: 100,
+    updatedAt: 200,
+    steps: [
+      { id: 'deploy', name: 'Deploy', state: 'running', rounds: 1, startedAt: 120, sessionId: 'linux/s-remote', roundSessions: ['linux/s-remote'] },
+    ],
+  };
+
+  for (const filter of [null, 'mac']) {
+    const groups = buildHomeGroups([remoteSubagent, nestedUserChild], [task], [stepSession], filter);
+    assert.equal(groups.needsYou.length, 1, String(filter));
+    const node = groups.needsYou[0];
+    assert.equal(node.kind, 'task');
+    assert.equal(node.hostId, 'mac');
+    assert.equal(node.needsYou, true);
+    assert.equal(node.requests, 1);
+    const stepChild = node.children.find(c => c.kind === 'step' && c.step?.id === 'deploy');
+    assert.ok(stepChild, 'remote step child exists');
+    assert.equal(stepChild.session?.id, 'linux/s-remote');
+    assert.deepEqual(stepChild.subagents.map(s => s.id), ['linux/sub-1']);
+    assert.equal(stepChild.waits, true);
+    assert.deepEqual(node.children.filter(c => c.kind === 'session').map(c => c.sessionId), ['linux/kid-1']);
+    // The nested child under the remote step must not also appear as a top-level session on linux.
+    const allTop = groups.needsYou.concat(groups.running, groups.recent);
+    assert.equal(allTop.some(n => n.kind === 'session' && n.id === 'linux/kid-1'), false, String(filter));
+
+    // followTaskState resolves waiting rows on linux even when the subagent summary has a bare id.
+    const bareSub = { ...remoteSubagent, id: 'sub-1' };
+    const bareNode = {
+      ...node,
+      children: node.children.map(c => (c.kind === 'step' ? { ...c, subagents: [bareSub] } : c)),
+    };
+    const waiting = [{ hostId: 'linux', itemId: 'sub-1', isTask: false, waits: true, line: 'Allow kubectl', ask: 'Run kubectl apply' }];
+    assert.equal(followTaskState(node, waiting)?.line, 'Run kubectl apply');
+    assert.equal(followTaskState(bareNode, waiting)?.line, 'Run kubectl apply');
+  }
+
+  // Filtering to the execution host must still hide the remote step's nested child from top-level sessions.
+  const linuxOnly = buildHomeGroups([remoteSubagent, nestedUserChild], [task], [stepSession], 'linux');
+  assert.deepEqual(linuxOnly.needsYou.concat(linuxOnly.running, linuxOnly.recent), []);
 });
