@@ -1,4 +1,4 @@
-import { activeProjectOwnerByPath, buildHomeProjectRowModel, homeBotOrderId, orderBotsWithPersonalFirst, orderedBySequence, projectGroupPath } from '@yuyu/kit';
+import { activeProjectOwnerByPath, buildHomeProjectRowModel, homeBotOrderId, orderBotsWithPersonalFirst, orderedBySequence, projectGroupPath, stepSessionKey, taskStepSessions } from '@yuyu/kit';
 import type { BotHomeHostSnapshot, BotView, HomeNode, HomeProjectRowModel, HostSummary, NoProject, Project, SessionSummary, TaskSummary } from '@yuyu/kit';
 import { openRequestHeadline } from '../../components/RequestCopy';
 import type { AppLanguage } from '../../theme/Strings';
@@ -66,8 +66,30 @@ export function listSessionExists(store: AppStore, id: string, session: string):
     return store.tasks.some(t => t.hostId === id && t.archivedAt === undefined &&
       t.steps.some(step => step.sessionId === raw || step.sessionId === session));
   }
-  return store.tasks.some(t => t.hostId === id && t.archivedAt === undefined &&
-    t.steps.some(step => step.sessionId === session));
+  if (store.tasks.some(t => t.hostId === id && t.archivedAt === undefined &&
+    t.steps.some(step => step.sessionId === session))) return true;
+  const stepSessions = new Set<string>();
+  for (const t of store.tasks) {
+    if (t.hostId !== id || t.archivedAt !== undefined) continue;
+    for (const step of t.steps) {
+      for (const sid of taskStepSessions(step)) {
+        if (sid.startsWith(sessionHost + '/')) stepSessions.add(sid);
+      }
+    }
+  }
+  if (stepSessions.size === 0) return false;
+  const seen = new Set<string>();
+  let current = store.findSession(session);
+  while (current !== undefined && current.hostId === sessionHost && !seen.has(current.id)) {
+    seen.add(current.id);
+    if (stepSessions.has(current.id)) return true;
+    const parent = current.parentId;
+    if (!parent) break;
+    const fullParent = stepSessionKey(sessionHost, parent);
+    if (stepSessions.has(fullParent)) return true;
+    current = store.findSession(fullParent);
+  }
+  return false;
 }
 
 // Resolve against the real records even when the old list hides an otherwise

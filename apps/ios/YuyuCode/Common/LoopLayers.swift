@@ -324,3 +324,65 @@ struct LoopPulse: UIViewRepresentable {
     }
   }
 }
+
+// MARK: Opacity
+
+/// A solid mask whose opacity breathes on a cosine curve in the render server, synced to the
+/// shared clock so separate views breathe in step without main-thread frame ticks.
+struct LoopOpacity: UIViewRepresentable {
+  let low: Double
+  let period: Double
+
+  static let samples = 32
+
+  /// Sampled keyframe times (`0...1`) and cosine opacities (`(1 + low)/2 + (1 - low)/2 * cos(2πt)`).
+  static func keyframes(low: Double, samples: Int = Self.samples) -> (values: [Double], times: [Double]) {
+    let steps = max(2, samples)
+    let mid = (1 + low) / 2
+    let amp = (1 - low) / 2
+    var values: [Double] = []
+    var times: [Double] = []
+    values.reserveCapacity(steps + 1)
+    times.reserveCapacity(steps + 1)
+    for index in 0...steps {
+      let t = Double(index) / Double(steps)
+      times.append(t)
+      values.append(mid + amp * cos(t * 2 * .pi))
+    }
+    return (values, times)
+  }
+
+  func makeUIView(context: Context) -> OpacityView { OpacityView() }
+
+  func updateUIView(_ view: OpacityView, context: Context) { view.show(self) }
+
+  func sizeThatFits(_ proposal: ProposedViewSize, uiView: OpacityView, context: Context) -> CGSize? {
+    proposal.replacingUnspecifiedDimensions(by: .zero)
+  }
+
+  final class OpacityView: LoopView {
+    private let veil = CALayer()
+    private var shown: LoopOpacity?
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      veil.backgroundColor = UIColor.white.cgColor
+      veil.opacity = 1
+      layer.addSublayer(veil)
+    }
+
+    func show(_ next: LoopOpacity) {
+      if let shown, shown.low == next.low, shown.period == next.period { return }
+      shown = next
+      redraw()
+    }
+
+    override func draw(in size: CGSize) {
+      guard let shown else { return }
+      veil.frame = CGRect(origin: .zero, size: size)
+      veil.contentsScale = traitCollection.displayScale
+      let (values, times) = LoopOpacity.keyframes(low: shown.low)
+      loop(veil, "opacity", values, at: times, period: shown.period)
+    }
+  }
+}

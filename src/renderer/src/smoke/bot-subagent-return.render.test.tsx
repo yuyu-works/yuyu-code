@@ -5,12 +5,17 @@ import type { SessionSummary } from '@shared/agent-host'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotTopBar } from '@renderer/features/bots/bot-workbench'
 import { openBotChat, openSessionHome } from '@renderer/features/bots/open-bot-chat'
+import { openInboxRequest, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { openKnownSession } from '@renderer/features/marketplace/published-model'
+import { openReminded } from '@renderer/features/reminders/model'
+import { WorkflowTabs } from '@renderer/features/tasks/workflow-tabs'
 import { revealSubagent } from '@renderer/features/session/reveal-subagent'
 import { ParentLink, SessionHeader } from '@renderer/features/session/session-header'
 import { SubagentBar } from '@renderer/features/session/subagent-bar'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { openOverview, openSession, useViewStore } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -174,5 +179,164 @@ describe('Bot top bar', () => {
     await settle()
     expect(trigger()).toBeNull()
     guard.expectNoCrash('Bot top bar')
+  })
+})
+
+describe('Remote workflow step header', () => {
+  it('shows the workflow crumb and recognized round badge without summary.task', async () => {
+    const hostId = 'a'.repeat(32)
+    const remoteStepId = `kettu-host:${hostId}:remote-step-r2`
+    const unknownRoundStepId = `kettu-host:${hostId}:remote-step-plain`
+    const base = summary('running')
+    const remoteStep: SessionSummary = {
+      ...base,
+      id: remoteStepId,
+      title: 'Run tests on build host',
+      projectPath: `kettu-host:${hostId}:/repo`,
+      task: undefined,
+    }
+    const plainStep: SessionSummary = {
+      ...remoteStep,
+      id: unknownRoundStepId,
+    }
+    useSessionsStore.setState((st) => ({
+      byId: { ...st.byId, [remoteStepId]: remoteStep, [unknownRoundStepId]: plainStep },
+    }))
+    useTasksStore.setState((st) => ({
+      summaries: {
+        ...st.summaries,
+        'wf-remote': {
+          id: 'wf-remote',
+          projectPath: '/repo',
+          title: 'Cross-host release',
+          workflowId: 'wf-1',
+          workflowName: 'Release',
+          status: 'done',
+          end: null,
+          steps: [
+            {
+              id: 'build',
+              name: 'Build',
+              state: 'done',
+              rounds: 2,
+              agentId: 'codex',
+              hostId,
+              sessionId: remoteStepId,
+              roundSessions: [
+                {
+                  roundId: 'r1',
+                  n: 1,
+                  sessionId: `kettu-host:${hostId}:remote-step-r1`,
+                  agentId: 'codex',
+                  hostId,
+                },
+                {
+                  roundId: 'r2',
+                  n: 2,
+                  sessionId: remoteStepId,
+                  agentId: 'codex',
+                  hostId,
+                },
+              ],
+              startedAt: 1000,
+              endedAt: 2000,
+            },
+            {
+              id: 'verify',
+              name: 'Verify',
+              state: 'done',
+              rounds: 2,
+              agentId: 'codex',
+              hostId,
+              sessionId: unknownRoundStepId,
+              startedAt: 2000,
+              endedAt: 3000,
+            },
+          ],
+          at: 2,
+          needsYou: false,
+          needKinds: [],
+          error: false,
+          running: false,
+          branch: null,
+          worktreePath: null,
+          agents: ['codex'],
+          pinnedAt: null,
+          archivedAt: null,
+          unread: false,
+          createdAt: 900,
+          updatedAt: 3000,
+          endedAt: 3000,
+          from: null,
+        },
+      },
+    }))
+
+    const header = await show(<SessionHeader summary={remoteStep} session={undefined} />)
+    expect(header.querySelector('button.ks-crumb')?.textContent).toContain('Cross-host release')
+    expect(header.querySelector('.ks-round-badge')?.textContent).toContain('R2')
+    cleanup()
+
+    const plainHeader = await show(<SessionHeader summary={plainStep} session={undefined} />)
+    expect(plainHeader.querySelector('button.ks-crumb')?.textContent).toContain(
+      'Cross-host release',
+    )
+    expect(plainHeader.querySelector('.ks-round-badge')).toBeNull()
+    guard.expectNoCrash('Remote workflow step header')
+  })
+})
+
+describe('Opening a bot_main session routes directly to the Bot workbench', () => {
+  it('avoids flashing a plain session view from reminders, inbox enlarge, workflow tabs, and marketplace links', async () => {
+    const botMain = summary('bot-main')
+    expect(await viewsAfter('running', () => openReminded(botMain.id, 'rem-1'))).toEqual([BOT_VIEW])
+    expect(
+      await viewsAfter('running', () => openInboxRequest(botMain.id, 'entry-1', true)),
+    ).toEqual([BOT_VIEW])
+    useInboxUiStore.getState().closeDecisionCompare()
+    expect(await viewsAfter('running', () => openKnownSession(botMain.id))).toEqual([BOT_VIEW])
+
+    const task = {
+      id: 'task-from-bot',
+      projectPath: botMain.projectPath,
+      title: 'Bot workflow',
+      workflowId: 'wf-1',
+      workflowName: 'Bot workflow',
+      status: 'running' as const,
+      end: null,
+      steps: [
+        {
+          id: 's1',
+          name: 'Step 1',
+          state: 'running' as const,
+          rounds: 1,
+          agentId: 'codex' as const,
+          sessionId: 'step-1',
+          startedAt: 1000,
+          endedAt: null,
+        },
+      ],
+      at: 1,
+      needsYou: false,
+      needKinds: [],
+      error: false,
+      running: true,
+      branch: null,
+      worktreePath: null,
+      agents: ['codex' as const],
+      pinnedAt: null,
+      archivedAt: null,
+      unread: false,
+      createdAt: 1000,
+      updatedAt: 1000,
+      endedAt: null,
+      from: { sessionId: botMain.id },
+    }
+    const tabs = await show(
+      <WorkflowTabs task={task} source={{ kind: 'here', session: botMain }} selected="workflow" />,
+    )
+    const sourceTab = tabs.querySelectorAll('[role="tab"]')[0]!
+    expect(await viewsAfter('running', () => fireEvent.click(sourceTab))).toEqual([BOT_VIEW])
+    guard.expectNoCrash('Bot main home routing')
   })
 })

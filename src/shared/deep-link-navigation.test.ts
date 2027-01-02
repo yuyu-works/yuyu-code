@@ -83,6 +83,7 @@ interface TestState {
   selfHostId: string | null
   remoteHosts: DeepLinkHydrationSnapshot<DeepLinkSessionLike, DeepLinkProjectLike>['remoteHosts']
   remoteHostsKeyFailed: boolean
+  remoteHostsReadFailed: boolean
   listedHosts: Set<string>
   failedListHosts: Set<string>
   settledTaskHosts: Set<string>
@@ -116,6 +117,7 @@ function createHarness(
     selfHostId: null,
     remoteHosts: [],
     remoteHostsKeyFailed: false,
+    remoteHostsReadFailed: false,
     listedHosts: new Set(),
     failedListHosts: new Set(),
     settledTaskHosts: new Set(),
@@ -144,6 +146,7 @@ function createHarness(
         selfHostId: state.selfHostId,
         remoteHosts: state.remoteHosts,
         remoteHostsKeyFailed: state.remoteHostsKeyFailed,
+        remoteHostsReadFailed: state.remoteHostsReadFailed,
         isRemoteHostListed: (hostId) => state.listedHosts.has(hostId),
         isRemoteHostListsFailed: (hostId) => state.failedListHosts.has(hostId),
         isRemoteHostTasksSettled: (hostId) => state.settledTaskHosts.has(hostId),
@@ -698,6 +701,69 @@ describe('createDeepLinkNavigationCoordinator', () => {
     expect(envWeb.resolutions).toEqual([
       { kind: 'failed', reason: 'host_unavailable', notify: true },
     ])
+  })
+
+  it('fails immediately with hosts_read_failed when the paired computers list could not be read', () => {
+    for (const remoteHosts of [null, []] as const) {
+      const env = createHarness({
+        sessionsLoaded: true,
+        projectsLoaded: true,
+        remoteHosts,
+        remoteHostsReadFailed: true,
+      })
+
+      env.coordinator.submit({
+        kind: 'open-session',
+        sessionId: 'rs1',
+        hostId: HOST_A,
+        fromDeepLink: true,
+      })
+      expect(env.coordinator.isPending()).toBe(false)
+      expect(env.resolutions.at(-1)).toEqual({
+        kind: 'failed',
+        reason: 'hosts_read_failed',
+        notify: true,
+      })
+
+      env.coordinator.submit({
+        kind: 'open-project-target',
+        path: '/srv/app',
+        hostId: HOST_A,
+      })
+      expect(env.coordinator.isPending()).toBe(false)
+      expect(env.resolutions.at(-1)).toEqual({
+        kind: 'failed',
+        reason: 'hosts_read_failed',
+        notify: true,
+      })
+
+      env.coordinator.submit({
+        kind: 'open-session',
+        sessionId: 'missing-anywhere',
+        fromDeepLink: true,
+      })
+      expect(env.coordinator.isPending()).toBe(false)
+      expect(env.resolutions.at(-1)).toEqual({
+        kind: 'failed',
+        reason: 'hosts_read_failed',
+        notify: true,
+      })
+
+      // Local targets already present still open without waiting for remote hosts.
+      const local = makeSession('local-1', '/repo/app')
+      env.state.sessionsById[local.id] = local
+      env.coordinator.submit({
+        kind: 'open-session',
+        sessionId: local.id,
+        fromDeepLink: true,
+      })
+      expect(env.coordinator.isPending()).toBe(false)
+      expect(env.resolutions.at(-1)).toEqual({
+        kind: 'open-session',
+        summary: local,
+        entryId: null,
+      })
+    }
   })
 
   it('times out cleanly with bounded deadlines and ignores late hydration results after timeout', async () => {

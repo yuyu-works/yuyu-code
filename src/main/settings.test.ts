@@ -8953,4 +8953,87 @@ describe('SettingsStore external edit detection and field-level merge (#12310)',
     expect(store.get().appearance.textSize).toBe(19)
     expect(store.get().remote.webRemoteAdmin).toBe(true)
   })
+
+  it.each([
+    ['null', null],
+    ['an array', [{ id: 'copy', hand: true }]],
+  ])(
+    'reads corrupted remoteDesktop.shortcuts (%s) as empty without quarantining or rewriting disk',
+    async (_, corrupted) => {
+      const path = join(dir, 'settings.json')
+      const seed = await SettingsStore.load(dir)
+      seed.update({ appearance: { textSize: 17 } })
+      await seed.flush()
+
+      const raw = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
+      raw.remoteDesktop = {
+        ...((raw.remoteDesktop as Record<string, unknown> | undefined) ?? {}),
+        shortcuts: corrupted,
+      }
+      const beforeText = JSON.stringify(raw, null, 2) + '\n'
+      await writeFile(path, beforeText)
+
+      const parsed = parseSettingsFile(raw)
+      expect(parsed.problems).toEqual([])
+      expect(parsed.settings.remoteDesktop.shortcuts).toEqual({})
+
+      const loaded = await SettingsStore.load(dir)
+      await loaded.flush()
+      expect(loaded.get().appearance.textSize).toBe(17)
+      expect(loaded.get().remoteDesktop.shortcuts).toEqual({})
+      expect(
+        (await readdir(dir)).filter(
+          (name) => name.startsWith('settings.corrupt-') || name.startsWith('settings.invalid-'),
+        ),
+      ).toEqual([])
+      expect(await readFile(path, 'utf8')).toBe(beforeText)
+
+      // An all-invalid non-empty write is rejected without touching the file on disk.
+      expect(() =>
+        loaded.update({ remoteDesktop: { shortcuts: { mac: [{ bogus: 1 }] as never } } }),
+      ).toThrow()
+      await loaded.flush()
+      expect(await readFile(path, 'utf8')).toBe(beforeText)
+
+      // Only once the user updates settings does the file change on disk.
+      loaded.update({ remoteDesktop: { shortcuts: { mac: [{ id: 'copy', hand: true }] } } })
+      await loaded.flush()
+      expect((await SettingsStore.load(dir)).get().remoteDesktop.shortcuts).toEqual({
+        mac: [{ id: 'copy', hand: true }],
+      })
+    },
+  )
+
+  it('rejects non-empty remoteDesktop.shortcuts lists when every entry is invalid while allowing explicit empty arrays', () => {
+    expect(validateSettingsPatch({ remoteDesktop: { shortcuts: { mac: [] } } })).toEqual({
+      remoteDesktop: { shortcuts: { mac: [] } },
+    })
+    expect(
+      validateSettingsPatch({
+        remoteDesktop: { shortcuts: { mac: [{ id: 'copy', hand: true }, { bogus: 1 }] as never } },
+      }),
+    ).toEqual({
+      remoteDesktop: { shortcuts: { mac: [{ id: 'copy', hand: true }] } },
+    })
+    expect(() =>
+      validateSettingsPatch({
+        remoteDesktop: { shortcuts: { mac: [{ bogus: 1 }] as never } },
+      }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({
+        remoteDesktop: { shortcuts: { mac: [{ id: 'startMenu', hand: true }] as never } },
+      }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({
+        remoteDesktop: {
+          shortcuts: {
+            mac: [{ id: 'copy', hand: true }],
+            windows: [{ bogus: true }] as never,
+          },
+        },
+      }),
+    ).toThrow()
+  })
 })

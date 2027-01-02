@@ -77,6 +77,8 @@ public enum ArchivedSessionsModel {
     _ sessions: [SessionSummary],
     project: ArchivedProjectFilter,
     botId: String? = nil,
+    botHomeHostId: String? = nil,
+    resolveBotHomeHost: ((BotSessionRef) -> String)? = nil,
     agentId: String? = nil,
     query: String = "",
     projectName: (String) -> String = { $0 },
@@ -94,6 +96,9 @@ public enum ArchivedSessionsModel {
       }
       if let botId {
         guard !botId.isEmpty, summary.workBotId == botId else { return false }
+        if let botHomeHostId, let resolveBotHomeHost {
+          guard let ref = summary.bot, resolveBotHomeHost(ref) == botHomeHostId else { return false }
+        }
       }
       if let agentId, summary.agentId != agentId {
         return false

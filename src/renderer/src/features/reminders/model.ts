@@ -21,7 +21,7 @@ import {
   useRemindersStore,
 } from '@renderer/stores/reminders'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
-import { openSession } from '@renderer/stores/view'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { reminderTime, type TimeChoice } from './times'
 
 /** What a time is picked for. */
@@ -184,7 +184,7 @@ export async function finishReminder(reminder: SessionReminder): Promise<void> {
 /** Opens a reminder's session, which handles the reminder. */
 export function openReminded(sessionId: string, id: string): void {
   const summary = useSessionsStore.getState().byId[sessionId]
-  if (summary) openSession(summary.id, summary.projectPath)
+  if (summary) openSessionHome(summary)
   void completeReminder({ sessionId, id }, 'opened').catch(failed)
 }
 

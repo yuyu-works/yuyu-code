@@ -353,6 +353,27 @@ import Testing
         view: cancelled, ref: ref, taskHostId: "host-a", sessionHostId: "host-b", sessionId: "s-remote",
         connected: true, isActivelyRunning: false, stepName: "Build", originAvailable: false))
     #expect(unavailable.state == .workflowStopped(canReturnToOrigin: false))
+    #expect(available != unavailable)
+  }
+
+  @Test func stepHoldTargetEqualityIgnoresOriginAvailabilityWhileHolding() throws {
+    for heldByUser in ["talking", "stopped"] {
+      var payload = try #require(makeHeldPayload(status: "running", heldByUser: heldByUser).objectValue)
+      payload["from"] = .object(["sessionId": "s-origin", "title": "Origin"])
+      let view = try JSONValue.object(payload).decode(as: TaskView.self)
+      let ref = SessionTaskRef(taskId: "t-1", stepId: "build", roundId: "r1")
+      let available = try #require(
+        StepHoldTarget(
+          view: view, ref: ref, taskHostId: "host-a", sessionHostId: "host-b", sessionId: "s-remote",
+          connected: true, isActivelyRunning: false, stepName: "Build", originAvailable: true))
+      let unavailable = try #require(
+        StepHoldTarget(
+          view: view, ref: ref, taskHostId: "host-a", sessionHostId: "host-b", sessionId: "s-remote",
+          connected: true, isActivelyRunning: false, stepName: "Build", originAvailable: false))
+      #expect(available == unavailable)
+      #expect(available.matches(view))
+      #expect(unavailable.matches(view))
+    }
   }
 
   private func makeHeldPayload(status: String = "running", heldByUser: String? = "stopped") throws -> JSONValue {

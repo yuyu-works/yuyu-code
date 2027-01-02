@@ -334,7 +334,7 @@ export function matchesSidebarStatusFilters(
 
 /**
  * Applies `"Show active sessions first"` inside a project or No-project group:
- * - Project-pinned sessions always stay first in their existing order.
+ * - Project-pinned sessions and workflow tasks always stay first in their existing order.
  * - Remaining active rows float above inactive rows in tier order: waiting -> running -> starting.
  * - Inactive rows keep the exact relative order produced by the project's own sort mode.
  * - When `previous` is provided, rows that remain in the exact same active tier preserve their
@@ -367,7 +367,10 @@ export function orderSidebarRowsActiveFirst<TRow extends SidebarViewRow>(
 
   let baseIndex = 0
   for (const row of rows) {
-    if (row.kind === 'session' && isProjectPinned(row.node.summary)) {
+    if (
+      (row.kind === 'session' && isProjectPinned(row.node.summary)) ||
+      (row.kind === 'task' && isProjectPinned(row.task))
+    ) {
       projectPinned.push(row)
       continue
     }

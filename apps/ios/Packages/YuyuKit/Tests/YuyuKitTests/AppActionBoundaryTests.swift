@@ -415,4 +415,182 @@ struct AppActionBoundaryTests {
       #expect((zh["value"] as? String)?.isEmpty == false)
     }
   }
+
+  @Test func missingExternalComputerWaitsUntilKnownHostsOpenAndExplainsOutcome() throws {
+    #expect(
+      MissingComputerDisposition.resolve(
+        hostId: "own-1", ownComputerIds: ["own-1"], otherAccountHostIds: [],
+        knownHostsOpened: false, ownComputersOpened: false) == .pickOwnComputer)
+    #expect(
+      MissingComputerDisposition.resolve(
+        hostId: "other-1", ownComputerIds: [], otherAccountHostIds: ["other-1"],
+        knownHostsOpened: true) == .otherAccount)
+    #expect(
+      MissingComputerDisposition.resolve(
+        hostId: "paired-unread", ownComputerIds: [], otherAccountHostIds: [],
+        knownHostsOpened: false) == .waitForReadout)
+    #expect(
+      MissingComputerDisposition.resolve(
+        hostId: "own-unread", ownComputerIds: [], otherAccountHostIds: [],
+        knownHostsOpened: true, ownComputersOpened: false) == .waitForReadout)
+    #expect(
+      MissingComputerDisposition.resolve(
+        hostId: "missing-1", ownComputerIds: [], otherAccountHostIds: [],
+        knownHostsOpened: true, ownComputersOpened: true) == .notPaired)
+
+    let offer = try source(
+      "App/AppModel", from: "private func offerOwnComputer(", to: "private func openOverviewDetail(")
+    #expect(offer.contains("MissingComputerDisposition.resolve("))
+    #expect(offer.contains("knownHostsOpened: knownHosts.readout.opened"))
+    #expect(offer.contains("otherAccountHostIds: Set(otherAccountHosts.map(\\.id))"))
+    #expect(offer.contains("ClosingReason.otherAccount.notice"))
+    #expect(offer.contains("showComputerNotPaired()"))
+    #expect(offer.contains("resolvePendingMissingHost()"))
+
+    let readAgain = try source(
+      "App/AppModel", from: "private func readAgain()", to: "func startOverKnownHosts(")
+    #expect(readAgain.contains("readOwnComputers()"))
+    #expect(readAgain.contains("resolvePendingMissingHost()"))
+  }
+
+  @Test func inboxAndBotMemorySessionEntriesRouteBotMainThroughSharedOpener() throws {
+    let opener = try source("App/AppModel", from: "func openSessionOrBotChat(", to: "func openBotWorkSession(")
+    #expect(opener.contains("inPlace: Bool = false"))
+    #expect(opener.contains("openInPlace(.botChat(route))"))
+    #expect(opener.contains("openInPlace(.session(ref))"))
+
+    let detailFull = try source(
+      "Overview/InboxDetailPage", from: "if item.autoArchiveSummary == true {", to: "// MARK: - Visual Preview")
+    #expect(detailFull.components(separatedBy: "app.openSessionOrBotChat(").count - 1 == 3)
+
+    let detailMissing = try source(
+      "Overview/InboxDetailPage", from: "private var missingState: some View {", to: "// MARK: - Visual Artifact")
+    #expect(detailMissing.contains("app.openSessionOrBotChat(sessionId, on: host, regular: splitCanDockColumns)"))
+    #expect(!detailMissing.contains("app.open(SessionRef("))
+
+    let inboxSession = try source(
+      "Overview/InboxView", from: "case .session(let hostId, let sessionId):", to: "private func toggleUnread(")
+    #expect(inboxSession.contains("app.openSessionOrBotChat(sessionId, on: targetHost, inPlace: inSplitList)"))
+
+    let memoryOpen = try source(
+      "Bots/BotMemoryView", from: "Button(\"Open in session\")", to: "Button(\"Don’t\")")
+    #expect(memoryOpen.contains("app?.openSessionOrBotChat(proposal.sessionId, on: host)"))
+    #expect(!memoryOpen.contains("app?.open(SessionRef("))
+  }
+
+  @Test func artifactLinksWithInPagePlaceOpenBeforeThreadRefFallback() throws {
+    let markdown = try source(
+      "Session/MarkdownText", from: "private var linkAction: OpenURLAction {", to: "private func uiText(")
+    let artifactRange = try #require(markdown.range(of: "if let link = ArtifactLink(url)"))
+    let threadRefRange = try #require(markdown.range(of: "if threadRefs?.open(url) == true"))
+    #expect(artifactRange.lowerBound < threadRefRange.lowerBound)
+
+    let refs = try source(
+      "Session/ThreadReferences", from: "func open(_ url: URL) -> Bool {",
+      to: "// MARK: Putting references into a text")
+    #expect(refs.contains("ThreadArtifactLinkTarget.resolve(url)"))
+    #expect(refs.contains("app.openArtifact(link, on: host)"))
+    #expect(refs.components(separatedBy: "app.dismissSheetsInWindow()").count - 1 == 3)
+  }
+
+  @Test func tableCellsHandleLinksBeforeInlineCodeMatchingProse() throws {
+    var cell = AttributedString("src/a.ts")
+    cell.inlinePresentationIntent = .code
+    cell.link = try #require(URL(string: "src/a.ts"))
+    let run = try #require(cell.runs.first)
+    #expect(run.inlinePresentationIntent?.contains(.code) == true)
+    let url = try #require(run.link)
+    let wrapped = try #require(LocalFileLink.wrap(url))
+    #expect(!LocalFileLink.isUnopenableFileLink(wrapped, hasOpener: true))
+    #expect(LocalFileLink.isUnopenableFileLink(wrapped, hasOpener: false))
+
+    let table = try source(
+      "Artifacts/DocumentViewer", from: "private func lightweightCellText(", to: "private static func cellFormulas(")
+    let linkBranch = try #require(table.range(of: "} else if let url = run.link {"))
+    let codeBranch = try #require(table.range(of: "} else if run.inlinePresentationIntent?.contains(.code) == true {"))
+    #expect(linkBranch.lowerBound < codeBranch.lowerBound)
+  }
+
+  @Test func inboxDetailWiresOpenFileLinkOnlyWhenHostAndProjectAreKnown() throws {
+    let context = try source(
+      "Overview/InboxDetailPage", from: "if let context = item.context, !context.isEmpty {",
+      to: "if !isSummary, let options = item.options")
+    #expect(context.contains("\\.openFileLink, fileLinkOpener(for: item, host: host, summary: info.summary)"))
+
+    let opener = try source(
+      "Overview/InboxDetailPage", from: "private func fileLinkOpener(", to: "private func openFullSession(")
+    #expect(opener.contains("LocalFileLink.inboxRoots(itemProjectPath: item.projectPath, summary: summary)"))
+    #expect(opener.contains("guard let host, !roots.isEmpty else { return nil }"))
+    #expect(opener.contains("LocalFileLink.classify(rawTarget, roots: roots)"))
+    #expect(opener.contains("case .projectFile(let relativePath, let line):"))
+    #expect(opener.contains("openedFile = InboxOpenedFile("))
+  }
+
+  @Test func nonInteractiveBotControlsDropButtonsDimMissingSessionsAndMatchBotHome() throws {
+    let notice = try source(
+      "Bots/BotThreadCardsV2", from: "struct BotNoticeCard: View {", to: "struct BotEventLine: View {")
+    #expect(notice.contains("let hasSession = !(live?.sessionId ?? entry.job.sessionId ?? \"\").isEmpty"))
+    #expect(notice.contains(".foregroundStyle(hasSession ? Palette.ink : Palette.ink3)"))
+    #expect(notice.contains(".disabled(!hasSession)"))
+    #expect(!notice.contains(".opacity("))
+
+    let pill = try source(
+      "Session/SessionBar", from: "struct BotWorkHeaderPill: View {", to: "struct SessionBackButton: View {")
+    #expect(pill.contains("if let openBotChat {"))
+    #expect(pill.contains("pillLabel(clickable: false)"))
+    #expect(!pill.contains(".disabled(openBotChat == nil)"))
+
+    let handoff = try source(
+      "Bots/BotThreadCards", from: "struct BotHandoffRow: View {", to: "private func preview(")
+    #expect(handoff.contains("let bot = model.host.isPairedBotHomeHost ? model.host.bot(entry.botId) : nil"))
+    #expect(handoff.contains("if let bot {"))
+    #expect(handoff.contains("if bot != nil {"))
+
+    let routineSettings = try source(
+      "Routines/Cards/RoutineCardSettings", from: "private var runner: some View {",
+      to: "private func heading(")
+    #expect(routineSettings.contains("row(Text(\"Bot\"), value: botId, icon: .bot, fixed: true, avatar: true)"))
+    #expect(routineSettings.contains("row(Text(\"Model\"), value: modelTitle, icon: .cpu, fixed: true)"))
+    #expect(routineSettings.contains("icon: .shield, fixed: true)"))
+
+    let workPage = try source(
+      "Bots/BotWorkSessionsPage", from: "static func sessions(for item: HostBot, in app: AppModel)",
+      to: "func matches(_ query: String)")
+    #expect(
+      workPage.contains("app.resolveBotHomeHost(for: ref, on: target.id, snapshotsProvider: snapshots) == item.host.id")
+    )
+    #expect(!workPage.contains("(ref.homeHostId ?? target.id) == item.host.id"))
+
+    let workCount = try source(
+      "Bots/BotWorkSessionsPage", from: "private func archivedCount(", to: ".count")
+    #expect(
+      workCount.contains(
+        "let botHomeHostId = app.resolveBotHomeHost(for: ref, on: host.id, snapshotsProvider: snapshots)"))
+    #expect(workCount.contains("botHomeHostId: botHomeHostId"))
+  }
+
+  @Test func projectFilesPageOffersTryAgainOnRefreshAndSearchFailures() throws {
+    let content = try source(
+      "Files/FilesPage", from: "@ViewBuilder private var content: some View {", to: "@ViewBuilder private func results("
+    )
+    #expect(content.contains("if let failure = model.failure, !model.offline {"))
+    #expect(content.contains("retryNote(message: Text(failure)) { Task { await model.load() } }"))
+    #expect(content.contains("Button(\"Try again\") { Task { await model.load() } }"))
+
+    let retry = try source("Files/FilesPage", from: "private func retryNote(", to: "private func note(")
+    #expect(retry.contains("if !model.offline {"))
+    #expect(retry.contains("Button(\"Try again\", action: retry)"))
+    #expect(retry.contains(".buttonStyle(.secondary(.small))"))
+
+    let search = try source(
+      "Files/FilesPage", from: "@ViewBuilder private var searchResults: some View {", to: "private static func groups(")
+    #expect(
+      search.contains(
+        "retryNote(message: Text(message)) { Task { await model.update(for: model.query, immediate: true) } }"))
+
+    let modelLoad = try source(
+      "Files/FilesModel", from: "private func loadList() async {", to: "private func showChanges(")
+    #expect(modelLoad.contains("failure = nil"))
+    #expect(modelLoad.contains("catch is CancellationError"))
+  }
 }

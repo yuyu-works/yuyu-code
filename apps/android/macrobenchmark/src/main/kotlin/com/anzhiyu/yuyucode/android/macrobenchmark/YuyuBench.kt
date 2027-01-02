@@ -24,6 +24,7 @@ internal const val BUILD_ROWS = "Build rows"
 
 /** The demo computer's bench session, as the kit's `BenchThread` titles it. */
 private const val BENCH_TITLE = "Add a --json flag to the report command"
+private const val FIRST_INBOX_SENDER = "Bench Sender 1"
 private const val WAIT_MS = 30_000L
 
 /** Starts Kettu on its demo computer, which holds the bench session, and waits for Home to list it. */
@@ -35,10 +36,45 @@ internal fun MacrobenchmarkScope.startOnDemo() {
     check(device.wait(Until.hasObject(By.text(BENCH_TITLE)), WAIT_MS)) { "Home never listed the bench session" }
 }
 
+/** Starts Kettu on its demo computer with 300 sessions, 20 projects, and 200 inbox items. */
+internal fun MacrobenchmarkScope.startOnBenchLists(withBots: Boolean = false) {
+    startActivityAndWait { intent ->
+        intent.putExtra("kettu_demo", true)
+        intent.putExtra("kettu_bench", true)
+        intent.putExtra("kettu_bench_lists", true)
+        if (withBots) intent.putExtra("kettu_bench_bots", true)
+    }
+    check(device.wait(Until.hasObject(By.res("home_list")), WAIT_MS)) { "Home list never showed" }
+    if (withBots) {
+        check(device.wait(Until.hasObject(By.text("Main chat")), WAIT_MS)) { "Home never listed a Bot chat" }
+    } else {
+        check(device.wait(Until.hasObject(By.text(BENCH_TITLE)), WAIT_MS)) { "Home never listed the bench session" }
+    }
+}
+
 /** Opens the bench session from Home and waits for its thread. */
 internal fun MacrobenchmarkScope.openBenchSession() {
     device.findObject(By.text(BENCH_TITLE)).click()
     checkNotNull(device.wait(Until.findObject(By.res("thread")), WAIT_MS)) { "The bench session's thread never showed" }
+}
+
+/** Opens the Inbox tab from Home and waits for the 200-item list to render. */
+internal fun MacrobenchmarkScope.openInbox() {
+    val overviewTab = device.wait(Until.findObject(By.res("dock_overview")), WAIT_MS)
+        ?: device.wait(Until.findObject(By.desc("Overview")), WAIT_MS)
+    checkNotNull(overviewTab) { "Overview dock tab never showed" }.click()
+    val inboxTab = device.wait(Until.findObject(By.res("overview_tab_inbox")), WAIT_MS)
+        ?: device.wait(Until.findObject(By.text("Inbox")), WAIT_MS)
+    checkNotNull(inboxTab) { "Inbox switcher tab never showed" }.click()
+    check(device.wait(Until.hasObject(By.res("inbox_list")), WAIT_MS)) { "Inbox list never showed" }
+    check(device.wait(Until.hasObject(By.text(FIRST_INBOX_SENDER)), WAIT_MS)) { "Inbox items never rendered" }
+}
+
+/** Opens a Bot main chat from Home (requires `withBots = true`) and waits for its messages. */
+internal fun MacrobenchmarkScope.openBotChat() {
+    val chat = checkNotNull(device.wait(Until.findObject(By.text("Main chat")), WAIT_MS)) { "Bot Main chat row not found" }
+    chat.click()
+    checkNotNull(device.wait(Until.findObject(By.res("bot_chat")), WAIT_MS)) { "Bot chat never rendered" }
 }
 
 /**
@@ -56,6 +92,22 @@ internal fun MacrobenchmarkScope.scrollThread(distanceDp: Int = 40_000) {
     repeat(strokes) { stroke(x, from = top, to = bottom, step = 30 * density) }
     repeat(strokes) { stroke(x, from = bottom, to = top, step = 30 * density) }
 }
+
+/** Scrolls a top-anchored list down by [distanceDp] and back up to the top at 30 dp per 16 ms. */
+internal fun MacrobenchmarkScope.scrollDownThenUp(resId: String, distanceDp: Int) {
+    val bounds = checkNotNull(device.findObject(By.res(resId))) { "No $resId on screen" }.visibleBounds
+    val density = Resources.getSystem().displayMetrics.density
+    val x = bounds.exactCenterX()
+    val top = bounds.top + bounds.height() * 0.22f
+    val bottom = bounds.bottom - bounds.height() * 0.22f
+    val strokes = ceil(distanceDp * density / (bottom - top)).toInt()
+    repeat(strokes) { stroke(x, from = bottom, to = top, step = 30 * density) }
+    repeat(strokes) { stroke(x, from = top, to = bottom, step = 30 * density) }
+}
+
+internal fun MacrobenchmarkScope.scrollHome(distanceDp: Int = 12_000) = scrollDownThenUp("home_list", distanceDp)
+
+internal fun MacrobenchmarkScope.scrollInbox(distanceDp: Int = 15_000) = scrollDownThenUp("inbox_list", distanceDp)
 
 /** A finger stroke moving [step] pixels every 16 ms, injected since UiAutomator's scroll waits after each swipe. */
 private fun MacrobenchmarkScope.stroke(x: Float, from: Float, to: Float, step: Float) {
@@ -87,6 +139,7 @@ private fun MacrobenchmarkScope.stroke(x: Float, from: Float, to: Float, step: F
 
 /** Plays the rest of the bench session's running turn, at an agent's pace, and waits for its end. */
 internal fun MacrobenchmarkScope.streamTurn() {
-    device.executeShellCommand("am start -n $PACKAGE/com.anzhiyu.yuyucode.android.app.MainActivity --ez kettu_bench_stream true")
-    check(device.wait(Until.hasObject(By.res("turn_end")), 180_000)) { "The streamed turn never ended" }
+    val out = device.executeShellCommand("am start -n $PACKAGE/com.anzhiyu.yuyucode.android.app.MainActivity --ez kettu_bench_stream true")
+    check(!out.contains("Error:", ignoreCase = true)) { "Failed to start bench stream: $out" }
+    check(device.wait(Until.hasObject(By.res("turn_end")), 180_000)) { "The streamed turn never ended (am start: $out)" }
 }

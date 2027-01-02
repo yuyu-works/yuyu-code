@@ -322,10 +322,10 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
   const groups = buildHomeGroups(combinedSessions, input.tasks, input.taskSessions, null);
   for (let i = 0; i < groups.needsYou.length; i++) {
     const node = groups.needsYou[i];
-    if (!allowHost(node.hostId)) continue;
     const host = hostMap.get(node.hostId);
 
     if (node.kind === 'session' && node.session !== undefined) {
+      if (!allowHost(node.hostId)) continue;
       const parentTitle = node.session.title.trim().length > 0 ? node.session.title.trim() : node.session.agentName;
       if (isSessionPending(node.session)) {
         pushSessionItem(node.session);
@@ -349,7 +349,7 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
     } else if (node.kind === 'task' && node.task !== undefined) {
       const task = node.task;
       const taskTitle = task.title.trim().length > 0 ? task.title.trim() : task.workflowName;
-      if (node.ownWaits && task.status !== 'cancelled') {
+      if (allowHost(node.hostId) && node.ownWaits && task.status !== 'cancelled') {
         const key = `${node.hostId}/task/${task.id}`;
         if (!seenTaskIds.has(key)) {
           seenTaskIds.add(key);

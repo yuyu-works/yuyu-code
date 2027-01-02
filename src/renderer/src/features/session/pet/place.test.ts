@@ -52,3 +52,22 @@ describe('Where the pet sits', () => {
     expect(cellSize(0.5)).toBe(2)
   })
 })
+
+describe('The paper boat on the waterline', () => {
+  it('keeps its 52 px hull 54 px from the corner at every scale', () => {
+    for (const scale of [1, 1.25, 1.5, 2]) {
+      const at = place({ boat: true, scale })!
+      expect(at.left + 26).toBe(-54)
+      expect(at.top + 52).toBe(0)
+    }
+  })
+  it('reserves 12 px before the heading and 16 more when reappearing', () => {
+    const beside = (gap: number, returning = false) =>
+      place({ boat: true, titleRight: 1108 - 80 - gap, returning })
+    expect(beside(11)).toBeNull()
+    expect(beside(12)?.travel).toBe(0)
+    expect(beside(27, true)).toBeNull()
+    expect(beside(28, true)?.travel).toBe(16)
+    expect(place({ boat: true, width: 479 })).toBeNull()
+  })
+})
