@@ -154,6 +154,35 @@ public enum UsagePageMerge {
     hosts.map(\.stateKey)
   }
 
+  /// Auxiliary summary queries needed alongside the main usage summary for a filter set.
+  public struct AuxiliaryPlan: Equatable, Sendable {
+    public let needsBase: Bool
+    public let baseScope: UsageScope
+    public let reuseBaseForModels: Bool
+    public let reuseBaseForProjects: Bool
+    public let needsModels: Bool
+    public let needsProjects: Bool
+
+    public init(scope: UsageScope, model: String?, project: String?) {
+      let hasModel = model != nil
+      let hasProject = project != nil
+      // Keep the tile's base unfiltered by model or project while following the chosen source.
+      needsBase = hasModel || hasProject
+      baseScope = scope
+      reuseBaseForModels = hasModel && !hasProject
+      reuseBaseForProjects = hasProject && !hasModel
+      needsModels = hasModel && !reuseBaseForModels
+      needsProjects = hasProject && !reuseBaseForProjects
+    }
+  }
+
+  /// Today's token total for the top summary tile, never carrying yesterday's total past midnight.
+  public static func tileToday(_ page: UsagePage, now: Double) -> Int {
+    let today = page.calendar.day(of: now)
+    guard page.today == today else { return 0 }
+    return page.days(agent: nil).last { $0.day == today }?.total ?? 0
+  }
+
   /// A different query can leave the previous figures on screen, never in the new sum.
   /// An exact preview counts as a match, as does the first computer to answer.
   public static func keepPrevious(
@@ -161,6 +190,11 @@ public enum UsagePageMerge {
     previousDay: Double, today: Double, preview: Bool, focused: Bool
   ) -> Bool {
     changed && reading && !hasCurrent && sameRecords && previousDay == today && !(preview && focused)
+  }
+
+  /// While switching filters, the top tile only stays on screen when the data source is unchanged.
+  public static func keepPreviousTile(previousScope: UsageScope, nextScope: UsageScope) -> Bool {
+    previousScope == nextScope
   }
 
   /// Merges per-host pages covering the same day boundaries, prioritizing online hosts and
