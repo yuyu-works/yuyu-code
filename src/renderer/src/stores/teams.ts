@@ -45,12 +45,15 @@ let selection = 0
 let confirmed: string | null = null
 /** The team shown as the active one before main has answered; undefined while none is. */
 let wanted: string | null | undefined
+/** What the user chose last, null for no team, while the history shows another; else undefined. */
+let chosen: string | null | undefined
 
 export function resetTeams(id?: string): void {
   generation++
   selection++
   confirmed = null
   wanted = undefined
+  chosen = undefined
   hostedAccount = id
   unsubscribe?.()
   unsubscribe = undefined
@@ -85,7 +88,7 @@ export function applyTeamsSnapshot(snapshot: TeamsSnapshot): void {
   )
     return
   confirmed = snapshot.activeTeamId
-  const { opening } = useTeamsStore.getState()
+  const { opening, snapshot: before } = useTeamsStore.getState()
   const read = opening !== null && isTeamRead(snapshot.byTeamId[opening.teamId])
   const activeTeamId = opening ? opening.teamId : wanted === undefined ? confirmed : wanted
   useTeamsStore.setState((prev) => ({
@@ -100,6 +103,15 @@ export function applyTeamsSnapshot(snapshot: TeamsSnapshot): void {
   }))
   // Main could not select the team while it had nothing of it.
   if (read && confirmed !== opening.teamId) void selectActiveTeam(opening.teamId, true)
+  if (chosen === undefined || opening || wanted !== undefined) return
+  const shown = before?.activeTeamId ?? null
+  if (confirmed !== null) {
+    // Another window chose a team.
+    if (confirmed !== shown) chosen = undefined
+  } else if (shown !== null && chosen !== null && snapshot.byTeamId[chosen]) {
+    // The history's team is gone.
+    void selectActiveTeam(chosen, true)
+  }
 }
 
 /** Loads initial team snapshot and subscribes to main/web updates. */
@@ -211,6 +223,7 @@ export async function selectActiveTeam(
 ): Promise<TeamsSnapshot | null> {
   const started = generation
   const turn = ++selection
+  chosen = undefined
   const api = window.kettu?.teams
   if (!api) return null
   wanted = now ? teamId : undefined
@@ -228,6 +241,33 @@ export async function selectActiveTeam(
     }
     return null
   }
+}
+
+/**
+ * Selects the team of a page that Back or Forward shows. A page of no team brings back what the user
+ * had chosen before the history selected another. Of several steps in a row only the last one
+ * counts. False when the team could not be selected and `undo` took the step back.
+ */
+export async function selectTeamOfStep(page: string | null, undo: () => boolean): Promise<boolean> {
+  const { snapshot } = useTeamsStore.getState()
+  if (!snapshot || (page === null && chosen === undefined)) return true
+  const active = snapshot.activeTeamId
+  const earlier = chosen
+  const own = chosen === undefined ? active : chosen
+  const teamId = page ?? (own !== null && snapshot.byTeamId[own] ? own : null)
+  const kept = page === null || page === own ? undefined : own
+  if (teamId === active) {
+    chosen = kept
+    return true
+  }
+  const asked = selectActiveTeam(teamId, true)
+  chosen = kept
+  const answer = await asked
+  if (answer?.activeTeamId === teamId || !undo()) return true
+  const restored = answer && selectActiveTeam(active, true)
+  chosen = earlier
+  await restored
+  return false
 }
 
 /** Shows a chosen team of which nothing was read yet, and reads it. Also tries again. */

@@ -5,12 +5,13 @@ import * as toasts from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { MainArea } from '@renderer/features/shell/main-area'
 import { back, canShow, forward, goToPlace, historyPlaces } from '@renderer/app/history'
-import { openTeam } from '@renderer/features/team/team-landing'
+import { openServer, openTeam } from '@renderer/features/team/team-landing'
 import TeamInvitePage from '@renderer/features/team/invite-page'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAccountStore } from '@renderer/stores/account'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { applyTeamsSnapshot, useTeamsStore } from '@renderer/stores/teams'
-import { openTeamMembers, useViewStore } from '@renderer/stores/view'
+import { openSession, openTeamMembers, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 vi.mock('@renderer/stores/git', async (original) => ({
@@ -346,4 +347,49 @@ it('takes the step back when its team cannot be selected', async () => {
   expect(shownTeam()).toEqual(LOTUS)
   expect(useViewStore.getState().history).toBe(history)
   expect(toast).toHaveBeenCalledOnce()
+})
+
+const ownPage = () => [
+  useViewStore.getState().main,
+  useTeamsStore.getState().snapshot?.activeTeamId,
+]
+
+it('goes forward to New session on this computer after Back showed a team', async () => {
+  await open()
+  await act(() => openServer('official'))
+  await settle()
+  expect(ownPage()).toMatchObject([{ kind: 'new' }, null])
+  act(back)
+  await settle()
+  expect(shownTeam()).toEqual(HARBOR)
+  act(forward)
+  expect(ownPage()).toMatchObject([{ kind: 'new' }, null])
+  await settle()
+  expect(ownPage()).toMatchObject([{ kind: 'new' }, null])
+  expect(screen.queryByText('Robin')).toBeNull()
+})
+
+it('goes back past a team to a session without staying in the team', async () => {
+  applyTeamsSnapshot(snapshot(null))
+  const { projectPath } = useSessionsStore.getState().byId.running!
+  openSession('running', projectPath)
+  await openTeam('Harbor')
+  await openServer('official')
+  back()
+  await settle()
+  expect(useTeamsStore.getState().snapshot?.activeTeamId).toBe('Harbor')
+  back()
+  await settle()
+  expect(ownPage()).toMatchObject([{ kind: 'session', sessionId: 'running' }, null])
+  forward()
+  await settle()
+  expect(useTeamsStore.getState().snapshot?.activeTeamId).toBe('Harbor')
+  // A choice of one's own stays, whatever page Back reaches.
+  await openTeam('Lotus')
+  await openTeam('Harbor')
+  back()
+  back()
+  back()
+  await settle()
+  expect(ownPage()).toMatchObject([{ kind: 'session' }, 'Harbor'])
 })

@@ -6236,11 +6236,11 @@ function move(direction: Direction, canShow: CanShow): void {
   else apply()
 }
 
-type TeamStepListener = (teamId: string, undo: () => boolean) => void
+type TeamStepListener = (teamId: string | null, undo: () => boolean) => void
 
 let teamStepListener: TeamStepListener | null = null
 
-/** Registers what selects the team of a page that Back or Forward shows; `undo` takes the step back. */
+/** Registers what selects the team of a step that Back or Forward shows, null on a page of none. */
 export function registerTeamStepListener(listener: TeamStepListener): void {
   teamStepListener = listener
 }
@@ -6251,14 +6251,13 @@ function showAgain(s: ViewStore, changes: Partial<ViewStore>, shown: boolean): v
     const next = { ...s, ...changes }
     const page = pageOf(next.main)
     returned = new Set(page ? [viewKey(page)] : allPanes(next.layout).map((p) => viewKey(p.view)))
-    if ('teamId' in next.main) {
-      teamStepListener?.(next.main.teamId, () => {
-        if (useViewStore.getState().history !== changes.history) return false
-        const before = Object.keys(changes).map((key) => [key, s[key as keyof ViewStore]])
-        inPlace(() => useViewStore.setState(Object.fromEntries(before) as Partial<ViewStore>))
-        return true
-      })
-    }
+    // Takes the step back, unless the history went on since.
+    teamStepListener?.('teamId' in next.main ? next.main.teamId : null, () => {
+      if (useViewStore.getState().history !== changes.history) return false
+      const before = Object.keys(changes).map((key) => [key, s[key as keyof ViewStore]])
+      inPlace(() => useViewStore.setState(Object.fromEntries(before) as Partial<ViewStore>))
+      return true
+    })
   }
   inPlace(() => useViewStore.setState(changes))
 }

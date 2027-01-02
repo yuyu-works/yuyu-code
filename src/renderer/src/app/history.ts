@@ -11,7 +11,7 @@ import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { taskGone } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { isTeamRead, selectActiveTeam, useTeamsStore } from '@renderer/stores/teams'
+import { isTeamRead, selectTeamOfStep, useTeamsStore } from '@renderer/stores/teams'
 import { windowHosts } from '@renderer/stores/window-host'
 import {
   goBack,
@@ -111,23 +111,13 @@ function canShowTeam(teamId: string): boolean {
   return isTeamRead(team) && team.summary.myDeviceStatus !== 'removed' && !team.summary.removedInfo
 }
 
-/**
- * Selects the team of a page that Back or Forward shows. Of several steps in a row only the last one
- * counts. When the team cannot be selected, the step is taken back. The current server stays, since
- * switching servers signs out of the one left.
- */
-async function selectTeamOfStep(teamId: string, undo: () => boolean): Promise<void> {
-  const { snapshot } = useTeamsStore.getState()
-  if (!snapshot || snapshot.activeTeamId === teamId) return
-  const before = snapshot.activeTeamId
-  const name = snapshot.byTeamId[teamId]?.summary.name
-  const answer = await selectActiveTeam(teamId, true)
-  if (answer?.activeTeamId === teamId || !undo()) return
-  teamNotOpened(name)
-  if (answer) await selectActiveTeam(before, true)
-}
-
-registerTeamStepListener((teamId, undo) => void selectTeamOfStep(teamId, undo))
+// The current server stays as it is, since switching servers signs out of the one left.
+registerTeamStepListener((teamId, undo) => {
+  const team = teamId && useTeamsStore.getState().snapshot?.byTeamId[teamId]
+  void selectTeamOfStep(teamId, undo).then((done) => {
+    if (!done) teamNotOpened(team ? team.summary.name : undefined)
+  })
+})
 
 /** Listed, with no archived session above it, since archiving a session takes its children. */
 function listed(sessionId: string): boolean {
