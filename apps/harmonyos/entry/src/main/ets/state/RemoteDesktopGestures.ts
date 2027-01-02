@@ -588,8 +588,11 @@ export class RemoteDesktopGestures {
     const closing = !this.ime && openingSpace;
     if (!this.ime) this.lift = 0;
     else if (visible > 0 && this.keyboardBottom !== previous) {
-      const point = this.mousePoint ?? this.parkedMouse;
-      if (point && this.inMouseBounds(point)) {
+      const parked = this.parkedMouse &&
+        (this.viewport.zoom > 1.0001 ? this.inMouseBounds(this.parkedMouse) : this.hit(this.parkedMouse))
+        ? this.parkedMouse : undefined;
+      const point = this.mousePoint ?? parked;
+      if (point) {
         const box = this.zoomed();
         const nextLift = desktopLift(point.y, box, visible);
         this.lift = Math.max(0, Math.min(nextLift, box.y + box.height - this.keyboardBottom));
@@ -597,7 +600,7 @@ export class RemoteDesktopGestures {
           this.lift = previousLift;
           this.limitMouseLift();
         }
-      } else {
+      } else if (this.viewport.zoom > 1.0001) {
         this.limitMouseLift();
       }
     }

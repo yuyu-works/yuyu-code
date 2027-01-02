@@ -826,3 +826,61 @@ test('random tall/short keyboard height sequences never jump zoomed picture posi
     }
   }
 });
+
+test('opening or growing a keyboard over an active mouse lifts the picture at both 1x and zoomed views', t => {
+  // 1. Opening a keyboard over an active mouse in the lower half lifts the cursor above the keyboard (1x and 2x).
+  for (const zoom of [1, 2]) {
+    t.mock.timers.reset();
+    const { g } = fixture(t);
+    if (zoom > 1) g.pinch(center, zoom);
+    g.mouse({ x: 200, y: 300 });
+    g.mode(false, true, true, false, true);
+    g.keyboardArea(240); // kb = 184 < 300
+    g.raise(240);
+    const z = g.zoomed();
+    const visibleCursorY = z.y + z.height * g.viewport.cursorY - g.lift;
+    assert.ok(g.lift >= 164 - 1e-6, `zoom=${zoom}: expected lift >= 164, got ${g.lift}`);
+    assert.ok(visibleCursorY < 184, `zoom=${zoom}: cursor ${visibleCursorY} must stay above kb=184`);
+    assert.equal(g.mouseOver, false);
+  }
+
+  // 2. Growing a short keyboard taller over an active mouse raises lift instead of leaving the cursor covered.
+  for (const zoom of [1, 2]) {
+    t.mock.timers.reset();
+    const { g } = fixture(t);
+    if (zoom > 1) g.pinch(center, zoom);
+    g.mouse({ x: 200, y: 250 });
+    g.mode(false, true, true, false, true);
+    g.keyboardArea(320); // kb = 264 > 250 -> active mouse, lift = 34
+    g.raise(320);
+    assert.equal(g.mouseOver, true);
+    assert.equal(g.lift, 34);
+    g.keyboardArea(220); // kb = 164 < 250 -> keyboard grows over mouse
+    g.raise(220);
+    const z = g.zoomed();
+    const visibleCursorY = z.y + z.height * g.viewport.cursorY - g.lift;
+    assert.equal(g.lift, 134, `zoom=${zoom}: lift must rise from 34 to 134`);
+    assert.ok(visibleCursorY < 164, `zoom=${zoom}: cursor ${visibleCursorY} must stay above kb=164`);
+    assert.equal(g.mouseOver, false);
+  }
+
+  // 3. Portrait letterbox 1x: active mouse in lower half lifts above keyboard.
+  t.mock.timers.reset();
+  {
+    const { g } = fixture(t);
+    g.layout(
+      400, 800, 1600, 900,
+      { x: 0, y: 0, width: 400, height: 736 },
+      { x: 0, y: 0, width: 400, height: 800 },
+      { x: 0, y: 736, width: 400, height: 64 },
+    );
+    g.mouse({ x: 200, y: 460 });
+    g.mode(false, true, true, false, true);
+    g.keyboardArea(440); // kb = 384 < 460
+    g.raise(440);
+    const z = g.zoomed();
+    const visibleCursorY = z.y + z.height * g.viewport.cursorY - g.lift;
+    assert.ok(g.lift > 0, 'portrait active mouse must lift');
+    assert.ok(visibleCursorY < 384, `portrait cursor ${visibleCursorY} must stay above kb=384`);
+  }
+});
