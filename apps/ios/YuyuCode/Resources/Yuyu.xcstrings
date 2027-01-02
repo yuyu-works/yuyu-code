@@ -28081,6 +28081,23 @@
         }
       }
     },
+    "Couldn’t load, tap to retry": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t load, tap to retry"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没取到，点一下重试"
+          }
+        }
+      }
+    },
     "Remove from At hand": {
       "extractionState": "manual",
       "localizations": {
