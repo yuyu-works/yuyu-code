@@ -43,13 +43,16 @@ private sealed interface Identity {
 
 private data class Account(val identity: Identity, val scope: BalanceScope)
 
-private val BalanceSource.service: Service?
+// The services its money may sit with: the preset, then the host of every address.
+private val BalanceSource.services: List<Service>
     get() {
-        val id = provider.presetId?.takeIf { it.isNotEmpty() }?.let { "preset:$it" }
-            ?: provider.endpoints.primaryHost?.takeIf { it.isNotEmpty() }?.let { "host:${it.lowercase()}" }
-            ?: return null
-        return Service(id, (provider.balance?.currency ?: provider.currency.orEmpty()).trim().uppercase())
+        val currency = (provider.balance?.currency ?: provider.currency.orEmpty()).trim().uppercase()
+        val preset = provider.presetId?.takeIf { it.isNotEmpty() }?.let { "preset:$it" }
+        val hosts = provider.endpoints.hosts.map { "host:${it.lowercase().removeSuffix(".")}" }
+        return (listOfNotNull(preset) + hosts).map { Service(it, currency) }
     }
+
+private val BalanceSource.service: Service? get() = services.firstOrNull()
 
 private val BalanceSource.walletId get() = provider.balance?.accountId?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -80,7 +83,7 @@ private val readingOrder = compareBy<BalanceSource> { it.provider.balance != nul
     .thenBy { it.provider.balance?.fetchedAt ?: Double.NEGATIVE_INFINITY }
 
 fun usageBalances(sources: List<BalanceSource>): UsageBalances {
-    val remote = sources.filterNot { it.provider.isLocal }
+    val remote = sources.filterNot { it.provider.isLocal || it.provider.disabled }
     val copies = remote.groupBy { it.copyIdentity() }.mapValues { Copies(it.value) }
     val resolved = remote.map { copies.getValue(it.copyIdentity()).account(it) to it }
 
@@ -96,17 +99,18 @@ fun usageBalances(sources: List<BalanceSource>): UsageBalances {
         )
     }
 
-    data class Reading(val service: Service?, val identity: Identity, val value: UsageMoney)
+    data class Reading(val services: Set<Service>, val identity: Identity, val value: UsageMoney)
     val readings = resolved.groupBy({ it.first }, { it.second }).map { (account, group) ->
         val source = group.maxWith(readingOrder)
-        Reading(source.service, account.identity, source.reading(account.scope))
+        Reading(group.flatMap { it.services }.toSet(), account.identity, source.reading(account.scope))
     }
     // Only current wallet amounts can make a service's total ambiguous.
-    val separate = readings.filter { it.service != null && it.value.amount != null }
-        .groupBy { it.service }
+    val separate = readings.filter { it.value.amount != null }
+        .flatMap { reading -> reading.services.map { it to reading } }
+        .groupBy({ it.first }, { it.second })
         .filterValues { group -> group.size > 1 && group.any { it.identity !is Identity.Wallet } }.keys
     val totals = readings.mapNotNull {
-        if (it.value.amount != null && it.service in separate) null else it.value
+        if (it.value.amount != null && it.services.any { service -> service in separate }) null else it.value
     }
     val wallets = rows.filterValues { it.scope == BalanceScope.ACCOUNT }.keys
     val page = balancePage(rows.mapValues { it.value.reading }, wallets, totals)
