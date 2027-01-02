@@ -1627,10 +1627,9 @@ final class AppModel {
           var filteredHostIds: Set<String> = []
           for host in allHosts {
             host.isolateHeldShares(for: id)
-            let filtered = host.belongsElsewhere(signedIn: id)
-            host.resetForAccountChange(to: id, hydrate: !filtered)
+            host.resetForAccountChange(to: id, hydrate: !host.belongsElsewhere(signedIn: id))
             agentInbox.clearPendingReads(hostId: host.id)
-            if filtered {
+            if host.belongsElsewhere(signedIn: id) {
               agentInbox.removeHost(host.id)
               filteredHostIds.insert(host.id)
             }
