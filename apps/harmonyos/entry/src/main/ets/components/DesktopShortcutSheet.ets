@@ -231,7 +231,7 @@ export struct DesktopShortcutSheet {
   private Header() {
     Row() {
       Text(this.words().done)
-        .width('24%').constraintSize({ minHeight: 44, minWidth: 48 }).padding({ left: 12 })
+        .width('28%').constraintSize({ minHeight: 44, minWidth: 48 }).padding({ left: 12 })
         .fontSize(16).fontColor(this.palette.control).textAlign(TextAlign.Start)
         .onClick((): void => this.onClose());
       Row({ space: 8 }) {

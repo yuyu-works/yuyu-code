@@ -589,7 +589,7 @@ export struct DesktopShortcutEditor {
               .width('100%').constraintSize({ minHeight: 52 }).margin({ top: 14 })
               .fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette.danger)
               .textAlign(TextAlign.Center).borderRadius(14).backgroundColor(this.palette.dangerTint)
-              .enabled(!this.isBusy()).opacity(this.isBusy() ? 0.45 : 1)
+              .enabled(!this.isBusy())
               .onClick((): void => { if (!this.isBusy()) this.onDelete(); });
           }
         }.width('100%').padding({ left: 16, right: 16, top: 4, bottom: this.bottom + 16 });
