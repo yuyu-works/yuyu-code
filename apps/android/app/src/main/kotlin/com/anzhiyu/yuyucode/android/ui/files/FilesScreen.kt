@@ -1765,8 +1765,7 @@ fun FileViewerScreen(
                                     hostId = host.id,
                                 ).first
                             }.onFailure { err ->
-                                mediaError = if (err is HostRpcException) failureWords(err, host.state.value.name)
-                                else YuyuStrings.t("Download failed")
+                                mediaError = downloadError(err, host.state.value.name)
                             }.getOrNull()
                             localMediaFile = downloaded
                         }

@@ -205,4 +205,44 @@ class FilesOfflineRetryTest {
             assertFalse(hasText("Computer is offline"))
         }
     }
+
+    @Test
+    fun mediaPreviewShowsFileChangedMessageWhenFileChangesMidDownload() {
+        for ((name, kind, mime) in listOf(
+            Triple("clip.mp4", MediaKind.VIDEO, "video/mp4"),
+            Triple("note.m4a", MediaKind.AUDIO, "audio/mp4"),
+        )) {
+            val channel = FixtureChannel()
+                .respond(
+                    "files.read",
+                    YuyuJson.encodeToJsonElement<FileContent>(
+                        FileContent.Media(
+                            path = name,
+                            media = MediaFile(name = name, kind = kind, mimeType = mime, size = 1024),
+                        ),
+                    ),
+                )
+                .fail("file.read", "conflict", "changed")
+                .respond("git.status", JsonNull)
+                .respond("git.changes", buildJsonArray {})
+                .respond("git.fileDiff", JsonNull)
+            withHostScene(
+                channel = channel,
+                content = { app, host ->
+                    FileViewerScreen(
+                        app = app,
+                        host = host,
+                        projectPath = "/work",
+                        filePath = name,
+                        onBack = {},
+                        onNavigate = {},
+                    )
+                },
+            ) {
+                settle { hasText(name) && hasText("The file changed during download. Try again.") }
+                assertTrue(hasText("The file changed during download. Try again."))
+                assertFalse(hasText("Download failed"))
+            }
+        }
+    }
 }
