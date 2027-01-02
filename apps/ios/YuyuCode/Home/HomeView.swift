@@ -1180,24 +1180,20 @@ struct HomeView: View {
     else { return }
 
     let switchedToManual = previousSort != .custom
-    let app = self.app
-    let toastMessage = String(localized: "Switched to manual order", table: "Yuyu")
-    withAnimation(.snappy(duration: 0.2)) {
-      if switchedToManual {
-        item.setSessionSort(
-          .custom,
-          order: order,
-          onSuccess: { @MainActor in
-            app.toast = Toast(message: toastMessage) {
-              withAnimation(.snappy(duration: 0.2)) {
-                item.setSessionSort(previousSort, order: previousOrder ?? [])
-              }
-            }
+    let onSuccess: (@MainActor () -> Void)?
+    if switchedToManual {
+      onSuccess = {
+        app.toast = Toast(message: String(localized: "Switched to manual order", table: "Yuyu")) {
+          withAnimation(.snappy(duration: 0.2)) {
+            item.setSessionSort(previousSort, order: previousOrder ?? [])
           }
-        )
-      } else {
-        item.setSessionSort(.custom, order: order)
+        }
       }
+    } else {
+      onSuccess = nil
+    }
+    withAnimation(.snappy(duration: 0.2)) {
+      item.setSessionSort(.custom, order: order, onSuccess: onSuccess)
     }
   }
 
