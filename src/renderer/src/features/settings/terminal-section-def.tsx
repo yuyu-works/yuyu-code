@@ -7,7 +7,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import type { RowDef, SectionDef } from './model'
 import {
   AutoFixMaxFailures,
-  BackgroundFetch,
+  GitSwitch,
   BotsOnCurrentBranchPointer,
   GhTool,
   GitTool,
@@ -79,7 +79,7 @@ export function useGitSection(): SectionDef {
         id: 'fetch',
         setting: 'git.fetch',
         group: group('sync', t('git.groups.sync')),
-        render: () => <BackgroundFetch />,
+        render: () => <GitSwitch />,
       },
       {
         id: 'new-session-workspace',
@@ -92,6 +92,12 @@ export function useGitSection(): SectionDef {
         setting: 'git.worktree-root',
         group: worktrees,
         render: () => <WorktreeLocation />,
+      },
+      {
+        id: 'spare-worktrees',
+        setting: 'git.spare-worktrees',
+        group: worktrees,
+        render: () => <GitSwitch spare />,
       },
       {
         id: 'bots-on-current-branch',

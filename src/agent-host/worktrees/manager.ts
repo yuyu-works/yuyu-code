@@ -100,6 +100,7 @@ export class WorktreeManager {
   async create(
     projectPath: string,
     request: {
+      forSession?: boolean
       base?: string
       branch?: string
       repositories?: string[]
@@ -136,6 +137,7 @@ export class WorktreeManager {
       projectPath,
       ...(projectRoot === undefined ? {} : { projectRoot }),
       root: this.deps.root(),
+      ...(request.forSession ? { forSession: true } : {}),
       ...(request.base === undefined ? {} : { base: request.base }),
       ...(request.branch === undefined ? {} : { branch: request.branch }),
       ...(request.repositories === undefined ? {} : { repositories: request.repositories }),
@@ -165,6 +167,7 @@ export class WorktreeManager {
   async createDefault(
     projectPath: string,
     request: {
+      forSession?: boolean
       base?: string
       branch?: string
       repositories?: string[]

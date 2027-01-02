@@ -1105,6 +1105,7 @@ const SECTION_FIELDS = {
   notifications: { ...NOTIFICATIONS_FIELDS, subscriptionExpiry: isBoolean, islandAllow: isBoolean },
   git: {
     backgroundFetch: isBoolean,
+    spareWorktrees: isBoolean,
     worktreeRoot: isWorktreeRoot,
     newSessionWorkspace: oneOf(...NEW_SESSION_WORKSPACES),
     autoFixMaxFailures: isAutoFixMaxFailures,

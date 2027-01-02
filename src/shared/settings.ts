@@ -565,6 +565,7 @@ export interface SettingsFile {
   // autoFixMaxFailures: default consecutive AutoFix failure threshold before circuit-breaking.
   git: {
     backgroundFetch: boolean
+    spareWorktrees?: boolean
     worktreeRoot: string | null
     newSessionWorkspace: NewSessionWorkspace
     autoFixMaxFailures: number

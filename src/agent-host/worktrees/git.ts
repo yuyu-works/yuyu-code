@@ -184,6 +184,7 @@ export interface WorktreeGitDeps {
   env?: () => NodeJS.ProcessEnv
   /** Parallel checkout workers for `git worktree add`; defaults to `cpus - 2` capped at 8 (disabled under 4 CPUs). */
   checkoutWorkers?: number
+  spares?: import('./spares').SpareWorktrees
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }
 
@@ -1191,14 +1192,13 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     })
 
   type Creating = WorktreeRequest & { localFilesId: string }
+  const { spares } = deps
+  spares?.bind(rootFor, resolveCurrentOrDefaultBase, commonDirOf)
   const mark = checkoutMarker(platform, commonDirOf)
   async function createSingle(request: Creating): Promise<WorktreeRecord> {
     const project = request.projectPath
-    const {
-      canonicalPath: canonicalProject,
-      canonicalRepoRoot,
-      isSubdir,
-    } = await resolveRepoRoot(project)
+    const info = await resolveRepoRoot(project)
+    const { canonicalPath: canonicalProject, canonicalRepoRoot, isSubdir } = info
     const repoRoot = isSubdir ? canonicalRepoRoot : project
 
     const resolveSingleBase = async (): Promise<{ base: string; baseOid: string }> => {
@@ -1217,8 +1217,10 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const wanted = wantedBranch(request, random)
     const root = await rootFor(repoRoot, request.root)
     return inTurn([repoRoot], async () => {
-      let { base, baseOid } = await resolveSingleBase()
-      let pre = await readRepoPreCheck(repoRoot)
+      let [{ base, baseOid }, pre] = await Promise.all([
+        resolveSingleBase(),
+        readRepoPreCheck(repoRoot),
+      ])
       let lost = 0
 
       for (const branch of branchCandidates(wanted, MAX_SUFFIX, RANDOM_SUFFIXES, random)) {
@@ -1248,14 +1250,17 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           dirExistedBefore: false,
           worktreeAddSucceeded: false,
         }
-        const result = await runWorktreeAdd(
-          repoRoot,
-          folder,
-          ['worktree', 'add', '-b', branch, '--', folder, baseOid],
-          { target: attempt, branch },
-          pre.workersConfigured,
-        )
-        if (!ok(result)) {
+        const reused = await spares?.claim(repoRoot, root, branch, baseOid, request.forSession)
+        const add = () =>
+          runWorktreeAdd(
+            repoRoot,
+            folder,
+            ['worktree', 'add', '-b', branch, '--', folder, baseOid],
+            { target: attempt, branch },
+            pre.workersConfigured,
+          )
+        const result = reused ? null : await add()
+        if (result && !ok(result)) {
           const collided = await isCollision(repoRoot, branch, result, attempt.branchExistedBefore)
           if (collided) {
             attempt.branchExistedBefore = true
@@ -1282,6 +1287,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
             throw new HostError('git_error', verified.reason)
           }
           await mark(repoRoot, verified.gitDir, request.localFilesId)
+          spares?.used()
           if (isSubdir) {
             const rel = p.relative(canonicalRepoRoot, canonicalProject)
             const mappedCwd = p.join(canonicalFolder, rel)

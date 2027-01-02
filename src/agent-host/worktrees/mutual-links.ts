@@ -79,7 +79,7 @@ export async function verifyMutualWorktreeLinks(
   worktreePath: string,
   gitDir: string,
   commonDir: string,
-  deps: MutualWorktreeLinkDeps,
+  deps: Omit<MutualWorktreeLinkDeps, 'listWorktrees'>,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const { platform, canonical, parseDotGitPointer, resolveGitPath } = deps
   const p = platform === 'win32' ? path.win32 : path.posix

@@ -111,17 +111,17 @@ export function GhTool() {
   )
 }
 
-export function BackgroundFetch() {
+export function GitSwitch({ spare = false }: { spare?: boolean }) {
   const { t } = useTranslation('settings')
-  const checked = useSettings().git.backgroundFetch
+  const git = useSettings().git
   const [apply, error] = useApply()
   return (
     <>
       <ControlError error={error} />
       <SettingSwitch
-        label={t('git.fetch.name')}
-        checked={checked}
-        onChange={(v) => apply({ git: { backgroundFetch: v } })}
+        label={spare ? t('git.spareWorktrees.name') : t('git.fetch.name')}
+        checked={spare ? git.spareWorktrees !== false : git.backgroundFetch}
+        onChange={(v) => apply({ git: spare ? { spareWorktrees: v } : { backgroundFetch: v } })}
       />
     </>
   )

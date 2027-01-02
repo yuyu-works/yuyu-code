@@ -602,6 +602,7 @@ import { returnWorkflow } from './host/return-workflow'
 import { TASK_ID } from './workflow/model'
 import { routineAccessRevokedNotice, type RoutineSessionHooksRef } from './routines/hooks'
 import { ScratchFolders } from './scratch'
+import { SpareWorktrees } from './worktrees/spares'
 import { createWorktreeGit } from './worktrees/git'
 import { WorktreeManager } from './worktrees/manager'
 import { ComputerDriver, probePermissions } from './computer/driver'
@@ -816,6 +817,7 @@ export class AgentHost {
   /** The change of a project's folder under way, which holds every new run. */
   private readonly folderChange: HostFolderChange
   readonly scratch: ScratchFolders
+  private readonly spares: SpareWorktrees
   private readonly worktrees: WorktreeManager
   readonly agents: AgentManager
   /** What the agents last reported about their accounts and plans, kept across runs. */
@@ -3913,8 +3915,21 @@ export class AgentHost {
     })
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
+    this.spares = new SpareWorktrees({
+      exec: this.execRunner.exec,
+      platform,
+      log,
+      userDataPath: options.userDataPath,
+      enabled: () => this.settings.git.spareWorktrees !== false,
+      root: () => this.settings.git.worktreeRoot,
+      includes: (repo) => !!this.projects.find(repo),
+      sessions: () => (this.sessions.listIncomplete ? null : this.sessions.allRecords()),
+      idle: () =>
+        !this.stopping && !this.sessions.busy().length && !this.teamIsolation.busy().length,
+    })
     this.worktrees = new WorktreeManager({
       git: createWorktreeGit({
+        spares: this.spares,
         userDataPath: options.userDataPath,
         exec: this.execRunner.exec,
         platform,
@@ -6257,6 +6272,7 @@ export class AgentHost {
         agentInbox: () => host.agentInbox.load(),
       })
     host.sessionsLoaded = true
+    host.spares.used()
     await host.attachments.dropOld(host.sessions.waitingAttachments())
     const { userDataPath, platform } = options
     if (!host.sessions.listIncomplete) {
@@ -7202,6 +7218,7 @@ export class AgentHost {
       this.scratch.setSessionSubdirs(next.scratchSessionSubdirs ?? true)
       await this.sessions.dropPreparedScratch()
     }
+    if (previous.git.spareWorktrees !== next.git.spareWorktrees) this.spares.schedule(0)
     if (previous.git.backgroundFetch !== next.git.backgroundFetch) {
       this.git?.setBackgroundFetch(next.git.backgroundFetch)
     }
@@ -11751,6 +11768,7 @@ export class AgentHost {
       this.fileWatches.stop()
       for (const unsubscribe of this.gitUnsubscribe) unsubscribe()
       // Nothing of these waits for the databases, and auto-fix waits for the git it runs.
+      await this.spares.stop()?.catch(() => {})
       const execStopped = this.execRunner.killAll()
       const gitStopped = this.git?.dispose()
       // Their stages wait for them later; until then a failure must not count as unhandled.
@@ -11906,6 +11924,7 @@ export class AgentHost {
     const owned = (record.folders ?? []).filter((folder) => this.projects.find(folder) === record)
     await this.autofix.removeProject(record.path, owned)
     this.projects.remove(record)
+    this.spares.schedule(0)
     this.options.send({ type: 'host:media-revoke', sessionId: null })
   }
 

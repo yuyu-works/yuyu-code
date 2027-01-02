@@ -548,7 +548,12 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ),
         ...under(
           worktrees,
-          take(git, ['new-session-workspace', 'worktree-root', 'bots-on-current-branch']),
+          take(git, [
+            'new-session-workspace',
+            'worktree-root',
+            'spare-worktrees',
+            'bots-on-current-branch',
+          ]),
         ),
         ...headed(terminal.rows, 'terminal', terminal.title),
       ],

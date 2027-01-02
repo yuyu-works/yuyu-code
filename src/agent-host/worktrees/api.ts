@@ -26,6 +26,7 @@ export interface RepositoryBase {
 }
 
 export interface WorktreeRequest {
+  forSession?: boolean
   projectPath: string
   /** Primary folder of the owning project when `projectPath` is a secondary folder or sub-repo. */
   projectRoot?: string

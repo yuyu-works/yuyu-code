@@ -1009,6 +1009,10 @@
       "remember": "Remember per project",
       "rememberHint": "Keep each project’s last choice; new projects start in the local folder."
     },
+    "spareWorktrees": {
+      "name": "Keep a worktree ready",
+      "description": "New sessions in projects you use often start right away. At most two are kept, cleared after 24 hours unused, and none when the disk is nearly full."
+    },
     "worktreeRoot": {
       "name": "Worktree location",
       "description": "Where new worktrees of sessions go on this host.",

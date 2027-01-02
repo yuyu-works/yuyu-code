@@ -3375,6 +3375,16 @@ const ENTRIES = {
       choices(NEW_SESSION_WORKSPACES, (mode) => `git.newSessionWorkspace.${mode}`),
     ),
   },
+  'git.spare-worktrees': {
+    section: 'git',
+    row: 'spare-worktrees',
+    group: 'git.groups.worktrees',
+    name: 'git.spareWorktrees.name',
+    description: 'git.spareWorktrees.description',
+    part: 'host',
+    access: 'change',
+    ...flag('git', 'spareWorktrees', (file) => file.git.spareWorktrees !== false),
+  },
   'git.worktree-root': {
     section: 'git',
     row: 'worktree-root',
