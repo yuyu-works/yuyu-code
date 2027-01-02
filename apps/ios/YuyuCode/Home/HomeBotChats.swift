@@ -58,8 +58,8 @@ struct HomeBotChats: View {
         onStart: {
           drag.begin(scope: scope, id: chat.id, ids: shown.map(\.id), hostId: nil)
         },
-        onEnd: { committed in
-          drag.end(scope: scope, id: chat.id, committed: committed) { moved, finalOrder in
+        onEnd: {
+          drag.end(scope: scope, id: chat.id) { moved, finalOrder in
             commitChatOrder(moved: moved, finalOrder: finalOrder)
           }
         },

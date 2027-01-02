@@ -14,7 +14,7 @@ struct HomeRowDrag {
   var moveUp: (() -> Void)? = nil
   var moveDown: (() -> Void)? = nil
   let onStart: () -> Void
-  let onEnd: (_ committed: Bool) -> Void
+  let onEnd: () -> Void
   let onReorder: (_ sourceId: String) -> Void
 }
 
@@ -74,11 +74,10 @@ final class HomeDragState {
   func end(
     scope: String,
     id: String,
-    committed: Bool,
     onCommit: (_ movedId: String, _ finalOrder: [String]) -> Void
   ) {
     guard session.isDragging(id, in: scope) else { return }
-    let result = session.end(scope: scope, id: id, committed: committed)
+    let result = session.end(scope: scope, id: id)
     collapseMode = .none
     activeHostId = nil
     if let result {

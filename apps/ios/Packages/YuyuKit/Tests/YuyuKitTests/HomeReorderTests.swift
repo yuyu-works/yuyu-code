@@ -143,7 +143,7 @@ import Testing
     let beforeDrop = await channel.recordedCalls()
     #expect(beforeDrop.isEmpty)
 
-    let dropped = session.end(scope: "session:p1", id: "e", committed: true)
+    let dropped = session.end(scope: "session:p1", id: "e")
     let commit = try #require(dropped)
     let anchors = try #require(
       HomeReorder.resolveDropAnchors(finalOrder: commit.finalOrder, moved: commit.moved, latestIds: shown))
@@ -163,36 +163,38 @@ import Testing
         ]))
 
     // A second end call or dragging away and back to the original slot emits nothing.
-    let duplicateEnd = session.end(scope: "session:p1", id: "e", committed: true)
+    let duplicateEnd = session.end(scope: "session:p1", id: "e")
     #expect(duplicateEnd == nil)
     session.begin(scope: "session:p1", id: "b", ids: shown)
     let movedAway = session.hover(scope: "session:p1", source: "b", over: "c", currentIds: shown)
     let movedBack = session.hover(scope: "session:p1", source: "b", over: "c", currentIds: shown)
     #expect(movedAway && movedBack)
-    let backToOrigin = session.end(scope: "session:p1", id: "b", committed: true)
+    let backToOrigin = session.end(scope: "session:p1", id: "b")
     #expect(backToOrigin == nil)
   }
 
-  @Test func dropInGapCommitsLastOrderWhileCancelDiscards() throws {
+  @Test func dropInGapOrOutsideListCommitsWhileExplicitCancelDiscards() throws {
     let shown = ["a", "b", "c", "d"]
     var session = HomeDragSession()
     session.begin(scope: "session:p1", id: "a", ids: shown)
     _ = session.hover(scope: "session:p1", source: "a", over: "b", currentIds: shown)
     _ = session.hover(scope: "session:p1", source: "a", over: "c", currentIds: shown)
-    // Finger releases over an inter-card gap or footer: ListDropCatcher accepts `.move` (`committed: true`)
-    // without triggering any further hover, preserving the last yielded order.
-    let gapCommit = try #require(session.end(scope: "session:p1", id: "a", committed: true))
-    #expect(gapCommit.finalOrder == ["b", "c", "a", "d"])
+    // Releasing over an inter-card gap, footer, tab bar, or nav bar (even if UIKit reports `.cancel`)
+    // commits the last yielded order as long as we did not explicitly call `cancel()`.
+    let commit = try #require(session.end(scope: "session:p1", id: "a"))
+    #expect(commit.finalOrder == ["b", "c", "a", "d"])
     let anchors = try #require(
-      HomeReorder.resolveDropAnchors(finalOrder: gapCommit.finalOrder, moved: gapCommit.moved, latestIds: shown))
-    let order = HomeReorder.reorder(shown: shown, moved: gapCommit.moved, prev: anchors.prev, next: anchors.next)
+      HomeReorder.resolveDropAnchors(finalOrder: commit.finalOrder, moved: commit.moved, latestIds: shown))
+    let order = HomeReorder.reorder(shown: shown, moved: commit.moved, prev: anchors.prev, next: anchors.next)
     #expect(order == ["b", "c", "a", "d"])
 
-    // System interruption (incoming call / backgrounding) ends with `committed: false` -> discarded.
+    // Explicit `cancel()` (backgrounding, disconnect, leaving Home, filter change) discards the drag,
+    // so a subsequent UIKit `didEndWith` callback emits nothing.
     session.begin(scope: "session:p1", id: "a", ids: shown)
     _ = session.hover(scope: "session:p1", source: "a", over: "d", currentIds: shown)
-    let cancelled = session.end(scope: "session:p1", id: "a", committed: false)
-    #expect(cancelled == nil)
+    session.cancel()
+    let afterCancel = session.end(scope: "session:p1", id: "a")
+    #expect(afterCancel == nil)
   }
 
   @Test func sessionSortFailureRollsBackCacheWithoutClobberingNewerOrder() async throws {

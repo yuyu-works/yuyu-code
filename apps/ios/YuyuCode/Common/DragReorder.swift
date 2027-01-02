@@ -128,7 +128,7 @@ struct ListDragReorder: UIViewRepresentable {
   let enabled: Bool
   var onDragging: (Bool) -> Void = { _ in }
   var onStart: (() -> Void)? = nil
-  var onEnd: ((_ committed: Bool) -> Void)? = nil
+  var onEnd: (() -> Void)? = nil
   var stabilizesAnchorOnStart: Bool = false
   var previewCornerRadius: CGFloat? = nil
   var previewInsets: UIEdgeInsets = .zero
@@ -326,7 +326,7 @@ struct ListDragReorder: UIViewRepresentable {
       _ interaction: UIDragInteraction, session: any UIDragSession, didEndWith operation: UIDropOperation
     ) {
       (session.items.first?.localObject as? DragReorderPayload)?.isEnded = true
-      parent.onEnd?(operation != .cancel)
+      parent.onEnd?()
       parent.onDragging(false)
     }
 

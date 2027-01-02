@@ -255,14 +255,15 @@ public struct HomeDragSession: Equatable, Sendable {
     }.map(\.element)
   }
 
-  /// Finishes the drag. Returns `(moved, finalOrder)` once when `committed == true` and the order
-  /// actually changed; returns `nil` when cancelled, dropped back in place, or already ended.
-  public mutating func end(scope: String, id: String, committed: Bool) -> (moved: String, finalOrder: [String])? {
+  /// Finishes the drag. Returns `(moved, finalOrder)` once whenever the drag was not previously
+  /// cancelled via `cancel()` and the order changed (even when UIKit reports `.cancel` after
+  /// releasing over a tab bar or navigation bar outside the list).
+  public mutating func end(scope: String, id: String) -> (moved: String, finalOrder: [String])? {
     guard activeScope == scope, activeId == id else { return nil }
     let finalOrder = liveOrder
     let didMove = finalOrder != initialOrder
     cancel()
-    guard committed, didMove, finalOrder.contains(id) else { return nil }
+    guard didMove, finalOrder.contains(id) else { return nil }
     return (moved: id, finalOrder: finalOrder)
   }
 
