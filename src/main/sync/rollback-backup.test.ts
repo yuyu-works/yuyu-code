@@ -585,6 +585,8 @@ it.each(Array.from({ length: 24 }, (_, seed) => seed + 1))(
     const create = vi.spyOn(SyncBackupStore.prototype, 'createBackup')
     let edits = 0
     let overwritten = 0
+    // Checked at the end, as the restore takes whatever is thrown inside it for a failed write.
+    const lost: string[] = []
     const edit = (of: (typeof computers)[number]) =>
       of.local.write([...names, 'mine'][below(4)]!, `edit ${++edits}`)
     /** The snapshot that holds this text of a command. */
@@ -604,7 +606,7 @@ it.each(Array.from({ length: 24 }, (_, seed) => seed + 1))(
             const text = await of.local.read(name)
             const next = 'value' in item ? (item.value as { content: string }).content : null
             if (text === null || text === next) continue
-            expect(await copyWith(of, name, text), `${name}: ${text}`).toBeDefined()
+            if (!(await copyWith(of, name, text))) lost.push(`${name}: ${text}`)
             overwritten++
             last[i] = { name, text }
           }
@@ -626,6 +628,7 @@ it.each(Array.from({ length: 24 }, (_, seed) => seed + 1))(
       }
       const before = await of.pending()
       if (!before) return
+      if (below(2) === 0) of.locked.clear()
       const meanwhile = below(4)
       if (meanwhile === 0) create.mockRejectedValueOnce(new Error('ENOSPC'))
       if (meanwhile === 1) {
@@ -644,7 +647,9 @@ it.each(Array.from({ length: 24 }, (_, seed) => seed + 1))(
       if (stopped) expect(await of.pending()).toEqual(before)
     }
     try {
-      for (let n = 0; n < 14; n++) {
+      for (const of of computers)
+        for (const name of names) await of.local.write(name, `first ${name}`)
+      for (let n = 0; n < 24; n++) {
         if (below(4) === 0) await Promise.all(computers.map(step))
         else await step(computers[below(2)]!)
       }
@@ -655,6 +660,7 @@ it.each(Array.from({ length: 24 }, (_, seed) => seed + 1))(
         await edit(of)
         await of.host.restoreSnapshot(of.target.id)
       }
+      expect(lost).toEqual([])
       expect(overwritten).toBeGreaterThan(0)
       for (const [i, of] of computers.entries()) {
         const { name, text } = last[i]!
