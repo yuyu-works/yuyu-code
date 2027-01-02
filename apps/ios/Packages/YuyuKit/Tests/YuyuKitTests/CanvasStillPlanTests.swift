@@ -37,6 +37,14 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
 
     #expect(CanvasStillPlan.stillPixelWidth(pageWidth: 0, fitZoom: 1, scale: 3) == 1)
     #expect(CanvasStillPlan.stillPixelWidth(pageWidth: .nan, fitZoom: 1, scale: 3) == 1)
+
+    // Tall page (390x5000) caps proportionally at maxStillHeightPixels (3000 px) to avoid ~74 MB bitmaps.
+    let tallPx = CanvasStillPlan.stillPixelWidth(pageWidth: 390, pageHeight: 5000, fitZoom: 1, scale: 3)
+    #expect(tallPx == 234)
+    #expect(tallPx * (5000.0 / 390.0) <= CanvasStillPlan.maxStillHeightPixels + 1)
+    #expect(CanvasStillPlan.stillPointWidth(pageWidth: 390, pageHeight: 5000, fitZoom: 1, scale: 3) == 78)
+    // Normal mobile page (390x844) is unaffected by the 3000 px height cap.
+    #expect(CanvasStillPlan.stillPixelWidth(pageWidth: 390, pageHeight: 844, fitZoom: 1, scale: 3) == 1200)
   }
 
   @Test func sevenPagesFillVisibleNearestFirstAndNeverExceedLimit() {

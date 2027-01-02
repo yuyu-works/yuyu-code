@@ -4,6 +4,7 @@ import Foundation
 public enum CanvasStillPlan {
   public static let previewLimit = 3
   public static let maxStillPixels = 1_200.0
+  public static let maxStillHeightPixels = 3_000.0
   public static let defaultMaxBytes = 32 * 1024 * 1024
   public static let maxAutoAttempts = 3
   public static let memoryWarningMaxPixels = 320
@@ -33,34 +34,39 @@ public enum CanvasStillPlan {
 
   private typealias Reach = (index: Int, visible: Bool, inRange: Bool, distance: Double)
 
-  public static func stillPixelWidth(pageWidth: Double, fitZoom: Double, scale: Double) -> Double {
+  public static func stillPixelWidth(
+    pageWidth: Double, pageHeight: Double = 0, fitZoom: Double, scale: Double
+  ) -> Double {
     guard pageWidth.isFinite, fitZoom.isFinite, scale.isFinite, pageWidth > 0, fitZoom > 0, scale > 0 else { return 1 }
-    return max(1, min(maxStillPixels, (pageWidth * fitZoom * scale * 2).rounded()))
+    let hCap =
+      pageHeight.isFinite && pageHeight > 0
+      ? (maxStillHeightPixels * pageWidth / pageHeight).rounded(.down) : maxStillPixels
+    return max(1, min(maxStillPixels, hCap, (pageWidth * fitZoom * scale * 2).rounded()))
   }
 
-  public static func stillPointWidth(pageWidth: Double, fitZoom: Double, scale: Double) -> Double {
+  public static func stillPointWidth(
+    pageWidth: Double, pageHeight: Double = 0, fitZoom: Double, scale: Double
+  ) -> Double {
     let s = scale.isFinite && scale > 0 ? scale : 1
-    return stillPixelWidth(pageWidth: pageWidth, fitZoom: fitZoom, scale: s) / s
+    return stillPixelWidth(pageWidth: pageWidth, pageHeight: pageHeight, fitZoom: fitZoom, scale: s) / s
   }
 
   public static func isZoomedPastStill(
-    pageWidth: Double, zoom: Double, fitZoom: Double, scale: Double, stillPixels: Int? = nil
+    pageWidth: Double, pageHeight: Double = 0, zoom: Double, fitZoom: Double, scale: Double, stillPixels: Int? = nil
   ) -> Bool {
     guard zoom.isFinite, fitZoom.isFinite, pageWidth.isFinite, scale.isFinite,
       zoom > fitZoom * 1.05, pageWidth > 0, scale > 0
     else { return false }
     let limit =
-      stillPixels.map { max(1, Double($0)) } ?? stillPixelWidth(pageWidth: pageWidth, fitZoom: fitZoom, scale: scale)
+      stillPixels.map { max(1, Double($0)) }
+      ?? stillPixelWidth(pageWidth: pageWidth, pageHeight: pageHeight, fitZoom: fitZoom, scale: scale)
     return pageWidth * zoom * scale >= limit * 0.95
   }
 
   public static func isMemoryPaused(warningAt: TimeInterval?, now: TimeInterval) -> Bool {
     warningAt.map { now - $0 < memoryWarningCooldown } ?? false
   }
-
-  public static func isLegacy(_ pages: [PlacedPage]) -> Bool {
-    pages.contains { $0.page.file == nil && !$0.page.blank }
-  }
+  public static func isLegacy(_ p: [PlacedPage]) -> Bool { p.contains { $0.page.file == nil && !$0.page.blank } }
 
   public static func nextCapture(
     pages: [PlacedPage], viewport: Viewport, selected: Int, focused: Int? = nil, live: Set<Int> = [],
@@ -93,8 +99,8 @@ public enum CanvasStillPlan {
       let i = item.index
       guard ok(i), !result.contains(i), i != cap else { continue }
       if isZoomedPastStill(
-        pageWidth: pages[i].page.width, zoom: viewport.camera.z, fitZoom: viewport.fitZoom,
-        scale: viewport.scale, stillPixels: stillWidths[i])
+        pageWidth: pages[i].page.width, pageHeight: pages[i].page.height, zoom: viewport.camera.z,
+        fitZoom: viewport.fitZoom, scale: viewport.scale, stillPixels: stillWidths[i])
       { result.append(i) }
     }
     if let cap, result.count < limit { result.append(cap) }
@@ -110,10 +116,11 @@ public enum CanvasStillPlan {
     var state = stills
     var total = stills.values.reduce(0) { $0 + $1.bytes }
     var actions: [StillAction] = []
-    for i in stills.keys.sorted(by: >) where !info.indices.contains(i) {
+    func drop(_ i: Int) {
       total -= state.removeValue(forKey: i)?.bytes ?? 0
       actions.append(.drop(i))
     }
+    for i in stills.keys.sorted(by: >) where !info.indices.contains(i) { drop(i) }
     let ordered = state.keys.sorted { a, b in
       (a == selected) != (b == selected) ? a != selected
         : info[a].visible != info[b].visible ? !info[a].visible
@@ -131,10 +138,7 @@ public enum CanvasStillPlan {
     for i in ordered where total > maxBytes {
       if let cur = state[i], !cur.shrunk { shrink(i, to: max(minShrunkPixels, cur.pixelWidth / 2)) }
     }
-    for i in ordered where total > maxBytes {
-      total -= state.removeValue(forKey: i)?.bytes ?? 0
-      actions.append(.drop(i))
-    }
+    for i in ordered where total > maxBytes { drop(i) }
     return actions
   }
 

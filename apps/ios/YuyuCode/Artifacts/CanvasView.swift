@@ -285,7 +285,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
   }
 
   func dismantle() {
-    makeFrame = nil
+    (generation, makeFrame) = (generation + 1, nil)
     clearMemoryCooldown()
     releasePages()
     stills.removeAll()
@@ -338,9 +338,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
   }
 
   private func clearMemoryCooldown() {
-    memoryWarningAt = nil
     memoryRecoveryTask?.cancel()
-    memoryRecoveryTask = nil
+    (memoryWarningAt, memoryRecoveryTask) = (nil, nil)
   }
 
   @objc private func appNotice(_ note: Notification) {
@@ -772,7 +771,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
     if automatic { autoAttempts[index, default: 0] += 1 }
     live[index] = frame
-    frame.view.load(URLRequest(url: url))
+      frame.view.load(URLRequest(url: url))
     return live[index]
   }
 
@@ -817,12 +816,14 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
 
   private func captureStill(_ view: WKWebView, at index: Int, canTake: () -> Bool) async -> Bool {
     try? await Task.sleep(for: .milliseconds(400))
-    guard canTake(), window != nil, layout.pages.indices.contains(index) else { return false }
+    guard canTake(), window != nil, layout.pages.indices.contains(index), view.bounds.width > 0, view.bounds.height > 0
+    else { return false }
     let (page, vp) = (layout.pages[index].page, viewport)
     let config = WKSnapshotConfiguration()
     config.rect = CGRect(origin: .zero, size: CGSize(width: page.width, height: page.height))
     config.snapshotWidth = NSNumber(
-      value: CanvasStillPlan.stillPointWidth(pageWidth: page.width, fitZoom: vp.fitZoom, scale: vp.scale))
+      value: CanvasStillPlan.stillPointWidth(
+        pageWidth: page.width, pageHeight: page.height, fitZoom: vp.fitZoom, scale: vp.scale))
     config.afterScreenUpdates = false
     if let image = try? await view.takeSnapshot(configuration: config), canTake() {
       saveStill(image, at: index, shrunk: false)
@@ -1065,8 +1066,7 @@ final class CanvasPageView: UIView {
     content.backgroundColor = .white
     content.clipsToBounds = true
     content.layer.cornerCurve = .continuous
-    stillView.isHidden = true
-    cover.isUserInteractionEnabled = false
+    (stillView.isHidden, cover.isUserInteractionEnabled) = (true, false)
     cover.backgroundColor = UIColor(blank ? Palette.desk : Palette.subtle)
     placeholder.numberOfLines = blank ? 0 : 1
     placeholder.textAlignment = .center
@@ -1074,8 +1074,7 @@ final class CanvasPageView: UIView {
     cover.addSubview(placeholder)
     dash.fillColor = nil
     cover.layer.addSublayer(dash)
-    content.addSubview(stillView)
-    content.addSubview(cover)
+    [stillView, cover].forEach(content.addSubview)
     addSubview(content)
     offsetRing.fillColor = nil
     offsetRing.isHidden = true
