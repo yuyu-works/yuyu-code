@@ -126,12 +126,12 @@
 .y-blind > div:first-of-type {
   border: none;
 }
-.y-blind > div > button:last-child,
 .y-side .y-spend .k-u-card__head {
   height: auto;
   min-height: calc(36px * var(--ui-scale));
   padding-block: 6px;
 }
+.y-blind > div > button:last-child,
 .y-spend button {
   color: var(--accent);
 }
