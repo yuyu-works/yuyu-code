@@ -461,4 +461,97 @@ import Testing
     ) { item in item == 13 ? 1020 : nil }
     #expect(dropComp == HomeDragCompensationOutcome(targetOffsetY: 800, keepTravelGate: false))
   }
+
+  @Test func iterativeScrollCompensationReMeasuresUntilSettledOrStopsAtLimit() {
+    // 1. Second read shifts +100pt after self-sizing rows materialize -> settles to 0pt drift in 2 passes.
+    var offset1 = 1800.0
+    var readCount1 = 0
+    var applied1: [Double] = []
+    let settled = HomeDragCompensation.stabilize(
+      beforeRelativeY: 300,
+      maxPasses: 5,
+      tolerance: 1,
+      measure: {
+        readCount1 += 1
+        let itemMinY = readCount1 == 1 ? 340.0 : 440.0
+        return HomeDragScrollMeasurement(
+          itemMinY: itemMinY, currentOffsetY: offset1, minOffsetY: 0, maxOffsetY: 1200)
+      },
+      applyOffset: { target in
+        applied1.append(target)
+        offset1 = target
+      }
+    )
+    #expect(settled == HomeDragIterativeOutcome(passes: 2, finalOffsetY: 140, keepTravelGate: false))
+    #expect(applied1 == [40, 140])
+    #expect((440.0 - offset1) - 300.0 == 0)
+
+    // 2. Never converges (itemMinY keeps shifting by +50 each pass) -> stops at 5 passes and keeps gate.
+    var offset2 = 500.0
+    var itemY2 = 600.0
+    var applied2: [Double] = []
+    let capped = HomeDragCompensation.stabilize(
+      beforeRelativeY: 300,
+      maxPasses: 5,
+      tolerance: 1,
+      measure: {
+        HomeDragScrollMeasurement(
+          itemMinY: itemY2, currentOffsetY: offset2, minOffsetY: 0, maxOffsetY: 2000)
+      },
+      applyOffset: { target in
+        applied2.append(target)
+        offset2 = target
+        itemY2 += 50
+      }
+    )
+    #expect(capped.passes == 5)
+    #expect(applied2.count == 5)
+    #expect(capped.keepTravelGate)
+
+    // 3. Clamped at top (cannot reach beforeRelativeY = 300) -> stops immediately after clamping, keeps gate.
+    var offset3 = 200.0
+    var applied3: [Double] = []
+    let clamped = HomeDragCompensation.stabilize(
+      beforeRelativeY: 300,
+      maxPasses: 5,
+      tolerance: 1,
+      measure: {
+        HomeDragScrollMeasurement(
+          itemMinY: 264, currentOffsetY: offset3, minOffsetY: 0, maxOffsetY: 600)
+      },
+      applyOffset: { target in
+        applied3.append(target)
+        offset3 = target
+      }
+    )
+    #expect(clamped == HomeDragIterativeOutcome(passes: 1, finalOffsetY: 0, keepTravelGate: true))
+    #expect(applied3 == [0])
+
+    // 4. Exact on first pass -> applies only once and clears the travel gate.
+    var offset4 = 1800.0
+    var applied4: [Double] = []
+    let exact = HomeDragCompensation.stabilize(
+      beforeRelativeY: 300,
+      maxPasses: 5,
+      tolerance: 1,
+      measure: {
+        HomeDragScrollMeasurement(
+          itemMinY: 340, currentOffsetY: offset4, minOffsetY: 0, maxOffsetY: 1200)
+      },
+      applyOffset: { target in
+        applied4.append(target)
+        offset4 = target
+      }
+    )
+    #expect(exact == HomeDragIterativeOutcome(passes: 1, finalOffsetY: 40, keepTravelGate: false))
+    #expect(applied4 == [40])
+
+    // 5. Missing measurement -> 0 passes, keeps travel gate armed.
+    let missing = HomeDragCompensation.stabilize(
+      beforeRelativeY: 300,
+      measure: { nil },
+      applyOffset: { _ in }
+    )
+    #expect(missing == HomeDragIterativeOutcome(passes: 0, finalOffsetY: nil, keepTravelGate: true))
+  }
 }

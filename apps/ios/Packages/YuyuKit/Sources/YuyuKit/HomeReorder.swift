@@ -216,6 +216,42 @@ public enum HomeDragAnchor {
   }
 }
 
+/// Current scroll-view geometry snapshot read before and after each compensation pass.
+public struct HomeDragScrollMeasurement: Equatable, Sendable {
+  /// Target item's current `frame.minY` in content coordinates from layout attributes.
+  public let itemMinY: Double
+  /// Scroll view's current `contentOffset.y`.
+  public let currentOffsetY: Double
+  /// Minimum valid `contentOffset.y` (`-adjustedContentInset.top`).
+  public let minOffsetY: Double
+  /// Maximum valid `contentOffset.y` (`contentSize.height + adjustedContentInset.bottom - bounds.height`).
+  public let maxOffsetY: Double
+
+  public init(itemMinY: Double, currentOffsetY: Double, minOffsetY: Double, maxOffsetY: Double) {
+    self.itemMinY = itemMinY
+    self.currentOffsetY = currentOffsetY
+    self.minOffsetY = minOffsetY
+    self.maxOffsetY = maxOffsetY
+  }
+}
+
+/// Result of iterative layout-based scroll compensation across self-sizing row re-measurements.
+public struct HomeDragIterativeOutcome: Equatable, Sendable {
+  /// Number of `applyOffset` passes performed (`0...maxPasses`).
+  public let passes: Int
+  /// Final applied `contentOffset.y`, or nil when no valid measurement was ever available.
+  public let finalOffsetY: Double?
+  /// True when the 20pt finger-travel gate must stay armed (missing layout, clamped at bounds,
+  /// or residual drift > tolerance after `maxPasses`).
+  public let keepTravelGate: Bool
+
+  public init(passes: Int, finalOffsetY: Double?, keepTravelGate: Bool) {
+    self.passes = passes
+    self.finalOffsetY = finalOffsetY
+    self.keepTravelGate = keepTravelGate
+  }
+}
+
 /// Result of layout-based scroll compensation after sibling groups collapse or re-expand.
 public struct HomeDragCompensationOutcome: Equatable, Sendable {
   /// Target `contentOffset.y` to apply, or nil when the layout position could not be resolved.
@@ -284,6 +320,66 @@ public struct HomeDragCompensation: Equatable, Sendable {
       targetOffsetY: result.targetOffsetY,
       keepTravelGate: result.requiresFingerTravel
     )
+  }
+
+  /// Iteratively compensates scroll offset after sibling groups collapse or re-expand so
+  /// off-screen rows whose real self-sizing heights resolve only after scrolling do not push the
+  /// anchored row away. Shared by both collapse (drag start) and re-expand (drop).
+  public static func stabilize(
+    beforeRelativeY: Double,
+    maxPasses: Int = 5,
+    tolerance: Double = 1,
+    measure: () -> HomeDragScrollMeasurement?,
+    applyOffset: (_ targetOffsetY: Double) -> Void
+  ) -> HomeDragIterativeOutcome {
+    let limit = max(1, maxPasses)
+    guard var current = measure() else {
+      return HomeDragIterativeOutcome(passes: 0, finalOffsetY: nil, keepTravelGate: true)
+    }
+
+    var passes = 0
+    var lastAppliedOffset: Double?
+
+    while passes < limit {
+      let step = resolve(
+        beforeRelativeY: beforeRelativeY,
+        afterMinY: current.itemMinY,
+        minOffsetY: current.minOffsetY,
+        maxOffsetY: current.maxOffsetY
+      )
+      if passes > 0, abs(step.targetOffsetY - current.currentOffsetY) <= 0.5, step.requiresFingerTravel {
+        return HomeDragIterativeOutcome(
+          passes: passes, finalOffsetY: lastAppliedOffset ?? current.currentOffsetY, keepTravelGate: true)
+      }
+
+      applyOffset(step.targetOffsetY)
+      passes += 1
+      lastAppliedOffset = step.targetOffsetY
+
+      guard let next = measure() else {
+        return HomeDragIterativeOutcome(passes: passes, finalOffsetY: lastAppliedOffset, keepTravelGate: true)
+      }
+      current = next
+
+      let drift = abs((current.itemMinY - current.currentOffsetY) - beforeRelativeY)
+      if drift <= tolerance {
+        return HomeDragIterativeOutcome(passes: passes, finalOffsetY: lastAppliedOffset, keepTravelGate: false)
+      }
+
+      let recheck = resolve(
+        beforeRelativeY: beforeRelativeY,
+        afterMinY: current.itemMinY,
+        minOffsetY: current.minOffsetY,
+        maxOffsetY: current.maxOffsetY
+      )
+      if recheck.requiresFingerTravel && abs(recheck.targetOffsetY - current.currentOffsetY) <= 0.5 {
+        return HomeDragIterativeOutcome(passes: passes, finalOffsetY: lastAppliedOffset, keepTravelGate: true)
+      }
+    }
+
+    let finalDrift = abs((current.itemMinY - current.currentOffsetY) - beforeRelativeY)
+    return HomeDragIterativeOutcome(
+      passes: passes, finalOffsetY: lastAppliedOffset, keepTravelGate: finalDrift > tolerance)
   }
 
   /// Whether finger movement `(dx, dy)` has cleared the required minimum distance.

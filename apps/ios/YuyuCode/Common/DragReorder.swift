@@ -318,30 +318,38 @@ struct ListDragReorder: UIViewRepresentable {
       slots: [HomeSectionSlot],
       targetId: String,
       beforeRelativeY: Double
-    ) -> HomeDragCompensationOutcome {
+    ) -> HomeDragIterativeOutcome {
+      guard let item = HomeDragAnchor.itemIndex(in: slots, targetId: targetId) else {
+        return HomeDragIterativeOutcome(passes: 0, finalOffsetY: nil, keepTravelGate: true)
+      }
       UIView.performWithoutAnimation {
         list.layoutIfNeeded()
       }
-      let minOffsetY = Double(-list.adjustedContentInset.top)
-      let maxOffsetY = Double(list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height)
-      let outcome = HomeDragCompensation.resolveFromLayout(
+      return HomeDragCompensation.stabilize(
         beforeRelativeY: beforeRelativeY,
-        slots: slots,
-        targetId: targetId,
-        minOffsetY: minOffsetY,
-        maxOffsetY: maxOffsetY
-      ) { item in
-        guard item >= 0, section >= 0, section < list.numberOfSections,
-          item < list.numberOfItems(inSection: section)
-        else { return nil }
-        return list.layoutAttributesForItem(at: IndexPath(item: item, section: section)).map { Double($0.frame.minY) }
-      }
-      if let targetOffsetY = outcome.targetOffsetY {
-        UIView.performWithoutAnimation {
-          list.setContentOffset(CGPoint(x: list.contentOffset.x, y: targetOffsetY), animated: false)
+        maxPasses: 5,
+        tolerance: 1,
+        measure: {
+          guard item >= 0, section >= 0, section < list.numberOfSections,
+            item < list.numberOfItems(inSection: section),
+            let attrs = list.layoutAttributesForItem(at: IndexPath(item: item, section: section))
+          else { return nil }
+          let minOffsetY = Double(-list.adjustedContentInset.top)
+          let maxOffsetY = Double(list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height)
+          return HomeDragScrollMeasurement(
+            itemMinY: Double(attrs.frame.minY),
+            currentOffsetY: Double(list.contentOffset.y),
+            minOffsetY: minOffsetY,
+            maxOffsetY: maxOffsetY
+          )
+        },
+        applyOffset: { targetOffsetY in
+          UIView.performWithoutAnimation {
+            list.setContentOffset(CGPoint(x: list.contentOffset.x, y: targetOffsetY), animated: false)
+            list.layoutIfNeeded()
+          }
         }
-      }
-      return outcome
+      )
     }
 
     private func enclosingCollectionView(of view: UIView) -> UICollectionView? {
