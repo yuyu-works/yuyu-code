@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotChat, BotView } from '@shared/bots'
 import { botChats } from '@shared/bots'
@@ -8,6 +8,8 @@ import * as toastMod from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotWorkbench from '@renderer/features/bots/bot-workbench'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { clearDraft } from '@renderer/features/session/composer/drafts'
+import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { botKey } from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { shownBotChat } from '@renderer/stores/bot-chat-views'
@@ -874,4 +876,84 @@ describe('openBotChat unsaved guard ordering', () => {
       unregister()
     }
   })
+
+  it.each(['openMemberSession', 'prefillCoordinatorAction'] as const)(
+    'useSwarmContext %s guards navigation before switching Bot chat',
+    async (action) => {
+      const baseBot = useBotsStore.getState().byId['release-bot']!
+      const main = botChats(baseBot)[0]!
+      const second = makeBotChat('second-chat', 'second-sess', 'Second chat', 200)
+      const baseMain = useSessionsStore.getState().byId['bot-main']!
+      useSessionsStore.setState((state) => ({
+        byId: {
+          ...state.byId,
+          'second-sess': {
+            ...baseMain,
+            id: 'second-sess',
+            title: 'Second chat',
+            origin: 'bot_main',
+            bot: { botId: baseBot.id, role: 'main' },
+            archivedAt: null,
+            swarm: {
+              swarmId: 'sw-1',
+              title: 'Swarm',
+              memberCount: 2,
+              workingCount: 0,
+              attentionCount: 0,
+            } as unknown as NonNullable<(typeof baseMain)['swarm']>,
+          },
+        },
+      }))
+      useBotsStore.setState((state) => ({
+        byId: { ...state.byId, [baseBot.id]: { ...baseBot, chats: [main, second] } },
+        chatShown: { [baseBot.id]: main.id },
+        loadingChat: {},
+        startingChat: {},
+      }))
+      openSession('running', useSessionsStore.getState().byId.running!.projectPath)
+
+      const unregister = unsavedGuardController.register({
+        id: `test-swarm-${action}-guard`,
+        scope: 'main',
+        isDirty: () => true,
+        getName: () => 'Unsaved work',
+        save: () => false,
+      })
+
+      const { result } = renderHook(() => useSwarmContext('second-sess'))
+      const trigger = () => {
+        if (action === 'openMemberSession') {
+          result.current.openMemberSession({
+            name: 'coordinator',
+            role: 'coordinator',
+            sessionId: 'second-sess',
+            conversationId: 'second-sess',
+          })
+        } else {
+          result.current.prefillCoordinatorAction('kill', { name: 'worker-1', model: 'm1' })
+        }
+      }
+
+      try {
+        act(() => trigger())
+        expect(unsavedGuardController.getSnapshot().pending).not.toBeNull()
+        expect(useBotsStore.getState().chatShown[baseBot.id]).toBe(main.id)
+
+        // Choosing Stay keeps the Bot on its previous chat.
+        await answerUnsavedGuard('cancel')
+        expect(useBotsStore.getState().chatShown[baseBot.id]).toBe(main.id)
+        expect(useViewStore.getState().main).toEqual({ kind: 'session', sessionId: 'running' })
+
+        // Choosing Discard switches to the Bot and selects the target chat.
+        act(() => trigger())
+        expect(unsavedGuardController.getSnapshot().pending).not.toBeNull()
+        await answerUnsavedGuard('discard')
+        expect(useViewStore.getState().main).toEqual({ kind: 'bot', botId: baseBot.id })
+        expect(useBotsStore.getState().chatShown[baseBot.id]).toBe(second.id)
+      } finally {
+        unregister()
+        clearDraft('second-sess')
+      }
+    },
+  )
 })
