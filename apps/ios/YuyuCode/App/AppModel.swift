@@ -1671,6 +1671,31 @@ final class AppModel {
     }
   }
 
+  /// Clears split selections and pops navigation stacks pointing at deleted sessions across every open window.
+  func pruneDeletedSessionNavigation(hostId: String, sessionIds: Set<String>) {
+    guard !sessionIds.isEmpty else { return }
+    let deletedRefs = Set(sessionIds.map { SessionRef(hostId: hostId, sessionId: $0) })
+    let beforeFocus = focusedSession
+    for window in core.allModels {
+      let result = DeletedSessionNavigation.prune(
+        selection: window._selection,
+        paths: window._paths,
+        deletedSessions: deletedRefs,
+        routeSession: { $0.deletedSessionRef }
+      )
+      if result.selection != window._selection {
+        window._selection = result.selection
+      }
+      if result.paths != window._paths {
+        window._paths = result.paths
+      }
+      window.sessionFocusStack.removeAll { deletedRefs.contains($0.ref) }
+    }
+    if focusedSession != beforeFocus, foreground {
+      NotificationsModel.shared.syncLiveActivitiesNow(force: true)
+    }
+  }
+
   /// Turns the Kettu relay on or off on this iPhone: the regions stop being timed while off, and
   /// each host leaves the official relay or tries it again.
   func setRelay(_ on: Bool) {
