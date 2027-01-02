@@ -76,10 +76,11 @@ export interface DesktopPaste {
   change?: number;
   image?: DesktopImageRead;
   keyboardDenied?: boolean;
+  notice?: DesktopClipboardNotice;
 }
 
 export type DesktopPasteReader = (active: () => boolean) => Promise<DesktopPaste | undefined>;
-export type DesktopClipboardNotice = 'tooLong' | 'writeFailed' | 'readFailed' | 'pasteButton' | 'large' | 'stored' | 'imageFailed';
+export type DesktopClipboardNotice = 'tooLong' | 'writeFailed' | 'readFailed' | 'localOnly' | 'pasteButton' | 'large' | 'stored' | 'imageFailed';
 
 export interface DesktopOutput {
   watching?(): boolean;

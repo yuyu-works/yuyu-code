@@ -1218,6 +1218,10 @@ export class RemoteDesktopViewer {
         }
         const data = next.held instanceof Promise ? await next.held : next.held;
         if (!data || !live()) continue;
+        if (data.notice) {
+          if (current()) this.output.clipboardNotice(data.notice);
+          continue;
+        }
         const image = !data.text && data.shareable ? data.image : undefined;
         if (image && this.supportsImages && (next.revision < 0 || !this.images.enabled)) {
           this.output.clipboardNotice('imageFailed');

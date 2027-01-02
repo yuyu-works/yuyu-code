@@ -53,7 +53,7 @@ export class RemoteDesktopPasteQueue {
       const finish = (data?: DesktopPaste, failure = false): void => {
         if (!this.reads.delete(cancel)) return;
         clearTimeout(timer);
-        resolve(data && !share ? { text: data.text, shareable: false } : data);
+        resolve(data && !share ? (data.notice ? { text: '', shareable: false, notice: data.notice } : { text: data.text, shareable: false }) : data);
         if (failure) failed();
       };
       const fail = (): void => finish(undefined, true);

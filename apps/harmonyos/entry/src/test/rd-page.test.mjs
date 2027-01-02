@@ -1767,7 +1767,7 @@ test('system paste prefers text, respects the private scope and defers reading t
     assert.equal(await image.image(() => true), 'sample');
     phone.shareOption = 1;
     button.onClick[0]({}, 1);
-    assert.equal(await pastes.at(-1).held, undefined);
+    assert.deepEqual(await pastes.at(-1).held, { text: '', shareable: false, notice: 'localOnly' });
     phone.shareOption = 2;
     phone.text = 'next';
   }
@@ -1849,6 +1849,25 @@ test('an empty, failed or dismissed paste never hands text to the desktop', asyn
   tap(1);
   panel.aboutToDisappear();
   assert.equal(await pastes[2].held, undefined);
+});
+
+test('local-only paste notice uses localized copy in English and Chinese', () => {
+  const notices = [];
+  const f = desktop({}, true, { showAppToast: message => notices.push(message) });
+  f.live({ canPasteImage: true });
+  f.output.clipboardNotice('localOnly');
+  f.output.clipboardNotice('readFailed');
+  f.stage.language = 'zh-CN';
+  f.output.clipboardNotice('localOnly');
+  f.output.clipboardNotice('readFailed');
+  const { desktopControlsStrings } = load('yuyu/RemoteDesktopStrings.ets');
+  assert.equal(desktopControlsStrings('zh-CN').pasteLocalOnly, '这段内容只能在手机上用，没粘过去');
+  assert.deepEqual(notices, [
+    desktopControlsStrings('en').pasteLocalOnly,
+    desktopControlsStrings('en').pasteUnavailable,
+    desktopControlsStrings('zh-CN').pasteLocalOnly,
+    desktopControlsStrings('zh-CN').pasteUnavailable,
+  ]);
 });
 
 test('a timed-out paste uses the existing paste failure message in the current language', () => {

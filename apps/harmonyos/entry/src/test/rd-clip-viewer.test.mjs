@@ -1019,7 +1019,7 @@ test('a new copy starts its own read at 150 ms and the peer receives A, B, here 
     const order = f.log.filter(m => m.type === 'clipboard' || m.type === 'input').map(m => m.text ?? m.event.text);
     assert.deepEqual(order, first === 'A' ? ['A', 'B', 'here'] : ['B', 'here'], first);
     assert.deepEqual(f.frames(OFFER), []);
-    assert.deepEqual(f.notices, first === 'failed' ? ['readFailed'] : []);
+    assert.deepEqual(f.notices, first === 'A' ? [] : ['readFailed']);
     f.viewer.close('paused');
   }
 });
@@ -2532,3 +2532,55 @@ for (const [input, read = 'image'] of [
     assert.deepEqual(ui.decoded, [bytes.length]);
   });
 }
+
+test('local-only clipboard items report localOnly without sharing text or images', async t => {
+  for (const shareOption of [0, 1]) {
+    const f = await desktop(t, { change: 7 });
+    let readText = 0;
+    const paste = phonePaste(f, async () => ({
+      getProperty: () => ({ shareOption }),
+      hasType: () => { readText++; return true; },
+      getPrimaryText: () => { readText++; return 'secret'; },
+      getRecordCount: () => 0,
+    }));
+    paste();
+    await setImmediate();
+    assert.deepEqual(f.notices, ['localOnly']);
+    assert.equal(readText, 0);
+    assert.deepEqual(f.messages('clipboard'), []);
+    assert.deepEqual(f.messages('input'), []);
+    assert.deepEqual(f.frames(OFFER), []);
+    f.viewer.close('paused');
+  }
+  // Display switch before the read completes suppresses stale localOnly notice too.
+  const f = await desktop(t, { change: 7 });
+  const displays = [{ index: 0, id: 11 }, { index: 1, id: 12 }];
+  await f.send({ type: 'displays.changed', activeDisplayIndex: 0, displays });
+  const gate = Promise.withResolvers();
+  phonePaste(f, async () => {
+    await gate.promise;
+    return { getProperty: () => ({ shareOption: 1 }), hasType: () => false, getPrimaryText: () => '', getRecordCount: () => 0 };
+  })();
+  f.viewer.selectDisplay(1);
+  await f.send({ type: 'displays.changed', activeDisplayIndex: 1, displays });
+  gate.resolve();
+  await setImmediate();
+  assert.deepEqual(f.notices, []);
+  assert.deepEqual(f.frames(OFFER), []);
+});
+
+test('image clipboard changing mid-read reports readFailed without offering an image', async t => {
+  const f = await desktop(t, { change: 7 });
+  const gate = Promise.withResolvers();
+  phonePaste(f, async () => {
+    await gate.promise;
+    return copyData('');
+  })();
+  f.change = 8;
+  gate.resolve();
+  await setImmediate();
+  assert.deepEqual(f.notices, ['readFailed']);
+  assert.deepEqual(f.messages('clipboard'), []);
+  assert.deepEqual(f.messages('input'), []);
+  assert.deepEqual(f.frames(OFFER), []);
+});
