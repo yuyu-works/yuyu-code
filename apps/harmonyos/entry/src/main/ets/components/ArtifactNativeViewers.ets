@@ -10,11 +10,11 @@ import {
   buildArtifactCsp,
   buildArtifactFrameUrl,
   canvasNoteColorHex,
+  CANVAS_LOW_MEMORY_PAUSE_MS,
   computeCanvasStillSize,
   DEFAULT_SHEET_COL_WIDTH,
   DEFAULT_SHEET_ROW_HEIGHT,
   formatSheetCellValue,
-  isCanvasFrameInCaptureRange,
   isHostOfflineErrorCode,
   isTextArtifactMime,
   normalizeArtifactMimeType,
@@ -24,14 +24,15 @@ import {
   parseSlidesDeck,
   parseWorkbookDocument,
   planCanvasReconnectRetries,
+  planCanvasStillTrim,
   prepareCanvasFrameHtml,
   resolveArtifactServedPath,
   resolveCanvasInitialTarget,
   resolveCanvasNoteEndpoints,
   resolveDocumentTargetBlockIndex,
+  resolveInFlightCanvasCapture,
   resolveSheetInitialTarget,
   resolveSlideInitialIndex,
-  selectCanvasStillsToEvict,
   selectLiveCanvasFrames,
   selectNextCanvasCapture,
   sheetColumnName,
@@ -47,7 +48,7 @@ import type {
   CanvasNote,
   CanvasPageFrame,
   CanvasSheet,
-  CanvasStillByteEntry,
+  CanvasStillEntry,
   CanvasStillSize,
   CanvasViewport,
   MarkdownBlock,
@@ -1113,11 +1114,10 @@ const CANVAS_NO_PEERS_SCRIPT: string =
   "'RTCSessionDescription','RTCRtpSender','RTCRtpReceiver','RTCRtpTransceiver'])" +
   "{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false});}";
 
-interface CanvasStillRecord { pixelMap: image.PixelMap; bytes: number; }
+interface CanvasStillRecord { pixelMap: image.PixelMap; widthPx: number; heightPx: number; bytes: number; shrunk: boolean; }
 
 function readScreenDensity(): number {
-  try { const d = display.getDefaultDisplaySync().densityPixels; if (Number.isFinite(d) && d > 0) return Math.max(1, Math.min(4, d)); } catch { /* fallback */ }
-  return 2;
+  try { return Math.max(1, Math.min(4, display.getDefaultDisplaySync().densityPixels || 2)); } catch { return 2; }
 }
 
 @Component
@@ -1133,7 +1133,7 @@ struct CanvasFrameWebView {
   @Prop targetStillSize: CanvasStillSize = { widthPx: 480, heightPx: 300 };
   @Prop needsStill: boolean = true;
   @Prop captureOnly: boolean = false;
-  onStillCaptured?: (pm: image.PixelMap, bytes: number) => void;
+  onStillCaptured?: (pm: image.PixelMap, widthPx: number, heightPx: number, bytes: number) => void;
   onFetchFailed?: () => void;
   onProcessStopped?: () => void;
   enqueueSnapshot?: (task: () => Promise<void>) => void;
@@ -1143,10 +1143,20 @@ struct CanvasFrameWebView {
   private controller: webview.WebviewController = new webview.WebviewController();
   private rootUrl: string = 'https://' + util.generateRandomUUID() + '.artifact.invalid/';
   private webId: string = 'yuyu_cv_' + util.generateRandomUUID();
-  private loadGen: number = 0; private paintTimer: number = -1; private disposed: boolean = false; private capturedOnce: boolean = false;
+  private loadGen: number = 0;
+  private paintTimer: number = -1;
+  private disposed: boolean = false;
+  private capturedOnce: boolean = false;
 
-  aboutToAppear(): void { this.disposed = false; void this.loadFrameHtml(); }
-  aboutToDisappear(): void { this.disposed = true; this.loadGen++; if (this.paintTimer >= 0) { clearTimeout(this.paintTimer); this.paintTimer = -1; } }
+  aboutToAppear(): void {
+    void this.loadFrameHtml();
+  }
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.loadGen++;
+    if (this.paintTimer >= 0) clearTimeout(this.paintTimer);
+  }
 
   private targetSummary(): ArtifactSummary {
     return {
@@ -1179,33 +1189,33 @@ struct CanvasFrameWebView {
     }
   }
 
-  private captureStill(): Promise<void> {
-    return new Promise<void>((resolve: () => void): void => {
-      if (this.disposed) { resolve(); return; }
-      let settled = false;
-      const done = (): void => { if (!settled) { settled = true; resolve(); } };
-      const timer = setTimeout(done, 4000);
-      const d = readScreenDensity();
-      const capW = Math.min(4096, Math.max(64, Math.round(this.frame.width * d)));
-      const capH = Math.min(4096, Math.max(64, Math.round(this.frame.height * d)));
+  private async captureStill(): Promise<void> {
+    if (this.disposed) return;
+    const d = readScreenDensity();
+    const pm = await new Promise<image.PixelMap | undefined>((resolve: (v: image.PixelMap | undefined) => void): void => {
+      const timer = setTimeout((): void => resolve(undefined), 4000);
       try {
-        this.controller.webPageSnapshot({ id: this.webId, size: { width: `${capW}px`, height: `${capH}px` } }, (err, res) => {
+        this.controller.webPageSnapshot({
+          id: this.webId,
+          size: { width: `${Math.min(4096, Math.max(64, Math.round(this.frame.width * d)))}px`, height: `${Math.min(4096, Math.max(64, Math.round(this.frame.height * d)))}px` },
+        }, (err, res) => {
           clearTimeout(timer);
-          const pm = !err ? res?.imagePixelMap : undefined;
-          if (pm === undefined) { done(); return; }
-          void (async (): Promise<void> => {
-            try {
-              if (this.disposed || this.onStillCaptured === undefined) { void pm.release().catch((): void => {}); return; }
-              const info = pm.getImageInfoSync();
-              if (info.size.width > this.targetStillSize.widthPx || info.size.height > this.targetStillSize.heightPx) {
-                await pm.scale(this.targetStillSize.widthPx / Math.max(1, info.size.width), this.targetStillSize.heightPx / Math.max(1, info.size.height));
-              }
-              if (this.disposed) void pm.release().catch((): void => {}); else this.onStillCaptured(pm, pm.getPixelBytesNumber());
-            } catch { void pm.release().catch((): void => {}); }
-          })().finally(done);
+          resolve(!err ? res?.imagePixelMap : undefined);
         });
-      } catch { clearTimeout(timer); done(); }
+      } catch {
+        clearTimeout(timer);
+        resolve(undefined);
+      }
     });
+    if (pm === undefined) return;
+    try {
+      if (this.disposed || this.onStillCaptured === undefined) return void pm.release().catch((): void => {});
+      const imgSize = pm.getImageInfoSync().size;
+      const scale = imgSize.width > this.targetStillSize.widthPx || imgSize.height > this.targetStillSize.heightPx;
+      if (scale) await pm.scale(this.targetStillSize.widthPx / Math.max(1, imgSize.width), this.targetStillSize.heightPx / Math.max(1, imgSize.height));
+      if (this.disposed) void pm.release().catch((): void => {});
+      else this.onStillCaptured(pm, scale ? this.targetStillSize.widthPx : imgSize.width, scale ? this.targetStillSize.heightPx : imgSize.height, pm.getPixelBytesNumber());
+    } catch { void pm.release().catch((): void => {}); }
   }
 
   private fileForUrl(url: string): ArtifactFile | undefined {
@@ -1283,7 +1293,7 @@ struct CanvasFrameWebView {
           .width(this.frame.width)
           .height(this.frame.height)
           .scale({ x: this.zoomScale, y: this.zoomScale, centerX: 0, centerY: 0 })
-          .opacity(this.captureOnly ? 0.004 : (this.painted ? 1 : 0.004))
+          .opacity(this.captureOnly || this.painted ? 1 : 0.004)
           .javaScriptAccess(true)
           .javaScriptOnDocumentStart([{ script: CANVAS_NO_PEERS_SCRIPT, scriptRules: ['*'] }])
           .domStorageAccess(true)
@@ -1303,21 +1313,25 @@ struct CanvasFrameWebView {
             this.interceptRequest(event.request.getRequestUrl()),
           )
           .onPageEnd((event: OnPageEndEvent): void => {
-            if (this.disposed || event.url !== this.frameUrl) return;
+            if (this.disposed || event.url.length === 0 || event.url === 'about:blank') return;
             if (this.paintTimer >= 0) clearTimeout(this.paintTimer);
             this.paintTimer = setTimeout((): void => {
               this.paintTimer = -1;
               if (this.disposed) return;
               this.painted = true;
-              if (this.needsStill && !this.capturedOnce) {
-                this.capturedOnce = true;
-                const task = (): Promise<void> => this.captureStill();
-                if (this.enqueueSnapshot !== undefined) this.enqueueSnapshot(task); else void task();
-              }
+              if (!this.needsStill || this.capturedOnce) return;
+              this.capturedOnce = true;
+              const task = (): Promise<void> => this.captureStill();
+              if (this.enqueueSnapshot !== undefined) this.enqueueSnapshot(task);
+              else void task();
             }, 60);
           })
-          .onErrorReceive((ev: OnErrorReceiveEvent): void => { if (!this.disposed && ev.request.isMainFrame() && this.onFetchFailed !== undefined) this.onFetchFailed(); })
-          .onRenderExited((): void => { if (!this.disposed && this.onProcessStopped !== undefined) this.onProcessStopped(); });
+          .onErrorReceive((ev: OnErrorReceiveEvent): void => {
+            if (!this.disposed && ev.request.isMainFrame() && this.onFetchFailed !== undefined) this.onFetchFailed();
+          })
+          .onRenderExited((): void => {
+            if (!this.disposed && this.onProcessStopped !== undefined) this.onProcessStopped();
+          });
       }
     }
     .width('100%')
@@ -1331,7 +1345,7 @@ struct CanvasFrameWebView {
 export struct ArtifactCanvasViewer {
   @ObjectLink @Watch('onStoreChanged') store: AppStore;
   @Prop art: ArtifactSummary;
-  @Prop @Watch('onVersionChanged') version: number = 1;
+  @Prop @Watch('onContentChanged') version: number = 1;
   @Prop @Watch('onContentChanged') content: ArtifactContent;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
@@ -1359,12 +1373,17 @@ export struct ArtifactCanvasViewer {
   @State private interacting: boolean = false;
   private stills: Map<number, CanvasStillRecord> = new Map();
   private autoRetried: Set<number> = new Set();
+  private autoOpenCounts: Map<number, number> = new Map();
   private retryNonces: Map<number, number> = new Map();
   private stableLiveSet: Set<number> = new Set();
   private snapshotChain: Promise<void> = Promise.resolve();
-  private fitAllZoom: number = 0.28; private activePan: boolean = false; private activePinch: boolean = false;
-  private lowMemory: boolean = false; private wasHostOnline: boolean = true; private lastTrimTick: number = 0;
-  private lastContentSig: string = ''; private captureTimer: number = -1;
+  private fitAllZoom: number = 0.28;
+  private activeGestures: number = 0;
+  private lowMemoryPaused: boolean = false;
+  private lowMemoryTimer: number = -1;
+  private wasHostOnline: boolean = true;
+  private lastContentSig: string = '';
+  private captureTimer: number = -1;
   private pinchStartZoom: number = 0.28;
   private panStartX: number = 0;
   onSourceOffline?: () => void;
@@ -1377,88 +1396,193 @@ export struct ArtifactCanvasViewer {
   private focusWebAttached: boolean = false;
   private focusLoadGen: number = 0;
 
-  private contentSig(): string { return `${this.version}|${this.content.files.map((f: ArtifactFile): string => `${f.path}:${f.size}`).join(',')}|${this.content.html.length}`; }
-  private stopCapTimer(): void { if (this.captureTimer >= 0) { clearTimeout(this.captureTimer); this.captureTimer = -1; } }
+  private clearTimer(cap: boolean): void {
+    const id = cap ? this.captureTimer : this.lowMemoryTimer;
+    if (id >= 0) clearTimeout(id);
+    if (cap) this.captureTimer = -1;
+    else this.lowMemoryTimer = -1;
+  }
+  private resumeFromLowMemory(): void {
+    this.lowMemoryPaused = false;
+    this.clearTimer(false);
+  }
   private dropPm(pm: image.PixelMap, immediate: boolean): void {
     const fn = (): void => { try { void pm.release().catch((): void => {}); } catch { /* ignore */ } };
-    if (immediate) fn(); else setTimeout(fn, 0);
+    if (immediate) fn();
+    else setTimeout(fn, 0);
   }
-
-  aboutToAppear(): void { this.wasHostOnline = this.store.hostOnline(this.art.hostId); this.lastTrimTick = this.memoryTrimTick; this.lastContentSig = this.contentSig(); void this.loadCanvas(); }
-  onVersionChanged(): void { this.clearStills(false); this.lastContentSig = this.contentSig(); void this.loadCanvas(); }
-  onContentChanged(): void { const sig = this.contentSig(); if (sig !== this.lastContentSig) { this.lastContentSig = sig; this.clearStills(false); void this.loadCanvas(); } }
-  aboutToDisappear(): void { this.focusLoadGen++; this.focusWebAttached = false; this.clearStills(true); }
-
+  aboutToAppear(): void {
+    this.wasHostOnline = this.store.hostOnline(this.art.hostId);
+    this.onContentChanged();
+  }
+  onContentChanged(): void {
+    const sig = `${this.version}|${this.content.files.map((f: ArtifactFile): string => `${f.path}:${f.size}`).join(',')}|${this.content.html.length}`;
+    if (sig === this.lastContentSig) return;
+    const initial = this.lastContentSig.length === 0;
+    this.lastContentSig = sig;
+    if (!initial) this.clearStills(false);
+    void this.loadCanvas();
+  }
+  aboutToDisappear(): void {
+    this.focusLoadGen++;
+    this.focusWebAttached = false;
+    this.clearStills(true);
+  }
   private clearStills(immediate: boolean): void {
-    this.stopCapTimer();
-    const maps: image.PixelMap[] = [];
-    this.stills.forEach((rec: CanvasStillRecord): void => { maps.push(rec.pixelMap); });
-    this.stills.clear(); this.capturingIndex = null; this.failedIndices = new Set(); this.stoppedIndices = new Set();
-    this.autoRetried.clear(); this.retryNonces.clear(); this.stableLiveSet = new Set(); this.lowMemory = false; this.stillRev++;
-    for (let i = 0; i < maps.length; i++) this.dropPm(maps[i], immediate);
-  }
-
-  private onStoreChanged(): void {
-    const online = this.store.hostOnline(this.art.hostId);
-    const cameOnline = !this.wasHostOnline && online;
-    this.wasHostOnline = online;
-    const toRetry = cameOnline ? planCanvasReconnectRetries(this.failedIndices, this.autoRetried) : [];
-    if (toRetry.length === 0) return;
-    const nextFailed = new Set<number>(this.failedIndices);
-    for (let i = 0; i < toRetry.length; i++) {
-      this.autoRetried.add(toRetry[i]); nextFailed.delete(toRetry[i]);
-      this.retryNonces.set(toRetry[i], (this.retryNonces.get(toRetry[i]) ?? 0) + 1);
-    }
-    this.failedIndices = nextFailed; this.scheduleCapture();
-  }
-
-  private onMemoryTrimChanged(): void {
-    if (this.memoryTrimTick <= this.lastTrimTick) return;
-    this.lastTrimTick = this.memoryTrimTick; this.lowMemory = true; this.capturingIndex = null; this.stopCapTimer(); this.evictStills();
-  }
-
-  private onRuntimeChanged(): void { if (this.hostForeground) this.lowMemory = false; this.scheduleCapture(); }
-  private frameRects(): CanvasFrameRect[] { return this.sheetPages().map((p: CanvasPageFrame, i: number): CanvasFrameRect => ({ index: i, x: p.x, y: p.y, width: p.width, height: p.height, eligible: !p.blank && p.file.length > 0 })); }
-  private vp(): CanvasViewport { return { panX: this.panX, panY: this.panY, zoom: this.zoomScale, fitZoom: this.fitAllZoom, width: this.stageW, height: this.stageH }; }
-
-  private evictStills(): void {
-    if (this.stills.size === 0) return;
-    const entries: CanvasStillByteEntry[] = [];
-    this.stills.forEach((rec: CanvasStillRecord, idx: number): void => { entries.push({ index: idx, bytes: rec.bytes }); });
-    const drop = selectCanvasStillsToEvict(this.frameRects(), this.vp(), entries, undefined, this.lowMemory);
-    if (drop.length === 0) return;
-    for (let i = 0; i < drop.length; i++) {
-      const rec = this.stills.get(drop[i]);
-      if (rec !== undefined) { this.stills.delete(drop[i]); this.dropPm(rec.pixelMap, false); }
-    }
+    this.clearTimer(true);
+    this.resumeFromLowMemory();
+    this.stills.forEach((rec: CanvasStillRecord): void => this.dropPm(rec.pixelMap, immediate));
+    this.stills.clear();
+    this.capturingIndex = null;
+    this.failedIndices = new Set();
+    this.stoppedIndices = new Set();
+    this.autoRetried.clear();
+    this.autoOpenCounts.clear();
+    this.retryNonces.clear();
+    this.stableLiveSet = new Set();
     this.stillRev++;
   }
-
-  private markFrameOutcome(idx: number, stopped: boolean): void {
-    const src = stopped ? this.stoppedIndices : this.failedIndices;
-    if (!src.has(idx)) { const next = new Set<number>(src); next.add(idx); if (stopped) this.stoppedIndices = next; else this.failedIndices = next; }
-    if (this.capturingIndex === idx) { this.stopCapTimer(); this.capturingIndex = null; }
+  private onStoreChanged(): void {
+    const online = this.store.hostOnline(this.art.hostId);
+    const toRetry = !this.wasHostOnline && online ? planCanvasReconnectRetries(this.failedIndices, this.autoRetried) : [];
+    this.wasHostOnline = online;
+    if (toRetry.length === 0) return;
+    const nextFailed = new Set<number>(this.failedIndices);
+    for (const idx of toRetry) {
+      this.autoRetried.add(idx);
+      nextFailed.delete(idx);
+      this.retryNonces.set(idx, (this.retryNonces.get(idx) ?? 0) + 1);
+    }
+    this.failedIndices = nextFailed;
     this.scheduleCapture();
   }
-
-  private scheduleCapture(): void {
-    if (this.interacting || this.focusedMode || !this.hostForeground || this.lowMemory || this.loading || this.doc === null) {
-      this.stopCapTimer(); this.capturingIndex = null; return;
-    }
-    const frames = this.frameRects(); const vp = this.vp(); const captured = new Set<number>(this.stills.keys()); const cur = this.capturingIndex;
-    if (cur !== null && cur !== this.selectedPageIndex && cur >= 0 && cur < frames.length && frames[cur].eligible &&
-      !captured.has(cur) && !this.failedIndices.has(cur) && !this.stoppedIndices.has(cur) && isCanvasFrameInCaptureRange(frames[cur], vp)) return;
-    this.stopCapTimer();
-    const next = selectNextCanvasCapture(frames, vp, this.selectedPageIndex, captured, this.failedIndices, this.stoppedIndices, false);
-    this.capturingIndex = next;
-    if (next !== null) this.captureTimer = setTimeout((): void => { this.captureTimer = -1; if (this.capturingIndex === next && !this.stills.has(next)) this.markFrameOutcome(next, false); }, 12000);
+  private onMemoryTrimChanged(): void {
+    if (this.memoryTrimTick === 0) return;
+    this.lowMemoryPaused = true;
+    this.capturingIndex = null;
+    this.clearTimer(true);
+    this.clearTimer(false);
+    this.lowMemoryTimer = setTimeout((): void => {
+      this.lowMemoryTimer = -1;
+      this.lowMemoryPaused = false;
+      this.scheduleCapture();
+    }, CANVAS_LOW_MEMORY_PAUSE_MS);
+    this.trimStills(true);
   }
-
-  private setGesture(pan: boolean, pinch: boolean): void {
-    this.activePan = pan; this.activePinch = pinch; const active = pan || pinch;
+  private onRuntimeChanged(): void {
+    if (this.hostForeground) this.resumeFromLowMemory();
+    this.scheduleCapture();
+  }
+  private frameRects(): CanvasFrameRect[] {
+    return this.sheetPages().map((p: CanvasPageFrame, i: number): CanvasFrameRect => ({
+      index: i, x: p.x, y: p.y, width: p.width, height: p.height, eligible: !p.blank && p.file.length > 0,
+    }));
+  }
+  private vp(): CanvasViewport {
+    return { panX: this.panX, panY: this.panY, zoom: this.zoomScale, fitZoom: this.fitAllZoom, width: this.stageW, height: this.stageH };
+  }
+  private trimStills(lowMem: boolean): void {
+    if (this.stills.size === 0) return;
+    const entries: CanvasStillEntry[] = [];
+    this.stills.forEach((r: CanvasStillRecord, i: number): void => { entries.push({ index: i, widthPx: r.widthPx, heightPx: r.heightPx, bytes: r.bytes, shrunk: r.shrunk }); });
+    const plan = planCanvasStillTrim(this.frameRects(), this.vp(), entries, undefined, lowMem || this.lowMemoryPaused);
+    for (const idx of plan.evict) {
+      const rec = this.stills.get(idx);
+      if (rec === undefined) continue;
+      this.stills.delete(idx);
+      this.dropPm(rec.pixelMap, false);
+      this.stillRev++;
+    }
+    for (const item of plan.shrink) {
+      const rec = this.stills.get(item.index);
+      if (rec === undefined) continue;
+      rec.shrunk = true;
+      const pm = rec.pixelMap;
+      const task = async (): Promise<void> => {
+        try {
+          if (this.stills.get(item.index)?.pixelMap !== pm) return;
+          await pm.scale(item.widthPx / Math.max(1, rec.widthPx), item.heightPx / Math.max(1, rec.heightPx));
+          if (this.stills.get(item.index)?.pixelMap !== pm) return;
+          rec.widthPx = item.widthPx;
+          rec.heightPx = item.heightPx;
+          rec.bytes = Math.max(1, pm.getPixelBytesNumber());
+          this.stillRev++;
+        } catch { /* ignore */ }
+      };
+      this.snapshotChain = this.snapshotChain.then(task, task);
+    }
+  }
+  private finishCapture(idx: number): void {
+    if (this.capturingIndex !== idx) return;
+    this.clearTimer(true);
+    this.capturingIndex = null;
+  }
+  private withFlag(src: Set<number>, idx: number, add: boolean): Set<number> {
+    const next = new Set<number>(src);
+    if (add) next.add(idx);
+    else next.delete(idx);
+    return next;
+  }
+  private stepPage(delta: number): void {
+    const next = this.selectedPageIndex + delta;
+    if (next < 0 || next >= this.sheetPages().length) return;
+    if (this.focusedMode) void this.openFocusedFrame(next);
+    else {
+      this.selectedPageIndex = next;
+      this.scheduleCapture();
+    }
+  }
+  private onClickFrame(idx: number, frame: CanvasPageFrame): void {
+    this.resumeFromLowMemory();
+    if (!frame.blank && frame.file.length > 0 && !this.stills.has(idx) && (this.failedIndices.has(idx) || this.stoppedIndices.has(idx))) {
+      this.failedIndices = this.withFlag(this.failedIndices, idx, false);
+      this.stoppedIndices = this.withFlag(this.stoppedIndices, idx, false);
+      this.autoOpenCounts.delete(idx);
+      this.retryNonces.set(idx, (this.retryNonces.get(idx) ?? 0) + 1);
+    } else if (this.selectedPageIndex === idx && !frame.blank) {
+      void this.openFocusedFrame(idx);
+      return;
+    }
+    this.selectedPageIndex = idx;
+    this.scheduleCapture();
+  }
+  private markFrameOutcome(idx: number, stopped: boolean): void {
+    if (stopped) this.stoppedIndices = this.withFlag(this.stoppedIndices, idx, true);
+    else this.failedIndices = this.withFlag(this.failedIndices, idx, true);
+    this.finishCapture(idx);
+    this.scheduleCapture();
+  }
+  private scheduleCapture(): void {
+    const hardPaused = this.focusedMode || !this.hostForeground || this.lowMemoryPaused || this.loading || this.doc === null;
+    const frames = this.frameRects();
+    const vp = this.vp();
+    const captured = new Set<number>(this.stills.keys());
+    const kept = resolveInFlightCanvasCapture(
+      frames, vp, this.selectedPageIndex, this.capturingIndex, captured, this.failedIndices, this.stoppedIndices, this.interacting, hardPaused,
+    );
+    const target = kept !== null ? kept : (hardPaused || this.interacting ? null : selectNextCanvasCapture(
+      frames, vp, this.selectedPageIndex, captured, this.failedIndices, this.stoppedIndices, false, this.autoOpenCounts,
+    ));
+    if (target !== null && kept === null) this.autoOpenCounts.set(target, (this.autoOpenCounts.get(target) ?? 0) + 1);
+    this.capturingIndex = target;
+    if (target === null || this.interacting) this.clearTimer(true);
+    else if (kept === null || this.captureTimer < 0) {
+      this.clearTimer(true);
+      this.captureTimer = setTimeout((): void => {
+        this.captureTimer = -1;
+        if (this.capturingIndex === target && !this.stills.has(target)) this.markFrameOutcome(target, false);
+      }, 12000);
+    }
+  }
+  private shiftGesture(delta: number): void {
+    this.activeGestures = Math.max(0, this.activeGestures + delta);
+    const active = this.activeGestures > 0;
     if (active === this.interacting) return;
     this.interacting = active;
-    if (!active) { this.lowMemory = false; this.evictStills(); }
+    if (!active) {
+      this.resumeFromLowMemory();
+      this.trimStills(false);
+    }
     this.scheduleCapture();
   }
 
@@ -1600,7 +1724,7 @@ export struct ArtifactCanvasViewer {
     this.panX = (this.stageW - contentW * fitZ) / 2 - left * fitZ;
     this.panY = (this.stageH - contentH * fitZ) / 2 - top * fitZ;
     this.fittedSheetId = this.activeSheetId;
-    this.lowMemory = false;
+    this.resumeFromLowMemory();
     this.scheduleCapture();
   }
 
@@ -1610,12 +1734,11 @@ export struct ArtifactCanvasViewer {
       this.stableLiveSet.forEach((i: number): void => { if (!this.failedIndices.has(i) && !this.stoppedIndices.has(i)) kept.add(i); });
       return kept;
     }
-    const next = new Set<number>(selectLiveCanvasFrames(
+    this.stableLiveSet = new Set<number>(selectLiveCanvasFrames(
       this.frameRects(), this.vp(), this.selectedPageIndex, this.capturingIndex,
-      this.failedIndices, this.stoppedIndices, this.focusedMode, !this.hostForeground, this.lowMemory,
+      this.failedIndices, this.stoppedIndices, this.focusedMode, !this.hostForeground, this.lowMemoryPaused,
     ));
-    this.stableLiveSet = next;
-    return next;
+    return this.stableLiveSet;
   }
 
   @Builder
@@ -1625,15 +1748,17 @@ export struct ArtifactCanvasViewer {
       fallbackIndexHtml: this.content.html, frame: frame, zoomScale: zoom, palette: this.palette,
       targetStillSize: computeCanvasStillSize(frame.width, frame.height, frame.width * this.fitAllZoom, readScreenDensity()),
       needsStill: captureOnly || !this.stills.has(idx), captureOnly: captureOnly,
-      onStillCaptured: (pm: image.PixelMap, bytes: number): void => {
+      onStillCaptured: (pm: image.PixelMap, w: number, h: number, bytes: number): void => {
         const prev = this.stills.get(idx);
-        this.stills.set(idx, { pixelMap: pm, bytes: Math.max(1, bytes) });
+        this.stills.set(idx, { pixelMap: pm, widthPx: Math.max(1, w), heightPx: Math.max(1, h), bytes: Math.max(1, bytes), shrunk: false });
         if (prev !== undefined && prev.pixelMap !== pm) this.dropPm(prev.pixelMap, false);
-        if (this.capturingIndex === idx) { this.stopCapTimer(); this.capturingIndex = null; }
-        this.stillRev++; this.evictStills(); this.scheduleCapture();
+        this.finishCapture(idx);
+        this.stillRev++;
+        this.trimStills(false);
+        this.scheduleCapture();
       },
-      onFetchFailed: (): void => { this.markFrameOutcome(idx, false); },
-      onProcessStopped: (): void => { this.markFrameOutcome(idx, true); },
+      onFetchFailed: (): void => this.markFrameOutcome(idx, false),
+      onProcessStopped: (): void => this.markFrameOutcome(idx, true),
       enqueueSnapshot: (task: () => Promise<void>): void => { this.snapshotChain = this.snapshotChain.then(task, task); },
     });
   }
@@ -1724,7 +1849,7 @@ export struct ArtifactCanvasViewer {
     const frame = pages[idx];
     const wasFocused = this.focusedMode;
     this.focusedMode = true;
-    this.stopCapTimer();
+    this.clearTimer(true);
     this.capturingIndex = null;
     this.focusFailed = false;
     this.focusedHtml = '';
@@ -1867,19 +1992,7 @@ export struct ArtifactCanvasViewer {
                 x: Math.round(this.panX + frame.x * this.zoomScale),
                 y: Math.round(this.panY + frame.y * this.zoomScale),
               })
-              .onClick((): void => {
-                this.lowMemory = false;
-                if (!frame.blank && frame.file.length > 0 && !this.stills.has(idx) && (this.failedIndices.has(idx) || this.stoppedIndices.has(idx))) {
-                  const nf = new Set<number>(this.failedIndices); nf.delete(idx); this.failedIndices = nf;
-                  const ns = new Set<number>(this.stoppedIndices); ns.delete(idx); this.stoppedIndices = ns;
-                  this.retryNonces.set(idx, (this.retryNonces.get(idx) ?? 0) + 1);
-                  this.selectedPageIndex = idx; this.scheduleCapture();
-                } else if (this.selectedPageIndex === idx && !frame.blank) {
-                  void this.openFocusedFrame(idx);
-                } else {
-                  this.selectedPageIndex = idx; this.scheduleCapture();
-                }
-              });
+              .onClick((): void => this.onClickFrame(idx, frame));
             }, (f: CanvasPageFrame, idx: number): string => `${this.activeSheetId}:${f.id}:${idx}`);
 
             // Render CanvasNotes (sticky & text notes over canvas)
@@ -1937,15 +2050,27 @@ export struct ArtifactCanvasViewer {
             GestureGroup(
               GestureMode.Parallel,
               PanGesture({ fingers: 1 })
-                .onActionStart((): void => { this.panStartX = this.panX; this.panStartY = this.panY; this.setGesture(true, this.activePinch); })
-                .onActionUpdate((ev: GestureEvent): void => { this.panX = this.panStartX + ev.offsetX; this.panY = this.panStartY + ev.offsetY; })
-                .onActionEnd((): void => { this.setGesture(false, this.activePinch); })
-                .onActionCancel((): void => { this.setGesture(false, this.activePinch); }),
+                .onActionStart((): void => {
+                  this.panStartX = this.panX;
+                  this.panStartY = this.panY;
+                  this.shiftGesture(1);
+                })
+                .onActionUpdate((ev: GestureEvent): void => {
+                  this.panX = this.panStartX + ev.offsetX;
+                  this.panY = this.panStartY + ev.offsetY;
+                })
+                .onActionEnd((): void => this.shiftGesture(-1))
+                .onActionCancel((): void => this.shiftGesture(-1)),
               PinchGesture({ fingers: 2 })
-                .onActionStart((): void => { this.pinchStartZoom = this.zoomScale; this.setGesture(this.activePan, true); })
-                .onActionUpdate((ev: GestureEvent): void => { this.zoomScale = Math.max(0.08, Math.min(1.5, this.pinchStartZoom * ev.scale)); })
-                .onActionEnd((): void => { this.setGesture(this.activePan, false); })
-                .onActionCancel((): void => { this.setGesture(this.activePan, false); }),
+                .onActionStart((): void => {
+                  this.pinchStartZoom = this.zoomScale;
+                  this.shiftGesture(1);
+                })
+                .onActionUpdate((ev: GestureEvent): void => {
+                  this.zoomScale = Math.max(0.08, Math.min(1.5, this.pinchStartZoom * ev.scale));
+                })
+                .onActionEnd((): void => this.shiftGesture(-1))
+                .onActionCancel((): void => this.shiftGesture(-1)),
             ),
           );
         }
@@ -1993,23 +2118,11 @@ export struct ArtifactCanvasViewer {
             });
 
           Text('‹').fontSize(16).fontColor(this.palette.ink).padding(6)
-            .onClick((): void => {
-              if (this.selectedPageIndex > 0) {
-                const next = this.selectedPageIndex - 1;
-                if (this.focusedMode) void this.openFocusedFrame(next);
-                else { this.selectedPageIndex = next; this.scheduleCapture(); }
-              }
-            });
+            .onClick((): void => this.stepPage(-1));
           Text(`${this.selectedPageIndex + 1} / ${this.sheetPages().length}`)
             .fontSize(12).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink2);
           Text('›').fontSize(16).fontColor(this.palette.ink).padding(6)
-            .onClick((): void => {
-              if (this.selectedPageIndex < this.sheetPages().length - 1) {
-                const next = this.selectedPageIndex + 1;
-                if (this.focusedMode) void this.openFocusedFrame(next);
-                else { this.selectedPageIndex = next; this.scheduleCapture(); }
-              }
-            });
+            .onClick((): void => this.stepPage(1));
 
           Text(this.focusedMode ? this.copy().canvasMode : this.copy().focusMode)
             .fontSize(12.5).fontWeight(600)

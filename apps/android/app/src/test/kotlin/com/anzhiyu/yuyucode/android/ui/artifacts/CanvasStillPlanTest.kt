@@ -1,13 +1,15 @@
 package com.anzhiyu.yuyucode.android.ui.artifacts
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /**
  * Shared canvas still-planning vectors (1:1 identical with HarmonyOS canvas-still-plan.test.mjs):
- * 7 frames, 30 frames, selected at last, focused mode, stopped render process, failed fetches.
+ * 7 frames, 30 frames, selected at last, focused/paused/stopped/failed, interruption & 3-open cap,
+ * shrink-before-evict & re-capture after eviction, and low-memory 10s / gesture recovery.
  */
 class CanvasStillPlanTest {
     private fun rowFrames(count: Int, w: Double = 400.0, h: Double = 800.0, gap: Double = 40.0): List<CanvasFrameRect> =
@@ -19,19 +21,21 @@ class CanvasStillPlanTest {
     fun sevenFramesOverviewCapturesCenterOutOneByOneAndKeepsOnlySelectedLiveOnceCaptured() {
         val frames = rowFrames(7)
         val vp = CanvasViewport(panX = 20.0, panY = 100.0, zoom = 0.12, fitZoom = 0.12, width = 400.0, height = 800.0)
-        // Center of 7 frames in row is index 3; selected is 0.
         val order = mutableListOf<Int>()
         val captured = mutableSetOf(0)
+        val opens = mutableMapOf<Int, Int>()
         while (true) {
-            val next = selectNextCanvasCapture(frames, vp, 0, captured, emptySet(), emptySet(), paused = false) ?: break
+            val next = selectNextCanvasCapture(frames, vp, 0, captured, emptySet(), emptySet(), paused = false, autoOpenCounts = opens)
+                ?: break
             val live = selectLiveCanvasFrames(frames, vp, 0, next, emptySet(), emptySet(), focused = false)
             assertEquals(listOf(0, next), live)
             assertTrue(live.size <= CANVAS_MAX_LIVE_FRAMES)
+            opens[next] = (opens[next] ?: 0) + 1
             order.add(next)
             captured.add(next)
         }
         assertEquals(listOf(3, 2, 4, 1, 5, 6), order)
-        assertNull(selectNextCanvasCapture(frames, vp, 0, captured, emptySet(), emptySet(), paused = false))
+        assertNull(selectNextCanvasCapture(frames, vp, 0, captured, emptySet(), emptySet(), paused = false, autoOpenCounts = opens))
         assertEquals(listOf(0), selectLiveCanvasFrames(frames, vp, 0, null, emptySet(), emptySet(), focused = false))
     }
 
@@ -39,7 +43,6 @@ class CanvasStillPlanTest {
     fun thirtyFramesSkipBeyondOneAndHalfScreensAndWakeUpToThreeLiveWhenZoomedIn() {
         val frames = rowFrames(30)
         val zoomedVp = CanvasViewport(panX = 0.0, panY = 50.0, zoom = 0.5, fitZoom = 0.03, width = 400.0, height = 800.0)
-        // At zoom=0.5 each stride is 220px; screen is [0..400], 1.5-screen buffer reaches left <= 1000 (indices 0..4).
         val reachable = mutableListOf<Int>()
         val captured = mutableSetOf(0)
         while (true) {
@@ -49,12 +52,10 @@ class CanvasStillPlanTest {
         }
         assertEquals(listOf(1, 2, 3, 4), reachable)
 
-        // Zoomed in without active capture: selected + nearest 2 visible (max 3).
         assertEquals(
             listOf(0, 1),
             selectLiveCanvasFrames(frames, zoomedVp, 0, null, emptySet(), emptySet(), focused = false),
         )
-        // With 3 visible frames (0, 1, 2) and active capture on 3, total live stays capped at 3.
         val wideVp = CanvasViewport(panX = 0.0, panY = 50.0, zoom = 0.5, fitZoom = 0.03, width = 700.0, height = 800.0)
         assertEquals(
             listOf(0, 3, 1),
@@ -65,7 +66,6 @@ class CanvasStillPlanTest {
             selectLiveCanvasFrames(frames, wideVp, 0, null, emptySet(), emptySet(), focused = false),
         )
 
-        // Panning to far frames brings them into capture range.
         val pannedVp = zoomedVp.copy(panX = -25 * 220.0)
         assertEquals(
             25,
@@ -83,7 +83,6 @@ class CanvasStillPlanTest {
             listOf(6, 3),
             selectLiveCanvasFrames(frames, vp, selectedIndex = 6, capturingIndex = next, emptySet(), emptySet(), focused = false),
         )
-        // Zoomed in near frame 0 with selected at last (29): selected stays live plus nearest 2 visible.
         val thirty = rowFrames(30)
         val zoomedLeft = CanvasViewport(panX = 0.0, panY = 50.0, zoom = 0.5, fitZoom = 0.03, width = 700.0, height = 800.0)
         assertEquals(
@@ -97,57 +96,129 @@ class CanvasStillPlanTest {
         val frames = rowFrames(7)
         val vp = CanvasViewport(panX = 20.0, panY = 100.0, zoom = 0.5, fitZoom = 0.12, width = 1000.0, height = 800.0)
 
-        // Focused single-page mode drops all canvas live frames and pauses capture.
         assertEquals(emptyList<Int>(), selectLiveCanvasFrames(frames, vp, 0, 1, emptySet(), emptySet(), focused = true))
         assertNull(selectNextCanvasCapture(frames, vp, 0, emptySet(), emptySet(), emptySet(), paused = true))
 
-        // Stopped process (selected=0 stopped, 1 stopped) is never auto-reopened or captured.
         assertEquals(
             listOf(2, 3, 4),
-            selectLiveCanvasFrames(frames, vp, 0, 1, emptySet(), stoppedIndices = setOf(0, 1), focused = false),
+            selectLiveCanvasFrames(frames, vp, 0, 1, emptySet(), stopped = setOf(0, 1), focused = false),
         )
         assertEquals(
             2,
-            selectNextCanvasCapture(frames, vp, 0, emptySet(), emptySet(), stoppedIndices = setOf(0, 1), paused = false),
+            selectNextCanvasCapture(frames, vp, 0, emptySet(), emptySet(), stopped = setOf(0, 1), paused = false),
         )
 
-        // Failed fetches (0 and 2 failed) are excluded until tapped or retried once on reconnect.
         assertEquals(
             listOf(1, 3),
-            selectLiveCanvasFrames(frames, vp, 0, null, failedIndices = setOf(0, 2), stoppedIndices = setOf(4, 5, 6), focused = false),
+            selectLiveCanvasFrames(frames, vp, 0, null, failed = setOf(0, 2), stopped = setOf(4, 5, 6), focused = false),
         )
         assertEquals(
             1,
-            selectNextCanvasCapture(frames, vp, 0, emptySet(), failedIndices = setOf(0, 2), stoppedIndices = emptySet(), paused = false),
+            selectNextCanvasCapture(frames, vp, 0, emptySet(), failed = setOf(0, 2), stopped = emptySet(), paused = false),
         )
 
-        // Reconnect auto-retry runs once per failed frame, then stops without looping.
-        assertEquals(setOf(0, 2), planCanvasReconnectRetries(failedIndices = setOf(0, 2), autoRetriedIndices = emptySet()))
-        assertEquals(emptySet<Int>(), planCanvasReconnectRetries(failedIndices = setOf(0, 2), autoRetriedIndices = setOf(0, 2)))
+        assertEquals(setOf(0, 2), planCanvasReconnectRetries(failed = setOf(0, 2), retried = emptySet()))
+        assertEquals(emptySet<Int>(), planCanvasReconnectRetries(failed = setOf(0, 2), retried = setOf(0, 2)))
     }
 
     @Test
-    fun stillEvictionDropsFarthestOverBudgetAndKeepsOnlyVisibleOnLowMemory() {
+    fun interruptedCaptureRetriesUntilStillExistsAndStopsAtThreeAutoOpens() {
+        val frames = rowFrames(7)
+        val vp = CanvasViewport(panX = 20.0, panY = 100.0, zoom = 0.12, fitZoom = 0.12, width = 400.0, height = 800.0)
+        val captured = mutableSetOf(0)
+        val opens = mutableMapOf<Int, Int>()
+
+        // Start capturing center frame 3.
+        val first = selectNextCanvasCapture(frames, vp, 0, captured, emptySet(), emptySet(), paused = false, autoOpenCounts = opens)
+        assertEquals(3, first)
+        opens[3] = 1
+
+        // Short pause (gesture / inertia / animation) keeps the in-flight capture alive and does not start another.
+        assertEquals(
+            3,
+            resolveInFlightCanvasCapture(frames, vp, 0, 3, captured, emptySet(), emptySet(), softPaused = true, hardPaused = false),
+        )
+        assertNull(selectNextCanvasCapture(frames, vp, 0, captured, emptySet(), emptySet(), paused = true, autoOpenCounts = opens))
+
+        // Hard pause (focus / background / low memory) releases frame 3 without marking it captured.
+        assertNull(
+            resolveInFlightCanvasCapture(frames, vp, 0, 3, captured, emptySet(), emptySet(), softPaused = false, hardPaused = true),
+        )
+        // Returning picks frame 3 again; once its still exists, it is never auto-opened again.
+        assertEquals(3, selectNextCanvasCapture(frames, vp, 0, captured, emptySet(), emptySet(), paused = false, autoOpenCounts = opens))
+        opens[3] = 2
+        captured.add(3)
+        assertEquals(2, selectNextCanvasCapture(frames, vp, 0, captured, emptySet(), emptySet(), paused = false, autoOpenCounts = opens))
+
+        // A frame interrupted 3 times without producing a still hits CANVAS_MAX_AUTO_OPENS and is skipped.
+        opens[2] = CANVAS_MAX_AUTO_OPENS
+        assertEquals(4, selectNextCanvasCapture(frames, vp, 0, captured, emptySet(), emptySet(), paused = false, autoOpenCounts = opens))
+    }
+
+    @Test
+    fun trimShrinksBeforeEvictingCapsOffscreenAt320PxOnLowMemoryAndAllowsEvictedRecapture() {
         val frames = rowFrames(30)
         // Visible frames are 0, 1, 2 (x*0.5 in [0..640], screen width 700).
         val vp = CanvasViewport(panX = 0.0, panY = 50.0, zoom = 0.5, fitZoom = 0.03, width = 700.0, height = 800.0)
-        val entries = listOf(0, 1, 2, 10, 20, 29).map { CanvasStillByteEntry(it, 1000L) }
+        val fullEntries = listOf(0, 1, 2, 10, 20, 29).map {
+            CanvasStillEntry(index = it, widthPx = 800, heightPx = 1600, bytes = 4000L, shrunk = false)
+        }
 
-        // Over budget (6000 > 4000): drop the 2 farthest frames (29, 20).
+        // Over budget (24000 > 18000): shrink the 2 farthest stills to half width first (each 4000 -> 1000), evict none.
+        val overBudget = planCanvasStillTrim(frames, vp, fullEntries, maxBytes = 18_000L, lowMemory = false)
         assertEquals(
-            listOf(29, 20),
-            selectCanvasStillsToEvict(frames, vp, entries, maxBytes = 4000L, lowMemory = false),
+            listOf(CanvasStillShrink(29, 400, 800), CanvasStillShrink(20, 400, 800)),
+            overBudget.shrink,
         )
-        // Low memory: keep only visible frames (0, 1, 2), evicting 10, 20, 29 even if under byte budget.
+        assertEquals(emptyList<Int>(), overBudget.evict)
+
+        // Low memory under budget: shrink offscreen frames (10, 20, 29) to <= 320px wide, keep visible untouched, evict none.
+        val lowMem = planCanvasStillTrim(frames, vp, fullEntries, maxBytes = 100_000L, lowMemory = true)
         assertEquals(
-            listOf(10, 20, 29),
-            selectCanvasStillsToEvict(frames, vp, entries, maxBytes = 100_000L, lowMemory = true),
+            listOf(
+                CanvasStillShrink(29, 320, 640),
+                CanvasStillShrink(20, 320, 640),
+                CanvasStillShrink(10, 320, 640),
+            ),
+            lowMem.shrink,
         )
-        // Low memory plus tight budget: evicts offscreen first, then farthest visible (0 is farther from center 350 than 2).
+        assertEquals(emptyList<Int>(), lowMem.evict)
+
+        // Already shrunk and still over budget (6000 > 4000): now evict the 2 farthest (29, 20).
+        val shrunkEntries = listOf(0, 1, 2, 10, 20, 29).map {
+            CanvasStillEntry(index = it, widthPx = 320, heightPx = 640, bytes = 1000L, shrunk = true)
+        }
+        val evicted = planCanvasStillTrim(frames, vp, shrunkEntries, maxBytes = 4000L, lowMemory = false)
+        assertEquals(emptyList<CanvasStillShrink>(), evicted.shrink)
+        assertEquals(listOf(29, 20), evicted.evict)
+
+        // Evicted frame 29 can be re-captured once the user pans near it.
+        val remainingCaptured = setOf(0, 1, 2, 10)
+        val opens = mapOf(29 to 1)
+        val pannedTo29 = vp.copy(panX = -28 * 220.0)
         assertEquals(
-            listOf(10, 20, 29, 0),
-            selectCanvasStillsToEvict(frames, vp, entries, maxBytes = 2000L, lowMemory = true),
+            29,
+            selectNextCanvasCapture(frames, pannedTo29, 0, remainingCaptured, emptySet(), emptySet(), paused = false, autoOpenCounts = opens),
         )
+    }
+
+    @Test
+    fun lowMemoryPauseRecoversAfterTenSecondsOrNextGesture() {
+        val frames = rowFrames(7)
+        val vp = CanvasViewport(panX = 20.0, panY = 100.0, zoom = 0.12, fitZoom = 0.12, width = 400.0, height = 800.0)
+        val pauseUntil = canvasLowMemoryPauseUntil(nowMs = 1_000L)
+        assertEquals(11_000L, pauseUntil)
+
+        // Paused during the 10s window.
+        assertTrue(isCanvasLowMemoryPaused(pauseUntil, nowMs = 5_000L))
+        assertNull(selectNextCanvasCapture(frames, vp, 0, setOf(0), emptySet(), emptySet(), paused = true))
+
+        // Recovers automatically once 10s elapse and resumes one-by-one capture.
+        assertFalse(isCanvasLowMemoryPaused(pauseUntil, nowMs = 11_000L))
+        assertEquals(3, selectNextCanvasCapture(frames, vp, 0, setOf(0), emptySet(), emptySet(), paused = false))
+
+        // Or recovers immediately when a gesture finishes and clears the pause deadline.
+        assertFalse(isCanvasLowMemoryPaused(pauseUntilMs = 0L, nowMs = 2_000L))
     }
 
     @Test

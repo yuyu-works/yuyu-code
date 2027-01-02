@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -265,6 +266,84 @@ class CanvasStillsRobolectricTest {
                 hasTag("canvas-still-0") && p0Attempts.get() == 3
             }
             assertFalse(hasTag("canvas-still-1"))
+        }
+    }
+
+    @Test
+    fun lowMemoryResumesCaptureAfterCooldownAndInterruptedFrameRetries() = withHost { host ->
+        val doc = syntheticCanvas(4)
+        val layout = doc.layout("s1") { true }
+        val allowOthers = mutableStateOf(false)
+        val lowMemSignal = mutableIntStateOf(0)
+        val activeBackground = mutableSetOf<Int>()
+
+        LargeTextAndNarrowLayoutTest().withScene(411, 891, 1f, locale = "en", content = {
+            InteractiveCanvasArtifactView(
+                sandboxHostId = host.id,
+                artifactId = "art-lowmem",
+                document = doc,
+                layout = layout,
+                initialFrameId = null,
+                version = 1,
+                activeSheetId = "s1",
+                runtimeScript = "",
+                threads = emptyList(),
+                activeSessions = emptyList(),
+                host = host,
+                fetchFile = { _, path -> "<html><body>$path</body></html>".toByteArray(Charsets.UTF_8) },
+                onRuntimeMessage = { _, _ -> },
+                onExternalLink = {},
+                onSelectSheet = {},
+                onCurrentPageChanged = {},
+                onLongPressPin = {},
+                onTapPin = {},
+                onOpenSession = {},
+                contentSignature = "v1",
+                isHostOnline = true,
+                lowMemorySignal = lowMemSignal.intValue,
+                lowMemoryPauseMs = 250L,
+                previewRenderer = { spec, mod ->
+                    Box(mod)
+                    DisposableEffect(spec.pageIndex) {
+                        if (spec.pageIndex != 0) activeBackground.add(spec.pageIndex)
+                        onDispose { activeBackground.remove(spec.pageIndex) }
+                    }
+                    LaunchedEffect(spec.pageIndex, spec.version, spec.pageFile, spec.retryNonce, allowOthers.value) {
+                        if (spec.pageIndex != 0 && !allowOthers.value) return@LaunchedEffect
+                        val loaded = runCatching { spec.fetchFile(spec.version, spec.pageFile) }.getOrNull()
+                        if (loaded == null) {
+                            spec.onFetchFailed()
+                        } else {
+                            spec.onPainted()
+                            if (spec.needsStill) {
+                                val bmp = Bitmap.createBitmap(
+                                    spec.targetStillSize.widthPx,
+                                    spec.targetStillSize.heightPx,
+                                    Bitmap.Config.ARGB_8888,
+                                )
+                                spec.onStillCaptured(bmp)
+                            }
+                        }
+                    }
+                },
+            )
+        }) {
+            waitUntil("selected frame 0 captured while background frame is in-flight") {
+                hasTag("canvas-still-0") && activeBackground.isNotEmpty()
+            }
+            val interruptedPage = activeBackground.first()
+
+            // Trigger low-memory while background capture is in-flight (hard pause interrupts it).
+            lowMemSignal.intValue = 1
+            waitUntil("in-flight background capture released during low-memory pause") {
+                activeBackground.isEmpty() && !hasTag("canvas-still-$interruptedPage")
+            }
+
+            // Allow background captures to finish once the low-memory pause expires.
+            allowOthers.value = true
+            waitUntil("all 4 stills complete after low-memory pause recovers", maxFrames = 120) {
+                (0 until 4).all { hasTag("canvas-still-$it") }
+            }
         }
     }
 }
