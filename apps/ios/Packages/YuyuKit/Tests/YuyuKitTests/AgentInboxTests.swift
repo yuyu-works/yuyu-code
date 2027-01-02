@@ -2355,4 +2355,143 @@ private func sampleInboxItemJSON(
     let body = model[start.lowerBound..<end.lowerBound]
     #expect(body.contains("if usesSplitSelection, section == .home, case .session(let ref) = route"))
   }
+
+  @Test func remoteStepMessagesFollowOwningTaskArchiveStateWithoutGuessingOfflineHosts() throws {
+    let archivedTaskJSON: JSONValue = [
+      "id": "t-remote",
+      "projectPath": "/repo",
+      "title": "Remote pipeline",
+      "workflowId": "wf-1",
+      "workflowName": "Release",
+      "status": "done",
+      "steps": [
+        [
+          "id": "step-1",
+          "name": "Build on worker",
+          "state": "done",
+          "rounds": 2,
+          "agentId": "claude-code",
+          "sessionId": "s-remote-current",
+          "hostId": "worker",
+          "roundSessions": [
+            ["roundId": "r1", "sessionId": "s-remote-r1", "hostId": "worker"],
+            ["roundId": "r2", "sessionId": "s-remote-current", "hostId": "worker"],
+          ],
+        ]
+      ],
+      "needsYou": false,
+      "error": false,
+      "running": false,
+      "agents": ["claude-code"],
+      "archivedAt": 5_000,
+      "unread": false,
+      "createdAt": 1_000,
+      "updatedAt": 5_000,
+    ]
+    let archivedTask: TaskSummary = try archivedTaskJSON.decode()
+    var activeTask = archivedTask
+    activeTask.archivedAt = nil
+
+    let hintedItem = AgentInboxItem(
+      id: "m-hinted",
+      sessionId: "s-remote-current",
+      taskId: "t-remote",
+      sender: AgentInboxSender(kind: .session, id: "s-remote-current"),
+      kind: .handOff,
+      renderKind: .question,
+      title: "Needs review on worker",
+      taskTitle: "Build on worker",
+      createdAt: 4_000,
+      updatedAt: 4_000,
+      unread: true,
+      status: .open
+    )
+    let unhintedRoundItem = AgentInboxItem(
+      id: "m-r1",
+      sessionId: "s-remote-r1",
+      sender: AgentInboxSender(kind: .session, id: "s-remote-r1"),
+      kind: .report,
+      renderKind: .question,
+      title: "Round 1 report",
+      taskTitle: "Build on worker",
+      createdAt: 3_000,
+      updatedAt: 3_000,
+      unread: true,
+      status: .open
+    )
+
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "worker", items: [hintedItem, unhintedRoundItem], muted: [])
+
+    // 1. Owning computer archived the task -> both remote step messages leave Inbox and tabDot.
+    let archivedHosts: [(hostId: String, tasks: [TaskSummary])] = [
+      (hostId: "owner", tasks: [archivedTask]),
+      (hostId: "worker", tasks: []),
+    ]
+    let isTaskArchivedWhenArchived: (String, String) -> Bool = { hostId, taskId in
+      archivedHosts.first(where: { $0.hostId == hostId })?.tasks.first(where: { $0.id == taskId })?.archivedAt != nil
+    }
+    let ownerLookupArchived: (String, String, String?) -> InboxTaskOwner? = { hostId, sessionId, hint in
+      InboxTaskOwner.resolve(sessionHostId: hostId, sessionId: sessionId, hintedTaskId: hint, tasksByHost: archivedHosts)
+    }
+    let threadsWhenArchived = state.senderThreads(
+      isTaskArchived: isTaskArchivedWhenArchived,
+      taskOwnerForSession: ownerLookupArchived
+    )
+    let dotWhenArchived = state.tabDot(
+      isTaskArchived: isTaskArchivedWhenArchived,
+      taskOwnerForSession: ownerLookupArchived
+    )
+    let detailWhenArchived = state.detail(
+      for: .sender(hostId: "worker", sender: AgentInboxSender(kind: .session, id: "s-remote-current")),
+      isTaskArchived: isTaskArchivedWhenArchived,
+      taskOwnerForSession: ownerLookupArchived
+    )
+    #expect(threadsWhenArchived.isEmpty)
+    #expect(dotWhenArchived == .none)
+    #expect(detailWhenArchived == nil)
+
+    // 2. Owning computer has the task unarchived -> remote step messages stay visible.
+    let activeHosts: [(hostId: String, tasks: [TaskSummary])] = [
+      (hostId: "owner", tasks: [activeTask]),
+      (hostId: "worker", tasks: []),
+    ]
+    let isTaskArchivedWhenActive: (String, String) -> Bool = { hostId, taskId in
+      activeHosts.first(where: { $0.hostId == hostId })?.tasks.first(where: { $0.id == taskId })?.archivedAt != nil
+    }
+    let ownerLookupActive: (String, String, String?) -> InboxTaskOwner? = { hostId, sessionId, hint in
+      InboxTaskOwner.resolve(sessionHostId: hostId, sessionId: sessionId, hintedTaskId: hint, tasksByHost: activeHosts)
+    }
+    let threadsWhenActive = state.senderThreads(
+      isTaskArchived: isTaskArchivedWhenActive,
+      taskOwnerForSession: ownerLookupActive
+    )
+    let dotWhenActive = state.tabDot(
+      isTaskArchived: isTaskArchivedWhenActive,
+      taskOwnerForSession: ownerLookupActive
+    )
+    #expect(threadsWhenActive.count == 2)
+    #expect(dotWhenActive == .waiting)
+
+    // 3. Owning computer is offline / unknown (tasks not loaded) -> treated as not archived.
+    let unknownHosts: [(hostId: String, tasks: [TaskSummary])] = [
+      (hostId: "worker", tasks: []),
+    ]
+    let isTaskArchivedWhenUnknown: (String, String) -> Bool = { hostId, taskId in
+      unknownHosts.first(where: { $0.hostId == hostId })?.tasks.first(where: { $0.id == taskId })?.archivedAt != nil
+    }
+    let ownerLookupUnknown: (String, String, String?) -> InboxTaskOwner? = { hostId, sessionId, hint in
+      InboxTaskOwner.resolve(sessionHostId: hostId, sessionId: sessionId, hintedTaskId: hint, tasksByHost: unknownHosts)
+    }
+    let threadsWhenUnknown = state.senderThreads(
+      isTaskArchived: isTaskArchivedWhenUnknown,
+      taskOwnerForSession: ownerLookupUnknown
+    )
+    let dotWhenUnknown = state.tabDot(
+      isTaskArchived: isTaskArchivedWhenUnknown,
+      taskOwnerForSession: ownerLookupUnknown
+    )
+    #expect(threadsWhenUnknown.count == 2)
+    #expect(dotWhenUnknown == .waiting)
+  }
 }
