@@ -2062,6 +2062,26 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       },
     )
 
+    it.each([false, true])(
+      'drops a takeover answered after the computer was removed (paired again: %s)',
+      async (again) => {
+        const t = takeovers()
+        const done = t.click('pane')
+        pruneRemoteDesktopSessions(new Set())
+        if (again) {
+          t.panel()
+          t.ready('view', true)
+        }
+        const before = useRemoteDesktopSessionsStore.getState().byKey
+        expect(Object.keys(before)).toEqual(again ? ['pc'] : [])
+        t.replies[0]!.resolve()
+        await done
+        await flushMicrotasks()
+        expect(useRemoteDesktopSessionsStore.getState().byKey).toEqual(before)
+        expect(t.requests()).toEqual([])
+      },
+    )
+
     it.each(['pane', 'dock'] as const)(
       'asks again after the first takeover from the %s failed',
       async (source) => {

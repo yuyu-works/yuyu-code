@@ -127,6 +127,8 @@ export type RemoteDesktopSessionPhase = ViewerPhase | 'reconnecting-p2p'
 export interface RemoteDesktopSessionSnapshot extends Omit<ViewerSnapshot, 'phase'>, ScreenChoice {
   phase: RemoteDesktopSessionPhase
   displayPeers?: string[] | null
+  /** The window of this app that was asked for its control and has not answered. */
+  controlAsked?: string | undefined
   /** A paused picture can remain clear while the new canvas is still input-locked. */
   resumingPreview?: boolean
   lastConnection?: RemoteDesktopLastConnection | null
@@ -1646,6 +1648,7 @@ export function forgetRemoteDesktopHost(hostId: string | null): void {
   const alive = isRemoteDesktopSessionAlive(entry.snapshot.phase)
   if (alive) releaseEntryInputs(entry)
   entry.connectEpoch += 1
+  entry.access.action = undefined
   teardownTransport(entry, alive)
   if (alive) mainScreenEnded(hostId)
   managed.delete(key)
