@@ -2496,7 +2496,6 @@ fun BotChatScreen(
                                         is ThreadEntry.Subagent -> SubagentCard(
                                             entry = entry.entry,
                                             host = host,
-                                            sessions = hostState.sessions,
                                             onNavigate = onNavigate,
                                         )
 

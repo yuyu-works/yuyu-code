@@ -2755,6 +2755,7 @@ class HostModel(
                 val previousBotForAvatar = (parsed as? HostEventMessage.BotChanged)?.let {
                     hostCache.bots[it.bot.id]
                 }
+                var summaryTimestampOnly = false
                 if (affectsLists) {
                     if (isOnline) {
                         lastLiveSignalAtMs = nowMs()
@@ -2841,7 +2842,14 @@ class HostModel(
                     if (preparedBefore != null && hostCache.prepared == null) {
                         preparedKey = null
                     }
-                    publishCache()
+                    summaryTimestampOnly = effectiveEvent is HostEventMessage.SessionSummaryUpdated &&
+                        oldSummary != null &&
+                        oldSummary.copy(updatedAt = effectiveEvent.summary.updatedAt) == effectiveEvent.summary
+                    if (effectiveEvent is HostEventMessage.SessionSummaryUpdated) {
+                        publishSessionsOnly()
+                    } else {
+                        publishCache()
+                    }
                     persistLists()
                 }
                 if (parsed is HostEventMessage.BotOrderChanged && botOrderUnsent) {
@@ -2951,7 +2959,7 @@ class HostModel(
                         }
                     }
                 }
-                if (affectsLists) {
+                if (affectsLists && !summaryTimestampOnly) {
                     runCatching { app?.syncWidgetsAndLiveNotifications() }
                 }
             }
@@ -2959,8 +2967,22 @@ class HostModel(
     }
 
     private fun notifySessionModels(event: HostEventMessage) {
-        sessionModels.values.toList().forEach { model ->
-            runCatching { model.handleHostEvent(event) }
+        when (event) {
+            is HostEventMessage.SessionPatches -> {
+                sessionModels[event.batch.sessionId]?.let { model ->
+                    runCatching { model.handleHostEvent(event) }
+                }
+            }
+            is HostEventMessage.SessionSummaryUpdated -> {
+                sessionModels[event.summary.id]?.let { model ->
+                    runCatching { model.handleHostEvent(event) }
+                }
+            }
+            else -> {
+                sessionModels.values.toList().forEach { model ->
+                    runCatching { model.handleHostEvent(event) }
+                }
+            }
         }
     }
 
@@ -3934,6 +3956,21 @@ class HostModel(
                 }
             }
         }
+    }
+
+    /** Fast path for session-summary live updates: avoids re-sorting bots/requests or warming bot avatars. */
+    private fun publishSessionsOnly() {
+        syncCacheGuardSnapshot()
+        _state.update {
+            it.copy(
+                sessions = hostCache.summaries.values.toList(),
+                sessionListPending = sessionsNeedsBaselineSync,
+                sessionListReadFailed = it.sessionListReadFailed && sessionsNeedsBaselineSync,
+                prepared = hostCache.prepared,
+                loaded = hostCache.loaded,
+            )
+        }
+        readClockIfNeeded()
     }
 
     private fun publishCache(agentsEpoch: Long? = null) {

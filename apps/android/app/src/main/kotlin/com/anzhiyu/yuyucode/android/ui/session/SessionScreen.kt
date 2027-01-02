@@ -185,7 +185,9 @@ import com.anzhiyu.yuyucode.android.app.canOpenBotOnHost
 import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
 import com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
+import com.anzhiyu.yuyucode.android.ui.common.LocalRecompositionProbe
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
+import com.anzhiyu.yuyucode.android.ui.common.forSession
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.PinActionRunner
 import com.anzhiyu.yuyucode.android.ui.common.PinPlacesBottomSheet
@@ -319,6 +321,17 @@ class SessionActionBridge {
 /** Optional shell-scoped [SessionActionBridge] observed by [SessionScreen]. */
 val LocalSessionActionBridge = staticCompositionLocalOf<SessionActionBridge?> { null }
 
+/** Keeps [AnswerPause] synchronized with composer draft text without recomposing [SessionScreen] per keystroke. */
+@Composable
+private fun ComposerPauseDraftSync(
+    sessionModel: SessionModel,
+    pause: AnswerPause,
+    opening: Boolean = false,
+) {
+    val draft by sessionModel.state.collectSliceAsState(sessionModel.ref) { it.draft }
+    pause.composer(draft = draft, opening = opening)
+}
+
 /**
  * 核心会话详情页顶层入口。
  *
@@ -337,6 +350,7 @@ fun SessionScreen(
     onOpenWorkbench: (() -> Unit)? = null,
     onOpenSwarm: (() -> Unit)? = null,
 ) {
+    LocalRecompositionProbe.current?.invoke("SessionScreen")
     val colors = Palette.colors
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -346,8 +360,12 @@ fun SessionScreen(
     val sessionModel = remember(host.id, sessionRef.sessionId) { host.sessionModel(sessionRef.sessionId) }
     // 仅订阅本页真正使用的 localMode 切片，避免无关全局状态变化引发 3600 行 SessionScreen 全量重组
     val localMode by app.state.collectSliceAsState { it.localMode }
-    val sessionState by sessionModel.state.collectAsState()
-    val hostState by host.state.collectAsState()
+    val sessionState by sessionModel.state.collectSliceAsState(host.id, sessionRef.sessionId) { state ->
+        if (state.draft.isEmpty()) state else state.copy(draft = "")
+    }
+    val hostState by host.state.collectSliceAsState(host.id, sessionRef.sessionId) { state ->
+        state.forSession(sessionRef.sessionId, includeDescendants = true)
+    }
 
     // 生命周期接入：进页面打开并监听补丁，离开页面关闭监听
     DisposableEffect(sessionRef) {
@@ -478,7 +496,15 @@ fun SessionScreen(
     // Only a step session gets a workflow interruption above its composer.
     val stepWorkflow = rememberStepWorkflow(app, host, hostState.tasks, sessionRef, summary?.task)
     val taskHost = stepWorkflow?.host ?: host
-    val taskHostState = key(taskHost) { taskHost.state.collectAsState().value }
+    val taskHostState = key(taskHost) {
+        if (taskHost.id == host.id) {
+            hostState
+        } else {
+            taskHost.state.collectSliceAsState(taskHost.id, sessionRef.sessionId) { state ->
+                state.forSession(sessionRef.sessionId, includeDescendants = false)
+            }.value
+        }
+    }
     val taskHostOnline = taskHostState.linkVisual == HostLinkVisual.Online
     val owningWorkflowTask = stepWorkflow?.task
     val workflowEpoch = taskHostState.onlineEpoch
@@ -1919,7 +1945,6 @@ fun SessionScreen(
                                     is ThreadEntry.Subagent -> SubagentCard(
                                         entry = entry.entry,
                                         host = host,
-                                        sessions = hostState.sessions,
                                         onNavigate = onNavigate,
                                     )
 
@@ -2528,8 +2553,9 @@ fun SessionScreen(
             val showsRequestDock = directPendingRequests.isNotEmpty() &&
                 (isBotWorkSession || !sessionState.replyInsteadMode)
             if (!showsRequestDock && sessionState.sessionView != null) {
-                dockPause.composer(
-                    draft = sessionState.draft,
+                ComposerPauseDraftSync(
+                    sessionModel = sessionModel,
+                    pause = dockPause,
                     opening = summary?.status == SessionStatus.AWAITING_PERMISSION,
                 )
             }
@@ -2547,7 +2573,10 @@ fun SessionScreen(
                 if (selectedDeliveryId != deliveryDock.selectedId) selectedDeliveryId = deliveryDock.selectedId
             }
             if (!deliveryDock.visible) {
-                deliveryPause.composer(draft = sessionState.draft)
+                ComposerPauseDraftSync(
+                    sessionModel = sessionModel,
+                    pause = deliveryPause,
+                )
             }
             BackHandler(enabled = deliveryDock.visible && deliveryDock.expanded) {
                 deliveryExpanded = false
@@ -3057,12 +3086,13 @@ fun SessionScreen(
                                 applyBottomInsets = true,
                                 topStrip = if (deliveryDock.visible) {
                                     {
+                                        val deliveryDraft by sessionModel.state.collectSliceAsState(sessionRef) { it.draft }
                                         PendingDeliveryDock(
                                             deliveries = pendingDeliveries,
                                             pause = deliveryPause,
                                             expanded = deliveryDock.expanded,
                                             activeIndex = deliveryDock.activeIndex,
-                                            draft = sessionState.draft,
+                                            draft = deliveryDraft,
                                             onToggleExpanded = { deliveryExpanded = it },
                                             onSelectIndex = { idx ->
                                                 selectedDeliveryId = pendingDeliveries.getOrNull(idx)?.id

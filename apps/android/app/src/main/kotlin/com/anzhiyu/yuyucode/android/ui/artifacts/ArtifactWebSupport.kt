@@ -254,8 +254,14 @@ internal fun prepareCanvasFramePreviewHtml(
 ): String {
     val safeWidth = pageWidthCss.coerceAtLeast(64)
     val lockStyle = """<style>html,body{overflow:hidden !important;pointer-events:none !important;}</style>"""
-    val withViewport = applyArtifactViewportMeta(
+    val headGuard = """<meta http-equiv="x-dns-prefetch-control" content="off">$DISABLE_WEBRTC_INLINE_SCRIPT"""
+    val guarded = injectSandboxedHtmlHead(
         html = rawHtml,
+        headContent = headGuard,
+        fragmentHeadPrefix = """<meta charset="utf-8">""",
+    )
+    val withViewport = applyArtifactViewportMeta(
+        html = guarded,
         viewportContent = "width=$safeWidth, initial-scale=1.0, minimum-scale=0.05, maximum-scale=5.0, user-scalable=no",
         overrideExisting = true,
     )
