@@ -184,6 +184,8 @@ it.each([
       const { container } = render(<Money quota={{ ...quotaFor([]), providerHosts: [null] }} />)
       const text = (selector: string) => container.querySelector(selector)?.textContent ?? ''
       expect(text('#quota .k-u-tile__num')).toBe(total)
+      // The stylesheet lets the note wrap on a tile marked as a balance.
+      expect(container.querySelector('#quota[data-balance]')).not.toBeNull()
       const notes = [
         separate && i18n.t('yuyu:usagePage.separate'),
         failed && i18n.t('yuyu:usagePage.unreadCount', { n: failed }),

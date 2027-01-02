@@ -519,6 +519,7 @@ function QuotaSummaryTile({
       tabIndex={selected ? 0 : -1}
       className="k-u-tile k-u-tile--quota"
       data-alone={alone ? '' : undefined}
+      data-balance={balance !== null ? '' : undefined}
       onClick={() => onSwitch('quota')}
       aria-live={SUBSCRIPTION_ACCOUNTS ? 'polite' : undefined}
       onBlur={SUBSCRIPTION_ACCOUNTS ? () => setReadKey(null) : undefined}
