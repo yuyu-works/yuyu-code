@@ -59,7 +59,12 @@ interface Entry {
   returning?: boolean
   closing?: boolean
   /** It closes once another window has the control, or cannot have it. */
-  handing?: { from: string; next: () => void; stop: () => void }
+  handing?: {
+    from: string
+    next: () => void
+    stop: () => void
+    timer: ReturnType<typeof setTimeout>
+  }
   order: number
   qualityKey: string | null
   window: BrowserWindow
@@ -565,6 +570,7 @@ export class ScreenWindows {
   private handControlOver(entry: Entry, close: () => void): boolean {
     const { hostId } = entry.target
     const own = liveContents(entry.window)
+    clearTimeout(entry.handing?.timer)
     if (!own || entry.closing || entry.handing || this.quitting()) return false
     const around = this.displays.around(hostId, own)
     if (!around?.others.length) return false
@@ -579,7 +585,7 @@ export class ScreenWindows {
       else if (!this.displays.tellClosing(hostId, peer, from)) next()
     }
     const timer = setTimeout(stop, HAND_OVER_MS)
-    entry.handing = { from, next, stop }
+    entry.handing = { from, next, stop, timer }
     this.displays.tellClosing(hostId, own, from)
     next()
     return true
