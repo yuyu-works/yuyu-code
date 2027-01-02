@@ -460,10 +460,14 @@ export class RemoteDesktopGestures {
     return this.mouseArea.y + this.mouseArea.height;
   }
 
-  private hit(point: TrackpadPoint): boolean {
+  private inMouseBounds(point: TrackpadPoint): boolean {
     const box = this.mouseArea;
     return point.x >= box.x && point.x < box.x + box.width && point.y >= box.y &&
-      point.y < Math.min(this.mouseEdge(point), this.keyboardBottom) && this.inside(point);
+      point.y < Math.min(this.mouseEdge(point), this.keyboardBottom);
+  }
+
+  private hit(point: TrackpadPoint): boolean {
+    return this.inMouseBounds(point) && this.inside(point);
   }
 
   // Resolve a wake move without taking ownership or starting a pan.
@@ -542,23 +546,63 @@ export class RemoteDesktopGestures {
     return true;
   }
 
+  private keyboardFramed(): TrackpadViewport {
+    const zoom = this.viewport.zoom;
+    const picture = this.picture;
+    if (zoom <= 1.0001 || picture.height <= 0) return this.viewport;
+    const whole = this.mouseOver || this.parkedMouse !== undefined;
+    const free = whole ? this.mouseArea : this.free;
+    const baseBottom = whole ? this.mouseEdge() : free.y + free.height;
+    const normalTop = (free.y - picture.y) / picture.height;
+    const normalBottom = (baseBottom - picture.y) / picture.height;
+    const bottom = Math.min(baseBottom, this.keyboardBottom);
+    const kbTop = (free.y + this.lift - picture.y) / picture.height;
+    const kbBottom = (bottom + this.lift - picture.y) / picture.height;
+    const normalFirst = (0.5 - normalTop) / zoom;
+    const normalLast = 1 - (normalBottom - 0.5) / zoom;
+    const normalMin = normalFirst <= normalLast
+      ? normalFirst : Math.max(normalLast, Math.min(normalFirst, 0.5));
+    const normalMax = normalFirst <= normalLast ? normalLast : normalMin;
+    const kbFirst = (0.5 - kbTop) / zoom;
+    const kbLast = 1 - (kbBottom - 0.5) / zoom;
+    const kbMin = kbFirst <= kbLast
+      ? kbFirst : Math.max(kbLast, Math.min(kbFirst, 0.5));
+    const kbMax = kbFirst <= kbLast ? kbLast : kbMin;
+    const allowedMin = Math.min(normalMin, kbMin);
+    const allowedMax = Math.max(normalMax, kbMax);
+    return this.viewport.withFrame({
+      left: this.viewport.frame.left, right: this.viewport.frame.right,
+      top: 0.5 - allowedMin * zoom,
+      bottom: 0.5 + (1 - allowedMax) * zoom,
+    });
+  }
+
   keyboardArea(visible: number): void {
     const previous = this.keyboardBottom;
+    const previousLift = this.lift;
     this.keyboardBottom = this.ime && visible > 0 ? Math.max(0, visible - DESKTOP_KEY_ROW) : Infinity;
     if (this.keyboardBottom !== previous) this.keepMouseLift = false;
     // Re-evaluate avoidance once on a keyboard change. Repeatedly applying it
     // on each pan tick would lift the picture away from the mouse.
     const openingSpace = this.keyboardBottom > previous;
-    if (openingSpace) this.viewport = this.framed();
+    const closing = !this.ime && openingSpace;
     if (!this.ime) this.lift = 0;
     else if (visible > 0 && this.keyboardBottom !== previous) {
-      const point = this.mousePoint ?? (this.parkedMouse && this.hit(this.parkedMouse) ? this.parkedMouse : undefined);
-      if (point) {
-        this.lift = desktopLift(point.y, this.zoomed(), visible);
+      const point = this.mousePoint ?? this.parkedMouse;
+      if (point && this.inMouseBounds(point)) {
+        const box = this.zoomed();
+        const nextLift = desktopLift(point.y, box, visible);
+        this.lift = Math.max(0, Math.min(nextLift, box.y + box.height - this.keyboardBottom));
+        if (!this.mousePoint && !this.inside(point)) {
+          this.lift = previousLift;
+          this.limitMouseLift();
+        }
+      } else {
         this.limitMouseLift();
       }
     }
-    if (!this.reprojectMouseForLayout(openingSpace) && openingSpace) this.sink.changed();
+    if (openingSpace) this.viewport = closing ? this.framed() : this.keyboardFramed();
+    if (!this.reprojectMouseForLayout(closing) && (openingSpace || this.lift !== previousLift)) this.sink.changed();
   }
 
   mouseLeave(): void {
