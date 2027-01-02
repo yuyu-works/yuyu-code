@@ -78,3 +78,30 @@ export function clearBotChatLoad(
   if (!cur || (seq !== undefined && cur.seq !== seq)) return map
   return dropBotKeys(map, [botId])
 }
+
+/** The open chat and its session currently shown on `botId`'s page, matching `BotWorkbench`. */
+export function shownBotChat(
+  state: {
+    byId: Record<string, BotView>
+    chatShown?: Record<string, string>
+    startingChat?: Record<string, true>
+    loadingChat?: Record<string, BotChatLoadState>
+  },
+  botId: string | null,
+): { chatId: string | null; sessionId: string | null; read: boolean } {
+  if (botId === null) return { chatId: null, sessionId: null, read: false }
+  const bot = state.byId[botId]
+  if (!bot) return { chatId: null, sessionId: null, read: false }
+  if (state.startingChat?.[bot.id] || state.loadingChat?.[bot.id]) {
+    return { chatId: null, sessionId: null, read: true }
+  }
+  const openChats = botChats(bot).filter((item) => !item.archived)
+  const shownId = state.chatShown?.[bot.id]
+  const active =
+    (shownId ? openChats.find((item) => item.id === shownId) : undefined) ?? openChats[0]
+  return {
+    chatId: active?.id ?? null,
+    sessionId: active ? active.sessionId : (bot.mainSessionId ?? null),
+    read: true,
+  }
+}
