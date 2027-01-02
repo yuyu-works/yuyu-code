@@ -49,7 +49,7 @@ struct UsageAsk: Hashable {
 struct UsageReading {
   var ask: UsageAsk
   var page: UsagePage
-  /// Every agent's last 53 weeks, whatever the filters, for the tile.
+  /// Every agent's last 53 weeks in the chosen source, unfiltered by model or project, for the tile.
   var base: UsagePage
   /// The same as `page` without the model, for the list of models, and without the project.
   var models: UsagePage?
@@ -179,7 +179,6 @@ final class UsagePageModel {
   func showRecentCost() {
     let previous = ask
     resetFiltersForHostChange()
-    scope = .computer
     range = .days(30)
     Self.keptRange = range
     metric = .cost
@@ -469,7 +468,7 @@ final class UsagePageModel {
 
   private func refreshBalances(_ host: HostModel) async -> [String] {
     var failed: [String] = []
-    for provider in host.providers where !provider.isLocal && provider.balanceSpec != nil {
+    for provider in host.providers where !provider.isLocal && !provider.disabled && provider.balanceSpec != nil {
       guard !Task.isCancelled, shows(host) else { return [] }
       if !(await host.refreshUsageBalance(provider)) { failed.append(provider.name) }
     }
@@ -797,12 +796,11 @@ final class UsagePageModel {
         daily.readingHours = true
         onDaily(daily)
       }
-      let modelBase = ask.model != nil && ask.project == nil && ask.scope == .computer
-      let projectBase = ask.project != nil && ask.model == nil && ask.scope == .computer
+      let plan = UsagePageMerge.AuxiliaryPlan(scope: ask.scope, model: ask.model, project: ask.project)
       async let hours = more(fine, ask.model, ask.project, ask.scope)
-      async let base = more(ask.plain ? nil : starts, nil, nil, .computer)
-      async let models = more(ask.model == nil || modelBase ? nil : starts, nil, ask.project, ask.scope)
-      async let projects = more(ask.project == nil || projectBase ? nil : starts, ask.model, nil, ask.scope)
+      async let base = more(plan.needsBase ? starts : nil, nil, nil, plan.baseScope)
+      async let models = more(plan.needsModels ? starts : nil, nil, ask.project, ask.scope)
+      async let projects = more(plan.needsProjects ? starts : nil, ask.model, nil, ask.scope)
       async let earlier = Self.yesterday(client, ask, today: today, now: now, calendar)
       let fineSummary: UsageSummary?
       do {
@@ -817,8 +815,8 @@ final class UsagePageModel {
       let wide = try await base.map { page($0) } ?? main
       let (modelRows, projectRows) = try await (models, projects)
       return await UsageReading(
-        ask: ask, page: main, base: wide, models: modelBase ? wide : modelRows.map { page($0) },
-        projects: projectBase ? wide : projectRows.map { page($0) }, earlier: earlier)
+        ask: ask, page: main, base: wide, models: plan.reuseBaseForModels ? wide : modelRows.map { page($0) },
+        projects: plan.reuseBaseForProjects ? wide : projectRows.map { page($0) }, earlier: earlier)
     }
   }
 
@@ -933,6 +931,9 @@ final class UsagePageModel {
         // Keep the display in place without letting export use the old answers.
         behind = true
         page = nil
+        if !UsagePageMerge.keepPreviousTile(previousScope: board.ask.scope, nextScope: ask.scope) {
+          tile = nil
+        }
         return
       }
     }

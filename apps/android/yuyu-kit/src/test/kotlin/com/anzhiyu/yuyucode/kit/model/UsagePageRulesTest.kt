@@ -192,10 +192,7 @@ class UsagePageRulesTest {
     fun providerReadings() {
         for (c in cases("balances")) {
             val provider = c.read<Provider>("provider")
-            val expected = if (provider.reader == "sub2api" && provider.balance?.limit == 0.0)
-                UsageMoney("keyQuota", left = 5.0, tone = "ok", currency = "CNY")
-            else c.read<UsageMoney>("want")
-            assertEquals(expected, provider.reading(), c["name"].toString())
+            assertEquals(c.read<UsageMoney>("want"), provider.reading(), c["name"].toString())
         }
         for (c in cases("balancePages")) {
             val providers = c.read<List<Provider>>("providers")
@@ -203,15 +200,31 @@ class UsagePageRulesTest {
             val remote = providers.filterNot { it.local }
             val wallets = remote.filter { balanceScope(it.reader, it.balance) == BalanceScope.ACCOUNT }
             val page = balancePage(remote.associate { it.id to it.reading() }, wallets.map { it.id }.toSet())
-            val expected = when {
-                want.title.kind == "need" -> want.title.copy(sums = listOf(CurrencySum("CNY", 0.0), CurrencySum("USD", 12.3)))
-                // The shared vector still includes the previous reading in the total.
-                want.title.kind == "sum" && want.title.failed > 0 -> want.title.copy(sums = listOf(CurrencySum("CNY", 86.4)))
-                else -> want.title
-            }
-            assertEquals(expected, page.title)
+            assertEquals(want.title, page.title)
             assertEquals(want.needs, page.needs)
             assertEquals(want.order, page.order)
+        }
+    }
+
+    @Serializable
+    private data class Synced(val host: String, val online: Boolean, val provider: HostModelProvider)
+
+    @Serializable
+    private data class Added(
+        val cards: List<UsageMoney>, val kind: String, val sums: List<CurrencySum>, val failed: Int, val separate: Boolean,
+    )
+
+    @Test
+    fun balancesOfSeveralComputers() {
+        for (c in cases("balanceAccounts")) {
+            val result = usageBalances(c.read<List<Synced>>("sources").map {
+                BalanceSource(it.host, it.host, it.provider, emptyList(), it.online)
+            })
+            val title = result.page.title
+            val kind = if (result.hasSeparateBalances && title.sums.isEmpty()) "separate" else title.kind
+            val cards = result.page.order.cards.map { result.rows.getValue(it).reading }
+            assertEquals(c.read<Added>("want"),
+                Added(cards, kind, title.sums, title.failed, result.hasSeparateBalances), c["name"].toString())
         }
     }
 

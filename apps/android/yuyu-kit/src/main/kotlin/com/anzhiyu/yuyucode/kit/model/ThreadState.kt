@@ -425,6 +425,32 @@ class ThreadState private constructor(
         }
     }
 
+    /** Pre-decoded older page produced off the main thread for fast splice onto [ThreadState]. */
+    class DecodedOlderPage internal constructor(
+        internal val entries: List<Triple<String, JsonObject, ThreadEntry>>,
+        val older: Int?,
+    )
+
+    /** Applies a pre-decoded [DecodedOlderPage] without re-running JSON deserialization on the main thread. */
+    fun applyDecodedPage(page: DecodedOlderPage) {
+        val beforeRev = _revision
+        val added = ArrayList<String>(page.entries.size)
+        for ((id, raw, parsed) in page.entries) {
+            if (id in _raw) continue
+            added.add(id)
+            _raw[id] = raw
+            _byId[id] = parsed
+        }
+        if (added.isNotEmpty()) {
+            _order.addAll(0, added)
+            markMutated()
+        }
+        if (_older != page.older) {
+            _older = page.older
+            if (_revision == beforeRev) _revision += 1L
+        }
+    }
+
     /**
      * Preserves already-loaded older history entries from [previous] when a fresh single-page
      * snapshot overlaps with it. Returns true when at least one older entry is prepended.
@@ -763,6 +789,18 @@ class ThreadState private constructor(
     }
 
     companion object {
+        /** Decodes an [OlderPage] into [DecodedOlderPage] so callers can run deserialization off the main thread. */
+        fun decodePage(page: OlderPage): DecodedOlderPage {
+            val decoded = ArrayList<Triple<String, JsonObject, ThreadEntry>>(page.entries.size)
+            val seen = HashSet<String>(page.entries.size)
+            for (entry in page.entries) {
+                val id = entry.str("id") ?: continue
+                if (!seen.add(id)) continue
+                decoded.add(Triple(id, entry, ThreadEntry.fromJson(entry)))
+            }
+            return DecodedOlderPage(entries = decoded, older = page.older)
+        }
+
         /** 从主机返回的 [SessionSnapshot] 构建线程状态。 */
         fun fromSnapshot(snapshot: SessionSnapshot): ThreadState {
             val session = ModelJson.decodeFromJsonElement<SessionView>(snapshot.session)

@@ -351,6 +351,8 @@ export interface RoutineRun {
   usage: TokenTotals | null
   changedFiles: string[] // paths its edits touched, relative to the project
   seen: boolean
+  /** Its mark went when the routine was turned off, and nobody has opened it. Older hosts send none. */
+  unopened?: true
   /** What became of its result, for a routine that sends it to a chat. */
   delivery?: RunDelivery
 }

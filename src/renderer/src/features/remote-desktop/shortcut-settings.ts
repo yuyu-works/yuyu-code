@@ -22,7 +22,7 @@ import { createShortcutList, type ShortcutListState, type ShortcutSource } from 
 
 export type ScreenShortcuts = Pick<
   ScreenWindowApi['screen'],
-  'shortcuts' | 'shortcutAccount' | 'target'
+  'shortcuts' | 'shortcutAccount' | 'target' | 'onShortcutsChanged'
 >
 const empty = createStore<ShortcutListState>(() => ({}))
 
@@ -31,7 +31,12 @@ function sourceFor(
   os: ShortcutOS,
   screen?: ScreenShortcuts,
 ): ShortcutSource | undefined {
-  if (screen) return { get: () => screen.shortcuts(), set: screen.shortcuts }
+  if (screen)
+    return {
+      get: () => screen.shortcuts(),
+      set: screen.shortcuts,
+      subscribe: screen.onShortcutsChanged,
+    }
   const api = globalThis.window?.kettu
   if (!api) return
   const patch = (items: RemoteDesktopShortcut[]) => ({

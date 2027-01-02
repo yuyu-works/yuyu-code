@@ -47,6 +47,8 @@ const DEFAULT_SIZE = { width: 1280, height: 800 }
 const MIN_SIZE = { width: 480, height: 320 }
 /** How far the next window sits from the one opened before it. */
 const STEP = 28
+/** How long a closing window waits for another one to take its control over. */
+const HAND_OVER_MS = 1_000
 
 type ViewerPreferences = Pick<AppState, 'desktopSound' | 'desktopQuality'>
 
@@ -56,6 +58,13 @@ interface Entry {
   displayId?: number
   returning?: boolean
   closing?: boolean
+  /** It closes once another window has the control, or cannot have it. */
+  handing?: {
+    from: string
+    next: () => void
+    stop: () => void
+    timer: ReturnType<typeof setTimeout>
+  }
   order: number
   qualityKey: string | null
   window: BrowserWindow
@@ -75,6 +84,8 @@ interface Entry {
 export class ScreenWindows {
   private readonly byDisplay = new Map<string, Entry>()
   private nextOrder = 0
+  /** Nothing waits for a hand-over once the app goes. */
+  quitting = (): boolean => false
   private accountId?: string
   private cloudEnabled?: boolean
 
@@ -280,6 +291,14 @@ export class ScreenWindows {
       return
     }
     if (!screenHostId(message.viewerId)) return
+    if (message.type === 'relieved') {
+      const entry = this.forHost(message.hostId).find((e) => e.handing?.from === message.from)
+      if (!entry || this.displays.around(message.hostId, sender)?.viewerId !== message.viewerId)
+        return
+      if (message.done === true) entry.handing!.stop()
+      else entry.handing!.next()
+      return
+    }
     if (message.type === 'state') {
       if (message.index !== null && (!Number.isSafeInteger(message.index) || message.index < 0))
         return
@@ -424,6 +443,13 @@ export class ScreenWindows {
     }))
   }
 
+  /** Every window of the computer reads its shortcuts again, and never hears the other settings. */
+  hostEvent(hostId: string, event: unknown): void {
+    if ((event as { type?: unknown } | null)?.type !== 'settings.changed') return
+    for (const { window } of this.forHost(hostId))
+      sendEvent(liveContents(window), 'screen-window:shortcuts-changed', null)
+  }
+
   /** A screen can hear its own computer return, but never receives the host list. */
   hostsChanged(hosts: readonly Pick<HostStatus, 'id' | 'connection' | 'removed'>[] | null): void {
     const account = this.deps.account?.signedIn()?.id
@@ -481,6 +507,9 @@ export class ScreenWindows {
     entry.window = window
     const contents = window.webContents
     this.byDisplay.set(entry.key, entry)
+    window.on('close', (event) => {
+      if (this.handControlOver(entry, () => window.close())) event.preventDefault()
+    })
     window.once('closed', () => {
       entry.pendingMark?.done()
       entry.closed.resolve()
@@ -532,6 +561,34 @@ export class ScreenWindows {
       this.changed()
     }
     if (!entry.window.isDestroyed()) entry.window.close()
+  }
+
+  /**
+   * Has another window that shows the same computer take the control over while this one still
+   * holds it. True when `close` is called later. A second try to close goes ahead at once.
+   */
+  private handControlOver(entry: Entry, close: () => void): boolean {
+    const { hostId } = entry.target
+    const own = liveContents(entry.window)
+    clearTimeout(entry.handing?.timer)
+    if (!own || entry.closing || entry.handing || this.quitting()) return false
+    const around = this.displays.around(hostId, own)
+    if (!around?.others.length) return false
+    const { viewerId: from, others } = around
+    const stop = () => {
+      clearTimeout(timer)
+      if (!entry.window.isDestroyed()) close()
+    }
+    const next = () => {
+      const peer = others.shift()
+      if (!peer) stop()
+      else if (!this.displays.tellClosing(hostId, peer, from)) next()
+    }
+    const timer = setTimeout(stop, HAND_OVER_MS)
+    entry.handing = { from, next, stop, timer }
+    this.displays.tellClosing(hostId, own, from)
+    next()
+    return true
   }
 
   closeAll(): void {
@@ -663,7 +720,9 @@ export class ScreenWindows {
 
   closeOf(contents: WebContents): void {
     const entry = this.entryOf(contents)
-    if (entry) this.closeEntry(entry)
+    if (!entry) return
+    const close = () => this.closeEntry(entry)
+    if (!this.handControlOver(entry, close)) close()
   }
 
   private entryOf(contents: WebContents): Entry | null {
@@ -813,10 +872,13 @@ export function registerScreenWindowIpc(
     if (items !== undefined && !mayEdit(target.hostId)) throw new Error('Not the owner')
     if (items !== undefined && !Array.isArray(items)) throw new Error('Invalid shortcuts')
     const os = shortcutOS(target.platform)
-    const settings = (await (items === undefined
+    const clean = items && readRemoteDesktopShortcuts({ [os]: items })
+    // Only an empty list clears them. One with nothing usable in it is a mistake.
+    if (items?.length && !clean?.[os]?.length) throw new Error('Invalid shortcuts')
+    const settings = (await (clean === undefined
       ? hosts.call(target.hostId, 'settings.get', undefined)
       : hosts.call(target.hostId, 'settings.update', {
-          patch: { remoteDesktop: { shortcuts: readRemoteDesktopShortcuts({ [os]: items }) } },
+          patch: { remoteDesktop: { shortcuts: clean } },
         }))) as HostSettingsPart
     const shortcuts = settings.remoteDesktop?.shortcuts
     return shortcuts === undefined ? undefined : readRemoteDesktopShortcuts(shortcuts)

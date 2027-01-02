@@ -367,6 +367,8 @@ export interface TeamProjectSummary {
   empty: boolean
   members: TeamProjectMemberRecord[]
   pendingInvitees?: string[]
+  /** Who accepted could not be read just now, so `pendingInvitees` is as last known. */
+  pendingInviteesUnread?: true
   hasProjectRecovery: boolean
   projectRecoveryCustodianId: string | null
   projectRecoveryCustodianName: string | null

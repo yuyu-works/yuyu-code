@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as rules from '../../../entry/src/main/ets/yuyu/parity/UsageAccounts.ts';
+import { ProviderBoard } from '../../../entry/src/main/ets/yuyu/parity/ProviderBoard.ts';
 import { balancePage, money, secondTab } from '../../../entry/src/main/ets/yuyu/parity/UsageBalances.ts';
 import { parseHostModelProvider } from '../../../entry/src/main/ets/state/ProvidersProtocol.ts';
 
@@ -23,6 +24,14 @@ const readers = {
   dueSlots: row => rules.dueSlot(row),
   balances: row => money(row.provider),
   balancePages: row => balancePage(row.providers),
+  balanceAccounts({ sources }) {
+    const providers = {};
+    for (const { host, provider } of sources) (providers[host] ??= []).push(parseHostModelProvider(provider));
+    const hosts = sources.map(({ host, online }) => ({ id: host, name: host, online }));
+    const { cards, page: { title }, summary } = new ProviderBoard(hosts, providers);
+    return { cards: cards.map(card => card.read), kind: title.kind, sums: title.sums ?? [], failed: title.failed,
+      separate: summary.includes('not added together') };
+  },
   secondTab: row => secondTab(row.plans, row.providers, row.last),
 };
 

@@ -1,5 +1,15 @@
 import { defaultAgentPatch, startingAgent } from '@shared/agent-availability'
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -64,6 +74,7 @@ import { setLocale } from './i18n'
 import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { MarketKeyVersions } from './market-key-version'
 import { SettingsStore } from './settings'
+import { REMOTE_DESKTOP_SHORTCUTS_BACKUP } from './settings-schema-remote-desktop'
 import { forgetUnread } from './unread-files'
 import { applyRemoteSettingsChange, applySettingsChange } from './settings-call'
 import { inWriteTurn } from './atomic-write'
@@ -9035,5 +9046,86 @@ describe('SettingsStore external edit detection and field-level merge (#12310)',
         },
       }),
     ).toThrow()
+  })
+
+  it.each([
+    ['null', null, {}],
+    ['an array', [{ id: 'copy', hand: true }], {}],
+    ['a string', 'corrupt-shortcuts', {}],
+    ['all-invalid entries', { mac: [{ bogus: 1 }] }, { mac: [] }],
+  ])(
+    'backs up corrupted remoteDesktop.shortcuts (%s) once before an unrelated write without changing reads',
+    async (_, corrupted, expectedRead) => {
+      const path = join(dir, 'settings.json')
+      const backupPath = join(dir, REMOTE_DESKTOP_SHORTCUTS_BACKUP)
+      const seed = await SettingsStore.load(dir)
+      seed.update({ appearance: { textSize: 17 } })
+      await seed.flush()
+
+      const raw = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
+      raw.remoteDesktop = {
+        ...((raw.remoteDesktop as Record<string, unknown> | undefined) ?? {}),
+        shortcuts: corrupted,
+      }
+      await writeFile(path, JSON.stringify(raw, null, 2) + '\n')
+
+      // Loading without writes leaves disk and creates no backup.
+      const loaded = await SettingsStore.load(dir)
+      await loaded.flush()
+      expect(loaded.get().remoteDesktop.shortcuts).toEqual(expectedRead)
+      expect((await readdir(dir)).includes(REMOTE_DESKTOP_SHORTCUTS_BACKUP)).toBe(false)
+
+      // An unrelated edit saves only the original corrupt shortcuts value before overwriting settings.json.
+      loaded.update({ appearance: { textSize: 19 } })
+      await loaded.flush()
+      expect(loaded.get().appearance.textSize).toBe(19)
+      const savedBackup = JSON.parse(await readFile(backupPath, 'utf8')) as unknown
+      expect(savedBackup).toEqual(corrupted)
+      expect((await stat(backupPath)).mode & 0o777).toBe(0o600)
+
+      // Subsequent writes (even if disk is corrupted with another value later) never overwrite the first backup.
+      const nextRaw = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
+      nextRaw.remoteDesktop = {
+        ...((nextRaw.remoteDesktop as Record<string, unknown> | undefined) ?? {}),
+        shortcuts: ['replacement-corrupt-value'],
+      }
+      await writeFile(path, JSON.stringify(nextRaw, null, 2) + '\n')
+      await SettingsStore.updateOnDisk(dir, { appearance: { textSize: 20 } })
+      expect(JSON.parse(await readFile(backupPath, 'utf8'))).toEqual(corrupted)
+    },
+  )
+
+  it('does not create a remoteDesktop.shortcuts backup when shortcuts on disk are valid', async () => {
+    const backupPath = join(dir, REMOTE_DESKTOP_SHORTCUTS_BACKUP)
+    const store = await SettingsStore.load(dir)
+    store.update({ remoteDesktop: { shortcuts: { mac: [{ id: 'copy', hand: true }] } } })
+    await store.flush()
+    store.update({ appearance: { textSize: 18 } })
+    await store.flush()
+    expect((await readdir(dir)).includes(REMOTE_DESKTOP_SHORTCUTS_BACKUP)).toBe(false)
+    await expect(stat(backupPath)).rejects.toThrow()
+  })
+
+  it('backs up corrupted remoteDesktop.shortcuts once before a merged external-edit write', async () => {
+    const path = join(dir, 'settings.json')
+    const backupPath = join(dir, REMOTE_DESKTOP_SHORTCUTS_BACKUP)
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { textSize: 17 } })
+    await store.flush()
+
+    const raw = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
+    raw.appearance = { ...(raw.appearance as Record<string, unknown>), theme: 'dark' }
+    raw.remoteDesktop = {
+      ...((raw.remoteDesktop as Record<string, unknown> | undefined) ?? {}),
+      shortcuts: { unknownOs: ['x'] },
+    }
+    await writeFile(path, JSON.stringify(raw, null, 2) + '\n')
+
+    store.update({ appearance: { textSize: 20 } })
+    await store.flush()
+
+    expect(store.get().appearance.theme).toBe('dark')
+    expect(store.get().appearance.textSize).toBe(20)
+    expect(JSON.parse(await readFile(backupPath, 'utf8'))).toEqual({ unknownOs: ['x'] })
   })
 })

@@ -1,15 +1,20 @@
 import { inputCanvas } from './remote-desktop-canvas'
-import type { ManagedSession } from './remote-desktop-session-model'
+import { pictureSuspended, type ManagedSession } from './remote-desktop-session-model'
 import type { RemoteDesktopSessionSnapshot } from './remote-desktop-sessions'
 import { randomId } from '@shared/random-id'
 import {
   planRemoteDesktopKeyEvent,
   repeatedRemoteDesktopModifier,
+  type RemoteDesktopInputEvent,
   type RemoteDesktopKeyboardInputLike,
   type RemoteDesktopKeyTracker,
   type RemoteDesktopModifierFlagsLike,
 } from '@shared/remote-desktop'
-import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
+import {
+  ViewerClipboard,
+  type RemoteCopyState,
+  type ViewerClipboardDeps,
+} from '@shared/remote-desktop-viewer-clipboard'
 import {
   isClipboardImage,
   writesElsewhere,
@@ -65,13 +70,27 @@ export function deviceClipboard(): RemoteDesktopOwnClipboard {
   }
 }
 
+/** How long a key that outlasts its shortcut may take to repeat. Linux itself repeats after 500. */
+const REPEATS_WITHIN_MS = 400
+
 // Only a DOM paste event tells us whether a captured shortcut carried an image.
 export class DesktopClipboard extends ViewerClipboard {
   private captured?: RemoteDesktopKeyboardInputLike
+  /** Whether the paste shortcut that the page handles itself was pressed here and is still down. */
+  private pasteHeld = false
   /** Keys pressed during a ⌘ shortcut. A browser on a Mac does not say when they are let go of. */
   private readonly shortcutKeys = new Set<string>()
-  /** The ones released when ⌘ went up. A repeat tells that one is still down after all. */
+  /** The ones released without a word from the browser. A late repeat may still come. */
   private readonly assumedUp = new Set<string>()
+  /** The ones that ⌘ left behind. Nobody can tell yet whether they are still down. */
+  private readonly leftDown = new Map<string, ReturnType<typeof setTimeout>>()
+
+  constructor(
+    deps: ViewerClipboardDeps,
+    private readonly sendKey: (event: RemoteDesktopInputEvent) => void = deps.type,
+  ) {
+    super(deps)
+  }
 
   key(
     tracker: RemoteDesktopKeyTracker,
@@ -79,26 +98,37 @@ export class DesktopClipboard extends ViewerClipboard {
     key: RemoteDesktopKeyboardInputLike,
     { captureShortcuts = false, dom = true }: { captureShortcuts?: boolean; dom?: boolean } = {},
   ) {
+    const ime = key.isComposing || key.keyCode === 229
     const pasteModifier =
-      dom && this.supportsImages && key.code === 'KeyV' && !key.isComposing && key.keyCode !== 229
+      dom && this.supportsImages && key.code === 'KeyV' && !ime
         ? window.kettu.platform === 'darwin'
           ? 'meta'
           : 'ctrl'
         : undefined
     const options = { mode: 'control', captureShortcuts, pasteModifier } as const
+    const { event } = planRemoteDesktopKeyEvent(action, key, options)
+    // The tracker does not know of a paste, which the page gets as an event of its own.
+    const pastes = dom && !ime && key.code === 'KeyV' && !event
     // A held key can outlive the connection. Local shortcuts still need their browser events.
     if (
       action === 'down' &&
       key.repeat &&
-      !tracker.has(key.code) &&
-      !this.assumedUp.has(key.code) &&
-      planRemoteDesktopKeyEvent(action, key, options).event
+      (event ? !tracker.has(key.code) && !this.assumedUp.has(key.code) : pastes && !this.pasteHeld)
     )
       return { events: [], intercept: true }
+    if (key.code === 'KeyV' && (action === 'up' || pastes)) this.pasteHeld = action === 'down'
     const pending =
       this.captured && (action === 'down' || key.code === 'KeyV')
         ? this.fromEvent(tracker, false, '')
         : this.finishV(tracker, key)
+    // A repeat or its own release settles that key. Any other key ends the wait for all.
+    if (action === 'up' || key.repeat) {
+      // An input method that took the key over keeps its release too.
+      if (ime) pending.push(...this.letGo(tracker, key.code))
+      else this.settle(key.code)
+    }
+    if (action === 'down' && !repeatedRemoteDesktopModifier(key))
+      pending.push(...this.letGo(tracker))
     const plan = tracker.plan(action, key, options)
     plan.events.unshift(...pending)
     this.assumedUp.delete(key.code)
@@ -123,13 +153,27 @@ export class DesktopClipboard extends ViewerClipboard {
   }
   private finishShortcut(
     tracker: RemoteDesktopKeyTracker,
-    { metaKey, ctrlKey, altKey, shiftKey }: RemoteDesktopModifierFlagsLike,
+    { metaKey }: RemoteDesktopModifierFlagsLike,
   ) {
-    if (metaKey) return []
-    const codes = [...this.shortcutKeys].filter((code) => tracker.has(code)).reverse()
+    if (metaKey) return
+    for (const code of this.shortcutKeys) {
+      if (!tracker.has(code)) continue
+      this.settle(code)
+      const release = () => this.letGo(tracker, code).forEach(this.sendKey)
+      this.leftDown.set(code, setTimeout(release, REPEATS_WITHIN_MS))
+    }
     this.shortcutKeys.clear()
+  }
+  private settle(code: string) {
+    clearTimeout(this.leftDown.get(code))
+    return this.leftDown.delete(code)
+  }
+  /** Releases the keys that were left down, or just one of them. */
+  letGo(tracker: RemoteDesktopKeyTracker, only?: string) {
+    const codes = only ? [only] : [...this.leftDown.keys()].reverse()
     return codes.flatMap((code) => {
-      const key = { code, metaKey: true, ctrlKey, altKey, shiftKey }
+      if (!this.settle(code) || !tracker.has(code)) return []
+      const key = { code, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }
       const { event } = planRemoteDesktopKeyEvent('up', key, {
         mode: 'control',
         captureShortcuts: true,
@@ -142,15 +186,22 @@ export class DesktopClipboard extends ViewerClipboard {
   }
   // A browser can omit V-up while the shortcut modifier is held.
   finishV(tracker: RemoteDesktopKeyTracker, flags?: RemoteDesktopModifierFlagsLike) {
-    const over = flags ? this.finishShortcut(tracker, flags) : []
+    if (flags) this.finishShortcut(tracker, flags)
     const v = this.captured
-    if (!v || (v.metaKey ? flags?.metaKey : flags?.ctrlKey)) return over
+    if (!v || (v.metaKey ? flags?.metaKey : flags?.ctrlKey)) return []
     const down = this.fromEvent(tracker, false, '')
     const up = tracker.plan('up', v, { mode: 'control', captureShortcuts: true })
-    return [...over, ...down, ...up.events]
+    return [...down, ...up.events]
+  }
+  /** Releases the keys alone. A paste on its way goes on. */
+  releaseKeys(tracker: RemoteDesktopKeyTracker) {
+    this.captured = undefined
+    this.pasteHeld = false
+    return tracker.releaseAll()
   }
   override cancelInput(all = false): void {
     this.captured = undefined
+    this.pasteHeld = false
     this.assumedUp.clear()
     super.cancelInput(all)
   }
@@ -192,6 +243,28 @@ export async function pasteOnDevice(
   if (shares && image && viewer.supportsImages) await viewer.pasteImage(image)
 }
 
+/** Whether a copy from the computer can be written here now, or once the next picture is there. */
+export function remoteCopyState(
+  entry: ManagedSession,
+  controlled: (hostId: string | null) => ManagedSession | null,
+): RemoteCopyState {
+  const canvas = inputCanvas(entry)
+  if (canvas?.interactive === false) return 'gone'
+  if (controlled(entry.hostId)) return 'ready'
+  const { sink, target, snapshot, documentHidden } = entry
+  const { phase, attached, mode, watchOnly, locked, hasFirstFrame } = snapshot
+  const shown = sink?.small ? canvas?.interactive : attached && !documentHidden
+  return shown &&
+    phase === 'live' &&
+    mode === 'control' &&
+    watchOnly !== 'owner' &&
+    !locked &&
+    !pictureSuspended(entry) &&
+    (target.selecting || !hasFirstFrame)
+    ? 'waiting'
+    : 'gone'
+}
+
 export function clipboardOf(
   entry: () => ManagedSession,
   hostId: string | null,
@@ -200,8 +273,9 @@ export function clipboardOf(
     event: import('@shared/remote-desktop').RemoteDesktopInputEvent,
   ) => void,
   commitSnapshot: (session: ManagedSession, patch: Partial<RemoteDesktopSessionSnapshot>) => void,
+  sendInput = sendInputNow,
 ): DesktopClipboard {
-  return new DesktopClipboard({
+  const deps: ViewerClipboardDeps = {
     own: deviceClipboard(),
     hostId,
     fileAction: (m) => entry().binary?.send(m),
@@ -222,5 +296,6 @@ export function clipboardOf(
         session.snapshot = { ...session.snapshot, clipboardNotice }
       else commitSnapshot(session, { clipboardNotice })
     },
-  })
+  }
+  return new DesktopClipboard(deps, (event) => sendInput(entry(), event))
 }

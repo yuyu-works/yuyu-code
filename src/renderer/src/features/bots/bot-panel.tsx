@@ -132,7 +132,7 @@ import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/host
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { useTasksStore } from '@renderer/stores/tasks'
+import { useTasksStore, useTaskStopping } from '@renderer/stores/tasks'
 import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
 import { openBotManage, openSession, openTask } from '@renderer/stores/view'
 import { CancelTaskDialog } from '@renderer/features/tasks/cancel-task-dialog'
@@ -3250,6 +3250,7 @@ function WorkflowDetail({
   const taskHost = useTasksStore((s) => s.hosts[taskId] ?? null)
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const [stopping, setStopping] = useState(false)
+  const stopSent = useTaskStopping(taskId)
   const fromId = task?.from?.sessionId ?? null
   const chat = useBotChatOfSession(bot, fromId)
   if (!task) {
@@ -3385,6 +3386,7 @@ function WorkflowDetail({
             variant="destructive-tint"
             size="dialog"
             className="min-w-0 flex-1"
+            disabled={stopSent}
             onClick={() => setStopping(true)}
           >
             <SolidStopIcon size={11} data-icon="inline-start" />

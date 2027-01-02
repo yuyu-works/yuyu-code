@@ -7402,6 +7402,7 @@
       "applyingFooterNote": "Items already imported are kept if you cancel",
       "cancellingFooterNote": "Stopping after current item…",
       "cancellingButton": "Stopping…",
+      "keepsGoing": "That computer will finish the migration. You can close this window.",
       "cancelledTitle": "Migration from {{tool}} stopped",
       "cancelledSubtitle": "Stopped before finishing. Items already imported were kept.",
       "doneTitle": "Migration from {{tool}} complete",

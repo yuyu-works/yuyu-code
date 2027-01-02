@@ -39,21 +39,36 @@ export class RemoteDesktopPasteQueue {
   private readonly reads = new Set<() => void>();
   // Each unsent down reserves a slot for its up, even if other input fills the queue.
   private readonly downs = new Map<string, RemoteDesktopInputEvent>();
+  private readonly onDrop?: () => void;
+  private notifiedDrop = false;
+
+  constructor(onDrop?: () => void) {
+    this.onDrop = onDrop;
+  }
 
   private room(): number {
     return MAX_WAITING - this.waiting.length - this.downs.size - this.extraKeys;
   }
 
+  private reportDrop(): void {
+    if (this.notifiedDrop) return;
+    this.notifiedDrop = true;
+    this.onDrop?.();
+  }
+
   paste(platform: string, share: boolean, read: DesktopPasteReader, failed: () => void,
     order: number, target: number, revision: number): void {
-    if (this.room() < 1) return;
+    if (this.room() < 1) {
+      this.reportDrop();
+      return;
+    }
     // Every gesture has its own short-lived system grant, even for the same copy.
     const held = new Promise<DesktopPaste | undefined>(resolve => {
       const cancel = (): void => finish(undefined);
       const finish = (data?: DesktopPaste, failure = false): void => {
         if (!this.reads.delete(cancel)) return;
         clearTimeout(timer);
-        resolve(data && !share ? { text: data.text, shareable: false } : data);
+        resolve(data && !share ? (data.notice ? { text: '', shareable: false, notice: data.notice } : { text: data.text, shareable: false }) : data);
         if (failure) failed();
       };
       const fail = (): void => finish(undefined, true);
@@ -72,7 +87,11 @@ export class RemoteDesktopPasteQueue {
 
   // The entire chord is one queue item but each transition costs a slot.
   shortcut(events: RemoteDesktopKeyInputEvent[]): void {
-    if (!events.length || this.room() < events.length) return;
+    if (!events.length) return;
+    if (this.room() < events.length) {
+      this.reportDrop();
+      return;
+    }
     this.waiting.push({ kind: 'shortcut', events: events.slice() });
     this.extraKeys += events.length - 1;
   }
@@ -102,11 +121,15 @@ export class RemoteDesktopPasteQueue {
       if (event.action === 'up') {
         if (!this.downs.delete(id)) return;
       } else if (event.action === 'down') {
-        if (this.room() < (this.downs.has(id) ? 1 : 2)) return;
+        if (this.room() < (this.downs.has(id) ? 1 : 2)) {
+          this.reportDrop();
+          return;
+        }
         this.downs.set(id, event);
       }
     }
     if (this.room() > 0) this.waiting.push(event);
+    else this.reportDrop();
   }
 
   next(): WaitingInput | undefined {
@@ -165,5 +188,6 @@ export class RemoteDesktopPasteQueue {
     this.downs.clear();
     this.extraKeys = 0;
     this.waiting = [];
+    this.notifiedDrop = false;
   }
 }

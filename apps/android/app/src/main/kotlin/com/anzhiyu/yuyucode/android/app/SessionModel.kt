@@ -1167,12 +1167,13 @@ class SessionModel(
         return scope.launch {
             try {
                 val page = host.client.page(ref.sessionId, before = before)
+                val decoded = runOffMain(Dispatchers.Default) { ThreadState.decodePage(page) }
                 if (generation != snapshotGeneration || !hasLiveThread) return@launch
                 flushPendingPatches()
                 if (generation != snapshotGeneration || !hasLiveThread) return@launch
                 val cur = _state.value.thread ?: return@launch
                 if (cur.older != before) return@launch
-                cur.applyPage(page)
+                cur.applyDecodedPage(decoded)
                 _state.update { syncWorkflowSuggestions(it.withThread(cur).copy(loadingOlder = false)) }
                 host.cacheThread(cur)
             } catch (error: CancellationException) {

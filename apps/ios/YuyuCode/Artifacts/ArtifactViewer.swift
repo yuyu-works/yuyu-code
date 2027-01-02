@@ -113,6 +113,8 @@ final class ArtifactViewerModel {
   private(set) var sheet: String?
   /// The canvas on screen, laid out: an older canvas's pages, or the shown canvas of a document.
   private(set) var canvas: CanvasLayout?
+  /// Increments after the host reconnects so failed canvas pages retry once.
+  private(set) var reconnects = 0
   private var announced = 0
   /// A resumed host still has this registration, a fresh connection does not.
   private var watchedOnConnection = false
@@ -181,6 +183,7 @@ final class ArtifactViewerModel {
       // As on first open, hosts without watch support can still serve the page.
     }
     guard visit == visitNumber, viewing, host.state.isConnected, !Task.isCancelled else { return }
+    reconnects += 1
     if waitingForHost {
       waitingForHost = false
       reloads += 1
@@ -1061,10 +1064,12 @@ struct ArtifactViewer: View {
           CanvasRepresentable(
             layout: canvas, version: shown.version, controls: controls,
             safe: safe, topBar: topRoom, bottomBar: bottomRoom, chromeHidden: chromeHidden,
+            connected: host.state.isConnected, reconnects: model.reconnects,
             author: { authorName($0) }
           ) { [reload = model.reloads, canvasID = model.sheet] page in
             guard !page.blank else { return nil }
-            return pageFrame(configuration, url: model.handler.url(version: shown.version, page: page)) {
+            let url = model.handler.url(version: shown.version, page: page.file == nil ? nil : page)
+            return pageFrame(configuration, url: url) {
               webStopped(version: shown.version, reload: reload, canvasID: canvasID)
             }
           }
@@ -1164,6 +1169,7 @@ struct ArtifactViewer: View {
   ) -> CanvasFrame {
     let guardian = ArtifactWebGuard(origin: model.handler.origin)
     guardian.home = url
+    guardian.requireHTML = true
     guardian.onBlocked = { model.blocked = $0 }
     let view = ArtifactWeb.webView(configuration, guard: guardian)
     return CanvasFrame(view: view, guardian: guardian, onVisibleStop: onVisibleStop)

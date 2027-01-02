@@ -30,6 +30,9 @@ export type ClipboardNotice =
   | { kind: 'imageBlocked'; retry(): Promise<void> }
   | { kind: 'progress'; percent: number; cancel(): void }
 
+/** Whether a text copied there can be written here now, after a wait, or not at all. */
+export type RemoteCopyState = 'ready' | 'waiting' | 'gone'
+
 export interface ViewerClipboardDeps {
   /** This device's; a page in a browser has nothing to read from it. */
   own: RemoteDesktopOwnClipboard
@@ -48,6 +51,11 @@ function sameImage(left: Uint8Array, right: Uint8Array): boolean {
 }
 
 type Picture = Pick<Blob, 'size' | 'arrayBuffer'>
+
+const isEnter = (event: RemoteDesktopInputEvent): boolean =>
+  event.kind === 'key' &&
+  event.action !== 'up' &&
+  (event.code === 'Enter' || event.code === 'NumpadEnter')
 
 /** Keep the local read bounded even if checking the file list or reading the blob stalls. */
 class ImageRead {
@@ -75,9 +83,7 @@ class ImageRead {
       if (event.action !== 'up') this.marked = true
       return true
     }
-    if (event.kind === 'key') {
-      if (event.code === 'Enter' || event.code === 'NumpadEnter') this.cut = true
-    }
+    if (isEnter(event)) this.cut = true
     return !this.cut
   }
 }
@@ -87,8 +93,9 @@ export class ViewerClipboard {
   get filesConnected(): boolean {
     return !!this.files && this.connected
   }
+  /** Files go behind a text that was pasted before them. */
   async pasteFiles(drop?: unknown[]): Promise<boolean> {
-    return (await this.files?.paste(drop)) ?? false
+    return (await this.files?.paste(drop, undefined, undefined, this.pasting)) ?? false
   }
   fileStatus(message: FileStatus): void {
     this.files?.status(message)
@@ -151,21 +158,29 @@ export class ViewerClipboard {
   }
   afterPaste(
     event: RemoteDesktopInputEvent,
-    send: () => void | Promise<unknown>,
+    deliver: () => void | Promise<unknown>,
   ): void | Promise<unknown> {
+    const send = () => {
+      if (isEnter(event)) for (const texts of this.behind.values()) texts.cut = true
+      // What follows a click goes to another place, whatever becomes of the pictures.
+      else if (event.kind === 'mouseButton' && event.action !== 'up') this.missed()
+      return deliver()
+    }
     const pending = this.pasting
     if (!pending) return send()
     const image = this.localImage
-    if (!image) return pending.then(send)
+    if (!image) return pending.then(send, send)
     if (event.kind === 'key' && event.action === 'up') {
-      if (!image.waiting) return image.before ? image.before.then(send) : send()
+      if (!image.waiting) return image.before ? image.before.then(send, send) : send()
     } else if (event.kind === 'key' || event.kind === 'text') image.waiting = true
     else if (event.kind !== 'mouseButton' || (!image.waiting && !image.before)) return send()
-    return pending.then(() => {
+    const follow = () => {
       if (image.allows(event)) return send()
-    })
+    }
+    return pending.then(follow, follow)
   }
   lane(event: ClipEvent, write: ClipWrite): void {
+    if (event.unsent !== undefined) return this.takeBack(event.unsent)
     if (event.open === true) {
       this.disconnect()
       this.laneId = event.viewerId
@@ -193,7 +208,9 @@ export class ViewerClipboard {
         pace: this.pace,
         nextId: () => (this.nextOfferId = (this.nextOfferId + 2) >>> 0),
         aim: (id) => {
-          if (this.offeredFocus === this.focus) this.deps.aim?.(id)
+          if (this.offeredFocus !== this.focus) return
+          this.behind.set(id, { cut: false, ids: [] })
+          this.deps.aim?.(id)
         },
         active: this.deps.active,
         waitForReceipt: true,
@@ -202,7 +219,11 @@ export class ViewerClipboard {
           this.reading++
         },
         write: (bytes) => write(event.viewerId, bytes),
-        progress: (part) => this.progress(part),
+        progress: (part) => {
+          this.progress(part)
+          // It ended, and no receipt says that it was pasted.
+          if (part === null && !this.link?.sending && !this.receiving) this.missed()
+        },
         large: () => this.deps.say({ kind: 'large' }),
         failed: () => this.disconnect(),
         sequence: this.deps.own.sequence
@@ -283,9 +304,19 @@ export class ViewerClipboard {
   }
   imageStatus(status: 'large' | 'stored' | 'pasted', id?: number): void {
     if (status === 'large') this.deps.say({ kind: 'large' })
-    else if (id !== undefined && this.link?.receipt(id)) {
+    else if (id !== undefined && this.receipt(id, status === 'pasted')) {
       this.both = null
       if (status === 'stored') this.deps.say({ kind: 'stored' })
+    }
+  }
+  private receipt(id: number, pasted: boolean): boolean {
+    if (pasted) this.behind.delete(id)
+    this.receiving = true
+    try {
+      return this.link?.receipt(id) ?? false
+    } finally {
+      this.receiving = false
+      if (!pasted && this.behind.has(id)) this.missed()
     }
   }
   private progress(part: number | null): void {
@@ -353,7 +384,17 @@ export class ViewerClipboard {
   private nextId = 0
   /** The text both sides have, which does not go over again. */
   private both: string | null = null
+  /** The latest texts sent, each with what `both` was before it. */
+  private sent: { id: number; before: string | null }[] = []
+  /**
+   * The texts pasted after each picture that is not there yet. The computer leaves out what comes
+   * after an Enter when the picture before it is missing.
+   */
+  private readonly behind = new Map<number, { cut: boolean; ids: number[] }>()
+  private receiving = false
   private writing: Promise<void> = Promise.resolve()
+  /** The latest text copied there while this page could not be operated. */
+  private copy?: { text: string; stamp: Promise<number | null>; settling?: boolean }
   private readonly writeNewest: ReturnType<typeof clipboardWriter>
   private writes = 0
   private revision = 0
@@ -376,7 +417,28 @@ export class ViewerClipboard {
 
   /** A remote copy we skipped can make the last shared text stale. */
   forgetSharedText(): void {
+    this.copy = undefined
     this.both = null
+    this.sent = []
+    this.behind.clear()
+  }
+
+  /** A text did not get there: the computer still has what was shared before it. */
+  private takeBack(id: number): void {
+    const at = this.sent.findIndex((text) => text.id === id)
+    if (at < 0) return
+    const { before } = this.sent[at]!
+    this.sent.splice(at, 1)
+    const next = this.sent[at]
+    if (next) next.before = before
+    else this.both = before
+  }
+
+  /** The pictures on their way are not pasted, nor is what had to wait behind them. */
+  private missed(): void {
+    const lost = [...this.behind.values()].flatMap((texts) => texts.ids)
+    this.behind.clear()
+    for (const id of lost) this.takeBack(id)
   }
 
   /** Stop pending reads and let the next display start its own queue. */
@@ -387,6 +449,7 @@ export class ViewerClipboard {
     this.revision++
     this.pasting = null
     this.files?.dismiss()
+    if (all) this.copy = undefined
     if (all || this.link?.sending) this.link?.cancel()
   }
 
@@ -415,7 +478,7 @@ export class ViewerClipboard {
     // Only a paste with no event items can use the system file list on its own.
     const inspected = eventFiles?.length ? files?.inspect(eventFiles, true) : files?.inspect()
     const work = (async () => {
-      if (before || !local) await before
+      if (before || !local) await before?.catch(() => {})
       if (local) local.before = null
       if (local?.expired) return
       if (following && !following.allows({ kind: 'text', text })) return
@@ -461,7 +524,7 @@ export class ViewerClipboard {
   /** The user turns to the computer: what they copied here is there to be pasted from a menu. */
   async offer(): Promise<void> {
     const generation = this.generation
-    if (this.localImage) await this.pasting
+    if (this.localImage) await this.pasting?.catch(() => {})
     await this.writing
     if (generation !== this.generation) return
     const held = await this.held()
@@ -469,16 +532,52 @@ export class ViewerClipboard {
     if (held.kind === 'text' && held.text !== this.both) this.sendText(held.text, false)
   }
 
-  /** Something was copied there. */
-  async receive(part: RemoteDesktopClipboardPart): Promise<void> {
+  get holdsCopy(): boolean {
+    return !!this.copy && !this.copy.settling
+  }
+
+  /** Writes the text that waited for a picture, or drops it. */
+  settleCopy(state: RemoteCopyState): void {
+    const { copy } = this
+    if (!copy || state === 'waiting') return
+    if (state === 'gone') return void (this.copy = undefined)
+    copy.settling = true
+    this.writing = (async () => {
+      const stamp = await copy.stamp
+      const now = stamp === null ? null : await this.stampNow()
+      if (this.copy !== copy) return
+      this.copy = undefined
+      // What was copied here while it waited is newer.
+      if (stamp === now) await this.take(copy.text)
+    })()
+  }
+
+  private async stampNow(): Promise<number | null> {
+    return this.deps.own.sequence?.().catch(() => null) ?? null
+  }
+
+  /** Something was copied there. It waits while this page shows no picture of it yet. */
+  async receive(part: RemoteDesktopClipboardPart, waits = false): Promise<void> {
     const text = this.assembler.push(part)
     if (text === null) return
     this.files?.dismiss()
     this.link?.cancel()
     this.reading++
-    this.both = text
-    this.writing = this.write(text)
+    this.copy = undefined
+    if (waits) {
+      this.both = null
+      this.sent = []
+      this.copy = { text, stamp: this.writing.then(() => this.stampNow()) }
+      return
+    }
+    this.writing = this.take(text)
     await this.writing
+  }
+
+  private take(text: string): Promise<void> {
+    this.both = text
+    this.sent = []
+    return this.write(text)
   }
 
   async write(text: string): Promise<void> {
@@ -503,7 +602,11 @@ export class ViewerClipboard {
   }
 
   private sendText(text: string, paste: boolean): void {
+    const id = this.nextId++
+    this.sent = [...this.sent.slice(-15), { id, before: this.both }]
     this.both = text
-    for (const part of clipboardParts(this.nextId++, text, paste)) this.deps.send(part)
+    const last = [...this.behind.values()].at(-1)
+    if (paste && last?.cut) last.ids.push(id)
+    for (const part of clipboardParts(id, text, paste)) this.deps.send(part)
   }
 }

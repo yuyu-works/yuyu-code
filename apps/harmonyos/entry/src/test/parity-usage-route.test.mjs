@@ -1788,37 +1788,51 @@ test('another quota notice from the original host replaces an in-page selection'
   assert.equal(f.board().today, 32);
 });
 
-test('balance timeout keeps the latest valid amount on the tile and the retry row', async t => {
-  const at = Date.now() - 60000;
-  const provider = (total, fetchedAt) => ({
-    id: 'p', name: 'Studio', enabled: true, presetId: 'demo', balanceReader: 'custom', last4: '4321',
-    balance: { total, currency: 'CNY', scope: 'account', fetchedAt },
+for (const copy of ['none', 'newer', 'older']) {
+  const offline = copy === 'newer';
+  test(offline ? 'balance timeout uses a newer valid amount of an offline computer' :
+    copy === 'older' ? 'balance timeout keeps its own amount and time over an older one of an offline computer' :
+    'balance timeout keeps the latest valid amount on the retry row, outside the total', async t => {
+    const at = Date.now() - 60000;
+    const provider = (total, fetchedAt) => ({
+      id: 'p', name: 'Studio', enabled: true, presetId: 'demo', balanceReader: 'custom', last4: '4321',
+      balance: { total, currency: 'CNY', scope: 'account', fetchedAt },
+    });
+    const old = provider(10, at - 86400000);
+    const hostProvidersByHost = { a: [offline ? old : provider(30, at)] };
+    if (copy !== 'none') hostProvidersByHost.c = [offline ? provider(30, at) : old];
+    const f = route(t, '', new Map(), {
+      hosts: [{ id: 'a', name: 'Online' }, ...(copy === 'none' ? [] : [{ id: 'c', name: 'Offline' }])],
+      hostProvidersByHost, providersForHost: id => hostProvidersByHost[id],
+      agentProvidersByHost: {}, refreshHostProviders: async () => true,
+    });
+    await settle();
+    const render = () => open(usagePage(), { ...f.props(), store: f.store, openQuota: true, palette: {} });
+    const [item] = render().providers.cards;
+    assert.equal(item.read.amount, 30);
+    const calls = [];
+    f.store.requestHost = async (host, method) => {
+      calls.push([host, method]);
+      throw new Error('timeout');
+    };
+    await f.page.readBalances([item]);
+    assert.deepEqual(calls, [['a', 'providers.refreshBalance']]);
+    const page = render();
+    assert.equal(page.providers.total, offline ? '¥30.00' : '');
+    assert.equal(page.providers.page.title.failed, offline ? 0 : 1);
+    assert.equal(page.providers.cards.length, 1);
+    const [row] = page.providers.cards;
+    assert.equal(row.host, 'a');
+    const text = textOn(page);
+    assert.doesNotMatch(text, /¥10\.00/);
+    if (offline) {
+      assert.equal(row.read.amount, 30);
+      assert.match(text, /Balance ¥30\.00.*Studio.*¥30\.00/);
+      return;
+    }
+    assert.equal(row.read.old, 30);
+    assert.equal(row.read.at, at);
+    assert.match(text, /Balance Could not read.*Studio.*¥30\.00.*Could not read.*Last read .*\d\d:\d\d.*Retry/);
+    assert.doesNotMatch(text, /Left in account/);
   });
-  const hostProvidersByHost = { a: [provider(30, at)], c: [provider(10, at - 86400000)] };
-  const f = route(t, '', new Map(), {
-    hosts: [{ id: 'a', name: 'Online' }, { id: 'c', name: 'Offline' }],
-    hostProvidersByHost, providersForHost: id => hostProvidersByHost[id],
-    agentProvidersByHost: {}, refreshHostProviders: async () => true,
-  });
-  await settle();
-  const render = () => open(usagePage(), { ...f.props(), store: f.store, openQuota: true, palette: {} });
-  const [item] = render().providers.cards;
-  assert.equal(item.read.amount, 30);
-  const calls = [];
-  f.store.requestHost = async (host, method) => {
-    calls.push([host, method]);
-    throw new Error('timeout');
-  };
-  await f.page.readBalances([item]);
-  assert.deepEqual(calls, [['a', 'providers.refreshBalance']]);
-  const page = render();
-  assert.equal(page.providers.total, '¥30.00');
-  assert.equal(page.providers.cards.length, 1);
-  const [row] = page.providers.cards;
-  assert.equal(row.host, 'a');
-  assert.equal(row.read.old, 30);
-  assert.equal(row.read.at, at);
-  const text = textOn(page);
-  assert.match(text, /¥30\.00.*Studio.*¥30\.00.*Could not read.*Last read .*\d\d:\d\d.*Retry/);
-  assert.doesNotMatch(text, /¥10\.00|Left in account/);
-});
+}

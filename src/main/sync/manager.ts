@@ -206,6 +206,7 @@ import {
 } from './settings-groups'
 import { saveForRollback, backupStateOf } from './rollback-backup'
 import { portableAtLimit, runningSendFields, takeLatestSend } from './split-settings'
+import { SnapshotSeal } from './snapshot-seal'
 import { losesContent, mergesSetting, sameValue, settingOf } from './settings-merge'
 import {
   openConflicts,
@@ -1141,6 +1142,7 @@ export class ConfigSyncManager {
     this.gate = new ExecutableApprovalGate(join(options.dataDir, 'approvals.json'), this.now)
     this.backupStore = new SyncBackupStore<ExportedSyncItems>(
       join(options.dataDir, 'backups'),
+      new SnapshotSeal(options.keyStore.snapshotKeys, options.accountId),
       options.maxBackups ?? SYNC_MAX_BACKUPS,
     )
     this.enabledDomains = new Set(options.enabledDomains ?? CONFIG_SYNC_DOMAINS)

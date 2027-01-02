@@ -341,6 +341,11 @@ export const MessageOutline = memo(function MessageOutline({
     if (!listOpen || !place) return
     follow.sync()
   }, [follow, listOpen, place])
+  useEffect(() => {
+    if (listOpen || place === null) return
+    const timer = setTimeout(() => setPlace(null), 300)
+    return () => clearTimeout(timer)
+  }, [listOpen, place])
 
   const point = (index: number | null): void => {
     pointed.current = index
@@ -811,28 +816,29 @@ export const MessageOutline = memo(function MessageOutline({
             )}
             <div ref={setScrollRef} className="relative min-h-0 flex-1 overflow-y-auto p-1.25">
               <GlideHighlight />
-              {rows.map((row, i) => (
-                <button
-                  key={row.entryId}
-                  type="button"
-                  tabIndex={-1}
-                  data-highlighted={i === at || undefined}
-                  data-reading={i === listReading || undefined}
-                  data-hits={finds && finds.counts[i]! > 0 ? '' : undefined}
-                  data-quiet={finds?.counts[i] === 0 || undefined}
-                  className="ks-outline__item relative flex h-8 w-full cursor-default items-center gap-2.5 rounded-lg text-left outline-hidden select-none"
-                  onPointerEnter={() => {
-                    if (!menuOpen.current) point(i)
-                  }}
-                  onClick={() => choose(i)}
-                  onContextMenu={(event) => openPromptMenu(event, row, i)}
-                >
-                  <span className="min-w-0 flex-1 truncate">
-                    {row.label || t('thread.outline.noText')}
-                  </span>
-                  {rowEnd(row, i)}
-                </button>
-              ))}
+              {(listOpen || place !== null) &&
+                rows.map((row, i) => (
+                  <button
+                    key={row.entryId}
+                    type="button"
+                    tabIndex={-1}
+                    data-highlighted={i === at || undefined}
+                    data-reading={i === listReading || undefined}
+                    data-hits={finds && finds.counts[i]! > 0 ? '' : undefined}
+                    data-quiet={finds?.counts[i] === 0 || undefined}
+                    className="ks-outline__item relative flex h-8 w-full cursor-default items-center gap-2.5 rounded-lg text-left outline-hidden select-none"
+                    onPointerEnter={() => {
+                      if (!menuOpen.current) point(i)
+                    }}
+                    onClick={() => choose(i)}
+                    onContextMenu={(event) => openPromptMenu(event, row, i)}
+                  >
+                    <span className="min-w-0 flex-1 truncate">
+                      {row.label || t('thread.outline.noText')}
+                    </span>
+                    {rowEnd(row, i)}
+                  </button>
+                ))}
             </div>
           </HoverCardContent>
         </HoverCard>

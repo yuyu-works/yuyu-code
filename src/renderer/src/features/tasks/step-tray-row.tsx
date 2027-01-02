@@ -1,4 +1,3 @@
-import { useRef, useState } from 'react'
 import { PauseCircleIcon, StopCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { hostOfSessionKey } from '@shared/session-keys'
@@ -12,7 +11,15 @@ import { errorMessage, hostAt, taskHost } from '@renderer/lib/host'
 import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { pageIsKept, useKeptPageUnavailable } from '@renderer/stores/kept-page'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
-import { useTasksStore } from '@renderer/stores/tasks'
+import {
+  beginStepAction,
+  endStepAction,
+  stepActionHeld,
+  stepActionKey,
+  stopTaskOnce,
+  useTasksStore,
+  type StepAction,
+} from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { CancelTaskDialog } from './cancel-task-dialog'
 import { stepTitle } from './model'
@@ -27,7 +34,7 @@ import {
   stepHeldState,
 } from './workflow-stop'
 
-type Action = 'retry' | 'cancel'
+type Action = StepAction['kind']
 
 function HeldActions({
   task,
@@ -41,8 +48,9 @@ function HeldActions({
   const { t } = useTranslation(['tasks', 'common'])
   const stop = useTaskStop(task)
   const source = useWorkflowSource(task)
-  const inFlight = useRef(false)
-  const [busy, setBusy] = useState<Action | null>(null)
+  // Kept in the store, as leaving the session and coming back mounts the row anew.
+  const key = stepActionKey(task.id, step)
+  const busy = useTasksStore((s) => (s.stepActions[task.id] ?? s.stepActions[key])?.kind ?? null)
   const sessionId = step.sessionId!
   const worker = hostOfSessionKey(sessionId)
   const online = (state = useHostsStore.getState()) =>
@@ -104,20 +112,11 @@ function HeldActions({
   }
 
   function available() {
-    if (inFlight.current) return false
+    const { stepActions } = useTasksStore.getState()
+    if (stepActions[task.id] || stepActions[key]) return false
     if (taskHostAvailable(task)) return true
     toast(t('common:deepLink.hostUnavailable'))
     return false
-  }
-
-  function start(action: Action) {
-    inFlight.current = true
-    setBusy(action)
-  }
-
-  function finish() {
-    inFlight.current = false
-    setBusy(null)
   }
 
   async function run(action: Action) {
@@ -127,16 +126,22 @@ function HeldActions({
       stop.request()
       return
     }
-    start(action)
     try {
-      if (!(await verify())) return
-      if (action === 'retry') {
-        if (canResume()) await retryHeldStep(task.id, step.id)
-      } else await cancelWorkflowNow(task)
+      if (action === 'cancel') {
+        await stopTaskOnce(task.id, async (held) => {
+          if ((await verify()) && held()) await cancelWorkflowNow(task)
+        })
+        return
+      }
+      const pressed = beginStepAction(key, action, task.id)
+      try {
+        if ((await verify()) && stepActionHeld(key, pressed) && canResume())
+          await retryHeldStep(task.id, step.id)
+      } finally {
+        endStepAction(key, pressed)
+      }
     } catch (error) {
       toast(errorMessage(error))
-    } finally {
-      finish()
     }
   }
 
@@ -162,12 +167,9 @@ function HeldActions({
       {stop.dialog.open && (
         <CancelTaskDialog
           {...stop.dialog}
+          step={step}
           beforeCancel={verify}
-          onCancelStart={() => {
-            if (!available() || !stop.dialog.onCancelStart()) return false
-            start('cancel')
-          }}
-          onCancelSettled={finish}
+          onCancelStart={() => available() && stop.dialog.onCancelStart()}
           onCancelled={(target) => afterWorkflowStopped(target, !source)}
         />
       )}

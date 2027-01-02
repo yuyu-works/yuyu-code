@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import {
   CONFIG_SYNC_DOMAINS,
-  syncErrorText,
   type ConfigSyncCollectionDomain,
   type ConfigSyncDomain,
   type SyncBackupSnapshot,
@@ -24,6 +23,7 @@ import {
   type ExportedSyncItems,
   type LocalOriginals,
 } from './provider'
+import { RestoreStopped, retryRefs, saveForRetry } from './retry-backup'
 import { itemKey, rollbackDomains } from './rollback-keys'
 
 export function backupStateOf(
@@ -168,19 +168,24 @@ export async function saveForRollback(
   store: SyncBackupStore<ExportedSyncItems>,
   adapter: LocalSyncAdapter,
   source: Restore,
-): Promise<ExportedSyncItems | undefined> {
+): Promise<ExportedSyncItems> {
   const { context, options, snapshot, snapshotState, now } = source
-  if (context.retryItems) {
-    await options?.beforeRestore?.()
-    return
-  }
   const { restoreDomains, effectiveOptional } = rollbackDomains(context)
+  if (context.retryItems) {
+    return saveForRetry({
+      store,
+      snapshotId: snapshot.id,
+      optionalDomains: effectiveOptional,
+      now,
+      read: () => readForRollback(adapter, effectiveOptional, snapshotState, source),
+      plan: (current) =>
+        retryRefs(adapter.planRestore?.(snapshotState, { ...context, current })?.batch, context),
+      beforeRestore: options?.beforeRestore,
+    })
+  }
   const domains = [...restoreDomains]
   const failed = (cause?: unknown): never => {
-    throw new Error(
-      syncErrorText('sync_snapshot_save_failed', 'Could not save a snapshot before restoring'),
-      { cause },
-    )
+    throw new RestoreStopped('sync_snapshot_save_failed', cause)
   }
   const read = () =>
     readForRollback(adapter, effectiveOptional, snapshotState, source).catch(failed)

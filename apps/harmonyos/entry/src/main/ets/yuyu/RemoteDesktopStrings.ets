@@ -330,6 +330,7 @@ export interface DesktopControlsStrings {
   muteLocal: string;
   muteUnsupported: string;
   muteDenied: string;
+  muteTimedOut: string;
   voicePreview: string;
   voiceRetry: string;
   voiceSend: string;
@@ -361,6 +362,8 @@ export interface DesktopControlsStrings {
   pasteFailed: string;
   pasteButtonHint: string;
   pasteUnavailable: string;
+  pasteLocalOnly: string;
+  pasteInputDropped: string;
   pasteDenied: string;
   clipboardTooLong: string;
   clipboardWriteFailed: string;
@@ -402,6 +405,7 @@ const EN_CONTROLS: DesktopControlsStrings = {
   muteLocal: "Someone there changed the sound, so it's no longer muted.",
   muteUnsupported: "That computer can't be muted on its own.",
   muteDenied: 'Take control to mute that computer.',
+  muteTimedOut: 'That computer didn’t respond. Tap to try again.',
   voicePreview: 'Preview before sending to computer',
   voiceRetry: 'Retry',
   voiceSend: 'Send',
@@ -433,6 +437,8 @@ const EN_CONTROLS: DesktopControlsStrings = {
   pasteFailed: 'Couldn’t paste text',
   pasteButtonHint: 'Tap Paste in the remote desktop panel to share the new clipboard content.',
   pasteUnavailable: 'Couldn’t read the clipboard. Try copying again.',
+  pasteLocalOnly: 'This content can only be used on this device and wasn’t pasted.',
+  pasteInputDropped: 'Some recent input wasn’t sent.',
   pasteDenied: 'Clipboard access wasn’t granted. Tap Paste to try again.',
   clipboardTooLong: 'This text is too long to share. The limit is one million characters.',
   clipboardWriteFailed: 'Couldn’t copy the computer’s text to this device’s clipboard.',
@@ -475,6 +481,7 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   muteLocal: '那边有人调了声音，已恢复现场的设置',
   muteUnsupported: '那台电脑不支持单独静音',
   muteDenied: '要先接管，才能让那边静音',
+  muteTimedOut: '那台电脑没回应，再点一次试试',
   voicePreview: '发送到电脑前预览',
   voiceRetry: '重录',
   voiceSend: '发送',
@@ -506,6 +513,8 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   pasteFailed: '无法粘贴文字',
   pasteButtonHint: '请点远程桌面面板里的“粘贴”，发送手机上新复制的内容。',
   pasteUnavailable: '读不到剪贴板，请重新复制后再试。',
+  pasteLocalOnly: '这段内容只能在手机上用，没粘过去',
+  pasteInputDropped: '刚才的操作没发出去',
   pasteDenied: '没有获得剪贴板授权，请再点一次“粘贴”。',
   clipboardTooLong: '文字太长，最多可传送 100 万个字符。',
   clipboardWriteFailed: '无法将电脑上的文字写入本机剪贴板。',

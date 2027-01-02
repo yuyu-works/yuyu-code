@@ -233,15 +233,12 @@ data class ProviderEndpoints(
         return raw?.trim()?.takeIf { it.isNotEmpty() }
     }
 
-    val primaryHost: String?
-        get() {
-            for (proto in ProviderProtocol.entries) {
-                val raw = url(proto) ?: continue
-                val host = runCatching { URI(raw).host }.getOrNull()
-                if (!host.isNullOrBlank()) return host
-            }
-            return null
+    val hosts: List<String>
+        get() = ProviderProtocol.entries.mapNotNull { proto ->
+            url(proto)?.let { raw -> runCatching { URI(raw).host }.getOrNull() }?.takeIf { it.isNotBlank() }
         }
+
+    val primaryHost: String? get() = hosts.firstOrNull()
 
     fun toJson(): JsonObject = buildJsonObject {
         url(ProviderProtocol.ANTHROPIC)?.let { put("anthropic", it) }
@@ -549,6 +546,7 @@ data class HostModelProvider(
     val presetId: String? = null,
     val followPresetUpdates: Boolean = false,
     val isLocal: Boolean = false,
+    val disabled: Boolean = false,
     val endpoints: ProviderEndpoints = ProviderEndpoints(),
     val authKind: ProviderAuthKind = ProviderAuthKind.BEARER,
     val headers: Map<String, String> = emptyMap(),

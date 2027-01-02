@@ -3,8 +3,13 @@ package com.anzhiyu.yuyucode.kit.client
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Transient
@@ -43,6 +48,17 @@ import com.anzhiyu.yuyucode.kit.model.UserContent
 // ============================================================================
 // 主机强类型 RPC 客户端核心（1:1 对照 HostClient.swift）
 // ============================================================================
+
+/**
+ * Runs CPU-bound JSON decoding on [Dispatchers.Default] when invoked from a real UI/main
+ * dispatcher, while keeping unconfined and virtual-time test dispatchers inline.
+ */
+internal suspend inline fun <T> decodeOffMain(crossinline block: () -> T): T =
+    if (currentCoroutineContext()[ContinuationInterceptor] is MainCoroutineDispatcher) {
+        withContext(Dispatchers.Default) { block() }
+    } else {
+        block()
+    }
 
 /**
  * 基于 [HostChannel] 的强类型 Kettu 主机 RPC 客户端。
@@ -142,21 +158,23 @@ class HostClient(
                 "Host returned an empty response for sessions.list",
                 reason = HostRpcException.REASON_MALFORMED_RESPONSE,
             )
-        return when (raw) {
-            is JsonObject -> {
-                val frame = ModelJson.decodeFromJsonElement<SessionListDelta>(JsonObject(raw - "changed"))
-                val rows = raw["changed"]?.let(::sessionRows)
-                if (rows == null) frame else frame.copy(changed = rows.read, unread = rows.unread)
+        return decodeOffMain {
+            when (raw) {
+                is JsonObject -> {
+                    val frame = ModelJson.decodeFromJsonElement<SessionListDelta>(JsonObject(raw - "changed"))
+                    val rows = raw["changed"]?.let(::sessionRows)
+                    if (rows == null) frame else frame.copy(changed = rows.read, unread = rows.unread)
+                }
+                is JsonArray -> {
+                    val rows = sessionRows(raw)
+                    SessionListDelta(revision = 0L, full = true, changed = rows.read, unread = rows.unread)
+                }
+                else -> throw HostRpcException(
+                    "internal",
+                    "Host returned an invalid response for sessions.list",
+                    reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+                )
             }
-            is JsonArray -> {
-                val rows = sessionRows(raw)
-                SessionListDelta(revision = 0L, full = true, changed = rows.read, unread = rows.unread)
-            }
-            else -> throw HostRpcException(
-                "internal",
-                "Host returned an invalid response for sessions.list",
-                reason = HostRpcException.REASON_MALFORMED_RESPONSE,
-            )
         }
     }
 

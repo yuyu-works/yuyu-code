@@ -113,6 +113,18 @@ export class FrontSessionsTracker {
   }
 }
 
+export interface OpenedBotInput {
+  botId: string | null
+  /** Session ID of the shown chat, or null when blank, loading, or absent. */
+  chat: string | null
+  /** Open chat ID currently shown on `botId`, even while blank (`chat === null`). */
+  chatId?: string | null
+  /** Whether this Bot's chats had already been loaded. */
+  read: boolean
+  /** Whether `chatId` is still an open (unarchived) chat on `botId`. */
+  hasOpenChat?: (botId: string, chatId: string) => boolean
+}
+
 export interface OpenedSessionsInput {
   /** The sessions in view. */
   shown: readonly string[]
@@ -122,20 +134,73 @@ export interface OpenedSessionsInput {
   focused: string | null
   /** The app changed the view itself, such as when it restores the last one. */
   automatic?: boolean
+  /** Current Bot workbench state, so loaded/fallback chat transitions do not count as opened. */
+  bot?: OpenedBotInput
+}
+
+export interface ShownBotView {
+  botId: string | null
+  chat: string | null
+  /** Open chat ID shown on `botId`, even when blank (`chat === null`). */
+  chatId?: string | null
+  /** Whether this Bot's chats had already been loaded. */
+  read: boolean
 }
 
 /**
- * Tells a session the user opened from one that only came into view: a restored layout, or a pane
- * that unfolds as the window grows. A window that hides must not report, so that its return opens
- * nothing.
+ * Whether a Bot's chat came into view automatically rather than from a user click: either the Bot's
+ * chat list just loaded while its page was open, or the previously shown chat disappeared and the
+ * page fell back to another chat.
+ */
+export function botChatAutoRevealed(
+  previous: ShownBotView,
+  next: Pick<ShownBotView, 'botId' | 'chat'> & { previousChatStillOpen?: boolean },
+): boolean {
+  if (next.botId === null || next.chat === null || previous.botId !== next.botId) return false
+  if (previous.chat === null && !previous.read) return true
+  return (
+    previous.chatId != null && next.chat !== previous.chat && next.previousChatStillOpen === false
+  )
+}
+
+/**
+ * Tells a session the user opened from one that only came into view: a restored layout, a pane
+ * that unfolds as the window grows, or a Bot chat that loaded or fell back automatically. A window
+ * that hides must not report, so that its return opens nothing.
  */
 export class OpenedSessionsTracker {
   private shown = new Set<string>()
   private held = new Set<string>()
   /** Opened in a pane that is not in view yet. */
   private readonly pending = new Set<string>()
+  private lastBot: ShownBotView = { botId: null, chat: null, chatId: null, read: false }
 
-  note({ shown, held, focused, automatic = false }: OpenedSessionsInput): string[] {
+  note({ shown, held, focused, automatic = false, bot }: OpenedSessionsInput): string[] {
+    let autoBotChat: string | null = null
+    if (bot) {
+      const previousChatStillOpen =
+        this.lastBot.botId !== null &&
+        this.lastBot.chatId != null &&
+        bot.botId === this.lastBot.botId &&
+        bot.hasOpenChat !== undefined
+          ? bot.hasOpenChat(bot.botId, this.lastBot.chatId)
+          : undefined
+      if (
+        botChatAutoRevealed(this.lastBot, {
+          botId: bot.botId,
+          chat: bot.chat,
+          previousChatStillOpen,
+        })
+      ) {
+        autoBotChat = bot.chat
+      }
+      this.lastBot = {
+        botId: bot.botId,
+        chat: bot.chat,
+        chatId: bot.chatId ?? null,
+        read: bot.read,
+      }
+    }
     const all = new Set([...held, ...shown])
     for (const id of this.pending) if (!all.has(id)) this.pending.delete(id)
     if (automatic) {
@@ -150,33 +215,8 @@ export class OpenedSessionsTracker {
     for (const id of opened) this.pending.delete(id)
     this.shown = new Set(shown)
     this.held = all
-    return opened
+    return autoBotChat ? opened.filter((id) => id !== autoBotChat) : opened
   }
-}
-
-export interface ShownBotView {
-  botId: string | null
-  chat: string | null
-  /** Whether this Bot's chats had already been loaded. */
-  read: boolean
-}
-
-/**
- * Whether a Bot's chat only just became known because its chats had not been loaded yet on the
- * previous view. Once the Bot is loaded, showing a chat after staying on a blank chat means the
- * user opened it.
- */
-export function botChatJustLoaded(
-  previous: ShownBotView,
-  next: Pick<ShownBotView, 'botId' | 'chat'>,
-): boolean {
-  return (
-    next.botId !== null &&
-    next.chat !== null &&
-    previous.botId === next.botId &&
-    previous.chat === null &&
-    !previous.read
-  )
 }
 
 /** Input for syncing the active Bot workbench (`bots.show`) across local and paired hosts. */
