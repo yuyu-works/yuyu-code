@@ -2414,7 +2414,7 @@ export class RemoteDesktopHostService {
         const image = target.image
         const clipboard = this.clipboard
         if (!clipboard) return
-        const came = clipboard.receive(parsed, image)
+        const came = clipboard.receive(parsed, image, target.late)
         if (!came) return
         const write = () => clipboard.enqueue(() => this.handleClipboardText(viewer, came, current))
         const queued = image?.enqueueText(came.paste, write) ?? target.late?.then(write) ?? write()

@@ -768,6 +768,42 @@ describe('input following an image paste', () => {
     },
   )
 
+  it.each(['never', 'before the picture', 'while it settles'])(
+    'keeps what was copied here while a sync waits for a picture (%s)',
+    async (copied) => {
+      const h = await ready()
+      const writes: string[] = []
+      const writeImage = h.clipboard.writeImage!
+      h.clipboard.writeImage = async (...args) => {
+        writes.push('picture')
+        await writeImage(...args)
+      }
+      h.clipboard.write = async (value) => {
+        writes.push(value)
+        h.changed()
+      }
+      const copy = () => {
+        writes.push('local')
+        h.changed()
+      }
+      const finish = await h.image()
+      h.send(clipboardParts(1, 'sync')[0]!)
+      await advance(10)
+      if (copied === 'before the picture') copy()
+      finish()
+      await advance(100)
+      if (copied === 'while it settles') copy()
+      await advance(300)
+      expect(writes).toEqual(
+        copied === 'never'
+          ? ['picture', 'sync']
+          : copied === 'before the picture'
+            ? ['local']
+            : ['picture', 'local'],
+      )
+    },
+  )
+
   it('keeps an image 15 ms after text behind the preceding paste', async () => {
     const h = await ready()
     const writing = Promise.withResolvers<void>()
