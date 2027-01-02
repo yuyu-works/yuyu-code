@@ -1209,7 +1209,8 @@ class RemoteDesktopShortcutMakerTest {
                 assertTrue("Editor must stay open while saving", draft.value != null)
                 assertTrue(saveNode().config.getOrNull(SemanticsProperties.Disabled) != null)
                 assertTrue(clickableAncestor(findTextNode("K").first).config.getOrNull(SemanticsProperties.Disabled) != null)
-                assertTrue(editor().config.getOrNull(SemanticsProperties.Disabled) != null)
+                val nameField = allNodes().single { it.config.getOrNull(SemanticsProperties.EditableText) != null }
+                assertTrue(nameField.config.getOrNull(SemanticsProperties.Disabled) != null)
                 // Double-tapping during save sends only one write.
                 assertEquals(1, channel.count("settings.update"))
 
@@ -1479,7 +1480,7 @@ class RemoteDesktopShortcutMakerTest {
                             onClose = {},
                         )
                     }
-                }, check)
+                }, verify = check)
             } finally {
                 scope.cancel()
                 host.stop()
@@ -1487,12 +1488,13 @@ class RemoteDesktopShortcutMakerTest {
         }
 
         runCase(mac = false, entries = listOf(unnamedWin, namedWin)) {
-            // Unnamed Windows row exposes its combo once via semantics without rendering a second label/key copy.
+            // Unnamed Windows row renders its combo once on the leading side (not twice) and clears child text for TalkBack.
+            assertEquals(1, textNodes().values.count { it.layoutInput.text.text == "Ctrl+Shift+K" })
             val unnamedNodes = allNodes().filter {
-                it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Ctrl+Shift+K")
+                it.config.isClearingSemantics &&
+                    it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Ctrl+Shift+K")
             }
             assertEquals(1, unnamedNodes.size)
-            assertEquals(0, textNodes().values.count { it.layoutInput.text.text == "Ctrl+Shift+K" })
             assertNull(unnamedNodes.single().config.getOrNull(SemanticsProperties.Text))
             // Named row keeps name on leading side and key combo on trailing side.
             assertEquals(1, textNodes().values.count { it.layoutInput.text.text == "Build" })
@@ -1500,10 +1502,12 @@ class RemoteDesktopShortcutMakerTest {
         }
 
         runCase(mac = true, entries = listOf(unnamedMac)) {
-            // Unnamed Mac row shows keycaps once on the leading side and speaks the symbol once.
+            // Unnamed Mac row renders icon+key once on the leading side (never duplicating "⇧⌘P" text) and speaks once.
             assertEquals(0, textNodes().values.count { it.layoutInput.text.text == "⇧⌘P" })
+            assertEquals(1, textNodes().values.count { it.layoutInput.text.text == "P" })
             val macNodes = allNodes().filter {
-                it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("⇧⌘P")
+                it.config.isClearingSemantics &&
+                    it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("⇧⌘P")
             }
             assertEquals(1, macNodes.size)
             assertNull(macNodes.single().config.getOrNull(SemanticsProperties.Text))
