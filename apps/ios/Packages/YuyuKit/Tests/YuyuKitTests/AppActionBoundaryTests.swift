@@ -477,4 +477,19 @@ struct AppActionBoundaryTests {
     #expect(memoryOpen.contains("app?.openSessionOrBotChat(proposal.sessionId, on: host)"))
     #expect(!memoryOpen.contains("app?.open(SessionRef("))
   }
+
+  @Test func artifactLinksWithInPagePlaceOpenBeforeThreadRefFallback() throws {
+    let markdown = try source(
+      "Session/MarkdownText", from: "private var linkAction: OpenURLAction {", to: "private func uiText(")
+    let artifactRange = try #require(markdown.range(of: "if let link = ArtifactLink(url)"))
+    let threadRefRange = try #require(markdown.range(of: "if threadRefs?.open(url) == true"))
+    #expect(artifactRange.lowerBound < threadRefRange.lowerBound)
+
+    let refs = try source(
+      "Session/ThreadReferences", from: "func open(_ url: URL) -> Bool {",
+      to: "// MARK: Putting references into a text")
+    #expect(refs.contains("ThreadArtifactLinkTarget.resolve(url)"))
+    #expect(refs.contains("app.openArtifact(link, on: host)"))
+    #expect(refs.components(separatedBy: "app.dismissSheetsInWindow()").count - 1 == 3)
+  }
 }

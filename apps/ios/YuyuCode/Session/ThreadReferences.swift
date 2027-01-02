@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 extension EnvironmentValues {
   /// Finds the sessions and Bot requests a thread's text names; nil outside a thread, where a
@@ -100,9 +100,12 @@ final class ThreadRefDirectory {
   /// names, whose viewer says so when the computer has none. The link is an agent's: it can lead
   /// to such a page and do nothing else.
   func open(_ url: URL) -> Bool {
-    if let id = Artifacts.id(link: url.absoluteString), let app = host.app {
+    if let app = host.app, let target = ThreadArtifactLinkTarget.resolve(url) {
       app.dismissSheetsInWindow()
-      app.open(.artifact(hostId: host.id, id: id, sheet: nil))
+      switch target {
+      case .link(let link): app.openArtifact(link, on: host)
+      case .idOnly(let id): app.open(.artifact(hostId: host.id, id: id, sheet: nil))
+      }
       return true
     }
     guard let target = ThreadRefs.parse(link: url.absoluteString), let record = find(target), let app = host.app else {
@@ -309,7 +312,9 @@ final class ThreadRefDirectory {
 
   private static func state(_ record: ThreadRefRecord, _ mark: ThreadRefMark) -> String {
     // Delivered work that waits for a choice needs the user, whatever its own status says.
-    if let request = record.request, mark != .waiting { return BotV2Labels.requestStatusLabel(request.status, of: request).text }
+    if let request = record.request, mark != .waiting {
+      return BotV2Labels.requestStatusLabel(request.status, of: request).text
+    }
     return mark.label
   }
 
