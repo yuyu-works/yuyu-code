@@ -108,7 +108,7 @@ export function NewSessionPet({
     [actor, draft],
   )
   // Once the message has gone the page goes too, so still being here means it did not go.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (submitting) actor.sent()
     else actor.notSent()
   }, [actor, submitting])

@@ -51,14 +51,22 @@ function smooth(n: number) {
   return t * t * (3 - 2 * t)
 }
 
-type Boat = Omit<PetActor, 'dress' | 'swap'> & { breeze(): void; stop(): void }
+type Boat = Omit<PetActor, 'dress' | 'swap'> & {
+  breeze(): void
+  holdSent(): void
+  stop(): void
+}
 
-export function createBoat(draw: (frame: BoatFrame) => void, gone?: () => void): Boat {
-  let pose = rest()
+export function createBoat(
+  draw: (frame: BoatFrame) => void,
+  gone?: () => void,
+  parked = false,
+): Boat {
+  let pose = parked ? { ...rest(), opacity: 0 } : rest()
   let paused = true
   let still = false
   let asleep = false
-  let away: 'sent' | 'leaving' | 'gone' | null = null
+  let away: 'sent' | 'leaving' | 'gone' | null = parked ? 'sent' : null
   let motion: Motion | null = null
   let started = 0
   let last = 0
@@ -235,6 +243,17 @@ export function createBoat(draw: (frame: BoatFrame) => void, gone?: () => void):
     asleep = false
   }
   function depart(reason: 'sent' | 'leaving') {
+    if (away === reason) return
+    if (away === 'sent' && reason === 'leaving') {
+      away = 'leaving'
+      if (motion === 'send' && !still && !paused) return
+      return finishDeparture()
+    }
+    if (away === 'leaving' && reason === 'sent') {
+      away = 'sent'
+      if (motion === 'send' && !still && !paused) return
+      return finishDeparture()
+    }
     away = reason
     if (still || paused) return finishDeparture()
     play('send')
@@ -245,17 +264,25 @@ export function createBoat(draw: (frame: BoatFrame) => void, gone?: () => void):
     if (still || paused) return settle()
     play('back')
   }
+  function holdSent() {
+    stop()
+    away = 'sent'
+    pose = { ...rest(), opacity: 0 }
+    vx = vy = spin = wakeAt = 0
+    draw(pose)
+  }
 
   draw(pose)
   return {
     stop,
+    holdSent,
     breeze() {
       if (!motion && !paused && !still) play('breeze')
     },
     leave: () => depart('leaving'),
     comeBack,
     sent() {
-      if (!still && !away) depart('sent')
+      if (!still && away !== 'gone') depart('sent')
     },
     notSent() {
       if (away === 'sent') comeBack()

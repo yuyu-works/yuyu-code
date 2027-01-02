@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS, type Pet } from '@shared/settings'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { PetLetter } from '@renderer/features/session/letter/pet-letter'
 import { useErrand } from '@renderer/features/session/letter/use-letter'
+import * as petActs from '@renderer/features/session/pet/acts'
 import { createPet } from '@renderer/features/session/pet/actor'
 import { createFigure, usePetMotion } from '@renderer/features/session/pet/figure'
 import { NewSessionPet } from '@renderer/features/session/pet/new-session-pet'
@@ -411,3 +412,233 @@ it('does not call comeBack from useErrand when the saved switch is off', () => {
   expect(comeBack).not.toHaveBeenCalled()
 })
 
+it('keeps a companion swapped from NewSessionPet away while submitting until the send fails', async () => {
+  const frameSpy = vi.spyOn(petActs, 'framePosition')
+  seedLetter(true)
+  const { view, setSubmitting } = mountNewSessionPet({ pet: 'yu', showPet: true })
+  const hit = view.container.querySelector<HTMLElement>('.kettu-pet__hit')!
+
+  // Trigger swap via context menu ("Next companion" is items[1], switching yu -> axo).
+  fireEvent.contextMenu(hit)
+  const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+  await act(async () => {
+    fireEvent.click(items[1]!)
+  })
+
+  // Start submitting immediately before the outgoing boat finishes leaving.
+  act(() => {
+    vi.advanceTimersByTime(100)
+  })
+  act(() => {
+    setSubmitting(true)
+  })
+  act(() => {
+    vi.advanceTimersByTime(3000)
+  })
+
+  const boxWhileSending = view.container.querySelector<HTMLElement>('.kettu-pet')!
+  expect(boxWhileSending).not.toBeNull()
+  expect(boxWhileSending.querySelector('canvas')).toBeNull()
+  expect(boxWhileSending.style.backgroundImage).toContain('axo')
+  expect(frameSpy.mock.calls.at(-1)).toEqual(['send', petActs.ACTS.send.frames - 1])
+
+  // Send fails: the new companion climbs back out (back -> sit, without hopping).
+  frameSpy.mockClear()
+  act(() => {
+    setSubmitting(false)
+  })
+  act(() => {
+    vi.advanceTimersByTime(1500)
+  })
+  const acts = frameSpy.mock.calls
+    .map(([actName]) => actName)
+    .filter((name, i, all) => i === 0 || name !== all[i - 1])
+  expect(acts).toEqual(['back', 'sit'])
+
+  // Reverse direction: pixel (pearl) -> paper boat (yu), submit immediately, then fail.
+  view.unmount()
+  const second = mountNewSessionPet({ pet: 'pearl', showPet: true })
+  const secondHit = second.view.container.querySelector<HTMLElement>('.kettu-pet__hit')!
+  fireEvent.contextMenu(secondHit)
+  const secondItems = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+  await act(async () => {
+    fireEvent.click(secondItems[1]!)
+  })
+  act(() => {
+    vi.advanceTimersByTime(100)
+  })
+  act(() => {
+    second.setSubmitting(true)
+  })
+  act(() => {
+    vi.advanceTimersByTime(3000)
+  })
+  const boatWhileSending = second.view.container.querySelector<HTMLElement>('.kettu-pet')!
+  expect(boatWhileSending.hasAttribute('data-boat')).toBe(true)
+  expect(boatWhileSending.style.opacity).toBe('0')
+
+  act(() => {
+    second.setSubmitting(false)
+  })
+  act(() => {
+    vi.advanceTimersByTime(3000)
+  })
+  expect(boatWhileSending.style.opacity).toBe('1')
+})
+
+it('ends on the saved companion with no leaked clocks across 200 random NewSessionPet runs', async () => {
+  const frameSpy = vi.spyOn(petActs, 'framePosition')
+  const pets: readonly Pet[] = ['yu', 'axo', 'seal', 'bird', 'duck', 'jelly', 'horse', 'pearl']
+  const activeRafs = new Set<number>()
+  const realRaf = globalThis.requestAnimationFrame.bind(globalThis)
+  const realCancel = globalThis.cancelAnimationFrame.bind(globalThis)
+  vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+    const id = realRaf((t) => {
+      activeRafs.delete(id)
+      cb(t)
+    })
+    activeRafs.add(id)
+    return id
+  })
+  vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation((id) => {
+    activeRafs.delete(id)
+    realCancel(id)
+  })
+
+  let seed = 0x51a70222
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed / 0x100000000
+  }
+  const pick = <T,>(list: readonly T[]): T => list[Math.floor(rand() * list.length)]!
+
+  for (let run = 0; run < 200; run += 1) {
+    activeRafs.clear()
+    frameSpy.mockClear()
+    seedLetter(true)
+    let savedPet: Pet = pick(pets)
+    let savedShow = true
+    let submitting = false
+    let letterOpen = false
+    const { view, setSubmitting } = mountNewSessionPet({
+      pet: savedPet,
+      showPet: savedShow,
+      submitting,
+    })
+
+    const ops = ['swap', 'hide', 'undo', 'send', 'sendFail', 'openLetter', 'closeLetter'] as const
+
+    for (let step = 0; step < 12; step += 1) {
+      const op = pick(ops)
+      if (op === 'hide' && savedShow && !submitting && !letterOpen && rand() < 0.5) {
+        const hit = view.container.querySelector<HTMLElement>('.kettu-pet__hit')
+        if (hit) {
+          savedShow = false
+          fireEvent.contextMenu(hit)
+          const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+          if (items[2]) {
+            await act(async () => {
+              fireEvent.click(items[2]!)
+            })
+          }
+        }
+      } else {
+        act(() => {
+          if (op === 'swap') {
+            savedPet = pick(pets)
+            useSettingsStore.setState((state) => ({
+              settings: {
+                ...state.settings,
+                appearance: { ...state.settings.appearance, pet: savedPet },
+              },
+            }))
+          } else if (op === 'hide') {
+            if (savedShow) {
+              savedShow = false
+              useSettingsStore.setState((state) => ({
+                settings: {
+                  ...state.settings,
+                  appearance: { ...state.settings.appearance, showPet: false },
+                },
+              }))
+            }
+          } else if (op === 'undo') {
+            if (!savedShow) {
+              savedShow = true
+              useSettingsStore.setState((state) => ({
+                settings: {
+                  ...state.settings,
+                  appearance: { ...state.settings.appearance, showPet: true },
+                },
+              }))
+            }
+          } else if (op === 'send') {
+            if (!submitting) {
+              submitting = true
+              setSubmitting(true)
+            }
+          } else if (op === 'sendFail') {
+            if (submitting) {
+              submitting = false
+              setSubmitting(false)
+            }
+          } else if (op === 'openLetter') {
+            if (!letterOpen) {
+              letterOpen = true
+              openLetter(false, null, savedPet === 'yu')
+            }
+          } else if (op === 'closeLetter') {
+            if (letterOpen) {
+              letterOpen = false
+              closedLetter()
+            }
+          }
+        })
+      }
+      act(() => {
+        vi.advanceTimersByTime(Math.floor(rand() * 1400))
+      })
+    }
+
+    act(() => {
+      if (letterOpen) {
+        letterOpen = false
+        closedLetter()
+      }
+      if (submitting) {
+        submitting = false
+        setSubmitting(false)
+      }
+    })
+    act(() => {
+      vi.advanceTimersByTime(3500)
+    })
+
+    if (savedShow) {
+      const box = view.container.querySelector<HTMLElement>('.kettu-pet')
+      expect(box, `run ${run} visible box`).not.toBeNull()
+      if (savedPet === 'yu') {
+        expect(box!.hasAttribute('data-boat'), `run ${run} boat attr`).toBe(true)
+        expect(box!.querySelector('canvas'), `run ${run} boat canvas`).not.toBeNull()
+        expect(box!.style.opacity, `run ${run} boat opacity`).toBe('1')
+      } else {
+        expect(box!.hasAttribute('data-boat'), `run ${run} pixel attr`).toBe(false)
+        expect(box!.querySelector('canvas'), `run ${run} pixel canvas`).toBeNull()
+        expect(box!.style.backgroundImage, `run ${run} pixel image`).toContain(savedPet)
+        expect(frameSpy.mock.calls.at(-1)?.[0], `run ${run} pixel active`).not.toBe('send')
+      }
+      // Once idle, animation frames stop too.
+      act(() => {
+        vi.advanceTimersByTime(petActs.NAP_MS + 10_000)
+      })
+      expect(activeRafs.size, `run ${run} idle rafs`).toBe(0)
+    } else {
+      expect(view.container.querySelector('.kettu-pet'), `run ${run} hidden box`).toBeNull()
+      expect(activeRafs.size, `run ${run} hidden rafs`).toBe(0)
+    }
+
+    view.unmount()
+    expect(vi.getTimerCount(), `run ${run} timers after unmount`).toBe(0)
+    expect(activeRafs.size, `run ${run} rafs after unmount`).toBe(0)
+  }
+})

@@ -660,4 +660,268 @@ describe('The paper boat', () => {
     tick(2200)
     expect(visits.at(-1)).toBe('yu')
   })
+
+  it('keeps a cross-type swap in the sending state until a failed send returns it', () => {
+    const pixelDraws: { pet: Pet; act: PetAct; frame: number }[] = []
+    const boatFrames: BoatFrame[] = []
+    let isBoat = true
+    const actor = createPet(
+      {
+        draw: (pet, act, frame) => pixelDraws.push({ pet, act, frame }),
+        sail: (frame) => boatFrames.push({ ...frame }),
+        changed: (boat) => (isBoat = boat),
+        gone: vi.fn(),
+      },
+      'yu',
+    )
+    actor.setPaused(false)
+    actor.swap('seal')
+    actor.dress('seal')
+    tick(100)
+    actor.sent()
+    tick(2500)
+    expect(isBoat).toBe(false)
+    expect(pixelDraws.at(-1)).toEqual({ pet: 'seal', act: 'send', frame: ACTS.send.frames - 1 })
+    expect(vi.getTimerCount()).toBe(0)
+    actor.setPaused(true)
+    actor.setPaused(false)
+    expect(pixelDraws.at(-1)).toEqual({ pet: 'seal', act: 'send', frame: ACTS.send.frames - 1 })
+    expect(vi.getTimerCount()).toBe(0)
+    pixelDraws.length = 0
+    actor.notSent()
+    tick(1500)
+    const acts = pixelDraws
+      .map(({ pet, act }) => `${pet} ${act}`)
+      .filter((act, i, all) => i === 0 || act !== all[i - 1])
+    expect(acts).toEqual(['seal back', 'seal sit'])
+
+    // Reverse direction: pixel -> paper boat, send immediately, then fail.
+    actor.swap('yu')
+    actor.dress('yu')
+    tick(100)
+    actor.sent()
+    tick(2500)
+    expect(isBoat).toBe(true)
+    expect(boatFrames.at(-1)?.opacity).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+    actor.setPaused(true)
+    actor.setPaused(false)
+    expect(boatFrames.at(-1)?.opacity).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+    actor.notSent()
+    tick(300)
+    expect(boatFrames.at(-1)!.x).toBeGreaterThan(20)
+    tick(2200)
+    expect(boatFrames.at(-1)!.opacity).toBe(1)
+    expect(Math.abs(boatFrames.at(-1)!.x)).toBeLessThan(4)
+  })
+
+  it('uses the failed-send return when notSent arrives before the swap finishes leaving', () => {
+    const pixelDraws: { pet: Pet; act: PetAct; frame: number }[] = []
+    const actor = createPet(
+      {
+        draw: (pet, act, frame) => pixelDraws.push({ pet, act, frame }),
+        sail: () => {},
+        gone: vi.fn(),
+      },
+      'yu',
+    )
+    actor.setPaused(false)
+    actor.swap('seal')
+    actor.dress('seal')
+    tick(100)
+    actor.sent()
+    tick(200)
+    actor.notSent()
+    tick(2500)
+    const acts = pixelDraws
+      .map(({ pet, act }) => `${pet} ${act}`)
+      .filter((act, i, all) => i === 0 || act !== all[i - 1])
+    expect(acts).toEqual(['seal send', 'seal back', 'seal sit'])
+  })
+
+  it('holds a pixel-to-pixel swap in the sending state and returns without hopping on failure', () => {
+    const { actor, advance, did, now } = setup()
+    actor.swap('axo')
+    actor.dress('axo')
+    advance(150)
+    actor.sent()
+    advance(1000)
+    expect(now()).toEqual({ pet: 'axo', act: 'send', frame: ACTS.send.frames - 1 })
+    expect(vi.getTimerCount()).toBe(0)
+    did()
+    actor.notSent()
+    advance(lasts('back') + 200)
+    expect(did()).toEqual(['axo send', 'axo back', 'axo sit'])
+  })
+
+  it('ends on the saved companion with no leaked clocks across 200 random sequences', () => {
+    const pets: readonly Pet[] = ['yu', 'axo', 'seal', 'bird', 'duck', 'jelly', 'horse', 'pearl']
+    const activeRafs = new Set<number>()
+    const realRaf = globalThis.requestAnimationFrame.bind(globalThis)
+    const realCancel = globalThis.cancelAnimationFrame.bind(globalThis)
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = realRaf((t) => {
+        activeRafs.delete(id)
+        cb(t)
+      })
+      activeRafs.add(id)
+      return id
+    })
+    vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation((id) => {
+      activeRafs.delete(id)
+      realCancel(id)
+    })
+
+    let seed = 0x20270102
+    const rand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return seed / 0x100000000
+    }
+    const pick = <T>(list: readonly T[]): T => list[Math.floor(rand() * list.length)]!
+
+    for (let run = 0; run < 200; run += 1) {
+      activeRafs.clear()
+      let savedPet: Pet = pick(pets)
+      let shown = true
+      let sending = false
+      let letterOpen = false
+      let letterTimer: ReturnType<typeof setTimeout> | undefined
+      let letterGone = false
+      let hiddenHere = false
+      let leaving = false
+      let shownPet: Pet = savedPet
+      const drawn: {
+        boat: BoatFrame | null
+        pixel: { pet: Pet; act: PetAct; frame: number } | null
+      } = { boat: null, pixel: null }
+      const actor = createPet(
+        {
+          draw: (pet, act, frame) => {
+            shownPet = pet
+            drawn.boat = null
+            drawn.pixel = { pet, act, frame }
+          },
+          sail: (frame) => {
+            shownPet = 'yu'
+            drawn.pixel = null
+            drawn.boat = { ...frame }
+          },
+          gone: () => {
+            leaving = false
+          },
+        },
+        savedPet,
+      )
+      actor.setPaused(false)
+
+      const ops = ['swap', 'hide', 'undo', 'send', 'sendFail', 'openLetter', 'closeLetter'] as const
+      for (let step = 0; step < 16; step += 1) {
+        const op = pick(ops)
+        if (op === 'swap') {
+          savedPet = pick(pets)
+          actor.swap(savedPet)
+          actor.dress(savedPet)
+        } else if (op === 'hide') {
+          if (shown) {
+            shown = false
+            hiddenHere = true
+            leaving = true
+            clearTimeout(letterTimer)
+            letterTimer = undefined
+            actor.leave()
+          }
+        } else if (op === 'undo') {
+          if (!shown) {
+            shown = true
+            if (letterOpen) {
+              hiddenHere = false
+              leaving = false
+              letterGone = true
+              clearTimeout(letterTimer)
+              letterTimer = setTimeout(() => actor.leave(), 400)
+            } else if (hiddenHere) {
+              hiddenHere = false
+              leaving = false
+              actor.comeBack()
+            }
+          }
+        } else if (op === 'send') {
+          if (!sending) {
+            sending = true
+            actor.sent()
+          }
+        } else if (op === 'sendFail') {
+          if (sending) {
+            sending = false
+            actor.notSent()
+          }
+        } else if (op === 'openLetter') {
+          if (!letterOpen) {
+            letterOpen = true
+            if (shown) {
+              letterGone = true
+              actor.pressed()
+              clearTimeout(letterTimer)
+              letterTimer = setTimeout(() => actor.leave(), 400)
+            }
+          }
+        } else if (op === 'closeLetter') {
+          if (letterOpen) {
+            letterOpen = false
+            clearTimeout(letterTimer)
+            letterTimer = undefined
+            if (letterGone) {
+              letterGone = false
+              if (shown) actor.comeBack()
+            }
+          }
+        }
+        tick(Math.floor(rand() * 1500))
+      }
+
+      // Close letter if open, finish pending send with failure so we can verify steady end state.
+      if (letterOpen) {
+        clearTimeout(letterTimer)
+        letterTimer = undefined
+        if (letterGone && shown) actor.comeBack()
+      }
+      if (sending) actor.notSent()
+
+      tick(3500)
+
+      if (shown) {
+        expect(shownPet, `run ${run} visible pet`).toBe(savedPet)
+        if (savedPet === 'yu') {
+          expect(drawn.boat?.opacity, `run ${run} boat opacity`).toBe(1)
+        } else {
+          expect(drawn.pixel?.pet, `run ${run} pixel pet`).toBe(savedPet)
+          expect(drawn.pixel?.act, `run ${run} pixel active`).not.toBe('send')
+        }
+        // After going idle, it sleeps with no timers or animation frames left.
+        tick(NAP_MS + 10_000)
+        expect(shownPet, `run ${run} sleeping pet`).toBe(savedPet)
+        expect(vi.getTimerCount(), `run ${run} sleeping timers`).toBe(0)
+        expect(activeRafs.size, `run ${run} sleeping rafs`).toBe(0)
+      } else {
+        expect(leaving, `run ${run} finished leaving`).toBe(false)
+        expect(vi.getTimerCount(), `run ${run} hidden timers`).toBe(0)
+        expect(activeRafs.size, `run ${run} hidden rafs`).toBe(0)
+        // Restoring shows the saved companion too.
+        actor.comeBack()
+        tick(3500)
+        expect(shownPet, `run ${run} restored pet`).toBe(savedPet)
+        if (savedPet === 'yu') {
+          expect(drawn.boat?.opacity, `run ${run} restored boat opacity`).toBe(1)
+        } else {
+          expect(drawn.pixel?.pet, `run ${run} restored pixel pet`).toBe(savedPet)
+          expect(drawn.pixel?.act, `run ${run} restored pixel active`).not.toBe('send')
+        }
+      }
+
+      actor.setPaused(true)
+      expect(vi.getTimerCount(), `run ${run} paused timers`).toBe(0)
+      expect(activeRafs.size, `run ${run} paused rafs`).toBe(0)
+    }
+  })
 })
