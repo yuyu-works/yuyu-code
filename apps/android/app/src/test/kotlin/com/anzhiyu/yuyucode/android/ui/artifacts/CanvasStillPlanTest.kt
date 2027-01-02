@@ -222,7 +222,7 @@ class CanvasStillPlanTest {
     }
 
     @Test
-    fun stillSizeUsesFitWidthTimesDensityTimesTwoCappedAt1200Px() {
+    fun stillSizeUsesFitWidthTimesDensityTimesTwoCappedAt1200PxAndCapsTall5000PxPage() {
         val small = computeCanvasStillSize(pageWidth = 390.0, pageHeight = 844.0, fitScreenWidthLogical = 80.0, density = 3.0)
         assertEquals(480, small.widthPx)
         assertEquals(1039, small.heightPx)
@@ -230,5 +230,90 @@ class CanvasStillPlanTest {
         val capped = computeCanvasStillSize(pageWidth = 1280.0, pageHeight = 800.0, fitScreenWidthLogical = 360.0, density = 3.0)
         assertEquals(1200, capped.widthPx)
         assertEquals(750, capped.heightPx)
+
+        // Tall 390x5000 page must clamp height at 3000px while preserving aspect ratio (width -> 234px).
+        val tall = computeCanvasStillSize(pageWidth = 390.0, pageHeight = 5000.0, fitScreenWidthLogical = 390.0, density = 3.0)
+        assertEquals(234, tall.widthPx)
+        assertEquals(3000, tall.heightPx)
+        assertTrue(tall.widthPx.toLong() * tall.heightPx.toLong() * 4L <= 14_400_000L)
+    }
+
+    @Test
+    fun backgroundAndLowMemoryReduceZoomedLiveFramesToSelectedOnly() {
+        val frames = rowFrames(30)
+        val zoomedWideVp = CanvasViewport(panX = 0.0, panY = 50.0, zoom = 0.5, fitZoom = 0.03, width = 700.0, height = 800.0)
+        assertEquals(
+            listOf(0, 1, 2),
+            selectLiveCanvasFrames(frames, zoomedWideVp, 0, null, emptySet(), emptySet(), focused = false),
+        )
+        assertEquals(
+            listOf(0),
+            selectLiveCanvasFrames(frames, zoomedWideVp, 0, 3, emptySet(), emptySet(), focused = false, background = true),
+        )
+        assertEquals(
+            listOf(0),
+            selectLiveCanvasFrames(frames, zoomedWideVp, 0, 3, emptySet(), emptySet(), focused = false, lowMemory = true),
+        )
+    }
+
+    @Test
+    fun inFlightCaptureOutOfRangeIsDroppedAndShrunkVisibleFrameUpgradesToCrisp() {
+        val frames = rowFrames(30)
+        val zoomedVp = CanvasViewport(panX = 0.0, panY = 50.0, zoom = 0.5, fitZoom = 0.03, width = 400.0, height = 800.0)
+
+        // Frame 25 is well beyond 1.5 screens away: dropped once gesture finishes, kept during soft pause.
+        assertNull(
+            resolveInFlightCanvasCapture(frames, zoomedVp, 0, 25, emptySet(), emptySet(), emptySet(), softPaused = false, hardPaused = false),
+        )
+        assertEquals(
+            25,
+            resolveInFlightCanvasCapture(frames, zoomedVp, 0, 25, emptySet(), emptySet(), emptySet(), softPaused = true, hardPaused = false),
+        )
+
+        // Shrunk frame 10 is offscreen -> skipped; shrunk frame 1 is visible -> upgraded after missing frames.
+        val allCaptured = (0 until 30).toSet()
+        assertNull(
+            selectNextCanvasCapture(frames, zoomedVp, 0, allCaptured, emptySet(), emptySet(), paused = false, shrunk = setOf(10)),
+        )
+        assertEquals(
+            1,
+            selectNextCanvasCapture(frames, zoomedVp, 0, allCaptured, emptySet(), emptySet(), paused = false, shrunk = setOf(1, 10)),
+        )
+        assertEquals(
+            1,
+            resolveInFlightCanvasCapture(frames, zoomedVp, 0, 1, allCaptured, emptySet(), emptySet(), softPaused = false, hardPaused = false, shrunk = setOf(1)),
+        )
+        // Missing frame 2 takes priority over upgrading shrunk frame 1.
+        assertEquals(
+            2,
+            selectNextCanvasCapture(frames, zoomedVp, 0, allCaptured - 2, emptySet(), emptySet(), paused = false, shrunk = setOf(1)),
+        )
+    }
+
+    @Test
+    fun shrinkingEntriesAreProtectedFromDoubleShrinkAndEvictionAndRetryClampsAutoOpenCount() {
+        val frames = rowFrames(30)
+        val vp = CanvasViewport(panX = 0.0, panY = 50.0, zoom = 0.5, fitZoom = 0.03, width = 700.0, height = 800.0)
+        val entries = listOf(
+            CanvasStillEntry(index = 0, widthPx = 800, heightPx = 1600, bytes = 2000L, shrunk = false, shrinking = false),
+            CanvasStillEntry(index = 29, widthPx = 800, heightPx = 1600, bytes = 4000L, shrunk = false, shrinking = true),
+        )
+        val plan = planCanvasStillTrim(frames, vp, entries, maxBytes = 1000L, lowMemory = true)
+        assertFalse(plan.shrink.any { it.index == 29 }, "in-flight shrinking entry must not be scheduled again")
+        assertFalse(plan.evict.contains(29), "in-flight shrinking entry must not be evicted before shrink finishes")
+
+        // Reconnect auto-retry clamps a maxed-out auto-open count (3 -> 2) so the frame can reopen once.
+        val clamped = clampAutoOpenCountForRetry(CANVAS_MAX_AUTO_OPENS)
+        assertEquals(CANVAS_MAX_AUTO_OPENS - 1, clamped)
+        val next = selectNextCanvasCapture(
+            frames, vp, 0, setOf(0), emptySet(), emptySet(), paused = false,
+            autoOpenCounts = mapOf(1 to clamped),
+        )
+        assertEquals(1, next)
+
+        // Page index clamping after version switch shrinks page count.
+        assertEquals(1, clampCanvasPageIndex(6, 2))
+        assertEquals(0, clampCanvasPageIndex(3, 0))
+        assertEquals(0, clampCanvasPageIndex(-2, 5))
     }
 }

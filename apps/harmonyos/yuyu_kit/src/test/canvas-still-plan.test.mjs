@@ -3,7 +3,10 @@ import test from 'node:test';
 import {
   CANVAS_MAX_AUTO_OPENS,
   CANVAS_MAX_LIVE_FRAMES,
+  CANVAS_STILL_MAX_RAW_BYTES,
   canvasLowMemoryPauseUntil,
+  clampAutoOpenCountForRetry,
+  clampCanvasPageIndex,
   computeCanvasStillSize,
   isCanvasLowMemoryPaused,
   planCanvasReconnectRetries,
@@ -193,7 +196,59 @@ test('low-memory pause recovers after 10 seconds or next gesture', () => {
   assert.equal(isCanvasLowMemoryPaused(0, 2_000), false);
 });
 
-test('still size uses fit width * density * 2 capped at 1200px', () => {
+test('still size uses fit width * density * 2 capped at 1200px and caps tall 5000px page', () => {
   assert.deepEqual(computeCanvasStillSize(390, 844, 80, 3), { widthPx: 480, heightPx: 1039 });
   assert.deepEqual(computeCanvasStillSize(1280, 800, 360, 3), { widthPx: 1200, heightPx: 750 });
+
+  // Tall 390x5000 page must clamp height at 3000px while preserving aspect ratio (width -> 234px).
+  const tall = computeCanvasStillSize(390, 5000, 390, 3);
+  assert.deepEqual(tall, { widthPx: 234, heightPx: 3000 });
+  assert.ok(tall.widthPx * tall.heightPx * 4 <= CANVAS_STILL_MAX_RAW_BYTES);
+});
+
+test('background and low memory reduce zoomed live frames to selected only', () => {
+  const frames = rowFrames(30);
+  const zoomedWideVp = { panX: 0, panY: 50, zoom: 0.5, fitZoom: 0.03, width: 700, height: 800 };
+  assert.deepEqual(selectLiveCanvasFrames(frames, zoomedWideVp, 0, null, new Set(), new Set(), false), [0, 1, 2]);
+  assert.deepEqual(selectLiveCanvasFrames(frames, zoomedWideVp, 0, 3, new Set(), new Set(), false, true, false), [0]);
+  assert.deepEqual(selectLiveCanvasFrames(frames, zoomedWideVp, 0, 3, new Set(), new Set(), false, false, true), [0]);
+});
+
+test('in-flight capture out of range is dropped and shrunk visible frame upgrades to crisp', () => {
+  const frames = rowFrames(30);
+  const zoomedVp = { panX: 0, panY: 50, zoom: 0.5, fitZoom: 0.03, width: 400, height: 800 };
+
+  assert.equal(resolveInFlightCanvasCapture(frames, zoomedVp, 0, 25, new Set(), new Set(), new Set(), false, false), null);
+  assert.equal(resolveInFlightCanvasCapture(frames, zoomedVp, 0, 25, new Set(), new Set(), new Set(), true, false), 25);
+
+  const allCaptured = new Set(Array.from({ length: 30 }, (_, i) => i));
+  assert.equal(selectNextCanvasCapture(frames, zoomedVp, 0, allCaptured, new Set(), new Set(), false, undefined, undefined, new Set([10])), null);
+  assert.equal(selectNextCanvasCapture(frames, zoomedVp, 0, allCaptured, new Set(), new Set(), false, undefined, undefined, new Set([1, 10])), 1);
+  assert.equal(resolveInFlightCanvasCapture(frames, zoomedVp, 0, 1, allCaptured, new Set(), new Set(), false, false, new Set([1])), 1);
+  const missing2 = new Set(allCaptured);
+  missing2.delete(2);
+  assert.equal(selectNextCanvasCapture(frames, zoomedVp, 0, missing2, new Set(), new Set(), false, undefined, undefined, new Set([1])), 2);
+});
+
+test('shrinking entries are protected from double-shrink and eviction and retry clamps auto-open count', () => {
+  const frames = rowFrames(30);
+  const vp = { panX: 0, panY: 50, zoom: 0.5, fitZoom: 0.03, width: 700, height: 800 };
+  const entries = [
+    { index: 0, widthPx: 800, heightPx: 1600, bytes: 2000, shrunk: false, shrinking: false },
+    { index: 29, widthPx: 800, heightPx: 1600, bytes: 4000, shrunk: false, shrinking: true },
+  ];
+  const plan = planCanvasStillTrim(frames, vp, entries, 1000, true);
+  assert.equal(plan.shrink.some((s) => s.index === 29), false);
+  assert.equal(plan.evict.includes(29), false);
+
+  const clamped = clampAutoOpenCountForRetry(CANVAS_MAX_AUTO_OPENS);
+  assert.equal(clamped, CANVAS_MAX_AUTO_OPENS - 1);
+  assert.equal(
+    selectNextCanvasCapture(frames, vp, 0, new Set([0]), new Set(), new Set(), false, new Map([[1, clamped]])),
+    1,
+  );
+
+  assert.equal(clampCanvasPageIndex(6, 2), 1);
+  assert.equal(clampCanvasPageIndex(3, 0), 0);
+  assert.equal(clampCanvasPageIndex(-2, 5), 0);
 });

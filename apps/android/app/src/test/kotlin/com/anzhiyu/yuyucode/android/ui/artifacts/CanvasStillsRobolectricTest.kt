@@ -346,4 +346,91 @@ class CanvasStillsRobolectricTest {
             }
         }
     }
+
+    @Test
+    fun focusModeBlankPageDoesNotFreezeCanvasAndVersionShrinkClampsSelection() = withHost { host ->
+        val docWithBlank = CanvasDocument(
+            canvases = listOf(CanvasDocument.Sheet("s1", "Sheet 1")),
+            pages = listOf(
+                CanvasDocument.Page(id = "p0", canvas = "s1", name = "Screen 1", file = "p0.html", x = 0.0, y = 0.0, width = 390.0, height = 844.0),
+                CanvasDocument.Page(id = "p1", canvas = "s1", name = "Draft", file = "missing.html", x = 430.0, y = 0.0, width = 390.0, height = 844.0),
+                CanvasDocument.Page(id = "p2", canvas = "s1", name = "Screen 3", file = "p2.html", x = 860.0, y = 0.0, width = 390.0, height = 844.0),
+            ),
+            notes = emptyList(),
+        )
+        val docShrunk = syntheticCanvas(2)
+        val activeDoc = mutableStateOf(docWithBlank)
+        val activeVersion = mutableIntStateOf(2)
+        val activeSig = mutableStateOf("v2")
+
+        LargeTextAndNarrowLayoutTest().withScene(411, 891, 1f, locale = "en", content = {
+            val doc = activeDoc.value
+            val layout = doc.layout("s1") { it != "missing.html" }
+            InteractiveCanvasArtifactView(
+                sandboxHostId = host.id,
+                artifactId = "art-edge",
+                document = doc,
+                layout = layout,
+                initialFrameId = null,
+                version = activeVersion.intValue,
+                activeSheetId = "s1",
+                runtimeScript = "",
+                threads = emptyList(),
+                activeSessions = emptyList(),
+                host = host,
+                fetchFile = { _, path -> "<html><body>$path</body></html>".toByteArray(Charsets.UTF_8) },
+                onRuntimeMessage = { _, _ -> },
+                onExternalLink = {},
+                onSelectSheet = {},
+                onCurrentPageChanged = {},
+                onLongPressPin = {},
+                onTapPin = {},
+                onOpenSession = {},
+                contentSignature = activeSig.value,
+                isHostOnline = true,
+                previewRenderer = { spec, mod ->
+                    Box(mod)
+                    LaunchedEffect(spec.pageIndex, spec.version, spec.pageFile, spec.retryNonce) {
+                        spec.onPainted()
+                        if (spec.needsStill) {
+                            spec.onStillCaptured(
+                                Bitmap.createBitmap(
+                                    spec.targetStillSize.widthPx,
+                                    spec.targetStillSize.heightPx,
+                                    Bitmap.Config.ARGB_8888,
+                                ),
+                            )
+                        }
+                    }
+                },
+            )
+        }) {
+            waitUntil("non-blank pages captured") { hasTag("canvas-still-0") && hasTag("canvas-still-2") }
+
+            // Enter focus on page 0 and step next onto blank page 1 -> overlay stays mounted with blank placeholder.
+            val (focusText, _) = findTextNode("Focus")
+            assertTrue(clickableAncestor(focusText).config[SemanticsActions.OnClick].action!!.invoke())
+            waitUntil("focus opened on page 0") { hasText("1/3") && hasTag("canvas-focused-web") }
+
+            clickTag("canvas-focus-next")
+            waitUntil("stepping onto blank page keeps focus overlay alive") {
+                hasText("2/3") && hasTag("canvas-focused-blank") && hasText("Canvas")
+            }
+
+            // Close focus from blank page -> canvas resumes cleanly, select page 3, then shrink to 2-page v1.
+            val (backText, _) = findTextNode("Canvas")
+            assertTrue(clickableAncestor(backText).config[SemanticsActions.OnClick].action!!.invoke())
+            waitUntil("focus closed") { !hasText("Canvas") }
+
+            clickTag("canvas-frame-2")
+            waitUntil("page 3 selected") { hasText("3/3") }
+
+            activeDoc.value = docShrunk
+            activeVersion.intValue = 1
+            activeSig.value = "v1"
+            waitUntil("selection clamped to 2/2 and v1 stills captured") {
+                hasText("2/2") && hasTag("canvas-still-0") && hasTag("canvas-still-1")
+            }
+        }
+    }
 }

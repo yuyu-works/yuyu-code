@@ -4597,17 +4597,27 @@ internal fun InteractiveCanvasArtifactView(
     val density = LocalDensity.current
     val appContext = LocalContext.current.applicationContext
     val lifecycleOwner = LocalLifecycleOwner.current
+    val trimScope = rememberCoroutineScope()
 
-    var zoom by remember(activeSheetId) { mutableFloatStateOf(0.4f) }
-    var panX by remember(activeSheetId) { mutableFloatStateOf(0f) }
-    var panY by remember(activeSheetId) { mutableFloatStateOf(0f) }
-    var initialized by remember(activeSheetId) { mutableStateOf(false) }
-    var pendingFrameId by remember(initialFrameId) { mutableStateOf(initialFrameId) }
-    var selectedPageIndex by remember(activeSheetId) { mutableIntStateOf(0) }
-    var focusedPageIndex by remember(activeSheetId) { mutableStateOf<Int?>(null) }
+    var zoom by remember(sandboxHostId, artifactId, activeSheetId) { mutableFloatStateOf(0.4f) }
+    var panX by remember(sandboxHostId, artifactId, activeSheetId) { mutableFloatStateOf(0f) }
+    var panY by remember(sandboxHostId, artifactId, activeSheetId) { mutableFloatStateOf(0f) }
+    var initialized by remember(sandboxHostId, artifactId, activeSheetId) { mutableStateOf(false) }
+    var pendingFrameId by remember(sandboxHostId, artifactId, initialFrameId) { mutableStateOf(initialFrameId) }
+    var selectedPageIndex by remember(sandboxHostId, artifactId, activeSheetId) { mutableIntStateOf(0) }
+    var focusedPageIndex by remember(sandboxHostId, artifactId, activeSheetId) { mutableStateOf<Int?>(null) }
+
+    val safeSelectedIndex = clampCanvasPageIndex(selectedPageIndex, layout.pages.size)
+    LaunchedEffect(layout.pages.size, sandboxHostId, artifactId, activeSheetId) {
+        val clamped = clampCanvasPageIndex(selectedPageIndex, layout.pages.size)
+        if (selectedPageIndex != clamped) selectedPageIndex = clamped
+        val focus = focusedPageIndex
+        if (focus != null && focus !in layout.pages.indices) focusedPageIndex = null
+    }
 
     val stillStore = remember(sandboxHostId, artifactId, version, activeSheetId, contentSignature) { CanvasStillStore() }
     var stillVersion by remember(stillStore) { mutableIntStateOf(0) }
+    var viewportEpoch by remember(stillStore) { mutableIntStateOf(0) }
     var capturingIndex by remember(stillStore) { mutableStateOf<Int?>(null) }
     var failedIndices by remember(stillStore) { mutableStateOf<Set<Int>>(emptySet()) }
     var autoRetriedIndices by remember(stillStore) { mutableStateOf<Set<Int>>(emptySet()) }
@@ -4633,7 +4643,7 @@ internal fun InteractiveCanvasArtifactView(
             }
         }
         val cb = object : ComponentCallbacks2 {
-            override fun onTrimMemory(level: Int) { if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) onTrim() }
+            override fun onTrimMemory(level: Int) { if (isCanvasLowMemoryTrimLevel(level)) onTrim() }
             override fun onConfigurationChanged(newConfig: Configuration) = Unit
             @Deprecated("Deprecated in Java") override fun onLowMemory() { onTrim() }
         }
@@ -4642,7 +4652,7 @@ internal fun InteractiveCanvasArtifactView(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(obs)
             appContext.unregisterComponentCallbacks(cb)
-            stillStore.clearAndRecycle()
+            stillStore.clear()
         }
     }
     LaunchedEffect(lowMemorySignal, stillStore) {
@@ -4664,6 +4674,7 @@ internal fun InteractiveCanvasArtifactView(
         if (toRetry.isNotEmpty()) {
             autoRetriedIndices = autoRetriedIndices + toRetry
             failedIndices = failedIndices - toRetry
+            autoOpenCounts = autoOpenCounts + toRetry.associateWith { clampAutoOpenCountForRetry(autoOpenCounts[it] ?: 0) }
             retryNonces = retryNonces + toRetry.associateWith { (retryNonces[it] ?: 0) + 1 }
         }
     }
@@ -4676,8 +4687,8 @@ internal fun InteractiveCanvasArtifactView(
     val pageBoxes = remember(layout) { layout.pageBoxes }
 
     // 同步当前选中页给外部 CommentsSheet
-    LaunchedEffect(selectedPageIndex, focusedPageIndex, layout) {
-        val activeIdx = focusedPageIndex ?: selectedPageIndex
+    LaunchedEffect(safeSelectedIndex, focusedPageIndex, layout) {
+        val activeIdx = focusedPageIndex ?: safeSelectedIndex
         val placed = layout.pages.getOrNull(activeIdx)
         if (placed != null) {
             onCurrentPageChanged(
@@ -4699,6 +4710,8 @@ internal fun InteractiveCanvasArtifactView(
             layout.pages.mapIndexed { idx, p -> CanvasFrameRect(idx, p.x, p.y, p.page.width, p.page.height, !p.page.blank && !p.page.file.isNullOrBlank()) }
         }
         val canvasViewport = CanvasViewport(panX.toDouble(), panY.toDouble(), zoom.toDouble(), fitAllZoom.toDouble(), viewportW.toDouble(), viewportH.toDouble())
+        val latestViewport by rememberUpdatedState(canvasViewport)
+        val latestFrameRects by rememberUpdatedState(frameRects)
         fun stillSizeFor(p: com.anzhiyu.yuyucode.kit.model.PlacedPage): CanvasStillSize {
             val d = density.density.coerceIn(1f, 4f).toDouble()
             return computeCanvasStillSize(p.page.width, p.page.height, (p.page.width * fitAllZoom) / d, d)
@@ -4711,6 +4724,7 @@ internal fun InteractiveCanvasArtifactView(
             panX = (viewportW - contentW * fitAllZoom) / 2f - layout.x.toFloat() * fitAllZoom
             panY = (viewportH - contentH * fitAllZoom) / 2f - layout.y.toFloat() * fitAllZoom
             lowMemoryPaused = false
+            viewportEpoch++
         }
 
         fun focusPage(index: Int) {
@@ -4722,6 +4736,7 @@ internal fun InteractiveCanvasArtifactView(
             zoom = fitZ
             panX = (viewportW - pw * fitZ) / 2f - placed.x.toFloat() * fitZ
             panY = (viewportH - ph * fitZ) / 2f - placed.y.toFloat() * fitZ
+            viewportEpoch++
         }
 
         fun zoomAroundViewportCenter(factor: Float) {
@@ -4736,9 +4751,10 @@ internal fun InteractiveCanvasArtifactView(
             zoom = next.zoom
             panX = next.panX
             panY = next.panY
+            viewportEpoch++
         }
 
-        LaunchedEffect(activeSheetId, layout, viewportW, viewportH) {
+        LaunchedEffect(sandboxHostId, artifactId, activeSheetId, layout, viewportW, viewportH) {
             if (!initialized && (layout.pages.isNotEmpty() || layout.notes.isNotEmpty())) {
                 initialized = true
                 val frame = pendingFrameId?.let { id -> layout.pages.indexOfFirst { it.page.id == id } }
@@ -4753,26 +4769,50 @@ internal fun InteractiveCanvasArtifactView(
         }
 
         val hardPaused = focusedPageIndex != null || inBackground || lowMemoryPaused || !initialized
-        LaunchedEffect(
-            stillStore, stillVersion, lowMemorySeq, hardPaused, isInteracting, selectedPageIndex,
-            failedIndices, stoppedIndices, autoOpenCounts, panX, panY, zoom, viewportW, viewportH, capturingIndex,
-        ) {
-            if (!isInteracting || lowMemoryPaused) {
-                if (stillStore.applyTrim(planCanvasStillTrim(frameRects, canvasViewport, stillStore.entries(), lowMemory = lowMemoryPaused))) {
-                    stillVersion++
+        LaunchedEffect(stillStore, stillVersion, lowMemorySeq, isInteracting, viewportEpoch) {
+            val plan = planCanvasStillTrim(
+                latestFrameRects,
+                latestViewport,
+                stillStore.entries(),
+                lowMemory = lowMemoryPaused,
+            )
+            if (isInteracting) {
+                if (lowMemoryPaused && stillStore.evictOnly(plan.evict)) stillVersion++
+                return@LaunchedEffect
+            }
+            if (stillStore.evictOnly(plan.evict)) stillVersion++
+            val jobs = stillStore.beginShrinks(plan.shrink)
+            if (jobs.isNotEmpty()) {
+                trimScope.launch {
+                    for ((item, origBmp) in jobs) {
+                        val scaled = withContext(Dispatchers.Default) {
+                            runCatching {
+                                Bitmap.createScaledBitmap(origBmp, item.widthPx, item.heightPx, true)
+                            }.getOrNull()
+                        }
+                        if (stillStore.finishShrink(item.index, origBmp, scaled)) {
+                            stillVersion++
+                        }
+                    }
                 }
             }
+        }
+        LaunchedEffect(
+            stillStore, stillVersion, hardPaused, isInteracting, safeSelectedIndex,
+            failedIndices, stoppedIndices, autoOpenCounts, viewportEpoch, viewportW, viewportH, capturingIndex,
+        ) {
             val captured = stillStore.snapshotKeys()
+            val shrunk = if (lowMemoryPaused) emptySet() else stillStore.shrunkKeys()
             val kept = resolveInFlightCanvasCapture(
-                frameRects, canvasViewport, selectedPageIndex, capturingIndex,
-                captured, failedIndices, stoppedIndices, isInteracting, hardPaused,
+                latestFrameRects, latestViewport, safeSelectedIndex, capturingIndex,
+                captured, failedIndices, stoppedIndices, isInteracting, hardPaused, shrunk,
             )
             if (kept != null) {
                 capturingIndex = kept
                 return@LaunchedEffect
             }
             val next = if (hardPaused || isInteracting) null else selectNextCanvasCapture(
-                frameRects, canvasViewport, selectedPageIndex, captured, failedIndices, stoppedIndices, false, autoOpenCounts,
+                latestFrameRects, latestViewport, safeSelectedIndex, captured, failedIndices, stoppedIndices, false, autoOpenCounts, shrunk = shrunk,
             )
             if (next != null) autoOpenCounts = autoOpenCounts + (next to ((autoOpenCounts[next] ?: 0) + 1))
             capturingIndex = next
@@ -4781,13 +4821,13 @@ internal fun InteractiveCanvasArtifactView(
             val idx = capturingIndex ?: return@LaunchedEffect
             if (isInteracting) return@LaunchedEffect
             delay(12_000L)
-            if (capturingIndex == idx && stillStore.get(idx) == null) {
+            if (capturingIndex == idx && (stillStore.get(idx) == null || stillStore.isShrunk(idx))) {
                 failedIndices = failedIndices + idx
                 capturingIndex = null
             }
         }
         val plannedLive = selectLiveCanvasFrames(
-            frameRects, canvasViewport, selectedPageIndex, capturingIndex,
+            frameRects, canvasViewport, safeSelectedIndex, capturingIndex,
             failedIndices, stoppedIndices, focusedPageIndex != null, inBackground, lowMemoryPaused,
         ).toSet()
         var stableLive by remember(stillStore) { mutableStateOf(emptySet<Int>()) }
@@ -4796,7 +4836,7 @@ internal fun InteractiveCanvasArtifactView(
         } else {
             plannedLive.also { stableLive = it }
         }
-        val activeCaptureIdx = capturingIndex?.takeIf { it in livePageIndices && it != selectedPageIndex }
+        val activeCaptureIdx = capturingIndex?.takeIf { it in livePageIndices && it != safeSelectedIndex }
         val onStillReady: (Int, Bitmap) -> Unit = { idx, bmp ->
             stillStore.put(idx, bmp)
             stillVersion++
@@ -4830,7 +4870,7 @@ internal fun InteractiveCanvasArtifactView(
                 .fillMaxSize()
                 .background(canvasBg)
                 .clipToBounds()
-                .pointerInput(activeSheetId) {
+                .pointerInput(sandboxHostId, artifactId, activeSheetId) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         var active = false
@@ -4844,10 +4884,11 @@ internal fun InteractiveCanvasArtifactView(
                         if (active) {
                             isInteracting = false
                             lowMemoryPaused = false
+                            viewportEpoch++
                         }
                     }
                 }
-                .pointerInput(activeSheetId, layout) {
+                .pointerInput(sandboxHostId, artifactId, activeSheetId, layout) {
                     detectTransformGestures { centroid, pan, gestureZoom, _ ->
                         val next = computeCanvasZoomAroundAnchor(
                             currentZoom = zoom,
@@ -4864,7 +4905,7 @@ internal fun InteractiveCanvasArtifactView(
                         panY = next.panY
                     }
                 }
-                .pointerInput(activeSheetId, layout) {
+                .pointerInput(sandboxHostId, artifactId, activeSheetId, layout) {
                     detectTapGestures(
                         onDoubleTap = { pos ->
                             val wx = ((pos.x - panX) / zoom).toDouble()
@@ -5019,7 +5060,7 @@ internal fun InteractiveCanvasArtifactView(
                         panY = panY,
                     )
                     val wDp = with(density) { frame.widthPx.toDp() }
-                    val isSelected = idx == selectedPageIndex
+                    val isSelected = idx == safeSelectedIndex
                     val drawingAgent = activeSessions.firstOrNull {
                         it.editing && (it.focus?.page == placed.page.id || it.focus?.path == placed.page.file)
                     }
@@ -5087,7 +5128,7 @@ internal fun InteractiveCanvasArtifactView(
                                     autoOpenCounts = autoOpenCounts - idx
                                     retryNonces = retryNonces + (idx to ((retryNonces[idx] ?: 0) + 1))
                                     selectedPageIndex = idx
-                                } else if (selectedPageIndex == idx && !placed.page.blank && !pageFile.isNullOrBlank()) {
+                                } else if (safeSelectedIndex == idx && !placed.page.blank && !pageFile.isNullOrBlank()) {
                                     focusedPageIndex = idx
                                 } else {
                                     selectedPageIndex = idx
@@ -5111,13 +5152,14 @@ internal fun InteractiveCanvasArtifactView(
                         }
                         if (!placed.page.blank && !pageFile.isNullOrBlank() && idx in livePageIndices && idx != activeCaptureIdx) {
                             val nonce = retryNonces[idx] ?: 0
+                            val needsFreshStill = stillBmp == null || (stillStore.isShrunk(idx) && !lowMemoryPaused)
                             key(stillStore, placed.page.id ?: pageFile, nonce) {
                                 var painted by remember(stillStore, idx, nonce) { mutableStateOf(false) }
                                 CanvasFramePreviewWebView(
                                     sandboxHostId, artifactId, version, pageFile,
                                     placed.page.width.toInt().coerceAtLeast(64), placed.page.height.toInt().coerceAtLeast(64),
                                     frame.widthPx, frame.heightPx, fetchFile, Modifier.fillMaxSize().alpha(if (painted) 1f else 0.004f),
-                                    stillSizeFor(placed), false, stillBmp == null, nonce, idx, previewRenderer,
+                                    stillSizeFor(placed), false, needsFreshStill, nonce, idx, previewRenderer,
                                     { painted = true }, { onStillReady(idx, it) }, { onFrameOutcome(idx, false) }, { onFrameOutcome(idx, true) },
                                 )
                             }
@@ -5312,25 +5354,25 @@ internal fun InteractiveCanvasArtifactView(
                 YuyuIconView(
                     icon = YuyuIcon.ChevronLeft,
                     size = 15.dp,
-                    tint = if (selectedPageIndex > 0) colors.ink else colors.disabled,
+                    tint = if (safeSelectedIndex > 0) colors.ink else colors.disabled,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .clickable(enabled = selectedPageIndex > 0) { focusPage(selectedPageIndex - 1) }
+                        .clickable(enabled = safeSelectedIndex > 0) { focusPage(safeSelectedIndex - 1) }
                         .padding(5.dp),
                 )
                 Text(
-                    text = "${selectedPageIndex + 1}/${layout.pages.size}",
+                    text = "${safeSelectedIndex + 1}/${layout.pages.size}",
                     style = YuyuType.tag,
                     color = colors.ink2,
-                    modifier = Modifier.clickable { focusPage(selectedPageIndex) },
+                    modifier = Modifier.clickable { focusPage(safeSelectedIndex) },
                 )
                 YuyuIconView(
                     icon = YuyuIcon.ChevronRight,
                     size = 15.dp,
-                    tint = if (selectedPageIndex < layout.pages.lastIndex) colors.ink else colors.disabled,
+                    tint = if (safeSelectedIndex < layout.pages.lastIndex) colors.ink else colors.disabled,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .clickable(enabled = selectedPageIndex < layout.pages.lastIndex) { focusPage(selectedPageIndex + 1) }
+                        .clickable(enabled = safeSelectedIndex < layout.pages.lastIndex) { focusPage(safeSelectedIndex + 1) }
                         .padding(5.dp),
                 )
             }
@@ -5344,7 +5386,7 @@ internal fun InteractiveCanvasArtifactView(
                     .clickable { fitAll() }
                     .padding(horizontal = 7.dp, vertical = 4.dp),
             )
-            val focusedCandidate = layout.pages.getOrNull(selectedPageIndex)
+            val focusedCandidate = layout.pages.getOrNull(safeSelectedIndex)
             if (focusedCandidate != null && !focusedCandidate.page.blank && !focusedCandidate.page.file.isNullOrBlank()) {
                 Text(
                     text = if (YuyuStrings.isChinese()) "聚焦" else "Focus",
@@ -5353,17 +5395,16 @@ internal fun InteractiveCanvasArtifactView(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(colors.primaryBg)
-                        .clickable { focusedPageIndex = selectedPageIndex }
+                        .clickable { focusedPageIndex = safeSelectedIndex }
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                 )
             }
         }
 
         // 单页全屏交互聚焦层（对齐 iOS FocusedPageView：可真实点击交互、上下翻页并返回画布）
-        val activeFocusIdx = focusedPageIndex
+        val activeFocusIdx = focusedPageIndex?.takeIf { it in layout.pages.indices }
         val activeFocusPlaced = activeFocusIdx?.let { layout.pages.getOrNull(it) }
-        val activeFocusFile = activeFocusPlaced?.page?.file
-        if (activeFocusIdx != null && activeFocusPlaced != null && !activeFocusFile.isNullOrBlank()) {
+        if (activeFocusIdx != null && activeFocusPlaced != null) {
             CanvasFocusedPageOverlay(
                 hostId = sandboxHostId,
                 artifactId = artifactId,
@@ -5484,6 +5525,7 @@ private class CanvasScaledWebContainer(
     private val surfaceWidthPx: Int,
     private val surfaceHeightPx: Int,
     val webView: WebView,
+    val disposed: AtomicBoolean = AtomicBoolean(false),
 ) : ViewGroup(context) {
     init {
         clipChildren = false
@@ -5620,14 +5662,13 @@ private fun CanvasFramePreviewWebView(
 
     val loadedKeyRef = remember { AtomicReference("") }
     val capturedKeyRef = remember { AtomicReference("") }
-    val disposedRef = remember { AtomicBoolean(false) }
     val visualSeq = remember { AtomicLong(0L) }
 
     key(surface.widthPx, surface.heightPx) {
         AndroidView(
             modifier = modifier,
             factory = { ctx ->
-                disposedRef.set(false)
+                val viewDisposed = AtomicBoolean(false)
                 // 覆写触控分发返回 false，保证画布拖拽、双指缩放与点击/双击手势 100% 穿透到外层 Compose
                 val previewWebView = object : WebView(ctx) {
                     override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean = false
@@ -5723,14 +5764,14 @@ private fun CanvasFramePreviewWebView(
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
-                            if (view == null || disposedRef.get() || url.isNullOrBlank() || url == "about:blank") return
+                            if (view == null || viewDisposed.get() || url.isNullOrBlank() || url == "about:blank") return
                             val loadTag = loadedKeyRef.get()
                             val reqId = visualSeq.incrementAndGet()
                             view.postVisualStateCallback(reqId, object : WebView.VisualStateCallback() {
                                 override fun onComplete(requestId: Long) {
-                                    if (requestId != reqId || disposedRef.get()) return
+                                    if (requestId != reqId || viewDisposed.get()) return
                                     view.postOnAnimation {
-                                        if (disposedRef.get()) return@postOnAnimation
+                                        if (viewDisposed.get()) return@postOnAnimation
                                         curPainted()
                                         if (needsStillRef.get() && capturedKeyRef.compareAndSet("", loadTag)) {
                                             captureWebViewStill(view, targetStillRef.get())?.let(curCaptured)
@@ -5740,10 +5781,10 @@ private fun CanvasFramePreviewWebView(
                             })
                         }
                         override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                            if (request?.isForMainFrame == true && !disposedRef.get()) curFailed()
+                            if (request?.isForMainFrame == true && !viewDisposed.get()) curFailed()
                         }
                         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                            if (!disposedRef.get()) curStopped()
+                            if (!viewDisposed.get()) curStopped()
                             return true
                         }
                     }
@@ -5753,6 +5794,7 @@ private fun CanvasFramePreviewWebView(
                     surfaceWidthPx = surface.widthPx,
                     surfaceHeightPx = surface.heightPx,
                     webView = previewWebView,
+                    disposed = viewDisposed,
                 ).apply {
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -5772,7 +5814,7 @@ private fun CanvasFramePreviewWebView(
                 }
             },
             onRelease = { container ->
-                disposedRef.set(true)
+                container.disposed.set(true)
                 container.webView.stopLoading()
                 container.removeView(container.webView)
                 container.webView.destroy()
@@ -5802,12 +5844,14 @@ private fun CanvasFocusedPageOverlay(
     contentRenderer: (@Composable (String, Modifier) -> Unit)? = null,
 ) {
     val colors = Palette.colors
+    val isBlankPage = placed.page.blank || placed.page.file.isNullOrBlank()
     val pageFile = placed.page.file ?: ArtifactPaths.ENTRY
     val pageTitle = placed.page.name ?: YuyuStrings.tf("Page %lld", placed.page.number)
-    var html by remember(version, pageFile) { mutableStateOf<String?>(null) }
-    var failed by remember(version, pageFile) { mutableStateOf(false) }
+    var html by remember(version, pageFile, isBlankPage) { mutableStateOf<String?>(null) }
+    var failed by remember(version, pageFile, isBlankPage) { mutableStateOf(false) }
 
-    LaunchedEffect(version, pageFile) {
+    LaunchedEffect(version, pageFile, isBlankPage) {
+        if (isBlankPage) return@LaunchedEffect
         html = runCatching {
             withContext(Dispatchers.IO) {
                 String(fetchFile(version, pageFile), Charsets.UTF_8)
@@ -5875,6 +5919,7 @@ private fun CanvasFocusedPageOverlay(
                         size = 16.dp,
                         tint = if (pageIndex < totalPages - 1) colors.ink else colors.disabled,
                         modifier = Modifier
+                            .testTag("canvas-focus-next")
                             .clip(CircleShape)
                             .clickable(enabled = pageIndex < totalPages - 1, onClick = onNext)
                             .padding(4.dp),
@@ -5885,7 +5930,17 @@ private fun CanvasFocusedPageOverlay(
         HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
 
         val contentHtml = html
-        if (contentHtml == null) {
+        if (isBlankPage) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("canvas-focused-blank"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(YuyuStrings.t("Drawing…"), style = YuyuType.body, color = colors.faint)
+            }
+        } else if (contentHtml == null) {
             Box(
                 modifier = Modifier
                     .weight(1f)
