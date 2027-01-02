@@ -376,8 +376,10 @@ export class ClipboardShare {
         file = { id, focus: this.focus, input: viewer.inputTarget }
         if (viewer.mode !== 'control' || viewer.paused || images.has(id)) return
         if (viewer.inputTarget.late) this.newest?.abort()
-        // One transfer and one subsequent offer can be in flight together.
-        if (images.size >= 2) images.values().next().value?.finish(false)
+        // One transfer and one subsequent offer can be in flight together. A third picture
+        // takes the place of the one that waits, not of the one on its way.
+        const open = [...images.values()].filter((other) => other.pending && !other.pressed)
+        if (open.length >= 2) open.at(-1)!.finish(false)
         const image = new ImagePaste(viewer.inputTarget, () => images.delete(id))
         images.set(id, image)
         const attach = () => image.attach(() => this.focus)

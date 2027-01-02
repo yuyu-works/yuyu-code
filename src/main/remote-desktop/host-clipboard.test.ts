@@ -804,6 +804,31 @@ describe('input following an image paste', () => {
     },
   )
 
+  it('replaces the picture that waits, not the one on its way', async () => {
+    const h = await ready()
+    const finish = await h.image()
+    h.send({ type: 'clipboard.target', id: 3 })
+    h.send({ type: 'clipboard.target', id: 5 })
+    h.send({ type: 'input', event: ENTER })
+    finish()
+    await advance(250)
+    expect(h.messages()).toContainEqual({ type: 'clipboard.image', id: 1, status: 'pasted' })
+    expect(h.inputs()).toEqual([paste])
+    h.clip.push(clipFrame(4, 3))
+    const last = h.png.slice()
+    last[40]++
+    const info = new TextEncoder().encode(JSON.stringify(imageInfo(last)))
+    h.clip.push(clipFrame(1, 5, last.length, info, true))
+    await advance()
+    h.clip.push(clipFrame(3, 5, 0, last))
+    await advance(250)
+    expect(h.images).toEqual([h.png, last])
+    // The second picture is missing, so the Enter meant for all three does not go out.
+    expect(h.inputs()).toEqual([paste, paste])
+    h.send({ type: 'input', event: ENTER })
+    expect(h.inputs()).toEqual([paste, paste, ENTER])
+  })
+
   it('keeps an image 15 ms after text behind the preceding paste', async () => {
     const h = await ready()
     const writing = Promise.withResolvers<void>()
