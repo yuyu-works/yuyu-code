@@ -19,6 +19,7 @@ import {
 } from '@shared/config-sync'
 import { quarantineFile, readJsonFile, UnreadFileError, writeFileAtomic } from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
+import { InMemorySnapshotKeys, SnapshotKeyFiles, type SnapshotKeys } from './snapshot-keys'
 
 export const SYNC_MASTER_KEY_BYTES = 32
 export const SYNC_IV_BYTES = 12
@@ -537,9 +538,11 @@ export interface SyncKeyStore {
   loadKey(accountId: string): Promise<{ masterKey: Uint8Array; plainText: boolean } | null>
   saveKey(accountId: string, masterKey: Uint8Array): Promise<{ plainText: boolean }>
   deleteKey(accountId: string): Promise<void>
+  /** Beside the key of sync, which neither replaces nor deletes them. */
+  readonly snapshotKeys: SnapshotKeys
 }
 
-interface StoredKeyFile {
+export interface StoredKeyFile {
   version: 1
   masterKey: string
   encrypted: boolean
@@ -551,13 +554,13 @@ function keyFilePath(dir: string, accountId: string): string {
   return join(dir, `sync-key-${hash}.json`)
 }
 
-function isBase64MasterKey(text: unknown): text is string {
+export function isBase64MasterKey(text: unknown): text is string {
   if (typeof text !== 'string') return false
   const buf = Buffer.from(text, 'base64')
   return buf.length === SYNC_MASTER_KEY_BYTES && buf.toString('base64') === text
 }
 
-function parseStoredKeyFile(raw: unknown): StoredKeyFile | null {
+export function parseStoredKeyFile(raw: unknown): StoredKeyFile | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const { version, masterKey, encrypted, plainText } = raw as Record<string, unknown>
   if (
@@ -578,10 +581,14 @@ function parseStoredKeyFile(raw: unknown): StoredKeyFile | null {
  * 无可用系统钥匙串时退化为仅当前用户可读的 0600 文件，并在系统提示重加密时自动回写。
  */
 export class SafeStorageSyncKeyStore implements SyncKeyStore {
+  readonly snapshotKeys: SnapshotKeys
+
   constructor(
     private readonly dir: string,
     private readonly cipher: IdentityCipher,
-  ) {}
+  ) {
+    this.snapshotKeys = new SnapshotKeyFiles(dir, cipher)
+  }
 
   async hasKey(accountId: string): Promise<boolean> {
     const loaded = await this.loadKey(accountId)
@@ -647,7 +654,11 @@ export class SafeStorageSyncKeyStore implements SyncKeyStore {
  * Daemon 模式专用主密钥文件存储：直接以 0600 权限原子落盘（无系统钥匙串依赖）。
  */
 export class FileSyncKeyStore implements SyncKeyStore {
-  constructor(private readonly dir: string) {}
+  readonly snapshotKeys: SnapshotKeys
+
+  constructor(private readonly dir: string) {
+    this.snapshotKeys = new SnapshotKeyFiles(dir, null)
+  }
 
   async hasKey(accountId: string): Promise<boolean> {
     return (await this.loadKey(accountId)) !== null
@@ -692,6 +703,7 @@ export class FileSyncKeyStore implements SyncKeyStore {
 
 /** 内存密钥存储实现，适合测试或临时无落盘场景。 */
 export class InMemorySyncKeyStore implements SyncKeyStore {
+  readonly snapshotKeys: SnapshotKeys = new InMemorySnapshotKeys()
   private readonly keys = new Map<string, Uint8Array>()
 
   async hasKey(accountId: string): Promise<boolean> {

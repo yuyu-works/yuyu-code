@@ -9,6 +9,7 @@ import {
   type SyncOptionalDomains,
 } from '@shared/config-sync'
 import { canonicalPluginId } from '@shared/plugin-sync-id'
+import { SyncBackendError } from './cloud-backend'
 import type { SyncRestoreContext, SyncRollbackItemRef } from './manager'
 import { computeSyncChecksum as checksum, type SyncBackupStore } from './merge'
 import type { ExportedSyncItems, LocalOriginals } from './provider'
@@ -21,7 +22,8 @@ export class RestoreStopped extends Error {
       code === 'sync_retry_changed'
         ? 'An item to restore changed meanwhile'
         : 'Could not save a snapshot before restoring'
-    super(syncErrorText(code, message), { cause })
+    const isLocked = cause instanceof SyncBackendError && cause.code === 'keyring_unavailable'
+    super(syncErrorText(isLocked ? cause.code : code, message), { cause })
     this.name = 'RestoreStopped'
   }
 }

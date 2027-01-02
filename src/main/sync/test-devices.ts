@@ -8,11 +8,12 @@ import type { AccountStatus } from '@shared/account'
 import type { ConfigSyncDomain } from '@shared/config-sync'
 import { SettingsStore } from '../settings'
 import { YuyuCloudSyncBackend } from './cloud-backend'
-import { InMemorySyncKeyStore } from './crypto'
+import { InMemorySyncKeyStore, type SyncKeyStore } from './crypto'
 import type { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter, type DesktopLocalSyncAdapterDeps } from './local-adapter'
 import { ConfigSyncManager, type ConfigSyncManagerOptions } from './manager'
 import { ConfigSyncService, type ConfigSyncServiceDeps } from './service'
+import { SnapshotSeal } from './snapshot-seal'
 
 const temporary: string[] = []
 
@@ -54,6 +55,14 @@ export async function device(deps: Partial<DesktopLocalSyncAdapterDeps> = {}): P
     remove: (name) => rm(path(name)),
     names: async () => (await readdir(commands)).sort(),
   }
+}
+
+/** Seals and opens snapshots as a manager with these keys does. */
+export function sealWith(
+  keys: SyncKeyStore = new InMemorySyncKeyStore(),
+  accountId = 'acc',
+): SnapshotSeal {
+  return new SnapshotSeal(keys.snapshotKeys, accountId)
 }
 
 export function gatewayBackend(
