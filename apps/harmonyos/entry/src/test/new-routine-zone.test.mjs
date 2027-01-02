@@ -1068,75 +1068,132 @@ test('RoutineWhereRows agents load failure row has 48vp Retry target, scaled fon
 test('NewRoutinePage suppresses late toast and callbacks after account switch, owner change, or lock', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: NOW });
 
-  for (const kind of ['owner', 'session', 'locked', 'relocked']) {
-    for (const outcome of ['reject', 'resolve']) {
-      accountSession.sessionGeneration = 1;
+  const makeCase = ({ lang = 'zh-CN' } = {}) => {
+    accountSession.sessionGeneration = 1;
+    securityLock.isLocked = false;
+    securityLock.lockCount = 0;
+    let owner = '["official","acct-a"]';
+    const pending = deferred();
+    const createdCalls = [];
+    const toasts = [];
+    const listeners = new Set();
+    const store = {
+      hosts: [{ id: 'tokyo', signal: 'connected' }],
+      hostAgentsByHost: { tokyo: [{ id: 'codex' }] },
+      selectedHostId: 'tokyo',
+      isHostConnected: () => true,
+      routineZoneByHost: { tokyo: 'Asia/Tokyo' },
+      workflowOwner: () => owner,
+      showToast: (...args) => toasts.push(args),
+      onHostConnectionChange: (fn) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      createRoutine: () => pending.promise,
+    };
+    const page = open(NewRoutinePage, {
+      store, palette: {}, lang, onCreated: r => createdCalls.push(r),
+    });
+    page.prompt = 'Nightly check';
+    const unlock = () => {
       securityLock.isLocked = false;
-      securityLock.lockCount = 0;
-      let owner = '["official","acct-a"]';
-      const pending = deferred();
-      const createdCalls = [];
-      const toasts = [];
-      const store = {
-        hosts: [{ id: 'tokyo', signal: 'connected' }],
-        hostAgentsByHost: { tokyo: [{ id: 'codex' }] },
-        selectedHostId: 'tokyo',
-        isHostConnected: () => true,
-        routineZoneByHost: { tokyo: 'Asia/Tokyo' },
-        workflowOwner: () => owner,
-        showToast: (...args) => toasts.push(args),
-        createRoutine: () => pending.promise,
-      };
-      const page = open(NewRoutinePage, {
-        store, palette: {}, lang: 'zh-CN', onCreated: r => createdCalls.push(r),
-      });
-      page.prompt = 'Nightly check';
-      const submitting = page.submit();
-      page.aboutToDisappear();
-      if (kind === 'owner') owner = '["official","acct-b"]';
-      if (kind === 'session') accountSession.sessionGeneration += 1;
-      if (kind === 'locked') securityLock.isLocked = true;
-      if (kind === 'relocked') securityLock.lockCount += 1;
+      for (const fn of [...listeners]) fn('');
+    };
+    return {
+      page, store, pending, createdCalls, toasts, listeners, unlock,
+      setOwner: (next) => { owner = next; },
+    };
+  };
 
-      if (outcome === 'reject') pending.reject(new Error('Host is offline'));
-      else pending.resolve({ id: 'r-new', hostId: 'tokyo' });
-      await submitting;
+  // 1. Account switch or owner change suppresses callbacks, errorText, and toasts on both open and closed pages, and always resets saving.
+  for (const kind of ['owner', 'session']) {
+    for (const closed of [true, false]) {
+      for (const outcome of ['reject', 'resolve']) {
+        const c = makeCase();
+        const submitting = c.page.submit();
+        if (closed) c.page.aboutToDisappear();
+        if (kind === 'owner') c.setOwner('["official","acct-b"]');
+        if (kind === 'session') accountSession.sessionGeneration += 1;
+        if (outcome === 'reject') c.pending.reject(new Error('Host is offline'));
+        else c.pending.resolve({ id: 'r-new', hostId: 'tokyo' });
+        await submitting;
 
-      assert.deepEqual(createdCalls, [], `${kind}/${outcome}: onCreated must not fire`);
-      assert.deepEqual(toasts, [], `${kind}/${outcome}: late toast must not show`);
-      assert.equal(page.errorText, '', `${kind}/${outcome}: errorText must stay empty`);
+        assert.equal(c.page.saving, false, `${kind}/${closed}/${outcome}: saving must reset`);
+        assert.deepEqual(c.createdCalls, [], `${kind}/${closed}/${outcome}: onCreated must not fire`);
+        assert.deepEqual(c.toasts, [], `${kind}/${closed}/${outcome}: late toast must not show`);
+        assert.equal(c.page.errorText, '', `${kind}/${closed}/${outcome}: errorText must stay empty`);
+      }
     }
   }
 
-  // Even if the page has not yet closed when an account switch or lock occurs, late results stay silent.
-  accountSession.sessionGeneration = 10;
-  securityLock.isLocked = false;
-  securityLock.lockCount = 5;
-  const pending = deferred();
-  const createdCalls = [];
-  const toasts = [];
-  const store = {
-    hosts: [{ id: 'tokyo', signal: 'connected' }],
-    hostAgentsByHost: { tokyo: [{ id: 'codex' }] },
-    selectedHostId: 'tokyo',
-    isHostConnected: () => true,
-    routineZoneByHost: { tokyo: 'Asia/Tokyo' },
-    workflowOwner: () => '["official","acct-a"]',
-    showToast: (...args) => toasts.push(args),
-    createRoutine: () => pending.promise,
-  };
-  const page = open(NewRoutinePage, {
-    store, palette: {}, lang: 'en', onCreated: r => createdCalls.push(r),
-  });
-  page.prompt = 'Nightly check';
-  const submitting = page.submit();
-  securityLock.lockCount += 1;
-  pending.reject(new Error('Host is offline'));
-  await submitting;
-  assert.deepEqual(createdCalls, []);
-  assert.deepEqual(toasts, []);
-  assert.equal(page.errorText, '');
-  assert.equal(page.saving, false);
+  // 2. Open page: locking and unlocking before the response arrives still finishes normally and resets saving.
+  for (const outcome of ['resolve', 'reject']) {
+    const c = makeCase({ lang: 'en' });
+    const submitting = c.page.submit();
+    assert.equal(c.page.saving, true);
+    securityLock.isLocked = true;
+    securityLock.lockCount += 1;
+    securityLock.isLocked = false;
+    if (outcome === 'resolve') c.pending.resolve({ id: 'r-unlocked', hostId: 'tokyo' });
+    else c.pending.reject(new Error('Host is offline'));
+    await submitting;
+
+    assert.equal(c.page.saving, false, `open relocked ${outcome}: saving must reset`);
+    if (outcome === 'resolve') {
+      assert.equal(c.createdCalls.length, 1);
+      assert.equal(c.createdCalls[0].id, 'r-unlocked');
+      assert.equal(c.page.errorText, '');
+    } else {
+      assert.deepEqual(c.createdCalls, []);
+      assert.ok(c.page.errorText.length > 0, 'open relocked reject: errorText should be shown');
+    }
+    assert.deepEqual(c.toasts, []);
+  }
+
+  // 3. Response arrives while still locked: silent while locked (saving still resets), then delivers on unlock (or stays silent if account changed while locked).
+  for (const [closed, outcome] of [[false, 'resolve'], [false, 'reject'], [true, 'reject'], [true, 'resolve']]) {
+    const c = makeCase({ lang: 'zh-CN' });
+    const submitting = c.page.submit();
+    if (closed) c.page.aboutToDisappear();
+    securityLock.isLocked = true;
+    securityLock.lockCount += 1;
+    if (outcome === 'resolve') c.pending.resolve({ id: 'r-deferred', hostId: 'tokyo' });
+    else c.pending.reject(new Error('Host is offline'));
+    await submitting;
+
+    assert.equal(c.page.saving, false, `locked ${closed}/${outcome}: saving must reset`);
+    assert.deepEqual(c.createdCalls, [], `locked ${closed}/${outcome}: silent while locked`);
+    assert.deepEqual(c.toasts, [], `locked ${closed}/${outcome}: no toast while locked`);
+    assert.equal(c.page.errorText, '', `locked ${closed}/${outcome}: no errorText while locked`);
+
+    c.unlock();
+    if (outcome === 'resolve') {
+      assert.equal(c.createdCalls.length, closed ? 0 : 1);
+      assert.deepEqual(c.toasts, []);
+    } else if (closed) {
+      assert.equal(c.toasts.length, 1, 'closed failure toast delivers after unlock');
+      assert.equal(c.toasts[0][3], 'alert');
+    } else {
+      assert.ok(c.page.errorText.length > 0, 'open failure errorText delivers after unlock');
+      assert.deepEqual(c.toasts, []);
+    }
+    assert.equal(c.listeners.size, 0, 'unlock listener must unsubscribe after delivery');
+  }
+
+  // 4. Closed failure arriving while locked is dropped if account switches before unlock.
+  {
+    const c = makeCase({ lang: 'zh-CN' });
+    const submitting = c.page.submit();
+    c.page.aboutToDisappear();
+    securityLock.isLocked = true;
+    securityLock.lockCount += 1;
+    c.pending.reject(new Error('Host is offline'));
+    await submitting;
+    accountSession.sessionGeneration += 1;
+    c.unlock();
+    assert.deepEqual(c.toasts, []);
+    assert.equal(c.listeners.size, 0);
+  }
 
   accountSession.sessionGeneration = 1;
   securityLock.isLocked = false;

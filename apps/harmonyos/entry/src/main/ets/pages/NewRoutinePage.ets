@@ -401,12 +401,26 @@ export struct NewRoutinePage {
     if (!this.canSubmit()) return;
     const owner = typeof this.store.workflowOwner === 'function' ? this.store.workflowOwner() : '';
     const accountGen = accountSession.sessionGeneration;
-    const locks = securityLock.lockCount;
-    const sameContext = (): boolean =>
+    const sameOwner = (): boolean =>
       (typeof this.store.workflowOwner !== 'function' || this.store.workflowOwner() === owner) &&
-      accountSession.sessionGeneration === accountGen &&
-      !securityLock.isLocked &&
-      securityLock.lockCount === locks;
+      accountSession.sessionGeneration === accountGen;
+    const runWhenUnlocked = (deliver: () => void): void => {
+      if (!sameOwner()) return;
+      if (!securityLock.isLocked) {
+        deliver();
+        return;
+      }
+      if (typeof this.store.onHostConnectionChange !== 'function') return;
+      const stop = this.store.onHostConnectionChange((): void => {
+        if (!sameOwner()) {
+          stop();
+          return;
+        }
+        if (securityLock.isLocked) return;
+        stop();
+        deliver();
+      });
+    };
     this.saving = true;
     this.errorText = '';
     try {
@@ -428,21 +442,23 @@ export struct NewRoutinePage {
         this.botGone(),
       );
       const created = await this.store.createRoutine(this.hostId, draft);
-      if (this.closed || !sameContext()) return;
-      this.onCreated(created);
+      this.saving = false;
+      runWhenUnlocked((): void => {
+        if (!this.closed) {
+          this.onCreated(created);
+        }
+      });
     } catch (e) {
       const message = friendlyErrorWords(e, this.lang);
-      if (this.closed) {
-        if (sameContext()) {
+      this.saving = false;
+      runWhenUnlocked((): void => {
+        if (this.closed) {
           this.store.showToast(message, '', undefined, 'alert');
+        } else {
+          this.errorText = message;
         }
-        return;
-      }
-      if (!sameContext()) {
-        this.saving = false;
-        return;
-      }
-      this.errorText = message;
+      });
+    } finally {
       this.saving = false;
     }
   }
