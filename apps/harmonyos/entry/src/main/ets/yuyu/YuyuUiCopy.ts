@@ -8,6 +8,7 @@ export interface YuyuUiCopy {
   // Artifacts
   versionNumber: string;
   imageFallback: string;
+  canvasFrameRetry: string;
   // Bots
   botPermissionSync: string;
   botPermissionRetry: string;
@@ -136,6 +137,7 @@ export interface YuyuUiCopy {
 const EN: YuyuUiCopy = {
   versionNumber: 'Version {n}',
   imageFallback: 'Image',
+  canvasFrameRetry: 'Couldn’t load. Tap to retry.',
   botPermissionSync: 'Syncing',
   botPermissionRetry: 'Couldn’t sync group permissions. Tap to retry.',
   scopePlaceholder: 'e.g. yuyu-works/yuyu-code',
@@ -257,6 +259,7 @@ const EN: YuyuUiCopy = {
 const ZH: YuyuUiCopy = {
   versionNumber: '第 {n} 版',
   imageFallback: '图片',
+  canvasFrameRetry: '没取到，点一下重试',
   botPermissionSync: '同步中',
   botPermissionRetry: '没能同步群聊权限，点这里重试。',
   scopePlaceholder: '例如：yuyu-works/yuyu-code',
