@@ -24,9 +24,11 @@ import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.android.ui.workflow.lastOnlineText
 import com.anzhiyu.yuyucode.kit.model.BotChat
+import com.anzhiyu.yuyucode.kit.model.BotChatOrder
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.ProjectOrderItem
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionOrder
+import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepState
@@ -36,6 +38,7 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.model.homeCommand
 import com.anzhiyu.yuyucode.kit.model.homeProjectFoldKey
 import com.anzhiyu.yuyucode.kit.model.openChatCount
+import com.anzhiyu.yuyucode.kit.model.orderBotChats
 import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.model.workflowStep
 import java.time.Instant
@@ -131,7 +134,9 @@ internal data class CardHomeRow(
     val decides: Boolean = false,
     val running: Int = if (node.cardRunning(waiting > 0)) 1 else 0,
     val fresh: Boolean = node.isUnread || chat?.unread == true,
+    val orderItemId: String? = null,
 ) : ProjectOrderItem by node {
+    override val itemId: String get() = orderItemId ?: node.itemId
     override val sortTitle: String get() = title
     val priority: Int get() = when {
         waiting > 0 -> 0
@@ -228,15 +233,19 @@ internal data class CardHomeSection(
     val dispatched: List<CardHomeRow> = emptyList(),
     val count: Int = rows.sumOf { it.batch.size.coerceAtLeast(1) },
     val pinnedBot: Boolean = false,
+    val filtered: Boolean = false,
+    val manualOrder: Boolean = false,
 ) {
     val running = rows.sumOf { it.running } + dispatched.sumOf { it.running }
     val waiting = rows.sumOf { it.waiting } + dispatched.sumOf { it.waiting }
     fun runningAt(nowMs: Long) = rows.sumOf { it.runningAt(nowMs) } + dispatched.sumOf { it.runningAt(nowMs) }
     fun activeOnly(): CardHomeSection? {
         if (rows.none { it.priority < 3 } && dispatched.none { it.priority < 3 }) return null
+        val kept = rows.filterIndexed { index, row -> row.priority < 3 || (bot != null && index == 0) }
         return copy(
-            rows = rows.filterIndexed { index, row -> row.priority < 3 || (bot != null && index == 0) },
+            rows = kept,
             dispatched = dispatched.filter { it.priority < 3 },
+            filtered = true,
         )
     }
 }
@@ -291,6 +300,7 @@ internal fun cardHomeRows(
     snapshot: HomeProjectsSnapshot,
     bots: List<HomeBotItem>,
     needs: List<WaitingRequestEntry>,
+    botChatOrders: Map<String, BotChatOrder> = emptyMap(),
 ): CardHomeRows {
     val questions = Questions(needs)
     val dispatch = CardHomeDispatch(snapshot, bots, questions)
@@ -321,13 +331,15 @@ internal fun cardHomeRows(
             }
         }
         val work = dispatch.projectRows(project)
+        val savedOrder = if (project.project == null) project.hostState.noProject?.sessionOrder else project.project.sessionOrder
         val entries = if (work.isEmpty()) rows else ProjectSessionOrder.sorted(
-            items = rows + work, by = project.currentSessionSort, order = project.project?.sessionOrder,
+            items = rows + work, by = project.currentSessionSort, order = savedOrder,
             unlisted = ProjectSessionOrder.Unlisted.TOP,
         )
         CardHomeSection(
             homeProjectFoldKey(project.host.id, project.project?.path), project.host, entries, project = project,
             count = project.nodes.size + work.sumOf { it.batch.size.coerceAtLeast(1) },
+            manualOrder = project.currentSessionSort == SessionSort.CUSTOM,
         )
     }
     // DeviceCache has already applied BotChatsOrder. Use that snapshot for both marks and chat names.
@@ -337,8 +349,15 @@ internal fun cardHomeRows(
         val bot = item.bot
         val main = bot.defaultChat?.id
         val byId = sessions[item.host.id].orEmpty()
-        val chats = bot.allChats.filterNot { it.archived }.distinctBy { it.id }
-            .sortedWith(compareBy<BotChat> { it.id != main }.thenByDescending { it.updatedAt })
+        val savedBotOrder = botChatOrders[item.key]
+        val chats = orderBotChats(
+            chats = bot.allChats.filterNot { it.archived }.distinctBy { it.id },
+            mainId = main,
+            order = savedBotOrder,
+            idOf = { it.id },
+            createdAtOf = { it.createdAt },
+            activityAtOf = { it.updatedAt },
+        )
         val rows = chats.map { chat ->
             val session = chat.sessionId?.let(byId::get)
             val asks = questions.forChat(item, chat, chat.id == main)
@@ -362,6 +381,7 @@ internal fun cardHomeRows(
             count = maxOf(bot.openChatCount, rows.size),
             pinnedBot = item.key !in unpinned,
             dispatched = dispatch.byBot[item.key].orEmpty().sortedByDescending { it.node.updatedAt },
+            manualOrder = savedBotOrder != null,
         )
     }
     return CardHomeRows(botSections, projects, pinned.sortedByDescending { it.node.pinnedAt })

@@ -110,16 +110,9 @@ object ProjectRpcActions {
         host.refreshAll()
     }
 
-    /** Saves the custom order of pinned project paths on [host]. */
-    suspend fun setPinnedProjectOrder(host: HostModel, order: List<String>): Result<Unit> = runCatchingActive {
-        host.client.channel.request(
-            "projects.setPinnedOrder",
-            buildJsonObject {
-                put("order", JsonArray(order.map { JsonPrimitive(it) }))
-            },
-        )
-        host.refreshAll()
-    }
+    /** Saves the custom order of pinned project paths on [host] optimistically with rollback on failure. */
+    suspend fun setPinnedProjectOrder(host: HostModel, order: List<String>): Result<Unit> =
+        host.savePinnedProjectOrder(order)
 
     /** Archives [path] and its sessions on [host]. */
     suspend fun archiveProject(host: HostModel, path: String): Result<Project> = runCatchingActive {
@@ -193,9 +186,10 @@ object ProjectRpcActions {
         host: HostModel,
         projectPath: String?,
         sort: SessionSort,
+        order: List<String>? = null,
     ): Result<Unit> = runCatchingActive {
         val group = if (projectPath != null) SessionSortGroup.Project(projectPath) else SessionSortGroup.NoProject
-        host.client.setSessionSort(sort = sort, group = group)
+        host.client.setSessionSort(sort = sort, group = group, order = order)
         host.refreshAll()
     }
 
