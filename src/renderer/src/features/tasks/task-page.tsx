@@ -81,7 +81,7 @@ import { cn } from '@renderer/lib/utils'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { retryTaskLists, useTaskAbsence } from '@renderer/stores/task-absence'
-import { useTasksStore } from '@renderer/stores/tasks'
+import { useTasksStore, useTaskStopping } from '@renderer/stores/tasks'
 import {
   openArtifact,
   openArtifactTab,
@@ -523,6 +523,7 @@ function TaskBar({
   const measure = () => setWidth(titleRef.current?.getBoundingClientRect().width ?? 0)
   const [moreOpen, setMoreOpen] = useState(false)
   const stop = useTaskStop(task)
+  const stopping = useTaskStopping(task.id)
   const [deleting, setDeleting] = useState(false)
   const saveWorkflow = useSaveWorkflow(view)
   const progress = progressText(task)
@@ -634,6 +635,7 @@ function TaskBar({
               variant="outline"
               className="rounded-(--button-radius-sm)"
               title={t('menu.cancelConfirm')}
+              disabled={stopping}
               onClick={stop.request}
             >
               <Glyph icon={StopIcon} size={15} />

@@ -13,6 +13,7 @@ import { BarSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import { formatRoutineSchedule } from '../../theme/RoutineStrings';
 import { stringsFor } from '../../theme/Strings';
+import { damagedPairingsStrings } from '../../theme/DamagedPairingsStrings';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { formatRelativeTimestamp } from '../../theme/WorkflowStrings';
@@ -23,7 +24,7 @@ import type { OverviewAction } from './YuyuOverviewActions';
 import { YuyuOverviewFlowViews } from './YuyuOverviewFlowViews';
 import { overviewBotTarget, overviewStatus, overviewStepName, overviewStepState } from './YuyuOverviewStore';
 import type { OverviewWorkItem } from './YuyuOverviewStore';
-import { targetComputerNotPairedText } from '../YuyuWorkflowText';
+import { missingTargetComputerKind, targetComputerNotPairedText } from '../YuyuWorkflowText';
 import { overviewCount, overviewWords } from './YuyuOverviewText';
 import { routineAgentLabel } from './YuyuRoutineCardParts';
 import type { OverviewWords } from './YuyuOverviewText';
@@ -51,6 +52,7 @@ export struct YuyuOverviewDetailPage {
   onOpenArtifactLink: (url: string, host: string) => void = () => {};
   onOpenArtifact: (artifact: ArtifactSummary) => void = () => {};
   onAct: (item: OverviewWorkItem, action: OverviewAction, title?: string) => void = () => {};
+  onRepairPairing?: () => void;
 
   @State private selected: string = '';
   @State private excerpt: string = '';
@@ -245,12 +247,28 @@ export struct YuyuOverviewDetailPage {
     if (target && this.pageVisible && !securityLock.isLocked) this.onOpenBot(target.hostId, target.id);
   }
 
+  private showMissingTargetComputerToast(targetHost: string): void {
+    const kind = missingTargetComputerKind(targetHost, this.store.hostsUnread, this.store.unreadableHostIds);
+    if (kind === 'unpaired') {
+      this.store.showToast(targetComputerNotPairedText(this.language), '', undefined, 'alert');
+      return;
+    }
+    const damaged = damagedPairingsStrings(this.language);
+    const message = kind === 'unread' ? damaged.closedTitle : damaged.oneDamaged;
+    const repair = this.onRepairPairing;
+    if (repair !== undefined) {
+      this.store.showToast(message, stringsFor(this.language).hostsTitle, repair, 'alert', 6);
+    } else {
+      this.store.showToast(message, '', undefined, 'alert');
+    }
+  }
+
   private openSession(id: string): void {
     if (!id) return;
     const full = stepSessionKey(this.item.hostId, id);
     const targetHost = stepSessionHost(this.item.hostId, full);
     if (targetHost !== this.item.hostId && !this.store.hosts.some((host: HostSummary): boolean => host.id === targetHost)) {
-      this.store.showToast(targetComputerNotPairedText(this.language), '', undefined, 'alert');
+      this.showMissingTargetComputerToast(targetHost);
       return;
     }
     this.onOpenSession(full);

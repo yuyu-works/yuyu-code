@@ -1840,8 +1840,13 @@ export class RemoteDesktopKeyTracker {
       pasteModifier?: 'meta' | 'ctrl'
     },
   ): RemoteDesktopTrackedKeyPlan {
-    if (options.mode !== 'control' || key.isComposing || key.keyCode === 229) {
-      return { events: [], intercept: false }
+    if (options.mode !== 'control') return { events: [], intercept: false }
+    if (key.isComposing || key.keyCode === 229) {
+      // An input method takes what is typed, not the release of a key that is down there.
+      const { code } = key
+      if (action !== 'up' || !this.pressed.delete(code)) return { events: [], intercept: false }
+      const up = { kind: 'key', code, action, modifiers: keyModifiersOf(key) } as const
+      return { events: [up], intercept: false }
     }
 
     const plan = planRemoteDesktopKeyEvent(action, key, options)

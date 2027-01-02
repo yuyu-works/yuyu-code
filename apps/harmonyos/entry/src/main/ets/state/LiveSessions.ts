@@ -526,10 +526,12 @@ export interface BotMemoryProposalsUpdate {
   proposals: BotMemoryProposal[];
 }
 
-/** What removing a task's worktree left: the parts still on disk, and the commits to get back. */
+/** What removing a task's worktree left: the parts still on disk, what was removed, notices, and commits to get back. */
 export interface TaskWorktreeRemoved {
   kept: WorktreeHold[];
   saved: WorktreeSavedCommits[];
+  removedPaths?: string[];
+  notices?: string[];
 }
 
 export interface LiveSessionUpdate {
@@ -1357,6 +1359,19 @@ function filePaths(value: Object[]): string[] {
     if (p.length > 0) paths.push(p);
   }
   return paths;
+}
+
+function nonEmptyStrings(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const item: unknown = value[i];
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed.length > 0) out.push(trimmed);
+    }
+  }
+  return out;
 }
 
 function mapFileList(value: unknown): HostFileList {
@@ -5976,9 +5991,13 @@ export class LiveSessions {
     }
     if (request.method === 'tasks.removeWorktree') {
       const raw = object(result);
+      const removedPaths = nonEmptyStrings(raw.removedPaths);
+      const notices = nonEmptyStrings(raw.notices);
       const taskWorktreeRemoved: TaskWorktreeRemoved = {
         kept: parseWorktreeHolds(raw.kept), saved: parseWorktreeSaved(raw.saved),
       };
+      if (removedPaths.length > 0) taskWorktreeRemoved.removedPaths = removedPaths;
+      if (notices.length > 0) taskWorktreeRemoved.notices = notices;
       if (pending.taskRemoved) return { taskWorktreeRemoved };
       if (raw.taskRemoved === true) {
         const update = this.taskRemovalUpdate(text(request.params?.taskId));

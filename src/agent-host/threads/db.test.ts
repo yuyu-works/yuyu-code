@@ -3585,8 +3585,18 @@ describe("the thread database's token counts", () => {
     expect(marked('s-b').map((run) => [run.id, run.seen])).toEqual([['b', true]])
     expect(unseen()).toEqual({ unseenEnded: 2, unseenFailed: 0 })
     expect(marked('s-b')).toEqual([])
-    expect(marked().map((run) => run.id)).toEqual(['a', 'c'])
+    // Turning the routine off clears the marks, and keeps which runs nobody opened.
+    const cleared = db.routineMarkSeen({ routineId: 'r-1', unopened: true })
+    expect(cleared.map((run) => [run.id, run.seen, run.unopened])).toEqual([
+      ['a', true, true],
+      ['c', true, true],
+    ])
     expect(unseen()).toEqual({ unseenEnded: 0, unseenFailed: 0 })
+    expect(db.routineMarkSeen({ routineId: 'r-1', unopened: true })).toEqual([])
+    expect(marked('s-a').map((run) => [run.id, run.unopened])).toEqual([['a', undefined]])
+    expect(marked().map((run) => run.id)).toEqual(['c'])
+    const { runs } = db.routinePage({ routineId: 'r-1', before: null, limit: 10 })
+    expect(runs.filter((run) => run.unopened)).toEqual([])
     db.close()
   })
 

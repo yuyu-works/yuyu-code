@@ -83,6 +83,7 @@ export struct YuyuOverviewView {
   onOpenDocument: (host: string, task: string, artifact: string, version: number, title: string, round: string) => void = () => {};
   onOpenArtifactLink: (url: string, host: string) => void = () => {};
   onOpenArtifact: (artifact: ArtifactSummary) => void = () => {};
+  onRepairPairing?: () => void;
 
   @State private view: OverviewProjection = emptyOverview();
   @State private kind: OverviewKind = 'all';
@@ -770,6 +771,7 @@ export struct YuyuOverviewView {
       onOpenRoutine: this.onOpenRoutine, onOpenBot: this.onOpenBot, onOpenRequest: this.onOpenRequest,
       onOpenInbox: this.onOpenInbox, onOpenDocument: this.onOpenDocument, onOpenArtifact: this.onOpenArtifact,
       onOpenArtifactLink: this.onOpenArtifactLink, onAct: (row, action, title) => this.act(row, action, title),
+      onRepairPairing: this.onRepairPairing,
     }).layoutWeight(1).height('100%');
   }
 

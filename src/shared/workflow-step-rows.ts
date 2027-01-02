@@ -218,16 +218,17 @@ export function placeWorkflows<
 
 // A step created on another computer has no local SessionTaskRef. Match only remote step session
 // IDs from the task store, sharing one lookup across headers and open composers per snapshot.
-const remoteSteps = new WeakMap<Record<string, TaskSummary>, Map<string, TaskSummary>>()
+const remoteSteps = new WeakMap<object, Map<string, unknown>>()
 
-export function remoteStepTask(
-  summaries: Record<string, TaskSummary>,
+export function remoteStepTask<T extends Partial<Pick<TaskSummary, 'steps'>>>(
+  summaries: Readonly<Record<string, T>>,
   sessionId: string,
-): TaskSummary | undefined {
-  let index = remoteSteps.get(summaries)
+): T | undefined {
+  let index = remoteSteps.get(summaries) as Map<string, T> | undefined
   if (!index) {
     index = new Map()
     for (const task of Object.values(summaries)) {
+      if (!task.steps) continue
       for (const step of task.steps) {
         if (step.roundSessions) {
           for (const ref of step.roundSessions) {

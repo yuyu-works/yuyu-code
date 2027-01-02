@@ -113,13 +113,14 @@ import type {
 } from '../../state/OverviewDecisionNote';
 import { needWords } from './YuyuNeedText';
 import { overviewNoteStrings } from '../YuyuOverviewNoteStrings';
-import { targetComputerNotPairedText } from '../YuyuWorkflowText';
+import { missingTargetComputerKind, targetComputerNotPairedText } from '../YuyuWorkflowText';
 import type { NeedItem } from '../../state/RequestStore';
 import { discardQuestion } from '../../state/WorktreeQuestions';
 import { resolveProtectedPalette } from '../../theme/Palette';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { stringsFor } from '../../theme/Strings';
+import { damagedPairingsStrings } from '../../theme/DamagedPairingsStrings';
 import { fmtOverviewCount, overviewStrings } from '../../theme/OverviewStrings';
 import type { OverviewStrings } from '../../theme/OverviewStrings';
 import { requestStrings } from '../../theme/RequestStrings';
@@ -224,6 +225,7 @@ export struct YuyuInboxDetailPage {
   onOpenDocument?: (hostId: string, artifactId: string, title: string, version?: number) => void;
   onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
   onOpenLink?: (url: string) => void;
+  onRepairPairing?: () => void;
 
   /** The one source of what the page shows and what its buttons act on; see `ReviewDesk`. */
   @State view: ReviewView<UnifiedReviewItem> = { index: -1, count: 0, gone: false };
@@ -1441,11 +1443,27 @@ export struct YuyuInboxDetailPage {
     return this.store.botById(hostId, botId) !== undefined || !this.store.hasCurrentBotList(hostId);
   }
 
+  private showMissingTargetComputerToast(targetHost: string): void {
+    const kind = missingTargetComputerKind(targetHost, this.store.hostsUnread, this.store.unreadableHostIds);
+    if (kind === 'unpaired') {
+      this.store.showToast(targetComputerNotPairedText(this.lang), '', undefined, 'alert');
+      return;
+    }
+    const damaged = damagedPairingsStrings(this.lang);
+    const message = kind === 'unread' ? damaged.closedTitle : damaged.oneDamaged;
+    const repair = this.onRepairPairing;
+    if (repair !== undefined) {
+      this.store.showToast(message, stringsFor(this.lang).hostsTitle, repair, 'alert', 6);
+    } else {
+      this.store.showToast(message, '', undefined, 'alert');
+    }
+  }
+
   private openSessionChecked(fullSid: string): void {
     const slash = fullSid.indexOf('/');
     const targetHost = slash > 0 ? fullSid.substring(0, slash) : '';
     if (targetHost.length > 0 && this.store.hostById(targetHost) === undefined) {
-      this.store.showToast(targetComputerNotPairedText(this.lang), '', undefined, 'alert');
+      this.showMissingTargetComputerToast(targetHost);
       return;
     }
     this.onOpenSession(fullSid);
@@ -1473,7 +1491,7 @@ export struct YuyuInboxDetailPage {
       } else if (this.onOpenBot !== undefined) {
         const reqHost = item.botRequest.hostId;
         if (reqHost.length > 0 && this.store.hostById(reqHost) === undefined) {
-          this.store.showToast(targetComputerNotPairedText(this.lang), '', undefined, 'alert');
+          this.showMissingTargetComputerToast(reqHost);
         } else if (this.canOpenBotOnHost(reqHost, item.botRequest.botId)) {
           this.onOpenBot(reqHost, item.botRequest.botId);
         }

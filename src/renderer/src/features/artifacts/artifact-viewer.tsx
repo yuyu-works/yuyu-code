@@ -66,6 +66,7 @@ import {
 import { agentName } from '@renderer/stores/agents'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { useConnectionStore } from '@renderer/stores/connection'
+import { openSessionWithArtifact } from '@renderer/features/bots/open-bot-chat'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { resetTocWidth, setTocWidth, useTocWidth } from '@renderer/stores/toc-width'
@@ -80,7 +81,6 @@ import {
   newSessionPanelPath,
   openArtifact,
   MAIN_ARTIFACT_PANEL,
-  openSessionWithArtifact,
   panelSession,
   useViewStore,
 } from '@renderer/stores/view'
@@ -957,7 +957,7 @@ function Viewer(place: ViewerPlace) {
               onFollow={(sid) => followSession(sid)}
               onOpenSession={(sessionId) => {
                 const session = useSessionsStore.getState().byId[sessionId]
-                if (session) openSessionWithArtifact(session.id, session.projectPath, id)
+                if (session) openSessionWithArtifact(session, id)
               }}
             />
           ),
@@ -1323,7 +1323,7 @@ function Viewer(place: ViewerPlace) {
                   return
                 }
                 const session = useSessionsStore.getState().byId[followed.sessionId]
-                if (session) openSessionWithArtifact(session.id, session.projectPath, id)
+                if (session) openSessionWithArtifact(session, id)
               }
             : null
         }
@@ -1989,7 +1989,7 @@ function Viewer(place: ViewerPlace) {
               onAddPage={addDiagramPage}
               onOpenSession={(sessionId) => {
                 const session = useSessionsStore.getState().byId[sessionId]
-                if (session) openSessionWithArtifact(session.id, session.projectPath, id)
+                if (session) openSessionWithArtifact(session, id)
               }}
               walk={sheetWalk}
               comments={{
@@ -2402,9 +2402,7 @@ function Viewer(place: ViewerPlace) {
     problems: errorCount(webErrors),
     presence: viewerPresence,
     onChat:
-      place.where === 'main' && chatSession
-        ? () => openSessionWithArtifact(chatSession.id, chatSession.projectPath, id)
-        : null,
+      place.where === 'main' && chatSession ? () => openSessionWithArtifact(chatSession, id) : null,
     onPresent:
       !proxy && showing && !states.gone && (shown?.canvas || (isDeck && deck) || diagram)
         ? present

@@ -25,7 +25,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { openTaskOn } from '@renderer/stores/task-absence'
-import { useTasksStore } from '@renderer/stores/tasks'
+import { stopTaskOnce, useTasksStore, useTaskStopping } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openArtifactTab } from '@renderer/stores/view'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
@@ -192,6 +192,7 @@ function Running({
   const { t } = useTranslation('tasks')
   const [confirm, setConfirm] = useState(false)
   const [busy, act] = useAct()
+  const stopping = useTaskStopping(task.id)
   const { view } = useTaskView(task.id, !away)
   const step = currentStep(task)
   const stepSession = useSessionsStore((s) =>
@@ -212,7 +213,9 @@ function Running({
       const latest = await store.read(task.id)
       if (latest.status !== 'running' || latest.from?.sessionId !== sessionId) return
       if (!quickStop(latest, latest.deliverables)) return setConfirm(true)
-      await store.request(hostId, () => hostAt(hostId, 'tasks.cancel', { taskId: task.id }))
+      await stopTaskOnce(task.id, () =>
+        store.request(hostId, () => hostAt(hostId, 'tasks.cancel', { taskId: task.id })),
+      )
     })
   }
   return (
@@ -240,7 +243,7 @@ function Running({
               size="sm"
               className="k-wfc__btn"
               variant={quick ? 'outline' : 'ghost'}
-              disabled={busy}
+              disabled={busy || stopping}
               onClick={stop}
             >
               {t(quick ? 'return.quick' : 'return.stop')}

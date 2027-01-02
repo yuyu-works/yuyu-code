@@ -1,5 +1,5 @@
 import { inputCanvas } from './remote-desktop-canvas'
-import type { ManagedSession } from './remote-desktop-session-model'
+import { pictureSuspended, type ManagedSession } from './remote-desktop-session-model'
 import type { RemoteDesktopSessionSnapshot } from './remote-desktop-sessions'
 import { randomId } from '@shared/random-id'
 import {
@@ -10,7 +10,11 @@ import {
   type RemoteDesktopKeyTracker,
   type RemoteDesktopModifierFlagsLike,
 } from '@shared/remote-desktop'
-import { ViewerClipboard, type ViewerClipboardDeps } from '@shared/remote-desktop-viewer-clipboard'
+import {
+  ViewerClipboard,
+  type RemoteCopyState,
+  type ViewerClipboardDeps,
+} from '@shared/remote-desktop-viewer-clipboard'
 import {
   isClipboardImage,
   writesElsewhere,
@@ -72,6 +76,8 @@ const REPEATS_WITHIN_MS = 400
 // Only a DOM paste event tells us whether a captured shortcut carried an image.
 export class DesktopClipboard extends ViewerClipboard {
   private captured?: RemoteDesktopKeyboardInputLike
+  /** Whether the paste shortcut that the page handles itself was pressed here and is still down. */
+  private pasteHeld = false
   /** Keys pressed during a ⌘ shortcut. A browser on a Mac does not say when they are let go of. */
   private readonly shortcutKeys = new Set<string>()
   /** The ones released without a word from the browser. A late repeat may still come. */
@@ -92,22 +98,25 @@ export class DesktopClipboard extends ViewerClipboard {
     key: RemoteDesktopKeyboardInputLike,
     { captureShortcuts = false, dom = true }: { captureShortcuts?: boolean; dom?: boolean } = {},
   ) {
+    const ime = key.isComposing || key.keyCode === 229
     const pasteModifier =
-      dom && this.supportsImages && key.code === 'KeyV' && !key.isComposing && key.keyCode !== 229
+      dom && this.supportsImages && key.code === 'KeyV' && !ime
         ? window.kettu.platform === 'darwin'
           ? 'meta'
           : 'ctrl'
         : undefined
     const options = { mode: 'control', captureShortcuts, pasteModifier } as const
+    const { event } = planRemoteDesktopKeyEvent(action, key, options)
+    // The tracker does not know of a paste, which the page gets as an event of its own.
+    const pastes = dom && !ime && key.code === 'KeyV' && !event
     // A held key can outlive the connection. Local shortcuts still need their browser events.
     if (
       action === 'down' &&
       key.repeat &&
-      !tracker.has(key.code) &&
-      !this.assumedUp.has(key.code) &&
-      planRemoteDesktopKeyEvent(action, key, options).event
+      (event ? !tracker.has(key.code) && !this.assumedUp.has(key.code) : pastes && !this.pasteHeld)
     )
       return { events: [], intercept: true }
+    if (key.code === 'KeyV' && (action === 'up' || pastes)) this.pasteHeld = action === 'down'
     const pending =
       this.captured && (action === 'down' || key.code === 'KeyV')
         ? this.fromEvent(tracker, false, '')
@@ -115,7 +124,7 @@ export class DesktopClipboard extends ViewerClipboard {
     // A repeat or its own release settles that key. Any other key ends the wait for all.
     if (action === 'up' || key.repeat) {
       // An input method that took the key over keeps its release too.
-      if (key.isComposing || key.keyCode === 229) pending.push(...this.letGo(tracker, key.code))
+      if (ime) pending.push(...this.letGo(tracker, key.code))
       else this.settle(key.code)
     }
     if (action === 'down' && !repeatedRemoteDesktopModifier(key))
@@ -184,8 +193,15 @@ export class DesktopClipboard extends ViewerClipboard {
     const up = tracker.plan('up', v, { mode: 'control', captureShortcuts: true })
     return [...down, ...up.events]
   }
+  /** Releases the keys alone. A paste on its way goes on. */
+  releaseKeys(tracker: RemoteDesktopKeyTracker) {
+    this.captured = undefined
+    this.pasteHeld = false
+    return tracker.releaseAll()
+  }
   override cancelInput(all = false): void {
     this.captured = undefined
+    this.pasteHeld = false
     this.assumedUp.clear()
     super.cancelInput(all)
   }
@@ -225,6 +241,28 @@ export async function pasteOnDevice(
   if (shares && viewer.filesConnected) return viewer.paste(text, shares, files, image)
   if (text) return viewer.paste(text, shares)
   if (shares && image && viewer.supportsImages) await viewer.pasteImage(image)
+}
+
+/** Whether a copy from the computer can be written here now, or once the next picture is there. */
+export function remoteCopyState(
+  entry: ManagedSession,
+  controlled: (hostId: string | null) => ManagedSession | null,
+): RemoteCopyState {
+  const canvas = inputCanvas(entry)
+  if (canvas?.interactive === false) return 'gone'
+  if (controlled(entry.hostId)) return 'ready'
+  const { sink, target, snapshot, documentHidden } = entry
+  const { phase, attached, mode, watchOnly, locked, hasFirstFrame } = snapshot
+  const shown = sink?.small ? canvas?.interactive : attached && !documentHidden
+  return shown &&
+    phase === 'live' &&
+    mode === 'control' &&
+    watchOnly !== 'owner' &&
+    !locked &&
+    !pictureSuspended(entry) &&
+    (target.selecting || !hasFirstFrame)
+    ? 'waiting'
+    : 'gone'
 }
 
 export function clipboardOf(

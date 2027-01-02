@@ -12,23 +12,8 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { itemAtTop, STICK_TO_BOTTOM_THRESHOLD, type ReadingPosition } from './reading-position'
 import type { Item } from './thread-items'
 
-/** The entry an item starts with; a reply's footer and the turn's status start with none. */
-export function firstEntryOf(item: Item | undefined): string | null {
-  if (item?.type === 'entry') return item.id
-  if (item?.type === 'run' || item?.type === 'group' || item?.type === 'turn_steps') {
-    return item.ids[0] ?? null
-  }
-  return null
-}
-
-/** The entry that starts the first item at or after `index` that starts with one. */
-export function entryFrom(items: readonly Item[], index: number): string | null {
-  for (let i = Math.max(0, index); i < items.length; i++) {
-    const id = firstEntryOf(items[i])
-    if (id !== null) return id
-  }
-  return null
-}
+import { entryFrom, firstEntryOf } from './thread-paging'
+export { entryFrom, firstEntryOf }
 
 export function findRenderedItem(column: HTMLElement, itemKey: string): HTMLElement | null {
   if (

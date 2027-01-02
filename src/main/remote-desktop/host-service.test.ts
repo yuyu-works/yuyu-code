@@ -10150,9 +10150,8 @@ describe('media controls on the video port', () => {
     await t.startPaste()
     await vi.advanceTimersByTimeAsync(wait)
     await t.finishPaste()
-    const expired = wait === 500
-    expect(t.keys()).toEqual(expired ? [] : ['KeyV', 'KeyB'])
-    expect(t.releases()).toBe(before + Number(expired))
+    expect(t.keys()).toEqual(['KeyV', 'KeyB'])
+    expect(t.releases()).toBe(before)
     t.send({ type: 'session.setMode', mode: 'view' })
     t.send({ type: 'session.takeOver' })
     await vi.advanceTimersByTimeAsync(0)
@@ -10161,8 +10160,8 @@ describe('media controls on the video port', () => {
     t.handle.emitVideo(picture('jpeg', 3))
     t.confirm(3)
     await vi.advanceTimersByTimeAsync(1_000)
-    expect(t.keys()).toEqual(expired ? ['KeyD'] : ['KeyV', 'KeyB', 'KeyD'])
-    expect(t.releases()).toBe(before + Number(expired))
+    expect(t.keys()).toEqual(['KeyV', 'KeyB', 'KeyD'])
+    expect(t.releases()).toBe(before)
   })
 
   it('delivers keys in order when switching routes (15)', async () => {
@@ -10176,8 +10175,8 @@ describe('media controls on the video port', () => {
     const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1_000)
     try {
       await vi.advanceTimersByTimeAsync(0)
-      expect(t.keys()).toEqual(['KeyA'])
-      expect(t.releases()).toBe(before + 1)
+      expect(t.keys()).toEqual(['KeyA', 'KeyB'])
+      expect(t.releases()).toBe(before)
     } finally {
       now.mockRestore()
     }
@@ -10200,13 +10199,11 @@ describe('media controls on the video port', () => {
     else t.send(pastePart)
     if (what !== 'paste') t.key('KeyB')
     const before = t.releases()
-    if (handoff) {
-      t.handle.emitVideo(picture('jpeg', 2))
-      t.confirm(2)
-      await vi.advanceTimersByTimeAsync(0)
-    } else await t.startPaste()
+    t.handle.emitVideo(picture('jpeg', 2))
     const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + wait)
     try {
+      t.confirm(2)
+      await vi.advanceTimersByTimeAsync(0)
       gate.resolve()
       await vi.advanceTimersByTimeAsync(0)
       t.finishPaste().catch(() => {})
@@ -10229,6 +10226,42 @@ describe('media controls on the video port', () => {
     await vi.advanceTimersByTimeAsync(1_500)
     expect(t.keys().at(-1)).toBe('KeyD')
     expect(t.releases()).toBe(released)
+  })
+
+  it('sends all that waited for a switch confirmed in time, and then what came later', async () => {
+    const t = await switchRoute()
+    const before = t.releases()
+    for (let id = 1; id <= 3; id++) t.send({ ...pastePart, id, text: `text ${id}` })
+    t.key('KeyB')
+    await vi.advanceTimersByTimeAsync(900)
+    t.handle.emitVideo(picture('jpeg', 2))
+    t.confirm(2)
+    for (let i = 0; i < 300; i++) t.key('KeyC')
+    await vi.advanceTimersByTimeAsync(1_500)
+    for (let id = 1; id <= 3; id++) await t.finishPaste()
+    expect(t.write.mock.calls).toHaveLength(3)
+    expect(t.keys()).toEqual([...Array(3).fill('KeyV'), 'KeyB', ...Array(300).fill('KeyC')])
+    expect(t.releases()).toBe(before)
+  })
+
+  it('gives a switch that begins with a picture one second as well', async () => {
+    const t = await switchRoute()
+    const before = t.releases()
+    const up = { kind: 'key', code: 'MetaLeft', action: 'up' }
+    t.send({ type: 'clipboard.target', id: 3 })
+    await vi.advanceTimersByTimeAsync(600)
+    t.send({ type: 'input', event: up })
+    await vi.advanceTimersByTimeAsync(399)
+    expect(t.releases()).toBe(before)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.releases()).toBe(before + 1)
+    t.handle.emitVideo(picture('jpeg', 2))
+    t.confirm(2)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.inputs()).toEqual([])
+    t.key('KeyB')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.keys()).toEqual(['KeyB'])
   })
 
   const offer = { type: 'clipboard', id: 2, part: 0, parts: 1, text: 'abc' }
@@ -12846,6 +12879,21 @@ describe('controller-state change notifications across transports', () => {
     await vi.waitFor(() => expect(b.modeChanges()).toHaveLength(before + 1))
     expect(b.modeChanges().at(-1)).toMatchObject({ mode: 'view', activeController: null })
     expect(service.getStatus().activeController).toBeNull()
+  })
+
+  it('declines a handoff from a display that has passed the control on', async () => {
+    const { b, move, service, connectDataLane } = await displays()
+    const c = await connectDataLane('rd_c', 'mac', 'Mac', 'view')
+    move(c)
+    await vi.waitFor(() => expect(b.modeChanges()).toHaveLength(1))
+    move()
+    await vi.waitFor(() => expect(b.modeChanges()).toHaveLength(2))
+    expect(b.modeChanges()[1]).toMatchObject({
+      mode: 'view',
+      activeController: { viewerId: 'rd_c' },
+    })
+    expect(c.modeChanges()).toHaveLength(1)
+    expect(service.getStatus().activeController?.viewerId).toBe('rd_c')
   })
 
   it('declines a late handoff after the source disconnects', async () => {

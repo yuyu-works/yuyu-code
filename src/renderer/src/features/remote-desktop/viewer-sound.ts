@@ -57,7 +57,10 @@ function createPlayer(fail: (code: AudioFailure) => void): Player {
   }
 }
 
-type MuteNotice = 'local' | 'unsupported' | 'denied'
+type MuteNotice = 'local' | 'unsupported' | 'denied' | 'unanswered'
+
+/** How long the host may take to answer before the button can be used again. */
+const MUTE_ANSWER_MS = 5_000
 
 interface Status {
   on: boolean
@@ -66,6 +69,8 @@ interface Status {
   error?: AudioFailure
   mute?: MuteStatus
   canMute?: true | undefined
+  /** The host has been asked and may still answer. */
+  muteAsking?: true | undefined
   muteNotice?: { reason: MuteNotice } | undefined
 }
 
@@ -93,12 +98,17 @@ export class ViewerSound {
   private controlling = false
   /** The request the host has not answered yet. */
   private asked: boolean | undefined
+  /** It took too long. Its answer still counts, and another click may go ahead of it. */
+  private overdue = false
+  private answerTimer?: ReturnType<typeof setTimeout> | undefined
   /** The saved choice, or undefined until it has been read. */
   private muteWanted: boolean | undefined
   /** An early click is local to the listener until the host accepts it. */
   private muteDue: 'saved' | 'click' | undefined
   private wanted = false
   private retried = false
+  /** The speaker's last choice here, when the browser keeps nothing. */
+  private unsaved: boolean | undefined
   private readonly key: string
 
   constructor(
@@ -123,8 +133,22 @@ export class ViewerSound {
   }
   private update(status: Status) {
     const canMute = (this.canMute && status.on && !status.reconnecting) || undefined
-    this.status = { ...status, canMute }
+    const waits = this.muteDue === 'click' || (this.asked !== undefined && !this.overdue)
+    const muteAsking = (canMute && waits) || undefined
+    this.status = { ...status, canMute, muteAsking }
+    if (!muteAsking) this.stopWaiting()
+    else this.answerTimer ??= setTimeout(this.unanswered, MUTE_ANSWER_MS)
     for (const fn of this.listeners) fn()
+  }
+
+  private stopWaiting() {
+    clearTimeout(this.answerTimer)
+    this.answerTimer = undefined
+  }
+  private readonly unanswered = () => {
+    this.overdue = true
+    if (this.muteDue === 'click') this.muteDue = undefined
+    this.update({ ...this.status, muteNotice: { reason: 'unanswered' } })
   }
 
   attach = (handle: RemoteDesktopBinaryViewerHandle | null) => {
@@ -154,6 +178,7 @@ export class ViewerSound {
     } catch {
       /* storage is optional */
     }
+    this.wanted = this.unsaved ?? this.wanted
     this.start()
   }
   output(capabilities: string[] | undefined) {
@@ -192,29 +217,40 @@ export class ViewerSound {
   }
   /** Mutes the remote computer's own speakers. This device keeps playing. */
   mute = (on: boolean) => {
-    if (!this.canMute || !this.player || !this.controlling || this.asked !== undefined) return
+    if (!this.canMute || !this.player || !this.controlling) return
+    if (this.asked !== undefined && !this.overdue) return
     if (!on) this.saveMute(false)
     if (this.status.mute) this.ask(on)
-    else this.muteDue = on ? 'click' : undefined
+    else {
+      this.muteDue = on ? 'click' : undefined
+      this.update(this.status)
+    }
   }
   private ask(on: boolean) {
     this.muteDue = undefined
     this.asked = on
+    this.overdue = false
+    this.stopWaiting()
+    this.update(this.status)
     this.handle?.send({ type: AUDIO_MUTE, on })
   }
   control(on: boolean) {
     if (this.controlling === on) return
     this.controlling = on
     this.asked = undefined
+    this.overdue = false
     this.muteDue = on && !this.refused ? 'saved' : undefined
+    if (this.status.muteAsking) this.update(this.status)
     this.repeatMute()
   }
   /** The picture and its sound are on another route, where nothing has been asked yet. */
   moved() {
-    this.muteDue = this.asked === true || this.muteDue === 'click' ? 'click' : 'saved'
+    const due = this.asked === true || this.muteDue === 'click' ? 'click' : 'saved'
+    // After the button was freed, only another click asks again.
+    this.muteDue = this.overdue ? undefined : due
     this.asked = undefined
     const { mute, ...rest } = this.status
-    if (mute) this.update(rest)
+    if (mute || this.status.muteAsking) this.update(rest)
   }
   /** The host tells a new listener its state. A request before that could come too early. */
   private repeatMute() {
@@ -252,7 +288,10 @@ export class ViewerSound {
       this.saveMute(false)
     }
     if (denied || requested === this.asked) this.asked = undefined
-    this.update({ ...this.status, mute: message, ...(reason && { muteNotice: { reason } }) })
+    if (requested && this.asked === undefined) this.overdue = false
+    const shown = this.status.muteNotice
+    const muteNotice = reason ? { reason } : shown?.reason === 'unanswered' ? undefined : shown
+    this.update({ ...this.status, mute: message, muteNotice })
     this.repeatMute()
   }
   dismissMuteNotice = () => {
@@ -274,8 +313,9 @@ export class ViewerSound {
     try {
       if (this.preference) void this.preference(this.id, this.wanted).catch(() => {})
       else localStorage.setItem(this.key, this.wanted ? '1' : '0')
+      this.unsaved = undefined
     } catch {
-      /* storage is optional */
+      this.unsaved = this.wanted
     }
     if (this.wanted) this.start()
     else this.stop()
@@ -299,7 +339,9 @@ export class ViewerSound {
       })
       this.player = player
       this.asked = undefined
+      this.overdue = false
       this.muteDue = 'saved'
+      if (this.status.muteAsking) this.update(this.status)
       this.requestId = ++nextRequest
       handle.listen(true, this.requestId)
     } catch {

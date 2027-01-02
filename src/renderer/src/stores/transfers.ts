@@ -66,25 +66,33 @@ export function toggleTransferTray(): void {
 }
 
 export function dismissTransfer(id: string): void {
-  giveUp(useTransfersStore.getState().items.filter((item) => item.id === id))
+  giveUp(useTransfersStore.getState().items.find((item) => item.id === id))
   useTransfersStore.setState((state) => ({
     items: state.items.filter((item) => item.id !== id),
   }))
 }
 
-/** Drops what was kept of failed transfers, which nobody can try again now. */
-function giveUp(items: RemoteTransferItem[]): void {
-  for (const { id, state } of items) {
-    if (state !== 'error') continue
-    projectRefreshByTransferId.delete(id)
-    void window.kettu.remote.cancelTransfer(id).catch(() => {})
-  }
+/** Drops what was kept of a dismissed failed transfer, which nobody can try again now. */
+function giveUp(item: RemoteTransferItem | undefined): void {
+  if (item?.state !== 'error') return
+  projectRefreshByTransferId.delete(item.id)
+  void window.kettu.remote.cancelTransfer(item.id).catch(() => {})
 }
 
+/** Clears finished transfers while keeping active and failed rows until handled or dismissed. */
 export function clearCompletedTransfers(): void {
-  giveUp(useTransfersStore.getState().items)
   useTransfersStore.setState((state) => ({
-    items: state.items.filter((item) => item.state === 'running'),
+    items: state.items.filter((item) => item.state === 'running' || item.state === 'error'),
+  }))
+}
+
+/** Dismisses all failed transfers, cancelling each on the host just like dismissing one by one. */
+export function clearFailedTransfers(): void {
+  const failed = useTransfersStore.getState().items.filter((item) => item.state === 'error')
+  if (failed.length === 0) return
+  for (const item of failed) giveUp(item)
+  useTransfersStore.setState((state) => ({
+    items: state.items.filter((item) => item.state !== 'error'),
   }))
 }
 

@@ -56,6 +56,10 @@ import {
   saysWhereToListen,
 } from './direct-listen-file'
 import {
+  isCorruptRemoteDesktopShortcuts,
+  REMOTE_DESKTOP_SHORTCUTS_BACKUP,
+} from './settings-schema-remote-desktop'
+import {
   changedSections,
   mergeSettings,
   type MergeOptions,
@@ -578,6 +582,7 @@ export class SettingsStore {
   private removedProjects: RemovedProjects = new Map()
   private diskRemovedProjects = this.removedProjects
   private mergedWrite?: { savedAt: number; choices: Record<string, unknown> }
+  private shortcutsBackupChecked = false
 
   /**
    * `unset` has the synced settings whose value here is a default nobody chose. The file leaves
@@ -1471,6 +1476,29 @@ export class SettingsStore {
     return this.locked ? run() : withFileLock(filePath, run)
   }
 
+  /** Saves a corrupt on-disk remoteDesktop.shortcuts value once beside settings.json before overwriting it. */
+  private async backupCorruptShortcutsOnce(
+    filePath: string,
+    read: SettingsDiskRead,
+  ): Promise<void> {
+    if (this.shortcutsBackupChecked || read.kind !== 'ok') return
+    if (!isRecord(read.value) || !isRecord(read.value.remoteDesktop)) return
+    if (!Object.hasOwn(read.value.remoteDesktop, 'shortcuts')) return
+    const rawShortcuts = read.value.remoteDesktop.shortcuts
+    if (!isCorruptRemoteDesktopShortcuts(rawShortcuts)) return
+    const backupPath = join(dirname(filePath), REMOTE_DESKTOP_SHORTCUTS_BACKUP)
+    try {
+      await stat(backupPath)
+      this.shortcutsBackupChecked = true
+      return
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    await writeFileAtomic(backupPath, JSON.stringify(rawShortcuts, null, 2) + '\n', 0o600)
+    this.shortcutsBackupChecked = true
+    log.warn(`Saved corrupted remoteDesktop.shortcuts to ${backupPath}`)
+  }
+
   private async writeSettingsFile(filePath: string, serializedLocal: string): Promise<void> {
     const rawLocal = JSON.parse(serializedLocal) as Record<string, unknown>
     const local = parseSettingsFile(rawLocal).settings
@@ -1483,7 +1511,10 @@ export class SettingsStore {
       this.diskRemovedProjects = localRemoved
     }
     if (this.readOnlyFile) throw nonRetryableSettingsError(this.cannotSaveReason!)
-    if (read.kind === 'missing' || isDiskUnchanged(read, this.diskFingerprint)) return writeLocal()
+    if (read.kind === 'missing' || isDiskUnchanged(read, this.diskFingerprint)) {
+      await this.backupCorruptShortcutsOnce(filePath, read)
+      return writeLocal()
+    }
     const external = parseValidatedExternalDisk(read, this.diskSnapshot, this.markNewer)
     let merged: SettingsFile | undefined
     if (external) {
@@ -1525,6 +1556,7 @@ export class SettingsStore {
     )
     const file = stamped(filePath, withRemovedProjects(without(merged, unset), removed))
     const payload = JSON.stringify(file, null, 2) + '\n'
+    await this.backupCorruptShortcutsOnce(filePath, read)
     await writeFileAtomic(filePath, payload, 0o600)
     this.diskFingerprint = await recordSettingsWrite(filePath, payload)
     this.diskSnapshot = merged

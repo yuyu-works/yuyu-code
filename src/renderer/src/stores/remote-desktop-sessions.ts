@@ -1,6 +1,6 @@
 // Viewer transports and decoders outlive the canvas. Detached sessions pause until idle expiry.
 
-import { inputCanvas, setCanvasInteractive, syncNativeCursor } from './remote-desktop-canvas'
+import { setCanvasInteractive, syncNativeCursor } from './remote-desktop-canvas'
 import * as mirror from './remote-desktop-mirror'
 import { isPageHidden } from '@renderer/lib/page-hidden'
 import { createViewerControl, ViewerAccess, latestChoice } from './remote-desktop-control'
@@ -69,9 +69,10 @@ import {
 } from '@shared/remote-desktop'
 import { createShortcutSender, forgetShortcutFrame } from './remote-desktop-shortcut-input'
 import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
-import { clipboardOf } from './remote-desktop-clipboard'
+import { clipboardOf, remoteCopyState } from './remote-desktop-clipboard'
+import { createEntryInput } from './remote-desktop-entry-input'
 import { isClipboardImage } from '@shared/remote-desktop-clipboard'
-import { PointerMoves, roundedPosition } from '@shared/remote-desktop-moves'
+import { PointerMoves } from '@shared/remote-desktop-moves'
 import {
   attachRemoteWheel,
   type WheelPlatforms,
@@ -126,6 +127,8 @@ export type RemoteDesktopSessionPhase = ViewerPhase | 'reconnecting-p2p'
 export interface RemoteDesktopSessionSnapshot extends Omit<ViewerSnapshot, 'phase'>, ScreenChoice {
   phase: RemoteDesktopSessionPhase
   displayPeers?: string[] | null
+  /** The window of this app that was asked for its control and has not answered. */
+  controlAsked?: string | undefined
   /** A paused picture can remain clear while the new canvas is still input-locked. */
   resumingPreview?: boolean
   lastConnection?: RemoteDesktopLastConnection | null
@@ -164,7 +167,12 @@ const { applyHandoff, probe, controlled, syncDisplay, ...viewerControl } = creat
   getOrCreateEntry,
   (...args) => transport.request(...args),
   commitSnapshot,
-  releaseEntryInputs,
+  (entry) => releaseEntryInputs(entry),
+)
+const { sendInputNow, sendInputToEntry, releaseEntryInputs, releaseEntryKeys } = createEntryInput(
+  controlled,
+  (...args) => transport.request(...args),
+  () => transport.monotonicMs(),
 )
 export const {
   switchDisplayControl,
@@ -251,6 +259,7 @@ function commitSnapshot(
   if ('locked' in patch) patch.lockAfterSeq = patch.locked ? entry.afterSeq : undefined
   entry.snapshot = { ...entry.snapshot, ...patch }
   if (
+    patch.mode ||
     patch.phase ||
     patch.viewerId ||
     patch.displays ||
@@ -261,6 +270,7 @@ function commitSnapshot(
   if (reset && (wasPainted || restored || changedDisplay)) recoverDisplay(entry)
   else if (options?.confirmingSelection) recoverDisplay(entry, false)
   syncNativeCursor(entry)
+  if (entry.clipboard.holdsCopy) entry.clipboard.settleCopy(remoteCopyState(entry, controlled))
   useRemoteDesktopSessionsStore.setState((state) => ({
     byKey: { ...state.byKey, [entry.key]: entry.snapshot },
     ...(options?.setLastActive ? { lastActiveKey: entry.key } : {}),
@@ -405,64 +415,6 @@ function sendPause(entry: ManagedSession, paused: boolean): void {
     .catch(() => {})
 }
 
-/** Sends input in the order it was given, a paste that is not on its way yet included. */
-function sendInputToEntry(entry: ManagedSession, event: RemoteDesktopInputEvent): void {
-  const epoch = entry.connectEpoch
-  entry.clipboard.noteInput(event)
-  const generation = entry.clipboard.generation
-  const send = () => {
-    if (
-      entry.connectEpoch === epoch &&
-      generation === entry.clipboard.generation &&
-      controlled(entry.hostId, event) === entry &&
-      (entry.snapshot.notice?.code !== 'display_asleep' ||
-        entry.sleep.takeWake(event, transport.monotonicMs()))
-    )
-      return sendInputNow(entry, roundedPosition(event))
-  }
-  const write = () => entry.clipboard.afterPaste(event, send)
-  if (event.kind === 'mouseMove') return entry.moves.move(write)
-  entry.moves.flush()
-  void write()
-}
-
-function sendInputNow(
-  entry: ManagedSession,
-  event: RemoteDesktopInputEvent,
-): void | Promise<unknown> {
-  if (entry.binary) {
-    entry.binary.send({ type: 'input', event })
-    return
-  }
-  const id = entry.snapshot.viewerId
-  if (!id) return
-  void transport
-    .request(entry.hostId, 'remoteDesktop.input', { viewerId: id, event })
-    .catch(() => {})
-}
-
-function sendReleaseAllToEntry(entry: ManagedSession): void {
-  if (entry.binary) {
-    entry.binary.send({ type: 'input.releaseAll' })
-    return
-  }
-  const id = entry.snapshot.viewerId
-  if (!id) return
-  void transport.request(entry.hostId, 'remoteDesktop.releaseAll', { viewerId: id }).catch(() => {})
-}
-
-function releaseEntryInputs(entry: ManagedSession, all = false): void {
-  entry.clipboard.cancelInput(all)
-  entry.moves.clear()
-  entry.wheel?.stop()
-  if (entry.snapshot.phase !== 'live' || entry.snapshot.mode !== 'control') {
-    entry.keyTracker.clear()
-    return
-  }
-  for (const event of entry.keyTracker.releaseAll()) sendInputNow(entry, event)
-  sendReleaseAllToEntry(entry)
-}
-
 function scheduleConnectTimeout(entry: ManagedSession, epoch: number): void {
   clearConnectTimer(entry)
   const timeoutMs = transport.connectTimeoutMs ?? CONNECT_TIMEOUT_MS
@@ -516,7 +468,7 @@ function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): 
     return
   }
   if (code === 'screen_unlocked') {
-    if (entry.snapshot.locked && entry.keyTracker.size) releaseEntryInputs(entry)
+    if (entry.snapshot.locked) releaseEntryKeys(entry)
     if (!asleep && entry.snapshot.hasFirstFrame) {
       commitSnapshot(entry, { locked: null })
       mirror.resumeMirror(entry, requestFreshKeyframe)
@@ -1218,12 +1170,14 @@ function openViewer(entry: ManagedSession, epoch: number, options?: ConnectionOp
       case 'clipboard.image':
         return entry.clipboard.imageStatus(msg.status, msg.id)
       case 'clipboard':
-      case 'clipboard.long':
-        if (!controlled(entry.hostId) || inputCanvas(entry)?.interactive === false) {
-          entry.clipboard.forgetSharedText()
-        } else if (msg.type === 'clipboard') void entry.clipboard.receive(msg)
+      case 'clipboard.long': {
+        const state = remoteCopyState(entry, controlled)
+        if (msg.type === 'clipboard' && state !== 'gone')
+          void entry.clipboard.receive(msg, state === 'waiting')
+        else if (state !== 'ready') entry.clipboard.forgetSharedText()
         else commitSnapshot(entry, { clipboardNotice: { kind: 'long' } })
         break
+      }
       case 'session.pong': {
         const rtt = Math.max(1, Math.round(transport.monotonicMs() - msg.sentAtMs))
         commitSnapshot(entry, { rttMs: rtt })
@@ -1695,6 +1649,7 @@ export function forgetRemoteDesktopHost(hostId: string | null): void {
   const alive = isRemoteDesktopSessionAlive(entry.snapshot.phase)
   if (alive) releaseEntryInputs(entry)
   entry.connectEpoch += 1
+  entry.access.action = undefined
   teardownTransport(entry, alive)
   if (alive) mainScreenEnded(hostId)
   managed.delete(key)
@@ -1761,6 +1716,7 @@ export function setRemoteDesktopDocumentHidden(
   if (hidden) {
     if (entry.snapshot.notice?.code === 'capture_failed') commitSnapshot(entry, { notice: null })
     releaseEntryInputs(entry)
+    entry.clipboard.settleCopy('gone')
     clearWatchdogs(entry)
   }
   sendPause(entry, hidden)

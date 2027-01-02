@@ -18,6 +18,7 @@ export function MuteItem({ sound, speaker }: Props) {
   return (
     <DropdownMenuCheckboxItem
       checked={speaker.mute?.requested === true}
+      disabled={speaker.muteAsking}
       onCheckedChange={(on) => sound.mute(on)}
     >
       <Icon icon={VolumeMute02Icon} size={15} />

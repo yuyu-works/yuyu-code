@@ -117,3 +117,22 @@ export function harborTileMetrics(stageH: number): HarborTileMetrics {
     topPad: Math.round(clamp(h * 0.18, 10, 62)),
   };
 }
+
+export const WELCOME_SIDE_BY_SIDE_MIN_WIDTH: number = 520;
+export const WELCOME_SIDE_BY_SIDE_MAX_HEIGHT: number = 680;
+
+export function seaBackdropColor(dark: boolean): string {
+  return dark ? '#0E233A' : '#EAF3FA';
+}
+
+export function isWelcomeSideBySide(widthVp: number, heightVp: number): boolean {
+  return widthVp >= WELCOME_SIDE_BY_SIDE_MIN_WIDTH &&
+    widthVp > heightVp &&
+    heightVp > 0 &&
+    heightVp < WELCOME_SIDE_BY_SIDE_MAX_HEIGHT;
+}
+
+export function welcomeSidePictureHeight(bodyHeightVp: number, viewportHeightVp: number): number {
+  const available = bodyHeightVp > 0 ? bodyHeightVp : Math.max(120, viewportHeightVp - 72);
+  return Math.max(120, Math.min(340, Math.floor(available)));
+}

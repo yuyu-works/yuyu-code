@@ -28,7 +28,7 @@ import type { RemoteDesktopReceiveAck, RemoteDesktopVideoPacket } from './Remote
 import {
   pluginSupportsRemoteDesktopInputReleaseAll, RemoteDesktopKeyTracker, sanitizeRemoteDesktopInputEvent,
 } from './RemoteDesktopInput';
-import type { RemoteDesktopInputEvent, RemoteDesktopMode } from './RemoteDesktopInput';
+import type { RemoteDesktopInputEvent, RemoteDesktopMode, RemoteDesktopMouseButton } from './RemoteDesktopInput';
 
 import { RD_PLUGIN_ID } from './RdRelay';
 
@@ -622,6 +622,26 @@ export class RemoteDesktopBinarySession {
     return this.control.write(encodeRemoteDesktopControlMessage(this.media?.take(message) ?? message));
   }
 
+  private sendBatch(messages: Record<string, unknown>[]): Promise<void> {
+    if (!messages.length) return Promise.resolve();
+    if (messages.length === 1) return this.send(messages[0]);
+    if (!this.control || this.ended) return Promise.reject(new Error('Desktop session closed'));
+    const encoded: Uint8Array[] = [];
+    let total = 0;
+    for (const message of messages) {
+      const chunk = encodeRemoteDesktopControlMessage(this.media?.take(message) ?? message);
+      encoded.push(chunk);
+      total += chunk.length;
+    }
+    const combined = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of encoded) {
+      combined.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return this.control.write(combined);
+  }
+
   private enqueue(message: Record<string, unknown>): void {
     void this.send(message).catch((error: Error): void => this.close(error));
   }
@@ -742,13 +762,22 @@ export class RemoteDesktopBinarySession {
     return sent;
   }
 
-  async releaseAll(): Promise<void> {
+  async releaseAll(buttons: readonly RemoteDesktopMouseButton[] = []): Promise<void> {
     const events = this.keys.releaseAll();
     if (this.mode !== 'control') return;
     if (pluginSupportsRemoteDesktopInputReleaseAll(this.sink.pluginVersion)) {
       await this.send({ type: 'input.releaseAll' });
     } else {
-      for (const event of events) await this.input(event);
+      const messages: Record<string, unknown>[] = [];
+      for (const button of buttons) {
+        const up = sanitizeRemoteDesktopInputEvent({ kind: 'mouseButton', button, action: 'up' });
+        if (up) messages.push({ type: 'input', event: up });
+      }
+      for (const event of events) {
+        const clean = sanitizeRemoteDesktopInputEvent(event);
+        if (clean) messages.push({ type: 'input', event: clean });
+      }
+      await this.sendBatch(messages);
     }
   }
 

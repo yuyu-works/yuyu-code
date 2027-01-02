@@ -62,17 +62,18 @@ test('pure mute logic hides on missing capability, listening, or control and fol
   });
   assert.equal(m.remembered, true);
 
-  // Tap off -> sends on: false, saves false immediately, ignores rapid taps and stale requested: true.
-  assert.deepEqual(m.toggle(), { visible: true, active: true, pending: true, send: false, save: false });
-  assert.equal(m.remembered, false);
+  // Tap off -> sends on: false, keeps saved until host confirms off, ignores rapid taps and stale requested: true.
+  assert.deepEqual(m.toggle(), { visible: true, active: true, pending: true, send: false });
+  assert.equal(m.remembered, true);
   assert.deepEqual(m.toggle(), { visible: true, active: true, pending: true });
   assert.deepEqual(m.receive({ state: 'on', requested: true, denied: false }), {
     visible: true, active: true, pending: true,
   });
-  assert.equal(m.remembered, false);
+  assert.equal(m.remembered, true);
   assert.deepEqual(m.receive({ state: 'off', requested: false, denied: false }), {
-    visible: true, active: false, pending: false,
+    visible: true, active: false, pending: false, save: false,
   });
+  assert.equal(m.remembered, false);
 });
 
 test('pure mute logic clears saved on local, preserves saved on denied/unsupported, and shows each notice once', () => {
@@ -869,10 +870,10 @@ test('criterion 7: bilingual strings, localized toasts, and narrow/large-font/la
     }
   }
 
-  // Verify all three toasts localize cleanly in Chinese through DesktopStage.
+  // Verify all four mute toasts localize cleanly in Chinese and English through DesktopStage.
   for (const [language, expected] of [
-    ['zh-CN', [zh.muteLocal, zh.muteDenied, zh.muteUnsupported]],
-    ['en', [en.muteLocal, en.muteDenied, en.muteUnsupported]],
+    ['zh-CN', [zh.muteLocal, zh.muteDenied, zh.muteTimedOut, zh.muteUnsupported]],
+    ['en', [en.muteLocal, en.muteDenied, en.muteTimedOut, en.muteUnsupported]],
   ]) {
     const system = soundSystem();
     const toasts = [];
@@ -972,6 +973,7 @@ test('criterion 7: bilingual strings, localized toasts, and narrow/large-font/la
       type: 'audio.mute.state', state: 'off', requested: false, denied: true,
     }));
     await setImmediate();
+    stage.desktopOutput.muteNotice('timeout');
     muteTile().onClick[0]();
     await setImmediate();
     await controlStream.write(encodeRemoteDesktopControlMessage({
@@ -1256,4 +1258,421 @@ test('late failure from an earlier mute send does not clear a newer pending send
   assert.equal(sends.length, 4);
   assert.equal(sends[3].on, false);
   sends[3].resolve();
+});
+
+test('turning mute off keeps saved choice on denial or timeout and clears only when host confirms off', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const savedSound = new Map([['one', true]]);
+  const savedMute = new Map([['one', true]]);
+  const f = await viewerSession(t, { savedSound, savedMute });
+  await f.sendControl({ type: 'audio.mute.state', state: 'on', requested: true });
+  await setImmediate();
+  assert.equal(f.state.mutedThere, true);
+  assert.equal(savedMute.get('one'), true);
+
+  // Tap OFF -> host denies -> saved stays true and button stays lit.
+  f.viewer.toggleMuteThere();
+  await setImmediate();
+  assert.equal(savedMute.get('one'), true);
+  await f.sendControl({ type: 'audio.mute.state', state: 'on', requested: true, denied: true });
+  await setImmediate();
+  assert.equal(f.state.mutedThere, true);
+  assert.equal(savedMute.get('one'), true);
+  assert.deepEqual(f.muteNotices, ['denied']);
+
+  // Tap OFF -> host never replies -> after 5s button unlocks, notice fires, saved stays true.
+  const sentBefore = f.muteMessages().length;
+  f.viewer.toggleMuteThere();
+  await setImmediate();
+  assert.equal(f.muteMessages().length, sentBefore + 1);
+  t.mock.timers.tick(4999);
+  f.viewer.toggleMuteThere();
+  assert.equal(f.muteMessages().length, sentBefore + 1);
+  t.mock.timers.tick(1);
+  assert.deepEqual(f.muteNotices, ['denied', 'timeout']);
+  assert.equal(savedMute.get('one'), true);
+  assert.equal(f.state.mutedThere, true);
+
+  // Now button is unlocked again -> tap OFF -> host confirms off -> saved clears to false.
+  f.viewer.toggleMuteThere();
+  await setImmediate();
+  assert.equal(f.muteMessages().length, sentBefore + 2);
+  await f.sendControl({ type: 'audio.mute.state', state: 'off', requested: false });
+  await setImmediate();
+  assert.equal(f.state.mutedThere, false);
+  assert.equal(savedMute.get('one'), false);
+});
+
+test('unanswered mute request unlocks at 5s with localized notice and handles late replies without flipping back', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const strings = load('yuyu/RemoteDesktopStrings.ets');
+  assert.equal(strings.desktopControlsStrings('zh-CN').muteTimedOut, '那台电脑没回应，再点一次试试');
+  assert.equal(strings.desktopControlsStrings('en').muteTimedOut, 'That computer didn’t respond. Tap to try again.');
+
+  const savedSound = new Map([['one', true]]);
+  const savedMute = new Map();
+  const f = await viewerSession(t, { savedSound, savedMute });
+  f.viewer.toggleMuteThere();
+  await setImmediate();
+  assert.equal(f.muteMessages().length, 1);
+
+  // Unanswered -> times out at 5s and becomes clickable again.
+  t.mock.timers.tick(5000);
+  assert.deepEqual(f.muteNotices, ['timeout']);
+  assert.equal(f.state.mutedThere, false);
+
+  // Late reply from the first request arrives -> accepted by current rule (lit, not saved).
+  await f.sendControl({ type: 'audio.mute.state', state: 'on', requested: true });
+  await setImmediate();
+  assert.equal(f.state.mutedThere, true);
+  assert.equal(savedMute.get('one'), undefined);
+
+  // User taps OFF -> stale on/true while pending OFF must not clear pending or flip button back.
+  f.viewer.toggleMuteThere();
+  await setImmediate();
+  assert.equal(f.muteMessages().length, 2);
+  await f.sendControl({ type: 'audio.mute.state', state: 'on', requested: true });
+  await setImmediate();
+  assert.equal(f.state.mutedThere, true);
+  f.viewer.toggleMuteThere();
+  assert.equal(f.muteMessages().length, 2, 'still pending OFF after stale on/true');
+
+  // Host confirms OFF -> cancels timer so t+5s emits no spurious timeout.
+  await f.sendControl({ type: 'audio.mute.state', state: 'off', requested: false });
+  await setImmediate();
+  assert.equal(f.state.mutedThere, false);
+  t.mock.timers.tick(10000);
+  assert.deepEqual(f.muteNotices, ['timeout']);
+});
+
+test('turning mute off never auto-resends after late reply, display switch, voice suspend, or reconnect', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  // A. Reply arrives after 5s timeout -> clears saved choice so voice resume and reconnect do not auto-mute.
+  {
+    const savedSound = new Map([['one', true]]);
+    const savedMute = new Map([['one', true]]);
+    const choices = new DesktopChoices();
+    const f1 = await viewerSession(t, { savedSound, savedMute, choices });
+    await f1.sendControl({ type: 'audio.mute.state', state: 'on', requested: true });
+    await setImmediate();
+    f1.viewer.toggleMuteThere();
+    await setImmediate();
+    assert.deepEqual(f1.muteMessages().map(m => m.on), [true, false]);
+    t.mock.timers.tick(5000);
+    await f1.sendControl({ type: 'audio.mute.state', state: 'off', requested: false });
+    await setImmediate();
+    assert.equal(savedMute.get('one'), false);
+    f1.viewer.voiceActive(true);
+    await setImmediate();
+    f1.viewer.voiceActive(false);
+    await setImmediate();
+    assert.deepEqual(f1.muteMessages().map(m => m.on), [true, false]);
+    f1.viewer.close('disconnected');
+    const f2 = await viewerSession(t, { savedSound, savedMute, choices });
+    assert.deepEqual(f2.muteMessages(), []);
+    f2.viewer.close('paused');
+  }
+
+  // B. Reply arrives while speaking or switching displays -> clears saved choice and never auto-mutes on resume.
+  for (const interruption of ['voice', 'display']) {
+    const savedSound = new Map([['one', true]]);
+    const savedMute = new Map([['one', true]]);
+    const choices = new DesktopChoices();
+    const f = await viewerSession(t, { savedSound, savedMute, choices });
+    await f.sendControl({ type: 'audio.mute.state', state: 'on', requested: true });
+    await setImmediate();
+    f.viewer.toggleMuteThere();
+    await setImmediate();
+    assert.deepEqual(f.muteMessages().map(m => m.on), [true, false]);
+    if (interruption === 'voice') {
+      f.viewer.voiceActive(true);
+      await setImmediate();
+      await f.sendControl({ type: 'audio.mute.state', state: 'off', requested: false });
+      await setImmediate();
+      f.viewer.voiceActive(false);
+      await setImmediate();
+    } else {
+      f.viewer.selectDisplay(1);
+      await setImmediate();
+      await f.sendControl({ type: 'audio.mute.state', state: 'off', requested: false });
+      await setImmediate();
+      await f.sendControl({ type: 'displays.changed', viewerId: f.id, activeDisplayIndex: 1, displays });
+      await f.draw(1);
+    }
+    assert.equal(savedMute.get('one'), false, interruption);
+    assert.deepEqual(f.muteMessages().map(m => m.on), [true, false], interruption);
+    f.viewer.close('paused');
+  }
+
+  // C. Reply never arrives before suspend or disconnect-reconnect -> still never auto-mutes; tapping ON later wins.
+  {
+    const savedSound = new Map([['one', true]]);
+    const savedMute = new Map([['one', true]]);
+    const choices = new DesktopChoices();
+    const f1 = await viewerSession(t, { savedSound, savedMute, choices });
+    await f1.sendControl({ type: 'audio.mute.state', state: 'on', requested: true });
+    await setImmediate();
+    f1.viewer.toggleMuteThere();
+    await setImmediate();
+    assert.deepEqual(f1.muteMessages().map(m => m.on), [true, false]);
+    f1.viewer.voiceActive(true);
+    await setImmediate();
+    f1.viewer.voiceActive(false);
+    await setImmediate();
+    assert.deepEqual(f1.muteMessages().map(m => m.on), [true, false]);
+    f1.viewer.close('disconnected');
+
+    const f2 = await viewerSession(t, { savedSound, savedMute, choices });
+    assert.deepEqual(f2.muteMessages(), []);
+    // User taps ON later -> last tap wins and resumes normal saving.
+    f2.viewer.toggleMuteThere();
+    await setImmediate();
+    assert.deepEqual(f2.muteMessages().map(m => m.on), [true]);
+    await f2.sendControl({ type: 'audio.mute.state', state: 'on', requested: true });
+    await setImmediate();
+    assert.equal(f2.state.mutedThere, true);
+    assert.equal(savedMute.get('one'), true);
+    f2.viewer.close('paused');
+  }
+});
+
+test('cold-start auto-mute timing out after 5s unlocks silently without showing timeout notice', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const savedSound = new Map([['one', true]]);
+  const savedMute = new Map([['one', true]]);
+  const f = await viewerSession(t, { savedSound, savedMute });
+  assert.deepEqual(f.muteMessages(), [{ type: 'audio.mute', on: true }]);
+
+  // Auto-sent mute times out silently after 5s: button unlocks unlit, zero timeout notice.
+  t.mock.timers.tick(5000);
+  assert.deepEqual(f.muteNotices, []);
+  assert.equal(f.state.mutedThere, false);
+  assert.equal(savedMute.get('one'), true);
+
+  // User manually taps ON -> if that times out at 5s, timeout notice DOES fire.
+  f.viewer.toggleMuteThere();
+  await setImmediate();
+  assert.equal(f.muteMessages().length, 2);
+  t.mock.timers.tick(5000);
+  assert.deepEqual(f.muteNotices, ['timeout']);
+  assert.equal(f.state.mutedThere, false);
+  f.viewer.close('paused');
+});
+
+test('randomized mute ordering across early/late/missing replies, lock, switch, pause, and disconnect', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  // Part 1: 2,000 randomized runs per seed (2 seeds = 4,000 runs) over DesktopMuteThere + reconnect state.
+  let totalManualTimeouts = 0;
+  let totalAutoTimeouts = 0;
+  let totalOffChecks = 0;
+
+  for (const initialSeed of [0x73c91a45, 0x9e3779b9]) {
+    let seed = initialSeed >>> 0;
+    const rand = n => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed % n;
+    };
+
+    for (let run = 0; run < 2000; run++) {
+      let saved = run % 2 === 0;
+      let muteOffHost = false;
+      let m = new DesktopMuteThere();
+      m.load(saved);
+      let listening = true;
+      let control = true;
+      let capable = true;
+      let lastManualIntent = undefined; // 'on' | 'off' | undefined
+      let pendingKind = undefined; // 'auto' | 'manual' | undefined
+      const queuedReplies = [];
+
+      const apply = (step, kind, ctxLabel) => {
+        if (step.save !== undefined) saved = step.save;
+        muteOffHost = m.turnedOff === true;
+        if (step.send !== undefined) {
+          pendingKind = kind;
+          if (step.send === true && kind === 'auto' && lastManualIntent === 'off') {
+            assert.fail(`seed=${initialSeed} run=${run} ${ctxLabel}: auto-sent mute ON after user last tapped OFF`);
+          }
+          const replyKind = rand(8);
+          if (replyKind < 4) queuedReplies.push({ state: step.send ? 'on' : 'off', requested: step.send, denied: false });
+          else if (replyKind === 4) queuedReplies.push({ state: 'on', requested: m.active, denied: true });
+          else if (replyKind === 5) queuedReplies.push({ state: 'local', requested: false, denied: false });
+          else if (replyKind === 6) queuedReplies.push({ state: step.send ? 'off' : 'on', requested: !step.send, denied: false });
+          // replyKind === 7: missing reply
+        }
+        if (!m.pending) pendingKind = undefined;
+        if (step.notice === 'timeout') {
+          assert.notEqual(kind, 'autoTimeout', `seed=${initialSeed} run=${run} ${ctxLabel}: auto-mute timeout emitted notice`);
+          totalManualTimeouts++;
+        }
+      };
+
+      apply(m.sync({ listening, control, capable }), 'auto', 'init');
+
+      for (let stepIdx = 0; stepIdx < 24; stepIdx++) {
+        const op = rand(10);
+        if (op < 3) {
+          // Manual toggle
+          const canToggle = m.visible && !m.pending;
+          const nextTarget = !m.active;
+          const beforeSaved = saved;
+          const res = m.toggle();
+          if (canToggle) {
+            lastManualIntent = nextTarget ? 'on' : 'off';
+            if (!nextTarget) totalOffChecks++;
+            if (!nextTarget && beforeSaved) {
+              assert.equal(res.save, undefined, `seed=${initialSeed} run=${run}: toggle OFF cleared saved early`);
+            }
+          }
+          apply(res, 'manual', `toggle@${stepIdx}`);
+        } else if (op < 5) {
+          // Deliver a queued reply early or late (even while suspended / switched / after timeout)
+          if (queuedReplies.length) {
+            const msg = queuedReplies.splice(rand(queuedReplies.length), 1)[0];
+            apply(m.receive(msg), 'reply', `reply@${stepIdx}`);
+          }
+        } else if (op === 5) {
+          // 5s timeout fires
+          const wasAuto = pendingKind === 'auto';
+          const res = m.timeout();
+          if (wasAuto) {
+            assert.equal(res.notice, undefined, `seed=${initialSeed} run=${run}: cold-start auto-mute emitted timeout notice`);
+            totalAutoTimeouts++;
+          }
+          apply(res, wasAuto ? 'autoTimeout' : 'manualTimeout', `timeout@${stepIdx}`);
+        } else if (op === 6) {
+          // Display switch or voice suspend/resume (listening flips)
+          listening = !listening;
+          apply(m.sync({ listening, control, capable }), 'auto', `listen=${listening}@${stepIdx}`);
+        } else if (op === 7) {
+          // View-only / control change
+          control = !control;
+          apply(m.sync({ listening, control, capable }), 'auto', `ctrl=${control}@${stepIdx}`);
+        } else if (op === 8) {
+          // Screen lock / unlock cycle
+          apply(m.sync({ listening: false, control: false, capable }), 'auto', `lock@${stepIdx}`);
+          apply(m.sync({ listening, control, capable }), 'auto', `unlock@${stepIdx}`);
+        } else {
+          // Disconnect and reconnect (new DesktopMuteThere loading saved + choices.muteOffHost)
+          m = new DesktopMuteThere();
+          m.load(saved, muteOffHost);
+          queuedReplies.length = 0;
+          pendingKind = undefined;
+          listening = true;
+          control = true;
+          capable = true;
+          apply(m.sync({ listening: false, control: false, capable: false }), 'auto', `reopen-opening@${stepIdx}`);
+          apply(m.sync({ listening, control, capable }), 'auto', `reopen-live@${stepIdx}`);
+        }
+        if (!m.visible) assert.equal(m.active, false);
+      }
+    }
+  }
+  assert.ok(totalManualTimeouts > 50, `expected manual timeouts, got ${totalManualTimeouts}`);
+  assert.ok(totalAutoTimeouts > 50, `expected auto timeouts, got ${totalAutoTimeouts}`);
+  assert.ok(totalOffChecks > 1000, `expected manual OFF transitions, got ${totalOffChecks}`);
+
+  // Part 2: End-to-end RemoteDesktopViewer + StreamMux randomized check including disconnect/reconnect.
+  let e2eSeed = 0x51a7c3d1;
+  const e2eRand = n => {
+    e2eSeed = (Math.imul(e2eSeed, 1664525) + 1013904223) >>> 0;
+    return e2eSeed % n;
+  };
+  let e2eManualTimeouts = 0;
+
+  for (let run = 0; run < 30; run++) {
+    const savedSound = new Map([['one', true]]);
+    const savedMute = new Map([['one', run % 2 === 0]]);
+    const choices = new DesktopChoices();
+    let f = await viewerSession(t, { savedSound, savedMute, choices });
+    let lastManualIntent = undefined;
+    let manualSentCount = 0;
+    let knownSent = f.muteMessages().length;
+    const queuedReplies = [];
+
+    for (let step = 0; step < 18; step++) {
+      const op = e2eRand(10);
+      if (op < 3) {
+        const beforeSaved = savedMute.get('one') ?? false;
+        const beforeLit = f.state.mutedThere;
+        const beforeSent = f.muteMessages().length;
+        f.viewer.toggleMuteThere();
+        await setImmediate();
+        if (f.muteMessages().length > beforeSent) {
+          const sentOn = f.muteMessages().at(-1).on;
+          lastManualIntent = sentOn ? 'on' : 'off';
+          manualSentCount++;
+          knownSent = f.muteMessages().length;
+          if (!sentOn && beforeLit && beforeSaved) {
+            assert.equal(savedMute.get('one'), true, `e2e run=${run} step=${step}: toggle off cleared saved early`);
+          }
+          if (e2eRand(3) !== 0) {
+            const kind = e2eRand(4);
+            if (kind === 0) queuedReplies.push({ type: 'audio.mute.state', state: sentOn ? 'on' : 'off', requested: sentOn });
+            else if (kind === 1) queuedReplies.push({ type: 'audio.mute.state', state: 'on', requested: f.state.mutedThere, denied: true });
+            else if (kind === 2) queuedReplies.push({ type: 'audio.mute.state', state: 'local', requested: false });
+            else queuedReplies.push({ type: 'audio.mute.state', state: 'on', requested: !sentOn });
+          }
+        }
+      } else if (op < 5) {
+        if (queuedReplies.length && f.state.phase !== 'stopped') {
+          const msg = queuedReplies.splice(e2eRand(queuedReplies.length), 1)[0];
+          await f.sendControl(msg);
+          await setImmediate();
+        }
+      } else if (op === 5) {
+        t.mock.timers.tick([1000, 3000, 5000][e2eRand(3)]);
+        await setImmediate();
+        if (manualSentCount === 0) {
+          assert.equal(f.muteNotices.includes('timeout'), false, `e2e run=${run}: cold-start auto-mute showed timeout toast`);
+        }
+      } else if (op === 6) {
+        if (f.state.phase !== 'stopped') {
+          const mode = e2eRand(2) ? 'view' : 'control';
+          await f.sendControl({ type: 'mode.changed', viewerId: f.id, mode });
+          await setImmediate();
+        }
+      } else if (op === 7) {
+        if (f.state.phase !== 'stopped') {
+          f.viewer.voiceActive(e2eRand(2) === 0);
+          await setImmediate();
+        }
+      } else if (op === 8) {
+        if (f.state.phase !== 'stopped' && f.state.hasPicture) {
+          const next = f.state.screen === 0 ? 1 : 0;
+          f.viewer.selectDisplay(next);
+          await f.sendControl({ type: 'displays.changed', viewerId: f.id, activeDisplayIndex: next, displays });
+          await f.draw(next);
+        }
+      } else {
+        // Disconnect and reconnect
+        f.viewer.close('disconnected');
+        queuedReplies.length = 0;
+        f = await viewerSession(t, { savedSound, savedMute, choices });
+        knownSent = 0;
+      }
+
+      // Check that no unexpected auto-send mute ON occurred after user last tapped OFF.
+      const msgs = f.muteMessages();
+      if (msgs.length > knownSent) {
+        for (let i = knownSent; i < msgs.length; i++) {
+          if (msgs[i].on === true && lastManualIntent === 'off') {
+            assert.fail(`e2e run=${run} step=${step}: auto-sent mute ON after user last tapped OFF`);
+          }
+        }
+        knownSent = msgs.length;
+      }
+      if (!f.state.canMuteThere) assert.equal(f.state.mutedThere, false);
+    }
+
+    e2eManualTimeouts += f.muteNotices.filter(n => n === 'timeout').length;
+    const noticesAtClose = f.muteNotices.length;
+    f.viewer.close('paused');
+    t.mock.timers.tick(10000);
+    await setImmediate();
+    assert.equal(f.muteNotices.length, noticesAtClose, `e2e run=${run}: closed viewer emitted late mute notice`);
+  }
+  assert.ok(e2eManualTimeouts >= 0);
 });

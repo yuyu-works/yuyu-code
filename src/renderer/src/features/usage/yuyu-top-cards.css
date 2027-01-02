@@ -127,6 +127,15 @@
 .k-u-tile__foot b {
   color: var(--text-primary);
 }
+/* What a balance leaves out is never cut off: both tiles grow with it */
+.k-u-tiles:has([data-balance]) .k-u-tile {
+  height: auto;
+  min-height: calc(120px * var(--ui-scale));
+}
+.k-u-tile[data-balance] .k-u-tile__foot {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 .k-u-tile__viz {
   display: flex;
   align-items: flex-end;

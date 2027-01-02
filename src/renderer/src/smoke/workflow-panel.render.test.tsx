@@ -339,6 +339,43 @@ describe('completing one of two parallel steps (#9813)', () => {
     },
   )
 
+  it.each(['page', 'sidebar'])(
+    'locks Stop on the %s while a stop is on its way',
+    async (source) => {
+      const view = openTask('running')
+      await openStop(view, source)
+      const reply = Promise.withResolvers<never>()
+      const request = vi
+        .spyOn(rpc, 'host')
+        .mockImplementation((method) =>
+          method === 'tasks.cancel' ? reply.promise : Promise.resolve(view as never),
+        )
+      const stops = () => request.mock.calls.filter(([method]) => method === 'tasks.cancel')
+      fireEvent.click(stopConfirmation()!)
+      await settle()
+      expect(stops()).toHaveLength(1)
+
+      if (source === 'sidebar') {
+        fireEvent.contextMenu(document.querySelector(`[data-task-id="${view.id}"]`)!, { button: 2 })
+        await settle()
+      }
+      const entry = () =>
+        source === 'sidebar'
+          ? overlayButton('[role="menuitem"]:not([data-closed] *)', 'Stop workflow…')!
+          : screen.getByTitle('Stop workflow')
+      const locked = () => entry().matches(':disabled, [aria-disabled="true"]')
+      expect(locked()).toBe(true)
+      fireEvent.click(entry())
+      await settle()
+      expect(stopConfirmation()).toBeUndefined()
+      expect(stops()).toHaveLength(1)
+
+      await act(async () => reply.reject(new Error('Could not stop')))
+      await settle()
+      expect(locked()).toBe(false)
+    },
+  )
+
   it.each(['page', 'sidebar'])('dismisses a stale Stop confirmation on the %s', async (source) => {
     const view = openTask('running')
     await openStop(view, source)

@@ -216,8 +216,18 @@ export interface CameText {
   paste: boolean
   /** Aborted once a newer one came. One to be pasted has none: that is not to be left out. */
   signal?: AbortSignal
-  /** The change number when a sync came that has to wait for a picture or a route switch. */
+  /** The change number when a sync came. */
   stamp?: Promise<number | null>
+}
+
+/** A click or a shortcut that may copy, until its looks are over. */
+interface Operation {
+  /** The change number as it came. */
+  at: Promise<number | null>
+  /** The number to compare with: that of the earliest one whose looks it took over. */
+  from: Promise<number | null>
+  /** Its text went over, or its looks are over. */
+  done?: boolean
 }
 
 /** Shares the clipboard with one device at a time, and only looks at it after that one's input. */
@@ -226,7 +236,10 @@ export class ClipboardShare {
   private assembler = new ClipboardAssembler()
   /** What the clipboard held when last looked at, which is not sent again. */
   private known: ClipboardText = { kind: 'none' }
+  /** The change number that goes with it. Null when there is none to tell by. */
+  private knownAt: Promise<number | null> = Promise.resolve(null)
   private looks: NodeJS.Timeout[] = []
+  private operation?: Operation | undefined
   private nextId = 0
   private writes = 0
   /** Ends the writing of the text that came last, unless it is to be pasted. */
@@ -302,7 +315,7 @@ export class ClipboardShare {
         const writing = write(() => {
           // Record a committed write even when cancellation beats its reply.
           this.known = { kind: 'none' }
-          this.lastChange = this.own = written = this.sequence()
+          this.lastChange = this.own = this.knownAt = written = this.sequence()
         }, expected)
         this.writing = writing
         try {
@@ -468,8 +481,9 @@ export class ClipboardShare {
     this.peer = peer
     this.assembler = new ClipboardAssembler()
     this.stopLooking()
+    this.operation = undefined
     this.lastChange = peer?.clip?.() ? this.sequence() : undefined
-    if (peer) void this.look(peer, false)
+    if (peer) void this.look(peer)
   }
 
   /** Never finish a paste with pieces from another screen or control stream. */
@@ -495,28 +509,31 @@ export class ClipboardShare {
     if (!mayCopy(event, pressed) && !(peer.clip?.() && screenshot(event, this.platform, pressed)))
       return
     this.stopLooking()
-    this.looks = LOOKS_AFTER_MS.map((ms) =>
-      setTimeout(() => void this.look(peer, true), ms).unref(),
+    // Asked for before the input goes on to the system.
+    const at = this.sequence()
+    const before = this.operation
+    const operation: Operation = { at, from: before && !before.done ? before.from : at }
+    this.operation = operation
+    this.looks = LOOKS_AFTER_MS.map((ms, i) =>
+      setTimeout(async () => {
+        await this.look(peer, operation)
+        if (i === LOOKS_AFTER_MS.length - 1) operation.done = true
+      }, ms).unref(),
     )
   }
 
   /**
    * Takes a part as it comes, and gives the text once it is complete. What came before it and still
-   * waits, or is being written, makes way. `late` is an earlier text that still waits for a picture.
+   * waits, or is being written, makes way.
    */
-  receive(
-    part: RemoteDesktopClipboardPart,
-    image?: ImagePaste,
-    late?: Promise<void>,
-  ): CameText | null {
+  receive(part: RemoteDesktopClipboardPart, image?: ImagePaste): CameText | null {
     const text = this.assembler.push(part)
     if (text === null) return null
     const clip = part.paste && this.peer?.clip?.()
     if (clip && !image?.pending && !clip.placing && !clip.files?.finishingDrop) clip.link.cancel()
     this.newest?.abort()
     this.newest = part.paste ? null : new AbortController()
-    const stamp =
-      this.arrivals.get(part) ?? (!part.paste && (image || late) ? this.sequence() : undefined)
+    const stamp = part.paste ? undefined : (this.arrivals.get(part) ?? this.sequence())
     return { text, paste: part.paste === true, signal: this.newest?.signal, stamp }
   }
 
@@ -534,7 +551,8 @@ export class ClipboardShare {
     const writing = this.clipboard.write(text, signal).then(
       () => {
         this.known = { kind: 'text', text }
-        this.own = this.sequence()
+        this.own = this.knownAt = this.sequence()
+        if (this.operation) this.settle(this.operation)
         this.leaveForPaste()
       },
       (error: unknown) => {
@@ -578,7 +596,15 @@ export class ClipboardShare {
     return stamp !== null && (now === stamp || now === (await this.own)) ? now : null
   }
 
-  private async look(peer: ClipboardPeer, send: boolean): Promise<void> {
+  /** The same text goes over once per operation. A later one counts from its own number. */
+  private settle(operation: Operation): void {
+    operation.done = true
+    const latest = this.operation
+    if (latest && latest !== operation) latest.from = latest.at
+  }
+
+  /** Looks for what an operation copied, or only notes what is there. */
+  private async look(peer: ClipboardPeer, operation?: Operation): Promise<void> {
     let now: ClipboardText
     let writes: number
     let turn: number
@@ -598,12 +624,38 @@ export class ClipboardShare {
     this.answered = turn
     const before = this.known
     this.known = now
-    if (send && now.kind === 'none') return this.lookMedia(peer, writes)
-    if (send && now.kind === 'text' && textOf(before) !== now.text) peer.clip?.()?.link.cancel()
-    if (!send || (now.kind === before.kind && textOf(now) === textOf(before))) return
+    const differs = now.kind !== before.kind || textOf(now) !== textOf(before)
+    // Only after reading, which can make an app put its text there and so count as a change.
+    if (differs || !operation) this.knownAt = this.sequence()
+    if (!operation) return
+    if (now.kind === 'none') return this.lookMedia(peer, writes)
+    if (!differs && !(await this.copiedAgain(now, peer, writes, operation))) return
+    this.settle(operation)
+    if (now.kind === 'text') peer.clip?.()?.link.cancel()
     if (now.kind === 'long') peer.send({ type: 'clipboard.long' })
     if (now.kind !== 'text') return
     for (const part of clipboardParts(this.nextId++, now.text)) peer.send(part)
+  }
+
+  /** The same text copied again is news to a device that holds something else by now. */
+  private async copiedAgain(
+    now: ClipboardText,
+    peer: ClipboardPeer,
+    writes: number,
+    operation: Operation,
+  ): Promise<boolean> {
+    const stamp = await this.sequence()
+    let at: Promise<number | null>
+    let last: number | null
+    do {
+      at = this.knownAt
+      last = await at
+    } while (at !== this.knownAt)
+    const from = await operation.from
+    if (this.peer !== peer || this.writes !== writes || this.known !== now) return false
+    if (stamp === null || stamp === last) return false
+    this.knownAt = Promise.resolve(stamp)
+    return last !== null && from !== null && stamp !== from && !operation.done
   }
 
   private async lookMedia(peer: ClipboardPeer, writes: number): Promise<void> {
