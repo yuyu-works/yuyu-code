@@ -138,7 +138,8 @@ export class ImagePaste {
     if (event?.kind === 'key' && event.action === 'up')
       return this.waiting ? this.input.paste : this.preceding
     if (event?.kind === 'mouseButton') {
-      if (event.action !== 'up') {
+      // Once pasted it cannot be given up: what was typed behind it goes out before the click.
+      if (event.action !== 'up' && !this.pressed) {
         this.previous?.wait(event)
         this.finish(false)
         if (!this.waiting && !this.preceding) this.failed = false

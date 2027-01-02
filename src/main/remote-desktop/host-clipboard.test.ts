@@ -930,6 +930,21 @@ describe('input following an image paste', () => {
     expect(h.inputs()).toEqual([paste, { kind: 'text', text: 'after' }])
   })
 
+  it.each([
+    { type: 'input', event: { kind: 'mouseButton', button: 'left', action: 'down' } },
+    { type: 'input.releaseAll' },
+  ] as const)('sends the Enter behind a pasted picture before $type', async (next) => {
+    const h = await ready()
+    const finish = await h.image()
+    h.send({ type: 'input', event: ENTER })
+    finish()
+    await advance(100)
+    expect(h.inputs()).toEqual([paste])
+    h.send(next)
+    await advance(200)
+    expect(h.inputs().slice(0, 2)).toEqual([paste, ENTER])
+  })
+
   it('does not paste a picture that came after its time was up', async () => {
     const h = await ready()
     const info = new TextEncoder().encode(JSON.stringify(imageInfo(h.png)))

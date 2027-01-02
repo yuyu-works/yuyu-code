@@ -395,7 +395,7 @@ export class ClipboardShare {
         file = undefined
         for (const image of images.values()) {
           if (discard) image.discard()
-          else image.finish(false)
+          else if (!image.pressed) image.finish(false)
         }
       },
       aim: (id) => {
