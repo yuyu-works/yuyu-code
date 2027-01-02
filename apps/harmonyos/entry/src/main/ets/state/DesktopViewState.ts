@@ -82,7 +82,7 @@ export interface DesktopPaste {
 }
 
 export type DesktopPasteReader = (active: () => boolean) => Promise<DesktopPaste | undefined>;
-export type DesktopClipboardNotice = 'tooLong' | 'writeFailed' | 'readFailed' | 'localOnly' | 'pasteButton' | 'large' | 'stored' | 'imageFailed';
+export type DesktopClipboardNotice = 'tooLong' | 'writeFailed' | 'readFailed' | 'localOnly' | 'inputDropped' | 'pasteButton' | 'large' | 'stored' | 'imageFailed';
 
 export interface DesktopOutput {
   watching?(): boolean;

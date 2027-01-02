@@ -459,6 +459,7 @@ struct DesktopStage {
         const copy = desktopControlsStrings(this.language);
         if (notice === 'pasteButton') showAppToast(copy.pasteButtonHint);
         else if (notice === 'localOnly') showAppToast(copy.pasteLocalOnly);
+        else if (notice === 'inputDropped') showAppToast(copy.pasteInputDropped);
         else if (notice === 'readFailed') showAppToast(this.info.canPasteImage ? copy.pasteUnavailable : copy.pasteFailed);
         else if (notice === 'large') showAppToast(copy.imageLarge);
         else if (notice === 'stored') showAppToast(copy.imageStored);

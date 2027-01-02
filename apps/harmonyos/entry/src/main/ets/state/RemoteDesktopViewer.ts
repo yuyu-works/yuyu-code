@@ -1208,7 +1208,9 @@ export class RemoteDesktopViewer {
     if (!this.canInput()) return;
     this.previousDisplayRead?.clear();
     this.previousDisplayRead = undefined;
-    const queue = this.pasting ?? new RemoteDesktopPasteQueue();
+    const queue: RemoteDesktopPasteQueue = this.pasting ?? new RemoteDesktopPasteQueue((): void => {
+      if (!this.closed && this.pasting === queue) this.output.clipboardNotice('inputDropped');
+    });
     const share = this.canShareClipboard();
     queue.paste(platform, share, read, () => this.output.clipboardNotice('readFailed'),
       this.images.nextOrder(), this.images.target, this.state.imageWritable ? this.images.revision : -1);
