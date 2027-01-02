@@ -1,7 +1,7 @@
 import { fileIo } from '@kit.CoreFileKit';
 import { formProvider } from '@kit.FormKit';
 import { utf8Encode } from '@yuyu/kit';
-import type { AccountViewState, Project } from '@yuyu/kit';
+import type { AccountViewState, BotHomeHostSnapshot, Project, SessionSummary } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { notificationController } from '../state/NotificationController';
 import { securityLock } from '../state/SecurityLockStore';
@@ -98,9 +98,17 @@ export function updateSessionCard(store: AppStore, freshHost?: string): void {
   for (const host of hosts) {
     if (store.sessionCardListReady?.(host.id) === false) sessionCardFeed.waitForSessionList(host.id);
   }
+  let snapshots: BotHomeHostSnapshot[] | undefined = undefined;
+  const botHomeHost = (session: SessionSummary): string => {
+    if (!session.bot) return session.hostId;
+    const rawHome = session.bot.homeHostId?.trim() ?? '';
+    if (rawHome.length === 0) return session.hostId;
+    if (snapshots === undefined) snapshots = store.botHomeHostSnapshots?.() ?? [];
+    return store.resolveBotHomeHost?.(session.hostId, session.bot, snapshots) ?? rawHome;
+  };
   sessionCardFeed.update(hosts, store.sessions, showCardDetails(), freshHost, cardUsesChinese(), store.bots,
     (id: string): Project[] => store.projectsForHost(id), store.failedListHosts, store.planLimitDisplayMode,
-    store.sessionCardHostsReady);
+    store.sessionCardHostsReady, store.botSessions, botHomeHost);
 }
 
 export async function readCardUsage(store: AppStore): Promise<void> {

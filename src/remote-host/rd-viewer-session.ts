@@ -409,7 +409,8 @@ export class ViewerSession {
       if (stale) return
     } else if (message.type === 'clipboard') {
       // Sync belongs to the computer. Only an explicit paste targets a display.
-      if (this.paused || this.mode === 'view' || (message.paste && stale)) return
+      if (this.paused || this.mode === 'view' || (message.paste && stale))
+        return this.reportUnsent(message)
       this.quietAfter = performance.now() + COPY_WINDOW_MS
     } else if (message.type === 'session.takeOver' || message.type === 'session.setMode') {
       if (message !== this.modeRequest) return
@@ -1022,8 +1023,15 @@ export class ViewerSession {
     for (const { message } of this.waiting ?? []) {
       if (message.type === 'input' || message.type === 'input.releaseAll')
         this.writeControl(message, null)
+      else this.reportUnsent(message)
     }
     this.waiting = null
+  }
+
+  /** The window takes a text for shared once it was sent, so it has to hear of one that was not. */
+  private reportUnsent(message: RemoteDesktopViewerToHostControl): void {
+    if (message.type !== 'clipboard' || message.part !== 0) return
+    this.options.send({ type: 'clip', viewerId: this.hands?.viewer.id ?? '', unsent: message.id })
   }
 
   private dropped(carrier: Carrier): void {

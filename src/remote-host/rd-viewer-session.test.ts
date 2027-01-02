@@ -1007,6 +1007,18 @@ describe('clipboard sharing across a route change', () => {
     expect(t.received()).toEqual(['done'])
   })
 
+  it('sends a copied text again when a pause kept it here', async () => {
+    const t = await sharing()
+    t.session.control({ type: 'video.pause', paused: true })
+    await t.offer('mine')
+    await passed(100)
+    expect(t.writes).not.toContain('mine')
+    t.session.control({ type: 'video.pause', paused: false })
+    await t.offer('mine')
+    await passed(100)
+    expect(t.writes.filter((text) => text === 'mine')).toHaveLength(1)
+  })
+
   it.each(['close', 'pause'])('ignores late clipboard text on %s', async (end) => {
     const t = await moving(10, 5)
     t.type('KeyC')

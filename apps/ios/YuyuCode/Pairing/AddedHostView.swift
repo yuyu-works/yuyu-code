@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UserNotifications
+import YuyuKit
 
 /// The page after a host adds this device: which host it is, from its welcome, this device's name
 /// there, editable in place, and what it notifies about. Then, the first time, why notifications
@@ -62,7 +62,7 @@ private struct AddedHostPage: View {
     }
   }
 
-  /// The onboarding's step: the fox looking up at the computer, and this device's name on it.
+  /// The onboarding's step: the added computer above the harbor fleet, and this device's name on it.
   private func step(_ way: OnboardingWay) -> some View {
     GeometryReader { proxy in
       // While the name is edited the stage gives way, so the field stays above the keyboard, whose
@@ -71,10 +71,15 @@ private struct AddedHostPage: View {
       let stage = editing ? (full * 0.4).rounded() : full
       ZStack(alignment: .top) {
         OnboardingInk.page
-        OnboardingStage(design: 330) { AddedPicture(info: host.info) }
-          .frame(height: stage)
-          .frame(maxWidth: .infinity)
-          .clipped()
+        OnboardingStage(sea: OnboardingSeaPage.addedHost.sea) {
+          AddedPicture(info: host.info, topInset: proxy.safeAreaInsets.top)
+        }
+        .frame(height: stage)
+        .frame(maxWidth: .infinity)
+        .clipped()
+        .mask {
+          LinearGradient(colors: [.black, .clear], startPoint: UnitPoint(x: 0.5, y: 0.75), endPoint: .bottom)
+        }
         OnboardingContent(title: Text("\(host.info.name) is added"), lead: Text(verbatim: detail)) {
           VStack(alignment: .leading, spacing: 6) {
             Text("This \(UIDevice.current.model)'s name on \(host.info.name)")

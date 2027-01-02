@@ -793,3 +793,74 @@ test('YuyuOverviewDetailPage opens a step request on its own computer while keep
     assert.deepEqual(openedRequests, [['a', 'req-a']]);
   }
 });
+
+
+test('remote workflow step subagent attaches to task in RequestStore and Overview projection', async () => {
+  const { buildGlobalNeedItems } = await import('../main/ets/state/RequestStore.ts');
+  const { listSessionExists } = load('yuyu/parity/YuyuHomeSource.ets', kit);
+  const { store, view } = fixture();
+  const remoteStep = {
+    ...session('b', 's-remote', 'Deploy step'),
+    origin: 'task', phase: 'running', pendingRequestCount: 0,
+  };
+  const remoteSub = {
+    ...session('b', 'sub-1', 'Check cluster'),
+    origin: 'subagent', parentId: 's-remote', phase: 'needs_you', pendingRequestCount: 1,
+  };
+  const task = {
+    id: 't-sub-remote', hostId: 'a', hostName: 'Mac', title: 'Release', workflowName: 'Ship',
+    projectPath: '/repo', projectName: 'repo', status: 'running', running: true, needsYou: false,
+    unread: false, agents: ['codex'], createdAt: 100, updatedAt: 500,
+    steps: [{ id: 'deploy', name: 'Deploy', state: 'running', rounds: 1, startedAt: 110, sessionId: 'b/s-remote', roundSessions: ['b/s-remote'] }],
+  };
+  const needInput = {
+    hosts: store.hosts,
+    hostOnline: () => true,
+    sessions: [],
+    subSessions: [remoteSub],
+    tasks: [task],
+    taskSessions: [remoteStep],
+    bots: [],
+    botRequests: [],
+    botSessions: [],
+    routines: [],
+    pendingAsks: {
+      'b/sub-1': {
+        askedAt: 520,
+        requests: [{ id: 'perm-sub', kind: 'permission', entryId: 'e-1', entry: { createdAt: 520, permission: { title: 'Run kubectl' } } }],
+      },
+    },
+  };
+
+  // RequestStore attributes the remote step's subagent request to the task both globally and when filtered to host b.
+  for (const hostIds of [undefined, ['b']]) {
+    const items = buildGlobalNeedItems({ ...needInput, hostIds });
+    assert.equal(items.length, 1, String(hostIds));
+    assert.equal(items[0].hostId, 'b', String(hostIds));
+    assert.equal(items[0].sessionId, 'b/sub-1', String(hostIds));
+    assert.equal(items[0].parentTitle, 'Release', String(hostIds));
+  }
+
+  // Overview projection rolls that subagent request up onto the task card on host a.
+  store.tasks = [task];
+  store.taskSessions = [remoteStep];
+  store.subSessions = [remoteSub];
+  store.needs = buildGlobalNeedItems(needInput);
+  const projected = view();
+  const taskItem = projected.active.find(item => item.task?.id === 't-sub-remote');
+  assert.ok(taskItem, 'task item exists');
+  assert.equal(taskItem.bucket, kit.OverviewBucket.waiting);
+  assert.equal(taskItem.request?.sessionId, 'b/sub-1');
+  assert.equal(projected.waitingIds.includes(kit.overviewWaitingKey('a', 'task', 't-sub-remote')), true);
+  assert.equal(projected.waitingIds.includes(kit.overviewWaitingKey('b', 'session', 'sub-1')), false);
+
+  // listSessionExists allows opening the remote step's subagent from host a until the task is archived.
+  const listStore = {
+    hostById: id => store.hosts.find(h => h.id === id),
+    findSession: id => [remoteStep, remoteSub].find(s => s.id === id),
+    tasks: [task],
+  };
+  assert.equal(listSessionExists(listStore, 'a', 'b/sub-1'), true);
+  task.archivedAt = 999;
+  assert.equal(listSessionExists(listStore, 'a', 'b/sub-1'), false);
+});

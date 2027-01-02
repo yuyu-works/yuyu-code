@@ -52,13 +52,16 @@ export function projectItems(host: string, folders: Project[], sessions: Session
 }
 
 export function botItems(bots: BotView[], sessions: SessionSummary[], details: boolean,
-  statusOf: (session: SessionSummary) => CardStatus): RankedRow[] {
+  statusOf: (session: SessionSummary) => CardStatus,
+  homeHostOf?: (session: SessionSummary) => string): RankedRow[] {
   const result: RankedRow[] = [];
   const jobs: Map<string, SessionSummary> = new Map();
   const failed: Set<string> = new Set();
   for (const session of sessions) {
-    if (!session.bot) continue;
-    const key = (session.bot.homeHostId || session.hostId) + '/' + session.bot.botId;
+    if (!session.bot || session.archivedAt !== undefined || session.prepared) continue;
+    const rawHome = session.bot.homeHostId?.trim() ?? '';
+    const owner = homeHostOf ? homeHostOf(session) : (rawHome.length > 0 ? rawHome : session.hostId);
+    const key = owner + '/' + session.bot.botId;
     const status = statusOf(session);
     if (session.origin === 'bot_main' && status === 'error') failed.add(key);
     if (status !== 'waiting' && status !== 'running') continue;
