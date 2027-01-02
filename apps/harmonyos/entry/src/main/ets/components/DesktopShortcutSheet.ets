@@ -45,7 +45,7 @@ export struct DesktopShortcutSheet {
   onRetry: () => void = () => {};
   onRegisterBack: (back?: () => boolean) => void = () => {};
   onEditingChange: (editing: boolean) => void = () => {};
-  onEdit: (items: RemoteDesktopShortcut[]) => void = () => {};
+  onEdit: (items: RemoteDesktopShortcut[], done?: (saved: boolean) => void) => void = () => {};
   onClose: () => void = () => {};
 
   @State private editing: boolean = false;
@@ -55,18 +55,26 @@ export struct DesktopShortcutSheet {
   @State private draftName: string = '';
   @State private draftHand: boolean = true;
   @State private draftNameEdited: boolean = false;
+  @State private editError: string = '';
   @State private sheetWidth: number = 390;
+  private editToken: number = 0;
+  private submitting: boolean = false;
 
   aboutToAppear(): void {
     this.onRegisterBack((): boolean => this.handleBack());
   }
 
   aboutToDisappear(): void {
+    this.editToken++;
+    this.submitting = false;
     this.onRegisterBack(undefined);
     this.onEditingChange(false);
   }
 
   private setEditing(editing: boolean): void {
+    this.editToken++;
+    this.submitting = false;
+    this.editError = '';
     this.editing = editing;
     this.onEditingChange(editing);
   }
@@ -155,22 +163,51 @@ export struct DesktopShortcutSheet {
     this.setEditing(true);
   }
 
+  private commitEditing(next: RemoteDesktopShortcut[]): void {
+    if (sameShortcutList(next, this.items)) {
+      this.setEditing(false);
+      return;
+    }
+    const token = this.editToken;
+    this.submitting = true;
+    this.onEdit(next, (saved: boolean): void => {
+      if (this.editToken !== token) return;
+      this.submitting = false;
+      if (saved) {
+        this.setEditing(false);
+      } else {
+        this.editError = this.words().notSaved;
+      }
+    });
+  }
+
   private saveDraft(draft: ShortcutDraft): void {
-    if (this.status !== 'ready') return;
+    if (this.status !== 'ready' || this.submitting) return;
+    this.editError = '';
     const result = this.targetId
       ? editShortcut(this.items, this.os, this.targetId, draft)
       : addShortcut(this.items, this.os, draft);
-    if (!result.ok) return;
-    if (!sameShortcutList(result.items, this.items)) this.onEdit(result.items);
-    this.setEditing(false);
+    if (!result.ok) {
+      if (result.error === 'duplicate') this.editError = this.words().duplicate;
+      else if (result.error === 'limit') this.editError = this.words().limitReached;
+      return;
+    }
+    this.commitEditing(result.items);
   }
 
   private deleteEditing(): void {
-    if (this.status !== 'ready' || !this.targetId) return;
+    if (this.status !== 'ready' || this.submitting || !this.targetId) return;
+    this.editError = '';
+    const groups = this.groups();
+    const exists = groups.hand.some((item: RemoteDesktopShortcut): boolean => item.id === this.targetId) ||
+      groups.others.some((item: RemoteDesktopShortcut): boolean => item.id === this.targetId);
+    if (!exists) {
+      this.setEditing(false);
+      return;
+    }
     const result = deleteShortcut(this.items, this.os, this.targetId);
     if (!result.ok) return;
-    this.onEdit(result.items);
-    this.setEditing(false);
+    this.commitEditing(result.items);
   }
 
   @Builder
@@ -344,6 +381,8 @@ export struct DesktopShortcutSheet {
           targetId: this.targetId, initialCode: this.draftCode, initialModifiers: this.draftModifiers,
           initialName: this.draftName, initialHand: this.draftHand, initialNameEdited: this.draftNameEdited,
           bottom: this.bottom, palette: this.palette, status: this.status,
+          submitError: this.editError,
+          onClearError: (): void => { this.editError = ''; },
           onRetry: (): void => this.onRetry(),
           onCancel: (): void => this.setEditing(false),
           onSave: (draft: ShortcutDraft): void => this.saveDraft(draft),

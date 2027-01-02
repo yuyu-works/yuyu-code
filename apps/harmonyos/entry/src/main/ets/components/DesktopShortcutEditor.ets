@@ -90,6 +90,8 @@ export struct DesktopShortcutEditor {
   @Prop bottom: number;
   @Prop palette: ThemePalette;
   @Prop status: string = 'ready';
+  @Prop submitError: string = '';
+  onClearError: () => void = () => {};
   onRetry: () => void = () => {};
   onCancel: () => void = () => {};
   onSave: (draft: ShortcutDraft) => void = () => {};
@@ -128,6 +130,10 @@ export struct DesktopShortcutEditor {
 
   private isBusy(): boolean {
     return this.status !== 'ready';
+  }
+
+  private isSaving(): boolean {
+    return this.status === 'saving';
   }
 
   private focusEditor(): void {
@@ -207,7 +213,9 @@ export struct DesktopShortcutEditor {
   }
 
   private toggleModifier(mod: RemoteDesktopModifier): void {
+    if (this.isSaving()) return;
     if (this.nameFocused) this.focusEditor();
+    this.onClearError();
     const next = this.modifiers.includes(mod)
       ? this.modifiers.filter((item: RemoteDesktopModifier): boolean => item !== mod)
       : this.modifiers.concat([mod]);
@@ -216,7 +224,9 @@ export struct DesktopShortcutEditor {
   }
 
   private chooseKey(code: string): void {
+    if (this.isSaving()) return;
     if (this.nameFocused) this.focusEditor();
+    this.onClearError();
     this.code = this.code === code ? '' : code;
     this.syncAutoName();
   }
@@ -269,6 +279,7 @@ export struct DesktopShortcutEditor {
     if (event.metaKey === 1) held.push('meta');
     if (this.os === 'windows' && mapped === 'MetaLeft' &&
       held.every((mod: RemoteDesktopModifier): boolean => mod === 'meta')) {
+      this.onClearError();
       this.modifiers = ['meta'];
       this.code = '';
       this.tab = 0;
@@ -276,6 +287,7 @@ export struct DesktopShortcutEditor {
       return true;
     }
     if (!isShortcutCode(mapped)) return false;
+    this.onClearError();
     this.modifiers = canonicalModifiers(held, this.os);
     this.code = mapped;
     this.tab = keyTabOf(mapped);
@@ -348,7 +360,9 @@ export struct DesktopShortcutEditor {
       .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
       .borderRadius(16).backgroundColor(this.palette.hover)
       .border({ width: 0.75, color: this.palette.lineSubtle });
-      if (this.isDuplicate()) {
+      if (this.submitError.length > 0 && !this.isBusy()) {
+        Text(this.submitError).fontSize(13).fontColor(this.palette.danger).width('100%').padding({ left: 4 });
+      } else if (this.isDuplicate()) {
         Text(this.words().duplicate).fontSize(13).fontColor(this.palette.danger).width('100%').padding({ left: 4 });
       }
     }
@@ -410,7 +424,7 @@ export struct DesktopShortcutEditor {
     }
     .layoutWeight(1).height('100%').padding(3)
     .accessibilityGroup(true).accessibilityText(this.tabLabel(index)).accessibilitySelected(this.tab === index)
-    .onClick((): void => { this.tab = index; });
+    .onClick((): void => { if (!this.isSaving()) this.tab = index; });
   }
 
   @Builder
@@ -509,8 +523,9 @@ export struct DesktopShortcutEditor {
               })
               .onSubmit((): void => this.focusEditor())
               .onChange((text: string): void => {
-                if (this.settingLabel) return;
+                if (this.settingLabel || this.isSaving()) return;
                 if (text !== this.label) {
+                  this.onClearError();
                   this.label = text;
                   this.nameEdited = true;
                 }
@@ -526,14 +541,18 @@ export struct DesktopShortcutEditor {
           .width('100%').constraintSize({ minHeight: 52 }).margin({ top: 10 }).padding({ left: 14, right: 10 })
           .borderRadius(14).backgroundColor(this.palette.raised)
           .accessibilityGroup(true).accessibilityText(this.words().keepAtHand).accessibilityChecked(this.atHand)
-          .onClick((): void => { this.atHand = !this.atHand; });
+          .onClick((): void => {
+            if (this.isSaving()) return;
+            this.onClearError();
+            this.atHand = !this.atHand;
+          });
           if (this.isEditing()) {
             Text(this.words().remove)
               .width('100%').constraintSize({ minHeight: 52 }).margin({ top: 14 })
               .fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette.danger)
               .textAlign(TextAlign.Center).borderRadius(14).backgroundColor(this.palette.dangerTint)
               .enabled(!this.isBusy()).opacity(this.isBusy() ? 0.45 : 1)
-              .onClick((): void => this.onDelete());
+              .onClick((): void => { if (!this.isBusy()) this.onDelete(); });
           }
         }.width('100%').padding({ left: 16, right: 16, top: 4, bottom: this.bottom + 16 });
       }

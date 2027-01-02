@@ -30,9 +30,10 @@ function fixture(props = {}) {
   const sheet = open(DesktopShortcutSheet, {
     palette: DARK, language: 'zh-CN', os: 'mac', sheetHeight: 874, bottom: 34,
     items: [],
-    onEdit: items => {
+    onEdit: (items, done) => {
       edits.push(items);
       sheet.items = items;
+      done?.(true);
     },
     onClose: () => closed.push(true),
     ...props,
@@ -428,7 +429,7 @@ test('Add and Edit drafts survive real DesktopShortcutSettings reading -> failed
   const f = fixture({
     language: 'zh-CN', os: 'mac', items: [], status: 'reading',
     onRetry: () => settings.start(),
-    onEdit: items => settings.update(items),
+    onEdit: (items, done) => settings.update(items, done),
   });
   settings = new DesktopShortcutSettings(store, 'h1', 'darwin', items => {
     f.sheet.items = items;
@@ -700,4 +701,171 @@ test('Manage list renders Mac icon faces and grabber, while Add/Edit hides grabb
   winSheet.sheet.sheetWidth = 260;
   const narrowNodes = textNodes(winSheet.sheet).map(n => n.text);
   assert.ok(narrowNodes.filter(t => t.endsWith('F12')).length >= 2, JSON.stringify(narrowNodes));
+});
+
+test('save and delete wait for host confirmation, stay with error on failure, skip spinner for local old hosts, and ignore late replies', async t => {
+  const hostShortcuts = { mac: [{ id: 'copy', hand: true }] };
+  let writeGate;
+  let denyWrite = false;
+  const writes = [];
+  const statuses = [];
+  const disk = new Map();
+  const prefs = load('state/AppearancePrefs.ets', {
+    preferences: { getPreferencesSync: () => ({
+      getAllSync: () => Object.fromEntries(disk),
+      getSync: (key, fallback) => disk.get(key) ?? fallback,
+      hasSync: key => disk.has(key),
+      putSync: (key, value) => disk.set(key, value),
+      deleteSync: key => disk.delete(key),
+      flush: async () => {},
+    }) },
+  });
+  prefs.initializeAppearancePrefs({});
+  const currentHostStorageScope = () => 'official';
+  const LiveHost = { pairingKey: hostId => JSON.stringify(['official', hostId, 1]) };
+  const { store } = openApp(new Map(), { currentHostStorageScope, LiveHost });
+  store.hosts[0].id = 'h1';
+  store.connections.set('h1', { carriesBytes: true, connectionGeneration: 1 });
+  let remoteDesktopPayload = () => ({ shortcuts: structuredClone(hostShortcuts) });
+  const client = new HostSessions('h1', 'Desktop', async raw => {
+    const request = JSON.parse(raw);
+    const reply = result => client.receive({ type: 'response', id: request.id, result });
+    const reject = () => client.receive({
+      type: 'error', id: request.id, error: { code: 'forbidden', message: 'Unavailable' },
+    });
+    if (request.method === 'settings.get') {
+      return reply({ remoteDesktop: remoteDesktopPayload() });
+    }
+    if (request.method === 'settings.update') {
+      writes.push(request.params);
+      if (writeGate) await writeGate.promise;
+      if (denyWrite) return reject();
+      Object.assign(hostShortcuts, request.params.patch.remoteDesktop.shortcuts);
+      return reply({ remoteDesktop: remoteDesktopPayload() });
+    }
+    throw new Error(request.method);
+  }, update => store.receiveUpdate('h1', update));
+  store.clients.set('h1', client);
+  const { DesktopShortcutSettings } = load('state/DesktopShortcutSettings.ets', {
+    ...kit, ...prefs, currentHostStorageScope, accountSession: { state: { status: 'signedOut', error: '' } },
+  });
+
+  let settings;
+  const f = fixture({
+    language: 'zh-CN', os: 'mac', items: [], status: 'reading',
+    onRetry: () => settings.start(),
+    onEdit: (items, done) => settings.update(items, done),
+  });
+  settings = new DesktopShortcutSettings(store, 'h1', 'darwin', items => {
+    f.sheet.items = items;
+    f.sheet.status = 'ready';
+    statuses.push('ready');
+  }, kind => {
+    if (kind === 'read') {
+      f.sheet.status = 'failed';
+      statuses.push('failed');
+    }
+  });
+  settings.onBusy = saving => {
+    const next = saving ? 'saving' : 'reading';
+    f.sheet.status = next;
+    statuses.push(next);
+  };
+  t.after(() => { writeGate?.resolve(); settings.close(); });
+  settings.start();
+  await setImmediate();
+  assert.equal(f.sheet.status, 'ready');
+
+  // 1. Save waits on editor with spinner & locked controls; double-tap sends one write; failure stays with notSaved.
+  f.press('加一个');
+  f.tagged('Column', 'Command').onClick[0]();
+  f.tagged('Text', 'B').onClick[0]();
+  all(f.sheet, 'TextInput')[0].onChange[0]('构建');
+  denyWrite = true;
+  writeGate = Promise.withResolvers();
+  f.press('存好');
+  assert.equal(f.sheet.status, 'saving');
+  assert.equal(f.sheet.editing, true, 'must stay in editor while waiting for host');
+  assert.equal(all(f.sheet, 'TurnDots').length, 1);
+  assert.ok(f.disabled('存好'));
+  // Second save attempt while in flight does nothing.
+  f.sheet.saveDraft({ id: 'u-dup', key: { code: 'KeyB', modifiers: ['meta'] }, name: '构建', hand: true, nameEdited: true });
+  assert.equal(writes.length, 1);
+  // Keys/toggles cannot mutate draft while saving.
+  f.tagged('Text', 'K').onClick[0]();
+  assert.equal(f.editor().code, 'KeyB');
+
+  writeGate.resolve();
+  writeGate = undefined;
+  await setImmediate();
+  await setImmediate();
+  assert.equal(f.sheet.status, 'ready');
+  assert.equal(f.sheet.editing, true, 'failed save must keep editor open');
+  assert.equal(f.editor().label, '构建');
+  assert.equal(f.editor().code, 'KeyB');
+  assert.ok(textOn(f.sheet).includes('没存上，再试一次'));
+
+  // Retry succeeds -> waits until host replies, then returns to Manage list.
+  denyWrite = false;
+  writeGate = Promise.withResolvers();
+  f.press('存好');
+  assert.equal(f.sheet.status, 'saving');
+  assert.equal(f.sheet.editing, true);
+  assert.equal(writes.length, 2);
+  writeGate.resolve();
+  writeGate = undefined;
+  await setImmediate();
+  await setImmediate();
+  assert.equal(f.sheet.editing, false);
+  assert.equal(f.sheet.status, 'ready');
+  assert.ok(hostShortcuts.mac.some(i => i.name === '构建'));
+
+  // 2. Delete also waits for host reply and stays with notSaved on failure.
+  f.tagged('Row', '快捷键，构建').onClick[0]();
+  denyWrite = true;
+  writeGate = Promise.withResolvers();
+  f.press('删掉');
+  assert.equal(f.sheet.status, 'saving');
+  assert.equal(f.sheet.editing, true);
+  writeGate.resolve();
+  writeGate = undefined;
+  await setImmediate();
+  await setImmediate();
+  assert.equal(f.sheet.editing, true);
+  assert.ok(textOn(f.sheet).includes('没存上，再试一次'));
+
+  // 3. Cancel and open another item while delete is in flight: late reply must not close or mark error on the new edit.
+  denyWrite = false;
+  writeGate = Promise.withResolvers();
+  f.press('删掉');
+  assert.equal(f.sheet.status, 'saving');
+  f.press('取消');
+  f.sheet.status = 'ready';
+  f.tagged('Row', '快捷键，复制').onClick[0]();
+  assert.equal(f.sheet.targetId, 'copy');
+  writeGate.resolve();
+  writeGate = undefined;
+  await setImmediate();
+  await setImmediate();
+  assert.equal(f.sheet.editing, true);
+  assert.equal(f.sheet.targetId, 'copy');
+  assert.ok(!textOn(f.sheet).includes('没存上，再试一次'));
+  f.press('取消');
+
+  // 4. Old computer (local phone storage): completes without flashing 'saving' or 'reading' spinner.
+  remoteDesktopPayload = () => ({ enabled: true });
+  settings.start();
+  await setImmediate();
+  assert.equal(f.sheet.status, 'ready');
+  statuses.length = 0;
+  f.press('加一个');
+  f.tagged('Column', 'Command').onClick[0]();
+  f.tagged('Text', 'G').onClick[0]();
+  all(f.sheet, 'TextInput')[0].onChange[0]('本地构建');
+  f.press('存好');
+  await setImmediate();
+  assert.equal(f.sheet.editing, false);
+  assert.ok(!statuses.includes('saving'), 'local old host must not flash saving spinner: ' + JSON.stringify(statuses));
+  assert.ok(!statuses.includes('reading'), 'local old host must not flash reading spinner: ' + JSON.stringify(statuses));
+  assert.ok(f.sheet.items.some(i => i.name === '本地构建'));
 });
