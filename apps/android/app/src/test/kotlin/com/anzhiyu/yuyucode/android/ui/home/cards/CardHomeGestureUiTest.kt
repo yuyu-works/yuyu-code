@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,18 +51,41 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.view.descendants
+import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.LocalYuyuColors
 import com.anzhiyu.yuyucode.android.theme.LightYuyuColors
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuPressIndication
+import com.anzhiyu.yuyucode.android.ui.files.FileEditorReloadTest
+import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
+import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.android.ui.home.HorizontalInsetRoundedShape
 import com.anzhiyu.yuyucode.android.ui.home.VerticalDragReorderState
 import com.anzhiyu.yuyucode.android.ui.home.homeDragVisual
 import com.anzhiyu.yuyucode.android.ui.home.inPlaceHoldDragProject
 import com.anzhiyu.yuyucode.android.ui.home.rememberVerticalDragReorderState
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.BotChat
+import com.anzhiyu.yuyucode.kit.model.BotList
+import com.anzhiyu.yuyucode.kit.model.BotSessionRef
+import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
+import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
+import com.anzhiyu.yuyucode.kit.model.Project
+import com.anzhiyu.yuyucode.kit.model.SessionOrigin
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -69,6 +93,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -80,7 +105,13 @@ import java.time.Duration
  * lists, verifying every review item from the second round.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], qualifiers = "w360dp-h640dp-mdpi", application = Application::class, manifest = Config.NONE)
+@Config(
+    sdk = [35],
+    qualifiers = "w360dp-h640dp-mdpi",
+    application = Application::class,
+    manifest = Config.NONE,
+    shadows = [FileEditorReloadTest.DialogResources::class],
+)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CardHomeGestureUiTest {
 
@@ -516,45 +547,51 @@ class CardHomeGestureUiTest {
             )
             assertEquals(0, tapCount)
 
+            val visible = rowsState.filter { findNodeWithText("Ripple $it") != null }
+            assertTrue("Expected at least 4 visible rows after scroll settle, got $visible", visible.size >= 4)
+            val tapRowId = visible[1]
+            val dragRowId = visible[2]
+            val disposeRowId = visible[3]
+
             // 2. Quick tap (< tapTimeout) -> emits Press + Release and fires onTap.
-            val s4 = checkNotNull(findNodeWithText("Ripple s4")).boundsInRoot
-            val s4Log = interactionsByRow.getValue("s4")
-            s4Log.clear()
-            touch(MotionEvent.ACTION_DOWN, s4.center, delay = 24)
-            touch(MotionEvent.ACTION_UP, s4.center, delay = 120)
-            assertEquals(2, s4Log.size)
-            assertTrue(s4Log[0] is PressInteraction.Press)
-            assertTrue(s4Log[1] is PressInteraction.Release)
+            val tapBounds = checkNotNull(findNodeWithText("Ripple $tapRowId")).boundsInRoot
+            val tapLog = interactionsByRow.getValue(tapRowId)
+            tapLog.clear()
+            touch(MotionEvent.ACTION_DOWN, tapBounds.center, delay = 24)
+            touch(MotionEvent.ACTION_UP, tapBounds.center, delay = 120)
+            assertEquals(2, tapLog.size)
+            assertTrue(tapLog[0] is PressInteraction.Press)
+            assertTrue(tapLog[1] is PressInteraction.Release)
             assertEquals(1, tapCount)
 
             // 3. Hold stationary for 150ms (> tapTimeout) -> emits Press;
             // 4. Continue into hold-drag -> ripple cancels cleanly before drag starts.
-            val s5 = checkNotNull(findNodeWithText("Ripple s5")).boundsInRoot
-            val s5Log = interactionsByRow.getValue("s5")
-            s5Log.clear()
-            touch(MotionEvent.ACTION_DOWN, s5.center, delay = 150)
-            assertEquals(1, s5Log.size)
-            assertTrue(s5Log[0] is PressInteraction.Press)
+            val dragBounds = checkNotNull(findNodeWithText("Ripple $dragRowId")).boundsInRoot
+            val dragLog = interactionsByRow.getValue(dragRowId)
+            dragLog.clear()
+            touch(MotionEvent.ACTION_DOWN, dragBounds.center, delay = 150)
+            assertEquals(1, dragLog.size)
+            assertTrue(dragLog[0] is PressInteraction.Press)
 
             advance(300)
-            touch(MotionEvent.ACTION_MOVE, Offset(s5.center.x, s5.center.y - 32f), delay = 24)
-            assertEquals("s5", reorderRef?.draggingItemKey)
-            assertEquals(2, s5Log.size)
-            assertTrue("Press highlight must be cancelled once drag begins", s5Log[1] is PressInteraction.Cancel)
-            touch(MotionEvent.ACTION_CANCEL, Offset(s5.center.x, s5.center.y - 32f), delay = 32)
+            touch(MotionEvent.ACTION_MOVE, Offset(dragBounds.center.x, dragBounds.center.y - 32f), delay = 24)
+            assertEquals(dragRowId, reorderRef?.draggingItemKey)
+            assertEquals(2, dragLog.size)
+            assertTrue("Press highlight must be cancelled once drag begins", dragLog[1] is PressInteraction.Cancel)
+            touch(MotionEvent.ACTION_CANCEL, Offset(dragBounds.center.x, dragBounds.center.y - 32f), delay = 32)
 
             // 5. Removing/recycling a row while Press is active cancels the lingering Press.
-            val s6 = checkNotNull(findNodeWithText("Ripple s6")).boundsInRoot
-            val s6Log = interactionsByRow.getValue("s6")
-            s6Log.clear()
-            touch(MotionEvent.ACTION_DOWN, s6.center, delay = 150)
-            assertEquals(1, s6Log.size)
-            assertTrue(s6Log[0] is PressInteraction.Press)
-            rowsState = rowsState.filterNot { it == "s6" }
+            val disposeBounds = checkNotNull(findNodeWithText("Ripple $disposeRowId")).boundsInRoot
+            val disposeLog = interactionsByRow.getValue(disposeRowId)
+            disposeLog.clear()
+            touch(MotionEvent.ACTION_DOWN, disposeBounds.center, delay = 150)
+            assertEquals(1, disposeLog.size)
+            assertTrue(disposeLog[0] is PressInteraction.Press)
+            rowsState = rowsState.filterNot { it == disposeRowId }
             advance(32)
-            assertEquals(2, s6Log.size)
-            assertTrue("Disposing a pressed row must emit Cancel", s6Log[1] is PressInteraction.Cancel)
-            touch(MotionEvent.ACTION_CANCEL, s6.center, delay = 16)
+            assertEquals(2, disposeLog.size)
+            assertTrue("Disposing a pressed row must emit Cancel", disposeLog[1] is PressInteraction.Cancel)
+            touch(MotionEvent.ACTION_CANCEL, disposeBounds.center, delay = 16)
         }
     }
 
@@ -628,6 +665,193 @@ class CardHomeGestureUiTest {
                 pressedBitmap.getPixel(352, 27) != idleRight,
             )
             touch(MotionEvent.ACTION_CANCEL, headerNode.boundsInRoot.center, delay = 16)
+        }
+    }
+
+    @Test
+    fun realCardHomeKeepsBotMainChatFirstAndInsetsLiftedCard() {
+        val prevLocale = YuyuStrings.currentLocale
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        YuyuStrings.currentLocale = "en"
+        val app = AppModel(RuntimeEnvironment.getApplication())
+        val nowMs = 1_767_320_000_000L
+        val now = nowMs.toDouble()
+        val bot = BotView(
+            id = "bot-1",
+            name = "Helper Bot",
+            agentId = "claude",
+            defaultChatId = "main",
+            mainSessionId = "s-main",
+            chats = listOf(
+                BotChat(id = "main", sessionId = "s-main", title = "Main chat", createdAt = now - 500_000, updatedAt = now - 100_000),
+                BotChat(id = "cA", sessionId = "s-a", title = "Chat Alpha", createdAt = now - 400_000, updatedAt = now - 120_000),
+                BotChat(id = "cB", sessionId = "s-b", title = "Chat Beta", createdAt = now - 300_000, updatedAt = now - 140_000),
+                BotChat(id = "cC", sessionId = "s-c", title = "Chat Gamma", createdAt = now - 200_000, updatedAt = now - 160_000),
+            ),
+            createdAt = now - 600_000,
+            updatedAt = now - 60_000,
+        )
+        val sessions = listOf(
+            SessionSummary("s-main", "claude", "", scratch = true, title = "Main chat", status = SessionStatus.READY, origin = SessionOrigin.BOT_MAIN, bot = BotSessionRef(bot.id, BotSessionRef.Role.MAIN), createdAt = now - 500_000, updatedAt = now - 100_000),
+            SessionSummary("s-a", "claude", "", scratch = true, title = "Chat Alpha", status = SessionStatus.READY, origin = SessionOrigin.BOT_MAIN, bot = BotSessionRef(bot.id, BotSessionRef.Role.MAIN), createdAt = now - 400_000, updatedAt = now - 120_000),
+            SessionSummary("s-b", "claude", "", scratch = true, title = "Chat Beta", status = SessionStatus.READY, origin = SessionOrigin.BOT_MAIN, bot = BotSessionRef(bot.id, BotSessionRef.Role.MAIN), createdAt = now - 300_000, updatedAt = now - 140_000),
+            SessionSummary("s-c", "claude", "", scratch = true, title = "Chat Gamma", status = SessionStatus.READY, origin = SessionOrigin.BOT_MAIN, bot = BotSessionRef(bot.id, BotSessionRef.Role.MAIN), createdAt = now - 200_000, updatedAt = now - 160_000),
+        )
+        val channel = FixtureChannel()
+            .handle("projects.list") { YuyuJson.encodeToJsonElement(emptyList<Project>()) }
+            .handle("sessions.list") { YuyuJson.encodeToJsonElement(sessions) }
+            .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 41 }),
+            channel = channel,
+            deviceCache = null,
+            app = app,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        val testColors = LightYuyuColors.copy(desk = Color(0xFFE0E5EC), card = Color(0xFFFFFFFF))
+        var reorderRef: VerticalDragReorderState? = null
+        try {
+            withRealCompose(widthPx = 360, heightPx = 640) {
+                setContent {
+                    val ui by app.state.collectAsState()
+                    val hostState by host.state.collectAsState()
+                    val readyState = hostState.copy(linkVisual = HostLinkVisual.Online, loaded = true, sessionListPending = false)
+                    val snapshot = remember(readyState) {
+                        HomeProjectsSnapshot.build(
+                            hostPairs = listOf(host to readyState),
+                            several = false,
+                            layout = HomeProjectLayout.COMPUTER,
+                            sort = HomeProjectSort.CUSTOM,
+                            showEmpty = true,
+                            flatOrder = emptyList(),
+                        )
+                    }
+                    val bots = remember(readyState) { readyState.bots.map { HomeBotItem(host, readyState, it) } }
+                    val listState = remember { LazyListState() }
+                    val reorder = rememberVerticalDragReorderState(listState)
+                    reorderRef = reorder
+                    val actions = remember {
+                        CardHomeActions(
+                            navigate = {},
+                            openProject = {},
+                            newSession = {},
+                            moveBot = { _, _ -> },
+                            movePinnedBots = { _, _ -> },
+                            moveProject = { _, _, _, _, _, _, _ -> },
+                            peek = {},
+                            showComputerPlace = false,
+                            pinSession = { _, _, _ -> },
+                            openPinSession = { _, _ -> },
+                            openPinTask = { _, _ -> },
+                            cleanup = {},
+                            archived = {},
+                            rename = { _, _ -> },
+                            archive = { _, _ -> },
+                            delete = { _, _ -> },
+                            deleteTask = { _, _ -> },
+                            projectMenu = { _, _, _, _ -> },
+                            botMenu = { _, _, _, _ -> },
+                        )
+                    }
+                    CompositionLocalProvider(
+                        LocalYuyuColors provides testColors,
+                        LocalIndication provides YuyuPressIndication(testColors.hover),
+                    ) {
+                        CardHome(
+                            app = app,
+                            snapshot = snapshot,
+                            needs = emptyList(),
+                            nowMs = nowMs,
+                            bots = bots,
+                            showBots = true,
+                            idleBots = emptyList(),
+                            grouped = true,
+                            sort = HomeProjectSort.CUSTOM,
+                            showEmpty = true,
+                            folds = ui.homeFolds,
+                            botChatOrders = ui.botChatOrders,
+                            region = RelayRegionService.Snapshot(),
+                            shares = emptyList(),
+                            sidebar = false,
+                            transparentBackground = false,
+                            listState = listState,
+                            reorder = reorder,
+                            top = 0.dp,
+                            bottom = 0.dp,
+                            actions = actions,
+                            header = {},
+                            restarting = {},
+                            empty = {},
+                        )
+                    }
+                }
+
+                val mainBefore = checkNotNull(findNodeWithText("Main chat")).boundsInRoot
+                val alphaBefore = checkNotNull(findNodeWithText("Chat Alpha")).boundsInRoot
+                val betaBefore = checkNotNull(findNodeWithText("Chat Beta")).boundsInRoot
+                val gammaBefore = checkNotNull(findNodeWithText("Chat Gamma")).boundsInRoot
+                assertTrue(mainBefore.top < alphaBefore.top && alphaBefore.top < betaBefore.top && betaBefore.top < gammaBefore.top)
+
+                // Hold Chat Beta past 400ms and drag upward past Chat Alpha in the REAL CardHome.
+                val startX = betaBefore.center.x
+                val startY = betaBefore.center.y
+                touch(MotionEvent.ACTION_DOWN, Offset(startX, startY), delay = 450)
+                val holdingKey = checkNotNull(reorderRef?.holdingItemKey)
+                assertTrue("Expected holding Chat Beta, got $holdingKey", holdingKey.contains("cB") || holdingKey.contains("s-b"))
+
+                val targetY = alphaBefore.top + 8f
+                val steps = 8
+                for (i in 1..steps) {
+                    val y = startY + (targetY - startY) * (i.toFloat() / steps)
+                    touch(MotionEvent.ACTION_MOVE, Offset(startX, y), delay = 20)
+                }
+                val draggingKey = checkNotNull(reorderRef?.draggingItemKey)
+                assertEquals(holdingKey, draggingKey)
+                val working = checkNotNull(reorderRef?.workingOrder)
+                assertTrue("Chat Beta must have swapped ahead of Chat Alpha", working.first() == draggingKey)
+
+                // 1. Guards CardHomePlan.cardList calling resolveDisplayHomeRows:
+                // Main chat stays pinned at index 0 throughout the drag.
+                val mainDuring = checkNotNull(findNodeWithText("Main chat")).boundsInRoot
+                val alphaDuring = checkNotNull(findNodeWithText("Chat Alpha")).boundsInRoot
+                val gammaDuring = checkNotNull(findNodeWithText("Chat Gamma")).boundsInRoot
+                assertEquals(mainBefore.top, mainDuring.top, 1f)
+                assertTrue("Main chat must stay above Chat Alpha during real CardHome drag", mainDuring.top < alphaDuring.top)
+                assertTrue("Main chat must stay above Chat Gamma during real CardHome drag", mainDuring.top < gammaDuring.top)
+
+                // 2. Guards CardHomeActions passing horizontalInset = 12.dp to homeDragVisual:
+                // The lifted card's fill stays inset from the 12dp screen gutters instead of painting full-bleed.
+                val liftedBitmap = captureBitmap()
+                val betaDuring = checkNotNull(findNodeWithText("Chat Beta")).boundsInRoot
+                val sampleY = betaDuring.center.y.toInt().coerceIn(0, 639)
+                val cardArgb = testColors.card.toArgb()
+                assertEquals(
+                    "Lifted card interior must render card surface fill",
+                    cardArgb,
+                    liftedBitmap.getPixel(320, sampleY),
+                )
+                assertNotEquals(
+                    "Left 12dp gutter must not be painted full-bleed card fill when lifted",
+                    cardArgb,
+                    liftedBitmap.getPixel(2, sampleY),
+                )
+                assertNotEquals(
+                    "Right 12dp gutter must not be painted full-bleed card fill when lifted",
+                    cardArgb,
+                    liftedBitmap.getPixel(357, sampleY),
+                )
+
+                // Release commits the new Bot chat order locally.
+                touch(MotionEvent.ACTION_UP, Offset(startX, targetY), delay = 32)
+                assertNull(reorderRef?.draggingItemKey)
+                val savedOrder = app.state.value.botChatOrders.values.singleOrNull()?.ids
+                assertNotNull(savedOrder)
+                assertTrue("Saved Bot chat order must place cB before cA: $savedOrder", savedOrder!!.indexOf("cB") < savedOrder.indexOf("cA"))
+            }
+        } finally {
+            host.stop()
+            YuyuStrings.currentLocale = prevLocale
+            Thread.setDefaultUncaughtExceptionHandler(prevHandler)
         }
     }
 
