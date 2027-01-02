@@ -12,7 +12,9 @@ import com.anzhiyu.yuyucode.kit.model.RoutineTrigger
 import com.anzhiyu.yuyucode.kit.model.Schedule
 import com.anzhiyu.yuyucode.kit.remote.TransportException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -169,13 +171,16 @@ class RoutineCreationTest {
         assertNotEquals(afterRefusalId, nextSameId)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `re-submitting or reopening the same copy while in flight or unanswered deduplicates`() = runTest {
         val gate = CompletableDeferred<Unit>()
         channel.handle("routines.create") { gate.await(); YuyuJson.encodeToJsonElement(made("copy-1")) }
         val first = send()
+        runCurrent()
         // Re-submitting the same draft before the first call settles returns the active creation.
         val second = send(last = null)
+        runCurrent()
         assertSame(first, second)
         assertEquals(1, creates)
 
