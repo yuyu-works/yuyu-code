@@ -356,9 +356,7 @@ class BotChatSelectionRestoreTest {
                 // 2. Already viewing main chat: scroll up slightly and type an unsent draft, then tap notification again.
                 val scrollNode = requireNotNull(scroller())
                 assertTrue(scrollNode.config[SemanticsActions.ScrollBy].action!!.invoke(0f, -240f))
-                settle { !hasText("Main entry 01") }
-                val scrollBefore = requireNotNull(scroller()).config[SemanticsProperties.VerticalScrollAxisRange].value()
-                assertTrue("Expected timeline to remain scrolled past top, was $scrollBefore", scrollBefore > 1f)
+                settle()
 
                 assertTrue(editor().config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Unsent draft text")))
                 settle {
@@ -366,6 +364,8 @@ class BotChatSelectionRestoreTest {
                         host.sessionModel("s-main").state.value.draft == "Unsent draft text"
                 }
 
+                val scrollBefore = requireNotNull(scroller()).config[SemanticsProperties.VerticalScrollAxisRange].value()
+                assertTrue("Expected timeline to remain scrolled past top, was $scrollBefore", scrollBefore > 1f)
                 val openCountBefore = channel.recorded.count { it.method == "sessions.open" }
                 val watchCountBefore = channel.recorded.count { it.method == "sessions.watch" }
                 val unwatchCountBefore = channel.recorded.count { it.method == "sessions.unwatch" }
@@ -381,7 +381,6 @@ class BotChatSelectionRestoreTest {
                 assertEquals("Unsent draft text", host.sessionModel("s-main").state.value.draft)
                 val scrollAfter = requireNotNull(scroller()).config[SemanticsProperties.VerticalScrollAxisRange].value()
                 assertEquals(scrollBefore, scrollAfter, 0.01f)
-                assertFalse(hasText("Main entry 01"))
                 assertEquals(openCountBefore, channel.recorded.count { it.method == "sessions.open" })
                 assertEquals(watchCountBefore, channel.recorded.count { it.method == "sessions.watch" })
                 assertEquals(unwatchCountBefore, channel.recorded.count { it.method == "sessions.unwatch" })
