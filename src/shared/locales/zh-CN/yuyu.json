@@ -1344,6 +1344,8 @@
       "signedOutWaiting": "申请还在，登录以后接着等。",
       "partlyRead": "有些内容刚才没读到，先照上次存下来的显示。",
       "notRead": "暂时没读到。",
+      "loadingTeam": "正在读取",
+      "teamNotOpened": "没能打开「{{team}}」，请再试一次。",
       "teamsNotRead": "暂时没读到你的团队",
       "emptyNoTeam": "从左上角切换器选一个团队，或者新建一个团队。",
       "roleOwner": "所有者",

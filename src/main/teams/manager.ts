@@ -2047,6 +2047,7 @@ export class TeamManager {
     this.restoreRetryAt.delete(teamId)
     if (localState.leftVoluntarily && !pulled.ok) return {}
     if (!pulled.ok) {
+      if (meta) localState.cachedTeamName ??= meta.name
       // Never act on the old device's removal until its replacement has been checked.
       if (local.secrets?.pendingRecovery) {
         return asSaved(isSignInOver(pulled) ? 'signed-out' : 'offline', recoveryFailure(pulled))

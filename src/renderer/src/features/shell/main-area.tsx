@@ -19,7 +19,7 @@ import { newBotDraftKey } from '@renderer/stores/form-drafts'
 import { loadProjectRepositories, showProjects, useGitStore } from '@renderer/stores/git'
 import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
 import { useActiveCompanyInstance, useEffectiveInstancePolicy } from '@renderer/stores/instances'
-import { useActiveTeamDetail } from '@renderer/stores/teams'
+import { useActiveTeamDetail, useTeamsStore } from '@renderer/stores/teams'
 import {
   findProjectForRepoPath,
   isPathWithinRepo,
@@ -77,6 +77,7 @@ const TeamMembersPage = lazyPart(() => import('@renderer/features/team/team-memb
 const TeamProjectPage = lazyPart(() => import('@renderer/features/team/team-project-page'))
 const TeamResourcesPage = lazyPart(() => import('@renderer/features/team/team-resources-page'))
 const TeamModelsPage = lazyPart(() => import('@renderer/features/team/team-models-page'))
+const TeamOpening = lazyPart(() => import('@renderer/features/team/team-opening'))
 const TeamDevicesPage = lazyPart(() => import('@renderer/features/team/team-devices-page'))
 const TeamTasksPage = lazyPart(() => import('@renderer/features/team/tasks/tasks-page'))
 
@@ -203,6 +204,7 @@ const MainAreaContent = memo(function MainAreaContent({
   const projects = useProjectsStore((s) => s.projects)
   const activeTeam = useActiveTeamDetail()
   const main = allowedTeamView(shownMain(chosen, activeTeam), useHostedTeams())
+  const openingTeam = useTeamsStore((s) => s.opening?.teamId)
   const activeCompany = useActiveCompanyInstance()
   const instancePolicy = useEffectiveInstancePolicy()
   const paths = useMemo(
@@ -600,6 +602,15 @@ const MainAreaContent = memo(function MainAreaContent({
       <PageSheet>
         <PartBoundary>
           <TeamCreatePage key={main.instanceId ?? 'default'} initialInstanceId={main.instanceId} />
+        </PartBoundary>
+      </PageSheet>
+    )
+  }
+  if ('teamId' in main && main.teamId === openingTeam) {
+    return (
+      <PageSheet>
+        <PartBoundary>
+          <TeamOpening />
         </PartBoundary>
       </PageSheet>
     )

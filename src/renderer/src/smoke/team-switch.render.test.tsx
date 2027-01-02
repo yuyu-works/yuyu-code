@@ -1,8 +1,11 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
-import type { TeamDetailSnapshot, TeamsSnapshot } from '@shared/teams'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { TeamDetailSnapshot, TeamsSnapshot, TeamSummary } from '@shared/teams'
+import * as toasts from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { MainArea } from '@renderer/features/shell/main-area'
+import { openTeam } from '@renderer/features/team/team-landing'
+import TeamInvitePage from '@renderer/features/team/invite-page'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAccountStore } from '@renderer/stores/account'
 import { applyTeamsSnapshot, useTeamsStore } from '@renderer/stores/teams'
@@ -14,11 +17,17 @@ vi.mock('@renderer/stores/git', async (original) => ({
   showProjects: vi.fn(),
 }))
 
+vi.mock('@renderer/lib/platform', async (original) => ({
+  ...(await original<typeof import('@renderer/lib/platform')>()),
+  isWeb: false,
+}))
+
+const { kettu } = window
 const initial = useTeamsStore.getState()
 const account = useAccountStore.getState()
 const view = useViewStore.getState()
 
-function detail(teamId: string, displayName: string) {
+function detail(teamId: string, displayName: string, own: Partial<TeamSummary> = {}) {
   return {
     summary: {
       teamId,
@@ -32,6 +41,7 @@ function detail(teamId: string, displayName: string) {
       lockState: { level: 'none' },
       deviceResetNotices: [],
       method4Confirmation: null,
+      ...own,
     },
     members: [{ accountId: 'member', displayName, role: 'member', status: 'active' }],
     enrollmentRequests: [],
@@ -39,12 +49,22 @@ function detail(teamId: string, displayName: string) {
     resources: [],
     postRemovalChecklists: [],
     invites: [],
+    devices: [],
+    transferAccepts: [],
+    rekeyTasks: [],
   } as unknown as TeamDetailSnapshot
 }
 
-function snapshot(activeTeamId: string): TeamsSnapshot {
+/** What main shows of a team that it could not read even once. */
+const UNREAD = {
+  connection: 'offline',
+  syncedAt: null,
+  myDeviceStatus: 'pending-enroll',
+} as const
+
+function snapshot(activeTeamId: string | null, lotus: Partial<TeamSummary> = {}): TeamsSnapshot {
   const Harbor = detail('Harbor', 'Robin')
-  const Lotus = detail('Lotus', 'Jade')
+  const Lotus = detail('Lotus', 'Jade', lotus)
   return {
     activeTeamId,
     teams: [Harbor.summary, Lotus.summary],
@@ -55,21 +75,37 @@ function snapshot(activeTeamId: string): TeamsSnapshot {
   }
 }
 
-afterEach(() => {
-  cleanup()
-  useTeamsStore.setState(initial)
-  useViewStore.setState(view)
-  useAccountStore.setState(account)
-})
+const api = {
+  setActiveTeam: vi.fn<(id: string | null) => Promise<TeamsSnapshot>>(),
+  syncAll: vi.fn<() => Promise<TeamsSnapshot>>(),
+  syncTeam: vi.fn(),
+  previewInviteWithChain: vi.fn(),
+  joinAndEnrollFromInvite: vi.fn(),
+}
 
-it('shows the selected team even when the previous members page is still open', async () => {
+beforeEach(async () => {
   await applyLanguage('en')
   seedStores()
+  vi.resetAllMocks()
+  api.setActiveTeam.mockImplementation(async (id) => snapshot(id))
+  Object.defineProperty(window, 'kettu', { configurable: true, value: { ...kettu, teams: api } })
   useAccountStore.setState({
     status: { state: 'signed-in', account: { id: 'owner' }, canCreateTeam: true } as never,
   })
   useTeamsStore.setState({ loaded: true, snapshot: snapshot('Harbor') })
   useViewStore.setState({ main: { kind: 'team-members', teamId: 'Harbor' } })
+})
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  useTeamsStore.setState(initial)
+  useViewStore.setState(view)
+  useAccountStore.setState(account)
+  Object.defineProperty(window, 'kettu', { configurable: true, value: kettu })
+})
+
+async function open() {
   render(
     <TooltipProvider>
       <MainArea />
@@ -77,8 +113,148 @@ it('shows the selected team even when the previous members page is still open', 
   )
   await settle()
   expect(screen.getByText('Robin')).toBeTruthy()
+}
 
+it('shows the selected team even when the previous members page is still open', async () => {
+  await open()
   act(() => applyTeamsSnapshot(snapshot('Lotus')))
   expect(screen.queryByText('Robin')).toBeNull()
   expect(screen.getByText('Jade')).toBeTruthy()
 })
+
+it.each(['saved as unread', 'not known to main'])(
+  'shows a team %s by name while it is read, then why it was not, and reads it again',
+  async (how) => {
+    await open()
+    const unread = (id: string | null) => {
+      const snap = snapshot(id, UNREAD)
+      if (how === 'not known to main') {
+        delete snap.byTeamId.Lotus
+        snap.activeTeamId = null
+      }
+      return snap
+    }
+    const read = Promise.withResolvers<unknown>()
+    api.setActiveTeam.mockImplementation(async (id) => unread(id))
+    api.syncTeam.mockReturnValueOnce(read.promise)
+    await act(async () => void openTeam('Lotus'))
+    await settle()
+    expect(screen.queryByText('Robin')).toBeNull()
+    expect(screen.getByText('Lotus')).toBeTruthy()
+    expect(screen.getByText('Loading…')).toBeTruthy()
+    expect(api.syncTeam).toHaveBeenCalledExactlyOnceWith('server', 'Lotus')
+
+    await act(async () => read.resolve({ ok: false, code: 'rate_limited', retryAfterMs: 30_000 }))
+    await settle()
+    expect(screen.queryByText('Loading…')).toBeNull()
+    expect(screen.getByText('Lotus')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toMatch(/limiting requests/)
+
+    api.syncTeam.mockResolvedValueOnce({ ok: true, data: snapshot('Lotus').byTeamId.Lotus })
+    api.setActiveTeam.mockImplementation(async (id) => snapshot(id))
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await settle()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(useTeamsStore.getState().opening).toBeNull()
+    expect(useTeamsStore.getState().snapshot?.activeTeamId).toBe('Lotus')
+  },
+)
+
+it('drops the failure once the team is read in the background', async () => {
+  await open()
+  api.setActiveTeam.mockImplementation(async (id) => snapshot(id, UNREAD))
+  api.syncTeam.mockResolvedValueOnce({ ok: false, code: 'network' })
+  await act(() => openTeam('Lotus'))
+  await settle()
+  expect(screen.getByRole('alert')).toBeTruthy()
+  // A list of teams that still has nothing of this one changes neither the choice nor the page.
+  act(() => applyTeamsSnapshot(snapshot('Lotus', UNREAD)))
+  expect(screen.getByRole('alert')).toBeTruthy()
+  act(() => applyTeamsSnapshot(snapshot('Lotus')))
+  expect(useTeamsStore.getState().opening).toBeNull()
+  expect(screen.queryByText(/Couldn’t read this just now. /)).toBeNull()
+})
+
+it.each([
+  ['saved content', { connection: 'offline', syncedAt: 1 }],
+  ['a request waiting for approval', { ...UNREAD, myDeviceStatus: 'waiting-approval' }],
+] as const)('opens a team with %s as usual while its server is away', async (_, own) => {
+  await open()
+  api.setActiveTeam.mockImplementation(async (id) => snapshot(id, own))
+  await act(() => openTeam('Lotus'))
+  await settle()
+  expect(useTeamsStore.getState()).toMatchObject({
+    opening: null,
+    snapshot: { activeTeamId: 'Lotus' },
+  })
+  expect(useViewStore.getState().main).toMatchObject({ teamId: 'Lotus' })
+  expect(api.syncTeam).not.toHaveBeenCalled()
+})
+
+it('stays where it is and says so when the team could not be selected', async () => {
+  const toast = vi.spyOn(toasts, 'toast').mockImplementation(() => {})
+  await open()
+  api.setActiveTeam.mockRejectedValueOnce(new Error('closed'))
+  await act(() => openTeam('Lotus'))
+  expect(screen.getByText('Robin')).toBeTruthy()
+  expect(useViewStore.getState().main).toEqual({ kind: 'team-members', teamId: 'Harbor' })
+  expect(toast.mock.calls.map(([text]) => text)).toEqual(['Couldn’t open Lotus. Try again.'])
+})
+
+it.each(['cannot be selected', 'was not read yet'])(
+  'accepts an invitation to a team that %s',
+  async (how) => {
+    const toast = vi.spyOn(toasts, 'toast').mockImplementation(() => {})
+    const page = { kind: 'team-invite' as const }
+    useViewStore.setState({ main: page })
+    api.previewInviteWithChain.mockResolvedValue({
+      ok: true,
+      data: {
+        instanceId: 'server',
+        instanceName: 'Server',
+        origin: 'https://team.example',
+        teamId: 'Reef',
+        teamName: 'Reef',
+        inviterId: 'member',
+        inviterName: 'Robin',
+        projectId: null,
+        projectCode: null,
+        recoveryMode: 'members-only',
+        companyRecoveryFingerprint: null,
+        method: 3,
+        anchorVerified: true,
+        expiresAt: '2099-01-01T00:00:00Z',
+      },
+    })
+    api.joinAndEnrollFromInvite.mockResolvedValue({
+      ok: true,
+      data: { teamId: 'Reef', status: 'pending', requestId: 'request' },
+    })
+    api.syncAll.mockResolvedValue(snapshot(null))
+    api.syncTeam.mockResolvedValue({ ok: false, code: 'rate_limited' })
+    if (how === 'cannot be selected') api.setActiveTeam.mockRejectedValue(new Error('closed'))
+    else api.setActiveTeam.mockResolvedValue(snapshot(null))
+    render(
+      <TooltipProvider>
+        <TeamInvitePage />
+      </TooltipProvider>,
+    )
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'token.3.1.hash' },
+    })
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Join team' }))
+    await settle()
+    if (how === 'cannot be selected') {
+      expect(useViewStore.getState().main).toBe(page)
+      expect(toast).toHaveBeenCalledOnce()
+    } else {
+      expect(useViewStore.getState().main).toEqual({ kind: 'team-devices', teamId: 'Reef' })
+      expect(useTeamsStore.getState().opening).toMatchObject({
+        name: 'Reef',
+        failure: { code: 'rate_limited' },
+      })
+    }
+  },
+)

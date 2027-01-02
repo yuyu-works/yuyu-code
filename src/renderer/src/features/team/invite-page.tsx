@@ -12,7 +12,7 @@ import {
   isSignInOpen,
   ownSignInProblem,
 } from './server-sign-in'
-import { openServer } from './team-landing'
+import { openServer, openTeam } from './team-landing'
 import { useConfirmDialog } from './confirm-dialog'
 import { keyringHelpText, teamLockNotice } from './team-status-format'
 import {
@@ -24,17 +24,11 @@ import {
   type TeamInvitePreview,
 } from '@shared/instances'
 import type { TeamErrorCode } from '@shared/teams'
-import {
-  applyTeamsSnapshot,
-  selectActiveTeam,
-  syncAllTeams,
-  useTeamDetail,
-} from '@renderer/stores/teams'
+import { applyTeamsSnapshot, syncAllTeams, useTeamDetail } from '@renderer/stores/teams'
 import {
   goBack,
   openNewSession,
   openSettings,
-  openTeamDevices,
   openTeamServerAdd,
   useViewStore,
 } from '@renderer/stores/view'
@@ -444,8 +438,8 @@ function InviteFlow({ initialLink }: InvitePageProps) {
         if (joined.ok && joined.data) {
           await syncAllTeams()
           if (page !== useViewStore.getState().main) return
-          await selectActiveTeam(joined.data.teamId)
-          if (page === useViewStore.getState().main) openTeamDevices(joined.data.teamId)
+          const { instanceId, teamName: name } = flow.preview
+          await openTeam(joined.data.teamId, { instanceId, name })
           return
         }
         if (!joined.ok && joined.code === 'scope_locked') {

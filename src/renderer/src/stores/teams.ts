@@ -2,12 +2,20 @@
 
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
-import type { TeamDetailSnapshot, TeamsSnapshot, TeamSummary } from '@shared/teams'
+import type {
+  TeamActionResult,
+  TeamDetailSnapshot,
+  TeamsSnapshot,
+  TeamSummary,
+} from '@shared/teams'
 import { errorMessage } from '@renderer/lib/host'
 import { isPageHidden } from '@renderer/lib/page-visibility'
 import { retryInstanceAccess } from './instances'
 
 const EMPTY_TEAMS: TeamSummary[] = []
+
+type ChosenTeam = Pick<TeamSummary, 'teamId' | 'instanceId' | 'name'>
+type TeamFailure = Pick<Extract<TeamActionResult, { ok: false }>, 'code' | 'retryAfterMs'>
 
 interface TeamsStore {
   snapshot: TeamsSnapshot | null
@@ -16,6 +24,8 @@ interface TeamsStore {
   error: string | null
   /** Increments on each active team change so sidebar and pages fade cleanly. */
   switchEpoch: number
+  /** The chosen team while nothing of it was ever read; `failure` is null during a read. */
+  opening: (ChosenTeam & { failure: TeamFailure | null }) | null
 }
 
 export const useTeamsStore = create<TeamsStore>()(() => ({
@@ -24,18 +34,48 @@ export const useTeamsStore = create<TeamsStore>()(() => ({
   syncing: false,
   error: null,
   switchEpoch: 0,
+  opening: null,
 }))
 
 let unsubscribe: (() => void) | undefined
 let generation = 0
 let hostedAccount: string | undefined
+let selection = 0
+/** The team main last named as the active one. */
+let confirmed: string | null = null
+/** The team shown as the active one before main has answered; undefined while none is. */
+let wanted: string | null | undefined
 
 export function resetTeams(id?: string): void {
   generation++
+  selection++
+  confirmed = null
+  wanted = undefined
   hostedAccount = id
   unsubscribe?.()
   unsubscribe = undefined
   useTeamsStore.setState(useTeamsStore.getInitialState())
+}
+
+/** Whether anything of a team can show: what was read or saved of it, or this computer's request. */
+export function isTeamRead(detail: TeamDetailSnapshot | undefined): detail is TeamDetailSnapshot {
+  if (!detail) return false
+  const { summary } = detail
+  return !(
+    summary.connection === 'offline' &&
+    summary.syncedAt === null &&
+    (summary.myDeviceStatus === 'pending-enroll' || summary.myDeviceStatus === 'browser') &&
+    summary.lockState.level === 'none' &&
+    !summary.updateRequired &&
+    !summary.pendingRecovery
+  )
+}
+
+/** Shows `teamId` as the active team ahead of main's answer. */
+function showActive(teamId: string | null): Partial<TeamsStore> {
+  const { snapshot, switchEpoch } = useTeamsStore.getState()
+  if (!snapshot || snapshot.activeTeamId === teamId) return {}
+  return { snapshot: { ...snapshot, activeTeamId: teamId }, switchEpoch: switchEpoch + 1 }
 }
 
 export function applyTeamsSnapshot(snapshot: TeamsSnapshot): void {
@@ -44,15 +84,22 @@ export function applyTeamsSnapshot(snapshot: TeamsSnapshot): void {
     (!hostedAccount || snapshot.teams.some((team) => team.myAccountId !== hostedAccount))
   )
     return
+  confirmed = snapshot.activeTeamId
+  const { opening } = useTeamsStore.getState()
+  const read = opening !== null && isTeamRead(snapshot.byTeamId[opening.teamId])
+  const activeTeamId = opening ? opening.teamId : wanted === undefined ? confirmed : wanted
   useTeamsStore.setState((prev) => ({
-    snapshot,
+    snapshot: activeTeamId === confirmed ? snapshot : { ...snapshot, activeTeamId },
+    opening: read ? null : opening,
     loaded: true,
     error: null,
     switchEpoch:
-      prev.snapshot && prev.snapshot.activeTeamId !== snapshot.activeTeamId
+      prev.snapshot && prev.snapshot.activeTeamId !== activeTeamId
         ? prev.switchEpoch + 1
         : prev.switchEpoch,
   }))
+  // Main could not select the team while it had nothing of it.
+  if (read && confirmed !== opening.teamId) void selectActiveTeam(opening.teamId, true)
 }
 
 /** Loads initial team snapshot and subscribes to main/web updates. */
@@ -157,18 +204,52 @@ export function useTeamPolling(summary: TeamSummary | undefined, ms: number | nu
   }, [instanceId, teamId, ms, updateRequired])
 }
 
-export async function selectActiveTeam(teamId: string | null): Promise<TeamsSnapshot | null> {
+/** With `now`, the team shows as the active one at once, whatever main still says of earlier ones. */
+export async function selectActiveTeam(
+  teamId: string | null,
+  now = false,
+): Promise<TeamsSnapshot | null> {
   const started = generation
+  const turn = ++selection
   const api = window.kettu?.teams
   if (!api) return null
+  wanted = now ? teamId : undefined
+  useTeamsStore.setState({ opening: null, ...(now && showActive(teamId)) })
   try {
     const snap = await api.setActiveTeam(teamId)
+    if (turn === selection) wanted = undefined
     if (started === generation) applyTeamsSnapshot(snap)
     return snap
   } catch (error) {
     console.warn('Could not switch active team', error)
+    if (turn === selection) {
+      wanted = undefined
+      useTeamsStore.setState(showActive(confirmed))
+    }
     return null
   }
+}
+
+/** Shows a chosen team of which nothing was read yet, and reads it. Also tries again. */
+export async function readChosenTeam({ teamId, instanceId, name }: ChosenTeam): Promise<void> {
+  const api = window.kettu?.teams
+  if (!api) return
+  const opening = { teamId, instanceId, name, failure: null }
+  const current = () => useTeamsStore.getState().opening === opening
+  useTeamsStore.setState({ opening, ...showActive(teamId) })
+  let failure: TeamFailure = { code: 'service' }
+  try {
+    await retryInstanceAccess(instanceId)
+    const read = await api.syncTeam(instanceId, teamId)
+    if (!read.ok) failure = read
+    if (!current()) return
+    const snapshot = await api.setActiveTeam(teamId)
+    if (!current()) return
+    applyTeamsSnapshot(snapshot)
+  } catch (error) {
+    console.warn('Could not read the chosen team', error)
+  }
+  if (current()) useTeamsStore.setState({ opening: { ...opening, failure } })
 }
 
 export function selectActiveTeamDetail(snapshot: TeamsSnapshot | null): TeamDetailSnapshot | null {
