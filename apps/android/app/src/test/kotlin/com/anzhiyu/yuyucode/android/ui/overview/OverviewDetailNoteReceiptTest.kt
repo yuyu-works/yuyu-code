@@ -7,9 +7,8 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.WorkflowNote
-import com.anzhiyu.yuyucode.kit.client.queue
-import com.anzhiyu.yuyucode.kit.core.ChannelMessage
-import com.anzhiyu.yuyucode.kit.core.ConnectionState
+import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.model.OverviewBucket
 import com.anzhiyu.yuyucode.kit.model.OverviewKind
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
