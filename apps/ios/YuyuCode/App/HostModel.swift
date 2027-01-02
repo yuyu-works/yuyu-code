@@ -2918,6 +2918,9 @@ final class HostModel: Identifiable {
         hasLiveSessionSync = false
         app?.prunePendingShares(forHost: id)
         hasLiveBotsSync = false
+        if belongsElsewhere(signedIn: app?.account.account?.profile.id) {
+          app?.pruneFilteredHostNavigation(for: [id])
+        }
       }
       if reason.forgetsDevice {
         browserTabs.clear()
@@ -2936,6 +2939,9 @@ final class HostModel: Identifiable {
       updated.sharedBy = info.sharedBy
       info = updated
       remember(known)
+      if belongsElsewhere(signedIn: app?.account.account?.profile.id) {
+        app?.pruneFilteredHostNavigation(for: [id])
+      }
       app?.syncOwnRelays()
     case .event(let json):
       let type = json["type"]?.stringValue ?? ""

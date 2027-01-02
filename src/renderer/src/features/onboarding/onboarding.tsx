@@ -66,7 +66,7 @@ import {
   resolveOnboardingAgentsStep,
   selectOnboardingAgents,
 } from './agents-step'
-import { AgentsStage, BrowserStage, CloudDiagram, FoxStage, NoAgentsStage } from './stage'
+import { AgentsStage, BrowserStage, CloudDiagram, NoAgentsStage, WelcomeStage } from './stage'
 
 type Choice = 'account' | 'self-hosted'
 
@@ -224,7 +224,7 @@ function Welcome({ onStart }: { onStart: () => void }) {
   const { t } = useTranslation('onboarding')
   return (
     <Split
-      stage={<FoxStage />}
+      stage={<WelcomeStage />}
       foot={
         <div className="kob-lang ui-as app-region-no-drag" aria-label={t('welcome.language')}>
           <Language />

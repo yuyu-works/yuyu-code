@@ -2361,12 +2361,18 @@ class AppModel(val context: Context) {
     }
 
     /** Loads offline demo host(s) in debug/benchmark builds without touching real paired hosts. */
-    fun loadDemoHostIfEmpty(bench: Boolean = false) {
+    fun loadDemoHostIfEmpty(
+        bench: Boolean = false,
+        benchLists: Boolean = false,
+        benchBots: Boolean = false,
+    ) {
         if (hostModels.isNotEmpty()) return
         val nowMs = System.currentTimeMillis().toDouble()
         val demoChannel = FixtureChannel.demo(
             nowMs = nowMs,
             bench = bench,
+            benchLists = bench && benchLists,
+            benchBots = bench && benchBots,
             includeInboxSamples = !bench,
             chinese = YuyuStrings.isChinese(),
         )

@@ -1,11 +1,10 @@
 // The pet that brought the letter, on the letter's edge while it is read.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
-import { quietPage, watchPage } from '@renderer/features/bots/yuyu/seen'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { createPet } from '../pet/actor'
 import { dayOf, holidayOn, petOn } from '../pet/days'
-import { createFigure } from '../pet/figure'
+import { createFigure, useFigure, usePetMotion } from '../pet/figure'
 import { cellSize } from '../pet/place'
 import { useSkipped } from '../pet/skipped'
 import '../pet/pet.css'
@@ -23,21 +22,16 @@ export function GuestPet({ still, cheers }: { still: boolean; cheers: boolean })
   const wear = holidayOn(day, i18n.language.startsWith('zh'))?.wear
   const box = useRef<HTMLDivElement>(null)
   const [figure] = useState(createFigure)
-  const [actor] = useState(() => createPet({ draw: figure.draw, gone: () => {} }, pet))
+  const [boat, setBoat] = useState(pet === 'yu')
+  const [actor] = useState(() => createPet({ ...figure, changed: setBoat, gone: () => {} }, pet))
+  const scale = useFigure(figure, box, shown, wear)
+  useLayoutEffect(() => actor.dress(pet), [actor, pet])
+  useLayoutEffect(() => actor.setStill(still), [actor, still])
+  usePetMotion(actor, shown, boat)
 
   useLayoutEffect(() => {
-    figure.wear(wear)
-    figure.on(box.current)
-    actor.setStill(still)
-    actor.setPaused(false)
-    // Climbs up onto it from behind.
-    if (!still) actor.comeBack()
-    const stop = watchPage(() => actor.setPaused(quietPage()))
-    return () => {
-      stop()
-      actor.setPaused(true)
-    }
-  }, [actor, figure, still, wear])
+    if (shown && !still) actor.comeBack()
+  }, [actor, shown, still])
   useEffect(() => {
     if (cheers) actor.pressed()
   }, [actor, cheers])
@@ -48,7 +42,7 @@ export function GuestPet({ still, cheers }: { still: boolean; cheers: boolean })
       ref={box}
       className="kettu-pet kettu-letter__guest"
       data-part="guest"
-      style={{ '--cell': `${cellSize(window.devicePixelRatio)}px` } as CSSProperties}
+      style={{ '--cell': `${cellSize(scale)}px` } as CSSProperties}
       aria-hidden
     />
   )

@@ -6,6 +6,7 @@ import { resolveBotSessionTargetId } from '@shared/bot-nav'
 import { countSwarmActivity } from '@shared/swarm'
 import type { SessionView } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
+import { remoteStepTask, stepSessionRoundNumber } from '@shared/workflow-step-rows'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
@@ -195,15 +196,16 @@ export const SessionHeader = memo(function SessionHeader({
     density: 'tree',
     summary: summary.task ? summary : null,
   })
+  const stepTaskId = useTasksStore(
+    (s) => summary.task?.taskId ?? remoteStepTask(s.summaries, summary.id)?.id ?? null,
+  )
   const originTask = useTasksStore((s) =>
-    summary.task ? undefined : taskFrom(s.summaries, summary.id, summary.archivedAt),
+    stepTaskId ? undefined : taskFrom(s.summaries, summary.id, summary.archivedAt),
   )
   const hasRoundBadge = useTasksStore((s) => {
-    if (!summary.task) return false
-    const round = s.views?.[summary.task.taskId]?.rounds.findLast(
-      (item) => item.sessionId === summary.id,
-    )
-    return Boolean(round && round.n >= 2)
+    if (!stepTaskId) return false
+    const round = stepSessionRoundNumber(s.summaries[stepTaskId], s.views?.[stepTaskId], summary.id)
+    return round !== null && round >= 2
   })
   const title = summary.task
     ? stepTitleParts.suffix || stepTitleParts.prefix
@@ -259,7 +261,7 @@ export const SessionHeader = memo(function SessionHeader({
   )
 
   const crumbs = Boolean(
-    (routine && summary.routine) || summary.bot?.role === 'work' || family?.parent || summary.task,
+    (routine && summary.routine) || summary.bot?.role === 'work' || family?.parent || stepTaskId,
   )
   const hasCrumb = crumbs || Boolean(originTask)
 
@@ -440,7 +442,7 @@ export const SessionHeader = memo(function SessionHeader({
         )}
         {summary.bot?.role === 'work' && <BotCrumb summary={summary} />}
         {family?.parent && <SessionFamilyMenu family={family} variant="crumb" />}
-        {summary.task && <TaskCrumb summary={summary} />}
+        {stepTaskId && <TaskCrumb summary={summary} taskId={stepTaskId} />}
         {originTask && !rename.renaming ? (
           <TitleTabs
             paneId={pane?.paneId ?? null}
@@ -498,7 +500,7 @@ export const SessionHeader = memo(function SessionHeader({
             )}
           </>
         )}
-        {summary.task && <StepRoundBadge summary={summary} />}
+        {stepTaskId && <StepRoundBadge summary={summary} taskId={stepTaskId} />}
         <SessionMoreMenu
           summary={summary}
           session={session}

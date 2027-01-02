@@ -25,7 +25,7 @@ import { bytes, clockTime, monthDayTime } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openSession } from '@renderer/stores/view'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { startVisiblePoll, useAgentName, useMcpRead } from './hooks'
 import { MarketButton, MarketChoice, MarketEmpty, MarketPick } from './market-ui'
 import { McpSignIn } from './mcp-sign-in'
@@ -207,7 +207,7 @@ function CallRow({
   const session = useSessionsStore((s) => (call.sessionId ? s.byId[call.sessionId] : undefined))
   const failed = call.result !== 'ok'
   const signIn = /needs sign-in/.test(call.error ?? '')
-  const goTo = session ? () => openSession(session.id, session.projectPath) : undefined
+  const goTo = session ? () => openSessionHome(session) : undefined
   return (
     <Fragment>
       <tr data-failed={failed ? '' : undefined}>

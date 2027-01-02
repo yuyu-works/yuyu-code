@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -93,6 +94,7 @@ internal fun OverviewScreen(
                         textAlign = TextAlign.Center,
                         color = if (active) colors.ink else colors.ink2,
                         modifier = Modifier.weight(1f)
+                            .testTag(if (value == OverviewSide.INBOX) "overview_tab_inbox" else "overview_tab_overview")
                             .then(if (active) Modifier.background(colors.card, RoundedCornerShape(10.dp)) else Modifier)
                             .selectable(selected = active, role = Role.Tab) { side = value }
                             .heightIn(min = 40.dp).padding(horizontal = 4.dp, vertical = 9.dp),

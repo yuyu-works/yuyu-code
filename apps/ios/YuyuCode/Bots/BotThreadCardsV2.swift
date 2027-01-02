@@ -150,6 +150,7 @@ struct BotNoticeCard: View {
       entry: entry,
       routineFallbackLabel: String(localized: "Routine")
     )
+    let hasSession = !(live?.sessionId ?? entry.job.sessionId ?? "").isEmpty
 
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 6) {
@@ -203,7 +204,7 @@ struct BotNoticeCard: View {
           }
           Text(verbatim: display.jobTitle)
             .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-            .foregroundStyle(Palette.ink)
+            .foregroundStyle(hasSession ? Palette.ink : Palette.ink3)
             .lineLimit(1)
             .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -224,6 +225,7 @@ struct BotNoticeCard: View {
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
       }
       .buttonStyle(.plain)
+      .disabled(!hasSession)
     }
     .padding(12)
     .frame(maxWidth: .infinity, alignment: .leading)

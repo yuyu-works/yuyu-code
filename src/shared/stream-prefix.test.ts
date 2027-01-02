@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { CHUNK_SIZE, splitIntoChunks } from '../renderer/src/features/session/markdown/chunks'
+import { compactPrefix } from '../renderer/src/features/session/markdown/compact-prefix'
 import { fenceInlineSvgIncremental } from '../renderer/src/features/session/markdown/inline-svg'
 import { fenceBracketMathIncremental } from '../renderer/src/features/session/markdown/maths'
+import { preprocessMarkdown } from '../renderer/src/features/session/markdown/preprocess'
 import { isAppendOnlyTransition, resolveSmoothStreamSync } from './stream-prefix'
 import {
   applyPatches,
@@ -343,5 +345,148 @@ describe('incremental preprocessors exact untrusted checks', () => {
     const afterSettle = fenceBracketMathIncremental(editedSettled + 'tail\n', false, settled, true)
     expect(afterSettle.output).toContain('$$\nx^2 + y^2 = z^2\n$$')
     expect(afterSettle.output.endsWith('tail\n')).toBe(true)
+  })
+})
+
+describe('compactPrefix', () => {
+  it('returns the original state without previous or within the same 2048-char bucket, and compacts across boundaries', () => {
+    const large = { settledOutput: 'a'.repeat(5_000), tag: 'keep' }
+    expect(compactPrefix(large)).toBe(large)
+    expect(compactPrefix(large, undefined)).toBe(large)
+
+    const under = { settledOutput: 'a'.repeat(2_047), tag: 'under' }
+    expect(compactPrefix(under, { settledOutput: '', tag: 'under' })).toBe(under)
+
+    // Crossing 2047 -> 2048 compacts and preserves sibling properties.
+    const crossed = { settledOutput: 'a'.repeat(2_048), tag: 'crossed' }
+    const compacted = compactPrefix(crossed, under)
+    expect(compacted).not.toBe(crossed)
+    expect(compacted.tag).toBe('crossed')
+    expect(compacted.settledOutput).toBe(crossed.settledOutput)
+
+    // Staying in [2048, 4096) returns the same state object without copying.
+    const sameBucket = { settledOutput: 'a'.repeat(4_095), tag: 'same' }
+    expect(compactPrefix(sameBucket, compacted)).toBe(sameBucket)
+
+    // Crossing 4095 -> 4096 compacts again.
+    const secondBoundary = { settledOutput: 'a'.repeat(4_096), tag: 'second' }
+    const compactedSecond = compactPrefix(secondBoundary, sameBucket)
+    expect(compactedSecond).not.toBe(secondBoundary)
+    expect(compactedSecond.settledOutput).toBe(secondBoundary.settledOutput)
+
+    // Shrinking across a boundary also returns verbatim content.
+    const shrunk = { settledOutput: 'b'.repeat(2_500), tag: 'shrunk' }
+    const compactedShrunk = compactPrefix(shrunk, compactedSecond)
+    expect(compactedShrunk).not.toBe(shrunk)
+    expect(compactedShrunk.settledOutput).toBe(shrunk.settledOutput)
+  })
+
+  it('preserves split surrogate pairs and CRLF verbatim across the 2048 UTF-16 boundary', () => {
+    // Emoji (U+1F600 = \uD83D\uDE00) straddling index 2047..2048.
+    const prev = { settledOutput: 'x'.repeat(2_047) }
+    const straddlingEmoji = { settledOutput: prev.settledOutput + '\uD83D\uDE00' + 'tail' }
+    const compactedEmoji = compactPrefix(straddlingEmoji, prev)
+    expect(compactedEmoji).not.toBe(straddlingEmoji)
+    expect(compactedEmoji.settledOutput).toBe(straddlingEmoji.settledOutput)
+    expect(compactedEmoji.settledOutput.charCodeAt(2_047)).toBe(0xd83d)
+    expect(compactedEmoji.settledOutput.charCodeAt(2_048)).toBe(0xde00)
+
+    // Isolated high surrogate ending right at 2048, completed by its low surrogate on the next step.
+    const loneHigh = { settledOutput: 'y'.repeat(2_047) + '\uD842' }
+    const compactedHigh = compactPrefix(loneHigh, { settledOutput: 'y'.repeat(2_000) })
+    expect(compactedHigh).not.toBe(loneHigh)
+    expect(compactedHigh.settledOutput).toBe(loneHigh.settledOutput)
+    expect(compactedHigh.settledOutput.charCodeAt(2_047)).toBe(0xd842)
+    expect(compactedHigh.settledOutput + '\uDFB7').toBe('y'.repeat(2_047) + '\uD842\uDFB7')
+
+    // CRLF straddling index 2047..2048 must never normalize to LF.
+    const straddlingCrlf = { settledOutput: 'z'.repeat(2_047) + '\r\nline2\r\n' }
+    const compactedCrlf = compactPrefix(straddlingCrlf, prev)
+    expect(compactedCrlf).not.toBe(straddlingCrlf)
+    expect(compactedCrlf.settledOutput).toBe(straddlingCrlf.settledOutput)
+    expect(compactedCrlf.settledOutput.charCodeAt(2_047)).toBe(0x0d)
+    expect(compactedCrlf.settledOutput.charCodeAt(2_048)).toBe(0x0a)
+  })
+
+  it('keeps preprocessMarkdown streaming identical across 2048 boundaries with surrogate pairs, CRLF, and mid-stream replacements', () => {
+    const validateBareTex = (tex: string) => tex.includes('\\begin{aligned}')
+    const header = [
+      '<svg width="8" height="8"></svg>',
+      '',
+      '\\[',
+      'a + b = c',
+      '\\]',
+      '',
+      '\\begin{aligned}',
+      'x &= 1',
+      '\\end{aligned}',
+      '',
+      '| expr | val |',
+      '|---|---|',
+      '| $|x|y$ | 1 |',
+      '',
+    ].join('\r\n')
+
+    // Pad so the surrogate pair starts at UTF-16 offset 2047 and a CRLF straddles offset 4095..4096.
+    const padToSurrogate = 'p'.repeat(Math.max(1, 2_047 - header.length))
+    const firstHalf = header + padToSurrogate + '\uD83D\uDE00\r\n\r\n'
+    expect(firstHalf.charCodeAt(2_047)).toBe(0xd83d)
+    expect(firstHalf.charCodeAt(2_048)).toBe(0xde00)
+
+    const padToCrlf = 'q'.repeat(Math.max(1, 4_095 - firstHalf.length))
+    const doc =
+      firstHalf + padToCrlf + '\r\n\r\n| $|u|v$ | \uD842\uDFB7 |\r\n|---|---|\r\n| $a|b$ | ok |\r\n'
+    expect(doc.charCodeAt(4_095)).toBe(0x0d)
+    expect(doc.charCodeAt(4_096)).toBe(0x0a)
+
+    // Cut chunks explicitly at 2048 (splitting the surrogate pair) and 4096 (splitting CRLF),
+    // alongside odd step sizes.
+    const cuts = new Set<number>([2_048, 4_096, doc.length])
+    for (let i = 137; i < doc.length; i += 137) cuts.add(i)
+    const sortedCuts = [...cuts].sort((a, b) => a - b)
+
+    let pre = preprocessMarkdown('', true, undefined, false, validateBareTex)
+    const crossed = { svg: false, math: false, bareMath: false, tableMath: false }
+    for (const end of sortedCuts) {
+      const slice = doc.slice(0, end)
+      const prevLens = {
+        svg: pre.svg.settledOutput.length,
+        math: pre.math.settledOutput.length,
+        bareMath: pre.bareMath.settledOutput.length,
+        tableMath: pre.tableMath.settledOutput.length,
+      }
+      pre = preprocessMarkdown(slice, true, pre, true, validateBareTex)
+      if (prevLens.svg < 2_048 && pre.svg.settledOutput.length >= 2_048) crossed.svg = true
+      if (prevLens.math < 2_048 && pre.math.settledOutput.length >= 2_048) crossed.math = true
+      if (prevLens.bareMath < 2_048 && pre.bareMath.settledOutput.length >= 2_048) {
+        crossed.bareMath = true
+      }
+      if (prevLens.tableMath < 2_048 && pre.tableMath.settledOutput.length >= 2_048) {
+        crossed.tableMath = true
+      }
+      const oneShot = preprocessMarkdown(slice, true, undefined, false, validateBareTex)
+      expect(pre.output).toBe(oneShot.output)
+    }
+    expect(crossed).toEqual({ svg: true, math: true, bareMath: true, tableMath: true })
+
+    const settled = preprocessMarkdown(doc, false, pre, true, validateBareTex)
+    const oneShotFinal = preprocessMarkdown(doc, false, undefined, false, validateBareTex)
+    expect(settled.output).toBe(oneShotFinal.output)
+    expect(settled.output).toContain('\uD83D\uDE00\r\n')
+    expect(settled.output).toContain('\uD842\uDFB7')
+
+    // Mid-stream replacement (untrusted update) after crossing 2048 must discard compacted prefix.
+    const replacedMid = doc.replace('a + b = c', 'm + n = k') + 'after\r\n'
+    const afterMidReplace = preprocessMarkdown(replacedMid, true, pre, false, validateBareTex)
+    const oneShotMid = preprocessMarkdown(replacedMid, true, undefined, false, validateBareTex)
+    expect(afterMidReplace.output).toBe(oneShotMid.output)
+    expect(afterMidReplace.output).toContain('m + n = k')
+    expect(afterMidReplace.output).not.toContain('a + b = c')
+
+    // Replacing with completely different shorter content also matches one-shot verbatim.
+    const replacedShort = 'Fresh content\r\n| $|z|$ | 9 |\r\n|---|---|\r\n| 1 | 2 |\r\n'
+    const afterShortReplace = preprocessMarkdown(replacedShort, false, pre, false, validateBareTex)
+    const oneShotShort = preprocessMarkdown(replacedShort, false, undefined, false, validateBareTex)
+    expect(afterShortReplace.output).toBe(oneShotShort.output)
   })
 })

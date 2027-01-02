@@ -95,11 +95,13 @@ describe('direct web hostPaired behavior (!multiHost)', () => {
     // Bot page says not paired instead of spinning on loading.
     const botEl = container.querySelector('[data-bot-unavailable]')!
     expect(botEl.getAttribute('data-bot-unavailable')).toBe('unpaired')
-    expect(botEl.textContent).toContain('That computer is not paired.')
+    expect(botEl.textContent).toContain('That computer is not paired')
+    expect(botEl.textContent).not.toContain('That computer is not paired.')
 
     // Session page says not paired instead of Host is offline or probing another host.
     const alert = screen.getByRole('alert')
-    expect(alert.textContent).toContain('That computer is not paired.')
+    expect(alert.textContent).toContain('That computer is not paired')
+    expect(alert.textContent).not.toContain('That computer is not paired.')
     expect(alert.textContent).toContain('Pair the computer that has this session to open it.')
     expect(remoteRequest).not.toHaveBeenCalled()
 

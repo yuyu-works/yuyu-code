@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponents, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import * as choiceMenu from '../main/ets/state/ChoiceMenuModel.ts';
 import { yuyuInstanceCopy } from '../main/ets/yuyu/YuyuInstanceText.ts';
+import * as splashScene from '../main/ets/components/LaunchSplashScene.ts';
+import * as seaLayout from '../main/ets/components/OnboardingSeaLayout.ts';
 import * as welcome from '../main/ets/yuyu/parity/YuyuWelcomeSteps.ts';
 import { openApp } from './app-store.mjs';
 
@@ -88,7 +93,7 @@ test('a paired computer stays in the account flow until Continue, while local an
 const { stringsFor } = load('theme/Strings.ets');
 const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', kit);
 const ui = {
-  ...kit, ...welcome, ...choiceMenu, yuyuInstanceCopy,
+  ...kit, ...welcome, ...seaLayout, ...choiceMenu, yuyuInstanceCopy,
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
   ...load('theme/Typography.ets'), ...load('theme/SystemTabletStrings.ets', kit),
   ...load('components/ChoiceMenu.ets', choiceMenu),
@@ -111,8 +116,10 @@ function show({ disk = new Map(), enabled = true, teams = false, lang = 'en', st
     openPairingSheet: () => events.push('pair sheet'), submitPairingLink: raw => events.push(raw),
     setLanguagePreference: key => events.push(key),
   });
+  const seaStage = load('components/OnboardingSeaStage.ets', ui);
   const parts = {
     ...ui, ...load('components/GlassParts.ets', ui), ...load('components/YuyuControls.ets', ui),
+    ...seaStage,
     ...load('components/BackStep.ets', { backSteps }),
     IOS_PARITY_UI: enabled, TEAM_INSTANCES: teams, accountMessage: () => '',
     emptyNotificationSnapshot: () => ({ enabled: false, permissionRequested: false, prefs: {} }),
@@ -147,7 +154,7 @@ function show({ disk = new Map(), enabled = true, teams = false, lang = 'en', st
     textOn(page);
   };
   textOn(page);
-  return { store, disk, page, backSteps, events, find, tap, s: ui.systemTabletStrings(lang), session, lock, server };
+  return { store, disk, page, backSteps, events, find, tap, s: ui.systemTabletStrings(lang), session, lock, server, seaStage };
 }
 
 test('the switch leaves the original welcome, language and choice controls untouched', () => {
@@ -451,7 +458,96 @@ test('the greeting fits the clipped picture on a 320 vp phone and keeps its wide
     }
     page.stageWidth = 400;
     page.bubbleWidth = 150;
-    assert.equal(page.greetingLeft(), 200 + (page.isCompactHeight() ? 58 : 76) - 75);
+    const wideLeft = page.greetingLeft();
+    assert.ok(wideLeft >= 10 && wideLeft + 150 <= page.stageWidth - 10);
+    assert.ok(wideLeft < seaLayout.arriveBoatCenterX(400, page.welcomeStageHeight()));
+  }
+});
+
+function walkSourceFiles(dir, out = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) walkSourceFiles(full, out);
+    else if (entry.name.endsWith('.ets') || entry.name.endsWith('.ts')) out.push(full);
+  }
+  return out;
+}
+
+test('every welcome step uses the expected sea illustration, keeps boats visible, and removes fox/snow references', () => {
+  const expected = {
+    welcome: 'arrive',
+    choose: 'light',
+    signIn: 'calm',
+    deviceLimit: 'calm',
+    computers: 'harbor',
+    install: 'calm',
+    notifications: 'calm',
+    localNetwork: 'calm',
+    scan: 'calm',
+  };
+  for (const enabled of [true, false]) {
+    const { page, seaStage } = show({ enabled });
+    for (const [step, scene] of Object.entries(expected)) {
+      page.stepStack = step === 'welcome' ? ['welcome'] : ['welcome', step];
+      page.store.onboardingStep = step === 'welcome' ? 'welcome' : 'pair';
+      const stages = mountedComponents(page, seaStage.OnboardingSeaStage);
+      assert.equal(stages.length, 1, `enabled=${enabled} step=${step} must render one sea stage`);
+      assert.equal(stages[0].scene, scene, `enabled=${enabled} step=${step}`);
+      assert.equal(seaStage.seaSceneMedia(stages[0].scene), `app.media.onboarding_sea_${scene}`);
+      const seaImages = all(page, 'Image').filter(set => set.syncLoad?.[0] === true);
+      assert.equal(seaImages.length, 1, `enabled=${enabled} step=${step} must render one sea image`);
+      assert.deepEqual(seaImages[0].accessibilityLevel, ['no']);
+      if (step === 'welcome') {
+        // 1 sea image + 4 agent tiles (no 3D fox image).
+        assert.equal(all(page, 'Image').length, 5, `enabled=${enabled} welcome image count`);
+      }
+      if (step === 'choose') assert.equal(all(page, 'OnboardingChooseTiles').length, 1);
+      if (step === 'computers') assert.equal(all(page, 'OnboardingHarborTile').length, 1);
+    }
+  }
+
+  // Framing covers every viewport without gaps and keeps the subject boat(s) inside the frame.
+  const subjects = {
+    arrive: [0.63, 0.70, 0.512, 0.61],
+    light: [0.35, 0.41, 0.55, 0.59],
+    harbor: [0.155, 0.46, 0.53, 0.573],
+    calm: [0.05, 0.10, 0.45, 0.55],
+  };
+  for (const [scene, [sx0, sx1, sy0, sy1]] of Object.entries(subjects)) {
+    for (const [w, h] of [[272, 340], [342, 340], [372, 398], [512, 340], [342, 220], [342, 165], [342, 120], [342, 110], [342, 90], [512, 120]]) {
+      const f = seaLayout.computeSeaFrame(scene, w, h);
+      assert.ok(Math.abs(f.width / f.height - seaLayout.SEA_ASPECT) < 1e-6);
+      assert.ok(f.x <= 1e-6 && f.y <= 1e-6 && f.x + f.width >= w - 1e-6 && f.y + f.height >= h - 1e-6, `${scene} ${w}x${h} exposed backdrop`);
+      assert.ok(f.x + sx0 * f.width >= -0.5 && f.x + sx1 * f.width <= w + 0.5, `${scene} ${w}x${h} clipped subject X`);
+      assert.ok(f.y + sy0 * f.height >= -0.5 && f.y + sy1 * f.height <= h + 0.5, `${scene} ${w}x${h} clipped subject Y`);
+    }
+  }
+
+  // LaunchSplash ignores landsInSnow and always dissolves upward.
+  for (const reduceMotion of [false, true]) {
+    const withSnow = splashScene.evaluateSplashFrame(0.85, true, reduceMotion, 390, 844);
+    const withoutSnow = splashScene.evaluateSplashFrame(0.85, false, reduceMotion, 390, 844);
+    assert.deepEqual(withSnow, withoutSnow);
+  }
+
+  // Day and night sea webp assets exist; old 3D fox image and snow stage are gone and unreferenced.
+  const resRoot = fileURLToPath(new URL('../main/resources', import.meta.url));
+  const etsRoot = fileURLToPath(new URL('../main/ets', import.meta.url));
+  for (const name of ['arrive', 'light', 'calm', 'harbor']) {
+    assert.ok(existsSync(join(resRoot, 'base/media', `onboarding_sea_${name}.webp`)), `missing day ${name}`);
+    assert.ok(existsSync(join(resRoot, 'dark/media', `onboarding_sea_${name}.webp`)), `missing night ${name}`);
+  }
+  assert.equal(existsSync(join(resRoot, 'base/media/onboarding_fox.png')), false);
+  assert.equal(existsSync(join(etsRoot, 'components/OnboardingSnowStage.ets')), false);
+
+  for (const file of walkSourceFiles(etsRoot)) {
+    const content = readFileSync(file, 'utf8');
+    assert.ok(!content.includes('onboarding_fox'), `stale onboarding_fox reference in ${file}`);
+    assert.ok(!content.includes('OnboardingSnowStage'), `stale OnboardingSnowStage reference in ${file}`);
+  }
+  for (const rel of ['components/LaunchSplash.ets', 'pages/Index.ets', 'components/NewSessionBlocks.ets', 'yuyu/parity/YuyuNewSessionPage.ets']) {
+    const content = readFileSync(join(etsRoot, rel), 'utf8');
+    assert.ok(content.includes('YuyuFish'), `expected YuyuFish in ${rel}`);
   }
 });
 

@@ -157,10 +157,13 @@ class FixtureChannel(
         fun demo(
             nowMs: Double = 1_764_000_000_000.0,
             bench: Boolean = false,
+            benchLists: Boolean = false,
+            benchBots: Boolean = false,
             includeInboxSamples: Boolean = false,
             chinese: Boolean = java.util.Locale.getDefault().language.startsWith("zh"),
         ): FixtureChannel {
-            val demoFeatures = if (includeInboxSamples) {
+            val richBots = includeInboxSamples || (bench && benchBots)
+            val demoFeatures = if (richBots) {
                 setOf("load", "image-refs", "tool-digests", PERSONAL_AGENT_V1_FEATURE)
             } else {
                 setOf("load", "image-refs", "tool-digests")
@@ -308,6 +311,7 @@ class FixtureChannel(
             }
 
             fun currentProjectsJson(): JsonArray {
+                if (bench && benchLists) return JsonArray(BenchLists.projects(nowMs))
                 fun buildProject(path: String, name: String, lastOpenedAt: Double, includeIcon: Boolean): JsonObject =
                     buildJsonObject {
                         put("path", path)
@@ -890,7 +894,11 @@ class FixtureChannel(
                     }
                     applySessionMutations(withStatus)
                 }
-                val combined = if (bench) listOf(BenchThread.summary(nowMs)) + base else dynamicInbox + base
+                val combined = when {
+                    bench && benchLists -> BenchLists.sessions(nowMs)
+                    bench -> listOf(BenchThread.summary(nowMs)) + base
+                    else -> dynamicInbox + base
+                }
                 JsonArray(combined)
             }
             channel.handle("sessions.list") { currentSessionsList() }
@@ -1114,7 +1122,7 @@ class FixtureChannel(
                 val sid = params.str("sessionId") ?: sessionId
                 when {
                     benchSnapshot != null && sid == BenchThread.SESSION_ID -> benchSnapshot
-                    includeInboxSamples && sid == DEMO_PERSONAL_AGENT_SESSION_ID ->
+                    richBots && sid == DEMO_PERSONAL_AGENT_SESSION_ID ->
                         demoPersonalAgentSessionSnapshot(projectPath, nowMs, chinese)
                     else -> buildInboxSessionSnapshot(sid) ?: buildDemoSnapshot()
                 }
@@ -1123,7 +1131,7 @@ class FixtureChannel(
                 val sid = params.str("sessionId") ?: sessionId
                 when {
                     benchSnapshot != null && sid == BenchThread.SESSION_ID -> benchSnapshot
-                    includeInboxSamples && sid == DEMO_PERSONAL_AGENT_SESSION_ID ->
+                    richBots && sid == DEMO_PERSONAL_AGENT_SESSION_ID ->
                         demoPersonalAgentSessionSnapshot(projectPath, nowMs, chinese)
                     else -> buildInboxSessionSnapshot(sid) ?: buildDemoSnapshot()
                 }
@@ -1381,7 +1389,11 @@ class FixtureChannel(
                 """.trimIndent(),
             )
             channel.respondOk("host.load.unwatch")
-            channel.respondJson("agentInbox.list", """{ "items": [] }""")
+            if (bench && benchLists) {
+                channel.respond("agentInbox.list", BenchLists.inbox(nowMs))
+            } else {
+                channel.respondJson("agentInbox.list", """{ "items": [] }""")
+            }
             channel.respondJson("agentInbox.markAllRead", """{ "count": 0 }""")
             channel.respondJson("agentInbox.archiveReports", """{ "count": 0 }""")
             // The composer queues, which sends at once while the session is idle: no item to name.
@@ -1399,7 +1411,7 @@ class FixtureChannel(
                     JsonNull
                 }
             }
-            if (includeInboxSamples) {
+            if (richBots) {
                 registerRichDemoFixtures(
                     channel = channel,
                     projectPath = projectPath,
@@ -1407,6 +1419,8 @@ class FixtureChannel(
                     nowMs = nowMs,
                     chinese = chinese,
                 )
+            }
+            if (includeInboxSamples) {
                 registerSubagentDemo(channel, nowMs)
                 registerWorkflowDemo(channel, nowMs)
             }
