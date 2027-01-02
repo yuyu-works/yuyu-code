@@ -1200,8 +1200,8 @@ function prepareAll(db: DatabaseSync) {
 
 type Statements = ReturnType<typeof prepareAll>
 
-/** SQLite page cache (32 MiB) and in-memory temp store to reduce disk thrashing on long threads. */
-const THREAD_DB_CACHE_PRAGMAS = 'PRAGMA cache_size = -32000; PRAGMA temp_store = MEMORY;'
+/** SQLite page cache (8 MiB) and in-memory temp store to reduce disk thrashing on long threads. */
+const THREAD_DB_CACHE_PRAGMAS = 'PRAGMA cache_size = -8192; PRAGMA temp_store = MEMORY;'
 /** Read-only mmap cap (256 MiB), silently ignored on platforms without mmap support. */
 const THREAD_DB_MMAP_PRAGMA = 'PRAGMA mmap_size = 268435456;'
 /** Bounded LRU capacity for `outputs()` link scans keyed by `(sessionId, updated_at)`. */
