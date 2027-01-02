@@ -329,7 +329,11 @@ it('shows a dash and offers retry when the filtered page has no tile replies', (
     expect(container.querySelector('.k-u-tile__num > span')?.textContent).toBe('—')
     const notice = container.querySelector('.k-u-missing')
     expect(notice?.textContent).toContain('Studio')
-    expect(notice?.querySelector('button')?.textContent).toBe(i18n.t('usage:error.retry'))
+    // Opening the page reads the total by itself; the button offers a retry once that is over.
+    const label = () => notice?.querySelector('button')?.textContent
+    expect(label()).toBe(i18n.t('usage:limits.readingShort'))
+    act(() => useUsageStore.setState({ tileReading: [] }))
+    expect(label()).toBe(i18n.t('usage:error.retry'))
   } finally {
     cleanup()
     useUsageStore.setState(saved, true)
