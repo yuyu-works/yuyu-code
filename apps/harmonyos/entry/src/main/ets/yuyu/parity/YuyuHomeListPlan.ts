@@ -6,6 +6,7 @@ export interface HomeListItem {
 }
 
 export interface HomeListStack {
+  more: number;
   running: number;
   waiting: number;
   fresh: number;
@@ -23,17 +24,25 @@ export interface HomeListPlan {
   shortStack: HomeListStack | null;
 }
 
-function takeRows(rows: HomeListItem[], limit: number): HomeListItem[] {
+function isActiveRow(row: HomeListItem): boolean {
+  return row.state !== 'read' || row.running > 0;
+}
+
+function takeRows(rows: ReadonlyArray<HomeListItem>, limit: number): HomeListItem[] {
   const shown = rows.slice(0, limit);
-  const firstWait = rows.find(row => row.state === 'wait');
-  if (firstWait && !shown.includes(firstWait)) shown.push(firstWait);
+  const firstWait = rows.find((row: HomeListItem): boolean => row.state === 'wait');
+  if (firstWait && !shown.some((row: HomeListItem): boolean => row.state === 'wait')) shown.push(firstWait);
   return shown;
 }
 
-function stackFor(hidden: HomeListItem[]): HomeListStack | null {
-  if (hidden.length === 0) return null;
+function stackFor(items: ReadonlyArray<HomeListItem>, shown: ReadonlyArray<HomeListItem>,
+  all: number): HomeListStack | null {
+  const more = all - shown.length;
+  if (more <= 0) return null;
+  const hidden = items.filter((row: HomeListItem): boolean => !shown.includes(row));
   const stack: HomeListStack = {
-    running: 0, waiting: 0, fresh: 0, marks: hidden.slice(0, 4).map(row => row.id), names: [],
+    more, running: 0, waiting: 0, fresh: 0, marks: hidden.slice(0, 4).map((row: HomeListItem): string => row.id),
+    names: [],
   };
   for (const row of hidden) {
     stack.running += row.running;
@@ -46,28 +55,23 @@ function stackFor(hidden: HomeListItem[]): HomeListStack | null {
   return stack;
 }
 
-// Input is already ordered, with the main chat first. A quiet, oversized Bot
-// starts closed but still needs a full preview when opened by hand.
-export function homeListPlan(kind: 'bot' | 'project', items: HomeListItem[], max: number = 5,
-  short: number = 1): HomeListPlan {
-  const largeBot = kind === 'bot' && items.length > max;
-  const active = largeBot && items.some(row => row.state !== 'read' || row.running > 0);
-  const candidates = active
-    ? items.filter((row, index) => index === 0 || row.state !== 'read' || row.running > 0)
-    : items;
-  const full = takeRows(candidates, max);
-  const rest = items.filter(row => !full.includes(row));
-  if (rest.length === 1) {
-    full.push(rest[0]);
-    rest.length = 0;
-  }
-  const fewer = takeRows(candidates, short);
-  const canShorten = full.length > fewer.length && items.length - fewer.length > 1;
+// Input is already ordered, with the main chat first. Total is the full group count
+// including chats not yet loaded from the computer.
+export function homeListPlan(kind: 'bot' | 'project', items: ReadonlyArray<HomeListItem>, max: number = 5,
+  short: number = 1, total?: number): HomeListPlan {
+  const limit = Math.max(1, max);
+  const all = Math.max(total ?? items.length, items.length);
+  let full = takeRows(items, limit);
+  if (all === items.length && items.length - full.length === 1) full = items.slice();
+  const fewer = takeRows(items, Math.max(1, short));
+  const canShorten = full.length > fewer.length && all - fewer.length > 1;
   const plan: HomeListPlan = {
-    full: full.map(row => row.id), fullStack: stackFor(rest), canShorten,
-    short: canShorten ? fewer.map(row => row.id) : null,
-    shortStack: canShorten ? stackFor(items.filter(row => !fewer.includes(row))) : null,
+    full: full.map((row: HomeListItem): string => row.id),
+    fullStack: stackFor(items, full, all),
+    canShorten,
+    short: canShorten ? fewer.map((row: HomeListItem): string => row.id) : null,
+    shortStack: canShorten ? stackFor(items, fewer, all) : null,
   };
-  if (kind === 'bot') plan.opensByItself = !largeBot || active;
+  if (kind === 'bot') plan.opensByItself = all <= limit || items.some(isActiveRow);
   return plan;
 }

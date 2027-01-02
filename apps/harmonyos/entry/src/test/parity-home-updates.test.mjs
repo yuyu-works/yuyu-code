@@ -1521,25 +1521,33 @@ test('drag reorder that succeeds reloads the group once for the new order, and u
 
 test('tail fold transition follows live lead when a large Bot grows from 2 to 5 visible chats and collapses', () => {
   const harness = createHomeHarness();
-  const makeLargeBotInput = (extraRunning) => {
+  const makeLargeBotInput = (moreLoaded) => {
+    const count = moreLoaded ? 5 : 2;
+    const total = 9;
     const chats = [];
     const botSessions = [];
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < count; i++) {
       const cid = i === 0 ? 'main' : `c${i}`;
       const sid = `bc-${i}`;
       chats.push({
         id: cid, title: i === 0 ? 'Main' : `Chat ${i}`, kind: i === 0 ? 'main' : 'user',
         sessionId: sid, archived: false, updatedAt: NOW - i * 10_000,
       });
-      const isRunning = i === 1 || (extraRunning && i >= 6);
       botSessions.push(makeSession('a', sid, {
         origin: 'bot_main',
-        phase: isRunning ? 'running' : 'idle',
+        phase: i === 1 ? 'running' : 'idle',
         updatedAt: NOW - i * 10_000,
       }));
     }
     return makeInput({
-      bots: [makeBot('a', 'helper', { chats })],
+      bots: [makeBot('a', 'helper', {
+        chats,
+        chatPage: {
+          open: { total, before: { at: NOW - count * 10_000, id: `c${count - 1}` } },
+          archived: { total: 0, before: null },
+          removed: [],
+        },
+      })],
       botSessions,
       projectsByHost: { a: [] },
     });

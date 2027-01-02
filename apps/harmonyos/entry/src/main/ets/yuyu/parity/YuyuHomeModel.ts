@@ -355,8 +355,9 @@ export interface HomeStack {
 
 export function homeStack(block: HomeBlock, choice: HomeSelection): HomeStack | undefined {
   const rest = choice.hidden.concat(block.unplaced ?? []);
-  if (!rest.length || choice.mode === 'closed' || choice.mode === 'closedShort') return undefined;
-  const sent = block.kind === 'bot' && !choice.hidden.length;
+  const more = choice.stack?.more ?? 0;
+  if ((!rest.length && more <= 0) || choice.mode === 'closed' || choice.mode === 'closedShort') return undefined;
+  const sent = block.kind === 'bot' && !choice.hidden.length && more <= 0;
   const stack: HomeStack = {
     kind: sent ? 'sent' : block.bot ? 'chats' : 'project',
     total: sent ? block.sentTotal ?? rest.length : block.total,
@@ -709,7 +710,7 @@ export function homeSelection(block: HomeBlock, saved: HomeMode | undefined,
       else if (run.running && item.state !== 'wait') item.state = 'run';
     }
     return item;
-  }), max, short);
+  }), max, short, block.kind === 'bot' ? block.total : undefined);
   const mode = saved ?? ((result.opensByItself ?? block.open) ? 'full' : 'closed');
   if (mode === 'closed' || mode === 'closedShort') return { mode, visible: [], hidden: [], canShorten: false };
   const shortened = mode === 'short' && result.canShorten && result.short !== null;
