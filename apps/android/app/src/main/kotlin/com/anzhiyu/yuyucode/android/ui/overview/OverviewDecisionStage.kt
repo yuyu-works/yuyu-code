@@ -86,6 +86,7 @@ import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
+import com.anzhiyu.yuyucode.android.ui.common.LocalThreadRefs
 import com.anzhiyu.yuyucode.android.ui.common.ProvideThreadRefs
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
@@ -143,6 +144,7 @@ import com.anzhiyu.yuyucode.kit.model.DecisionOptionPreview
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
+import com.anzhiyu.yuyucode.kit.model.parseThreadRefLink
 import com.anzhiyu.yuyucode.kit.model.agentInboxViewModeOf
 import com.anzhiyu.yuyucode.kit.model.isSafeAgentInboxUrl
 import com.anzhiyu.yuyucode.kit.model.resolveAgentInboxPrimary
@@ -1043,16 +1045,23 @@ internal fun OverviewDecisionStage(
     val activeSheetTab = contextSheetTab
     val activeContextSubject = contextSubject
     if (activeSheetTab != null && activeContextSubject != null) {
-        OverviewContextBottomSheet(
-            subject = activeContextSubject,
-            initialTab = activeSheetTab,
-            initialArtifactId = contextSheetArtifactId,
-            sessionOutputs = sessionOutputs,
-            cachedTaskView = cachedTaskView,
-            onOpenLink = ::openLink,
-            onDismiss = { contextSheetTab = null },
+        ProvideThreadRefs(
+            app = app,
+            host = activeContextSubject.host,
             onNavigate = onNavigate,
-        )
+            beforeOpen = { contextSheetTab = null },
+        ) {
+            OverviewContextBottomSheet(
+                subject = activeContextSubject,
+                initialTab = activeSheetTab,
+                initialArtifactId = contextSheetArtifactId,
+                sessionOutputs = sessionOutputs,
+                cachedTaskView = cachedTaskView,
+                onOpenLink = ::openLink,
+                onDismiss = { contextSheetTab = null },
+                onNavigate = onNavigate,
+            )
+        }
     }
 
     pendingExternalUrl?.let { url ->
@@ -1275,9 +1284,20 @@ internal fun AppModel.openOverviewLink(url: String, hostId: String, confirmWebLi
 
 @Composable
 internal fun overviewMessageText(text: String, onOpenLink: (String) -> Unit): AnnotatedString {
-    if (!YuyuLink.mentionsArtifact(text)) return AnnotatedString(text)
+    if ("://" !in text) return AnnotatedString(text)
     val colors = Palette.colors
-    return rememberLinkedText(text, "", colors.searchMark, colors.control, onOpenLink)
+    val refs = LocalThreadRefs.current
+    val open: (String) -> Unit = remember(refs, onOpenLink) {
+        { url ->
+            val target = parseThreadRefLink(url.trim())
+            if (target != null && refs != null) {
+                refs.open(target)
+            } else {
+                onOpenLink(url)
+            }
+        }
+    }
+    return rememberLinkedText(text, "", colors.searchMark, colors.control, open)
 }
 
 @Composable
