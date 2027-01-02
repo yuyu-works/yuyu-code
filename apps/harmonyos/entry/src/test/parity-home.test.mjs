@@ -127,7 +127,7 @@ test('pinning, no project, Bot defaults and current computer capabilities', () =
 });
 
 function makePage(extra = {}) {
-  const scope = { ...parts, ...cards, ...model, ...words, ...listWords, personalAgentCopy,
+  const scope = { ...kit, ...parts, ...cards, ...model, ...words, ...listWords, personalAgentCopy, vibrator: { startVibration: async () => {} },
     PopEntry: { row: (name, icon, action) => ({ name, icon, action, dangerous() {} }) },
     ListScroller: class {
       closeAllSwipeActions() {}

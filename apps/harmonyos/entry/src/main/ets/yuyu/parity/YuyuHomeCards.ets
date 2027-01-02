@@ -303,6 +303,7 @@ export struct YuyuHomeCard {
   @Prop isDark: boolean = false;
   @Prop textSizeIndex: number = 2;
   @Prop reduceMotion: boolean = false;
+  @Prop dragEnabled: boolean = false;
   @BuilderParam childrenContent?: () => void;
   onTap: () => void = () => {};
   onTag: () => void = () => {};
@@ -454,23 +455,42 @@ export struct YuyuHomeCard {
         this.Edge(10, 6, 0.85);
       }
       Column() {
-        Row() {
-          YuyuHomeMark({ data: this.data, palette: this.palette, language: this.language,
-            isDark: this.isDark, reduceMotion: this.reduceMotion })
-            .opacity(this.data.away ? AWAY_LEFT : 1);
-          this.Copy();
-          if (this.data.toggleLabel) {
-            YuyuHomeShorten({ label: this.data.toggleLabel, shortened: this.data.shortened ?? false,
-              palette: this.palette, standalone: false, onTap: (): void => this.onToggle() });
-          } else {
-            YuyuHomeStatus({ state: this.data.state ?? (this.data.unread ? 'new' : 'read'),
-              waiting: this.data.waiting ?? 0, palette: this.palette, reduceMotion: this.reduceMotion });
-          }
-        }.width('100%').constraintSize({ minHeight: 66 })
-          .padding({ left: 13, right: this.data.toggleLabel ? 4 : 16, top: 8, bottom: 8 })
-          .accessibilityText(this.spokenLabel()).accessibilityRole(AccessibilityRoleType.BUTTON)
-          .onClick((): void => this.onTap())
-          .gesture(LongPressGesture().onAction((): void => this.onLongPress()));
+        if (this.dragEnabled) {
+          Row() {
+            YuyuHomeMark({ data: this.data, palette: this.palette, language: this.language,
+              isDark: this.isDark, reduceMotion: this.reduceMotion })
+              .opacity(this.data.away ? AWAY_LEFT : 1);
+            this.Copy();
+            if (this.data.toggleLabel) {
+              YuyuHomeShorten({ label: this.data.toggleLabel, shortened: this.data.shortened ?? false,
+                palette: this.palette, standalone: false, onTap: (): void => this.onToggle() });
+            } else {
+              YuyuHomeStatus({ state: this.data.state ?? (this.data.unread ? 'new' : 'read'),
+                waiting: this.data.waiting ?? 0, palette: this.palette, reduceMotion: this.reduceMotion });
+            }
+          }.width('100%').constraintSize({ minHeight: 66 })
+            .padding({ left: 13, right: this.data.toggleLabel ? 4 : 16, top: 8, bottom: 8 })
+            .accessibilityText(this.spokenLabel()).accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onClick((): void => this.onTap());
+        } else {
+          Row() {
+            YuyuHomeMark({ data: this.data, palette: this.palette, language: this.language,
+              isDark: this.isDark, reduceMotion: this.reduceMotion })
+              .opacity(this.data.away ? AWAY_LEFT : 1);
+            this.Copy();
+            if (this.data.toggleLabel) {
+              YuyuHomeShorten({ label: this.data.toggleLabel, shortened: this.data.shortened ?? false,
+                palette: this.palette, standalone: false, onTap: (): void => this.onToggle() });
+            } else {
+              YuyuHomeStatus({ state: this.data.state ?? (this.data.unread ? 'new' : 'read'),
+                waiting: this.data.waiting ?? 0, palette: this.palette, reduceMotion: this.reduceMotion });
+            }
+          }.width('100%').constraintSize({ minHeight: 66 })
+            .padding({ left: 13, right: this.data.toggleLabel ? 4 : 16, top: 8, bottom: 8 })
+            .accessibilityText(this.spokenLabel()).accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onClick((): void => this.onTap())
+            .gesture(LongPressGesture().onAction((): void => this.onLongPress()));
+        }
         if (this.data.expanded && this.childrenContent) {
           this.childrenContent();
         }
@@ -490,6 +510,7 @@ export struct YuyuHomeHeading {
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
   @Prop reduceMotion: boolean = false;
+  @Prop dragEnabled: boolean = false;
   onTap: () => void = () => {};
   onAdd: () => void = () => {};
   onRecord: () => void = () => {};
@@ -625,18 +646,32 @@ export struct YuyuHomeHeading {
         Divider().strokeWidth(0.5).color(this.palette.line).margin({ left: 65 });
       }
       Row() {
-        Row({ space: 8 }) {
-          if (this.data.kind === 'bot') {
-            this.Bot();
-          } else {
-            this.Title();
-          }
-        }.layoutWeight(1).constraintSize({ minHeight: this.heightForKind() })
-          .padding({ top: 5, bottom: 5 })
-          .accessibilityText(this.data.accessibilityLabel ?? this.data.title)
-          .accessibilityRole(AccessibilityRoleType.BUTTON)
-          .onClick((): void => this.onTap())
-          .gesture(LongPressGesture().onAction((): void => this.onLongPress()));
+        if (this.dragEnabled) {
+          Row({ space: 8 }) {
+            if (this.data.kind === 'bot') {
+              this.Bot();
+            } else {
+              this.Title();
+            }
+          }.layoutWeight(1).constraintSize({ minHeight: this.heightForKind() })
+            .padding({ top: 5, bottom: 5 })
+            .accessibilityText(this.data.accessibilityLabel ?? this.data.title)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onClick((): void => this.onTap());
+        } else {
+          Row({ space: 8 }) {
+            if (this.data.kind === 'bot') {
+              this.Bot();
+            } else {
+              this.Title();
+            }
+          }.layoutWeight(1).constraintSize({ minHeight: this.heightForKind() })
+            .padding({ top: 5, bottom: 5 })
+            .accessibilityText(this.data.accessibilityLabel ?? this.data.title)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onClick((): void => this.onTap())
+            .gesture(LongPressGesture().onAction((): void => this.onLongPress()));
+        }
         if (this.data.record) {
           WorkflowRecordPill({ count: this.data.record ?? 0, palette: this.palette, language: this.language,
             textSizeIndex: this.textSizeIndex, onTap: (): void => this.onRecord() })

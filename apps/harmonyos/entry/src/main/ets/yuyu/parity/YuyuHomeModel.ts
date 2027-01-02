@@ -1,11 +1,11 @@
 import {
-  canPinSessionSummary, allBotChats, openChatCount, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
+  canPinSessionSummary, allBotChats, botWorkGroupKey, openChatCount, orderBotChats, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
   homeNodeParentId, homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, isSubSessionWaiting, orderBotsWithPersonalFirst, orderHomeBots,
-  activeProjectOwnerByPath, orderProjectTreeNodes, projectGroupPath, resolveHomeTreeOpenStates, stepSessionKey, WorkflowPairs, WorkflowSources, yuyuActivityTitle,
+  activeProjectOwnerByPath, orderProjectTreeNodes, projectGroupPath, resolveHomeTreeOpenStates, stepSessionKey, stripHostPrefix, WorkflowPairs, WorkflowSources, yuyuActivityTitle,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
-  BotChannelView, BotChat, BotView, HomeChild, HomeNode, HomeTreeProjectMeta, HomeProjectLayout, HomeProjectRowModel, HomeProjectSort,
-  HomeProjectStyle, HostSummary, NoProject, PlanProgress, Project, SessionSummary, TaskStepSummary, TaskSummary,
+  BotChannelView, BotChat, BotChatOrder, BotView, HomeChild, HomeNode, HomeTreeProjectMeta, HomeProjectLayout, HomeProjectRowModel, HomeProjectSort,
+  HomeProjectStyle, HostSummary, NoProject, PlanProgress, Project, SessionSort, SessionSummary, TaskStepSummary, TaskSummary,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
@@ -65,6 +65,8 @@ export interface HomeInput {
   bots: BotView[];
   homeBotOrder?: string;
   keptBotOrders?: Map<string, string[]>;
+  botChatOrders?: Record<string, BotChatOrder>;
+  pinnedBotKeys?: string[];
   botSessions?: SessionSummary[];
   // Localized request labels or current activity, keyed by the full session ID.
   detailBySession?: Record<string, string>;
@@ -85,10 +87,13 @@ export interface HomeInput {
 
 export interface HomeLine {
   key: string;
+  /** Cross-platform id used in sessionOrder (bare session id, task id, or bot-work:botId:path). */
+  orderId?: string;
   hostId: string;
   title: string;
   agentId: string;
   updatedAt: number;
+  createdAt?: number;
   session?: SessionSummary;
   node?: HomeNode;
   chat?: BotChat;
@@ -99,6 +104,7 @@ export interface HomeLine {
   ownerPending?: boolean;
   pinnedProjectName?: string;
   batch?: number;
+  batchItems?: HomeLine[];
   waiting: number;
   running: number;
   fresh: boolean;
@@ -118,6 +124,10 @@ export interface HomeBlock {
   total: number;
   unplaced?: HomeLine[];
   sentTotal?: number;
+  sessionSort?: SessionSort;
+  sessionOrder?: string[];
+  manualOrder?: boolean;
+  pinnedBot?: boolean;
   running: number;
   waiting: number;
   open: boolean;
@@ -278,8 +288,8 @@ function sessionLine(node: HomeNode, input: HomeInput): HomeLine {
   const waiting = node.needsYou ? Math.max(1, node.requests) : 0;
   return {
     members: s ? input.swarmBySession?.[s.id] : undefined,
-    key: node.id, hostId: node.hostId, node, session: s, title: homeNodeTitle(node),
-    agentId: s?.agentId ?? node.task?.agents[0] ?? '', updatedAt: node.updatedAt,
+    key: node.id, orderId: homeNodeParentId(node), hostId: node.hostId, node, session: s, title: homeNodeTitle(node),
+    agentId: s?.agentId ?? node.task?.agents[0] ?? '', updatedAt: node.updatedAt, createdAt: node.createdAt,
     waiting, running: !waiting && node.running ? 1 : 0,
     fresh: homeNodeUnseen(node), failed: node.failed,
   };
@@ -302,8 +312,15 @@ function summarize(block: HomeBlock): HomeBlock {
   return block;
 }
 
+interface BotOrderedEntry {
+  id: string;
+  createdAt: number;
+  line: HomeLine;
+}
+
 function botBlock(host: HostSummary, reading: HomeReading | undefined, bot: BotView,
-  sessions: Map<string, SessionSummary>, channels: BotChannelView[], unplaced: HomeLine[]): HomeBlock {
+  sessions: Map<string, SessionSummary>, channels: BotChannelView[], unplaced: HomeLine[],
+  savedOrder?: BotChatOrder, pinnedBot: boolean = false): HomeBlock {
   const chats = allBotChats(bot).filter((chat: BotChat): boolean => !chat.archived);
   const lines = chats.map((chat: BotChat): HomeLine => {
     const id = chat.sessionId ?? '';
@@ -312,17 +329,33 @@ function botBlock(host: HostSummary, reading: HomeReading | undefined, bot: BotV
     const channel = chat.channel ? channels.find((c: BotChannelView): boolean =>
       c.hostId === host.id && c.channelKey === chat.channel?.channelKey) : undefined;
     return {
-      key: chat.id, hostId: host.id, bot, chat, channel, session, title: chat.title || session?.title || '',
+      key: chat.id, orderId: chat.id, hostId: host.id, bot, chat, channel, session,
+      title: chat.title || session?.title || '',
       agentId: session?.agentId || bot.agentId, updatedAt: session?.updatedAt ?? chat.updatedAt,
+      createdAt: chat.createdAt,
       waiting, running: !waiting && session?.phase === 'running' ? 1 : 0, fresh: session?.unread ?? false,
       failed: session?.phase === 'error',
     };
   });
-  // allBotChats puts the current default first, even if the original main chat was archived.
-  const ordered = lines.slice(0, 1).concat(lines.slice(1).sort((a: HomeLine, b: HomeLine): number =>
-    byActivity(a, b) || b.updatedAt - a.updatedAt));
+  let ordered: HomeLine[];
+  if (savedOrder !== undefined) {
+    // Manual Bot chat order: keep main first and follow saved order without activity grouping.
+    const mainId = lines.length > 0 ? lines[0].key : null;
+    const entries: BotOrderedEntry[] = lines.map((line: HomeLine): BotOrderedEntry => ({
+      id: line.key,
+      createdAt: line.chat?.createdAt ?? line.updatedAt,
+      line,
+    }));
+    ordered = orderBotChats(entries, mainId, savedOrder, (entry: BotOrderedEntry): number => entry.line.updatedAt)
+      .map((entry: BotOrderedEntry): HomeLine => entry.line);
+  } else {
+    // allBotChats puts the current default first, even if the original main chat was archived.
+    ordered = lines.slice(0, 1).concat(lines.slice(1).sort((a: HomeLine, b: HomeLine): number =>
+      byActivity(a, b) || b.updatedAt - a.updatedAt));
+  }
   return summarize({ key: 'bot:' + host.id + '/' + bot.id, kind: 'bot', host, reading, bot,
-    lines: ordered, total: openChatCount(bot), unplaced, waiting: 0, running: 0, open: true, drilldown: false });
+    lines: ordered, total: openChatCount(bot), unplaced, manualOrder: savedOrder !== undefined, pinnedBot,
+    waiting: 0, running: 0, open: true, drilldown: false });
 }
 
 function section(key: string, kind: HomeSectionKind, blocks: HomeBlock[], hidden: number = 0,
@@ -396,7 +429,8 @@ export function homeSentRow(block: HomeBlock, choice: HomeSelection): HomeSentRo
 
 function workLine(s: SessionSummary): HomeLine {
   const waiting = Math.max(s.pendingRequestCount, s.phase === 'needs_you' ? 1 : 0);
-  return { key: s.id, hostId: s.hostId, session: s, title: s.title, agentId: s.agentId, updatedAt: s.updatedAt,
+  return { key: s.id, orderId: stripHostPrefix(s.hostId, s.id), hostId: s.hostId, session: s, title: s.title,
+    agentId: s.agentId, updatedAt: s.updatedAt, createdAt: s.createdAt ?? s.updatedAt,
     waiting, running: !waiting && s.phase === 'running' ? 1 : 0, fresh: s.unread, failed: s.phase === 'error' };
 }
 
@@ -482,9 +516,24 @@ function homeWork(input: HomeInput, hidden: Set<string>): HomeWork {
     if (lines.length === 1 || !bot) {
       for (const line of lines) placed.push(line);
     } else {
+      const projectPath = first.session?.projectPath ?? '';
+      const sortedItems = lines.slice().sort((a: HomeLine, b: HomeLine): number =>
+        byActivity(a, b) || b.updatedAt - a.updatedAt);
       const batch: HomeLine = {
-        key: 'work:' + key, hostId: first.hostId, title: bot.name, agentId: bot.agentId,
-        dispatchedBy: bot, batch: lines.length, updatedAt: 0, waiting: 0, running: 0, fresh: false, failed: false,
+        key: 'work:' + key,
+        orderId: botWorkGroupKey(bot.id, projectPath),
+        hostId: first.hostId,
+        title: bot.name,
+        agentId: bot.agentId,
+        dispatchedBy: bot,
+        batch: lines.length,
+        batchItems: sortedItems,
+        updatedAt: 0,
+        createdAt: 0,
+        waiting: 0,
+        running: 0,
+        fresh: false,
+        failed: false,
       };
       for (const item of lines) {
         // HomeTree omits Bot parents, so an attached child could also appear as a root.
@@ -495,6 +544,7 @@ function homeWork(input: HomeInput, hidden: Set<string>): HomeWork {
         if (item.waiting) batch.waiting++;
         batch.fresh = batch.fresh || item.fresh;
         batch.updatedAt = Math.max(item.updatedAt, batch.updatedAt);
+        batch.createdAt = Math.max(item.createdAt ?? item.updatedAt, batch.createdAt ?? 0);
       }
       placed.push(batch);
     }
@@ -584,8 +634,10 @@ export function homeView(input: HomeInput): HomeView {
       const host = hosts.get(bot.hostId);
       const read = input.readings.find((it: HomeReading): boolean => it.hostId === bot.hostId);
       if (!host || read?.missing?.includes('bots.list')) continue;
+      const botKey = host.id + '/' + bot.id;
       const block = botBlock(host, read, bot, byId, input.channels ?? [],
-        work.unplaced.get(host.id + '/' + bot.id) ?? []);
+        work.unplaced.get(botKey) ?? [], input.botChatOrders?.[botKey],
+        input.pinnedBotKeys?.includes(botKey) ?? false);
       block.sentTotal = work.sent.get(host.id + '/' + bot.id)?.length ?? 0;
       bots.push(block);
       const own = byHost.get(host.id) ?? [];
@@ -638,14 +690,50 @@ export function homeView(input: HomeInput): HomeView {
         if (!total) hidden++;
         continue;
       }
-      if (order?.sessionSort === undefined || order?.sessionSort === 'activity') {
+      const sessionSort = order?.sessionSort;
+      const sessionOrder = order?.sessionOrder;
+      if (sessionSort === 'custom') {
+        const rank = new Map<string, number>();
+        if (sessionOrder !== undefined) {
+          for (let i = 0; i < sessionOrder.length; i++) {
+            if (!rank.has(sessionOrder[i])) rank.set(sessionOrder[i], i);
+          }
+        }
+        lines.sort((a: HomeLine, b: HomeLine): number => {
+          const idA = a.orderId ?? a.key;
+          const idB = b.orderId ?? b.key;
+          const rx = rank.get(idA);
+          const ry = rank.get(idB);
+          if (rx !== undefined && ry !== undefined) return rx - ry;
+          if (rx !== undefined) return 1;
+          if (ry !== undefined) return -1;
+          const ca = a.createdAt ?? a.updatedAt;
+          const cb = b.createdAt ?? b.updatedAt;
+          if (ca !== cb) return cb - ca;
+          if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
+          return idA < idB ? -1 : idA > idB ? 1 : 0;
+        });
+      } else if (sessionSort === undefined || sessionSort === 'activity') {
         lines.sort((a: HomeLine, b: HomeLine): number => b.updatedAt - a.updatedAt);
+      } else if (sessionSort === 'created') {
+        lines.sort((a: HomeLine, b: HomeLine): number => (b.createdAt ?? b.updatedAt) - (a.createdAt ?? a.updatedAt));
+      } else if (sessionSort === 'name') {
+        lines.sort((a: HomeLine, b: HomeLine): number =>
+          a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true }) ||
+          b.updatedAt - a.updatedAt);
       }
       const drilldown = input.style === 'drilldown' || !lines.length;
-      const pairs = workflowPairs(lines);
-      pairs.rest.sort((a: HomeLine, b: HomeLine): number => pressing(a, pairs) - pressing(b, pairs));
+      let orderedLines: HomeLine[];
+      if (sessionSort === 'custom') {
+        orderedLines = lines;
+      } else {
+        const pairs = workflowPairs(lines);
+        pairs.rest.sort((a: HomeLine, b: HomeLine): number => pressing(a, pairs) - pressing(b, pairs));
+        orderedLines = pairs.place(pairs.rest);
+      }
       const block = summarize({ kind: 'project', key, host, reading, project: row, total, record,
-        lines: order?.sessionSort === 'custom' ? lines.sort(byActivity) : pairs.place(pairs.rest),
+        sessionSort, sessionOrder, manualOrder: sessionSort === 'custom',
+        lines: orderedLines,
         running: 0, waiting: 0, open: !drilldown && defaults[key], drilldown });
       blocks.push(block);
       projects.set(row.id, block);
@@ -753,8 +841,8 @@ export function homeSelection(block: HomeBlock, saved: HomeMode | undefined,
 
 // Preserve ties during live updates. The first pass still follows the project's configured order.
 export function retainHomeOrder(block: HomeBlock, previous: string[]): void {
-  if (block.kind === 'pinned' || !previous.length ||
-    (block.project?.project?.sessionSort ?? 'activity') !== 'activity') return;
+  if (block.kind === 'pinned' || !previous.length || block.manualOrder === true ||
+    (block.sessionSort ?? block.project?.project?.sessionSort ?? 'activity') !== 'activity') return;
   const rank = new Map<string, number>();
   previous.forEach((id: string, index: number): void => { rank.set(id, index); });
   const main = block.bot ? block.lines[0]?.key : undefined;

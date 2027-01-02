@@ -1,4 +1,5 @@
 import { curves } from '@kit.ArkUI';
+import { vibrator } from '@kit.SensorServiceKit';
 import { SYSTEM_REDUCE_MOTION_KEY } from '../../entryability/EntryAbility';
 import { PopEntry, PopMenu } from '../../components/PopMenu';
 import type { PopAnchor } from '../../theme/PopPlace';
@@ -12,8 +13,8 @@ import { WorkflowRecordList } from '../../components/WorkflowRecord';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { backSteps } from '../../state/BackSteps';
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
-import { computeHomeProjectReorder } from '@yuyu/kit';
-import type { BotView, HomeProjectReorderAction, HomeProjectRowModel, HostSummary } from '@yuyu/kit';
+import { computeHomeProjectReorder, homeBotOrderId, moveBotChat, reorderHome } from '@yuyu/kit';
+import type { BotChatOrder, BotView, HomeProjectReorderAction, HomeProjectRowModel, HostSummary, OrderedBotChat, SessionSort } from '@yuyu/kit';
 import { relativeTimeText } from '../../theme/BotV2Strings';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
@@ -25,7 +26,7 @@ import type { WorkflowLine } from '../YuyuWorkflowWords';
 import { homeCardLine, workflowCard, YuyuHomeCard, YuyuHomeHeading, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
 import type { HomeCardData, HomeFace, HomeHeadingData } from './YuyuHomeCards';
 import { botListWords, homeAllWord, homeShowLess, homeShowMore, homeTailStatus } from './YuyuHomeListText';
-import { blockActions, homeAway, homeMore, homeSentRow, homeTarget, HomeInputBox, hostActions, lineActions, homeCan, homeNested, homeOnline, homeRun, homeSelection, homeView, retainHomeOrder, toggleHomeMode } from './YuyuHomeModel';
+import { blockActions, homeAway, homeMore, homeSentRow, homeTarget, HomeInputBox, hostActions, lineActions, homeCan, homeNested, homeOnline, homeRun, homeSelection, homeView, retainHomeOrder, toggleHomeMode, workflowPairs } from './YuyuHomeModel';
 import type { HomeAction, HomeMore, HomeSentRow, HomeTarget, HomeBlock, HomeInput, HomeLine, HomeMode, HomeNested, HomeReading, HomeSection, HomeSelection, HomeTab, HomeView } from './YuyuHomeModel';
 import { YuyuHomeMoreTail, YuyuHomeSentTail } from './YuyuHomeMoreTail';
 import type { HomeMoreTailView, HomeSentTailView } from './YuyuHomeMoreTail';
@@ -44,8 +45,17 @@ interface HomeRow {
   hiddenCount?: number;
   children?: HomeNested[];
   actions?: HomeAction[];
+  draggable?: boolean;
   lead?: number;
   arrive?: number;
+}
+
+interface ActiveHomeDrag {
+  sectionKey: string;
+  rowKey: string;
+  hostId: string;
+  hostBacked: boolean;
+  cancelled: boolean;
 }
 
 interface HomeItemArg {
@@ -69,6 +79,15 @@ class HomeRows implements IDataSource {
 
   byKey(key: string): HomeRow | undefined {
     return this.byRowKey.get(key);
+  }
+
+  snapshot(): HomeRow[] {
+    return this.rows.slice();
+  }
+
+  reload(): void {
+    this.moved = false;
+    this.listeners.forEach((listener: DataChangeListener): void => listener.onDataReloaded());
   }
 
   replace(rows: HomeRow[], keys: string[]): void {
@@ -122,6 +141,7 @@ interface HomeLane {
   section: HomeSection;
   heading?: HomeHeadingData;
   rows: HomeRows;
+  hasDraggable: boolean;
 }
 
 function homeFace(bot: BotView): HomeFace {
@@ -149,6 +169,7 @@ export struct YuyuHomePage {
   @Prop @Watch('update') shortCount: number = 1;
   @Prop @Watch('resetModes') modesVersion: number = 0;
   @Prop @Watch('update') loadingBotKeys: string[] = [];
+  @Prop @Watch('onDragBlockedChange') dragBlocked: boolean = false;
   @BuilderParam companyHome?: () => void;
   @BuilderParam pendingShares?: () => void;
   @BuilderParam topBar?: () => void;
@@ -158,6 +179,9 @@ export struct YuyuHomePage {
   onWriteAll: (key: string, expanded: boolean) => void = () => {};
   onExpandMore: (blockKey: string, hostId: string, botId: string | undefined, hadLocalHidden: boolean) => void = () => {};
   onReorder: (change: HomeProjectReorderAction) => void = () => {};
+  onReorderSessions: (hostId: string, path: string | null, order: string[], prevSort: SessionSort, prevOrder: string[]) => void = () => {};
+  onReorderBot: (hostId: string, movedKey: string, targetKey: string, visibleKeys: string[]) => void = () => {};
+  onReorderBotChats: (hostId: string, botId: string, order: BotChatOrder) => void = () => {};
   onAction: (target: HomeTarget, action: HomeAction) => void = () => {};
   onArchive: (target: HomeTarget, action: HomeAction, undo: () => void) => void = () => {};
   onRestore: (target: HomeTarget, action: HomeAction) => void = () => {};
@@ -185,6 +209,8 @@ export struct YuyuHomePage {
   @State private menuOpen: boolean = false;
   @State private recordShown: boolean = false;
   @State private recordOf: string = '';
+  @State private liftingKey: string = '';
+  @State private draggingKey: string = '';
   private commands: PopEntry[] = [];
   @State private input: HomeInput = { hosts: [], readings: [], sessions: [], projectsByHost: {}, bots: [] };
   @State private view: HomeView = { sections: [], empty: false, pair: false, failedPairing: false };
@@ -197,6 +223,9 @@ export struct YuyuHomePage {
   private lastOrder: Map<string, string[]> = new Map();
   private rowsBySection: Map<string, HomeRows> = new Map();
   private tailLeads: Map<string, number> = new Map();
+  private activeDrag: ActiveHomeDrag | null = null;
+  private pendingUpdate: boolean = false;
+  private suppressNextDrop: boolean = false;
 
   resetModes(): void {
     this.modes.clear();
@@ -282,13 +311,54 @@ export struct YuyuHomePage {
     this.onWriteAll(key, expanded);
   }
 
+  private triggerHaptic(effectId: string): void {
+    try {
+      vibrator.startVibration({ type: 'preset', effectId, count: 1 }, { usage: 'touch' }).catch((): void => {});
+    } catch {
+      // Haptics are unavailable in non-device test runtimes.
+    }
+  }
+
+  private onDragBlockedChange(): void {
+    if (this.dragBlocked) this.cancelActiveDrag();
+  }
+
+  private cancelActiveDrag(): void {
+    const drag = this.activeDrag;
+    this.activeDrag = null;
+    this.liftingKey = '';
+    this.draggingKey = '';
+    if (drag !== null) {
+      this.suppressNextDrop = true;
+      const lane = this.laneFor(drag.sectionKey);
+      if (lane) lane.rows.markMoved();
+      this.pendingUpdate = false;
+      this.update();
+    }
+  }
+
   private syncInput(): void {
     this.input = this.inputBox.current;
+    if (this.activeDrag !== null) {
+      if (this.activeDrag.hostBacked) {
+        const host = this.input.hosts.find((h: HostSummary): boolean => h.id === this.activeDrag?.hostId);
+        if (!host || !homeOnline(host)) {
+          this.cancelActiveDrag();
+          return;
+        }
+      }
+      this.pendingUpdate = true;
+      return;
+    }
     this.update();
   }
 
   aboutToAppear(): void {
     this.syncInput();
+  }
+
+  aboutToDisappear(): void {
+    this.cancelActiveDrag();
   }
 
   private connection(section: HomeSection, host: HostSummary): string {
@@ -555,7 +625,88 @@ export struct YuyuHomePage {
         }
       }
     }
+    this.markDraggable(rows);
     return rows;
+  }
+
+  private isPersonalBotBlock(block: HomeBlock): boolean {
+    return !!block.bot && !!block.host.personalAgentSupported && block.reading?.personalBotId === block.bot.id;
+  }
+
+  private markDraggable(rows: HomeRow[]): void {
+    const projectLineCounts = new Map<string, number>();
+    const botNonMainCounts = new Map<string, number>();
+    const botBandCounts = new Map<string, number>();
+    const projectBandCounts = new Map<string, number>();
+    const useHostOrder = this.input.layout !== 'flat' || this.input.hosts.length === 1;
+
+    for (const row of rows) {
+      if (row.block.kind === 'pinned') continue;
+      if (row.line) {
+        if (row.block.kind === 'project') {
+          if (row.block.project?.project?.archivedAt === undefined &&
+            row.block.sessionSort !== undefined &&
+            homeCan(row.block.host, row.block.reading, 'projects.setSessionSort')) {
+            projectLineCounts.set(row.block.key, (projectLineCounts.get(row.block.key) ?? 0) + 1);
+          }
+        } else if (row.block.kind === 'bot') {
+          const mainKey = row.block.lines[0]?.key;
+          if (row.line.key !== mainKey) {
+            botNonMainCounts.set(row.block.key, (botNonMainCounts.get(row.block.key) ?? 0) + 1);
+          }
+        }
+      } else if (row.heading) {
+        if (row.block.kind === 'bot' && row.block.bot) {
+          if (!this.isPersonalBotBlock(row.block) && homeCan(row.block.host, row.block.reading, 'bots.setOrder')) {
+            const band = row.block.host.id + '/' + (row.block.pinnedBot ? '1' : '0');
+            botBandCounts.set(band, (botBandCounts.get(band) ?? 0) + 1);
+          }
+        } else if (row.block.kind === 'project' && row.block.project?.project) {
+          const p = row.block.project.project;
+          if (p.archivedAt === undefined) {
+            const pinned = p.pinnedAt !== undefined;
+            const allowed = !useHostOrder || (pinned
+              ? homeCan(row.block.host, row.block.reading, 'projects.setPinnedOrder')
+              : (p.movable && homeCan(row.block.host, row.block.reading, 'projects.move')));
+            if (allowed) {
+              const band = (useHostOrder ? row.block.host.id : '*') + '/' + (pinned ? '1' : '0');
+              projectBandCounts.set(band, (projectBandCounts.get(band) ?? 0) + 1);
+            }
+          }
+        }
+      }
+    }
+
+    for (const row of rows) {
+      let ok = false;
+      if (row.block.kind !== 'pinned') {
+        if (row.line) {
+          if (row.block.kind === 'project') {
+            ok = (projectLineCounts.get(row.block.key) ?? 0) >= 2;
+          } else if (row.block.kind === 'bot') {
+            ok = row.line.key !== row.block.lines[0]?.key && (botNonMainCounts.get(row.block.key) ?? 0) >= 2;
+          }
+        } else if (row.heading) {
+          if (row.block.kind === 'bot' && row.block.bot && !this.isPersonalBotBlock(row.block) &&
+            homeCan(row.block.host, row.block.reading, 'bots.setOrder')) {
+            const band = row.block.host.id + '/' + (row.block.pinnedBot ? '1' : '0');
+            ok = (botBandCounts.get(band) ?? 0) >= 2;
+          } else if (row.block.kind === 'project' && row.block.project?.project &&
+            row.block.project.project.archivedAt === undefined) {
+            const p = row.block.project.project;
+            const pinned = p.pinnedAt !== undefined;
+            const allowed = !useHostOrder || (pinned
+              ? homeCan(row.block.host, row.block.reading, 'projects.setPinnedOrder')
+              : (p.movable && homeCan(row.block.host, row.block.reading, 'projects.move')));
+            if (allowed) {
+              const band = (useHostOrder ? row.block.host.id : '*') + '/' + (pinned ? '1' : '0');
+              ok = (projectBandCounts.get(band) ?? 0) >= 2;
+            }
+          }
+        }
+      }
+      row.draggable = ok;
+    }
   }
 
   private readingJson(reading: HomeReading | undefined, cache?: Map<HomeReading, string>): string {
@@ -572,7 +723,7 @@ export struct YuyuHomePage {
   private computeRowKey(row: HomeRow, readingCache?: Map<HomeReading, string>): string {
     const head = JSON.stringify([
       row.heading, row.card, row.actions, row.card?.expanded ? row.children : undefined, row.mode, row.more,
-      row.sent, row.block.drilldown,
+      row.sent, row.draggable, row.block.drilldown,
     ]);
     const tail = JSON.stringify([
       row.block.host.connection, row.block.project?.project?.path,
@@ -611,6 +762,10 @@ export struct YuyuHomePage {
   }
 
   update(): void {
+    if (this.activeDrag !== null) {
+      this.pendingUpdate = true;
+      return;
+    }
     this.view = homeView(this.input);
     const lanes: HomeLane[] = [];
     const next = new Map<string, string[]>();
@@ -619,19 +774,21 @@ export struct YuyuHomePage {
     for (const section of this.view.sections) {
       activeSections.add(section.key);
       for (const block of section.blocks) {
-        const orderKey = block.key + '/' + (block.project?.project?.sessionSort ?? 'activity');
+        const sortKind = block.manualOrder ? 'custom' : (block.sessionSort ?? block.project?.project?.sessionSort ?? 'activity');
+        const orderKey = block.key + '/' + sortKind;
         retainHomeOrder(block, this.lastOrder.get(orderKey) ?? []);
         next.set(orderKey, block.lines.map((line: HomeLine): string => line.key));
       }
       const heading = this.sectionTitle(section);
-      // Keep group identity stable across count, status, and connection updates so rows are not torn down.
-      const key = JSON.stringify([section.key, heading !== undefined, heading?.kind ?? '', this.language]);
       let rows = this.rowsBySection.get(section.key);
       if (!rows) {
         rows = new HomeRows();
         this.rowsBySection.set(section.key, rows);
       }
       const nextRows = this.rows(section);
+      const hasDraggable = nextRows.some((row: HomeRow): boolean => row.draggable === true);
+      // Keep group identity stable across count, status, and connection updates so rows are not torn down.
+      const key = JSON.stringify([section.key, heading !== undefined, heading?.kind ?? '', hasDraggable, this.language]);
       const nextKeys = nextRows.map((row: HomeRow): string => {
         if (row.more || row.sent) this.tailLeads.set(row.key, row.lead ?? 0);
         const rowKey = this.computeRowKey(row, readingCache);
@@ -639,7 +796,7 @@ export struct YuyuHomePage {
         return rowKey;
       });
       rows.replace(nextRows, nextKeys);
-      lanes.push({ key, section, heading, rows });
+      lanes.push({ key, section, heading, rows, hasDraggable });
     }
     this.rowsBySection.forEach((rows: HomeRows, sectionKey: string): void => {
       if (!activeSections.has(sectionKey) && rows.totalCount() > 0) rows.replace([], []);
@@ -799,22 +956,197 @@ export struct YuyuHomePage {
     this.menuOpen = true;
   }
 
-  private move(lane: HomeLane, from: number, to: number): void {
-    if (this.input.style !== 'drilldown' || (this.input.sort ?? 'custom') !== 'custom') return;
-    const source = lane.rows.getData(from);
-    const destination = lane.rows.getData(to);
-    if (!source?.heading || !destination?.heading || !source.block.project || !destination.block.project) return;
-    const items: HomeProjectRowModel[] = [];
-    for (let i = 0; i < lane.rows.totalCount(); i++) {
-      const row = lane.rows.getData(i);
-      if (row.heading && row.block.project) items.push(row.block.project);
+  private liveBlock(key: string): HomeBlock | undefined {
+    const sections = this.view?.sections;
+    if (!sections) return undefined;
+    for (const section of sections) {
+      const found = section.blocks.find((block: HomeBlock): boolean => block.key === key);
+      if (found) return found;
     }
-    const change = computeHomeProjectReorder(items, items.indexOf(source.block.project),
-      items.indexOf(destination.block.project), this.input.layout !== 'flat' || this.input.hosts.length === 1,
-      this.input.flatOrder ?? []);
-    const method = change.kind === 'pinned_order' ? 'projects.setPinnedOrder' : 'projects.move';
-    if (change.kind !== 'noop' && (change.kind === 'flat_move' ||
-      homeCan(source.block.host, source.block.reading, method))) this.onReorder(change);
+    return undefined;
+  }
+
+  private handleDragLongPress(sectionKey: string, index: number): void {
+    this.list.closeAllSwipeActions();
+    const lane = this.laneFor(sectionKey);
+    if (!lane || index < 0 || index >= lane.rows.totalCount()) return;
+    const row = lane.rows.getData(index);
+    if (row.draggable) {
+      this.liftingKey = row.key;
+      this.triggerHaptic('haptic.effect.sharp');
+    }
+    if (row.actions && row.actions.length > 0) this.rowMenu(row);
+  }
+
+  private handleDragStart(sectionKey: string, index: number): void {
+    this.menuOpen = false;
+    this.liftingKey = '';
+    this.suppressNextDrop = false;
+    const lane = this.laneFor(sectionKey);
+    if (!lane || index < 0 || index >= lane.rows.totalCount() || this.dragBlocked) {
+      this.activeDrag = { sectionKey, rowKey: '', hostId: '', hostBacked: false, cancelled: true };
+      return;
+    }
+    const row = lane.rows.getData(index);
+    if (!row.draggable) {
+      this.activeDrag = { sectionKey, rowKey: row.key, hostId: row.block.host.id, hostBacked: false, cancelled: true };
+      return;
+    }
+    const hostBacked = !(row.line && row.block.kind === 'bot');
+    this.draggingKey = row.key;
+    this.activeDrag = { sectionKey, rowKey: row.key, hostId: row.block.host.id, hostBacked, cancelled: false };
+    this.triggerHaptic('haptic.effect.sharp');
+  }
+
+  private handleDragMoveThrough(_sectionKey: string, _from: number, _to: number): void {
+    // Visual order is tracked by ArkUI during drag; never issue RPCs mid-drag.
+  }
+
+  private handleDragDrop(_sectionKey: string, _index: number): void {
+    const wasDragging = this.draggingKey.length > 0;
+    this.liftingKey = '';
+    this.draggingKey = '';
+    if (wasDragging) this.triggerHaptic('haptic.effect.soft');
+  }
+
+  private handleMove(sectionKey: string, from: number, to: number): void {
+    const lane = this.laneFor(sectionKey);
+    const drag = this.activeDrag;
+    this.activeDrag = null;
+    this.liftingKey = '';
+    this.draggingKey = '';
+    const suppressed = this.suppressNextDrop || (drag !== null && drag.cancelled) || this.dragBlocked;
+    this.suppressNextDrop = false;
+    if (!lane) return;
+    const beforeRows = lane.rows.snapshot();
+    lane.rows.markMoved();
+    if (this.pendingUpdate) {
+      this.pendingUpdate = false;
+      this.update();
+    }
+    const dispatched = !suppressed && this.moveRowsList(beforeRows, from, to);
+    if (!dispatched) {
+      // Snap visual order back immediately when dropped in place, clamped to noop, or rejected.
+      const current = this.laneFor(sectionKey);
+      if (current) current.rows.reload();
+    }
+  }
+
+  private move(lane: HomeLane, from: number, to: number): boolean {
+    const beforeRows: HomeRow[] = [];
+    for (let i = 0; i < lane.rows.totalCount(); i++) beforeRows.push(lane.rows.getData(i));
+    return this.moveRowsList(beforeRows, from, to);
+  }
+
+  private moveRowsList(beforeRows: HomeRow[], from: number, to: number): boolean {
+    if (from < 0 || from >= beforeRows.length || from === to) return false;
+    const moved = beforeRows[from];
+    if (moved.draggable === false) return false;
+    const after = beforeRows.slice();
+    after.splice(from, 1);
+    const clamped = Math.max(0, Math.min(to, after.length));
+    after.splice(clamped, 0, moved);
+
+    // 1. Project session, workflow, or Bot work batch row.
+    if (moved.line && moved.block.kind === 'project') {
+      const live = this.liveBlock(moved.block.key) ?? moved.block;
+      if (live.kind !== 'project' || live.project?.project?.archivedAt !== undefined ||
+        live.sessionSort === undefined || !homeCan(live.host, live.reading, 'projects.setSessionSort')) {
+        return false;
+      }
+      const peers = after.filter((r: HomeRow): boolean => r.line !== undefined && r.block.key === moved.block.key);
+      const pos = peers.indexOf(moved);
+      if (pos < 0) return false;
+      const prevPeer = pos > 0 ? peers[pos - 1] : undefined;
+      const nextPeer = pos + 1 < peers.length ? peers[pos + 1] : undefined;
+      const shown = live.lines.map((line: HomeLine): string => line.orderId ?? line.key);
+      const follows: Record<string, string> = {};
+      if (live.sessionSort !== 'custom') {
+        const pairs = workflowPairs(live.lines);
+        for (const line of pairs.rest) {
+          const leadId = line.orderId ?? line.key;
+          for (const run of pairs.runs(line)) follows[run.orderId ?? run.key] = leadId;
+        }
+      }
+      const saved = live.sessionSort === 'custom' ? (live.sessionOrder ?? null) : null;
+      const movedId = moved.line.orderId ?? moved.line.key;
+      const prevId = prevPeer?.line ? (prevPeer.line.orderId ?? prevPeer.line.key) : null;
+      const nextId = nextPeer?.line ? (nextPeer.line.orderId ?? nextPeer.line.key) : null;
+      const nextOrder = reorderHome({ shown, follows, saved, moved: movedId, prev: prevId, next: nextId });
+      if (nextOrder === null) return false;
+      this.onReorderSessions(live.host.id, live.project?.project?.path ?? null, nextOrder,
+        live.sessionSort, live.sessionOrder?.slice() ?? []);
+      return true;
+    }
+
+    // 2. Bot chat row (device-local order; main chat fixed first).
+    if (moved.line && moved.block.kind === 'bot') {
+      const live = this.liveBlock(moved.block.key) ?? moved.block;
+      if (!live.bot || live.lines.length < 3) return false;
+      const mainKey = live.lines[0].key;
+      if (moved.line.key === mainKey) return false;
+      const oldPeers = beforeRows.filter((r: HomeRow): boolean =>
+        r.line !== undefined && r.block.key === moved.block.key && r.line.key !== mainKey);
+      const newPeers = after.filter((r: HomeRow): boolean =>
+        r.line !== undefined && r.block.key === moved.block.key && r.line.key !== mainKey);
+      const oldIdx = oldPeers.findIndex((r: HomeRow): boolean => r.line?.key === moved.line?.key);
+      const newIdx = newPeers.findIndex((r: HomeRow): boolean => r.line?.key === moved.line?.key);
+      if (oldIdx < 0 || newIdx < 0 || oldIdx === newIdx) return false;
+      const targetRow = newIdx < oldIdx ? newPeers[newIdx + 1] : newPeers[newIdx - 1];
+      const targetId = targetRow?.line?.key;
+      if (!targetId || targetId === mainKey) return false;
+      const listed: OrderedBotChat[] = live.lines.map((line: HomeLine): OrderedBotChat => ({
+        id: line.key,
+        createdAt: line.chat?.createdAt ?? line.updatedAt,
+      }));
+      const prevOrder = this.input.botChatOrders?.[live.host.id + '/' + live.bot.id];
+      const nextOrder = moveBotChat(listed, moved.line.key, targetId, prevOrder);
+      if (nextOrder === undefined || nextOrder === prevOrder) return false;
+      this.onReorderBotChats(live.host.id, live.bot.id, nextOrder);
+      return true;
+    }
+
+    // 3. Bot heading row (same computer, same pin band, personal assistant fixed first).
+    if (moved.heading && moved.block.kind === 'bot') {
+      const live = this.liveBlock(moved.block.key) ?? moved.block;
+      if (!live.bot || this.isPersonalBotBlock(live) || !homeCan(live.host, live.reading, 'bots.setOrder')) {
+        return false;
+      }
+      const isPeer = (r: HomeRow): boolean => !!r.heading && r.block.kind === 'bot' && !!r.block.bot &&
+        r.block.host.id === live.host.id && (!!r.block.pinnedBot === !!live.pinnedBot) && !this.isPersonalBotBlock(r.block);
+      const oldBand = beforeRows.filter(isPeer);
+      const newBand = after.filter(isPeer);
+      const fromIdx = oldBand.indexOf(moved);
+      const toIdx = newBand.indexOf(moved);
+      if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return false;
+      const targetBot = oldBand[toIdx].block.bot;
+      if (!targetBot) return false;
+      const visibleKeys = oldBand.map((r: HomeRow): string => homeBotOrderId(r.block.host.id, r.block.bot!.id));
+      this.onReorderBot(live.host.id, homeBotOrderId(live.host.id, live.bot.id),
+        homeBotOrderId(targetBot.hostId, targetBot.id), visibleKeys);
+      return true;
+    }
+
+    // 4. Project heading row (both tree and drilldown, all sort modes).
+    if (moved.heading && moved.block.project) {
+      const live = this.liveBlock(moved.block.key) ?? moved.block;
+      if (live.project?.project?.archivedAt !== undefined) return false;
+      const oldProjects = beforeRows.filter((r: HomeRow): boolean => !!r.heading && !!r.block.project);
+      const newProjects = after.filter((r: HomeRow): boolean => !!r.heading && !!r.block.project);
+      const fromIdx = oldProjects.indexOf(moved);
+      const toIdx = newProjects.indexOf(moved);
+      if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return false;
+      const items: HomeProjectRowModel[] = oldProjects.map((r: HomeRow): HomeProjectRowModel => r.block.project!);
+      const useHostOrder = this.input.layout !== 'flat' || this.input.hosts.length === 1;
+      const change = computeHomeProjectReorder(items, fromIdx, toIdx, useHostOrder, this.input.flatOrder ?? []);
+      const method = change.kind === 'pinned_order' ? 'projects.setPinnedOrder' : 'projects.move';
+      if (change.kind === 'noop') return false;
+      if (change.kind !== 'flat_move' && !homeCan(live.host, live.reading, method)) return false;
+      this.onReorder(change);
+      return true;
+    }
+
+    return false;
   }
 
   private sectionMenu(sectionKey: string): void {
@@ -967,6 +1299,7 @@ export struct YuyuHomePage {
     if ($$.row.heading) {
       YuyuHomeHeading({ data: $$.row.heading, palette: this.palette, textSizeIndex: this.textSizeIndex,
         clearBackground: this.clearBackground, isDark: this.isDark, reduceMotion: this.reduced(),
+        dragEnabled: $$.row.draggable === true,
         language: this.language, onRecord: (): void => this.showRecord(this.currentRow($$.row).block.key),
         onReadMoved: (): void => { this.recordSince = 0; },
         onTap: (): void => {
@@ -987,6 +1320,7 @@ export struct YuyuHomePage {
     } else if ($$.row.card && $$.row.line) {
       YuyuHomeCard({ data: $$.row.card, palette: this.palette, textSizeIndex: this.textSizeIndex,
         language: this.language, isDark: this.isDark, reduceMotion: this.reduced(),
+        dragEnabled: $$.row.draggable === true,
         onLongPress: (): void => this.rowMenu($$.row), onTag: (): void => this.showChildren(this.currentRow($$.row)),
         childrenContent: (): void => { this.Children({ row: $$.row }); },
         onTap: (): void => {
@@ -1157,22 +1491,30 @@ export struct YuyuHomePage {
                   Column() {
                     this.Item({ row: row });
                   }.width('100%').padding({ left: 12, right: 12 })
+                    .scale(!this.reduced() && (this.draggingKey === row.key || this.liftingKey === row.key)
+                      ? { x: 1.03, y: 1.03 } : { x: 1, y: 1 })
+                    .shadow(!this.reduced() && (this.draggingKey === row.key || this.liftingKey === row.key)
+                      ? { radius: 16, color: this.isDark ? '#55000000' : '#26000000', offsetX: 0, offsetY: 6 }
+                      : { radius: 0, color: Color.Transparent })
                     .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
                       if (row.line && Number(next.height) > 0) this.heights.set(row.key, Number(next.height));
                     });
                 }.id('row-' + row.key).width('100%')
+                  .zIndex(this.draggingKey === row.key || this.liftingKey === row.key ? 1 : 0)
                   .padding({ bottom: row.heading && (!row.heading.collapsed || row.heading.joinBelow) ? 0 : 8 })
                   .backgroundColor(this.rowBackground())
                   .transition(this.tailEffect(row))
                   .swipeAction({ start: this.swipe(row, true), end: this.swipe(row, false) });
               }, (row: HomeRow): string => this.rowKey(row))
-                .onMove(this.input.style === 'drilldown' && (this.input.sort ?? 'custom') === 'custom' ?
+                .onMove(lane.hasDraggable ?
                   (from: number, to: number): void => {
-                    const live = this.laneFor(lane.section.key);
-                    if (live) {
-                      live.rows.markMoved();
-                      this.move(live, from, to);
-                    }
+                    this.handleMove(lane.section.key, from, to);
+                  } : undefined,
+                  lane.hasDraggable ? {
+                    onLongPress: (index: number): void => { this.handleDragLongPress(lane.section.key, index); },
+                    onDragStart: (index: number): void => { this.handleDragStart(lane.section.key, index); },
+                    onMoveThrough: (from: number, to: number): void => { this.handleDragMoveThrough(lane.section.key, from, to); },
+                    onDrop: (index: number): void => { this.handleDragDrop(lane.section.key, index); },
                   } : undefined)
             }
           }, (lane: HomeLane): string => lane.key)
@@ -1189,7 +1531,7 @@ export struct YuyuHomePage {
       }.padding({ top: this.topInset }).width('100%').height('100%').backgroundColor(this.rowBackground());
       PopMenu({ bottomInset: this.bottomInset, anchor: this.anchor, entries: (): PopEntry[] => this.commands, palette: this.palette,
         isDark: this.isDark, textSizeIndex: this.textSizeIndex, closeLabel: partsWords(this.language).closeMenu,
-        reduceMotion: this.reduced(), open: this.menuOpen, onClose: (): void => { this.menuOpen = false; } });
+        reduceMotion: this.reduced(), open: this.menuOpen, onClose: (): void => { this.menuOpen = false; this.liftingKey = ''; } });
     }.id('home-stage').width('100%').height('100%').onSizeChange((): void => { this.menuOpen = false; })
       .bindSheet($$this.recordShown, this.RecordSheet, {
         height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: this.palette.desk,

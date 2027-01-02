@@ -3,6 +3,7 @@ import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { withSessionChanges } from '../main/ets/state/SessionUpdates.ts';
 import { HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
 import * as botFeedback from '../main/ets/state/BotActionFeedback.ts';
+import * as actionFeedback from '../main/ets/state/ActionFeedback.ts';
 import { parseBotView } from '../main/ets/state/BotProtocol.ts';
 import * as home from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as homeText from '../main/ets/yuyu/parity/YuyuHomeText.ts';
@@ -54,7 +55,7 @@ export function fixture(route = 'Home', extra = {}) {
     ...extra,
   });
   Object.defineProperty(store, 'sessionCardHostsReady', { get: () => !store.hostsUnread });
-  const parts = { ...kit, scaledFont: n => n, ...home, ...homeText, ...listText, ...lists, ...chats, ...botFeedback, withSessionChanges, IOS_PARITY_UI: true,
+  const parts = { ...kit, scaledFont: n => n, ...home, ...homeText, ...listText, ...lists, ...chats, ...botFeedback, ...actionFeedback, withSessionChanges, IOS_PARITY_UI: true,
     asksToStart, targetComputerNotPairedText, openRequestHeadline: request => request.title ?? '',
     securityLock, emptySecuritySnapshot: () => scope,
     accountScopeKey: () => scope.server, accountSession,

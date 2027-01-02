@@ -61,6 +61,7 @@ function createHomeHarness({ freshRows = false } = {}) {
   const caches = new WeakMap();
   const listeners = new WeakMap();
   const moveHandlers = new WeakMap();
+  const moveEvents = new WeakMap();
 
   function ensureCache(rows) {
     let state = caches.get(rows);
@@ -141,14 +142,15 @@ function createHomeHarness({ freshRows = false } = {}) {
       GlassGroup({ palette: { card: '#fff', line: '#eee' }, content: () => draw(entry.row, i) });
     }
     return {
-      onMove(handler) {
+      onMove(handler, events) {
         moveHandlers.set(rows, handler);
+        if (events) moveEvents.set(rows, events);
       },
     };
   }
 
   const scope = {
-    ...baseParts, ...cards, ...model, ...words, ...listWords, ...botV2, personalAgentCopy,
+    ...baseParts, ...cards, ...model, ...words, ...listWords, ...botV2, personalAgentCopy, vibrator: { startVibration: async () => {} },
     YuyuHomeCard: (props) => cards.YuyuHomeCard({
       onTap: () => {}, onTag: () => {}, onToggle: () => {}, onLongPress: () => {}, childrenContent: undefined,
       ...props,
@@ -183,7 +185,7 @@ function createHomeHarness({ freshRows = false } = {}) {
     stats.rowReuses = 0;
   }
 
-  return { YuyuHomePage, stats, resetStats, scope, moveHandlers };
+  return { YuyuHomePage, stats, resetStats, scope, moveHandlers, moveEvents };
 }
 
 /**
@@ -224,7 +226,7 @@ function createOldReferencePage(scope, props) {
   page.rowKey = function oldRowKey(row) {
     return row.key + JSON.stringify([
       row.heading, row.card, row.actions, row.card?.expanded ? row.children : undefined,
-      row.mode, row.more, row.sent, row.block.reading, row.block.host.connection,
+      row.mode, row.more, row.sent, row.draggable, row.block.reading, row.block.host.connection,
       row.line?.session?.id, row.line?.node?.task?.id,
     ]);
   };
@@ -1154,7 +1156,7 @@ function captureStateAndActions(page, events) {
     noticeDetail: page.noticeDetail(lane.section),
     rows: Array.from({ length: lane.rows.totalCount() }, (_, i) => {
       const r = lane.rows.getData(i);
-      return { key: r.key, heading: r.heading, card: r.card, more: r.more, sent: r.sent, actions: r.actions };
+      return { key: r.key, heading: r.heading, card: r.card, more: r.more, sent: r.sent, draggable: r.draggable, actions: r.actions };
     }),
   }));
 
@@ -1419,7 +1421,8 @@ test('drag reorder that is not kept (noop, host unsupported, save failure tick++
     assert.deepEqual(harness.stats.itemChanges, []);
   }
 
-  // 1b) host does not allow projects.move (homeCan returns false)
+  // 1b) host does not allow projects.move: unsupported-only lane omits onMove so rows cannot lift;
+  // in a mixed lane where another row enables onMove, dropping an unsupported project rejects & reloads once.
   {
     const harness = createHomeHarness();
     const reorders = [];
@@ -1428,17 +1431,31 @@ test('drag reorder that is not kept (noop, host unsupported, save failure tick++
     });
     textOn(page);
     const lane = page.lanes.find(l => l.section.key === 'host:a');
+    assert.equal(harness.moveHandlers.get(lane.rows), undefined);
+    // Add a 3-chat Bot so the lane has draggable chats alongside the unsupported projects.
+    const mixedInput = () => ({
+      ...makeDrillInput({ missing: ['projects.move'] }),
+      bots: [makeBot('a', 'helper', {
+        chats: [
+          { id: 'main', title: 'Main', kind: 'main', archived: false, updatedAt: NOW },
+          { id: 'c2', title: 'C2', kind: 'user', archived: false, updatedAt: NOW - 1000 },
+          { id: 'c3', title: 'C3', kind: 'user', archived: false, updatedAt: NOW - 2000 },
+        ],
+      })],
+    });
+    setPageInput(page, mixedInput());
     const onMove = harness.moveHandlers.get(lane.rows);
     assert.equal(typeof onMove, 'function');
-
+    const alphaIdx = lane.rows.indexOf('project:a//alpha');
+    const betaIdx = lane.rows.indexOf('project:a//beta');
     harness.resetStats();
-    onMove(0, 1);
+    onMove(alphaIdx, betaIdx);
     assert.deepEqual(reorders, []);
-    setPageInput(page, makeDrillInput({ missing: ['projects.move'] }));
+    setPageInput(page, mixedInput());
     assert.equal(harness.stats.reloaded, 1);
     assert.deepEqual(harness.stats.itemChanges, []);
     harness.resetStats();
-    setPageInput(page, makeDrillInput({ missing: ['projects.move'] }));
+    setPageInput(page, mixedInput());
     assert.equal(harness.stats.reloaded, 0);
     assert.deepEqual(harness.stats.itemChanges, []);
   }
@@ -1737,4 +1754,161 @@ test('46-chat Bot expands from 5 to 46 and collapses back within frame budget wi
   assert.equal(lane.rows.totalCount(), 7);
   assert.ok(expandMs < 200, 'expand took ' + expandMs.toFixed(1) + 'ms');
   assert.ok(collapseMs < 200, 'collapse took ' + collapseMs.toFixed(1) + 'ms');
+});
+
+test('project session drag sends one reorder matching home-reorder, zero during moveThrough, defers mid-drag updates, and clamps across groups', () => {
+  const harness = createHomeHarness();
+  const sessionReorders = [];
+  const makeSessionsInput = (extra = {}) => makeInput({
+    projectsByHost: { a: [makeProject('Code', '/code', { sessionSort: 'activity' })] },
+    sessions: [
+      makeSession('a', 's1', { title: 'One', updatedAt: NOW }),
+      makeSession('a', 's2', { title: 'Two', updatedAt: NOW - 1000 }),
+      makeSession('a', 's3', { title: 'Three', updatedAt: NOW - 2000 }),
+      makeSession('a', 's4', { title: 'Four', updatedAt: NOW - 3000 }),
+    ],
+    ...extra,
+  });
+  const page = openHome(harness, makeSessionsInput(), {
+    onReorderSessions: (...args) => sessionReorders.push(args),
+  });
+  textOn(page);
+  const lane = page.lanes.find(l => l.section.key === 'host:a');
+  const onMove = harness.moveHandlers.get(lane.rows);
+  const events = harness.moveEvents.get(lane.rows);
+  assert.equal(typeof onMove, 'function');
+  assert.ok(events);
+
+  // Long press opens PopMenu; drag start dismisses PopMenu and starts activeDrag.
+  const idx3 = lane.rows.indexOf(JSON.stringify(['project:a//code', 'a/s3']));
+  const idx1 = lane.rows.indexOf(JSON.stringify(['project:a//code', 'a/s1']));
+  events.onLongPress(idx3);
+  assert.equal(page.menuOpen, true);
+  assert.ok(page.commands.length > 0);
+  events.onDragStart(idx3);
+  assert.equal(page.menuOpen, false);
+
+  // Mid-drag onMoveThrough sends ZERO requests.
+  events.onMoveThrough(idx3, idx1);
+  assert.equal(sessionReorders.length, 0);
+
+  // Mid-drag live update is deferred and does NOT reload the list until drop.
+  harness.resetStats();
+  setPageInput(page, makeSessionsInput({
+    sessions: [
+      makeSession('a', 's1', { title: 'One', updatedAt: NOW }),
+      makeSession('a', 's2', { title: 'Two', updatedAt: NOW - 1000 }),
+      makeSession('a', 's3', { title: 'Three', updatedAt: NOW - 2000 }),
+      makeSession('a', 's4', { title: 'Four', updatedAt: NOW - 3000 }),
+      makeSession('a', 's5', { title: 'Five', updatedAt: NOW - 4000 }),
+    ],
+  }));
+  assert.equal(harness.stats.reloaded, 0);
+  assert.equal(sessionReorders.length, 0);
+
+  // Drop s3 above s1 (index 0, even past project heading -> clamped to top of project).
+  events.onDrop(0);
+  onMove(idx3, 0);
+  assert.equal(sessionReorders.length, 1);
+  assert.deepEqual(sessionReorders[0], ['a', '/code', ['s3', 's1', 's2', 's4', 's5'], 'activity', []]);
+
+  // Dropping back in place sends zero requests and reloads once to snap back.
+  harness.resetStats();
+  events.onDragStart(idx1);
+  events.onDrop(idx1);
+  onMove(idx1, idx1);
+  assert.equal(sessionReorders.length, 1);
+  assert.equal(harness.stats.reloaded, 1);
+
+  // Interruption (lock / background / disconnect) mid-drag cancels and sends zero requests.
+  events.onDragStart(idx3);
+  page.dragBlocked = true;
+  textOn(page);
+  events.onDrop(idx1);
+  onMove(idx3, idx1);
+  assert.equal(sessionReorders.length, 1);
+});
+
+test('offline, old computer without sessionSort, and Bot main chat cannot drag; long press opens menu only', () => {
+  const harness = createHomeHarness();
+  const reorders = [];
+  const chatReorders = [];
+  const makeTestInput = (hostExtra, projExtra) => makeInput({
+    hosts: [makeHost('a', hostExtra)],
+    projectsByHost: { a: [makeProject('Code', '/code', projExtra)] },
+    sessions: [
+      makeSession('a', 's1', { updatedAt: NOW }),
+      makeSession('a', 's2', { updatedAt: NOW - 1000 }),
+    ],
+    bots: [makeBot('a', 'helper', {
+      chats: [
+        { id: 'main', title: 'Main', kind: 'main', createdAt: 1, updatedAt: NOW, archived: false },
+        { id: 'c2', title: 'C2', kind: 'user', createdAt: 2, updatedAt: NOW - 1000, archived: false },
+        { id: 'c3', title: 'C3', kind: 'user', createdAt: 3, updatedAt: NOW - 2000, archived: false },
+      ],
+    })],
+  });
+
+  // Old computer without sessionSort: sessions not draggable (still have LongPressGesture for menu), Bot non-main chats draggable, main chat not draggable.
+  const page = openHome(harness, makeTestInput({}, {}), {
+    onReorderSessions: (...a) => reorders.push(a),
+    onReorderBotChats: (...a) => chatReorders.push(a),
+  });
+  textOn(page);
+  const lane = page.lanes.find(l => l.section.key === 'host:a');
+  const s1Row = lane.rows.byKey(JSON.stringify(['project:a//code', 'a/s1']));
+  const mainRow = lane.rows.byKey(JSON.stringify(['bot:a/helper', 'main']));
+  const c2Row = lane.rows.byKey(JSON.stringify(['bot:a/helper', 'c2']));
+  const c3Row = lane.rows.byKey(JSON.stringify(['bot:a/helper', 'c3']));
+  assert.equal(s1Row.draggable, false);
+  assert.equal(mainRow.draggable, false);
+  assert.equal(c2Row.draggable, true);
+  assert.equal(c3Row.draggable, true);
+
+  // Attempting to drag main chat or drop c3 above main chat: main stays first.
+  const onMove = harness.moveHandlers.get(lane.rows);
+  const mainIdx = lane.rows.indexOf(mainRow.key);
+  const c3Idx = lane.rows.indexOf(c3Row.key);
+  onMove(mainIdx, c3Idx);
+  assert.equal(chatReorders.length, 0);
+  // Drag c3 above main -> clamps to first slot after main (target c2).
+  onMove(c3Idx, mainIdx);
+  assert.equal(chatReorders.length, 1);
+  assert.deepEqual(chatReorders[0], ['a', 'helper', { ids: ['main', 'c3', 'c2'], newest: 3 }]);
+
+  // Offline computer with sessionSort: sessions NOT draggable, long press opens menu only.
+  setPageInput(page, makeTestInput({ connection: 'offline', signal: 'offline' }, { sessionSort: 'activity' }));
+  assert.equal(lane.rows.byKey(s1Row.key).draggable, false);
+  const s1Ctrl = controls(page).find(c => c.label.includes('s1'));
+  assert.equal(typeof s1Ctrl.hold, 'function');
+  assert.equal(reorders.length, 0);
+});
+
+test('custom project order includes Bot work batches by botWorkGroupKey and does not re-sort by activity', () => {
+  const work = (id, phase) => makeSession('a', id, {
+    origin: 'bot_work',
+    bot: { botId: 'helper', role: 'work' },
+    phase,
+    updatedAt: NOW - 1000,
+  });
+  const view = model.homeView(makeInput({
+    bots: [makeBot('a', 'helper')],
+    shownBotIds: ['a/helper'],
+    projectsByHost: {
+      a: [makeProject('Code', '/code', {
+        sessionSort: 'custom',
+        sessionOrder: ['idle-1', 'bot-work:helper:/code', 'busy-1'],
+      })],
+    },
+    sessions: [
+      makeSession('a', 'busy-1', { phase: 'needs_you', pendingRequestCount: 2, updatedAt: NOW }),
+      makeSession('a', 'idle-1', { phase: 'idle', updatedAt: NOW - 9000 }),
+    ],
+    botSessions: [work('w1', 'running'), work('w2', 'idle')],
+  }));
+  const folder = view.sections[0].blocks.find(b => b.kind === 'project');
+  assert.deepEqual(folder.lines.map(l => l.orderId), ['idle-1', 'bot-work:helper:/code', 'busy-1']);
+  // retainHomeOrder must not disturb manual order
+  model.retainHomeOrder(folder, ['a/busy-1', 'a/idle-1']);
+  assert.deepEqual(folder.lines.map(l => l.orderId), ['idle-1', 'bot-work:helper:/code', 'busy-1']);
 });

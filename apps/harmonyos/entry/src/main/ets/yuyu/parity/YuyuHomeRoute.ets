@@ -4,13 +4,16 @@ import { projectStrings } from '../../theme/ProjectStrings';
 import { pinStrings } from '../../theme/PinStrings';
 import { yuyuBotOrderStrings } from '../YuyuBotOrderText';
 import { targetComputerNotPairedText } from '../YuyuWorkflowText';
-import { botListWords } from './YuyuHomeListText';
+import { botListWords, homeListWords, sessionListWords } from './YuyuHomeListText';
 import { ChatSelection, YuyuChatRename } from './YuyuChatActions';
 import type { ChatRename } from './YuyuChatActions';
 import { allBotChats, buildHomeGroups, chatCursor, homeBotOrderId, isBotIdleEligible, openChatCount, stepSessionHost, stepSessionKey } from '@yuyu/kit';
-import type { BotChatsLoadOutcome, BotView, HomeProjectReorderAction } from '@yuyu/kit';
+import type { BotChatOrder, BotChatsLoadOutcome, BotView, HomeProjectReorderAction, HomeProjectSort, Project, SessionSort, SessionSortGroup } from '@yuyu/kit';
+import { archiveHost, showArchiveUndo } from './YuyuArchiveUndo';
 import { confirmNodeDelete, workNode } from './YuyuListActions';
 import { accountScopeKey } from '../../state/AccountState';
+import { formatAppActionFailure } from '../../state/ActionFeedback';
+import type { ActionResult } from '../../state/ActionFeedback';
 import type { AppStore } from '../../state/AppStore';
 import { formatBotActionFailure } from '../../state/BotActionFeedback';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../../state/SecurityLockStore';
@@ -116,8 +119,10 @@ export struct YuyuHomeRoute {
   }
 
   private sync(): void {
-    const next = this.source.read(this.store, this.store.selectedHostId ?? '', this.language, true);
-    if (next === this.last) return;
+    const modesReset = this.modes.sync(this.store);
+    const next = this.source.read(this.store, this.store.selectedHostId ?? '', this.language, true,
+      this.modes.botChatOrders());
+    if (next === this.last && !modesReset) return;
     this.last = next;
     const scope = JSON.stringify([this.store.workflowOwner(), this.store.selectedHostId]);
     if (scope !== this.scrollScope) {
@@ -140,7 +145,7 @@ export struct YuyuHomeRoute {
         }
       }
     }
-    if (this.modes.sync(this.store)) this.version++;
+    if (modesReset) this.version++;
     this.inputBox.current = next;
     this.flatLayout = next.layout === 'flat';
     this.inputVersion++;
@@ -238,6 +243,129 @@ export struct YuyuHomeRoute {
     } else if (outcome === 'cancelled' && !this.store.isHostConnected(hostId) && this.modes.isAll(blockKey)) {
       this.store.showToast(projectStrings(this.language).computerOffline, '', undefined, 'alert');
     }
+  }
+
+  private reorderSessions(hostId: string, path: string | null, order: string[],
+    prevSort: SessionSort, prevOrder: string[]): void {
+    if (this.closed || !this.visible(hostId)) return;
+    const group: SessionSortGroup = path === null ? { kind: 'no_project' } : { kind: 'project', projectPath: path };
+    const valid = archiveHost(this.store, hostId);
+    void this.store.setProjectSessionSortResult(hostId, 'custom', group, order).then((res: ActionResult): void => {
+      if (!res.ok) {
+        this.inputVersion++;
+        if (!this.closed && this.visible(hostId)) {
+          this.store.showToast(formatAppActionFailure('session_sort', res.error, this.language),
+            '', undefined, 'alert', 4.5);
+        }
+        return;
+      }
+      if (prevSort !== 'custom') {
+        showArchiveUndo(
+          this.store,
+          homeListWords(this.language).switchedToManual,
+          sessionListWords(this.language).undo,
+          '',
+          valid,
+          async (): Promise<void> => {
+            const undoRes = await this.store.setProjectSessionSortResult(hostId, prevSort, group, prevOrder);
+            if (!undoRes.ok && !this.closed && this.visible(hostId)) {
+              this.store.showToast(formatAppActionFailure('session_sort', undoRes.error, this.language),
+                '', undefined, 'alert', 4.5);
+            }
+          },
+        );
+      }
+    });
+  }
+
+  private reorderBotChats(hostId: string, botId: string, order: BotChatOrder): void {
+    if (this.closed || !this.visible(hostId) || !this.store.botById(hostId, botId)) return;
+    this.modes.writeBotChatOrder(hostId, botId, order);
+    this.sync();
+  }
+
+  private reorderBot(hostId: string, movedKey: string, targetKey: string, visibleKeys: string[]): void {
+    if (this.closed || !this.visible(hostId)) return;
+    const from = visibleKeys.indexOf(movedKey);
+    const to = visibleKeys.indexOf(targetKey);
+    if (from >= 0 && to >= 0 && from !== to) {
+      this.store.moveHomeBotByIndex(from, to, visibleKeys);
+    }
+  }
+
+  private previousBeforePath(hostId: string, projectPath: string): string | null {
+    const list = this.store.hostProjectsByHost[hostId] ?? [];
+    const idx = list.findIndex((p: Project): boolean => p.path === projectPath);
+    if (idx < 0) return null;
+    for (let i = idx + 1; i < list.length; i++) {
+      if (list[i].archivedAt === undefined && list[i].pinnedAt === undefined && list[i].movable) {
+        return list[i].path;
+      }
+    }
+    return null;
+  }
+
+  private reorderProject(change: HomeProjectReorderAction): void {
+    if (change.kind === 'noop') return;
+    const prevSort: HomeProjectSort = this.store.homeProjectSort;
+    if (prevSort === 'custom') {
+      this.onReorder(change);
+      return;
+    }
+    if (change.kind === 'flat_move') {
+      const prevFlat = this.store.homeFlatProjectOrder.slice();
+      this.store.setHomeProjectSort('custom');
+      this.onReorder(change);
+      showArchiveUndo(
+        this.store,
+        homeListWords(this.language).projectsSwitchedToManual,
+        sessionListWords(this.language).undo,
+        '',
+        (): boolean => !securityLock.snapshot().locked,
+        async (): Promise<void> => {
+          this.store.setHomeProjectSort(prevSort);
+          this.store.seedFlatProjectOrder(prevFlat);
+        },
+      );
+      return;
+    }
+    const hostId = change.hostId;
+    if (!this.visible(hostId)) return;
+    const valid = archiveHost(this.store, hostId);
+    const prevPinned = (this.store.noProjectByHost[hostId]?.pinnedProjectOrder ?? []).slice();
+    const prevBefore = change.kind === 'host_move' ? this.previousBeforePath(hostId, change.projectPath) : null;
+    this.store.setHomeProjectSort('custom');
+    const run = change.kind === 'pinned_order'
+      ? this.store.setPinnedProjectOrderResult(hostId, change.order)
+      : this.store.moveProjectResult(hostId, change.projectPath, change.beforePath);
+    void run.then((res: ActionResult): void => {
+      if (!res.ok) {
+        this.store.setHomeProjectSort(prevSort);
+        this.inputVersion++;
+        if (!this.closed && this.visible(hostId)) {
+          this.store.showToast(formatAppActionFailure('project_reorder', res.error, this.language),
+            '', undefined, 'alert', 4.5);
+        }
+        return;
+      }
+      showArchiveUndo(
+        this.store,
+        homeListWords(this.language).projectsSwitchedToManual,
+        sessionListWords(this.language).undo,
+        '',
+        valid,
+        async (): Promise<void> => {
+          this.store.setHomeProjectSort(prevSort);
+          const undoRes = change.kind === 'pinned_order'
+            ? await this.store.setPinnedProjectOrderResult(hostId, prevPinned)
+            : await this.store.moveProjectResult(hostId, change.projectPath, prevBefore);
+          if (!undoRes.ok && !this.closed && this.visible(hostId)) {
+            this.store.showToast(formatAppActionFailure('project_reorder', undoRes.error, this.language),
+              '', undefined, 'alert', 4.5);
+          }
+        },
+      );
+    });
   }
 
   private openWork(id: string, bot: string, path: string, explicit?: string): void {
@@ -381,6 +509,7 @@ export struct YuyuHomeRoute {
         topInset: this.topInset, bottomInset: this.bottomInset, textSizeIndex: this.store.textSizeIndex,
         reduceMotion: this.store.reduceMotion, nowMs: this.nowMs, maxCount: this.maxCount, shortCount: this.shortCount,
         modesVersion: this.version, loadingBotKeys: this.loadingBotKeys,
+        dragBlocked: securityLock.snapshot().locked || this.store.foreground === false,
         companyHome: this.companyHome, pendingShares: this.pendingShares,
         topBar: (): void => { this.HomeBar(); },
         onReadMode: (key: string) => this.modes.read(key),
@@ -389,7 +518,13 @@ export struct YuyuHomeRoute {
         onWriteAll: (key: string, expanded: boolean) => this.writeAll(key, expanded),
         onExpandMore: (blockKey: string, hostId: string, botId: string | undefined, hadLocalHidden: boolean) =>
           this.expandMore(blockKey, hostId, botId, hadLocalHidden),
-        onReorder: this.onReorder,
+        onReorder: (change: HomeProjectReorderAction) => this.reorderProject(change),
+        onReorderSessions: (hostId: string, path: string | null, order: string[], prevSort: SessionSort, prevOrder: string[]) =>
+          this.reorderSessions(hostId, path, order, prevSort, prevOrder),
+        onReorderBot: (hostId: string, movedKey: string, targetKey: string, visibleKeys: string[]) =>
+          this.reorderBot(hostId, movedKey, targetKey, visibleKeys),
+        onReorderBotChats: (hostId: string, botId: string, order: BotChatOrder) =>
+          this.reorderBotChats(hostId, botId, order),
         onAction: (target: HomeTarget, action: HomeAction) => this.act(target, action),
         onArchive: (target: HomeTarget, action: HomeAction) => this.act(target, action),
         onConfirmDelete: (target: HomeTarget, confirm: () => void) => this.askDelete(target, confirm),

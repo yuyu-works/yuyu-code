@@ -1,7 +1,7 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
 import { AgentUpdates } from '../yuyu/parity/YuyuAgentUpdates';
-import { forgetHomeModes } from '../yuyu/parity/YuyuHomeModeStore';
+import { forgetBotChatOrder, forgetHomeModes } from '../yuyu/parity/YuyuHomeModeStore';
 import { parseDeviceActivityList } from './HostAdminProtocol';
 import { buildBotSpendParams, parseBotSpend } from './BotProtocol';
 import type { BotSpendRequestParams } from './BotProtocol';
@@ -4520,15 +4520,45 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
     if (client === undefined || !this.hostOnline(hostId)) {
       return { ok: false, error: new Error('offline') };
     }
+    const owned = IOS_PARITY_UI && group.kind !== 'pinned' ? this.projectWriteGuard(hostId) : undefined;
+    const path = group.projectPath;
+    const current = owned ? (): boolean => owned() &&
+      (group.kind === 'no_project' || (path !== undefined && this.projectFor(hostId, path) !== undefined)) : undefined;
+    if (current && !current()) return { ok: false, error: new Error('offline') };
+    const prevProjects = this.hostProjectsByHost[hostId];
+    const prevNoProject = this.noProjectByHost[hostId];
+    let optimisticProjects: Project[] | undefined = undefined;
+    let optimisticNoProject: NoProject | undefined = undefined;
+    if (group.kind === 'project' && path !== undefined && prevProjects !== undefined) {
+      optimisticProjects = prevProjects.map((p: Project): Project => p.path === path
+        ? withSessionChanges(p, { sessionSort: sort, sessionOrder: order !== undefined ? order.slice() : p.sessionOrder })
+        : p);
+      this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, optimisticProjects);
+    } else if (group.kind === 'no_project') {
+      optimisticNoProject = withSessionChanges(prevNoProject ?? {}, {
+        sessionSort: sort,
+        sessionOrder: order !== undefined ? order.slice() : prevNoProject?.sessionOrder,
+      });
+      this.noProjectByHost = recordSet(this.noProjectByHost, hostId, optimisticNoProject);
+    }
+    const rollback = (): void => {
+      if (optimisticProjects !== undefined && this.hostProjectsByHost[hostId] === optimisticProjects &&
+        prevProjects !== undefined) {
+        this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, prevProjects);
+      }
+      if (optimisticNoProject !== undefined && this.noProjectByHost[hostId] === optimisticNoProject) {
+        this.noProjectByHost = prevNoProject !== undefined
+          ? recordSet(this.noProjectByHost, hostId, prevNoProject)
+          : recordDropKey(this.noProjectByHost, hostId);
+      }
+    };
     try {
-      const owned = IOS_PARITY_UI && group.kind !== 'pinned' ? this.projectWriteGuard(hostId) : undefined;
-      const path = group.projectPath;
-      const current = owned ? (): boolean => owned() &&
-        (group.kind === 'no_project' || (path !== undefined && this.projectFor(hostId, path) !== undefined)) : undefined;
-      if (current && !current()) return { ok: false, error: new Error('offline') };
       const res = await client.call(client.wire.setSessionSort(sort, group, order), undefined, current,
         current ? 'noReplay' : undefined);
-      if (current && !current()) return { ok: false, error: new Error('offline') };
+      if (current && !current()) {
+        rollback();
+        return { ok: false, error: new Error('offline') };
+      }
       if (res.projects !== undefined) {
         this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
       }
@@ -4538,6 +4568,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
       this.saveListsToCache(hostId);
       return { ok: true };
     } catch (error) {
+      rollback();
       return { ok: false, error: error as BotActionError };
     }
   }
@@ -7870,6 +7901,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
     this.botAvatarCache.forgetBot(hostId, botId);
     this.botAvatars = recordDropPrefix(this.botAvatars, botAvatarKeyPrefix(hostId, botId));
     this.botAvatarImages?.evictBot(hostId, botId);
+    if (IOS_PARITY_UI && !this.demoOnly) forgetBotChatOrder(this.workflowOwner(), hostId, botId);
     this.botShareQueue().removeBot(hostId, botId);
     this.discardSessionDraft(this.botFirstDraftId(hostId, botId));
     this.saveListsToCache(hostId);

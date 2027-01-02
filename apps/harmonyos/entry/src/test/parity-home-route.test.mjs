@@ -1088,3 +1088,116 @@ test('Home show-all stays session-only, pages older Bot chats until done, and ha
     await new Promise(r => setImmediate(r));
   }
 });
+
+test('session reorder updates optimistically, rolls back on failure, and offers Undo only when leaving non-custom sort', async () => {
+  const { store, render } = fixture('Home', {
+    hostProjectsByHost: { a: [{ ...project, sessionSort: 'activity' }] },
+    sessions: [summary('a', 's1'), summary('a', 's2')],
+  });
+  const requests = [];
+  const toasts = [];
+  const client = store.clients.get('h1');
+  store.clients.set('a', client);
+  store.showToast = (message, actionLabel, onAction, icon) => toasts.push({ message, actionLabel, onAction, icon });
+
+  // 1) Failure rolls back optimistic change and shows alert toast
+  client.call = async (req) => {
+    requests.push(req);
+    throw new Error('network_failed');
+  };
+  render().onReorderSessions('a', '/code', ['s2', 's1'], 'activity', []);
+  // Optimistic update applied immediately before RPC settles
+  assert.equal(store.hostProjectsByHost.a[0].sessionSort, 'custom');
+  assert.deepEqual(store.hostProjectsByHost.a[0].sessionOrder, ['s2', 's1']);
+  await new Promise(r => setImmediate(r));
+  // Rolled back after failure
+  assert.equal(store.hostProjectsByHost.a[0].sessionSort, 'activity');
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].icon, 'alert');
+
+  // 2) Success from non-custom sort shows Undo toast; Undo restores previous sort & empty order
+  toasts.length = 0;
+  requests.length = 0;
+  client.call = async (req) => {
+    requests.push(req);
+    return {
+      projects: [{ ...project, sessionSort: req.params.sort, sessionOrder: req.params.order }],
+    };
+  };
+  render().onReorderSessions('a', '/code', ['s2', 's1'], 'activity', []);
+  await new Promise(r => setImmediate(r));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, 'projects.setSessionSort');
+  assert.deepEqual(requests[0].params, { sort: 'custom', path: '/code', order: ['s2', 's1'] });
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].message, 'Switched to manual order');
+  assert.equal(toasts[0].actionLabel, 'Undo');
+  // Click Undo
+  toasts[0].onAction();
+  await new Promise(r => setImmediate(r));
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].params, { sort: 'activity', path: '/code', order: [] });
+
+  // 3) Reorder when already custom does NOT show Undo toast
+  toasts.length = 0;
+  render().onReorderSessions('a', '/code', ['s1', 's2'], 'custom', ['s2', 's1']);
+  await new Promise(r => setImmediate(r));
+  assert.equal(toasts.length, 0);
+});
+
+test('Bot chat order persists locally per computer+Bot and clears on Bot delete, host removal, or server switch', () => {
+  const { store, parts, disk, scope, render } = fixture('Home', {
+    hosts: [host('a'), host('b')],
+    bots: [helper('a'), helper('b')],
+  });
+  const order = { ids: ['main', 'second'], newest: 50 };
+  render().onReorderBotChats('a', 'bot', order);
+  render().onReorderBotChats('b', 'bot', order);
+  assert.deepEqual(render().inputBox.current.botChatOrders['a/bot'], order);
+  assert.ok(disk.has('homeBotChatOrders'));
+
+  // Deleting Bot a/bot clears only a/bot
+  parts.forgetBotChatOrder(store.workflowOwner(), 'a', 'bot');
+  assert.deepEqual(parts.readBotChatOrders(store.workflowOwner()), { 'b/bot': order });
+
+  // Removing host b clears b/bot
+  parts.forgetHomeModes(store.workflowOwner(), 'b');
+  assert.deepEqual(parts.readBotChatOrders(store.workflowOwner()), {});
+
+  // Switching account/server clears stored orders
+  render().onReorderBotChats('a', 'bot', order);
+  scope.server = 'two';
+  store.hosts = [host('a')];
+  assert.deepEqual(render().inputBox.current.botChatOrders, {});
+});
+
+test('dragging a project out of recent sort switches to custom and Undo restores both sort and order', async () => {
+  const alpha = { ...project, name: 'Alpha', path: '/alpha', movable: true, order: 0 };
+  const beta = { ...project, name: 'Beta', path: '/beta', movable: true, order: 1 };
+  const { store, render } = fixture('Home', {
+    homeProjectSort: 'recent',
+    hostProjectsByHost: { a: [alpha, beta] },
+  });
+  const requests = [];
+  const toasts = [];
+  const client = store.clients.get('h1');
+  store.clients.set('a', client);
+  store.showToast = (message, actionLabel, onAction, icon) => toasts.push({ message, actionLabel, onAction, icon });
+  client.call = async (req) => {
+    requests.push(req);
+    return { projects: [beta, alpha] };
+  };
+  render().onReorder({ kind: 'host_move', hostId: 'a', projectPath: '/beta', beforePath: '/alpha' });
+  assert.equal(store.homeProjectSort, 'custom');
+  await new Promise(r => setImmediate(r));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, 'projects.move');
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].message, 'Projects now use manual order');
+  assert.equal(toasts[0].actionLabel, 'Undo');
+  toasts[0].onAction();
+  await new Promise(r => setImmediate(r));
+  assert.equal(store.homeProjectSort, 'recent');
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].params, { path: '/beta', before: null });
+});

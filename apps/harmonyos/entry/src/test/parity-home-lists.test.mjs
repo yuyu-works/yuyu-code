@@ -98,7 +98,7 @@ test('project states, host and folder boundaries, old capabilities and unbatched
   assert.equal(project.projectListView(input, '', now).total, 1);
 });
 
-Object.assign(scope, project, home, homeText, {
+Object.assign(scope, kit, project, home, homeText, { vibrator: { startVibration: async () => {} },
   ListScroller: class { closeAllSwipeActions() {} scrollToIndex() {} },
   LazyForEach(source, draw) {
     for (let i = 0; i < source.totalCount(); i++) draw(source.getData(i), i);

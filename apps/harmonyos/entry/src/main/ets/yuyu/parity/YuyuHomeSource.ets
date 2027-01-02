@@ -1,5 +1,5 @@
 import { activeProjectOwnerByPath, buildHomeProjectRowModel, homeBotOrderId, orderBotsWithPersonalFirst, orderedBySequence, projectGroupPath, stepSessionKey, taskStepSessions } from '@yuyu/kit';
-import type { BotHomeHostSnapshot, BotView, HomeNode, HomeProjectRowModel, HostSummary, NoProject, Project, SessionSummary, TaskSummary } from '@yuyu/kit';
+import type { BotChatOrder, BotHomeHostSnapshot, BotView, HomeNode, HomeProjectRowModel, HostSummary, NoProject, Project, SessionSummary, TaskSummary } from '@yuyu/kit';
 import { openRequestHeadline } from '../../components/RequestCopy';
 import type { AppLanguage } from '../../theme/Strings';
 import { accountScopeKey, accountSession } from '../../state/AccountState';
@@ -28,7 +28,7 @@ function reading(store: AppStore, host: HostSummary): HomeReading {
   if (reads[id + '/tasks'] === 'unsupported') missing.push('tasks.list', 'tasks.update', 'tasks.delete');
   if (reads[id + '/routines'] === 'unsupported') missing.push('routines.list');
   if (reads[id + '/projects'] === 'unsupported' || (store.projectsLoadedHosts[id] && !store.hostProjectsByHost[id])) {
-    missing.push('projects.update', 'projects.pin', 'projects.archive', 'projects.move', 'projects.setPinnedOrder', 'projects.worktreeSettings',
+    missing.push('projects.update', 'projects.pin', 'projects.archive', 'projects.move', 'projects.setPinnedOrder', 'projects.setSessionSort', 'projects.worktreeSettings',
       'projects.remove', 'sessions.import');
   }
   if (store.botOrderByHost[id] === null) missing.push('bots.setOrder');
@@ -207,7 +207,8 @@ export class HomeSource {
   private previous: Object[] = [];
   private value: HomeInput = emptyHome();
 
-  read(store: AppStore, selected: string = '', language: AppLanguage = 'en', cards: boolean = false): HomeInput {
+  read(store: AppStore, selected: string = '', language: AppLanguage = 'en', cards: boolean = false,
+    botChatOrders?: Record<string, BotChatOrder>): HomeInput {
     const refs: Object[] = [
       accountScopeKey(), accountSession.sessionGeneration, accountSession.state.status, accountSession.state.error === 'storage',
       store.workflowOwner(),
@@ -221,6 +222,7 @@ export class HomeSource {
       store.swarmRevision, store.pendingAsksBySession, store.mutedSessionsByHost, store.dustHiddenSessionIds, store.dustHiddenTaskIds,
       store.homeProjectLayout, store.homeProjectStyle, store.homeProjectSort, store.homeFlatProjectOrder,
       store.homeShowEmptyProjects, store.homeShowBots ?? 'auto',
+      botChatOrders ?? '',
     ];
     if (refs.every((value: Object, i: number) => value === this.previous[i])) return this.value;
     const hosts = selected ? store.hosts.filter(h => h.id === selected) : store.hosts;
@@ -279,7 +281,10 @@ export class HomeSource {
       workflowAsks,
       projectsByHost: store.hostProjectsByHost, noProjectByHost: store.noProjectByHost,
       bots, homeBotOrder: cards ? bots.map(b => homeBotOrderId(b.hostId, b.id)).join('\n') : store.homeBotOrder,
-      keptBotOrders: cards ? undefined : store.keptBotOrders(), detailBySession: details,
+      keptBotOrders: cards ? undefined : store.keptBotOrders(),
+      botChatOrders,
+      pinnedBotKeys: bots.filter(b => !!store.botPinOf(b.hostId, b.id)).map(b => homeBotOrderId(b.hostId, b.id)),
+      detailBySession: details,
       botSessions, channels: store.botChannels,
       visibilityBySession: visibility, swarmBySession: swarm,
       dustHiddenSessionIds: store.dustHiddenSessionIds, dustHiddenTaskIds: store.dustHiddenTaskIds,
