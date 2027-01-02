@@ -4621,7 +4621,7 @@ internal fun InteractiveCanvasArtifactView(
     var wasHostOnline by remember(stillStore) { mutableStateOf(isHostOnline) }
 
     DisposableEffect(stillStore, lifecycleOwner, appContext) {
-        val onTrim = {
+        val onTrim: () -> Unit = {
             lowMemoryPaused = true
             lowMemorySeq++
         }
@@ -4635,7 +4635,7 @@ internal fun InteractiveCanvasArtifactView(
         val cb = object : ComponentCallbacks2 {
             override fun onTrimMemory(level: Int) { if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) onTrim() }
             override fun onConfigurationChanged(newConfig: Configuration) = Unit
-            @Deprecated("Deprecated in Java") override fun onLowMemory() = onTrim()
+            @Deprecated("Deprecated in Java") override fun onLowMemory() { onTrim() }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         appContext.registerComponentCallbacks(cb)
