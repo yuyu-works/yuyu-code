@@ -242,7 +242,6 @@ fun YuyuAppRoot(
     val accountStatus by app.account.status.collectAsState()
     val crashNotice by app.crashReports.notice.collectAsState()
     val pendingRoute by app.pendingRoute.collectAsState()
-    val pendingExternalNav by app.pendingExternalNav.collectAsState()
     val dustCoordinator = rememberDustCoordinator()
     val sessionActionBridge = remember { SessionActionBridge() }
     val colors = Palette.colors
@@ -404,25 +403,11 @@ fun YuyuAppRoot(
     var tabletRequestBarVisible by remember { mutableStateOf(false) }
 
     // Handle contextual external navigation stacks planned by ExternalNavigationPlanner.
-    LaunchedEffect(pendingExternalNav?.id) {
-        val cmd = pendingExternalNav ?: return@LaunchedEffect
-        val usage = cmd.stack.singleOrNull() as? AppRoute.Usage
-        if (usage != null && !app.canOpenUsage(usage)) {
-            app.consumePendingExternalNav()
-            return@LaunchedEffect
-        }
-        if (ui.phase == AppPhase.Welcome) {
-            app.finishWelcome()
-        }
-        val previousTop = backStacks[app.state.value.section].orEmpty().lastOrNull()
-        if (shouldResetBotChatSelection(previousTop, cmd.stack.lastOrNull())) {
-            botChatSelectionEpoch += 1
-        }
-        app.setSection(cmd.section)
-        backStacks[cmd.section] = cmd.stack
-        app.updateActiveNavigationSnapshot(backStacks.toMap())
-        app.consumePendingExternalNav()
-    }
+    HandlePendingExternalNav(
+        app = app,
+        backStacks = backStacks,
+        onResetBotChatSelection = { botChatSelectionEpoch += 1 },
+    )
 
     // 响应外部深链或通知快捷跳转
     LaunchedEffect(pendingRoute) {
@@ -2835,6 +2820,43 @@ private fun CrashReportBanner(
 }
 
 internal val LocalBotChatSelectionEpoch = compositionLocalOf { 0 }
+
+@Composable
+internal fun HandlePendingExternalNav(
+    app: AppModel,
+    backStacks: SnapshotStateMap<AppSection, List<AppRoute>>,
+    onResetBotChatSelection: () -> Unit,
+) {
+    val ui by app.state.collectAsState()
+    val pendingExternalNav by app.pendingExternalNav.collectAsState()
+    LaunchedEffect(pendingExternalNav?.id) {
+        val cmd = pendingExternalNav ?: return@LaunchedEffect
+        val usage = cmd.stack.singleOrNull() as? AppRoute.Usage
+        if (usage != null && !app.canOpenUsage(usage)) {
+            app.consumePendingExternalNav()
+            return@LaunchedEffect
+        }
+        if (ui.phase == AppPhase.Welcome) {
+            app.finishWelcome()
+        }
+        val previousTop = backStacks[app.state.value.section].orEmpty().lastOrNull()
+        if (shouldResetBotChatSelection(previousTop, cmd.stack.lastOrNull())) {
+            onResetBotChatSelection()
+        }
+        val sectionChanged = app.state.value.section != cmd.section
+        val stackChanged = backStacks[cmd.section] != cmd.stack
+        if (sectionChanged) {
+            app.setSection(cmd.section)
+        }
+        if (stackChanged) {
+            backStacks[cmd.section] = cmd.stack
+        }
+        if (sectionChanged || stackChanged) {
+            app.updateActiveNavigationSnapshot(backStacks.toMap())
+        }
+        app.consumePendingExternalNav()
+    }
+}
 
 /** True when re-navigating to the same BotChat route must reset any in-place chat switch back to its target chat. */
 internal fun shouldResetBotChatSelection(currentTop: AppRoute?, nextTop: AppRoute?): Boolean =

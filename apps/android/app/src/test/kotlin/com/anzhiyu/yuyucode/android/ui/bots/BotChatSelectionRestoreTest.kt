@@ -4,26 +4,46 @@ import android.app.Application
 import android.content.res.Resources
 import android.view.ViewGroup
 import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import androidx.core.view.descendants
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
-import com.anzhiyu.yuyucode.android.ui.main.shouldResetBotChatSelection
+import com.anzhiyu.yuyucode.android.app.AppSection
+import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.ui.main.BotChatRouteContent
+import com.anzhiyu.yuyucode.android.ui.main.HandlePendingExternalNav
+import com.anzhiyu.yuyucode.android.ui.main.LocalBotChatSelectionEpoch
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.BotList
+import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.SessionOrigin
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.SessionView
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -146,11 +166,13 @@ class BotChatSelectionRestoreTest {
     }
 
     @Test
-    fun reselectingSameBotMainEntrySwitchesBackFromAnotherChat() {
+    fun openExternalSessionResetsBotChatFromOtherChatPreservesMainAndKeepsNonBotUnchanged() {
         val handler = Thread.getDefaultUncaughtExceptionHandler()
         val app = AppModel(RuntimeEnvironment.getApplication())
         try {
             app.loadDemoHostIfEmpty(bench = true)
+            app.finishWelcome()
+            app.setSection(AppSection.Sessions)
             val host = app.state.value.hosts.single()
             val channel = host.channel as FixtureChannel
             val bot = BotView(
@@ -158,35 +180,139 @@ class BotChatSelectionRestoreTest {
                 name = "Ops",
                 handle = "ops",
                 agentId = "claude-code",
+                mainSessionId = "s-main",
                 defaultChatId = "main",
                 chats = listOf(
-                    BotChat(id = "main", kind = BotChatKind.MAIN, title = "Morning triage", updatedAt = 300.0),
-                    BotChat(id = "chat-2", kind = BotChatKind.USER, title = "Release checklist", updatedAt = 200.0),
+                    BotChat(
+                        id = "main",
+                        kind = BotChatKind.MAIN,
+                        sessionId = "s-main",
+                        title = "Morning triage",
+                        updatedAt = 300.0,
+                    ),
+                    BotChat(
+                        id = "chat-2",
+                        kind = BotChatKind.USER,
+                        sessionId = "s-chat-2",
+                        title = "Release checklist",
+                        updatedAt = 200.0,
+                    ),
                 ),
             )
+            val summaries = listOf(
+                SessionSummary(
+                    id = "s-main",
+                    agentId = "claude-code",
+                    projectPath = "/work/demo",
+                    title = "Morning triage",
+                    status = SessionStatus.READY,
+                    origin = SessionOrigin.BOT_MAIN,
+                    bot = BotSessionRef(botId = bot.id, role = BotSessionRef.Role.MAIN, homeHostId = host.id),
+                ),
+                SessionSummary(
+                    id = "s-chat-2",
+                    agentId = "claude-code",
+                    projectPath = "/work/demo",
+                    title = "Release checklist",
+                    status = SessionStatus.READY,
+                    origin = SessionOrigin.BOT_MAIN,
+                    bot = BotSessionRef(botId = bot.id, role = BotSessionRef.Role.MAIN, homeHostId = host.id),
+                ),
+                SessionSummary(
+                    id = "s-plain",
+                    agentId = "claude-code",
+                    projectPath = "/work/demo",
+                    title = "Plain session",
+                    status = SessionStatus.READY,
+                    origin = SessionOrigin.USER,
+                ),
+            )
+            fun userEntryJson(id: String, text: String) = buildJsonObject {
+                put("id", id)
+                put("kind", "user")
+                put(
+                    "content",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("kind", "text")
+                                put("text", text)
+                            },
+                        )
+                    },
+                )
+                put("at", 1_000.0)
+            }
+            fun snapshotFor(sid: String) = buildJsonObject {
+                val isMain = sid == "s-main"
+                val view = SessionView(
+                    id = sid,
+                    agentId = "claude-code",
+                    projectPath = "/work/demo",
+                    status = SessionStatus.READY,
+                    title = if (isMain) "Morning triage" else "Release checklist",
+                    origin = SessionOrigin.BOT_MAIN,
+                    bot = BotSessionRef(botId = bot.id, role = BotSessionRef.Role.MAIN, homeHostId = host.id),
+                )
+                val entries = buildJsonArray {
+                    if (isMain) {
+                        for (i in 1..30) {
+                            add(userEntryJson("u-main-$i", "Main entry ${i.toString().padStart(2, '0')}"))
+                        }
+                    } else {
+                        add(userEntryJson("u-chat2-1", "Second chat entry"))
+                    }
+                }
+                put("session", YuyuJson.encodeToJsonElement(view))
+                put("entries", entries)
+                put("seq", 1)
+            }
             channel.respond("bots.list", YuyuJson.encodeToJsonElement(BotList(bots = listOf(bot))))
+            channel.respond("sessions.list", YuyuJson.encodeToJsonElement(summaries))
+            channel.handle("sessions.open") { params -> snapshotFor(params.str("sessionId") ?: "s-main") }
+            channel.respondOk("sessions.watch")
+            channel.respondOk("sessions.unwatch")
+            channel.respond("sessions.context", JsonNull)
+            channel.respond("workflows.suggestions", buildJsonArray {})
+            channel.respond("browser.tabs", buildJsonArray {})
             host.scheduleRefresh()
 
-            val mainRoute = AppRoute.BotChat(host.id, bot.id, "main")
-            val otherBotRoute = AppRoute.BotChat(host.id, "bot-other", "main")
-            assertTrue(shouldResetBotChatSelection(mainRoute, mainRoute))
-            assertFalse(shouldResetBotChatSelection(mainRoute, otherBotRoute))
-
+            val initialStack = listOf(
+                AppRoute.BotPage(host.id, bot.id),
+                AppRoute.BotChat(host.id, bot.id, "main"),
+            )
+            val backStacks = mutableStateMapOf<AppSection, List<AppRoute>>().apply {
+                AppSection.entries.forEach { put(it, emptyList()) }
+                put(AppSection.Sessions, initialStack)
+            }
+            app.updateActiveNavigationSnapshot(backStacks.toMap())
             val selectionEpoch = mutableIntStateOf(0)
 
             LargeTextAndNarrowLayoutTest().withScene(411, 891, 1f, content = {
-                BotChatScreen(
+                HandlePendingExternalNav(
                     app = app,
-                    host = host,
-                    botId = bot.id,
-                    chatId = "main",
-                    chatSelectionEpoch = selectionEpoch.intValue,
-                    onBack = {},
-                    onNavigate = {},
+                    backStacks = backStacks,
+                    onResetBotChatSelection = { selectionEpoch.intValue += 1 },
                 )
+                val activeRoute = backStacks[AppSection.Sessions].orEmpty().lastOrNull() as AppRoute.BotChat
+                CompositionLocalProvider(LocalBotChatSelectionEpoch provides selectionEpoch.intValue) {
+                    BotChatRouteContent(
+                        app = app,
+                        host = host,
+                        route = activeRoute,
+                        onBack = {},
+                        onNavigate = {},
+                    )
+                }
             }) {
-                settle { hasText("Morning triage") }
+                settle {
+                    host.state.value.bots.any { it.id == bot.id } &&
+                        host.state.value.sessions.any { it.id == "s-main" } &&
+                        hasText("Morning triage") &&
+                        hasText("Main entry 30")
+                }
 
+                // 1. Switch in-place to chat B ("Release checklist"), then tap main chat notification.
                 val switcherTrigger = clickableAncestor(findTextNode("Morning triage").first)
                 assertTrue(switcherTrigger.config[SemanticsActions.OnClick].action!!.invoke())
 
@@ -209,14 +335,64 @@ class BotChatSelectionRestoreTest {
                     node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Release checklist" } == true
                 }
                 assertTrue(sheet.clickableAncestor(secondChat).config[SemanticsActions.OnClick].action!!.invoke())
-                settle { hasText("Release checklist") }
-                assertFalse(hasText("Morning triage"))
+                settle { hasText("Release checklist") && !hasText("Morning triage") }
+                assertEquals(initialStack, backStacks[AppSection.Sessions])
 
-                // Re-tapping the same Bot's main chat entry bumps chatSelectionEpoch while chatId stays "main".
-                selectionEpoch.intValue += 1
-                settle { hasText("Morning triage") }
+                app.openExternalSession(host.id, "s-main")
+                val emittedFromOtherChat = app.pendingExternalNav.value
+                assertNotNull(emittedFromOtherChat)
+                assertEquals(AppSection.Sessions, emittedFromOtherChat!!.section)
+                assertEquals(initialStack, emittedFromOtherChat.stack)
+                assertFalse(emittedFromOtherChat.needsBackfill)
+
+                settle {
+                    app.pendingExternalNav.value == null &&
+                        hasText("Morning triage") &&
+                        !hasText("Release checklist") &&
+                        hasText("Main entry 30")
+                }
+                assertEquals(initialStack, backStacks[AppSection.Sessions])
+
+                // 2. Already viewing main chat: scroll up slightly and type an unsent draft, then tap notification again.
+                val scrollNode = requireNotNull(scroller())
+                assertTrue(scrollNode.config[SemanticsActions.ScrollBy].action!!.invoke(0f, -240f))
+                settle { !hasText("Main entry 01") }
+                val scrollBefore = requireNotNull(scroller()).config[SemanticsProperties.VerticalScrollAxisRange].value()
+                assertTrue("Expected timeline to remain scrolled past top, was $scrollBefore", scrollBefore > 1f)
+
+                assertTrue(editor().config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Unsent draft text")))
+                settle {
+                    editor().config[SemanticsProperties.EditableText].text == "Unsent draft text" &&
+                        host.sessionModel("s-main").state.value.draft == "Unsent draft text"
+                }
+
+                val openCountBefore = channel.recorded.count { it.method == "sessions.open" }
+                val watchCountBefore = channel.recorded.count { it.method == "sessions.watch" }
+                val unwatchCountBefore = channel.recorded.count { it.method == "sessions.unwatch" }
+
+                app.openExternalSession(host.id, "s-main")
+                assertNotNull(app.pendingExternalNav.value)
+                settle { app.pendingExternalNav.value == null }
+
+                // Still on main chat, unsent draft preserved, scroll position preserved, no remount/flash.
                 assertTrue(hasText("Morning triage"))
                 assertFalse(hasText("Release checklist"))
+                assertEquals("Unsent draft text", editor().config[SemanticsProperties.EditableText].text)
+                assertEquals("Unsent draft text", host.sessionModel("s-main").state.value.draft)
+                val scrollAfter = requireNotNull(scroller()).config[SemanticsProperties.VerticalScrollAxisRange].value()
+                assertEquals(scrollBefore, scrollAfter, 0.01f)
+                assertFalse(hasText("Main entry 01"))
+                assertEquals(openCountBefore, channel.recorded.count { it.method == "sessions.open" })
+                assertEquals(watchCountBefore, channel.recorded.count { it.method == "sessions.watch" })
+                assertEquals(unwatchCountBefore, channel.recorded.count { it.method == "sessions.unwatch" })
+                assertEquals(initialStack, backStacks[AppSection.Sessions])
+
+                // 3. When stack top is NOT a BotChat (e.g. plain Session), KeepCurrent still emits nothing.
+                app.updateActiveNavigationSnapshot(
+                    mapOf(AppSection.Sessions to listOf(AppRoute.Session(SessionRef(host.id, "s-plain")))),
+                )
+                app.openExternalSession(host.id, "s-plain")
+                assertNull(app.pendingExternalNav.value)
             }
         } finally {
             app.state.value.hosts.forEach { it.stop() }

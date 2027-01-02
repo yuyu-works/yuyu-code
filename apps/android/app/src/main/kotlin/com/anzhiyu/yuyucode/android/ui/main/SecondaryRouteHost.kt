@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.AppSection
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -1032,29 +1033,13 @@ fun SecondaryRouteHost(
         is AppRoute.BotChat -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                var localSelectionEpoch by rememberSaveable(route.hostId, route.botId, route.chatId) { mutableIntStateOf(0) }
-                val effectiveNavigate: (AppRoute) -> Unit = remember(route, onNavigate) {
-                    { next ->
-                        if (shouldResetBotChatSelection(route, next)) {
-                            localSelectionEpoch += 1
-                        } else {
-                            onNavigate(next)
-                        }
-                    }
-                }
-                ProvideThreadRefs(app = app, host = host, onNavigate = effectiveNavigate) {
-                    BotChatScreen(
-                        app = app,
-                        host = host,
-                        botId = route.botId,
-                        chatId = route.chatId,
-                        chatSelectionEpoch = LocalBotChatSelectionEpoch.current + localSelectionEpoch,
-                        draftQuote = route.draftQuote,
-                        focusRequestId = route.focusRequestId,
-                        onBack = onBack,
-                        onNavigate = effectiveNavigate,
-                    )
-                }
+                BotChatRouteContent(
+                    app = app,
+                    host = host,
+                    route = route,
+                    onBack = onBack,
+                    onNavigate = onNavigate,
+                )
             } else {
                 HostMissingFallback(onBack = onBack)
             }
@@ -1303,5 +1288,38 @@ private fun HostMissingFallback(onBack: () -> Unit) {
                 onClick = onBack,
             )
         }
+    }
+}
+
+@Composable
+internal fun BotChatRouteContent(
+    app: AppModel,
+    host: HostModel,
+    route: AppRoute.BotChat,
+    onBack: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
+) {
+    var localSelectionEpoch by rememberSaveable(route.hostId, route.botId, route.chatId) { mutableIntStateOf(0) }
+    val effectiveNavigate: (AppRoute) -> Unit = remember(route, onNavigate) {
+        { next ->
+            if (shouldResetBotChatSelection(route, next)) {
+                localSelectionEpoch += 1
+            } else {
+                onNavigate(next)
+            }
+        }
+    }
+    ProvideThreadRefs(app = app, host = host, onNavigate = effectiveNavigate) {
+        BotChatScreen(
+            app = app,
+            host = host,
+            botId = route.botId,
+            chatId = route.chatId,
+            chatSelectionEpoch = LocalBotChatSelectionEpoch.current + localSelectionEpoch,
+            draftQuote = route.draftQuote,
+            focusRequestId = route.focusRequestId,
+            onBack = onBack,
+            onNavigate = effectiveNavigate,
+        )
     }
 }

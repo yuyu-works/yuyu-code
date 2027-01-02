@@ -442,7 +442,16 @@ fun BotChatScreen(
     val sessionsById = remember(hostState.sessions) { hostState.sessions.associateBy { it.id } }
 
     // Active conversation ID (supports in-place switching via the title chat switcher).
-    var selectedChatId by rememberSaveable(host.id, botId, chatId, chatSelectionEpoch) { mutableStateOf(chatId) }
+    var selectedChatId by rememberSaveable(host.id, botId, chatId) { mutableStateOf(chatId) }
+    val appliedSelectionEpoch = rememberSaveable(host.id, botId, chatId) { intArrayOf(chatSelectionEpoch) }
+    if (appliedSelectionEpoch[0] != chatSelectionEpoch) {
+        appliedSelectionEpoch[0] = chatSelectionEpoch
+        val currentResolvedId = bot.shownChat(selectedChatId)?.id ?: selectedChatId
+        val targetResolvedId = bot.shownChat(chatId)?.id ?: chatId
+        if (currentResolvedId != targetResolvedId) {
+            selectedChatId = chatId
+        }
+    }
     val screenActive = remember { AtomicBoolean(true) }
     DisposableEffect(Unit) {
         onDispose { screenActive.set(false) }
