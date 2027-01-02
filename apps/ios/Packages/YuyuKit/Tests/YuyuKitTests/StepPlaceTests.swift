@@ -676,6 +676,77 @@ import Testing
     #expect(!closing.isRunning && closedProbe.reads == 0)
   }
 
+  @Test @MainActor func taskViewRetryLoopRestartsFreshRoundAfterReconnectCancelMidRound() async {
+    @MainActor final class Probe {
+      var missing = true
+      var connected = true
+      var reads = 0
+      var waitingFirstRead: CheckedContinuation<Void, Never>?
+      var firstReadStarted: CheckedContinuation<Void, Never>?
+      var didStartFirstRead = false
+    }
+
+    let loop = TaskViewRetryLoop()
+    let probe = Probe()
+    let clock = StepHoldTestClock()
+    func trigger() {
+      loop.triggerIfNeeded(
+        wait: { try await clock.sleep($0) },
+        needsRetry: { probe.missing },
+        isConnected: { probe.connected },
+        read: {
+          probe.reads += 1
+          if probe.reads == 1 {
+            probe.didStartFirstRead = true
+            if let started = probe.firstReadStarted {
+              probe.firstReadStarted = nil
+              started.resume()
+            }
+            await withCheckedContinuation { continuation in
+              probe.waitingFirstRead = continuation
+            }
+          } else {
+            probe.missing = false
+          }
+        })
+    }
+
+    // Round 1 enters its 2s retry read and stalls on the old connection.
+    trigger()
+    await clock.waitForSleeperCount(1)
+    clock.advance(.seconds(2))
+    if !probe.didStartFirstRead {
+      await withCheckedContinuation { continuation in
+        probe.firstReadStarted = continuation
+      }
+    }
+    let runningBeforeCancel = loop.isRunning
+    #expect(runningBeforeCancel)
+
+    // Reconnect cancels Round 1 before starting Round 2, so Round 2 is not skipped by guard round == nil.
+    loop.cancel()
+    trigger()
+    await clock.waitForSleeperCount(2)
+    let runningAfterRestart = loop.isRunning
+    let durationsAfterRestart = clock.recordedDurations
+    #expect(runningAfterRestart)
+    #expect(durationsAfterRestart == [.seconds(2), .seconds(2)])
+
+    // Round 1 finishing late must not clear Round 2's active state.
+    probe.waitingFirstRead?.resume()
+    probe.waitingFirstRead = nil
+    await Task.yield()
+    let runningAfterStaleReadFinishes = loop.isRunning
+    #expect(runningAfterStaleReadFinishes)
+
+    // Round 2 completes on its 2s retry and loads the view.
+    clock.advance(.seconds(2))
+    while loop.isRunning { await Task.yield() }
+    let readsAfterRound2 = probe.reads
+    let missingAfterRound2 = probe.missing
+    #expect(readsAfterRound2 == 2 && !missingAfterRound2)
+  }
+
   @Test func taskPageModelRetriesMissingViewOnReconnectAndCancelsOnExit() throws {
     let section = try appSource("Tasks/TaskModel", from: "func start() async {", to: "func read() async {")
     #expect(section.contains("let retries = TaskViewRetryLoop()"))
@@ -683,6 +754,15 @@ import Testing
     #expect(section.contains("case .connected, .resumed, .foreground:"))
     #expect(section.contains("triggerMissingViewRetry(retries)"))
     #expect(section.contains("if removed || view != nil { retries.cancel() }"))
+
+    let reconnect = try appSource("Tasks/TaskModel", from: "case .connected, .resumed, .foreground:", to: "case .event:")
+    let cancelIndex = reconnect.range(of: "retries.cancel()")?.lowerBound
+    let readIndex = reconnect.range(of: "await read()")?.lowerBound
+    let triggerIndex = reconnect.range(of: "triggerMissingViewRetry(retries)")?.lowerBound
+    let hasOrderedRestart =
+      cancelIndex != nil && readIndex != nil && triggerIndex != nil
+      && cancelIndex! < readIndex! && readIndex! < triggerIndex!
+    #expect(hasOrderedRestart)
   }
 
   private func makeSessionSummary(id: String, activityTitle: String? = nil) throws -> SessionSummary {

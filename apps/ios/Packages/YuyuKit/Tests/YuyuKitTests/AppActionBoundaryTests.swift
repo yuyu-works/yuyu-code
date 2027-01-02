@@ -593,4 +593,12 @@ struct AppActionBoundaryTests {
     #expect(modelLoad.contains("failure = nil"))
     #expect(modelLoad.contains("catch is CancellationError"))
   }
+
+  @Test func botThreadCardOpenChatRoutesThroughOpenSessionOrBotChat() throws {
+    let openChat = try source("Bots/BotThreadCardsV2", from: "func openChat() {", to: "struct BotWorkApprovalContext {")
+    let usesSharedOpener = openChat.contains("app.openSessionOrBotChat(chatSessionId, on: homeHost)")
+    let avoidsRawSessionRef = !openChat.contains("app.open(SessionRef(")
+    #expect(usesSharedOpener)
+    #expect(avoidsRawSessionRef)
+  }
 }
