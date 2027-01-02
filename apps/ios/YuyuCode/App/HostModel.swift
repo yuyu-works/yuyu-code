@@ -429,13 +429,19 @@ final class HostModel: Identifiable {
     let generation = welcomeGeneration
     do {
       let status = try await RemoteDesktopClient(channel: client.channel).status()
-      guard generation == welcomeGeneration else { return }
-      desktopStatusGeneration = generation
-      remoteDesktopStatus = status
-      remoteDesktopUnsupported = !status.supported
+      var next = RemoteDesktopStatusState(
+        status: remoteDesktopStatus, unsupported: remoteDesktopUnsupported, generation: desktopStatusGeneration)
+      guard next.apply(status: status, forGeneration: generation, currentGeneration: welcomeGeneration) else { return }
+      desktopStatusGeneration = next.generation
+      remoteDesktopStatus = next.status
+      remoteDesktopUnsupported = next.unsupported
     } catch let error as HostRequestError where error.isUnsupportedMethod || error.code == "forbidden" {
-      remoteDesktopStatus = nil
-      remoteDesktopUnsupported = true
+      var next = RemoteDesktopStatusState(
+        status: remoteDesktopStatus, unsupported: remoteDesktopUnsupported, generation: desktopStatusGeneration)
+      guard next.markUnsupported(forGeneration: generation, currentGeneration: welcomeGeneration) else { return }
+      desktopStatusGeneration = next.generation
+      remoteDesktopStatus = next.status
+      remoteDesktopUnsupported = next.unsupported
     } catch {
       // Preserve last known status on transient network errors.
     }
