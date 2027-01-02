@@ -91,6 +91,7 @@ export struct YuyuNeedRoute {
   onOpenBotTasks: (hostId: string, botId: string, requestId?: string) => void = () => {};
   onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
   onSelectTarget: (hostId: string, id: string) => void = () => {};
+  onRepairPairing?: () => void;
   @State private selected: InboxTarget = { hostId: '', key: '' };
   private matched: string = '';
   private tracker: InboxDetailReadTracker = new InboxDetailReadTracker();
@@ -547,6 +548,7 @@ export struct YuyuNeedRoute {
         onOpenBotChat: this.onOpenBotChat, onOpenBotTasks: this.onOpenBotTasks,
         onOpenRoutine: this.onOpenRoutine, onOpenDocument: this.onOpenDocument,
         onOpenLink: this.onOpenLink, onOpenArtifactLink: this.onOpenArtifactLink,
+        onRepairPairing: this.onRepairPairing,
         taskCard: (row: NeedItem, view: TaskViewSummary): void => {
           NeedTask({
             store: this.store, item: row, view: withSessionChanges(view, { needs: actionableTaskNeeds(view).slice(0, 1) }),

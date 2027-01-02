@@ -163,6 +163,7 @@ export struct YuyuOverviewShell {
             onOpenTaskDocument: this.nav.openTaskDocument,
             onOpenDocument: (host, id, title, version) => this.nav.openTaskDocument(host, '', id, version ?? 1, title, ''),
             onOpenArtifactLink: this.nav.openArtifactLink, onOpenLink: url => this.nav.openLink(url, this.host),
+            onRepairPairing: (): void => this.nav.openComputersLink('damaged'),
           });
         } else {
           YuyuOverviewView({
@@ -177,6 +178,7 @@ export struct YuyuOverviewShell {
             onOpenRequest: (host, id) => this.switchView(true, host, id),
             onOpenDocument: this.nav.openTaskDocument, onOpenArtifact: this.nav.openArtifact,
             onOpenArtifactLink: this.nav.openLink,
+            onRepairPairing: (): void => this.nav.openComputersLink('damaged'),
           });
         }
       }.layoutWeight(1).width('100%');

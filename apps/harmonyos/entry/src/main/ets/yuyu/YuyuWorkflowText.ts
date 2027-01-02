@@ -125,6 +125,18 @@ export function targetComputerNotPairedText(language: string): string {
     : 'Target computer is not paired on this device.';
 }
 
+export type MissingTargetComputerKind = 'unread' | 'damaged' | 'unpaired';
+
+export function missingTargetComputerKind(
+  hostId: string,
+  hostsUnread?: boolean,
+  unreadableHostIds?: string[],
+): MissingTargetComputerKind {
+  if (hostsUnread === true) return 'unread';
+  if (hostId.length > 0 && unreadableHostIds !== undefined && unreadableHostIds.includes(hostId)) return 'damaged';
+  return 'unpaired';
+}
+
 export function workflowUsage(language: string, count: number, enabled: boolean): string {
   const zh = language.startsWith('zh');
   if (!enabled) return zh ? '已关闭' : 'Off';

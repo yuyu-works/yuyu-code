@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as decisionNote from '../main/ets/state/OverviewDecisionNote.ts';
 import { pendingErrorMessage } from '../main/ets/yuyu/YuyuPendingText.ts';
-import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
+import { missingTargetComputerKind, targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
 import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { openApp } from './app-store.mjs';
 import * as botFeedback from '../main/ets/state/BotActionFeedback.ts';
@@ -74,7 +74,7 @@ const notices = { replyKey: async () => '' };
 const questionCards = [];
 const { YuyuInboxDetailPage } = load('yuyu/parity/YuyuInboxDetailPage.ets', {
   ...scope, ...decisionNote, ...requestFeedback, ownAnswers, pendingErrorMessage, permissionOptionLabel: option => option.label,
-  NoticeSubjects: notices, targetComputerNotPairedText, QuestionCard: props => questionCards.push(props),
+  NoticeSubjects: notices, missingTargetComputerKind, targetComputerNotPairedText, ...load('theme/DamagedPairingsStrings.ets'), QuestionCard: props => questionCards.push(props),
   BotWorkRequestCard: props => questionCards.push(props),
   MarkdownText: props => markdownCalls.push(props),
   ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle() {}, showsAskedAccess: () => false,
@@ -3190,4 +3190,81 @@ test('YuyuInboxDetailPage hides the source button for a sessionless bot_delivery
   assert.equal(detail.openSourceLabel(withSessionItem), strings.detailOpenSession);
   detail.openItemSource(withSessionItem);
   assert.deepEqual(opened.splice(0), [['session', 'a/s-keep']]);
+});
+
+
+test('YuyuInboxDetailPage distinguishes damaged and unread computer pairings from unpaired computers and opens repair', t => {
+  const { damagedPairingsStrings } = load('theme/DamagedPairingsStrings.ets');
+  const { stringsFor } = load('theme/Strings.ets');
+
+  for (const lang of ['zh-CN', 'en']) {
+    const opened = [];
+    const toasts = [];
+    let repaired = 0;
+    const blocking = {
+      ...request('ghost'),
+      id: 'ghost/s-2::req',
+      hostId: 'ghost',
+      sessionId: 'ghost/s-2',
+    };
+    const deliveryNoSession = {
+      id: 'req-damaged-bot',
+      hostId: 'ghost',
+      botId: 'bot-1',
+      title: 'Delivery on damaged host',
+      updatedAt: 190,
+      delivery: { summary: 'Ready', steps: [] },
+    };
+    const { page, store } = mount(t, {
+      hosts: [host('a')],
+      hostsUnread: false,
+      unreadableHostIds: ['ghost'],
+      bots: [],
+      hostById: id => store.hosts.find(h => h.id === id),
+      hasPairedHost: id => store.hosts.some(h => h.id === id),
+      globalNeedItems: () => [blocking],
+      pendingBotDeliveries: () => [deliveryNoSession],
+      showToast: (msg, action, onAction, icon) => toasts.push({ msg, action, onAction, icon }),
+    }, {
+      language: lang,
+      targetHostId: 'ghost',
+      targetId: blocking.id,
+      onOpenBot: (h, b) => opened.push(['bot', h, b]),
+      onOpenSession: sid => opened.push(['session', sid]),
+      onRepairPairing: () => { repaired += 1; },
+    });
+
+    const detail = mountedComponent(page, YuyuInboxDetailPage);
+    assert.ok(detail);
+    const items = scope.buildUnifiedReviewItems(store, null);
+    const byKey = key => items.find(i => i.key === key);
+
+    // 1. Damaged host: both session open and sessionless bot_delivery show oneDamaged + repair action.
+    detail.openItemSource(byKey(blocking.id));
+    assert.deepEqual(opened, []);
+    assert.equal(toasts.length, 1);
+    assert.equal(toasts[0].msg, damagedPairingsStrings(lang).oneDamaged);
+    assert.equal(toasts[0].action, stringsFor(lang).hostsTitle);
+    toasts[0].onAction();
+    assert.equal(repaired, 1);
+
+    toasts.length = 0;
+    detail.openItemSource(byKey(scope.botDeliveryReviewKey('ghost', 'req-damaged-bot')));
+    assert.equal(toasts.length, 1);
+    assert.equal(toasts[0].msg, damagedPairingsStrings(lang).oneDamaged);
+    assert.equal(toasts[0].action, stringsFor(lang).hostsTitle);
+    toasts[0].onAction();
+    assert.equal(repaired, 2);
+
+    // 2. Unread computer list: closedTitle + repair action.
+    toasts.length = 0;
+    store.hostsUnread = true;
+    store.unreadableHostIds = [];
+    detail.openItemSource(byKey(blocking.id));
+    assert.equal(toasts.length, 1);
+    assert.equal(toasts[0].msg, damagedPairingsStrings(lang).closedTitle);
+    assert.equal(toasts[0].action, stringsFor(lang).hostsTitle);
+    toasts[0].onAction();
+    assert.equal(repaired, 3);
+  }
 });

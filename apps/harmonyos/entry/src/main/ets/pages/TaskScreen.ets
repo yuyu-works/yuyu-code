@@ -25,13 +25,14 @@ import type { TaskUpdatePatch } from '../state/LiveSessions';
 import { mayHaveArrived } from '../state/PendingSend';
 import { WorkflowStepOver } from '../state/WorkflowNote';
 import type { WorkflowNote } from '../state/WorkflowNote';
-import { targetComputerNotPairedText, taskReadFailed } from '../yuyu/YuyuWorkflowText';
+import { missingTargetComputerKind, targetComputerNotPairedText, taskReadFailed } from '../yuyu/YuyuWorkflowText';
 import { taskWorktreeQuestion } from '../state/WorktreeQuestions';
 import { BarSize, Motion } from '../theme/Metrics';
 import type { ThemePalette } from '../theme/Palette';
 import type { PopAnchor } from '../theme/PopPlace';
 import { withAlpha } from '../theme/PullColors';
 import { stringsFor } from '../theme/Strings';
+import { damagedPairingsStrings } from '../theme/DamagedPairingsStrings';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { taskStatusLabel, workflowCopy } from '../theme/WorkflowStrings';
@@ -112,6 +113,7 @@ export struct TaskScreen {
   onReturn: (sessionId: string) => void = () => {};
   onOpenDocument: (hostId: string, taskId: string, artifactId: string, version: number, title: string, reviewRoundId: string) => void = () => {};
   onOpenLink?: (url: string) => void;
+  onRepairPairing?: () => void;
   /** The files it works on, or the changes in them. */
   onOpenFolder: (hostId: string, path: string, panel: 'files' | 'changes') => void = () => {};
   /** A new conversation in its project, with what it made. */
@@ -573,6 +575,22 @@ export struct TaskScreen {
       outputs.filter((output: TaskDeliverable): boolean => output.kind === 'document'));
   }
 
+  private showMissingTargetComputerToast(targetHost: string): void {
+    const kind = missingTargetComputerKind(targetHost, this.store.hostsUnread, this.store.unreadableHostIds);
+    if (kind === 'unpaired') {
+      this.store.showToast(targetComputerNotPairedText(this.lang), '', undefined, 'alert');
+      return;
+    }
+    const damaged = damagedPairingsStrings(this.lang);
+    const message = kind === 'unread' ? damaged.closedTitle : damaged.oneDamaged;
+    const repair = this.onRepairPairing;
+    if (repair !== undefined) {
+      this.store.showToast(message, stringsFor(this.lang).hostsTitle, repair, 'alert', 6);
+    } else {
+      this.store.showToast(message, '', undefined, 'alert');
+    }
+  }
+
   private openSession(id: string): void {
     if (id.length === 0) return;
     const full = stepSessionKey(this.hostId, id);
@@ -582,7 +600,7 @@ export struct TaskScreen {
     }
     const targetHost = stepSessionHost(this.hostId, full);
     if (!this.store.hosts.some((host: HostSummary): boolean => host.id === targetHost)) {
-      this.store.showToast(targetComputerNotPairedText(this.lang), '', undefined, 'alert');
+      this.showMissingTargetComputerToast(targetHost);
       return;
     }
     this.onOpenSession(full);
