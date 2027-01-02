@@ -6,14 +6,16 @@ import { EncryptedChannel } from './Channel';
 import { ConnectionPings, HostUploadError, HostUploads } from './HostUploads';
 import type { UploadGate, UploadRequest } from './HostUploads';
 import { findStreamPlaceholders, HostDownloads } from './HostDownloads';
-import type { ArchiveWriter, ResponseFailure } from './HostDownloads';
+import type { ArchiveWriter, RawResponseHandler, ResponseFailure, StreamResponseHandler } from './HostDownloads';
+import { isValidListEpoch } from './ListAnswers';
 import type { DaemonClientInfo, RdCredential } from './AccountClient';
 import type { ChannelCompression, ChannelMessage, ChannelSendCheck } from './Channel';
 import { linkPairingCode } from './Pairing';
 import type { PairingPayload } from './Pairing';
 import {
-  ACCOUNT_ATTACH_FEATURE, buildHarmonyHello, BYTES_FEATURE, LOAD_FEATURE, MAX_UPLOAD_BYTES, MIN_PROTOCOL_VERSION,
-  PROTOCOL_VERSION, PUSH_FEATURE, QUEUE_REORDER_FEATURE, RESUME_VERSION, SESSION_LIST_DELTA_FEATURE, STANDBY_FEATURE,
+  ACCOUNT_ATTACH_FEATURE, buildHarmonyHello, BYTES_FEATURE, LIST_ETAG_FEATURE, LOAD_FEATURE, MAX_UPLOAD_BYTES,
+  MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PUSH_FEATURE, QUEUE_REORDER_FEATURE, RESUME_VERSION,
+  SESSION_LIST_DELTA_FEATURE, STANDBY_FEATURE,
 } from './ProtocolTypes';
 import type {
   AckMessage, DeviceDescriptor, DirectAddress, HostRelay, HostRelayRoutePreference, OwnRelayEndpoint, PaceMessage,
@@ -245,6 +247,7 @@ export interface LiveHostOptions {
 
 export interface LiveHostCallbacks {
   onReceive: (rawJson: string) => void;
+  onStreamResponse?: StreamResponseHandler;
   expectsResponse?: (id: number) => boolean;
   onResponseFailure?: (id: number, cause: ResponseFailure) => void;
   onAnswering?: (requestId: number) => void;
@@ -560,6 +563,7 @@ export class HostConnection {
   private sessionListDeltaPermitted: boolean = false;
   private queueReorderPermitted: boolean = false;
   private hostFeatures: string[] = [];
+  private hostListEpoch: string | undefined = undefined;
   // Saved relay addresses help redial, but cannot authorize a desktop on the new connection.
   private offeredRelay = false;
   get advertisesRelay(): boolean { return this.offeredRelay; }
@@ -628,6 +632,10 @@ export class HostConnection {
       (stream: number): void => { void this.control({ type: 'stream.cancel', stream }); },
       compression,
       (id: number, cause: ResponseFailure): void => this.callbacks.onResponseFailure?.(id, cause),
+      this.callbacks.onStreamResponse !== undefined
+        ? (id: number, result: unknown, rawBytes: Uint8Array, etag?: string): void =>
+          this.callbacks.onStreamResponse?.(id, result, rawBytes, etag)
+        : undefined,
     );
   }
 
@@ -691,6 +699,10 @@ export class HostConnection {
 
   get welcomeFeatures(): string[] {
     return this.online ? this.hostFeatures.slice() : [];
+  }
+
+  get listEpoch(): string | undefined {
+    return this.online && this.hostFeatures.includes(LIST_ETAG_FEATURE) ? this.hostListEpoch : undefined;
   }
 
   get pacedUploads(): boolean { return this.uploads.paced; }
@@ -796,7 +808,7 @@ export class HostConnection {
     this.downloads.expectArchive(request, write);
   }
 
-  expectRawResponse(request: number, onBytes: (bytes: Uint8Array) => void): void {
+  expectRawResponse(request: number, onBytes: RawResponseHandler): void {
     this.downloads.expectRawResponse(request, onBytes);
   }
 
@@ -820,6 +832,7 @@ export class HostConnection {
     this.nextStream = nextUploadStream;
     this.resumedRequest = undefined;
     this.welcome = null;
+    this.hostListEpoch = undefined;
     this.online = false;
     this.aside = false;
     this.standing = false;
@@ -2264,6 +2277,8 @@ export class HostConnection {
         }
       }
       this.hostFeatures = featureList;
+      this.hostListEpoch = featureList.includes(LIST_ETAG_FEATURE) && isValidListEpoch(value.listEpoch)
+        ? value.listEpoch : undefined;
       if (this.awaitingPairing && this.resume === undefined && value.resumed === undefined &&
         featureList.includes(ROLLBACK_FEATURE)) {
         this.rollbackChannel = this.channel;
@@ -2319,7 +2334,8 @@ export class HostConnection {
         this.callbacks.onResponseFailure?.(value.id, 'invalid_message');
       } else {
         this.callbacks.onAnswering?.(value.id);
-        this.downloads.beginResponse(value.id, stream, size, encoding === 'deflate');
+        const etag = typeof value.etag === 'string' ? value.etag : undefined;
+        this.downloads.beginResponse(value.id, stream, size, encoding === 'deflate', etag);
       }
     } else if (value.type === 'response' && typeof value.id === 'number' && placeholders.length > 0) {
       if (this.callbacks.expectsResponse?.(value.id) === false) {

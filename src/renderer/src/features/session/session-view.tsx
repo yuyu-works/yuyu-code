@@ -168,7 +168,7 @@ export function SessionView({
   /** What stands in for the thread before the first message, in a side chat's window. */
   blank?: ReactNode
 }) {
-  const { t } = useTranslation(['session', 'common'])
+  const { t } = useTranslation('session')
   const pane = usePane()
   const summary = useSessionsStore((s) => s.byId[sessionId])
   const embeddedHostId = hostOfSessionKey(sessionId)
@@ -181,7 +181,9 @@ export function SessionView({
   const targetHostId = paneHostId !== undefined ? paneHostId : resolveSessionHost(sessionId)
   const targetRemoteHost = useOtherHost(typeof targetHostId === 'string' ? targetHostId : null)
   const paired = useHostsStore((s) => hostPaired(s, targetHostId ?? null))
-  const baseHydrationKey = `${paired}\0${paneHostId ?? ''}\0${sessionId}`
+  const waitingForHost =
+    paired === null || (paired === true && targetRemoteHost?.connection.state === 'connecting')
+  const baseHydrationKey = `${paired}\0${targetRemoteHost?.connection.state ?? ''}\0${paneHostId ?? ''}\0${sessionId}`
   const [retry, setRetry] = useState<{ key: string; count: number }>({
     key: baseHydrationKey,
     count: 0,
@@ -194,7 +196,7 @@ export function SessionView({
     | null
   >(null)
   useEffect(() => {
-    if (summary) return
+    if (summary || waitingForHost) return
     let active = true
     void hydrateSessionSummaryResult(sessionId, paneHostId, {
       includeFamily: true,
@@ -218,7 +220,7 @@ export function SessionView({
     return () => {
       active = false
     }
-  }, [summary, sessionId, paneHostId, retryCount, hydrationKey])
+  }, [summary, waitingForHost, sessionId, paneHostId, retryCount, hydrationKey])
   if (!summary) {
     const settled = hydration?.key === hydrationKey ? hydration : null
     const triggerRetry = () =>
@@ -237,7 +239,7 @@ export function SessionView({
           }
         : settled?.status === 'error'
           ? settled.code === 'host_unpaired'
-            ? { title: t('common:deepLink.hostUnpaired'), message: t('view.hostUnpairedBody') }
+            ? { title: t('view.hostUnpairedTitle'), message: t('view.hostUnpairedBody') }
             : settled.code === 'host_unknown'
               ? {
                   title: t('view.hostUnknownTitle'),

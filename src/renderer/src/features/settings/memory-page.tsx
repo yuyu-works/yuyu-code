@@ -73,7 +73,8 @@ import {
   runWithoutUnsavedGuard,
   useUnsavedGuard,
 } from '@renderer/stores/unsaved-guard'
-import { openSession, openSettingsItem } from '@renderer/stores/view'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
+import { openSettingsItem } from '@renderer/stores/view'
 import { ControlError, Pill, SetButton, Skel } from './controls'
 import { useMemoryEntry, useMemoryOverview, useProjectName, useWriter } from './memory-data'
 import { memoryItemKey, NEW_MEMORY, parseMemoryItem } from './memory-items'
@@ -489,7 +490,7 @@ function SessionLink({ sessionId }: { sessionId: string }) {
         type="button"
         className="k-mem__session"
         aria-label={t('memory.entry.openSession', { title })}
-        onClick={() => openSession(summary.id, summary.projectPath)}
+        onClick={() => openSessionHome(summary)}
       >
         <span>{title}</span>
         <Icon icon={ArrowUpRight01Icon} size={12} />

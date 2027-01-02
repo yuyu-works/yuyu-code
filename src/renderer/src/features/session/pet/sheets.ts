@@ -16,5 +16,5 @@ const urls = new Map(
 )
 
 /** The sheet of a pet, dressed up for a holiday or as it is. */
-export const petSheet = (pet: Pet, wear?: PetWear): string =>
+export const petSheet = (pet: Exclude<Pet, 'yu'>, wear?: PetWear): string =>
   urls.get(wear ? `${pet}-${wear}` : pet)!

@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// 会话页导航栏双行居中标题：主行为会话标题与菜单下拉箭；副行按连接状态、子会话层级、
 /// Git 分支/PR 或项目/电脑兜底顺次展示，确保无分支会话同样保持稳定的双行结构。
@@ -281,41 +281,49 @@ struct BotWorkHeaderPill: View {
   let openBotChat: (() -> Void)?
 
   var body: some View {
-    Button {
-      openBotChat?()
-    } label: {
-      HStack(spacing: 7) {
-        if let bot, let homeHost {
-          BotAvatarView(
-            avatar: bot.avatar, size: 18, status: bot.status, host: homeHost, botId: bot.id,
-            fallbackName: bot.name, ground: Palette.card
-          )
-        } else {
-          Image(icon: .bot)
-            .font(Typography.icon(13))
-            .foregroundStyle(Palette.ink2)
+    Group {
+      if let openBotChat {
+        Button(action: openBotChat) {
+          pillLabel(clickable: true)
         }
-        Text(
-          "Bot work · \(Text(verbatim: botName).fontWeight(.semibold).foregroundStyle(Palette.ink)) runs this session"
-        )
-        .lineLimit(1)
-        if openBotChat != nil {
-          Image(icon: .chevronRight)
-            .font(Typography.icon(11.5, .semibold))
-            .foregroundStyle(Palette.ink3)
-        }
+        .buttonStyle(.plain)
+      } else {
+        pillLabel(clickable: false)
+          .accessibilityElement(children: .combine)
       }
-      .font(Typography.scaled(12.5, relativeTo: .caption))
-      .foregroundStyle(Palette.ink2)
-      .padding(.horizontal, 12)
-      .frame(height: 32)
-      .yuyuGlass(in: Capsule())
-      .contentShape(Capsule())
     }
-    .buttonStyle(.plain)
-    .disabled(openBotChat == nil)
     .padding(.horizontal, 16)
     .accessibilityLabel(Text("Bot work, \(botName) runs this session"))
+  }
+
+  private func pillLabel(clickable: Bool) -> some View {
+    HStack(spacing: 7) {
+      if let bot, let homeHost {
+        BotAvatarView(
+          avatar: bot.avatar, size: 18, status: bot.status, host: homeHost, botId: bot.id,
+          fallbackName: bot.name, ground: Palette.card
+        )
+      } else {
+        Image(icon: .bot)
+          .font(Typography.icon(13))
+          .foregroundStyle(Palette.ink2)
+      }
+      Text(
+        "Bot work · \(Text(verbatim: botName).fontWeight(.semibold).foregroundStyle(Palette.ink)) runs this session"
+      )
+      .lineLimit(1)
+      if clickable {
+        Image(icon: .chevronRight)
+          .font(Typography.icon(11.5, .semibold))
+          .foregroundStyle(Palette.ink3)
+      }
+    }
+    .font(Typography.scaled(12.5, relativeTo: .caption))
+    .foregroundStyle(Palette.ink2)
+    .padding(.horizontal, 12)
+    .frame(height: 32)
+    .yuyuGlass(in: Capsule())
+    .contentShape(Capsule())
   }
 }
 

@@ -29,3 +29,17 @@ extension Artifacts {
     return fits && parts.dropFirst(2).allSatisfy({ !$0.isEmpty }) ? String(id) : nil
   }
 }
+
+/// How a thread-level link opener resolves an artifact URL: preserve the parsed in-artifact place
+/// whenever `ArtifactLink` recognizes it, and fall back to an ID-only open for places accepted only
+/// by `Artifacts.id(link:)` (such as `/node/...`).
+public enum ThreadArtifactLinkTarget: Equatable, Sendable {
+  case link(ArtifactLink)
+  case idOnly(String)
+
+  public static func resolve(_ url: URL) -> ThreadArtifactLinkTarget? {
+    if let link = ArtifactLink(url) { return .link(link) }
+    if let id = Artifacts.id(link: url.absoluteString) { return .idOnly(id) }
+    return nil
+  }
+}

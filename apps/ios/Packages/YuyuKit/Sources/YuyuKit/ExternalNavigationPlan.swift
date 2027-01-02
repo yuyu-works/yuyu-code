@@ -365,3 +365,29 @@ public enum ExternalNavigationPlanner {
     }
   }
 }
+
+/// What an external link or notification should do when its target computer is not among the
+/// currently visible paired hosts.
+public enum MissingComputerDisposition: Equatable, Sendable {
+  /// The computer is one of the user's own personal computers while a company server is active.
+  case pickOwnComputer
+  /// The computer is paired on this device under a different account.
+  case otherAccount
+  /// The paired-computer list has not finished opening yet; wait before claiming it is unpaired.
+  case waitForReadout
+  /// The list is open and the computer is absent from both visible and other-account hosts.
+  case notPaired
+
+  public static func resolve(
+    hostId: String,
+    ownComputerIds: Set<String>,
+    otherAccountHostIds: Set<String>,
+    knownHostsOpened: Bool,
+    ownComputersOpened: Bool = true
+  ) -> MissingComputerDisposition {
+    if ownComputerIds.contains(hostId) { return .pickOwnComputer }
+    if otherAccountHostIds.contains(hostId) { return .otherAccount }
+    guard knownHostsOpened && ownComputersOpened else { return .waitForReadout }
+    return .notPaired
+  }
+}
