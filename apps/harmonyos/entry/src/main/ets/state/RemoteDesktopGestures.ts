@@ -178,6 +178,7 @@ export class RemoteDesktopGestures {
   // After mouse input the projected cursor already includes the keyboard lift.
   // Preserve that lift through handoffs until the geometry changes.
   private keepMouseLift = false;
+  private keyboardFrameActive = false;
   private edgeTimer = -1;
   private axisAnchored = false;
   private holdTimer = -1;
@@ -211,6 +212,7 @@ export class RemoteDesktopGestures {
           oldBar !== mouseBar?.y || oldEdge !== this.mouseEdge(activeMouse)) {
         // The desktop may already be panned to the old toolbar edge.
         if (!this.reprojectMouseForLayout(true)) {
+          this.keyboardFrameActive = false;
           const next = this.framed();
           // A toolbar that comes back must not cover the pointer.
           const smaller = mouseArea.width < old.width || (mouseBar !== undefined && oldBar === undefined);
@@ -240,6 +242,7 @@ export class RemoteDesktopGestures {
     if (resized) this.keepMouseLift = false;
     // Turning the phone must not leave the pointer out of sight.
     if (!this.reprojectMouseForLayout(true, true)) {
+      this.keyboardFrameActive = false;
       const viewport = this.framed();
       this.update(!stays && this.pad && this.control && !this.keepView ? viewport.withEdgeFollowPan() : viewport);
     }
@@ -279,6 +282,10 @@ export class RemoteDesktopGestures {
       (ime === this.ime && !this.pressed.size)) && trackpad === this.pad && counts === this.counts) {
       this.ime = ime;
       this.shown = buttons;
+      if (!this.ime && this.keyboardFrameActive) {
+        this.keyboardFrameActive = false;
+        this.viewport = this.framed();
+      }
       this.sink.changed();
       return;
     }
@@ -297,6 +304,10 @@ export class RemoteDesktopGestures {
     this.ime = ime;
     this.shown = buttons;
     this.counts = this.trackpad.counts = counts;
+    if (this.keyboardFrameActive && (!this.ime || !this.control)) {
+      this.keyboardFrameActive = false;
+      this.viewport = this.framed();
+    }
     this.sink.changed();
   }
 
@@ -500,6 +511,7 @@ export class RemoteDesktopGestures {
         Math.min(this.mouseEdge(), this.keyboardBottom), Math.min(this.mouseEdge(point), this.keyboardBottom));
       if (next.panX === this.viewport.panX && next.panY === this.viewport.panY) return;
       this.viewport = next;
+      if (this.ime && Number.isFinite(this.keyboardBottom)) this.keyboardFrameActive = true;
       this.reprojectMouse();
     }, GLIDE_STEP);
   }
@@ -528,8 +540,17 @@ export class RemoteDesktopGestures {
     const wasOver = this.mousePoint !== undefined;
     const previousViewport = this.viewport;
     const previousLift = this.lift;
-    if (reframe) this.viewport = this.framed(true);
-    if (limitLift) this.limitMouseLift();
+    const previousKeyboardFrame = this.keyboardFrameActive;
+    if (reframe) {
+      this.keyboardFrameActive = false;
+      this.viewport = this.framed(true);
+    }
+    if (limitLift) {
+      this.limitMouseLift();
+      if (this.keyboardFrameActive && this.lift !== previousLift) {
+        this.viewport = this.keyboardFramed();
+      }
+    }
     if (!this.hit(point)) {
       if (wasOver) {
         this.parkMouse();
@@ -537,6 +558,7 @@ export class RemoteDesktopGestures {
       }
       this.viewport = previousViewport;
       this.lift = previousLift;
+      this.keyboardFrameActive = previousKeyboardFrame;
       return false;
     }
     this.mousePoint = point;
@@ -546,48 +568,74 @@ export class RemoteDesktopGestures {
     return true;
   }
 
-  private keyboardFramed(): TrackpadViewport {
-    const zoom = this.viewport.zoom;
-    const picture = this.picture;
-    if (zoom <= 1.0001 || picture.height <= 0) return this.viewport;
-    const whole = this.mouseOver || this.parkedMouse !== undefined;
+  private keyboardViewport(
+    zoom: number, panX: number, panY: number, whole: boolean, useKeyboard: boolean, lift: number,
+  ): TrackpadViewport {
     const free = whole ? this.mouseArea : this.free;
     const baseBottom = whole ? this.mouseEdge() : free.y + free.height;
+    const picture = this.picture;
+    const left = (free.x - picture.x) / picture.width;
+    const right = (free.x + free.width - picture.x) / picture.width;
     const normalTop = (free.y - picture.y) / picture.height;
     const normalBottom = (baseBottom - picture.y) / picture.height;
-    const bottom = Math.min(baseBottom, this.keyboardBottom);
-    const kbTop = (free.y + this.lift - picture.y) / picture.height;
-    const kbBottom = (bottom + this.lift - picture.y) / picture.height;
-    const normalFirst = (0.5 - normalTop) / zoom;
-    const normalLast = 1 - (normalBottom - 0.5) / zoom;
-    const normalMin = normalFirst <= normalLast
-      ? normalFirst : Math.max(normalLast, Math.min(normalFirst, 0.5));
-    const normalMax = normalFirst <= normalLast ? normalLast : normalMin;
-    const kbFirst = (0.5 - kbTop) / zoom;
-    const kbLast = 1 - (kbBottom - 0.5) / zoom;
-    const kbMin = kbFirst <= kbLast
-      ? kbFirst : Math.max(kbLast, Math.min(kbFirst, 0.5));
-    const kbMax = kbFirst <= kbLast ? kbLast : kbMin;
-    const allowedMin = Math.min(normalMin, kbMin);
-    const allowedMax = Math.max(normalMax, kbMax);
-    return this.viewport.withFrame({
-      left: this.viewport.frame.left, right: this.viewport.frame.right,
-      top: 0.5 - allowedMin * zoom,
-      bottom: 0.5 + (1 - allowedMax) * zoom,
+    let top = normalTop;
+    let bottom = normalBottom;
+    if (useKeyboard && zoom > 1.0001 && picture.height > 0 && this.ime && Number.isFinite(this.keyboardBottom)) {
+      const kbEdge = Math.min(baseBottom, this.keyboardBottom);
+      const kbTop = (free.y + lift - picture.y) / picture.height;
+      const kbBottom = (kbEdge + lift - picture.y) / picture.height;
+      const normalFirst = (0.5 - normalTop) / zoom;
+      const normalLast = 1 - (normalBottom - 0.5) / zoom;
+      const normalMin = normalFirst <= normalLast
+        ? normalFirst : Math.max(normalLast, Math.min(normalFirst, 0.5));
+      const normalMax = normalFirst <= normalLast ? normalLast : normalMin;
+      const kbFirst = (0.5 - kbTop) / zoom;
+      const kbLast = 1 - (kbBottom - 0.5) / zoom;
+      const kbMin = kbFirst <= kbLast
+        ? kbFirst : Math.max(kbLast, Math.min(kbFirst, 0.5));
+      const kbMax = kbFirst <= kbLast ? kbLast : kbMin;
+      const allowedMin = Math.min(normalMin, kbMin);
+      const allowedMax = Math.max(normalMax, kbMax);
+      top = 0.5 - allowedMin * zoom;
+      bottom = 0.5 + (1 - allowedMax) * zoom;
+    }
+    return new TrackpadViewport({
+      cursorX: this.viewport.cursorX, cursorY: this.viewport.cursorY,
+      zoom, panX, panY,
+      frame: { left, top, right, bottom },
     });
+  }
+
+  private keyboardFramed(): TrackpadViewport {
+    const hasMouse = this.mouseOver || this.parkedMouse !== undefined;
+    if (!hasMouse || !this.ime || !Number.isFinite(this.keyboardBottom) || this.viewport.zoom <= 1.0001) {
+      this.keyboardFrameActive = false;
+      return this.framed();
+    }
+    this.keyboardFrameActive = true;
+    return this.keyboardViewport(this.viewport.zoom, this.viewport.panX, this.viewport.panY, true, true, this.lift);
   }
 
   keyboardArea(visible: number): void {
     const previous = this.keyboardBottom;
     const previousLift = this.lift;
+    const hadKeyboardFrame = this.keyboardFrameActive;
     this.keyboardBottom = this.ime && visible > 0 ? Math.max(0, visible - DESKTOP_KEY_ROW) : Infinity;
     if (this.keyboardBottom !== previous) this.keepMouseLift = false;
     // Re-evaluate avoidance once on a keyboard change. Repeatedly applying it
     // on each pan tick would lift the picture away from the mouse.
     const openingSpace = this.keyboardBottom > previous;
-    const closing = !this.ime && openingSpace;
-    if (!this.ime) this.lift = 0;
-    else if (visible > 0 && this.keyboardBottom !== previous) {
+    if (!this.ime) {
+      this.lift = 0;
+      this.keyboardFrameActive = false;
+      const reframe = openingSpace || hadKeyboardFrame;
+      if (reframe) this.viewport = this.framed();
+      if (!this.reprojectMouseForLayout(reframe) && (reframe || this.lift !== previousLift)) {
+        this.sink.changed();
+      }
+      return;
+    }
+    if (visible > 0 && this.keyboardBottom !== previous) {
       const parked = this.parkedMouse &&
         (this.viewport.zoom > 1.0001 ? this.inMouseBounds(this.parkedMouse) : this.hit(this.parkedMouse))
         ? this.parkedMouse : undefined;
@@ -604,8 +652,20 @@ export class RemoteDesktopGestures {
         this.limitMouseLift();
       }
     }
-    if (openingSpace) this.viewport = closing ? this.framed() : this.keyboardFramed();
-    if (!this.reprojectMouseForLayout(closing) && (openingSpace || this.lift !== previousLift)) this.sink.changed();
+    const hasMouse = this.mouseOver || this.parkedMouse !== undefined;
+    const keepZoomed = openingSpace && Number.isFinite(this.keyboardBottom) &&
+      hasMouse && this.viewport.zoom > 1.0001;
+    const resetFrame = openingSpace && !keepZoomed;
+    if (keepZoomed) {
+      this.viewport = this.keyboardFramed();
+    } else if (resetFrame || (!hasMouse && hadKeyboardFrame)) {
+      this.keyboardFrameActive = false;
+      this.viewport = this.framed();
+    }
+    if (!this.reprojectMouseForLayout(resetFrame) &&
+        (openingSpace || (!hasMouse && hadKeyboardFrame) || this.lift !== previousLift)) {
+      this.sink.changed();
+    }
   }
 
   mouseLeave(): void {
@@ -651,7 +711,11 @@ export class RemoteDesktopGestures {
     if (this.control) this.takeMouse(point, device);
     this.applyPinch(point, factor);
     if (this.control) {
+      const previousLift = this.lift;
       this.limitMouseLift();
+      if (this.keyboardFrameActive && this.lift !== previousLift) {
+        this.viewport = this.keyboardFramed();
+      }
       if (!this.hit(point)) {
         this.parkMouse();
         return;
@@ -888,9 +952,23 @@ export class RemoteDesktopGestures {
   private applyPinch(point: TrackpadPoint, factor: number, dx = 0, dy = 0): void {
     this.keepView = false;
     this.mouseClick = undefined;
-    this.update(this.viewport.applyPinchZoom(factor,
-      (point.x - this.picture.x) / this.picture.width, (point.y - this.picture.y + this.lift) / this.picture.height,
-      dx / this.picture.width, dy / this.picture.height));
+    const focusX = (point.x - this.picture.x) / this.picture.width;
+    const focusY = (point.y - this.picture.y + this.lift) / this.picture.height;
+    const panDx = dx / this.picture.width;
+    const panDy = dy / this.picture.height;
+    if (this.keyboardFrameActive && Number.isFinite(factor) && factor > 0) {
+      const zoom = Math.max(1, Math.min(4, this.viewport.zoom * factor));
+      const hasMouse = this.mouseOver || this.parkedMouse !== undefined;
+      const keep = this.ime && Number.isFinite(this.keyboardBottom) && hasMouse && zoom > 1.0001;
+      this.keyboardFrameActive = keep;
+      const whole = keep || this.mouseOver || (!this.ime && !this.mouseBar);
+      const spanChange = 1 / this.viewport.zoom - 1 / zoom;
+      const panX = this.viewport.panX + (focusX - 0.5) * spanChange - panDx / zoom;
+      const panY = this.viewport.panY + (focusY - 0.5) * spanChange - panDy / zoom;
+      this.update(this.keyboardViewport(zoom, panX, panY, whole, keep, keep ? this.lift : 0));
+      return;
+    }
+    this.update(this.viewport.applyPinchZoom(factor, focusX, focusY, panDx, panDy));
   }
 
   pinch(point: TrackpadPoint, factor: number, dx = 0, dy = 0): void {
@@ -939,7 +1017,8 @@ export class RemoteDesktopGestures {
     this.ignoreEcho = false;
     this.pushedAt = 0;
     this.positioned = false;
-    this.update(new TrackpadViewport({ frame: this.viewport.frame }));
+    this.keyboardFrameActive = false;
+    this.update(new TrackpadViewport({ frame: this.framed().frame }));
   }
 
   private clearHold(): void {

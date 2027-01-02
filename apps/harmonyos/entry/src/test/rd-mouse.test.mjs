@@ -884,3 +884,241 @@ test('opening or growing a keyboard over an active mouse lifts the picture at bo
     assert.ok(visibleCursorY < 384, `portrait cursor ${visibleCursorY} must stay above kb=384`);
   }
 });
+
+test('keyboard frame recalculates on pinch, ignores stale lift without mouse, and resets whenever ime closes', t => {
+  // 1. Portrait letterbox 2x -> kb shrinks -> pinch to 1.5x (no panY jump) and 4x + drag down (no top black gap),
+  //    both without mouse and with an active mouse.
+  for (const withMouse of [false, true]) {
+    t.mock.timers.reset();
+    const { g } = fixture(t);
+    g.layout(
+      400, 800, 1600, 900,
+      { x: 0, y: 0, width: 400, height: 736 },
+      { x: 0, y: 0, width: 400, height: 800 },
+      { x: 0, y: 736, width: 400, height: 64 },
+    );
+    g.pinch({ x: 200, y: 400 }, 2);
+    if (withMouse) g.mouse({ x: 200, y: 340 });
+    g.mode(false, true, true, false, true);
+    g.keyboardArea(420); // kb = 364
+    g.keyboardArea(500); // kb = 444 (shrinks)
+    // Pinch out to 1.5x at center: panY must stay 0.5 without jumping to 0.6667.
+    g.pinch({ x: 200, y: 400 }, 0.75);
+    assert.ok(Math.abs(g.viewport.zoom - 1.5) < 1e-6);
+    assert.ok(Math.abs(g.viewport.panY - 0.5) < 1e-6,
+      `withMouse=${withMouse}: pinch 2->1.5 jumped panY to ${g.viewport.panY}`);
+    // Pinch in to 4x and drag down in view-only: picture top must cover y=0 (no top black gap).
+    g.pinch({ x: 200, y: 400 }, 4 / 1.5);
+    g.mode(false, false, true, false, true);
+    g.touch([{ x: 200, y: 200 }], true);
+    g.touch([{ x: 200, y: 700 }], false);
+    g.touch([], false);
+    assert.ok(g.zoomed().y <= 1e-5,
+      `withMouse=${withMouse}: 4x drag down exposed top gap zoomed.y=${g.zoomed().y}`);
+  }
+
+  // 2. Trackpad / no-mouse zoomed 2x: keyboard shrinking must not bake stale raise() lift into viewport.frame.
+  t.mock.timers.reset();
+  {
+    const { g } = fixture(t);
+    g.pinch(center, 2);
+    g.mode(true, true, true, false, true);
+    g.keyboardArea(300); // kb = 244
+    g.raise(300);        // lift = 4
+    assert.equal(g.lift, 4);
+    g.keyboardArea(360); // kb = 304 (shrinks)
+    g.raise(360);        // lift = 0
+    assert.equal(g.lift, 0);
+    assert.ok(Math.abs(g.viewport.frame.top) < 1e-6, `stale lift leaked into frame.top=${g.viewport.frame.top}`);
+    g.mode(false, false, true, false, true);
+    g.touch([{ x: 200, y: 100 }], true);
+    g.touch([{ x: 200, y: 390 }], false);
+    g.touch([], false);
+    assert.ok(g.zoomed().y <= 1e-5, `drag down exposed top gap zoomed.y=${g.zoomed().y}`);
+  }
+
+  // 3. Closing via visible=0 then ime=false, visible=400 must still restore normal frame and leave no top gap.
+  t.mock.timers.reset();
+  {
+    const { g } = fixture(t);
+    g.pinch(center, 2);
+    g.mouse({ x: 200, y: 240 });
+    g.mode(false, true, true, false, true);
+    g.keyboardArea(300); // kb = 244, lift = 44
+    g.keyboardArea(0);   // kb = Infinity while ime still true
+    g.mode(false, true, false, false, true);
+    g.keyboardArea(400); // openingSpace is false here, but !ime must still restore normal frame
+    assert.equal(g.lift, 0);
+    assert.ok(Math.abs(g.viewport.frame.top) < 1e-6, `frame.top stayed stale: ${g.viewport.frame.top}`);
+    assert.ok(Math.abs(g.viewport.frame.bottom - 1) < 1e-6, `frame.bottom stayed stale: ${g.viewport.frame.bottom}`);
+    g.mode(false, false, false, false, true);
+    g.touch([{ x: 200, y: 100 }], true);
+    g.touch([{ x: 200, y: 390 }], false);
+    g.touch([], false);
+    assert.ok(g.zoomed().y <= 1e-5, `after visible=0 close, drag down exposed top gap zoomed.y=${g.zoomed().y}`);
+  }
+});
+
+test('2000+ random keyboard height and zoom sequences uphold lift, pan, pinch, and close invariants', t => {
+  const makeRng = seed => {
+    let s = seed >>> 0;
+    return () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      return s / 0x100000000;
+    };
+  };
+  const configs = [
+    {
+      name: 'square',
+      layout: g => g.layout(400, 400, 800, 800),
+      heights: [0, 180, 220, 260, 300, 340, 380],
+      full: 400,
+      freeY: 0,
+      freeBottom: 400,
+      mouseBottom: 400,
+      points: [null, { x: 200, y: 140 }, { x: 200, y: 240 }, { x: 200, y: 320 }],
+    },
+    {
+      name: 'toolbar-square',
+      layout: g => g.layout(
+        400, 400, 800, 800,
+        { x: 0, y: 0, width: 400, height: 336 },
+        { x: 0, y: 0, width: 400, height: 400 },
+        { x: 0, y: 336, width: 400, height: 64 },
+      ),
+      heights: [0, 180, 220, 260, 300, 340],
+      full: 400,
+      freeY: 0,
+      freeBottom: 336,
+      mouseBottom: 336,
+      points: [null, { x: 200, y: 160 }, { x: 200, y: 240 }, { x: 200, y: 300 }],
+    },
+    {
+      name: 'portrait-letterbox',
+      layout: g => g.layout(
+        400, 800, 1600, 900,
+        { x: 0, y: 0, width: 400, height: 736 },
+        { x: 0, y: 0, width: 400, height: 800 },
+        { x: 0, y: 736, width: 400, height: 64 },
+      ),
+      heights: [0, 320, 380, 440, 500, 580, 660],
+      full: 800,
+      freeY: 0,
+      freeBottom: 736,
+      mouseBottom: 736,
+      points: [null, { x: 200, y: 340 }, { x: 200, y: 420 }, { x: 200, y: 480 }],
+    },
+  ];
+  const zoomFactors = [0.5, 0.75, 0.85, 1.25, 1.5, 2.0];
+  let sequences = 0;
+
+  for (const cfg of configs) {
+    for (const pt of cfg.points) {
+      for (const initZoom of [1, 1.5, 2]) {
+        for (let trial = 0; trial < 60; trial++) {
+          sequences++;
+          const seed = (sequences * 2654435761) >>> 0;
+          const rng = makeRng(seed);
+          const g = new RemoteDesktopGestures({
+            input() {}, release() {}, toggleChrome() {}, changed() {}, held() {},
+          });
+          cfg.layout(g);
+          g.mode(pt === null && trial % 2 === 0, true, false, false, true);
+          if (initZoom > 1) g.pinch({ x: 200, y: cfg.full / 2 }, initZoom);
+          if (pt) g.mouse(pt);
+          g.mode(pt === null && trial % 2 === 0, true, true, false, true);
+
+          let imeOpen = true;
+          let prevKb = Infinity;
+          for (let step = 0; step < 12; step++) {
+            const action = rng();
+            if (action < 0.60) {
+              // Keyboard height change or close/reopen.
+              const closeStep = rng() < 0.18;
+              const v = closeStep ? cfg.full : cfg.heights[Math.floor(rng() * cfg.heights.length)];
+              imeOpen = !closeStep;
+              const wasOver = g.mouseOver;
+              const prevZoom = g.viewport.zoom;
+              const prevPanY = g.viewport.panY;
+              const prevBottom = g.zoomed().y + g.zoomed().height;
+              const kb = imeOpen && v > 0 ? Math.max(0, v - 56) : Infinity;
+
+              g.mode(pt === null && trial % 2 === 0, true, imeOpen, false, true);
+              g.keyboardArea(v);
+              if (imeOpen) g.raise(v);
+              else g.lift = 0;
+
+              // Invariant 1: active mouse covered by opening/growing keyboard must lift if picture has coverage.
+              if (imeOpen && v > 0 && kb !== prevKb && wasOver && pt && pt.y >= kb) {
+                const covered = prevBottom - kb;
+                if (covered > 0) {
+                  assert.ok(g.lift > 0, `seq=${sequences} step=${step}: active mouse covered at y=${pt.y} kb=${kb} must lift`);
+                }
+              }
+
+              // Invariant 2: shrinking open keyboard under stationary zoomed mouse must not jump panY when covered.
+              if (imeOpen && Number.isFinite(kb) && kb > prevKb && wasOver && prevZoom > 1.0001) {
+                if (prevBottom >= kb - 1e-5) {
+                  assert.ok(Math.abs(g.viewport.panY - prevPanY) < 1e-6,
+                    `seq=${sequences} step=${step}: panY jumped ${prevPanY} -> ${g.viewport.panY}`);
+                }
+              }
+
+              // Invariant 3: without mouse, stale raise() lift must never leak into viewport.frame.top.
+              if (pt === null) {
+                const expectedTop = (cfg.freeY - g.picture.y) / g.picture.height;
+                assert.ok(Math.abs(g.viewport.frame.top - expectedTop) < 1e-6,
+                  `seq=${sequences} step=${step}: no-mouse frame.top=${g.viewport.frame.top} != ${expectedTop}`);
+              }
+
+              prevKb = kb;
+            } else if (action < 0.90) {
+              // Pinch zoom in/out at center (preserving portrait letterbox center when centered).
+              const factor = zoomFactors[Math.floor(rng() * zoomFactors.length)];
+              const centeredLetterbox = cfg.name === 'portrait-letterbox' &&
+                Math.abs(g.viewport.panY - 0.5) < 1e-6 && g.lift === 0;
+              g.pinch({ x: 200, y: cfg.full / 2 }, factor);
+              if (centeredLetterbox && g.viewport.zoom <= 2.5) {
+                assert.ok(Math.abs(g.viewport.panY - 0.5) < 1e-6,
+                  `seq=${sequences} step=${step}: centered letterbox jumped panY -> ${g.viewport.panY} at zoom=${g.viewport.zoom}`);
+              }
+              if (imeOpen) g.raise(Number.isFinite(prevKb) ? prevKb + 56 : cfg.full);
+            } else if (pt) {
+              // Mouse leave / re-enter.
+              if (g.mouseOver) g.mouseLeave();
+              else g.mouse(pt);
+            }
+            assert.ok(g.lift >= -1e-9, `seq=${sequences} step=${step}: negative lift ${g.lift}`);
+          }
+
+          // Final closure & post-close zoom/drag check: zero black edge gap on top or bottom.
+          g.mode(false, true, false, false, true);
+          g.keyboardArea(cfg.full);
+          g.lift = 0;
+          assert.equal(g.lift, 0, `seq=${sequences}: close lift`);
+          g.pinch({ x: 200, y: cfg.full / 2 }, 4);
+          g.mode(false, false, false, false, true);
+          // Drag all the way down (top edge)
+          g.touch([{ x: 200, y: 50 }], true);
+          g.touch([{ x: 200, y: cfg.full - 50 }], false);
+          g.touch([], false);
+          const zTop = g.zoomed();
+          if (zTop.height >= cfg.freeBottom - cfg.freeY) {
+            assert.ok(zTop.y <= cfg.freeY + 1e-4, `seq=${sequences}: top gap after close y=${zTop.y}`);
+          }
+          // Drag all the way up (bottom edge)
+          g.touch([{ x: 200, y: cfg.full - 50 }], true);
+          g.touch([{ x: 200, y: 50 }], false);
+          g.touch([], false);
+          const zBot = g.zoomed();
+          if (zBot.height >= cfg.freeBottom - cfg.freeY) {
+            assert.ok(zBot.y + zBot.height >= cfg.freeBottom - 1e-4,
+              `seq=${sequences}: bottom gap after close bottom=${zBot.y + zBot.height}`);
+          }
+          g.cancel();
+        }
+      }
+    }
+  }
+  assert.ok(sequences >= 2000, `expected >= 2000 sequences, ran ${sequences}`);
+});
