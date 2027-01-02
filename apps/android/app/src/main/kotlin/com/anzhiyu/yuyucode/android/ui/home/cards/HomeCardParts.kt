@@ -62,10 +62,6 @@ private val cardShape = RoundedCornerShape(18.dp)
 private fun Modifier.cardSurface(shape: RoundedCornerShape = cardShape): Modifier =
     clip(shape).background(Palette.colors.card).border(0.5.dp, Palette.colors.lineSubtle, shape)
 
-@Composable
-private fun Modifier.cardSurfaceUnclipped(shape: RoundedCornerShape = cardShape): Modifier =
-    background(Palette.colors.card, shape).border(0.5.dp, Palette.colors.lineSubtle, shape)
-
 @OptIn(ExperimentalFoundationApi::class)
 private fun Modifier.openRow(onClick: () -> Unit, onLongClick: (() -> Unit)?): Modifier =
     combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick)
@@ -110,7 +106,7 @@ internal fun HomeSessionCard(
                 Box(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                         .padding(horizontal = (layer * 11).dp).padding(bottom = ((2 - layer) * 6).dp)
-                        .height(34.dp).cardSurfaceUnclipped(),
+                        .height(34.dp).cardSurface(),
                 )
             }
         }
