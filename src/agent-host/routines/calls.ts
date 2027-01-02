@@ -42,8 +42,14 @@ export interface RoutineCalls {
   active: { params: void; result: RoutineRun[] }
   /** The runs whose session is this one, with its session cleared. */
   clearSession: { params: { sessionId: string }; result: RoutineRun[] }
-  /** Marks the routine's ended runs seen, or only the session's when named; returns those it marked. */
-  markSeen: { params: { routineId: string; sessionId?: string }; result: RoutineRun[] }
+  /**
+   * Marks the routine's ended runs seen, or only the session's when named; returns those it marked.
+   * `unopened` clears the marks alone, and the runs stay on record as not opened.
+   */
+  markSeen: {
+    params: { routineId: string; sessionId?: string; unopened?: true }
+    result: RoutineRun[]
+  }
   /** Puts what became of a run's result on its record; null when the record is gone. */
   deliver: { params: { runId: string; delivery: RunDelivery }; result: RoutineRun | null }
   remove: { params: { routineId: string }; result: null }

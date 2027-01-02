@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { create } from 'zustand'
 import { estimateOverviewFlowStripHeight } from '@shared/overview-flow'
 import type { TaskStatus, TaskStepSummary, TaskSummaryEdge } from '@shared/workflow'
@@ -5,31 +6,38 @@ import { formatInboxTime } from '@renderer/features/inbox/time-format'
 import { sameTaskRound } from '@renderer/features/tasks/same-task-round'
 import { host, taskHost } from '@renderer/lib/host'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { useTasksStore } from '@renderer/stores/tasks'
+import { stopTaskOnce, useTasksStore } from '@renderer/stores/tasks'
 import type { OverviewWorkItem } from './overview-model'
 
+/** The sessions; a workflow's stop is in the tasks store, which every place that stops one shares. */
 const stopping = create<ReadonlySet<string>>(() => new Set())
 
-export function useStopping(key: string): boolean {
-  return stopping((keys) => keys.has(key))
+export function useStoppingKeys(): ReadonlySet<string> {
+  const sessions = stopping((keys) => keys)
+  const tasks = useTasksStore((s) => s.stepActions)
+  return useMemo(
+    () => new Set([...sessions, ...Object.keys(tasks).map((taskId) => `task:${taskId}`)]),
+    [sessions, tasks],
+  )
 }
 
-export function useStoppingKeys(): ReadonlySet<string> {
-  return stopping((keys) => keys)
+export function useStopping(key: string): boolean {
+  return useStoppingKeys().has(key)
 }
 
 /** A row, its menu and its detail pane all refer to the same in-flight stop. */
 export async function stopOverviewItem(item: OverviewWorkItem): Promise<boolean> {
+  if (item.kind === 'flow') {
+    return stopTaskOnce(item.id, () =>
+      useTasksStore
+        .getState()
+        .request(taskHost(item.id), () => host('tasks.cancel', { taskId: item.id })),
+    )
+  }
   if (stopping.getState().has(item.key)) return false
   stopping.setState((keys) => new Set(keys).add(item.key), true)
   try {
-    if (item.kind === 'flow') {
-      await useTasksStore
-        .getState()
-        .request(taskHost(item.id), () => host('tasks.cancel', { taskId: item.id }))
-    } else {
-      await host('sessions.cancel', { sessionId: item.id })
-    }
+    await host('sessions.cancel', { sessionId: item.id })
     return true
   } finally {
     const keys = new Set(stopping.getState())

@@ -1,7 +1,6 @@
-import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import type { TaskSummary } from '@shared/workflow'
+import type { TaskStepSummary, TaskSummary } from '@shared/workflow'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -16,7 +15,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { sessionTitle } from '@renderer/stores/sessions'
-import { useTasksStore } from '@renderer/stores/tasks'
+import { stopTaskOnce, useTasksStore } from '@renderer/stores/tasks'
 import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { currentStep } from './current-step'
 import { stepTitle } from './model'
@@ -25,11 +24,18 @@ import { useWorkflowSource } from './use-workflow-source'
 const BUTTON = 'rounded-(--button-radius-sm)'
 
 /** The step that stops, what it leaves, and the conversation to go back to. */
-function StopsAt({ task, source }: { task: TaskSummary; source: SessionSummary }) {
+function StopsAt({
+  task,
+  source,
+  step = currentStep(task),
+}: {
+  task: TaskSummary
+  source: SessionSummary
+  step?: TaskStepSummary
+}) {
   const { t } = useTranslation('tasks')
   const view = useTasksStore((s) => s.views[task.id])
-  const step = currentStep(task)
-  const name = step ? stepTitle(view?.workflow, step.id, step.name) : task.title
+  const name = step ? stepTitle(view?.workflow, step.id, step.displayName ?? step.name) : task.title
   return (
     <>
       <span className="block">
@@ -46,45 +52,42 @@ function StopsAt({ task, source }: { task: TaskSummary; source: SessionSummary }
  */
 export function CancelTaskDialog({
   task,
+  step,
   open,
   onOpenChange,
   onCancelStart,
   beforeCancel,
   onCancelled,
-  onCancelSettled,
 }: {
   task: TaskSummary
+  /** The step it was asked from, where several can wait at once. */
+  step?: TaskStepSummary
   open: boolean
   onOpenChange: (open: boolean) => void
   onCancelStart?: (task: TaskSummary) => boolean | void
   beforeCancel?: () => Promise<boolean>
   onCancelled?: (task: TaskSummary) => void
-  onCancelSettled?: (task: TaskSummary) => void
 }) {
   const { t } = useTranslation(['tasks', 'common'])
   const source = useWorkflowSource(task)
-  const inFlightIdsRef = useRef<Set<string>>(new Set())
   const cancel = async () => {
     const target = task
-    if (inFlightIdsRef.current.has(target.id)) return
-    if (onCancelStart?.(target) === false) {
+    if (useTasksStore.getState().stepActions[target.id] || onCancelStart?.(target) === false) {
       onOpenChange(false)
       return
     }
-    inFlightIdsRef.current.add(target.id)
     onOpenChange(false)
     try {
-      if (beforeCancel && !(await beforeCancel())) return
-      await useTasksStore
-        .getState()
-        .request(taskHost(target.id), () => host('tasks.cancel', { taskId: target.id }))
-      onCancelled?.(target)
-      if (source) openSessionHome(source)
+      await stopTaskOnce(target.id, async (held) => {
+        if (beforeCancel && !((await beforeCancel()) && held())) return
+        await useTasksStore
+          .getState()
+          .request(taskHost(target.id), () => host('tasks.cancel', { taskId: target.id }))
+        onCancelled?.(target)
+        if (source) openSessionHome(source)
+      })
     } catch (error) {
       toast(errorMessage(error))
-    } finally {
-      inFlightIdsRef.current.delete(target.id)
-      onCancelSettled?.(target)
     }
   }
   return (
@@ -96,7 +99,7 @@ export function CancelTaskDialog({
           </AlertDialogTitle>
           <AlertDialogDescription className="text-control leading-[calc(21px*var(--ui-scale))] text-secondary">
             {source ? (
-              <StopsAt task={task} source={source} />
+              <StopsAt task={task} source={source} step={step} />
             ) : (
               t(task.branch ? 'menu.cancelBodyBranch' : 'menu.cancelBody')
             )}

@@ -13,6 +13,7 @@ import {
   Shield01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { isUnsupportedRemoteMethodError } from '@shared/remote-session-compat'
 import {
   MIGRATION_SOURCE_LABELS,
   type MigrationApplyPhase,
@@ -108,6 +109,8 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
   const [applying, setApplying] = useState(false)
   const [applyId, setApplyId] = useState<string | null>(null)
   const [cancellingApply, setCancellingApply] = useState(false)
+  // The host is too old to stop an import, so it finishes whether or not this window stays.
+  const [keepsGoing, setKeepsGoing] = useState(false)
   const [applyError, setApplyError] = useState<string | null>(null)
   const [receipt, setReceipt] = useState<MigrationApplyResult | null>(null)
   const [showSkippedDetails, setShowSkippedDetails] = useState(false)
@@ -233,7 +236,7 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
       closeMigrationWizard()
       return
     }
-    if (cancellingApply) {
+    if (cancellingApply || keepsGoing) {
       activeApplyRef.current = null
       clearMigrationProgress(hostId, id)
       closeMigrationWizard()
@@ -249,15 +252,19 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
           closeMigrationWizard()
         }
       },
-      () => {
-        // Older remote hosts without migration.cancelApply: close so the user is never trapped.
+      (error: unknown) => {
         if (!mountedRef.current || activeApplyRef.current !== id) return
+        if (isUnsupportedRemoteMethodError(error)) {
+          setCancellingApply(false)
+          setKeepsGoing(true)
+          return
+        }
         activeApplyRef.current = null
         clearMigrationProgress(hostId, id)
         closeMigrationWizard()
       },
     )
-  }, [cancellingApply, hostId])
+  }, [cancellingApply, hostId, keepsGoing])
 
   const handleRetry = useCallback(() => {
     clearMigrationProgress(hostId, scanId)
@@ -270,6 +277,7 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
     setPreview(null)
     setApplyId(null)
     setCancellingApply(false)
+    setKeepsGoing(false)
     setApplyError(null)
     setReceipt(null)
     setShowSkippedDetails(false)
@@ -283,6 +291,7 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
     setApplyId(nextApplyId)
     setApplying(true)
     setCancellingApply(false)
+    setKeepsGoing(false)
     setApplyError(null)
     setStage('applying')
     try {
@@ -802,9 +811,11 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
                 )
               }
             >
-              {cancellingApply
-                ? t('settings:migration.wizard.cancellingSubtitle')
-                : t('settings:migration.wizard.applyingSubtitle', { tool: toolLabel })}
+              {keepsGoing
+                ? t('settings:migration.wizard.keepsGoing')
+                : cancellingApply
+                  ? t('settings:migration.wizard.cancellingSubtitle')
+                  : t('settings:migration.wizard.applyingSubtitle', { tool: toolLabel })}
             </SettingsDialogHeader>
 
             <SettingsDialogBody>
@@ -868,11 +879,15 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
             </SettingsDialogBody>
 
             <SettingsDialogFooter
-              start={t(
-                cancellingApply
-                  ? 'settings:migration.wizard.cancellingFooterNote'
-                  : 'settings:migration.wizard.applyingFooterNote',
-              )}
+              start={
+                keepsGoing
+                  ? undefined
+                  : t(
+                      cancellingApply
+                        ? 'settings:migration.wizard.cancellingFooterNote'
+                        : 'settings:migration.wizard.applyingFooterNote',
+                    )
+              }
             >
               <SetButton
                 variant="secondary"
@@ -884,7 +899,9 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
                 {t(
                   cancellingApply
                     ? 'settings:migration.wizard.cancellingButton'
-                    : 'common:actions.cancel',
+                    : keepsGoing
+                      ? 'common:actions.close'
+                      : 'common:actions.cancel',
                 )}
               </SetButton>
             </SettingsDialogFooter>

@@ -100,6 +100,11 @@ export class SnapshotRetries {
     return entries.map(summary)
   }
 
+  /** Offers them again as they were, after a retry that changed nothing. */
+  async putBack(entries: PendingRetry[]): Promise<void> {
+    if (!(await this.save(entries))) this.unsaved = entries
+  }
+
   async save(others: PendingRetry[], error?: SyncRollbackError): Promise<boolean> {
     const entries = [...others]
     // Deferred content is still managed elsewhere. Only failed operations are offered here.

@@ -980,6 +980,8 @@ export interface ExportedSyncItems {
   untouchedPlugins?: string[]
   /** Only in a snapshot on this computer: the items that export without their keys, as they were. */
   originals?: LocalOriginals
+  /** Only in a snapshot of a few items: it says nothing about what else was here. */
+  partial?: true
 }
 
 /** Items of this computer whose exported form leaves something out. */
