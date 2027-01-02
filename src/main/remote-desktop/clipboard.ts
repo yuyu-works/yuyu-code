@@ -353,8 +353,8 @@ export class ClipboardShare {
         const image = images.get(id)
         // The two lanes may differ in speed, so the end can come before the place.
         if (!image) {
-          if (ended.size >= 16) ended.clear()
           ended.add(id)
+          if (ended.size > 16) ended.delete(ended.values().next().value!)
         } else if (!image.pressed) image.finish(false, viewer.capture?.awaitingHandoverAck)
       },
       sequence: async (id) => {
