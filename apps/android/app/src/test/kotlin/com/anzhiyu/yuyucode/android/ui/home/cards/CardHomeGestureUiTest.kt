@@ -1,6 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.home.cards
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Looper
 import android.os.SystemClock
 import android.view.InputDevice
@@ -9,6 +11,8 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -22,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,7 +37,9 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsNode
@@ -43,6 +50,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.view.descendants
+import com.anzhiyu.yuyucode.android.theme.LocalYuyuColors
+import com.anzhiyu.yuyucode.android.theme.LightYuyuColors
+import com.anzhiyu.yuyucode.android.ui.common.YuyuPressIndication
 import com.anzhiyu.yuyucode.android.ui.home.HorizontalInsetRoundedShape
 import com.anzhiyu.yuyucode.android.ui.home.VerticalDragReorderState
 import com.anzhiyu.yuyucode.android.ui.home.homeDragVisual
@@ -548,6 +558,79 @@ class CardHomeGestureUiTest {
         }
     }
 
+    @Test
+    fun headingPressRippleCoversFullCardAndClipsToRoundedCorners() {
+        val hoverTint = Color(0x660000FF)
+        withRealCompose(widthPx = 360, heightPx = 200) {
+            setContent {
+                val listState = remember { LazyListState() }
+                val reorder = rememberVerticalDragReorderState(listState)
+                val source = remember { MutableInteractionSource() }
+                val gesture = Modifier.inPlaceHoldDragProject(
+                    itemKey = "project:/p",
+                    groupKey = "projects",
+                    groupItemKeys = listOf("project:/p", "project:/q"),
+                    dragEnabled = true,
+                    reorderState = reorder,
+                    onTap = {},
+                    onLongPressMenu = {},
+                    onCommit = { _, _, _, _ -> },
+                    applyLiftVisuals = false,
+                    interactionSource = source,
+                    applyIndication = false,
+                )
+                CompositionLocalProvider(
+                    LocalYuyuColors provides LightYuyuColors,
+                    LocalIndication provides YuyuPressIndication(hoverTint),
+                ) {
+                    Box(Modifier.fillMaxSize().background(LightYuyuColors.desk)) {
+                        HomeFolderHeader(
+                            name = "yuyu-code",
+                            count = 3,
+                            icon = {},
+                            running = 0,
+                            waiting = 0,
+                            expanded = false,
+                            onClick = {},
+                            onAdd = {},
+                            gesture = gesture,
+                            pressInteractionSource = source,
+                        )
+                    }
+                }
+            }
+
+            val idleBitmap = captureBitmap()
+            val headerNode = checkNotNull(findNodeWithText("yuyu-code"))
+            val idleRight = idleBitmap.getPixel(352, 27)
+            val idleLeftPad = idleBitmap.getPixel(4, 27)
+            val deskArgb = LightYuyuColors.desk.toArgb()
+            assertEquals("Top-left outside 18dp corner must be desk color", deskArgb, idleBitmap.getPixel(1, 1))
+
+            // Hold past tapTimeout (100ms) + press fade-in (60ms) so the full-card highlight renders.
+            touch(MotionEvent.ACTION_DOWN, headerNode.boundsInRoot.center, delay = 140)
+            repeat(8) { advance(16) }
+            val pressedBitmap = captureBitmap()
+
+            // Corner outside the 18dp rounded card stays un-tinted desk (no sharp rectangular bleed).
+            assertEquals(
+                "Heading ripple must clip to the 18dp rounded card corner",
+                deskArgb,
+                pressedBitmap.getPixel(1, 1),
+            )
+            // Left outer padding AND right header edge (past HeaderEnd) both receive the press tint.
+            assertTrue(
+                "Heading ripple must cover the left card padding",
+                pressedBitmap.getPixel(4, 27) != idleLeftPad,
+            )
+            assertTrue(
+                "Heading ripple must cover the right end of the card",
+                pressedBitmap.getPixel(352, 27) != idleRight,
+            )
+            touch(MotionEvent.ACTION_CANCEL, headerNode.boundsInRoot.center, delay = 16)
+        }
+    }
+
     private class ComposeHarness(
         private val activity: ComponentActivity,
         private val recomposer: Recomposer,
@@ -612,6 +695,13 @@ class CardHomeGestureUiTest {
                 event.recycle()
             }
             advance(delay)
+        }
+
+        fun captureBitmap(): Bitmap {
+            val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            checkNotNull(rootView).draw(canvas)
+            return bitmap
         }
 
         fun findNodeWithText(expected: String): SemanticsNode? {

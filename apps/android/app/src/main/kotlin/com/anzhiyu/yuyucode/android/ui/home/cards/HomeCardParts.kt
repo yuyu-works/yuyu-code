@@ -2,10 +2,13 @@ package com.anzhiyu.yuyucode.android.ui.home.cards
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -523,19 +526,29 @@ internal fun HomeBotHeader(
     onLongClick: (() -> Unit)? = null,
     hostName: String? = null,
     gesture: Modifier? = null,
+    pressInteractionSource: InteractionSource? = null,
 ) {
     val colors = Palette.colors
     val surface = when {
-        expanded -> Modifier
-        gesture != null -> Modifier.cardSurfaceUnclipped()
-        else -> Modifier.cardSurface()
+        expanded -> if (pressInteractionSource != null) Modifier.clip(cardShape) else Modifier
+        else -> Modifier.cardSurface(cardShape)
+    }
+    val pressIndication = if (pressInteractionSource != null) {
+        Modifier.indication(pressInteractionSource, LocalIndication.current)
+    } else {
+        Modifier
     }
     Row(
-        modifier.fillMaxWidth().then(surface)
-            .heightIn(min = if (expanded) 62.dp else 66.dp).padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+        modifier.fillMaxWidth().then(surface).then(pressIndication)
+            .heightIn(min = if (expanded) 62.dp else 66.dp).padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.weight(1f).then(gesture ?: Modifier.openRow(onClick, onLongClick)).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).then(gesture ?: Modifier.openRow(onClick, onLongClick))
+                .heightIn(min = if (expanded) 62.dp else 66.dp)
+                .padding(start = 12.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { avatar() }
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -573,6 +586,7 @@ internal fun HomeFolderHeader(
     joinBottom: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     gesture: Modifier? = null,
+    pressInteractionSource: InteractionSource? = null,
     record: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -580,8 +594,8 @@ internal fun HomeFolderHeader(
     val bottom = if (joinBottom) 0.dp else 18.dp
     val shape = RoundedCornerShape(top, top, bottom, bottom)
     val surface = when {
-        expanded -> Modifier
-        !joinTop && !joinBottom -> if (gesture != null) Modifier.cardSurfaceUnclipped(shape) else Modifier.cardSurface(shape)
+        expanded -> if (pressInteractionSource != null) Modifier.clip(shape) else Modifier
+        !joinTop && !joinBottom -> Modifier.cardSurface(shape)
         else -> Modifier.clip(shape).background(colors.card).drawBehind {
             // Move shared edges beyond the clip so only the outer outline and the inset divider remain.
             val stroke = kotlin.math.ceil(0.5.dp.toPx())
@@ -596,16 +610,25 @@ internal fun HomeFolderHeader(
             )
         }
     }
-    Box(modifier.fillMaxWidth().then(surface)) {
+    val pressIndication = if (pressInteractionSource != null) {
+        Modifier.indication(pressInteractionSource, LocalIndication.current)
+    } else {
+        Modifier
+    }
+    Box(modifier.fillMaxWidth().then(surface).then(pressIndication)) {
         if (!expanded && joinTop) {
             HorizontalDivider(Modifier.padding(start = 65.dp), thickness = 0.5.dp, color = colors.line)
         }
         Row(
             Modifier.fillMaxWidth()
-                .heightIn(min = if (expanded) 52.dp else 54.dp).padding(start = 12.dp, end = 4.dp),
+                .heightIn(min = if (expanded) 52.dp else 54.dp).padding(end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(Modifier.weight(1f).then(gesture ?: Modifier.openRow(onClick, onLongClick)).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.weight(1f).then(gesture ?: Modifier.openRow(onClick, onLongClick))
+                    .heightIn(min = if (expanded) 52.dp else 54.dp).padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { icon() }
                 Spacer(Modifier.width(11.dp))
                 Row(

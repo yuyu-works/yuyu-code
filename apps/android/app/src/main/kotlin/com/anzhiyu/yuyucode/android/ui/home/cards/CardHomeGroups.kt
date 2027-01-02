@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.home.cards
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.*
@@ -193,12 +194,15 @@ private fun SectionHeading(
             }
         }
     }
+    val headerInteractionSource = remember(section.key) { MutableInteractionSource() }
     val gesture = Modifier.inPlaceHoldDragProject(
         itemKey = section.key, groupKey = bucket, groupItemKeys = keys, dragEnabled = drag,
         reorderState = state.reorder, onTap = toggle, onLongPressMenu = showMenu, onCommit = onCommit,
         onAccessibilityStep = onAccessibilityStep, onDismissMenu = dismissMenu, onHoldChanged = onHoldChanged,
         collapsesSectionsOnDrag = true,
         applyLiftVisuals = false,
+        interactionSource = headerInteractionSource,
+        applyIndication = false,
     ).semantics(mergeDescendants = true) {
         role = Role.Button
         onClick { toggle(); true }
@@ -235,6 +239,7 @@ private fun SectionHeading(
             info.name, info.agentId, avatar = { BotAvatarView(info.avatar, info.name, 42.dp, host = host, botId = info.id) },
             detail = homeCountLine(detail, section.running > 0, section.waiting > 0), hostName = hostName,
             expanded = expanded, onClick = toggle, gesture = gesture,
+            pressInteractionSource = headerInteractionSource,
             onAdd = onBotAdd,
         )
         if (menu) actions.botMenu(bot, online, !holding, dismissMenu)
@@ -255,6 +260,7 @@ private fun SectionHeading(
             name = project.displayName, count = section.count, running = section.runningAt(state.nowMs), waiting = section.waiting,
             expanded = expanded, onClick = toggle, gesture = gesture, joinTop = joinTop, joinBottom = joinBottom,
             pinned = project.isPinned, hostName = hostName,
+            pressInteractionSource = headerInteractionSource,
             onAdd = onProjectAdd,
             icon = {
                 if (folder == null) DashedFolderMark(size = 30.dp)
