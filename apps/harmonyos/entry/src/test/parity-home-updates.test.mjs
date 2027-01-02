@@ -1412,6 +1412,14 @@ function attachLiveGeometry(page, listTop = 100, listHeight = 600) {
     const map = new Map();
     let y = listTop - (page.list?.yOffset ?? 0);
     for (const lane of page.lanes) {
+      if (lane.heading) {
+        const hh = lane.heading.kind === 'host' ? 50 : 44;
+        map.set('section-' + lane.section.key, {
+          size: { width: 360, height: hh },
+          windowOffset: { x: 0, y: Math.max(listTop, y) },
+        });
+        y += hh;
+      }
       for (let i = 0; i < lane.rows.totalCount(); i++) {
         const row = lane.rows.getData(i);
         const h = page.rowHeightEstimate(row);
@@ -2420,4 +2428,54 @@ test('resizing home-stage while menu is open clears suppressedTapKey so immediat
   // Immediately invoke press() without touchDown()
   s1Ctrl.press();
   assert.equal(opened.length, 1, 'press right after window resize closes menu must open session on first try');
+});
+
+
+test('upward auto-scroll keeps scrolling until first slot clears sticky host header, and leaves headerless groups unchanged', () => {
+  const h = createHomeHarness();
+  const ids = Array.from({ length: 14 }, (_, i) => 's' + (i + 1));
+  const page = openHome(h, makeInput({
+    projectsByHost: { a: [makeProject('Tall', '/tall', { sessionSort: 'custom', sessionOrder: ids })] },
+    sessions: ids.map((id, i) => makeSession('a', id, {
+      title: 'Row ' + (i + 1), projectPath: '/tall', projectName: 'Tall', updatedAt: NOW - i * 1000,
+    })),
+  }), { maxCount: 10, onReadAll: () => true });
+  attachLiveGeometry(page, 100, 500); // list [100..600]; host sticky header [100..150] (height 50)
+  textOn(page);
+
+  // Project heading height estimate is 40vp, host sticky header is 50vp -> at yOffset=0 Row 1 is at 190.
+  // At yOffset=70: Row 1 is at 120 (top 30vp covered by sticky host header [100..150]).
+  page.list.yOffset = 70;
+  const s4Ctrl = findDragControl(page, c => c.label.includes('Row 4'));
+  const rect4 = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['project:a//tall', 'a/s4']));
+  s4Ctrl.drag.onAction(finger(rect4.windowOffset.y + 20));
+  s4Ctrl.drag.start(finger(rect4.windowOffset.y + 12));
+  // Drag to top edge so Row 4 swaps to first draggable slot (minIndex=1) while slotTop=120 is still under sticky header
+  s4Ctrl.drag.update(finger(115));
+  assert.equal(page.activeDrag.currentIndex, page.activeDrag.minIndex);
+  assert.ok(page.autoScrollSpeed < 0, 'must keep auto-scrolling up while first slot is covered by sticky host header');
+
+  // Even at yOffset=52 (slotTop=138, still 12vp under sticky host header), upward auto-scroll must continue
+  page.list.yOffset = 52;
+  s4Ctrl.drag.update(finger(115));
+  assert.ok(page.autoScrollSpeed < 0, 'must keep auto-scrolling up until entire card clears sticky host header');
+
+  // Once scrolled up so first slot clears sticky host header (yOffset=40 -> slotTop=150 >= 150), upward auto-scroll stops
+  page.list.yOffset = 40;
+  s4Ctrl.drag.update(finger(115));
+  assert.equal(page.autoScrollSpeed, 0, 'must stop upward auto-scroll once entire first card clears sticky host header');
+  assert.equal(page.autoScrollTimer, -1);
+  s4Ctrl.drag.cancel();
+
+  // Headerless group: stickyHeaderHeight is 0 so stopping boundary stays at listTop (100)
+  page.lanes[0].heading = undefined;
+  page.list.yOffset = 20; // project heading at 80, Row 1 at 120 (>= listTop=100, < 150)
+  const rect4NoHdr = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['project:a//tall', 'a/s4']));
+  s4Ctrl.drag.onAction(finger(rect4NoHdr.windowOffset.y + 20));
+  s4Ctrl.drag.start(finger(rect4NoHdr.windowOffset.y + 12));
+  s4Ctrl.drag.update(finger(115));
+  assert.equal(page.activeDrag.currentIndex, page.activeDrag.minIndex);
+  assert.equal(page.autoScrollSpeed, 0, 'headerless group must keep stopping at listTop');
+  assert.equal(page.autoScrollTimer, -1);
+  s4Ctrl.drag.cancel();
 });

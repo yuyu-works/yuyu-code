@@ -1387,6 +1387,21 @@ export struct YuyuHomePage {
     return drag.laneOriginWindowY + offset - this.currentScrollY();
   }
 
+  private stickyHeaderHeight(sectionKey: string): number {
+    const heading = this.laneHeading(sectionKey);
+    if (heading === undefined) return 0;
+    try {
+      const ui = this.getUIContext();
+      const rect = ui.getComponentUtils().getRectangleById('section-' + sectionKey);
+      if (rect && rect.size && rect.size.height > 0) {
+        return ui.px2vp(rect.size.height);
+      }
+    } catch {
+      // Fall back to heading minHeight when component bounds are unavailable.
+    }
+    return heading.kind === 'host' ? 50 : 44;
+  }
+
   private autoScrollSpeedFor(drag: ActiveHomeDrag, fingerY: number): number {
     let listTop = 0;
     let listBottom = 0;
@@ -1404,10 +1419,13 @@ export struct YuyuHomePage {
     const viewBottom = Math.max(listTop, listBottom - Math.max(0, this.bottomInset));
     const speed = computeDragAutoScrollDelta(fingerY, listTop, viewBottom);
     if (speed === 0) return 0;
+    const stopTop = speed < 0
+      ? Math.min(viewBottom, listTop + this.stickyHeaderHeight(drag.sectionKey))
+      : listTop;
     const slotTop = this.dragSlotWindowTop(drag, drag.currentIndex);
     const slotHeight = drag.heights[drag.currentIndex] ?? 0;
     if (shouldStopDragAutoScroll(speed, drag.currentIndex, drag.minIndex, drag.maxIndex,
-      slotTop, slotHeight, listTop, viewBottom)) {
+      slotTop, slotHeight, stopTop, viewBottom)) {
       return 0;
     }
     return speed;
