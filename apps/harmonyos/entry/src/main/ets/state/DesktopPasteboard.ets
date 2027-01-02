@@ -76,14 +76,14 @@ export async function desktopPaste(active: () => boolean, fallback: boolean): Pr
   }
   if (!active()) return undefined;
   const shareable = data.getProperty().shareOption === pasteboard.ShareOption.CROSSDEVICE;
-  if (!shareable) return undefined;
+  if (!shareable) return { text: '', shareable: false, notice: 'localOnly' };
   const text = await plainText(data, active);
   if (!active()) return undefined;
   // Text belongs to this tap's snapshot. Only images need a stable version
   // for deferred decoding and matching the computer's receipt.
   if (text) return { text, shareable };
   const change = changeCount(board);
-  if (change !== before) return undefined;
+  if (change !== before) return { text: '', shareable: false, notice: 'readFailed' };
   return { text: '', shareable, change, image: current => readDesktopImage(data, current) };
 }
 

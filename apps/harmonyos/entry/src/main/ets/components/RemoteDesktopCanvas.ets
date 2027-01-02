@@ -30,11 +30,36 @@ function mouseModifiers(event: BaseEvent): RemoteDesktopModifier[] {
   return keys;
 }
 
-function mouseButton(value: MouseButton): RemoteDesktopMouseButton | undefined {
+function mouseButton(value: MouseButton, sideButtons: boolean): RemoteDesktopMouseButton | undefined {
   if (value === MouseButton.Left) return 'left';
   if (value === MouseButton.Right) return 'right';
   if (value === MouseButton.Middle) return 'middle';
+  if (sideButtons) {
+    if (value === MouseButton.Back) return 'back';
+    if (value === MouseButton.Forward) return 'forward';
+  }
   return undefined;
+}
+
+function isSideButton(button: RemoteDesktopMouseButton): boolean {
+  return button === 'back' || button === 'forward';
+}
+
+function cleanSideButton(event: RemoteDesktopInputEvent): RemoteDesktopInputEvent {
+  if (event.kind !== 'mouseButton' || !isSideButton(event.button) || event.clicks === undefined) {
+    return event;
+  }
+  const clean: RemoteDesktopInputEvent = {
+    kind: 'mouseButton',
+    button: event.button,
+    action: event.action,
+  };
+  if (event.x !== undefined && event.y !== undefined) {
+    clean.x = event.x;
+    clean.y = event.y;
+  }
+  if (event.modifiers !== undefined) clean.modifiers = event.modifiers;
+  return clean;
 }
 
 @Component
@@ -57,6 +82,7 @@ export struct RemoteDesktopCanvas {
   @Prop @Watch('syncMode') buttons: boolean = false;
   @Prop @Watch('syncMode') mac: boolean = false;
   @Prop @Watch('syncMode') countsClicks: boolean = false;
+  @Prop @Watch('syncSideButtons') sideButtons: boolean = false;
   @Prop @Watch('syncMode') pointerSpeed: number = 1;
   @Prop @Watch('syncMode') screenWidth: number = 0;
   // The picture keeps its size under the system keyboard, which leaves less of it visible.
@@ -116,7 +142,10 @@ export struct RemoteDesktopCanvas {
     pendingTap: (): void => this.onPendingTap(),
     clearTouches: (): void => this.fingers.clear(),
     input: (event: RemoteDesktopInputEvent, releaseOnly: boolean = false): void => {
-      if (this.canControl) this.onInput(event, releaseOnly);
+      if (!this.canControl) return;
+      if (event.kind === 'mouseButton' && isSideButton(event.button) &&
+        !this.sideButtons && !releaseOnly && event.action !== 'up') return;
+      this.onInput(cleanSideButton(event), releaseOnly);
     },
     release: (reason: DesktopRelease): void => {
       if (reason === 'keyboard') this.onKeyboardFocus();
@@ -391,6 +420,10 @@ export struct RemoteDesktopCanvas {
     if (!this.mouseReady) this.dropMouse();
   }
 
+  private syncSideButtons(): void {
+    if (!this.sideButtons) this.dropMouse();
+  }
+
   private mouse(event: MouseEvent): void {
     if (!this.mounted || event.sourceTool === SourceTool.Pen) return;
     const device = event.deviceId ?? -1;
@@ -416,13 +449,13 @@ export struct RemoteDesktopCanvas {
       if (event.action === MouseAction.Move && event.pressedButtons !== undefined) {
         pressed = [];
         for (const value of event.pressedButtons) {
-          const held = mouseButton(value);
+          const held = mouseButton(value, this.sideButtons);
           if (held) pressed.push(held);
         }
       }
       this.gestures.mouse(point, undefined, undefined, device, flags, pressed);
     } else if (event.action === MouseAction.Press || event.action === MouseAction.Release) {
-      const button = mouseButton(event.button);
+      const button = mouseButton(event.button, this.sideButtons);
       if (!button) return;
       this.axes?.reset();
       this.gestures.mouse(point, button, event.action === MouseAction.Press, device, flags);
