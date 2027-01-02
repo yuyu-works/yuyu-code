@@ -19,7 +19,11 @@ const isSilent = (id: string, gen: number, epoch: number): boolean => {
 
 export function promoteSilentPage(id: string): boolean {
   const wasSilent = silentPages.delete(id)
-  readyCommits.get(id)?.flush()
+  const ready = readyCommits.get(id)
+  if (ready) {
+    ready.flush()
+    return false
+  }
   return wasSilent
 }
 
@@ -72,6 +76,7 @@ export function runOlderPage<T>(
           if (raf !== 0 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
           clearTimeout(timer)
           if (readyCommits.get(id) === handle) readyCommits.delete(id)
+          if (isSilent(id, gen, epoch)) silentPages.delete(id)
           if (run && alive()) {
             before?.()
             onReceive(page)

@@ -671,6 +671,7 @@ export function attachScaleHold({
     const top = viewport.scrollTop
     if (placedTop !== null && Math.abs(top - placedTop) < 1) return false
     if (userScrolling && placedTop === null) {
+      spot = null
       release()
       readSoon()
       return false

@@ -73,11 +73,9 @@ export function buildItemsIncremental(
         autoCollapse,
         null,
       )
-      const last = raw.at(-1)
-      const prefix =
-        last?.type === 'reply' && last.latest
-          ? [...raw.slice(0, -1), { ...last, latest: false }]
-          : raw
+      const prefix = raw.map((it) =>
+        it.type === 'reply' && it.latest ? { ...it, latest: false } : it,
+      )
       const items = [...prefix, ...(splitItem === 0 ? prev!.items : prev!.items.slice(splitItem))]
       const replies = [
         ...replyKeys(prefix),

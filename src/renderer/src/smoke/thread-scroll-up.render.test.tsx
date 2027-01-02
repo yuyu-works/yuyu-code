@@ -423,4 +423,233 @@ describe('thread scroll-up performance behaviors', () => {
     stopSteady()
     expect(pendingRequests.filter((r) => r.method === 'sessions.page')).toHaveLength(0)
   })
+
+  it('flushes a ready silent page without latching loadingOlder and still allows the next page load', async () => {
+    vi.useFakeTimers()
+    seedThread(30, 10, 90)
+    const prefetched = loadOlder(SESSION, false, { silent: true })
+    expect(prefetched).toBeDefined()
+    expect(useThreadsStore.getState().replicas[SESSION]?.loadingOlder).toBe(false)
+    const reqs = () => pendingRequests.filter((r) => r.method === 'sessions.page')
+    expect(reqs()).toHaveLength(1)
+
+    const page1: ThreadEntry[] = []
+    for (let t = 20; t < 30; t++) page1.push(...makeTurnEntries(t))
+    reqs()[0]!.answer({ entries: page1, older: 60 })
+    // Drain only microtasks; do not advance the 450 ms fallback timer.
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(useThreadsStore.getState().replicas[SESSION]?.older).toBe(90)
+    expect(useThreadsStore.getState().replicas[SESSION]?.loadingOlder).toBe(false)
+
+    // Reaching the top promotes the already-arrived silent page without issuing a second request
+    // or latching loadingOlder to true.
+    const promoted = loadOlder(SESSION)
+    expect(promoted).toBeDefined()
+    expect(useThreadsStore.getState().replicas[SESSION]?.older).toBe(60)
+    expect(useThreadsStore.getState().replicas[SESSION]?.loadingOlder).toBe(false)
+    expect(reqs()).toHaveLength(1)
+
+    await act(async () => {
+      expect(await promoted).toBe(true)
+    })
+
+    // A subsequent loadOlder immediately issues the next page request.
+    const second = loadOlder(SESSION)
+    expect(second).toBeDefined()
+    expect(reqs()).toHaveLength(2)
+    expect(useThreadsStore.getState().replicas[SESSION]?.loadingOlder).toBe(true)
+
+    const page2: ThreadEntry[] = []
+    for (let t = 10; t < 20; t++) page2.push(...makeTurnEntries(t))
+    await act(async () => {
+      reqs()[1]!.answer({ entries: page2, older: 30 })
+      expect(await second).toBe(true)
+    })
+    expect(useThreadsStore.getState().replicas[SESSION]?.older).toBe(30)
+    expect(useThreadsStore.getState().replicas[SESSION]?.loadingOlder).toBe(false)
+  })
+
+  it('keeps scrolling to older pages in Thread when a ready silent prefetch is promoted at the top', async () => {
+    seedThread(40, 25, 120)
+    const guard = mountGuard()
+    try {
+      render(
+        <TooltipProvider>
+          <Thread
+            sessionId={SESSION}
+            projectPath="/repo"
+            agentName="Agent"
+            working={false}
+            commenting={false}
+          />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      const viewport = document.querySelector<HTMLElement>(
+        '[data-kettu-region="thread"] [aria-label]',
+      )!
+      Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 600 })
+      Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 2400 })
+      viewport.scrollTop = 1800
+      await settle()
+      const content = viewport.querySelector<HTMLElement>('[data-slot="message-scroller-content"]')!
+      const stopSteady = installScrollSteadyMock(viewport, content)
+      const pageReqs = () => pendingRequests.filter((r) => r.method === 'sessions.page')
+
+      // Scroll up until the silent prefetch fires and all currently loaded items reach shownFrom=0,
+      // while the prefetched page has not yet arrived.
+      for (let step = 0; step < 30; step++) {
+        if (pageReqs().length === 1 && content.querySelectorAll('[data-message-id]').length >= 75) {
+          break
+        }
+        viewport.scrollTop = 100
+        fireEvent.wheel(viewport, { deltaY: -400 })
+        fireEvent.scroll(viewport)
+        await settle()
+      }
+      expect(pageReqs()).toHaveLength(1)
+      expect(content.querySelectorAll('[data-message-id]').length).toBe(75)
+      expect(useThreadsStore.getState().replicas[SESSION]?.loadingOlder).toBe(false)
+
+      // Move slightly below the top threshold, freeze timers so the 450 ms fallback cannot fire,
+      // and deliver the silent page into the ready queue.
+      viewport.scrollTop = 900
+      vi.useFakeTimers()
+      const page1: ThreadEntry[] = []
+      for (let t = 36; t < 40; t++) page1.push(...makeTurnEntries(t))
+      pageReqs()[0]!.answer({ entries: page1, older: 108 })
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(useThreadsStore.getState().replicas[SESSION]?.older).toBe(120)
+      expect(useThreadsStore.getState().replicas[SESSION]?.loadingOlder).toBe(false)
+
+      // User scrolls to the top before 450 ms elapses: Thread promotes and merges page 1 without
+      // latching loadingOlder=true or issuing a duplicate request.
+      viewport.scrollTop = 0
+      fireEvent.wheel(viewport, { deltaY: -400 })
+      fireEvent.scroll(viewport)
+      await act(async () => {
+        vi.advanceTimersByTime(20)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(useThreadsStore.getState().replicas[SESSION]?.older).toBe(108)
+      expect(useThreadsStore.getState().replicas[SESSION]?.loadingOlder).toBe(false)
+      expect(pageReqs()).toHaveLength(1)
+
+      // Continue scrolling up through the merged page in Thread: it must fetch the next older page.
+      for (let step = 0; step < 15; step++) {
+        if (pageReqs().length >= 2) break
+        viewport.scrollTop = 0
+        fireEvent.wheel(viewport, { deltaY: -400 })
+        fireEvent.scroll(viewport)
+        await act(async () => {
+          vi.advanceTimersByTime(20)
+          await Promise.resolve()
+          await Promise.resolve()
+        })
+      }
+      stopSteady()
+      expect(pageReqs()).toHaveLength(2)
+      expect(pageReqs()[1]!.params).toMatchObject({ sessionId: SESSION, before: 108 })
+      guard.expectNoCrash('scroll-up ready silent promote')
+    } finally {
+      guard.restore()
+    }
+  })
+
+  it('stays at the new scroll position when text scale changes mid-scroll before settle', () => {
+    vi.useFakeTimers()
+    const OriginalResizeObserver = globalThis.ResizeObserver
+    const prevTextSize = document.documentElement.dataset.textSize
+    const resizeRef: { run: (() => void) | null } = { run: null }
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        resizeRef.run = () => cb([], this as unknown as ResizeObserver)
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    } as unknown as typeof ResizeObserver
+
+    const viewport = document.createElement('div')
+    const content = document.createElement('div')
+    let scrollTop = 5000
+    const makeRow = (id: string, topInContent: number) => {
+      const row = document.createElement('div')
+      row.dataset.messageId = id
+      const p = document.createElement('p')
+      p.textContent = `Message ${id}`
+      row.appendChild(p)
+      const rect = () =>
+        ({
+          top: topInContent - scrollTop,
+          bottom: topInContent + 200 - scrollTop,
+          left: 0,
+          right: 700,
+          width: 700,
+          height: 200,
+        }) as DOMRect
+      row.getBoundingClientRect = rect
+      p.getBoundingClientRect = rect
+      content.appendChild(row)
+    }
+    makeRow('m-2000', 2000)
+    makeRow('m-5000', 5000)
+    viewport.appendChild(content)
+    document.body.appendChild(viewport)
+
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 600 })
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 10000 })
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v
+      },
+    })
+    viewport.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 600, left: 0, right: 800, width: 800, height: 600 }) as DOMRect
+    content.getBoundingClientRect = () =>
+      ({
+        top: -scrollTop,
+        bottom: 10000 - scrollTop,
+        left: 0,
+        right: 700,
+        width: 700,
+        height: 10000,
+      }) as DOMRect
+
+    const hold = attachScaleHold({
+      viewport,
+      content,
+      following: () => false,
+      toEnd: () => {},
+    })
+    try {
+      // Settle at 5000 so scale hold captures m-5000.
+      vi.advanceTimersByTime(150)
+
+      // Scroll from 5000 to 2000 and change text scale before the 100 ms read settles.
+      viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, bubbles: true }))
+      scrollTop = 2000
+      hold.scrolled()
+      vi.advanceTimersByTime(40)
+
+      document.documentElement.dataset.textSize = 'large'
+      resizeRef.run?.()
+      expect(viewport.scrollTop).toBe(2000)
+    } finally {
+      hold.dispose()
+      viewport.remove()
+      globalThis.ResizeObserver = OriginalResizeObserver
+      if (prevTextSize === undefined) delete document.documentElement.dataset.textSize
+      else document.documentElement.dataset.textSize = prevTextSize
+    }
+  })
 })

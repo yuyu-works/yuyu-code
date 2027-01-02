@@ -359,6 +359,50 @@ describe('incremental older-page merging and prefetch guards', () => {
     }
   })
 
+  it('clears latest on prepended replies even when followed by a trailing notice', () => {
+    const tailEntries = [
+      userEntry('u2', 'second turn'),
+      agentEntry('a2', 'second answer'),
+      turnEnd('e2'),
+    ]
+    const tailState = threadState(tailEntries)
+    const prev = buildItemsIncremental(
+      null,
+      tailState.order,
+      signatureOf(tailState),
+      false,
+      true,
+      null,
+    )
+
+    const olderEntries: ThreadEntry[] = [
+      userEntry('u1', 'first turn'),
+      agentEntry('a1', 'first answer'),
+      turnEnd('e1'),
+      {
+        kind: 'notice',
+        id: 'n1',
+        severity: 'warning',
+        title: 'Notice emitted after the reply',
+      },
+    ]
+    const mergedState = prependEntries(tailState, olderEntries)
+    inheritPrependCaches(tailState, mergedState, olderEntries.length)
+    const mergedSig = signatureOf(mergedState)
+
+    const next = buildItemsIncremental(prev, mergedState.order, mergedSig, false, true, null)
+    const full = buildItems(mergedState.order, mergedSig, false, true, null)
+    expect(next.items).toEqual(full)
+    expect(next.replies).toEqual(replyKeys(full))
+    const replies = next.items.filter(
+      (item): item is Extract<typeof item, { type: 'reply' }> => item.type === 'reply',
+    )
+    expect(replies.map((r) => [r.key, r.latest])).toEqual([
+      ['reply:u1', false],
+      ['reply:u2', true],
+    ])
+  })
+
   it('shifts virtualized window ranges in O(1) using prependDelta and gates silent prefetch safely', () => {
     const prevItems = [
       { key: 'u2', type: 'entry', id: 'u2', turnStart: true, char: 'u' },
