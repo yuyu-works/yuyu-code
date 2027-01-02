@@ -61,7 +61,7 @@ import { WorkChangesNotice } from '@renderer/features/session/entries/work-chang
 import { hasOmittedWorkChanges } from '@renderer/features/session/entries/work-changes-state'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { sameTaskRound } from '@renderer/features/tasks/same-task-round'
-import { useTasksStore } from '@renderer/stores/tasks'
+import { useTasksStore, useTaskStopping } from '@renderer/stores/tasks'
 import { hasAriaOverlay } from '@renderer/features/session/session-overlay'
 import { entryKey, isOwnAnswer, pendingAnswer, requestKey } from '@renderer/lib/own-answers'
 import { AnswerPause, pauseHandlers } from '@renderer/lib/answer-pause'
@@ -602,7 +602,7 @@ const CancelTaskDialog = lazyPart(() =>
 function TaskRequestBody({ item, onClose }: { item: InboxTaskItem; onClose: () => void }) {
   const { t } = useTranslation(['overview', 'tasks'])
   const [stopping, setStopping] = useState<InboxTaskItem['task'] | null>(null)
-  const [busy, setBusy] = useState(false)
+  const busy = useTaskStopping(item.task.id)
   const question = item.task.steps.find((s) => s.question)?.question
   return (
     <div>
@@ -665,9 +665,7 @@ function TaskRequestBody({ item, onClose }: { item: InboxTaskItem; onClose: () =
               !requestHostOnline(item.hostId)
             )
               return false
-            setBusy(true)
           }}
-          onCancelSettled={() => setBusy(false)}
           onCancelled={onClose}
         />
       )}

@@ -220,6 +220,14 @@ public struct RemoteDesktopShortcut: Identifiable, Hashable, Sendable {
     return (true, label.isEmpty ? nil : label)
   }
 
+  /// Clips typed shortcut names to `nameLimit` Unicode scalars (dropping control characters)
+  /// only once IME composition has ended so pinyin/marked text is never cut mid-composition.
+  public static func clipNameInput(_ text: String, isComposing: Bool) -> String {
+    guard !isComposing else { return text }
+    let clean = text.unicodeScalars.filter { $0.properties.generalCategory != .control }
+    return String(String.UnicodeScalarView(clean.prefix(nameLimit)))
+  }
+
   /// Creates a validated custom shortcut with an explicit `u-xxxxxxxx` identifier.
   public static func custom(
     id: String, name: String? = nil, key: Key, hand: Bool = false, isMac: Bool = true

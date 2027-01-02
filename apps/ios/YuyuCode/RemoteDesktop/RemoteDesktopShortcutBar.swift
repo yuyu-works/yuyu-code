@@ -192,10 +192,19 @@ struct ShortcutItemFace: View {
   var multiline = false
   var compactWidth: CGFloat = 58
 
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+  private var fitsFourCJK: Bool {
+    let uiFont = Typography.system(fontSize, .medium, like: .caption1, largest: 1.3, at: dynamicTypeSize)
+    let fourWidth = ceil(("截取选定" as NSString).size(withAttributes: [.font: uiFont]).width)
+    return fourWidth <= max(1, compactWidth - 1)
+  }
+
   var body: some View {
     if let title = item.title(mac: isMac) {
       if multiline {
-        Text(verbatim: title)
+        let caption = RemoteDesktopShortcutCapLayout.verticalCaption(title, fitsFour: fitsFourCJK)
+        Text(verbatim: caption)
           .font(.desktop(fontSize, .medium))
           .multilineTextAlignment(.center)
           .minimumScaleFactor(0.85)

@@ -349,7 +349,7 @@ function storeFixture(parity = kit.IOS_PARITY_UI) {
   f.LiveHost = LiveHost;
   class CompressionStub {}
   const deps = { ...kit, ...languageSync, ...drafts, sameHostAccount, GitHubReferenceWatch, IOS_PARITY_UI: parity,
-    forgetHomeModes() {},
+    forgetHomeModes() {}, forgetBotChatOrder() {}, pruneBotChatOrdersForHost() { return false; },
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
     currentHostStorageScope: () => f.currentHostStorageScope?.() ?? 'official',
     parseDeviceActivityList, HostCallError, normalizeLoadedDraft, SessionSendCoordinator, withSessionChanges, withThread,

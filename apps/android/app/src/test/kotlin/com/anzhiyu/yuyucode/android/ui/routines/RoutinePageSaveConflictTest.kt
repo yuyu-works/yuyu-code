@@ -36,11 +36,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -55,6 +55,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -158,7 +159,7 @@ class RoutinePageSaveConflictTest {
                 host = known,
                 client = ClientInfo(kind = "android", version = "0.0.42", platform = "android 15"),
                 deviceKey = { deviceKey },
-                timing = RemoteChannel.Timing(attemptMs = 2_000L, backoffMs = 20L, quietMs = 60_000L, waitingQuietMs = 60_000L),
+                timing = RemoteChannel.Timing(backoffMs = 20L, quietMs = 60_000L, waitingQuietMs = 60_000L),
                 connect = {
                     val (cMem, sMem) = MemoryTransport.pair()
                     serverScope.launch {
@@ -275,61 +276,76 @@ class RoutinePageSaveConflictTest {
 
             val app = AppModel(RuntimeEnvironment.getApplication())
             appModel = app
-            app.setRelayEnabled(false)
-
-            val host = HostModel(known, channel, deviceCache = null, app = app, dispatcher = mainDispatcher)
-            hostModel = host
-            @Suppress("UNCHECKED_CAST")
-            val registered = AppModel::class.java.getDeclaredField("hostModels")
-                .apply { isAccessible = true }
-                .get(app) as MutableMap<String, HostModel>
-            registered[host.id] = host
 
             runBlocking {
-                channel.start()
-                withTimeout(5_000L) { host.state.first { it.linkVisual == HostLinkVisual.Online } }
+                withTimeout(15_000L) {
+                    // Register the host on AppModel's main dispatcher and mark it exempt from
+                    // rebuildVisibleHosts(), otherwise AppModel's startup observers can race
+                    // against the test thread and stop the injected host before it comes online.
+                    val host = withContext(mainDispatcher) {
+                        app.setRelayEnabled(false)
+                        val created = HostModel(known, channel, deviceCache = null, app = app, dispatcher = mainDispatcher)
+                        hostModel = created
+                        @Suppress("UNCHECKED_CAST")
+                        val demoIds = AppModel::class.java.getDeclaredField("demoHostIds")
+                            .apply { isAccessible = true }
+                            .get(app) as MutableSet<String>
+                        @Suppress("UNCHECKED_CAST")
+                        val registered = AppModel::class.java.getDeclaredField("hostModels")
+                            .apply { isAccessible = true }
+                            .get(app) as MutableMap<String, HostModel>
+                        demoIds += created.id
+                        registered[created.id] = created
+                        created
+                    }
 
-                val page = withContext(mainDispatcher) {
-                    RoutinePageState(app, host, initial.id, pageScope).also { it.accept(initial) }
+                    channel.start()
+                    host.state.first { it.linkVisual == HostLinkVisual.Online }
+
+                    val page = withContext(mainDispatcher) {
+                        RoutinePageState(app, host, initial.id, pageScope).also { it.accept(initial) }
+                    }
+
+                    // 1. Earlier routines.list stream stalls halfway
+                    val beforeStart = routineListRequests.get()
+                    armHalfStream.set(true)
+                    val stalledRead = serverScope.async { host.client.routines() }
+                    firstStreamPaused.await()
+                    assertEquals(beforeStart + 1, routineListRequests.get())
+
+                    // 2. Computer modifies the routine while stream #1 is still half-received
+                    current.set(computerEdit)
+
+                    // 3. RoutinePageState.save must send an independent routines.list and report conflict
+                    val saveJobs = withContext(mainDispatcher) {
+                        page.save(initial, RoutineChange.Prompt("Phone prompt"))
+                        pageScope.coroutineContext[Job]!!.children.toList()
+                    }
+                    saveJobs.forEach { it.join() }
+                    assertEquals(beforeStart + 2, routineListRequests.get())
+                    assertEquals(0, routineUpdates.get())
+                    val (busyAfterSave, saveError, promptAfterSave) = withContext(mainDispatcher) {
+                        Triple(page.busy, page.saveError, page.routine?.prompt)
+                    }
+                    assertFalse(busyAfterSave)
+                    assertEquals(changedRoutineMessage(), saveError)
+                    assertEquals("Computer prompt", promptAfterSave)
+
+                    // Release stalled stream #1
+                    releaseFirstStream.complete(Unit)
+                    stalledRead.await()
+
+                    // 4. Going to background retains list cache (next read sends cached 64-hex etag)
+                    withContext(mainDispatcher) { host.onEnterBackground() }
+                    host.client.routines()
+                    val tagAfterBackground = routineConditions.last()
+                    assertTrue("Expected cached 64-hex etag after backgrounding, got $tagAfterBackground", tagAfterBackground?.length == 64)
+
+                    // 5. AppModel.trimMemory() (invoked by YuyuApplication.onTrimMemory) clears list cache
+                    withContext(mainDispatcher) { app.trimMemory() }
+                    host.client.routines()
+                    assertEquals("", routineConditions.last())
                 }
-
-                // 1. Earlier routines.list stream stalls halfway
-                val beforeStart = routineListRequests.get()
-                armHalfStream.set(true)
-                val stalledRead = serverScope.async { host.client.routines() }
-                withTimeout(5_000L) { firstStreamPaused.await() }
-                assertEquals(beforeStart + 1, routineListRequests.get())
-
-                // 2. Computer modifies the routine while stream #1 is still half-received
-                current.set(computerEdit)
-
-                // 3. RoutinePageState.save must send an independent routines.list and report conflict
-                withContext(mainDispatcher) {
-                    page.save(initial, RoutineChange.Prompt("Phone prompt"))
-                }
-                withTimeout(5_000L) {
-                    while (withContext(mainDispatcher) { page.busy || page.saveError == null }) delay(10L)
-                }
-                assertEquals(beforeStart + 2, routineListRequests.get())
-                assertEquals(0, routineUpdates.get())
-                val (saveError, promptAfterSave) = withContext(mainDispatcher) { page.saveError to page.routine?.prompt }
-                assertEquals(changedRoutineMessage(), saveError)
-                assertEquals("Computer prompt", promptAfterSave)
-
-                // Release stalled stream #1
-                releaseFirstStream.complete(Unit)
-                withTimeout(5_000L) { stalledRead.await() }
-
-                // 4. Going to background retains list cache (next read sends cached 64-hex etag)
-                withContext(mainDispatcher) { host.onEnterBackground() }
-                withTimeout(5_000L) { host.client.routines() }
-                val tagAfterBackground = routineConditions.last()
-                assertTrue("Expected cached 64-hex etag after backgrounding, got $tagAfterBackground", tagAfterBackground?.length == 64)
-
-                // 5. AppModel.trimMemory() (invoked by YuyuApplication.onTrimMemory) clears list cache
-                withContext(mainDispatcher) { app.trimMemory() }
-                withTimeout(5_000L) { host.client.routines() }
-                assertEquals("", routineConditions.last())
             }
         } finally {
             releaseFirstStream.complete(Unit)

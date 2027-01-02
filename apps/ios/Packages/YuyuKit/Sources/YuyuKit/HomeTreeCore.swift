@@ -988,10 +988,12 @@ public enum HomeProjectSessionOrder {
       ? base.map { [$0] } : WorkflowPlacement.blocks(base, id: { $0.id }, task: { $0.nodes.first?.task })
     switch sort {
     case .activity, .created:
+      let yesterday = calendar.date(byAdding: .day, value: -1, to: now)
+      let weekStart = calendar.dateInterval(of: .weekOfYear, for: now)?.start
       for block in blocks {
         // A workflow goes under its conversation's date, or one date would show twice.
         let at = sort == .created ? block[0].createdAt : block[0].updatedAt
-        let kind = day(at, now: now, calendar: calendar)
+        let kind = day(at, now: now, yesterday: yesterday, weekStart: weekStart, calendar: calendar)
         if groups.last?.kind == kind {
           groups[groups.count - 1].rows += block
         } else {
@@ -1004,15 +1006,112 @@ public enum HomeProjectSessionOrder {
     return groups
   }
 
+  /// Returns ordered rows for Home without computing Calendar day/month section headers.
+  /// Matches `groups(...).flatMap(\.rows)` exactly while avoiding per-session ICU Calendar work.
+  public static func orderedRows(
+    _ nodes: [HomeTreeNode],
+    foldingIn projectPath: String? = nil,
+    sort: SessionSort,
+    order: [String]?,
+    pinnedSort: SessionSort,
+    pinnedOrder: [String]?,
+    untitledSessionTitle: String = "New session"
+  ) -> [HomeTreeRow] {
+    let pinned = HomeTreeRow.rows(nodes.filter { $0.pinnedAt != nil }, foldingIn: nil)
+    let rest = HomeTreeRow.rows(nodes.filter { $0.pinnedAt == nil }, foldingIn: projectPath)
+    let sortedPinned =
+      pinned.isEmpty
+      ? []
+      : sorted(
+        pinned,
+        by: pinnedSort,
+        order: pinnedOrder,
+        unlisted: .bottom,
+        untitledSessionTitle: untitledSessionTitle
+      )
+    let sortedRest = sorted(
+      rest,
+      by: sort,
+      order: order,
+      unlisted: .top,
+      untitledSessionTitle: untitledSessionTitle
+    )
+    if sort == .custom {
+      return sortedPinned + sortedRest
+    }
+    let placedRest = WorkflowPlacement.blocks(sortedRest, id: { $0.id }, task: { $0.nodes.first?.task })
+      .flatMap(\.self)
+    return sortedPinned + placedRest
+  }
+
+  /// Returns workflow-placed row blocks for Home in a single pass without Calendar day bucketing
+  /// or duplicate `WorkflowPlacement.blocks` work.
+  public static func orderedBlocks(
+    _ nodes: [HomeTreeNode],
+    foldingIn projectPath: String? = nil,
+    sort: SessionSort,
+    order: [String]?,
+    pinnedSort: SessionSort,
+    pinnedOrder: [String]?,
+    untitledSessionTitle: String = "New session"
+  ) -> [[HomeTreeRow]] {
+    let pinned = HomeTreeRow.rows(nodes.filter { $0.pinnedAt != nil }, foldingIn: nil)
+    let rest = HomeTreeRow.rows(nodes.filter { $0.pinnedAt == nil }, foldingIn: projectPath)
+    let sortedPinned =
+      pinned.isEmpty
+      ? []
+      : sorted(
+        pinned,
+        by: pinnedSort,
+        order: pinnedOrder,
+        unlisted: .bottom,
+        untitledSessionTitle: untitledSessionTitle
+      )
+    let sortedRest = sorted(
+      rest,
+      by: sort,
+      order: order,
+      unlisted: .top,
+      untitledSessionTitle: untitledSessionTitle
+    )
+    if sort == .custom {
+      return (sortedPinned + sortedRest).map { [$0] }
+    }
+    let restBlocks = WorkflowPlacement.blocks(sortedRest, id: { $0.id }, task: { $0.nodes.first?.task })
+    if sortedPinned.isEmpty {
+      return restBlocks
+    }
+    return WorkflowPlacement.blocks(
+      sortedPinned + restBlocks.flatMap(\.self),
+      id: { $0.id },
+      task: { $0.nodes.first?.task }
+    )
+  }
+
   /// Today, Yesterday, earlier this week, else the month, for a time in milliseconds.
   public static func day(_ ms: Double, now: Date, calendar: Calendar) -> HomeProjectSessionGroup.Kind {
+    day(
+      ms,
+      now: now,
+      yesterday: calendar.date(byAdding: .day, value: -1, to: now),
+      weekStart: calendar.dateInterval(of: .weekOfYear, for: now)?.start,
+      calendar: calendar
+    )
+  }
+
+  private static func day(
+    _ ms: Double,
+    now: Date,
+    yesterday: Date?,
+    weekStart: Date?,
+    calendar: Calendar
+  ) -> HomeProjectSessionGroup.Kind {
     let date = Date(timeIntervalSince1970: ms / 1000)
     if calendar.isDate(date, inSameDayAs: now) || date > now { return .today }
-    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday)
-    {
+    if let yesterday, calendar.isDate(date, inSameDayAs: yesterday) {
       return .yesterday
     }
-    if let week = calendar.dateInterval(of: .weekOfYear, for: now), date >= week.start { return .thisWeek }
+    if let weekStart, date >= weekStart { return .thisWeek }
     let month = calendar.date(from: calendar.dateComponents([.year, .month], from: date)) ?? date
     return .month(month)
   }

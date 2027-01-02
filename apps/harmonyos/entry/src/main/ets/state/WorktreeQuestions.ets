@@ -2,12 +2,13 @@
 // those an ended task kept. All three open WorktreeRemovalSheet.
 
 import type {
-  AnswerCheck, BotDelivery, BotDeliveryStep, SessionSummary, TaskKeptWorktree, WorktreeInspection,
+  AnswerCheck, BotDelivery, BotDeliveryStep, SessionSummary, TaskKeptWorktree, WorktreeHold, WorktreeInspection,
   WorktreeKeptRepository, WorktreeRemoved,
 } from '@yuyu/kit';
 import { worktreeDiscardAsks, WorktreeRemoval, worktreeRemoveChoice } from '@yuyu/kit';
 import type { AppLanguage } from '../theme/Strings';
 import { fillWords, worktreeHoldWords, worktreeStrings } from '../theme/WorktreeStrings';
+import { taskWorktreeOutcomeLines } from '../yuyu/YuyuWorktreeText';
 import type { AppStore } from './AppStore';
 
 /** What a question about removing a worktree is about, and what its answer does. */
@@ -106,7 +107,13 @@ export function taskWorktreeQuestion(store: AppStore, hostId: string, taskId: st
       const removed: WorktreeRemoved = {
         text: result.kept.length === 0
           ? fillWords(copy.removedOnly, 'title', kept.branch) : fillWords(copy.partKept, 'branch', kept.branch),
-        kept: worktreeHoldWords(result.kept, language),
+        kept: taskWorktreeOutcomeLines(
+          result.kept,
+          (items: WorktreeHold[]): string[] => worktreeHoldWords(items, language),
+          result.removedPaths,
+          result.notices,
+          language,
+        ),
         saved: result.saved,
       };
       return removed;

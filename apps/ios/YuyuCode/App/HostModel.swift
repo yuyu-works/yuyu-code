@@ -70,8 +70,18 @@ final class HostModel: Identifiable {
   /// The host's lists as this device keeps them. Views read the copies of each list below, so a
   /// change to one session's summary redraws only what reads the summaries.
   @ObservationIgnored private var cache = HostCache() {
-    didSet { publish() }
+    didSet {
+      if !suppressCachePublish, cacheBatcher.markDirty() { publish() }
+    }
   }
+  @ObservationIgnored private var suppressCachePublish = false
+  @ObservationIgnored private var cacheBatcher = HostCachePublishBatcher()
+  /// Account ID whose scoped list cache this host reads and writes (`nil` when signed out).
+  @ObservationIgnored private var cacheAccountId: String?
+  @ObservationIgnored private var hydrationGeneration = 0
+  @ObservationIgnored private var hydrationTask: Task<Void, Never>?
+  /// True once initial off-main cache hydration has finished (or no disk cache is attached).
+  private(set) var cacheHydrated = true
   private(set) var summaries: [String: SessionSummary] = [:]
   /// The same summaries, each observed on its own, for the rows that show one session's.
   @ObservationIgnored private let summaryById = ObservedByKey<String, SessionSummary>()
@@ -275,6 +285,8 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var task: Task<Void, Never>?
   /// Active full reload triggered by a non-resumed connection; cancelled when a newer connect or disconnect occurs.
   @ObservationIgnored private var reloadTask: Task<Void, Never>?
+  /// Non-Home secondary RPCs (Inbox, Settings, Providers, Remote status) running after Phase 1 makes Home fresh.
+  @ObservationIgnored private var secondaryReloadTask: Task<Void, Never>?
   private enum WelcomeRefresh {
     case reload(Int)
     case resume
@@ -429,13 +441,19 @@ final class HostModel: Identifiable {
     let generation = welcomeGeneration
     do {
       let status = try await RemoteDesktopClient(channel: client.channel).status()
-      guard generation == welcomeGeneration else { return }
-      desktopStatusGeneration = generation
-      remoteDesktopStatus = status
-      remoteDesktopUnsupported = !status.supported
+      var next = RemoteDesktopStatusState(
+        status: remoteDesktopStatus, unsupported: remoteDesktopUnsupported, generation: desktopStatusGeneration)
+      guard next.apply(status: status, forGeneration: generation, currentGeneration: welcomeGeneration) else { return }
+      desktopStatusGeneration = next.generation
+      remoteDesktopStatus = next.status
+      remoteDesktopUnsupported = next.unsupported
     } catch let error as HostRequestError where error.isUnsupportedMethod || error.code == "forbidden" {
-      remoteDesktopStatus = nil
-      remoteDesktopUnsupported = true
+      var next = RemoteDesktopStatusState(
+        status: remoteDesktopStatus, unsupported: remoteDesktopUnsupported, generation: desktopStatusGeneration)
+      guard next.markUnsupported(forGeneration: generation, currentGeneration: welcomeGeneration) else { return }
+      desktopStatusGeneration = next.generation
+      remoteDesktopStatus = next.status
+      remoteDesktopUnsupported = next.unsupported
     } catch {
       // Preserve last known status on transient network errors.
     }
@@ -475,20 +493,29 @@ final class HostModel: Identifiable {
     }
   }
 
+  /// Coalesces multiple `cache` mutations inside `body` into a single `publish()` pass.
+  private func batchCache(_ body: () -> Void) {
+    cacheBatcher.begin()
+    defer {
+      if cacheBatcher.end() { publish() }
+    }
+    body()
+  }
+
   /// Copies each list that changed out of the cache, and hands each open session its own summary.
   private func publish() {
     var moved = false
     var touched: Set<String> = []
     if cache.summaryRevision != summaryRevision {
-      // Only the sessions the cache says changed are compared, unless any may have.
-      let changed = cache.changedSessions(since: summaryRevision)
+      // Only the sessions the cache says changed are compared, unless any may have or the cache was reset.
+      let changed = summaryRevision < cache.summaryRevision ? cache.changedSessions(since: summaryRevision) : nil
       summaryRevision = cache.summaryRevision
       let before = summaries
       summaries = cache.summaries
       var waitingBotMainTouched = false
       var acpSessionIdTouched = false
       for id in changed ?? Set(before.keys).union(summaries.keys) where before[id] != summaries[id] {
-        summaryById[id] = summaries[id]
+        summaryById.updateIfTracked(id, to: summaries[id])
         touched.insert(id)
         if WaitingBotMainSessions.matches(before[id]) || WaitingBotMainSessions.matches(summaries[id]) {
           waitingBotMainTouched = true
@@ -699,7 +726,9 @@ final class HostModel: Identifiable {
 
   /// One session's summary, which a view that reads it here is drawn again for only when that
   /// summary changes, where reading `summaries` draws it again on any session's change.
-  func summary(_ id: String) -> SessionSummary? { summaryById[id] }
+  func summary(_ id: String) -> SessionSummary? {
+    summaryById.value(for: id) { cache.summaries[id] }
+  }
 
   /// Maps requested `acpSessionId` values to matching session IDs without observing the whole
   /// `summaries` dictionary; callers subscribe to `acpSessionIdGeneration` instead.
@@ -731,7 +760,7 @@ final class HostModel: Identifiable {
 
   init(
     info: HostInfo, channel: any HostChannel, deviceName: String? = nil, deviceCache: DeviceCache? = nil,
-    drafts: DraftStore? = nil
+    drafts: DraftStore? = nil, accountId: String? = nil
   ) {
     self.info = info
     let artifactCache = ArtifactCache(diskFolder: deviceCache != nil ? ArtifactCache.diskFolder(for: info.id) : nil)
@@ -746,23 +775,199 @@ final class HostModel: Identifiable {
     self.deviceName = deviceName
     self.deviceCache = deviceCache
     self.drafts = drafts
-    if let saved = deviceCache?.lists(info.id) {
-      if saved.known?.contains(.agents) != false { previousShareAgents = (saved.savedAt, saved.agents) }
-      cache.load(saved)
-      cachedAt = saved.savedAt
-      // Its assistant stays marked and first until the computer says what it has.
-      if saved.personalAgent == true { features = [personalAgentV1Feature] }
-    }
+    self.cacheAccountId = accountId
+    self.cacheHydrated = true
     botOrderUnsent = HomeBotOrder.isUnsent(for: info.id)
-    // An initializer's own assignments run no observers.
-    publish()
     screens.onUnwatch = { [weak self] sessionId in
       self?.sessionModels[sessionId]?.unwatched()
       self?.scheduleReleaseThreads()
     }
+    botScreens.onShowSettled = { [weak self] token, succeeded in
+      self?.cache.settleBotUnreadClear(token: token, succeeded: succeeded)
+    }
+    botScreens.onChatMarkReadSettled = { [weak self] token, sessionId, succeeded in
+      self?.cache.settleBotUnreadChat(token: token, sessionId: sessionId, succeeded: succeeded)
+    }
     asking.onSlow { [weak self] in self?.answersSlowly = $0 }
     readAhead = threadReadAhead(over: channel)
     asking.onWait { [weak self] in self?.app?.allHosts.forEach { $0.readAhead?.update() } }
+  }
+
+  /// Hydrates this host's cached lists off the main thread for `accountId`, skipping disk I/O,
+  /// JSON decoding, and tree construction before the first frame.
+  func hydrateCachedLists(accountId: String?) {
+    cacheAccountId = accountId
+    hydrationTask?.cancel()
+    hydrationTask = nil
+    hydrationGeneration += 1
+    let generation = hydrationGeneration
+    guard let store = deviceCache, !wasRemoved else {
+      cacheHydrated = true
+      return
+    }
+    cacheHydrated = false
+    let hostId = id
+    hydrationTask = Task.detached(priority: .userInitiated) { [weak self] in
+      let loaded = await store.loadListsAsync(hostId, accountId: accountId)
+      guard !Task.isCancelled else { return }
+      let prepared = loaded.map { HostCacheHydration.prepare($0, accountId: accountId) }
+      guard !Task.isCancelled else { return }
+      await MainActor.run {
+        guard let self, self.hydrationGeneration == generation else { return }
+        self.hydrationTask = nil
+        if let prepared,
+          HostCacheHydration.shouldApply(
+            loadedAccountId: prepared.accountId,
+            currentAccountId: self.cacheAccountId,
+            hasLiveData: self.hasLiveSessionSync || (self.loaded && self.cachedAt == nil),
+            isReloadingLists: self.reloadTask != nil || self.readingLists || self.sessionsRefreshTask != nil,
+            hostRemoved: self.wasRemoved || self.deviceCache == nil,
+            belongsElsewhere: self.belongsElsewhere(signedIn: self.cacheAccountId)
+          )
+        {
+          self.applyPreparedCache(prepared)
+        }
+        self.cacheHydrated = true
+        if self.app?.hosts.allSatisfy(\.cacheHydrated) ?? true {
+          HomeBoard.refreshNow()
+        }
+      }
+    }
+  }
+
+  /// Applies pre-built off-main cache hydration results directly without rebuilding `HomeTree`.
+  private func applyPreparedCache(_ hydrated: PreparedHostLists) {
+    suppressCachePublish = true
+    cache = hydrated.cache
+    suppressCachePublish = false
+
+    summaryRevision = hydrated.cache.summaryRevision
+    summaries = hydrated.cache.summaries
+    summaryById.updateAllTracked { hydrated.cache.summaries[$0] }
+    if waitingBotMainSessions != hydrated.waitingBotMainSessions {
+      waitingBotMainSessions = hydrated.waitingBotMainSessions
+    }
+    if hydrated.cache.summaries.values.contains(where: { $0.acpSessionId != nil }) {
+      acpSessionIdGeneration += 1
+    }
+    summaryMutationSeq += 1
+    summaryBaselineSeq = summaryMutationSeq
+    summaryMutationById.removeAll()
+    for model in sessionModels.values { model.summaryChanged(summaries[model.id]) }
+    if cachedPermissionCount != hydrated.permissionCount { cachedPermissionCount = hydrated.permissionCount }
+    if cachedPermissionCountByProject != hydrated.permissionCountByProject {
+      cachedPermissionCountByProject = hydrated.permissionCountByProject
+    }
+    tasks = hydrated.cache.tasks
+    publishedBotsById = hydrated.cache.bots
+    botById.updateAllTracked { hydrated.cache.bots[$0] }
+    for (botId, newBot) in hydrated.cache.bots {
+      syncBotAvatarCache(botId: botId, before: nil, after: newBot)
+    }
+    if bots != hydrated.orderedBots {
+      bots = hydrated.orderedBots
+      app?.retryDeferredBotShares()
+    }
+    if botRequests != hydrated.sortedBotRequests {
+      let before = botRequests
+      botRequests = hydrated.sortedBotRequests
+      let index = { (requests: [BotRequest]) in Dictionary(requests.map { ($0.id, $0) }) { first, _ in first } }
+      Self.publish(index(hydrated.sortedBotRequests), before: index(before), into: botRequestById)
+      Self.publish(
+        ThreadRefs.workBySession(hydrated.sortedBotRequests), before: ThreadRefs.workBySession(before),
+        into: botRequestBySession)
+    }
+    if botChannels != hydrated.cache.botChannels { botChannels = hydrated.cache.botChannels }
+    if personalBotId != hydrated.cache.personalBotId { personalBotId = hydrated.cache.personalBotId }
+    if botRoutingMode != hydrated.cache.botRoutingMode { botRoutingMode = hydrated.cache.botRoutingMode }
+    let nextBotOrder = botOrderUnsent ? nil : hydrated.cache.botOrder
+    if botOrder != nextBotOrder { botOrder = nextBotOrder }
+    if botPins != hydrated.cache.botPins { botPins = hydrated.cache.botPins }
+    if botMemoryProposals != hydrated.cache.botMemoryProposals { botMemoryProposals = hydrated.cache.botMemoryProposals }
+    if projects != hydrated.cache.projects { projects = hydrated.cache.projects }
+    if homeIndex != hydrated.treeIndex { homeIndex = hydrated.treeIndex }
+    let nodes = hydrated.treeNodes.map { HomeNode(host: self, core: $0) }
+    cachedHomeTree = nodes
+    let groups = HomeGroups(nodes)
+    homeGroups = groups
+    if cachedNeedsYou != groups.needsYou { cachedNeedsYou = groups.needsYou }
+    setHomeTotals(HomeTotals(nodes))
+    if requestRounds != hydrated.cache.requestRounds { requestRounds = hydrated.cache.requestRounds }
+    if noProject != hydrated.cache.noProject { noProject = hydrated.cache.noProject }
+    if agents != hydrated.cache.agents { agents = hydrated.cache.agents }
+    if agentOptions != hydrated.cache.agentOptions { agentOptions = hydrated.cache.agentOptions }
+    if prepared != hydrated.cache.prepared { prepared = hydrated.cache.prepared }
+    if known != hydrated.cache.known { known = hydrated.cache.known }
+    if boardListReady != hydrated.cache.boardListReady { boardListReady = hydrated.cache.boardListReady }
+    cachedAt = hydrated.cached.savedAt
+    if hydrated.cached.known?.contains(.agents) != false {
+      previousShareAgents = (hydrated.cached.savedAt, hydrated.cached.agents)
+    }
+    // Its assistant stays marked and first until the computer says what it has.
+    if hydrated.cached.personalAgent == true && features.isEmpty {
+      features = [personalAgentV1Feature]
+    }
+  }
+
+  /// Clears in-memory lists and invalidates any in-flight reload when the signed-in account
+  /// changes or signs out. Hydrates from the new account's scoped cache only when `hydrate` is
+  /// true (offline hosts); still-connected hosts reload live after `remote.accountChanged()`.
+  @discardableResult
+  func resetForAccountChange(to accountId: String?, hydrate: Bool) -> Int {
+    hydrationTask?.cancel()
+    hydrationTask = nil
+    hydrationGeneration += 1
+    cacheAccountId = accountId
+    deferredWelcome = nil
+    reloadTask?.cancel()
+    reloadTask = nil
+    secondaryReloadTask?.cancel()
+    secondaryReloadTask = nil
+    cancelSessionsRefresh()
+    readingLists = false
+    connectionRecovery.invalidateInFlightReload()
+    clearCachedListsInMemory()
+    if hydrate {
+      hydrateCachedLists(accountId: accountId)
+    } else {
+      cacheHydrated = true
+    }
+    HomeBoard.refreshNow()
+    return connectionRecovery.reloadGeneration
+  }
+
+  /// Finishes account-change recovery after `remote.accountChanged()` settles. If a direct or
+  /// self-hosted relay connection stayed up and this host remains visible under `accountId`,
+  /// requests a full in-place reload; if the connection dropped meanwhile, hydrates any scoped
+  /// cache for `accountId`.
+  func completeAccountChange(for accountId: String?, wasConnected: Bool, clearGeneration: Int) {
+    guard cacheAccountId == accountId, !wasRemoved, !belongsElsewhere(signedIn: accountId) else { return }
+    guard wasConnected else { return }
+    if state.isConnected {
+      guard connectionRecovery.reloadGeneration == clearGeneration else { return }
+      if let generation = connectionRecovery.requestReload() {
+        if remote != nil && app?.foreground == false {
+          deferredWelcome = .reload(generation)
+        } else {
+          startReload(generation: generation, inPlace: true)
+        }
+      }
+    } else {
+      hydrateCachedLists(accountId: accountId)
+    }
+  }
+
+  private func clearCachedListsInMemory() {
+    hasLiveSessionSync = false
+    hasLiveBotsSync = false
+    hasCompleteAgentList = false
+    botListFailed = false
+    gaps = [:]
+    previousShareAgents = nil
+    cachedAt = nil
+    listsDropped = false
+    if !state.isConnected { features = [] }
+    cache = HostCache()
   }
 
   /// Reads beside `client`, whose requests are what the user waits for.
@@ -809,6 +1014,10 @@ final class HostModel: Identifiable {
   /// Stops every pending or future cache write for this host when its server is removed.
   /// Pass `deleteSharedDiskCaches: false` when another remaining server still knows this host.
   func discardCaches(deleteSharedDiskCaches: Bool = true) {
+    hydrationTask?.cancel()
+    hydrationTask = nil
+    hydrationGeneration += 1
+    cacheHydrated = true
     savedUsage = nil
     readAhead?.stop()
     readAhead = nil
@@ -822,6 +1031,10 @@ final class HostModel: Identifiable {
   /// Deletes what this device saved of the host, its sessions' drafts included, and saves nothing
   /// of it from now on.
   func deleteCache() {
+    hydrationTask?.cancel()
+    hydrationTask = nil
+    hydrationGeneration += 1
+    cacheHydrated = true
     savedUsage = nil
     cache.resetSessionsRevision()
     hasLiveSessionSync = false
@@ -930,7 +1143,7 @@ final class HostModel: Identifiable {
   /// Only lists the host sent are saved, not saved ones with events on top.
   private func saveLists() {
     guard loaded, cachedAt == nil else { return }
-    deviceCache?.save(cache.cached(personalAgent: supportsPersonalAgent), for: id)
+    deviceCache?.save(cache.cached(personalAgent: supportsPersonalAgent), for: id, accountId: cacheAccountId)
   }
 
   /// What is shown stops being live, and carries the time it was last current until the host sends
@@ -1301,12 +1514,17 @@ final class HostModel: Identifiable {
     task = nil
     readAhead?.stop()
     readAhead = nil
+    hydrationTask?.cancel()
+    hydrationTask = nil
+    hydrationGeneration += 1
     createdBotSpends?.stopAll()
     screens.disconnected()
     connectionRecovery.stop()
     resumedSettingsTask?.cancel()
     reloadTask?.cancel()
     reloadTask = nil
+    secondaryReloadTask?.cancel()
+    secondaryReloadTask = nil
     cancelSessionsRefresh()
     cache.markSessionsNeedSync()
     sessionModels.values.forEach { $0.cancelOpening() }
@@ -1462,6 +1680,34 @@ final class HostModel: Identifiable {
       } catch {
         actionError = words(for: error)
         cache.restorePinnedProjectOrder(previousOrder, ifOrder: order)
+        HomeBoard.refreshNow()
+      }
+      saveLists()
+    }
+  }
+
+  /// Optimistically updates a project's session sort/order and writes `projects.setSessionSort`;
+  /// rolls back and reports the error on refusal.
+  func setSessionSort(
+    _ sort: SessionSort,
+    for group: SessionSortGroup,
+    order: [String]? = nil,
+    onSuccess: (@MainActor () -> Void)? = nil,
+    onFailure: (@MainActor () -> Void)? = nil
+  ) {
+    let previous = cache.setSessionSort(sort, order: order, for: group)
+    HomeBoard.refreshNow()
+    Task {
+      do {
+        try await client.setSessionSort(sort, for: group, order: order)
+        onSuccess?()
+      } catch {
+        actionError = words(for: error)
+        if let previous {
+          cache.restoreSessionSort(
+            previous.sort, order: previous.order, for: group, ifSort: sort, ifOrder: order)
+        }
+        onFailure?()
         HomeBoard.refreshNow()
       }
       saveLists()
@@ -1790,6 +2036,7 @@ final class HostModel: Identifiable {
       deleteSavedThreads(of: sessionIds)
       discardDrafts(of: sessionIds)
       client.pictures.forget(sessions: sessionIds)
+      app?.pruneDeletedSessionNavigation(hostId: self.id, sessionIds: sessionIds)
     }
   }
 
@@ -1981,6 +2228,7 @@ final class HostModel: Identifiable {
       saveLists()
       settleBotOrder()
       reconcileBotShares()
+      app?.botChatOrders.pruneBots(hostId: id, keeping: Set(bots.map(\.id)))
     } else if connection == welcomeGeneration, state.isConnected, !botsLoadedLive,
       cache.isPendingList(.bots, epoch: botsAskEpoch)
     {
@@ -2056,46 +2304,74 @@ final class HostModel: Identifiable {
     agents.menuAgents.filter { $0.capabilities?.mcpHttp != false }
   }
 
-  /// 登记或更新某个页面正在查看的 Bot 与对话会话；已连接时同步本地乐观清除未读并有序上报 `bots.show`。
+  /// Registers a screen viewing a Bot chat and optimistically clears unread state for that chat alone.
   func botAppear(_ screen: UUID, botId: String, chatSessionId: String? = nil) {
-    if state.isConnected {
-      clearBotUnreadOptimistically(botId)
+    if let token = botScreens.appear(screen, botId: botId, chatSessionId: chatSessionId) {
+      clearBotUnreadOptimistically(botId, chatSessionId: chatSessionId, pendingToken: token)
     }
-    botScreens.appear(screen, botId: botId, chatSessionId: chatSessionId)
   }
 
-  /// 撤销某个页面的 Bot 可见性声明；仅当不再有任何页面查看该 Bot 时才向主机上报切换或 `nil`。
+  /// Releases a screen's Bot visibility claim and updates optimistic unread state if another screen surfaces.
   func botDisappear(_ screen: UUID) {
-    botScreens.disappear(screen)
-  }
-
-  /// 对当前位于前台的全部 Bot 乐观清除本地未读态（避免在 `bots.show` 回推前或 `bots.list` 旧快照覆盖时闪烁）。
-  private func clearUnreadForVisibleBots() {
-    guard state.isConnected else { return }
-    for botId in botScreens.shownBotIds {
-      clearBotUnreadOptimistically(botId)
+    if let token = botScreens.disappear(screen), let active = botScreens.active {
+      clearBotUnreadOptimistically(active.botId, chatSessionId: active.chatSessionId, pendingToken: token)
     }
   }
 
-  /// 仅当本地缓存中指定 Bot 确实处于未读态时才写入清除，避免触发多余的列表发布。
-  private func clearBotUnreadOptimistically(_ botId: String) {
-    guard cache.bots[botId]?.unread == true else { return }
-    cache.clearBotUnread(botId)
+  /// Optimistically clears unread state for the active visible Bot chat after reconnect or resume.
+  private func clearUnreadForVisibleBots(pendingToken: Int?) {
+    guard state.isConnected, let active = botScreens.active else { return }
+    clearBotUnreadOptimistically(active.botId, chatSessionId: active.chatSessionId, pendingToken: pendingToken)
   }
 
-  /// Takes a Bot's unread mark off without opening it: it shows for an instant, as its chat would.
+  /// Clears unread state for the viewed chat only and updates the Bot badge from remaining unread chats.
+  private func clearBotUnreadOptimistically(_ botId: String, chatSessionId: String?, pendingToken: Int?) {
+    clearBotUnreadOptimistically(
+      botId,
+      chatSessionIds: chatSessionId.map { [$0] } ?? [],
+      pendingToken: pendingToken
+    )
+  }
+
+  /// Clears unread state for a set of Bot chats and updates the Bot badge from remaining unread chats.
+  private func clearBotUnreadOptimistically(
+    _ botId: String,
+    chatSessionIds: [String],
+    pendingToken: Int?,
+    waitingForShow: Bool = true,
+    tracksIndividualSessions: Bool = false
+  ) {
+    let hasUnreadChat = chatSessionIds.contains { cache.summaries[$0]?.attention == .unread }
+    guard cache.bots[botId]?.unread == true || hasUnreadChat || pendingToken != nil else { return }
+    cache.clearBotUnread(
+      botId,
+      chatSessionIds: chatSessionIds,
+      pendingToken: pendingToken,
+      waitingForShow: waitingForShow,
+      tracksIndividualSessions: tracksIndividualSessions
+    )
+  }
+
+  /// Marks a Bot and all of its unread open chats as read: keeps `bots.show` for the Bot's own
+  /// unread/failure flags, clears each unread open chat via `sessions.markUnread`, and rolls back
+  /// any individual chat that fails.
   func markBotSeen(_ botId: String) {
-    let screen = UUID()
-    clearBotUnreadOptimistically(botId)
-    botScreens.appear(screen, botId: botId)
-    botScreens.disappear(screen)
+    guard state.isConnected else { return }
+    let unreadSessionIds = cache.unreadOpenChatSessionIds(for: botId)
+    guard let pending = botScreens.markSeen(botId, chatSessionIds: unreadSessionIds) else { return }
+    clearBotUnreadOptimistically(
+      botId,
+      chatSessionIds: unreadSessionIds,
+      pendingToken: pending.token,
+      waitingForShow: pending.waitingForShow,
+      tracksIndividualSessions: !unreadSessionIds.isEmpty
+    )
   }
 
   /// 刷新单个 Bot 最新视图。
   func refreshBot(_ botId: String) async {
     let askedAt = cache.botChatsTaken
-    guard state.isConnected, var fresh = try? await client.bot(botId) else { return }
-    if botScreens.isShowing(botId), fresh.unread { fresh.unread = false }
+    guard state.isConnected, let fresh = try? await client.bot(botId) else { return }
     cache.applyBotSnapshot(fresh, askedAt: askedAt)
     saveLists()
   }
@@ -2109,6 +2385,7 @@ final class HostModel: Identifiable {
   func moveBotHome(_ botId: String, toHostId hostId: String) async throws {
     try await client.moveBotHome(botId, hostId: hostId)
     cache.apply(.botRemoved(botId: botId))
+    app?.botChatOrders.set(nil, hostId: id, botId: botId)
     AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
     botAvatarVersions[botId, default: 0] &+= 1
     saveLists()
@@ -2430,6 +2707,7 @@ final class HostModel: Identifiable {
     try await client.deleteBot(botId, keepSessions: keepSessions)
     guard connection == welcomeGeneration, !wasRemoved else { return }
     cache.apply(.botRemoved(botId: botId))
+    app?.botChatOrders.set(nil, hostId: id, botId: botId)
     AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
     botAvatarVersions[botId, default: 0] &+= 1
     app?.prunePendingShares(forHost: id, botId: botId)
@@ -2791,6 +3069,8 @@ final class HostModel: Identifiable {
         accountSettings.disconnected()
         reloadTask?.cancel()
         reloadTask = nil
+        secondaryReloadTask?.cancel()
+        secondaryReloadTask = nil
         cancelSessionsRefresh()
         cache.markSessionsNeedSync()
         readingLists = false
@@ -2817,6 +3097,7 @@ final class HostModel: Identifiable {
       // Trying again after the computer closed the connection: why it did may be settled by now.
       if state == .connecting { closing = nil }
       if state == .connected {
+        LaunchSignposts.shared.markHostConnected()
         desktopStopping = false
         closing = nil
         nextTry = nil
@@ -2840,18 +3121,18 @@ final class HostModel: Identifiable {
           client.invalidateArtifactLists()
           MediaLoading.invalidateHost(hostId: id)
           sessionModels.values.forEach { $0.bumpMediaGeneration() }
-          botScreens.reconnected()
+          let showToken = botScreens.reconnected()
           deviceListWatcher.reconnected()
-          clearUnreadForVisibleBots()
+          clearUnreadForVisibleBots(pendingToken: showToken)
         } else {
           screens.resumed()
           sessionModels.values.forEach { $0.retryPendingResync() }
           if MediaLoading.invalidateHost(hostId: id, minInterval: .seconds(5)) {
             sessionModels.values.forEach { $0.bumpMediaGeneration() }
           }
-          botScreens.resumed()
+          let showToken = botScreens.resumed()
           deviceListWatcher.resumed()
-          clearUnreadForVisibleBots()
+          clearUnreadForVisibleBots(pendingToken: showToken)
           let visible = screens.sessionIds
           if !visible.isEmpty {
             Task { [weak self] in
@@ -2938,13 +3219,16 @@ final class HostModel: Identifiable {
       connectionRecovery.roundMissed()
       cache.closed(reason)
       if reason == .otherAccount {
-        cache.resetSessionsRevision()
-        hasLiveSessionSync = false
+        hydrationTask?.cancel()
+        hydrationTask = nil
+        hydrationGeneration += 1
+        cacheHydrated = true
+        clearCachedListsInMemory()
         app?.prunePendingShares(forHost: id)
-        hasLiveBotsSync = false
         if belongsElsewhere(signedIn: app?.account.account?.profile.id) {
           app?.pruneFilteredHostNavigation(for: [id])
         }
+        HomeBoard.refreshNow()
       }
       if reason.forgetsDevice {
         browserTabs.clear()
@@ -3045,16 +3329,8 @@ final class HostModel: Identifiable {
         listeners.values.forEach { $0.yield(json) }
         followers.values.forEach { $0.yield(.event(json)) }
       default:
-        let normalizedEvent: HostEvent
-        if case .botChanged(var bot) = event, state.isConnected, botScreens.isShowing(bot.id), bot.unread {
-          // 当前前台正在查看该 Bot 时，过滤在 `bots.show` 落盘前到达的过期 `unread == true` 事件，避免蓝点闪烁。
-          bot.unread = false
-          normalizedEvent = .botChanged(bot)
-        } else {
-          normalizedEvent = event
-        }
         let beforeEvent = cache.summaries
-        cache.apply(normalizedEvent)
+        cache.apply(event)
         saveLists()
         // A task's page reads its whole view from the event, of which the list keeps the summary.
         switch event {
@@ -3075,7 +3351,9 @@ final class HostModel: Identifiable {
           MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
           discardDrafts(of: [sessionId])
           client.pictures.forget(sessions: [sessionId])
+          app?.pruneDeletedSessionNavigation(hostId: id, sessionIds: [sessionId])
         case .botRemoved(let botId):
+          app?.botChatOrders.set(nil, hostId: id, botId: botId)
           AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
           botAvatarVersions[botId, default: 0] &+= 1
           app?.prunePendingShares(forHost: id, botId: botId)
@@ -3137,6 +3415,9 @@ final class HostModel: Identifiable {
       scheduleSessionsRefresh(forceFull: false)
       if !botsLoadedLive { Task { [weak self] in await self?.refreshBots() } }
       if botOrderUnsent { settleBotOrder() }
+      if let secondaryGeneration = connectionRecovery.resumedSecondaryReloadGeneration() {
+        startSecondaryReload(generation: secondaryGeneration)
+      }
     }
   }
 
@@ -3664,6 +3945,8 @@ final class HostModel: Identifiable {
   private func startReload(generation: Int, inPlace: Bool = false) {
     cancelSessionsRefresh()
     reloadTask?.cancel()
+    secondaryReloadTask?.cancel()
+    secondaryReloadTask = nil
     readingLists = true
     // Now, not in the task: the connection's first events may be right behind it.
     app?.agentInbox.beginFullReload(on: self)
@@ -3703,98 +3986,200 @@ final class HostModel: Identifiable {
     updateBoardListRetry()
   }
 
-  /// Reads each list for itself. One that cannot be read stays as it was and is named in `gaps`;
-  /// the others are taken, and the computer stays connected.
+  /// Reads Home-critical lists concurrently in a single round, publishes them in one coalesced
+  /// batch so Home becomes fresh immediately, and then fetches secondary non-Home RPCs (Inbox,
+  /// Settings, Providers, Remote status, Remote Desktop) in the background.
   private func readLists(generation: Int, inPlace: Bool) async {
     defer {
       if connectionRecovery.isCurrentReload(generation), !cache.botListReadDue { botListFailed = !botsLoadedLive }
     }
+    let wasFresh = loaded && cachedAt == nil
     let syncToken = beginSessionsSync()
     var accountsAt = cache.accountRevision
     var accountConnection = welcomeGeneration
-    var lists = await client.lists(since: syncToken.since)
-    guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
-      cache.cancelSessionsSync(syncToken)
-      return
-    }
-    // The host drops a connection's prepared session with the connection.
-    if !inPlace {
-      cache.dropPrepared()
-      hasLiveBotsSync = false
-    }
-    let beforeSessions = cache.summaries
-    var sessionsRead = false
-    var deletedSessions: Set<String> = []
-    if case .success(let sessions) = lists.sessions {
-      sessionsRead = applySessionList(sessions, token: syncToken, clearPrepared: !inPlace)
-      if sessionsRead { deletedSessions = cache.deletedSessions(since: beforeSessions) }
-    } else if case .failure(let error) = lists.sessions,
-      cache.cancelSessionsSync(syncToken, error: lists.isInterrupted ? nil : error), !lists.isInterrupted
-    {
-      hasLiveSessionSync = false
-      note([.sessions: .whole], of: [.sessions])
-    }
-    var metadataLists = lists
-    metadataLists.sessions = .failure(CancellationError())
-    // Apply agents separately so a rejected or partial list cannot certify a single account.
-    metadataLists.agents = .failure(CancellationError())
-    cache.load(metadataLists)
-    // A quiet resume changes the welcome without starting a new reload. Keep the other
-    // replies and catch up once per outstanding read, even if several welcomes arrived.
-    while accountConnection != welcomeGeneration {
-      accountConnection = welcomeGeneration
-      accountsAt = cache.accountRevision
-      lists.agents = await client.agentListResult()
-      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
-    }
-    if case .success(let items) = lists.agents {
-      let current = items.filled { id in cache.agents.first { $0.id == id } }
-      if cache.loadAgents(current, askedAt: accountsAt) { hasCompleteAgentList = items.failure == nil }
-    } else {
-      hasCompleteAgentList = false
-    }
-    // Read again once the connection is back.
-    guard !lists.isInterrupted else { return }
-    note(lists.gaps, of: [.projects, .agents, .agentOptions])
-
-    // Apart, since older hosts have no tasks, Bots, or cloud setting fields.
     var botsConnection = welcomeGeneration
     var botsAskedAt = cache.botChatsTaken
     let tasksAskEpoch = cache.listAsked(.tasks, reset: !inPlace)
     var botsAskEpoch = cache.listAsked(.bots, reset: false)
+    let pinRevision = connectionRecovery.pinRevision
     var tasksAnswered = false
     var botsAnswered = false
     defer {
       if !tasksAnswered { cache.listFailed(.tasks, epoch: tasksAskEpoch) }
       if !botsAnswered { cache.listFailed(.bots, epoch: botsAskEpoch) }
     }
+
+    // Phase 1: Issue all Home-critical list RPCs concurrently in one round.
+    async let listsRead = client.lists(since: syncToken.since)
     async let workRead = client.work()
-    async let targetsList = try? client.botTargets()
-    let settingsAskedAt = settingsRevision
-    async let hostSettings = client.sessionSettingsRead()
-    let pinRevision = connectionRecovery.pinRevision
     async let noProjectRead = try? client.noProject()
+    var (lists, work, noProject) = await (listsRead, workRead, noProjectRead)
+    guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
+      cache.cancelSessionsSync(syncToken)
+      return
+    }
+
+    // A quiet resume changes the welcome without starting a new reload. Keep the other
+    // replies and catch up once per outstanding read, even if several welcomes arrived.
+    while accountConnection != welcomeGeneration {
+      accountConnection = welcomeGeneration
+      accountsAt = cache.accountRevision
+      lists.agents = await client.agentListResult()
+      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
+        cache.cancelSessionsSync(syncToken)
+        return
+      }
+    }
+
+    let acceptedNoProject =
+      if let noProject {
+        connectionRecovery.recordSidebarPins(noProject.supportsSidebarPins, revision: pinRevision)
+      } else {
+        false
+      }
+    var loadedBotGroups: BotGroupsState?
+    var botGroupsRevision: Int?
+    if supportsSidebarPins {
+      let groupsRevision = connectionRecovery.pinRevision
+      botGroupsRevision = groupsRevision
+      loadedBotGroups = try? await client.botGroups()
+      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
+        cache.cancelSessionsSync(syncToken)
+        return
+      }
+    }
+
+    // A welcome can also arrive while waiting for Bot pins. End the old event buffer
+    // before asking again, without dropping events for any overlapping refresh.
+    while botsConnection != welcomeGeneration {
+      cache.listFailed(.bots, epoch: botsAskEpoch)
+      botsConnection = welcomeGeneration
+      botsAskedAt = cache.botChatsTaken
+      botsAskEpoch = cache.listAsked(.bots, reset: false)
+      work.bots = await client.botListResult()
+      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
+        cache.cancelSessionsSync(syncToken)
+        return
+      }
+    }
+
+    var sessionsRead = false
+    var deletedSessions: Set<String> = []
+    var sessionsFailedWhole = false
+
+    // Apply all Phase 1 list updates in one batched publish so HomeTree builds once per connect.
+    batchCache {
+      // The host drops a connection's prepared session with the connection.
+      if !inPlace {
+        cache.dropPrepared()
+        hasLiveBotsSync = false
+      }
+      let beforeSessions = cache.summaries
+      if case .success(let sessions) = lists.sessions {
+        sessionsRead = applySessionList(sessions, token: syncToken, clearPrepared: !inPlace)
+        if sessionsRead { deletedSessions = cache.deletedSessions(since: beforeSessions) }
+      } else if case .failure(let error) = lists.sessions,
+        cache.cancelSessionsSync(syncToken, error: lists.isInterrupted ? nil : error), !lists.isInterrupted
+      {
+        hasLiveSessionSync = false
+        sessionsFailedWhole = true
+      }
+      var metadataLists = lists
+      metadataLists.sessions = .failure(CancellationError())
+      // Apply agents separately so a rejected or partial list cannot certify a single account.
+      metadataLists.agents = .failure(CancellationError())
+      cache.load(metadataLists)
+      if case .success(let items) = lists.agents {
+        let current = items.filled { id in cache.agents.first { $0.id == id } }
+        if cache.loadAgents(current, askedAt: accountsAt) { hasCompleteAgentList = items.failure == nil }
+      } else {
+        hasCompleteAgentList = false
+      }
+
+      if !lists.isInterrupted {
+        if case .success(let tasks) = work.tasks {
+          tasksAnswered = true
+          let beforeTasks = cache.summaries
+          cache.load(tasks: tasks)
+          let deletedByTasks = genUiDrafts.removeTaskStepSessionsDeleted(
+            in: cache, since: beforeTasks, hostId: id)
+          client.pictures.forget(sessions: deletedByTasks)
+          deletedSessions.formUnion(deletedByTasks)
+        }
+        if let noProject, acceptedNoProject {
+          cache.load(noProject: noProject)
+        }
+        if let loadedBotGroups, botGroupsRevision == connectionRecovery.pinRevision {
+          cache.load(botPins: loadedBotGroups.pins)
+        }
+        if case .success(let bots) = work.bots, bots.hasSnapshot, cache.isPendingList(.bots, epoch: botsAskEpoch) {
+          botsAnswered = true
+          cache.load(bots: bots, askedAt: botsAskedAt)
+          hasLiveBotsSync = true
+        } else {
+          hasLiveBotsSync = false
+        }
+      }
+    }
+
+    if sessionsFailedWhole {
+      note([.sessions: .whole], of: [.sessions])
+    }
+    // Read again once the connection is back.
+    guard !lists.isInterrupted else { return }
+    note(lists.gaps, of: [.projects, .agents, .agentOptions])
+    guard !work.isInterrupted else { return }
+    note(work.gaps, of: [.tasks, .bots])
+    if botsAnswered {
+      reconcileBotShares()
+      app?.botChatOrders.pruneBots(hostId: id, keeping: Set(bots.map(\.id)))
+    }
+    if gaps.isEmpty {
+      connectionRecovery.reloadSucceeded(generation: generation)
+    } else {
+      connectionRecovery.reloadFailed(generation: generation)
+    }
+    // Sessions that did not come are still the ones saved or last live, with their time.
+    if sessionsRead { cachedAt = nil }
+    listsDropped = false
+    if !wasFresh && loaded && cachedAt == nil {
+      HomeBoard.refreshNow()
+    }
+    saveLists()
+    deleteSavedThreads(of: deletedSessions)
+    readAhead?.synced()
+    if case .success = work.bots { settleBotOrder() }
+    app?.flushOfflineBotShares(for: id)
+    readClock()
+
+    // Phase 2: Fetch non-Home secondary state concurrently in the background without holding up Home.
+    startSecondaryReload(generation: generation)
+  }
+
+  private func startSecondaryReload(generation: Int) {
+    secondaryReloadTask?.cancel()
+    secondaryReloadTask = Task { [weak self] in
+      await self?.readSecondaryLists(generation: generation)
+    }
+  }
+
+  /// Fetches non-Home host metadata (Agent Inbox, host settings, Bot targets, model providers,
+  /// remote access status, and remote desktop status) after Home-critical lists have settled.
+  private func readSecondaryLists(generation: Int) async {
+    guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
+    let settingsAskedAt = settingsRevision
+    let providerWrites = agentProviderWrites
+    async let targetsList = try? client.botTargets()
+    async let hostSettings = client.sessionSettingsRead()
     async let inboxList: Void = refreshOverviewMessages()
     async let providersList = try? client.listProviders()
-    let providerWrites = agentProviderWrites
     async let agentProvidersMap = try? client.listAllAgentProviders()
     async let remoteStatusRead = try? client.remoteStatus()
     async let rdStatusTask: Void = refreshRemoteDesktopStatus()
-    let (batch, targets, settings, noProject, _, loadedProviders, loadedAgentProviders, remoteStatus, _) = await (
-      workRead, targetsList, hostSettings, noProjectRead, inboxList, providersList, agentProvidersMap, remoteStatusRead,
-      rdStatusTask
+    let (targets, settings, _, loadedProviders, loadedAgentProviders, remoteStatus, _) = await (
+      targetsList, hostSettings, inboxList, providersList, agentProvidersMap, remoteStatusRead, rdStatusTask
     )
     guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
-    var work = batch
-    if case .success(let tasks) = work.tasks {
-      tasksAnswered = true
-      let beforeTasks = cache.summaries
-      cache.load(tasks: tasks)
-      let deletedByTasks = genUiDrafts.removeTaskStepSessionsDeleted(
-        in: cache, since: beforeTasks, hostId: id)
-      client.pictures.forget(sessions: deletedByTasks)
-      deletedSessions.formUnion(deletedByTasks)
-    }
     if let targets { botTargets = targets }
     if settingsAskedAt == settingsRevision {
       if let full = settings.snapshot?.settings {
@@ -3808,53 +4193,13 @@ final class HostModel: Identifiable {
         }
       }
     }
-    if let noProject, connectionRecovery.recordSidebarPins(noProject.supportsSidebarPins, revision: pinRevision) {
-      cache.load(noProject: noProject)
-    }
-    if supportsSidebarPins {
-      let groupsRevision = connectionRecovery.pinRevision
-      let botGroups = try? await client.botGroups()
-      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
-      if let botGroups, groupsRevision == connectionRecovery.pinRevision { cache.load(botPins: botGroups.pins) }
-    }
     if let loadedProviders { providers = balanceFailures.applying(to: loadedProviders, replacing: providers) }
     if let loadedAgentProviders { acceptAgentProviders(loadedAgentProviders, since: providerWrites) }
     if let remoteStatus { applyRemoteStatus(remoteStatus) }
-    // A welcome can also arrive while waiting for Bot pins. End the old event buffer
-    // before asking again, without dropping events for any overlapping refresh.
-    while botsConnection != welcomeGeneration {
-      cache.listFailed(.bots, epoch: botsAskEpoch)
-      botsConnection = welcomeGeneration
-      botsAskedAt = cache.botChatsTaken
-      botsAskEpoch = cache.listAsked(.bots, reset: false)
-      work.bots = await client.botListResult()
-      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
+    connectionRecovery.secondaryReloadSucceeded(generation: generation)
+    if connectionRecovery.reloadGeneration == generation {
+      secondaryReloadTask = nil
     }
-    if case .success(let bots) = work.bots, bots.hasSnapshot, cache.isPendingList(.bots, epoch: botsAskEpoch) {
-      botsAnswered = true
-      cache.load(bots: bots, askedAt: botsAskedAt)
-      clearUnreadForVisibleBots()
-      hasLiveBotsSync = true
-    } else {
-      hasLiveBotsSync = false
-    }
-    guard !work.isInterrupted else { return }
-    note(work.gaps, of: [.tasks, .bots])
-    if botsAnswered { reconcileBotShares() }
-    if gaps.isEmpty {
-      connectionRecovery.reloadSucceeded(generation: generation)
-    } else {
-      connectionRecovery.reloadFailed(generation: generation)
-    }
-    // Sessions that did not come are still the ones saved or last live, with their time.
-    if sessionsRead { cachedAt = nil }
-    listsDropped = false
-    saveLists()
-    deleteSavedThreads(of: deletedSessions)
-    readAhead?.synced()
-    if case .success = work.bots { settleBotOrder() }
-    app?.flushOfflineBotShares(for: id)
-    readClock()
   }
 
   /// What a read of the `lists` left missing, in place of what was missing of them.

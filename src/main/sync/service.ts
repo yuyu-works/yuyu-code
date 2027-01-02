@@ -85,6 +85,7 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { DesktopBotSyncContext } from './local-adapter'
 import { syncItemTitle, type LocalBotOwnerIdentity } from './provider'
 import { conflictPreview, groupConflicts, providerPairOf, providerPreview } from './provider-pairs'
+import { RestoreStopped } from './retry-backup'
 import { SnapshotRetries } from './snapshot-retries'
 import { differingHostKeys } from './ssh-bookmarks'
 
@@ -1536,10 +1537,12 @@ export class ConfigSyncService {
       if (retry && (!pending || retry.token !== pending.token)) throw unavailable()
       const others = attempts.filter((entry) => entry.snapshotId !== snapshotId)
       // Keep the last attempt until the backup is safe, then retire it before changing local data.
+      let retired = false
       const beforeRestore = async () => {
         checkRestore()
         if (corrupt && !(await retries.quarantine())) throw unavailable()
         if (pending && !(await retries.save(others))) throw unavailable()
+        retired = true
         checkRestore()
       }
       try {
@@ -1548,6 +1551,7 @@ export class ConfigSyncService {
           retryItems: retry ? pending!.items : undefined,
         })
       } catch (error) {
+        if (retry && retired && error instanceof RestoreStopped) await retries.putBack(attempts)
         if (!(error instanceof SyncRollbackError)) throw error
         let code: ConfigSyncServiceErrorCode = error.code
         if (error.snapshot?.id === snapshotId && error.failed.length) {

@@ -144,6 +144,20 @@ suspend fun HostClient.setSessionSort(
     })
 }
 
+/** Saves the custom order of pinned Bots on this host via `projects.setPinnedBotOrder`. */
+suspend fun HostClient.setPinnedBotOrder(order: List<String>) {
+    send("projects.setPinnedBotOrder", buildJsonObject {
+        put("order", JsonArray(order.map { JsonPrimitive(it) }))
+    })
+}
+
+/** Saves the custom order of pinned projects on this host via `projects.setPinnedOrder`. */
+suspend fun HostClient.setPinnedProjectOrder(order: List<String>) {
+    send("projects.setPinnedOrder", buildJsonObject {
+        put("order", JsonArray(order.map { JsonPrimitive(it) }))
+    })
+}
+
 suspend fun HostClient.worktreeSettings(path: String): ProjectWorktreeSettings =
     call("projects.worktreeSettings", buildJsonObject { put("path", path) })
 

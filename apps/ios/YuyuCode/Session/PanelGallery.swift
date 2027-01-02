@@ -44,7 +44,10 @@
       ]
     }
 
-    static func hosts() -> [HostModel] {
+    static func hosts(accountId: String? = nil) -> [HostModel] {
+      if SessionBench.isLaunch || SessionBench.isLaunchSeed {
+        return launchHosts(accountId: accountId)
+      }
       var answers = ComputersGallery.answers()
       let now = Date.now.timeIntervalSince1970 * 1000
       let text = fixture.replacing(/"@T(\d+)"/) { match in
@@ -128,6 +131,37 @@
           info: HostInfo(id: "gallery-macbook", name: "MacBook Pro", kind: .laptop, system: "macOS", version: "0.2.4"),
           channel: channel, deviceCache: SessionBench.cache)
       ]
+    }
+
+    static func launchHosts(accountId: String? = nil) -> [HostModel] {
+      let base = ComputersGallery.answers()
+      let now = Date.now.timeIntervalSince1970 * 1000
+      return BenchThread.launchHostSpecs.map { spec in
+        var answers = base
+        answers["sessions.list"] = BenchThread.launchSessions(for: spec, now: now, fresh: true)
+        answers["projects.list"] = BenchThread.launchProjects(for: spec)
+        answers["tasks.list"] = []
+        answers["bots.list"] = ["bots": [], "requests": [], "channels": []]
+        answers["bots.listTargets"] = []
+        answers["projects.noProject"] = ["pinnedAt": nil, "sessionOrder": nil, "sidebarPins": false]
+        answers["sessions.requests"] = ["entries": [], "askedAt": [:], "suggestions": []]
+        answers["agentInbox.list"] = BenchThread.launchInbox(for: spec, now: now)
+        answers["providers.list"] = []
+        answers["agentProviders.listAll"] = [:]
+        answers["remoteDesktop.status"] = ["supported": false]
+        let channel = LaunchBenchChannel(
+          answers: answers,
+          connectDelay: SessionBench.isLaunchSeed ? .seconds(60) : .milliseconds(120),
+          listsDelay: .milliseconds(80),
+          secondaryDelay: .milliseconds(120)
+        )
+        return HostModel(
+          info: HostInfo(id: spec.id, name: spec.name, kind: spec.kind, system: spec.system, version: "0.2.4"),
+          channel: channel,
+          deviceCache: SessionBench.isLaunchSeed ? nil : SessionBench.launchCache,
+          accountId: accountId
+        )
+      }
     }
 
     /// `count` turns of the user's messages and the agent's replies, long enough to scroll.
@@ -417,6 +451,62 @@
     /// Says the connection is in `state`, as when it drops and is made again.
     func change(to state: ConnectionState) {
       events.yield(.state(state))
+    }
+  }
+
+  /// Deterministic simulated channel for the `launch` benchmark: begins connecting, connects after
+  /// `connectDelay` once observed, and responds to list vs secondary RPCs with fixed latencies so
+  /// all five cold-launch stages are separated cleanly without external network jitter.
+  final class LaunchBenchChannel: HostChannel {
+    private static let secondaryMethods: Set<String> = [
+      "agentInbox.list", "settings.get", "providers.list", "agentProviders.listAll",
+      "remote.status", "remoteDesktop.status", "bots.listTargets",
+    ]
+
+    let answers: [String: JSONValue]
+    private let connectDelay: Duration
+    private let listsDelay: Duration
+    private let secondaryDelay: Duration
+    private let started = Mutex(false)
+    private let stream: AsyncStream<ChannelMessage>
+    private let events: AsyncStream<ChannelMessage>.Continuation
+
+    init(
+      answers: [String: JSONValue],
+      connectDelay: Duration,
+      listsDelay: Duration,
+      secondaryDelay: Duration
+    ) {
+      self.answers = answers
+      self.connectDelay = connectDelay
+      self.listsDelay = listsDelay
+      self.secondaryDelay = secondaryDelay
+      (stream, events) = AsyncStream.makeStream(of: ChannelMessage.self)
+    }
+
+    func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+      let delay = Self.secondaryMethods.contains(method) ? secondaryDelay : listsDelay
+      if delay > .zero { try await Task.sleep(for: delay) }
+      if let answer = answers[method] { return answer }
+      throw HostRequestError(code: "unknown_method", message: method)
+    }
+
+    func messages() -> AsyncStream<ChannelMessage> {
+      let shouldStart = started.withLock { already -> Bool in
+        if already { return false }
+        already = true
+        return true
+      }
+      if shouldStart {
+        let delay = connectDelay
+        let continuation = events
+        Task.detached(priority: .userInitiated) {
+          if delay > .zero { try? await Task.sleep(for: delay) }
+          continuation.yield(.state(.connected))
+          continuation.yield(.terminal(allowed: true))
+        }
+      }
+      return stream
     }
   }
 #endif

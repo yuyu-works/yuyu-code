@@ -223,6 +223,21 @@ internal fun fitSidewaysLabelScale(
     return lo
 }
 
+/**
+ * Mirrors HarmonyOS `verticalShortcutCaption`: keeps <= 4 CJK chars on one line when four fit,
+ * splits 5 chars as 2+3 and 6..8 chars as 4+rest, and leaves English, mixed scripts, longer names,
+ * and large text (`fitsFour == false`) untouched for natural wrapping.
+ */
+internal fun verticalShortcutCaption(name: String, fitsFour: Boolean = true): String {
+    if (!fitsFour || name.isEmpty() || !name.all { it in '\u3400'..'\u9fff' }) return name
+    return when (name.length) {
+        in 1..4 -> name
+        5 -> name.substring(0, 2) + "\n" + name.substring(2)
+        in 6..8 -> name.substring(0, 4) + "\n" + name.substring(4)
+        else -> name
+    }
+}
+
 @Composable
 internal fun SidewaysShortcutLabel(
     label: String,
@@ -232,11 +247,14 @@ internal fun SidewaysShortcutLabel(
     measurer: TextMeasurer = rememberTextMeasurer(),
     modifier: Modifier = Modifier,
 ) {
-    val twoLines = label.length == 4 && label.all { it in '\u4e00'..'\u9fff' }
-    val displayText = if (twoLines) label.chunked(2).joinToString("\n") else label
     val density = LocalDensity.current
-    val scale = remember(displayText, style, maxWidth, density, measurer) {
-        val roomPx = with(density) { maxWidth.toPx().toInt().coerceAtLeast(0) }
+    val roomPx = with(density) { maxWidth.toPx().toInt().coerceAtLeast(0) }
+    val fitsFour = remember(style, roomPx, density, measurer) {
+        roomPx > 0 &&
+            measurer.measure("截取选定", style = style, softWrap = false, maxLines = 1).size.width <= roomPx
+    }
+    val displayText = remember(label, fitsFour) { verticalShortcutCaption(label, fitsFour) }
+    val scale = remember(displayText, style, roomPx, density, measurer) {
         fitSidewaysLabelScale(displayText, style, roomPx, measurer)
     }
     Text(

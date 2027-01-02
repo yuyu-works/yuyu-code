@@ -264,6 +264,10 @@ internal class UsageSessionCacheStore(
             .minOrNull()
     }
 
+    fun latestPageForToday(hostId: String, scope: UsageScope, todayMs: Double): UsagePageSnapshot? = synchronized(lock) {
+        latestByHostScope[hostId to scope]?.page?.takeIf { it.todayMs == todayMs }
+    }
+
     fun matchingPage(
         hostId: String,
         query: UsageLoadKey,
@@ -338,6 +342,7 @@ internal data class UsagePageUiState(
     val snapshotKey: UsageLoadKey? = null,
     val statuses: List<UsageStatus> = emptyList(),
     val todayByHost: Map<String, CachedTodayTotal> = emptyMap(),
+    val todayScope: UsageScope = UsageScope.COMPUTER,
     val readingHosts: Set<String> = emptySet(),
     val hostErrors: Map<String, String> = emptyMap(),
     val cachedAt: Map<String, Double> = emptyMap(),
@@ -417,7 +422,10 @@ internal class UsagePageCoordinator(
 
     private val stateLock = Any()
     private val _state = MutableStateFlow(
-        UsagePageUiState(todayByHost = cache.todayKeptSnapshot()),
+        UsagePageUiState(
+            todayByHost = if (cache.keptScope == UsageScope.COMPUTER) cache.todayKeptSnapshot() else emptyMap(),
+            todayScope = cache.keptScope,
+        ),
     )
     val state: StateFlow<UsagePageUiState> = _state.asStateFlow()
 
@@ -586,11 +594,27 @@ internal class UsagePageCoordinator(
         }
 
         private fun todayTotals(): Map<String, CachedTodayTotal> {
-            val totals = cache.todayKeptSnapshot().filterKeys {
-                it in refreshes && it !in live && visible(it)
+            if (key.scope != UsageScope.COMPUTER) {
+                // Host usage.total is fixed to all sources; other scopes use only already-read scoped data for today.
+                val totals = mutableMapOf<String, CachedTodayTotal>()
+                for (id in key.hostIds) {
+                    if (!visible(id)) continue
+                    val page = pages[id]?.takeIf { it.todayMs == key.todayMs }
+                        ?: (if (id !in live) cache.latestPageForToday(id, key.scope, key.todayMs) else null)
+                        ?: continue
+                    val index = page.starts.indexOf(key.todayMs)
+                    if (index < 0 || index == page.starts.lastIndex) continue
+                    val rows = page.summary.days.filter { it.day == index }
+                    val byAgent = rows.groupBy { it.agentId }.mapValues { (_, days) -> days.sumOf { it.parts.total } }
+                    totals[id] = CachedTodayTotal(key.todayMs, UsageTotal(total = byAgent.values.sum(), byAgent = byAgent))
+                }
+                return totals
+            }
+            val totals = cache.todayKeptSnapshot().filter { (id, cached) ->
+                cached.dayMs == key.todayMs && id in refreshes && itVisibleForCachedToday(id)
             }.toMutableMap()
-            totals.putAll(liveTotals)
-            if (key.scope == UsageScope.COMPUTER) for ((id, page) in pages) {
+            totals.putAll(liveTotals.filterValues { it.dayMs == key.todayMs })
+            for ((id, page) in pages) {
                 if (!visible(id) || id !in refreshes || totals[id]?.dayMs == key.todayMs) continue
                 val index = page.starts.indexOf(key.todayMs)
                 if (index < 0 || index == page.starts.lastIndex) continue
@@ -601,6 +625,8 @@ internal class UsagePageCoordinator(
             }
             return totals
         }
+
+        private fun itVisibleForCachedToday(id: String): Boolean = id !in live && visible(id)
 
         // All mutations and publication are protected by stateLock.
         fun publish() {
@@ -617,6 +643,7 @@ internal class UsagePageCoordinator(
                 snapshotKey = if (merged != null) key else previous?.snapshotKey,
                 statuses = cache.statusesForHosts(key.hostIds),
                 todayByHost = todayTotals(),
+                todayScope = key.scope,
                 readingHosts = reading.filterTo(mutableSetOf()) { reads[it]?.accepted != true },
                 hostErrors = errors.toMap(),
                 cachedAt = cachedAt.filterKeys(::visible),
@@ -641,17 +668,19 @@ internal class UsagePageCoordinator(
 
         private fun CoroutineScope.readAuxiliary(host: UsageHostTarget, read: HostRead): Job {
             val id = host.id
-            launch {
-                val total = runUsageRpc(auxiliaryTimeoutMs, timeoutErrorMessage()) {
-                    host.api.usageTotal(key.todayMs, calendar.addDays(1, key.todayMs))
-                }.getOrNull() ?: return@launch
-                synchronized(stateLock) {
-                    if (batch !== this@Batch || reads[id] !== read) return@launch
-                    // An unavailable store returns a zero total. Stage it until the summary is usable.
-                    read.total = total
-                    if (read.accepted) {
-                        acceptTotal(id, total)
-                        _state.value = _state.value.copy(todayByHost = todayTotals())
+            if (key.scope == UsageScope.COMPUTER) {
+                launch {
+                    val total = runUsageRpc(auxiliaryTimeoutMs, timeoutErrorMessage()) {
+                        host.api.usageTotal(key.todayMs, calendar.addDays(1, key.todayMs))
+                    }.getOrNull() ?: return@launch
+                    synchronized(stateLock) {
+                        if (batch !== this@Batch || reads[id] !== read) return@launch
+                        // An unavailable store returns a zero total. Stage it until the summary is usable.
+                        read.total = total
+                        if (read.accepted) {
+                            acceptTotal(id, total)
+                            _state.value = _state.value.copy(todayByHost = todayTotals(), todayScope = key.scope)
+                        }
                     }
                 }
             }

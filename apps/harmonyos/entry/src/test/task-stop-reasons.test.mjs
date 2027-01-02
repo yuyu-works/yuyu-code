@@ -1087,3 +1087,198 @@ test('retry keeps the note when the same limit returns in another round or waiti
     assert.deepEqual(sent.map(req => req.params), [{ taskId: 't1', stepId: 'build', note: 'only for r1' }]);
   }
 });
+
+test('TaskScreen explains when a review, answer, retry, or extend step has changed without altering blocking', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const reviewRound = (n) => parseTaskView(rawTask(
+    [{ kind: 'review', stepId: 'build', roundId: 'r' + n }],
+    {
+      steps: [{ id: 'build', name: 'Build', state: 'needs_you', rounds: n }],
+      rounds: [{ id: 'r' + n, n, stepId: 'build', state: 'reviewing', note: 'Draft ' + n }],
+    },
+  ), 'h1', 'Mac');
+  const personRound = (n) => parseTaskView(rawTask(
+    [{ kind: 'person', stepId: 'build', roundId: 'p' + n }],
+    {
+      steps: [{ id: 'build', name: 'Build', state: 'needs_you', rounds: n }],
+      rounds: [{ id: 'p' + n, n, stepId: 'build', state: 'person' }],
+    },
+  ), 'h1', 'Mac');
+
+  // 1. Host refuses review/answer because step moved on -> rereads task and toasts localized message.
+  for (const [lang, expected] of [['en', 'This step has changed'], ['zh-CN', '这一步已经变了']]) {
+    for (const [kind, label, nextRaw] of [
+      ['review', lang === 'zh-CN' ? '批准继续' : 'Approve', rawTask([{ kind: 'review', stepId: 'build', roundId: 'r2' }])],
+      ['person', lang === 'zh-CN' ? '继续' : 'Continue', rawTask([{ kind: 'person', stepId: 'build', roundId: 'p2' }])],
+    ]) {
+      const f = await screenWithNeeds(
+        [{ kind, stepId: 'build', roundId: kind === 'review' ? 'r1' : 'p1' }],
+        { lang },
+      );
+      f.store.taskViews['h1/t1'] = f.screen.displayedView = f.dock.taskView = kind === 'review' ? reviewRound(1) : personRound(1);
+      const toasts = [];
+      f.store.showToast = (msg) => toasts.push(msg);
+      const client = f.store.clients.get('h1');
+      f.store.connections.get('h1').send = async (raw) => {
+        const req = JSON.parse(raw);
+        f.sent.push(req);
+        if (req.method === 'tasks.get') {
+          client.receive({ type: 'response', id: req.id, result: nextRaw });
+        } else {
+          client.receive({ type: 'error', id: req.id, error: { code: 'conflict', message: 'This step waits for no review' } });
+        }
+      };
+      t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+      controls(f.dock).find(c => c.label.includes(label)).press();
+      await settle();
+      assert.deepEqual(toasts, [expected], `${lang} ${kind}`);
+      assert.equal(f.sent.at(-1)?.method, 'tasks.get');
+    }
+  }
+
+  // 2. Step changes during biometric verification -> says step changed instead of verificationRequired.
+  {
+    const gate = Promise.withResolvers();
+    const f = await screenWithNeeds([{ kind: 'review', stepId: 'build', roundId: 'r1' }], { lang: 'zh-CN' });
+    f.store.taskViews['h1/t1'] = f.screen.displayedView = f.dock.taskView = reviewRound(1);
+    const toasts = [];
+    f.store.showToast = (msg) => toasts.push(msg);
+    f.securityLock.verifySensitiveAction = () => gate.promise;
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    controls(f.dock).find(c => c.label.includes('批准继续')).press();
+    await settle();
+    f.store.taskViews['h1/t1'] = reviewRound(2);
+    gate.resolve('success');
+    await settle();
+    assert.deepEqual(toasts, ['这一步已经变了']);
+    assert.equal(f.sent.length, 0);
+  }
+
+  // 2b. Send back refused by host after step moved on also rereads and says step changed.
+  {
+    const f = await screenWithNeeds([{ kind: 'review', stepId: 'build', roundId: 'r1' }], { lang: 'en' });
+    f.store.taskViews['h1/t1'] = f.screen.displayedView = f.dock.taskView = reviewRound(1);
+    const toasts = [];
+    f.store.showToast = (msg) => toasts.push(msg);
+    const client = f.store.clients.get('h1');
+    f.store.connections.get('h1').send = async (raw) => {
+      const req = JSON.parse(raw);
+      f.sent.push(req);
+      if (req.method === 'tasks.get') {
+        client.receive({ type: 'response', id: req.id, result: rawTask([]) });
+      } else {
+        client.receive({ type: 'error', id: req.id, error: { code: 'conflict', message: 'This step waits for no review' } });
+      }
+    };
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    controls(f.dock).find(c => c.label.includes('Send back')).press();
+    await settle();
+    assert.deepEqual(toasts, ['This step has changed']);
+    assert.equal(f.sent.at(-1)?.method, 'tasks.get');
+  }
+
+  // 2c. Locked app keeps unlockFirst and does not claim the step changed.
+  {
+    const f = await screenWithNeeds([{ kind: 'review', stepId: 'build', roundId: 'r1' }], { locked: true });
+    f.store.taskViews['h1/t1'] = f.screen.displayedView = f.dock.taskView = reviewRound(1);
+    const toasts = [];
+    f.store.showToast = (msg) => toasts.push(msg);
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    controls(f.dock).find(c => c.label.includes('Send back')).press();
+    await settle();
+    assert.equal(f.sent.length, 0);
+    assert.equal(toasts.length, 1);
+    assert.notEqual(toasts[0], 'This step has changed');
+  }
+
+  // 3. Cancelled verification while step still waits keeps verificationRequired and sends nothing.
+  {
+    const f = await screenWithNeeds([{ kind: 'review', stepId: 'build', roundId: 'r1' }], { verifyResult: 'canceled' });
+    f.store.taskViews['h1/t1'] = f.screen.displayedView = f.dock.taskView = reviewRound(1);
+    const toasts = [];
+    f.store.showToast = (msg) => toasts.push(msg);
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    controls(f.dock).find(c => c.label.includes('Approve')).press();
+    await settle();
+    assert.equal(f.sent.length, 0);
+    assert.equal(toasts.length, 1);
+    assert.notEqual(toasts[0], 'This step has changed');
+  }
+
+  // 4. Host refusal while the same step still waits keeps the computer's words; deleted task does not say step changed.
+  for (const [code, message, getResult] of [
+    ['conflict', 'The worktree changed', rawTask([{ kind: 'review', stepId: 'build', roundId: 'r1' }])],
+    ['not_found', 'Task not found', null],
+  ]) {
+    const f = await screenWithNeeds([{ kind: 'review', stepId: 'build', roundId: 'r1' }]);
+    f.store.taskViews['h1/t1'] = f.screen.displayedView = f.dock.taskView = reviewRound(1);
+    const toasts = [];
+    f.store.showToast = (msg) => toasts.push(msg);
+    const client = f.store.clients.get('h1');
+    f.store.connections.get('h1').send = async (raw) => {
+      const req = JSON.parse(raw);
+      f.sent.push(req);
+      if (req.method === 'tasks.get') {
+        if (getResult === null) {
+          client.receive({ type: 'error', id: req.id, error: { code: 'not_found', message: 'Task not found' } });
+        } else {
+          client.receive({ type: 'response', id: req.id, result: getResult });
+        }
+      } else {
+        client.receive({ type: 'error', id: req.id, error: { code, message } });
+      }
+    };
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    controls(f.dock).find(c => c.label.includes('Approve')).press();
+    await settle();
+    assert.deepEqual(toasts, [message], code);
+  }
+
+  // 5. guardNeed rejection on retry and extend says step changed even when the link cancels with offline.
+  for (const [need, label] of [
+    [{ kind: 'blocked', stepId: 'build', reason: { kind: 'tools', missing: ['git'] } }, 'Retry step'],
+    [{ kind: 'circuit_breaker', stepId: 'build', reason: 'max_rounds', rounds: 10, elapsedMs: 60000, limit: 10 }, 'Add 5 rounds and continue'],
+  ]) {
+    const f = await screenWithNeeds([need]);
+    const shown = f.store.taskViews['h1/t1'];
+    f.screen.displayedView = shown;
+    f.dock.taskView = shown;
+    const toasts = [];
+    f.store.showToast = (msg) => toasts.push(msg);
+    f.store.connections.get('h1').send = async (_raw, _upload, _onRaw, canSend) => {
+      if (canSend && !canSend(false, true)) throw new Error('offline');
+    };
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    const btn = controls(f.dock).find(c => c.label.includes(label));
+    f.store.taskViews['h1/t1'] = parseTaskView(rawTask([]), 'h1', 'Mac');
+    btn.press();
+    await settle();
+    assert.deepEqual(toasts, ['This step has changed'], label);
+    assert.equal(f.sent.length, 0);
+  }
+
+  // 6. Stale tap on TaskDock after the round changes says step changed, while initial open pause stays quiet.
+  {
+    const f = await screenWithNeeds([{ kind: 'review', stepId: 'build', roundId: 'r1' }]);
+    f.store.taskViews['h1/t1'] = f.screen.displayedView = f.dock.taskView = reviewRound(1);
+    const toasts = [];
+    f.store.showToast = (msg) => toasts.push(msg);
+    assert.equal(f.dock.answersWait, true);
+    all(f.dock, 'Button').at(-1).onClick[0]();
+    await settle();
+    assert.deepEqual(toasts, []);
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    const staleApprove = controls(f.dock).find(c => c.label.includes('Approve'));
+    f.store.taskViews['h1/t1'] = f.screen.displayedView = f.dock.taskView = reviewRound(2);
+    f.dock.onTaskViewChange();
+    assert.equal(f.dock.answersWait, true);
+    staleApprove.press();
+    await settle();
+    assert.deepEqual(toasts, ['This step has changed']);
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    staleApprove.press();
+    await settle();
+    assert.deepEqual(toasts, ['This step has changed', 'This step has changed']);
+    assert.equal(f.sent.length, 0);
+  }
+});

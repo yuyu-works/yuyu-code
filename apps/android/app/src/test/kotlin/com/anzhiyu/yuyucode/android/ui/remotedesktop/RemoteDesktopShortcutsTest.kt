@@ -1077,4 +1077,34 @@ class RemoteDesktopShortcutsTest {
             h.tearDown()
         }
     }
+
+    @Test
+    fun localOldHostCompletesSynchronouslyWithoutEnteringSavingPhase() = runTest {
+        val channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) }
+        val h = createHarness(channel = channel)
+        try {
+            renderVideo(connect(h))
+            val list = h.list()
+            list.open()
+            runCurrent()
+            var completed: Boolean? = null
+            val added = list.addShortcut(commitEntry.key, "Commit", hand = true, nameEdited = true) { ok ->
+                completed = ok
+            }
+            assertTrue(added is RemoteShortcut.MutationResult.Ok)
+            assertEquals(true, completed)
+            assertFalse(list.saving)
+            assertTrue(list.canEdit)
+            assertEquals(1, list.hand.size)
+            assertEquals(0, channel.count("settings.update"))
+
+            var deleted: Boolean? = null
+            list.deleteShortcut(list.hand.single().id) { ok -> deleted = ok }
+            assertEquals(true, deleted)
+            assertFalse(list.saving)
+            assertTrue(list.hand.isEmpty())
+        } finally {
+            h.tearDown()
+        }
+    }
 }

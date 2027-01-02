@@ -629,6 +629,8 @@ test('buildDuplicateRoutineDraft and resolveNewRoutineSubmitDraft clamp emoji na
 test('NewRoutinePage creates a form copy once without enabled, follow-up disable, or warning toast', async () => {
   const { NewRoutinePage } = load('pages/NewRoutinePage.ets', {
     ...kit,
+    accountSession: { sessionGeneration: 1 },
+    securityLock: { isLocked: false, lockCount: 0 },
     friendlyErrorWords: (e) => String(e),
     routineCopy: () => ({}),
     RoutineScopeRows: () => {},

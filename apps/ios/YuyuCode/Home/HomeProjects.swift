@@ -13,6 +13,9 @@ struct HomeProject: Identifiable, Equatable {
   var preview: HomePreview<HomeRow>?
   /// Its workflows that were stopped or whose result went back, the latest first.
   var workflowHistory: [TaskSummary] = []
+  /// Cached row count (0 or 1) for `WorkflowMovedNotice`, computed inside `HomeContent.build`
+  /// so drawing Home never observes per-session summaries directly.
+  var workflowMovedNoticeRows = 0
 
   init(host: HostModel, project: Project?, nodes: [HomeNode], sessionCount: Int? = nil) {
     self.host = host
@@ -27,6 +30,7 @@ struct HomeProject: Identifiable, Equatable {
     lhs.host === rhs.host && lhs.project == rhs.project && lhs.nodes == rhs.nodes
       && lhs.sessionCount == rhs.sessionCount && lhs.preview == rhs.preview
       && lhs.workflowHistory == rhs.workflowHistory
+      && lhs.workflowMovedNoticeRows == rhs.workflowMovedNoticeRows
   }
 
   /// Builds one host's project rows: `No project` fixed first (when scratch sessions or tasks exist),
@@ -40,6 +44,11 @@ struct HomeProject: Identifiable, Equatable {
     )
     let ended = host.tasks.values.filter { $0.archivedAt == nil && $0.inWorkflowHistory(host.summaries) }.map {
       HomeTreeBuilder.taskNode($0, summaries: host.summaries, index: host.homeIndex)
+    }
+    if ended.isEmpty {
+      return buckets.map { bucket in
+        HomeProject(host: host, project: bucket.project, nodes: bucket.nodes.map { HomeNode(host: host, core: $0) })
+      }
     }
     let records = HomeProjectGrouping.rows(homeTree: ended, projects: host.projects, noProject: host.noProject)
     func record(_ project: Project?) -> [TaskSummary] {
@@ -157,7 +166,7 @@ struct HomeProject: Identifiable, Equatable {
   var rows: [HomeRow] {
     let sort = (project == nil ? host.noProject?.sessionSort : project?.sessionSort) ?? .activity
     let order = project == nil ? host.noProject?.sessionOrder : project?.sessionOrder
-    return ProjectSessionOrder.groups(
+    return ProjectSessionOrder.orderedRows(
       nodes,
       foldingIn: project?.path,
       sort: sort,
@@ -165,15 +174,25 @@ struct HomeProject: Identifiable, Equatable {
       pinnedSort: host.noProject?.pinnedSessionSort ?? .pin,
       pinnedOrder: host.noProject?.pinnedSessionOrder
     )
-    .flatMap(\.rows)
   }
 
   /// `rows` as they are placed: a running workflow stays right below its conversation. An order set
   /// by hand gives every row a place of its own.
-  var blocks: [[HomeRow]] { currentSessionSort == .custom ? rows.map { [$0] } : rows.blocks }
+  var blocks: [[HomeRow]] {
+    let sort = (project == nil ? host.noProject?.sessionSort : project?.sessionSort) ?? .activity
+    let order = project == nil ? host.noProject?.sessionOrder : project?.sessionOrder
+    return ProjectSessionOrder.orderedBlocks(
+      nodes,
+      foldingIn: project?.path,
+      sort: sort,
+      order: order,
+      pinnedSort: host.noProject?.pinnedSessionSort ?? .pin,
+      pinnedOrder: host.noProject?.pinnedSessionOrder
+    )
+  }
 
   func visibleRows(_ folds: HomeFolds) -> [HomeRow] {
-    preview?.shown(shortened: folds.isShortened(key: foldKey)) ?? []
+    preview?.shown(folds.length(for: foldKey)) ?? []
   }
 
   /// 打开该项目的项目会话页（无项目会话则进入无项目页）。
@@ -210,15 +229,16 @@ struct HomeProject: Identifiable, Equatable {
     }
   }
 
-  /// Sets per-project session sort order on its host (`projects.setSessionSort`).
-  @MainActor func setSessionSort(_ sort: SessionSort) {
-    let host = host
+  /// Sets per-project session sort order on its host (`projects.setSessionSort`), optionally with
+  /// a custom row order and callbacks for toast/rollback handling.
+  @MainActor func setSessionSort(
+    _ sort: SessionSort,
+    order: [String]? = nil,
+    onSuccess: (@MainActor () -> Void)? = nil,
+    onFailure: (@MainActor () -> Void)? = nil
+  ) {
     let group: SessionSortGroup = project.map { .project($0.path) } ?? .noProject
-    Task {
-      do { try await host.client.setSessionSort(sort, for: group) } catch {
-        host.actionError = host.words(for: error)
-      }
-    }
+    host.setSessionSort(sort, for: group, order: order, onSuccess: onSuccess, onFailure: onFailure)
   }
 
   /// Archives this project and its sessions on its host (`projects.archive`).

@@ -1,0 +1,35 @@
+/* Narrow shortcut list: keep the toggle left and drag handle right while stacking
+   the name above the key combo in the middle. Wide viewports stay on one line. */
+.k-rd-shortcut-list {
+  container: k-rd-shortcuts / inline-size;
+}
+
+@container k-rd-shortcuts (max-width: 25em) {
+  .k-rd-shortcut-row:has(.k-rd-shortcut-symbol) {
+    padding-block: calc(2px * var(--ui-scale));
+  }
+
+  .k-rd-shortcut-edit:has(.k-rd-shortcut-symbol) {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    gap: calc(2px * var(--ui-scale));
+    height: auto;
+    min-height: var(--control-height);
+    padding-block: calc(5px * var(--ui-scale));
+    text-align: left;
+  }
+
+  .k-rd-shortcut-edit:has(.k-rd-shortcut-symbol) .k-rd-shortcut-name {
+    line-height: calc(18px * var(--ui-scale));
+  }
+
+  .k-rd-shortcut-symbol {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: calc(16px * var(--ui-scale));
+  }
+}

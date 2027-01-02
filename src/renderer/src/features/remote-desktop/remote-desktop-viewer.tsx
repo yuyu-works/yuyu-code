@@ -799,6 +799,8 @@ export function RemoteDesktopViewer({
     !siblings.peer
       ? activeController
       : null
+  const readOnlyDisabled =
+    phase !== 'live' || switching || !!otherController || siblings.automatic || siblings.blocked
 
   const effectiveRouteKind = session?.routeKind ?? fallbackRouteKind
   const confirmedVideoRelay =
@@ -1346,9 +1348,7 @@ export function RemoteDesktopViewer({
                     className="k-rd-t k-rd-i k-rd-bar-readonly"
                     aria-pressed={mode === 'view'}
                     aria-label={readOnlyTooltip}
-                    disabled={
-                      phase !== 'live' || switching || !!otherController || siblings.automatic
-                    }
+                    disabled={readOnlyDisabled}
                     onClick={() => void handleToggleReadOnly()}
                   />
                 }
@@ -1462,9 +1462,7 @@ export function RemoteDesktopViewer({
                     {folded.includes('readOnly') && (
                       <DropdownMenuCheckboxItem
                         checked={mode === 'view'}
-                        disabled={
-                          phase !== 'live' || switching || !!otherController || siblings.automatic
-                        }
+                        disabled={readOnlyDisabled}
                         title={readOnlyTooltip}
                         onCheckedChange={() => void handleToggleReadOnly()}
                       >
@@ -1804,7 +1802,7 @@ export function RemoteDesktopViewer({
               visible={showReadOnlyTag}
               blocked={localOverlay}
               unavailable={!!otherController || notice?.code === 'permission_lost'}
-              switching={switching}
+              switching={switching || siblings.blocked}
               onControl={handleToggleReadOnly}
             />
             <textarea

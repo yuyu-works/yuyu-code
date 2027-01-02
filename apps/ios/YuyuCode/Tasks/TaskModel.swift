@@ -80,6 +80,7 @@ final class TaskPageModel {
     for await update in updates {
       switch update {
       case .connected, .resumed, .foreground:
+        retries.cancel()
         await read()
         triggerMissingViewRetry(retries)
       case .event: break

@@ -67,6 +67,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useBotChatListStore } from '@renderer/stores/bot-chat-list'
 import { useBotsStore } from '@renderer/stores/bots'
+import { pickBotChat } from './open-bot-chat'
 import { loadAllBotChats, loadOlderBotChats } from '@renderer/stores/bot-pages'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeBotManage } from '@renderer/stores/view'
@@ -244,7 +245,6 @@ function ChatStripRow({
   shown: BotChat | null
 }) {
   const { t } = useTranslation('bots')
-  const showChat = useBotsStore((s) => s.showChat)
   const archiveChat = useBotsStore((s) => s.archiveChat)
   const restoreChat = useBotsStore((s) => s.restoreChat)
   const deleteChat = useBotsStore((s) => s.deleteChat)
@@ -443,7 +443,7 @@ function ChatStripRow({
                 otherIdleCount={otherIdleCount}
                 onSelect={() => {
                   closeBotManage()
-                  showChat(bot.id, chat.id)
+                  pickBotChat(bot.id, chat.id)
                 }}
                 onArchive={() => void handleArchive(chat)}
                 onRename={() => openRename(chat)}
@@ -703,7 +703,6 @@ function AllChatsMenu({
 }) {
   const { t } = useTranslation(['bots', 'sidebar'])
   const channelHint = useChannelChatHint(bot)
-  const showChat = useBotsStore((s) => s.showChat)
   const restoreChat = useBotsStore((s) => s.restoreChat)
   const archived = useMemo(
     () =>
@@ -816,7 +815,7 @@ function AllChatsMenu({
                   className={cn('group/chat-row', chat.id === shown?.id && 'bg-(--bg-selected)')}
                   onClick={() => {
                     closeBotManage()
-                    showChat(bot.id, chat.id)
+                    pickBotChat(bot.id, chat.id)
                   }}
                 >
                   <span className="grid w-4 shrink-0 place-items-center text-tertiary">

@@ -14,8 +14,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -171,10 +173,11 @@ internal class DesktopShortcutList(
         name: String,
         hand: Boolean,
         nameEdited: Boolean,
+        onComplete: ((Boolean) -> Unit)? = null,
     ): RemoteShortcut.MutationResult {
         if (!canEdit) return RemoteShortcut.MutationResult.Invalid
         val result = RemoteShortcut.addShortcut(entries, key, name, hand, mac, nameEdited)
-        if (result is RemoteShortcut.MutationResult.Ok) edit(result.entries)
+        if (result is RemoteShortcut.MutationResult.Ok) edit(result.entries, onComplete)
         return result
     }
 
@@ -184,47 +187,71 @@ internal class DesktopShortcutList(
         name: String,
         hand: Boolean,
         nameEdited: Boolean,
+        onComplete: ((Boolean) -> Unit)? = null,
     ): RemoteShortcut.MutationResult {
         if (!canEdit) return RemoteShortcut.MutationResult.Invalid
         val result = RemoteShortcut.editShortcut(entries, targetId, key, name, hand, mac, nameEdited)
-        if (result is RemoteShortcut.MutationResult.Ok && result.entries != entries) edit(result.entries)
+        if (result is RemoteShortcut.MutationResult.Ok) edit(result.entries, onComplete)
         return result
     }
 
-    fun deleteShortcut(targetId: String) = edit(RemoteShortcut.deleteShortcut(entries, targetId, mac))
+    fun deleteShortcut(targetId: String, onComplete: ((Boolean) -> Unit)? = null) =
+        edit(RemoteShortcut.deleteShortcut(entries, targetId, mac), onComplete)
 
-    private fun edit(next: List<RemoteShortcutEntry>) {
+    private fun edit(next: List<RemoteShortcutEntry>, onComplete: ((Boolean) -> Unit)? = null) {
         val key = owner ?: return
-        if (!canEdit || next == entries) return
+        if (!canEdit) return
+        if (next == entries) {
+            onComplete?.invoke(true)
+            return
+        }
         val revision = readAt
         saveFailed = false
+        if (local) {
+            if (store.hasPendingWrite) {
+                read()
+                return
+            }
+            val ok = try {
+                check(here() && canManageProvider() && revision == store.changes.value)
+                val encoded = RemoteShortcut.encode(next)
+                prefs.setShortcuts(key, encoded.toString())
+                entries = readLocal(key)
+                true
+            } catch (_: Exception) {
+                saveFailed = true
+                false
+            }
+            onComplete?.invoke(ok)
+            return
+        }
         phase = Phase.Saving
         val saved = store.save {
             check(here() && canManageProvider() && revision == store.changes.value)
             val encoded = RemoteShortcut.encode(next)
-            if (local) {
-                prefs.setShortcuts(key, encoded.toString())
-                readLocal(key)
-            } else {
-                val patch = HostSettingsPatch(buildJsonObject {
-                    put("remoteDesktop", buildJsonObject {
-                        put("shortcuts", buildJsonObject { put(os, encoded) })
-                    })
+            val patch = HostSettingsPatch(buildJsonObject {
+                put("remoteDesktop", buildJsonObject {
+                    put("shortcuts", buildJsonObject { put(os, encoded) })
                 })
-                val reply = host.client.updateHostSettings(patch)
-                RemoteShortcut.read(checkNotNull(reply.desktopShortcuts)[os], mac)
-            }
+            })
+            val reply = host.client.updateHostSettings(patch)
+            RemoteShortcut.read(checkNotNull(reply.desktopShortcuts)[os], mac)
         } ?: return read()
         request = scope.launch {
             val confirmed = try { saved.await() } catch (_: Exception) { null }
-            if (!isActive || !here()) return@launch
+            if (!isActive || !here()) {
+                if (phase == Phase.Saving) phase = Phase.Ready
+                return@launch
+            }
             if (confirmed != null) {
                 entries = confirmed
                 phase = Phase.Ready
+                onComplete?.invoke(true)
                 if (readAt != store.changes.value) read()
             } else if (editing) {
                 // Reload the host copy after a failed save; if that fails too, show load failure alone.
                 saveFailed = true
+                onComplete?.invoke(false)
                 read(preserveSaveFailed = true)
             } else {
                 phase = Phase.Ready
@@ -625,6 +652,22 @@ internal fun autoNameForCombo(key: RemoteShortcutKey?, mac: Boolean): String {
     return YuyuStrings.t(recognized.nameKey)
 }
 
+/**
+ * Defers 24-code-point clipping while an IME composition (e.g. pinyin) is active so uncommitted
+ * letters are never truncated mid-composition; clips once composition ends.
+ */
+internal fun clipShortcutNameValue(value: TextFieldValue): TextFieldValue {
+    val composing = value.composition != null && !value.composition!!.collapsed
+    if (composing) return value
+    val clipped = RemoteShortcut.clipName(value.text)
+    if (clipped == value.text) return value
+    val start = value.selection.start.coerceIn(0, clipped.length)
+    val end = value.selection.end.coerceIn(0, clipped.length)
+    return TextFieldValue(text = clipped, selection = TextRange(start, end))
+}
+
+private var nextShortcutDraftSessionId = 1L
+
 internal data class ShortcutDraft(
     val targetId: String? = null,
     val editingPreset: Boolean = false,
@@ -634,6 +677,8 @@ internal data class ShortcutDraft(
     val nameEdited: Boolean = false,
     val hand: Boolean = true,
     val tab: ShortcutKeyTab = ShortcutKeyTab.LETTERS_NUMBERS,
+    val deletedElsewhere: Boolean = false,
+    val sessionId: Long = nextShortcutDraftSessionId++,
 ) {
     val isEditing: Boolean get() = targetId != null
 
@@ -645,7 +690,7 @@ internal data class ShortcutDraft(
 
     fun canSave(mac: Boolean): Boolean {
         val k = currentKey(mac) ?: return false
-        return k.valid(mac) && RemoteShortcut.validName(name)
+        return k.valid(mac) && RemoteShortcut.validName(RemoteShortcut.clipName(name))
     }
 
     fun toggleModifier(modifier: RemoteDesktopModifier, mac: Boolean): ShortcutDraft {
@@ -685,9 +730,9 @@ internal data class ShortcutDraft(
         )
     }
 
-    fun editName(next: String): ShortcutDraft {
-        val clipped = RemoteShortcut.clipName(next)
-        return if (clipped == name) this else copy(name = clipped, nameEdited = true)
+    fun editName(next: String, composing: Boolean = false): ShortcutDraft {
+        val updated = if (composing) next else RemoteShortcut.clipName(next)
+        return if (updated == name) this else copy(name = updated, nameEdited = true)
     }
 
     companion object {

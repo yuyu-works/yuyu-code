@@ -1,11 +1,12 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MIGRATION_SOURCE_IDS } from '@shared/migration-contract'
+import { MIGRATION_SOURCE_IDS, type MigrationApplyResult } from '@shared/migration-contract'
 import * as features from '@shared/yuyu/features'
 import Onboarding from '@renderer/features/onboarding/onboarding'
 import { ImportBotDialog } from '@renderer/features/migration/import-bot-dialog'
 import { MigrationWizardHost } from '@renderer/features/migration/migration-wizard'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
+import * as hostApi from '@renderer/lib/host'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import {
   closeMigrationWizard,
@@ -191,6 +192,77 @@ it('hides workbench migration entries while WORKBENCH_MIGRATION is off', async (
     expect(onboardingView.queryByTestId('onboarding-migration-start')).toBeNull()
     expect(onboardingView.queryByTestId('onboarding-import-options')).toBeNull()
     onboardingView.unmount()
+  } finally {
+    guard.restore()
+  }
+})
+
+it.each([
+  ['cannot stop', true],
+  ['can stop', false],
+])('cancels an offline migration on a computer that %s it', async (_name, older) => {
+  await applyLanguage('en')
+  seedStores()
+  const plan = {
+    projects: [{ path: '/work/app', name: 'app' }],
+    sessions: [],
+    bots: [],
+    repoInitScripts: [],
+    skipped: [],
+    warnings: [],
+    sources: [],
+  }
+  const summary = {
+    projectsTotal: 1,
+    projectsNew: 1,
+    projectsAlreadyAdded: 0,
+    projectNames: ['app'],
+    sessionsTotal: 0,
+    botsTotal: 0,
+    botNames: [],
+    repoInitScriptsCount: 0,
+    repoInitScriptFilenames: [],
+    repoInitScriptPreviews: [],
+    skippedCount: 0,
+    skippedItems: [],
+  }
+  const applied = Promise.withResolvers<MigrationApplyResult>()
+  const cancels = vi.fn()
+  vi.spyOn(hostApi, 'hostAt').mockImplementation((async (_host: string, method: string) => {
+    if (method === 'migration.inspectOffline')
+      return { plan, summary, migrator: null, sourceKind: 'offline', sourceLabel: 'Package' }
+    if (method === 'migration.apply') return applied.promise
+    if (method === 'migration.cancelApply') {
+      cancels()
+      if (older)
+        throw Object.assign(new Error('Unknown method: migration.cancelApply'), {
+          code: 'unknown_method',
+        })
+      return { cancelled: true }
+    }
+    throw new Error('Not available')
+  }) as never)
+  const guard = mountGuard()
+  try {
+    act(() => openMigrationWizard('b'.repeat(32), { kind: 'offline', targetPath: '/tmp/package' }))
+    const wizard = render(<MigrationWizardHost />, guard.rootOptions)
+    await settle()
+    fireEvent.click(wizard.getByTestId('migration-confirm'))
+    await settle()
+    fireEvent.click(wizard.getByTestId('migration-cancel-apply'))
+    await settle()
+    const button = wizard.getByTestId('migration-cancel-apply') as HTMLButtonElement
+    const note = i18n.t('settings:migration.wizard.keepsGoing')
+    expect(wizard.baseElement.textContent?.includes(note)).toBe(older)
+    expect(button.disabled).toBe(!older)
+    if (older) {
+      fireEvent.click(button)
+      await settle()
+      expect(useMigrationStore.getState().wizard?.open ?? false).toBe(false)
+    }
+    expect(cancels).toHaveBeenCalledTimes(1)
+    guard.expectNoCrash('MigrationWizardHost (cancel)')
+    wizard.unmount()
   } finally {
     guard.restore()
   }

@@ -369,6 +369,47 @@ public struct RemoteDesktopHostStatus: Codable, Hashable, Sendable {
   }
 }
 
+/// Generation-checked host remote desktop availability state so a stale error from an earlier
+/// connection never clears or marks unsupported the status read on a newer connection.
+public struct RemoteDesktopStatusState: Equatable, Sendable {
+  public private(set) var status: RemoteDesktopHostStatus?
+  public private(set) var unsupported: Bool
+  public private(set) var generation: Int?
+
+  public init(status: RemoteDesktopHostStatus? = nil, unsupported: Bool = false, generation: Int? = nil) {
+    self.status = status
+    self.unsupported = unsupported
+    self.generation = generation
+  }
+
+  /// Applies a status response only when its connection generation is still current.
+  @discardableResult
+  public mutating func apply(
+    status: RemoteDesktopHostStatus,
+    forGeneration requestGeneration: Int,
+    currentGeneration: Int
+  ) -> Bool {
+    guard requestGeneration == currentGeneration else { return false }
+    self.generation = requestGeneration
+    self.status = status
+    self.unsupported = !status.supported
+    return true
+  }
+
+  /// Applies an unsupported/forbidden status failure only when its connection generation is still current.
+  @discardableResult
+  public mutating func markUnsupported(
+    forGeneration requestGeneration: Int,
+    currentGeneration: Int
+  ) -> Bool {
+    guard requestGeneration == currentGeneration else { return false }
+    self.generation = nil
+    self.status = nil
+    self.unsupported = true
+    return true
+  }
+}
+
 /// What a host names in `capabilities` as it opens a viewer. Older hosts leave the list out, and one
 /// that is damaged names nothing.
 public struct RemoteDesktopCapabilities: Codable, Hashable, Sendable {

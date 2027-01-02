@@ -158,7 +158,7 @@ class UsageBalanceAccountsTest {
     fun newestSuccessSuppliesTheCardAndOnlineCopyHandlesActions() {
         val old = source("a", 1.0)
         val latest = source("b", 2.0, amount = 24.0, online = false)
-        val failed = source("c", 3.0, error = "offline", online = false)
+        val failed = source("c", 2.0, error = "offline", online = false)
         val result = usageBalances(listOf(old, latest, failed))
         val row = result.rows.values.single()
         assertEquals(latest, row.source)
@@ -169,6 +169,30 @@ class UsageBalanceAccountsTest {
         assertEquals(1, result.contributingAccounts)
         val online = latest.copy(online = true)
         assertEquals(online, usageBalances(listOf(online, old)).rows.values.single().target)
+    }
+
+    @Test
+    fun failedCopiesCompareByTheirLastSuccess() {
+        val ready = source("a", 2.0, amount = 10.0, online = false)
+        val stale = source("b", 3.0, amount = 30.0, error = "timeout")
+        val unread = ready.copy(provider = ready.provider.copy(balance = null, currency = "USD"))
+        val timeout = source("c", 9.0, error = "timeout").provider
+        val never = ready.copy(hostId = "c", provider = timeout.copy(balance = timeout.balance?.copy(total = null)))
+        for (copies in listOf(listOf(ready, stale), listOf(stale, ready))) {
+            val result = usageBalances(copies)
+            val reading = result.rows.values.single().reading
+            assertEquals("failed", reading.kind)
+            assertEquals(30.0, reading.old)
+            assertEquals(3.0, reading.at)
+            assertEquals("failed", result.page.title.kind)
+            assertEquals(emptyList<CurrencySum>(), result.page.title.sums)
+        }
+        for (copies in listOf(listOf(ready, never), listOf(never, ready))) {
+            assertEquals(ready, usageBalances(copies).rows.values.single().source)
+        }
+        for (copies in listOf(listOf(unread, never), listOf(never, unread))) {
+            assertEquals("failed", usageBalances(copies).rows.values.single().reading.kind)
+        }
     }
 
     @Test

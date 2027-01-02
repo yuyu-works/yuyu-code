@@ -45,6 +45,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -143,6 +145,7 @@ internal fun ColumnScope.RemoteDesktopShortcutSheetContent(
     val listState = rememberLazyListState()
     val reorder = rememberVerticalDragReorderState(listState)
     val handIds by rememberUpdatedState(hand.map { it.id })
+    val latestDraft by rememberUpdatedState(draft)
     LaunchedEffect(handIds, ready) {
         val dragging = reorder.draggingItemKey
         if (dragging != null && (!ready || dragging !in handIds)) reorder.endDrag(cancelled = true)
@@ -226,18 +229,38 @@ internal fun ColumnScope.RemoteDesktopShortcutSheetContent(
                         onDraftChange(ShortcutDraft())
                     } else {
                         val key = current.currentKey(mac) ?: return@clickable
-                        val result = if (current.targetId == null) {
-                            shortcuts.addShortcut(key, current.name, current.hand, current.nameEdited)
+                        val submittedId = current.sessionId
+                        val finish: (Boolean) -> Unit = { ok ->
+                            if (latestDraft?.sessionId == submittedId) {
+                                if (ok) {
+                                    onDraftChange(null)
+                                    onDraftErrorChange(null)
+                                } else {
+                                    onDraftErrorChange(YuyuStrings.t("Couldn’t save. Try again."))
+                                }
+                            }
+                        }
+                        if (current.targetId != null && !current.deletedElsewhere) {
+                            val visible = hand + others
+                            if (visible.none { it.id == current.targetId }) {
+                                onDraftChange(current.copy(deletedElsewhere = true))
+                                onDraftErrorChange(
+                                    YuyuStrings.t("This shortcut was deleted. Save again to add it as a new one."),
+                                )
+                                return@clickable
+                            }
+                        }
+                        onDraftErrorChange(null)
+                        val cleanName = RemoteShortcut.clipName(current.name)
+                        val result = if (current.targetId == null || current.deletedElsewhere) {
+                            shortcuts.addShortcut(key, cleanName, current.hand, current.nameEdited, finish)
                         } else {
                             shortcuts.editShortcut(
-                                current.targetId, key, current.name, current.hand, current.nameEdited,
+                                current.targetId, key, cleanName, current.hand, current.nameEdited, finish,
                             )
                         }
                         when (result) {
-                            is RemoteShortcut.MutationResult.Ok -> {
-                                onDraftChange(null)
-                                onDraftErrorChange(null)
-                            }
+                            is RemoteShortcut.MutationResult.Ok -> Unit
                             RemoteShortcut.MutationResult.Duplicate -> {
                                 onDraftErrorChange(YuyuStrings.t("You already have this one"))
                             }
@@ -259,7 +282,7 @@ internal fun ColumnScope.RemoteDesktopShortcutSheetContent(
     }
 
     if (current != null) {
-        if (shortcuts.loading) {
+        if (shortcuts.loading || shortcuts.saving) {
             Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                 DotMatrix(size = 18.dp, color = DarkYuyuColors.control, animated = true)
             }
@@ -270,22 +293,32 @@ internal fun ColumnScope.RemoteDesktopShortcutSheetContent(
                 onClick = shortcuts::retry,
             )
         }
+        val visibleDraftError = if (shortcuts.readFailed || shortcuts.loading || shortcuts.saving) null else draftError
         key("shortcut-maker") {
             ShortcutMaker(
                 draft = current,
                 mac = mac,
-                error = draftError,
+                error = visibleDraftError,
+                busy = shortcuts.saving,
                 canDelete = ready,
                 onChange = { next ->
                     onDraftErrorChange(null)
                     onDraftChange(next)
                 },
-                onDelete = current.targetId?.let { id ->
+                onDelete = current.targetId?.takeUnless { current.deletedElsewhere }?.let { id ->
                     {
                         if (shortcuts.canEdit) {
-                            shortcuts.deleteShortcut(id)
-                            onDraftChange(null)
+                            val submittedId = current.sessionId
                             onDraftErrorChange(null)
+                            shortcuts.deleteShortcut(id) { ok ->
+                                if (latestDraft?.sessionId != submittedId) return@deleteShortcut
+                                if (ok) {
+                                    onDraftChange(null)
+                                    onDraftErrorChange(null)
+                                } else {
+                                    onDraftErrorChange(YuyuStrings.t("Couldn’t save. Try again."))
+                                }
+                            }
                         }
                     }
                 },
@@ -469,22 +502,40 @@ private fun ShortcutListRow(
                 },
             )
         }
-        Text(
-            text = label,
-            style = YuyuType.body.copy(fontSize = 16.sp),
-            color = HudInk,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(vertical = 8.dp, horizontal = 2.dp),
-        )
-        ShortcutKeyFace(
-            key = item.key,
-            mac = mac,
-            style = YuyuType.body.copy(fontSize = 14.sp),
-            color = Color.White.copy(alpha = 0.55f),
-            iconSize = 15.dp,
-            modifier = Modifier.padding(start = 8.dp),
-        )
+        if (item.hasDisplayName) {
+            Text(
+                text = label,
+                style = YuyuType.body.copy(fontSize = 16.sp),
+                color = HudInk,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(vertical = 8.dp, horizontal = 2.dp),
+            )
+            ShortcutKeyFace(
+                key = item.key,
+                mac = mac,
+                style = YuyuType.body.copy(fontSize = 14.sp),
+                color = Color.White.copy(alpha = 0.55f),
+                iconSize = 15.dp,
+                modifier = Modifier.padding(start = 8.dp),
+            )
+        } else {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .padding(vertical = 8.dp, horizontal = 2.dp)
+                    .clearAndSetSemantics { contentDescription = item.symbol(mac) },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                ShortcutKeyFace(
+                    key = item.key,
+                    mac = mac,
+                    style = YuyuType.body.copy(fontSize = 16.sp),
+                    color = HudInk,
+                    iconSize = 18.dp,
+                )
+            }
+        }
         if (showDrag) {
             fun move(to: Int): Boolean {
                 val currentIds = latestIds

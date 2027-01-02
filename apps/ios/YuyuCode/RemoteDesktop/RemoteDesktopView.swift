@@ -552,22 +552,21 @@ struct RemoteDesktopView: View {
         stateContent
         stateButtons
       }
-      // The largest text makes it taller than the screen: the words scroll and the buttons stay in sight.
+      // When the card outgrows the available height (such as landscape or largest text),
+      // keep the action buttons visible at the bottom and scroll the message above them.
       stateCard {
         ScrollView {
           VStack(spacing: stateSpacing) { stateContent }.frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(minHeight: 96, idealHeight: 96)
-        stateButtons
-      }
-      // With a screen too low for that, as on its side, everything scrolls.
-      ScrollView {
-        stateCard {
-          stateContent
+        .frame(minHeight: 0, maxHeight: .infinity)
+        Group {
           stateButtons
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .layoutPriority(1)
       }
+      .frame(maxHeight: layout.free.height)
     }
     .frame(width: layout.free.width, height: layout.free.height)
     .offset(x: layout.free.minX, y: layout.free.minY)

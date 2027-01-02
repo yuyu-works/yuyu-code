@@ -291,10 +291,6 @@ function brandTable(source) {
     ['Show at most', '展开时最多显示'],
     ['Show when shortened', '收短后显示'],
     ['%lld rows', '%lld 个'],
-    [
-      'How many each Bot or project lists on Home. The rest go into the last stack. If none of the listed ones needs you, one that does is added.',
-      '一个 Bot、一个项目在首页列几个，其余的收在最后一叠。等你处理的没列进来时，会多列一个。',
-    ],
     ['Account limits', '账号额度'],
     ['Choose a computer', '请选择电脑'],
     ['This account is unavailable. Choose another account.', '此账号不可用，请重新选择账号。'],
@@ -1628,6 +1624,13 @@ function brandTable(source) {
     ['Dispatched (Home)', 'Dispatched', '派出去的'],
     ['Show fewer (Home)', 'Show fewer', '收短'],
     ['Show more (Home)', 'Show more', '展开'],
+    ['Show %lld more (Home)', 'Show %lld more', '再显示 %lld 个'],
+    ['Switched to manual order', 'Switched to manual order', '已改成手动排序'],
+    [
+      'How many each Bot or project lists on Home. Tap Show more for the rest. If none of the listed ones needs you, one that does is added.',
+      'How many each Bot or project lists on Home. Tap Show more for the rest. If none of the listed ones needs you, one that does is added.',
+      '一个 Bot、一个项目在首页列几个，其余的点「再显示」在原地列出来。等你处理的没列进来时，会多列一个。',
+    ],
     ['All ^[%lld chat](inflect: true)', 'All ^[%lld chat](inflect: true)', '全部 %lld 个对话'],
     [
       'All ^[%lld session](inflect: true)',
@@ -1738,6 +1741,7 @@ function brandTable(source) {
     'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
     'Direct chats start at this default permission level; dispatched project work stays within Access.',
     'New chats of your own start at this level. Project work never goes beyond what you granted.',
+    'How many each Bot or project lists on Home. The rest go into the last stack. If none of the listed ones needs you, one that does is added.',
   ]) {
     if (chinese.delete(key)) changed++
     if (english.delete(key)) changed++

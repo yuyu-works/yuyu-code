@@ -190,14 +190,18 @@ class FakeRuns {
         return kept.slice(0, Math.max(0, kept.length - keep))
       }
       case 'markSeen': {
-        const { routineId, sessionId } = params as RoutineCalls['markSeen']['params']
+        const { routineId, sessionId, unopened } = params as RoutineCalls['markSeen']['params']
         const marked = of(routineId).filter(
           (run) =>
-            !run.seen &&
+            (!run.seen || (run.unopened && !unopened)) &&
             !ACTIVE.has(run.status) &&
             (sessionId === undefined || run.sessionId === sessionId),
         )
-        for (const run of marked) run.seen = true
+        for (const run of marked) {
+          run.seen = true
+          if (unopened) run.unopened = true
+          else delete run.unopened
+        }
         return marked.map((run) => ({ ...run }))
       }
       case 'deliver': {
@@ -3725,6 +3729,21 @@ describe('RoutinesManager', () => {
           [latest, ROUTINE.name],
           [oldest, ROUTINE.name],
         ])
+      })
+
+      it('keep only the opened ones of a routine turned off before', async () => {
+        const h = setup({
+          summaryOf: () => ({ routine: { routineId: ID } }) as unknown as SessionSummary,
+        })
+        const [unopened, opened, openedLater] = await ran(h, 3)
+        await runViewed(h.manager, h.sessions, opened!)
+        const off = await h.manager.update(ID, { enabled: false })
+        expect(off.unseen).toEqual({ failed: 0, ended: 0 })
+        expect(off.lastRun?.seen).toBe(true)
+        await runViewed(h.manager, h.sessions, openedLater!)
+        await h.manager.syncDeleteTemplate(ID)
+        expect(h.deletedSessions).toEqual([unopened])
+        expect([...h.keptSessions.keys()].sort()).toEqual([opened, openedLater].sort())
       })
 
       it('all go when the user deletes it here, whatever they hold', async () => {

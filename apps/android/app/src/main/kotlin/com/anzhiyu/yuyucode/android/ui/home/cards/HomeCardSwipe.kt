@@ -35,10 +35,13 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
+import com.anzhiyu.yuyucode.android.ui.common.LocalSwipeRevealActions
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
 import com.anzhiyu.yuyucode.android.ui.common.isSystemAnimationEnabled
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private class SwipeWidth(var px: Int = 0)
 
 internal fun homeArchiveDistance(width: Int, inset: Int, actions: Float, slot: Float): Float =
     maxOf(actions + slot * 0.45f, (width - 2 * inset).coerceAtLeast(0) * 0.62f)
@@ -52,20 +55,28 @@ internal fun HomeCardSwipe(
     archive: SwipeRowAction?,
     modifier: Modifier = Modifier,
     horizontalInset: Dp = 0.dp,
+    dragBlocked: () -> Boolean = { false },
+    provideActionsToChild: Boolean = false,
     content: @Composable (closeIfOpen: () -> Boolean) -> Unit,
 ) {
     val trailing = listOfNotNull(delete, archive)
     val density = LocalDensity.current
     val slot = with(density) { 72.dp.toPx() }
+    val insetPx = with(density) { horizontalInset.roundToPx() }
     val left = slot * leading.size
     val right = slot * trailing.size
     val context = LocalContext.current
     val animate = remember(context) { isSystemAnimationEnabled(context) }
-    var width by remember { mutableIntStateOf(0) }
+    val width = remember { SwipeWidth() }
+    // Restarts a gesture on resize. The first measurement is not a resize: counting it would compose every new row twice.
+    var resized by remember { mutableIntStateOf(0) }
     var drag by remember { mutableStateOf<Float?>(null) }
     var side by remember { mutableIntStateOf(0) }
-    val full = homeArchiveDistance(width, with(density) { horizontalInset.roundToPx() }, right, slot)
     val latestArchive by rememberUpdatedState(archive)
+    val latestOpened by rememberUpdatedState(opened)
+    val latestSlot by rememberUpdatedState(slot)
+    val latestInset by rememberUpdatedState(insetPx)
+    val latestDragBlocked by rememberUpdatedState(dragBlocked)
     val target = drag ?: when {
         opened.value != key -> 0f
         side < 0 -> -right
@@ -75,41 +86,53 @@ internal fun HomeCardSwipe(
         target, animationSpec = if (!animate || drag != null) snap() else spring(dampingRatio = 1f, stiffness = 680f),
         label = "Home swipe",
     )
+    val latestX by rememberUpdatedState(x)
     fun close(): Boolean {
         if (opened.value == null) return false
         opened.value = null
         return true
     }
-    val gestures = if (left + right == 0f) Modifier else Modifier
-        .semantics {
-            customActions = (leading + trailing).map { action ->
-                CustomAccessibilityAction(action.label) { close(); action.onClick(); true }
-            }
+    val a11yActions = remember(leading, trailing) {
+        (leading + trailing).map { action ->
+            CustomAccessibilityAction(action.label) { close(); action.onClick(); true }
         }
-        .pointerInput(key, left, right, width, full) {
+    }
+    val gestures = if (left + right == 0f) Modifier else Modifier
+        .then(
+            if (provideActionsToChild) Modifier
+            else Modifier.semantics { customActions = a11yActions },
+        )
+        .pointerInput(key, left, right, resized) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
+                if (latestDragBlocked()) return@awaitEachGesture
                 var delta = 0f
                 val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                    if (latestDragBlocked()) return@awaitHorizontalTouchSlopOrCancellation
                     delta = over
                     change.consume()
                 } ?: return@awaitEachGesture
-                val min = if (latestArchive != null) -width.toFloat() else -right
-                var position = (x + delta).coerceIn(min, left)
+                if (latestDragBlocked()) return@awaitEachGesture
+                val currentWidth = size.width
+                width.px = currentWidth
+                val currentFull = homeArchiveDistance(currentWidth, latestInset, right, latestSlot)
+                val min = if (latestArchive != null) -currentWidth.toFloat() else -right
+                var position = (latestX + delta).coerceIn(min, left)
                 drag = position
-                opened.value = null
+                latestOpened.value = null
                 try {
                     // A cancelled gesture (scroll, pointer loss, removal) must never archive.
                     val released = horizontalDrag(start.id) { change ->
+                        if (latestDragBlocked()) return@horizontalDrag
                         position = (position + change.positionChange().x).coerceIn(min, left)
                         drag = position
                         change.consume()
                     }
-                    if (released) {
+                    if (released && !latestDragBlocked()) {
                         when {
-                            position <= -full && latestArchive != null -> latestArchive?.onClick?.invoke()
-                            right > 0 && position < -right * 0.4f -> { side = -1; opened.value = key }
-                            left > 0 && position > left * 0.4f -> { side = 1; opened.value = key }
+                            position <= -currentFull && latestArchive != null -> latestArchive?.onClick?.invoke()
+                            right > 0 && position < -right * 0.4f -> { side = -1; latestOpened.value = key }
+                            left > 0 && position > left * 0.4f -> { side = 1; latestOpened.value = key }
                         }
                     }
                 } finally {
@@ -117,8 +140,13 @@ internal fun HomeCardSwipe(
                 }
             }
         }
-    Box(modifier.fillMaxWidth().clipToBounds().onSizeChanged { width = it.width }.then(gestures)) {
+    val measured = Modifier.onSizeChanged {
+        if (width.px != 0 && width.px != it.width) resized++
+        width.px = it.width
+    }
+    Box(modifier.fillMaxWidth().clipToBounds().then(measured).then(gestures)) {
         if (abs(x) > 1f) {
+            val full = homeArchiveDistance(width.px, insetPx, right, slot)
             val end = x < 0
             Row(
                 Modifier.align(if (end) Alignment.CenterEnd else Alignment.CenterStart).padding(horizontal = horizontalInset),
@@ -152,7 +180,13 @@ internal fun HomeCardSwipe(
             }
         }
         Box(Modifier.offset { IntOffset(x.roundToInt(), 0) }.padding(horizontal = horizontalInset)) {
-            content(::close)
+            if (provideActionsToChild) {
+                CompositionLocalProvider(LocalSwipeRevealActions provides a11yActions) {
+                    content(::close)
+                }
+            } else {
+                content(::close)
+            }
         }
     }
 }

@@ -78,7 +78,8 @@ export function useTaskStop(task: TaskSummary) {
       task,
       hostId: useTasksStore.getState().hosts[task.id] ?? hostOfPath(task.projectPath),
     }
-    if (task.status === 'running' && canStop(shown)) {
+    const stopping = useTasksStore.getState().stepActions[task.id]
+    if (!stopping && task.status === 'running' && canStop(shown)) {
       target.current = shown
       setOpen(true)
     }

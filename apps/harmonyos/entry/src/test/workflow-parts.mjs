@@ -23,7 +23,7 @@ import * as words from '../main/ets/yuyu/YuyuWorkflowWords.ts';
 
 /** Each after what it is made of itself. */
 const FILES = [
-  'theme/Metrics', 'theme/PullColors', 'theme/Typography', 'theme/ArtifactStrings', 'theme/BotV2Strings',
+  'theme/Metrics', 'theme/PullColors', 'theme/Typography', 'theme/ArtifactStrings', 'theme/BotV2Strings', 'theme/DamagedPairingsStrings',
   'theme/HomeNewSessionStrings', 'theme/ProjectStrings', 'theme/RequestStrings', 'theme/SessionStrings', 'theme/Strings',
   'theme/PinStrings', 'theme/WorkflowStrings', 'theme/WorktreeStrings', 'components/GlassParts', 'components/TaskRing',
   'components/WorkflowCardParts', 'yuyu/YuyuTaskPauseDock',
@@ -32,7 +32,7 @@ const FILES = [
 /** Everything by its name. `given` takes the place of what has the same name, also inside the parts. */
 export function workflowParts(given = {}) {
   const parts = {
-    ...kit, HostCallError, HOST_FOREGROUND_KEY: 'kettu_host_foreground', ownAnswers, evaluateAnswerOutcome, scaledFont: n => n, ANSWER_WAIT_OPACITY: 0.5,
+    ...kit, HostCallError, HOST_FOREGROUND_KEY: 'kettu_host_foreground', APP_INACTIVE_PRIVACY_KEY: 'kettu_app_inactive_privacy', ownAnswers, evaluateAnswerOutcome, scaledFont: n => n, ANSWER_WAIT_OPACITY: 0.5,
     mayHaveArrived, WorkflowStepOver, partsWords, pendingErrorMessage, rpcFailureWords, yuyuUiCopy, ...page, ...record, ...returned, ...run, ...source, ...suggestion,
     ...stopText, ...text, ...words, agentMarkMedia: () => null, LengthMetrics: { vp: n => n },
     // The clock of a page that is drawn only for a test would keep the test from ending.

@@ -60,7 +60,7 @@ export class DesktopShortcutSettings {
   private readonly sameHost: () => boolean;
   private readonly writerKey: string;
   // A write already sent can outlive a network change. Only its completion crosses generations.
-  private static readonly writers = new Map<string, Promise<void>>();
+  private static readonly writers = new Map<string, Promise<boolean>>();
   private unsubscribe?: () => void;
   private closed = false;
   private revision = 0;
@@ -179,21 +179,29 @@ export class DesktopShortcutSettings {
     return settings;
   }
 
-  update(items: RemoteDesktopShortcut[]): void {
+  update(items: RemoteDesktopShortcut[], done?: (saved: boolean) => void): void {
     if (!this.ready) return;
     this.writing = true;
-    this.onBusy(true);
+    const local = this.local === true;
+    if (!local) this.onBusy(true);
     const writes = DesktopShortcutSettings.writers;
     const task = this.save(readRemoteDesktopShortcuts(this.target(items)));
     writes.set(this.writerKey, task);
-    void task.then((): void => {
+    void task.then((ok: boolean): void => {
       if (writes.get(this.writerKey) === task) writes.delete(this.writerKey);
       this.writing = false;
-      if (this.current()) this.start();
+      if (!this.current()) return;
+      if (local) {
+        this.receive(undefined);
+        done?.(ok);
+        return;
+      }
+      done?.(ok);
+      if (!this.suspended) this.start();
     });
   }
 
-  private async save(shortcuts: RemoteDesktopShortcuts): Promise<void> {
+  private async save(shortcuts: RemoteDesktopShortcuts): Promise<boolean> {
     try {
       if (this.local) {
         const saved = this.phoneLists();
@@ -204,8 +212,10 @@ export class DesktopShortcutSettings {
         const edit: ShortcutEdit = { patch: { remoteDesktop: { shortcuts: shortcuts } } };
         await this.store.requestHost(this.hostId, 'settings.update', edit, undefined, () => this.connected());
       }
+      return true;
     } catch {
       this.writeFailed = true;
+      return false;
     }
   }
 

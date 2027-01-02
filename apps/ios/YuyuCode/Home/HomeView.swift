@@ -16,6 +16,7 @@ struct HomeView: View {
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @Environment(\.yuyuProtectedSurface) private var protectedSurface
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.scenePhase) private var scenePhase
   @State private var chatActions = BotChatActions()
   private enum SessionList: Hashable {
     case bot(host: String, id: String, page: BotChatsPage)
@@ -28,10 +29,12 @@ struct HomeView: View {
   /// The list, made apart from the summaries that change under it. It holds still while another
   /// page covers Home, so a session streaming in front does not draw Home again behind it.
   @State private var board = HomeBoard()
-  /// The row held and moved while the list is in the order the user gave it.
-  @State private var dragging: String?
+  /// Live drag-to-reorder state for Bots, projects, sessions, and Bot chats on Home.
+  @State private var drag = HomeDragState()
   /// A computer's heading is in the air.
   @State private var movingComputer = false
+  /// Loads unloaded older open chats of Bots expanded inline on Home.
+  @State private var botLoader = HomeBotChatLoader()
 
   /// The computer the list is narrowed to, while it is still paired.
   private var filtered: HostModel? { app.hostFilter.flatMap(app.host) }
@@ -43,9 +46,10 @@ struct HomeView: View {
     let companyHome = app.showsCompanyHome
     let limits = HomeLimits(maximum: maximum, short: short)
     let canSwitch = UIDevice.current.userInterfaceIdiom == .pad && !companyHome && !app.hosts.isEmpty
+    let splitSelection = currentSplitSelection
     let key = HomeBoard.Key(
       app, hosts: hosts, botOrder: botOrder, pinnedBotOrder: pinnedBotOrder, limits: limits,
-      activity: canSwitch && app.showHomeActivity)
+      activity: canSwitch && app.showHomeActivity, splitSelection: splitSelection)
     let content = board.content(key) { previous in
       if key.activity {
         let live = RunningNowItem.items(in: app)
@@ -54,7 +58,8 @@ struct HomeView: View {
           activity: HomeActivity(app, hosts: hosts, live: live))
       }
       return HomeContent.build(
-        app, hosts: hosts, botOrder: botOrder, pinnedBotOrder: pinnedBotOrder, limits: limits, previous: previous)
+        app, hosts: hosts, botOrder: botOrder, pinnedBotOrder: pinnedBotOrder, limits: limits, previous: previous,
+        splitSelection: splitSelection)
     }
     let open = HomeTreeExpansion.resolve(
       projects: content.allProjects.map(\.treeMeta), savedFolds: app.folds.savedStates)
@@ -94,11 +99,20 @@ struct HomeView: View {
       activity: canSwitch ? $model.showHomeActivity : nil
     )
     .onChange(of: key.activity) {
-      dragging = nil
+      drag.cancel()
       movingComputer = false
       board.setMoving(false)
     }
-    .onChange(of: app.hostFilter) { dragging = nil }
+    .onChange(of: app.hostFilter) { drag.cancel() }
+    .onChange(of: app.homeOnly) { drag.cancel() }
+    .onChange(of: scenePhase) { _, next in
+      if next != .active { drag.cancel() }
+    }
+    .onChange(of: connectedHostIds) { old, next in
+      for disconnected in old.subtracting(next) {
+        drag.cancelIfHostDisconnected(disconnected)
+      }
+    }
     .onAppear {
       onScreen = true
       board.setCovered(false)
@@ -107,8 +121,9 @@ struct HomeView: View {
       // Beside a page in a split layout the list stays in view and follows on.
       guard !inSplitLayout else { return }
       onScreen = false
-      dragging = nil
+      drag.cancel()
       movingComputer = false
+      botLoader.cancelAll()
       board.setCovered(true)
     }
     .task(id: onScreen ? runs.key(followed) : nil) {
@@ -165,6 +180,16 @@ struct HomeView: View {
     // Until the sessions came or failed to; what came of the other lists then shows without them.
     let opening = opening
     let grouped = opening == .lists && !content.parts && !(content.isEmpty && app.homeOnly == .all)
+    if opening == .lists && content.activity == nil && !(content.isEmpty && app.homeOnly == .all) {
+      recordSectionAnchors(content, open: open)
+    }
+    if !LaunchSignposts.shared.completed {
+      let hasRows = opening == .lists && !content.isEmpty
+      let allHydrated = hosts.allSatisfy(\.cacheHydrated)
+      let hasCached = allHydrated && hosts.contains { $0.loaded && $0.cachedAt != nil }
+      let allFresh = !hosts.isEmpty && hosts.allSatisfy { $0.loaded && $0.cachedAt == nil }
+      LaunchSignposts.shared.observeHome(hasRows: hasRows, hasCached: hasCached, allFresh: allFresh)
+    }
     return List {
       notices
       // Under its own heading where the computer has one.
@@ -339,10 +364,10 @@ struct HomeView: View {
       let several = app.hosts.count > 1 && filtered == nil
       Section {
         if unfolded {
-          bots(content.pinnedGlobalBots, pinned: true)
-          bots(content.pinnedComputerBots, pinned: true)
-          projects(content.pinnedGlobalProjects, open: open, across: several, inPinned: true)
-          projects(content.pinnedComputerProjects, open: open, across: several, inPinned: true)
+          bots(content.pinnedGlobalBots, pinned: true, globalPin: true, sectionKey: "pinned")
+          bots(content.pinnedComputerBots, pinned: true, globalPin: false, sectionKey: "pinned")
+          projects(content.pinnedGlobalProjects, open: open, across: several, inPinned: true, sectionKey: "pinned")
+          projects(content.pinnedComputerProjects, open: open, across: several, inPinned: true, sectionKey: "pinned")
           ForEach(content.pinnedNodes) { node in
             HomeNodeRow(
               node: node, run: node.session.flatMap { runs.line(node.host, $0) }, runs: runs, pinned: true,
@@ -381,16 +406,17 @@ struct HomeView: View {
           button: (Text("Retry"), { group.host.retry() }), lines: 4
         ).homeCardSurface().homeCardInsets().homeListRow()
       }
+      let sectionKey = "host:\(group.host.id)"
       if unfolded {
-        bots(group.pinnedBots, pinned: true)
-        bots(group.unpinnedBots)
-        projects(group.pinnedProjects, open: open, across: false)
+        bots(group.pinnedBots, pinned: true, sectionKey: sectionKey)
+        bots(group.unpinnedBots, sectionKey: sectionKey)
+        projects(group.pinnedProjects, open: open, across: false, sectionKey: sectionKey)
         ForEach(group.pinnedNodes) { node in
           HomeNodeRow(
             node: node, run: node.session.flatMap { runs.line(node.host, $0) }, runs: runs, pinned: true,
             selected: isOpen(node))
         }
-        projects(group.projects, open: open, across: false)
+        projects(group.projects, open: open, across: false, sectionKey: sectionKey)
         if group.bots.isEmpty && group.projects.isEmpty && group.pinnedNodes.isEmpty && group.pinnedProjects.isEmpty
           && !group.hasTopPinned && group.host.state.isConnected
         {
@@ -424,7 +450,7 @@ struct HomeView: View {
     if !shownBots.isEmpty || (app.homeOnly == .all && botless != nil) {
       Section {
         if shownBots.isEmpty, let botless { HomeFirstBotRow(host: botless).homeListRow() }
-        bots(shownBots)
+        bots(shownBots, sectionKey: "parts:bots")
       } header: {
         header {
           HomePartHeader(
@@ -441,7 +467,7 @@ struct HomeView: View {
     }
     if !content.projects.isEmpty || (app.homeOnly == .all && (projectless != nil || online.isEmpty)) {
       Section {
-        projects(content.projects, open: open, across: hosts.count > 1)
+        projects(content.projects, open: open, across: hosts.count > 1, sectionKey: "parts:projects")
         if content.projects.isEmpty, let projectless { HomeFirstProjectRow(host: projectless).homeListRow() }
       } header: {
         header {
@@ -466,34 +492,89 @@ struct HomeView: View {
       .listRowInsets(EdgeInsets())
   }
 
-  @ViewBuilder private func bots(_ shown: [HomeBotLine], pinned: Bool = false) -> some View {
-    ForEach(shown) { line in
+  @ViewBuilder private func bots(
+    _ shown: [HomeBotLine], pinned: Bool = false, globalPin: Bool = false, sectionKey: String
+  ) -> some View {
+    let tier = pinned ? (globalPin ? "global" : "comp") : "free"
+    let scopePrefix = "bot:\(tier):"
+    let displayed = drag.ordered(shown, scopePrefix: scopePrefix, id: \.id)
+    ForEach(displayed) { line in
       let item = line.item
       let key = item.bot.chatsFoldKey(on: item.host.id)
+      let botScope = "\(scopePrefix)\(item.host.id)"
+      let peers = shown.filter { $0.item.host.id == item.host.id && !$0.item.isPersonal }
+      let canDragBot = !item.isPersonal && app.homeOnly == .all && !app.isSample && peers.count > 1
+      let collapsedByDrag = drag.collapsesOtherBots(for: item.id)
       let open =
-        (!line.preview.rows.isEmpty || line.dispatch.count > 0)
+        !collapsedByDrag
+        && (!line.preview.rows.isEmpty || line.dispatch.count > 0)
         && app.folds.isOpen(
           key: key, defaultOpen: line.preview.plan.opensByItself)
+      let botPeerIndex = peers.firstIndex(where: { $0.id == item.id })
+      let botMoveUp: (() -> Void)? =
+        if canDragBot, let idx = botPeerIndex, idx > 0 {
+          {
+            let target = peers[idx - 1].id
+            let targetPos = shown.firstIndex(where: { $0.id == target })
+            let prev = targetPos.flatMap { $0 > 0 ? shown[$0 - 1].id : nil }
+            commitBotOrder(moved: item.id, prev: prev, next: target, latest: shown, pinned: pinned)
+          }
+        } else { nil }
+      let botMoveDown: (() -> Void)? =
+        if canDragBot, let idx = botPeerIndex, idx + 1 < peers.count {
+          {
+            let target = peers[idx + 1].id
+            let targetPos = shown.firstIndex(where: { $0.id == target })
+            let next = targetPos.flatMap { $0 + 1 < shown.count ? shown[$0 + 1].id : nil }
+            commitBotOrder(moved: item.id, prev: target, next: next, latest: shown, pinned: pinned)
+          }
+        } else { nil }
+      let botDrag = HomeRowDrag(
+        scope: botScope,
+        id: item.id,
+        enabled: canDragBot,
+        stabilizesAnchorOnStart: true,
+        anchorLookup: { drag.anchorSnapshot(forSection: sectionKey) },
+        isDraggingNow: { drag.isDragging },
+        previewCornerRadius: 18,
+        previewInsets: UIEdgeInsets(top: 0, left: 12, bottom: open ? 0 : 8, right: 12),
+        moveUp: botMoveUp,
+        moveDown: botMoveDown,
+        onStart: {
+          drag.begin(
+            scope: botScope, id: item.id, ids: shown.map(\.id),
+            hostId: item.host.state.isConnected ? item.host.id : nil, collapse: .bots)
+        },
+        onEnd: { isForegroundActive in
+          drag.end(scope: botScope, id: item.id, isForegroundActive: isForegroundActive) { moved, finalOrder in
+            guard
+              let anchors = HomeReorder.resolveDropAnchors(
+                finalOrder: finalOrder, moved: moved, latestIds: shown.map(\.id))
+            else { return }
+            commitBotOrder(
+              moved: moved, prev: anchors.prev, next: anchors.next, latest: shown, pinned: pinned, animate: false)
+          }
+        },
+        onReorder: { source in
+          guard !item.isPersonal else { return }
+          drag.hover(scope: botScope, source: source, over: item.id, currentIds: shown.map(\.id))
+        }
+      )
       HomeBotRow(
         line: line, open: open, toggle: { fold(key, open: !open) },
         place: hosts.count > 1 && app.homeProjectLayout == .flat ? item.host.displayName : nil,
-        selected: isOpen(item)
+        selected: isOpen(item),
+        drag: botDrag
       )
-      .opacity(dragging == item.id ? 0.6 : 1)
-      .homeDrag(id: item.id, dragging: $dragging, enabled: !item.isPersonal) { source in
-        let bots = shown.map(\.item)
-        guard bots.contains(where: { $0.id == source }),
-          let next = HomeBotOrder.move(source, to: item.id, shown: bots, saved: pinned ? pinnedBotOrder : botOrder)
-        else { return }
-        withAnimation(.snappy(duration: 0.2)) {
-          if pinned { pinnedBotOrder = next } else { botOrder = next }
-        }
-        if !pinned { HomeBotOrder.send(next, shown: bots) }
-      }
+      .opacity(drag.isDragging(item.id, in: botScope) ? 0.55 : 1)
       .homeListRow()
       if open {
         HomeBotChats(
           item: item, list: line.preview, dispatch: line.dispatch, workRunning: line.running.work,
+          foldKey: key, loader: botLoader, drag: drag,
+          fold: { nextOpen, nextShortened in fold(key, open: nextOpen, shortened: nextShortened) },
+          setEvery: { every in setEvery(key, every) },
+          collapseToNormal: { collapseToNormal(key) },
           showWork: { sessionList = .bot(host: item.host.id, id: item.bot.id, page: .dispatched) },
           actions: chatActions,
           showAll: { sessionList = .bot(host: item.host.id, id: item.bot.id, page: .chats) }
@@ -504,56 +585,211 @@ struct HomeView: View {
     }
   }
 
-  private func fold(_ key: String, open: Bool, shortened: Bool? = nil) {
+  private func withFoldTransaction(_ body: () -> Void) {
     var transaction = Transaction(animation: reduceMotion ? nil : .homeFold)
     transaction.disablesAnimations = reduceMotion
-    withTransaction(transaction) { app.folds.set(key: key, open: open, shortened: shortened) }
+    withTransaction(transaction, body)
   }
 
-  @ViewBuilder private func projects(_ items: [HomeProject], open: [String: Bool], across: Bool, inPinned: Bool = false)
-    -> some View
-  {
-    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-      let unfolded = open[item.foldKey] ?? false
+  private func fold(_ key: String, open: Bool, shortened: Bool? = nil) {
+    withFoldTransaction { app.folds.set(key: key, open: open, shortened: shortened) }
+  }
+
+  private func setEvery(_ key: String, _ every: Bool) {
+    withFoldTransaction { app.folds.setEvery(key: key, every) }
+  }
+
+  private func collapseToNormal(_ key: String) {
+    withFoldTransaction {
+      app.folds.setEvery(key: key, false)
+      app.folds.set(key: key, open: true, shortened: false)
+    }
+  }
+
+  @ViewBuilder private func projects(
+    _ items: [HomeProject], open: [String: Bool], across: Bool, inPinned: Bool = false, sectionKey: String
+  ) -> some View {
+    let tier = inPinned ? "pinned" : "free"
+    let scopePrefix = "project:\(tier):"
+    let displayed = drag.ordered(items, scopePrefix: scopePrefix, id: \.id)
+    ForEach(Array(displayed.enumerated()), id: \.element.id) { index, item in
+      let collapsedByDrag = drag.collapsesOtherProjects(for: item.id)
+      let unfolded = !collapsedByDrag && (open[item.foldKey] ?? false)
+      let projScope = "\(scopePrefix)\(item.effectivePinScope?.rawValue ?? "none"):\(item.host.id)"
+      let canDragProject = movable(item, across: across, among: items)
+      let joinedAbove =
+        !unfolded && index > 0
+        && (drag.collapsesOtherProjects(for: displayed[index - 1].id) || open[displayed[index - 1].foldKey] != true)
+      let joinedBelow =
+        !unfolded && index + 1 < displayed.count
+        && (drag.collapsesOtherProjects(for: displayed[index + 1].id) || open[displayed[index + 1].foldKey] != true)
+      let projectPeers = items.filter {
+        $0.project != nil && $0.project?.archivedAt == nil && $0.host.id == item.host.id
+          && $0.effectivePinScope == item.effectivePinScope
+      }
+      let projPeerIndex = projectPeers.firstIndex(where: { $0.id == item.id })
+      let projectMoveUp: (() -> Void)? =
+        if canDragProject, let idx = projPeerIndex, idx > 0 {
+          {
+            let prev = idx >= 2 ? projectPeers[idx - 2].id : nil
+            let next = projectPeers[idx - 1].id
+            commitProjectOrder(
+              moved: item.id, prev: prev, next: next, latest: items, across: across, inPinned: inPinned)
+          }
+        } else { nil }
+      let projectMoveDown: (() -> Void)? =
+        if canDragProject, let idx = projPeerIndex, idx + 1 < projectPeers.count {
+          {
+            let prev = projectPeers[idx + 1].id
+            let next = idx + 2 < projectPeers.count ? projectPeers[idx + 2].id : nil
+            commitProjectOrder(
+              moved: item.id, prev: prev, next: next, latest: items, across: across, inPinned: inPinned)
+          }
+        } else { nil }
+      let projectDrag = HomeRowDrag(
+        scope: projScope,
+        id: item.id,
+        enabled: canDragProject,
+        stabilizesAnchorOnStart: true,
+        anchorLookup: { drag.anchorSnapshot(forSection: sectionKey) },
+        isDraggingNow: { drag.isDragging },
+        previewCornerRadius: 18,
+        previewInsets: UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12),
+        moveUp: projectMoveUp,
+        moveDown: projectMoveDown,
+        onStart: {
+          drag.begin(
+            scope: projScope, id: item.id, ids: items.map(\.id), hostId: item.host.id, collapse: .projects)
+        },
+        onEnd: { isForegroundActive in
+          drag.end(scope: projScope, id: item.id, isForegroundActive: isForegroundActive) { moved, finalOrder in
+            let latestPeerIds = items.filter {
+              $0.project != nil && $0.project?.archivedAt == nil && $0.host.id == item.host.id
+                && $0.effectivePinScope == item.effectivePinScope
+            }.map(\.id)
+            guard
+              let anchors = HomeReorder.resolveDropAnchors(
+                finalOrder: finalOrder, moved: moved, latestIds: latestPeerIds)
+            else { return }
+            commitProjectOrder(
+              moved: moved, prev: anchors.prev, next: anchors.next, latest: items, across: across, inPinned: inPinned,
+              animate: false)
+          }
+        },
+        onReorder: { source in
+          guard canDragProject else { return }
+          drag.hover(scope: projScope, source: source, over: item.id, currentIds: items.map(\.id))
+        }
+      )
       HomeProjectRow(
-        item: item, open: unfolded, place: across ? item.host.displayName : nil, dragging: dragging == item.id,
-        joinedAbove: !unfolded && index > 0 && open[items[index - 1].foldKey] != true,
-        joinedBelow: !unfolded && index + 1 < items.count && open[items[index + 1].foldKey] != true
+        item: item, open: unfolded, place: across ? item.host.displayName : nil,
+        dragging: drag.isDragging(item.id, in: projScope),
+        joinedAbove: joinedAbove,
+        joinedBelow: joinedBelow,
+        drag: projectDrag
       ) {
         fold(item.foldKey, open: !unfolded)
       }
-      .homeDrag(id: item.id, dragging: $dragging, enabled: movable(item, across: across)) { source in
-        reorder(source, to: item, among: items, across: across, inPinned: inPinned)
-      }
       .trackHomeAnchor(item.foldKey, in: app)
       .homeListRow()
+      if !unfolded && !joinedBelow {
+        // Reserve the card gap outside the swipe cell so iOS centers swipe actions on collapsed project rows.
+        Color.clear.frame(height: 8)
+          .allowsHitTesting(false).selectionDisabled().accessibilityHidden(true)
+          .homeListRow()
+      }
       if unfolded {
         WorkflowMovedNotice(item: item).transition(.identity).zIndex(-1)
-        let shortened = app.folds.isShortened(key: item.foldKey)
-        let shown = item.visibleRows(app.folds)
+        let length = app.folds.length(for: item.foldKey)
+        let baseShown = item.visibleRows(app.folds)
+        let rowScope = "session:\(item.foldKey)"
+        let shown = drag.ordered(baseShown, scope: rowScope, id: \.wireId)
+        let hasSessionSort = (item.project == nil ? item.host.noProject?.sessionSort : item.project?.sessionSort) != nil
+        let movableCount = baseShown.count { $0.nodes.first?.effectivePinScope == nil }
+        let canDragRows = HomeReorder.canDragProjectRows(
+          connected: item.host.state.isConnected,
+          readingLists: item.host.readingLists,
+          readOnly: app.isSample,
+          filtered: app.homeOnly != .all,
+          archived: item.project?.archivedAt != nil,
+          hasSessionSort: hasSessionSort,
+          movableCount: movableCount
+        )
+        let movableRows = baseShown.filter { $0.nodes.first?.effectivePinScope == nil }
+        let movableRowIds = movableRows.map(\.wireId)
+        let rowFollows = projectFollows(for: item)
         ForEach(shown) { row in
+          let rowPinned = row.nodes.first?.effectivePinScope != nil
+          let upAnchors =
+            canDragRows && !rowPinned
+            ? HomeReorder.accessibilityMoveAnchors(
+              rows: movableRowIds, follows: rowFollows, moved: row.wireId, delta: -1) : nil
+          let downAnchors =
+            canDragRows && !rowPinned
+            ? HomeReorder.accessibilityMoveAnchors(
+              rows: movableRowIds, follows: rowFollows, moved: row.wireId, delta: 1) : nil
+          let rowMoveUp: (() -> Void)? = upAnchors.map { anchors in
+            { commitProjectRowOrder(item: item, moved: row.wireId, prev: anchors.prev, next: anchors.next) }
+          }
+          let rowMoveDown: (() -> Void)? = downAnchors.map { anchors in
+            { commitProjectRowOrder(item: item, moved: row.wireId, prev: anchors.prev, next: anchors.next) }
+          }
+          let rowDrag = HomeRowDrag(
+            scope: rowScope,
+            id: row.wireId,
+            enabled: canDragRows && !rowPinned,
+            previewCornerRadius: 18,
+            previewInsets: UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12),
+            moveUp: rowMoveUp,
+            moveDown: rowMoveDown,
+            onStart: {
+              drag.begin(scope: rowScope, id: row.wireId, ids: baseShown.map(\.wireId), hostId: item.host.id)
+            },
+            onEnd: { isForegroundActive in
+              drag.end(scope: rowScope, id: row.wireId, isForegroundActive: isForegroundActive) { moved, finalOrder in
+                commitProjectRowOrder(item: item, moved: moved, finalOrder: finalOrder)
+              }
+            },
+            onReorder: { source in
+              guard !rowPinned else { return }
+              drag.hover(scope: rowScope, source: source, over: row.wireId, currentIds: baseShown.map(\.wireId))
+            }
+          )
           if row.botId == nil {
             ForEach(row.nodes) { node in
               HomeNodeRow(
-                node: node, run: node.session.flatMap { runs.line(item.host, $0) }, runs: runs, selected: isOpen(node)
+                node: node, run: node.session.flatMap { runs.line(item.host, $0) }, runs: runs,
+                selected: isOpen(node), drag: rowDrag
               )
-                .transition(.identity).zIndex(-1)
+              .opacity(drag.isDragging(row.wireId, in: rowScope) ? 0.55 : 1)
+              .transition(.identity).zIndex(-1)
             }
           } else {
-            HomeBotWorkRow(row: row, selected: row.nodes.contains(where: isOpen)) {
+            HomeBotWorkCard(
+              row: row,
+              selected: row.nodes.contains(where: isOpen),
+              drag: rowDrag,
+              isNodeSelected: isOpen
+            ) {
               sessionList = .work(host: item.host.id, project: item.id, row: row.id)
-            }.transition(.identity).zIndex(-1)
+            }
+            .opacity(drag.isDragging(row.wireId, in: rowScope) ? 0.55 : 1)
+            .transition(.identity).zIndex(-1)
           }
         }
         if let preview = item.preview {
-          HomePreviewTail(
-            preview: preview, title: Text("All \(item.sessionCount) sessions", tableName: "Yuyu"),
-            shortened: shortened, dim: item.host.isOffline, visibleCells: shown.reduce(0) { $0 + $1.homeCellCount },
+          HomeMoreTail(
+            preview: preview,
+            length: length,
+            allLabel: Text("All \(item.sessionCount) sessions", tableName: "Yuyu"),
+            dim: item.host.isOffline,
+            visibleCells: shown.reduce(0) { $0 + $1.homeCellCount },
             leading: { WorkflowMovedNotice.rowCount(for: item) },
-            agent: { $0.nodes.first?.cardAgent(in: app) },
-            name: { $0.nodes.first?.title ?? "" },
-            toggle: { fold(item.foldKey, open: true, shortened: !shortened) },
-            open: { item.openProjectPage(in: app) })
+            expand: { setEvery(item.foldKey, true) },
+            collapse: { collapseToNormal(item.foldKey) },
+            toggleShort: { fold(item.foldKey, open: true, shortened: length != .shortened) },
+            openAll: { item.openProjectPage(in: app) }
+          )
         }
       }
     }
@@ -594,6 +830,23 @@ struct HomeView: View {
 
   // MARK: What is open beside the list
 
+  private var currentSplitSelection: HomeSplitSelection? {
+    guard inSplitLayout else { return nil }
+    if let ref = app.selection {
+      return .session(hostId: ref.hostId, sessionId: ref.sessionId)
+    }
+    switch app.paths[.home]?.first {
+    case .session(let ref):
+      return .session(hostId: ref.hostId, sessionId: ref.sessionId)
+    case .task(let ref):
+      return .task(hostId: ref.hostId, taskId: ref.taskId)
+    case .botChat(let route):
+      return .botChat(hostId: route.hostId, botId: route.botId, chatId: route.chatId)
+    default:
+      return nil
+    }
+  }
+
   private func isOpen(_ node: HomeNode) -> Bool {
     guard inSplitLayout else { return false }
     if let session = node.session {
@@ -619,9 +872,26 @@ struct HomeView: View {
 
   // MARK: The user's own order
 
-  private func movable(_ item: HomeProject, across: Bool) -> Bool {
-    guard app.homeProjectSort == .custom, app.homeOnly == .all, let project = item.project else { return false }
-    return across || (item.host.state.isConnected && project.movable)
+  private var connectedHostIds: Set<String> {
+    Set(hosts.filter(\.state.isConnected).map(\.id))
+  }
+
+  private func movable(_ item: HomeProject, across: Bool, among items: [HomeProject]) -> Bool {
+    guard let project = item.project else { return false }
+    let peers = items.filter {
+      $0.project != nil && $0.project?.archivedAt == nil && $0.host.id == item.host.id
+        && $0.effectivePinScope == item.effectivePinScope
+    }
+    return HomeReorder.canDragProject(
+      customSort: app.homeProjectSort == .custom,
+      filtered: app.homeOnly != .all,
+      readOnly: app.isSample,
+      archived: project.archivedAt != nil,
+      connected: item.host.state.isConnected,
+      across: across,
+      movable: project.movable,
+      peerCount: peers.count
+    )
   }
 
   /// Moves a computer to another's place in the order kept on this device.
@@ -633,54 +903,297 @@ struct HomeView: View {
     }
   }
 
-  /// Moves a project to another's place within the same pin scope: global pinned among global
-  /// pinned, computer-pinned among computer-pinned, and unpinned among unpinned. Dragging never
-  /// crosses places and never pins or unpins.
-  private func reorder(
-    _ sourceId: String,
-    to target: HomeProject,
-    among items: [HomeProject],
-    across: Bool,
-    inPinned: Bool
+  /// Records exact section slot counts for every visible Home section so drag collapse and drop
+  /// re-expand scroll compensation can look up the dragged row's current `IndexPath.item`.
+  private func recordSectionAnchors(_ content: HomeContent, open: [String: Bool]) {
+    var sections: [String: [HomeSectionSlot]] = [:]
+    if content.hasPinned {
+      let unfolded = !movingComputer && app.folds.isOpen(key: homePinnedFoldKey, defaultOpen: true)
+      if unfolded {
+        var slots: [HomeSectionSlot] = []
+        slots.append(contentsOf: botSlots(content.pinnedGlobalBots, pinned: true, globalPin: true))
+        slots.append(contentsOf: botSlots(content.pinnedComputerBots, pinned: true, globalPin: false))
+        slots.append(contentsOf: projectSlots(content.pinnedGlobalProjects, open: open, inPinned: true))
+        slots.append(contentsOf: projectSlots(content.pinnedComputerProjects, open: open, inPinned: true))
+        if !content.pinnedNodes.isEmpty {
+          slots.append(HomeSectionSlot(cellCount: content.pinnedNodes.count * 2))
+        }
+        sections["pinned"] = slots
+      } else {
+        sections["pinned"] = []
+      }
+    }
+    if content.parts {
+      let online = hosts.filter(\.state.isConnected)
+      let shownBots = content.bots
+      let botless = online.first { $0.gaps[.bots] == nil }
+      let projectless = online.first { $0.gaps[.projects] == nil }
+      var botSection: [HomeSectionSlot] = []
+      if shownBots.isEmpty && botless != nil {
+        botSection.append(HomeSectionSlot(cellCount: 1))
+      }
+      botSection.append(contentsOf: botSlots(shownBots))
+      sections["parts:bots"] = botSection
+
+      var projSection: [HomeSectionSlot] = []
+      projSection.append(contentsOf: projectSlots(content.projects, open: open, inPinned: false))
+      if content.projects.isEmpty && projectless != nil {
+        projSection.append(HomeSectionSlot(cellCount: 1))
+      }
+      sections["parts:projects"] = projSection
+    } else {
+      for group in content.groups {
+        let key = homeHostFoldKey(group.host.id)
+        let unfolded = !movingComputer && app.folds.isOpen(key: key, defaultOpen: true)
+        var slots: [HomeSectionSlot] = []
+        let lead = (ListGapNotice(group.host, lines: nil) != nil ? 1 : 0) + (group.host.signal == .failed ? 1 : 0)
+        if lead > 0 { slots.append(HomeSectionSlot(cellCount: lead)) }
+        if unfolded {
+          slots.append(contentsOf: botSlots(group.pinnedBots, pinned: true))
+          slots.append(contentsOf: botSlots(group.unpinnedBots))
+          slots.append(contentsOf: projectSlots(group.pinnedProjects, open: open, inPinned: false))
+          if !group.pinnedNodes.isEmpty {
+            slots.append(HomeSectionSlot(cellCount: group.pinnedNodes.count * 2))
+          }
+          slots.append(contentsOf: projectSlots(group.projects, open: open, inPinned: false))
+          if group.bots.isEmpty && group.projects.isEmpty && group.pinnedNodes.isEmpty
+            && group.pinnedProjects.isEmpty && !group.hasTopPinned && group.host.state.isConnected
+            && group.host.gaps[.projects] == nil
+          {
+            slots.append(HomeSectionSlot(cellCount: 1))
+          }
+        }
+        sections["host:\(group.host.id)"] = slots
+      }
+    }
+    drag.recordSections(sections)
+  }
+
+  private func botSlots(_ shown: [HomeBotLine], pinned: Bool = false, globalPin: Bool = false) -> [HomeSectionSlot] {
+    let tier = pinned ? (globalPin ? "global" : "comp") : "free"
+    let scopePrefix = "bot:\(tier):"
+    let displayed = drag.ordered(shown, scopePrefix: scopePrefix, id: \.id)
+    return displayed.map { line in
+      let item = line.item
+      let key = item.bot.chatsFoldKey(on: item.host.id)
+      let collapsedByDrag = drag.collapsesOtherBots(for: item.id)
+      let open =
+        !collapsedByDrag
+        && (!line.preview.rows.isEmpty || line.dispatch.count > 0)
+        && app.folds.isOpen(key: key, defaultOpen: line.preview.plan.opensByItself)
+      guard open else {
+        return HomeSectionSlot(
+          id: item.id,
+          cellCount: HomeDragAnchor.botCellCount(open: false, shownChats: 0, hasTail: false, hasDispatch: false))
+      }
+      let length = app.folds.length(for: key)
+      let shownCount = line.preview.shown(length).count
+      let hasTail = line.preview.showsMoreTail(length: length, loading: botLoader.isLoading(item.id))
+      let hasDispatch = line.dispatch.count > 0
+      return HomeSectionSlot(
+        id: item.id,
+        cellCount: HomeDragAnchor.botCellCount(
+          open: true, shownChats: shownCount, hasTail: hasTail, hasDispatch: hasDispatch))
+    }
+  }
+
+  private func projectSlots(_ items: [HomeProject], open: [String: Bool], inPinned: Bool = false) -> [HomeSectionSlot] {
+    let tier = inPinned ? "pinned" : "free"
+    let scopePrefix = "project:\(tier):"
+    let displayed = drag.ordered(items, scopePrefix: scopePrefix, id: \.id)
+    return displayed.enumerated().map { index, item in
+      let collapsedByDrag = drag.collapsesOtherProjects(for: item.id)
+      let unfolded = !collapsedByDrag && (open[item.foldKey] ?? false)
+      let joinedBelow =
+        !unfolded && index + 1 < displayed.count
+        && (drag.collapsesOtherProjects(for: displayed[index + 1].id) || open[displayed[index + 1].foldKey] != true)
+      if !unfolded {
+        return HomeSectionSlot(
+          id: item.id,
+          cellCount: HomeDragAnchor.projectCellCount(
+            unfolded: false, joinedBelow: joinedBelow, noticeRows: 0, visibleChildCells: 0, hasTail: false))
+      }
+      let notice = WorkflowMovedNotice.isDismissed ? 0 : item.workflowMovedNoticeRows
+      let rows = item.visibleRows(app.folds).reduce(0) { $0 + $1.homeCellCount }
+      let hasTail =
+        item.preview.map { $0.showsMoreTail(length: app.folds.length(for: item.foldKey)) } ?? false
+      return HomeSectionSlot(
+        id: item.id,
+        cellCount: HomeDragAnchor.projectCellCount(
+          unfolded: true, joinedBelow: false, noticeRows: notice, visibleChildCells: rows, hasTail: hasTail))
+    }
+  }
+
+  /// Commits a Bot reorder once on drop (or accessibility Move up/down).
+  private func commitBotOrder(
+    moved: String, prev: String?, next: String?, latest: [HomeBotLine], pinned: Bool, animate: Bool = true
   ) {
-    guard let from = items.firstIndex(where: { $0.id == sourceId }),
-      let to = items.firstIndex(where: { $0.id == target.id }), from != to
+    let bots = latest.map(\.item)
+    let ids = bots.map(\.id)
+    guard let from = ids.firstIndex(of: moved), !bots[from].isPersonal,
+      let to = HomeDragState.targetIndex(in: ids, moved: moved, prev: prev, next: next),
+      !bots[to].isPersonal
     else { return }
-    let source = items[from]
-    guard source.project != nil, target.project != nil, source.effectivePinScope == target.effectivePinScope else {
+    let saved = pinned ? pinnedBotOrder : botOrder
+    guard let updated = HomeBotOrder.move(from: from, to: to, shown: bots, saved: saved), updated != saved else {
       return
     }
-    let peers = items.filter { $0.project != nil && $0.effectivePinScope == source.effectivePinScope }
-    guard let peerFrom = peers.firstIndex(where: { $0.id == sourceId }),
-      let peerTo = peers.firstIndex(where: { $0.id == target.id })
+    let apply = {
+      if pinned { pinnedBotOrder = updated } else { botOrder = updated }
+    }
+    if animate {
+      withAnimation(.snappy(duration: 0.2), apply)
+    } else {
+      apply()
+    }
+    if !pinned { HomeBotOrder.send(updated, shown: bots) }
+  }
+
+  /// Commits a project reorder once on drop (or accessibility Move up/down) in custom order.
+  private func commitProjectOrder(
+    moved: String,
+    prev: String?,
+    next: String?,
+    latest: [HomeProject],
+    across: Bool,
+    inPinned: Bool,
+    animate: Bool = true
+  ) {
+    guard app.homeProjectSort == .custom,
+      let source = latest.first(where: { $0.id == moved }), source.project != nil
     else { return }
+    let peers = latest.filter {
+      $0.project != nil && $0.project?.archivedAt == nil && $0.host.id == source.host.id
+        && $0.effectivePinScope == source.effectivePinScope
+    }
+    let peerIds = peers.map(\.id)
+    guard let peerFrom = peerIds.firstIndex(of: moved) else { return }
+    let filteredPrev = prev.flatMap { peerIds.contains($0) ? $0 : nil }
+    let filteredNext = next.flatMap { peerIds.contains($0) ? $0 : nil }
+    guard
+      let peerTo = HomeDragState.targetIndex(in: peerIds, moved: moved, prev: filteredPrev, next: filteredNext)
+    else { return }
+
+    let run: (() -> Void) -> Void = { body in
+      if animate {
+        withAnimation(.snappy(duration: 0.2), body)
+      } else {
+        body()
+      }
+    }
+
     if across {
-      withAnimation(.snappy(duration: 0.2)) {
-        let dest = peerTo > peerFrom ? peerTo + 1 : peerTo
+      let scopePeers = latest.filter { $0.project != nil && $0.effectivePinScope == source.effectivePinScope }
+      let scopeIds = scopePeers.map(\.id)
+      guard let fromIndex = scopeIds.firstIndex(of: moved),
+        let toIndex = scopeIds.firstIndex(of: peerIds[peerTo]), fromIndex != toIndex
+      else { return }
+      run {
+        let dest = toIndex > fromIndex ? toIndex + 1 : toIndex
         if inPinned {
-          app.movePinnedProjects(peers.map(\.id), from: IndexSet(integer: peerFrom), to: dest)
+          app.movePinnedProjects(scopeIds, from: IndexSet(integer: fromIndex), to: dest)
         } else {
-          app.moveFlatProjects(peers.map(\.id), from: IndexSet(integer: peerFrom), to: dest)
+          app.moveFlatProjects(scopeIds, from: IndexSet(integer: fromIndex), to: dest)
         }
       }
       return
     }
-    guard source.host === target.host, let path = source.project?.path else { return }
+
+    guard let path = source.project?.path else { return }
     let host = source.host
     if source.isPinned {
       var paths = peers.compactMap { $0.project?.path }
       paths.insert(paths.remove(at: peerFrom), at: peerTo)
       let preserved = (host.noProject?.pinnedProjectOrder ?? []).filter { !paths.contains($0) }
-      withAnimation(.snappy(duration: 0.2)) {
+      run {
         host.setPinnedProjectOrder(paths + preserved)
         HomeBoard.refreshNow()
       }
     } else {
-      let next = peerTo < peerFrom ? peerTo : peerTo + 1
-      withAnimation(.snappy(duration: 0.2)) {
-        host.moveProject(path, before: next < peers.count ? peers[next].project?.path : nil)
+      let nextIndex = peerTo < peerFrom ? peerTo : peerTo + 1
+      let beforePath = nextIndex < peers.count ? peers[nextIndex].project?.path : nil
+      run {
+        host.moveProject(path, before: beforePath)
         HomeBoard.refreshNow()
       }
+    }
+  }
+
+  private func projectFollows(for item: HomeProject) -> [String: String] {
+    guard item.currentSessionSort != .custom else { return [:] }
+    var follows: [String: String] = [:]
+    for block in item.blocks where block.count > 1 {
+      let leadId = block[0].wireId
+      for follower in block.dropFirst() {
+        follows[follower.wireId] = leadId
+      }
+    }
+    return follows
+  }
+
+  private func commitProjectRowOrder(item: HomeProject, moved: String, finalOrder: [String]) {
+    commitProjectRowOrder(item: item, moved: moved, prev: nil, next: nil, finalOrder: finalOrder)
+  }
+
+  /// Commits a session/workflow/Bot-work reorder inside a project once on drop using `HomeReorder`.
+  private func commitProjectRowOrder(
+    item: HomeProject, moved: String, prev: String?, next: String?, finalOrder: [String]? = nil
+  ) {
+    let allMovable = (item.preview?.every ?? []).filter { $0.nodes.first?.effectivePinScope == nil }
+    let shownIds = allMovable.map(\.wireId)
+    let movableSet = Set(shownIds)
+    guard movableSet.contains(moved) else { return }
+
+    let currentProject = item.project.flatMap { item.host.project($0.path) } ?? item.project
+    let previousSort =
+      (currentProject == nil ? item.host.noProject?.sessionSort : currentProject?.sessionSort) ?? .activity
+    let previousOrder = currentProject == nil ? item.host.noProject?.sessionOrder : currentProject?.sessionOrder
+    let follows = previousSort != .custom ? projectFollows(for: item) : [:]
+    let saved = previousSort == .custom ? previousOrder : nil
+
+    let effectivePrev: String?
+    var effectiveNext: String?
+    if let finalOrder {
+      guard
+        let anchors = HomeReorder.resolveDropAnchors(
+          finalOrder: finalOrder, moved: moved, latestIds: shownIds)
+      else { return }
+      effectivePrev = anchors.prev
+      effectiveNext = anchors.next
+    } else {
+      effectivePrev = prev.flatMap { movableSet.contains($0) ? $0 : nil }
+      effectiveNext = next.flatMap { movableSet.contains($0) ? $0 : nil }
+    }
+    if effectivePrev == nil && effectiveNext == nil {
+      effectiveNext = shownIds.first { $0 != moved }
+    }
+
+    guard
+      let order = HomeReorder.reorder(
+        shown: shownIds,
+        follows: follows,
+        saved: saved,
+        moved: moved,
+        prev: effectivePrev,
+        next: effectiveNext
+      )
+    else { return }
+
+    let switchedToManual = previousSort != .custom
+    let onSuccess: (@MainActor () -> Void)?
+    if switchedToManual {
+      onSuccess = {
+        app.toast = Toast(message: String(localized: "Switched to manual order", table: "Yuyu")) {
+          withAnimation(.snappy(duration: 0.2)) {
+            item.setSessionSort(previousSort, order: previousOrder ?? [])
+          }
+        }
+      }
+    } else {
+      onSuccess = nil
+    }
+    withAnimation(.snappy(duration: 0.2)) {
+      item.setSessionSort(.custom, order: order, onSuccess: onSuccess)
     }
   }
 
@@ -734,51 +1247,6 @@ extension View {
     modifier(HomeListRow())
   }
 
-  /// Lets a row be held and moved among the others in the user's own order. `onReorder` gets the
-  /// moved row's id each time it passes this one.
-  fileprivate func homeDrag(
-    id: String, dragging: Binding<String?>, enabled: Bool = true, onReorder: @escaping (String) -> Void
-  ) -> some View {
-    modifier(HomeDrag(id: id, dragging: dragging, enabled: enabled, onReorder: onReorder))
-  }
-}
-
-private struct HomeDrag: ViewModifier {
-  let id: String
-  @Binding var dragging: String?
-  let enabled: Bool
-  let onReorder: (String) -> Void
-
-  func body(content: Content) -> some View {
-    if enabled {
-      content
-        .onDrag {
-          dragging = id
-          return NSItemProvider(object: id as NSString)
-        }
-        .onDrop(of: [.plainText], delegate: HomeDrop(id: id, dragging: $dragging, onReorder: onReorder))
-    } else {
-      content
-    }
-  }
-}
-
-private struct HomeDrop: DropDelegate {
-  let id: String
-  @Binding var dragging: String?
-  let onReorder: (String) -> Void
-
-  func dropEntered(info: DropInfo) {
-    guard let source = dragging, source != id else { return }
-    onReorder(source)
-  }
-
-  func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
-
-  func performDrop(info: DropInfo) -> Bool {
-    dragging = nil
-    return true
-  }
 }
 
 extension View {

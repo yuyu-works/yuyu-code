@@ -14,6 +14,8 @@ import {
   touchCachedOutline,
 } from './outline-cache'
 
+const EMPTY_UNLISTED: readonly string[] = []
+
 /** A row of the outline; `pos` is null for a message the host has not listed yet. */
 export interface OutlineRow {
   entryId: string
@@ -120,6 +122,11 @@ export function useOutline(sessionId: string): {
     if (needsRefresh) refresh()
   }, [needsRefresh, userIds, refresh])
 
+  const unlistedUserIds = useMemo(() => {
+    const extra = userIds.filter((id) => !known.has(id))
+    return extra.length === 0 ? EMPTY_UNLISTED : extra
+  }, [userIds, known])
+
   const rows = useMemo(() => {
     const out: OutlineRow[] = (listed ?? []).map((entry) => ({
       entryId: entry.entryId,
@@ -130,25 +137,25 @@ export function useOutline(sessionId: string): {
       at: entry.at ?? null,
       ...(entry.entryId === firstId && opening),
     }))
-    const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
-    for (const id of userIds) {
-      const entry = byId?.[id]
-      if (known.has(id) || entry?.kind !== 'user') {
-        continue
+    if (unlistedUserIds.length > 0) {
+      const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
+      for (const id of unlistedUserIds) {
+        const entry = byId?.[id]
+        if (entry?.kind !== 'user') continue
+        const text = outlineText(entry.content)
+        out.push({
+          entryId: id,
+          pos: null,
+          label: firstLine(text),
+          titled: false,
+          text,
+          at: entry.at ?? null,
+          ...(id === firstId && opening),
+        })
       }
-      const text = outlineText(entry.content)
-      out.push({
-        entryId: id,
-        pos: null,
-        label: firstLine(text),
-        titled: false,
-        text,
-        at: entry.at ?? null,
-        ...(id === firstId && opening),
-      })
     }
     return out
-  }, [sessionId, listed, known, userIds, firstId, opening])
+  }, [sessionId, listed, unlistedUserIds, firstId, opening])
 
   const totalTurns = useMemo(
     () =>

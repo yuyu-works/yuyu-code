@@ -133,4 +133,86 @@ import Testing
       ) == .none
     )
   }
+
+  private func makeAgent(
+    id: String,
+    name: String,
+    harnessId: String,
+    harnessName: String
+  ) throws -> AgentStatus {
+    let json: JSONValue = [
+      "id": .string(id),
+      "name": .string(name),
+      "state": "ready",
+      "limits": [],
+      "harnessId": .string(harnessId),
+      "harnessName": .string(harnessName),
+    ]
+    return try json.decode()
+  }
+
+  @Test func displayAgentNameHidesCustomNamesBehindHarnessWhenEnabled() throws {
+    let agents = [
+      try makeAgent(
+        id: "claude-code",
+        name: "Claude Code (Home)",
+        harnessId: "claude-code",
+        harnessName: "Claude Code"
+      ),
+      try makeAgent(
+        id: "claude-code~work",
+        name: "Claude Code (Work)",
+        harnessId: "claude-code",
+        harnessName: "Claude Code"
+      ),
+    ]
+    let fallback: (String?) -> String = { id in
+      guard let id else { return "the agent" }
+      return agents.first(where: { $0.id == id })?.name ?? "the agent"
+    }
+
+    let homeHidden = SessionStartFailure.displayAgentName(
+      agentId: "claude-code", agents: agents, hideAccountNames: true, fallbackAgentName: fallback
+    )
+    let workHidden = SessionStartFailure.displayAgentName(
+      agentId: "claude-code~work", agents: agents, hideAccountNames: true, fallbackAgentName: fallback
+    )
+    #expect(homeHidden == "Claude Code")
+    #expect(workHidden == "Claude Code")
+  }
+
+  @Test func displayAgentNameShowsRegisteredAccountNamesWhenHideDisabled() throws {
+    let agents = [
+      try makeAgent(
+        id: "claude-code",
+        name: "Claude Code (Home)",
+        harnessId: "claude-code",
+        harnessName: "Claude Code"
+      ),
+      try makeAgent(
+        id: "claude-code~work",
+        name: "Claude Code (Work)",
+        harnessId: "claude-code",
+        harnessName: "Claude Code"
+      ),
+    ]
+    let fallback: (String?) -> String = { id in
+      guard let id else { return "the agent" }
+      return agents.first(where: { $0.id == id })?.name ?? "the agent"
+    }
+
+    let homeVisible = SessionStartFailure.displayAgentName(
+      agentId: "claude-code", agents: agents, hideAccountNames: false, fallbackAgentName: fallback
+    )
+    let workVisible = SessionStartFailure.displayAgentName(
+      agentId: "claude-code~work", agents: agents, hideAccountNames: false, fallbackAgentName: fallback
+    )
+    let unknownVisible = SessionStartFailure.displayAgentName(
+      agentId: "claude-code~gone", agents: agents, hideAccountNames: false, fallbackAgentName: fallback
+    )
+    #expect(homeVisible == "Claude Code (Home)")
+    #expect(workVisible == "Claude Code (Work)")
+    #expect(homeVisible != workVisible)
+    #expect(unknownVisible == "the agent")
+  }
 }

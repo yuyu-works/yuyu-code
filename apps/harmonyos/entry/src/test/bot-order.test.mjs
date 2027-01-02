@@ -50,6 +50,7 @@ function harness(list, saved = {}) {
     AttachmentDraft: class {}, restoredTile: () => null, withSessionChanges: (s) => s, withThread: (s) => s,
     buildGlobalNeedItems: () => [], isSessionPending: () => false, pendingAskReadKey: () => '',
     readDraft: () => ({ text: '', held: [] }), writeDraft: async () => {}, normalizeLoadedDraft: (d) => d,
+    IOS_PARITY_UI: true, forgetBotChatOrder: () => {}, pruneBotChatOrdersForHost: () => false,
   });
   const store = new Store();
   store.homeBotOrder = saved.order ?? '';

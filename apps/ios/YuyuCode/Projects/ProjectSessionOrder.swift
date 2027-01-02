@@ -21,6 +21,14 @@ struct HomeRow: Identifiable, Equatable {
   let botId: String?
   /// One session or task, or the Bot's sessions, the latest first.
   let nodes: [HomeNode]
+
+  /// Wire ID shared across all clients without the host prefix (`sessionId`, `taskId`, or `bot-work:<botId>:<path>`).
+  var wireId: String {
+    if let hostId = nodes.first?.host.id, id.hasPrefix("\(hostId)/") {
+      return String(id.dropFirst(hostId.count + 1))
+    }
+    return id
+  }
 }
 
 /// A project's sessions and tasks in the order its computer keeps for it, as the desktop sidebar
@@ -54,6 +62,52 @@ enum ProjectSessionOrder {
           HomeRow(id: "\(host.id)/\(row.id)", botId: row.botId, nodes: row.nodes.compactMap { byId[$0.id] })
         }
       )
+    }
+  }
+
+  /// Ordered rows for Home without Calendar day/month bucketing.
+  static func orderedRows(
+    _ nodes: [HomeNode], foldingIn projectPath: String? = nil, sort: SessionSort, order: [String]?,
+    pinnedSort: SessionSort, pinnedOrder: [String]?
+  ) -> [HomeRow] {
+    guard let host = nodes.first?.host else { return [] }
+    let byId = Dictionary(nodes.map { ($0.core.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let untitled = String(localized: "New session")
+    return HomeProjectSessionOrder.orderedRows(
+      nodes.map(\.core),
+      foldingIn: projectPath,
+      sort: sort,
+      order: order,
+      pinnedSort: pinnedSort,
+      pinnedOrder: pinnedOrder,
+      untitledSessionTitle: untitled
+    )
+    .map { row in
+      HomeRow(id: "\(host.id)/\(row.id)", botId: row.botId, nodes: row.nodes.compactMap { byId[$0.id] })
+    }
+  }
+
+  /// Workflow-placed row blocks for Home without Calendar day/month bucketing or duplicate placement.
+  static func orderedBlocks(
+    _ nodes: [HomeNode], foldingIn projectPath: String? = nil, sort: SessionSort, order: [String]?,
+    pinnedSort: SessionSort, pinnedOrder: [String]?
+  ) -> [[HomeRow]] {
+    guard let host = nodes.first?.host else { return [] }
+    let byId = Dictionary(nodes.map { ($0.core.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let untitled = String(localized: "New session")
+    return HomeProjectSessionOrder.orderedBlocks(
+      nodes.map(\.core),
+      foldingIn: projectPath,
+      sort: sort,
+      order: order,
+      pinnedSort: pinnedSort,
+      pinnedOrder: pinnedOrder,
+      untitledSessionTitle: untitled
+    )
+    .map { block in
+      block.map { row in
+        HomeRow(id: "\(host.id)/\(row.id)", botId: row.botId, nodes: row.nodes.compactMap { byId[$0.id] })
+      }
     }
   }
 }

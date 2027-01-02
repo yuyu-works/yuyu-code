@@ -30,9 +30,10 @@ function fixture(props = {}) {
   const sheet = open(DesktopShortcutSheet, {
     palette: DARK, language: 'zh-CN', os: 'mac', sheetHeight: 874, bottom: 34,
     items: [],
-    onEdit: items => {
+    onEdit: (items, done) => {
       edits.push(items);
       sheet.items = items;
+      done?.(true);
     },
     onClose: () => closed.push(true),
     ...props,
@@ -103,7 +104,7 @@ test('add sub-page covers all three tabs, Mac/Windows modifiers, auto-fill recog
   tagged('Text', 'T').onClick[0]();
   assert.ok(!disabled('存好'));
   const [nameInput] = all(sheet, 'TextInput');
-  assert.equal(nameInput.maxLength[0], 24);
+  assert.equal(nameInput.maxLength, undefined);
   // Picking Cmd+C with Keep at hand OFF (already in Others) triggers duplicate warning
   tagged('Column', 'Shift').onClick[0]();
   tagged('Text', 'C').onClick[0]();
@@ -369,7 +370,8 @@ test('add sub-page accepts 24-char names including long English names and still 
   assert.ok(!disabled('Save'));
   const [nameInput] = all(sheet, 'TextInput');
   nameInput.onChange[0]('x'.repeat(25));
-  assert.ok(disabled('Save'));
+  assert.equal(editor().label, 'x'.repeat(24));
+  assert.ok(!disabled('Save'));
   nameInput.onChange[0]('Switch input source');
   assert.ok(!disabled('Save'));
   press('Save');
@@ -428,7 +430,7 @@ test('Add and Edit drafts survive real DesktopShortcutSettings reading -> failed
   const f = fixture({
     language: 'zh-CN', os: 'mac', items: [], status: 'reading',
     onRetry: () => settings.start(),
-    onEdit: items => settings.update(items),
+    onEdit: (items, done) => settings.update(items, done),
   });
   settings = new DesktopShortcutSettings(store, 'h1', 'darwin', items => {
     f.sheet.items = items;
@@ -700,4 +702,318 @@ test('Manage list renders Mac icon faces and grabber, while Add/Edit hides grabb
   winSheet.sheet.sheetWidth = 260;
   const narrowNodes = textNodes(winSheet.sheet).map(n => n.text);
   assert.ok(narrowNodes.filter(t => t.endsWith('F12')).length >= 2, JSON.stringify(narrowNodes));
+});
+
+test('save and delete wait for host confirmation, stay with error on failure, skip spinner for local old hosts, and ignore late replies', async t => {
+  const hostShortcuts = { mac: [{ id: 'copy', hand: true }] };
+  let writeGate;
+  let denyWrite = false;
+  const writes = [];
+  const statuses = [];
+  const disk = new Map();
+  const prefs = load('state/AppearancePrefs.ets', {
+    preferences: { getPreferencesSync: () => ({
+      getAllSync: () => Object.fromEntries(disk),
+      getSync: (key, fallback) => disk.get(key) ?? fallback,
+      hasSync: key => disk.has(key),
+      putSync: (key, value) => disk.set(key, value),
+      deleteSync: key => disk.delete(key),
+      flush: async () => {},
+    }) },
+  });
+  prefs.initializeAppearancePrefs({});
+  const currentHostStorageScope = () => 'official';
+  const LiveHost = { pairingKey: hostId => JSON.stringify(['official', hostId, 1]) };
+  const { store } = openApp(new Map(), { currentHostStorageScope, LiveHost });
+  store.hosts[0].id = 'h1';
+  store.connections.set('h1', { carriesBytes: true, connectionGeneration: 1 });
+  let remoteDesktopPayload = () => ({ shortcuts: structuredClone(hostShortcuts) });
+  const client = new HostSessions('h1', 'Desktop', async raw => {
+    const request = JSON.parse(raw);
+    const reply = result => client.receive({ type: 'response', id: request.id, result });
+    const reject = () => client.receive({
+      type: 'error', id: request.id, error: { code: 'forbidden', message: 'Unavailable' },
+    });
+    if (request.method === 'settings.get') {
+      return reply({ remoteDesktop: remoteDesktopPayload() });
+    }
+    if (request.method === 'settings.update') {
+      writes.push(request.params);
+      if (writeGate) await writeGate.promise;
+      if (denyWrite) return reject();
+      Object.assign(hostShortcuts, request.params.patch.remoteDesktop.shortcuts);
+      return reply({ remoteDesktop: remoteDesktopPayload() });
+    }
+    throw new Error(request.method);
+  }, update => store.receiveUpdate('h1', update));
+  store.clients.set('h1', client);
+  const { DesktopShortcutSettings } = load('state/DesktopShortcutSettings.ets', {
+    ...kit, ...prefs, currentHostStorageScope, accountSession: { state: { status: 'signedOut', error: '' } },
+  });
+
+  let settings;
+  const f = fixture({
+    language: 'zh-CN', os: 'mac', items: [], status: 'reading',
+    onRetry: () => settings.start(),
+    onEdit: (items, done) => settings.update(items, done),
+  });
+  settings = new DesktopShortcutSettings(store, 'h1', 'darwin', items => {
+    f.sheet.items = items;
+    f.sheet.status = 'ready';
+    statuses.push('ready');
+  }, kind => {
+    if (kind === 'read') {
+      f.sheet.status = 'failed';
+      statuses.push('failed');
+    }
+  });
+  settings.onBusy = saving => {
+    const next = saving ? 'saving' : 'reading';
+    f.sheet.status = next;
+    statuses.push(next);
+  };
+  t.after(() => { writeGate?.resolve(); settings.close(); });
+  settings.start();
+  await setImmediate();
+  assert.equal(f.sheet.status, 'ready');
+
+  // 1. Save waits on editor with spinner & locked controls; double-tap sends one write; failure stays with notSaved.
+  f.press('加一个');
+  f.tagged('Column', 'Command').onClick[0]();
+  f.tagged('Text', 'B').onClick[0]();
+  all(f.sheet, 'TextInput')[0].onChange[0]('构建');
+  denyWrite = true;
+  writeGate = Promise.withResolvers();
+  f.press('存好');
+  assert.equal(f.sheet.status, 'saving');
+  assert.equal(f.sheet.editing, true, 'must stay in editor while waiting for host');
+  assert.equal(all(f.sheet, 'TurnDots').length, 1);
+  assert.ok(f.disabled('存好'));
+  // Second save attempt while in flight does nothing.
+  f.sheet.saveDraft({ id: 'u-dup', key: { code: 'KeyB', modifiers: ['meta'] }, name: '构建', hand: true, nameEdited: true });
+  assert.equal(writes.length, 1);
+  // Keys/toggles cannot mutate draft while saving.
+  f.tagged('Text', 'K').onClick[0]();
+  assert.equal(f.editor().code, 'KeyB');
+
+  writeGate.resolve();
+  writeGate = undefined;
+  await setImmediate();
+  await setImmediate();
+  assert.equal(f.sheet.status, 'ready');
+  assert.equal(f.sheet.editing, true, 'failed save must keep editor open');
+  assert.equal(f.editor().label, '构建');
+  assert.equal(f.editor().code, 'KeyB');
+  assert.ok(textOn(f.sheet).includes('没存上，再试一次'));
+
+  // Retry succeeds -> waits until host replies, then returns to Manage list.
+  denyWrite = false;
+  writeGate = Promise.withResolvers();
+  f.press('存好');
+  assert.equal(f.sheet.status, 'saving');
+  assert.equal(f.sheet.editing, true);
+  assert.equal(writes.length, 2);
+  writeGate.resolve();
+  writeGate = undefined;
+  await setImmediate();
+  await setImmediate();
+  assert.equal(f.sheet.editing, false);
+  assert.equal(f.sheet.status, 'ready');
+  assert.ok(hostShortcuts.mac.some(i => i.name === '构建'));
+
+  // 2. Delete also waits for host reply and stays with notSaved on failure.
+  f.tagged('Row', '快捷键，构建').onClick[0]();
+  denyWrite = true;
+  writeGate = Promise.withResolvers();
+  f.press('删掉');
+  assert.equal(f.sheet.status, 'saving');
+  assert.equal(f.sheet.editing, true);
+  writeGate.resolve();
+  writeGate = undefined;
+  await setImmediate();
+  await setImmediate();
+  assert.equal(f.sheet.editing, true);
+  assert.ok(textOn(f.sheet).includes('没存上，再试一次'));
+
+  // 3. Cancel and open another item while delete is in flight: late reply must not close or mark error on the new edit.
+  denyWrite = false;
+  writeGate = Promise.withResolvers();
+  f.press('删掉');
+  assert.equal(f.sheet.status, 'saving');
+  f.press('取消');
+  f.sheet.status = 'ready';
+  f.tagged('Row', '快捷键，复制').onClick[0]();
+  assert.equal(f.sheet.targetId, 'copy');
+  writeGate.resolve();
+  writeGate = undefined;
+  await setImmediate();
+  await setImmediate();
+  assert.equal(f.sheet.editing, true);
+  assert.equal(f.sheet.targetId, 'copy');
+  assert.ok(!textOn(f.sheet).includes('没存上，再试一次'));
+  f.press('取消');
+
+  // 4. Old computer (local phone storage): completes without flashing 'saving' or 'reading' spinner.
+  remoteDesktopPayload = () => ({ enabled: true });
+  settings.start();
+  await setImmediate();
+  assert.equal(f.sheet.status, 'ready');
+  statuses.length = 0;
+  f.press('加一个');
+  f.tagged('Column', 'Command').onClick[0]();
+  f.tagged('Text', 'G').onClick[0]();
+  all(f.sheet, 'TextInput')[0].onChange[0]('本地构建');
+  f.press('存好');
+  await setImmediate();
+  assert.equal(f.sheet.editing, false);
+  assert.ok(!statuses.includes('saving'), 'local old host must not flash saving spinner: ' + JSON.stringify(statuses));
+  assert.ok(!statuses.includes('reading'), 'local old host must not flash reading spinner: ' + JSON.stringify(statuses));
+  assert.ok(f.sheet.items.some(i => i.name === '本地构建'));
+});
+
+test('saving a shortcut deleted elsewhere warns while keeping draft, then follows Add path with duplicate and 50-item checks', () => {
+  const original = { id: 'u-1234abcd', name: '构建', key: { code: 'KeyB', modifiers: ['meta'] }, hand: true };
+  const f = fixture({ language: 'zh-CN', os: 'mac', items: [original] });
+  const deletedNotice = '这个快捷键已经删掉了。再点「存好」，会当新的加上。';
+
+  // 1. Deleted elsewhere -> first Save warns and keeps draft, second Save adds as new.
+  f.tagged('Row', '快捷键，构建').onClick[0]();
+  all(f.sheet, 'TextInput')[0].onChange[0]('构建应用');
+  f.sheet.items = [];
+  assert.equal(f.disabled('存好'), false);
+  f.press('存好');
+  assert.equal(f.sheet.editing, true);
+  assert.equal(f.editor().label, '构建应用');
+  assert.equal(f.editor().code, 'KeyB');
+  assert.ok(textOn(f.sheet).includes(deletedNotice));
+  assert.equal(f.edits.length, 0);
+  assert.equal(f.disabled('存好'), false);
+
+  f.press('存好');
+  assert.equal(f.sheet.editing, false);
+  assert.equal(f.edits.length, 1);
+  assert.ok(f.sheet.items.some(i => i.name === '构建应用' && i.key.code === 'KeyB' && i.hand === true));
+
+  // 2. Deleted elsewhere + another shortcut uses the same combo -> second Save shows duplicate copy.
+  f.tagged('Row', '快捷键，构建应用').onClick[0]();
+  f.sheet.items = [{ id: 'u-9999aaaa', name: '别的', key: { code: 'KeyB', modifiers: ['meta'] }, hand: true }];
+  f.press('存好');
+  assert.ok(textOn(f.sheet).includes(deletedNotice));
+  f.press('存好');
+  assert.equal(f.sheet.editing, true);
+  assert.ok(textOn(f.sheet).includes('已经有这一个了'));
+  assert.equal(f.editor().label, '构建应用');
+  f.press('取消');
+
+  // 3. Deleted elsewhere + list filled to 50 -> second Save shows 50-item limit copy (English checked too).
+  const target = { id: 'u-8888bbbb', name: 'Target', key: { code: 'KeyG', modifiers: ['meta'] }, hand: true };
+  const en = fixture({ language: 'en', os: 'mac', items: [target] });
+  en.tagged('Row', 'Shortcut, Target').onClick[0]();
+  const needed = kit.MAX_SHORTCUTS - kit.presetIdsFor('mac').length;
+  en.sheet.items = Array.from({ length: needed }, (_, i) => ({
+    id: 'u-' + String(i).padStart(8, '0'),
+    name: 'Key' + i,
+    key: { code: 'F' + ((i % 24) + 1), modifiers: i < 24 ? ['ctrl'] : ['alt', 'ctrl'] },
+    hand: false,
+  }));
+  en.press('Save');
+  assert.ok(textOn(en.sheet).includes('This shortcut was deleted. Save again to add it as a new one.'));
+  assert.equal(en.edits.length, 0);
+  en.press('Save');
+  assert.equal(en.sheet.editing, true);
+  assert.ok(textOn(en.sheet).includes('50 at most'));
+  assert.equal(en.editor().label, 'Target');
+});
+
+test('name input defers 24-char clipping during IME previewText and clips on commit', () => {
+  const f = fixture({ language: 'zh-CN', os: 'mac', items: [] });
+  f.press('加一个');
+  f.tagged('Column', 'Command').onClick[0]();
+  f.tagged('Text', 'B').onClick[0]();
+  const [nameInput] = all(f.sheet, 'TextInput');
+  assert.equal(nameInput.maxLength, undefined, 'hard maxLength must not truncate uncommitted IME preview text');
+
+  // While IME previewText is active past 24 chars, keep full text intact.
+  const composing = '汉'.repeat(22) + 'zhongwen';
+  nameInput.onChange[0](composing, { offset: 22, value: 'zhongwen' });
+  assert.equal(f.editor().label, composing);
+
+  // Once committed (no previewText), clip to 24 Unicode code points and keep emojis whole.
+  nameInput.onChange[0]('汉'.repeat(25), { offset: 0, value: '' });
+  assert.equal(f.editor().label, '汉'.repeat(24));
+  nameInput.onChange[0]('🎨'.repeat(25));
+  assert.equal(f.editor().label, '🎨'.repeat(24));
+  nameInput.onChange[0]('ab\nc\u0007d');
+  assert.equal(f.editor().label, 'abcd');
+
+  // Saving directly from an uncommitted >24-char state still clips cleanly to 24 chars.
+  nameInput.onChange[0]('字'.repeat(23) + 'pinyin', { offset: 23, value: 'pinyin' });
+  assert.equal(f.disabled('存好'), false);
+  f.press('存好');
+  assert.equal(f.edits[0][0].name, '字'.repeat(23) + 'p');
+});
+
+test('clipped text writes back to TextInput when already at 24 chars on typing and paste, while leaving IME preview intact', () => {
+  const f = fixture({ language: 'zh-CN', os: 'mac', items: [] });
+  f.press('加一个');
+  f.tagged('Column', 'Command').onClick[0]();
+  f.tagged('Text', 'B').onClick[0]();
+  const ed = f.editor();
+  const [nameInput] = all(f.sheet, 'TextInput');
+
+  // Model ArkUI TextInput + @State: native field updates from state only when @State label changes value.
+  let stateLabel = ed.label;
+  let fieldText = ed.label;
+  Object.defineProperty(ed, 'label', {
+    configurable: true,
+    get: () => stateLabel,
+    set: value => {
+      if (value === stateLabel) return;
+      stateLabel = value;
+      if (fieldText !== value) {
+        fieldText = value;
+        nameInput.onChange[0](fieldText);
+      }
+    },
+  });
+  const nativeEdit = (raw, previewText) => {
+    fieldText = raw;
+    nameInput.onChange[0](raw, previewText);
+  };
+
+  // Fill to 24 chars.
+  const base24 = '汉'.repeat(24);
+  nativeEdit(base24);
+  assert.equal(fieldText, base24);
+  assert.equal(ed.label, base24);
+
+  // Typing a 25th char at the end must write the clipped 24 chars back to the field.
+  nativeEdit(base24 + '多');
+  assert.equal(fieldText, base24, 'TextInput must write back the clipped 24-char name after typing a 25th char');
+  assert.equal(ed.label, base24);
+
+  // Pasting 30 chars starting with the same 24 chars must also write back the first 24 chars.
+  nativeEdit(base24 + '粘贴六个字啊');
+  assert.equal(fieldText, base24, 'TextInput must write back the clipped 24-char name after pasting 30 chars');
+  assert.equal(ed.label, base24);
+
+  // Pasting a different 30-char string clips both the field and state to its first 24 chars.
+  const next24 = '新'.repeat(24);
+  nativeEdit('新'.repeat(30));
+  assert.equal(fieldText, next24);
+  assert.equal(ed.label, next24);
+
+  // Uncommitted IME preview text past 24 chars is left untouched until commit.
+  const composing = next24 + 'pinyin';
+  nativeEdit(composing, { offset: 24, value: 'pinyin' });
+  assert.equal(fieldText, composing);
+  assert.equal(ed.label, composing);
+
+  // Once IME commits, field and state clip back to 24 chars, and Save persists the first 24 chars.
+  nativeEdit(next24 + '拼音', { offset: 0, value: '' });
+  assert.equal(fieldText, next24);
+  assert.equal(ed.label, next24);
+
+  f.press('存好');
+  assert.equal(f.edits[0][0].name, next24);
 });

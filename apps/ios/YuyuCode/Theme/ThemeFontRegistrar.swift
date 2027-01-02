@@ -44,6 +44,13 @@ final class ThemeFontRegistrar {
       }
     }
 
+    if [fonts.ui, fonts.prose, fonts.code, fonts.heading].contains(where: {
+      if case .bundled = $0 { return true }
+      return false
+    }) {
+      Typography.ensureExtraBundledFontsRegisteredNow()
+    }
+
     Typography.applyThemeFonts(
       ui: familyFor(fonts.ui),
       prose: familyFor(fonts.prose, isProse: true),

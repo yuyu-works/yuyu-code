@@ -6,6 +6,7 @@
 // - Uses native 3x3 TurnDots (zero circular spinners), Kettu blue switches (#3C85E9 / #4D8DFF),
 //   and Liquid Glass floating corner buttons.
 
+import { WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
 import { scannedTeamInvite } from '../state/TeamState';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -53,7 +54,7 @@ import {
 } from '../components/ChoiceMenu';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
-import { arriveBoatCenterX, seaSceneForStep, SeaScene } from '../components/OnboardingSeaLayout';
+import { arriveBoatCenterX, isWelcomeSideBySide, seaSceneForStep, SeaScene } from '../components/OnboardingSeaLayout';
 import { OnboardingChooseTiles, OnboardingHarborTile, OnboardingSeaStage } from '../components/OnboardingSeaStage';
 import { OwnRelayDiscoveryCard } from '../components/OwnRelayDiscoveryCard';
 import { TurnDots } from '../components/TurnDots';
@@ -92,6 +93,8 @@ export struct WelcomeView {
   onOpenAddCompanyServer: () => void = () => {};
   onTeamInvite: () => void = () => {};
 
+  @StorageProp(WINDOW_WIDTH_KEY) windowWidthVp: number = 390;
+  @StorageProp(WINDOW_HEIGHT_KEY) windowHeightVp: number = 840;
   @State stageWidth: number = 360;
   @State viewportHeight: number = 840;
   @State private pictureLimit: number = 340;
@@ -253,8 +256,13 @@ export struct WelcomeView {
     { media: $r('app.media.agent_gemini'), mediaDark: $r('app.media.agent_gemini_dark'), angle: 4 },
   ];
 
+  private isSideBySide(): boolean {
+    return IOS_PARITY_UI && isWelcomeSideBySide(this.windowWidthVp, this.windowHeightVp);
+  }
+
   private welcomeStageHeight(): number {
-    return Math.min(this.isCompactHeight() ? 220 : 340, this.pictureLimit);
+    const cap = this.isSideBySide() || !this.isCompactHeight() ? 340 : 220;
+    return Math.min(cap, this.pictureLimit);
   }
 
   private compactStageHeight(base: number): number {
@@ -458,6 +466,8 @@ export struct WelcomeView {
         onCopy: (): void => this.copyDownloadLink(),
         onEnable: (): void => { void this.enableNotificationsAndFinish(); },
         onAddServer: this.onOpenAddCompanyServer, onTeamInvite: this.onTeamInvite,
+        windowWidthVp: this.windowWidthVp,
+        windowHeightVp: this.windowHeightVp,
         heightVp: this.viewportHeight,
         pictureLimit: this.pictureLimit,
         onPictureLimit: (limit: number): void => { this.pictureLimit = limit; },

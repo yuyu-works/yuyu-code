@@ -111,8 +111,9 @@ internal class ThreadRefs(
         val route = find(target)?.let(::routeTo)
         if (route == null) {
             val pairedHostIds = computers.value.filter { it.paired }.mapTo(HashSet()) { it.records.hostId }
+            val offlineHostIds = computers.value.filter { it.paired && !it.online }.mapTo(HashSet()) { it.records.hostId }
             beforeOpen()
-            app.showToast(threadRefMissingMessage(target, pairedHostIds))
+            app.showToast(threadRefMissingMessage(target, pairedHostIds, offlineHostIds))
             return
         }
         beforeOpen()
@@ -145,6 +146,7 @@ internal fun ProvideThreadRefs(
     app: AppModel,
     host: HostModel,
     onNavigate: (AppRoute) -> Unit,
+    beforeOpen: () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     val paired by app.state.collectSliceAsState { it.hosts }
@@ -160,8 +162,16 @@ internal fun ProvideThreadRefs(
         },
     )
     val navigate = rememberUpdatedState(onNavigate)
+    val latestBeforeOpen by rememberUpdatedState(beforeOpen)
     val refs = remember(app, host.id) {
-        ThreadRefs(app, host.id, computers, navigate, details = mutableStateOf(null))
+        ThreadRefs(
+            app = app,
+            threadHostId = host.id,
+            computers = computers,
+            navigate = navigate,
+            details = mutableStateOf(null),
+            beforeOpen = { latestBeforeOpen() },
+        )
     }
     CompositionLocalProvider(LocalThreadRefs provides refs, content = content)
     refs.details.value?.let { shown ->
@@ -250,11 +260,18 @@ internal fun resolveThreadRefBotHomeHostId(
     return resolved.takeIf { hostStatesById[it]?.isPairedBotHomeHost == true }
 }
 
-internal fun threadRefMissingMessage(target: ThreadRefTarget, pairedHostIds: Set<String>): String {
+internal fun threadRefMissingMessage(
+    target: ThreadRefTarget,
+    pairedHostIds: Set<String>,
+    offlineHostIds: Set<String> = emptySet(),
+): String {
     val namedHost = target.hostId?.takeIf { it.isNotBlank() }
-    return if (namedHost != null && namedHost !in pairedHostIds) {
-        YuyuStrings.t("Target computer is not paired on this device.")
-    } else {
-        YuyuStrings.t("Not in this app’s list. It may be archived or deleted.")
+    return when {
+        namedHost != null && namedHost !in pairedHostIds ->
+            YuyuStrings.t("Target computer is not paired on this device.")
+        namedHost != null && namedHost in offlineHostIds ->
+            YuyuStrings.t("Computer is offline")
+        else ->
+            YuyuStrings.t("Not in this app’s list. It may be archived or deleted.")
     }
 }

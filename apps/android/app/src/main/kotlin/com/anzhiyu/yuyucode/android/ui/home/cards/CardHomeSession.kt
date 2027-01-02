@@ -48,6 +48,8 @@ import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
 import com.anzhiyu.yuyucode.kit.model.homeCommand
 import com.anzhiyu.yuyucode.kit.model.workflowStep
 import com.anzhiyu.yuyucode.kit.model.deriveSwarmSidebarMembers
+import java.time.LocalDate
+import java.time.ZoneId
 
 @Composable
 internal fun CardHomeSession(
@@ -55,27 +57,53 @@ internal fun CardHomeSession(
     state: CardHomeState,
     pinned: Boolean,
     modifier: Modifier,
+    dragSpec: CardRowDragSpec? = null,
 ) {
     val node = row.node
-    val subtitle = row.statusLine(state.nowMs).withContext(
+    val subtitle = row.statusLine(state.nowMs, state.zone, state.today).withContext(
         (row.project?.displayName ?: row.bot?.bot?.name)?.takeIf { pinned },
         node.hostState.name.takeIf { pinned && !state.grouped },
     )
-    CardHomeControls(row, state, modifier) { onOpen, onLongClick ->
+    val onSession = remember(state.actions, node.host.id) {
+        { id: String -> state.actions.navigate(AppRoute.Session(SessionRef(node.host.id, id))) }
+    }
+    val onStep = remember(state.app, state.actions, node.host.id) {
+        { child: HomeChild, sessionId: String ->
+            val route = resolveStepSessionRoute(node.host.id, child.hostId, sessionId) { state.app.hostById(it) != null }
+            if (route != null) {
+                state.actions.navigate(route)
+            } else {
+                state.app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
+            }
+        }
+    }
+    var batchExpanded by rememberSaveable(row.key) { mutableStateOf(false) }
+    val isBatch = row.batch.isNotEmpty()
+    val batchShowAll = isBatch && state.showAll[row.key] == true
+    val onBatchTap: (() -> Unit)? = if (isBatch) ({ batchExpanded = !batchExpanded }) else null
+    val onToggleBatchShowAll = remember(row.key, state.showAll) {
+        {
+            if (state.showAll[row.key] == true) state.showAll.remove(row.key)
+            else state.showAll[row.key] = true
+            Unit
+        }
+    }
+    val onOpenBatchAll = remember(state.actions, row.route) { { state.actions.navigate(row.route) } }
+    CardHomeControls(row, state, modifier, dragSpec = dragSpec, onPrimaryTap = onBatchTap) { onOpen, onLongClick, gesture ->
         CardSessionTree(
             node, row.title, subtitle, row.agent, row.waiting, row.running > 0, row.fresh,
-            onOpen = onOpen, onLongClick = onLongClick,
-            onSession = { state.actions.navigate(AppRoute.Session(SessionRef(node.host.id, it))) },
-            onStep = { child, sessionId ->
-                val route = resolveStepSessionRoute(node.host.id, child.hostId, sessionId) { state.app.hostById(it) != null }
-                if (route != null) {
-                    state.actions.navigate(route)
-                } else {
-                    state.app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
-                }
-            },
+            onOpen = onOpen, onLongClick = onLongClick, gesture = gesture,
+            onSession = onSession,
+            onStep = onStep,
             channel = row.channel, channelIcon = row.channelIcon, dispatchedBy = row.bot?.bot?.takeIf { row.chat == null },
-            batch = row.batch.isNotEmpty(), nowMs = state.nowMs,
+            batch = isBatch,
+            batchRows = row.batch,
+            batchExpanded = batchExpanded,
+            batchShowAll = batchShowAll,
+            onToggleBatchShowAll = onToggleBatchShowAll,
+            onOpenBatchAll = onOpenBatchAll,
+            nowMs = state.nowMs,
+            zone = state.zone, today = state.today,
         )
     }
 }
@@ -93,12 +121,20 @@ internal fun CardSessionTree(
     onSession: (String) -> Unit,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
+    gesture: Modifier? = null,
     channel: String? = null,
     dispatchedBy: BotView? = null,
     batch: Boolean = false,
+    batchRows: List<CardHomeRow> = emptyList(),
+    batchExpanded: Boolean = false,
+    batchShowAll: Boolean = false,
+    onToggleBatchShowAll: () -> Unit = {},
+    onOpenBatchAll: () -> Unit = {},
     nowMs: Long = System.currentTimeMillis(),
     channelIcon: String? = null,
     onStep: (HomeChild, String) -> Unit = { _, id -> onSession(id) },
+    zone: ZoneId = ZoneId.systemDefault(),
+    today: LocalDate? = null,
 ) {
     val session = node.session
     val snapshot = session?.let { SwarmUiCoordinator.cachedSnapshot(node.host.id, it.id) }
@@ -114,7 +150,9 @@ internal fun CardSessionTree(
     val offline = node.hostState.isAway(nowMs)
     // What a computer out of reach said last about a workflow at work may be long over.
     val unseen = run != null && offline
-    val agents = node.subagents.filterNot { sub -> members.any { it.sessionId == sub.id } }
+    val agents = remember(node.subagents, members) {
+        node.subagents.filterNot { sub -> members.any { it.sessionId == sub.id } }
+    }
     val tagTitle = when {
         batch || steps.isNotEmpty() -> null
         members.isNotEmpty() -> YuyuStrings.tf("^[%lld member](inflect: true) (Home)", members.size)
@@ -139,14 +177,19 @@ internal fun CardSessionTree(
     var expanded by rememberSaveable(node.stableListKey) { mutableStateOf(false) }
     val unfolds = tagTitle != null || (!batch && steps.isNotEmpty() && !unseen && run?.status == TaskStatus.RUNNING)
     val open = expanded && unfolds
+    val batchOpen = batch && batchRows.isNotEmpty() && batchExpanded
     EnsureExpandedTaskSessionsLoaded(node, expanded = open, online = node.host.isOnline)
     val hasAgents = !batch && agents.isNotEmpty()
     HomeSessionCard(
         title = title, subtitle = subtitle.text, agentId = agent, modifier = modifier,
         progress = subtitle.progress, spokenSubtitle = subtitle.spoken,
         inlineStep = run != null && unfolds && tagTitle == null,
-        onClick = onOpen, onLongClick = onLongClick, waiting = if (unseen) 0 else waiting, running = running && !unseen,
-        unread = if (open) node.ownUnread else unread, stacked = batch, tone = tone, dimmed = offline,
+        onClick = onOpen, onLongClick = onLongClick, gesture = gesture,
+        waiting = if (unseen) 0 else waiting, running = running && !unseen,
+        unread = if (open || batchOpen) node.ownUnread else unread,
+        stacked = batch && !batchOpen,
+        batchExpanded = if (batch && batchRows.isNotEmpty()) batchOpen else null,
+        tone = tone, dimmed = offline,
         mark = {
             if (batch && dispatchedBy != null) {
                 BotAvatarView(dispatchedBy.avatar, dispatchedBy.name, 40.dp)
@@ -161,7 +204,20 @@ internal fun CardSessionTree(
                 if (hasAgents) AgentListTag(agents, onSession)
             }
         }),
-        children = if (!open) null else ({
+        children = when {
+            batchOpen -> ({
+                HomeBatchChildren(
+                    rows = batchRows,
+                    showAll = batchShowAll,
+                    nowMs = nowMs,
+                    zone = zone,
+                    today = today,
+                    onSession = onSession,
+                    onToggleShowAll = onToggleBatchShowAll,
+                    onOpenAll = onOpenBatchAll,
+                )
+            })
+            open -> ({
             fun child(item: HomeChild, step: TaskStepSummary? = item.step): String =
                 step?.name ?: item.session?.displayTitle.orEmpty()
 
@@ -186,7 +242,7 @@ internal fun CardSessionTree(
                     detail = if (round != null) YuyuStrings.tf("Round %lld", round)
                         else summary?.currentWorkText(),
                     status = status, unread = item.showsUnreadDot,
-                    time = summary?.updatedAt?.let { formatCardTime(it, nowMs) },
+                    time = summary?.updatedAt?.let { formatCardTime(it, nowMs, zone, today) },
                 ) {
                     val mark = item.agentId
                     when {
@@ -233,12 +289,14 @@ internal fun CardSessionTree(
                     },
                 ) { SwarmMemberMark(member.name, member.colorKey, size = 20.dp) }
             }
-        }),
+            })
+            else -> null
+        },
     )
 }
 
 @Composable
-private fun ChildLine(
+internal fun ChildLine(
     title: String,
     last: Boolean,
     status: StepState?,

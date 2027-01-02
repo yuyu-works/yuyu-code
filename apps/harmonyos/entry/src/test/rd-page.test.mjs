@@ -45,12 +45,16 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
     DesktopShortcutSettings: class {
       constructor(_store, _id, platform, changed) {
         this.os = kit.shortcutOS(platform);
-        this.update = changed;
+        this.changed = changed;
+      }
+      update(items, done) {
+        this.changed(items);
+        done?.(true);
       }
       sameConnection() { return true; }
       suspend() { this.suspended = true; }
       resume() { this.suspended = false; this.start(); }
-      start() { this.update(system.initialShortcuts ?? kit.shortcutsFor(undefined, this.os)); }
+      start() { this.changed(system.initialShortcuts ?? kit.shortcutsFor(undefined, this.os)); }
       close() {}
     },
     ...load('state/DesktopCursorPictures.ets', { ...kit }),
@@ -763,6 +767,91 @@ test('quality is recovered when a cold start learns the pairing before reconnect
   live.viewer.setQuality('auto');
   assert.deepEqual(live.sent(), ['auto']);
   assert.deepEqual(f.writes.map(([, value]) => value), ['crisp', 'auto']);
+  page.aboutToDisappear();
+});
+
+test('cold start rebinds quality once account and host scope settle, without allowing later account switches', async t => {
+  // 1. Account resolves from loading to signedIn while viewer is already open.
+  for (const order of ['accountThenScope', 'scopeWithAccount', 'hostReady']) {
+    const kept = new Map();
+    const f = desktopPage(kept);
+    const seed = f.enter();
+    seed.choices.saveQuality('crisp');
+    seed.aboutToDisappear();
+    f.writes.length = 0;
+
+    let scopeAccount = '';
+    f.store.account = '';
+    f.store.overviewResolutionScope = function (id) {
+      return this.host && this.pairing ? JSON.stringify([scopeAccount, this.generation, this.hostPairingKey(id)]) : '';
+    };
+    const page = f.enter();
+    page.build = () => {};
+    textOn(page); // establish initial @Watch baseline
+    const live = await openQuality(t, page);
+    assert.equal(Object.hasOwn(live.params, 'quality'), false, order);
+
+    if (order === 'accountThenScope') {
+      // Account storage prop updates before AppStore finishes updating overviewResolutionScope.
+      f.store.account = 'a';
+      page.accountState = { status: 'signedIn', reading: { account: { id: 'a' } } };
+      textOn(page);
+      scopeAccount = 'a';
+      f.notify();
+    } else if (order === 'scopeWithAccount') {
+      f.store.account = 'a';
+      scopeAccount = 'a';
+      page.accountState = { status: 'signedIn', reading: { account: { id: 'a' } } };
+      textOn(page);
+    } else {
+      f.store.account = 'a';
+      scopeAccount = 'a';
+      let hostReadyCalls = 0;
+      const stageFixture = desktop({}, false);
+      stageFixture.stage.onHostReady = () => { hostReadyCalls++; page.syncQuality(); };
+      stageFixture.live({ sessionReady: true });
+      stageFixture.live({ sessionReady: true });
+      assert.equal(hostReadyCalls, 1);
+    }
+
+    assert.equal(page.choices.quality, 'crisp', order);
+    live.viewer.setQuality('smooth');
+    assert.deepEqual(live.sent(), ['smooth'], order);
+    assert.deepEqual(f.writes.map(([, value]) => value), ['smooth'], order);
+
+    // Once bound to a known account, switching accounts must still block further quality writes.
+    f.store.account = 'other';
+    scopeAccount = 'other';
+    page.accountState = { status: 'signedIn', reading: { account: { id: 'other' } } };
+    textOn(page);
+    f.notify();
+    live.viewer.setQuality('native');
+    assert.deepEqual(live.sent(), ['smooth'], order);
+    assert.deepEqual(f.writes.map(([, value]) => value), ['smooth'], order);
+    page.aboutToDisappear();
+  }
+
+  // 2. A manual choice made before the account resolves stays intact after rebinding.
+  const kept = new Map();
+  const f = desktopPage(kept);
+  const seed = f.enter();
+  seed.choices.saveQuality('crisp');
+  seed.aboutToDisappear();
+  f.writes.length = 0;
+  f.store.account = '';
+  const page = f.enter();
+  page.build = () => {};
+  textOn(page);
+  const live = await openQuality(t, page);
+  live.viewer.setQuality('smooth');
+  assert.deepEqual(live.sent(), ['smooth']);
+  f.store.account = 'a';
+  page.accountState = { status: 'signedIn', reading: { account: { id: 'a' } } };
+  textOn(page);
+  assert.equal(page.choices.quality, 'smooth');
+  live.viewer.setQuality('native');
+  assert.deepEqual(live.sent(), ['smooth', 'native']);
+  assert.deepEqual(f.writes.map(([, value]) => value), ['native']);
   page.aboutToDisappear();
 });
 
@@ -1767,7 +1856,7 @@ test('system paste prefers text, respects the private scope and defers reading t
     assert.equal(await image.image(() => true), 'sample');
     phone.shareOption = 1;
     button.onClick[0]({}, 1);
-    assert.equal(await pastes.at(-1).held, undefined);
+    assert.deepEqual(await pastes.at(-1).held, { text: '', shareable: false, notice: 'localOnly' });
     phone.shareOption = 2;
     phone.text = 'next';
   }
@@ -1849,6 +1938,40 @@ test('an empty, failed or dismissed paste never hands text to the desktop', asyn
   tap(1);
   panel.aboutToDisappear();
   assert.equal(await pastes[2].held, undefined);
+});
+
+test('local-only paste notice uses localized copy in English and Chinese', () => {
+  const notices = [];
+  const f = desktop({}, true, { showAppToast: message => notices.push(message) });
+  f.live({ canPasteImage: true });
+  f.output.clipboardNotice('localOnly');
+  f.output.clipboardNotice('readFailed');
+  f.stage.language = 'zh-CN';
+  f.output.clipboardNotice('localOnly');
+  f.output.clipboardNotice('readFailed');
+  const { desktopControlsStrings } = load('yuyu/RemoteDesktopStrings.ets');
+  assert.equal(desktopControlsStrings('zh-CN').pasteLocalOnly, '这段内容只能在手机上用，没粘过去');
+  assert.deepEqual(notices, [
+    desktopControlsStrings('en').pasteLocalOnly,
+    desktopControlsStrings('en').pasteUnavailable,
+    desktopControlsStrings('zh-CN').pasteLocalOnly,
+    desktopControlsStrings('zh-CN').pasteUnavailable,
+  ]);
+});
+
+test('input-dropped paste notice uses localized copy in English and Chinese', () => {
+  const notices = [];
+  const f = desktop({}, true, { showAppToast: message => notices.push(message) });
+  f.output.clipboardNotice('inputDropped');
+  f.stage.language = 'zh-CN';
+  f.output.clipboardNotice('inputDropped');
+  const { desktopControlsStrings } = load('yuyu/RemoteDesktopStrings.ets');
+  assert.equal(desktopControlsStrings('zh-CN').pasteInputDropped, '刚才的操作没发出去');
+  assert.equal(desktopControlsStrings('en').pasteInputDropped, 'Some recent input wasn’t sent.');
+  assert.deepEqual(notices, [
+    desktopControlsStrings('en').pasteInputDropped,
+    desktopControlsStrings('zh-CN').pasteInputDropped,
+  ]);
 });
 
 test('a timed-out paste uses the existing paste failure message in the current language', () => {

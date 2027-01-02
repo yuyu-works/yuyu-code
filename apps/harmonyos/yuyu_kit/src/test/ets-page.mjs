@@ -30,7 +30,7 @@ function add(name, args) {
   const node = { name, args, fresh, set: {}, children: [] };
   holder.children.push(node);
   const chain = new Proxy({}, {
-    get: (_, key) => key === 'set' ? node.set : (...values) => {
+    get: (_, key) => key === 'set' ? node.set : key === 'node' ? node : (...values) => {
       if (key === '$') fill(node, values[0]);
       else {
         node.set[key] = values;
@@ -271,11 +271,39 @@ function menu(page, build) {
 export function controls(page) {
   const found = [];
   const visit = (node) => {
-    const { enabled, onClick, onChange, onSubmit, bindMenu, gesture } = node.set ?? {};
+    const { enabled, onClick, onChange, onSubmit, bindMenu, gesture, priorityGesture, onTouch } = node.set ?? {};
     if (enabled?.[0] === false) return;
     if (onClick) {
-      const held = gesture?.[0].set;
-      found.push({ label: words(node), press: onClick[0], hold: held?.onAction?.[0], letGo: held?.onActionEnd?.[0] });
+      const priNode = priorityGesture?.[0]?.node;
+      const gNode = gesture?.[0]?.node;
+      const groupNode = priNode?.name === 'GestureGroup' ? priNode : (gNode?.name === 'GestureGroup' ? gNode : undefined);
+      const directHoldNode = gNode?.name === 'LongPressGesture' ? gNode : (priNode?.name === 'LongPressGesture' ? priNode : undefined);
+      const directHold = directHoldNode?.set?.onAction?.[0];
+      const directHoldArgs = directHoldNode?.args?.[0];
+      let hold = directHold;
+      let letGo = directHoldNode?.set?.onActionEnd?.[0];
+      let drag;
+      if (groupNode) {
+        const lpNode = groupNode.args?.[1]?.node;
+        const panNode = groupNode.args?.[2]?.node;
+        hold = lpNode?.set?.onAction?.[0];
+        letGo = lpNode?.set?.onActionEnd?.[0];
+        drag = {
+          priority: priNode === groupNode,
+          mode: groupNode.args?.[0],
+          longPressArgs: lpNode?.args?.[0],
+          panArgs: panNode?.args?.[0],
+          onAction: hold,
+          onActionEnd: letGo,
+          start: panNode?.set?.onActionStart?.[0],
+          update: panNode?.set?.onActionUpdate?.[0],
+          end: panNode?.set?.onActionEnd?.[0],
+          cancel: panNode?.set?.onActionCancel?.[0],
+          groupCancel: groupNode.set?.onCancel?.[0],
+        };
+      }
+      const touchDown = onTouch?.[0] ? () => onTouch[0]({ type: 'TouchType.Down' }) : undefined;
+      found.push({ label: words(node), press: onClick[0], hold, letGo, drag, directHold, directHoldArgs, touchDown });
     }
     if (onSubmit) {
       found.push({ label: node.name, press: () => {

@@ -128,7 +128,7 @@ struct HomeContent: Equatable {
 
   @MainActor static func build(
     _ app: AppModel, hosts: [HostModel], botOrder: String, pinnedBotOrder: String, limits: HomeLimits,
-    previous: HomeContent
+    previous: HomeContent, splitSelection: HomeSplitSelection? = nil
   ) -> HomeContent {
     let oldBots = Dictionary(
       (previous.pinnedBots + previous.bots).map { ($0.id, $0.preview.order) }, uniquingKeysWith: { a, _ in a })
@@ -150,8 +150,31 @@ struct HomeContent: Equatable {
     )
     .map { item in
       let list = BotChatList(item.bot, on: item.host)
+      let savedOrder = app.botChatOrders.order(hostId: item.host.id, botId: item.bot.id)
+      let chats: [BotChat] =
+        if let savedOrder {
+          BotChatOrdering.order(
+            list.chats,
+            mainId: list.mainId,
+            order: savedOrder,
+            id: \.id,
+            createdAt: \.createdAt,
+            activityAt: { chat in
+              let summary = chat.sessionId.flatMap { item.host.summary($0) }
+              return chat.activityTimestamp(summary: summary)
+            }
+          )
+        } else {
+          list.chats
+        }
+      let keeping: String? =
+        if case .botChat(let hostId, let botId, let chatId)? = splitSelection,
+          hostId == item.host.id, botId == item.bot.id
+        { chatId } else { nil }
       let preview = HomePreview(
-        list.chats.map { [$0] }, kind: .bot, limits: limits, previous: oldBots[item.id] ?? []
+        chats.map { [$0] }, kind: .bot, limits: limits, manual: savedOrder != nil,
+        total: item.bot.openChatCount, keeping: keeping,
+        previous: savedOrder == nil ? (oldBots[item.id] ?? []) : []
       ) { $0.homeItem(on: item.host) }
       return HomeBotLine(
         item, running: running.bots[item.id] ?? HomeRunning.Bot(), preview: preview,
@@ -198,9 +221,21 @@ struct HomeContent: Equatable {
         let total = item.nodes.count { $0.effectivePinScope == nil || $0.effectivePinScope == .project }
         var project = HomeProject(host: item.host, project: item.project, nodes: nodes, sessionCount: total)
         project.workflowHistory = item.workflowHistory
+        project.workflowMovedNoticeRows = WorkflowMovedNotice.rowCount(for: project)
+        let blocks = project.blocks
+        let keeping: String? =
+          switch splitSelection {
+          case .session(let hostId, let sessionId)? where hostId == item.host.id:
+            blocks.lazy.flatMap(\.self).first { row in row.nodes.contains { $0.session?.id == sessionId } }?.id
+          case .task(let hostId, let taskId)? where hostId == item.host.id:
+            blocks.lazy.flatMap(\.self).first { row in row.nodes.contains { $0.task?.id == taskId } }?.id
+          default:
+            nil
+          }
+        let manual = project.currentSessionSort == .custom
         project.preview = HomePreview(
-          project.blocks, kind: .project, limits: limits,
-          previous: project.currentSessionSort == .activity ? oldProjects[item.id] ?? [] : []
+          blocks, kind: .project, limits: limits, manual: manual, keeping: keeping,
+          previous: !manual && project.currentSessionSort == .activity ? oldProjects[item.id] ?? [] : []
         ) { $0.homeItem }
         return project
       }

@@ -81,26 +81,29 @@ public struct YuyuThemeCache: Sendable {
     return base.appendingPathComponent("YuyuCode/ThemesCache", isDirectory: true)
   }
 
+  /// Reads only the lightweight `selection.json` record so built-in default launches avoid
+  /// synchronously decoding `host-themes.json` and `options.json` before the first frame.
+  public func loadSelection() -> YuyuThemeSelectionRecord {
+    guard let data = try? Data(contentsOf: selectionFile),
+      let decoded = try? JSONDecoder().decode(YuyuThemeSelectionRecord.self, from: data)
+    else { return YuyuThemeSelectionRecord() }
+    return decoded
+  }
+
+  /// Loads cached host themes (`host-themes.json`), used for deferred post-first-frame hydration
+  /// when the built-in theme fast path skips full catalog decoding at init.
+  public func loadHostThemes() -> HostThemes {
+    guard let data = try? Data(contentsOf: hostThemesFile),
+      let decoded = try? JSONDecoder().decode(HostThemes.self, from: data)
+    else { return .empty }
+    return decoded
+  }
+
   /// Loads selection, cached host themes, and the chosen theme snapshot from disk.
   public func load() -> YuyuCachedThemesState {
     let decoder = JSONDecoder()
-    let selection: YuyuThemeSelectionRecord
-    if let data = try? Data(contentsOf: selectionFile),
-      let decoded = try? decoder.decode(YuyuThemeSelectionRecord.self, from: data)
-    {
-      selection = decoded
-    } else {
-      selection = YuyuThemeSelectionRecord()
-    }
-
-    let hostThemes: HostThemes
-    if let data = try? Data(contentsOf: hostThemesFile),
-      let decoded = try? decoder.decode(HostThemes.self, from: data)
-    {
-      hostThemes = decoded
-    } else {
-      hostThemes = .empty
-    }
+    let selection = loadSelection()
+    let hostThemes = loadHostThemes()
 
     var activeSnapshot: InstalledTheme?
     var cacheError: String?

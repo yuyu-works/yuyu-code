@@ -1,10 +1,11 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { remoteDesktopSwitch, type RemoteDesktopHostStatus } from '@shared/remote-desktop'
+import { errorMessage } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettingsRow } from '@renderer/stores/view'
-import { SetButton } from './controls'
+import { ControlError, SetButton } from './controls'
 import { systemHas, type RowDef } from './model'
 import { ManualChecks, ReadinessAction } from './remote-section'
 import { group } from './section-group'
@@ -19,7 +20,20 @@ export function useReadinessRows(
   const { t } = useTranslation('settings')
   const { t: rd } = useTranslation('remoteDesktop')
   const { status, phase, refresh } = useLoginItemStatus(show ? 'remote' : null)
+  const [loginBusy, setLoginBusy] = useState(false)
+  const [loginError, setLoginError] = useState<{
+    message: string
+    kind: 'turnOn' | 'approve'
+  } | null>(null)
   const login = phase === 'read' ? status : null
+  const loginEnabled = login?.available === true && login.enabled === true
+  const loginOn = loginEnabled && !login.requiresApproval
+  if (
+    loginError &&
+    ((loginError.kind === 'turnOn' && loginEnabled) || (loginError.kind === 'approve' && loginOn))
+  ) {
+    setLoginError(null)
+  }
   const sleep = useSettingsStore((s) =>
     s.loaded && !s.settings.unread ? s.settings.remote.preventSleep : undefined,
   )
@@ -30,7 +44,6 @@ export function useReadinessRows(
   const unknown = t('remote.readiness.unknown')
   const on = t('remote.status.on')
   const off = t('remote.status.offLine')
-  const loginOn = login?.available && login.enabled === true && !login.requiresApproval
   const awake = sleep === 'always' || sleep === 'ac'
   const available = systemHas('remote.remote-desktop') && desktop?.installed !== false
   const desktopOn = available && enabled && desktop?.permissionsReady
@@ -65,27 +78,63 @@ export function useReadinessRows(
   }
 
   const update = useSettingsStore.getState().update
+  const runLoginAction = async (
+    kind: 'turnOn' | 'approve',
+    work: () => Promise<void>,
+    recheck: boolean,
+  ) => {
+    setLoginBusy(true)
+    setLoginError(null)
+    try {
+      await work()
+      if (recheck) await refresh()
+    } catch (e) {
+      const message = errorMessage(e)
+      const refreshed = recheck ? await refresh() : null
+      const settledOn = refreshed?.available && refreshed.enabled === true
+      setLoginError(settledOn || refreshed?.error ? null : { message, kind })
+    } finally {
+      setLoginBusy(false)
+    }
+  }
+  const shownLoginError =
+    loginBusy || loginOn ? null : (status?.error ?? loginError?.message ?? null)
   let loginText = phase === 'checking' ? undefined : unknown
   let loginAction: ReactNode
   if (login?.available && login.requiresApproval) {
     loginText = t('remote.readiness.pending')
     loginAction = (
-      <ReadinessAction
-        label={t('remote.readiness.approve')}
-        run={() => window.kettu.loginItem.openSettings()}
-      />
+      <SetButton
+        disabled={loginBusy}
+        onClick={() =>
+          void runLoginAction('approve', () => window.kettu.loginItem.openSettings(), false)
+        }
+      >
+        {t('remote.readiness.approve')}
+      </SetButton>
     )
   } else if (login?.available && login.enabled !== null) {
     loginText = login.enabled ? on : off
     if (!login.enabled) {
       loginAction = (
-        <ReadinessAction
-          label={t('remote.readiness.turnOn')}
-          run={() => update({ general: { openAtLogin: true } }).finally(refresh)}
-        />
+        <SetButton
+          disabled={loginBusy}
+          onClick={() =>
+            void runLoginAction('turnOn', () => update({ general: { openAtLogin: true } }), true)
+          }
+        >
+          {t('remote.readiness.turnOn')}
+        </SetButton>
       )
     }
   }
+  const loginControl =
+    shownLoginError || loginAction ? (
+      <>
+        <ControlError error={shownLoginError} wrap />
+        {loginAction}
+      </>
+    ) : undefined
 
   let desktopText = enabled !== undefined && desktop === undefined ? undefined : unknown
   let target: string | undefined
@@ -112,7 +161,7 @@ export function useReadinessRows(
       t('remote.readiness.login'),
       loginText,
       loginOn,
-      loginAction,
+      loginControl,
     ),
     row(
       'sleep',

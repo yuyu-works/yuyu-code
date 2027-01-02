@@ -13,6 +13,7 @@ import { InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import { ConfigSyncManager } from './manager'
 import { SyncBackupStore } from './merge'
+import { sealWith } from './test-devices'
 import { exportPortableWorkspace, type ExportedSyncItems } from './provider'
 import { FakeVault, SettingsAdapter } from './testing/fakes'
 
@@ -84,11 +85,12 @@ async function createDevice(
     sshSecrets: secrets,
     log,
   })
+  const keyStore = new InMemorySyncKeyStore()
   const manager = new ConfigSyncManager({
     accountId: 'account',
     deviceId: `device-${name}`,
     dataDir: path.join(dir, 'sync'),
-    keyStore: new InMemorySyncKeyStore(),
+    keyStore,
     backend: vault,
     adapter,
     enabledDomains: syncPasswords ? ['hosts-network', 'secrets'] : ['optional', 'hosts-network'],
@@ -102,6 +104,7 @@ async function createDevice(
     changed,
     secrets,
     adapter,
+    keyStore,
     manager,
     server,
     trust: (fingerprint: string) =>
@@ -260,7 +263,7 @@ describe('an SSH bookmark on two computers', () => {
     await a.ssh.upsertServer(BOOKMARK)
     const backups = path.join(b.dir, 'sync', 'backups')
     await mkdir(backups, { recursive: true })
-    const unlimited = new SyncBackupStore(backups, Infinity)
+    const unlimited = new SyncBackupStore(backups, sealWith(b.keyStore, 'account'), Infinity)
     for (let i = 0; i < 25; i += 1) {
       await unlimited.createBackup({
         reason: 'pre-sync-apply',
@@ -277,7 +280,7 @@ describe('an SSH bookmark on two computers', () => {
     expect(remaining).toHaveLength(10)
     expect(remaining.slice(1)).toEqual(latestExisting)
     const files = (await readdir(backups)).filter((name) => name.startsWith('snap_'))
-    expect(files.sort()).toEqual(remaining.map((id) => `${id}.json`).sort())
+    expect(files.sort()).toEqual(remaining.map((id) => `${id}.sealed.json`).sort())
   })
 })
 
@@ -671,7 +674,10 @@ describe('a synced SSH bookmark and its named credential', () => {
         domain === 'hosts-network',
       )
       await b.manager.initializeNewKey()
-      const backups = new SyncBackupStore<ExportedSyncItems>(path.join(b.dir, 'sync/backups'))
+      const backups = new SyncBackupStore<ExportedSyncItems>(
+        path.join(b.dir, 'sync/backups'),
+        sealWith(b.keyStore, 'account'),
+      )
       const target = await backups.createBackup({
         reason: 'pre-sync-apply',
         domains: [domain],
@@ -731,7 +737,10 @@ describe('a synced SSH bookmark and its named credential', () => {
       true,
     )
     await b.manager.initializeNewKey()
-    const backups = new SyncBackupStore<ExportedSyncItems>(path.join(b.dir, 'sync/backups'))
+    const backups = new SyncBackupStore<ExportedSyncItems>(
+      path.join(b.dir, 'sync/backups'),
+      sealWith(b.keyStore, 'account'),
+    )
     const target = await backups.createBackup({
       reason: 'pre-sync-apply',
       domains: ['hosts-network'],
@@ -771,7 +780,10 @@ describe('a synced SSH bookmark and its named credential', () => {
       encrypt: async (plain) => Buffer.from(plain),
       decrypt: async (bytes) => ({ result: bytes.toString(), shouldReEncrypt: false }),
     })
-    const backups = new SyncBackupStore(path.join(b.dir, 'sync/backups'))
+    const backups = new SyncBackupStore(
+      path.join(b.dir, 'sync/backups'),
+      sealWith(b.keyStore, 'account'),
+    )
     const target = await backups.createBackup({
       reason: 'pre-sync-apply',
       domains: ['hosts-network'],

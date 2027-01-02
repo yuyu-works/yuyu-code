@@ -2,7 +2,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import {
   MAX_SHORTCUT_NAME, canonicalModifiers, cleanShortcutName, harmonyKeyCodeToW3C,
   hasDuplicateShortcutKey, isPresetFor, isShortcutCode, isValidCustomKey, newShortcutId,
-  sameShortcutKey, shortcutKey,
+  sameShortcutKey, shortcutGroups, shortcutKey,
 } from '@yuyu/kit';
 import type { RemoteDesktopModifier, RemoteDesktopShortcut, ShortcutDraft, ShortcutKey, ShortcutOS } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
@@ -76,6 +76,25 @@ function physicalModifier(event: KeyEvent, name: string): boolean {
   }
 }
 
+export function clipShortcutNameInput(text: string, composing: boolean): string {
+  if (composing) return text;
+  let out = '';
+  let count = 0;
+  let i = 0;
+  while (i < text.length && count < MAX_SHORTCUT_NAME) {
+    const code = text.codePointAt(i);
+    if (code === undefined) break;
+    const step = code > 0xffff ? 2 : 1;
+    const control = (code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f);
+    if (!control) {
+      out += text.slice(i, i + step);
+      count += 1;
+    }
+    i += step;
+  }
+  return out;
+}
+
 @Component
 export struct DesktopShortcutEditor {
   @Prop language: string;
@@ -90,6 +109,10 @@ export struct DesktopShortcutEditor {
   @Prop bottom: number;
   @Prop palette: ThemePalette;
   @Prop status: string = 'ready';
+  @Prop submitError: string = '';
+  @Prop deletedElsewhere: boolean = false;
+  @Prop showDeletedNotice: boolean = false;
+  onClearError: () => void = () => {};
   onRetry: () => void = () => {};
   onCancel: () => void = () => {};
   onSave: (draft: ShortcutDraft) => void = () => {};
@@ -128,6 +151,10 @@ export struct DesktopShortcutEditor {
 
   private isBusy(): boolean {
     return this.status !== 'ready';
+  }
+
+  private isSaving(): boolean {
+    return this.status === 'saving';
   }
 
   private focusEditor(): void {
@@ -207,7 +234,9 @@ export struct DesktopShortcutEditor {
   }
 
   private toggleModifier(mod: RemoteDesktopModifier): void {
+    if (this.isSaving()) return;
     if (this.nameFocused) this.focusEditor();
+    this.onClearError();
     const next = this.modifiers.includes(mod)
       ? this.modifiers.filter((item: RemoteDesktopModifier): boolean => item !== mod)
       : this.modifiers.concat([mod]);
@@ -216,31 +245,42 @@ export struct DesktopShortcutEditor {
   }
 
   private chooseKey(code: string): void {
+    if (this.isSaving()) return;
     if (this.nameFocused) this.focusEditor();
+    this.onClearError();
     this.code = this.code === code ? '' : code;
     this.syncAutoName();
   }
 
+  private targetMissingBeforeNotice(): boolean {
+    if (!this.targetId || this.deletedElsewhere) return false;
+    const groups = shortcutGroups(this.stored, this.os);
+    return !groups.hand.some((row: RemoteDesktopShortcut): boolean => row.id === this.targetId) &&
+      !groups.others.some((row: RemoteDesktopShortcut): boolean => row.id === this.targetId);
+  }
+
   private unchangedPresetKey(): boolean {
     const current = this.currentKey();
-    if (!this.targetId || !isPresetFor(this.targetId, this.os) || !current) return false;
+    if (!this.targetId || this.deletedElsewhere || !isPresetFor(this.targetId, this.os) || !current) return false;
     return sameShortcutKey(shortcutKey({ id: this.targetId }, this.os), current);
   }
 
   private isDuplicate(): boolean {
     const current = this.currentKey();
-    if (!current) return false;
+    if (!current || this.targetMissingBeforeNotice() || this.showDeletedNotice) return false;
     if (this.unchangedPresetKey()) return false;
-    const allowRestore = !this.isEditing() && !this.nameEdited && this.atHand;
+    const adding = !this.isEditing() || this.deletedElsewhere;
+    const allowRestore = adding && !this.nameEdited && this.atHand;
     return hasDuplicateShortcutKey(
-      this.stored, this.os, current, this.targetId || undefined, allowRestore,
+      this.stored, this.os, current, adding ? undefined : this.targetId, allowRestore,
     );
   }
 
   private canSave(): boolean {
     const current = this.currentKey();
     if (this.isBusy() || !current) return false;
-    if (!cleanShortcutName(this.label).ok) return false;
+    if (!cleanShortcutName(clipShortcutNameInput(this.label, false)).ok) return false;
+    if (this.targetMissingBeforeNotice() || this.showDeletedNotice) return isValidCustomKey(current, this.os);
     if (this.isDuplicate()) return false;
     if (this.unchangedPresetKey() && !this.nameEdited) return true;
     return isValidCustomKey(current, this.os);
@@ -252,7 +292,7 @@ export struct DesktopShortcutEditor {
     this.onSave({
       id: this.draftId,
       key: current,
-      name: this.label,
+      name: clipShortcutNameInput(this.label, false),
       hand: this.atHand,
       nameEdited: this.nameEdited,
     });
@@ -269,6 +309,7 @@ export struct DesktopShortcutEditor {
     if (event.metaKey === 1) held.push('meta');
     if (this.os === 'windows' && mapped === 'MetaLeft' &&
       held.every((mod: RemoteDesktopModifier): boolean => mod === 'meta')) {
+      this.onClearError();
       this.modifiers = ['meta'];
       this.code = '';
       this.tab = 0;
@@ -276,6 +317,7 @@ export struct DesktopShortcutEditor {
       return true;
     }
     if (!isShortcutCode(mapped)) return false;
+    this.onClearError();
     this.modifiers = canonicalModifiers(held, this.os);
     this.code = mapped;
     this.tab = keyTabOf(mapped);
@@ -348,7 +390,9 @@ export struct DesktopShortcutEditor {
       .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
       .borderRadius(16).backgroundColor(this.palette.hover)
       .border({ width: 0.75, color: this.palette.lineSubtle });
-      if (this.isDuplicate()) {
+      if (this.submitError.length > 0 && !this.isBusy()) {
+        Text(this.submitError).fontSize(13).fontColor(this.palette.danger).width('100%').padding({ left: 4 });
+      } else if (this.isDuplicate()) {
         Text(this.words().duplicate).fontSize(13).fontColor(this.palette.danger).width('100%').padding({ left: 4 });
       }
     }
@@ -410,7 +454,7 @@ export struct DesktopShortcutEditor {
     }
     .layoutWeight(1).height('100%').padding(3)
     .accessibilityGroup(true).accessibilityText(this.tabLabel(index)).accessibilitySelected(this.tab === index)
-    .onClick((): void => { this.tab = index; });
+    .onClick((): void => { if (!this.isSaving()) this.tab = index; });
   }
 
   @Builder
@@ -499,20 +543,29 @@ export struct DesktopShortcutEditor {
               .constraintSize({ minWidth: 44, maxWidth: '35%' });
             TextInput({ text: this.label })
               .layoutWeight(1).constraintSize({ minHeight: 44, minWidth: 44 }).padding(0)
-              .enableAutoFill(false).enterKeyType(EnterKeyType.Done).maxLength(MAX_SHORTCUT_NAME)
+              .enableAutoFill(false).enterKeyType(EnterKeyType.Done)
               .fontSize(16).fontColor(this.palette.ink).backgroundColor(Color.Transparent)
               .accessibilityText(this.words().name)
               .onFocus((): void => { this.nameFocused = true; })
               .onBlur((): void => {
                 this.nameFocused = false;
+                const clipped = clipShortcutNameInput(this.label, false);
+                if (clipped !== this.label) this.setLabelQuietly(clipped);
                 this.focusEditor();
               })
               .onSubmit((): void => this.focusEditor())
-              .onChange((text: string): void => {
-                if (this.settingLabel) return;
-                if (text !== this.label) {
-                  this.label = text;
+              .onChange((text: string, previewText?: PreviewText): void => {
+                if (this.settingLabel || this.isSaving()) return;
+                const composing = previewText !== undefined && previewText.value.length > 0;
+                const next = clipShortcutNameInput(text, composing);
+                if (next !== this.label) {
+                  this.onClearError();
+                  this.setLabelQuietly(next);
                   this.nameEdited = true;
+                } else if (!composing && next !== text) {
+                  // Only a change of state writes the clipped value back to TextInput.
+                  this.setLabelQuietly(text);
+                  this.setLabelQuietly(next);
                 }
               });
           }
@@ -526,14 +579,18 @@ export struct DesktopShortcutEditor {
           .width('100%').constraintSize({ minHeight: 52 }).margin({ top: 10 }).padding({ left: 14, right: 10 })
           .borderRadius(14).backgroundColor(this.palette.raised)
           .accessibilityGroup(true).accessibilityText(this.words().keepAtHand).accessibilityChecked(this.atHand)
-          .onClick((): void => { this.atHand = !this.atHand; });
-          if (this.isEditing()) {
+          .onClick((): void => {
+            if (this.isSaving()) return;
+            this.onClearError();
+            this.atHand = !this.atHand;
+          });
+          if (this.isEditing() && !this.deletedElsewhere) {
             Text(this.words().remove)
               .width('100%').constraintSize({ minHeight: 52 }).margin({ top: 14 })
               .fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette.danger)
               .textAlign(TextAlign.Center).borderRadius(14).backgroundColor(this.palette.dangerTint)
-              .enabled(!this.isBusy()).opacity(this.isBusy() ? 0.45 : 1)
-              .onClick((): void => this.onDelete());
+              .enabled(!this.isBusy())
+              .onClick((): void => { if (!this.isBusy()) this.onDelete(); });
           }
         }.width('100%').padding({ left: 16, right: 16, top: 4, bottom: this.bottom + 16 });
       }

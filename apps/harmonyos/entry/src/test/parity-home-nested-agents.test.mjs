@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as home from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuHomeText.ts';
 import * as listWords from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
@@ -21,14 +22,14 @@ const snapshot = (subSessions) => ({
 });
 
 const parts = workflowParts({
-  ...home, ...words, ...project, ...listWords,
+  ...kit, ...home, ...words, ...project, ...listWords, vibrator: { startVibration: async () => {} },
   scaledFont: size => size, relativeTimeText: () => 'now', ListScroller: class {},
   LazyForEach(rows, draw) {
     for (let i = 0; i < rows.totalCount(); i++) draw(rows.getData(i), i);
     return { onMove() {} };
   },
 });
-for (const path of ['components/WorkflowRecord', 'yuyu/parity/YuyuHomeCards']) {
+for (const path of ['components/WorkflowRecord', 'yuyu/parity/YuyuHomeCards', 'yuyu/parity/YuyuHomeMoreTail']) {
   Object.assign(parts, load(path + '.ets', parts));
 }
 const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', parts);

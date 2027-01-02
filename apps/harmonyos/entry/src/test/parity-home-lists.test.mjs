@@ -25,7 +25,7 @@ test('Appearance has independent choices and reads back changes to both counts',
   const rows = open(YuyuHomeCountRows, {
     palette: LIGHT_PALETTE, onMaxChange: n => seen.push(['max', n]), onShortChange: n => seen.push(['short', n]),
   });
-  assert.match(textOn(rows), /Sessions on Home Show at most 5.*Show when shortened 1/);
+  assert.match(textOn(rows), /Sessions on Home Show at most 5.*Show when shortened 1.*Tap Show more for the rest/);
   assert.equal(all(rows, 'Row').filter(row => row.bindMenu).length, 2);
   const max = rows.options(false);
   const short = rows.options(true);
@@ -36,7 +36,7 @@ test('Appearance has independent choices and reads back changes to both counts',
   short[1].action();
   assert.deepEqual(seen, [['max', 8], ['short', 2]]);
   Object.assign(rows, { max: 8, short: 2, language: 'zh-CN', textSizeIndex: 6, isDark: true, palette: DARK_PALETTE });
-  assert.match(textOn(rows), /首页的会话 展开时最多显示 8 个.*收短后显示 2 个/);
+  assert.match(textOn(rows), /首页的会话 展开时最多显示 8 个.*收短后显示 2 个.*其余的点「再显示」在原地列出来/);
   assert.equal(rows.options(true)[1].on, true);
 });
 
@@ -98,14 +98,14 @@ test('project states, host and folder boundaries, old capabilities and unbatched
   assert.equal(project.projectListView(input, '', now).total, 1);
 });
 
-Object.assign(scope, project, home, homeText, {
+Object.assign(scope, kit, project, home, homeText, { vibrator: { startVibration: async () => {} },
   ListScroller: class { closeAllSwipeActions() {} scrollToIndex() {} },
   LazyForEach(source, draw) {
     for (let i = 0; i < source.totalCount(); i++) draw(source.getData(i), i);
   },
 });
 for (const path of ['theme/RequestStrings', 'components/RequestCopy', 'components/WorkflowRecord',
-  'yuyu/parity/YuyuWaitCount', 'yuyu/parity/YuyuHomeCards', 'yuyu/parity/YuyuProjectListPage']) {
+  'yuyu/parity/YuyuWaitCount', 'yuyu/parity/YuyuHomeCards', 'yuyu/parity/YuyuHomeMoreTail', 'yuyu/parity/YuyuProjectListPage']) {
   Object.assign(scope, load(path + '.ets', scope));
 }
 const displays = [
@@ -745,9 +745,9 @@ test('the dispatch tail counts the same visible jobs as its destination, includi
   const block = home.homeView(input.home).sections[0].blocks[0];
   const choice = home.homeSelection(block, 'full', 5, 1);
   assert.equal(choice.visible.length, 2);
-  const tail = home.homeStack(block, choice);
-  assert.equal(tail.kind, 'sent');
-  const sent = botView(input, tail.kind);
+  const tail = home.homeSentRow(block, choice);
+  assert.ok(tail);
+  const sent = botView(input, 'sent');
   assert.deepEqual(rowsOf(sent).map(row => row.id).sort(), ['a/listed', 'a/private']);
   assert.equal(tail.total, sent.total);
 });
@@ -782,7 +782,7 @@ test('two extra running jobs stay in the list while the heading, stack and proje
     const projectRows = Array.from({ length: rows.totalCount() }, (_, i) => rows.getData(i))
       .filter(row => row.block.project?.project?.path === input.path);
     assert.equal(projectRows.find(row => row.heading).heading.total, String(total));
-    assert.equal(projectRows.find(row => row.stack).card.title, '全部 ' + total + ' 个会话');
+    assert.equal(projectRows.find(row => row.more).more.allLabel, '全部 ' + total + ' 个会话');
     const view = project.projectListView(input, '', now);
     const running = view.groups.find(group => group.kind === 'running');
     assert.equal(running.count, 3);

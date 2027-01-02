@@ -27,7 +27,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
@@ -1125,5 +1127,487 @@ class RemoteDesktopShortcutMakerTest {
             scope.cancel()
             host.stop()
         }
+    }
+
+    @Test
+    fun saveAndDeleteWaitForHostConfirmationKeepDraftOnFailureAndIgnoreLateReplies() {
+        var failWrite = false
+        var writeGate = CompletableDeferred<Unit>()
+        var confirmed = buildJsonObject {
+            put("remoteDesktop", buildJsonObject {
+                put("enabled", true)
+                put("shortcuts", buildJsonObject {
+                    put("mac", RemoteShortcut.encode(listOf(RemoteShortcutEntry.Preset("copy", hand = true))))
+                    put("windows", JsonArray(emptyList()))
+                })
+            })
+        }
+        val channel = FakeHostChannel()
+            .handle("settings.get") { _, _ -> confirmed }
+            .handle("settings.update") { _, params ->
+                writeGate.await()
+                check(!failWrite)
+                val shortcutsObj = params.getValue("patch").jsonObject
+                    .getValue("remoteDesktop").jsonObject
+                    .getValue("shortcuts").jsonObject
+                confirmed = buildJsonObject {
+                    put("remoteDesktop", buildJsonObject {
+                        put("enabled", true)
+                        put("shortcuts", shortcutsObj)
+                    })
+                }
+                confirmed
+            }
+        val host = HostModel(KnownHost(name = "Studio", publicKey = ByteArray(32) { 1 }), channel, deviceCache = null)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val list = DesktopShortcutList(
+            host = host,
+            prefs = RemoteDesktopPrefs(settings(hashMapOf()), tablet = false),
+            server = "one",
+            mac = true,
+            account = AccountStatus.PlainSignedOut,
+            scope = scope,
+        ) { true }
+        val draft = mutableStateOf<ShortcutDraft?>(null)
+        val draftError = mutableStateOf<String?>(null)
+        try {
+            scope.launch { list.watch() }
+            list.open()
+            LargeTextAndNarrowLayoutTest().withScene(402, 874, 1f, content = {
+                Column(Modifier.fillMaxSize()) {
+                    RemoteDesktopShortcutSheetContent(
+                        mac = true,
+                        shortcuts = list,
+                        draft = draft.value,
+                        draftError = draftError.value,
+                        onDraftChange = { draft.value = it },
+                        onDraftErrorChange = { draftError.value = it },
+                        onClose = {},
+                    )
+                }
+            }) {
+                val saveLabel = YuyuStrings.t("Save (shortcut)")
+                val deleteLabel = YuyuStrings.t("Delete (shortcut)")
+                val notSaved = YuyuStrings.t("Couldn’t save. Try again.")
+                fun click(label: String) {
+                    assertTrue(assertButtonOnScreen(label).config[SemanticsActions.OnClick].action!!.invoke())
+                    settle()
+                }
+                fun saveNode() = clickableAncestor(findTextNode(saveLabel).first)
+
+                // 1. Add shortcut: stays on editor while waiting, locks Save/inputs, fails with error and keeps draft, retries to success.
+                click(YuyuStrings.t("Add (shortcut)"))
+                click(YuyuStrings.t("Command"))
+                click("B")
+                assertTrue(editor().config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Build")))
+                settle()
+
+                failWrite = true
+                writeGate = CompletableDeferred()
+                click(saveLabel)
+                assertTrue(list.saving)
+                assertTrue("Editor must stay open while saving", draft.value != null)
+                assertTrue(saveNode().config.getOrNull(SemanticsProperties.Disabled) != null)
+                assertTrue(clickableAncestor(findTextNode("K").first).config.getOrNull(SemanticsProperties.Disabled) != null)
+                val nameField = allNodes().single { it.config.getOrNull(SemanticsProperties.EditableText) != null }
+                assertTrue(nameField.config.getOrNull(SemanticsProperties.Disabled) != null)
+                // Double-tapping during save sends only one write.
+                assertEquals(1, channel.count("settings.update"))
+
+                writeGate.complete(Unit)
+                settle()
+                assertFalse(list.saving)
+                assertTrue("Failed save must keep draft open", draft.value != null)
+                assertEquals("Build", draft.value?.name)
+                assertEquals(notSaved, draftError.value)
+                assertTrue(hasText(notSaved))
+
+                // Retry save succeeds and closes the editor only after host confirmation.
+                failWrite = false
+                writeGate = CompletableDeferred()
+                click(saveLabel)
+                assertTrue(list.saving && draft.value != null)
+                assertEquals(2, channel.count("settings.update"))
+                writeGate.complete(Unit)
+                settle()
+                assertNull(draft.value)
+                assertNull(draftError.value)
+                assertTrue(list.hand.any { it.name == "Build" })
+
+                // 2. Delete waits for host reply; failure stays on edit page with notSaved; retry closes after reply.
+                val buildItem = list.hand.single { it.name == "Build" }
+                draft.value = ShortcutDraft.forEdit(buildItem, mac = true)
+                settle()
+                failWrite = true
+                writeGate = CompletableDeferred()
+                click(deleteLabel)
+                assertTrue(list.saving && draft.value?.targetId == buildItem.id)
+                writeGate.complete(Unit)
+                settle()
+                assertEquals(buildItem.id, draft.value?.targetId)
+                assertEquals(notSaved, draftError.value)
+
+                // 3. Cancel and open a different item while delete is in flight: late reply must not touch the new edit.
+                failWrite = false
+                writeGate = CompletableDeferred()
+                click(deleteLabel)
+                assertTrue(list.saving)
+                click(YuyuStrings.t("Cancel"))
+                val copyItem = list.hand.single { it.id == "copy" }
+                val newerDraft = ShortcutDraft.forEdit(copyItem, mac = true)
+                draft.value = newerDraft
+                settle()
+                writeGate.complete(Unit)
+                settle()
+                assertEquals(newerDraft.sessionId, draft.value?.sessionId)
+                assertEquals("copy", draft.value?.targetId)
+                assertNull(draftError.value)
+            }
+        } finally {
+            writeGate.complete(Unit)
+            scope.cancel()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun savingShortcutDeletedElsewhereWarnsThenAddsAsNewWithDuplicateAndLimitChecks() {
+        val original = RemoteShortcutEntry.Custom(
+            id = "u-1234abcd",
+            name = "Build",
+            key = RemoteShortcutKey("KeyB", listOf(META)),
+            hand = true,
+        )
+        var confirmed = buildJsonObject {
+            put("remoteDesktop", buildJsonObject {
+                put("enabled", true)
+                put("shortcuts", buildJsonObject {
+                    put("mac", RemoteShortcut.encode(listOf(original)))
+                    put("windows", JsonArray(emptyList()))
+                })
+            })
+        }
+        val channel = FakeHostChannel()
+            .handle("settings.get") { _, _ -> confirmed }
+            .handle("settings.update") { _, params ->
+                val shortcutsObj = params.getValue("patch").jsonObject
+                    .getValue("remoteDesktop").jsonObject
+                    .getValue("shortcuts").jsonObject
+                confirmed = buildJsonObject {
+                    put("remoteDesktop", buildJsonObject {
+                        put("enabled", true)
+                        put("shortcuts", shortcutsObj)
+                    })
+                }
+                confirmed
+            }
+        val host = HostModel(KnownHost(name = "Studio", publicKey = ByteArray(32) { 1 }), channel, deviceCache = null)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val list = DesktopShortcutList(
+            host = host,
+            prefs = RemoteDesktopPrefs(settings(hashMapOf()), tablet = false),
+            server = "one",
+            mac = true,
+            account = AccountStatus.PlainSignedOut,
+            scope = scope,
+        ) { true }
+        val draft = mutableStateOf<ShortcutDraft?>(null)
+        val draftError = mutableStateOf<String?>(null)
+        try {
+            scope.launch { list.watch() }
+            list.open()
+            LargeTextAndNarrowLayoutTest().withScene(402, 874, 1f, content = {
+                Column(Modifier.fillMaxSize()) {
+                    RemoteDesktopShortcutSheetContent(
+                        mac = true,
+                        shortcuts = list,
+                        draft = draft.value,
+                        draftError = draftError.value,
+                        onDraftChange = { draft.value = it },
+                        onDraftErrorChange = { draftError.value = it },
+                        onClose = {},
+                    )
+                }
+            }) {
+                val saveLabel = YuyuStrings.t("Save (shortcut)")
+                val deletedNotice = YuyuStrings.t("This shortcut was deleted. Save again to add it as a new one.")
+                val duplicateNotice = YuyuStrings.t("You already have this one")
+                val limitNotice = YuyuStrings.t("50 at most")
+                fun click(label: String) {
+                    assertTrue(assertButtonOnScreen(label).config[SemanticsActions.OnClick].action!!.invoke())
+                    settle()
+                }
+                fun pushHostEntries(entries: List<RemoteShortcutEntry>) {
+                    confirmed = buildJsonObject {
+                        put("remoteDesktop", buildJsonObject {
+                            put("enabled", true)
+                            put("shortcuts", buildJsonObject {
+                                put("mac", RemoteShortcut.encode(entries))
+                                put("windows", JsonArray(emptyList()))
+                            })
+                        })
+                    }
+                    channel.emit(buildJsonObject { put("type", "settings.changed") })
+                    settle()
+                }
+
+                // 1. Deleted elsewhere -> first Save warns and keeps draft, second Save adds as new.
+                val item = list.hand.single { it.id == original.id }
+                draft.value = ShortcutDraft.forEdit(item, mac = true).editName("Build App")
+                settle()
+                pushHostEntries(emptyList())
+
+                click(saveLabel)
+                assertEquals(deletedNotice, draftError.value)
+                assertTrue(hasText(deletedNotice))
+                assertTrue(draft.value?.deletedElsewhere == true)
+                assertEquals("Build App", draft.value?.name)
+                assertEquals(0, channel.count("settings.update"))
+
+                click(saveLabel)
+                assertNull(draft.value)
+                assertNull(draftError.value)
+                assertEquals(1, channel.count("settings.update"))
+                assertTrue(list.hand.any { it.name == "Build App" })
+
+                // 2. Deleted elsewhere + another item uses the same combo -> second Save reports duplicate.
+                val added = list.hand.single { it.name == "Build App" }
+                draft.value = ShortcutDraft.forEdit(added, mac = true)
+                settle()
+                val collider = RemoteShortcutEntry.Custom(
+                    id = "u-9999aaaa",
+                    name = "Other",
+                    key = RemoteShortcutKey("KeyB", listOf(META)),
+                    hand = true,
+                )
+                pushHostEntries(listOf(collider))
+                click(saveLabel)
+                assertEquals(deletedNotice, draftError.value)
+                click(saveLabel)
+                assertEquals(duplicateNotice, draftError.value)
+                assertTrue(hasText(duplicateNotice))
+                assertEquals("Build App", draft.value?.name)
+
+                // 3. Deleted elsewhere + list filled to 50 -> second Save reports 50 at most.
+                val target = RemoteShortcutEntry.Custom(
+                    id = "u-8888bbbb",
+                    name = "Target",
+                    key = RemoteShortcutKey("KeyG", listOf(META)),
+                    hand = true,
+                )
+                pushHostEntries(listOf(target))
+                draft.value = ShortcutDraft.forEdit(list.hand.single { it.id == target.id }, mac = true)
+                settle()
+                val needed = RemoteShortcut.LIMIT - RemoteShortcut.presetsFor(mac = true).size
+                val fullEntries = (0 until needed).map { idx ->
+                    val code = "F${(idx % 24) + 1}"
+                    val mods = if (idx < 24) listOf(CTRL) else listOf(ALT, CTRL)
+                    RemoteShortcutEntry.Custom(
+                        id = "u-" + idx.toString().padStart(8, '0'),
+                        name = "Key$idx",
+                        key = RemoteShortcutKey(code, mods),
+                        hand = false,
+                    )
+                }
+                pushHostEntries(fullEntries)
+                click(saveLabel)
+                assertEquals(deletedNotice, draftError.value)
+                click(saveLabel)
+                assertEquals(limitNotice, draftError.value)
+                assertTrue(hasText(limitNotice))
+                assertEquals("Target", draft.value?.name)
+            }
+        } finally {
+            scope.cancel()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun unnamedManageRowsShowAndAnnounceKeysOnlyOnce() {
+        val unnamedWin = RemoteShortcutEntry.Custom(
+            id = "u-1111aaaa",
+            name = null,
+            key = RemoteShortcutKey("KeyK", listOf(CTRL, SHIFT)),
+            hand = true,
+        )
+        val namedWin = RemoteShortcutEntry.Custom(
+            id = "u-2222bbbb",
+            name = "Build",
+            key = RemoteShortcutKey("KeyB", listOf(CTRL, SHIFT)),
+            hand = true,
+        )
+        val unnamedMac = RemoteShortcutEntry.Custom(
+            id = "u-3333cccc",
+            name = null,
+            key = RemoteShortcutKey("KeyP", listOf(SHIFT, META)),
+            hand = true,
+        )
+
+        fun runCase(mac: Boolean, entries: List<RemoteShortcutEntry>, check: LargeTextAndNarrowLayoutTest.Scene.() -> Unit) {
+            val confirmed = buildJsonObject {
+                put("remoteDesktop", buildJsonObject {
+                    put("enabled", true)
+                    put("shortcuts", buildJsonObject {
+                        put("mac", if (mac) RemoteShortcut.encode(entries) else JsonArray(emptyList()))
+                        put("windows", if (mac) JsonArray(emptyList()) else RemoteShortcut.encode(entries))
+                    })
+                })
+            }
+            val channel = FakeHostChannel().handle("settings.get") { _, _ -> confirmed }
+            val host = HostModel(KnownHost(name = "Studio", publicKey = ByteArray(32) { 1 }), channel, deviceCache = null)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            val list = DesktopShortcutList(
+                host = host,
+                prefs = RemoteDesktopPrefs(settings(hashMapOf()), tablet = false),
+                server = "one",
+                mac = mac,
+                account = AccountStatus.PlainSignedOut,
+                scope = scope,
+            ) { true }
+            try {
+                scope.launch { list.watch() }
+                list.open()
+                LargeTextAndNarrowLayoutTest().withScene(402, 874, 1f, locale = "en", content = {
+                    Column(Modifier.fillMaxSize()) {
+                        RemoteDesktopShortcutSheetContent(
+                            mac = mac,
+                            shortcuts = list,
+                            draft = null,
+                            draftError = null,
+                            onDraftChange = {},
+                            onDraftErrorChange = {},
+                            onClose = {},
+                        )
+                    }
+                }, verify = check)
+            } finally {
+                scope.cancel()
+                host.stop()
+            }
+        }
+
+        runCase(mac = false, entries = listOf(unnamedWin, namedWin)) {
+            // Unnamed Windows row renders its combo once on the leading side (not twice) and clears child text for TalkBack.
+            assertEquals(1, textNodes().values.count { it.layoutInput.text.text == "Ctrl+Shift+K" })
+            val unnamedNodes = allNodes().filter {
+                it.config.isClearingSemantics &&
+                    it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Ctrl+Shift+K")
+            }
+            assertEquals(1, unnamedNodes.size)
+            assertNull(unnamedNodes.single().config.getOrNull(SemanticsProperties.Text))
+            // Named row keeps name on leading side and key combo on trailing side.
+            assertEquals(1, textNodes().values.count { it.layoutInput.text.text == "Build" })
+            assertEquals(1, textNodes().values.count { it.layoutInput.text.text == "Ctrl+Shift+B" })
+        }
+
+        runCase(mac = true, entries = listOf(unnamedMac)) {
+            // Unnamed Mac row renders icon+key once on the leading side (never duplicating "⇧⌘P" text) and speaks once.
+            assertEquals(0, textNodes().values.count { it.layoutInput.text.text == "⇧⌘P" })
+            assertEquals(1, textNodes().values.count { it.layoutInput.text.text == "P" })
+            val macNodes = allNodes().filter {
+                it.config.isClearingSemantics &&
+                    it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("⇧⌘P")
+            }
+            assertEquals(1, macNodes.size)
+            assertNull(macNodes.single().config.getOrNull(SemanticsProperties.Text))
+        }
+    }
+
+    @Test
+    fun verticalShortcutCaptionMatchesHarmonyWrappingAcrossLengthsScriptsAndLargeText() {
+        // Pure breakpoint checks across 2..9 CJK, English, mixed scripts, and large text (fitsFour=false).
+        assertEquals("保存", verticalShortcutCaption("保存"))
+        assertEquals("全屏化", verticalShortcutCaption("全屏化"))
+        assertEquals("切换应用", verticalShortcutCaption("切换应用"))
+        assertEquals("锁定屏幕", verticalShortcutCaption("锁定屏幕"))
+        assertEquals("任务\n管理器", verticalShortcutCaption("任务管理器"))
+        assertEquals("截取选定\n区域", verticalShortcutCaption("截取选定区域"))
+        assertEquals("截取整个\n大屏幕", verticalShortcutCaption("截取整个大屏幕"))
+        assertEquals("重开关掉\n的标签页", verticalShortcutCaption("重开关掉的标签页"))
+        assertEquals("一二三四五六七八九", verticalShortcutCaption("一二三四五六七八九"))
+        assertEquals("任务管理器", verticalShortcutCaption("任务管理器", fitsFour = false))
+        assertEquals("截取选定区域", verticalShortcutCaption("截取选定区域", fitsFour = false))
+        assertEquals("切换应用", verticalShortcutCaption("切换应用", fitsFour = false))
+        assertEquals("Switch app", verticalShortcutCaption("Switch app"))
+        assertEquals("Capture a selection", verticalShortcutCaption("Capture a selection"))
+        assertEquals("AI助手", verticalShortcutCaption("AI助手"))
+        assertEquals("打开Safari", verticalShortcutCaption("打开Safari"))
+        assertEquals("任务管理器2", verticalShortcutCaption("任务管理器2"))
+
+        // Rendered SidewaysShortcutLabel at 1.0x vs large text (1.3x).
+        val samples = listOf("全屏化", "切换应用", "任务管理器", "截取选定区域", "Switch app", "AI助手")
+        LargeTextAndNarrowLayoutTest().withScene(402, 874, 1f, locale = "zh-Hans", content = {
+            val style = YuyuType.button.copy(
+                fontSize = 12.5.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+            )
+            Column {
+                for (name in samples) {
+                    Box(Modifier.width(58.dp)) {
+                        SidewaysShortcutLabel(label = name, style = style, color = HudInk, maxWidth = 58.dp)
+                    }
+                }
+            }
+        }) {
+            val texts = textNodes().values.map { it.layoutInput.text.text }
+            assertTrue("Expected 5-char CJK split 2+3 in $texts", "任务\n管理器" in texts)
+            assertTrue("Expected 4-char CJK unbroken in $texts", "切换应用" in texts)
+            assertTrue("Expected 6-char CJK split 4+2 in $texts", "截取选定\n区域" in texts)
+            assertTrue("Expected 3-char CJK unbroken in $texts", "全屏化" in texts)
+            assertTrue("Expected English unbroken in $texts", "Switch app" in texts)
+            assertTrue("Expected mixed script unbroken in $texts", "AI助手" in texts)
+        }
+
+        LargeTextAndNarrowLayoutTest().withScene(402, 874, RemoteDesktopMetrics.MAX_FONT_SCALE, locale = "zh-Hans", content = {
+            val style = YuyuType.button.copy(
+                fontSize = 12.5.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+            )
+            Column {
+                Box(Modifier.width(58.dp)) {
+                    SidewaysShortcutLabel(label = "任务管理器", style = style, color = HudInk, maxWidth = 58.dp)
+                }
+            }
+        }) {
+            val texts = textNodes().values.map { it.layoutInput.text.text }
+            assertTrue("Large text must not insert forced newline in $texts", "任务管理器" in texts)
+        }
+    }
+
+    @Test
+    fun clipShortcutNameValueDefersClippingDuringImeCompositionAndClipsOnCommit() {
+        val prefix = "汉".repeat(22)
+        val composingText = prefix + "zhongwen"
+        val composingValue = TextFieldValue(
+            text = composingText,
+            selection = TextRange(composingText.length),
+            composition = TextRange(prefix.length, composingText.length),
+        )
+        // Active composition is kept intact even past 24 characters.
+        assertEquals(composingValue, clipShortcutNameValue(composingValue))
+        val composingDraft = ShortcutDraft(modifiers = listOf(META), code = "KeyB").editName(composingText, composing = true)
+        assertEquals(composingText, composingDraft.name)
+        assertTrue(composingDraft.canSave(mac = true))
+
+        // Once composition commits (composition == null), name is clipped to 24 code points and selection is clamped.
+        val committedText = "汉".repeat(25)
+        val committed = clipShortcutNameValue(
+            TextFieldValue(text = committedText, selection = TextRange(committedText.length), composition = null),
+        )
+        assertEquals("汉".repeat(24), committed.text)
+        assertEquals(TextRange(24), committed.selection)
+        assertNull(committed.composition)
+
+        // Surrogate-pair emojis stay whole at the 24-code-point boundary and control characters are stripped.
+        val emoji25 = "🎨".repeat(25)
+        val clippedEmoji = clipShortcutNameValue(TextFieldValue(text = emoji25, selection = TextRange(emoji25.length)))
+        assertEquals("🎨".repeat(24), clippedEmoji.text)
+        assertEquals(TextRange("🎨".repeat(24).length), clippedEmoji.selection)
+        assertEquals("abcd", clipShortcutNameValue(TextFieldValue("ab\nc\u0007d")).text)
     }
 }

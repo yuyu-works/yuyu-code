@@ -33,7 +33,7 @@ apps/harmonyos/AppScope/resources/base/media/app_icon.png merge=ours
 apps/harmonyos/entry/src/main/resources/base/media/layered_image.png merge=ours
 apps/harmonyos/entry/src/main/resources/base/media/startIcon.png merge=ours
 apps/harmonyos/entry/src/main/resources/base/media/start_window_icon.png merge=ours
-apps/harmonyos/entry/src/main/resources/base/media/onboarding_fox.png merge=ours
+apps/harmonyos/entry/src/main/resources/*/media/onboarding_sea_*.webp merge=ours
 
 # Text Yuyu Code wrote in place of Kettu's, which a sync keeps too: read upstream's change and
 # carry over what applies.

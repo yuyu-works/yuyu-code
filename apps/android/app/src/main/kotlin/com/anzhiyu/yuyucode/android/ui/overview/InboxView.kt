@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -64,6 +65,7 @@ import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
 import com.anzhiyu.yuyucode.android.app.forwardedBotWorkRequestId
 import com.anzhiyu.yuyucode.android.app.visibleInboxThreads
 import com.anzhiyu.yuyucode.android.theme.AgentMark
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.LocalYuyuColors
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -304,17 +306,25 @@ internal fun InboxView(
             work?.matchesWorkLink(it.host.id, hostId, parentId, sessionId) == true
         }?.host?.id
     }
-    val scopedHost = chatHost ?: inboxHostScope(
-        hostId, parentId, resolveScopedHosts(ui.hosts, ui.hostFilter) { it.id }.second,
-    )
-    val hosts = ui.hosts.filter { scopedHost == null || it.id == scopedHost }
-    val hostPairs = hosts.mapNotNull { host -> states[host.id]?.let { host to it } }
+    val scopedHost = remember(chatHost, hostId, parentId, ui.hosts, ui.hostFilter) {
+        chatHost ?: inboxHostScope(
+            hostId, parentId, resolveScopedHosts(ui.hosts, ui.hostFilter) { it.id }.second,
+        )
+    }
+    val hosts = remember(ui.hosts, scopedHost) {
+        ui.hosts.filter { scopedHost == null || it.id == scopedHost }
+    }
+    val hostPairs = remember(hosts, states) {
+        hosts.mapNotNull { host -> states[host.id]?.let { host to it } }
+    }
     val outputs = hosts.associate { it.id to it.sessionOutputs.collectAsState().value }
     val answers = hosts.associate { it.id to it.answers.state.collectAsState().value }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val foreground = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
-    val connections = hostPairs.filter { it.second.linkVisual == HostLinkVisual.Online }
-        .map { it.first.id to it.second.connectionEpoch }
+    val connections = remember(hostPairs) {
+        hostPairs.filter { it.second.linkVisual == HostLinkVisual.Online }
+            .map { it.first.id to it.second.connectionEpoch }
+    }
     val now = rememberInboxNow(inbox, states)
     var refreshing by remember { mutableStateOf(false) }
     LaunchedEffect(foreground, connections) {
@@ -322,7 +332,7 @@ internal fun InboxView(
     }
 
     val team = app.devicesToApprove(now)
-    val requests = remember(waiting, hostPairs, later, now) {
+    val requests = remember(waiting, hostPairs, scopedHost, later, now) {
         // Sender messages include earlier and completed items and have their own grouping below.
         buildOverviewReviewGroups(
             scopeWaitingEntries(waiting, scopedHost), hostPairs, AgentInboxStoreState(), scopedHost, later, now,
@@ -380,7 +390,10 @@ internal fun InboxView(
                 ?.entry?.isPlaceholder == true
         }
     }
-    val selected = (requests + allMessages).firstOrNull { it.key == selectedKey }
+    val selected = remember(requests, allMessages, selectedKey) {
+        if (selectedKey == null) null
+        else requests.firstOrNull { it.key == selectedKey } ?: allMessages.firstOrNull { it.key == selectedKey }
+    }
     // A link can name a request that is over by now. Its session shows what became of it.
     val readSessions by app.requests.answerSessions.collectAsState()
     val ended = remember(initial, requested, selected, states, snapshot, readSessions) {
@@ -401,11 +414,13 @@ internal fun InboxView(
             selectedKey = null
         }
     }
-    val selectedThread = (selected as? OverviewReviewItem.InboxMessage)?.let { chosen ->
-        threads.firstOrNull { it.hostId == chosen.host.id && it.sender == chosen.item.effectiveSender }
+    val selectedThread = remember(selected, threads) {
+        (selected as? OverviewReviewItem.InboxMessage)?.let { chosen ->
+            threads.firstOrNull { it.hostId == chosen.host.id && it.sender == chosen.item.effectiveSender }
+        }
     }
 
-    val rows = remember(requests, allMessages, threads, now) {
+    val rows = remember(requests, allMessages, threads, states, now) {
         val messages = allMessages.associateBy { it.host.id to it.item.id }
         requests + threads.mapNotNull { thread ->
             val front = thread.waitingMessage(now, states[thread.hostId])
@@ -413,20 +428,32 @@ internal fun InboxView(
             messages[thread.hostId to front.id]
         }.sortedBy { it.deferred }
     }
-    val projects = rows.mapNotNull { it.projectPath() }.distinct().sorted()
+    val projects = remember(rows) { rows.mapNotNull { it.projectPath() }.distinct().sorted() }
     var project by rememberSaveable(scopedHost) { mutableStateOf<String?>(null) }
-    val activeProject = project?.takeIf { it in projects }
-    val filtered = rows.filter { activeProject == null || it.projectPath() == activeProject }
-    val visibleThreads = threads.associateBy { it.hostId to it.sender }
-    fun threadFor(row: OverviewReviewItem) = (row as? OverviewReviewItem.InboxMessage)?.let {
-        visibleThreads[it.host.id to it.item.effectiveSender]
+    val activeProject = remember(project, projects) { project?.takeIf { it in projects } }
+    val filtered = remember(rows, activeProject) {
+        rows.filter { activeProject == null || it.projectPath() == activeProject }
     }
-    val (needsYou, notices) = filtered.partition {
-        it !is OverviewReviewItem.InboxMessage || threadFor(it)?.waitingMessage(now, it.hostState) != null
+    val visibleThreads = remember(threads) { threads.associateBy { it.hostId to it.sender } }
+    val groupedRows = remember(filtered, visibleThreads, now) {
+        val (waitingRows, notices) = filtered.partition { item ->
+            item !is OverviewReviewItem.InboxMessage ||
+                visibleThreads[item.host.id to item.item.effectiveSender]?.waitingMessage(now, item.hostState) != null
+        }
+        val (unreadRows, readRows) = notices.partition { item ->
+            (item as? OverviewReviewItem.InboxMessage)?.let {
+                visibleThreads[it.host.id to it.item.effectiveSender]?.allItems?.any { msg -> msg.unread } == true
+            } == true
+        }
+        Triple(waitingRows, unreadRows, readRows)
     }
-    fun isUnread(row: OverviewReviewItem): Boolean = threadFor(row)?.allItems?.any { it.unread } == true
-    val (unread, read) = notices.partition(::isUnread)
-    val visible = needsYou + unread + read
+    val (needsYou, unread, read) = groupedRows
+    val visible = remember(needsYou, unread, read) { needsYou + unread + read }
+    val languageVersion = LocalLanguageVersion.current
+    val showHost = hosts.size > 1
+    val rowPresentations = remember(
+        visible, visibleThreads, states, snapshot, answers, showHost, botHomeSnapshots, languageVersion,
+    ) { HashMap<String, InboxRowPresentation>() }
     val tracker = remember { InboxDetailReadTracker() }
     LaunchedEffect(foreground, selectedThread, selectedKey, selected?.hostState?.onlineEpoch) {
         if (selectedThread == null || selected !is OverviewReviewItem.InboxMessage) {
@@ -449,25 +476,59 @@ internal fun InboxView(
             },
         )
     }
-    val showToast: OverviewStageToast = { message, label, action ->
-        feedback.show(message, label, onAction = action)
-    }
-    fun closeDetail() {
-        selectedKey = null
-        initial = false
-        if (!parentId.isNullOrBlank()) onBack?.invoke()
-    }
-    fun open(row: OverviewReviewItem) {
-        val bot = threadFor(row)?.takeIf { it.opensBotChat() }?.let { row.hostState.bot(it.sender.id) }
-        if (row is OverviewReviewItem.InboxMessage && (bot != null || selectedKey == row.key)) {
-            app.agentInbox.markRead(row.host, row.item.id)
+    val showToast: OverviewStageToast = remember(feedback) {
+        { message, label, action ->
+            feedback.show(message, label, onAction = action)
         }
-        if (bot != null) {
-            onNavigate(AppRoute.BotPage(row.host.id, bot.id))
-        } else {
-            tracker.reset()
+    }
+    val closeDetail = remember(parentId, onBack, hostId, sessionId) {
+        {
+            selectedKey = null
             initial = false
-            selectedKey = row.key
+            if (!parentId.isNullOrBlank()) onBack?.invoke()
+            Unit
+        }
+    }
+    val openRow = remember(visibleThreads, app, onNavigate, tracker, hostId, parentId, sessionId) {
+        { row: OverviewReviewItem ->
+            val thread = (row as? OverviewReviewItem.InboxMessage)?.let {
+                visibleThreads[it.host.id to it.item.effectiveSender]
+            }
+            val bot = thread?.takeIf { it.opensBotChat() }?.let { row.hostState.bot(it.sender.id) }
+            if (row is OverviewReviewItem.InboxMessage && (bot != null || selectedKey == row.key)) {
+                app.agentInbox.markRead(row.host, row.item.id)
+            }
+            if (bot != null) {
+                onNavigate(AppRoute.BotPage(row.host.id, bot.id))
+            } else {
+                tracker.reset()
+                initial = false
+                selectedKey = row.key
+            }
+        }
+    }
+    val onSelectProject = remember(scopedHost) { { next: String? -> project = next } }
+    val onReadAll = remember(app, readable, states) {
+        {
+            app.agentInbox.markAllRead(readable.filter { host ->
+                host.state.value.onlineEpoch == states[host.id]?.onlineEpoch
+            })
+        }
+    }
+    val onRefresh: () -> Unit = remember(app, hosts) {
+        {
+            if (!refreshing) {
+                refreshing = true
+                app.launchPersistentAction {
+                    try {
+                        hosts.forEach { it.scheduleRefresh() }
+                        app.agentInbox.loadAll(hosts)
+                    } finally {
+                        refreshing = false
+                    }
+                }
+            }
+            Unit
         }
     }
     val stagePause = remember(scopedHost) { AnswerPause() }
@@ -477,86 +538,114 @@ internal fun InboxView(
         is OverviewReviewItem.BotWorktreeDelivery -> selected.request
         null -> null
     }
-    val itemAnswers = visible.map { it.answerable(snapshot) }
-    stagePause.show(selected?.answerable(snapshot), itemAnswers.map { it.id }, subject = subject)
+    val itemAnswers = remember(visible, snapshot) { visible.map { it.answerable(snapshot) } }
+    val itemAnswerIds = remember(itemAnswers) { itemAnswers.map { it.id } }
+    stagePause.show(selected?.answerable(snapshot), itemAnswerIds, subject = subject)
     val pause = stagePause.view()
-    val selectionIndex = visible.indexOfFirst { it.key == selectedKey }
+    val selectionIndex = remember(visible, selectedKey) { visible.indexOfFirst { it.key == selectedKey } }
+    val devices = remember(activeProject, team) { if (activeProject == null) team else emptyList() }
+    val sections = remember(needsYou, unread, read) { listOf(null to needsYou, "Unread" to unread, "Read" to read) }
+    val onStep = remember(visible, selectionIndex, hostId, parentId, sessionId) {
+        { step: Int -> visible.getOrNull(selectionIndex + step)?.let { selectedKey = it.key }; Unit }
+    }
+    val onShowNoteFailure: OverviewStageToast = remember(feedback) {
+        { msg, label, action ->
+            feedback.show(msg, label, SnackbarDuration.Indefinite, withDismissAction = true, onAction = action)
+        }
+    }
+    val selectedHostId = selected?.host?.id
+    val onSelectMessage = remember(selectedHostId, hostId, parentId, sessionId) {
+        { id: String -> if (selectedHostId != null) selectedKey = "inbox:$selectedHostId/$id" }
+    }
     val detailVisible = initial || selectedKey != null
-    BackHandler(detailVisible) { closeDetail() }
+    BackHandler(detailVisible, closeDetail)
 
     BoxWithConstraints(modifier.fillMaxSize().background(colors.app)) {
         val wide = maxWidth >= 720.dp
         Row(Modifier.fillMaxSize()) {
             if (wide || !detailVisible) {
                 InboxList(wide) {
-                    item(key = "inbox-toolbar") {
+                    item(key = "inbox-toolbar", contentType = "toolbar") {
                         InboxToolbar(
-                            projects, activeProject, onBack, onProject = { project = it },
+                            projects, activeProject, onBack, onProject = onSelectProject,
                             hasUnread = readable.isNotEmpty(),
-                            onRead = {
-                                app.agentInbox.markAllRead(readable.filter { host ->
-                                    host.state.value.onlineEpoch == states[host.id]?.onlineEpoch
-                                })
-                            },
-                            onRefresh = {
-                                if (!refreshing) {
-                                    refreshing = true
-                                    app.launchPersistentAction {
-                                        try {
-                                            hosts.forEach { it.scheduleRefresh() }
-                                            app.agentInbox.loadAll(hosts)
-                                        } finally {
-                                            refreshing = false
-                                        }
-                                    }
-                                }
-                            },
+                            onRead = onReadAll,
+                            onRefresh = onRefresh,
                         )
                     }
-                    val devices = if (activeProject == null) team else emptyList()
                     if (needsYou.isNotEmpty() || devices.isNotEmpty()) {
-                        item(key = "inbox-waiting") { InboxSection(YuyuStrings.t("Needs you (Inbox)"), needsYou.size + devices.size) }
-                        items(devices, key = { "team:${it.team.id}:${it.device.request}" }) { item ->
-                            val info = item.rowPresentation()
+                        item(key = "inbox-waiting", contentType = "section") {
+                            InboxSection(YuyuStrings.t("Needs you (Inbox)"), needsYou.size + devices.size)
+                        }
+                        items(
+                            devices,
+                            key = { "team:${it.team.id}:${it.device.request}" },
+                            contentType = { "device" },
+                        ) { item ->
+                            val info = remember(item, languageVersion) { item.rowPresentation() }
+                            val onDeviceClick: () -> Unit = remember(app, item) {
+                                { app.teams.beginWith(item.team.id, item.device); Unit }
+                            }
                             InboxRow(
                                 title = info.title, subtitle = info.sourceLabel, preview = info.kindLabel,
                                 selected = false, time = formatCompactRelativeMs(info.timestampMs, now),
-                                onClick = { app.teams.beginWith(item.team.id, item.device) },
+                                onClick = onDeviceClick,
                                 mark = { WaitingDeviceMark(item.device, size = 28.dp) },
                             )
                         }
                     }
-                    for ((heading, entries) in listOf(null to needsYou, "Unread" to unread, "Read" to read)) {
+                    for ((heading, entries) in sections) {
                         if (heading != null && entries.isNotEmpty()) {
-                            item("section:$heading") {
+                            item("section:$heading", contentType = "section") {
                                 InboxSection(if (heading == "Read") YuyuStrings.t("Read (Inbox)") else YuyuStrings.t("Unread"), entries.size)
                             }
                         }
-                        items(entries, key = { it.key }) { item ->
-                            val row = buildReviewRowPresentation(item, states, snapshot, answers, hosts.size > 1, botHomeSnapshots)
-                            val thread = threadFor(item)
-                            val status = when {
-                                thread?.isMuted == true -> YuyuStrings.t("Muted")
-                                row.deferred -> YuyuStrings.t("Later (overview)")
-                                else -> row.kindLabel
+                        items(
+                            entries,
+                            key = { it.key },
+                            contentType = { if (it is OverviewReviewItem.InboxMessage) "inbox-row" else "review-row" },
+                        ) { item ->
+                            val presentation = rowPresentations.getOrPut(item.key) {
+                                val row = buildReviewRowPresentation(item, states, snapshot, answers, showHost, botHomeSnapshots)
+                                val thread = (item as? OverviewReviewItem.InboxMessage)?.let {
+                                    visibleThreads[it.host.id to it.item.effectiveSender]
+                                }
+                                val status = when {
+                                    thread?.isMuted == true -> YuyuStrings.t("Muted")
+                                    row.deferred -> YuyuStrings.t("Later (overview)")
+                                    else -> row.kindLabel
+                                }
+                                val title = if (thread != null) {
+                                    thread.senderName(item.hostState, states, snapshot, botHomeSnapshots)
+                                } else {
+                                    row.sourceLabel
+                                }
+                                val subtitle = listOfNotNull(
+                                    status, row.projectLabel, row.hostName.takeIf { row.showHost },
+                                ).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                                InboxRowPresentation(
+                                    thread = thread,
+                                    title = title,
+                                    subtitle = subtitle,
+                                    preview = row.title,
+                                    failure = row.failureMessage,
+                                    tone = if (thread?.isUnreadFailure == true) InboxKindTone.Destructive else row.kindTone,
+                                    timestampMs = row.timestampMs,
+                                )
                             }
-                            val title = if (thread != null) {
-                                thread.senderName(item.hostState, states, snapshot, botHomeSnapshots)
-                            } else {
-                                row.sourceLabel
-                            }
-                            val subtitle = listOfNotNull(
-                                status, row.projectLabel, row.hostName.takeIf { row.showHost },
-                            ).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                            val thread = presentation.thread
+                            val onItemClick = remember(item, openRow) { { openRow(item) } }
                             InboxRow(
-                                title = title, subtitle = subtitle, preview = row.title,
-                                failure = row.failureMessage,
-                                tone = if (thread?.isUnreadFailure == true) InboxKindTone.Destructive else row.kindTone,
-                                time = formatCompactRelativeMs(row.timestampMs, now),
+                                title = presentation.title,
+                                subtitle = presentation.subtitle,
+                                preview = presentation.preview,
+                                failure = presentation.failure,
+                                tone = presentation.tone,
+                                time = formatCompactRelativeMs(presentation.timestampMs, now),
                                 selected = wide && (selectedKey == item.key ||
                                     (thread != null && selectedThread?.scopedSender == thread.scopedSender)),
-                                onClick = { open(item) },
-                                mark = { ReviewItemLeadMark(item, states) },
+                                onClick = onItemClick,
+                                mark = { ReviewItemLeadMark(item, states, botHomeSnapshots) },
                                 menu = if (thread == null) null else {
                                     {
                                         InboxSenderMenu(app, thread, item.host, tracker, showToast)
@@ -566,7 +655,7 @@ internal fun InboxView(
                         }
                     }
                     if (visible.isEmpty() && devices.isEmpty()) {
-                        item(key = "inbox-empty") {
+                        item(key = "inbox-empty", contentType = "empty") {
                             Column(
                                 Modifier.fillMaxWidth().padding(vertical = 72.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -594,7 +683,7 @@ internal fun InboxView(
                                 style = YuyuType.body, color = colors.ink2,
                             )
                             if (detailVisible) {
-                                YuyuButton(YuyuStrings.t("Back"), ::closeDetail, compact = true, maxLines = Int.MAX_VALUE)
+                                YuyuButton(YuyuStrings.t("Back"), closeDetail, compact = true, maxLines = Int.MAX_VALUE)
                             }
                         }
                     } else {
@@ -609,14 +698,12 @@ internal fun InboxView(
                                         if (selectionIndex < 0 || !parentId.isNullOrBlank()) 1 else visible.size,
                                         embeddedInSplit = wide,
                                         allHostStates = states, outputsByHost = outputs, answersByHost = answers,
-                                        requestSnapshot = snapshot, nowMs = now, onBack = ::closeDetail,
-                                        onStep = { step -> visible.getOrNull(selectionIndex + step)?.let { selectedKey = it.key } },
+                                        requestSnapshot = snapshot, nowMs = now, onBack = closeDetail,
+                                        onStep = onStep,
                                         onNavigate = onNavigate, onShowToast = showToast,
-                                        onShowNoteFailure = { msg, label, action ->
-                                            feedback.show(msg, label, SnackbarDuration.Indefinite, withDismissAction = true, onAction = action)
-                                        },
+                                        onShowNoteFailure = onShowNoteFailure,
                                         thread = selectedThread,
-                                        onSelectMessage = { id -> selectedKey = "inbox:${selected.host.id}/$id" },
+                                        onSelectMessage = onSelectMessage,
                                         tracker = tracker,
                                     )
                                 }
@@ -637,6 +724,17 @@ internal fun InboxView(
         }
     }
 }
+
+@Stable
+private data class InboxRowPresentation(
+    val thread: InboxSenderThread?,
+    val title: String,
+    val subtitle: String,
+    val preview: String,
+    val failure: String?,
+    val tone: InboxKindTone,
+    val timestampMs: Long,
+)
 
 private fun OverviewReviewItem.projectPath(): String? = when (this) {
     is OverviewReviewItem.Blocking -> entry.needItem.folder
@@ -675,22 +773,14 @@ internal fun InboxSenderThread.senderName(
     allHostStates: Map<String, HostUiState>,
     snapshot: RequestStore.Snapshot,
     botHomeSnapshots: List<BotHomeHostSnapshot>? = null,
-): String {
-    val source = when (sender.kind) {
-        AgentInboxSenderKind.BOT -> resolveInboxBotName(
-            botId = sender.id,
-            sessionId = latest.sessionId,
-            hostState = state,
-            allHostStates = allHostStates,
-            botHomeSnapshots = botHomeSnapshots,
-        ) ?: latest.agentName
-        AgentInboxSenderKind.TASK -> state.tasks.firstOrNull { it.id == sender.id }?.title
-        AgentInboxSenderKind.ROUTINE -> snapshot.routinesByHost[hostId]?.firstOrNull { it.id == sender.id }?.name
-        AgentInboxSenderKind.SESSION -> latest.taskTitle.takeIf { it.isNotBlank() }
-            ?: state.session(latest.sessionId)?.displayTitle
-    }
-    return source?.takeIf { it.isNotBlank() } ?: latest.taskTitle.ifBlank { latest.agentName ?: latest.title }
-}
+): String = resolveInboxMessageSourceName(
+    msg = latest,
+    hostState = state,
+    allHostStates = allHostStates,
+    snapshot = snapshot,
+    botHomeSnapshots = botHomeSnapshots,
+    sender = sender,
+)
 
 internal fun inboxProjectChoices(projects: List<String>, active: String?): List<String?> =
     if (projects.size > 1 || active != null) listOf(null) + projects else emptyList()
@@ -848,6 +938,7 @@ private fun DeviceToApprove.rowPresentation(): OverviewReviewRowPresentation {
 internal fun ReviewItemLeadMark(
     item: OverviewReviewItem,
     allHostStates: Map<String, HostUiState>,
+    botHomeSnapshots: List<BotHomeHostSnapshot>? = null,
 ) {
     val colors = Palette.colors
     when (item) {
@@ -874,15 +965,30 @@ internal fun ReviewItemLeadMark(
         }
         is OverviewReviewItem.InboxMessage -> {
             val msg = item.item
-            val bot = msg.botId?.let { item.hostState.bot(it) }
+            val botId = msg.effectiveSender.takeIf { it.kind == AgentInboxSenderKind.BOT }?.id ?: msg.botId
+            val resolved = resolveInboxBot(
+                botId = botId,
+                sessionId = msg.sessionId,
+                hostState = item.hostState,
+                allHostStates = allHostStates,
+                botHomeSnapshots = botHomeSnapshots,
+            )
+            val bot = resolved?.bot
+            val avatarHost = resolved?.hostId?.let { homeId ->
+                if (homeId == item.host.id) {
+                    item.host.takeIf { it.isPairedBotHomeHost }
+                } else {
+                    item.host.app?.pairedBotHomeHostById(homeId)
+                }
+            }
             val msgAgentId = msg.agentId
             when {
-                bot != null -> BotAvatarView(
+                bot != null && avatarHost != null -> BotAvatarView(
                     avatar = bot.avatar,
-                    name = bot.name,
+                    name = resolved.name ?: bot.name,
                     size = 24.dp,
                     botId = bot.id,
-                    host = item.host,
+                    host = avatarHost,
                 )
                 !msgAgentId.isNullOrBlank() -> AgentMark(agentId = msgAgentId, size = 22.dp)
                 else -> YuyuIconView(icon = YuyuIcon.Inbox, size = 20.dp, tint = colors.ink2)

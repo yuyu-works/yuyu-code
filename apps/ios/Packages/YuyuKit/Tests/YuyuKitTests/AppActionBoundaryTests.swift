@@ -593,4 +593,32 @@ struct AppActionBoundaryTests {
     #expect(modelLoad.contains("failure = nil"))
     #expect(modelLoad.contains("catch is CancellationError"))
   }
+
+  @Test func botThreadCardOpenChatRoutesThroughOpenSessionOrBotChat() throws {
+    let openChat = try source("Bots/BotThreadCardsV2", from: "func openChat() {", to: "struct BotWorkApprovalContext {")
+    let usesSharedOpener = openChat.contains("app.openSessionOrBotChat(chatSessionId, on: homeHost)")
+    let avoidsRawSessionRef = !openChat.contains("app.open(SessionRef(")
+    #expect(usesSharedOpener)
+    #expect(avoidsRawSessionRef)
+  }
+
+
+  @Test func remoteDesktopStateCardKeepsButtonsPinnedWhileScrollingOverflowContent() throws {
+    let overlay = try source(
+      "RemoteDesktop/RemoteDesktopView",
+      from: "private func stateOverlay(",
+      to: "private var stateSpacing: CGFloat {")
+    let keepsNormalPortraitBranch = overlay.contains("ViewThatFits(in: .vertical)")
+    let scrollsContentFlexibly = overlay.contains(".frame(minHeight: 0, maxHeight: .infinity)")
+    let removesFixedScrollMinHeight = !overlay.contains(".frame(minHeight: 96, idealHeight: 96)")
+    let pinsButtonsWithPriority = overlay.contains(".layoutPriority(1)")
+    let boundsCardToFreeHeight = overlay.contains(".frame(maxHeight: layout.free.height)")
+    let noOuterScrollWrappingCard = !overlay.contains("ScrollView {\n        stateCard")
+    #expect(keepsNormalPortraitBranch)
+    #expect(scrollsContentFlexibly)
+    #expect(removesFixedScrollMinHeight)
+    #expect(pinsButtonsWithPriority)
+    #expect(boundsCardToFreeHeight)
+    #expect(noOuterScrollWrappingCard)
+  }
 }

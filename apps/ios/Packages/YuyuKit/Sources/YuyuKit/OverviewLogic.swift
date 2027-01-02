@@ -144,12 +144,15 @@ extension AgentInboxReducerState {
     for route: InboxDetailRoute,
     isSessionArchived: (String, String) -> Bool = { _, _ in false },
     isTaskArchived: (String, String) -> Bool = { _, _ in false },
-    taskIdForSession: (String, String) -> String? = { _, _ in nil }
+    taskIdForSession: (String, String) -> String? = { _, _ in nil },
+    taskOwnerForSession: (_ hostId: String, _ sessionId: String, _ hintedTaskId: String?) -> InboxTaskOwner? = {
+      _, _, _ in nil
+    }
   ) -> InboxDetail? {
     func source(_ hostId: String, _ sender: AgentInboxSender) -> InboxSenderThread? {
       senderThread(
         hostId: hostId, sender: sender, isSessionArchived: isSessionArchived, isTaskArchived: isTaskArchived,
-        taskIdForSession: taskIdForSession)
+        taskIdForSession: taskIdForSession, taskOwnerForSession: taskOwnerForSession)
     }
     switch route {
     case .pendingSummary: return nil

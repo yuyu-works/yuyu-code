@@ -1417,7 +1417,7 @@ final class BotWorkLinkApproval {
       session.returnToDock()
       session.reveal(entryId: id)
     }
-    app.open(SessionRef(hostId: homeHost.id, sessionId: chatSessionId))
+    app.openSessionOrBotChat(chatSessionId, on: homeHost)
   }
 }
 

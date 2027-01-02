@@ -127,7 +127,7 @@ export struct ProviderCards {
 
   @Builder
   private Value(item: ProviderRow) {
-    if (item.read.kind === 'quota' && item.read.limit == null) {
+    if (item.read.kind === 'keyQuota') {
       Text(this.t('Key quota', '密钥可用额度')).fontWeight(600).fontSize(this.font(14)).fontColor(this.palette.ink);
     } else if (item.read.kind === 'quota') {
       this.Key(item);
@@ -195,7 +195,7 @@ export struct ProviderCards {
       }.width('100%');
     } else {
       Row({ space: 4 }) {
-        if (item.read.kind === 'quota') {
+        if (item.read.kind === 'quota' || item.read.kind === 'keyQuota') {
           Text() {
             Span(this.t('', '还剩 '));
             Span(this.amount(item, item.read.left)).fontFamily(usageNumberFont()).fontWeight(600)

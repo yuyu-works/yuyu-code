@@ -284,6 +284,79 @@ class HostCache {
     }
 
     /**
+     * Optimistically updates [sessionSort] and optional [sessionOrder] for a project (`path != null`)
+     * or No project (`path == null`), returning the prior `(sort, order)` for rollback/undo.
+     */
+    fun setSessionSort(
+        projectPath: String?,
+        sort: SessionSort,
+        order: List<String>?,
+    ): Pair<SessionSort?, List<String>?>? {
+        if (projectPath == null) {
+            val current = noProject ?: NoProject()
+            val previous = current.sessionSort to current.sessionOrder
+            noProject = current.copy(
+                sessionSort = sort,
+                sessionOrder = order ?: current.sessionOrder,
+            )
+            return previous
+        }
+        val idx = projects.indexOfFirst { it.path == projectPath }
+        if (idx < 0) return null
+        val current = projects[idx]
+        val previous = current.sessionSort to current.sessionOrder
+        projects = projects.toMutableList().also {
+            it[idx] = current.copy(
+                sessionSort = sort,
+                sessionOrder = order ?: current.sessionOrder,
+            )
+        }
+        return previous
+    }
+
+    /** Restores a previously captured `(sort, order)` pair after a failed `projects.setSessionSort`. */
+    fun currentSessionSort(projectPath: String?): Pair<SessionSort?, List<String>?>? =
+        if (projectPath == null) {
+            val current = noProject ?: NoProject()
+            current.sessionSort to current.sessionOrder
+        } else {
+            projects.firstOrNull { it.path == projectPath }?.let { it.sessionSort to it.sessionOrder }
+        }
+
+    fun restoreSessionSort(
+        projectPath: String?,
+        sort: SessionSort?,
+        order: List<String>?,
+    ) {
+        if (projectPath == null) {
+            val current = noProject ?: NoProject()
+            noProject = current.copy(sessionSort = sort, sessionOrder = order)
+            return
+        }
+        val idx = projects.indexOfFirst { it.path == projectPath }
+        if (idx < 0) return
+        val current = projects[idx]
+        projects = projects.toMutableList().also {
+            it[idx] = current.copy(sessionSort = sort, sessionOrder = order)
+        }
+    }
+
+    /** Optimistically updates `noProject.pinnedBotOrder`, returning the previous list. */
+    fun setPinnedBotOrder(order: List<String>?): List<String>? {
+        val current = noProject ?: NoProject()
+        val previous = current.pinnedBotOrder
+        noProject = current.copy(pinnedBotOrder = order)
+        return previous
+    }
+
+    fun setPinnedProjectOrder(order: List<String>?): List<String>? {
+        val current = noProject ?: NoProject()
+        val previous = current.pinnedProjectOrder
+        noProject = current.copy(pinnedProjectOrder = order)
+        return previous
+    }
+
+    /**
      * Optimistically moves [path] immediately before [before] (or last when null), matching
      * `projects.move`. Returns false if either path is not found or they are identical.
      */

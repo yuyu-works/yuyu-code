@@ -634,4 +634,101 @@ struct TabletSplitLayoutTests {
       type: "document"
     )
   }
+
+  @Test("DeletedSessionNavigation clears matching selections and pops pushed routes across windows")
+  func deletedSessionNavigationPrunesDeletedSessionsOnly() {
+    enum Tab: Hashable { case home, inbox, library }
+    struct Ref: Hashable {
+      let hostId: String
+      let sessionId: String
+    }
+    enum Route: Equatable {
+      case project(String)
+      case session(Ref)
+      case sessionPanel(Ref, String)
+      case overviewSession(Ref)
+
+      var sessionRef: Ref? {
+        switch self {
+        case .project: nil
+        case .session(let ref), .sessionPanel(let ref, _), .overviewSession(let ref): ref
+        }
+      }
+    }
+
+    let target = Ref(hostId: "host-a", sessionId: "s-del")
+    let child = Ref(hostId: "host-a", sessionId: "s-child")
+    let other = Ref(hostId: "host-a", sessionId: "s-keep")
+    let otherHostSameId = Ref(hostId: "host-b", sessionId: "s-del")
+    let deleted: Set<Ref> = [target, child]
+
+    // Split window showing deleted session + panel clears both.
+    let splitWindow = DeletedSessionNavigation.prune(
+      selection: target,
+      paths: [Tab.home: [Route.sessionPanel(target, "files")]],
+      deletedSessions: deleted,
+      routeSession: { $0.sessionRef }
+    )
+    #expect(splitWindow.changed)
+    #expect(splitWindow.selection == nil)
+    #expect(splitWindow.paths[.home] == [])
+
+    // Sibling window with pushed project -> deleted session -> panel pops back to project.
+    let pushedWindow = DeletedSessionNavigation.prune(
+      selection: other,
+      paths: [
+        Tab.library: [Route.project("/repo"), .session(child), .sessionPanel(child, "changes")],
+        Tab.inbox: [Route.overviewSession(target)],
+      ],
+      deletedSessions: deleted,
+      routeSession: { $0.sessionRef }
+    )
+    #expect(pushedWindow.changed)
+    #expect(pushedWindow.selection == other)
+    #expect(pushedWindow.paths[.library] == [.project("/repo")])
+    #expect(pushedWindow.paths[.inbox] == [])
+
+    // Window showing another session or same sessionId on another host stays untouched.
+    let untouched = DeletedSessionNavigation.prune(
+      selection: otherHostSameId,
+      paths: [Tab.home: [Route.session(other), .sessionPanel(other, "files")]],
+      deletedSessions: deleted,
+      routeSession: { $0.sessionRef }
+    )
+    #expect(!untouched.changed)
+    #expect(untouched.selection == otherHostSameId)
+    #expect(untouched.paths[.home] == [.session(other), .sessionPanel(other, "files")])
+  }
+
+  @Test("HostModel prunes sibling windows only when session deletion succeeds")
+  func hostModelPrunesWindowsOnlyOnConfirmedSessionDelete() throws {
+    let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let hostModel = try String(contentsOf: root.appending(path: "YuyuCode/App/HostModel.swift"), encoding: .utf8)
+    let settleStart = try #require(hostModel.range(of: "func settleDeleteSession("))
+    let settleEnd = try #require(hostModel[settleStart.upperBound...].range(of: "func holdDeleteTask("))
+    let settleBody = hostModel[settleStart.lowerBound..<settleEnd.lowerBound]
+    let prunesInsideDeletedBranch =
+      settleBody.contains("if deleted {")
+      && settleBody.contains("app?.pruneDeletedSessionNavigation(hostId: self.id, sessionIds: sessionIds)")
+    #expect(prunesInsideDeletedBranch)
+
+    let deleteStart = try #require(hostModel.range(of: "func delete(_ id: String)"))
+    let deleteEnd = try #require(hostModel[deleteStart.upperBound...].range(of: "func holdDeleteSession("))
+    let deleteBody = hostModel[deleteStart.lowerBound..<deleteEnd.lowerBound]
+    let doesNotPruneOptimistically = !deleteBody.contains("pruneDeletedSessionNavigation")
+    #expect(doesNotPruneOptimistically)
+
+    let appModel = try String(contentsOf: root.appending(path: "YuyuCode/App/AppModel.swift"), encoding: .utf8)
+    let pruneStart = try #require(appModel.range(of: "func pruneDeletedSessionNavigation("))
+    let pruneEnd = try #require(appModel[pruneStart.upperBound...].range(of: "func setRelay("))
+    let pruneBody = appModel[pruneStart.lowerBound..<pruneEnd.lowerBound]
+    let iteratesAllWindows =
+      pruneBody.contains("for window in core.allModels")
+      && pruneBody.contains("DeletedSessionNavigation.prune(")
+      && pruneBody.contains("window._selection = result.selection")
+      && pruneBody.contains("window._paths = result.paths")
+    #expect(iteratesAllWindows)
+  }
 }

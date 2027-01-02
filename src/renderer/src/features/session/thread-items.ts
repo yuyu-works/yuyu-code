@@ -92,6 +92,33 @@ export function shareSignatureSlot(previous: ThreadState, next: ThreadState): vo
   }
 }
 
+/** Shares the estimate cache and prepends only the new prefix onto a cached signature slot. */
+export function inheritPrependCaches(
+  previous: ThreadState,
+  next: ThreadState,
+  count: number,
+): void {
+  if (previous === next) return
+  if (previous.byId !== next.byId)
+    byIdEstimateCaches.set(next.byId, estimateCacheFor(previous.byId))
+  if (count <= 0 || next.order.length !== previous.order.length + count) return
+  const prevSlot = stateSlots.get(previous)
+  if (!prevSlot?.value || prevSlot.sshLinks !== NO_SSH_LINKS) return
+  let prefix = ''
+  for (let i = 0; i < count; i++) {
+    const entry = next.byId[next.order[i]!]
+    if (!entry) {
+      prefix += 'o'
+      continue
+    }
+    if (entry.kind === 'ssh_exec') return
+    let ch = entryChars.get(entry)
+    if (ch === undefined) entryChars.set(entry, (ch = charOf(entry)))
+    prefix += ch
+  }
+  stateSlots.set(next, { value: prefix + prevSlot.value, sshLinks: NO_SSH_LINKS })
+}
+
 // One character per entry, so the thread re-renders only when its shape changes, not on every
 // streamed token: u user, s user message steered into a running turn, a agent, h thought, g
 // groupable lookup, t other tool, w tool waiting for permission, r tool whose request was answered,

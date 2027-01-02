@@ -203,3 +203,33 @@ public struct RemoteDesktopShortcutDraft: Equatable, Sendable {
     return .other
   }
 }
+
+/// Tracks hardware key presses consumed by the shortcut editor so every swallowed key-down
+/// swallows its matching key-up or cancel, and losing focus synthesizes release for any held keys.
+public struct RemoteDesktopShortcutKeyCapture: Equatable, Sendable {
+  public private(set) var activeUsages: Set<Int> = []
+
+  public init() {}
+
+  /// Returns true when the key-down press should be swallowed.
+  public mutating func begin(usage: Int, active: Bool, record: () -> Bool) -> Bool {
+    guard active else { return false }
+    if activeUsages.contains(usage) { return true }
+    guard record() else { return false }
+    activeUsages.insert(usage)
+    return true
+  }
+
+  /// Returns true when the matching key-up or cancelled press should be swallowed.
+  public mutating func end(usage: Int) -> Bool {
+    activeUsages.remove(usage) != nil
+  }
+
+  /// Releases all keys still held when capture loses focus mid-press and returns their HID usages.
+  @discardableResult
+  public mutating func loseFocus() -> [Int] {
+    let released = activeUsages.sorted()
+    activeUsages.removeAll()
+    return released
+  }
+}

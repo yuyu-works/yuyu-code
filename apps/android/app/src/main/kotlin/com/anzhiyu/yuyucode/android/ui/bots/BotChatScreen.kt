@@ -231,6 +231,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LinkTapDecision
 import com.anzhiyu.yuyucode.android.ui.common.rememberChatMediaOpener
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
+import com.anzhiyu.yuyucode.android.ui.main.LocalBotChatSelectionStore
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.ProjectFolderMark
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
@@ -405,6 +406,7 @@ fun BotChatScreen(
     host: HostModel,
     botId: String,
     chatId: String = "main",
+    chatSelectionEpoch: Int = 0,
     draftQuote: String? = null,
     focusRequestId: String? = null,
     onBack: () -> Unit,
@@ -442,7 +444,25 @@ fun BotChatScreen(
     val sessionsById = remember(hostState.sessions) { hostState.sessions.associateBy { it.id } }
 
     // Active conversation ID (supports in-place switching via the title chat switcher).
-    var selectedChatId by rememberSaveable(host.id, botId, chatId) { mutableStateOf(chatId) }
+    // Stored at root by (hostId, botId) when available so foldable/wide slot swaps preserve it.
+    val rootSelectionStore = LocalBotChatSelectionStore.current
+    var localSelectedChatId by rememberSaveable(host.id, botId, chatId) { mutableStateOf(chatId) }
+    val appliedSelectionEpoch = rememberSaveable(host.id, botId, chatId) { intArrayOf(chatSelectionEpoch) }
+    if (appliedSelectionEpoch[0] != chatSelectionEpoch) {
+        appliedSelectionEpoch[0] = chatSelectionEpoch
+        val currentId = rootSelectionStore?.resolve(host.id, botId, chatId, chatSelectionEpoch) ?: localSelectedChatId
+        val currentResolvedId = bot.shownChat(currentId)?.id ?: currentId
+        val targetResolvedId = bot.shownChat(chatId)?.id ?: chatId
+        if (currentResolvedId != targetResolvedId) {
+            localSelectedChatId = chatId
+            rootSelectionStore?.reset(host.id, botId)
+        }
+    }
+    val selectedChatId = rootSelectionStore?.resolve(host.id, botId, chatId, chatSelectionEpoch) ?: localSelectedChatId
+    fun updateSelectedChatId(nextId: String) {
+        localSelectedChatId = nextId
+        rootSelectionStore?.select(host.id, botId, chatId, chatSelectionEpoch, nextId)
+    }
     val screenActive = remember { AtomicBoolean(true) }
     DisposableEffect(Unit) {
         onDispose { screenActive.set(false) }
@@ -1542,13 +1562,7 @@ fun BotChatScreen(
     }
 
     fun openWorkSession(targetHostId: String?, workSessionId: String?) {
-        if (workSessionId.isNullOrBlank()) return
-        val targetHost = resolveTargetHost(targetHostId)
-        if (targetHost != null) {
-            onNavigate(AppRoute.Session(SessionRef(targetHost.id, workSessionId)))
-        } else {
-            app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
-        }
+        openBotWorkSession(app, host, targetHostId, workSessionId, onNavigate)
     }
 
     fun sendBotMessage(steerNow: Boolean = false) {
@@ -2970,13 +2984,8 @@ fun BotChatScreen(
                                 }
                             },
                             onSwitchToMainChat = { targetChatId ->
-                                onNavigate(
-                                    AppRoute.BotChat(
-                                        hostId = host.id,
-                                        botId = bot.id,
-                                        chatId = targetChatId,
-                                    ),
-                                )
+                                if (targetChatId != activeChatId) app.botRename.clearUnless(host, bot.id, targetChatId)
+                                updateSelectedChatId(targetChatId)
                             },
                             onRetry = {
                                 approvalRefreshNonce += 1
@@ -3656,7 +3665,7 @@ fun BotChatScreen(
             isEmptyCurrent = mainSessionId == null,
             onSelectChat = { nextId ->
                 if (nextId != activeChatId) app.botRename.clearUnless(host, bot.id, nextId)
-                selectedChatId = nextId
+                updateSelectedChatId(nextId)
             },
             onNewChat = {
                 if (!host.isOnline || creatingChat) return@BotChatSwitcherSheet
@@ -3666,7 +3675,7 @@ fun BotChatScreen(
                         .onSuccess { res ->
                             creatingChat = false
                             app.botRename.clearUnless(host, bot.id, res.chatId)
-                            selectedChatId = res.chatId
+                            updateSelectedChatId(res.chatId)
                         }
                         .onFailure { err ->
                             creatingChat = false
@@ -3751,7 +3760,7 @@ fun BotChatScreen(
             },
             onOpenWorkRecord = { onNavigate(AppRoute.BotWorkRecord(host.id, bot.id)) },
             onOpenTask = { reqId -> onNavigate(AppRoute.BotTaskDetail(host.id, bot.id, reqId)) },
-            onOpenChat = { cid -> selectedChatId = cid },
+            onOpenChat = { cid -> updateSelectedChatId(cid) },
             onOpenSession = { sid -> onNavigate(AppRoute.Session(SessionRef(host.id, sid))) },
             onOpenPausedCalls = { showPausedCalls = true },
             onNavigate = onNavigate,

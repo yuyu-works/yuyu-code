@@ -28,6 +28,7 @@ import { useRenameSelection } from '@renderer/lib/rename-selection'
 import { cn } from '@renderer/lib/utils'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { hostSupportsSidebarPins, useProjectsStore } from '@renderer/stores/projects'
+import { useTaskStopping } from '@renderer/stores/tasks'
 import { openTask, useViewStore } from '@renderer/stores/view'
 import { archiveTask, updateTask } from './actions'
 
@@ -72,6 +73,7 @@ export function TaskMenuItems({
     (s) => !s.settings.open && s.main.kind === 'task' && s.main.taskId === task.id,
   )
   const running = task.status === 'running'
+  const stopping = useTaskStopping(task.id)
   return (
     <>
       <DropdownMenuGroup>
@@ -118,7 +120,7 @@ export function TaskMenuItems({
       <DropdownMenuGroup>
         <DropdownMenuSeparator />
         {running ? (
-          <DropdownMenuItem variant="destructive" onClick={onCancel}>
+          <DropdownMenuItem variant="destructive" disabled={stopping} onClick={onCancel}>
             <Glyph icon={StopCircleIcon} size={15} />
             {t('menu.cancel')}
           </DropdownMenuItem>

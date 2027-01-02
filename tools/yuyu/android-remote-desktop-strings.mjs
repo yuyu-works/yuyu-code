@@ -72,6 +72,10 @@ export const DESKTOP_SHORTCUT_TEXT = [
   ['You already have this one', '已经有这一个了'],
   ['Couldn’t save. Try again.', '没存上，再试一次'],
   ['Couldn’t load. Try again.', '读不到，再试一次'],
+  [
+    'This shortcut was deleted. Save again to add it as a new one.',
+    '这个快捷键已经删掉了。再点「存好」，会当新的加上。',
+  ],
   ['Shortcut, %@', '快捷键，%@'],
   ['Space', '空格'],
   ['Spotlight', '聚焦搜索'],

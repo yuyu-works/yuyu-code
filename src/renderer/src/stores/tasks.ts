@@ -34,7 +34,7 @@ import {
   type TaskStepDraftMap,
   type TaskStepDraftVersionMap,
 } from '@shared/task-workbench'
-import type { TaskSummary, TaskView, TaskWorktreeRemoved } from '@shared/workflow'
+import type { TaskStepSummary, TaskSummary, TaskView, TaskWorktreeRemoved } from '@shared/workflow'
 import type { StepAttachmentDraft as SharedStepAttachmentDraft } from '@shared/workflow-step-attachments'
 import {
   buildWorkflowStepRows,
@@ -50,6 +50,12 @@ import { useSessionsStore } from './sessions'
 
 export type TaskStepAttachmentDraft = SharedStepAttachmentDraft<File>
 
+/** One press of retry or stop; what it holds is let go of by the same press alone. */
+export interface StepAction {
+  kind: 'retry' | 'cancel'
+  hostId: string | null
+}
+
 interface TasksStore {
   summaries: Record<string, TaskSummary>
   views: Record<string, TaskView>
@@ -61,6 +67,8 @@ interface TasksStore {
   stepDraftVersions: TaskStepDraftVersionMap
   /** Unsent waiting card drafts (person input, review note, retry/breaker note) keyed by `(taskId, needKey)`. */
   needDrafts: TaskNeedDraftMap<TaskStepAttachmentDraft>
+  /** Retries on their way by `stepActionKey`, and stops by task ID: a stop is of the whole task. */
+  stepActions: Record<string, StepAction>
   /** This computer's list was read. */
   loaded: boolean
   /** Paired remote hosts whose task list load settled (succeeded or failed) since open. */
@@ -239,11 +247,11 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
   return true
 }
 
-/** The record without the host, the same one when it has none. */
-function without<T>(record: Record<string, T>, hostId: string): Record<string, T> {
-  if (!(hostId in record)) return record
+/** The record without the key, the same one when it has none. */
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record
   const rest = { ...record }
-  delete rest[hostId]
+  delete rest[key]
   return rest
 }
 
@@ -349,6 +357,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
   stepDrafts: {},
   stepDraftVersions: {},
   needDrafts: {},
+  stepActions: {},
   loaded: false,
   remoteSettled: {},
   error: null,
@@ -658,6 +667,59 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
   },
 }))
 
+/** A step that began another round or moved to another session is not the one that was pressed. */
+export function stepActionKey(
+  taskId: string,
+  step: Pick<TaskStepSummary, 'id' | 'rounds' | 'sessionId'>,
+): string {
+  return JSON.stringify([taskId, step.id, step.rounds, step.sessionId])
+}
+
+export function beginStepAction(key: string, kind: StepAction['kind'], taskId: string): StepAction {
+  const action: StepAction = { kind, hostId: taskHost(taskId) }
+  useTasksStore.setState((state) => ({ stepActions: { ...state.stepActions, [key]: action } }))
+  return action
+}
+
+/** Whether the press still holds its step: a disconnect lets go of it. */
+export function stepActionHeld(key: string, action: StepAction): boolean {
+  return useTasksStore.getState().stepActions[key] === action
+}
+
+export function endStepAction(key: string, action: StepAction): void {
+  if (!stepActionHeld(key, action)) return
+  useTasksStore.setState((state) => ({ stepActions: without(state.stepActions, key) }))
+}
+
+/** Runs a stop of the whole workflow unless one is on its way; `held` tells whether it still is. */
+export async function stopTaskOnce(
+  taskId: string,
+  stop: (held: () => boolean) => Promise<unknown>,
+): Promise<boolean> {
+  if (useTasksStore.getState().stepActions[taskId]) return false
+  const action = beginStepAction(taskId, 'cancel', taskId)
+  try {
+    await stop(() => stepActionHeld(taskId, action))
+    return true
+  } finally {
+    endStepAction(taskId, action)
+  }
+}
+
+/** Whether a stop of this workflow is on its way, wherever it was asked. */
+export function useTaskStopping(taskId: string): boolean {
+  return useTasksStore((s) => taskId in s.stepActions)
+}
+
+// A workflow that is seen to have stopped has no stop left to wait for.
+useTasksStore.subscribe(({ stepActions, summaries }, before) => {
+  if (summaries === before.summaries) return
+  for (const [taskId, action] of Object.entries(stepActions)) {
+    const task = summaries[taskId]
+    if (task && task.status !== 'running') endStepAction(taskId, action)
+  }
+})
+
 /** A connection to another host opened: its tasks are read again. */
 export function tasksHostOpened(hostId: string): void {
   void useTasksStore.getState().load(hostId)
@@ -682,6 +744,9 @@ export function tasksHostClosed(hostId: string, retain = false): void {
       summaries,
       views,
       hosts,
+      stepActions: Object.fromEntries(
+        Object.entries(state.stepActions).filter(([, action]) => action.hostId !== hostId),
+      ),
       remoteSettled: without(state.remoteSettled, hostId),
       remoteErrors: without(state.remoteErrors, hostId),
     }

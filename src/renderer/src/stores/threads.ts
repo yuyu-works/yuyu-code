@@ -62,7 +62,9 @@ import {
 import { toolFileChange } from '@renderer/features/session/media/tool-changes'
 import { forgetOutline, invalidateOutlines } from '@renderer/features/session/outline/outline-cache'
 import { forgetReadingPosition } from '@renderer/features/session/reading-position'
-import { shareSignatureSlot } from '@renderer/features/session/thread-items'
+import { inheritPrependCaches, shareSignatureSlot } from '@renderer/features/session/thread-items'
+import * as olderPrefetch from './older-prefetch'
+export { flushReadyOlderPage } from './older-prefetch'
 import { KeepTrying, timedOut } from '@renderer/lib/keep-trying'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { sessionFolder } from '@renderer/lib/session-folder'
@@ -125,8 +127,6 @@ const EMPTY: Omit<Replica, 'status'> = {
 }
 
 // Scrolling asks again for an older page that failed only after 2 s, doubling to a minute.
-const OLDER_RETRY_MS = 2000
-const OLDER_RETRY_MAX_MS = 60_000
 // Matches backend PAGE_LIMIT for close-prepend heuristics and bounded legacy chunking.
 const JUMP_STEP_LIMIT = 500
 // Bounded lookahead used when falling back to `sessions.page` against older remote hosts.
@@ -224,6 +224,7 @@ function bumpWindowEpoch(sessionId: string): number {
   const epoch = ++nextOpSeq
   windowEpochs.set(sessionId, epoch)
   pagesInFlight.delete(sessionId)
+  olderPrefetch.clearOlderPrefetch(sessionId)
   gapInFlight.delete(sessionId)
   return epoch
 }
@@ -277,6 +278,7 @@ function invalidateReplica(sessionId: string): void {
   rereads.delete(sessionId)
   replaceOnSnapshot.delete(sessionId)
   pagesInFlight.delete(sessionId)
+  olderPrefetch.clearOlderPrefetch(sessionId)
   gapInFlight.delete(sessionId)
   windowEpochs.delete(sessionId)
   jumpTokens.delete(sessionId)
@@ -1180,14 +1182,28 @@ export function receiveBatch(batch: PatchBatch): void {
  * Retry; after a failure, scrolling asks again only once its wait is over. The host sends a
  * session's patches before the page, so they apply first and the page has what they changed.
  */
-export function loadOlder(sessionId: string, now = false): Promise<boolean> | undefined {
+export function loadOlder(
+  sessionId: string,
+  now = false,
+  options?: { silent?: boolean },
+): Promise<boolean> | undefined {
+  const silent = options?.silent === true
   const pending = pagesInFlight.get(sessionId)
-  if (pending) return pending
+  if (pending) {
+    if (!silent && olderPrefetch.promoteSilentPage(sessionId)) {
+      const cur = useThreadsStore.getState().replicas[sessionId]
+      if (cur?.state && !cur.loadingOlder && pagesInFlight.get(sessionId) === pending) {
+        setReplica(sessionId, { ...cur, loadingOlder: true })
+      }
+    }
+    return pending
+  }
   const replica = useThreadsStore.getState().replicas[sessionId]
   if (!replica?.state || replica.kept || replica.older === null || replica.loadingOlder) return
   if (currentSnapshotInFlight(sessionId)) return
-  if (!now && replica.olderFailure && performance.now() < replica.olderFailure.retryAt) return
-  return requestPage(sessionId, replica, replica.older)
+  if (olderPrefetch.isLoadOlderBlocked(sessionId, silent, now, replica.olderFailure?.retryAt))
+    return
+  return requestPage(sessionId, replica, replica.older, undefined, silent)
 }
 
 /**
@@ -1203,6 +1219,7 @@ export async function loadThrough(
     if (stopWhen?.()) return true
     const waiting = currentSnapshotInFlight(sessionId) ?? pagesInFlight.get(sessionId)
     if (waiting) {
+      olderPrefetch.promoteSilentPage(sessionId)
       await waiting
       continue
     }
@@ -1527,7 +1544,6 @@ export function loadGap(
       if (current?.gap?.loading) {
         const sameDirection = current.gap.failure?.direction === resolvedDirection
         const count = (sameDirection ? (current.gap.failure?.count ?? 0) : 0) + 1
-        const wait = Math.min(OLDER_RETRY_MS * 2 ** (count - 1), OLDER_RETRY_MAX_MS)
         setReplica(sessionId, {
           ...current,
           gap: {
@@ -1537,7 +1553,7 @@ export function loadGap(
               message,
               direction: resolvedDirection,
               count,
-              retryAt: performance.now() + wait,
+              retryAt: olderPrefetch.nextRetryAt(count, performance.now()),
             },
           },
         })
@@ -1592,46 +1608,40 @@ function requestPage(
   replica: Replica,
   before: number,
   from?: number,
+  silent = false,
 ): Promise<boolean> {
   const gen = ensureReplicaGen(sessionId)
   const epoch = ensureWindowEpoch(sessionId)
-  setReplica(sessionId, { ...replica, loadingOlder: true })
-  const run = host(
-    'sessions.page',
-    from === undefined ? { sessionId, before } : { sessionId, before, from },
-  )
-    .then((page) => {
-      if (!isCurrentReplicaGen(sessionId, gen) || windowEpochs.get(sessionId) !== epoch) {
-        return false
-      }
-      receivePage(sessionId, before, page)
-      return true
-    })
-    .catch((error: unknown) => {
-      if (!isCurrentReplicaGen(sessionId, gen) || windowEpochs.get(sessionId) !== epoch) {
-        return false
-      }
-      const message = errorMessage(error)
-      console.warn(`Could not load older entries of ${sessionId}: ${message}`)
-      const current = useThreadsStore.getState().replicas[sessionId]
-      if (current?.loadingOlder) {
-        const count = (current.olderFailure?.count ?? 0) + 1
-        const wait = Math.min(OLDER_RETRY_MS * 2 ** (count - 1), OLDER_RETRY_MAX_MS)
-        setReplica(sessionId, {
-          ...current,
-          loadingOlder: false,
-          olderFailure: { message, count, retryAt: performance.now() + wait },
-        })
-      }
-      return false
-    })
+  if (!silent) setReplica(sessionId, { ...replica, loadingOlder: true })
+  const run = olderPrefetch
+    .runOlderPage(
+      sessionId,
+      gen,
+      epoch,
+      silent,
+      () => isCurrentReplicaGen(sessionId, gen) && windowEpochs.get(sessionId) === epoch,
+      () =>
+        host(
+          'sessions.page',
+          from === undefined ? { sessionId, before } : { sessionId, before, from },
+        ),
+      (page) => receivePage(sessionId, before, page),
+      (error, wasSilent, now) => {
+        const message = errorMessage(error)
+        console.warn(`Could not load older entries of ${sessionId}: ${message}`)
+        const cur = wasSilent ? undefined : useThreadsStore.getState().replicas[sessionId]
+        if (!cur?.loadingOlder) return
+        const count = (cur.olderFailure?.count ?? 0) + 1
+        const olderFailure = { message, count, retryAt: olderPrefetch.nextRetryAt(count, now) }
+        setReplica(sessionId, { ...cur, loadingOlder: false, olderFailure })
+      },
+    )
     .finally(() => {
       if (pagesInFlight.get(sessionId) === run) pagesInFlight.delete(sessionId)
     })
   pagesInFlight.set(sessionId, run)
   return run
 }
-
 function receivePage(sessionId: string, before: number, page: OlderPage): void {
   flushFrame()
   const replica = useThreadsStore.getState().replicas[sessionId]
@@ -1639,6 +1649,11 @@ function receivePage(sessionId: string, before: number, page: OlderPage): void {
   if (!replica?.state || replica.older !== before) return
   const prevFirstId = replica.state.order[0]
   const nextState = prependEntries(replica.state, page.entries)
+  inheritPrependCaches(
+    replica.state,
+    nextState,
+    nextState.order.length - replica.state.order.length,
+  )
   if (
     replica.gap === null &&
     nextState !== replica.state &&

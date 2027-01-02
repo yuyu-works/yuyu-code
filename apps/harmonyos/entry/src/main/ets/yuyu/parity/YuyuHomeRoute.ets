@@ -1,17 +1,24 @@
 import { IdleBotsCleanupSheet } from '../../components/IdleBotsCleanupSheet';
+import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../../entryability/EntryAbility';
 import { backSteps } from '../../state/BackSteps';
 import { projectStrings } from '../../theme/ProjectStrings';
 import { pinStrings } from '../../theme/PinStrings';
 import { yuyuBotOrderStrings } from '../YuyuBotOrderText';
 import { targetComputerNotPairedText } from '../YuyuWorkflowText';
-import { botListWords } from './YuyuHomeListText';
+import { botListWords, homeListWords, sessionListWords } from './YuyuHomeListText';
 import { ChatSelection, YuyuChatRename } from './YuyuChatActions';
 import type { ChatRename } from './YuyuChatActions';
-import { allBotChats, buildHomeGroups, homeBotOrderId, isBotIdleEligible, stepSessionHost, stepSessionKey } from '@yuyu/kit';
-import type { BotView, HomeProjectReorderAction } from '@yuyu/kit';
+import { allBotChats, buildHomeGroups, chatCursor, homeBotOrderId, isBotIdleEligible, openChatCount, stepSessionHost, stepSessionKey } from '@yuyu/kit';
+import type { BotChatOrder, BotChatsLoadOutcome, BotView, HomeProjectReorderAction, SessionSort, SessionSortGroup } from '@yuyu/kit';
+import { archiveHost, showArchiveUndo } from './YuyuArchiveUndo';
 import { confirmNodeDelete, workNode } from './YuyuListActions';
+import { accountScopeKey } from '../../state/AccountState';
+import { formatAppActionFailure } from '../../state/ActionFeedback';
+import type { ActionResult } from '../../state/ActionFeedback';
 import type { AppStore } from '../../state/AppStore';
-import { securityLock } from '../../state/SecurityLockStore';
+import { formatBotActionFailure } from '../../state/BotActionFeedback';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../../state/SecurityLockStore';
+import { homeWords } from './YuyuHomeText';
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
@@ -21,6 +28,11 @@ import type { HomeAction, HomeInput, HomeMode, HomeTab, HomeTarget } from './Yuy
 import { YuyuHomePage } from './YuyuHomePage';
 import { homeCount, HomeModes, homeOffset } from './YuyuHomePreferences';
 import { emptyHome, homeBots, HomeSource, listSessionExists, retryHome, workOwner } from './YuyuHomeSource';
+
+interface PendingBotChatLoad {
+  hostId: string;
+  botId: string;
+}
 
 export type OpenBotChats = (hostId: string, botId: string, tab: HomeTab, workHostId?: string, path?: string) => void;
 
@@ -57,6 +69,9 @@ export struct YuyuHomeRoute {
   onReorder: (change: HomeProjectReorderAction) => void = () => {};
   onAction: (target: HomeTarget, action: HomeAction) => void = () => {};
 
+  @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('securityChanged') security: SecurityLockSnapshot = emptySecuritySnapshot();
+  @StorageProp(HOST_FOREGROUND_KEY) foreground: boolean = true;
+  @StorageProp(APP_INACTIVE_PRIVACY_KEY) inactive: boolean = false;
   @State private idleHost: string = '';
   @State private idleOpen: boolean = false;
   @State private reorder: BotView | null = null;
@@ -67,6 +82,9 @@ export struct YuyuHomeRoute {
   private closed: boolean = false;
   private source: HomeSource = new HomeSource();
   private modes: HomeModes = new HomeModes();
+  private botLoadTokens: Map<string, number> = new Map();
+  private pendingBotLoads: Map<string, PendingBotChatLoad> = new Map();
+  @State private loadingBotKeys: string[] = [];
   private last?: HomeInput;
   private inputBox: HomeInputBox = new HomeInputBox(emptyHome());
   @State private inputVersion: number = 0;
@@ -75,7 +93,35 @@ export struct YuyuHomeRoute {
 
   aboutToDisappear(): void {
     this.closed = true;
+    this.cancelAllBotLoads();
     this.rename = null;
+  }
+
+  private securityChanged(): void {
+    if (securityLock.snapshot().locked) this.cancelAllBotLoads();
+  }
+
+  private setBotLoading(key: string, loading: boolean): void {
+    const has = this.loadingBotKeys.includes(key);
+    if (loading === has) return;
+    this.loadingBotKeys = loading
+      ? this.loadingBotKeys.concat([key])
+      : this.loadingBotKeys.filter((item: string): boolean => item !== key);
+  }
+
+  private cancelBotLoad(key: string): void {
+    this.pendingBotLoads.delete(key);
+    const current = this.botLoadTokens.get(key);
+    if (current !== undefined) this.botLoadTokens.set(key, current + 1);
+    this.setBotLoading(key, false);
+  }
+
+  private cancelAllBotLoads(): void {
+    this.pendingBotLoads.clear();
+    this.botLoadTokens.forEach((token: number, key: string): void => {
+      this.botLoadTokens.set(key, token + 1);
+    });
+    if (this.loadingBotKeys.length > 0) this.loadingBotKeys = [];
   }
 
   aboutToAppear(): void {
@@ -84,21 +130,77 @@ export struct YuyuHomeRoute {
   }
 
   private sync(): void {
-    const next = this.source.read(this.store, this.store.selectedHostId ?? '', this.language, true);
-    if (next === this.last) return;
+    const modesReset = this.modes.sync(this.store);
+    const next = this.source.read(this.store, this.store.selectedHostId ?? '', this.language, true,
+      this.modes.botChatOrders());
+    if (next === this.last && !modesReset) {
+      this.flushPendingBotLoads();
+      return;
+    }
     this.last = next;
     const scope = JSON.stringify([this.store.workflowOwner(), this.store.selectedHostId]);
     if (scope !== this.scrollScope) {
+      this.cancelAllBotLoads();
       this.idleOpen = false;
       this.reorderOpen = false;
       this.rename = null;
       this.scrollScope = scope;
       this.initialOffset = homeOffset(scope);
+    } else if (this.loadingBotKeys.length > 0) {
+      for (const key of this.loadingBotKeys.slice()) {
+        const slash = key.indexOf('/');
+        const hostId = key.startsWith('bot:') && slash > 4 ? key.substring(4, slash) : '';
+        const botId = slash > 4 ? key.substring(slash + 1) : '';
+        if (!hostId || !this.visible(hostId) || !this.store.botById(hostId, botId)) {
+          this.cancelBotLoad(key);
+        } else if (!this.store.isHostConnected(hostId)) {
+          this.cancelBotLoad(key);
+          this.store.showToast(projectStrings(this.language).computerOffline, '', undefined, 'alert');
+        }
+      }
     }
-    if (this.modes.sync(this.store)) this.version++;
+    if (modesReset) this.version++;
     this.inputBox.current = next;
     this.flatLayout = next.layout === 'flat';
     this.inputVersion++;
+    this.flushPendingBotLoads();
+  }
+
+  private flushPendingBotLoads(): void {
+    if (this.pendingBotLoads.size === 0 || this.closed || securityLock.snapshot().locked) return;
+    const ready: Array<[string, PendingBotChatLoad]> = [];
+    this.pendingBotLoads.forEach((entry: PendingBotChatLoad, blockKey: string): void => {
+      const mode = this.modes.read(blockKey);
+      if (!this.modes.isAll(blockKey) || mode === 'closed' || mode === 'closedShort' || !this.visible(entry.hostId)) {
+        this.pendingBotLoads.delete(blockKey);
+        this.setBotLoading(blockKey, false);
+        return;
+      }
+      if (!this.store.isHostConnected(entry.hostId)) {
+        this.pendingBotLoads.delete(blockKey);
+        this.setBotLoading(blockKey, false);
+        this.store.showToast(projectStrings(this.language).computerOffline, '', undefined, 'alert');
+        return;
+      }
+      const botListState = this.store.homeListReads[entry.hostId + '/bots'];
+      if (botListState === 'failed' || botListState === 'unsupported') {
+        this.pendingBotLoads.delete(blockKey);
+        this.setBotLoading(blockKey, false);
+        this.store.showToast(formatBotActionFailure(homeWords(this.language).failed, undefined, this.language),
+          '', undefined, 'alert');
+        return;
+      }
+      if (this.store.hasCurrentBotList(entry.hostId)) {
+        ready.push([blockKey, entry]);
+      }
+    });
+    for (let i = 0; i < ready.length; i++) {
+      const blockKey = ready[i][0];
+      const entry = ready[i][1];
+      this.pendingBotLoads.delete(blockKey);
+      this.setBotLoading(blockKey, false);
+      this.startBotChatLoad(blockKey, entry.hostId, entry.botId);
+    }
   }
 
   private currentInput(): HomeInput {
@@ -128,6 +230,144 @@ export struct YuyuHomeRoute {
     if (this.visible(id) && live && allBotChats(live).some(c => c.id === chat && !c.archived)) {
       this.onOpenChat(id, bot, chat);
     }
+  }
+
+  private writeMode(key: string, mode: HomeMode): void {
+    if (mode === 'closed' || mode === 'closedShort' || mode === 'short') this.cancelBotLoad(key);
+    this.modes.write(key, mode);
+  }
+
+  private writeAll(key: string, expanded: boolean): void {
+    this.modes.setAll(key, expanded);
+    if (!expanded) this.cancelBotLoad(key);
+  }
+
+  private expandMore(blockKey: string, hostId: string, botId: string | undefined, hadLocalHidden: boolean): void {
+    if (this.closed || !this.visible(hostId)) return;
+    this.modes.setAll(blockKey, true);
+    if (this.modes.read(blockKey) === 'short') this.modes.write(blockKey, 'full');
+    if (!botId) return;
+    const bot = this.store.botById(hostId, botId);
+    if (!bot) return;
+    const loadedOpen = allBotChats(bot).filter(c => !c.archived).length;
+    const hasUnloaded = chatCursor(bot, false) !== null || openChatCount(bot) > loadedOpen;
+    if (!hasUnloaded) return;
+    if (!this.store.isHostConnected(hostId)) {
+      if (!hadLocalHidden) {
+        this.store.showToast(projectStrings(this.language).computerOffline, '', undefined, 'alert');
+      }
+      return;
+    }
+    if (!this.store.hasCurrentBotList(hostId)) {
+      const botListState = this.store.homeListReads[hostId + '/bots'];
+      if (botListState === 'unsupported') {
+        this.store.showToast(formatBotActionFailure(homeWords(this.language).failed, undefined, this.language),
+          '', undefined, 'alert');
+        return;
+      }
+      if (botListState === 'failed') {
+        void this.store.refreshBots(hostId);
+      }
+      // Queue until bots.list finishes reading so the user does not need to tap Show more a second time.
+      this.pendingBotLoads.set(blockKey, { hostId, botId });
+      this.setBotLoading(blockKey, true);
+      return;
+    }
+    this.startBotChatLoad(blockKey, hostId, botId);
+  }
+
+  private startBotChatLoad(blockKey: string, hostId: string, botId: string): void {
+    const bot = this.store.botById(hostId, botId);
+    if (!bot || chatCursor(bot, false) === null) return;
+    if (this.loadingBotKeys.includes(blockKey)) return;
+    const token = (this.botLoadTokens.get(blockKey) ?? 0) + 1;
+    this.botLoadTokens.set(blockKey, token);
+    this.setBotLoading(blockKey, true);
+    const createdAt = bot.createdAt;
+    const connGen = this.store.hostConnectionGeneration(hostId);
+    const account = accountScopeKey();
+    const isActive = (): boolean =>
+      !this.closed &&
+      !securityLock.snapshot().locked &&
+      this.botLoadTokens.get(blockKey) === token &&
+      this.visible(hostId) &&
+      this.modes.isAll(blockKey) &&
+      this.modes.read(blockKey) !== 'closed' &&
+      this.modes.read(blockKey) !== 'closedShort' &&
+      this.store.isHostConnected(hostId) &&
+      this.store.hostConnectionGeneration(hostId) === connGen &&
+      accountScopeKey() === account;
+    void this.runBotChatLoad(blockKey, hostId, botId, createdAt, token, isActive);
+  }
+
+  private async runBotChatLoad(blockKey: string, hostId: string, botId: string, createdAt: number,
+    token: number, isActive: () => boolean): Promise<void> {
+    let outcome: BotChatsLoadOutcome = 'more';
+    while (outcome === 'more' && isActive()) {
+      outcome = await this.store.loadBotChats(hostId, botId, false, createdAt, isActive);
+    }
+    if (this.botLoadTokens.get(blockKey) !== token) return;
+    this.setBotLoading(blockKey, false);
+    if (this.closed || securityLock.snapshot().locked || !this.visible(hostId)) return;
+    if (outcome === 'failed') {
+      this.store.showToast(formatBotActionFailure(homeWords(this.language).failed, undefined, this.language),
+        '', undefined, 'alert');
+    } else if (outcome === 'cancelled' && !this.store.isHostConnected(hostId) && this.modes.isAll(blockKey)) {
+      this.store.showToast(projectStrings(this.language).computerOffline, '', undefined, 'alert');
+    }
+  }
+
+  private reorderSessions(hostId: string, path: string | null, order: string[],
+    prevSort: SessionSort, prevOrder: string[]): void {
+    if (this.closed || !this.visible(hostId)) return;
+    const group: SessionSortGroup = path === null ? { kind: 'no_project' } : { kind: 'project', projectPath: path };
+    const valid = archiveHost(this.store, hostId);
+    void this.store.setProjectSessionSortResult(hostId, 'custom', group, order).then((res: ActionResult): void => {
+      if (!res.ok) {
+        this.inputVersion++;
+        if (!this.closed && this.visible(hostId)) {
+          this.store.showToast(formatAppActionFailure('session_sort', res.error, this.language),
+            '', undefined, 'alert', 4.5);
+        }
+        return;
+      }
+      if (prevSort !== 'custom') {
+        showArchiveUndo(
+          this.store,
+          homeListWords(this.language).switchedToManual,
+          sessionListWords(this.language).undo,
+          '',
+          valid,
+          async (): Promise<void> => {
+            const undoRes = await this.store.setProjectSessionSortResult(hostId, prevSort, group, prevOrder);
+            if (!undoRes.ok && !this.closed && this.visible(hostId)) {
+              this.store.showToast(formatAppActionFailure('session_sort', undoRes.error, this.language),
+                '', undefined, 'alert', 4.5);
+            }
+          },
+        );
+      }
+    });
+  }
+
+  private reorderBotChats(hostId: string, botId: string, order: BotChatOrder): void {
+    if (this.closed || !this.visible(hostId) || !this.store.botById(hostId, botId)) return;
+    this.modes.writeBotChatOrder(hostId, botId, order);
+    this.sync();
+  }
+
+  private reorderBot(hostId: string, movedKey: string, targetKey: string, visibleKeys: string[]): void {
+    if (this.closed || !this.visible(hostId)) return;
+    const from = visibleKeys.indexOf(movedKey);
+    const to = visibleKeys.indexOf(targetKey);
+    if (from >= 0 && to >= 0 && from !== to) {
+      this.store.moveHomeBotByIndex(from, to, visibleKeys);
+    }
+  }
+
+  private reorderProject(change: HomeProjectReorderAction): void {
+    if (change.kind === 'noop' || this.store.homeProjectSort !== 'custom') return;
+    this.onReorder(change);
   }
 
   private openWork(id: string, bot: string, path: string, explicit?: string): void {
@@ -270,11 +510,23 @@ export struct YuyuHomeRoute {
         inputBox: this.inputBox, inputVersion: this.inputVersion, palette: this.palette, language: this.language, isDark: this.isDark,
         topInset: this.topInset, bottomInset: this.bottomInset, textSizeIndex: this.store.textSizeIndex,
         reduceMotion: this.store.reduceMotion, nowMs: this.nowMs, maxCount: this.maxCount, shortCount: this.shortCount,
-        modesVersion: this.version, companyHome: this.companyHome, pendingShares: this.pendingShares,
+        modesVersion: this.version, loadingBotKeys: this.loadingBotKeys,
+        dragBlocked: securityLock.snapshot().locked || !this.foreground || this.inactive || this.store.inForeground === false,
+        companyHome: this.companyHome, pendingShares: this.pendingShares,
         topBar: (): void => { this.HomeBar(); },
         onReadMode: (key: string) => this.modes.read(key),
-        onWriteMode: (key: string, mode: HomeMode) => this.modes.write(key, mode),
-        onReorder: this.onReorder,
+        onWriteMode: (key: string, mode: HomeMode) => this.writeMode(key, mode),
+        onReadAll: (key: string) => this.modes.isAll(key),
+        onWriteAll: (key: string, expanded: boolean) => this.writeAll(key, expanded),
+        onExpandMore: (blockKey: string, hostId: string, botId: string | undefined, hadLocalHidden: boolean) =>
+          this.expandMore(blockKey, hostId, botId, hadLocalHidden),
+        onReorder: (change: HomeProjectReorderAction) => this.reorderProject(change),
+        onReorderSessions: (hostId: string, path: string | null, order: string[], prevSort: SessionSort, prevOrder: string[]) =>
+          this.reorderSessions(hostId, path, order, prevSort, prevOrder),
+        onReorderBot: (hostId: string, movedKey: string, targetKey: string, visibleKeys: string[]) =>
+          this.reorderBot(hostId, movedKey, targetKey, visibleKeys),
+        onReorderBotChats: (hostId: string, botId: string, order: BotChatOrder) =>
+          this.reorderBotChats(hostId, botId, order),
         onAction: (target: HomeTarget, action: HomeAction) => this.act(target, action),
         onArchive: (target: HomeTarget, action: HomeAction) => this.act(target, action),
         onConfirmDelete: (target: HomeTarget, confirm: () => void) => this.askDelete(target, confirm),

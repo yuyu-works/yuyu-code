@@ -458,4 +458,92 @@ import Testing
     #expect(
       List.moveEdit(in: hand, from: IndexSet(integer: 2), to: 1) == .move(id: "save", target: "paste", after: false))
   }
+
+  @Test func unnamedRowsShowAndSpeakKeysOnceWhileNamedRowsKeepTrailingKeys() {
+    let named = List.rowPresentation(title: "切换应用", symbol: "⌘⇥")
+    #expect(named.leadingTitle == "切换应用")
+    #expect(named.showsTrailingKeys)
+    #expect(named.accessibilityText == "切换应用, ⌘⇥")
+
+    let unnamedMac = List.rowPresentation(title: nil, symbol: "⇧⌘T")
+    #expect(unnamedMac.leadingTitle == nil)
+    #expect(!unnamedMac.showsTrailingKeys)
+    #expect(unnamedMac.accessibilityText == "⇧⌘T")
+
+    let unnamedWin = List.rowPresentation(title: "", symbol: "Ctrl+Shift+K")
+    #expect(unnamedWin.leadingTitle == nil)
+    #expect(!unnamedWin.showsTrailingKeys)
+    #expect(unnamedWin.accessibilityText == "Ctrl+Shift+K")
+  }
+
+  @Test func hardwareKeyCapturePairsKeyUpAndReleasesHeldKeysOnFocusLoss() {
+    var capture = RemoteDesktopShortcutKeyCapture()
+    var recorded = 0
+
+    // Inactive capture passes presses through without recording.
+    let inactiveDown = capture.begin(usage: 0x0E, active: false) {
+      recorded += 1
+      return true
+    }
+    #expect(!inactiveDown)
+    #expect(recorded == 0 && capture.activeUsages.isEmpty)
+
+    // Accepted key-down swallows repeat presses and its matching key-up, while leaving other keys alone.
+    let firstDown = capture.begin(usage: 0x0E, active: true) {
+      recorded += 1
+      return true
+    }
+    let repeatDown = capture.begin(usage: 0x0E, active: true) {
+      recorded += 1
+      return true
+    }
+    #expect(firstDown && repeatDown)
+    #expect(recorded == 1 && capture.activeUsages == [0x0E])
+    let otherUp = capture.end(usage: 0x04)
+    #expect(!otherUp)
+    let matchedUp = capture.end(usage: 0x0E)
+    #expect(matchedUp)
+    let extraUp = capture.end(usage: 0x0E)
+    #expect(!extraUp && capture.activeUsages.isEmpty)
+
+    // Unaccepted key-down (e.g. pure modifier on Mac) is not tracked, so key-up passes through too.
+    let modifierDown = capture.begin(usage: 0xE3, active: true) { false }
+    let modifierUp = capture.end(usage: 0xE3)
+    #expect(!modifierDown && !modifierUp)
+
+    // Losing focus mid-press synthesizes releases for all held keys and clears state for later recording.
+    let heldF = capture.begin(usage: 0x0F, active: true) {
+      recorded += 1
+      return true
+    }
+    let heldA = capture.begin(usage: 0x04, active: true) {
+      recorded += 1
+      return true
+    }
+    #expect(heldF && heldA)
+    let released = capture.loseFocus()
+    #expect(released == [0x04, 0x0F])
+    #expect(capture.activeUsages.isEmpty)
+    let afterLoss = capture.loseFocus()
+    #expect(afterLoss.isEmpty)
+    let nextDown = capture.begin(usage: 0x0F, active: true) {
+      recorded += 1
+      return true
+    }
+    #expect(nextDown && recorded == 4)
+  }
+
+  @Test func clipNameInputPreservesMarkedTextDuringCompositionAndClipsAfterCommit() {
+    let twentyTwo = String(repeating: "汉", count: 22)
+    let composing = twentyTwo + "zhongwen"
+    // While IME marked text is active, text exceeding 24 scalars is never cut.
+    #expect(Shortcut.clipNameInput(composing, isComposing: true) == composing)
+    // Once committed, text is clipped to 24 Unicode scalars and control characters are stripped.
+    let committed = String(repeating: "汉", count: 25)
+    #expect(Shortcut.clipNameInput(committed, isComposing: false) == String(repeating: "汉", count: 24))
+    #expect(Shortcut.clipNameInput("ab\nc\u{0007}d", isComposing: false) == "abcd")
+    // Surrogate-pair emojis count by Unicode scalar without splitting.
+    let emoji25 = String(repeating: "🎨", count: 25)
+    #expect(Shortcut.clipNameInput(emoji25, isComposing: false) == String(repeating: "🎨", count: 24))
+  }
 }

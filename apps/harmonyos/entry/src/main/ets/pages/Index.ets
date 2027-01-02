@@ -4974,6 +4974,10 @@ struct Index {
         onOpenDocument: (hId: string, tId: string, artId: string, ver: number, title: string, revId: string): void =>
           this.openTaskDocument(hId, tId, artId, ver, title, revId),
         onOpenLink: (url: string): void => { this.handleLinkOrArtifact(url, route.hostId); },
+        onRepairPairing: (): void => {
+          if (IOS_PARITY_UI) this.shellNav().openComputersLink('damaged');
+          else this.openOldHosts('damaged');
+        },
       });
     } else if (route.kind === 'task_document') {
       TaskDocumentScreen({

@@ -5,17 +5,20 @@ export interface HomeListWords {
   maximum: string;
   shortened: string;
   note: string;
+  switchedToManual: string;
 }
 
 const zh: HomeListWords = {
   settings: '首页的会话', maximum: '展开时最多显示', shortened: '收短后显示',
-  note: '一个 Bot、一个项目在首页列几个，其余的收在最后一叠。等你处理的没列进来时，会多列一个。',
+  note: '一个 Bot、一个项目在首页列几个，其余的点「再显示」在原地列出来。等你处理的没列进来时，会多列一个。',
+  switchedToManual: '已改成手动排序',
 };
 
 const en: HomeListWords = {
   settings: 'Sessions on Home', maximum: 'Show at most', shortened: 'Show when shortened',
-  note: 'How many each Bot or project lists on Home. The rest go into the last stack. ' +
+  note: 'How many each Bot or project lists on Home. Tap Show more for the rest. ' +
     'If none of the listed ones needs you, one that does is added.',
+  switchedToManual: 'Switched to manual order',
 };
 
 export function homeListWords(language: string): HomeListWords {
@@ -112,4 +115,31 @@ export function botListWords(language: string): BotListWords {
 export function botChatsListedText(language: string, listed: number, total: number): string {
   if (language === 'zh-CN') return '已列出 ' + listed + ' 个，共 ' + total + ' 个';
   return listed + ' of ' + total + ' chats listed';
+}
+
+export interface HomeTailStatus {
+  text: string;
+  urgent: boolean;
+}
+
+export function homeShowMore(count: number, language: string): string {
+  return language === 'zh-CN' ? '再显示 ' + count + ' 个' : 'Show ' + count + ' more';
+}
+
+export function homeShowLess(language: string): string {
+  return language === 'zh-CN' ? '收起' : 'Show less';
+}
+
+export function homeAllWord(language: string): string {
+  return language === 'zh-CN' ? '全部' : 'All';
+}
+
+export function homeTailStatus(waiting: number, running: number, fresh: number,
+  language: string): HomeTailStatus | undefined {
+  if (waiting > 0) return { text: homeWaiting(waiting, language), urgent: true };
+  if (running > 0) return { text: homeRunning(running, language), urgent: false };
+  if (fresh > 0) {
+    return { text: language === 'zh-CN' ? fresh + ' 个有新结果' : fresh + ' new', urgent: false };
+  }
+  return undefined;
 }
