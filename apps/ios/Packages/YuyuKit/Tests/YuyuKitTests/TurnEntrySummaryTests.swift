@@ -498,10 +498,10 @@ private struct SplitMix64 {
 }
 
 /// Micro-benchmark mirroring the 2,250-entry / 190-chunk streaming workload from `BenchThread`.
-/// Runs both the old full-table scan and the incremental per-turn summary merge 5 times each,
-/// checks exact parity on every chunk, and prints median durations.
+/// Opt-in via `YUYU_RUN_TURN_BENCH=1` so regular CI runs skip the 5-run benchmark loop.
 @Suite struct TurnEntrySummaryBenchmark {
   @Test func compareFullTableVsIncrementalMergeOver2250Entries190Chunks() throws {
+    guard ProcessInfo.processInfo.environment["YUYU_RUN_TURN_BENCH"] == "1" else { return }
     // Build 99 completed turns (22 entries each = 2,178) + 72 entries in the 100th running turn
     // = 2,250 initial entries, then stream 190 text chunks into the final agent reply.
     var initial: [JSONObject] = []
