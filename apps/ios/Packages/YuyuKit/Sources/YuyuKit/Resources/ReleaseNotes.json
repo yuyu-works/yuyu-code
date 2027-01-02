@@ -1,6 +1,37 @@
 [
   {
     "version": "1.0.1",
+    "build": "2556",
+    "date": "2027-01-02",
+    "en": [
+      "When you view a canvas artifact, every page keeps its picture instead of showing only the selected one",
+      "Keep the Remote Desktop shortcuts you use most at hand and send them with one tap, or add, name and order your own",
+      "Under Dispatched work in a Bot’s settings, choose a separate model for the work it sends out, such as a cheaper one (the computer needs 0.2.21)",
+      "A Bot’s page shows what it spent today, split into Chat and Work, and names any computer that isn’t included (the computer needs 0.2.21)",
+      "Scrolling and typing in an open chat stay smoother while a reply streams in or other sessions are busy",
+      "Reconnecting to a computer uses less data because lists that haven’t changed aren’t sent again (the computer needs 0.2.21)",
+      "The welcome pages now show the sea and the orange sail from the website, in light and dark",
+      "The figures at the top of Usage follow the source you pick and match Usage statistics below",
+      "Opening links, Bot chats and file previews from Inbox messages or tables is more reliable, and explains why when something can’t open",
+      "Large pictures in decision comparisons take less memory, and switching between two options no longer leaves the previous one on screen",
+      "When a computer with its relay off can’t be reached, Home and the computer’s page say your device needs to be on the same Wi-Fi"
+    ],
+    "zh": [
+      "看画布产物时，每一张都会留着画面，不再只有选中的那张看得见",
+      "在远程桌面里，把常用的快捷键放在手边，点一下就能发给电脑，也能自己加、起名字、排先后",
+      "在 Bot 设置的「派出去的活」里，可以为它派出的任务单独选模型，想省一点就换个便宜的（电脑要 0.2.21）",
+      "Bot 页会写出今天花了多少，分成「对话」和「派出去的活」，没算进来的电脑也会写明（电脑要 0.2.21）",
+      "正在出字或别的会话在忙时，打开的聊天滑动和打字更顺",
+      "重新连上电脑时更省流量，没变的清单不再重发（电脑要 0.2.21）",
+      "欢迎页换成了官网的海和橙帆小船，浅色深色各一套",
+      "用量页顶部的数字跟着你选的来源算，和下面的用量统计一致",
+      "点开链接、Bot 对话和收件箱或表格里的文件预览更可靠，打不开时会说明原因",
+      "对比方案里的大图少占内存，来回切换两个方案时不再留着上一个的图",
+      "没开中继的电脑连不上时，首页和电脑页会说明手机或平板要和它在同一个 Wi-Fi"
+    ]
+  },
+  {
+    "version": "1.0.1",
     "build": "2555",
     "date": "2027-01-02",
     "en": [
