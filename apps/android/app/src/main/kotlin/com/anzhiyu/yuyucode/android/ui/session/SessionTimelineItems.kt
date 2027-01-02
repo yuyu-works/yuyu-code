@@ -1934,9 +1934,9 @@ private fun QuotedInputHeader(
     val colors = Palette.colors
     val from = entry.from
     val channel = entry.channel
-    val sender by host.state.collectSliceAsState(host.id, from?.sessionId) { st ->
+    val sender = host.state.collectSliceAsState(host.id, from?.sessionId) { st ->
         from?.let { st.session(it.sessionId) }
-    }
+    }.value
     val baseTitle = when {
         botTitle != null -> botTitle
         channel != null -> buildList {
@@ -2003,9 +2003,9 @@ private fun SessionReportLine(
     onOpenSession: ((String) -> Unit)?,
 ) {
     val colors = Palette.colors
-    val sender by host.state.collectSliceAsState(host.id, from.sessionId) { st ->
+    val sender = host.state.collectSliceAsState(host.id, from.sessionId) { st ->
         st.session(from.sessionId)
-    }
+    }.value
     val title = sender?.title?.takeIf { it.isNotBlank() } ?: from.title?.takeIf { it.isNotBlank() }
     val remoteHost = from.hostName?.takeIf { it.isNotBlank() }
     val words = if (remoteHost != null) {
@@ -2436,9 +2436,9 @@ internal fun AgentReplyBlock(
         )
     }
 
-    val (hostOnline, pluginRefSources) by host.state.collectSliceAsState(host.id) {
+    val (hostOnline, pluginRefSources) = host.state.collectSliceAsState(host.id) {
         (it.linkVisual == HostLinkVisual.Online) to it.pluginRefSources
-    }
+    }.value
     LaunchedEffect(host.id, hostOnline, pluginRefSources.isEmpty()) {
         if (hostOnline && pluginRefSources.isEmpty()) {
             host.refreshPluginRefs()

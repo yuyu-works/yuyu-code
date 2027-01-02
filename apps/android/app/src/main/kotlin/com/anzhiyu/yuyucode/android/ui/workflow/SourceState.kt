@@ -101,9 +101,9 @@ internal class Reach(val away: Boolean, val trying: Boolean, val retry: () -> Un
 
 @Composable
 internal fun rememberReach(host: HostModel): Reach {
-    val (online, isAway) by host.state.collectSliceAsState(host.id) {
+    val (online, isAway) = host.state.collectSliceAsState(host.id) {
         (it.linkVisual == HostLinkVisual.Online) to it.isAway()
-    }
+    }.value
     var asked by remember(host.id) { mutableIntStateOf(0) }
     var trying by remember(host.id) { mutableStateOf(false) }
     LaunchedEffect(host.id, asked) {

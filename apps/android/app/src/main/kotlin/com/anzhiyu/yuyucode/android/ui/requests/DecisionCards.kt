@@ -636,9 +636,9 @@ internal fun DecisionDoneLine(
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
-    val (connected, clockOffsetMs, hostDeviceName) by host.state.collectSliceAsState(host.id) {
+    val (connected, clockOffsetMs, hostDeviceName) = host.state.collectSliceAsState(host.id) {
         Triple(it.linkVisual == HostLinkVisual.Online, it.clockOffsetMs, it.deviceName)
-    }
+    }.value
 
     var nowMs by remember(entry.id) { mutableLongStateOf(System.currentTimeMillis()) }
     val undoUntilMs = entry.answer?.undoUntil?.let { if (it > 0.0) it + clockOffsetMs else it }
