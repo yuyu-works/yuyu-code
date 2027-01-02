@@ -766,6 +766,91 @@ test('quality is recovered when a cold start learns the pairing before reconnect
   page.aboutToDisappear();
 });
 
+test('cold start rebinds quality once account and host scope settle, without allowing later account switches', async t => {
+  // 1. Account resolves from loading to signedIn while viewer is already open.
+  for (const order of ['accountThenScope', 'scopeWithAccount', 'hostReady']) {
+    const kept = new Map();
+    const f = desktopPage(kept);
+    const seed = f.enter();
+    seed.choices.saveQuality('crisp');
+    seed.aboutToDisappear();
+    f.writes.length = 0;
+
+    let scopeAccount = '';
+    f.store.account = '';
+    f.store.overviewResolutionScope = function (id) {
+      return this.host && this.pairing ? JSON.stringify([scopeAccount, this.generation, this.hostPairingKey(id)]) : '';
+    };
+    const page = f.enter();
+    page.build = () => {};
+    textOn(page); // establish initial @Watch baseline
+    const live = await openQuality(t, page);
+    assert.equal(Object.hasOwn(live.params, 'quality'), false, order);
+
+    if (order === 'accountThenScope') {
+      // Account storage prop updates before AppStore finishes updating overviewResolutionScope.
+      f.store.account = 'a';
+      page.accountState = { status: 'signedIn', reading: { account: { id: 'a' } } };
+      textOn(page);
+      scopeAccount = 'a';
+      f.notify();
+    } else if (order === 'scopeWithAccount') {
+      f.store.account = 'a';
+      scopeAccount = 'a';
+      page.accountState = { status: 'signedIn', reading: { account: { id: 'a' } } };
+      textOn(page);
+    } else {
+      f.store.account = 'a';
+      scopeAccount = 'a';
+      let hostReadyCalls = 0;
+      const stageFixture = desktop({}, false);
+      stageFixture.stage.onHostReady = () => { hostReadyCalls++; page.syncQuality(); };
+      stageFixture.live({ sessionReady: true });
+      stageFixture.live({ sessionReady: true });
+      assert.equal(hostReadyCalls, 1);
+    }
+
+    assert.equal(page.choices.quality, 'crisp', order);
+    live.viewer.setQuality('smooth');
+    assert.deepEqual(live.sent(), ['smooth'], order);
+    assert.deepEqual(f.writes.map(([, value]) => value), ['smooth'], order);
+
+    // Once bound to a known account, switching accounts must still block further quality writes.
+    f.store.account = 'other';
+    scopeAccount = 'other';
+    page.accountState = { status: 'signedIn', reading: { account: { id: 'other' } } };
+    textOn(page);
+    f.notify();
+    live.viewer.setQuality('native');
+    assert.deepEqual(live.sent(), ['smooth'], order);
+    assert.deepEqual(f.writes.map(([, value]) => value), ['smooth'], order);
+    page.aboutToDisappear();
+  }
+
+  // 2. A manual choice made before the account resolves stays intact after rebinding.
+  const kept = new Map();
+  const f = desktopPage(kept);
+  const seed = f.enter();
+  seed.choices.saveQuality('crisp');
+  seed.aboutToDisappear();
+  f.writes.length = 0;
+  f.store.account = '';
+  const page = f.enter();
+  page.build = () => {};
+  textOn(page);
+  const live = await openQuality(t, page);
+  live.viewer.setQuality('smooth');
+  assert.deepEqual(live.sent(), ['smooth']);
+  f.store.account = 'a';
+  page.accountState = { status: 'signedIn', reading: { account: { id: 'a' } } };
+  textOn(page);
+  assert.equal(page.choices.quality, 'smooth');
+  live.viewer.setQuality('native');
+  assert.deepEqual(live.sent(), ['smooth', 'native']);
+  assert.deepEqual(f.writes.map(([, value]) => value), ['native']);
+  page.aboutToDisappear();
+});
+
 test('bad quality data, unavailable storage and unknown identity still allow a visit choice', async t => {
   for (const problem of ['invalid', 'storage', 'account', 'pairing']) {
     const kept = new Map();
