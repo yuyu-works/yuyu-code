@@ -508,4 +508,19 @@ struct AppActionBoundaryTests {
     let codeBranch = try #require(table.range(of: "} else if run.inlinePresentationIntent?.contains(.code) == true {"))
     #expect(linkBranch.lowerBound < codeBranch.lowerBound)
   }
+
+  @Test func inboxDetailWiresOpenFileLinkOnlyWhenHostAndProjectAreKnown() throws {
+    let context = try source(
+      "Overview/InboxDetailPage", from: "if let context = item.context, !context.isEmpty {",
+      to: "if !isSummary, let options = item.options")
+    #expect(context.contains("\\.openFileLink, fileLinkOpener(for: item, host: host, summary: info.summary)"))
+
+    let opener = try source(
+      "Overview/InboxDetailPage", from: "private func fileLinkOpener(", to: "private func openFullSession(")
+    #expect(opener.contains("LocalFileLink.inboxRoots(itemProjectPath: item.projectPath, summary: summary)"))
+    #expect(opener.contains("guard let host, !roots.isEmpty else { return nil }"))
+    #expect(opener.contains("LocalFileLink.classify(rawTarget, roots: roots)"))
+    #expect(opener.contains("case .projectFile(let relativePath, let line):"))
+    #expect(opener.contains("openedFile = InboxOpenedFile("))
+  }
 }
