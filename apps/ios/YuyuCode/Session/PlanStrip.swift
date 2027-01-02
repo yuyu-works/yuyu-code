@@ -19,6 +19,9 @@ struct Breathing: ViewModifier {
   private static let bleed: CGFloat = 8
 
   func body(content: Content) -> some View {
+    #if DEBUG
+      Speed2Probe.update { $0.breathingBodyEvals += 1 }
+    #endif
     if active && !reduceMotion {
       content
         .padding(Self.bleed)

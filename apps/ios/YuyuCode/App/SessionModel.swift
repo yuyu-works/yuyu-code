@@ -684,6 +684,17 @@ final class SessionModel {
 
   /// Tells the views that read the entries and the rows, and works out again what they hold.
   private func entriesChanged(edit: Bool) {
+    #if DEBUG
+      let probeStart = Speed2Probe.threadCpuMs()
+      defer {
+        let elapsed = max(0, Speed2Probe.threadCpuMs() - probeStart)
+        Speed2Probe.update {
+          $0.entriesChangedCalls += 1
+          $0.entriesChangedCpuMs += elapsed
+          if elapsed > $0.entriesChangedMaxMs { $0.entriesChangedMaxMs = elapsed }
+        }
+      }
+    #endif
     withMutation(keyPath: \.entries) {}
     withMutation(keyPath: \.items) {}
     let entries = turns.entries
@@ -695,7 +706,14 @@ final class SessionModel {
     let waitingRows = turns.waiting > 0
     if hasWaitingRows != waitingRows { hasWaitingRows = waitingRows }
     if firstEntryId != entries.first?.id { firstEntryId = entries.first?.id }
+    #if DEBUG
+      let mergeStart = Speed2Probe.threadCpuMs()
+    #endif
     let summary = ThreadEntrySummary.merge(turns.turns) { $0.facts.entrySummary }
+    #if DEBUG
+      let mergeElapsed = max(0, Speed2Probe.threadCpuMs() - mergeStart)
+      Speed2Probe.update { $0.entriesChangedSummaryCpuMs += mergeElapsed }
+    #endif
     if waitingDecision != summary.waitingDecision { waitingDecision = summary.waitingDecision }
     let failed = if case .notice(let notice) = entries.last { notice.severity == .error } else { false }
     if endsInError != failed { endsInError = failed }

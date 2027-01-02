@@ -268,6 +268,9 @@ extension SessionModel {
   /// The computer's other sessions a message here can name, those of this project first and the
   /// latest before older ones. A Bot's chat names none: what it may read is its grants' to say.
   func sessionsToMention(_ query: String) -> [SessionSummary] {
+    #if DEBUG
+      Speed2Probe.update { $0.sessionsToMentionCalls += 1 }
+    #endif
     guard session?.origin != .botMain else { return [] }
     let words = query.lowercased()
     let project = projectPath

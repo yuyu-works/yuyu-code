@@ -621,7 +621,15 @@ final class HostModel: Identifiable {
     cachedHomeTree = nodes
     let groups = HomeGroups(nodes)
     homeGroups = groups
-    if cachedNeedsYou != groups.needsYou { cachedNeedsYou = groups.needsYou }
+    #if DEBUG
+      Speed2Probe.update { $0.homeGroupsWrites += 1 }
+    #endif
+    if cachedNeedsYou != groups.needsYou {
+      cachedNeedsYou = groups.needsYou
+      #if DEBUG
+        Speed2Probe.update { $0.cachedNeedsYouWrites += 1 }
+      #endif
+    }
     setHomeTotals(HomeTotals(nodes))
   }
 
@@ -646,7 +654,15 @@ final class HostModel: Identifiable {
     guard changed else { return }
     cachedHomeTree = nodes
     homeGroups = groups
-    if cachedNeedsYou != groups.needsYou { cachedNeedsYou = groups.needsYou }
+    #if DEBUG
+      Speed2Probe.update { $0.homeGroupsWrites += 1 }
+    #endif
+    if cachedNeedsYou != groups.needsYou {
+      cachedNeedsYou = groups.needsYou
+      #if DEBUG
+        Speed2Probe.update { $0.cachedNeedsYouWrites += 1 }
+      #endif
+    }
     setHomeTotals(totals)
   }
 
@@ -705,6 +721,9 @@ final class HostModel: Identifiable {
   /// `summaries` dictionary; callers subscribe to `acpSessionIdGeneration` instead.
   func sessionIds(matchingAcpSessionIds conversationIds: Set<String>) -> [String: String] {
     guard !conversationIds.isEmpty else { return [:] }
+    #if DEBUG
+      Speed2Probe.update { $0.swarmAcpScans += 1 }
+    #endif
     var out: [String: String] = [:]
     for summary in cache.summaries.values {
       guard let acp = summary.acpSessionId, conversationIds.contains(acp), out[acp] == nil else { continue }

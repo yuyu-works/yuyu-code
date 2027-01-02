@@ -159,7 +159,17 @@ final class ThemeBackgroundImageCache {
         let backing = self.backing
         let slot = DecodeSlot()
         let item = DispatchWorkItem(qos: .userInitiated) {
+          #if DEBUG
+            let bgStart = Speed2Probe.threadCpuMs()
+          #endif
           let decoded = Self.decodeImage(at: url, staticOnly: staticOnly, maxPixelSize: limit)
+          #if DEBUG
+            let bgElapsed = max(0, Speed2Probe.threadCpuMs() - bgStart)
+            Speed2Probe.update {
+              $0.themeBgBgPrewarmCalls += 1
+              $0.themeBgBgPrewarmCpuMs += bgElapsed
+            }
+          #endif
           slot.result.withLock { $0 = decoded }
           backing.state.withLock { state in
             if state.generation == gen, let decoded {
@@ -183,7 +193,12 @@ final class ThemeBackgroundImageCache {
 
   func image(at url: URL, staticOnly: Bool) -> UIImage? {
     let key = Self.cacheKey(url: url, staticOnly: staticOnly)
-    if let cached = backing.cache.object(forKey: key as NSString) { return cached }
+    if let cached = backing.cache.object(forKey: key as NSString) {
+      #if DEBUG
+        Speed2Probe.update { $0.themeBgCacheHits += 1 }
+      #endif
+      return cached
+    }
 
     let (inflight, generation): (InFlight?, UInt64) = backing.state.withLock { state in
       (state.inFlight[key], state.generation)
@@ -191,12 +206,32 @@ final class ThemeBackgroundImageCache {
     if let inflight {
       // Wait on the in-flight background decode (with QoS boost) instead of returning nil or
       // decoding a second copy concurrently.
+      #if DEBUG
+        let waitStart = ContinuousClock.now
+      #endif
       inflight.workItem.wait()
+      #if DEBUG
+        let waitedMs = (ContinuousClock.now - waitStart) / .milliseconds(1)
+        Speed2Probe.update {
+          $0.themeBgCoalescedWaits += 1
+          $0.themeBgCoalescedWaitMs += waitedMs
+        }
+      #endif
       if let cached = backing.cache.object(forKey: key as NSString) { return cached }
       if let decoded = inflight.slot.result.withLock({ $0 }) { return decoded }
     }
 
+    #if DEBUG
+      let mainStart = Speed2Probe.threadCpuMs()
+    #endif
     let decoded = Self.decodeImage(at: url, staticOnly: staticOnly, maxPixelSize: Self.screenMaxPixelSize())
+    #if DEBUG
+      let mainElapsed = max(0, Speed2Probe.threadCpuMs() - mainStart)
+      Speed2Probe.update {
+        $0.themeBgMainDecodeCalls += 1
+        $0.themeBgMainDecodeCpuMs += mainElapsed
+      }
+    #endif
     if let decoded {
       backing.state.withLock { state in
         if state.generation == generation {

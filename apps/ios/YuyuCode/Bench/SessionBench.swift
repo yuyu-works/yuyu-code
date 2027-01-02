@@ -2,8 +2,92 @@
   import YuyuKit
   import Observation
   import QuartzCore
+  import SwiftUI
+  import Synchronization
   import UIKit
   import os
+
+  /// Counters and per-step CPU timings collected for the iOS speed batch #2 probe branch.
+  nonisolated enum Speed2Probe {
+    struct Snapshot: Encodable, Sendable {
+      var entriesChangedCalls = 0
+      var entriesChangedCpuMs = 0.0
+      var entriesChangedSummaryCpuMs = 0.0
+      var entriesChangedMaxMs = 0.0
+      var homeGroupsWrites = 0
+      var cachedNeedsYouWrites = 0
+      var requestReadsBodyEvals = 0
+      var requestSourcesCalls = 0
+      var requestSourcesCpuMs = 0.0
+      var requestTasksCalls = 0
+      var requestTasksCpuMs = 0.0
+      var requestStandingEvals = 0
+      var sessionsToMentionCalls = 0
+      var subagentsLookupCalls = 0
+      var subagentsLookupCpuMs = 0.0
+      var swarmResolveCalls = 0
+      var swarmAcpScans = 0
+      var breathingBodyEvals = 0
+      var breathingRunningMainCpuMs: Double?
+      var breathingEndedMainCpuMs: Double?
+      var themeBgCacheHits = 0
+      var themeBgCoalescedWaits = 0
+      var themeBgCoalescedWaitMs = 0.0
+      var themeBgMainDecodeCalls = 0
+      var themeBgMainDecodeCpuMs = 0.0
+      var themeBgBgPrewarmCalls = 0
+      var themeBgBgPrewarmCpuMs = 0.0
+      var themeBgBaseFootprintMB: Double?
+      var themeBgAfterPrewarmFootprintMB: Double?
+      var themeBgDecodedPointWidth: Double?
+      var themeBgDecodedPointHeight: Double?
+      var themeBgDecodedPixelWidth: Int?
+      var themeBgDecodedPixelHeight: Int?
+    }
+
+    private static let state = Mutex(Snapshot())
+
+    static func reset() {
+      state.withLock { $0 = Snapshot() }
+    }
+
+    static func snapshot() -> Snapshot {
+      state.withLock { raw in
+        var out = raw
+        out.entriesChangedCpuMs = round2(out.entriesChangedCpuMs)
+        out.entriesChangedSummaryCpuMs = round2(out.entriesChangedSummaryCpuMs)
+        out.entriesChangedMaxMs = round2(out.entriesChangedMaxMs)
+        out.requestSourcesCpuMs = round2(out.requestSourcesCpuMs)
+        out.requestTasksCpuMs = round2(out.requestTasksCpuMs)
+        out.subagentsLookupCpuMs = round2(out.subagentsLookupCpuMs)
+        out.themeBgCoalescedWaitMs = round2(out.themeBgCoalescedWaitMs)
+        out.themeBgMainDecodeCpuMs = round2(out.themeBgMainDecodeCpuMs)
+        out.themeBgBgPrewarmCpuMs = round2(out.themeBgBgPrewarmCpuMs)
+        return out
+      }
+    }
+
+    static func update(_ mutate: (inout Snapshot) -> Void) {
+      state.withLock { mutate(&$0) }
+    }
+
+    static func threadCpuMs() -> Double {
+      var info = thread_basic_info()
+      var count = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<natural_t>.size)
+      let read = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+          thread_info(pthread_mach_thread_np(pthread_self()), thread_flavor_t(THREAD_BASIC_INFO), $0, &count)
+        }
+      }
+      guard read == KERN_SUCCESS else { return 0 }
+      return Double(info.user_time.seconds + info.system_time.seconds) * 1_000
+        + Double(info.user_time.microseconds + info.system_time.microseconds) / 1_000
+    }
+
+    private static func round2(_ value: Double) -> Double {
+      (value * 100).rounded() / 100
+    }
+  }
 
   /// The session benches, which a Debug build runs when launched with `-KettuBench`: the panel
   /// gallery's main session opens on `BenchThread`, is scrolled 40,000 pt up from its end and back
@@ -33,12 +117,16 @@
     static var isOpen: Bool { which == "open" }
     static var isHome: Bool { which == "home" }
     static var isUsage: Bool { which == "usage" }
+    static var isBreathing: Bool { which == "breathing" }
+    static var isThemeBg: Bool { which == "themebg" }
     /// The scroll bench's thread on a computer with the home bench's sessions at work.
     static var isBusy: Bool { which == "busy" }
     /// The thread moved by hand, sent in pages.
     static var isHand: Bool { which == "hand" || which == "live" }
     /// The scroll and stream benches, which run on `BenchThread`'s session.
-    static var opensThread: Bool { isOn && !isMemory && !isIdle && !isCode && !isOpen && !isHome && !isUsage }
+    static var opensThread: Bool {
+      isOn && !isMemory && !isIdle && !isCode && !isOpen && !isHome && !isUsage && !isBreathing && !isThemeBg
+    }
     private static var which: String? { UserDefaults.standard.string(forKey: "KettuBench") }
     /// The latest draw of a saved thread, and the latest Open session and First frame intervals as
     /// their signposts time them, in ms.
@@ -56,7 +144,7 @@
     /// The gallery computer's device cache in the scroll, stream, open and home benches, in a folder
     /// of its own each launch, as a paired computer has one.
     static let cache: DeviceCache? =
-      isOn && !isMemory && !isIdle && !isCode && !isUsage
+      isOn && !isMemory && !isIdle && !isCode && !isUsage && !isBreathing && !isThemeBg
       ? DeviceCache(
         folder: URL.temporaryDirectory.appending(path: "bench-cache-\(UUID().uuidString)", directoryHint: .isDirectory))
       : nil
@@ -94,6 +182,14 @@
         Task { await usage() }
         return
       }
+      if Self.isBreathing {
+        Task { await breathing() }
+        return
+      }
+      if Self.isThemeBg {
+        Task { await themeBg() }
+        return
+      }
       Task {
         app.open(SessionRef(hostId: host.id, sessionId: BenchThread.sessionId), regular: false)
         let model = host.session(BenchThread.sessionId)
@@ -124,7 +220,9 @@
           others.cancel()
           let sent = Sent()
           let sending = keepBusy(host, sent)
+          Speed2Probe.reset()
           result.busy = await scroll(list, by: 15_000, wide: &result.wideViews)
+          result.probe = Speed2Probe.snapshot()
           sending.cancel()
           Self.write(result)
           return
@@ -148,7 +246,9 @@
           try? await Task.sleep(for: .seconds(1))
           let written = Self.cache?.bytesWritten ?? 0
           let parses = Self.parsesStarted
+          Speed2Probe.reset()
           result.stream = await stream(host)
+          result.probe = Speed2Probe.snapshot()
           result.streamCodeParses = Self.parsesStarted - parses
           // The write that follows the turn's last save too.
           try? await Task.sleep(for: .seconds(3))
@@ -437,6 +537,7 @@
       let sent = Sent()
       let sending = keepBusy(host, sent)
       let before = PanelGallery.channel?.answered ?? [:]
+      Speed2Probe.reset()
       let cpu = Self.mainThreadTime()
       try? await Task.sleep(for: .seconds(10))
       var calls: [String: Int] = [:]
@@ -446,7 +547,10 @@
       result.homeStill = BenchHomeStill(
         seconds: 10, mainThreadSeconds: Self.rounded(Self.mainThreadTime() - cpu), summaries: sent.count,
         calls: calls)
+      result.probe = Speed2Probe.snapshot()
+      Speed2Probe.reset()
       result.scroll = await Self.downAndUp(list)
+      result.probeAfterScroll = Speed2Probe.snapshot()
       sending.cancel()
       result.contentHeight = Double(list.contentSize.height.rounded())
       Self.write(result)
@@ -483,6 +587,92 @@
       result.scroll = await Self.downAndUp(list, times: 3)
       sending.cancel()
       result.contentHeight = Double(list.contentSize.height.rounded())
+      Self.write(result)
+    }
+
+    /// Measures 10 s of `PlanListPopover` in `.running` phase vs 10 s in `.ended` phase.
+    private func breathing() async {
+      try? await Task.sleep(for: .seconds(2))
+      guard let window = UIApplication.shared.connectedScenes
+        .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
+        let plan: PlanEntry = try? JSONValue.object([
+          "id": "bench-plan",
+          "items": [
+            ["content": "Inspect thread scans", "priority": "high", "status": "completed"],
+            ["content": "Move breathing opacity to Core Animation", "priority": "high", "status": "in_progress"],
+            ["content": "Verify off-main theme background decode", "priority": "medium", "status": "pending"],
+          ],
+        ]).decode()
+      else {
+        Logger.bench.error("Could not start breathing bench")
+        return
+      }
+      let hostVC = UIHostingController(rootView: PlanListPopover(plan: plan, phase: .running))
+      hostVC.view.frame = CGRect(x: 20, y: 120, width: 326, height: 220)
+      hostVC.view.backgroundColor = .clear
+      window.addSubview(hostVC.view)
+      try? await Task.sleep(for: .seconds(1))
+
+      Speed2Probe.reset()
+      let runStart = Self.mainThreadTime()
+      try? await Task.sleep(for: .seconds(10))
+      let runningMs = (Self.mainThreadTime() - runStart) * 1_000
+      let runningEvals = Speed2Probe.snapshot().breathingBodyEvals
+
+      hostVC.rootView = PlanListPopover(plan: plan, phase: .ended)
+      try? await Task.sleep(for: .seconds(1))
+      let endStart = Self.mainThreadTime()
+      try? await Task.sleep(for: .seconds(10))
+      let endedMs = (Self.mainThreadTime() - endStart) * 1_000
+      hostVC.view.removeFromSuperview()
+
+      Speed2Probe.update {
+        $0.breathingBodyEvals = runningEvals
+        $0.breathingRunningMainCpuMs = (runningMs * 100).rounded() / 100
+        $0.breathingEndedMainCpuMs = (endedMs * 100).rounded() / 100
+      }
+      var result = BenchResult(
+        device: Self.deviceModel, system: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)",
+        maximumFramesPerSecond: window.windowScene?.screen.maximumFramesPerSecond ?? 60,
+        entries: 0, rows: 0)
+      result.probe = Speed2Probe.snapshot()
+      Self.write(result)
+    }
+
+    /// Generates a 4000x3000 PNG, measures background prewarm + hit vs footprint and preserved point size.
+    private func themeBg() async {
+      try? await Task.sleep(for: .seconds(2))
+      let url = URL.temporaryDirectory.appending(path: "bench-theme-bg-4000x3000.png")
+      defer { try? FileManager.default.removeItem(at: url) }
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1
+      format.opaque = true
+      let png = UIGraphicsImageRenderer(size: CGSize(width: 4000, height: 3000), format: format).pngData { ctx in
+        UIColor(red: 0.14, green: 0.24, blue: 0.38, alpha: 1).setFill()
+        ctx.fill(CGRect(x: 0, y: 0, width: 4000, height: 3000))
+      }
+      try? png.write(to: url, options: .atomic)
+      ThemeBackgroundImageCache.shared.clear()
+      let baseFootprint = await Self.settledFootprint()
+
+      Speed2Probe.reset()
+      ThemeBackgroundImageCache.shared.prewarm([url], staticOnly: false)
+      try? await Task.sleep(for: .milliseconds(800))
+      let image = ThemeBackgroundImageCache.shared.image(at: url, staticOnly: false)
+      let afterFootprint = await Self.settledFootprint()
+
+      Speed2Probe.update {
+        $0.themeBgBaseFootprintMB = baseFootprint
+        $0.themeBgAfterPrewarmFootprintMB = afterFootprint
+        $0.themeBgDecodedPointWidth = image.map { Double($0.size.width) }
+        $0.themeBgDecodedPointHeight = image.map { Double($0.size.height) }
+        $0.themeBgDecodedPixelWidth = image?.cgImage?.width
+        $0.themeBgDecodedPixelHeight = image?.cgImage?.height
+      }
+      var result = BenchResult(
+        device: Self.deviceModel, system: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)",
+        maximumFramesPerSecond: 60, entries: 0, rows: 0)
+      result.probe = Speed2Probe.snapshot()
       Self.write(result)
     }
 
@@ -804,6 +994,10 @@
     var streamCodeParses = 0
     /// Views in rows laid out wider than the list while it scrolled, by type.
     var wideViews: [String: Int] = [:]
+    /// Batch #2 probe counters and CPU timings captured for the benchmark window.
+    var probe: Speed2Probe.Snapshot?
+    /// Batch #2 probe counters captured during the scroll phase of the home benchmark.
+    var probeAfterScroll: Speed2Probe.Snapshot?
   }
 
   /// One tap of the open bench: round 1 with no model of the session yet, round 2 with one whose

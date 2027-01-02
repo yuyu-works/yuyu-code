@@ -9,12 +9,26 @@ import SwiftUI
 extension HostModel {
   /// The unarchived sub-agents a session started, oldest first.
   func subagents(of sessionId: String) -> [SessionSummary] {
-    SessionSubagents.directSubagents(of: sessionId, index: homeIndex, summary: { summary($0) })
+    #if DEBUG
+      let probeStart = Speed2Probe.threadCpuMs()
+      defer {
+        let elapsed = max(0, Speed2Probe.threadCpuMs() - probeStart)
+        Speed2Probe.update { $0.subagentsLookupCalls += 1; $0.subagentsLookupCpuMs += elapsed }
+      }
+    #endif
+    return SessionSubagents.directSubagents(of: sessionId, index: homeIndex, summary: { summary($0) })
   }
 
   /// Those and the sub-agents they started in turn, as the count of the running ones has them.
   func allSubagents(of sessionId: String) -> [SessionSummary] {
-    SessionSubagents.allSubagents(of: sessionId, index: homeIndex, summary: { summary($0) })
+    #if DEBUG
+      let probeStart = Speed2Probe.threadCpuMs()
+      defer {
+        let elapsed = max(0, Speed2Probe.threadCpuMs() - probeStart)
+        Speed2Probe.update { $0.subagentsLookupCalls += 1; $0.subagentsLookupCpuMs += elapsed }
+      }
+    #endif
+    return SessionSubagents.allSubagents(of: sessionId, index: homeIndex, summary: { summary($0) })
   }
 
   /// The session a sub-agent works for in the end, past the sub-agents between them. Its menus name
@@ -32,13 +46,27 @@ extension HostModel {
 
   /// The unarchived user-originated sub-sessions hanging under a session, in tree order.
   func childSessions(of sessionId: String) -> [SessionSummary] {
-    SessionSubagents.childSessions(of: sessionId, index: homeIndex, summary: { summary($0) })
+    #if DEBUG
+      let probeStart = Speed2Probe.threadCpuMs()
+      defer {
+        let elapsed = max(0, Speed2Probe.threadCpuMs() - probeStart)
+        Speed2Probe.update { $0.subagentsLookupCalls += 1; $0.subagentsLookupCpuMs += elapsed }
+      }
+    #endif
+    return SessionSubagents.childSessions(of: sessionId, index: homeIndex, summary: { summary($0) })
   }
 
   /// What hangs under a session, as on the desktop's sidebar: its sub-sessions at any depth, a
   /// sub-agent's included, and its own sub-agents; oldest first, archived ones left out.
   func subSessionList(of sessionId: String) -> [SessionSummary] {
-    SessionSubagents.subSessionList(of: sessionId, index: homeIndex, summary: { summary($0) })
+    #if DEBUG
+      let probeStart = Speed2Probe.threadCpuMs()
+      defer {
+        let elapsed = max(0, Speed2Probe.threadCpuMs() - probeStart)
+        Speed2Probe.update { $0.subagentsLookupCalls += 1; $0.subagentsLookupCpuMs += elapsed }
+      }
+    #endif
+    return SessionSubagents.subSessionList(of: sessionId, index: homeIndex, summary: { summary($0) })
   }
 }
 

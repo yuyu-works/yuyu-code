@@ -467,6 +467,9 @@ final class SwarmSessionModel {
   private func resolveMemberSessionId(
     _ member: SwarmMember, members: [SwarmMember], coordinatorSessionId: String
   ) -> String? {
+    #if DEBUG
+      Speed2Probe.update { $0.swarmResolveCalls += 1 }
+    #endif
     if member.role == .coordinator { return coordinatorSessionId }
     guard let host else { return nil }
     if let sid = member.sessionId, host.summary(sid) != nil { return sid }

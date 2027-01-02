@@ -51,6 +51,9 @@ final class RequestStore {
   /// kept until one of them changes. A list whose rows go with an animation reads `items`.
   func standing(in app: AppModel) -> [NeedItem] {
     shown.value { [weak self, weak app] in
+      #if DEBUG
+        Speed2Probe.update { $0.requestStandingEvals += 1 }
+      #endif
       guard let self, let app else { return [] }
       return items(in: app)
     }
@@ -93,6 +96,16 @@ final class RequestStore {
   /// The sessions whose requests are read, answered ones too, so they come back once the host says
   /// they still wait.
   func sources(in app: AppModel) -> [AskSource] {
+    #if DEBUG
+      let probeStart = Speed2Probe.threadCpuMs()
+      defer {
+        let elapsed = max(0, Speed2Probe.threadCpuMs() - probeStart)
+        Speed2Probe.update {
+          $0.requestSourcesCalls += 1
+          $0.requestSourcesCpuMs += elapsed
+        }
+      }
+    #endif
     let hosts = app.hosts
     var seen: Set<SessionRef> = []
     var sessions: [AskSource] = []
@@ -122,7 +135,17 @@ final class RequestStore {
 
   /// The tasks that wait for the user, whose views say what for.
   func tasks(on hosts: [HostModel]) -> [HomeNode] {
-    hosts.flatMap(\.cachedNeedsYou).filter { $0.isTask && $0.ownWaits }
+    #if DEBUG
+      let probeStart = Speed2Probe.threadCpuMs()
+      defer {
+        let elapsed = max(0, Speed2Probe.threadCpuMs() - probeStart)
+        Speed2Probe.update {
+          $0.requestTasksCalls += 1
+          $0.requestTasksCpuMs += elapsed
+        }
+      }
+    #endif
+    return hosts.flatMap(\.cachedNeedsYou).filter { $0.isTask && $0.ownWaits }
   }
 }
 
@@ -178,6 +201,9 @@ struct RequestReads: ViewModifier {
   @Environment(\.scenePhase) private var phase
 
   func body(content: Content) -> some View {
+    #if DEBUG
+      Speed2Probe.update { $0.requestReadsBodyEvals += 1 }
+    #endif
     let store = app.requests
     let active = phase == .active
     let reading = app.requestReadOwner(phase) == .app
