@@ -105,6 +105,7 @@ class HomeCardSwipeTest {
     fun wideningMidSwipeCancelsIt() = withSwipeRow(initialWidth = 360.dp) {
         // 240 px passes full at 360 dp (208.32 px) but not at 460 dp (270.32 px).
         swipeLeft(startX = 320f, distance = 240f, release = false)
+        repeat(4) { advance(16) } // The drawn position trails the finger by a frame or two.
         assertTrue(hasText(YuyuStrings.t("Release to archive")))
         setWidth(460.dp)
         assertSwipeCancelled(Offset(80f, 36f))
@@ -115,6 +116,7 @@ class HomeCardSwipeTest {
     @Test
     fun narrowingMidSwipeCancelsIt() = withSwipeRow(initialWidth = 460.dp) {
         swipeLeft(startX = 440f, distance = 300f, release = false)
+        repeat(4) { advance(16) } // The drawn position trails the finger by a frame or two.
         assertTrue(hasText(YuyuStrings.t("Release to archive")))
         setWidth(260.dp)
         // The row springs back while the finger is still down.
