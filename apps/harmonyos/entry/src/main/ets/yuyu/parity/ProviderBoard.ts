@@ -135,7 +135,7 @@ export class ProviderBoard {
         const origins = serviceOrigins(item);
         const suffix = item.last4?.trim();
         const service = suffix && origins.length ? JSON.stringify([origins[0], suffix]) : id;
-        const currency = (item.balance?.currency ?? item.currency ?? '').trim().toUpperCase();
+        const currency = (item.balance?.currency || item.currency || '').trim().toUpperCase();
         if (currency) {
           const known = currencies.get(service);
           // A loading copy can inherit one known currency, never guess between two.

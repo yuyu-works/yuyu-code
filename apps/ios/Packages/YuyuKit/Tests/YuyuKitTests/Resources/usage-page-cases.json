@@ -8251,6 +8251,71 @@
     "failed": 0,
     "separate": false
    }
+  },
+  {
+   "name": "第二台还没读过、没写币种：跟着同一把密钥",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 100,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null,
+       "scope": "key"
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "keyQuota",
+      "left": 100,
+      "tone": "ok",
+      "currency": "CNY"
+     }
+    ],
+    "kind": "keys",
+    "sums": [
+     {
+      "currency": "CNY",
+      "amount": 100
+     }
+    ],
+    "failed": 0,
+    "separate": false
+   }
   }
  ],
  "secondTab": [

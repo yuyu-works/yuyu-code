@@ -7,12 +7,19 @@ public struct UsageBalanceAccounts: Sendable {
     public let provider: HostModelProvider
     let online: Bool
     let agents: [String]
+    /// What its own reading or settings name, or else what its key is known by on another computer.
+    fileprivate var currency: String
 
     public init(hostId: String, provider: HostModelProvider, online: Bool, agents: [String]) {
       self.hostId = hostId
       self.provider = provider
       self.online = online
       self.agents = agents
+      // A failed read may carry no currency; the provider's own setting still names one.
+      currency =
+        [provider.balance?.currency, provider.currency]
+        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+        .first { !$0.isEmpty } ?? ""
     }
 
     fileprivate var id: String { hostId + "\n" + provider.id }
@@ -23,8 +30,6 @@ public struct UsageBalanceAccounts: Sendable {
 
     /// The services its money may sit with: the preset, then the host of every address.
     fileprivate var services: [Service] {
-      let currency = (provider.balance?.currency ?? provider.currency ?? "")
-        .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
       let hosts = provider.endpoints.hosts.map { host -> Service in
         let name = host.lowercased()
         return .custom(name.hasSuffix(".") ? String(name.dropLast()) : name, currency)
@@ -47,6 +52,13 @@ public struct UsageBalanceAccounts: Sendable {
       guard let suffix = provider.key.last4?.trimmingCharacters(in: .whitespacesAndNewlines), !suffix.isEmpty
       else { return .separate(id) }
       return .copy(service, suffix)
+    }
+
+    /// The copy without its currency.
+    fileprivate var key: Identity {
+      var source = self
+      source.currency = ""
+      return source.copy
     }
 
     /// A failed refresh may still carry a stale amount. Prefer any successful reading.
@@ -119,7 +131,17 @@ public struct UsageBalanceAccounts: Sendable {
   public let keyTile: UsagePageRules.Money?
 
   public init(_ sources: [Source]) {
-    let shown = sources.filter { !$0.provider.isLocal && !$0.provider.disabled }
+    var shown = sources.filter { !$0.provider.isLocal && !$0.provider.disabled }
+    var currencies: [Identity: Set<String>] = [:]
+    for source in shown where !source.currency.isEmpty {
+      currencies[source.key, default: []].insert(source.currency)
+    }
+    // A copy that names no currency takes the one its key is known by, never one of two.
+    for index in shown.indices where shown[index].currency.isEmpty {
+      if let known = currencies[shown[index].key], known.count == 1, let currency = known.first {
+        shown[index].currency = currency
+      }
+    }
     // Scope belongs to the copies, even if the newest successful reading came from an older host.
     var copies: [Identity: Copies] = [:]
     for source in shown {

@@ -180,7 +180,7 @@ import Testing
 
   @Test func balancesOfSeveralComputers() throws {
     let cases = try Fixture.load().balanceAccounts
-    #expect(cases.count == 18)
+    #expect(cases.count == 19)
     for item in cases {
       let sources = item.sources.map { row in
         UsageBalanceAccounts.Source(hostId: row.host, provider: row.provider, online: row.online, agents: [])

@@ -33,14 +33,14 @@ function serviceOrigins({ provider }: WalletSource): string[] {
   return origins
 }
 
-const currencyOf = (w: WalletSource) =>
+const ownCurrency = (w: WalletSource) =>
   (w.balance?.currency || w.provider?.currency || '').trim().toUpperCase()
 
 // A missing key suffix or an unrecognizable endpoint is never evidence of a match.
-function copyKey(w: WalletSource): string {
+function keyOf(w: WalletSource): string {
   const suffix = w.provider?.key.last4?.trim()
   const service = serviceOrigins(w)[0]
-  return JSON.stringify(suffix && service ? [service, suffix, currencyOf(w)] : ['single', w.id])
+  return JSON.stringify(suffix && service ? [service, suffix] : ['single', w.id])
 }
 
 function latest<T extends WalletSource>(a: T, b: T): T {
@@ -58,6 +58,18 @@ export function usageWallets<T extends WalletSource>(
   online: ReadonlySet<string>,
 ) {
   const sources = listed.filter((w) => !w.local && !w.provider?.disabled)
+  const currencies = new Map<string, Set<string>>()
+  for (const source of sources) {
+    const currency = ownCurrency(source)
+    const key = keyOf(source)
+    if (currency) currencies.set(key, (currencies.get(key) ?? new Set<string>()).add(currency))
+  }
+  // A copy that names no currency takes the one its key is known by, never one of two.
+  const currencyOf = (w: T) => {
+    const known = currencies.get(keyOf(w))
+    return ownCurrency(w) || (known?.size === 1 ? [...known][0]! : '')
+  }
+  const copyKey = (w: T) => JSON.stringify([keyOf(w), currencyOf(w)])
   const scopes = new Map<string, Set<ProviderBalanceScope>>()
   for (const source of sources) {
     const scope = knownScope(source.balance)
