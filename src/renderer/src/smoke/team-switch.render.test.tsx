@@ -11,7 +11,7 @@ import { applyLanguage } from '@renderer/lib/i18n'
 import { useAccountStore } from '@renderer/stores/account'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { applyTeamsSnapshot, useTeamsStore } from '@renderer/stores/teams'
-import { openSession, openTeamMembers, useViewStore } from '@renderer/stores/view'
+import { openNewSession, openSession, openTeamMembers, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 vi.mock('@renderer/stores/git', async (original) => ({
@@ -411,4 +411,46 @@ it('shows the members that came when a browser could not read another list', asy
   expect(screen.getByText('Jade')).toBeTruthy()
   expect(useTeamsStore.getState().opening).toBeNull()
   expect(api.syncTeam).not.toHaveBeenCalled()
+})
+
+it.each(['after the read failed', 'during the read'])(
+  'leaves the user where they went when the team comes %s',
+  async (when) => {
+    await open()
+    const missing = snapshot(null)
+    delete missing.byTeamId.Lotus
+    const read = Promise.withResolvers<unknown>()
+    api.setActiveTeam.mockResolvedValue(missing)
+    api.syncTeam.mockReturnValueOnce(read.promise)
+    await act(async () => void openTeam('Lotus'))
+    if (when === 'after the read failed') {
+      await act(async () => read.resolve({ ok: false, code: 'network' }))
+      expect(useTeamsStore.getState().opening?.failure).toEqual({ ok: false, code: 'network' })
+    }
+    act(() => openNewSession(null, null))
+    api.setActiveTeam.mockClear()
+    if (when === 'during the read') {
+      await act(async () => read.resolve({ ok: true, data: snapshot('Lotus').byTeamId.Lotus }))
+    }
+    act(() => applyTeamsSnapshot(snapshot(null)))
+    await settle()
+    expect(ownPage()).toMatchObject([{ kind: 'new' }, null])
+    expect(useTeamsStore.getState().opening).toBeNull()
+    expect(api.setActiveTeam).not.toHaveBeenCalled()
+  },
+)
+
+it('selects a team that came while its page was still open', async () => {
+  await open()
+  const missing = snapshot(null)
+  delete missing.byTeamId.Lotus
+  api.setActiveTeam.mockResolvedValue(missing)
+  api.syncTeam.mockResolvedValueOnce({ ok: false, code: 'network' })
+  await act(() => openTeam('Lotus'))
+  api.setActiveTeam.mockClear()
+  api.setActiveTeam.mockImplementation(async (id) => snapshot(id))
+  act(() => applyTeamsSnapshot(snapshot(null)))
+  await settle()
+  expect(api.setActiveTeam).toHaveBeenCalledExactlyOnceWith('Lotus')
+  expect(useTeamsStore.getState().snapshot?.activeTeamId).toBe('Lotus')
 })

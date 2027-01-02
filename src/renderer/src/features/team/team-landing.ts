@@ -6,6 +6,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { switchActiveInstance, useInstancesStore } from '@renderer/stores/instances'
 import { isTeamRead, readChosenTeam, selectActiveTeam, useTeamsStore } from '@renderer/stores/teams'
 import {
+  guardViewChange,
   openNewSession,
   openTeamDevices,
   openTeamMembers,
@@ -78,8 +79,14 @@ export async function openTeam(
   const known = joined ?? team?.summary ?? listed
   if (!snapshot || !known) return teamNotOpened(known?.name)
   if (snapshot.activeTeamId !== teamId || !isTeamRead(team)) {
-    openTeamDevices(teamId)
-    return readChosenTeam({ teamId, instanceId: known.instanceId, name: known.name })
+    const { instanceId, name } = known
+    let reading: Promise<void> | undefined
+    // Unsaved edits may keep the page, and then there is nothing to read for.
+    guardViewChange(() => {
+      openTeamDevices(teamId)
+      reading = readChosenTeam({ teamId, instanceId, name })
+    })
+    return reading
   }
   const view = joined ? { kind: 'team-devices' as const } : teamLanding(team)
   if (view.kind === 'team-devices') openTeamDevices(teamId)

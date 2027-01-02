@@ -11,6 +11,7 @@ import type {
 import { errorMessage } from '@renderer/lib/host'
 import { isPageHidden } from '@renderer/lib/page-visibility'
 import { retryInstanceAccess } from './instances'
+import { useViewStore } from './view'
 
 const EMPTY_TEAMS: TeamSummary[] = []
 
@@ -76,6 +77,12 @@ export function isTeamRead(detail: TeamDetailSnapshot | undefined): detail is Te
   )
 }
 
+/** Whether the main area is still on a page of this team. */
+function isOnTeam(teamId: string): boolean {
+  const { main } = useViewStore.getState()
+  return 'teamId' in main && main.teamId === teamId
+}
+
 /** Shows `teamId` as the active team ahead of main's answer. */
 function showActive(teamId: string | null): Partial<TeamsStore> {
   const { snapshot, switchEpoch } = useTeamsStore.getState()
@@ -90,7 +97,9 @@ export function applyTeamsSnapshot(snapshot: TeamsSnapshot): void {
   )
     return
   confirmed = snapshot.activeTeamId
-  const { opening, snapshot: before } = useTeamsStore.getState()
+  const { opening: asked, snapshot: before } = useTeamsStore.getState()
+  // Never bring the user back to a team that main has not selected once they went elsewhere.
+  const opening = asked && (confirmed === asked.teamId || isOnTeam(asked.teamId)) ? asked : null
   const read = opening !== null && isTeamRead(snapshot.byTeamId[opening.teamId])
   const activeTeamId = opening ? opening.teamId : wanted === undefined ? confirmed : wanted
   useTeamsStore.setState((prev) => ({
@@ -285,6 +294,10 @@ export async function readChosenTeam({ teamId, instanceId, name }: ChosenTeam): 
     const read = await api.syncTeam(instanceId, teamId)
     if (!read.ok) failure = read
     if (!current()) return
+    if (confirmed !== teamId && !isOnTeam(teamId)) {
+      useTeamsStore.setState({ opening: null, ...showActive(confirmed) })
+      return
+    }
     const snapshot = await api.setActiveTeam(teamId)
     if (!current()) return
     applyTeamsSnapshot(snapshot)
