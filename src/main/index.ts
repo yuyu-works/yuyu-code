@@ -2472,6 +2472,7 @@ async function start(): Promise<void> {
     },
     event: (hostId, event) => {
       island.remoteEvent(hostId, event)
+      screenWindowsRef?.hostEvent(hostId, event)
       closeRemoteReminder(hostId, event)
       trayHostAgents?.event(hostId, event)
       const typed = event as HostEvent

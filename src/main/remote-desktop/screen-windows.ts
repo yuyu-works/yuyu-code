@@ -438,6 +438,13 @@ export class ScreenWindows {
     }))
   }
 
+  /** Every window of the computer reads its shortcuts again, and never hears the other settings. */
+  hostEvent(hostId: string, event: unknown): void {
+    if ((event as { type?: unknown } | null)?.type !== 'settings.changed') return
+    for (const { window } of this.forHost(hostId))
+      sendEvent(liveContents(window), 'screen-window:shortcuts-changed', null)
+  }
+
   /** A screen can hear its own computer return, but never receives the host list. */
   hostsChanged(hosts: readonly Pick<HostStatus, 'id' | 'connection' | 'removed'>[] | null): void {
     const account = this.deps.account?.signedIn()?.id

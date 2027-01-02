@@ -622,6 +622,112 @@ it('opens a second display without moving the first and closes only the requeste
   expect(windows.list()).toHaveLength(0)
 })
 
+it.each([
+  'taken over',
+  'refused',
+  'no answer',
+  'closed twice',
+  'quitting',
+  'on its own',
+  'by its page',
+])('lets another window take the control over before one closes: %s', (how) => {
+  vi.useFakeTimers()
+  onTestFinished(() => void vi.useRealTimers())
+  const windows = new ScreenWindows({ systemLocale: 'en' })
+  windows.quitting = () => how === 'quitting'
+  const closed: number[] = []
+  const make = (index: number) => {
+    const contents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
+    const win = Object.assign(new EventEmitter(), {
+      webContents: contents,
+      isDestroyed: () => false,
+      close: () => {
+        const event = { preventDefault: vi.fn() }
+        win.emit('close', event)
+        if (event.preventDefault.mock.calls.length) return
+        closed.push(index)
+        win.emit('closed')
+      },
+    })
+    fake.create.mockReturnValueOnce(win)
+    windows.open({
+      hostId: 'a',
+      hostName: 'A',
+      mode: 'control',
+      routeKind: 'p2p',
+      requestId: 'r' + index,
+      displayIndex: index,
+      additional: index > 0,
+    })
+    const sender = contents as unknown as IpcMainEvent['sender']
+    windows.setTaken(sender)
+    return { win, sender }
+  }
+  const alone = how === 'on its own'
+  const [first, second, third] = (alone ? [0] : [0, 1, 2]).map(make)
+  const join = (sender: IpcMainEvent['sender'], index: number) =>
+    windows.display(sender, { type: 'state', hostId: 'a', viewerId: 'v' + index, index })
+  for (const [index, one] of [first, second, third].entries()) if (one) join(one.sender, index)
+  const told = (sender: IpcMainEvent['sender']) =>
+    fake.event.mock.calls.filter((call) => call[0] === sender && call[2]?.closing === 'v0').length
+  const answer = (sender: IpcMainEvent['sender'], index: number, done: boolean) =>
+    windows.display(sender, {
+      type: 'relieved',
+      hostId: 'a',
+      viewerId: 'v' + index,
+      from: 'v0',
+      done,
+    })
+  fake.event.mockClear()
+  if (how === 'by its page') windows.closeOf(first!.sender)
+  else first!.win.close()
+  if (alone || how === 'quitting') return expect(closed).toEqual([0])
+  // The closing window hears it too, and lets go of the control without asking for it again.
+  expect([told(first!.sender), told(second!.sender), told(third!.sender)]).toEqual([1, 1, 0])
+  expect(closed).toEqual([])
+  answer(third!.sender, 1, true)
+  expect(closed).toEqual([])
+  if (how === 'closed twice') first!.win.close()
+  else if (how === 'no answer') {
+    vi.advanceTimersByTime(999)
+    expect(closed).toEqual([])
+    vi.advanceTimersByTime(1)
+  } else if (how === 'refused') {
+    answer(second!.sender, 1, false)
+    expect([told(third!.sender), closed.length]).toEqual([1, 0])
+    answer(third!.sender, 2, false)
+  } else answer(second!.sender, 1, true)
+  expect(closed).toEqual([0])
+  vi.runAllTimers()
+  expect(closed).toEqual([0])
+})
+
+it('tells only the windows of a computer that its settings changed, and nothing of them', () => {
+  const windows = new ScreenWindows({ systemLocale: 'en' })
+  const open = (hostId: string) => {
+    const contents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
+    fake.create.mockReturnValueOnce(
+      Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false }),
+    )
+    windows.open({ hostId, hostName: hostId, mode: 'control', routeKind: 'p2p' })
+    return contents
+  }
+  const a = open('a')
+  open('b')
+  fake.event.mockClear()
+  windows.hostEvent('a', { type: 'projects.changed' })
+  windows.hostEvent('a', null)
+  expect(fake.event).not.toHaveBeenCalled()
+  windows.hostEvent('a', { type: 'settings.changed', settings: { secret: 1 } })
+  expect(fake.event.mock.calls).toEqual([[a, 'screen-window:shortcuts-changed', null]])
+  const reload = vi.fn()
+  const off = api.screen.onShortcutsChanged(reload)
+  incoming.emit('screen-window:shortcuts-changed', null)
+  off()
+  incoming.emit('screen-window:shortcuts-changed', null)
+  expect(reload).toHaveBeenCalledOnce()
+})
+
 it('only reads and edits shortcuts for the computer bound to the calling screen', async () => {
   const windows = new ScreenWindows({ systemLocale: 'en' })
   const sender = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })

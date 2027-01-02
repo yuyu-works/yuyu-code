@@ -256,6 +256,7 @@ export interface ScreenWindowEvents {
   'screen-window:open-failed': ScreenWindowFailure
   'screen-window:last-frame': ScreenWindowLastFrame
   'screen-window:host-online': null
+  'screen-window:shortcuts-changed': null
   /** To such a window: the main window wants its screen. */
   'screen-window:asked-back': null
   'screen-window:mark-hand-back': { id: string; cancel: boolean }
@@ -310,6 +311,8 @@ export interface ScreenWindowApi {
     /** Reads or replaces only the list for the computer bound to this window. */
     shortcutAccount(): Promise<string | null | undefined>
     shortcuts(items?: RemoteDesktopShortcut[]): Promise<RemoteDesktopShortcuts | undefined>
+    /** The computer's settings changed, its shortcuts perhaps among them. */
+    onShortcutsChanged(listener: () => void): () => void
     onHostOnline(listener: () => void): () => void
     /** Says that the window is connected and keeps the main window's read-only state current. */
     taken(watchOnly?: ScreenHandover['watchOnly'], choiceAt?: number): void

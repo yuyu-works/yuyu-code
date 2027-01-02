@@ -57,6 +57,11 @@ const standalone = vi.hoisted(() => ({
     standalone.online.add(listener)
     return () => standalone.online.delete(listener)
   },
+  changed: new Set<() => void>(),
+  onShortcutsChanged(listener: () => void): () => void {
+    standalone.changed.add(listener)
+    return () => standalone.changed.delete(listener)
+  },
   taken: vi.fn(),
   failed: vi.fn(),
   giveBack: vi.fn(),
@@ -2703,6 +2708,29 @@ it('rechecks a standalone identity before reading an old computer on each menu o
   await settle()
   expect(standalone.shortcuts).toHaveBeenCalledOnce()
   expect(read.mock.calls.some(([key]) => key.includes('owner'))).toBe(false)
+})
+
+it('follows shortcuts changed elsewhere in an open window without losing what is being typed', async () => {
+  const list = (...ids: string[]) => macFile(...ids).remoteDesktop.shortcuts
+  standalone.shortcuts.mockResolvedValue(list('copy'))
+  mountScreen()
+  await editList()
+  const change = async () => {
+    await act(async () => standalone.changed.forEach((listener) => listener()))
+    await settle()
+  }
+  standalone.shortcuts.mockResolvedValue(list('copy', 'save'))
+  await change()
+  expect(button('Remove Save')).toBeTruthy()
+  await click('Add')
+  const name = screen.getByRole('textbox')
+  fireEvent.change(name, { target: { value: 'Mine' } })
+  standalone.shortcuts.mockResolvedValue(list('undo'))
+  await change()
+  expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Mine')
+  await click('Cancel')
+  expect(button('Remove Undo')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Remove Save' })).toBeNull()
 })
 
 it('uses the same account for a local list after moving the screen out and back', async () => {
