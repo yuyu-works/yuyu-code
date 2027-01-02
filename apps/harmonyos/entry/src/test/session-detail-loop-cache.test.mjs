@@ -459,28 +459,29 @@ test('SessionDetailPage loop computes editableEntryIds once across 80 user rows 
 
   textOn(page);
 
-  assert.equal(editableCalls, 1, `editableEntryIds must be computed once across 80 user rows, got ${editableCalls}`);
-  assert.equal(capturedThreadEntryProps.length, 162);
+  assert.equal(editableCalls, 1, `editableEntryIds must be computed once per render pass, got ${editableCalls}`);
+  assert.equal(capturedThreadEntryProps.length, 40, 'initial long thread renders only the last 40 rows');
 
-  const userProps0 = capturedThreadEntryProps[0];
-  const assistantProps0 = capturedThreadEntryProps[1];
-  const userProps79 = capturedThreadEntryProps[158];
-  const noticeProps = capturedThreadEntryProps[160];
-  const stepProps = capturedThreadEntryProps[161];
+  // Last 40 rows of the 162-row thread end with user-79, assistant-79, notice, step-1
+  const tailUserProps = capturedThreadEntryProps[0];
+  const tailAssistantProps = capturedThreadEntryProps[1];
+  const userProps79 = capturedThreadEntryProps[36];
+  const noticeProps = capturedThreadEntryProps[38];
+  const stepProps = capturedThreadEntryProps[39];
 
   // Ordinary rows receive the exact same shared empty constants and no notice metadata
-  assert.equal(userProps0.canEdit, true);
+  assert.equal(tailUserProps.canEdit, true);
   assert.equal(userProps79.canEdit, true);
-  assert.equal(userProps0.agentOptions.length, 0);
-  assert.equal(userProps0.providers.length, 0);
-  assert.equal(userProps0.hostAgents.length, 0);
-  assert.strictEqual(userProps0.agentOptions, assistantProps0.agentOptions);
-  assert.strictEqual(userProps0.agentOptions, userProps79.agentOptions);
-  assert.strictEqual(userProps0.providers, assistantProps0.providers);
-  assert.strictEqual(userProps0.hostAgents, assistantProps0.hostAgents);
-  assert.equal(userProps0.noticeActions, undefined);
-  assert.equal(userProps0.noticeCanSwitchAgent, false);
-  assert.equal(userProps0.noticeBackupName, '');
+  assert.equal(tailUserProps.agentOptions.length, 0);
+  assert.equal(tailUserProps.providers.length, 0);
+  assert.equal(tailUserProps.hostAgents.length, 0);
+  assert.strictEqual(tailUserProps.agentOptions, tailAssistantProps.agentOptions);
+  assert.strictEqual(tailUserProps.agentOptions, userProps79.agentOptions);
+  assert.strictEqual(tailUserProps.providers, tailAssistantProps.providers);
+  assert.strictEqual(tailUserProps.hostAgents, tailAssistantProps.hostAgents);
+  assert.equal(tailUserProps.noticeActions, undefined);
+  assert.equal(tailUserProps.noticeCanSwitchAgent, false);
+  assert.equal(tailUserProps.noticeBackupName, '');
 
   // Notice card receives real switch choices and agent metadata
   assert.equal(noticeProps.noticeCanSwitchAgent, true);
@@ -492,4 +493,13 @@ test('SessionDetailPage loop computes editableEntryIds once across 80 user rows 
   assert.strictEqual(stepProps.agentOptions, realAgentOptions);
   assert.strictEqual(stepProps.providers, realProviders);
   assert.strictEqual(stepProps.hostAgents, realHostAgents);
+
+  // Expanding to the full 162-row thread reuses the cached editableEntryIds set and renders all 162 rows
+  capturedThreadEntryProps.length = 0;
+  page.ensureRowIndexRendered(0);
+  textOn(page);
+  assert.equal(editableCalls, 1, `editableEntryIds must stay cached across window expansion, got ${editableCalls}`);
+  assert.equal(capturedThreadEntryProps.length, 162);
+  assert.equal(capturedThreadEntryProps[0].canEdit, true);
+  assert.strictEqual(capturedThreadEntryProps[0].agentOptions, capturedThreadEntryProps[158].agentOptions);
 });

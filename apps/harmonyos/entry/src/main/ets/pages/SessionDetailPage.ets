@@ -122,7 +122,9 @@ import {
   AnswerNotShown,
   AnswerPause,
   askedRequestOf,
+  computeThreadWindow,
   DockPlace,
+  preservedOffsetAfterPrepend,
   waitingOpenRequests,
   waitingPermission,
   workflowSourceId,
@@ -295,6 +297,14 @@ export interface ThreadReading {
   offset: number;
   followReplies: boolean;
   expandedKeys: string[];
+  /** First rendered row id when leaving the session, so restoring offset aligns with the same window. */
+  anchorRowId?: string;
+}
+
+interface PrependScrollAnchor {
+  generation: number;
+  anchorHeight: number;
+  anchorOffset: number;
 }
 
 export interface ThreadVisit {
@@ -367,6 +377,14 @@ export struct SessionDetailPage {
     this.store?.sessionBlobsByKey !== undefined ? this.store.sessionBlobsByKey[key] : undefined;
   @State private paletteVersion: number = 0;
   @State private hostMetaVersion: number = 0;
+  @State private renderStart: number = 0;
+  private windowSessionId: string = '';
+  private windowInitialized: boolean = false;
+  private windowAnchorRowId: string = '';
+  private restoreAnchorRowId: string = '';
+  private restoreNeedsFullHistory: boolean = false;
+  private prependAnchor?: PrependScrollAnchor;
+  private prependFallbackTimer: number = -1;
   private closed: boolean = false;
   private linkVisit: number = 0;
   private editor: TextAreaController = new TextAreaController();
@@ -705,10 +723,216 @@ export struct SessionDetailPage {
     this.syncThreadRefs();
   }
 
+  private resetRenderWindowState(reading: ThreadReading | undefined): void {
+    clearTimeout(this.prependFallbackTimer);
+    this.prependAnchor = undefined;
+    this.windowSessionId = this.sessionId;
+    this.windowInitialized = false;
+    this.windowAnchorRowId = '';
+    this.renderStart = 0;
+    const restoring = reading !== undefined && !reading.followReplies && !this.revealRequestId;
+    this.restoreAnchorRowId = restoring ? (reading.anchorRowId ?? '') : '';
+    this.restoreNeedsFullHistory = restoring && reading.anchorRowId === undefined && reading.offset > 0;
+  }
+
+  private findRowIndexForEntry(rows: ConversationRow[], entryId: string): number {
+    if (entryId.length === 0) return -1;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (row.id === entryId) return i;
+      for (let j = 0; j < row.entries.length; j++) {
+        if (row.entries[j].id === entryId) return i;
+      }
+    }
+    return -1;
+  }
+
+  private initialWindowStartFor(rows: ConversationRow[]): number {
+    if (rows.length === 0) return 0;
+    if (this.restoreNeedsFullHistory) return 0;
+    const jumpId = this.resolvedJumpEntryId();
+    const targetIndex = jumpId.length > 0 ? this.findRowIndexForEntry(rows, jumpId) : -1;
+    const base = computeThreadWindow({
+      totalRows: rows.length,
+      currentStart: undefined,
+      scrollOffsetVp: 0,
+      viewportHeightVp: this.viewportHeight,
+      targetIndex: targetIndex >= 0 ? targetIndex : undefined,
+      allowNearTopExpand: false,
+    }).start;
+    if (this.restoreAnchorRowId.length > 0) {
+      for (let i = 0; i < rows.length; i++) {
+        if (rows[i].id === this.restoreAnchorRowId) {
+          return Math.min(base, i);
+        }
+      }
+    }
+    return base;
+  }
+
+  private currentWindowStart(rows: ConversationRow[]): number {
+    if (rows.length === 0) return 0;
+    if (!this.windowInitialized || this.windowSessionId !== this.sessionId) {
+      return this.initialWindowStartFor(rows);
+    }
+    return Math.max(0, Math.min(this.renderStart, rows.length - 1));
+  }
+
+  private syncRenderWindow(targetIndex?: number): void {
+    const rows = this.store?.conversation;
+    if (rows === undefined || rows.length === 0) return;
+    if (this.windowSessionId !== this.sessionId) {
+      this.windowSessionId = this.sessionId;
+      this.windowInitialized = false;
+      this.windowAnchorRowId = '';
+      this.renderStart = 0;
+    }
+    if (!this.windowInitialized) {
+      const initStart = this.initialWindowStartFor(rows);
+      const next = targetIndex !== undefined && targetIndex >= 0 && targetIndex < rows.length
+        ? computeThreadWindow({
+            totalRows: rows.length,
+            currentStart: initStart,
+            scrollOffsetVp: 0,
+            viewportHeightVp: this.viewportHeight,
+            targetIndex,
+            allowNearTopExpand: false,
+          }).start
+        : initStart;
+      this.windowInitialized = true;
+      this.renderStart = next;
+      this.windowAnchorRowId = rows[next]?.id ?? '';
+      return;
+    }
+    let prependedRows = 0;
+    if (this.renderStart > 0 && this.windowAnchorRowId.length > 0) {
+      if (rows[this.renderStart]?.id !== this.windowAnchorRowId) {
+        for (let i = 0; i < rows.length; i++) {
+          if (rows[i].id === this.windowAnchorRowId) {
+            if (i > this.renderStart) prependedRows = i - this.renderStart;
+            break;
+          }
+        }
+      }
+    }
+    const range = computeThreadWindow({
+      totalRows: rows.length,
+      currentStart: this.renderStart,
+      scrollOffsetVp: 0,
+      viewportHeightVp: this.viewportHeight,
+      targetIndex,
+      prependedRows,
+      allowNearTopExpand: false,
+    });
+    this.renderStart = range.start;
+    this.windowAnchorRowId = rows[range.start]?.id ?? '';
+  }
+
+  private ensureRowIndexRendered(rowIndex: number): boolean {
+    const rows = this.store?.conversation;
+    if (rows === undefined || rowIndex < 0 || rowIndex >= rows.length) return false;
+    const prevStart = this.currentWindowStart(rows);
+    this.syncRenderWindow(rowIndex);
+    return this.renderStart < prevStart;
+  }
+
+  private ensureEntryRendered(entryId: string): boolean {
+    const rows = this.store?.conversation;
+    if (rows === undefined || rows.length === 0 || entryId.length === 0) return false;
+    const idx = this.findRowIndexForEntry(rows, entryId);
+    if (idx < 0) return false;
+    return this.ensureRowIndexRendered(idx);
+  }
+
+  private capturePrependAnchor(): PrependScrollAnchor {
+    const anchor: PrependScrollAnchor = {
+      generation: this.scrollGeneration,
+      anchorHeight: this.contentHeight,
+      anchorOffset: this.scroller.currentOffset().yOffset,
+    };
+    this.prependAnchor = anchor;
+    clearTimeout(this.prependFallbackTimer);
+    return anchor;
+  }
+
+  private applyPrependAnchor(nextHeight: number): boolean {
+    const anchor = this.prependAnchor;
+    if (anchor === undefined) return false;
+    if (anchor.generation !== this.scrollGeneration) {
+      this.prependAnchor = undefined;
+      clearTimeout(this.prependFallbackTimer);
+      return false;
+    }
+    if (nextHeight <= anchor.anchorHeight) return false;
+    this.prependAnchor = undefined;
+    clearTimeout(this.prependFallbackTimer);
+    clearTimeout(this.scrollTimer);
+    const nextOffset = preservedOffsetAfterPrepend(anchor.anchorOffset, anchor.anchorHeight, nextHeight);
+    this.scroller.scrollTo({ xOffset: 0, yOffset: nextOffset });
+    return true;
+  }
+
+  private schedulePrependAnchorFallback(anchor: PrependScrollAnchor): void {
+    clearTimeout(this.prependFallbackTimer);
+    this.prependFallbackTimer = setTimeout((): void => {
+      if (this.prependAnchor !== anchor) return;
+      if (anchor.generation === this.scrollGeneration && this.contentHeight > anchor.anchorHeight) {
+        this.applyPrependAnchor(this.contentHeight);
+      } else {
+        this.prependAnchor = undefined;
+      }
+    }, 64);
+  }
+
+  private expandRenderedWindow(expandStep: boolean): boolean {
+    const rows = this.store?.conversation;
+    if (rows === undefined || rows.length === 0 || this.prependAnchor !== undefined) return false;
+    const currentStart = this.currentWindowStart(rows);
+    if (currentStart <= 0) return false;
+    const offset = this.scroller.currentOffset().yOffset;
+    const next = computeThreadWindow({
+      totalRows: rows.length,
+      currentStart,
+      scrollOffsetVp: offset,
+      viewportHeightVp: this.viewportHeight,
+      contentHeightVp: this.contentHeight,
+      expandStep,
+      allowNearTopExpand: !this.followReplies && !this.searching && this.restoreOffset === undefined,
+    });
+    if (next.start >= currentStart) return false;
+    const preserve = !this.followReplies && this.contentHeight > 0;
+    const anchor = preserve ? this.capturePrependAnchor() : undefined;
+    this.windowSessionId = this.sessionId;
+    this.windowInitialized = true;
+    this.renderStart = next.start;
+    this.windowAnchorRowId = rows[next.start]?.id ?? '';
+    if (anchor !== undefined) {
+      if (this.prependAnchor === anchor) {
+      this.schedulePrependAnchorFallback(anchor);
+    }
+    }
+    return true;
+  }
+
+  private visibleConversationRows(): ConversationRow[] {
+    const rows = this.store.conversation;
+    if (rows.length === 0) return rows;
+    const start = this.currentWindowStart(rows);
+    return start > 0 ? rows.slice(start) : rows;
+  }
+
+  private hasHiddenOlderRows(): boolean {
+    const rows = this.store.conversation;
+    return rows.length > 0 && this.currentWindowStart(rows) > 0;
+  }
+
   onStoreChanged(): void {
     this.syncThreadRefs();
     this.syncDockPlace();
     this.syncHostMetaBox(true);
+    if (this.store.activeThread?.sessionId === this.sessionId) {
+      this.syncRenderWindow();
+    }
     if (this.stepStopGuard && !this.stepStopGuard()) {
       this.stepStopGuard = undefined;
       this.stopTaskId = '';
@@ -816,6 +1040,7 @@ export struct SessionDetailPage {
     this.writing = false;
     const saved = this.threadVisit?.reading;
     const reading = saved?.sessionId === this.sessionId ? saved : undefined;
+    this.resetRenderWindowState(reading);
     this.expandedKeys = reading?.expandedKeys.slice() ?? [];
     this.restoreOffset = undefined;
     this.lastOffset = undefined;
@@ -909,7 +1134,8 @@ export struct SessionDetailPage {
         try { offset = this.scroller.currentOffset()?.yOffset; } catch (_) { offset = 0; }
       }
       this.threadVisit.save({ sessionId: this.sessionId, offset: offset ?? 0,
-        followReplies: this.followReplies, expandedKeys: this.expandedKeys.slice() });
+        followReplies: this.followReplies, expandedKeys: this.expandedKeys.slice(),
+        anchorRowId: this.windowAnchorRowId.length > 0 ? this.windowAnchorRowId : undefined });
       this.threadVisit.consume(this.searchEntryId, this.revealRequestId);
     }
     setTargetSightViewportHeight(0, this.sightViewportOwner);
@@ -918,6 +1144,8 @@ export struct SessionDetailPage {
     this.cardsPause.dispose();
     this.cancelSearch();
     this.stopRevealing();
+    clearTimeout(this.prependFallbackTimer);
+    this.prependAnchor = undefined;
     clearTimeout(this.fieldRevealTimer);
     clearTimeout(this.findTimer);
     clearTimeout(this.toastTimer);
@@ -1113,6 +1341,7 @@ export struct SessionDetailPage {
     this.searchPages = 0;
     this.searchBefore = Number.POSITIVE_INFINITY;
     this.searchDeadline = Date.now() + 30000;
+    if (this.renderStart > 0) this.ensureEntryRendered(this.resolvedJumpEntryId());
     if (!this.holdSearch()) this.scheduleSearch();
   }
 
@@ -1139,9 +1368,15 @@ export struct SessionDetailPage {
     }
     const hit = this.currentSearch && this.searchPos >= 0 ?
       transcriptHit(this.store.conversation, targetId, this.searchPos, this.sessionId) : null;
-    const row = this.store.conversation.find((item: ConversationRow): boolean =>
+    const rowIndex = this.store.conversation.findIndex((item: ConversationRow): boolean =>
       hit ? item.id === hit.rowId : item.entries.some((entry): boolean => entry.id === targetId));
+    const row = rowIndex >= 0 ? this.store.conversation[rowIndex] : undefined;
     if (this.store.activeThread.sessionId === this.sessionId && row !== undefined) {
+      if (this.ensureRowIndexRendered(rowIndex)) {
+        // Newly revealed rows above the window must be laid out before measuring.
+        this.scheduleSearch();
+        return;
+      }
       if (this.searchRowId !== row.id || this.searchHit?.block !== hit?.block || this.searchHit?.cell !== hit?.cell) {
         this.searchText = undefined;
         this.searchHit = hit;
@@ -1207,9 +1442,10 @@ export struct SessionDetailPage {
     const list = `transcript:${encodeURIComponent(this.sessionId)}`;
     const top = components.getRectangleById(list).windowOffset.y;
     const rows = this.store.conversation;
-    for (let index = rows.length - 1; index >= 0; index--) {
+    const start = this.currentWindowStart(rows);
+    for (let index = rows.length - 1; index >= start; index--) {
       const drawn = components.getRectangleById(`${list}:${encodeURIComponent(rows[index].id)}`);
-      if (drawn.size.height > 0 && (drawn.windowOffset.y <= top || index === 0)) {
+      if (drawn.size.height > 0 && (drawn.windowOffset.y <= top || index === start)) {
         return {
           sessionId: this.sessionId,
           entryId: rows[index].entries[0].id,
@@ -1313,6 +1549,14 @@ export struct SessionDetailPage {
     // Text wrapped anew for another width is not a new reply.
     const grew = width === Number(old.width) && height > this.contentHeight + 4;
     this.contentHeight = height;
+    if (this.prependAnchor !== undefined) {
+      if (this.applyPrependAnchor(height)) {
+        if (this.renderStart > 0 && this.viewportHeight > 0 && height > 0 && height < this.viewportHeight * 2) {
+          this.expandRenderedWindow(false);
+        }
+        return;
+      }
+    }
     const back = this.place.laidOut(width, this.scroller.currentOffset().yOffset);
     if (this.focusedFieldId) {
       if (grew) this.hasNewBelow = true;
@@ -1329,12 +1573,17 @@ export struct SessionDetailPage {
     } else if (grew) {
       this.hasNewBelow = true;
     }
+    if (this.renderStart > 0 && this.viewportHeight > 0 && height > 0 && height < this.viewportHeight * 2) {
+      this.expandRenderedWindow(false);
+    }
   }
 
   /** Goes to the end and stays there as replies come in, until the user scrolls away. */
   private followToEnd(): void {
     this.cancelSearch();
     clearTimeout(this.revealTimer);
+    clearTimeout(this.prependFallbackTimer);
+    this.prependAnchor = undefined;
     this.focusedFieldId = '';
     this.fieldScrolledAway = false;
     this.userScrollGesture = false;
@@ -1427,6 +1676,7 @@ export struct SessionDetailPage {
       this.hasNewBelow = false;
     } else if (y < 0) {
       this.followReplies = false;
+      if (this.renderStart > 0) this.expandRenderedWindow(false);
     } else if (this.followReplies && (!this.focusedFieldId || this.focusedFieldId.length === 0)) {
       this.toBottom();
     }
@@ -3374,21 +3624,27 @@ export struct SessionDetailPage {
   }
 
   private async older(): Promise<void> {
+    if (this.hasHiddenOlderRows()) {
+      this.cancelSearch();
+      this.followReplies = false;
+      this.expandRenderedWindow(true);
+      return;
+    }
     if (this.store.pageLoading || !this.store.isLive(this.sessionId)) return;
     this.cancelSearch();
     const generation = this.scrollGeneration;
     const sessionId = this.sessionId;
     const first = this.store.activeThread.entries[0]?.id;
     this.followReplies = false;
-    const anchorHeight = this.contentHeight;
-    const anchorOffset = this.scroller.currentOffset().yOffset;
+    const anchor = this.capturePrependAnchor();
     await this.store.loadOlder(this.sessionId);
-    if (generation !== this.scrollGeneration || sessionId !== this.sessionId || first === this.store.activeThread.entries[0]?.id) return;
-    clearTimeout(this.scrollTimer);
-    this.scrollTimer = setTimeout((): void => {
-      if (generation !== this.scrollGeneration) return;
-      this.scroller.scrollTo({ xOffset: 0, yOffset: anchorOffset + this.contentHeight - anchorHeight });
-    }, 16);
+    if (generation !== this.scrollGeneration || sessionId !== this.sessionId || first === this.store.activeThread.entries[0]?.id) {
+      if (this.prependAnchor === anchor) this.prependAnchor = undefined;
+      return;
+    }
+    if (this.prependAnchor === anchor) {
+      this.schedulePrependAnchorFallback(anchor);
+    }
   }
 
   private collectThreadMediaItems(): MediaItem[] {
@@ -3969,7 +4225,7 @@ export struct SessionDetailPage {
         Stack({ alignContent: Alignment.Top }) {
           Scroll(this.scroller) {
             Column({ space: 16 }) {
-              if (this.store.activeThread.older !== undefined) {
+              if (this.store.activeThread.older !== undefined || this.hasHiddenOlderRows()) {
                 Button(this.store.pageLoading ? sessionStrings(this.strings.language).loading : sessionStrings(this.strings.language).history)
                   .fontColor(this.palette.control).fontSize(scaledFont(13, this.store.textSizeIndex))
                   .backgroundColor(Color.Transparent).constraintSize({ minHeight: 36 }).padding({ left: 10, right: 10, top: 6, bottom: 6 }).responseRegion(minTouchRegion(36)).enabled(!this.store.pageLoading)
@@ -3979,7 +4235,7 @@ export struct SessionDetailPage {
                 this.store.activeThread.entries.length === 0 && this.store.threadError === null) {
                 TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20, reduceMotion: this.store.reduceMotion });
               }
-              ForEach(this.store.conversation, (row: ConversationRow) => {
+              ForEach(this.visibleConversationRows(), (row: ConversationRow) => {
                 if (row.work) {
                   WorkLine({
                     store: this.store,
