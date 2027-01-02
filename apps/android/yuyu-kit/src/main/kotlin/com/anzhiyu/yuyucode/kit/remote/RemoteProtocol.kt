@@ -53,6 +53,12 @@ const val TOOL_OUTPUT_APPEND_FEATURE: String = "tool-output-append"
 /** hello / welcome 扩展特性：超过 64 KiB 的大 JSON 回答走 `response.stream` + `bytes` + `stream.end` 流式分块压缩传输。 */
 const val RESPONSE_STREAM_FEATURE: String = "response-stream"
 
+/**
+ * welcome feature: host accepts conditional list requests (`ifNoneMatch`) for the seven
+ * conditional list methods and replies with `etag` or `notModified: true`.
+ */
+const val LIST_ETAG_FEATURE: String = "list-etag"
+
 /** hello / welcome feature: opt into explicit `devices.watchList` / `devices.unwatchList` polling while the device list is shown. */
 const val DEVICE_LIST_WATCH_FEATURE: String = "device-list-watch"
 
@@ -90,6 +96,9 @@ const val BROWSER_CONTROL_FEATURE: String = "browser-control"
  * Without it they are deleted, which the phone says before the move.
  */
 const val BOT_MOVE_KEEPS_CHATS_FEATURE: String = "bot-move-keeps-chats"
+
+/** welcome feature: host accepts Bot.work and serves bots.spend and usage.sessions. */
+const val BOT_WORK_SPEND_FEATURE: String = "bot-work-spend"
 
 /** Role declared in `hello` (`control` by default; `data` for independent multiplexed Data Lanes). */
 enum class HelloRole(val rawValue: String) {
@@ -239,7 +248,15 @@ data class Welcome(
     val resumed: Int?,
     val account: String? = null,
     val daemon: WelcomeDaemon? = null,
+    val listEpoch: String? = null,
 ) {
+    // Exclude listEpoch so logging or formatting Welcome never exposes the host epoch.
+    override fun toString(): String =
+        "Welcome(version=$version, name=$name, platform=$platform, hostVersion=$hostVersion, " +
+            "features=$features, terminal=$terminal, addresses=$addresses, relay=$relay, " +
+            "deviceId=$deviceId, deviceName=$deviceName, resume=$resume, resumed=$resumed, " +
+            "account=$account, daemon=$daemon)"
+
     companion object {
         /** 解析主机发来的 `welcome` JSON，不符合协议规范返回 null。 */
         fun fromJson(json: JsonElement?): Welcome? {
@@ -263,6 +280,9 @@ data class Welcome(
             val deviceName = deviceObj?.str("name")
             val account = json.str("account")?.takeIf { isAccountId(it) }
             val daemon = WelcomeDaemon.fromJson((json as? JsonObject)?.get("daemon"))
+            val listEpoch = json.str("listEpoch")?.takeIf {
+                it.isNotEmpty() && it.toByteArray(Charsets.UTF_8).size <= ListAnswers.MAX_LIST_EPOCH_BYTES
+            }
 
             val resumeToken: String?
             val resumedRequest: Int?
@@ -289,6 +309,7 @@ data class Welcome(
                 resumed = resumedRequest,
                 account = account,
                 daemon = daemon,
+                listEpoch = listEpoch,
             )
         }
 

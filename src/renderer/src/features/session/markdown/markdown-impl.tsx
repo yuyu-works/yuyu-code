@@ -33,7 +33,6 @@ import {
   type Components,
   type ExtraProps,
 } from 'streamdown'
-import { useTranslation } from 'react-i18next'
 import { githubIssueUrl } from '@shared/git'
 import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
 import { fenceBareJson } from '@shared/markdown-bare-json'
@@ -92,7 +91,7 @@ import { HAN } from '@renderer/lib/han'
 import { cn } from '@renderer/lib/utils'
 import { usePrefersReducedMotion } from '@renderer/stores/settings'
 import { Blockquote } from './alert'
-import { parseMarkdownBlocks, splitIntoChunks } from './chunks'
+import { parseMarkdownBlocks, splitIntoChunks, type Chunks } from './chunks'
 import { codeThemeInput, useCodeThemes, type CodeThemes } from './code-themes'
 import { InlineImage } from './inline-image'
 import { TOO_LARGE_IMAGE } from './inline-images'
@@ -100,7 +99,7 @@ import { localImageTarget, parseImageDimension, pictureRun, spacedImages } from 
 import { ArtifactLink } from './artifact-link'
 import { INCOMPLETE_LINK, localTarget, unopenedTarget } from './local-links'
 import { bareReferenceNumber } from './github-refs'
-import { preprocessMarkdown } from './preprocess'
+import { preprocessMarkdown, type PreprocessedMarkdown } from './preprocess'
 import {
   loadDisplayTexValidator,
   loadedDisplayTexValidator,
@@ -195,16 +194,6 @@ function BareReference({
   )
 }
 
-/** A link to a session or request this window does not list: its words, and why it opens nothing. */
-function UnlistedRef({ children }: { children: ReactNode }) {
-  const { t } = useTranslation('session')
-  return (
-    <span title={t('threadRef.gone')} className="text-secondary">
-      <InsideLink value>{children}</InsideLink>
-    </span>
-  )
-}
-
 function renderLinkBody(
   props: ComponentProps<'a'> & ExtraProps & IconGapProps,
   raw: string,
@@ -263,14 +252,7 @@ function renderLinkBody(
   const threadRef = unopened !== null ? parseThreadRefLink(unopened) : null
   if (threadRef) {
     const bare = isBareThreadRefLabel(labelText, threadRef)
-    return (
-      <SessionRef
-        target={threadRef}
-        label={bare ? undefined : props.children}
-        fallback={<UnlistedRef>{labelText.trim() ? props.children : threadRef.id}</UnlistedRef>}
-        {...gap}
-      />
-    )
+    return <SessionRef target={threadRef} label={bare ? undefined : props.children} {...gap} />
   }
   if (unopened !== null) {
     return (
@@ -799,6 +781,31 @@ const settledSpacedImagesCache = new BoundedTextLruCache<string>({
   maxChars: MARKDOWN_BLOCKS_CACHE_CHARS,
 })
 
+// Small bounded cross-remount caches for actively streaming replies, keyed by append-only
+// `textLineage` token and cleared as soon as streaming ends, so LRU-evicted streaming sessions
+// resume incrementally instead of rescanning from offset 0 on remount.
+const MAX_LIVE_CACHE_ENTRIES = 12
+const livePreprocessCache = new Map<symbol, { rawHtml: boolean; result: PreprocessedMarkdown }>()
+const liveChunksCache = new Map<symbol, Chunks>()
+
+function rememberLive<V>(cache: Map<symbol, V>, key: symbol, value: V): void {
+  cache.delete(key)
+  cache.set(key, value)
+  if (cache.size > MAX_LIVE_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+}
+
+function canResumeAppendPrefix(prev: string, next: string): boolean {
+  if (next.length < prev.length) return false
+  if (prev.length === 0) return true
+  return (
+    next.charCodeAt(0) === prev.charCodeAt(0) &&
+    next.charCodeAt(prev.length - 1) === prev.charCodeAt(prev.length - 1)
+  )
+}
+
 // These transforms share full-text keys across replies and can be recomputed on demand.
 onHistoryRelease(() => {
   settledPreprocessCache.clear()
@@ -807,6 +814,8 @@ onHistoryRelease(() => {
   settledSlicesSoftCache.clear()
   settledBlocksCache.clear()
   settledSpacedImagesCache.clear()
+  livePreprocessCache.clear()
+  liveChunksCache.clear()
 })
 
 const computeSettledChunks = (text: string): string[] => splitIntoChunks(text).chunks
@@ -831,7 +840,9 @@ function getSettledPreprocessed(
     needsValidator: result.bareMath.needsValidator,
     validated: validator !== undefined,
   }
-  settledPreprocessCache.set(markdown, entry, markdown.length + result.output.length)
+  const weight =
+    result.output === markdown ? markdown.length : markdown.length + result.output.length
+  settledPreprocessCache.set(markdown, entry, weight)
   return entry
 }
 
@@ -841,23 +852,37 @@ function usePreprocessedMarkdown(
   live: boolean,
   appendEpoch: number,
   rawHtml: boolean,
+  textLineage?: symbol,
 ): { output: string; appendEpoch: number } {
   const [validator, setValidator] = useState<DisplayTexValidator | null>(loadedDisplayTexValidator)
   const activeValidator = validator ?? undefined
-  const [liveState, setLiveState] = useState(() =>
-    live && rawHtml
-      ? {
-          inputEpoch: appendEpoch,
-          outputEpoch: 0,
-          rawHtml,
-          result: preprocessMarkdown(markdown, true, undefined, false, activeValidator),
-        }
-      : null,
-  )
+  const [liveState, setLiveState] = useState(() => {
+    if (!live || !rawHtml) return null
+    const cached = textLineage ? livePreprocessCache.get(textLineage) : undefined
+    const canResume =
+      cached !== undefined &&
+      cached.rawHtml === rawHtml &&
+      cached.result.live === true &&
+      cached.result.bareMath.validate === activeValidator &&
+      canResumeAppendPrefix(cached.result.markdown, markdown)
+    return {
+      inputEpoch: appendEpoch,
+      outputEpoch: 0,
+      rawHtml,
+      result: preprocessMarkdown(
+        markdown,
+        true,
+        canResume ? cached.result : undefined,
+        canResume,
+        activeValidator,
+      ),
+    }
+  })
 
   let output = markdown
   let outputEpoch = appendEpoch
   let bareMathNeedsValidator = false
+  let latestLiveResult: PreprocessedMarkdown | null = null
 
   if (rawHtml && !live) {
     const settled = getSettledPreprocessed(markdown, activeValidator)
@@ -910,7 +935,17 @@ function usePreprocessedMarkdown(
     output = current.result.output
     outputEpoch = current.outputEpoch
     bareMathNeedsValidator = current.result.bareMath.needsValidator
+    latestLiveResult = current.result
   }
+
+  useEffect(() => {
+    if (!textLineage) return
+    if (live && rawHtml && latestLiveResult) {
+      rememberLive(livePreprocessCache, textLineage, { rawHtml, result: latestLiveResult })
+    } else if (!live) {
+      livePreprocessCache.delete(textLineage)
+    }
+  }, [textLineage, live, rawHtml, latestLiveResult])
 
   const needsValidator = rawHtml && bareMathNeedsValidator && validator === null
   useEffect(() => {
@@ -929,25 +964,49 @@ function usePreprocessedMarkdown(
 }
 
 /** The text's chunks, LRU-cached when settled and reused incrementally while streaming. */
-function useChunks(markdown: string, appendEpoch: number, live: boolean): string[] {
-  const [split, setSplit] = useState(() =>
-    live ? { markdown, appendEpoch, ...splitIntoChunks(markdown) } : null,
-  )
+function useChunks(
+  markdown: string,
+  appendEpoch: number,
+  live: boolean,
+  textLineage?: symbol,
+): string[] {
+  const [split, setSplit] = useState(() => {
+    if (!live) return null
+    const cached = textLineage ? liveChunksCache.get(textLineage) : undefined
+    // Verify settled prefixes via `trustedAppend = false` on cross-mount resume so any active
+    // preprocessing fence rewrite at the tail stays safe while settled chunks reuse in O(n) memcmp.
+    return { markdown, appendEpoch, ...splitIntoChunks(markdown, cached, false) }
+  })
+  let currentSplit = split
+  if (
+    live &&
+    (currentSplit === null ||
+      currentSplit.markdown !== markdown ||
+      currentSplit.appendEpoch !== appendEpoch)
+  ) {
+    const trustedAppend =
+      currentSplit !== null &&
+      currentSplit.appendEpoch === appendEpoch &&
+      markdown.length >= currentSplit.markdown.length
+    currentSplit = {
+      markdown,
+      appendEpoch,
+      ...splitIntoChunks(markdown, currentSplit ?? undefined, trustedAppend),
+    }
+    setSplit(currentSplit)
+  }
+  useEffect(() => {
+    if (!textLineage) return
+    if (live && currentSplit) {
+      rememberLive(liveChunksCache, textLineage, currentSplit)
+    } else if (!live) {
+      liveChunksCache.delete(textLineage)
+    }
+  }, [textLineage, live, currentSplit])
   if (!live) {
     return settledChunksCache.getOrCompute(markdown, computeSettledChunks)
   }
-  if (split !== null && split.markdown === markdown && split.appendEpoch === appendEpoch) {
-    return split.chunks
-  }
-  const trustedAppend =
-    split !== null && split.appendEpoch === appendEpoch && markdown.length >= split.markdown.length
-  const next = {
-    markdown,
-    appendEpoch,
-    ...splitIntoChunks(markdown, split ?? undefined, trustedAppend),
-  }
-  setSplit(next)
-  return next.chunks
+  return currentSplit!.chunks
 }
 
 // Display math blocks increment a message-wide CSS `equation` counter; `content-visibility: auto`
@@ -994,13 +1053,15 @@ function MarkdownImpl({
   const rootRef = useRef<HTMLDivElement>(null)
   const json = useBareJson(smoothText, bareJson && !activeStreaming && !live, rootRef)
   // The block does not continue the text it replaces, so nothing kept from that is reused.
+  const activeLineage = json === null ? textLineage : undefined
   const preprocessed = usePreprocessedMarkdown(
     json ?? smoothText,
     live,
     json === null ? appendEpoch : -1 - appendEpoch,
     rawHtml,
+    activeLineage,
   )
-  const rawChunks = useChunks(preprocessed.output, preprocessed.appendEpoch, live)
+  const rawChunks = useChunks(preprocessed.output, preprocessed.appendEpoch, live, activeLineage)
   const progressiveEnabled = progressive !== false
   const chunks = useMemo<readonly SettledMarkdownSlice[]>(() => {
     if (live || !progressiveEnabled) {

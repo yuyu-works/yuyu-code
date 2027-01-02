@@ -1,7 +1,7 @@
 import {
   wordedText, yuyuActivityTitle, yuyuPermissionBody,
   buildHomeGroups, compareOverviewWork, followTaskState, inboxWaitingKey, isActiveBotWork, isBotRequestWorking, isRunFailed, isSessionAtWork, OverviewAwayTracker,
-  OverviewBucket, overviewWaitingKey, rawSessionIdOf, routineRowStatus, uniqueOverviewWaitingKeys,
+  OverviewBucket, overviewWaitingKey, rawSessionIdOf, routineRowStatus, stepSessionHost, uniqueOverviewWaitingKeys,
 } from '@yuyu/kit';
 import type {
   AgentInboxItem, BotRequest, BotView, FollowTaskWaitingRow, HomeNode, HostSummary, InboxSenderThread, OverviewKind,
@@ -57,6 +57,7 @@ export interface OverviewProjection {
   failed: boolean;
   loading: boolean;
   summaries: InboxSenderThread[];
+  permissions: NeedItem[];
   waitingIds: string[];
   awayKey: string;
 }
@@ -64,7 +65,7 @@ export interface OverviewProjection {
 export function emptyOverview(): OverviewProjection {
   return {
     active: [], idle: [], groups: [], quietProjects: 0, offline: [], failed: false, loading: false,
-    summaries: [], waitingIds: [], awayKey: '',
+    summaries: [], permissions: [], waitingIds: [], awayKey: '',
   };
 }
 
@@ -180,8 +181,9 @@ function parentsBySession(nodes: HomeNode[]): Map<string, string> {
     for (const agent of node.subagents) parents.set(sessionKey(node.hostId, agent.id), owner);
     for (const child of node.children) {
       const id = child.sessionId || child.session?.id;
-      if (id) parents.set(sessionKey(node.hostId, id), owner);
-      for (const sub of child.subagents) parents.set(sessionKey(node.hostId, sub.id), owner);
+      const childHost = id ? stepSessionHost(node.hostId, id) : node.hostId;
+      if (id) parents.set(sessionKey(childHost, id), owner);
+      for (const sub of child.subagents) parents.set(sessionKey(stepSessionHost(childHost, sub.id), sub.id), owner);
     }
   }
   return parents;
@@ -251,6 +253,7 @@ export function projectOverview(store: AppStore, language: AppLanguage, kind: Ov
       if (!needs.has(key)) needs.set(key, row.needItem);
       waiting.push(key);
       const need = row.needItem;
+      if ((need.request?.asks ?? need.request)?.kind === 'permission') view.permissions.push(need);
       if (need.task || need.sessionId) {
         following.push({ hostId: need.hostId, isTask: !!need.task, itemId: need.task?.id ?? rawSessionIdOf(need.sessionId ?? ''),
           waits: true, line: need.title });

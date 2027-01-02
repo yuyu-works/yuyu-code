@@ -26,6 +26,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var defaultAgent: String?
     /// Behavior when `defaultAgent` is nil: `"last"` or `"ask"`; nil on older hosts or unreadable values.
     public var defaultAgentUnset: String?
+    /// The agent most recently used on this computer; nil when unknown or from older hosts.
+    public var lastUsedAgent: String?
     /// The use of a plan limit, in percent, that pauses an agent's routines, changed on the
     /// computer; nil from older hosts, where it is 90.
     public var routinePausePercent: Double?
@@ -50,8 +52,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: CodingKey {
-      case sessionTitles, promptSuggestions, lightModel, defaultAgent, defaultAgentUnset, routinePausePercent,
-        continueAfterLimit, strictPermissions, agentPasswords
+      case sessionTitles, promptSuggestions, lightModel, defaultAgent, defaultAgentUnset, lastUsedAgent,
+        routinePausePercent, continueAfterLimit, strictPermissions, agentPasswords
     }
 
     public init(from decoder: Decoder) throws {
@@ -64,6 +66,9 @@ public struct HostSettings: Codable, Hashable, Sendable {
       let rawUnset = (try? values.decodeIfPresent(String.self, forKey: .defaultAgentUnset)) ?? nil
       let trimmedUnset = rawUnset?.trimmingCharacters(in: .whitespacesAndNewlines)
       defaultAgentUnset = (trimmedUnset == "last" || trimmedUnset == "ask") ? trimmedUnset : nil
+      let rawLastUsed = (try? values.decodeIfPresent(String.self, forKey: .lastUsedAgent)) ?? nil
+      let trimmedLastUsed = rawLastUsed?.trimmingCharacters(in: .whitespacesAndNewlines)
+      lastUsedAgent = (trimmedLastUsed?.isEmpty == false) ? trimmedLastUsed : nil
       routinePausePercent = try values.decodeIfPresent(Double.self, forKey: .routinePausePercent)
       continueAfterLimit = try values.decodeIfPresent(Bool.self, forKey: .continueAfterLimit)
       strictPermissions = try values.decodeIfPresent(Bool.self, forKey: .strictPermissions)
@@ -77,6 +82,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
       try values.encodeIfPresent(lightModel, forKey: .lightModel)
       if supportsDefaultAgent { try values.encode(defaultAgent, forKey: .defaultAgent) }
       try values.encodeIfPresent(defaultAgentUnset, forKey: .defaultAgentUnset)
+      try values.encodeIfPresent(lastUsedAgent, forKey: .lastUsedAgent)
       try values.encodeIfPresent(routinePausePercent, forKey: .routinePausePercent)
       try values.encodeIfPresent(continueAfterLimit, forKey: .continueAfterLimit)
       try values.encodeIfPresent(strictPermissions, forKey: .strictPermissions)
@@ -140,6 +146,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var compactLeadMinutes: Int?
     /// Also compact idle sessions with 5-minute short caches; nil from older hosts.
     public var compactShortCache: Bool?
+    /// Compact idle Claude Code Bot main chats before prompt cache expiry; nil from older hosts.
+    public var compactBotMain: Bool?
 
     public init(
       release: String,
@@ -149,7 +157,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
       compact: Bool? = nil,
       compactMinPercent: Int? = nil,
       compactLeadMinutes: Int? = nil,
-      compactShortCache: Bool? = nil
+      compactShortCache: Bool? = nil,
+      compactBotMain: Bool? = nil
     ) {
       self.release = release
       self.outOfView = outOfView
@@ -159,11 +168,12 @@ public struct HostSettings: Codable, Hashable, Sendable {
       self.compactMinPercent = compactMinPercent
       self.compactLeadMinutes = compactLeadMinutes
       self.compactShortCache = compactShortCache
+      self.compactBotMain = compactBotMain
     }
 
     private enum CodingKeys: String, CodingKey {
       case release, outOfView, inView, limit
-      case compact, compactMinPercent, compactLeadMinutes, compactShortCache
+      case compact, compactMinPercent, compactLeadMinutes, compactShortCache, compactBotMain
     }
 
     public init(from decoder: any Decoder) throws {
@@ -176,6 +186,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
       compactMinPercent = (try? c.decodeIfPresent(Int.self, forKey: .compactMinPercent)) ?? nil
       compactLeadMinutes = (try? c.decodeIfPresent(Int.self, forKey: .compactLeadMinutes)) ?? nil
       compactShortCache = (try? c.decodeIfPresent(Bool.self, forKey: .compactShortCache)) ?? nil
+      compactBotMain = (try? c.decodeIfPresent(Bool.self, forKey: .compactBotMain)) ?? nil
     }
 
     public static let outOfViewMinutes = [1, 5, 15, 30, 60]
@@ -906,6 +917,7 @@ public struct HostSettingsPatch: Hashable, Sendable {
     if let compactMinPercent = idle.compactMinPercent { fields["compactMinPercent"] = .int(compactMinPercent) }
     if let compactLeadMinutes = idle.compactLeadMinutes { fields["compactLeadMinutes"] = .int(compactLeadMinutes) }
     if let compactShortCache = idle.compactShortCache { fields["compactShortCache"] = .bool(compactShortCache) }
+    if let compactBotMain = idle.compactBotMain { fields["compactBotMain"] = .bool(compactBotMain) }
     return setting("idleSessions", fields)
   }
   public func idleCompact(_ on: Bool) -> Self { setting("idleSessions", ["compact": .bool(on)]) }
@@ -917,6 +929,9 @@ public struct HostSettingsPatch: Hashable, Sendable {
   }
   public func idleCompactShortCache(_ on: Bool) -> Self {
     setting("idleSessions", ["compactShortCache": .bool(on)])
+  }
+  public func idleCompactBotMain(_ on: Bool) -> Self {
+    setting("idleSessions", ["compactBotMain": .bool(on)])
   }
   /// One of `HostSettings.Workflow.workingStepLimits`.
   public func maxWorkingSteps(_ count: Int) -> Self { setting("workflow", ["maxWorkingSteps": .int(count)]) }

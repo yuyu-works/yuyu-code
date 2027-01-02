@@ -19,13 +19,10 @@
 @import './control.css';
 @import './composer-tray.css';
 @import './prompt-stash.css';
-@import './git.css';
 @import './providers.css';
 @import './genui.css';
 @import './decision.css';
 @import './answer-pause.css';
-@import './sync-settings.css';
-@import './session-import.css';
 @import './theme.css';
 @import './registered-properties.css';
 

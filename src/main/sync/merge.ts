@@ -63,7 +63,7 @@ const LATER_FIELDS: Readonly<Record<string, readonly (readonly string[])[]>> = {
   provider_key: [['addresses']],
   plugin_secret: [['sourceId']],
   routine: [['hold'], ['keepAllRunSessions']],
-  bot_persona: [['ownTools', 'installedTools']],
+  bot_persona: [['work'], ['ownTools', 'installedTools']],
   plugin: [['agreedAccess']],
 }
 
@@ -85,6 +85,7 @@ const UNUSED: Readonly<Record<string, unknown>> = {
   keepAllRunSessions: false,
   ownTools: [],
   installedTools: true,
+  work: null,
 }
 
 /**
@@ -786,6 +787,7 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
    * the latest where something was replaced stay however many additions follow.
    */
   async createBackup(params: {
+    restoringId?: string
     reason: string
     domains: ConfigSyncDomain[]
     optionalDomains?: SyncOptionalDomains
@@ -832,13 +834,18 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
       [true, false].flatMap((automatic) =>
         items.filter((item) => Boolean(item.automatic) === automatic).slice(0, limit),
       )
-    const latest = latestOf(updated)
-    // The latest of each kind come first: those of deletions, then those of replacements share what
-    // is left of the limit.
     const ofDeletions = updated.filter(
-      (item) => item.hasDeletions && createdAt - item.createdAt < SYNC_DELETION_BACKUP_TTL_MS,
+      (item) =>
+        (item.hasDeletions || (item.reason === 'pre-rollback' && item.hasReplacements)) &&
+        createdAt - item.createdAt < SYNC_DELETION_BACKUP_TTL_MS,
     )
     const ofReplacements = latestOf(updated.filter((item) => item.hasReplacements))
+    // Reserve a slot only if the target would not already be kept outside its group's limit.
+    const target = existing.find((item) => item.id === params.restoringId)
+    const pair = target ? [snapshot, target] : []
+    const reserve = target && !ofDeletions.includes(target) && !ofReplacements.includes(target)
+    const ranked = reserve ? [...pair, ...existing.filter((item) => item !== target)] : updated
+    const latest = [...new Set([...pair, ...latestOf(ranked)])].slice(0, SYNC_MAX_ALL_BACKUPS)
     const others = [...new Set([...ofDeletions, ...ofReplacements])].filter(
       (item) => !latest.includes(item),
     )

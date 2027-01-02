@@ -16,6 +16,8 @@ function directLink() {
   const { store } = openApp(new Map(), { accountSession, relayRegions: { accountChanged() {} } });
   store.signedInAccount = 'a';
   store.botShareQueue = () => ({ accountChanged() {} });
+  // This fixture drives only the notification requests by their position.
+  store.refreshBots = async () => {};
   store.closePairingSheet = store.refreshDevices = () => {};
   Object.assign(store.connections.get('h1'), { accountChanged() {}, pushSupported: true });
   const requests = [];

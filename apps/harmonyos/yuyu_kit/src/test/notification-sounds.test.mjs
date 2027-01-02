@@ -389,6 +389,8 @@ test('workflow alerts wait for this computer’s settings without waiting for it
     await read;
     await tick();
     assert.deepEqual(played, []);
+    store.clients.delete('one');
+    client.close();
     if (response !== 'private' && response !== 'on') {
       assert.deepEqual(published, [], response);
       continue;
@@ -643,7 +645,7 @@ function liveConnection(t, dates = true, owner = 'owner') {
     if (request.method === 'notifications.get') requests.push(request);
     else queueMicrotask(() => client.receive({ type: 'error', id: request.id, error: { code: 'unknown_method' } }));
   }, update => store.receiveUpdate('one', update));
-  t.after(() => client.close());
+  t.after(() => { store.clients.delete('one'); client.close(); });
   store.clients.set('one', client);
   const link = { connectionGeneration: 0, pushSupported: false, accountChanged() {} };
   store.connections.set('one', link);
@@ -1780,4 +1782,269 @@ test('reset clears all device overrides together only after a current confirmati
   const restored = device.start();
   for (const key of kit.NOTIFICATION_SOUND_SCENARIOS) assert.equal(restored.soundChoice(key), 'auto');
   assert.deepEqual(device.played, []);
+});
+
+test('plan notices await the same computer and account before alerting once', async () => {
+  for (const response of ['on', 'off', 'reconnected', 'account', 'retry', 'immediate']) {
+    const { store, published, runTimers } = agentPhone();
+    Object.assign(store.hosts[0], { signal: 'connected', connection: 'direct', pushSupported: true });
+    const connection = { pushSupported: true, connectionGeneration: 1 };
+    store.connections.set('one', connection);
+    const requests = [];
+    const client = new HostSessions('one', 'Mac', async raw => requests.push(JSON.parse(raw)),
+      update => store.receiveUpdate('one', update));
+    store.clients.set('one', client);
+    let read = store.refreshHostNotifications('one', true);
+    client.receive({ type: 'event', event: { type: 'attention', attention: {
+      kind: 'plan-limit', agentId: 'codex', key: 'week', level: 'near', usedPercent: 91,
+      title: 'Weekly limit 91% used', body: 'Studio',
+    } } });
+    store.receiveUpdate('other', { notificationsState: { choices: { planLimits: true } } });
+    await tick();
+    runTimers();
+    assert.deepEqual(published, []);
+    if (response === 'reconnected') connection.connectionGeneration++;
+    if (response === 'account') store.accountConnectionEpoch++;
+    if (response === 'retry') {
+      client.receive({ type: 'error', id: requests[0].id, error: { code: 'offline', message: 'Offline' } });
+      await read;
+      read = store.refreshHostNotifications('one');
+    }
+    const choices = { planLimits: response !== 'off' };
+    client.receive({ type: 'response', id: requests.at(-1).id, result: { choices } });
+    if (response === 'immediate') {
+      client.receive({ type: 'event', event: { type: 'attention', attention: {
+        kind: 'plan-limit', agentId: 'codex', key: 'day', level: 'near', usedPercent: 91,
+        title: 'Day limit 91% used', body: 'Studio',
+      } } });
+    }
+    await read;
+    if (response !== 'immediate') store.receiveUpdate('one', { notificationsState: { choices: { planLimits: true } } });
+    await tick();
+    runTimers();
+    assert.equal(published.length, response === 'immediate' ? 2 : ['on', 'retry'].includes(response) ? 1 : 0, response);
+    client.close();
+  }
+});
+
+function quotaConnection(t) {
+  const { store } = agentPhone();
+  Object.assign(store.hosts[0], { signal: 'connected', connection: 'direct', pushSupported: true });
+  const connection = { pushSupported: true, connectionGeneration: 1 };
+  store.connections.set('one', connection);
+  const requests = [], events = [];
+  const client = new HostSessions('one', 'Mac', async raw => requests.push(JSON.parse(raw)),
+    update => store.receiveUpdate('one', update));
+  store.clients.set('one', client);
+  t.after(() => { store.clients.delete('one'); client.close(); });
+  store.onHostEvent((id, event) => {
+    if (event.raw.kind === 'plan-limit' && store.allowsHostSound(id, event)) events.push(event.raw.key);
+  });
+  const attend = attention => client.receive({ type: 'event', event: { type: 'attention', attention } });
+  const send = key => attend({ kind: 'plan-limit', agentId: 'codex', key, level: 'near', usedPercent: 91 });
+  const reply = (enabled, id = requests.at(-1).id) => client.receive(enabled === null
+    ? { type: 'error', id, error: { code: 'offline', message: 'Offline' } }
+    : { type: 'response', id, result: { choices: { planLimits: enabled } } });
+  const read = () => store.refreshHostNotifications('one');
+  const set = () => client.call(client.wire.setNotifications({ planLimits: true }));
+  return { store, client, connection, requests, events, attend, send, reply, read, set };
+}
+
+for (const enabled of [true, false]) {
+  test('a failed quota preference refresh preserves confirmed ' + enabled, async t => {
+    const f = quotaConnection(t);
+    let read = f.read();
+    f.reply(enabled);
+    await read;
+    read = f.read();
+    f.send('week');
+    f.reply(null);
+    await read;
+    f.send('day');
+    assert.deepEqual(f.events, enabled ? ['week', 'day'] : []);
+    const write = f.set();
+    f.reply(true);
+    await write;
+    assert.deepEqual(f.events, enabled ? ['week', 'day'] : []);
+  });
+}
+
+test('unconfirmed quota events retry after failure and keep every distinct key', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = quotaConnection(t);
+  const read = f.read();
+  const keys = Array.from({ length: 65 }, (_, i) => 'limit-' + i);
+  keys.forEach(f.send);
+  f.send(keys[0]);
+  f.reply(null);
+  await read;
+  t.mock.timers.tick(2000);
+  await tick();
+  assert.equal(f.requests.length, 2);
+  f.reply(true);
+  await tick();
+  assert.deepEqual(f.events, keys);
+});
+
+test('only the current quota read can release a backlog, never an opt-in write', async t => {
+  const f = quotaConnection(t);
+  const first = f.read();
+  f.send('old');
+  const second = f.read();
+  f.reply(true, f.requests[0].id);
+  await first;
+  f.send('second');
+  assert.deepEqual(f.events, []);
+  const write = f.set();
+  f.reply(true);
+  await write;
+  assert.deepEqual(f.events, []);
+  f.reply(true, f.requests[1].id);
+  await second;
+  f.send('new');
+  assert.deepEqual(f.events, ['new']);
+});
+
+test('the first quota read retries before an event arrives and ignores a retired connection', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = quotaConnection(t);
+  const first = f.read();
+  f.reply(null);
+  await first;
+  t.mock.timers.tick(1000);
+  await tick();
+  assert.equal(f.requests.length, 2);
+  f.connection.connectionGeneration++;
+  const current = f.read();
+  f.send('week');
+  f.reply(true, f.requests[1].id);
+  await tick();
+  assert.deepEqual(f.events, []);
+  f.reply(true);
+  await current;
+  assert.deepEqual(f.events, ['week']);
+});
+
+// Two failed reads leave nothing scheduled until an alert or the foreground asks again.
+async function pausedQuota(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = quotaConnection(t);
+  delete f.store.setForeground; // Remove the launch fixture's stub and use AppStore.
+  for (const link of f.store.connections.values()) link.setForeground = () => {};
+  for (const name of ['readChangingLists', 'measureHostClock', 'refreshDevices', 'onCardUsage']) f.store[name] = () => {};
+  const reads = () => f.requests.filter(r => r.method === 'notifications.get');
+  const answer = async enabled => { f.reply(enabled, reads().at(-1).id); await tick(); };
+  const wait = async ms => { t.mock.timers.tick(ms); await tick(); };
+  const comeBack = async () => { f.store.setForeground(false); f.store.setForeground(true); await tick(); };
+  void f.read();
+  await answer(null);
+  await wait(1000);
+  assert.equal(reads().length, 2);
+  await answer(null);
+  return { ...f, reads, answer, wait, comeBack };
+}
+
+test('failed quota reads stop after one quick retry while no alert waits', async t => {
+  const f = await pausedQuota(t);
+  for (const ms of [2000, 30000, 60000]) await f.wait(ms);
+  assert.equal(f.reads().length, 2);
+});
+
+for (const enabled of [true, false]) {
+  test('a new quota alert resumes one paused read and honors ' + enabled, async t => {
+    const f = await pausedQuota(t);
+    f.send('week');
+    f.send('week');
+    await f.comeBack();
+    await f.wait(2000);
+    assert.equal(f.reads().length, 3);
+    f.send('week');
+    await f.comeBack();
+    await f.wait(5000);
+    assert.equal(f.reads().length, 3);
+    await f.answer(enabled);
+    assert.deepEqual(f.events, enabled ? ['week'] : []);
+    await f.comeBack();
+    await f.wait(60000);
+    assert.equal(f.reads().length, 3);
+  });
+
+  test('returning to the foreground resumes one paused quota read and honors ' + enabled, async t => {
+    const f = await pausedQuota(t);
+    await f.comeBack();
+    await f.comeBack();
+    assert.equal(f.reads().length, 3);
+    await f.answer(null);
+    await f.wait(60000);
+    assert.equal(f.reads().length, 3);
+    await f.comeBack();
+    assert.equal(f.reads().length, 4);
+    f.send('week');
+    await f.answer(enabled);
+    assert.deepEqual(f.events, enabled ? ['week'] : []);
+    await f.comeBack();
+    assert.equal(f.reads().length, 4);
+  });
+}
+
+test('the foreground leaves offline, unsupported and confirmed quota choices alone', async t => {
+  const f = await pausedQuota(t);
+  f.store.hosts[0].signal = 'offline';
+  await f.comeBack();
+  assert.equal(f.reads().length, 2);
+  f.store.hosts[0].signal = 'connected';
+  await f.comeBack();
+  assert.equal(f.reads().length, 3);
+  f.client.receive({ type: 'error', id: f.reads().at(-1).id, error: { code: 'unknown_method', message: 'Unknown' } });
+  await tick();
+  await f.comeBack();
+  await f.wait(60000);
+  assert.equal(f.reads().length, 3);
+  const write = f.set();
+  f.reply(true);
+  await write;
+  await f.comeBack();
+  assert.equal(f.reads().length, 3);
+});
+
+test('a held expiry reminder keeps its settings read retrying until it is delivered', async t => {
+  const f = await pausedQuota(t);
+  const delivered = [];
+  f.store.subscriptionInbox = new subscriptionAlerts.SubscriptionInbox({ observeSubscriptions() {} });
+  f.store.onHostEvent((_id, event) => {
+    if (event.raw.kind === 'subscription-expiry') delivered.push(event.raw.key);
+  });
+  const notice = reminder();
+  f.attend(notice);
+  await tick();
+  assert.equal(f.reads().length, 3);
+  await f.answer(null);
+  await f.wait(2000);
+  assert.equal(f.reads().length, 4);
+  assert.deepEqual(delivered, []);
+  await f.answer(true);
+  assert.deepEqual(delivered, [notice.key]);
+});
+
+test('any other alert resumes one paused settings read without starting a poll', async t => {
+  const f = await pausedQuota(t);
+  for (const sessionId of ['s1', 's2']) f.attend({ kind: 'permission', sessionId, title: 'Approve', body: 'Run' });
+  await tick();
+  assert.equal(f.reads().length, 3);
+  await f.answer(null);
+  await f.wait(60000);
+  assert.equal(f.reads().length, 3);
+});
+
+test('a path probe without a welcome preserves the current quota read and confirmed choice', async t => {
+  const f = quotaConnection(t);
+  f.connection.welcomeGeneration = 1;
+  const read = f.read();
+  f.send('week');
+  f.connection.connectionGeneration++;
+  f.reply(true);
+  await read;
+  f.connection.connectionGeneration++;
+  f.send('day');
+  assert.deepEqual(f.events, ['week', 'day']);
 });

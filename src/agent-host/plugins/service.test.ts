@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommunityListing } from '@shared/market-community'
 import { MARKET_ICON_LIMITS, type MarketListing } from '@shared/market-publish'
 import type { MarketSkill } from '@shared/marketplace'
+import { communityUpdateVersion } from '@shared/marketplace-updates'
 import type { PluginRecall } from '@shared/plugin-recalls'
 import {
   PLUGIN_STATUS_CHARS,
@@ -19,6 +20,7 @@ import { heldKeys } from '@shared/yuyu/mcp-key-targets'
 import { applyListEdit } from '@shared/settings'
 import { usableWorkflow } from '@shared/workflow'
 import { MarketSkillsService, skillFolder, skillsCatalogFile } from '../marketplace/skills'
+import { MarketCommunityService } from '../marketplace/community'
 import { checkFolder } from '../marketplace/publish-check'
 import { emptyWorkflowsFile, WorkflowLibrary } from '../workflow/library'
 import { claudePluginFiles } from './claude-plugin-fixture'
@@ -29,6 +31,7 @@ import type { RecallSource } from './recall-hold'
 import { addedAccess, computePackageAccessDigests } from './access'
 import { agreedAccessOf } from './agreed-access'
 import { readPackage } from './package'
+import { ProgramNeeded, ProgramShelf } from './program-shelf'
 import { pluginId, PluginsService, reviewPackageChange, type PluginSettings } from './service'
 import { emptyPluginsFile, parsePluginsFile, type PluginsFile } from './store'
 
@@ -112,6 +115,7 @@ async function host(
     removeDir?: (dir: string) => Promise<void>
     onRemoved?: (id: string) => void | Promise<void>
     onChanged?: () => void
+    onListing?: () => void
     onLog?: (level: string, message: string) => void
     recalls?: RecallSource
   } = {},
@@ -239,12 +243,10 @@ async function host(
       if (market.attack === 'signature') result.pluginReview.signature += '!'
       return result
     },
-    listing: async (): Promise<CommunityListing> => ({
-      state: 'listed',
-      listing: listing(),
-      server: null,
-      bundle: null,
-    }),
+    listing: async (): Promise<CommunityListing> => {
+      options.onListing?.()
+      return { state: 'listed', listing: listing(), server: null, bundle: null }
+    },
     count: (id, version, reason) => counted.push(`${reason} ${id} ${version}`),
     secretsSet: () => told.secrets,
     removed: async (id, removal) => {
@@ -882,6 +884,43 @@ describe('installing a plugin', () => {
 })
 
 describe('updating a plugin', () => {
+  it('includes a standalone installed plugin in mobile update standings', async () => {
+    const h = await host()
+    const files = packageFiles()
+    h.market.files = {
+      'plugin.json': files['plugin.json']!,
+      'sh.kettu/commands/ship.md': files['sh.kettu/commands/ship.md']!,
+    }
+    const plan = await h.plugins.inspect(fromMarket)
+    const { id } = await h.plugins.install(plan.token)
+    expect(h.settings).toEqual({ skills: [], servers: [] })
+    const read = await h.plugins.list()
+    expect(read).toHaveLength(1)
+    expect(read[0]!.source).toEqual(fromMarket)
+    const call = vi.fn(async () => ({
+      [LISTING]: { state: 'listed', current: '1.1.0', versions: ['1.0.0', '1.1.0'] },
+    }))
+    const community = new MarketCommunityService({
+      userDataPath: root,
+      account: () => null,
+      log: () => {},
+      kept: () => [],
+      plugins: () => h.plugins.list(),
+      call: call as never,
+      installWorkflow: vi.fn(),
+    })
+    const { standings } = await community.installed(true)
+    expect(call).toHaveBeenCalledWith({ kind: 'standings', ids: [LISTING] })
+    const candidates = read.filter(
+      ({ held, source, contents }) =>
+        !held &&
+        source.kind === 'kettu' &&
+        communityUpdateVersion(standings[source.id], contents.version),
+    )
+    expect(candidates.map((plugin) => plugin.id)).toEqual([id])
+    expect(candidates).toHaveLength(1)
+  })
+
   async function installed(entry: Record<string, unknown> = {}) {
     const h = await host()
     h.market.files = packageFiles({}, entry)
@@ -1825,7 +1864,13 @@ describe('updating a plugin', () => {
     mcp.mcpServers['extra'] = { type: 'streamable-http', url: 'https://extra.example.com/mcp' }
     next(h, '1.1.0', { ...files, 'mcp.json': JSON.stringify(mcp) })
     // Adding a new MCP server (and changing package files alongside bundled stdio server) holds until approved.
+    // Batch checkUpdates() skips disabled plugins; explicit single-plugin checkUpdates(id) still inspects it.
     expect((await h.plugins.checkUpdates())[0]).toMatchObject({
+      revision: '1.0.0',
+      held: null,
+      availableUpdate: null,
+    })
+    expect((await h.plugins.checkUpdates(id))[0]).toMatchObject({
       revision: '1.0.0',
       held: {
         version: '1.1.0',
@@ -1862,6 +1907,107 @@ describe('updating a plugin', () => {
       local: false,
       extra: true,
     })
+  })
+
+  it('skips the queued background check after a fast enable and disable', async () => {
+    const listing = vi.fn()
+    const h = await host(undefined, { onListing: listing })
+    h.market.files = {
+      'plugin.json': JSON.stringify({ $schema: SCHEMA, name: 'quiet-off', version: '1.0.0' }),
+      'skills/review/SKILL.md': '---\nname: review\ndescription: Reviews.\n---\nBody.\n',
+    }
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+    await h.plugins.setEnabled(id, false)
+    listing.mockClear()
+    h.plugins.start()
+    try {
+      await Promise.all([h.plugins.setEnabled(id, true), h.plugins.setEnabled(id, false)])
+      await h.plugins.flush()
+      expect(listing).not.toHaveBeenCalled()
+      await h.plugins.checkUpdates(id)
+      expect(listing).toHaveBeenCalledTimes(1)
+    } finally {
+      h.plugins.stop()
+    }
+  })
+
+  it('skips a background retry if the plugin was disabled during a program download', async () => {
+    const listing = vi.fn()
+    const h = await host(undefined, { onListing: listing })
+    h.market.files = {
+      'plugin.json': JSON.stringify({ $schema: SCHEMA, name: 'quiet-off', version: '1.0.0' }),
+      'skills/review/SKILL.md': '---\nname: review\ndescription: Reviews.\n---\nBody.\n',
+    }
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+    listing.mockClear().mockImplementationOnce(() => {
+      throw new ProgramNeeded(
+        { platform: 'linux', arch: 'x64', path: 'helper', run: null },
+        root,
+        null,
+      )
+    })
+    const download = vi.spyOn(ProgramShelf.prototype, 'fetch').mockImplementationOnce(async () => {
+      await h.plugins.setEnabled(id, false)
+    })
+    try {
+      await h.plugins.checkUpdates()
+      expect(download).toHaveBeenCalledTimes(1)
+      expect(listing).toHaveBeenCalledTimes(1)
+    } finally {
+      download.mockRestore()
+    }
+  })
+
+  it('skips disabled plugins during batch checkUpdates and checks on re-enable once started', async () => {
+    const h = await host()
+    h.market.files = {
+      'plugin.json': JSON.stringify({
+        $schema: SCHEMA,
+        name: 'quiet-off',
+        version: '1.0.0',
+      }),
+      'skills/review/SKILL.md': '---\nname: review\ndescription: Reviews.\n---\nBody.\n',
+    }
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+    await h.plugins.setEnabled(id, false)
+    next(h, '1.1.0', {
+      ...h.market.files,
+      'plugin.json': JSON.stringify({
+        $schema: SCHEMA,
+        name: 'quiet-off',
+        version: '1.1.0',
+      }),
+    })
+
+    // Batch checkUpdates skips disabled plugins instead of auto-updating or populating updates.
+    expect((await h.plugins.checkUpdates())[0]).toMatchObject({
+      revision: '1.0.0',
+      enabled: false,
+      held: null,
+      availableUpdate: null,
+    })
+
+    // A manual check can offer a safe update but cannot install or enable it.
+    expect((await h.plugins.checkUpdates(id))[0]).toMatchObject({
+      enabled: false,
+      revision: '1.0.0',
+      availableUpdate: { revision: '1.1.0' },
+    })
+
+    // Once background checks are active, turning the plugin back on catches it up.
+    h.plugins.start()
+    try {
+      await h.plugins.setEnabled(id, true)
+      await vi.waitFor(async () => {
+        expect((await h.plugins.list())[0]).toMatchObject({
+          revision: '1.1.0',
+          enabled: true,
+        })
+      })
+      await h.plugins.flush()
+    } finally {
+      h.plugins.stop()
+    }
   })
 
   it('holds updates that add or mutate mcp.json servers, env, headers, or bundled binaries, and enforces TOCTOU on apply', async () => {
@@ -3445,7 +3591,7 @@ describe("a plugin's tools, settings and storage", () => {
   it.each([
     ['automatic', false],
     ['manual', false],
-    ['automatic', true],
+    ['available', true],
     ['manual', true],
   ] as const)(
     'restores removed item agents, on, and wasOn on failed %s update (disabled=%s)',
@@ -3509,6 +3655,22 @@ describe("a plugin's tools, settings and storage", () => {
         expect(view.revision).toBe('1.0.0')
         expect(view.contents.version).toBe('1.0.0')
         expect(view.updateError).toContain('EIO')
+      } else if (kind === 'available') {
+        // A disabled extension only attempts a safe update when the user applies it.
+        await h.plugins.checkUpdates(installed.id)
+        expect(await h.plugins.view(installed.id)).toMatchObject({
+          enabled: false,
+          revision: '1.0.0',
+          availableUpdate: { revision: '1.1.0' },
+          updateError: null,
+        })
+        expect(failOnce).toBe(true)
+        await expect(h.plugins.applyUpdate(installed.id)).rejects.toThrow('EIO')
+        expect(await h.plugins.view(installed.id)).toMatchObject({
+          enabled: false,
+          revision: '1.0.0',
+          contents: { version: '1.0.0' },
+        })
       } else {
         const updatePlan = await h.plugins.inspect(fromMarket)
         await expect(h.plugins.install(updatePlan.token)).rejects.toThrow('EIO')

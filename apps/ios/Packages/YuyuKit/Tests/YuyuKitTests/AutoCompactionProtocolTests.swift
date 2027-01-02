@@ -16,6 +16,7 @@ import Testing
       "compactMinPercent": 60,
       "compactLeadMinutes": 10,
       "compactShortCache": true,
+      "compactBotMain": false,
     ]
     let decoded = try newer.decode(as: HostSettings.IdleSessions.self)
     #expect(decoded.release == "custom")
@@ -26,6 +27,19 @@ import Testing
     #expect(decoded.compactMinPercent == 60)
     #expect(decoded.compactLeadMinutes == 10)
     #expect(decoded.compactShortCache == true)
+    #expect(decoded.compactBotMain == false)
+
+    let botMainEnabled: JSONValue = [
+      "release": "auto",
+      "outOfView": 30,
+      "inView": 30,
+      "limit": nil,
+      "compact": false,
+      "compactBotMain": true,
+    ]
+    let botMainDecoded = try botMainEnabled.decode(as: HostSettings.IdleSessions.self)
+    #expect(botMainDecoded.compact == false)
+    #expect(botMainDecoded.compactBotMain == true)
 
     let older: JSONValue = [
       "release": "auto",
@@ -40,6 +54,7 @@ import Testing
     #expect(olderDecoded.compactMinPercent == nil)
     #expect(olderDecoded.compactLeadMinutes == nil)
     #expect(olderDecoded.compactShortCache == nil)
+    #expect(olderDecoded.compactBotMain == nil)
 
     let malformed: JSONValue = [
       "release": "never",
@@ -50,6 +65,7 @@ import Testing
       "compactMinPercent": "50%",
       "compactLeadMinutes": 5.5,
       "compactShortCache": 1,
+      "compactBotMain": "true",
     ]
     let lenient = try malformed.decode(as: HostSettings.IdleSessions.self)
     #expect(lenient.release == "never")
@@ -57,6 +73,16 @@ import Testing
     #expect(lenient.compactMinPercent == nil)
     #expect(lenient.compactLeadMinutes == nil)
     #expect(lenient.compactShortCache == nil)
+    #expect(lenient.compactBotMain == nil)
+
+    let nullBotMain: JSONValue = [
+      "release": "auto",
+      "outOfView": 15,
+      "inView": 30,
+      "limit": nil,
+      "compactBotMain": nil,
+    ]
+    #expect(try nullBotMain.decode(as: HostSettings.IdleSessions.self).compactBotMain == nil)
 
     #expect(HostSettings.IdleSessions.compactMinPercents == [30, 40, 50, 60, 70, 80, 90])
     #expect(HostSettings.IdleSessions.compactLeadMinutesOptions == [2, 5, 10, 15])
@@ -77,7 +103,7 @@ import Testing
 
     let newerIdle = HostSettings.IdleSessions(
       release: "custom", outOfView: 15, inView: 30, limit: 2,
-      compact: true, compactMinPercent: 70, compactLeadMinutes: nil, compactShortCache: false)
+      compact: true, compactMinPercent: 70, compactLeadMinutes: nil, compactShortCache: false, compactBotMain: false)
     let newerPatch = HostSettingsPatch().idleSessions(newerIdle)
     #expect(
       newerPatch.json == [
@@ -89,6 +115,7 @@ import Testing
           "compact": true,
           "compactMinPercent": 70,
           "compactShortCache": false,
+          "compactBotMain": false,
         ]
       ])
 
@@ -96,6 +123,8 @@ import Testing
     #expect(HostSettingsPatch().idleCompactMinPercent(80).json == ["idleSessions": ["compactMinPercent": 80]])
     #expect(HostSettingsPatch().idleCompactLeadMinutes(5).json == ["idleSessions": ["compactLeadMinutes": 5]])
     #expect(HostSettingsPatch().idleCompactShortCache(false).json == ["idleSessions": ["compactShortCache": false]])
+    #expect(HostSettingsPatch().idleCompactBotMain(false).json == ["idleSessions": ["compactBotMain": false]])
+    #expect(HostSettingsPatch().idleCompactBotMain(true).json == ["idleSessions": ["compactBotMain": true]])
 
     let chained = HostSettingsPatch()
       .idleCompact(true)
@@ -289,5 +318,34 @@ import Testing
     #expect(compaction.status == "completed")
     #expect(compaction.summary == "Key facts")
     #expect(compaction.trigger == "threshold")
+  }
+
+  // MARK: SessionUsage & ContextBreakdown effective auto-compact window
+
+  @Test func sessionUsageDecodesAutoCompactWindowAndComputesEffectiveSize() throws {
+    let capped = try JSONDecoder().decode(
+      SessionUsage.self,
+      from: Data(#"{"used":467000,"size":1000000,"autoCompactWindow":500000}"#.utf8))
+    #expect(capped.autoCompactWindow == 500_000)
+    #expect(capped.effectiveSize == 500_000)
+    #expect(capped.modelSize == 1_000_000)
+
+    let uncapped = try JSONDecoder().decode(
+      SessionUsage.self,
+      from: Data(#"{"used":467000,"size":1000000}"#.utf8))
+    #expect(uncapped.autoCompactWindow == nil)
+    #expect(uncapped.effectiveSize == 1_000_000)
+    #expect(uncapped.modelSize == nil)
+
+    let wider = SessionUsage(used: 100_000, size: 200_000, autoCompactWindow: 500_000)
+    #expect(wider.effectiveSize == 200_000)
+    #expect(wider.modelSize == nil)
+
+    let breakdown = try JSONDecoder().decode(
+      ContextBreakdown.self,
+      from: Data(
+        #"{"used":467000,"size":1000000,"autoCompactWindow":500000,"categories":[],"lists":[],"observedAt":1}"#.utf8))
+    #expect(breakdown.autoCompactWindow == 500_000)
+    #expect(breakdown.effectiveSize == 500_000)
   }
 }

@@ -16,13 +16,14 @@ import type {
   ProviderBalance,
   ResetsError,
 } from '@shared/agent-host'
-import type { GrokCliIdentity } from '../vendor-usage/grok'
+import type { GrokCliIdentity, GrokSignIn } from '../vendor-usage/grok'
 import type { AddedAgent } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import type { AgentRun, ExitInfo } from '../agent-process'
-import type { Provider as DshRoute } from '../dsh/credentials'
+import { readBalanceCredentials, type Provider as DshRoute } from '../dsh/credentials'
+import type { Env } from '../find-command'
 import type { ClaudeConfigSnapshot } from '../claude/config-fingerprint'
-import type { CodexCatalogSnapshot } from '../codex/originator'
+import type { CodexAuthSnapshot, CodexCatalogSnapshot } from '../codex/originator'
 import type { GlobalInstall, InstallPlan, ReinstallPlan } from '../binary-install'
 import type { AgentDefinition, AgentProtocol, Detection, LaunchSpec } from '../catalog'
 import type { AgentInit } from '../connection'
@@ -102,6 +103,8 @@ export class Harness {
   installedCli: string | null = null
   /** How the user's CLI was installed, told by where it lives. */
   cliMethod: ProgramMethod | null = null
+  /** The file selected with the update route, before a launcher can switch Node versions. */
+  cliInstallTarget: string | null = null
   /** The package manager's global install it lies in, and the folder its commands name. */
   cliGlobal: GlobalInstall | null = null
   /** The Homebrew cask token the user's CLI lives under in Caskroom (e.g. `claude-code@latest`). */
@@ -171,6 +174,9 @@ export interface OpenCodeConfigCheck {
 
 export interface CodexConfigCheck {
   snapshot: CodexCatalogSnapshot
+  auth: CodexAuthSnapshot
+  authRuntimeChanged: boolean
+  configRuntimeChanged: boolean
   optionsChanged: boolean
   runtimeStale: boolean
   stale: boolean
@@ -178,6 +184,34 @@ export interface CodexConfigCheck {
   list: ModelListCheck
   /** The options are to be read again: the configuration changed, or the model list is stale. */
   needsRead: boolean
+}
+
+export interface CodexLocalSyncOptions {
+  /** Explicit account refresh or a completed sign-in for this slot. */
+  userInitiated?: boolean
+  /** Clear a stale `gateway` account when `config.toml` no longer configures a gateway. */
+  clearGatewayWhenRemoved?: boolean
+  /** Stop or defer-restart a running `codex app-server` when its config/auth is stale. */
+  reconcileRuntime?: boolean
+  /** Ignore hidden sessions when stopping a stale running `codex app-server`. */
+  ignoreHidden?: boolean
+  /** Suppress `setAccount`'s automatic background `refreshLimits` trigger. */
+  skipAutoLimitsRefresh?: boolean
+}
+
+export interface CodexLocalSyncResult {
+  /** Disk identity differs from the one the user selected. */
+  identityChanged?: boolean
+  /** Custom non-OpenAI gateway configured in `config.toml`, if any. */
+  gateway: AgentAccount | null
+  /** Local auth snapshot read from `$CODEX_HOME/auth.json`. */
+  auth: CodexAuthSnapshot | null
+  /** True when the account identity/kind or sign-in state changed during this sync. */
+  changed: boolean
+  /** True when a running Codex `app-server` had stale credentials or config (stopped or deferred). */
+  runtimeStale: boolean
+  /** True when a stale running `app-server` was stopped during this sync. */
+  runtimeRestarted: boolean
 }
 
 /** Claude Code 外部配置文件变更检查结果，覆盖用户级与可选项目级 settings*.json。 */
@@ -235,6 +269,10 @@ export class Slot {
    */
   credentialExpired = false
   account: AgentAccount | null = null
+  /** Keep restored usage out of status until the CLI confirms the selected credentials. */
+  pendingOpenCodeLimits: PlanLimit[] = []
+  /** Only legacy usage has no owner map. An empty map still requires a matching fingerprint. */
+  openCodeUsageOwners: Map<string, string> | null = null
   providers: AgentProvider[] = []
   providersError: string | null = null
   providersRun: Promise<void> | null = null
@@ -243,10 +281,13 @@ export class Slot {
   providersNextReadAt = 0
   modelProviders: ModelProvider[] | null = null
   providerActionRun: Promise<void> | null = null
+  /** Invalidate account clients before replacing the CLI or removing this agent's folder. */
+  openCodeAccountAbort: AbortController | null = null
   /** DeepSeek Harness's balance at DeepSeek, on an API key or a DeepSeek account. */
   balance: ProviderUsage | null = null
   /** The DeepSeek Harness sign-in route the balance was read for. */
   balanceRoute: DshRoute | null = null
+  balanceEpoch = 0
   balanceRun: Promise<void> | null = null
   balanceReadAt = 0
   limits = new Map<string, PlanLimit>()
@@ -257,6 +298,10 @@ export class Slot {
   subscription: KeptSubscription | null = null
   /** Counts the switches to another account, so a read tells whether one happened under it. */
   accountEpoch = 0
+  limitsRunEpoch = -1
+  claudeAuthStatusEpoch = -1
+  claudeIdentityChanged = false
+  codexIdentityChanged = false
   /** When the last of those switches was seen. */
   accountMovedAt = 0
   /** `accountEpoch` of the account the running process is signed in to. */
@@ -269,6 +314,18 @@ export class Slot {
   limitsReadVoid = false
   /** Kettu handed the harness an API key for this agent, which it never reads back. */
   apiKey = false
+  /** SHA-256 hash of the last observed GLM API key, to detect external key rotations and renewal. */
+  glmCredentialHash: string | null = null
+  /** SHA-256 hash of the last observed DeepSeek Harness local credentials (`.credentials.yaml` + `.env`). */
+  dshCredentialHash: string | null = null
+  /** Non-sensitive fingerprint of the last observed ZCode sign-in state and credentials file. */
+  zcodeCredentialKey: string | null = null
+  /** SHA-256 hash of the last observed Codebuddy CLI credential file + logout marker state. */
+  codebuddyCredHash: string | null = null
+  /** SHA-256 hash of the last observed isolated Antigravity token file, for same-email renewal detection. */
+  agyOwnHomeTokenHash: string | null = null
+  /** Fresh Grok sign-in captured during cold launch so immediate `readGrokLimits` avoids a duplicate RPC. */
+  grokFreshSignIn: { run: AgentRun | null; signIn: GrokSignIn } | null = null
   /** The capabilities of the last `initialize`, from this run or an earlier one. */
   initRecord: RememberedInit | null = null
   /** The account, limits and capabilities as last remembered, so only a change is written. */
@@ -312,6 +369,10 @@ export class Slot {
   claudeAuthStatusOAuthToken = false
   /** True when `slot.account.email` was observed live from auth status or SDK, not restored from disk. */
   claudeTokenIdentityAuthoritative = false
+  /** SHA-256 hash of Claude Code's effective auth-related env/settings values. */
+  claudeConfiguredAuthHash: string | null = null
+  /** Account kind last applied directly from Claude Code's settings/env overrides. */
+  claudeConfiguredKind: AgentAccount['kind'] | null = null
   /** Why the last limits read failed; null once one succeeds. */
   limitsError: string | null = null
   /** Structured recovery details paired with `limitsError`, such as account verification. */
@@ -377,7 +438,7 @@ export class Slot {
   /** Deferred process restart queued when effective proxy changed while sessions were busy. */
   proxyRestartPending = false
   /** Whether the restart for a changed proxy runs, once sessions became idle. */
-  proxyIdleFlush = false
+  proxyIdleFlush: Promise<void> | null = null
   /** Monotonic sequence invalidating deferred proxy-guarded sign-out transitions after newer auth updates. */
   proxyAuthGuardSeq = 0
   /** True when an auth or limits failure was suppressed during a proxy outage and should silently refresh on recovery. */
@@ -390,14 +451,20 @@ export class Slot {
   codexOptionsFingerprint: string | null = null
   /** 当前运行中的 Codex app-server 启动前捕获的配置与 model_catalog_json 指纹。 */
   codexRuntimeFingerprint: string | null = null
-  /** 外部目录变更时因有运行中会话而延后重启 Codex app-server 的标记。 */
+  /** Identity observed at startup or sign-in, stable across token renewals. */
+  codexRuntimeAuthKey: string | null = null
+  /** Detect a renewed credential after the running process reported expiry. */
+  codexRuntimeAuthCredHash: string | null = null
+  /** Last local credential hash used for expiry recovery without a running process. */
+  codexLastAuthCredHash: string | null = null
+  /** Defer a required Codex restart until active sessions finish. */
   codexRestartPending = false
   /** 标记 Codex 缓存模型列表已脏，需要在空闲重启后重新读取。 */
   codexOptionsDirty = false
   /** 忙碌期间已探测过的 Codex 指纹，避免在无法重启前重复触发无效刷新。 */
   codexProbedFingerprint: string | null = null
   /** Whether the restart that waited for busy Codex sessions runs, once all are idle. */
-  codexIdleFlush = false
+  codexIdleFlush: Promise<void> | null = null
   /** 已反映在缓存模型列表中的 Claude Code 用户配置指纹，建立基线前为 null。 */
   claudeOptionsFingerprint: string | null = null
   /** 已反映在缓存模型列表中的 Claude Code 项目级配置指纹，按 `pathKey(folder)` 索引。 */
@@ -525,6 +592,31 @@ export class Slot {
     public added: AddedAgent | null,
   ) {}
 
+  private resetBalanceRead(): number {
+    this.balanceRun = null
+    this.balanceReadAt = 0
+    return ++this.balanceEpoch
+  }
+
+  private clearBalance(): void {
+    this.balance = null
+    this.balanceRoute = null
+    this.dshCredentialHash = null
+  }
+
+  invalidateBalance(): void {
+    this.resetBalanceRead()
+    this.clearBalance()
+  }
+
+  async recheckBalanceAfterSave(env: Env): Promise<void> {
+    const epoch = this.resetBalanceRead()
+    const saved = await readBalanceCredentials(env).catch(() => null)
+    if (epoch !== this.balanceEpoch || (this.balanceRun && !this.balance)) return
+    if (saved?.route === this.balanceRoute && saved.fingerprint === this.dshCredentialHash) return
+    this.clearBalance()
+  }
+
   get def(): AgentDefinition {
     return this.h.def
   }
@@ -560,7 +652,11 @@ export function rememberedEntry(
 ): AgentsFile['agents'][AgentId] | null {
   if (slot.def.external) return null
   const account = slot.account?.kind === 'none' ? null : slot.account
-  const limits = officialDisabled ? [] : [...slot.limits.values()]
+  const limits = officialDisabled
+    ? []
+    : slot.pendingOpenCodeLimits.length > 0
+      ? slot.pendingOpenCodeLimits
+      : [...slot.limits.values()]
   const balances = officialDisabled ? [] : slot.balances
   const init = slot.initRecord
   const signIn = slot.answeredSignIn
@@ -581,6 +677,9 @@ export function rememberedEntry(
     ? {
         account,
         limits,
+        ...(limits.length > 0 && slot.openCodeUsageOwners
+          ? { openCodeUsageOwners: Object.fromEntries(slot.openCodeUsageOwners) }
+          : {}),
         ...(balances.length > 0 ? { balances } : {}),
         ...(init ? { init } : {}),
         ...(slot.apiKey ? { apiKey: true } : {}),

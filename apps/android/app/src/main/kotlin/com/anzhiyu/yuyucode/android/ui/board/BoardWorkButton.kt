@@ -66,18 +66,17 @@ internal fun rememberBoardWork(
     val online = host.isOnline && visual == HostLinkVisual.Online
     val pending = lists.sessionListPending || host.sessionsPending
     val restarting = lists.isActivelyRestartingForUpdate()
-    val closed = lists.closingReason != null
     val sessions = if (current) lists.sessions else emptyList()
     val swarm = view?.swarm
     return remember(
         ref, sessions, view?.background, swarm?.members, online, visual, lists.boardRoundPending,
-        restarting, closed, pending, view != null, state.isThreadLive,
+        restarting, lists.closingReason, pending, view != null, state.isThreadLive,
     ) {
         sessionBoardWork(
             ref.sessionId, sessions, view?.background.orEmpty(), online,
             hasSwarm = swarm != null, swarmMembers = swarm?.members.orEmpty(),
             connecting = visual == HostLinkVisual.Connecting || visual == HostLinkVisual.Reconnecting,
-            awaitingRound = lists.boardRoundPending, restarting = restarting, closed = closed,
+            awaitingRound = lists.boardRoundPending, restarting = restarting, closing = lists.closingReason,
             sessionsPending = pending, sessionMatches = view != null, threadLive = state.isThreadLive,
         )
     }

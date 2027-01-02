@@ -314,7 +314,9 @@ export const ReplyFooter = memo(
           </span>
         )}
         {completedDuration && (
-          <span title={completedDuration.title}>{completedDuration.label}</span>
+          <span className="ks-reply-foot__duration" title={completedDuration.title}>
+            {completedDuration.label}
+          </span>
         )}
       </span>
     ) : null

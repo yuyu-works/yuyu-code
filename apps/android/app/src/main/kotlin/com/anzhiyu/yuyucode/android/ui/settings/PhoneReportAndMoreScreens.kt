@@ -1112,6 +1112,16 @@ fun PhoneReportScreen(
     }
 }
 
+/** The [picked] computer while it is online, else the one the app shows alone, else the first online. */
+internal fun <T> reportComputer(online: List<T>, picked: String?, filter: String?, id: (T) -> String): T? =
+    online.firstOrNull { id(it) == picked }
+        ?: online.firstOrNull { id(it) == filter }
+        ?: online.firstOrNull()
+
+/** Only the computer picked for this upload may supply its logs. */
+internal fun <T> reportLogComputer(online: List<T>, picked: String?, attach: Boolean, id: (T) -> String): T? =
+    if (attach) online.firstOrNull { id(it) == picked } else null
+
 @Composable
 private fun PhoneReportForm(
     app: AppModel,
@@ -1147,6 +1157,7 @@ private fun PhoneReportForm(
     var loadingScreenshotUris by remember { mutableStateOf<Set<String>>(emptySet()) }
     var screenshotNotice by remember { mutableStateOf<String?>(null) }
     var previewScreenshotIndex by remember { mutableStateOf<Int?>(null) }
+    var showExport by remember { mutableStateOf(false) }
 
     var withDeviceLog by remember { mutableStateOf(true) }
     var hasCrashFile by remember { mutableStateOf(app.crashReports.hasCrashReport()) }
@@ -1157,12 +1168,7 @@ private fun PhoneReportForm(
     }
 
     var attachHostLogs by remember { mutableStateOf(false) }
-    var selectedHostId by remember(onlineHosts) {
-        mutableStateOf(
-            ui.hostFilter?.takeIf { id -> onlineHosts.any { it.first.id == id } }
-                ?: onlineHosts.firstOrNull()?.first?.id,
-        )
-    }
+    var pickedHostId by remember { mutableStateOf<String?>(null) }
     var selectedRange by remember { mutableStateOf<ReportRange>(ReportRange.TODAY) }
 
     var sending by remember { mutableStateOf(false) }
@@ -1240,8 +1246,15 @@ private fun PhoneReportForm(
         }
     }
 
-    val chosenOnlineHost = remember(onlineHosts, selectedHostId) {
-        onlineHosts.firstOrNull { it.first.id == selectedHostId } ?: onlineHosts.firstOrNull()
+    val chosenOnlineHost = reportComputer(onlineHosts, pickedHostId, ui.hostFilter) { it.first.id }
+    val shownLogHost = chosenOnlineHost?.takeIf { !attachHostLogs || it.first.id == pickedHostId }
+    val offlineLogMessage = if (YuyuStrings.isChinese()) {
+        "你选的电脑现在不在线。请另选一台，或关掉附带日志再发。"
+    } else {
+        "The computer you picked is offline. Pick another one, or turn off its logs, and send again."
+    }
+    LaunchedEffect(attachHostLogs, shownLogHost?.first?.id) {
+        if ((!attachHostLogs || shownLogHost != null) && errorMessage == offlineLogMessage) errorMessage = null
     }
 
     /** Builds a plain-text diagnostic summary for local sharing and clipboard export. */
@@ -1330,8 +1343,16 @@ private fun PhoneReportForm(
             errorMessage = if (YuyuStrings.isChinese()) "请先简单描述遇到的问题。" else "Please describe what happened first."
             return
         }
-        val useHost = attachHostLogs && chosenOnlineHost != null
-        if (!signedIn && !useHost) {
+        val hostTarget = reportLogComputer(
+            app.state.value.hosts.filter { it.isOnline },
+            pickedHostId,
+            attachHostLogs,
+        ) { it.id }
+        if (attachHostLogs && hostTarget == null) {
+            errorMessage = offlineLogMessage
+            return
+        }
+        if (!signedIn && hostTarget == null) {
             errorMessage = if (YuyuStrings.isChinese()) {
                 "当前未登录鱼鱼 Code 账号，请先在「你 › 账号」登录，或附带一台已登录的在线电脑，也可点击下方本地导出分享。"
             } else {
@@ -1347,12 +1368,11 @@ private fun PhoneReportForm(
         errorMessage = null
         val allowAssistant = canSubmit && assistantAvailable && assistantConsent
         val hostVersions = hostPairs.mapNotNull { it.second.version }
-        val hostTarget = if (useHost) chosenOnlineHost else null
         val range = selectedRange
         val attachedScreenshots = screenshots.map { it.toDiagnosticScreenshot() }
         scope.launch {
             try {
-                val hostRefId = hostTarget?.let { (host, _) ->
+                val hostRefId = hostTarget?.let { host ->
                     // A missing phone receipt does not undo a successful computer upload.
                     hostReceipts.getOrPut(Triple(host.id, range, trimmed)) {
                         val built = host.client.buildReport(description = trimmed, range = range, extras = emptyList())
@@ -1399,7 +1419,7 @@ private fun PhoneReportForm(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (err: Throwable) {
-                errorMessage = formatReportFailure(err, hostName = hostTarget?.second?.name)
+                errorMessage = formatReportFailure(err, hostName = hostTarget?.state?.value?.name)
             } finally {
                 sending = false
             }
@@ -1619,7 +1639,7 @@ private fun PhoneReportForm(
             }
 
             // 3. 可选附带在线主机的日志包与时间范围选择
-            if (onlineHosts.isNotEmpty()) {
+            if (attachHostLogs || onlineHosts.isNotEmpty()) {
                 item(key = "report_host_logs") {
                     SettingsGroupSection(
                         header = if (YuyuStrings.isChinese()) "附带电脑诊断日志（可选）" else "Computer logs (optional)",
@@ -1631,21 +1651,24 @@ private fun PhoneReportForm(
                     ) {
                         SettingsToggleRow(
                             title = if (YuyuStrings.isChinese()) "附带一台在线电脑的日志包" else "Attach an online computer's logs",
-                            subtitle = chosenOnlineHost?.second?.name,
+                            subtitle = shownLogHost?.second?.name ?: YuyuStrings.t("Offline"),
                             icon = YuyuIcon.Computer,
                             checked = attachHostLogs,
-                            onCheckedChange = { attachHostLogs = it },
+                            onCheckedChange = { checked ->
+                                if (checked) pickedHostId = shownLogHost?.first?.id
+                                attachHostLogs = checked
+                            },
                         )
                         AnimatedVisibility(visible = attachHostLogs) {
                             Column {
-                                if (onlineHosts.size > 1) {
+                                if (onlineHosts.size > 1 || shownLogHost == null) {
                                     onlineHosts.forEach { (host, hostUi) ->
                                         SettingsRowDivider()
-                                        val isSelected = chosenOnlineHost?.first?.id == host.id
+                                        val isSelected = pickedHostId == host.id
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clickable { selectedHostId = host.id }
+                                                .clickable { pickedHostId = host.id }
                                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1816,6 +1839,14 @@ private fun PhoneReportForm(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    YuyuButton(
+                        text = YuyuStrings.t("Share diagnostic report"),
+                        icon = YuyuIcon.File,
+                        style = YuyuButtonStyle.Subtle,
+                        enabled = !sending && !drafting && loadingScreenshotUris.isEmpty(),
+                        onClick = { showExport = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1864,6 +1895,27 @@ private fun PhoneReportForm(
         }
     }
 
+    if (showExport) {
+        val includeLog = withDeviceLog
+        val includeStack = withCrash && hasCrashFile
+        val attached = screenshots
+        DiagnosticExportSheet(
+            app = app,
+            owner = reportOwner,
+            online = onlineHosts,
+            initialHost = chosenOnlineHost?.first?.takeIf { attachHostLogs },
+            initialRange = selectedRange,
+            description = description,
+            packPhone = {
+                app.crashReports.packBundle(
+                    includeLog = includeLog,
+                    includeCrash = includeStack,
+                    screenshots = attached.map { it.toDiagnosticScreenshot() },
+                )
+            },
+            onDismiss = { showExport = false },
+        )
+    }
     val activePreviewIndex = previewScreenshotIndex
     if (activePreviewIndex != null && screenshots.isNotEmpty()) {
         val viewerImages = remember(screenshots, langVersion) {

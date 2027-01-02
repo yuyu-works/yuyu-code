@@ -126,3 +126,17 @@ export function toPortError(error: unknown): PortError {
     message: error instanceof Error && error.message ? error.message : String(error),
   }
 }
+
+/** Modifier key codes released after regular keys during synthetic key-up flushes. */
+export const MODIFIER_KEY_CODES = new Set([
+  'ShiftLeft',
+  'ShiftRight',
+  'ControlLeft',
+  'ControlRight',
+  'AltLeft',
+  'AltRight',
+  'MetaLeft',
+  'MetaRight',
+  'OSLeft',
+  'OSRight',
+])

@@ -41,6 +41,7 @@ export interface VoiceEngine {
 interface VoiceInputPort {
   supported: boolean;
   request(): Promise<boolean>;
+  beforeCapture?(): Promise<void>;
   create(): Promise<VoiceEngine>;
   canCapture(): boolean;
   draft(): VoiceDraft;
@@ -114,6 +115,10 @@ export class VoiceInputController {
       this.phase = 'preparing';
       this.port.changed();
       this.timeout = setTimeout((): void => this.fail(id), 12000);
+      if (this.port.beforeCapture) {
+        await this.port.beforeCapture();
+        if (!this.current(id, original)) return;
+      }
       const engine = await this.port.create();
       if (!this.current(id, original)) {
         engine.shutdown();

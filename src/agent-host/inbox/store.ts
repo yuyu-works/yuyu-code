@@ -127,6 +127,7 @@ export interface ResolveAgentInboxOptions {
   excludeAutoReports?: boolean
   preserveAutoArchiveSummaries?: boolean
   excludeUnansweredItems?: boolean
+  excludeOpenAsks?: boolean
   excludeTurnId?: string
   label?: string
   outcome?: string
@@ -606,6 +607,9 @@ export class AgentInboxStore {
 
   /** Accept both page sizes and position cursors, including null for the first page. */
   read(params: HostParams<'agentInbox.list'>): AgentInboxPage & { muted: AgentInboxSender[] } {
+    if (params.limit !== undefined && (!Number.isSafeInteger(params.limit) || params.limit < 1)) {
+      throw invalidParams('limit must be a positive integer')
+    }
     const muted = this.mutedSenders()
     const includeFinished = !this.options.filterLegacyInbox || params.finished === true
     if (params.page !== undefined) {
@@ -642,6 +646,9 @@ export class AgentInboxStore {
   list(
     filter: { status?: AgentInboxListStatus; limit?: number; includeFinished?: boolean } = {},
   ): AgentInboxItem[] {
+    if (filter.limit !== undefined && (!Number.isSafeInteger(filter.limit) || filter.limit < 1)) {
+      throw invalidParams('limit must be a positive integer')
+    }
     return this.sorted(filter.status, filter.includeFinished).slice(0, filter.limit).map(cloneItem)
   }
 
@@ -1592,6 +1599,7 @@ export class AgentInboxStore {
         continue
       }
       if (options.excludeUnansweredItems && unansweredAgentInboxSubItems(item).length > 0) continue
+      if (options.excludeOpenAsks && item.kind === 'report' && !isPlainReport(item)) continue
       if (options.excludeTurnId !== undefined && item.turnId === options.excludeTurnId) continue
       item.status = 'done'
       item.unread = false

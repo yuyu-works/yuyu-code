@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import Synchronization
 import Testing
 
 @testable import YuyuKit
@@ -70,6 +72,88 @@ import Testing
     }
     let next = cache.beginSessionsSync(supportsDelta: true)
     #expect(next.since == 42)
+  }
+
+  @Test func partialDeltaSurvivesResumeUntilFullListArrives() throws {
+    var cache = HostCache()
+    let initial = cache.beginSessionsSync(supportsDelta: true)
+    let rows = [try child("a")]
+    let full = SessionListDelta(revision: 7, full: true, changed: rows, removed: [])
+    cache.finishSessionsSync(initial, sync: SessionListSync(delta: full, sessions: rows, runState: true))
+    let incremental = cache.beginSessionsSync(supportsDelta: true)
+    #expect(incremental.since == 7)
+    let partial = try HostClient.decodeSessionListSync([
+      "revision": 8, "full": false, "changed": [["id": "a"], try JSONValue(encoding: child("b"))], "removed": [],
+    ])
+    #expect(partial.failure?.stage == .decode)
+    #expect(partial.sessions.map(\.id) == ["b"])
+    cache.finishSessionsSync(incremental, sync: partial)
+    cache.markSessionsNeedSync()
+    #expect(cache.summaries["a"] != nil)
+    #expect(!cache.boardListReady)
+    let retry = cache.beginSessionsSync(supportsDelta: true)
+    #expect(retry.since == 0)
+    cache.cancelSessionsSync(retry)
+    #expect(!cache.boardListReady)
+    let current = cache.beginSessionsSync(supportsDelta: true)
+    cache.finishSessionsSync(current, sync: SessionListSync(delta: full, sessions: rows, runState: true))
+    #expect(cache.boardListReady)
+  }
+
+  @Test func unreadableDeltaForcesFullReadsAcrossResume() async throws {
+    var cache = HostCache()
+    let full: JSONValue = [
+      "revision": 7, "full": true, "changed": [try JSONValue(encoding: child("a"))], "removed": [],
+    ]
+    let initial = cache.beginSessionsSync(supportsDelta: true)
+    let good = HostClient(channel: CallRecorder(["sessions.list": full]))
+    let baseline = try await good.sessionsSync(since: initial.since)
+    cache.finishSessionsSync(initial, sync: baseline)
+    #expect(cache.boardListReady)
+
+    let ignored: [any Error] = [CancellationError(), HostRequestError(code: "offline", message: "Offline")]
+    for error in ignored {
+      let cancelled = cache.beginSessionsSync(supportsDelta: true)
+      cache.cancelSessionsSync(cancelled, error: error)
+      #expect(cache.boardListReady)
+    }
+
+    let broken: JSONValue = ["revision": 8, "full": false, "changed": [["id": "a"]], "removed": []]
+    let channel = CallRecorder(["sessions.list": broken])
+    let client = HostClient(channel: channel)
+    let oldSuccess = cache.beginSessionsSync(supportsDelta: true)
+    var lastFailure: (any Error)?
+    for since in [7, 0] {
+      let token = cache.beginSessionsSync(supportsDelta: true)
+      do {
+        _ = try await client.sessionsSync(since: token.since)
+        Issue.record("An unreadable list must fail without replacing the cached rows")
+        return
+      } catch {
+        #expect(ReplyFailure(error)?.stage == .decode)
+        lastFailure = error
+        let current = cache.cancelSessionsSync(token, error: error)
+        #expect(current)
+      }
+      #expect(channel.last?.params["since"]?.intValue == since)
+      #expect(!cache.boardListReady)
+      cache.markSessionsNeedSync()
+      let accepted = cache.finishSessionsSync(oldSuccess, sync: baseline)
+      #expect(!accepted)
+      #expect(!cache.boardListReady)
+      #expect(cache.summaries["a"] != nil)
+    }
+
+    let oldFailure = cache.beginSessionsSync(supportsDelta: true)
+    let current = cache.beginSessionsSync(supportsDelta: true)
+    #expect(current.since == 0)
+    let restored = try await good.sessionsSync(since: current.since)
+    cache.finishSessionsSync(current, sync: restored)
+    let accepted = cache.cancelSessionsSync(oldFailure, error: try #require(lastFailure))
+    #expect(!accepted)
+    #expect(cache.boardListReady)
+    let next = cache.beginSessionsSync(supportsDelta: true)
+    #expect(next.since == 7)
   }
 
   @Test func globalResyncWaitsForCurrentListEvenWhenSnapshotArrivesFirst() throws {
@@ -145,10 +229,10 @@ import Testing
 
   @Test func foregroundRoundAndAutomaticRetries() {
     var recovery = HostConnectionRecovery()
-    func work(busy: Bool = false, restarting: Bool = false, closed: Bool = false) -> SessionBoardWork {
+    func work(busy: Bool = false, restarting: Bool = false, closing: ClosingReason? = nil) -> SessionBoardWork {
       SessionBoardWork(
         id: "p", summaries: [:], index: HomeTreeIndex(), tasks: [task], connected: false,
-        connecting: recovery.boardConnecting(signalBusy: busy, restarting: restarting, closed: closed))
+        connecting: recovery.boardConnecting(signalBusy: busy, restarting: restarting, closing: closing))
     }
     #expect(work(busy: true).status == .connecting)
     recovery.channelStateChanged(.hostOffline(since: nil), resuming: false)
@@ -158,11 +242,14 @@ import Testing
     #expect(work().status == .lost)
     recovery.returnedToForeground()
     #expect(work().status == .connecting)
-    #expect(work(closed: true).status == .lost)
+    #expect(work(closing: .stopping).status == .lost)
     recovery.roundMissed()
     #expect(work().status == .lost)
     #expect(work(busy: true).status == .lost)
-    #expect(work(restarting: true, closed: true).status == .connecting)
+    #expect(work(restarting: true, closing: .stopping).status == .connecting)
+    for reason in ClosingReason.allCases where !reason.reconnects {
+      #expect(work(busy: true, restarting: true, closing: reason).status == .lost)
+    }
     recovery.roundMissed()
     #expect(work().status == .lost)
   }
@@ -187,6 +274,18 @@ import Testing
       #expect(board.lastCount == 1)
       #expect(board.runningCount == 0)
       #expect(board.liveTask("t") == nil)
+    }
+  }
+
+  @Test func approvalsStayVisibleAsConnectionStatus() throws {
+    let rows = try ["ask": child("ask", status: "awaiting_permission")]
+    for connected in [false, true] {
+      let work = SessionBoardWork(
+        id: "p", summaries: rows, index: HomeTreeBuilder.build(summaries: rows, tasks: [:], projects: []).index,
+        tasks: [], connected: connected)
+      #expect(work.waitingAgents.count == 1)
+      #expect(work.lastCount == 0 && work.runningCount == 0)
+      #expect(work.hasHiddenRows == !connected)
     }
   }
 
@@ -437,5 +536,151 @@ import Testing
     #expect(work.agentCount == 2)
     #expect(work.taskCount == 2)
     #expect(work.runningCount == 4)
+  }
+
+  @Test func summaryClosureReadsOnlyOwnSubagentTree() throws {
+    let root = try JSONDecoder().decode(
+      SessionSummary.self,
+      from: Data(
+        """
+        {"id":"p","agentId":"a","projectPath":"/p","scratch":false,"status":"running","attention":"none",
+         "permissionCount":0,"createdAt":1,"updatedAt":2,"origin":"user","missing":false}
+        """.utf8))
+    let c1 = try child("c1", parent: "p", status: "running")
+    let g1 = try child("g1", parent: "c1", status: "running")
+    let other = try JSONDecoder().decode(
+      SessionSummary.self,
+      from: Data(
+        """
+        {"id":"other","agentId":"a","projectPath":"/p","scratch":false,"status":"running","attention":"none",
+         "permissionCount":0,"createdAt":1,"updatedAt":2,"origin":"user","missing":false}
+        """.utf8))
+    let otherChild = try child("other-c", parent: "other", status: "running")
+    let summaries = ["p": root, "c1": c1, "g1": g1, "other": other, "other-c": otherChild]
+    let index = HomeTreeBuilder.build(summaries: summaries, tasks: [:], projects: []).index
+
+    var readIds: Set<String> = []
+    let viaClosure = SessionBoardWork(
+      id: "p",
+      summary: { id in
+        readIds.insert(id)
+        return summaries[id]
+      },
+      index: index, tasks: [task], connected: true)
+    let viaDict = SessionBoardWork(id: "p", summaries: summaries, index: index, tasks: [task], connected: true)
+
+    #expect(readIds == ["p", "c1", "g1"])
+    #expect(!readIds.contains("other"))
+    #expect(!readIds.contains("other-c"))
+    #expect(viaClosure.runningAgents.map(\.id) == viaDict.runningAgents.map(\.id))
+    #expect(viaClosure.waitingAgents.map(\.id) == viaDict.waitingAgents.map(\.id))
+    #expect(viaClosure.endedAgents.map(\.id) == viaDict.endedAgents.map(\.id))
+    #expect(viaClosure.agentCount == viaDict.agentCount)
+    #expect(viaClosure.taskCount == viaDict.taskCount)
+    #expect(viaClosure.runningCount == viaDict.runningCount)
+  }
+
+  @Test func summaryClosureObservationIgnoresUnrelatedAndTracksSubtreeAndStructure() throws {
+    let store = BoardWorkTestStore()
+    let root = try JSONDecoder().decode(
+      SessionSummary.self,
+      from: Data(
+        """
+        {"id":"p","agentId":"a","projectPath":"/p","scratch":false,"status":"running","attention":"none",
+         "permissionCount":0,"createdAt":1,"updatedAt":10,"origin":"user","missing":false}
+        """.utf8))
+    var other = root
+    other.id = "other"
+    let c1 = try child("c1", parent: "p", status: "running")
+    let g1 = try child("g1", parent: "c1", status: "running")
+    store.set(root)
+    store.set(other)
+    store.set(c1)
+    store.set(g1)
+
+    func track(_ mutate: () -> Void) -> Int {
+      let count = Mutex(0)
+      withObservationTracking {
+        _ = SessionBoardWork(
+          id: "p", summary: { store.summary($0) }, index: store.index, tasks: [], connected: true)
+      } onChange: {
+        count.withLock { $0 += 1 }
+      }
+      mutate()
+      return count.withLock { $0 }
+    }
+
+    // 100 updates to an unrelated session must never trigger invalidation.
+    let unrelatedFires = track {
+      for tick in 1...100 {
+        var next = other
+        next.updatedAt = Double(100 + tick)
+        next.status = tick.isMultiple(of: 2) ? .ready : .running
+        store.set(next)
+      }
+    }
+    #expect(unrelatedFires == 0)
+
+    // Own, child, and grandchild updates each trigger invalidation.
+    #expect(track {
+      var next = root
+      next.updatedAt = 500
+      store.set(next)
+    } == 1)
+
+    #expect(track {
+      var next = c1
+      next.updatedAt = 501
+      store.set(next)
+    } == 1)
+
+    #expect(track {
+      var next = g1
+      next.updatedAt = 502
+      store.set(next)
+    } == 1)
+
+    // Adding and removing a subagent trigger invalidation.
+    let c2 = try child("c2", parent: "p", status: "running")
+    #expect(track { store.set(c2) } == 1)
+    #expect(track { store.remove("c2") } == 1)
+  }
+}
+
+@Observable private final class BoardWorkTestSlot {
+  var value: SessionSummary?
+  init(_ value: SessionSummary? = nil) { self.value = value }
+}
+
+@Observable private final class BoardWorkTestStore {
+  @ObservationIgnored private var slots: [String: BoardWorkTestSlot] = [:]
+  private(set) var index = HomeTreeIndex()
+
+  func slot(_ id: String) -> BoardWorkTestSlot {
+    if let existing = slots[id] { return existing }
+    let made = BoardWorkTestSlot()
+    slots[id] = made
+    return made
+  }
+
+  func summary(_ id: String) -> SessionSummary? { slot(id).value }
+
+  func set(_ summary: SessionSummary) {
+    let before = slot(summary.id).value
+    slot(summary.id).value = summary
+    if HomeTreeIndex.moves(before, summary) { rebuildIndex() }
+  }
+
+  func remove(_ id: String) {
+    let before = slot(id).value
+    slot(id).value = nil
+    if HomeTreeIndex.moves(before, nil) { rebuildIndex() }
+  }
+
+  private func rebuildIndex() {
+    var dict: [String: SessionSummary] = [:]
+    for (k, v) in slots { if let s = v.value { dict[k] = s } }
+    let next = HomeTreeBuilder.build(summaries: dict, tasks: [:], projects: []).index
+    if index != next { index = next }
   }
 }

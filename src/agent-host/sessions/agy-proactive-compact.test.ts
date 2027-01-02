@@ -381,7 +381,10 @@ function setupHarness(options: FakeAgentOptions) {
     },
     settings: () =>
       ({
-        ...(options.agents ? { agents: options.agents } : {}),
+        agents:
+          options.agents === undefined
+            ? { antigravity: { autoCompactThreshold: 85 } }
+            : options.agents,
         startModes: {},
         sessionTitles: false,
         promptSuggestions: options.promptSuggestions === true,
@@ -1649,6 +1652,27 @@ describe('Antigravity configurable idle auto-compact threshold (#10199)', () => 
     })
   })
 
+  it('does not trigger proactive /compact by default when autoCompactThreshold is omitted, even at 99% usage', async () => {
+    const h = setupHarness({
+      version: '1.5.16',
+      commands: [{ name: 'compact', description: 'Compact' }],
+      agents: {},
+      onPrompt: async ({ target }) => {
+        emitReply(target)
+        emitUsage(target, 990_000, 1_000_000)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+
+    await h.sessions.load()
+    const created = await h.sessions.create({ agentId: 'antigravity', projectPath: repo })
+
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'at-99-default-off' }])
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(h.sentPrompts).toEqual(['at-99-default-off'])
+  })
+
   it('does not trigger proactive /compact when turned off (false), even at 99% usage', async () => {
     const h = setupHarness({
       version: '1.5.16',
@@ -1836,8 +1860,8 @@ describe('Antigravity configurable idle auto-compact threshold (#10199)', () => 
     const nextTurn = h.sessions.prompt(id, [{ type: 'text', text: 'second' }])
     await nextTurn
     await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
-    // While the first /compact promise has not settled yet, a second background /compact must not start.
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    // Let the ready transition schedule background work while the first compact is still pending.
+    await new Promise<void>((resolve) => setImmediate(resolve))
     expect(compactCalls).toBe(1)
 
     // Once the aborted run settles, its own divider becomes cancelled with trigger 'threshold'.

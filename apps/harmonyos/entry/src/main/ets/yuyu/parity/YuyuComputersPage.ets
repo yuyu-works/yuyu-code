@@ -1,5 +1,5 @@
 import {
-  compareSemver, formatDeviceJoinHosts, formatDiskBytes, formatRecordingElapsed, formatLoadPercent, formatSponsorRouteLabel, hostMemoryPercent, initialAccountState,
+  compareSemver, directOnlyUnreachableDetailText, formatDeviceJoinHosts, formatDiskBytes, formatRecordingElapsed, formatLoadPercent, formatSponsorRouteLabel, hostMemoryPercent, initialAccountState,
   IOS_PARITY_UI, sanitizeOfficialRegionLabel, TEAM_INSTANCES, trackerIsRestarting, trackerIsRestartTimedOut, updateTargetVersion,
 } from '@yuyu/kit';
 import type { AccountComputer, AccountViewState, DeviceJoinHost, HostSummary, RichAgentStatus, TeamDeskState } from '@yuyu/kit';
@@ -650,12 +650,14 @@ export struct YuyuComputersPage {
       if (tracker && trackerIsRestarting(tracker) && !trackerIsRestartTimedOut(tracker)) {
         cards.push({ lines: [{ title: w.restarting, icon: 'refresh' }] });
       } else if (row.menu.includes('retry')) {
+        const directOnly = this.store.isDirectOnlyUnreachableHost(row.id);
         const last = computerOfflineTime(row.summary?.lastOnline, s.language, Date.now());
         const since = computerOfflineTime(this.store.hostOfflineSince[row.id], s.language, Date.now());
         if (last) status.status = w.lastOnline.replace('%s', last);
-        else if (since && !row.host.connectionReason) status.title = s.homeHeaderOfflineSince.replace('{when}', since);
+        else if (since && !row.host.connectionReason && !directOnly) status.title = s.homeHeaderOfflineSince.replace('{when}', since);
         else if (since) status.status = since;
-        if (!row.host.connectionReason) status.note = w.away;
+        if (directOnly) status.note = directOnlyUnreachableDetailText(s.language, this.store.isPhoneDevice());
+        else if (!row.host.connectionReason) status.note = w.away;
         const lines = [status, this.action(row, 'retry')];
         if (row.status.includes('diagnostics')) lines.push(this.diagnosticsLink(row));
         cards.push({ lines });

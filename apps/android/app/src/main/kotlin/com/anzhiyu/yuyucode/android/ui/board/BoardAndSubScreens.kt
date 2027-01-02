@@ -113,6 +113,7 @@ import com.anzhiyu.yuyucode.kit.client.taskOutput
 import com.anzhiyu.yuyucode.kit.highlight.CodeLanguage
 import com.anzhiyu.yuyucode.kit.model.ArtifactSummary
 import com.anzhiyu.yuyucode.kit.model.BackgroundTask
+import com.anzhiyu.yuyucode.kit.model.BoardStatus
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.ModelRequest
@@ -121,6 +122,7 @@ import com.anzhiyu.yuyucode.kit.model.ModelRequestsOverview
 import com.anzhiyu.yuyucode.kit.model.SessionProviderArg
 import com.anzhiyu.yuyucode.kit.model.RequestTurn
 import com.anzhiyu.yuyucode.kit.model.RequestsSystem
+import com.anzhiyu.yuyucode.kit.model.SessionDraft
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
@@ -271,11 +273,13 @@ fun BoardPanelScreen(
             )
         }
 
+        val offerRefresh = work.status == BoardStatus.UPDATING &&
+            (hostUi.sessionListReadFailed || sessionUi.snapshotReadFailed)
         val stale = !work.live && work.hasWork
         val unlisted = if (work.live) work.unlistedLabel() else null
         val isEmpty = !work.hasWork && waitingAgents.isEmpty() && runningAgents.isEmpty() &&
             endedAgents.isEmpty() && bgTasks.isEmpty() && artifacts.isEmpty()
-        if (isEmpty) {
+        if (isEmpty && !offerRefresh) {
             Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -296,7 +300,15 @@ fun BoardPanelScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (stale) {
+                if (offerRefresh) {
+                    item {
+                        Text(
+                            "${YuyuStrings.t("Failed to load")} · ${YuyuStrings.t("Refresh")}",
+                            modifier = Modifier.clickable(onClick = refreshBoard).padding(vertical = 12.dp),
+                            color = colors.ink, style = YuyuType.facts,
+                        )
+                    }
+                } else if (stale) {
                     item {
                         val notice = work.statusLabel(onBoard = true)
                         Text("${work.lastLabel()} · $notice", color = colors.ink2, style = YuyuType.facts)
@@ -932,6 +944,19 @@ internal suspend fun createSubSessionOnce(
     }
 }
 
+internal fun clearSubSessionDraftIfUnchanged(
+    host: HostModel,
+    parentSessionId: String,
+    submittedDraft: String,
+    currentDraft: () -> String,
+    onCleared: () -> Unit,
+): Boolean {
+    if (currentDraft() != submittedDraft) return false
+    onCleared()
+    host.saveDraft(host.subSessionDraftKey(parentSessionId), SessionDraft())
+    return true
+}
+
 /**
  * 新建子会话页。
  *
@@ -967,7 +992,10 @@ fun NewSubSessionScreen(
         mutableStateOf(parentSummary?.folder ?: hostUi.projects.firstOrNull()?.path)
     }
     var selectedModeValue by remember(selectedAgentId) { mutableStateOf<String?>(null) }
-    var promptDraft by remember { mutableStateOf("") }
+    val draftKey = remember(host.id, parentRef.sessionId) { host.subSessionDraftKey(parentRef.sessionId) }
+    var promptDraft by remember(host, draftKey) {
+        mutableStateOf(host.readDraft(draftKey)?.text.orEmpty())
+    }
     var creating by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -1198,6 +1226,7 @@ fun NewSubSessionScreen(
                         value = promptDraft,
                         onValueChange = {
                             promptDraft = it
+                            host.saveDraft(draftKey, SessionDraft(text = it))
                             errorText = null
                         },
                         textStyle = YuyuType.body.copy(color = colors.ink),
@@ -1229,7 +1258,8 @@ fun NewSubSessionScreen(
                 icon = YuyuIcon.Send,
                 enabled = !creating && selectedAgentId.isNotBlank() && promptDraft.isNotBlank(),
                 onClick = {
-                    val promptText = promptDraft.trim()
+                    val submittedDraft = promptDraft
+                    val promptText = submittedDraft.trim()
                     if (promptText.isEmpty()) return@YuyuButton
                     creating = true
                     errorText = null
@@ -1261,6 +1291,13 @@ fun NewSubSessionScreen(
                                 promptText = promptText,
                                 parentId = parentRef.sessionId,
                                 provider = startProvider?.let { SessionProviderArg.Provider(it) },
+                            )
+                            clearSubSessionDraftIfUnchanged(
+                                host = host,
+                                parentSessionId = parentRef.sessionId,
+                                submittedDraft = submittedDraft,
+                                currentDraft = { promptDraft },
+                                onCleared = { promptDraft = "" },
                             )
                             host.refreshAll()
                             onNavigate(AppRoute.Session(SessionRef(host.id, created.id)))

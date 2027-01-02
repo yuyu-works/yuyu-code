@@ -488,3 +488,94 @@ it('releases a cancelled request on the response header without waiting for its 
   expect(chunks).toHaveLength(7)
   links.lose()
 })
+
+it('revalidates a streamed list only for the same host epoch and parameters', () => {
+  const { links, answers, send } = desktop()
+  function connect(listEpoch?: string) {
+    const { wire, sent } = uploadsOn('ssh')
+    if (listEpoch) {
+      wire.welcome = {
+        type: 'welcome',
+        protocol: 4,
+        features: ['list-etag'],
+        listEpoch,
+        role: 'owner',
+        device: { id: 'device', name: 'test' },
+        host: { name: 'test', version: '1', platform: 'linux' },
+        addresses: [],
+        terminal: false,
+      }
+    }
+    links.attach(wire, 0)
+    return sent
+  }
+  const etag = 'a'.repeat(64)
+  const first = connect('one')
+  send({}, 'agents.options')
+  expect(first.at(-1)).toHaveProperty('ifNoneMatch', '')
+  const bytes = Buffer.from('[{"value":"alpha"}]')
+  links.received({ type: 'response.stream', id: 1, stream: 2, size: bytes.length, etag })
+  links.bytes(2, bytes)
+  links.received({ type: 'stream.end', stream: 2 })
+  ;(answers.at(-1) as { result: unknown[] }).result.pop()
+  links.detach()
+  const next = connect('one')
+  send({}, 'agents.options')
+  expect(next.at(-1)).toHaveProperty('ifNoneMatch', etag)
+  links.received({ type: 'response', id: 2, notModified: true, etag })
+  expect(answers.at(-1)).toEqual({ type: 'response', id: 2, result: [{ value: 'alpha' }] })
+  send({ other: true }, 'agents.options')
+  expect(next.at(-1)).toHaveProperty('ifNoneMatch', '')
+  send({}, 'sessions.list')
+  expect(next.at(-1)).not.toHaveProperty('ifNoneMatch')
+  links.lose()
+  const fresh = connect('two')
+  send({}, 'agents.options')
+  expect(fresh.at(-1)).toHaveProperty('ifNoneMatch', '')
+  links.lose()
+  const legacy = connect()
+  send({}, 'agents.options')
+  expect(legacy.at(-1)).not.toHaveProperty('ifNoneMatch')
+})
+
+it('retries without a condition after eviction, never across accounts', () => {
+  const { links, answers, send } = desktop()
+  const { wire, sent } = uploadsOn('ssh')
+  wire.welcome = {
+    type: 'welcome',
+    protocol: 4,
+    features: ['list-etag'],
+    listEpoch: 'epoch',
+    role: 'owner',
+    device: { id: 'device', name: 'test' },
+    host: { name: 'test', version: '1', platform: 'linux' },
+    addresses: [],
+    terminal: false,
+  }
+  links.attach(wire, 0)
+  const etag = 'b'.repeat(64)
+  const result = 'x'.repeat(1500000)
+  const read = (page: number) => send({ page }, 'usage.summary')
+  for (const page of [1, 2]) {
+    links.received({ type: 'response', id: read(page), result, etag })
+  }
+  read(1)
+  expect(sent.at(-1)).toHaveProperty('ifNoneMatch', etag)
+  links.received({ type: 'response', id: read(3), result, etag })
+  links.received({ type: 'response', id: read(4), result, etag })
+  links.received({ type: 'response', id: 3, notModified: true, etag })
+  expect(sent.at(-1)).toEqual({
+    type: 'request',
+    id: 6,
+    method: 'usage.summary',
+    params: { page: 1 },
+  })
+  links.received({ type: 'response', id: 6, result: 'new' })
+  expect(answers.at(-1)).toEqual({ type: 'response', id: 3, result: 'new' })
+  read(4)
+  links.lists.clear()
+  links.received({ type: 'response', id: 7, notModified: true, etag })
+  expect(answers.at(-1)).toMatchObject({ type: 'error', id: 6 })
+  read(4)
+  expect(sent.at(-1)).toHaveProperty('ifNoneMatch', '')
+})

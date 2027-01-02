@@ -103,7 +103,18 @@ export interface EntryView {
   also?: string | null
 }
 
-export function EntryCard({ entry, ...view }: { entry: DiscoverEntry } & EntryView) {
+export function EntryCard({
+  entry,
+  tab,
+  ...options
+}: { entry: DiscoverEntry; tab?: MarketplaceTab | 'cards' | 'templates' } & Omit<
+  EntryView,
+  'tab'
+>) {
+  const view: EntryView = {
+    ...options,
+    tab: tab === 'cards' || tab === 'templates' ? 'all' : tab,
+  }
   switch (entry.kind) {
     case 'mcp':
       return <ServerCard server={entry.server} view={view} />
@@ -535,6 +546,9 @@ function ListingCard({ item, view }: { item: CommunityItem; view: EntryView }) {
       return <ThemeCard item={item} view={view} />
     case 'avatar-pack':
       return <PackCard item={item} view={view} />
+    case 'bot-template':
+    case 'role':
+      return null
     case 'card':
       return MARKET_REPLY_CARDS ? <ReplyCard item={item} view={view} /> : null
     case 'workflow':

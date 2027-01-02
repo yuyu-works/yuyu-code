@@ -1,3 +1,4 @@
+import { usagePage } from './usage-page-fixture.mjs';
 import { refreshModelProviderBalance, listProviderPresets } from '../main/ets/state/ProvidersProtocol.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -29,6 +30,7 @@ function route(t, id = '', plans = new Map(), options = {}) {
   const share = { run: async () => true };
   const listen = group => fn => { group.add(fn); return () => group.delete(fn); };
   const store = {
+    hostProvidersByHost: {}, refreshHostProviders: async () => false,
     hosts: ['a', 'b', 'c', 'old'].map(id => ({ id, name: id.toUpperCase() })),
     hostOnline: id => id !== 'c', hostConnectionGeneration: id => generations[id] ?? 0, selectedHostId: 'b',
     workflowOwner: () => 'first', hostWriteGuard: () => () => true, planLimitDisplayMode: 'used',
@@ -280,6 +282,33 @@ test('cached readings cannot follow a signed-out owner or a replaced connection'
   f.accountSession.sessionGeneration++;
   f.page.syncHosts();
   assert.equal(f.board().page, null);
+});
+
+test('today keeps the last reading until a zero is confirmed, including unselected computers', async t => {
+  const f = route(t, 'a');
+  f.failed.clear();
+  await settle();
+  const today = () => [f.board().hosts[0].value, f.board().allHostsValue];
+  assert.deepEqual(today(), ['32', '32']);
+  const zero = { total: 0, byAgent: {}, requests: 0, turns: 0, unpricedTokens: 0, cacheSaved: 0 };
+  let unavailable = true;
+  intercept(f, 'usage.total', () => zero);
+  intercept(f, 'usage.status', () => ({ fromComputer: false, logs: [], unavailable }));
+  f.props().onRefresh('a');
+  f.props().onOpenFilters();
+  await settle();
+  assert.deepEqual(today(), ['32', '32']);
+  assert.equal(f.board().hosts[1].value, '—');
+  unavailable = undefined;
+  f.props().onRefresh('a');
+  await settle();
+  assert.deepEqual(today(), ['32', '32']);
+  unavailable = false;
+  f.props().onRefresh('a');
+  f.props().onOpenFilters();
+  await settle();
+  assert.deepEqual(today(), ['0', '0']);
+  assert.equal(f.board().hosts[1].value, '0');
 });
 
 test('opening filters reads today for the other online computers without loading their full reports', async t => {
@@ -1696,4 +1725,100 @@ test('drawer actions use the route feed and reject stale accounts and places', a
   await assert.rejects(props.onSavePlan(card.key, change));
   assert.equal(saved.length, 1);
   assert.equal(await props.onReadPlan(card.key), false);
+});
+
+test('manual balance failures name only the providers that did not refresh', async t => {
+  const items = ['North', 'South', 'West'].map(name => ({
+    name, host: 'a', key: name, preset: 'test', reader: 'custom', online: true,
+  }));
+  const f = route(t, 'a', new Map(), {
+    providersForHost: () => items.map(row => ({
+      id: row.key, enabled: true, presetId: row.preset, balanceReader: row.reader,
+    })),
+    refreshHostProviders: async () => true,
+  });
+  await settle();
+  f.store.requestHost = async (_, method, params) => {
+    if (params.providerId === 'North') throw new Error('offline');
+    return { total: 20, error: params.providerId === 'West' ? 'timeout' : null };
+  };
+  await f.page.readBalances(items);
+  assert.equal(f.props().failedBalances.length, 2);
+  assert.match(f.toast.at(-1), /North/);
+  assert.match(f.toast.at(-1), /West/);
+  assert.doesNotMatch(f.toast.at(-1), /South|synced/i);
+});
+
+test('manual refresh retries a missing provider list but respects a completed empty list', async t => {
+  let reads = 0;
+  const { store } = openApp(new Map(), {
+    listModelProviders: async () => {
+      if (++reads === 1) throw Error('timeout');
+      return [{ id: 'p1', enabled: true }];
+    },
+  });
+  store.hostOnline = () => true;
+  await store.refreshHostProviders('a');
+  assert.deepEqual(store.providersForHost('a'), []);
+  store.hostProvidersByHost.b = [];
+  const f = route(t, 'a', new Map(), {
+    refreshHostProviders: store.refreshHostProviders.bind(store),
+  });
+  Object.defineProperty(f.store, 'hostProvidersByHost', { get: () => store.hostProvidersByHost });
+  await settle();
+  f.props().onRefresh('a');
+  await settle();
+  assert.equal(store.providersForHost('a')[0]?.id, 'p1');
+  f.props().onSelectHost('b');
+  await settle();
+  f.props().onRefresh('b');
+  await settle();
+  assert.equal(reads, 2);
+});
+
+test('another quota notice from the original host replaces an in-page selection', async t => {
+  const f = route(t, 'a');
+  f.page.quotaVisit = 1;
+  f.props().onSelectHost('b');
+  await settle();
+  assert.equal(f.props().initialHostId, 'b');
+  f.page.quotaVisit++;
+  assert.equal(f.props().initialHostId, 'a');
+  await settle();
+  assert.equal(f.board().today, 32);
+});
+
+test('balance timeout keeps the latest valid amount on the tile and the retry row', async t => {
+  const at = Date.now() - 60000;
+  const provider = (total, fetchedAt) => ({
+    id: 'p', name: 'Studio', enabled: true, presetId: 'demo', balanceReader: 'custom', last4: '4321',
+    balance: { total, currency: 'CNY', scope: 'account', fetchedAt },
+  });
+  const hostProvidersByHost = { a: [provider(30, at)], c: [provider(10, at - 86400000)] };
+  const f = route(t, '', new Map(), {
+    hosts: [{ id: 'a', name: 'Online' }, { id: 'c', name: 'Offline' }],
+    hostProvidersByHost, providersForHost: id => hostProvidersByHost[id],
+    agentProvidersByHost: {}, refreshHostProviders: async () => true,
+  });
+  await settle();
+  const render = () => open(usagePage(), { ...f.props(), store: f.store, openQuota: true, palette: {} });
+  const [item] = render().providers.cards;
+  assert.equal(item.read.amount, 30);
+  const calls = [];
+  f.store.requestHost = async (host, method) => {
+    calls.push([host, method]);
+    throw new Error('timeout');
+  };
+  await f.page.readBalances([item]);
+  assert.deepEqual(calls, [['a', 'providers.refreshBalance']]);
+  const page = render();
+  assert.equal(page.providers.total, '¥30.00');
+  assert.equal(page.providers.cards.length, 1);
+  const [row] = page.providers.cards;
+  assert.equal(row.host, 'a');
+  assert.equal(row.read.old, 30);
+  assert.equal(row.read.at, at);
+  const text = textOn(page);
+  assert.match(text, /¥30\.00.*Studio.*¥30\.00.*Could not read.*Last read .*\d\d:\d\d.*Retry/);
+  assert.doesNotMatch(text, /¥10\.00|Left in account/);
 });

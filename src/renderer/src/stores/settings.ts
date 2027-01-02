@@ -181,7 +181,7 @@ export async function initSettings(): Promise<void> {
     }
   })
   window.kettu.settings.onChanged((settings) => applySettings(settings))
-  const settings = await window.kettu.settings.get()
+  const settings = await window.kettu.settings.get('initial')
   applySettings(settings, { loaded: true })
   applyAppearance(settings)
   await applyLanguage(settings.general.language)

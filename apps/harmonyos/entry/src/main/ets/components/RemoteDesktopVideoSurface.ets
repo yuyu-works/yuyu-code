@@ -16,7 +16,10 @@ function releasePixels(pixels?: image.PixelMap): void {
 
 export class RemoteDesktopVideoController extends XComponentController {
   onDecodeFailed?: () => void;
+  onMediaOverflow?: () => void;
   onDecoderDrained?: () => void;
+  onSurfaceLost?: () => void;
+  onDecoded?: (seq: number, decodeMs: number) => void;
   onHardwareDecoderUnavailable?: () => void;
   onResolutionLimit?: () => void;
   onVideoSizeChanged?: (width: number, height: number) => void;
@@ -72,7 +75,14 @@ export class RemoteDesktopVideoController extends XComponentController {
     this.surfaceId = '';
     this.stopDecoder();
     this.clearJpeg();
+    if (!this.closed && surfaceId) this.onSurfaceLost?.();
     if (!this.closed) this.onDecoderDrained?.();
+  }
+
+  // Discard queued compressed pictures without clearing the rendered surface.
+  discardPictures(): void {
+    this.config = undefined;
+    this.stopDecoder();
   }
 
   holdPicture(): void {
@@ -181,7 +191,12 @@ export class RemoteDesktopVideoController extends XComponentController {
     }
     const kind = packet.kind === 'config' ? 1 : packet.kind === 'key' ? 2 : 3;
     try {
-      if (this.decoder.submit(kind, packet.width, packet.height, packet.timestampUs, packet.payload)) {
+      const accepted = this.onDecoded && packet.kind !== 'config' ?
+        this.decoder.submit(kind, packet.width, packet.height, packet.timestampUs, packet.payload, packet.seq) :
+        this.decoder.submit(kind, packet.width, packet.height, packet.timestampUs, packet.payload);
+      if (accepted === 'overflow') {
+        this.onMediaOverflow?.();
+      } else if (accepted) {
         this.depth++;
         if (packet.kind !== 'config') this.submittedPictures++;
         if (packet.kind === 'key') this.needsKeyframe = false;
@@ -194,10 +209,11 @@ export class RemoteDesktopVideoController extends XComponentController {
   }
 
   private pollDecoder(): void {
-    if (!this.decoder) return;
+    const decoder = this.decoder;
+    if (!decoder) return;
     let status: DecoderStatus;
     try {
-      status = this.decoder.poll();
+      status = decoder.poll();
     } catch {
       this.disableDecoder();
       return;
@@ -211,6 +227,7 @@ export class RemoteDesktopVideoController extends XComponentController {
     if (validSize(status.width, status.height) && (status.width !== this.width || status.height !== this.height)) {
       this.show(status.width, status.height);
     }
+    if (decoder !== this.decoder) return;
     if (status.rendered > 0 && this.firstFrame && (this.beforeWake === 0 || status.completed > this.beforeWake)) {
       if (this.holding) this.clearJpeg();
       this.didPresent();
@@ -220,6 +237,9 @@ export class RemoteDesktopVideoController extends XComponentController {
       this.onDecodeFailed?.();
     }
     if (drained) this.onDecoderDrained?.();
+    if (status.decodedSeq !== undefined && status.decodeMs !== undefined) {
+      this.onDecoded?.(status.decodedSeq, status.decodeMs);
+    }
   }
 
   private stopDecoder(): void {
@@ -293,7 +313,7 @@ export class RemoteDesktopVideoController extends XComponentController {
         this.oversized = false;
         this.jpegSizeFailures = 0;
         this.show(info.size.width, info.size.height, pixels);
-        this.didPresent();
+        if (generation === this.generation) this.didPresent();
       }
       else releasePixels(pixels);
     } catch {

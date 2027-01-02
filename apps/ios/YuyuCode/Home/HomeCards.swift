@@ -354,19 +354,22 @@ extension View {
     padding(.horizontal, 12).padding(.bottom, bottom)
   }
 
-  func homeCardPile() -> some View {
+  func homeCardPile(reserveSpace: Bool = true) -> some View {
     background {
       ForEach([2, 1], id: \.self) { layer in
         RoundedRectangle(cornerRadius: 18, style: .continuous)
           .fill(Palette.card.opacity(layer == 1 ? 0.8 : 0.5))
           .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
-          .padding(.horizontal, CGFloat(layer * 11)).offset(y: CGFloat(layer * 6))
+          .padding(.horizontal, CGFloat(layer * 11)).offset(y: CGFloat(layer) * HomeCardStack.layerStep)
       }
-    }.padding(.bottom, 12)
+    }.padding(.bottom, reserveSpace ? HomeCardStack.pileDepth : 0)
   }
 }
 
 struct HomeCardStack: View {
+  static let layerStep: CGFloat = 6
+  static let pileDepth = 2 * layerStep
+
   let mark: HomeCardMark
   let title: Text
   let detail: Text

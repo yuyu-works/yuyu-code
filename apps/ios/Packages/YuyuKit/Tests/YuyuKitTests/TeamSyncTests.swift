@@ -1268,11 +1268,32 @@ struct TeamSyncTests {
     world.change { $0.asked = [] }
     await sync.refresh(open: world.id, timed: true)
     await sync.check(again: world.id)
-    #expect(world.now.asked.isEmpty && world.now.alarms.isEmpty)
+    #expect(world.now.asked == (path == "teams" ? [] : ["GET "]))
+    #expect(world.now.alarms.isEmpty)
     await sync.end()
     let restarted = phone.start()
     #expect(try await phone.look(restarted) == before)
     #expect(!world.now.asked.isEmpty)
+  }
+
+  @Test func timedListFindsAnotherTeamAfterInviteRequiresUpdate() async throws {
+    let first = TeamWorld()
+    var person = first.somebody("River")
+    person.devices = [TeamSuite.generateDevice()]
+    let phone = try TestPhone(first, person, isApproved: false)
+    let second = TeamWorld("Maps", number: 3)
+    let sync = phone.start(Self.server(first, second, for: person))
+    let invitation = try #require(TeamInvitation(first.invite(person).app))
+    let preview = try await sync.preview(invitation)
+    first.change { $0.once["claim"] = .refusal(426, "client_upgrade_required") }
+    await #expect(throws: TeamObstacle.updateRequired) {
+      try await sync.join(invitation, as: preview, model: "iPhone")
+    }
+    #expect(await sync.load().isEmpty)
+    first.change { $0.asked = [] }
+    await sync.refresh(timed: true)
+    #expect(first.now.asked == ["GET "])
+    #expect(await sync.load().map(\.id) == [second.id])
   }
 
   @Test func anUpdateForOneTeamDoesNotStopAnother() async throws {

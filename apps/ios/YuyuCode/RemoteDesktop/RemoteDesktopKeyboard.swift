@@ -373,6 +373,7 @@ fileprivate final class TypingTextField: UITextField, UITextFieldDelegate, Remot
   }
 
   func textFieldDidEndEditing(_ textField: UITextField) {
+    stream.releaseKeyboardKeys()
     start(over: "")
     onClose()
   }
@@ -390,27 +391,24 @@ fileprivate final class TypingTextField: UITextField, UITextFieldDelegate, Remot
   }
 
   override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    let rest = forward(presses, .up)
-    if !rest.isEmpty { super.pressesCancelled(rest, with: event) }
+    let cancelled = presses.compactMap { $0.key.map { Int($0.keyCode.rawValue) } }
+    stream.releaseKeyboardKeys(cancelled: Set(cancelled))
+    super.pressesCancelled(presses, with: event)
   }
 
   /// Sends the keys that type nothing, and shortcuts. Returns the ones that are left to the field.
   private func forward(_ presses: Set<UIPress>, _ action: RemoteDesktopInputEvent.KeyAction) -> Set<UIPress> {
-    guard markedTextRange == nil else { return presses }
-    return presses.filter { press in
+    presses.filter { press in
       guard let key = press.key else { return true }
       let held = key.modifierFlags
-      let isShortcut = held.contains(.command) || held.contains(.control)
-      guard let code = Self.code(of: key.keyCode) ?? (isShortcut ? Self.letterOrDigit(key.keyCode) : nil) else {
-        return true
-      }
       var modifiers: [RemoteDesktopModifier] = []
       if held.contains(.command) { modifiers.append(.meta) }
       if held.contains(.control) { modifiers.append(.ctrl) }
       if held.contains(.alternate) { modifiers.append(.alt) }
       if held.contains(.shift) { modifiers.append(.shift) }
-      stream.sendKeyboardKey(code: code, action: action, modifiers: modifiers)
-      return false
+      return !stream.forwardKeyboardKey(
+        usage: Int(key.keyCode.rawValue), action: action, special: Self.code(of: key.keyCode),
+        letterOrDigit: Self.letterOrDigit(key.keyCode), modifiers: modifiers, composing: markedTextRange != nil)
     }
   }
 

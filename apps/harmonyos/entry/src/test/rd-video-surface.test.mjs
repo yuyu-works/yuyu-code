@@ -52,6 +52,45 @@ function harness() {
   return { video, status, events, tick: () => poll?.() };
 }
 
+test('media decode samples follow rendered pictures and never repeat on idle polls', () => {
+  const { video, status, tick } = harness();
+  const reports = [];
+  video.onSurfaceCreated('5');
+  video.onDecoded = (seq, ms) => reports.push([seq, ms]);
+  video.submit(packet('config'));
+  video.submit({ ...packet('key'), seq: 0 });
+  status.decodedSeq = 0;
+  status.decodeMs = 7;
+  tick();
+  delete status.decodeMs;
+  delete status.decodedSeq;
+  tick();
+  assert.deepEqual(reports, [[0, 7]]);
+  video.onDecoded = undefined;
+  status.decodedSeq = 2;
+  status.decodeMs = 19;
+  tick();
+  assert.equal(reports.length, 1);
+  video.close();
+});
+
+test('media overflow clears queued decoder work and keeps the last surface', () => {
+  const { video, tick, events } = harness();
+  video.onSurfaceCreated('5');
+  video.submit(packet('config'));
+  video.submit(packet('key'));
+  tick();
+  const shown = events.length;
+  video.submit(packet('delta'));
+  video.discardPictures();
+  assert.deepEqual(events.slice(shown), ['submit 3', 'close 5']);
+  assert.equal(video.decoderQueueDepth(), 0);
+  video.submit(packet('config'));
+  video.submit(packet('key'));
+  assert.deepEqual(events.slice(-3), ['open 5', 'submit 1', 'submit 2']);
+  video.close();
+});
+
 test('wait for a surface, replay config after detach and ignore stale destruction', () => {
   const { video, events, tick } = harness();
   video.submit(packet('config'));
@@ -75,6 +114,42 @@ test('wait for a surface, replay config after detach and ignore stale destructio
   video.submit(packet('key'));
   assert.equal(events.at(-1), 'close 2');
   assert.equal(events.filter(e => e === 'close 2').length, 1);
+});
+
+test('surface loss rearms presentation and rejects old decoder and JPEG completions', async () => {
+  const { video, events, tick, status } = harness();
+  let lost = 0;
+  let draws = 0;
+  const arm = () => video.resetDisplay(() => draws++, true);
+  video.onSurfaceLost = () => { lost++; arm(); };
+  arm();
+  video.onSurfaceCreated('1');
+  video.submit(packet('config'));
+  video.submit(packet('key'));
+  tick();
+  assert.equal(draws, 1);
+  video.onSurfaceDestroyed('1');
+  assert.equal(lost, 1);
+  video.onSurfaceCreated('2');
+  video.onSurfaceDestroyed('1');
+  assert.equal(lost, 1);
+  assert.ok(events.includes('open 2'));
+  status.rendered = 0;
+  video.submit(packet('key'));
+  tick();
+  assert.equal(draws, 1);
+  video.submit(packet('jpeg', 2));
+  await Promise.resolve();
+  video.onSurfaceDestroyed('2');
+  video.onSurfaceCreated('3');
+  await setImmediate();
+  assert.equal(draws, 1);
+  video.submit(packet('jpeg', 3));
+  await setImmediate();
+  assert.equal(draws, 2);
+  assert.equal(lost, 2);
+  video.close();
+  assert.equal(lost, 2);
 });
 
 test('limit JPEG work, reject implausible image sizes and resume AVC with the cached config', async () => {

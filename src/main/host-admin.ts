@@ -336,6 +336,8 @@ export interface AdminDiagnostics {
   status(): DiagnosticsStatus
   startRecording?(): DiagnosticsStatus
   stopRecording?(): DiagnosticsStopRecordingResult
+  startPerfRecording?(): DiagnosticsStatus
+  stopPerfRecording?(): DiagnosticsStopRecordingResult
   clearVerbose?(): Promise<void>
   restartNormally?(): void
 }
@@ -367,6 +369,7 @@ export interface HostAdminDeps {
   computerStatus?: (() => Promise<ComputerUseStatus>) | null
   /** Whether this host supports Remote Desktop (false on headless daemons). Defaults to true when omitted. */
   remoteDesktopSupported?: boolean
+  canChangeSettings?: (deviceId: string) => boolean
   /** Host diagnostics actions and live status; null where unavailable. */
   diagnostics?: AdminDiagnostics | null
   /** Lossless local storage scan and safe cleanup; null where unavailable. */
@@ -804,6 +807,13 @@ export class HostAdmin {
         const record = withKeptBrowserProxy(fields(patch), settings.get(), () =>
           this.deviceOf(deviceId),
         )
+        const rd = record.remoteDesktop
+        const checkShortcutOwner = () => {
+          if (!rd || typeof rd !== 'object' || !('shortcuts' in rd)) return
+          if (!this.deviceOf(deviceId) || this.deps.canChangeSettings?.(deviceId) === false)
+            throw new AdminError('forbidden', t('hostAdmin.settingLocalOnly'))
+        }
+        checkShortcutOwner()
         const webRemoteAdmin = this.canWebAdminDevice(deviceId)
         const readOnly = readOnlyHostKeys(record, { webRemoteAdmin })
         if (readOnly.length > 0) {
@@ -833,6 +843,7 @@ export class HostAdmin {
         const merged = mergeSettings(settings.get(), validated, { versions })
         const userDataPath = settings.dataPath
         await assertSafeScratchSettingsOnDisk(merged, validated, { userDataPath })
+        checkShortcutOwner()
         await applyRemoteSettingsChange(settings, record, marketKeys, deviceId, platform, targets)
         return this.hostPart()
       }
@@ -1360,6 +1371,18 @@ export class HostAdmin {
           throw new AdminError('unavailable', t('hostAdmin.noRecording'))
         }
         return this.deps.diagnostics.stopRecording()
+      }
+      case 'diagnostics.startPerfRecording': {
+        if (!this.deps.diagnostics?.startPerfRecording) {
+          throw new AdminError('unavailable', t('hostAdmin.noPerfRecording'))
+        }
+        return this.deps.diagnostics.startPerfRecording()
+      }
+      case 'diagnostics.stopPerfRecording': {
+        if (!this.deps.diagnostics?.stopPerfRecording) {
+          throw new AdminError('unavailable', t('hostAdmin.noPerfRecording'))
+        }
+        return this.deps.diagnostics.stopPerfRecording()
       }
       case 'diagnostics.clearVerbose': {
         if (!this.deps.diagnostics?.clearVerbose) {

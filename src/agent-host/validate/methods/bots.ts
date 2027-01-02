@@ -81,6 +81,7 @@ import {
   isBotChannelReplyLength,
   isBotChannelReplySend,
 } from '@shared/plugin-bot-channels'
+import { spendRange } from '../usage'
 import { memoryDecision } from '../memory'
 import { externalBotValidators } from '../external-bots'
 import { isControlOutcome, isSurfaceAccessDecision } from '@shared/control'
@@ -299,6 +300,10 @@ export function botsValidators(
       return { sender: sender.value }
     },
     'bots.list': none,
+    'bots.spend': (params) => {
+      const o = fields(params)
+      return { ...spendRange(o), botId: string(o, 'botId', ID_CHARS) }
+    },
     'bots.get': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.chats': (params) => {
       const o = fields(params)

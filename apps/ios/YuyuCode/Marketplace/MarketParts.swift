@@ -239,11 +239,14 @@ private struct RemoteMarketTileImage: View {
   let url: String
   let fallbackIcon: ImageResource
   let size: MarketTileSize
+  @Environment(\.displayScale) private var displayScale
   @State private var loaded: UIImage?
+
+  private var targetSize: CGSize { CGSize(width: size.side, height: size.side) }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: size.radius, style: .continuous)
-    let resolved = loaded ?? MarketRemoteIconStore.shared.cached(for: url)
+    let resolved = loaded ?? MarketRemoteIconStore.shared.cached(for: url, fitting: targetSize, scale: displayScale)
     Group {
       if let resolved {
         Image(uiImage: resolved).resizable().interpolation(.high).scaledToFit()
@@ -255,12 +258,14 @@ private struct RemoteMarketTileImage: View {
         MarketTile(art: .glyph(fallbackIcon), size: size)
       }
     }
-    .task(id: url) {
-      if let cached = MarketRemoteIconStore.shared.cached(for: url) {
+    .task(id: "\(url)#\(Int((size.side * displayScale).rounded(.up)))") {
+      if let cached = MarketRemoteIconStore.shared.cached(for: url, fitting: targetSize, scale: displayScale) {
         loaded = cached
         return
       }
-      loaded = await MarketRemoteIconStore.shared.load(url)
+      let image = await MarketRemoteIconStore.shared.load(url, fitting: targetSize, scale: displayScale)
+      guard !Task.isCancelled else { return }
+      loaded = image
     }
   }
 }
@@ -702,7 +707,7 @@ struct MarketToastView: View {
         ToastPill(
           icon: toast.waiting ? .clock : toast.ok ? .checkCircle : .alert,
           iconTint: toast.waiting ? Palette.ink3 : toast.ok ? Palette.online : Palette.limitBad,
-          text: Text(toast.text),
+          text: Text(toast.text), showAllLines: toast.text.contains("\n"),
           actionTitle: toast.actionTitle.map { Text(verbatim: $0) },
           action: toast.action.map { act in
             {
@@ -718,7 +723,7 @@ struct MarketToastView: View {
     }
     .task(id: toast.id) {
       AccessibilityNotification.Announcement(toast.text).post()
-      try? await Task.sleep(for: .seconds(toast.action != nil ? 5.5 : 4))
+      guard (try? await Task.sleep(for: .seconds(toast.action != nil ? 5.5 : 4))) != nil else { return }
       close()
     }
   }

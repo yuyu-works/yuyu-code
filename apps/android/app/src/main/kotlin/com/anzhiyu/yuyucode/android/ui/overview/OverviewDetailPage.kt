@@ -33,6 +33,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.resolveStepSessionRoute
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -42,9 +43,11 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
 import com.anzhiyu.yuyucode.android.ui.common.view
 import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
+import com.anzhiyu.yuyucode.android.ui.workflow.CheckWorkflowNote
 import com.anzhiyu.yuyucode.android.ui.workflow.NoteBar
 import com.anzhiyu.yuyucode.android.ui.workflow.StepFacts
 import com.anzhiyu.yuyucode.android.ui.workflow.stepRows
+import com.anzhiyu.yuyucode.kit.client.WorkflowNote
 import com.anzhiyu.yuyucode.kit.client.addTaskNote
 import com.anzhiyu.yuyucode.kit.client.artifactFile
 import com.anzhiyu.yuyucode.kit.client.readArtifact
@@ -128,12 +131,13 @@ internal fun OverviewDetailPage(
                 }
             }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                item.destination?.let { route ->
+                item.destination(app)?.let { route ->
                     TextButton(onClick = { onNavigate(route) }) {
                         Text(
                             when {
                                 item.task != null -> YuyuStrings.t("Open task")
                                 item.routine != null -> YuyuStrings.t("Open routine")
+                                route is AppRoute.BotChat -> YuyuStrings.t("Open Bot")
                                 else -> YuyuStrings.t("Open session")
                             },
                             color = colors.primaryInk,
@@ -211,9 +215,9 @@ private fun WorkflowBody(
                 StepFacts(
                     row, view, host, hostById = app::hostById,
                     openSession = { onHost, sessionId ->
-                        val id = onHost?.takeIf { it.isNotBlank() } ?: host.id
-                        if (app.hostById(id) != null) onNavigate(AppRoute.Session(SessionRef(id, sessionId)))
-                        else onNavigate(AppRoute.Task(TaskRef(host.id, task.id)))
+                        val route = resolveStepSessionRoute(host.id, onHost, sessionId) { app.hostById(it) != null }
+                        if (route != null) onNavigate(route)
+                        else app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
                     },
                 )
                 val round = view.rounds.lastOrNull { it.stepId == row.id }
@@ -335,7 +339,7 @@ private fun WorkflowAnswer(
 private fun WorkflowNoteField(app: AppModel, host: HostModel, view: TaskView) {
     val note = remember(host, view.id) { host.workflowNote(view.id) }
     val typed by note.state.collectAsState()
-    LaunchedEffect(note, typed.unsure?.requestId, typed.sending) { note.check(host.client) }
+    CheckWorkflowNote(app, host, note)
     val label = YuyuStrings.t("Your note")
     NoteBar(
         text = typed.text, onText = note::write, placeholder = label, spoken = label,
@@ -349,15 +353,20 @@ private fun WorkflowNoteField(app: AppModel, host: HostModel, view: TaskView) {
                     val owner = host.state.value.accountId
                     fun connected() = host.isOnline && app.hostById(host.id) === host && app.account === account &&
                         account.sessionGeneration == login && host.state.value.accountId == owner
-                    note.send(host.client, find = {
-                        val current = host.client.task(view.id)
-                        check(connected() && current.summary.isActiveWorkflowTask && current.id == view.id &&
-                            current.workflowHash == view.workflowHash && current.summary.createdAt == view.summary.createdAt
-                        ) { YuyuStrings.t("That step is over, so this was not sent.") }
-                        view.id
-                    }) { text, id ->
+                    note.send(
+                        clientFor = { id ->
+                            if (id == null || id == host.id) host.client else app.hostById(id)?.client
+                        },
+                        find = {
+                            val current = host.client.task(view.id)
+                            check(connected() && current.summary.isActiveWorkflowTask && current.id == view.id &&
+                                current.workflowHash == view.workflowHash && current.summary.createdAt == view.summary.createdAt
+                            ) { YuyuStrings.t("That step is over, so this was not sent.") }
+                            WorkflowNote.Target(view.id)
+                        },
+                    ) { client, text, id ->
                         check(connected()) { YuyuStrings.t("Computer is offline") }
-                        host.client.addTaskNote(view.id, text, id)
+                        client.addTaskNote(view.id, text, id)
                     }
                 } catch (error: CancellationException) {
                     throw error

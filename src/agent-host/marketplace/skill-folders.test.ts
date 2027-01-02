@@ -11,18 +11,21 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { customSkillFilesDigest } from '@shared/config-sync-bridge'
 import type { MarketSkill } from '@shared/marketplace'
 import { MarketSkillsService, skillsCatalogFile } from './skills'
 
 /** Whether a rename is refused, as Windows does while something holds the folder open. */
-const refuse = vi.hoisted((): { when: (from: string, to: string) => boolean } => ({
-  when: () => false,
-}))
+const refuse = vi.hoisted(
+  (): { when: (from: string, to: string) => boolean | Promise<boolean> } => ({
+    when: () => false,
+  }),
+)
 
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>()
   const refusing = async (from: string, to: string): Promise<void> => {
-    if (refuse.when(String(from), String(to))) {
+    if (await refuse.when(String(from), String(to))) {
       throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}'`), {
         code: 'EPERM',
       })
@@ -70,7 +73,11 @@ function makeService(): MarketSkillsService {
 }
 
 /** Applies a synced custom skill as the sync does, its settings entry after its files. */
-async function sync(service: MarketSkillsService, body: string): Promise<string> {
+async function sync(
+  service: MarketSkillsService,
+  body: string,
+  expectedSkillDigest?: string,
+): Promise<string> {
   const applied = await service.syncUpsertCustomSkill({
     kind: 'custom',
     id: 'local:alpha',
@@ -79,6 +86,7 @@ async function sync(service: MarketSkillsService, body: string): Promise<string>
     agents: 'all',
     on: true,
     files: [{ relativePath: 'SKILL.md', content: text(body) }],
+    expectedSkillDigest,
   })
   const { id, name, description, agents, on } = applied
   kept = [{ id, name, description, agents, on, source: 'local', origin: '', version: null }]
@@ -90,6 +98,40 @@ const intoPlace = (folder: string) => (from: string, to: string) =>
   to === folder && path.basename(from).startsWith('.partial-')
 
 describe('replacing a synced custom skill', () => {
+  const original = customSkillFilesDigest([{ relativePath: 'SKILL.md', content: text('One.') }])
+
+  it('leaves a changed folder in place before any rename', async () => {
+    const service = makeService()
+    const dir = await sync(service, 'One.')
+    await writeFile(path.join(dir, 'SKILL.md'), text('New draft.'))
+    const moves: string[] = []
+    refuse.when = (from) => {
+      if (from === path.dirname(dir)) moves.push(from)
+      return false
+    }
+    await expect(sync(service, 'Peer.', original)).rejects.toThrow('local_change')
+    expect(moves).toEqual([])
+    expect(await skillText(dir)).toBe(text('New draft.'))
+  })
+
+  it('checks the displaced folder after a save during a rename retry', async () => {
+    const service = makeService()
+    const dir = await sync(service, 'One.')
+    let saved = false
+    refuse.when = async (from) => {
+      if (from !== path.dirname(dir) || saved) return false
+      saved = true
+      const temp = path.join(root, 'saved.md')
+      await writeFile(temp, text('Edited.'))
+      await rename(temp, path.join(dir, 'SKILL.md'))
+      return true
+    }
+    await expect(sync(service, 'Peer.', original)).rejects.toThrow('local_change')
+    expect(saved).toBe(true)
+    expect(await skillText(dir)).toBe(text('Edited.'))
+    expect(await readdir(market('skills'))).toEqual([path.basename(path.dirname(dir))])
+  })
+
   it('keeps the skill when the new files cannot be put in place', async () => {
     const service = makeService()
     const dir = await sync(service, 'One.')
@@ -123,6 +165,7 @@ describe('replacing a synced custom skill', () => {
     const error = await sync(service, 'Two.').catch((reason: unknown) => reason as Error)
     const [copy, ...others] = await readdir(market('skills'))
     expect(others).toEqual([])
+    expect(copy).toMatch(/^\.replaced-.*-\d{13}-[a-f0-9]{12}$/)
     expect((error as Error).message).toContain(market('skills', copy!))
     expect(await skillText(market('skills', copy!, 'alpha'))).toBe(text('One.'))
     // A sync of the store meanwhile leaves the only copy alone.

@@ -50,7 +50,8 @@ enum RoutineFormat {
     switch wait {
     case .planLimit: String(localized: "Waiting for limit")
     case .overlap: String(localized: "Waiting for last run")
-    case .botSlots, .botDaily: String(localized: "Waiting for its Bot")
+    case .botSlots: String(localized: "Waiting for its Bot")
+    case .botDaily: String(localized: "Waiting for the Bot’s daily limit to reset", table: "Yuyu")
     case .other: ""
     }
   }

@@ -150,6 +150,9 @@ export const SESSION_SCOPE_FEATURE = 'session-scope'
 /** A host advertising this in welcome.features accepts sessions.moveQueued. */
 export const QUEUE_REORDER_FEATURE = 'queue-reorder'
 
+/** The host accepts Bot.work and serves bots.spend and usage.sessions. */
+export const BOT_WORK_SPEND_FEATURE = 'bot-work-spend'
+
 /** The host accepts an explicit botFullAccess choice on Bot routines. */
 export const BOT_ROUTINE_FULL_ACCESS_FEATURE = 'bot-routine-full-access'
 
@@ -161,6 +164,13 @@ export const ROUTINE_KEEP_ALL_RUNS_FEATURE = 'routine-keep-all-runs'
  * its archive. Older hosts omit it and delete them, which clients say before the move.
  */
 export const BOT_MOVE_KEEPS_CHATS_FEATURE = 'bot-move-keeps-chats'
+
+export const BOT_HOST_FEATURES = [
+  BOT_ROUTINE_FULL_ACCESS_FEATURE,
+  ROUTINE_KEEP_ALL_RUNS_FEATURE,
+  BOT_MOVE_KEEPS_CHATS_FEATURE,
+  BOT_WORK_SPEND_FEATURE,
+]
 
 /**
  * The welcome's feature of a host whose `sessions.create` enforces realpath containment of
@@ -234,6 +244,22 @@ export function isPersonalAgentV1Rpc(method: string, params: unknown): boolean {
 export const RESPONSE_STREAM_FEATURE = 'response-stream'
 
 /**
+ * With this welcome feature and listEpoch, a request opts in with ifNoneMatch
+ * (empty for the first read). The response or stream header carries etag.
+ * A match returns a response with notModified: true and no result.
+ */
+export const LIST_ETAG_FEATURE = 'list-etag'
+export const CONDITIONAL_LISTS: ReadonlySet<unknown> = new Set([
+  'bots.list',
+  'routines.list',
+  'agents.list',
+  'agents.options',
+  'agentInbox.list',
+  'artifacts.list',
+  'usage.summary',
+])
+
+/**
  * daemon 账号挂载能力：仅 daemon 主机在 welcome 中声明，表示支持通过加密通道接收
  * `account.attach` RPC 为未登录的 daemon 写入代签发凭证并自动接入账号与官方中继。
  */
@@ -259,6 +285,7 @@ export interface WelcomeDaemon {
 /** 大响应走字节流分块发送时的控制头消息。 */
 export interface ResponseStream {
   type: 'response.stream'
+  etag?: string
   id: number
   stream: number
   /** 字节流传输的精确字节数（压缩后长度或原始 UTF-8 长度）。 */
@@ -364,6 +391,7 @@ export interface Welcome {
   }
   /** What the host offers beyond the base protocol. */
   features: string[]
+  listEpoch?: string
   /** Who this device is on the host: the owner, for every paired device. */
   role: 'owner'
   /** The device as the host knows it, with the name the owner may have given it when pairing. */
@@ -741,6 +769,8 @@ export function parseWelcome(value: unknown): Welcome | null {
     terminal: terminal === true,
     addresses: parseAddresses(addresses),
   }
+  const { listEpoch } = value as Record<string, unknown>
+  if (isClientField(listEpoch)) welcome.listEpoch = listEpoch
   const onRelay = parseHostRelay(relay)
   if (onRelay) welcome.relay = onRelay
   // An account that is none reads as no account, as from a host before accounts.

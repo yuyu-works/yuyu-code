@@ -1,4 +1,5 @@
 import { utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
+import { REMOTE_DESKTOP_MAX_CURSOR_IMAGE_BYTES } from './RemoteDesktopCursorImage';
 
 export const REMOTE_DESKTOP_VIDEO_HEADER_BYTES = 24;
 export const REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES = 4 * 1024 * 1024;
@@ -182,12 +183,13 @@ function videoPacket(header: DataView, payload: Uint8Array): RemoteDesktopVideoP
   };
 }
 
-export function decodeRemoteDesktopVideoFrame(bytes: Uint8Array): RemoteDesktopVideoPacket | null {
+export function decodeRemoteDesktopVideoFrame(bytes: Uint8Array, copyPayload: boolean = true): RemoteDesktopVideoPacket | null {
   if (bytes.length < REMOTE_DESKTOP_VIDEO_HEADER_BYTES) return null;
   const header = new DataView(bytes.buffer, bytes.byteOffset, REMOTE_DESKTOP_VIDEO_HEADER_BYTES);
   const length = header.getUint32(20);
   if (length !== bytes.length - REMOTE_DESKTOP_VIDEO_HEADER_BYTES || validateVideoHeader(header, length)) return null;
-  return videoPacket(header, new Uint8Array(bytes.subarray(REMOTE_DESKTOP_VIDEO_HEADER_BYTES)));
+  const payload = bytes.subarray(REMOTE_DESKTOP_VIDEO_HEADER_BYTES);
+  return videoPacket(header, copyPayload ? new Uint8Array(payload) : payload);
 }
 
 export class RemoteDesktopVideoStreamDecoder {
@@ -224,7 +226,10 @@ export class RemoteDesktopControlDecoder {
       try {
         const message: unknown = JSON.parse(utf8Decode(body));
         if (jsonObject(message)) {
-          messages.push(message);
+          if (body.length <= REMOTE_DESKTOP_MAX_CURSOR_IMAGE_BYTES ||
+              (message as Record<string, unknown>).type !== 'cursor.image') {
+            messages.push(message);
+          }
           return null;
         }
       } catch {
@@ -350,8 +355,8 @@ export class RemoteDesktopFrameGate {
     return this.lastRequestMs === undefined ? 0 : Math.max(0, this.lastRequestMs + 300 - nowMs);
   }
 
-  shouldRequestKeyframe(nowMs: number): boolean {
-    if (!this.needsKey || !Number.isFinite(nowMs) || this.requestDelayMs(nowMs) > 0) return false;
+  shouldRequestKeyframe(nowMs: number, refresh: boolean = false): boolean {
+    if ((!this.needsKey && !refresh) || !Number.isFinite(nowMs) || this.requestDelayMs(nowMs) > 0) return false;
     this.lastRequestMs = nowMs;
     return true;
   }

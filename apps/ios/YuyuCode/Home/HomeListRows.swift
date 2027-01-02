@@ -115,8 +115,13 @@ struct HomeNodeRow: View {
           .dustAnchor(key: DustKey.task(hostId: host.id, taskId: task.id), background: Palette.app)
       }
     }
-    .homeCardInsets()
+    .homeCardInsets(bottom: 0)
     .homeListRow()
+
+    // Reserve the card gap outside the swipe cell so iOS centers swipe actions and their hit areas on the card.
+    Color.clear.frame(height: 8)
+      .allowsHitTesting(false).selectionDisabled().accessibilityHidden(true)
+      .homeListRow()
   }
 
   @ViewBuilder private var label: some View {
@@ -157,16 +162,20 @@ struct HomeNodeRow: View {
     let metrics = SessionTreeMetrics.sessionList
     func isSelected(_ child: HomeChild) -> Bool {
       guard regular, let id = child.sessionId else { return false }
-      let ref = SessionRef(hostId: host.id, sessionId: id)
+      let other = child.step?.hostId ?? node.task?.otherHost(of: id)
+      guard let target = app.stepHost(otherHostId: other, from: host) else { return false }
+      let ref = SessionRef(hostId: target.id, sessionId: id)
       return app.selection == ref || app.paths[.home]?.first == .session(ref)
     }
     return VStack(spacing: 0) {
       HomeCardLabel(
         mark: node.cardMark(in: app), title: muted ? Text("\(name) \(Image(icon: .bellOff))") : name,
-        detail: status.line(replacing: childStatus, context: [
-          pinned ? (node.scratch ? Text("No project") : Text(verbatim: host.projectName(node.projectPath))) : nil,
-          computer.map { Text(verbatim: $0) },
-        ]), end: status.end, unread: expanded ? status.unread : node.core.hasUnread,
+        detail: status.line(
+          replacing: childStatus,
+          context: [
+            pinned ? (node.scratch ? Text("No project") : Text(verbatim: host.projectName(node.projectPath))) : nil,
+            computer.map { Text(verbatim: $0) },
+          ]), end: status.end, unread: expanded ? status.unread : node.core.hasUnread,
         tag: tag,
         open: { app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: regular) }
       )
@@ -403,6 +412,15 @@ struct HomeNoComputer: View {
       Button("Other ways to connect") { app.open(.addComputer) }
         .font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.control)
         .buttonStyle(.plain).frame(minHeight: 44).padding(.top, 6)
+      if app.teamInstancesEnabled && app.teams.all.isEmpty {
+        Button {
+          app.openInvite()
+        } label: {
+          Text("Join with invite link…", tableName: "Yuyu")
+        }
+        .font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.control)
+        .buttonStyle(.plain).frame(minHeight: 44)
+      }
     }
     .padding(.horizontal, 44)
     .frame(maxWidth: 480)

@@ -130,14 +130,15 @@ test('flags missing categories and missing App Group UserDefaults reason 1C8F.1'
   assert.ok(problems.some((p) => p.includes('NSPrivacyAccessedAPICategoryUserDefaults') && p.includes('1C8F.1')))
 })
 
-test('resolves all four Xcode targets and their shared/package sources and passes on the repository', () => {
+test('resolves the app, extensions and shared framework with their linked sources', () => {
   const targets = resolveXcodeTargets(new URL('..', import.meta.url).pathname)
   assert.deepEqual(
     targets.map((t) => t.name).sort(),
-    ['YuyuCode', 'YuyuNotifications', 'YuyuShare', 'YuyuWidgets'],
+    ['YuyuCode', 'YuyuKit', 'YuyuNotifications', 'YuyuShare', 'YuyuWidgets'],
   )
   for (const target of targets) {
     assert.ok(target.swiftFiles.some((f) => f.endsWith('/TokenUnit.swift')), `${target.name} links YuyuKit`)
+    assert.equal(target.swiftFiles.some((f) => f.endsWith('/LibDataChannelPeerSystem.swift')), target.name === 'YuyuCode')
   }
   const byName = new Map(targets.map((t) => [t.name, t]))
   assert.ok(byName.get('YuyuWidgets').swiftFiles.some((f) => f.endsWith('/LimitCards.swift')))

@@ -300,6 +300,22 @@ public enum TabletSplitLayout {
       )
     }
   }
+
+  /// Removes a matching split-root session route and any immediately following panel routes
+  /// belonging to that same session, preserving unrelated routes stacked above them.
+  public static func strippingClearedRootSession<Route, SessionID: Equatable>(
+    from path: [Route],
+    matching predicate: (SessionID) -> Bool,
+    rootSession: (Route) -> SessionID?,
+    panelSession: (Route) -> SessionID?
+  ) -> [Route] {
+    guard let first = path.first, let ref = rootSession(first), predicate(ref) else { return path }
+    var dropCount = 1
+    while dropCount < path.count, panelSession(path[dropCount]) == ref {
+      dropCount += 1
+    }
+    return Array(path.dropFirst(dropCount))
+  }
 }
 
 /// Pure, idempotent state machine governing Column 3 (Workbench / Artifacts / Bot / Inbox detail)

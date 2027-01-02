@@ -156,9 +156,9 @@ async function setup(
   const dials: PendingDial[] = []
   const connections: HostConnection[] = []
 
-  const connectToServer = (): Transport => {
+  const connectToServer = (target = server): Transport => {
     const [deviceEnd, hostEnd] = instantTransports()
-    server.accept(hostEnd, 'direct')
+    target.accept(hostEnd, 'direct')
     return deviceEnd
   }
 
@@ -196,6 +196,7 @@ async function setup(
 
   return {
     client,
+    server,
     host,
     dials,
     connections,
@@ -218,7 +219,65 @@ async function advanceUntilOnline(connection: () => HostConnection): Promise<voi
   }
 }
 
+async function waitForDial(dials: readonly PendingDial[], index: number): Promise<PendingDial> {
+  const deadline = performance.now() + 10_000
+  while (!dials[index] && performance.now() < deadline) {
+    await vi.advanceTimersByTimeAsync(5_000)
+    await flush()
+  }
+  expect(dials[index], `expected dial #${index + 1} to start`).toBeDefined()
+  return dials[index]!
+}
+
 describe('offline Reconnect', () => {
+  it.each(['unavailable', 'online'])(
+    'keeps a stop before the retry welcome until %s',
+    async (next) => {
+      const t = await setup(() => {})
+      await flush()
+      const first = t.connectToServer()
+      t.dials[0]!.resolve(first)
+      await advanceUntilOnline(t.connection)
+      expect(t.connection().state).toBe('online')
+      first.close()
+      await flush()
+      const second = await waitForDial(t.dials, 1)
+
+      // Let the channel open, but hold the hello so the server stops before its welcome.
+      const retry = t.connectToServer()
+      const hello = Promise.withResolvers<void>()
+      let sent = 0
+      second.resolve({
+        ...retry,
+        send(message) {
+          if (++sent === 1) retry.send(message)
+          else hello.resolve()
+        },
+      })
+      await hello.promise
+      await t.server.stop('stopping')
+      await flush()
+      expect(t.connection()).toEqual({ state: 'offline', closing: 'stopping' })
+      const third = await waitForDial(t.dials, 2)
+      third.reject(new Error('offline'))
+      await flush()
+      expect(t.connection()).toEqual({ state: 'offline', closing: 'stopping' })
+
+      const returned = new RemoteServer(t.server.options)
+      cleanups.push(() => returned.stop('stopping'))
+      if (next === 'unavailable') vi.spyOn(returned, 'holds').mockReturnValueOnce(true)
+      const fourth = await waitForDial(t.dials, 3)
+      fourth.resolve(t.connectToServer(returned))
+      if (next === 'online') {
+        await advanceUntilOnline(t.connection)
+        expect(t.connection().state).toBe('online')
+        expect(t.connection()).not.toHaveProperty('closing')
+      } else {
+        await vi.waitFor(() => expect(t.connection()).toEqual({ state: 'offline' }))
+      }
+    },
+  )
+
   it('starts a fresh attempt immediately when clicked mid-backoff and shows retrying', async () => {
     const t = await setup((dial) => {
       if (dial.index === 1) dial.reject(new Error('offline'))

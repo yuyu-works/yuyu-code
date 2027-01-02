@@ -41,6 +41,7 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { limitWays, type HostAgentList, type LimitWay } from '@renderer/lib/plan-readings'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { UsageRefresh, type UsageReadKind } from '@renderer/lib/usage-refresh'
+import { getViewAttention, subscribeViewAttention } from '@renderer/lib/view-attention'
 import {
   isUsagePageFresh,
   shouldAutoSyncHost,
@@ -160,6 +161,7 @@ export type AwaitedWindow = Pick<WindowChoice, 'card' | 'window' | 'resetsAt'>
  * so that both give one day the same total.
  */
 export interface UsageTileSnapshot extends UsageTileStats {
+  unavailable?: true
   key: string
   scope: UsageScope
   /** The day they were read on, no longer today once midnight has passed. */
@@ -186,6 +188,8 @@ interface UsageStore {
   today: number | null
   /** Today's estimated cost, an amount per currency; none until read, or without a price. */
   todayCosts: readonly Amount[]
+  /** Computers contributing an earlier reading to the sidebar. */
+  todayCached: { hostId: string | null; readAt: number }[]
   /** Active view on the Usage page, remembered across visits. */
   view: UsageViewMode
   /** Active account badge when filtering usage from a plan-quota card. */
@@ -224,6 +228,7 @@ export const useUsageStore = create<UsageStore>()(() => ({
   status: null,
   today: null,
   todayCosts: [],
+  todayCached: [],
   view: readUsageView(),
   accountChip: null,
   awaitedWindow: null,
@@ -608,6 +613,7 @@ interface TileReading {
   // Only a failure or reconnect requires confirmation. A normal change just queues a read.
   confirmFrom?: number
   days?: UsageSummary['days']
+  unavailable?: true
   pending: number
   // Undefined before dispatch, null once the first attempt has settled, even on failure.
   firstReadAt?: number | null
@@ -647,6 +653,7 @@ function confirmTile(entry: TileReading, version: number, starts: number[], answ
   if (version < entry.read || offset < 0) return
   entry.read = version
   if (entry.confirmFrom !== undefined && version >= entry.confirmFrom) entry.confirmFrom = undefined
+  entry.unavailable = answer.unavailable
   entry.days = answer.days
     .filter((row) => row.day >= offset && row.day < offset + TILE_SPARK_DAYS)
     .map((row) => ({ ...row, day: row.day - offset }))
@@ -675,6 +682,7 @@ async function readComputer(
   filters: UsagePage['filters'],
   today: number,
   periods: Parameters<typeof readPeriods>[0],
+  kind: UsageReadKind = 'manual',
 ) {
   const { scope, model, project } = filters
   const entry = model === null && project === null ? tileReading(host, scope, today) : null
@@ -690,6 +698,7 @@ async function readComputer(
     return result
   } finally {
     finish?.(summary)
+    if (entry && summary) tileReads.note(host, kind)
     if (entry) {
       // A project opened during this read may be waiting for its unfiltered answer.
       const state = useUsageStore.getState()
@@ -716,6 +725,7 @@ function tileOf(
   const tileMissing: (string | null)[] = []
   const days: UsageSummary['days'] = []
   let read = 0
+  let unavailable = true
   clearTimeout(tileWait)
   let waitUntil = 0
   for (const host of hosts) {
@@ -736,6 +746,7 @@ function tileOf(
     }
     if (!online || kept.confirmFrom !== undefined || !kept.days) tileMissing.push(host)
     if (!kept.days) continue
+    if (!kept.unavailable) unavailable = false
     days.push(...kept.days)
     read++
   }
@@ -750,10 +761,11 @@ function tileOf(
   }
   // Empty answers cannot establish zero for a computer we have never read.
   if (!read || (read < hosts.length && !days.length)) return { tile: null, tileMissing }
-  const tile = {
+  const tile: UsageTileSnapshot = {
     key,
     scope,
     today,
+    ...(unavailable ? { unavailable: true } : {}),
     ...usageTileStats(dayTotals({ days }, dayStarts(range), 'all'), today),
   }
   return { tile, tileMissing }
@@ -832,15 +844,21 @@ function selectedPage(filters: UsageFilters, generation: number, removed = false
 }
 
 let selecting: Promise<void> | null = null
+let warmRun = 0
 let cancelWarm: (() => void) | null = null
+
+function stopWarm(): void {
+  warmRun++
+  cancelWarm?.()
+  cancelWarm = null
+}
 
 /** Drop superseded clicks before dispatch, and keep at most one follow-up for a busy host. */
 function scheduleSelection(): void {
   const id = ++request
   parts = null
   pageReadAt = 0
-  cancelWarm?.()
-  cancelWarm = null
+  stopWarm()
   partReads.clear()
   const run = () => {
     if (id !== request) return
@@ -939,8 +957,7 @@ export function usagePageShown(shown: boolean): void {
   pageOpen = shown
   if (!shown) {
     clearTimeout(tileWait)
-    cancelWarm?.()
-    cancelWarm = null
+    stopWarm()
     return
   }
   const now = Date.now()
@@ -1025,8 +1042,7 @@ export async function loadUsagePage(
   const key = usageKey(hosts)
   const targets = hosts.filter(reachable)
   partReads.clear()
-  cancelWarm?.()
-  cancelWarm = null
+  stopWarm()
   if (targets.length === 0) {
     parts = null
     pageReadAt = 0
@@ -1046,7 +1062,7 @@ export async function loadUsagePage(
   const missing =
     shown && hosts.filter((host) => shown.missing.includes(host) || !targets.includes(host))
   try {
-    const pending = fetchRange(id, hosts, filters, generations.figures, today, firstDay, page)
+    const pending = fetchRange(id, hosts, filters, generations.figures, today, firstDay, page, kind)
     if (includeTile && !holdsTile({ filters })) {
       if (kind === 'auto') targets.forEach((host) => tileReads.changed(host))
       else retryUsageTile()
@@ -1078,7 +1094,8 @@ export async function loadUsagePage(
     firstRecord = { key, scope: filters.scope, at: next.summary.first }
     keptPages.noteAnswers(next, targets)
     parts = { request: id, page: next, cacheKey }
-    if (startedDirty === dirtyEpoch) keptPages.put(cacheKey, next)
+    // A write during the read rules out a whole-page hit. Keep the individual answers.
+    keptPages.put(cacheKey, next, startedDirty === dirtyEpoch ? 'active' : 'stale')
     // One that could not be read is asked again on the next visit.
     const whole = targets.every((hostId) => next.byHost.summaries.has(hostId))
     pageReadAt = whole && startedDirty === dirtyEpoch ? Date.now() : 0
@@ -1112,6 +1129,7 @@ async function fetchRange(
   today: number,
   firstDay: number,
   page: UsagePage | null,
+  kind: UsageReadKind = 'manual',
 ): Promise<UsagePage | null> {
   let answering = hosts.filter(reachable)
   if (!answering.length) return null
@@ -1127,9 +1145,9 @@ async function fetchRange(
       : firstRecord?.key === key && firstRecord.scope === filters.scope
         ? firstRecord.at
         : null
-  for (const { last } of offline) {
-    if (last.summary.first !== null)
-      first = Math.min(first ?? last.summary.first, last.summary.first)
+  for (const { hostId, last } of offline) {
+    const at = last.byHost.summaries.get(hostId)!.first
+    if (at !== null) first = Math.min(first ?? at, at)
   }
   for (let pass = 0; ; pass++) {
     const range = rangeOf(filters.range, today, first)
@@ -1155,23 +1173,19 @@ async function fetchRange(
     const sameTime = compare.kind === 'sameTime' ? compare.range : null
     const periods = { range, starts, clock, compare, hourly }
     const answers = await readEach(answering, async (hostId) => {
-      const result = await readComputer(hostId, filters, today, periods)
+      const result = await readComputer(hostId, filters, today, periods, kind)
       return { hostId, ...result }
     })
     if (id !== request) return null
     for (const { hostId, last } of offline) {
-      // Never relabel a breakdown or combine day indexes from different spans.
-      if (
-        last.range.from !== range.from ||
-        last.range.to !== range.to ||
-        last.starts.length !== starts.length ||
-        !last.starts.every((at, i) => starts[i] === at)
-      )
-        continue
+      const hours = hourly ? (last.byHost.hours.get(hostId) ?? null) : null
+      if (hourly && !hours) continue
+      const summary = keptPages.offlineSummary(hostId, last, range, starts)
+      if (!summary) continue
       answers.push({
         hostId,
-        summary: last.byHost.summaries.get(hostId)!,
-        hours: last.byHost.hours.get(hostId) ?? null,
+        summary,
+        hours,
         // The cutoff belongs to yesterday alone. Today's reading is still useful.
         before:
           sameTime && last.compare.kind === 'sameTime' && last.compare.range.to === sameTime.to
@@ -1232,11 +1246,11 @@ async function fetchRange(
   }
 }
 
-// Prime one common range per idle turn. Do not queue work behind a foreground read or a scan.
+// Prime one common range per idle turn. Pause only while hidden or away, then resume the rest.
 function warmRanges(): void {
-  cancelWarm?.()
-  cancelWarm = null
+  stopWarm()
   if (!pageOpen || typeof requestIdleCallback !== 'function') return
+  const run = warmRun
   const id = request
   const { page, filters, generations } = useUsageStore.getState()
   if (!page || page.missing.length || filters.project !== null || filters.model !== null) return
@@ -1244,22 +1258,56 @@ function warmRanges(): void {
   const { today, firstDay } = page
   const queue = ['1', '7', '30', '90'] as const
   let index = 0
-  const schedule = () => {
-    if (index >= queue.length || !pageOpen || id !== request) return
+  const canWarmNow = (): boolean => {
+    const attention = getViewAttention()
+    return attention === 'active' || attention === 'unfocused'
+  }
+  const waitForAttention = (): void => {
+    if (index >= queue.length || !pageOpen || id !== request || run !== warmRun) return
+    let waiting = true
+    const unsub = subscribeViewAttention((next) => {
+      if (!waiting) return
+      if (next !== 'active' && next !== 'unfocused') return
+      waiting = false
+      unsub()
+      cancelWarm = null
+      schedule()
+    })
+    cancelWarm = () => {
+      waiting = false
+      unsub()
+    }
+  }
+  const schedule = (): void => {
+    if (index >= queue.length || !pageOpen || id !== request || run !== warmRun) return
+    if (!canWarmNow()) {
+      waitForAttention()
+      return
+    }
     const timer = setTimeout(() => {
+      cancelWarm = null
+      if (!pageOpen || id !== request || run !== warmRun) return
+      if (!canWarmNow()) {
+        waitForAttention()
+        return
+      }
       const callback = requestIdleCallback(() => {
         cancelWarm = null
         const state = useUsageStore.getState()
         if (
           !pageOpen ||
           id !== request ||
+          run !== warmRun ||
           state.loading ||
           state.status?.scanning ||
-          document.hidden ||
           dayOf(Date.now()) !== today ||
           !hosts.every(reachable)
         )
           return
+        if (!canWarmNow()) {
+          waitForAttention()
+          return
+        }
         const range = { kind: queue[index++]! }
         const choice = { ...filters, range }
         const key = pageKey(hosts, choice, today, firstDay, Date.now())
@@ -1272,12 +1320,13 @@ function warmRanges(): void {
               result &&
               pageOpen &&
               id === request &&
+              run === warmRun &&
               epoch === dirtyEpoch &&
               dayOf(Date.now()) === today &&
               !result.missing.length
             ) {
               keptPages.noteAnswers(result, hosts)
-              keptPages.put(key, result, true)
+              keptPages.put(key, result, 'idle')
             }
           })
           .catch(() => {})
@@ -1347,10 +1396,16 @@ async function readHostPart(hostId: string | null, kind: UsageReadKind): Promise
   let before: UsageSummary | null = null
   let failed: unknown = null
   try {
-    ;({ summary, hours, before } = await readComputer(hostId, page.filters, page.today, {
-      ...page,
-      hourly: page.hours?.starts ?? null,
-    }))
+    ;({ summary, hours, before } = await readComputer(
+      hostId,
+      page.filters,
+      page.today,
+      {
+        ...page,
+        hourly: page.hours?.starts ?? null,
+      },
+      kind,
+    ))
   } catch (error) {
     failed = error
   }
@@ -1385,7 +1440,7 @@ async function readHostPart(hostId: string | null, kind: UsageReadKind): Promise
   if (summary) keptPages.noteAnswers(same ? base.page : next, [hostId])
   if (!same) {
     base.page = next
-    if (startedDirty === dirtyEpoch) keptPages.put(base.cacheKey, next)
+    keptPages.put(base.cacheKey, next, startedDirty === dirtyEpoch ? 'active' : 'stale')
   }
   if (
     pageOpen &&
@@ -1445,14 +1500,15 @@ const tileReads = new UsageRefresh((host) => {
     retryUsageTile([host])
 })
 const todayReads = new UsageRefresh((hostId, kind) => {
-  if (!reachable(hostId) || !sidebarUsageHosts().includes(hostId)) return
+  if (sidebarUsageHosts().includes(hostId)) refreshToday(hostId, kind)
+})
+
+function refreshToday(hostId: string | null, kind: UsageReadKind): void {
   const today = dayOf(Date.now())
   void readToday(hostId, today, kind).then((current) => {
-    if (!current) return
-    const hosts = sidebarUsageHosts()
-    showToday(hosts, hosts.filter(reachable), today)
+    if (current) showToday()
   })
-})
+}
 
 /** The day turned while the page shows: the heatmap ends today, so the figures are read again. */
 export function usageDayTurned(day: number): void {
@@ -1480,21 +1536,20 @@ export async function loadUsageStatus(): Promise<void> {
 }
 
 /** Each host's figures for the sidebar as last read, by the host's id, '' for this computer. */
-const keptToday = new Map<string, { day: number; total: UsageTotal }>()
+const keptToday = new Map<
+  string,
+  { day: number; total: UsageTotal; readAt: number; failed?: boolean }
+>()
 let todayRequest = 0
 
-/**
- * Today's tokens and estimated cost across the agents of the window's hosts, as the sidebar shows
- * them: every host that answers added up, or the one chosen as it was last read while it is away.
- */
+/** Refresh online computers, then include every selected computer last read today. */
 export async function loadToday(): Promise<void> {
   const id = ++todayRequest
   todayReads.clear()
   const today = dayOf(Date.now())
-  const hosts = sidebarUsageHosts()
-  const reached = hosts.filter(reachable)
+  const reached = sidebarUsageHosts().filter(reachable)
   await Promise.all(reached.map((hostId) => readToday(hostId, today, 'manual')))
-  if (id === todayRequest) showToday(hosts, reached, today)
+  if (id === todayRequest) showToday()
 }
 
 /** Reads a host's figure for today; on failure what was last read today stands in. */
@@ -1504,6 +1559,8 @@ async function readToday(
   kind: UsageReadKind,
 ): Promise<boolean> {
   const done = todayReads.start(hostId, kind)
+  // A replacement must supersede earlier reads even if the host has just gone offline.
+  if (!reachable(hostId)) return done()
   let total: UsageTotal | undefined
   try {
     total = await hostAt(hostId, 'usage.total', { from: today, to: addDays(today, 1) })
@@ -1511,23 +1568,28 @@ async function readToday(
     // What was last read today stands in until the host answers.
   }
   if (!done()) return false
-  if (total) keptToday.set(hostId ?? '', { day: today, total })
+  const key = hostId ?? ''
+  if (total) keptToday.set(key, { day: today, total, readAt: Date.now() })
+  else {
+    const kept = keptToday.get(key)
+    if (kept) kept.failed = true
+  }
   return true
 }
 
-function showToday(
-  hosts: readonly (string | null)[],
-  reached: readonly (string | null)[],
-  today: number,
-): void {
-  const read = hosts.flatMap((hostId) => {
+function showToday(): void {
+  const today = dayOf(Date.now())
+  const todayCached: UsageStore['todayCached'] = []
+  const read = sidebarUsageHosts().flatMap((hostId) => {
     const kept = keptToday.get(hostId ?? '')
-    const counts = reached.includes(hostId) || hosts.length === 1
-    return counts && kept?.day === today ? [kept.total] : []
+    if (kept?.day !== today) return []
+    if (kept.failed || !reachable(hostId)) todayCached.push({ hostId, readAt: kept.readAt })
+    return [kept.total]
   })
   useUsageStore.setState({
     today: read.length > 0 ? read.reduce((sum, total) => sum + total.total, 0) : null,
     todayCosts: costsOf(read),
+    todayCached,
   })
 }
 
@@ -1618,6 +1680,7 @@ export function followUsageHosts(): () => void {
     dirtyEpoch += 1
     pageReadAt = 0
     request++
+    stopWarm()
     selecting = null
     parts = null
     firstRecord = null
@@ -1679,8 +1742,7 @@ export function followUsageHosts(): () => void {
     selecting = null
     parts = null
     firstRecord = null
-    cancelWarm?.()
-    cancelWarm = null
+    stopWarm()
     reading = null
     readAgain = null
     if (stopFollowing === stop) stopFollowing = null
@@ -1730,8 +1792,7 @@ async function replaceUsageRecord(
     firstRecord = null
     keptPages.clear(hostId)
     invalidateTiles(hostId, 'forget')
-    cancelWarm?.()
-    cancelWarm = null
+    stopWarm()
     if (!usageHosts().includes(hostId)) return
     const { page, filters } = useUsageStore.getState()
     const today = dayOf(Date.now())
@@ -1766,6 +1827,10 @@ async function replaceUsageRecord(
   invalidate(true)
   try {
     await replace()
+    // Settings can replace a host outside both the page and the sidebar selection.
+    keptToday.delete(hostId ?? '')
+    showToday()
+    refreshToday(hostId, 'manual')
   } finally {
     invalidate(false)
     if (pageOpen && usageHosts().includes(hostId)) {

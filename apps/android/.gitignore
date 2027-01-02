@@ -2,6 +2,7 @@
 
 # Gradle and Android Studio
 .gradle/
+.cxx/
 build/
 local.properties
 .idea/

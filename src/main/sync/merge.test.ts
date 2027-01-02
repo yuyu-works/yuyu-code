@@ -31,6 +31,35 @@ afterEach(async () => {
 })
 
 describe('sync merge engine & local backup rollback', () => {
+  it('accepts an older computer’s persona edit when only the unused work default was added', () => {
+    const base = {
+      kind: 'bot_persona',
+      id: 'ops',
+      name: 'Ops',
+      ownTools: ['build'],
+      installedTools: true,
+    }
+    const record = (deviceId: string, value: Record<string, unknown>) =>
+      createActiveRecord({
+        domain: 'optional',
+        itemId: 'bot-persona:ops',
+        deviceId,
+        value,
+        lamport: 2,
+        updatedAt: 1000,
+        baseChecksum: computeSyncChecksum(base),
+      })
+    const current = record('new', { ...base, work: null })
+    const edited = record('old', { ...base, name: 'Release' })
+    expect(mergeCollectionItem(current, edited)).toMatchObject({ winner: 'remote', conflict: null })
+    expect(mergeCollectionItem(edited, current)).toMatchObject({ winner: 'local', conflict: null })
+    const chosen = record('new', {
+      ...base,
+      work: { agentId: 'codex', model: 'fast', effort: null },
+    })
+    expect(mergeCollectionItem(chosen, edited).winner).toBe('conflict')
+  })
+
   it('merges scalar settings per-field with deterministic Lamport LWW', () => {
     const local: ScalarFieldMap = {
       'appearance.theme': { value: 'dark', lamport: 5, updatedAt: 1000, deviceId: 'dev_a' },

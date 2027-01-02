@@ -95,7 +95,7 @@ struct TaskDocumentScreen: View {
     .onDisappear { artifact?.stop() }
     .alert(
       "Something went wrong",
-      isPresented: Binding(get: { model.actionError != nil }, set: { _ in model.actionError = nil })
+      isPresented: Binding(get: { !model.removed && model.actionError != nil }, set: { _ in model.actionError = nil })
     ) {
       Button("OK", role: .cancel) {}
     } message: {

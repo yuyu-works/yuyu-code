@@ -16,15 +16,17 @@ import { usePrivacyInfo } from './use-privacy-info'
 import { Permission, Quality, SwitchText, Toggle } from './settings-controls'
 
 /** The rows, on a Mac or a Windows computer's own page. The rest follow once it is on. */
-export function useRemoteDesktopRows(here: boolean): RowDef[] {
+export function useRemoteDesktopRows(here: boolean) {
   const { t } = useTranslation('settings')
   const shown = useViewStore((s) => here && s.settings.open && s.settings.section === 'remote')
   const on = useSettingsStore((s) => s.loaded && remoteDesktopSwitch(s.settings) === true)
   const reachable = useSettingsStore((s) => s.settings.remote.enabled)
-  const [status, setStatus] = useOwnRemoteDesktopStatus(shown)
+  const [status, setStatus, phase] = useOwnRemoteDesktopStatus(shown)
+  // Keep live events for the controls. The summary distinguishes pending from failed reads.
+  const checked = phase === 'checking' ? undefined : phase === 'read' ? status : null
   const privacyEnabled = offersPrivacyScreen(platform)
   const privacy = usePrivacyInfo(privacyEnabled && shown && on)
-  if (!here) return []
+  if (!here) return { rows: [], status: null }
 
   const noProgram = status !== null && !status.installed
   const group: GroupDef = {
@@ -46,7 +48,7 @@ export function useRemoteDesktopRows(here: boolean): RowDef[] {
       <Toggle setting="enabled" label={t('remote.remoteDesktop.name')} disabled={noProgram} />
     ),
   }
-  if (!on || noProgram) return [allow]
+  if (!on || noProgram) return { rows: [allow], status: checked }
   const permissions: RowDef[] = [
     {
       id: 'remote-desktop-screen-recording',
@@ -75,7 +77,7 @@ export function useRemoteDesktopRows(here: boolean): RowDef[] {
       render: () => <Permission kind="accessibility" status={status} onStatus={setStatus} />,
     },
   ]
-  return [
+  const rows: RowDef[] = [
     allow,
     ...permissions,
     {
@@ -120,4 +122,5 @@ export function useRemoteDesktopRows(here: boolean): RowDef[] {
       ),
     },
   ]
+  return { rows, status: checked }
 }

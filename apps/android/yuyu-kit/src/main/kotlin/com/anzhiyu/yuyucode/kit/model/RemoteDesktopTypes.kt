@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import com.anzhiyu.yuyucode.kit.remote.MuxStream
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -21,6 +22,9 @@ import com.anzhiyu.yuyucode.kit.remote.DataLaneRouteKind
 
 /** Named by a computer that takes `clicks` on a `mouseButton` event. */
 const val REMOTE_DESKTOP_CLICKS_CAPABILITY: String = "input.clicks"
+
+/** Named by a Mac host that honors `literal: true` on key events without Ctrl-to-Cmd remapping. */
+const val REMOTE_DESKTOP_LITERAL_CAPABILITY: String = "input.literal"
 
 /** Most clicks in a row a `mouseButton` event can stand for. */
 const val REMOTE_DESKTOP_MAX_CLICKS: Int = 9
@@ -180,7 +184,7 @@ data class RemoteDesktopPermissions(
 
 /** Metadata describing one physical or virtual display on the host computer. */
 data class RemoteDesktopDisplay(
-    val id: Int,
+    val id: Long,
     val index: Int,
     val name: String,
     val width: Int,
@@ -189,9 +193,20 @@ data class RemoteDesktopDisplay(
     val primary: Boolean = false,
 ) {
     companion object {
+        fun listed(displays: List<RemoteDesktopDisplay>, index: Int): Boolean =
+            index in 0..RemoteDesktopBinaryConstants.MAX_DISPLAY_INDEX && displays.any { it.index == index }
+
+        /** Both the transport and the viewer must retire pictures at the same identity boundary. */
+        fun lostIdentity(displays: List<RemoteDesktopDisplay>, index: Int?, next: List<RemoteDesktopDisplay>): Boolean {
+            val previous = displays.firstOrNull { it.index == index } ?: return false
+            val replacement = next.firstOrNull { it.index == index } ?: return next.isEmpty()
+            return previous.id != replacement.id ||
+                (displays.count { it.id == previous.id } == 1 && next.count { it.id == previous.id } > 1)
+        }
+
         fun fromJson(obj: JsonObject): RemoteDesktopDisplay = RemoteDesktopDisplay(
-            id = obj.int("id") ?: 0,
-            index = obj.int("index") ?: 0,
+            id = obj.long("id") ?: -1L,
+            index = obj.int("index") ?: -1,
             name = obj.str("name") ?: "",
             width = obj.int("width") ?: 0,
             height = obj.int("height") ?: 0,
@@ -300,6 +315,7 @@ data class RemoteDesktopOpenResult(
     val activeController: RemoteDesktopControllerInfo?,
     /** What the computer takes beyond what every version does. An older one names nothing. */
     val capabilities: List<String> = emptyList(),
+    val displaysKnown: Boolean = true,
 ) {
     companion object {
         fun fromJson(obj: JsonObject): RemoteDesktopOpenResult? {
@@ -308,6 +324,7 @@ data class RemoteDesktopOpenResult(
                 viewerId = viewerId,
                 mode = RemoteDesktopMode.fromRaw(obj.str("mode")),
                 displays = RemoteDesktopDisplay.listFromJson(obj.arr("displays")),
+                displaysKnown = obj.arr("displays") != null,
                 activeDisplayIndex = obj.int("activeDisplayIndex") ?: 0,
                 codec = RemoteDesktopCodec.fromRaw(obj.str("codec")),
                 hardwareEncoder = obj.bool("hardwareEncoder") ?: false,
@@ -352,6 +369,7 @@ data class RemoteDesktopCursorState(
     val y: Double,
     val visible: Boolean,
     val shape: String = "arrow",
+    val image: String? = null,
 )
 
 /** Keyboard modifier flags accepted by mouse and key input events. */
@@ -393,6 +411,9 @@ enum class RemoteDesktopKeyAction(val rawValue: String) {
  * Typed remote desktop input event serialized over `remoteDesktop.input`.
  */
 sealed class RemoteDesktopInputEvent {
+    // Local only. A paste shortcut or explicit typing can wait behind earlier control messages.
+    internal var pasteDelivery: MuxStream.Frame? = null
+
     /** Absolute cursor move with coordinates normalized and clamped to `[0.0, 1.0]`. */
     data class MouseMove(
         val x: Double,
@@ -461,11 +482,16 @@ sealed class RemoteDesktopInputEvent {
         val code: String,
         val action: RemoteDesktopKeyAction = RemoteDesktopKeyAction.PRESS,
         val modifiers: List<RemoteDesktopModifier> = emptyList(),
+        /** A shortcut already expressed in the host's keys needs no keyboard remapping. */
+        val literal: Boolean = false,
     ) : RemoteDesktopInputEvent() {
+        internal var stroke: RemoteDesktopPhysicalKeys.Stroke? = null
+
         override fun toJson(): JsonObject = buildJsonObject {
             put("kind", "key")
             put("code", code)
             put("action", action.rawValue)
+            if (literal) put("literal", true)
             if (modifiers.isNotEmpty()) {
                 put("modifiers", buildJsonArray { modifiers.forEach { add(JsonPrimitive(it.rawValue)) } })
             }
@@ -570,6 +596,7 @@ sealed class RemoteDesktopEvent {
         val viewerId: String,
         val code: String,
         val message: String,
+        val afterSeq: Long? = null,
     ) : RemoteDesktopEvent()
 
     data class Stats(
@@ -615,7 +642,7 @@ sealed class RemoteDesktopEvent {
                 "remoteDesktop.frame" -> {
                     val viewerId = json.str("viewerId") ?: return null
                     val kind = RemoteDesktopFrameKind.fromRaw(json.str("kind")) ?: return null
-                    val seq = json.int("seq") ?: return null
+                    val seq = json.captureSequence("seq")?.toInt() ?: return null
                     // Decodes both stream `$bytes` objects and standard/URL-safe base64 strings.
                     val data = json.bytes("data") ?: return null
                     Frame(
@@ -674,6 +701,7 @@ sealed class RemoteDesktopEvent {
                         viewerId = viewerId,
                         code = code,
                         message = json.str("message") ?: "",
+                        afterSeq = json.captureSequence("afterSeq"),
                     )
                 }
 
@@ -700,6 +728,8 @@ sealed class RemoteDesktopEvent {
     }
 }
 
+internal fun JsonObject.captureSequence(key: String): Long? = long(key)?.takeIf { it in 0L..0xffffffffL }
+
 /** Coalesced ACK payload tracking the newest decoded frame sequence and optional decode timing. */
 data class RemoteDesktopAckPayload(
     val seq: Int,
@@ -720,7 +750,7 @@ class RemoteDesktopAckCoalescer {
     fun record(seq: Int, decodeMs: Double? = null): Boolean = synchronized(lock) {
         val current = pending
         val shouldSchedule = current == null
-        if (current == null || seq >= current.seq) {
+        if (current == null || seq.toUInt() >= current.seq.toUInt()) {
             pending = RemoteDesktopAckPayload(
                 seq = seq,
                 decodeMs = decodeMs?.takeIf { it.isFinite() && it >= 0.0 },
@@ -869,6 +899,13 @@ class RemoteDesktopOpenEventBuffer(
  */
 class RemoteDesktopInputCoalescer {
     private val lock = Any()
+    private val pending = RemoteDesktopQueuedInput()
+
+    /** Bind discrete events and flushed moves to this period of control before joining the FIFO. */
+    fun message(event: RemoteDesktopInputEvent) = synchronized(lock) { pending.message(event) }
+
+    fun withdrawUnsentKeys(): Set<String> = synchronized(lock) { pending.withdrawUnsentKeys() }
+
     private var pendingMove: RemoteDesktopInputEvent.MouseMove? = null
     private var pendingRel: RemoteDesktopInputEvent.MouseMoveRel? = null
     private var pendingWheel: RemoteDesktopInputEvent.Wheel? = null
@@ -880,8 +917,10 @@ class RemoteDesktopInputCoalescer {
     fun push(event: RemoteDesktopInputEvent): List<RemoteDesktopInputEvent> = synchronized(lock) {
         when (event) {
             is RemoteDesktopInputEvent.MouseMove -> {
+                // A positioned wheel moves the cursor too. It must precede a newer mouse position.
+                val before = if (pendingWheel?.x != null) drainContinuousLocked() else emptyList()
                 pendingMove = event
-                emptyList()
+                before
             }
             is RemoteDesktopInputEvent.MouseMoveRel -> {
                 val cur = pendingRel
@@ -898,8 +937,8 @@ class RemoteDesktopInputCoalescer {
                     event
                 } else {
                     RemoteDesktopInputEvent.Wheel(
-                        deltaX = cur.deltaX + event.deltaX,
-                        deltaY = cur.deltaY + event.deltaY,
+                        deltaX = (cur.deltaX + event.deltaX).coerceIn(-10000.0, 10000.0),
+                        deltaY = (cur.deltaY + event.deltaY).coerceIn(-10000.0, 10000.0),
                         x = event.x ?: cur.x,
                         y = event.y ?: cur.y,
                     )
@@ -929,6 +968,7 @@ class RemoteDesktopInputCoalescer {
         }
 
     fun reset() = synchronized(lock) {
+        pending.invalidate()
         pendingMove = null
         pendingRel = null
         pendingWheel = null

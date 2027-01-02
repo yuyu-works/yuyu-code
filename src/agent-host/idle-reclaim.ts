@@ -37,7 +37,7 @@ export class IdleReclaimer {
   private needsReclaim = true
   private running = false
   private retryAt = 0
-  private heapAfterGc = 0
+  private heapBaseline: number
   private readonly heapUsed: () => number
   private stopped = false
   private lastGcPauseMs: number | null = null
@@ -53,6 +53,8 @@ export class IdleReclaimer {
           : null
     this.now = options.now ?? (() => performance.now())
     this.heapUsed = options.heapUsed ?? (() => getHeapStatistics().used_heap_size)
+    // Loading the host itself can already exceed the growth threshold.
+    this.heapBaseline = this.gc ? this.heapUsed() : 0
   }
 
   get isGcDisabled(): boolean {
@@ -123,7 +125,11 @@ export class IdleReclaimer {
       }
       // Abort synchronous GC if activity arrived while waiting for SQLite workers.
       if (this.stopped || this.needsReclaim || this.options.isBusy()) return
-      if (!this.gc || this.heapUsed() - this.heapAfterGc < MIN_HEAP_GROWTH) return
+      if (!this.gc) return
+      const heap = this.heapUsed()
+      // Follow a lower heap after automatic GC, but keep accumulating small increases.
+      this.heapBaseline = Math.min(this.heapBaseline, heap)
+      if (heap - this.heapBaseline < MIN_HEAP_GROWTH) return
       const started = this.now()
       if (started < this.retryAt) {
         // Keep a single retry even if the host stays idle. Activity cancels it as usual.
@@ -139,7 +145,7 @@ export class IdleReclaimer {
         return
       }
       const elapsed = Math.max(0, this.now() - started)
-      this.heapAfterGc = this.heapUsed()
+      this.heapBaseline = this.heapUsed()
       this.lastGcPauseMs = elapsed
       if (elapsed > this.maxGcPauseMs) {
         this.retryAt = this.now() + GC_BACKOFF_MS

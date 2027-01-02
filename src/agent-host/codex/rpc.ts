@@ -518,7 +518,19 @@ export class RpcPeer {
           ? 'temporary memory pressure'
           : t('codex.unknownError')
     }
-    if (!isRecord(params) || !isRecord(params.config) || !isRecord(params.config.model_providers)) {
+    if (!isRecord(params) || !isRecord(params.config)) return
+    const servers = params.config.mcp_servers
+    let privateBridge = false
+    if (isRecord(servers)) {
+      for (const server of Object.values(servers)) {
+        if (!isRecord(server) || !isRecord(server.env)) continue
+        const token = server.env.KETTU_MCP_TOKEN
+        if (typeof token !== 'string' || !token) continue
+        this.relaySecrets.add(token)
+        privateBridge = true
+      }
+    }
+    if (!privateBridge && !isRecord(params.config.model_providers)) {
       return
     }
     collectRelaySecrets(params.config, this.relaySecrets)

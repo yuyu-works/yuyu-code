@@ -269,3 +269,16 @@ it.each([
     vi.useRealTimers()
   }
 })
+
+it('keeps capture pause support private to the running Mac helper', async () => {
+  const { bridge, send, crash } = await setup(false)
+  expect(bridge.capturePause).toBe(false)
+  send({ type: 'rd.ready', capabilities: ['capture.pause', 'input.clicks'] })
+  expect(bridge.capturePause).toBe(true)
+  expect(bridge.state.capabilities).toEqual(['input.clicks'])
+  send({ type: 'rd.ready' })
+  expect(bridge.capturePause).toBe(false)
+  send({ type: 'rd.ready', capabilities: ['capture.pause'] })
+  crash()
+  expect(bridge.capturePause).toBe(false)
+})

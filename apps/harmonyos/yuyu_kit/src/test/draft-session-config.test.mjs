@@ -17,6 +17,7 @@ import { SessionSendCoordinator } from '../../../entry/src/main/ets/state/Sessio
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import * as requestStore from '../../../entry/src/main/ets/state/RequestStore.ts';
 import { withSessionChanges } from '../../../entry/src/main/ets/state/SessionUpdates.ts';
+import { subSessionDraftId } from '../../../entry/src/main/ets/state/SubSessionDraft.ts';
 
 function select(id, category, value, values) {
   return { id, category, name: id, type: 'select', value, choices: values.map(value => ({ value, name: value })) };
@@ -230,7 +231,7 @@ test('AppStore tracks prepared session config updates and cleans up on discard/r
   const deps = {
     ...kit, ...requestStore, AttachmentDraft, withSessionChanges, HostCallError, HostSessions,
     ...drafts, PreferencesDraftStorage: class { read() { return ''; } async write() {} },
-    normalizeLoadedDraft, SessionSendCoordinator,
+    normalizeLoadedDraft, SessionSendCoordinator, subSessionDraftId,
     currentHostStorageScope: () => 'official', LiveHost: { pairingKey: id => id },
     accountSession: { state: { status: 'signedOut' } }, relayRegions: { setHostRoutePreference() {} },
     deviceInfo: { marketName: 'MatePad Pro', osFullName: 'HarmonyOS' },

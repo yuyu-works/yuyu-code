@@ -41,23 +41,32 @@ struct WorkflowNoteBar: View {
   let view: TaskView
   /// It went to this step.
   var sent: (String) -> Void = { _ in }
+  @Environment(AppModel.self) private var app
   @State private var focused = false
 
   private struct StepOver: Error {}
+  private struct NotPaired: Error {}
 
   /// One for the whole workflow, so that what is half typed stays when the step moves on.
   private var note: WorkflowNote { model.host.workflowNote(view.id) }
   private var ready: Bool { model.host.state.isConnected && note.ready }
   private var step: TaskStepSummary? { view.summary.currentWorkflowStep }
-  private var target: String? { Self.session(of: view) }
+  private var target: WorkflowNote.Target? { Self.target(of: view, on: model.host.id) }
 
   /// The session of the step at work or waiting for an answer there; never the conversation the
   /// workflow came from.
-  private static func session(of view: TaskView) -> String? {
+  private static func target(of view: TaskView, on taskHostId: String) -> WorkflowNote.Target? {
     guard let source = view.from?.sessionId, let step = view.summary.currentWorkflowStep,
-      step.state == .running || step.state == .needsYou, step.sessionId != source
+      step.state == .running || step.state == .needsYou, let sessionId = step.sessionId, sessionId != source
     else { return nil }
-    return step.sessionId
+    let other = view.otherHost(of: sessionId) ?? step.hostId
+    let hostId = other.flatMap { !$0.isEmpty && $0 != taskHostId ? $0 : nil }
+    return WorkflowNote.Target(scope: sessionId, hostId: hostId)
+  }
+
+  private var checkHost: HostModel? {
+    guard let unsure = note.unsure else { return nil }
+    return app.stepHost(otherHostId: unsure.hostId, from: model.host)
   }
 
   var body: some View {
@@ -72,41 +81,58 @@ struct WorkflowNoteBar: View {
         : Text("Only sent to “\(name)”, never to the original conversation", tableName: "Yuyu"),
       text: $note.text, focused: $focused, ready: ready, send: send
     )
-    .task(id: Unanswered(requestId: note.unsure?.requestId, sending: note.sending)) {
-      await note.check(with: model.host.client)
+    .task(
+      id: Unanswered(
+        hostId: checkHost?.id, connected: checkHost?.state.isConnected == true,
+        requestId: note.unsure?.requestId, sending: note.sending)
+    ) {
+      guard let checkHost, checkHost.state.isConnected else { return }
+      await note.check(with: checkHost.client)
     }
   }
 
-  /// When the computer is asked whether a note without an answer arrived. The bar is there only
-  /// while the computer is, so it is asked again each time that is back.
+  /// When the computer is asked whether a note without an answer arrived.
   private struct Unanswered: Hashable {
+    let hostId: String?
+    let connected: Bool
     let requestId: String?
     let sending: Bool
   }
 
   private func send() {
     guard ready else { return }
-    let (host, session, step) = (model.host, target, step?.id)
+    let (host, expected, step) = (model.host, target, step?.id)
     Task {
+      var destination = host
       do {
-        let went = try await note.send(through: host.client) {
-          guard let session else { return view.id }
-          // The step may have ended since the page was drawn.
-          guard Self.session(of: try await host.client.task(view.id)) == session else { throw StepOver() }
-          return session
-        } run: { words, requestId in
-          if let session {
-            _ = try await host.client.queue(session, content: [.text(words)], requestId: requestId)
+        let went = try await note.send { hostId in
+          guard let resolved = app.stepHost(otherHostId: hostId, from: host) else { throw NotPaired() }
+          destination = resolved
+          return resolved.client
+        } to: {
+          guard let expected else { return WorkflowNote.Target(scope: view.id) }
+          destination = host
+          // The step may have ended or moved to another computer since the page was drawn.
+          let latest = try await host.client.task(view.id)
+          guard Self.target(of: latest, on: host.id) == expected else { throw StepOver() }
+          guard let resolved = app.stepHost(otherHostId: expected.hostId, from: host) else { throw NotPaired() }
+          destination = resolved
+          return expected
+        } run: { words, requestId, client in
+          if let expected {
+            _ = try await client.queue(expected.scope, content: [.text(words)], requestId: requestId)
           } else {
             try await model.addNote(words, requestId: requestId)
           }
         }
-        if let step, went == session ?? view.id { sent(step) }
+        if let step, went == (expected ?? WorkflowNote.Target(scope: view.id)) { sent(step) }
       } catch is StepOver {
         await model.read()
         model.actionError = String(localized: "That step just ended, so this was not sent.", table: "Yuyu")
+      } catch is NotPaired {
+        model.actionError = AppModel.computerNotPairedMessage
       } catch {
-        model.actionError = PendingSend.mayHaveArrived(error) ? host.unsureWords : host.words(for: error)
+        model.actionError = PendingSend.mayHaveArrived(error) ? destination.unsureWords : destination.words(for: error)
       }
     }
   }

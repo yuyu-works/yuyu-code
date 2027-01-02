@@ -31,6 +31,7 @@ import { readJsonFile } from '../main/json-file'
 import { parseSettingsFile, SettingsError } from '../main/settings-schema'
 import { nodeSystemReleaseForRun } from '../main/system-name'
 import { accountLine, exitInterruptedAccountCommand, login, logout } from './account'
+import { formatDaemonPerfOutput } from './perf'
 import { runAgentsCli } from './agents-cli'
 import { HELP, parseCommand, PROXY_HELP, type Command } from './args'
 import { isWslLinux, runLoopbackBridge } from './bridge'
@@ -965,6 +966,20 @@ async function verbose(socket: string, on: boolean): Promise<number> {
   }
 }
 
+/** `kettu perf on [--minutes N]` or `off`, toggling local-only performance sampling live. */
+async function perf(socket: string, on: boolean, minutes?: number): Promise<number> {
+  try {
+    const options = minutes === undefined ? { on } : { on, minutes }
+    const res = await callControl(socket, 'perf.set', options)
+    out(formatDaemonPerfOutput(res))
+    return 0
+  } catch (error) {
+    if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
+    if (error instanceof ControlError) throw new Failure(error.message)
+    throw error
+  }
+}
+
 /** `kettu login` or `kettu logout`, which need no running daemon. */
 async function account(kind: 'login' | 'logout', data: string, noQr = false) {
   let base: string
@@ -1398,6 +1413,9 @@ async function run(
 
     case 'verbose':
       return verbose(socket, command.on)
+
+    case 'perf':
+      return perf(socket, command.on, command.minutes)
 
     case 'restart': {
       const running = target.running !== undefined ? target.running : await statusOf(socket)

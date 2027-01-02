@@ -31,6 +31,22 @@ describe('opencode configOptions', () => {
     expect(modelOpt?.choices?.map((c) => c.value)).toEqual(['anthropic/claude-sonnet-4-6'])
   })
 
+  it('only labels unrenamed OpenCode modes and keeps the selected id', () => {
+    const agents = [
+      { id: 'build', name: 'build', mode: 'primary' },
+      { id: 'plan', name: 'My plan', mode: 'primary' },
+      { id: 'code', name: 'code', mode: 'primary' },
+    ]
+    const options = configOptions({ ...offer, agents }, { model: null, agent: 'plan' })
+    const mode = options.find((o) => o.id === CONFIG.mode)
+    expect(mode?.value).toBe('plan')
+    expect(mode?.choices).toEqual([
+      { value: 'build', name: 'build', nameTemplate: { key: 'yuyuMode.build' } },
+      { value: 'plan', name: 'My plan' },
+      { value: 'code', name: 'code' },
+    ])
+  })
+
   it('keeps active kettu_* session model value and effort variants while excluding kettu_* choices', () => {
     const opts = configOptions(offer, {
       model: { providerID: 'kettu_deepseek', id: 'deepseek-reasoner', variant: 'max' },

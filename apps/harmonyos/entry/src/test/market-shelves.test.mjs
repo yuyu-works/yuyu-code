@@ -497,3 +497,23 @@ test('rebuilt MCP rows keep the checked service and ignore clicks from its forme
   press('Import selected');
   assert.deepEqual(calls, [['A', [{ id: 'docs', name: 'docs', sourceId: 'b', agents: 'all', another: undefined }]]]);
 });
+
+test('the installed shelf distinguishes missing keys from an unreadable fresh key list', () => {
+  const page = shelf();
+  const id = 'local-mcpb:echo';
+  const settings = { marketplace: { mcp: [{ id, name: 'Echo', source: 'manual', on: true,
+    spec: { type: 'stdio', command: 'echo', env: [
+      { name: 'KEY', input: true, required: true }, { name: 'EXTRA', input: true, required: false },
+    ] } }], skills: [] } };
+  const ready = { settings, mcpKeys: { [id]: ['KEY'] } };
+  const row = sources => kit.buildInstalledSummary(sources).items.find(item => item.id === id);
+  assert.equal(row(ready).status, 'ready');
+  const missing = row({ settings, mcpKeys: { other: ['KEY'] }, mcpChecks: { [id]: { state: 'connected' } } });
+  assert.equal(missing.status, 'needs_setup');
+  assert.equal(page.attentionTagText(missing), yuyuUiCopy('en').attentionNeedsSetup);
+  const unread = row(kit.mergeInstalledSources({ settings, mcpKeys: null }, ready).sources);
+  assert.notEqual(unread.status, 'ready');
+  assert.equal(unread.isProblem, false);
+  assert.equal(unread.needsAttention, false);
+  assert.equal(page.attentionTagText(unread), 'Not checked yet');
+});

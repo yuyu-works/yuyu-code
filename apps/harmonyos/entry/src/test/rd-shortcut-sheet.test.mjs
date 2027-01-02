@@ -1,0 +1,703 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, controls, load, mountedComponent, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
+import { openApp } from './app-store.mjs';
+
+const rdStrings = load('yuyu/RemoteDesktopStrings.ets');
+const words = load('yuyu/DesktopShortcutStrings.ets', { ...kit, ...rdStrings });
+const paletteMod = load('theme/Palette.ets', { ...kit });
+const DARK = paletteMod.DARK_PALETTE;
+
+function fixture(props = {}) {
+  const edits = [];
+  const closed = [];
+  let serial = 0;
+  const KeyType = { Down: 0, Up: 1, CANCEL: 3 };
+  const shared = {
+    ...kit, ...layout, ...words, KeyType,
+    LengthMetrics: { vp: value => value },
+    newShortcutId: () => 'u-' + (++serial).toString(36).padStart(8, '0'),
+  };
+  const { DesktopShortcutFace } = load('components/DesktopShortcutFace.ets', shared);
+  const { DesktopShortcutEditor } = load('components/DesktopShortcutEditor.ets', shared);
+  const { DesktopShortcutSheet } = load('components/DesktopShortcutSheet.ets', {
+    ...shared, DesktopShortcutEditor, DesktopShortcutFace,
+  });
+  const sheet = open(DesktopShortcutSheet, {
+    palette: DARK, language: 'zh-CN', os: 'mac', sheetHeight: 874, bottom: 34,
+    items: [],
+    onEdit: items => {
+      edits.push(items);
+      sheet.items = items;
+    },
+    onClose: () => closed.push(true),
+    ...props,
+  });
+  const press = label => {
+    const button = controls(sheet).find(button => button.label === label);
+    assert.ok(button, 'missing control ' + label + ' in ' + textOn(sheet));
+    button.press();
+  };
+  const disabled = label => !controls(sheet).some(button => button.label === label);
+  const tagged = (kind, label) => all(sheet, kind).find(node => node.accessibilityText?.[0] === label);
+  const editor = () => mountedComponent(sheet, DesktopShortcutEditor);
+  return { sheet, editor, edits, closed, press, disabled, tagged, KeyType };
+}
+
+test('manage list splits At hand and Others, pins/unpins/reorders cleanly, and keeps >= 44x44 targets', () => {
+  const { sheet, edits, closed, press, tagged } = fixture({
+    items: [{ id: 'switchApp', hand: true }, { id: 'screenshot', hand: true }],
+  });
+  const screen = textOn(sheet);
+  assert.ok(screen.includes('放在手边'));
+  assert.ok(screen.includes('其他'));
+  assert.ok(screen.includes('切换应用 mac-meta Tab'));
+  assert.ok(screen.includes('截取选定区域 mac-shift mac-meta 4'));
+  assert.ok(screen.includes('复制 mac-meta C'));
+
+  // Pin Copy from Others -> appended to end of At hand
+  const pinCopy = tagged('Stack', '放到手边，复制');
+  assert.ok(pinCopy.width[0] >= 44 && pinCopy.height[0] >= 44);
+  pinCopy.onClick[0]();
+  assert.deepEqual(edits[0], [
+    { id: 'switchApp', hand: true },
+    { id: 'screenshot', hand: true },
+    { id: 'copy', hand: true },
+  ]);
+
+  // Reorder via drag handle menu and onMove
+  const grip = tagged('Stack', '调整顺序，复制');
+  assert.ok(grip.width[0] >= 44 && grip.height[0] >= 44);
+  const [up, down] = grip.bindMenu[0];
+  assert.equal(up.enabled, true);
+  assert.equal(down.enabled, false);
+  up.action();
+  assert.deepEqual(edits[1].map(i => i.id), ['switchApp', 'copy', 'screenshot']);
+
+  sheet.move(2, 0);
+  assert.deepEqual(edits[2].map(i => i.id), ['screenshot', 'switchApp', 'copy']);
+
+  // Unpin screenshot -> preset disappears from delta (returns to Others)
+  const unpin = tagged('Stack', '移到其他，截取选定区域');
+  assert.ok(unpin.width[0] >= 44 && unpin.height[0] >= 44);
+  unpin.onClick[0]();
+  assert.deepEqual(edits[3], [{ id: 'switchApp', hand: true }, { id: 'copy', hand: true }]);
+
+  press('完成');
+  assert.deepEqual(closed, [true]);
+});
+
+test('add sub-page covers all three tabs, Mac/Windows modifiers, auto-fill recognized names, duplicates, and Keep at hand', () => {
+  const { sheet, editor, edits, press, disabled, tagged } = fixture({ language: 'zh-CN', os: 'mac', items: [] });
+  press('加一个');
+  assert.ok(textOn(sheet).includes('加一个快捷键'));
+  assert.ok(disabled('存好'));
+
+  // Select Command + Shift + T -> auto-fills recognized name '重开关掉的标签页'
+  tagged('Column', 'Command').onClick[0]();
+  tagged('Column', 'Shift').onClick[0]();
+  tagged('Text', 'T').onClick[0]();
+  assert.ok(!disabled('存好'));
+  const [nameInput] = all(sheet, 'TextInput');
+  assert.equal(nameInput.maxLength[0], 24);
+  // Picking Cmd+C with Keep at hand OFF (already in Others) triggers duplicate warning
+  tagged('Column', 'Shift').onClick[0]();
+  tagged('Text', 'C').onClick[0]();
+  tagged('Row', '放在手边').onClick[0]();
+  assert.ok(textOn(sheet).includes('已经有这一个了'));
+  assert.ok(disabled('存好'));
+  tagged('Row', '放在手边').onClick[0]();
+
+  // Switch to Function keys tab (F1-F24)
+  press('功能键');
+  assert.ok(textOn(sheet).includes('F1'));
+  assert.ok(textOn(sheet).includes('F24'));
+  tagged('Text', 'F12').onClick[0]();
+  assert.ok(!textOn(sheet).includes('已经有这一个了'));
+  assert.ok(!disabled('存好'));
+
+  // Switch to Other tab (arrows, Space, Tab, Esc, Enter, Delete, Home, End, PgUp, PgDn, punctuation)
+  press('其他');
+  for (const cap of ['↑', '空格', 'Tab', 'Esc', '回车', '删除', 'Home', 'End', 'PgUp', 'PgDn', '/']) {
+    assert.ok(textOn(sheet).includes(cap), 'missing other key ' + cap);
+  }
+  const arrow = tagged('Text', '上方向键');
+  assert.ok(arrow.constraintSize[0].minWidth >= 44 && arrow.constraintSize[0].minHeight >= 44);
+
+  // Return to letters tab, pick Cmd+Shift+T, verify auto-fill stops once user edits name
+  press('字母和数字');
+  tagged('Column', 'Shift').onClick[0]();
+  tagged('Text', 'T').onClick[0]();
+  assert.equal(editor().label, '重开关掉的标签页');
+  const [inputBeforeEdit] = all(sheet, 'TextInput');
+  inputBeforeEdit.onChange[0]('恢复页面');
+  // Changing key after manual edit keeps user's custom name
+  tagged('Text', 'B').onClick[0]();
+  assert.equal(editor().label, '恢复页面');
+  // Save with Keep at hand ON (default)
+  press('存好');
+  assert.deepEqual(edits[0], [{
+    id: 'u-00000001',
+    name: '恢复页面',
+    key: { code: 'KeyB', modifiers: ['shift', 'meta'] },
+    hand: true,
+  }]);
+  assert.ok(textOn(sheet).includes('恢复页面 mac-shift mac-meta B'));
+});
+
+test('edit sub-page updates custom in place, converts edited preset to custom + off, and deletes both', () => {
+  const { sheet, editor, edits, press, tagged } = fixture({
+    language: 'en', os: 'windows',
+    items: [
+      { id: 'taskView', hand: true },
+      { id: 'u-12345678', name: 'Build', key: { code: 'KeyB', modifiers: ['ctrl', 'shift'] }, hand: true },
+    ],
+  });
+  assert.ok(textOn(sheet).includes('At hand'));
+  assert.ok(textOn(sheet).includes('Others'));
+  assert.ok(textOn(sheet).includes('Task view Win+Tab'));
+  assert.ok(textOn(sheet).includes('Start menu Win'));
+
+  // Tap custom item -> edit name and turn off Keep at hand
+  tagged('Row', 'Shortcut, Build').onClick[0]();
+  const [nameInput] = all(sheet, 'TextInput');
+  nameInput.onChange[0]('Compile');
+  tagged('Row', 'Keep at hand').onClick[0]();
+  press('Save');
+  assert.deepEqual(edits[0], [
+    { id: 'taskView', hand: true },
+    { id: 'u-12345678', name: 'Compile', key: { code: 'KeyB', modifiers: ['ctrl', 'shift'] } },
+  ]);
+
+  // Tap preset Task view -> edit key to Ctrl+Alt+T -> becomes custom in hand + off: true
+  tagged('Row', 'Shortcut, Task view').onClick[0]();
+  tagged('Column', 'Win').onClick[0]();
+  tagged('Column', 'Ctrl').onClick[0]();
+  tagged('Column', 'Alt').onClick[0]();
+  press('Letters and numbers');
+  tagged('Text', 'T').onClick[0]();
+  press('Save');
+  assert.equal(edits[1].some(i => i.id === 'taskView' && i.off === true), true);
+  assert.equal(edits[1].some(i => i.id.startsWith('u-') && i.key.code === 'KeyT' && i.hand === true), true);
+
+  // Tap Copy preset and Delete -> marked off: true; re-adding Ctrl+C restores it
+  tagged('Row', 'Shortcut, Copy').onClick[0]();
+  press('Delete');
+  assert.equal(edits[2].some(i => i.id === 'copy' && i.off === true), true);
+  assert.equal(tagged('Row', 'Shortcut, Copy'), undefined);
+
+  press('Add');
+  tagged('Column', 'Ctrl').onClick[0]();
+  tagged('Text', 'C').onClick[0]();
+  assert.equal(editor().label, 'Copy');
+  press('Save');
+  assert.equal(edits[3].some(i => i.id === 'copy' && i.hand === true), true);
+  assert.equal(edits[3].some(i => i.id === 'copy' && i.off === true), false);
+});
+
+test('external keyboard focuses a leaf node with no focusable children, and refocuses on submit, blur, and key taps', () => {
+  // Capture the real parent-child UI tree of DesktopShortcutEditor so we can verify the focus target is a true leaf.
+  const KeyType = { Down: 0, Up: 1, CANCEL: 3 };
+  const focused = [];
+  const stack = [];
+  const makeNode = name => (...args) => {
+    const node = { name, args, set: {}, children: [] };
+    if (stack.length > 0) stack[stack.length - 1].children.push(node);
+    const chain = new Proxy({}, {
+      get: (_, key) => (...values) => {
+        if (key === '$') {
+          stack.push(node);
+          try { values[0](); } finally { stack.pop(); }
+        } else {
+          node.set[key] = values;
+        }
+        return chain;
+      },
+    });
+    return chain;
+  };
+  const treeParts = {
+    ...kit, ...words, KeyType,
+    LengthMetrics: { vp: value => value },
+    newShortcutId: () => 'u-00000001',
+    ForEach: (list, render) => list.forEach((item, index) => render(item, index)),
+    Column: makeNode('Column'), Row: makeNode('Row'), Stack: makeNode('Stack'),
+    Flex: makeNode('Flex'), Scroll: makeNode('Scroll'), Text: makeNode('Text'),
+    TextInput: makeNode('TextInput'), Toggle: makeNode('Toggle'),
+    YuyuIcon: makeNode('YuyuIcon'), TurnDots: makeNode('TurnDots'),
+  };
+  const { DesktopShortcutEditor: TreeEditor } = load('components/DesktopShortcutEditor.ets', treeParts);
+  const rootHolder = { name: 'Root', set: {}, children: [] };
+  const treeInst = open(TreeEditor, {
+    language: 'en', os: 'mac', stored: [], bottom: 34, palette: DARK, status: 'ready',
+    getUIContext: () => ({ getFocusController: () => ({ requestFocus: id => focused.push(id) }) }),
+  });
+  stack.push(rootHolder);
+  treeInst.build();
+  stack.pop();
+  const walk = node => [node, ...node.children.flatMap(walk)];
+  const treeNodes = walk(rootHolder);
+  const rootCol = treeNodes.find(n => n.name === 'Column' && n.set.onKeyEvent);
+  assert.ok(rootCol, 'root Column must own onKeyEvent for bubbled keys');
+  assert.equal(rootCol.set.id, undefined, 'root Column wrapping TextInput must not hold EDITOR_FOCUS_ID');
+  assert.equal(rootCol.set.focusable, undefined, 'root Column must not be focusable');
+  const focusNode = treeNodes.find(n => n.set.id?.[0]);
+  assert.ok(focusNode && focusNode !== rootCol);
+  const focusId = focusNode.set.id[0];
+  assert.equal(focusNode.set.focusable?.[0], true);
+  assert.equal(focusNode.set.onClick, undefined);
+  const descendants = walk(focusNode).slice(1);
+  assert.equal(descendants.some(n =>
+    n.name === 'TextInput' || n.name === 'Toggle' || n.set.focusable?.[0] === true || n.set.onClick), false,
+    'focus target must have zero focusable or clickable descendants');
+
+  // Now exercise full sheet interactions: appear, submit, blur, modifier tap, keycap tap, and hardware recording
+  focused.length = 0;
+  const { sheet, editor, edits, press, tagged } = fixture({
+    language: 'en', os: 'mac', items: [],
+    getUIContext: () => ({ getFocusController: () => ({ requestFocus: id => focused.push(id) }) }),
+  });
+  press('Add');
+  const editorRoot = all(sheet, 'Column').find(node => node.onKeyEvent);
+  const focusLeaf = all(sheet, 'Column').find(node => node.id?.[0] === focusId);
+  assert.ok(editorRoot && focusLeaf);
+  assert.equal(editorRoot.id, undefined);
+  assert.ok(focusLeaf.onAppear?.[0]);
+  focusLeaf.onAppear[0]();
+  assert.deepEqual(focused, [focusId]);
+  const [nameInput] = all(sheet, 'TextInput');
+
+  // While Name input is focused, hardware keys do not hijack typing
+  nameInput.onFocus[0]();
+  const ignored = editorRoot.onKeyEvent[0]({
+    keyCode: 2022, type: KeyType.Down, metaKey: 1, getModifierKeyState: () => false,
+  });
+  assert.equal(ignored, false);
+
+  // Submitting Name input requests focus on the dedicated leaf node
+  assert.ok(nameInput.onSubmit?.[0], 'Name TextInput must wire onSubmit');
+  nameInput.onSubmit[0]();
+  assert.deepEqual(focused, [focusId, focusId]);
+
+  // Tapping a modifier or key cap while Name input is focused also returns focus to the leaf node
+  tagged('Column', 'Command').onClick[0]();
+  assert.deepEqual(focused, [focusId, focusId, focusId]);
+  tagged('Text', 'F').onClick[0]();
+  assert.deepEqual(focused, [focusId, focusId, focusId, focusId]);
+
+  // Blur clears nameFocused and focuses the leaf node (never a parent container)
+  nameInput.onBlur[0]();
+  assert.deepEqual(focused, [focusId, focusId, focusId, focusId, focusId]);
+
+  // Outside Name input, Cmd+F (keyCode 2022 = KeyF) records and auto-fills 'Find'
+  const handled = editorRoot.onKeyEvent[0]({
+    keyCode: 2022, type: KeyType.Down, metaKey: 1, getModifierKeyState: () => false,
+  });
+  assert.equal(handled, true);
+  assert.equal(editor().label, 'Find');
+  press('Save');
+  assert.deepEqual(edits[0], [{
+    id: 'u-00000001', name: 'Find', key: { code: 'KeyF', modifiers: ['meta'] }, hand: true,
+  }]);
+});
+
+test('50-row cap disables Add and shows localized limit copy on the always-dark sheet', () => {
+  const needed = kit.MAX_SHORTCUTS - kit.presetIdsFor('mac').length;
+  const full = Array.from({ length: needed }, (_, i) => ({
+    id: 'u-' + String(i).padStart(8, '0'),
+    name: 'Key' + i,
+    key: { code: 'F' + ((i % 24) + 1), modifiers: i < 24 ? ['ctrl'] : ['alt', 'ctrl'] },
+    hand: i < 3,
+  }));
+  for (const [language, limitCopy] of [
+    ['zh-CN', '最多 50 个'],
+    ['en', '50 at most'],
+  ]) {
+    const { sheet, disabled } = fixture({ language, palette: DARK, os: 'mac', items: full });
+    assert.ok(textOn(sheet).includes(limitCopy));
+    assert.ok(disabled(limitCopy));
+    assert.equal(all(sheet, 'Column')[0].backgroundColor[0], DARK.tray);
+  }
+});
+
+test('reading, failed retry, and saving states follow host settings contract', () => {
+  let retries = 0;
+  const f = fixture({
+    items: [{ id: 'save', hand: true }],
+    onRetry: () => retries++,
+  });
+  const unpin = f.tagged('Stack', '移到其他，保存').onClick[0];
+  const pin = f.tagged('Stack', '放到手边，复制').onClick[0];
+
+  f.sheet.status = 'reading';
+  assert.equal(all(f.sheet, 'List').length, 0);
+  assert.equal(all(f.sheet, 'TurnDots').length, 1);
+
+  f.sheet.status = 'failed';
+  assert.equal(all(f.sheet, 'List').length, 0);
+  f.press('读不到，再试一次');
+  assert.equal(retries, 1);
+
+  f.sheet.status = 'saving';
+  const [list] = all(f.sheet, 'List');
+  assert.equal(list.enabled[0], false);
+  assert.ok(list.opacity[0] < 1);
+  assert.equal(all(f.sheet, 'TurnDots').length, 1);
+  unpin();
+  pin();
+  f.sheet.move(0, 0);
+  f.sheet.openAdd();
+  assert.equal(f.sheet.editing, false);
+  assert.deepEqual(f.edits, []);
+
+  f.press('完成');
+  assert.equal(f.closed.length, 1);
+});
+
+test('add sub-page accepts 24-char names including long English names and still saves Mac Ctrl shortcuts', () => {
+  const { sheet, editor, edits, press, disabled, tagged } = fixture({ language: 'en', os: 'mac', items: [] });
+  press('Add');
+  tagged('Column', 'Control').onClick[0]();
+  press('Other');
+  tagged('Text', 'Space').onClick[0]();
+  assert.equal(editor().label, 'Switch input source');
+  assert.equal(editor().label.length, 19);
+  assert.ok(!disabled('Save'));
+  const [nameInput] = all(sheet, 'TextInput');
+  nameInput.onChange[0]('x'.repeat(25));
+  assert.ok(disabled('Save'));
+  nameInput.onChange[0]('Switch input source');
+  assert.ok(!disabled('Save'));
+  press('Save');
+  assert.deepEqual(edits[0], [{
+    id: 'u-00000001',
+    name: 'Switch input source',
+    key: { code: 'Space', modifiers: ['ctrl'] },
+    hand: true,
+  }]);
+});
+
+test('Add and Edit drafts survive real DesktopShortcutSettings reading -> failed -> retry -> ready cycles', async t => {
+  const hostShortcuts = { mac: [{ id: 'copy', hand: true }] };
+  let readGate;
+  let denyRead = false;
+  const disk = new Map();
+  const prefs = load('state/AppearancePrefs.ets', {
+    preferences: { getPreferencesSync: () => ({
+      getAllSync: () => Object.fromEntries(disk),
+      getSync: (key, fallback) => disk.get(key) ?? fallback,
+      hasSync: key => disk.has(key),
+      putSync: (key, value) => disk.set(key, value),
+      deleteSync: key => disk.delete(key),
+      flush: async () => {},
+    }) },
+  });
+  prefs.initializeAppearancePrefs({});
+  const currentHostStorageScope = () => 'official';
+  const LiveHost = { pairingKey: hostId => JSON.stringify(['official', hostId, 1]) };
+  const { store } = openApp(new Map(), { currentHostStorageScope, LiveHost });
+  store.hosts[0].id = 'h1';
+  store.connections.set('h1', { carriesBytes: true, connectionGeneration: 1 });
+  const client = new HostSessions('h1', 'Desktop', async raw => {
+    const request = JSON.parse(raw);
+    const reply = result => client.receive({ type: 'response', id: request.id, result });
+    const reject = () => client.receive({
+      type: 'error', id: request.id, error: { code: 'forbidden', message: 'Unavailable' },
+    });
+    if (request.method === 'settings.get') {
+      if (readGate) await readGate.promise;
+      if (denyRead) return reject();
+      return reply({ remoteDesktop: { shortcuts: structuredClone(hostShortcuts) } });
+    }
+    if (request.method === 'settings.update') {
+      Object.assign(hostShortcuts, request.params.patch.remoteDesktop.shortcuts);
+      return reply({ remoteDesktop: { shortcuts: structuredClone(hostShortcuts) } });
+    }
+    throw new Error(request.method);
+  }, update => store.receiveUpdate('h1', update));
+  store.clients.set('h1', client);
+  const { DesktopShortcutSettings } = load('state/DesktopShortcutSettings.ets', {
+    ...kit, ...prefs, currentHostStorageScope, accountSession: { state: { status: 'signedOut', error: '' } },
+  });
+
+  let settings;
+  const f = fixture({
+    language: 'zh-CN', os: 'mac', items: [], status: 'reading',
+    onRetry: () => settings.start(),
+    onEdit: items => settings.update(items),
+  });
+  settings = new DesktopShortcutSettings(store, 'h1', 'darwin', items => {
+    f.sheet.items = items;
+    f.sheet.status = 'ready';
+  }, kind => {
+    if (kind === 'read') f.sheet.status = 'failed';
+  });
+  settings.onBusy = saving => { f.sheet.status = saving ? 'saving' : 'reading'; };
+  t.after(() => { readGate?.resolve(); settings.close(); });
+  settings.start();
+  await setImmediate();
+  assert.equal(f.sheet.status, 'ready');
+
+  // 1. Add draft survives reading -> ready and reading -> failed -> retry -> ready
+  f.press('加一个');
+  f.tagged('Column', 'Command').onClick[0]();
+  f.tagged('Column', 'Shift').onClick[0]();
+  f.tagged('Text', 'K').onClick[0]();
+  all(f.sheet, 'TextInput')[0].onChange[0]('提交代码');
+  f.tagged('Row', '放在手边').onClick[0](); // toggle atHand OFF
+  const editorBefore = f.editor();
+  assert.equal(editorBefore.code, 'KeyK');
+  assert.deepEqual(editorBefore.modifiers, ['shift', 'meta']);
+  assert.equal(editorBefore.label, '提交代码');
+  assert.equal(editorBefore.atHand, false);
+  assert.equal(editorBefore.nameEdited, true);
+
+  // Trigger real settings.changed re-read (status: reading)
+  readGate = Promise.withResolvers();
+  client.receive({ type: 'settings.changed', settings: {} });
+  assert.equal(f.sheet.status, 'reading');
+  assert.equal(f.editor(), editorBefore, 'editor must remain mounted during re-read');
+  assert.equal(all(f.sheet, 'TurnDots').length, 1);
+  assert.ok(f.disabled('存好'));
+
+  // Let re-read fail -> inline retry banner appears above editor while draft stays intact
+  denyRead = true;
+  readGate.resolve();
+  await setImmediate();
+  assert.equal(f.sheet.status, 'failed');
+  assert.equal(f.editor(), editorBefore);
+  assert.ok(textOn(f.sheet).includes('读不到，再试一次'));
+  assert.ok(f.disabled('存好'));
+
+  // Tap inline retry while another device updated the host list -> recovers with draft intact
+  denyRead = false;
+  hostShortcuts.mac = [{ id: 'copy', hand: true }, { id: 'save', hand: true }];
+  readGate = Promise.withResolvers();
+  f.press('读不到，再试一次');
+  assert.equal(f.sheet.status, 'reading');
+  assert.equal(f.editor(), editorBefore);
+  readGate.resolve();
+  readGate = undefined;
+  await setImmediate();
+  assert.equal(f.sheet.status, 'ready');
+  const editorAfter = f.editor();
+  assert.equal(editorAfter, editorBefore);
+  assert.equal(editorAfter.code, 'KeyK');
+  assert.deepEqual(editorAfter.modifiers, ['shift', 'meta']);
+  assert.equal(editorAfter.label, '提交代码');
+  assert.equal(editorAfter.atHand, false);
+  assert.equal(editorAfter.nameEdited, true);
+  // Changing key must still respect preserved nameEdited === true
+  f.tagged('Text', 'F').onClick[0]();
+  assert.equal(editorAfter.label, '提交代码');
+  f.tagged('Text', 'K').onClick[0]();
+  assert.ok(!f.disabled('存好'));
+  f.press('存好');
+  await setImmediate();
+  assert.equal(f.sheet.status, 'ready');
+  assert.equal(hostShortcuts.mac.some(i => i.id === 'save' && i.hand === true), true);
+  const created = hostShortcuts.mac.find(i => i.name === '提交代码');
+  assert.ok(created && created.key.code === 'KeyK' && created.hand === undefined);
+
+  // 2. Edit draft also survives suspend -> resume re-read
+  f.tagged('Row', '快捷键，提交代码').onClick[0]();
+  all(f.sheet, 'TextInput')[0].onChange[0]('提交改动');
+  f.tagged('Row', '放在手边').onClick[0](); // toggle atHand ON
+  const editBefore = f.editor();
+  readGate = Promise.withResolvers();
+  settings.suspend();
+  settings.resume();
+  assert.equal(f.sheet.status, 'reading');
+  assert.equal(f.editor(), editBefore);
+  readGate.resolve();
+  readGate = undefined;
+  await setImmediate();
+  assert.equal(f.sheet.status, 'ready');
+  assert.equal(f.editor(), editBefore);
+  assert.equal(editBefore.code, 'KeyK');
+  assert.equal(editBefore.label, '提交改动');
+  assert.equal(editBefore.atHand, true);
+  assert.equal(editBefore.nameEdited, true);
+});
+
+test('back callback leaves Add/Edit back to Manage list before closing sheet', () => {
+  let back;
+  const f = fixture({
+    language: 'zh-CN', os: 'mac', items: [{ id: 'save', hand: true }],
+    onRegisterBack: fn => { back = fn; },
+  });
+  assert.equal(typeof back, 'function');
+  assert.equal(back(), false, 'on Manage list, back delegates to closing the sheet');
+
+  f.press('加一个');
+  assert.equal(all(f.sheet, 'TextInput').length, 1);
+  assert.equal(back(), true, 'in Add, back returns to Manage list');
+  assert.equal(all(f.sheet, 'TextInput').length, 0);
+  assert.equal(all(f.sheet, 'List').length, 1);
+  assert.equal(back(), false, 'second back closes the sheet');
+
+  f.tagged('Row', '快捷键，保存').onClick[0]();
+  assert.equal(all(f.sheet, 'TextInput').length, 1);
+  assert.equal(back(), true, 'in Edit, back returns to Manage list');
+  assert.equal(all(f.sheet, 'List').length, 1);
+});
+
+test('English Letters and numbers key tab uses adaptive minFontSize/maxFontSize so it fits at 390 vp', () => {
+  const f = fixture({ language: 'en', os: 'mac', items: [] });
+  f.press('Add');
+  const tabText = textNodes(f.sheet).find(node => node.text === 'Letters and numbers');
+  assert.ok(tabText);
+  assert.ok(tabText.set.minFontSize?.[0] <= 10, 'minFontSize must allow shrinking to fit');
+  assert.equal(tabText.set.maxFontSize?.[0], 13.5);
+  assert.equal(tabText.set.maxLines?.[0], 1);
+});
+
+test('Windows standalone Win restores deleted startMenu via touch or keyboard without double Win, while Mac rejects bare Command', () => {
+  // 1. Deleted startMenu on Windows can be re-added by tapping Win alone (single Win in preview)
+  const deleted = fixture({ language: 'zh-CN', os: 'windows', items: [{ id: 'startMenu', off: true }] });
+  deleted.press('加一个');
+  deleted.tagged('Column', 'Win').onClick[0]();
+  assert.equal(deleted.editor().code, '');
+  assert.deepEqual(deleted.editor().modifiers, ['meta']);
+  assert.equal(deleted.editor().label, '开始菜单');
+  assert.equal(textNodes(deleted.sheet).filter(n => n.text === 'Win').length, 2, '1 Win cap in Preview + 1 in Hold row');
+  assert.equal(deleted.disabled('存好'), false);
+  deleted.press('存好');
+  assert.deepEqual(deleted.edits[0], [{ id: 'startMenu', hand: true }]);
+
+  // 2. Opening existing startMenu shows Win highlighted in Hold, single Win in preview, and toggling Win clears cleanly
+  const editStart = fixture({ language: 'zh-CN', os: 'windows', items: [] });
+  editStart.tagged('Row', '快捷键，开始菜单').onClick[0]();
+  assert.equal(editStart.editor().code, '');
+  assert.deepEqual(editStart.editor().modifiers, ['meta']);
+  assert.equal(textNodes(editStart.sheet).filter(n => n.text === 'Win').length, 2);
+  assert.equal(editStart.disabled('存好'), false);
+  editStart.tagged('Column', 'Win').onClick[0]();
+  assert.equal(editStart.editor().code, '');
+  assert.deepEqual(editStart.editor().modifiers, []);
+  assert.equal(editStart.disabled('存好'), true);
+  editStart.tagged('Column', 'Win').onClick[0]();
+  assert.equal(textNodes(editStart.sheet).filter(n => n.text === 'Win').length, 2);
+  assert.equal(editStart.disabled('存好'), false);
+
+  // 3. External keyboard on Windows records standalone Left Win, then upgrades to Win+E if E follows
+  const hwWin = fixture({ language: 'zh-CN', os: 'windows', items: [{ id: 'startMenu', off: true }] });
+  hwWin.press('加一个');
+  const winRoot = all(hwWin.sheet, 'Column').find(n => n.onKeyEvent);
+  // Ctrl+Left Win is NOT a standalone Win
+  assert.equal(winRoot.onKeyEvent[0]({
+    keyCode: 2076, type: hwWin.KeyType.Down, metaKey: 1, getModifierKeyState: ([name]) => name === 'Ctrl',
+  }), false);
+  // Bare Left Win records standalone Win
+  assert.equal(winRoot.onKeyEvent[0]({
+    keyCode: 2076, type: hwWin.KeyType.Down, metaKey: 1, getModifierKeyState: () => false,
+  }), true);
+  assert.equal(hwWin.editor().code, '');
+  assert.deepEqual(hwWin.editor().modifiers, ['meta']);
+  assert.equal(hwWin.editor().label, '开始菜单');
+  assert.equal(hwWin.disabled('存好'), false);
+  // Pressing E while holding Win turns it into Win+E (File Explorer)
+  assert.equal(winRoot.onKeyEvent[0]({
+    keyCode: 2021, type: hwWin.KeyType.Down, metaKey: 1, getModifierKeyState: () => false,
+  }), true);
+  assert.equal(hwWin.editor().code, 'KeyE');
+  assert.deepEqual(hwWin.editor().modifiers, ['meta']);
+  assert.equal(hwWin.editor().label, '文件资源管理器');
+  // Pressing bare Left Win again and saving restores startMenu
+  assert.equal(winRoot.onKeyEvent[0]({
+    keyCode: 2076, type: hwWin.KeyType.Down, metaKey: 0, getModifierKeyState: () => false,
+  }), true);
+  hwWin.press('存好');
+  assert.deepEqual(hwWin.edits[0], [{ id: 'startMenu', hand: true }]);
+
+  // 4. Mac still rejects bare Command via both touch and external keyboard
+  const hwMac = fixture({ language: 'en', os: 'mac', items: [] });
+  hwMac.press('Add');
+  hwMac.tagged('Column', 'Command').onClick[0]();
+  assert.equal(hwMac.disabled('Save'), true);
+  const macRoot = all(hwMac.sheet, 'Column').find(n => n.onKeyEvent);
+  assert.equal(macRoot.onKeyEvent[0]({
+    keyCode: 2076, type: hwMac.KeyType.Down, metaKey: 1, getModifierKeyState: () => false,
+  }), false);
+});
+
+test('saving an untouched preset or custom shortcut does not invoke onEdit and returns to the Manage list', () => {
+  const initial = [
+    { id: 'copy', hand: true },
+    { id: 'u-12345678', name: '构建', key: { code: 'KeyB', modifiers: ['shift', 'meta'] }, hand: true },
+    { id: 'u-87654321', key: { code: 'KeyT', modifiers: ['shift', 'meta'] }, hand: true },
+  ];
+  const f = fixture({ language: 'zh-CN', os: 'mac', items: initial });
+  for (const label of ['快捷键，复制', '快捷键，保存', '快捷键，构建', '快捷键，⇧⌘T']) {
+    f.tagged('Row', label).onClick[0]();
+    assert.equal(all(f.sheet, 'TextInput').length, 1);
+    f.press('存好');
+    assert.equal(all(f.sheet, 'TextInput').length, 0);
+    assert.equal(all(f.sheet, 'List').length, 1);
+  }
+  assert.deepEqual(f.edits, [], 'untouched presets and custom items must trigger zero writes');
+
+  // Also verify untouched Windows startMenu skips write
+  const win = fixture({ language: 'zh-CN', os: 'windows', items: [] });
+  win.tagged('Row', '快捷键，开始菜单').onClick[0]();
+  win.press('存好');
+  assert.deepEqual(win.edits, []);
+});
+
+test('Manage list renders Mac icon faces and grabber, while Add/Edit hides grabber and centers preview box', () => {
+  const unnamed = { id: 'u-0az19t5k', key: { code: 'KeyT', modifiers: ['shift', 'meta'] }, hand: true };
+  const f = fixture({ language: 'zh-CN', os: 'mac', items: [{ id: 'switchApp', hand: true }, unnamed] });
+  const listText = textOn(f.sheet);
+  assert.ok(listText.includes('切换应用 mac-meta Tab'));
+  assert.ok(listText.includes('mac-shift mac-meta T'));
+  // Grabber bar is visible on Manage list
+  const grabberOnList = all(f.sheet, 'Column').find(c => c.width?.[0] === 36 && c.height?.[0] === 5);
+  assert.ok(grabberOnList);
+  assert.equal(grabberOnList.visibility?.[0], 'Visibility.Visible');
+  assert.equal(grabberOnList.backgroundColor?.[0], DARK.lineStrong);
+
+  // Open Add: grabber keeps its 36x5 slot (header doesn't jump) but is hidden & transparent
+  f.press('加一个');
+  const grabberInAdd = all(f.sheet, 'Column').find(c => c.width?.[0] === 36 && c.height?.[0] === 5);
+  assert.ok(grabberInAdd);
+  assert.equal(grabberInAdd.visibility?.[0], 'Visibility.Hidden');
+  assert.equal(grabberInAdd.backgroundColor?.[0], 'Color.Transparent');
+
+  // Empty preview box centers prompt vertically and horizontally at minHeight 104
+  const previewBox = all(f.sheet, 'Column').find(c => c.constraintSize?.[0]?.minHeight === 104);
+  assert.ok(previewBox);
+  assert.equal(previewBox.justifyContent?.[0], 'FlexAlign.Center');
+  assert.equal(previewBox.alignItems?.[0], 'HorizontalAlign.Center');
+
+  // Return to Manage and open Edit: grabber is hidden during Edit too
+  f.press('取消');
+  f.tagged('Row', '快捷键，切换应用').onClick[0]();
+  const grabberInEdit = all(f.sheet, 'Column').find(c => c.width?.[0] === 36 && c.height?.[0] === 5);
+  assert.equal(grabberInEdit.visibility?.[0], 'Visibility.Hidden');
+
+  // Windows Manage list uses plain text (no Mac icons) and wraps long combos on '+' across 2 lines without ellipsis
+  const winSheet = fixture({
+    language: 'zh-CN', os: 'windows',
+    items: [
+      { id: 'taskManager', hand: true },
+      { id: 'u-11111111', name: '删除到行首', key: { code: 'Backspace', modifiers: ['ctrl', 'shift'] }, hand: true },
+      { id: 'u-22222222', name: '全局调试', key: { code: 'F12', modifiers: ['meta', 'ctrl', 'alt', 'shift'] }, hand: true },
+      { id: 'u-33333333', key: { code: 'F12', modifiers: ['meta', 'ctrl', 'alt', 'shift'] }, hand: true },
+    ],
+  });
+  const winText = textOn(winSheet.sheet);
+  assert.ok(winText.includes('任务管理器 Ctrl+Shift+Esc'));
+  assert.ok(!winText.includes('mac-'));
+  const winNodes = textNodes(winSheet.sheet);
+  const f12Parts = winNodes.filter(n => n.text.startsWith('Win+Ctrl+') || n.text.endsWith('F12'));
+  assert.ok(f12Parts.some(n => n.text.endsWith('+')), `expected '+'-broken right-column combo in ${JSON.stringify(winNodes.map(n => n.text))}`);
+  assert.ok(f12Parts.some(n => n.text === 'Shift+F12' || n.text === 'Alt+Shift+F12'), JSON.stringify(f12Parts.map(n => n.text)));
+  // Unnamed custom row on left also allows two lines and wraps cleanly on narrow sheets
+  winSheet.sheet.sheetWidth = 260;
+  const narrowNodes = textNodes(winSheet.sheet).map(n => n.text);
+  assert.ok(narrowNodes.filter(t => t.endsWith('F12')).length >= 2, JSON.stringify(narrowNodes));
+});

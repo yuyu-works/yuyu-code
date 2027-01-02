@@ -179,7 +179,13 @@ public final class MuxStream: Sendable {
   /// Writes `data` in chunks bounded by frame limit and per-stream `sendCredit`.
   /// Waits for `lane.credit` when `sendCredit == 0` without blocking sibling streams.
   public func write(_ data: Data) async throws {
-    guard !data.isEmpty else { return }
+    _ = try await write(data, ifReady: { true }, onSent: {})
+  }
+
+  /// Publish delivery before resuming the caller. A reply can run on another stream in the meantime.
+  /// A false result leaves credit unchanged and the caller can retry the same bytes.
+  func write(_ data: Data, ifReady: @Sendable () -> Bool, onSent: @Sendable () -> Void) async throws -> Bool {
+    guard !data.isEmpty else { return true }
     try await acquireWriteTurn()
     defer { releaseWriteTurn() }
 
@@ -198,6 +204,11 @@ public final class MuxStream: Sendable {
       // Reserve send credit, waiting if currently exhausted.
       let reserved: Int = try await reserveSendCredit(
         maxDesired: min(DataLaneConstants.bytesPerFrame, data.count - offset))
+      // Either wait can suspend. Check before the first byte, never between fragments of one frame.
+      if offset == 0, !ifReady() {
+        applyRemoteCredit(reserved)
+        return false
+      }
       let slice = data.subdata(in: offset..<(offset + reserved))
       offset += reserved
 
@@ -212,6 +223,8 @@ public final class MuxStream: Sendable {
         throw err
       }
     }
+    onSent()
+    return true
   }
 
   /// Sends `stream.end` (half-close local send direction).

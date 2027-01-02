@@ -4,6 +4,8 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
@@ -19,6 +21,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -51,8 +54,12 @@ import com.anzhiyu.yuyucode.android.theme.SystemBarsFollowTheme
 import com.anzhiyu.yuyucode.android.ui.common.AppOrientationLock
 import com.anzhiyu.yuyucode.android.ui.common.LocalAppLocked
 import com.anzhiyu.yuyucode.android.ui.main.BootClock
+import com.anzhiyu.yuyucode.android.ui.remotedesktop.DesktopMouseSurface
+import com.anzhiyu.yuyucode.android.ui.remotedesktop.isDesktopMouseBack
 import com.anzhiyu.yuyucode.android.ui.settings.createSecureScreenObserver
+import com.anzhiyu.yuyucode.android.voice.LocalDesktopPlayback
 import com.anzhiyu.yuyucode.kit.model.ExternalShortcutDestination
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVoicePlayback
 import com.anzhiyu.yuyucode.kit.push.PushNotice
 import com.anzhiyu.yuyucode.kit.yuyu.BootGate
 import java.util.Locale
@@ -78,6 +85,18 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_OPEN_USAGE_HOST_ID = "open_usage_host_id"
         const val EXTRA_OPEN_ROUTINES_HOST_ID = "open_routines_host_id"
         const val EXTRA_OPEN_NEW_SESSION = "open_new_session"
+    }
+
+    internal var desktopMouse: DesktopMouseSurface? = null
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (desktopMouse?.buttonEvent(event) == true) return true
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (desktopMouse != null && isDesktopMouseBack(event)) return true
+        return super.dispatchKeyEvent(event)
     }
 
     private val appModel: AppModel
@@ -405,7 +424,10 @@ internal fun AppLockGate(
                 .then(if (obscured || locked) Modifier.blur(20.dp) else Modifier)
                 .then(if (locked) Modifier.clearAndSetSemantics { } else Modifier),
         ) {
-            CompositionLocalProvider(LocalAppLocked provides locked) {
+            CompositionLocalProvider(
+                LocalAppLocked provides locked,
+                LocalDesktopPlayback provides remember { RemoteDesktopVoicePlayback() },
+            ) {
                 content()
             }
         }

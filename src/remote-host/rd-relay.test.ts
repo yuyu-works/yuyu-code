@@ -19,6 +19,7 @@ import {
 import type { PortChannel } from '@shared/port-channel'
 import vector from '@shared/remote/rd-relay-vectors.json'
 import type { HostClientOptions } from './client'
+import { systemClock } from './rd-media/line'
 import type { RegisterUdp } from './rd-relay-udp'
 import { ClientDataLane } from './data-lane'
 import { RdRelay, RdRelayFailure } from './rd-relay'
@@ -784,13 +785,18 @@ describe('the paired desktop relay path', () => {
       env.udp.node = node
       if (action === 'refuse' || action === 'silent') env.udp.answer = action
       if (action === 'rebind' || action === 'silent') {
-        // Native ICE and loopback I/O keep running. Only a port change simulates media silence.
-        vi.useFakeTimers({
-          toFake:
-            action === 'rebind'
-              ? ['setTimeout', 'clearTimeout', 'performance']
-              : ['setTimeout', 'clearTimeout'],
-        })
+        // Keep the 30 ms probe replies and the viewer's 25 ms threshold on the same
+        // clock. A real-time measurement can otherwise make the relay look too fast.
+        if (action === 'silent') {
+          // Only the registration is silent. Native media stays live while the
+          // registration expires, so its silence detector must follow real I/O.
+          const realNow = performance.now.bind(performance)
+          const mediaTime = vi.spyOn(systemClock, 'now').mockImplementation(realNow)
+          onTestFinished(() => {
+            mediaTime.mockRestore()
+          })
+        }
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
         onTestFinished(() => {
           vi.useRealTimers()
         })

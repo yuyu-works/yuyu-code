@@ -311,7 +311,6 @@ class ReplyCard private constructor(
         private val FENCE_TAIL = Regex("""\n\s*```\s*\z""")
         private val TICKS = Regex("`+")
         private val NUMBER = Regex("""^([0-9]+)[.、)]\s*\S""")
-        private val GALLERY_NUMBER = Regex("""^([0-9]+)[.、)]\s+\S""")
         private val NUMBER_MARK = Regex("""^[0-9]+[.、)]\s*""")
         private val SAID = Regex("""^(.{1,24}?)[：:]\s*(.+)\z""")
         private val RECOMMENDED =
@@ -425,12 +424,10 @@ class ReplyCard private constructor(
 
             /** Brings the usual ways to say one thing to one. */
             private fun settle() {
-                // Gallery paths such as 1.png are literal names, even in sequential rows.
-                val number = if (type == "gallery") GALLERY_NUMBER else NUMBER
-                val numbered = rows.withIndex().all { (index, row) ->
-                    number.find(row[0])?.groupValues?.get(1) == "${index + 1}"
+                val numbered = type != "gallery" && rows.size > 1 && rows.withIndex().all { (index, row) ->
+                    NUMBER.find(row[0])?.groupValues?.get(1) == "${index + 1}"
                 }
-                if (rows.size > 1 && numbered) rows.forEach { it[0] = NUMBER_MARK.replace(it[0], "") }
+                if (numbered) rows.forEach { it[0] = NUMBER_MARK.replace(it[0], "") }
                 if (type == "choice") {
                     if ("title" !in set) set["question"]?.let { set["title"] = it }
                     if (set["title"]?.isEmpty() == true) set.remove("title")

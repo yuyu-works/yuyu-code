@@ -9,6 +9,7 @@ enum SuggestedToolState {
   case connected
   case signIn
   case keys
+  case unchecked
   /// Start installs it.
   case atStart
 
@@ -98,7 +99,7 @@ final class SuggestionCards {
     await load()
     for await update in updates {
       switch update {
-      case .connected, .foreground: await load()
+      case .connected, .resumed, .foreground: await load()
       case .event(let json):
         if let card = YuyuKit.WorkflowSuggestion(event: json), card.sessionId == sessionId {
           receive(card)
@@ -226,13 +227,17 @@ final class SuggestionCards {
 
   /// Where a tool the card names stands on the host: kept and on, and connected when it signs in.
   func state(of tool: YuyuKit.WorkflowSuggestion.Tool) -> SuggestedToolState {
-    let servers = kept?.mcp ?? []
     let skills = kept?.skills ?? []
-    // Kept by the name agents know it by, else by its id, as the workflow names it.
-    let server =
-      tool.kind == "mcp" ? servers.first { $0.name == tool.ref } ?? servers.first { $0.id == tool.ref } : nil
+    let server = tool.kind == "mcp" ? kept?.workflowServer(tool.ref) : nil
     let skill = skills.first { $0.name == tool.ref } ?? skills.first { $0.id == tool.ref }
     let on = tool.kind == "mcp" ? server?.on == true : skill?.on == true
+    if on, let server {
+      switch server.missingRequiredInputs(in: MarketplaceModel.of(host).keys) {
+      case true?: return .keys
+      case nil: return .unchecked
+      case false?: break
+      }
+    }
     var connected = false
     if let server, case .connected = connections[server.id] { connected = true }
     switch tool.setup {
@@ -279,7 +284,6 @@ final class SuggestionCards {
 
   /// The workflow that goes with the conversation now: at work, or done while this was archived.
   var runningTask: TaskSummary? {
-    WorkflowPlacement.latest(
-      host.tasks, source: sessionId, archivedAt: HomeTreeBuilder.archivedAt(sessionId, summaries: host.summaries))
+    WorkflowPlacement.latest(host.tasks, source: sessionId, archivedAt: host.archivedAt(sessionId))
   }
 }

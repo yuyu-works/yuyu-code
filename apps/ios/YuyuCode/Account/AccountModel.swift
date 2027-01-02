@@ -36,8 +36,10 @@ nonisolated final class SignedInAccountId: Sendable {
 /// sign-in in the system's web sign-in, read the account again, and sign out.
 @Observable
 final class AccountModel {
+  private(set) var signInUnread: Bool
   private(set) var status: AccountStatus {
     didSet {
+      if status.account != nil { signInUnread = false }
       if reportNotes.owner !== pairingAccount {
         reportNotes.end()
         reportNotes = ReportNotes(owner: pairingAccount)
@@ -224,6 +226,7 @@ final class AccountModel {
     discover = { try? await accountService.discoverInstance(allowLoopbackHTTP: allowLoopbackHTTP) }
     // The kept sign-in at once, so the hosts of another account are folded from the first frame.
     let initial = shared?.status ?? core.launchStatus
+    signInUnread = shared?.signInUnread ?? core.unreadAtLaunch
     status = initial
     signedInId = SignedInAccountId(core)
     let launchPolicy = policy()
@@ -361,7 +364,9 @@ final class AccountModel {
   /// Tries the same instance again after protected data becomes available.
   func readStored() async -> Bool {
     await core.describe(Self.client(for: scope))
-    return await core.readStored()
+    let found = await core.readStored()
+    signInUnread = await core.isUnread
+    return found
   }
 
   /// Tells whether the app is in front, where a company sign-in is renewed by itself.

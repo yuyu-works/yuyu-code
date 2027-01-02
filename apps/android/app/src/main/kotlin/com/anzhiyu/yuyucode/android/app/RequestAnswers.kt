@@ -8,6 +8,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentati
 import com.anzhiyu.yuyucode.android.ui.requests.isClippedEdit
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -57,6 +58,7 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryAction
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotTargetGrantPreview
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
@@ -70,6 +72,7 @@ import com.anzhiyu.yuyucode.kit.model.GenUiSaveResult
 import com.anzhiyu.yuyucode.kit.model.GenUiStateDraftStore
 import com.anzhiyu.yuyucode.kit.model.HostRequestEntry
 import com.anzhiyu.yuyucode.kit.model.classifyGenUiSaveFailure
+import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_BOT_MCP_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
 import com.anzhiyu.yuyucode.kit.model.ExtensionChangeEntry
@@ -93,6 +96,7 @@ import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.ThemeCacheError
 import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
+import com.anzhiyu.yuyucode.kit.remote.BatchAnswerScope
 import com.anzhiyu.yuyucode.kit.remote.NoiseChannel
 import com.anzhiyu.yuyucode.kit.remote.NoiseException
 import com.anzhiyu.yuyucode.kit.remote.P2pPunchException
@@ -163,13 +167,13 @@ class RequestAnswerer(
     private val changed: (sessionId: String, answers: SessionAnswers) -> Unit = { _, _ -> },
     private val now: () -> Long = System::currentTimeMillis,
     /** When the computer said that a request of the session no longer waits, so the answer did nothing. */
-    private val gone: (sessionId: String) -> Unit = {},
+    private val gone: (sessionId: String, requestId: String) -> Unit = { _, _ -> },
     private val currentRequest: (sessionId: String, requestId: String) -> ThreadRequest? = { _, _ -> null },
     private val agentInbox: () -> AgentInboxStore? = { null },
     private val currentHost: () -> HostUiState? = { null },
     private val openLink: (String) -> Unit = {},
     private val linkOrigin: (String) -> (() -> Boolean) = { { true } },
-    private val refreshLinks: (String) -> Unit = {},
+    private val refreshRequests: (String) -> Unit = {},
     private val genUiDrafts: () -> GenUiStateDraftStore? = { null },
 ) {
     constructor(
@@ -203,7 +207,7 @@ class RequestAnswerer(
         answered = { sessionId, _ -> answered(sessionId) },
         changed = changed,
         now = now,
-        gone = gone,
+        gone = { sessionId, _ -> gone(sessionId) },
     )
     private val _state = MutableStateFlow<Map<String, SessionAnswers>>(emptyMap())
 
@@ -494,7 +498,7 @@ class RequestAnswerer(
         onRestrictedFailure: (() -> Unit)? = null,
         onAccepted: () -> Unit = {},
         onFailed: (String) -> Unit = {},
-        onGone: () -> Unit = { gone(sessionId) },
+        onGone: () -> Unit = { gone(sessionId, requestId) },
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
         awaitCurrent: (suspend () -> Boolean)? = null,
@@ -515,11 +519,11 @@ class RequestAnswerer(
         if (linkRequest != null && request != null && of(sessionId).hides(request)) return false
         // A notification can decline a link without an open page. Forwarded cards still need routing.
         val link = linkRequest?.takeIf { allows || linkTarget?.bot != null }
-        if (!sending.add(key)) return false
+        if ((batchAllow && !scope.isActive) || !sending.add(key)) return false
         val subject = if (checkAllow || grantsFullAccess || batchAllow || link != null) request?.approvalSubject() else null
         val origin = if (link != null) linkOrigin(sessionId) else null
         onAccepted()
-        scope.launch {
+        scope.launch(if (batchAllow) BatchAnswerScope() else EmptyCoroutineContext) {
             fun completed(result: Any?) {
                 answered(sessionId, requestId)
                 onAnswered(result)
@@ -540,6 +544,10 @@ class RequestAnswerer(
                     if (!authorized) return@launch
                 }
                 fun changedWhileWaiting(): Boolean {
+                    if (allows && request is ThreadRequest.BotTargetAccess && request.entry.handoff == null) {
+                        val current = currentRequest(sessionId, requestId)
+                        if (current != null && current != request) return true
+                    }
                     fun isCommand(item: ThreadRequest?): Boolean = when (item) {
                         is ThreadRequest.Permission -> item.tool.toolKind == ToolEntry.Kind.EXECUTE || item.tool.commandInput != null
                         is ThreadRequest.BotWorkRequest -> item.entry.toolKind == ToolEntry.Kind.EXECUTE || item.entry.commandInput != null
@@ -583,7 +591,7 @@ class RequestAnswerer(
                         key, request, linkTarget ?: LinkDestination(client, sessionId), linkFallback,
                         linkDecision, payload, call = { call(client) }, retry = fallbackOnRestricted,
                         stillCurrent = { isActive && origin() && !changedWhileWaiting() && beforeSend?.invoke() != false },
-                        refresh = { refreshLinks(sessionId) },
+                        refresh = { refreshRequests(sessionId) },
                         lateReceipt = {
                             edit(sessionId) {
                                 it.copy(hidden = it.hidden + requestId, failures = it.failures - requestId)
@@ -674,6 +682,11 @@ class RequestAnswerer(
                         else -> failureWords(e, computerName())
                     }
                     edit(sessionId) { it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words)) }
+                    if (e is HostRpcException && e.code == "conflict" && request is ThreadRequest.BotTargetAccess &&
+                        request.entry.handoff == null && !request.entry.unregisterProjectOnly
+                    ) {
+                        refreshRequests(sessionId)
+                    }
                     onFailed(words)
                     return@launch
                 }
@@ -685,6 +698,30 @@ class RequestAnswerer(
             }
         }
         return true
+    }
+
+    /** Re-read the exact entry, then check for a newer local update before posting. */
+    internal suspend fun checkBatch(target: BatchPermissionTarget): BatchCheck {
+        val connected = target.connected ?: return BatchCheck.CURRENT
+        val session = target.sessionId
+        val request = target.request
+        if (!connected()) return BatchCheck.SKIP
+        val matching = try {
+            val open = client.requests(session)
+            waitingRequests(open.entries.map { ThreadEntry.fromJson(it) }).filter { it.answerKey == request.answerKey }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!connected()) return BatchCheck.SKIP
+            return if (e is HostRpcException && e.code == "not_found") BatchCheck.GONE else BatchCheck.FAILED
+        }
+        if (!connected()) return BatchCheck.SKIP
+        if (matching.isEmpty()) return BatchCheck.GONE
+        val live = matching.singleOrNull() as? ThreadRequest.Permission ?: return BatchCheck.SKIP
+        if (live != request || of(session).hides(request) || currentRequest(session, request.answerKey) != request ||
+            target.stillEligible?.invoke(live) == false
+        ) return BatchCheck.SKIP
+        return BatchCheck.CURRENT
     }
 
     private fun edit(sessionId: String, change: (SessionAnswers) -> SessionAnswers) {
@@ -876,6 +913,8 @@ internal fun answerCall(
                         projectPaths = projectPaths,
                         level = level,
                         registerProject = registerProject,
+                        grantRevision = request.entry.grantRevision,
+                        preview = (payload["grantPreview"] as? BotTargetGrantPreview)?.takeIf { it.entry == request.entry },
                         handoffFullTextShown = review?.fullTextShown == true,
                     )
                 })
@@ -1292,20 +1331,27 @@ internal fun batchPermissionAnswerSpec(
     permission: PendingPermission,
     allow: Boolean,
 ): Pair<String, Map<String, Any?>>? {
-    val options = permission.options
-    if (allow) {
-        val opt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE }
-        if (grantsSessionAccess(opt?.id) || (opt == null && options.isNotEmpty())) return null
-        val decision = opt?.kind?.rawValue ?: "allow_once"
-        val payload = if (opt != null) mapOf<String, Any?>("optionId" to opt.id) else emptyMap()
-        return decision to payload
-    }
-    val opt = options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE }
-        ?: options.firstOrNull { !it.kind.allows }
-    val decision = opt?.kind?.rawValue ?: "reject_once"
-    val payload = if (opt != null) mapOf<String, Any?>("optionId" to opt.id) else emptyMap()
-    return decision to payload
+    val kind = if (allow) PermissionKind.ALLOW_ONCE else PermissionKind.REJECT_ONCE
+    val id = batchPermissionOptionId(permission, allow) ?: return null
+    return kind.rawValue to mapOf("optionId" to id)
 }
+
+internal fun batchPermissionOptionId(permission: PendingPermission, allow: Boolean): String? {
+    val kind = if (allow) PermissionKind.ALLOW_ONCE else PermissionKind.REJECT_ONCE
+    val options = permission.options.filter { it.kind == kind }
+    val opt = if (allow) {
+        options.singleOrNull()?.takeUnless { it.note == true }
+    } else {
+        val denials = options.filter { it.note != true }
+        denials.singleOrNull { it.id == "decline" } ?: denials.singleOrNull { it.id != "cancel" } ?: denials.singleOrNull()
+    } ?: return null
+    if (opt.id.isBlank() || grantsSessionAccess(opt.id) || opt.id == KETTU_ALLOW_BOT_MCP_OPTION_ID ||
+        permission.options.count { it.id == opt.id } != 1
+    ) return null
+    return opt.id
+}
+
+internal enum class BatchCheck { CURRENT, GONE, SKIP, FAILED }
 
 /** One selected safe permission targeted by an Overview Inbox batch action. */
 internal data class BatchPermissionTarget(
@@ -1314,6 +1360,8 @@ internal data class BatchPermissionTarget(
     val request: ThreadRequest.Permission,
     val answerer: RequestAnswerer,
     val onAnswered: () -> Unit = {},
+    val connected: (() -> Boolean)? = null,
+    val stillEligible: ((ThreadRequest.Permission) -> Boolean)? = null,
 )
 
 /** Outcome of dispatching a batch Allow once / Deny across selected permissions. */
@@ -1321,6 +1369,7 @@ internal data class BatchPermissionDispatch(
     val verified: Boolean,
     val dispatchedIds: List<String>,
     val failedIds: Map<String, String> = emptyMap(),
+    val goneIds: Set<String> = emptySet(),
 )
 
 /**
@@ -1340,20 +1389,33 @@ internal suspend fun executeBatchPermissionAnswers(
         return BatchPermissionDispatch(verified = false, dispatchedIds = emptyList())
     }
     val failed = java.util.concurrent.ConcurrentHashMap<String, String>()
+    val gone = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     val pending = mutableListOf<CompletableDeferred<String?>>()
     for (target in targets) {
-        if (allow && (target.request.tool.commandInput != null || target.request.tool.rawInput != null) &&
+        // Overview checks local eligibility only after rereading the request on the computer.
+        if (target.stillEligible == null && allow &&
+            (target.request.tool.commandInput != null || target.request.tool.rawInput != null) &&
             !buildPermissionRequestPresentation(target.request).fitsOneLine
         ) continue
         val (decision, payload) = batchPermissionAnswerSpec(target.request.permission, allow = allow) ?: continue
         val done = CompletableDeferred<String?>()
+        var ready = false
         var dispatchedId: String? = null
         val started = target.answerer.answer(
             sessionId = target.sessionId,
             request = target.request,
             decision = decision,
             payload = payload,
-            skipVerification = allow,
+            skipVerification = allow || target.connected != null,
+            awaitCurrent = {
+                when (target.answerer.checkBatch(target)) {
+                    BatchCheck.CURRENT -> ready = true
+                    BatchCheck.GONE -> gone.add(target.entryId)
+                    BatchCheck.SKIP -> Unit
+                    BatchCheck.FAILED -> failed[target.entryId] = YuyuStrings.t("Couldn't read the requests")
+                }
+                ready
+            },
             onFailed = { reason ->
                 dispatchedId = target.entryId
                 failed[target.entryId] = reason
@@ -1363,7 +1425,13 @@ internal suspend fun executeBatchPermissionAnswers(
                 dispatchedId = target.entryId
                 target.onAnswered()
             },
-            onSettled = { done.complete(dispatchedId) },
+            onSettled = {
+                // Only a write can leave the request hidden after a late not_found.
+                if (ready && dispatchedId == null && target.answerer.of(target.sessionId).hides(target.request)) {
+                    gone.add(target.entryId)
+                }
+                done.complete(dispatchedId)
+            },
         )
         if (started) pending += done
     }
@@ -1371,6 +1439,7 @@ internal suspend fun executeBatchPermissionAnswers(
         verified = true,
         dispatchedIds = pending.awaitAll().filterNotNull(),
         failedIds = failed.toMap(),
+        goneIds = gone.toSet(),
     )
 }
 

@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { sameHostAccount } from '../main/ets/state/AgentSettingsModel.ts';
-import { executeRoutineFullAccessGrant, withRoutineRuns } from '../main/ets/state/RoutineProtocol.ts';
+import { encodeRoutineDraft, executeRoutineFullAccessGrant, withRoutineRuns } from '../main/ets/state/RoutineProtocol.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
@@ -16,6 +16,7 @@ import { allowsNotificationKind } from '../main/ets/state/HostNotificationScope.
 import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
+import { subSessionDraftId } from '../main/ets/state/SubSessionDraft.ts';
 import { workflowNoteId } from '../main/ets/state/WorkflowNote.ts';
 import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
@@ -180,12 +181,12 @@ function storeClass() {
   const source = stripTypeScriptTypes(storeSource.replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
   const deps = {
-    ...kit, sameHostAccount, HostCallError, HostSessions, AttachmentDraft, restoredTile, withRoutineRuns, withSessionChanges, withThread,
+    ...kit, sameHostAccount, HostCallError, HostSessions, AttachmentDraft, encodeRoutineDraft, restoredTile, withRoutineRuns, withSessionChanges, withThread,
     allowsNotificationKind, SUBSCRIPTION_DATES,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, listAllAgentProviders, listModelProviders,
     writeAppearancePref: () => {},
     APPEARANCE_KEY_STAR_RECORD: 'star', util: { generateRandomUUID: randomUUID },
-    ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator, workflowNoteId,
+    ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator, subSessionDraftId, workflowNoteId,
     accountSession: { state: { status: 'signedOut' } }, currentHostStorageScope: () => 'official', LiveHost: { pairingKey: id => id },
     securityLock: { isLocked: false },
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
@@ -266,6 +267,40 @@ test('a task started, answered and removed on one computer shows at once, and on
   assert.equal(store.taskViewFor('h1', 't1'), undefined);
   assert.notEqual(store.taskViewFor('h2', 't1'), undefined);
 });
+
+for (const outcome of ['removed', 'event first', 'event after publish', 'older host', 'partly kept']) {
+  test(`task worktree removal keeps the receipt without restoring a deleted task: ${outcome}`, async () => {
+    const { store, hosts } = connect('h1', 'h2');
+    const ended = task('t1', { status: 'done', running: false, needsYou: false });
+    hosts.h1.event({ type: 'task.changed', task: ended });
+    hosts.h2.event({ type: 'task.changed', task: ended });
+    const reply = { task: { ...ended, title: 'After removal' } };
+    if (outcome === 'removed' || outcome === 'partly kept') reply.taskRemoved = true;
+    if (outcome === 'partly kept' || outcome === 'event first') {
+      reply.kept = [{ repo: '/p', path: '/wt', why: 'failed', message: 'busy' }];
+      reply.saved = [{ repo: '/p', ref: 'refs/heads/recovered', count: 1, until: 5 }];
+    }
+    hosts.h1.answers['tasks.removeWorktree'] = reply;
+    if (outcome === 'event after publish') {
+      const receive = store.receiveUpdate.bind(store);
+      store.receiveUpdate = (id, update) => {
+        receive(id, update);
+        if (update.ack?.method === 'tasks.removeWorktree') hosts.h1.event({ type: 'task.removed', taskId: 't1' });
+      };
+    }
+    const inspected = kit.parseWorktreeInspection({ exists: true, branchExists: true, merged: true, others: [] });
+    const removal = store.removeTaskWorktree('h1', 't1', 'lane', inspected);
+    if (outcome === 'event first') hosts.h1.event({ type: 'task.removed', taskId: 't1' });
+    else hosts.h1.event({ type: 'task.removed', taskId: 'other' });
+    const receipt = await removal;
+    assert.deepEqual(receipt.kept, reply.kept ?? []);
+    assert.deepEqual(receipt.saved, reply.saved ?? []);
+    const title = outcome === 'older host' ? 'After removal' : undefined;
+    assert.equal(store.taskViewFor('h1', 't1')?.summary.title, title);
+    assert.equal(store.tasks.find(t => t.hostId === 'h1' && t.id === 't1')?.title, title);
+    assert.equal(store.taskViewFor('h2', 't1').summary.title, ended.title);
+  });
+}
 
 test('a session renamed on the computer keeps that name when it is opened', async () => {
   const { store, hosts } = connect('h1');
