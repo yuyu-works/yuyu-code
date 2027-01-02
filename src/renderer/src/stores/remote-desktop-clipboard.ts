@@ -250,15 +250,16 @@ export function remoteCopyState(
   const canvas = inputCanvas(entry)
   if (canvas?.interactive === false) return 'gone'
   if (controlled(entry.hostId)) return 'ready'
-  const { phase, attached, mode, watchOnly, locked, hasFirstFrame } = entry.snapshot
-  const shown = entry.sink?.small ? canvas?.interactive : attached && !entry.documentHidden
+  const { sink, target, snapshot, documentHidden } = entry
+  const { phase, attached, mode, watchOnly, locked, hasFirstFrame } = snapshot
+  const shown = sink?.small ? canvas?.interactive : attached && !documentHidden
   return shown &&
     phase === 'live' &&
     mode === 'control' &&
     watchOnly !== 'owner' &&
     !locked &&
     !pictureSuspended(entry) &&
-    (entry.target.selecting || !hasFirstFrame)
+    (target.selecting || !hasFirstFrame)
     ? 'waiting'
     : 'gone'
 }
