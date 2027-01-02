@@ -164,8 +164,14 @@ export interface CustomDragStepResult {
  * Computes one drag-follow step without cumulative error:
  *   draggedTop = fingerWindowY - grabOffsetY
  *   translateY = draggedTop - slotWindowTop(nextIndex)
- * Swaps across adjacent rows whenever the dragged row's center crosses a neighbor's
- * midpoint, supporting multi-slot jumps within a single update while clamping to [minIndex, maxIndex].
+ * Swaps across adjacent rows whenever the dragged card's leading edge crosses a neighbor's
+ * midpoint:
+ *   - Moving up:   draggedTop <= slotWindowTop(prevIdx) + prevHeight / 2
+ *   - Moving down: draggedTop + draggedHeight > slotWindowTop(nextIdx) + nextHeight / 2
+ *     (which reduces identically to draggedTop > slotWindowTop(idx) + nextHeight / 2)
+ * Because both directions share the exact same partition thresholds independent of
+ * draggedHeight and travel history, back-and-forth dragging always matches a direct drop
+ * at the final finger position.
  */
 export function computeCustomDragStep(
   heights: ReadonlyArray<number>,
@@ -190,13 +196,11 @@ export function computeCustomDragStep(
   };
   let idx = currentIndex;
   const draggedTop = fingerWindowY - grabOffsetY;
-  const draggedHeight = nextHeights[idx];
-  const draggedCenter = draggedTop + draggedHeight / 2;
 
   while (idx > low) {
     const prevIdx = idx - 1;
-    const prevCenter = slotWindowTop(prevIdx) + nextHeights[prevIdx] / 2;
-    if (draggedCenter < prevCenter) {
+    const prevHeight = nextHeights[prevIdx];
+    if (prevHeight > 0 && draggedTop <= slotWindowTop(prevIdx) + prevHeight / 2) {
       const tmp = nextHeights[prevIdx];
       nextHeights[prevIdx] = nextHeights[idx];
       nextHeights[idx] = tmp;
@@ -208,8 +212,8 @@ export function computeCustomDragStep(
 
   while (idx < high) {
     const nextIdx = idx + 1;
-    const nextCenter = slotWindowTop(nextIdx) + nextHeights[nextIdx] / 2;
-    if (draggedCenter > nextCenter) {
+    const nextHeight = nextHeights[nextIdx];
+    if (nextHeight > 0 && draggedTop > slotWindowTop(idx) + nextHeight / 2) {
       const tmp = nextHeights[nextIdx];
       nextHeights[nextIdx] = nextHeights[idx];
       nextHeights[idx] = tmp;

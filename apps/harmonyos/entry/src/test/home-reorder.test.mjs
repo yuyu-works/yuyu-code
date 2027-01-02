@@ -48,24 +48,87 @@ test('nudgeTargetIndex moves across whole session+workflow blocks and disables d
   assert.equal(nudgeTargetIndex(peers, follows, 'w1a', -1), 0);
 });
 
-test('computeCustomDragStep calculates non-cumulative translateY, swaps across midpoints, and jumps multiple slots', () => {
+test('computeCustomDragStep swaps when leading edge crosses neighbor midpoint and jumps multiple slots', () => {
   // 4 rows of height 74 starting at window y=100, scrollY=0: slots [100..174], [174..248], [248..322], [322..396]
   const heights = [74, 74, 74, 74];
-  // Grab row 0 at offset 30 (finger=130): slight wiggle +10 -> center 147 < 211 (no swap, translateY=+10)
+  // Grab row 0 at offset 30 (finger=130): slight wiggle +10 -> bottom 184 <= 211 (no swap, translateY=+10)
   const wiggle = computeCustomDragStep(heights, 0, 100, 0, 140, 30, 0, 3);
   assert.equal(wiggle.index, 0);
   assert.equal(wiggle.translateY, 10);
-  // Fast drag straight to finger=340 -> draggedTop=310, center=347 -> crosses row 1 (211), row 2 (285), and row 3 (359? no, 347 < 359) -> jumps 2 slots to index 2!
-  const jump2 = computeCustomDragStep(heights, 0, 100, 0, 340, 30, 0, 3);
+  // Drag down half a row (+37 exact midpoint -> stays at 0; +38 past midpoint -> swaps immediately to 1!)
+  const atMid = computeCustomDragStep(heights, 0, 100, 0, 167, 30, 0, 3);
+  assert.equal(atMid.index, 0);
+  const pastHalf = computeCustomDragStep(heights, 0, 100, 0, 168, 30, 0, 3);
+  assert.equal(pastHalf.index, 1);
+  assert.equal(pastHalf.translateY, 138 - 174);
+  // Dragging back to +37 returns cleanly to 0
+  const backUp = computeCustomDragStep(pastHalf.heights, pastHalf.index, 100, 0, 167, 30, 0, 3);
+  assert.equal(backUp.index, 0);
+  // Fast drag straight to finger=300 -> draggedTop=270 (past 137 & 211, <= 285) -> jumps 2 slots to index 2!
+  const jump2 = computeCustomDragStep(heights, 0, 100, 0, 300, 30, 0, 3);
   assert.equal(jump2.index, 2);
-  assert.equal(jump2.translateY, 310 - 248); // slot 2 top is 248 -> +62 (exact, non-cumulative)
+  assert.equal(jump2.translateY, 270 - 248);
   // Dragging past maxIndex clamps to index 2 when maxIndex=2
   const clamped = computeCustomDragStep(heights, 0, 100, 0, 500, 30, 0, 2);
   assert.equal(clamped.index, 2);
   // After scrolling down by 50vp, slot 2 window top shifts to 198 -> translateY updates cleanly with zero drift
-  const scrolled = computeCustomDragStep(heights, 2, 100, 50, 260, 30, 0, 3);
+  const scrolled = computeCustomDragStep(heights, 2, 100, 50, 240, 30, 0, 3);
   assert.equal(scrolled.index, 2);
-  assert.equal(scrolled.translateY, (260 - 30) - (100 + 148 - 50));
+  assert.equal(scrolled.translateY, (240 - 30) - (100 + 148 - 50));
+});
+
+test('computeCustomDragStep back-and-forth landing always matches direct finger-position drop across 25,000 random sequences', () => {
+  let seed = 0x20270102;
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const randInt = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+
+  for (let trial = 0; trial < 25_000; trial++) {
+    const n = randInt(2, 14);
+    const heights = Array.from({ length: n }, () => Math.round((40 + rand() * 140) * 10) / 10);
+    const minIndex = randInt(0, n - 2);
+    const maxIndex = randInt(minIndex + 1, n - 1);
+    const originIndex = randInt(minIndex, maxIndex);
+    const laneOrigin = Math.round((-200 + rand() * 500) * 10) / 10;
+    const grabOffset = Math.round((rand() * heights[originIndex]) * 10) / 10;
+    const totalH = heights.reduce((a, b) => a + b, 0);
+
+    let curHeights = heights.slice();
+    let curIndex = originIndex;
+    let lastFingerY = laneOrigin;
+    let lastScrollY = 0;
+    const steps = randInt(4, 14);
+    for (let s = 0; s < steps; s++) {
+      lastScrollY = Math.round((rand() * 300) * 10) / 10;
+      lastFingerY = Math.round((laneOrigin - lastScrollY - 120 + rand() * (totalH + 240)) * 10) / 10;
+      const res = computeCustomDragStep(
+        curHeights, curIndex, laneOrigin, lastScrollY, lastFingerY, grabOffset, minIndex, maxIndex,
+      );
+      assert.ok(res.index >= minIndex && res.index <= maxIndex);
+      curIndex = res.index;
+      curHeights = res.heights;
+    }
+
+    // Direct one-step drop from originIndex at the final (lastFingerY, lastScrollY)
+    const direct = computeCustomDragStep(
+      heights, originIndex, laneOrigin, lastScrollY, lastFingerY, grabOffset, minIndex, maxIndex,
+    );
+    assert.equal(curIndex, direct.index, `trial ${trial}: path-dependent landing index ${curIndex} !== ${direct.index}`);
+    assert.deepEqual(curHeights, direct.heights, `trial ${trial}: heights order diverged`);
+
+    // Idempotency at final position
+    const again = computeCustomDragStep(
+      curHeights, curIndex, laneOrigin, lastScrollY, lastFingerY, grabOffset, minIndex, maxIndex,
+    );
+    assert.equal(again.index, curIndex, `trial ${trial}: oscillated on repeated evaluation`);
+
+    // Exact follow geometry without cumulative drift
+    let slotTop = laneOrigin - lastScrollY;
+    for (let i = 0; i < curIndex; i++) slotTop += curHeights[i];
+    assert.ok(Math.abs((slotTop + again.translateY) - (lastFingerY - grabOffset)) < 1e-9);
+  }
 });
 
 test('computeDragAutoScrollDelta scrolls near top and bottom edges and stops inside the middle band', () => {
