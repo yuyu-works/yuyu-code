@@ -90,6 +90,14 @@ export class CaptureGate {
       this.handover = { queue: [], send, release }
   }
 
+  /** Ends a switch that is out of time, even while the timer itself is late. */
+  expire(): boolean {
+    const handover = this.handover
+    if (handover?.deadline === undefined || performance.now() < handover.deadline) return false
+    this.cancelHandover(handover)
+    return true
+  }
+
   private cancelHandover(expired?: Handover): void {
     const handover = this.handover
     if (!handover || (expired && expired !== handover)) return
@@ -132,10 +140,7 @@ export class CaptureGate {
       handover.deadline = performance.now() + MAX_WAIT_MS
       handover.timer = setTimeout(() => this.cancelHandover(handover), MAX_WAIT_MS)
     }
-    if (handover.deadline !== undefined && performance.now() >= handover.deadline) {
-      this.cancelHandover(handover)
-      return true
-    }
+    if (this.expire()) return true
     const { queue } = handover
     const last = queue.at(-1)
     // A paste has its own position in the queue, even while its bytes are in flight.
@@ -164,11 +169,11 @@ export class CaptureGate {
 
   private async flush(handover: Handover): Promise<void> {
     // Input arriving during a paste still belongs behind everything already received.
-    while (this.handover === handover && handover.queue.length) {
+    while (this.handover === handover) {
       // A write can finish after the deadline but before the timer gets a turn.
-      if (handover.deadline !== undefined && performance.now() >= handover.deadline)
-        return this.cancelHandover(handover)
-      const next = handover.queue.shift()!
+      if (this.expire()) return
+      const next = handover.queue.shift()
+      if (!next) break
       if (typeof next === 'function') next()
       else {
         const sent = handover.send(next).catch(() => this.cancelHandover(handover))

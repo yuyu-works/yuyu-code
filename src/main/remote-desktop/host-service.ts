@@ -2372,7 +2372,10 @@ export class RemoteDesktopHostService {
     // could undo a later owner decision or wake a disconnected host.
     const target = viewer.inputTarget
     const current = () =>
-      viewer.inputTarget === target && !viewer.closing && viewer.mode === 'control'
+      !viewer.capture?.expire() &&
+      viewer.inputTarget === target &&
+      !viewer.closing &&
+      viewer.mode === 'control'
     if (parsed.type === 'input.releaseAll' || parsed.type === 'clipboard.cancel')
       viewer.clip?.blur()
     if (parsed.type === 'clipboard.cancel') return viewer.clip?.link.cancel()
@@ -4109,6 +4112,7 @@ export class RemoteDesktopHostService {
   ): Promise<void> {
     const target = viewer.inputTarget
     const run = (): Promise<void> => {
+      if (message.type === 'input' && !releasing) viewer.capture?.expire()
       if (paste && !paste.current()) return Promise.resolve()
       if (
         message.type === 'session.setMode' &&
