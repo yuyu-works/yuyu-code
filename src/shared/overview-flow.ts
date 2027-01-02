@@ -416,11 +416,6 @@ function edgeWasTaken(
   return fromState === 'done' && toState !== undefined && toState !== 'todo'
 }
 
-/**
- * Shapes `TaskSummary.steps` and `TaskSummary.edges` into a `Workflow` accepted by `layoutFlow()`.
- * Inserts virtual pass-through nodes for asymmetric parallel branches so shorter branches run
- * straight beside longer sibling branches instead of detouring into an outer skip lane.
- */
 function computeForwardRanks(
   steps: readonly TaskStepSummary[],
   indexById: ReadonlyMap<string, number>,
@@ -549,6 +544,11 @@ export function estimateOverviewFlowStripHeight(params: {
   return layout.kind === 'graph' ? layout.height : undefined
 }
 
+/**
+ * Shapes `TaskSummary.steps` and `TaskSummary.edges` into a `Workflow` accepted by `layoutFlow()`.
+ * Inserts virtual pass-through nodes for asymmetric parallel branches so shorter branches run
+ * straight beside longer sibling branches instead of detouring into an outer skip lane.
+ */
 function shapeSummaryFlow(
   steps: readonly TaskStepSummary[],
   edges: readonly TaskSummaryEdge[],
