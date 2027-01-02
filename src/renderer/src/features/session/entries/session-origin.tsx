@@ -42,7 +42,7 @@ import { rawBotId } from '@renderer/lib/host'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
-import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { openBotChat, openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { useBotChatOfSession, useBotWorkRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
@@ -95,7 +95,7 @@ export function FromSessionCard({
           <button
             type="button"
             className="min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline"
-            onClick={() => openSession(sender.id, sender.projectPath)}
+            onClick={() => openSessionHome(sender)}
           >
             {displayTitle}
           </button>
@@ -505,7 +505,7 @@ export function YuyuEventLine({
           type="button"
           className="inline-flex max-w-[60%] shrink-0 items-center gap-1.5 rounded-sm font-medium text-secondary outline-none hover:underline focus-visible:underline"
           title={t('kettuEvent.workAsks.open', { title: displayTitle })}
-          onClick={() => openSession(sender.id, sender.projectPath)}
+          onClick={() => openSessionHome(sender)}
         >
           <AgentMark agent={sender.agentId} size={13} hostId={hostOfSession(sender)} />
           <span className="min-w-0 truncate">{displayTitle}</span>

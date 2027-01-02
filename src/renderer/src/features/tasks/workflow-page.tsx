@@ -19,7 +19,8 @@ import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { loadReference } from '@renderer/stores/git'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
-import { openSession, taskPanel } from '@renderer/stores/view'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
+import { taskPanel } from '@renderer/stores/view'
 import { currentStep, stepAt } from './current-step'
 import { dayTime, endedText } from './ended-text'
 import { latestRound, stepTitle, stuckText, workflowTitle } from './model'
@@ -107,7 +108,7 @@ function SourceLink({ session, children }: { session: SessionSummary; children?:
       type="button"
       className="k-wfp__link"
       title={title}
-      onClick={() => openSession(session.id, session.projectPath)}
+      onClick={() => openSessionHome(session)}
     >
       <span>{title}</span>
       {children}

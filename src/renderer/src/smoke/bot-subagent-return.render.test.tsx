@@ -5,6 +5,10 @@ import type { SessionSummary } from '@shared/agent-host'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotTopBar } from '@renderer/features/bots/bot-workbench'
 import { openBotChat, openSessionHome } from '@renderer/features/bots/open-bot-chat'
+import { openInboxRequest, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { openKnownSession } from '@renderer/features/marketplace/published-model'
+import { openReminded } from '@renderer/features/reminders/model'
+import { WorkflowTabs } from '@renderer/features/tasks/workflow-tabs'
 import { revealSubagent } from '@renderer/features/session/reveal-subagent'
 import { ParentLink, SessionHeader } from '@renderer/features/session/session-header'
 import { SubagentBar } from '@renderer/features/session/subagent-bar'
@@ -279,5 +283,60 @@ describe('Remote workflow step header', () => {
     )
     expect(plainHeader.querySelector('.ks-round-badge')).toBeNull()
     guard.expectNoCrash('Remote workflow step header')
+  })
+})
+
+describe('Opening a bot_main session routes directly to the Bot workbench', () => {
+  it('avoids flashing a plain session view from reminders, inbox enlarge, workflow tabs, and marketplace links', async () => {
+    const botMain = summary('bot-main')
+    expect(await viewsAfter('running', () => openReminded(botMain.id, 'rem-1'))).toEqual([BOT_VIEW])
+    expect(
+      await viewsAfter('running', () => openInboxRequest(botMain.id, 'entry-1', true)),
+    ).toEqual([BOT_VIEW])
+    useInboxUiStore.getState().closeDecisionCompare()
+    expect(await viewsAfter('running', () => openKnownSession(botMain.id))).toEqual([BOT_VIEW])
+
+    const task = {
+      id: 'task-from-bot',
+      projectPath: botMain.projectPath,
+      title: 'Bot workflow',
+      workflowId: 'wf-1',
+      workflowName: 'Bot workflow',
+      status: 'running' as const,
+      end: null,
+      steps: [
+        {
+          id: 's1',
+          name: 'Step 1',
+          state: 'running' as const,
+          rounds: 1,
+          agentId: 'codex' as const,
+          sessionId: 'step-1',
+          startedAt: 1000,
+          endedAt: null,
+        },
+      ],
+      at: 1,
+      needsYou: false,
+      needKinds: [],
+      error: false,
+      running: true,
+      branch: null,
+      worktreePath: null,
+      agents: ['codex' as const],
+      pinnedAt: null,
+      archivedAt: null,
+      unread: false,
+      createdAt: 1000,
+      updatedAt: 1000,
+      endedAt: null,
+      from: { sessionId: botMain.id },
+    }
+    const tabs = await show(
+      <WorkflowTabs task={task} source={{ kind: 'here', session: botMain }} selected="workflow" />,
+    )
+    const sourceTab = tabs.querySelectorAll('[role="tab"]')[0]!
+    expect(await viewsAfter('running', () => fireEvent.click(sourceTab))).toEqual([BOT_VIEW])
+    guard.expectNoCrash('Bot main home routing')
   })
 })
