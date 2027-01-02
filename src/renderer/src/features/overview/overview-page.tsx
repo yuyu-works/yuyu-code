@@ -261,7 +261,12 @@ export default function OverviewPage() {
 
   const attachListInner = useCallback((el: HTMLDivElement | null) => {
     setListInnerEl(el)
-    return OVERVIEW_ROWS_GLIDE(el)
+    if (!el) return
+    const clean = OVERVIEW_ROWS_GLIDE(el)
+    return () => {
+      clean?.()
+      setListInnerEl(null)
+    }
   }, [])
 
   const handleSelectStep = useCallback(
