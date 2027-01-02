@@ -1,8 +1,9 @@
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ArtifactSummary } from '@shared/artifacts'
 import type { AppCommand } from '@shared/ipc'
 import { useAppCommands } from '@renderer/app/commands'
+import { Toaster } from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import ArtifactViewer from '@renderer/features/artifacts/artifact-viewer'
 import { BotArtifactDrawer } from '@renderer/features/bots/bot-artifact-drawer'
@@ -11,6 +12,8 @@ import { hintArtifactHost } from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useArtifactWalk } from '@renderer/stores/artifact-walk'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { MAIN_ARTIFACT_PANEL, openOverview, useViewStore } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -40,12 +43,13 @@ let guard: ReturnType<typeof mountGuard>
 const bridge = window.kettu
 
 /** Gives some calls of the preload bridge, none of which answer in these tests, an answer. */
-function answering(name: 'app' | 'artifacts', calls: Record<string, unknown>): void {
+function answering(name: 'app' | 'artifacts' | 'hosts', calls: Record<string, unknown>): void {
   const over = <T extends object>(target: T, own: Record<string, unknown>): T =>
     new Proxy(target, {
       get: (known, key) => (key in own ? own[key as string] : Reflect.get(known, key)),
     })
-  const value = over(bridge, { [name]: over(bridge[name], calls) })
+  const current = window.kettu
+  const value = over(current, { [name]: over(current[name], calls) })
   Object.defineProperty(window, 'kettu', { value, configurable: true })
 }
 
@@ -227,4 +231,77 @@ it('opens an artifact from outside the app at the place its link names', async (
   const place = { kind: 'frame', id: 'p_ab12' } as const
   act(() => send!({ kind: 'open-artifact', artifactId: UNLISTED, place }))
   await waitFor(() => expect(opened()).toEqual({ shown: UNLISTED, place }))
+})
+
+it('fails immediately with Retry when a deep link arrives while hostsReadFailed is set', async () => {
+  const HOST_A = 'a'.repeat(32)
+  const baseStatus = useHostsStore.getState().status!
+  const recoveredStatus = {
+    ...baseStatus,
+    hosts: [
+      {
+        id: HOST_A,
+        name: 'Studio',
+        platform: 'darwin' as const,
+        connection: { state: 'online' as const, relay: 'self' as const },
+        lastOnlineAt: Date.now(),
+      },
+    ],
+    hostsReadFailed: false,
+  }
+  const running = useSessionsStore.getState().byId.running!
+  const remoteSession = {
+    ...running,
+    id: `kettu-host:${HOST_A}:remote-job`,
+    projectPath: `kettu-host:${HOST_A}:/srv/app`,
+  }
+  useHostsStore.setState({
+    status: { ...baseStatus, hosts: null, hostsReadFailed: true, keyFailed: false },
+  })
+  let send: ((command: AppCommand) => void) | undefined
+  let recovered = false
+  const retry = vi.fn(async () => {
+    recovered = true
+    useSessionsStore
+      .getState()
+      .setAll([...Object.values(useSessionsStore.getState().byId), remoteSession])
+  })
+  const status = vi.fn(async () =>
+    recovered ? recoveredStatus : { ...baseStatus, hosts: null, hostsReadFailed: true },
+  )
+  answering('app', {
+    onCommand: (listener: typeof send) => {
+      send = listener
+      return () => {}
+    },
+  })
+  answering('hosts', { retry, status })
+
+  const Window = () => {
+    useAppCommands()
+    return <Toaster />
+  }
+  render(<Window />, guard.rootOptions)
+
+  act(() =>
+    send!({
+      kind: 'open-session',
+      sessionId: 'remote-job',
+      hostId: HOST_A,
+      fromDeepLink: true,
+    }),
+  )
+
+  const retryButton = await screen.findByRole('button', { name: 'Retry' })
+  expect(screen.getAllByText('Couldn’t read the connected computers list.').length).toBeGreaterThan(
+    0,
+  )
+  fireEvent.click(retryButton)
+  await waitFor(() => {
+    expect(retry).toHaveBeenCalledOnce()
+    expect(useViewStore.getState().main).toEqual({
+      kind: 'session',
+      sessionId: remoteSession.id,
+    })
+  })
 })
