@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import YuyuKit
@@ -141,5 +142,101 @@ struct UsageReadingTests {
     pace.changed()
     pace.started(at: start + .seconds(32))
     #expect(pace.delay(at: start + .seconds(47), foreground: true, reading: false) == nil)
+  }
+
+  @Test func baseQueryFollowsSelectedScopeAndReusesMainWhenUnfiltered() {
+    let kettuPlain = UsagePageMerge.AuxiliaryPlan(scope: .kettu, model: nil, project: nil)
+    #expect(!kettuPlain.needsBase)
+    #expect(kettuPlain.baseScope == .kettu)
+    #expect(!kettuPlain.needsModels)
+    #expect(!kettuPlain.needsProjects)
+
+    let computerPlain = UsagePageMerge.AuxiliaryPlan(scope: .computer, model: nil, project: nil)
+    #expect(!computerPlain.needsBase)
+    #expect(computerPlain.baseScope == .computer)
+
+    let kettuModel = UsagePageMerge.AuxiliaryPlan(scope: .kettu, model: "claude", project: nil)
+    #expect(kettuModel.needsBase)
+    #expect(kettuModel.baseScope == .kettu)
+    #expect(kettuModel.reuseBaseForModels)
+    #expect(!kettuModel.needsModels)
+    #expect(!kettuModel.needsProjects)
+
+    let kettuProject = UsagePageMerge.AuxiliaryPlan(scope: .kettu, model: nil, project: "/work")
+    #expect(kettuProject.needsBase)
+    #expect(kettuProject.baseScope == .kettu)
+    #expect(kettuProject.reuseBaseForProjects)
+    #expect(!kettuProject.needsProjects)
+
+    let kettuBoth = UsagePageMerge.AuxiliaryPlan(scope: .kettu, model: "claude", project: "/work")
+    #expect(kettuBoth.needsBase)
+    #expect(kettuBoth.baseScope == .kettu)
+    #expect(kettuBoth.needsModels)
+    #expect(kettuBoth.needsProjects)
+  }
+
+  @Test func switchingScopeKeepsPreviousBoardButDropsPreviousTile() {
+    let keepsBoard = UsagePageMerge.keepPrevious(
+      changed: true, reading: true, hasCurrent: false, sameRecords: true,
+      previousDay: 86_400_000, today: 86_400_000, preview: false, focused: false)
+    #expect(keepsBoard)
+
+    let computerToKettu = UsagePageMerge.keepPreviousTile(previousScope: .computer, nextScope: .kettu)
+    let kettuToComputer = UsagePageMerge.keepPreviousTile(previousScope: .kettu, nextScope: .computer)
+    let sameComputer = UsagePageMerge.keepPreviousTile(previousScope: .computer, nextScope: .computer)
+    let sameKettu = UsagePageMerge.keepPreviousTile(previousScope: .kettu, nextScope: .kettu)
+    #expect(!computerToKettu)
+    #expect(!kettuToComputer)
+    #expect(sameComputer)
+    #expect(sameKettu)
+  }
+
+  @Test func tileTodayReadsCurrentDayAndDoesNotCarryYesterdayPastMidnight() {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    let usageCal = UsageCalendar(calendar)
+    let yesterday = usageCal.day(of: 1_765_843_200_000)  // 2025-12-16 UTC
+    let today = usageCal.add(days: 1, to: yesterday)
+    let tomorrow = usageCal.add(days: 1, to: today)
+    let span = DayRange(from: yesterday, to: tomorrow)
+    let starts = usageCal.dayStarts(span)
+    var yesterdayParts = TokenParts()
+    yesterdayParts.input = 500
+    var todayParts = TokenParts()
+    todayParts.input = 120
+    let summary = UsageSummary(
+      days: [
+        DayUsage(day: 0, agentId: "claude", parts: yesterdayParts),
+        DayUsage(day: 1, agentId: "claude", parts: todayParts),
+      ],
+      models: [], projects: [], sources: ["claude": .kettu],
+      first: yesterday, agents: ["claude"], pricesAsOf: "2026-01-01"
+    )
+    let page = UsagePage(
+      calendar: usageCal, today: today, starts: starts,
+      range: DayRange(from: today, to: tomorrow), summary: summary, hours: nil, clock: span)
+
+    let sameDay = UsagePageMerge.tileToday(page, now: today + 3_600_000)
+    #expect(sameDay == 120)
+    // Past midnight, yesterday's page must not report yesterday's 120 as the new day's total.
+    let afterMidnight = UsagePageMerge.tileToday(page, now: tomorrow + 60_000)
+    #expect(afterMidnight == 0)
+  }
+
+  @Test func showRecentCostPreservesSelectedScope() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let model = try String(contentsOf: root.appendingPathComponent("YuyuCode/Usage/UsageModel.swift"), encoding: .utf8)
+    let startRange = model.range(of: "func showRecentCost()")
+    let start = try #require(startRange)
+    let endRange = model.range(of: "func choose(range next:", range: start.upperBound..<model.endIndex)
+    let end = try #require(endRange)
+    let body = String(model[start.lowerBound..<end.lowerBound])
+    let resetsScope = body.contains("scope = .computer")
+    let setsRecentMonth = body.contains("range = .days(30)")
+    let setsCost = body.contains("metric = .cost")
+    #expect(!resetsScope)
+    #expect(setsRecentMonth)
+    #expect(setsCost)
   }
 }

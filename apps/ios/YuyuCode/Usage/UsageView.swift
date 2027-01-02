@@ -159,7 +159,7 @@ struct UsageView: View {
 
   private func scrollContent(_ hosts: [HostModel], _ quota: QuotaBoard, _ names: UsageNames) -> some View {
     let selection: Binding<UsagePart> = Binding(get: { part }, set: show)
-    let reading = model.isImporting || model.board == nil && hosts.contains(where: \.mayAnswer)
+    let reading = model.isImporting || model.tile == nil && hosts.contains(where: \.mayAnswer)
     let scroll = ScrollView {
       LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
         if app.hosts.isEmpty {
