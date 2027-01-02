@@ -1254,4 +1254,81 @@ import Testing
     #expect(phone.editor == nil && !phone.isSaving)
     #expect(host.writes.count == 2)
   }
+
+  @Test func savingShortcutDeletedElsewhereNotifiesThenAddsAsNewWithFullAndDuplicateChecks() async throws {
+    let original = try #require(
+      RemoteDesktopShortcut.custom(
+        id: "u-1234abcd", name: "Build", key: .init(code: "KeyB", modifiers: [.meta]), hand: true))
+    let host = ShortcutComputer(["mac": [original.json]])
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    phone.openEditor()
+    try await wait { phone.isReady }
+    let editor = try #require(phone.editor)
+
+    // 1. Another device deletes the item being edited; first Save warns and keeps the draft.
+    phone.startEditing(original, title: "Build")
+    editor.name = "Build App"
+    editor.nameEdited = true
+    host.shortcuts = ["mac": []]
+    host.broadcast()
+    try await wait { phone.isReady && phone.items.isEmpty }
+    #expect(!phone.saveDraft())
+    #expect(editor.deletedElsewhere && editor.showDeletedNotice && editor.validationError == nil)
+    #expect(editor.name == "Build App" && editor.draft.code == "KeyB" && editor.atHand)
+    #expect(host.writes.isEmpty)
+
+    // Second Save follows the Add path and saves as a new custom shortcut after host confirmation.
+    host.hold = "settings.update"
+    #expect(phone.saveDraft())
+    #expect(phone.isSaving && !editor.showDeletedNotice)
+    try await wait { host.waiting }
+    host.resume()
+    try await wait { phone.isReady }
+    #expect(editor.mode == .list && !editor.deletedElsewhere)
+    let added = try #require(phone.handItems.first(where: { $0.name == "Build App" }))
+    #expect(added.key(isMac: true) == .init(code: "KeyB", modifiers: [.meta]))
+
+    // 2. Deleted elsewhere + another device took the same key -> second Save reports .duplicate.
+    phone.startEditing(added, title: "Build App")
+    let collider = try #require(
+      RemoteDesktopShortcut.custom(
+        id: "u-9999aaaa", name: "Other", key: .init(code: "KeyB", modifiers: [.meta]), hand: true))
+    host.shortcuts = ["mac": [collider.json]]
+    host.broadcast()
+    try await wait { phone.isReady && phone.items == [collider] }
+    #expect(!phone.saveDraft())
+    #expect(editor.deletedElsewhere && editor.showDeletedNotice)
+    #expect(!phone.saveDraft())
+    #expect(!editor.showDeletedNotice && editor.validationError == .duplicate && editor.name == "Build App")
+
+    // 3. Deleted elsewhere + list filled to 50 -> second Save reports .full.
+    let target = try #require(
+      RemoteDesktopShortcut.custom(
+        id: "u-8888bbbb", name: "Target", key: .init(code: "KeyG", modifiers: [.meta]), hand: true))
+    host.shortcuts = ["mac": [target.json]]
+    host.broadcast()
+    try await wait { phone.isReady && phone.items == [target] }
+    phone.startEditing(target, title: "Target")
+    let needed = RemoteDesktopShortcut.limit - RemoteDesktopShortcut.presets(isMac: true).count
+    var filler: [JSONValue] = []
+    for i in 0..<needed {
+      let code = "F\((i % 24) + 1)"
+      let mods: [RemoteDesktopModifier] = i < 24 ? [.ctrl] : [.alt, .ctrl]
+      let item = try #require(
+        RemoteDesktopShortcut.custom(
+          id: String(format: "u-%08d", i), name: "K\(i)", key: .init(code: code, modifiers: mods), hand: false))
+      filler.append(item.json)
+    }
+    host.shortcuts = ["mac": filler]
+    host.broadcast()
+    try await wait { phone.isReady && phone.groups.isFull }
+    #expect(!phone.saveDraft())
+    #expect(editor.deletedElsewhere && editor.showDeletedNotice)
+    #expect(!phone.saveDraft())
+    #expect(!editor.showDeletedNotice && editor.validationError == .full && editor.name == "Target")
+  }
 }

@@ -76,6 +76,10 @@ private extension HostClient {
     public var tab: RemoteDesktopShortcutDraft.KeyTab = .lettersAndNumbers
     public var validationError: RemoteDesktopShortcutList.EditError?
     public var saveError = false
+    /// Set after saving an edit discovers the target was deleted elsewhere; subsequent saves add as new.
+    public var deletedElsewhere = false
+    /// Displays the "deleted elsewhere" notice until the user saves again or edits the draft.
+    public var showDeletedNotice = false
     /// Monotonic token per composer session so late write replies never touch a newer edit.
     public fileprivate(set) var token: UInt64 = 0
 
@@ -169,6 +173,8 @@ private extension HostClient {
     editor.tab = .lettersAndNumbers
     editor.validationError = nil
     editor.saveError = false
+    editor.deletedElsewhere = false
+    editor.showDeletedNotice = false
     editor.mode = .add
   }
 
@@ -183,6 +189,8 @@ private extension HostClient {
     editor.tab = key.code == "MetaLeft" ? .lettersAndNumbers : RemoteDesktopShortcutDraft.tab(for: key.code)
     editor.validationError = nil
     editor.saveError = false
+    editor.deletedElsewhere = false
+    editor.showDeletedNotice = false
     editor.mode = .edit(id: item.id, originalHand: item.isAtHand)
   }
 
@@ -191,6 +199,8 @@ private extension HostClient {
     editor.token &+= 1
     editor.validationError = nil
     editor.saveError = false
+    editor.deletedElsewhere = false
+    editor.showDeletedNotice = false
     editor.mode = .list
   }
 
@@ -216,6 +226,42 @@ private extension HostClient {
   }
 
   @discardableResult
+  private func saveAsNew(
+    editor: Editor, key: RemoteDesktopShortcut.Key, existing: Set<String>, token: UInt64
+  ) -> Bool {
+    editor.showDeletedNotice = false
+    guard
+      let custom = RemoteDesktopShortcut.custom(
+        name: editor.name, key: key, hand: editor.atHand, isMac: hostIsMacOS, avoiding: existing)
+    else {
+      editor.validationError = .invalid
+      return false
+    }
+    switch RemoteDesktopShortcutList.apply(
+      .add(item: custom, nameChanged: editor.nameEdited), to: items, isMac: hostIsMacOS)
+    {
+    case .success(let next):
+      editor.validationError = nil
+      if next == items {
+        cancelEditing()
+        return true
+      }
+      replace(next) { [weak self, weak editor] succeeded in
+        guard let self, let editor, self.editor === editor, editor.token == token else { return }
+        if succeeded {
+          self.cancelEditing()
+        } else {
+          editor.saveError = true
+        }
+      }
+      return true
+    case .failure(let error):
+      editor.validationError = error
+      return false
+    }
+  }
+
+  @discardableResult
   public func saveDraft(presetTitle: ((String) -> String?)? = nil) -> Bool {
     guard canManage(), let editor, isReady, window.write == nil, let key = editor.draft.key(isMac: hostIsMacOS) else {
       return false
@@ -227,38 +273,18 @@ private extension HostClient {
     case .list:
       return false
     case .add:
-      guard
-        let custom = RemoteDesktopShortcut.custom(
-          name: editor.name, key: key, hand: editor.atHand, isMac: hostIsMacOS, avoiding: existing)
-      else {
-        editor.validationError = .invalid
-        return false
-      }
-      switch RemoteDesktopShortcutList.apply(.add(item: custom, nameChanged: editor.nameEdited), to: items, isMac: hostIsMacOS) {
-      case .success(let next):
-        editor.validationError = nil
-        if next == items {
-          cancelEditing()
-          return true
-        }
-        replace(next) { [weak self, weak editor] succeeded in
-          guard let self, let editor, self.editor === editor, editor.token == token else { return }
-          if succeeded {
-            self.cancelEditing()
-          } else {
-            editor.saveError = true
-          }
-        }
-        return true
-      case .failure(let error):
-        editor.validationError = error
-        return false
-      }
+      return saveAsNew(editor: editor, key: key, existing: existing, token: token)
 
     case .edit(let id, let originalHand):
+      if editor.deletedElsewhere {
+        return saveAsNew(editor: editor, key: key, existing: existing, token: token)
+      }
       let rows = groups.all
       guard let old = rows.first(where: { $0.id == id }) else {
-        editor.validationError = .invalid
+        editor.deletedElsewhere = true
+        editor.showDeletedNotice = true
+        editor.validationError = nil
+        editor.saveError = false
         return false
       }
       let checkedName = RemoteDesktopShortcut.cleanName(editor.name)

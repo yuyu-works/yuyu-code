@@ -25,16 +25,23 @@ struct RemoteDesktopShortcutEditor: View {
     editor.draft.key(isMac: mac)
   }
 
+  private var targetMissingBeforeNotice: Bool {
+    guard let id = editor.editingId, !editor.deletedElsewhere else { return false }
+    return !groups.all.contains(where: { $0.id == id })
+  }
+
   private var isDuplicateKey: Bool {
-    guard let key = selectedKey else { return false }
+    guard let key = selectedKey, !targetMissingBeforeNotice, !editor.showDeletedNotice else { return false }
     return RemoteDesktopShortcutList.isDuplicate(
-      key, in: store.items, isMac: mac, excluding: editor.editingId,
+      key, in: store.items, isMac: mac,
+      excluding: editor.deletedElsewhere ? nil : editor.editingId,
       nameChanged: editor.nameEdited, atHand: editor.atHand)
   }
 
   private var canSaveDraft: Bool {
     guard stream.canManageShortcuts, store.isReady, !store.isSaving, let key = selectedKey else { return false }
-    if editor.mode == .add && full { return false }
+    if targetMissingBeforeNotice || editor.showDeletedNotice { return key.isValid(isMac: mac) }
+    if (editor.mode == .add || editor.deletedElsewhere) && full { return false }
     if isDuplicateKey { return false }
     return key.isValid(isMac: mac)
   }
@@ -278,7 +285,12 @@ struct RemoteDesktopShortcutEditor: View {
       VStack(alignment: .leading, spacing: 12) {
         preview
 
-        if editor.saveError && store.isReady {
+        if editor.showDeletedNotice {
+          Text("This shortcut was deleted. Save again to add it as a new one.", tableName: "Yuyu")
+            .font(.desktop(13, .medium))
+            .foregroundStyle(Palette.dangerStrong)
+            .padding(.horizontal, 4)
+        } else if editor.saveError && store.isReady {
           Text("Couldn’t save. Try again.", tableName: "Yuyu")
             .font(.desktop(13, .medium))
             .foregroundStyle(Palette.dangerStrong)
@@ -288,7 +300,7 @@ struct RemoteDesktopShortcutEditor: View {
             .font(.desktop(13, .medium))
             .foregroundStyle(Palette.dangerStrong)
             .padding(.horizontal, 4)
-        } else if (editor.mode == .add && full) || editor.validationError == .full {
+        } else if ((editor.mode == .add || editor.deletedElsewhere) && full) || editor.validationError == .full {
           Text("50 at most", tableName: "Yuyu")
             .font(.desktop(13, .medium))
             .foregroundStyle(Palette.dangerStrong)
@@ -315,7 +327,7 @@ struct RemoteDesktopShortcutEditor: View {
         nameRow
         keepAtHandRow
 
-        if case .edit = editor.mode {
+        if case .edit = editor.mode, !editor.deletedElsewhere {
           Button {
             guard stream.canManageShortcuts else { return }
             focus = nil
@@ -603,6 +615,7 @@ struct RemoteDesktopShortcutEditor: View {
             autoFilledName = nil
             editor.nameEdited = true
             editor.saveError = false
+            editor.showDeletedNotice = false
           }
         }
     }
@@ -619,6 +632,7 @@ struct RemoteDesktopShortcutEditor: View {
       focus = nil
       editor.atHand.toggle()
       editor.saveError = false
+      editor.showDeletedNotice = false
     } label: {
       HStack {
         Text("Keep at hand", tableName: "Yuyu")
@@ -644,6 +658,7 @@ struct RemoteDesktopShortcutEditor: View {
   private func afterDraftKeyChanged() {
     editor.validationError = nil
     editor.saveError = false
+    editor.showDeletedNotice = false
     guard editor.mode == .add, !editor.nameEdited else { return }
     let recognized = selectedKey.flatMap { Shortcut.recognizedTitle(for: $0, mac: mac) } ?? ""
     if editor.name != recognized {
