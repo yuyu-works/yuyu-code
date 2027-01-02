@@ -2434,7 +2434,11 @@ fun SessionScreen(
                                         currentAgent.disabled != true && currentAgent.uninstalled != true && !hideAccountNames,
                                 ),
                                 sessionId = sessionRef.sessionId,
-                                agentName = currentAgent?.name ?: agentId,
+                                agentName = sessionStartFailureAgentName(
+                                    agent = currentAgent,
+                                    agentId = agentId,
+                                    hideAccountNames = hideAccountNames,
+                                ),
                                 hostName = hostState.name,
                                 retrying = sessionState.retryingTurn,
                                 startingOver = sessionState.startingOverTurn,
