@@ -26,6 +26,8 @@ struct HomeFoldRevealTests {
     let drag = try source("Common/DragReorder")
     #expect(drag.contains("ListDropCatcher.ensureInstalled(on: list)"))
     #expect(drag.contains("UIDropProposal(operation: .move)"))
+    #expect(drag.contains("layoutAttributesForItem(at:"))
+    #expect(!drag.contains("DragAnchorRegistry"))
 
     let home = try source("Home/HomeView")
     #expect(!home.contains("host.bots"))

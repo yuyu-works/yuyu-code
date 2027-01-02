@@ -71,6 +71,15 @@ final class HomeBotChatLoader {
   }
 }
 
+extension HomePreview {
+  /// Whether `HomeMoreTail` renders a List cell for this preview at `length` and `loading`.
+  func showsMoreTail(length: HomeListLength, loading: Bool = false) -> Bool {
+    if loading { return true }
+    let remaining = length == .every ? unloadedCount : (stack(length)?.more ?? 0)
+    return remaining > 0 || length == .every || plan.canShorten
+  }
+}
+
 /// Inline text tail under a Bot or project on Home: Show X more / Show less, All, and the round
 /// shorten/expand arrow, drawn directly on the page background with no card surface.
 struct HomeMoreTail<Row: Identifiable & Equatable>: View where Row.ID == String {

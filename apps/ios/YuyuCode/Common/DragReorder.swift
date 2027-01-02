@@ -4,6 +4,13 @@ import YuyuKit
 
 /// Shared payload carried by an in-app drag session so drops only land among matching peers and
 /// rapid boundary crossings do not ping-pong during the reorder spring animation.
+/// Snapshot of the dragged row's enclosing section slots for layout-based scroll compensation.
+struct DragAnchorSnapshot {
+  let slots: [HomeSectionSlot]
+  let version: Int
+  let isCollapsed: Bool
+}
+
 @MainActor
 private final class DragReorderPayload {
   let scope: String
@@ -13,6 +20,8 @@ private final class DragReorderPayload {
   private var travelOrigin: CGPoint?
   private var minimumTravel: Double = 0
   var isEnded = false
+  weak var anchorList: UICollectionView?
+  var anchorSection: Int?
 
   var hasTravelGate: Bool { travelOrigin != nil && minimumTravel > 0 }
 
@@ -49,40 +58,6 @@ private final class DragReorderPayload {
     lastTarget = target
     lastSwap = now
     return true
-  }
-}
-
-/// Tracks active cell views per `(scope, id)` so scroll compensation can locate the dragged row
-/// immediately after sibling groups collapse.
-@MainActor
-private enum DragAnchorRegistry {
-  private final class WeakBox {
-    weak var view: UIView?
-    init(_ view: UIView) { self.view = view }
-  }
-
-  private static var cells: [String: WeakBox] = [:]
-
-  private static func key(scope: String, id: String) -> String { "\(scope)\u{0}\(id)" }
-
-  static func register(_ view: UIView, scope: String, id: String) {
-    cells[key(scope: scope, id: id)] = WeakBox(view)
-  }
-
-  static func unregister(_ view: UIView, scope: String, id: String) {
-    let k = key(scope: scope, id: id)
-    if cells[k]?.view == nil || cells[k]?.view === view {
-      cells.removeValue(forKey: k)
-    }
-  }
-
-  static func view(scope: String, id: String) -> UIView? {
-    let k = key(scope: scope, id: id)
-    guard let view = cells[k]?.view else {
-      cells.removeValue(forKey: k)
-      return nil
-    }
-    return view
   }
 }
 
@@ -130,6 +105,8 @@ struct ListDragReorder: UIViewRepresentable {
   var onStart: (() -> Void)? = nil
   var onEnd: (() -> Void)? = nil
   var stabilizesAnchorOnStart: Bool = false
+  var anchorLookup: (@MainActor () -> DragAnchorSnapshot?)? = nil
+  var isDraggingNow: (@MainActor () -> Bool)? = nil
   var previewCornerRadius: CGFloat? = nil
   var previewInsets: UIEdgeInsets = .zero
   var contextMenu: (() -> UIMenu?)? = nil
@@ -140,7 +117,6 @@ struct ListDragReorder: UIViewRepresentable {
   func makeUIView(context: Context) -> Anchor {
     let view = Anchor()
     view.isUserInteractionEnabled = false
-    view.updateIdentity(scope: scope, id: id)
     context.coordinator.syncInteractions(on: view)
     return view
   }
@@ -148,7 +124,6 @@ struct ListDragReorder: UIViewRepresentable {
   func updateUIView(_ view: Anchor, context: Context) {
     context.coordinator.parent = self
     context.coordinator.drag.isEnabled = enabled
-    view.updateIdentity(scope: scope, id: id)
     context.coordinator.syncInteractions(on: view)
   }
 
@@ -160,20 +135,6 @@ struct ListDragReorder: UIViewRepresentable {
     }
     private weak var host: UIView?
     private var attached: [any UIInteraction] = []
-    private var registeredScope = ""
-    private var registeredId = ""
-
-    func updateIdentity(scope: String, id: String) {
-      guard scope != registeredScope || id != registeredId else { return }
-      if let host, !registeredId.isEmpty {
-        DragAnchorRegistry.unregister(host, scope: registeredScope, id: registeredId)
-      }
-      registeredScope = scope
-      registeredId = id
-      if let host, !registeredId.isEmpty {
-        DragAnchorRegistry.register(host, scope: scope, id: id)
-      }
-    }
 
     override func didMoveToSuperview() {
       super.didMoveToSuperview()
@@ -197,17 +158,11 @@ struct ListDragReorder: UIViewRepresentable {
         }
       }
       guard next !== host else {
-        if let host, !registeredId.isEmpty {
-          DragAnchorRegistry.register(host, scope: registeredScope, id: registeredId)
-        }
         syncHost()
         return
       }
       detach()
       host = next
-      if let host, !registeredId.isEmpty {
-        DragAnchorRegistry.register(host, scope: registeredScope, id: registeredId)
-      }
       syncHost()
     }
 
@@ -223,9 +178,6 @@ struct ListDragReorder: UIViewRepresentable {
     }
 
     func detach() {
-      if let host, !registeredId.isEmpty {
-        DragAnchorRegistry.unregister(host, scope: registeredScope, id: registeredId)
-      }
       attached.forEach { host?.removeInteraction($0) }
       attached = []
       host = nil
@@ -272,17 +224,26 @@ struct ListDragReorder: UIViewRepresentable {
       // scrolled off-screen mid-drag.
       session.localContext = self
       guard parent.stabilizesAnchorOnStart,
-        let cell = interaction.view,
-        let list = enclosingCollectionView(of: cell)
+        let lookup = parent.anchorLookup,
+        let cell = interaction.view as? UICollectionViewCell,
+        let list = enclosingCollectionView(of: cell),
+        let beforeIndexPath = list.indexPath(for: cell)
       else {
         parent.onStart?()
         parent.onDragging(true)
         return
       }
-      let beforeRelativeY = Double(cell.convert(cell.bounds, to: list).minY - list.contentOffset.y)
+      let beforeMinY =
+        list.layoutAttributesForItem(at: beforeIndexPath).map { Double($0.frame.minY) }
+        ?? Double(cell.convert(cell.bounds, to: list).minY)
+      let beforeRelativeY = beforeMinY - Double(list.contentOffset.y)
+      let section = beforeIndexPath.section
+      let beforeTotalItems = list.numberOfItems(inSection: section)
+      let beforeVersion = lookup()?.version ?? 0
       let payload = session.items.first?.localObject as? DragReorderPayload
+      payload?.anchorList = list
+      payload?.anchorSection = section
       let startLocation = session.location(in: list.window ?? list)
-      let scope = parent.scope
       let id = parent.id
       // Hold off swaps while sibling groups collapse so a layout shift cannot cause an accidental move.
       payload?.gateSwapUntilTravel(from: startLocation, distance: 20)
@@ -290,30 +251,97 @@ struct ListDragReorder: UIViewRepresentable {
         parent.onStart?()
         parent.onDragging(true)
       }
-      Task { @MainActor [weak list, weak cell] in
-        await Task.yield()
-        guard payload?.isEnded != true, let list, list.window != nil else { return }
-        UIView.performWithoutAnimation {
-          list.layoutIfNeeded()
-        }
-        guard let anchor = DragAnchorRegistry.view(scope: scope, id: id) ?? cell,
-          anchor.window != nil
+      Task { @MainActor [weak list] in
+        guard let list,
+          let snap = await Self.waitForLayoutSync(
+            list: list,
+            section: section,
+            beforeTotalItems: beforeTotalItems,
+            afterVersion: beforeVersion,
+            expectCollapsed: true,
+            lookup: lookup,
+            shouldAbort: { payload?.isEnded == true }
+          )
         else { return }
-        let minOffsetY = Double(-list.adjustedContentInset.top)
-        let maxOffsetY = Double(list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height)
-        let result = HomeDragCompensation.resolve(
-          beforeRelativeY: beforeRelativeY,
-          afterMinY: Double(anchor.convert(anchor.bounds, to: list).minY),
-          minOffsetY: minOffsetY,
-          maxOffsetY: maxOffsetY
-        )
-        UIView.performWithoutAnimation {
-          list.setContentOffset(CGPoint(x: list.contentOffset.x, y: result.targetOffsetY), animated: false)
-        }
-        if !result.requiresFingerTravel {
+        let outcome = Self.compensateScroll(
+          list: list, section: section, slots: snap.slots, targetId: id, beforeRelativeY: beforeRelativeY)
+        if !outcome.keepTravelGate {
           payload?.clearTravelGate()
         }
       }
+    }
+
+    @MainActor
+    private static func waitForLayoutSync(
+      list: UICollectionView,
+      section: Int,
+      beforeTotalItems: Int,
+      afterVersion beforeVersion: Int,
+      expectCollapsed: Bool,
+      lookup: @MainActor () -> DragAnchorSnapshot?,
+      shouldAbort: @MainActor () -> Bool
+    ) async -> DragAnchorSnapshot? {
+      for attempt in 0..<8 {
+        if attempt == 0 {
+          await Task.yield()
+        } else {
+          try? await Task.sleep(for: .milliseconds(16))
+        }
+        if shouldAbort() || list.window == nil { return nil }
+        guard let snap = lookup(),
+          snap.version > beforeVersion,
+          snap.isCollapsed == expectCollapsed,
+          section >= 0, section < list.numberOfSections
+        else { continue }
+        let expectedTotal = HomeDragAnchor.totalItems(in: snap.slots)
+        if list.numberOfItems(inSection: section) == expectedTotal {
+          return snap
+        }
+      }
+      guard !shouldAbort(), list.window != nil,
+        let snap = lookup(),
+        snap.version > beforeVersion,
+        snap.isCollapsed == expectCollapsed,
+        section >= 0, section < list.numberOfSections
+      else { return nil }
+      let expectedTotal = HomeDragAnchor.totalItems(in: snap.slots)
+      let actualTotal = list.numberOfItems(inSection: section)
+      guard actualTotal == expectedTotal || (expectedTotal != beforeTotalItems && actualTotal != beforeTotalItems)
+      else { return nil }
+      return snap
+    }
+
+    @discardableResult
+    private static func compensateScroll(
+      list: UICollectionView,
+      section: Int,
+      slots: [HomeSectionSlot],
+      targetId: String,
+      beforeRelativeY: Double
+    ) -> HomeDragCompensationOutcome {
+      UIView.performWithoutAnimation {
+        list.layoutIfNeeded()
+      }
+      let minOffsetY = Double(-list.adjustedContentInset.top)
+      let maxOffsetY = Double(list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height)
+      let outcome = HomeDragCompensation.resolveFromLayout(
+        beforeRelativeY: beforeRelativeY,
+        slots: slots,
+        targetId: targetId,
+        minOffsetY: minOffsetY,
+        maxOffsetY: maxOffsetY
+      ) { item in
+        guard item >= 0, section >= 0, section < list.numberOfSections,
+          item < list.numberOfItems(inSection: section)
+        else { return nil }
+        return list.layoutAttributesForItem(at: IndexPath(item: item, section: section)).map { Double($0.frame.minY) }
+      }
+      if let targetOffsetY = outcome.targetOffsetY {
+        UIView.performWithoutAnimation {
+          list.setContentOffset(CGPoint(x: list.contentOffset.x, y: targetOffsetY), animated: false)
+        }
+      }
+      return outcome
     }
 
     private func enclosingCollectionView(of view: UIView) -> UICollectionView? {
@@ -325,9 +353,65 @@ struct ListDragReorder: UIViewRepresentable {
     func dragInteraction(
       _ interaction: UIDragInteraction, session: any UIDragSession, didEndWith operation: UIDropOperation
     ) {
-      (session.items.first?.localObject as? DragReorderPayload)?.isEnded = true
-      parent.onEnd?()
-      parent.onDragging(false)
+      let payload = session.items.first?.localObject as? DragReorderPayload
+      payload?.isEnded = true
+
+      var dropAnchorBefore:
+        (list: UICollectionView, section: Int, beforeTotalItems: Int, beforeRelativeY: Double, beforeVersion: Int)?
+      if parent.stabilizesAnchorOnStart,
+        let lookup = parent.anchorLookup,
+        let list = payload?.anchorList,
+        list.window != nil,
+        let section = payload?.anchorSection,
+        let beforeSnap = lookup(),
+        beforeSnap.isCollapsed,
+        let beforeItem = HomeDragAnchor.itemIndex(in: beforeSnap.slots, targetId: parent.id),
+        section >= 0, section < list.numberOfSections,
+        beforeItem < list.numberOfItems(inSection: section),
+        let attrs = list.layoutAttributesForItem(at: IndexPath(item: beforeItem, section: section))
+      {
+        dropAnchorBefore = (
+          list: list,
+          section: section,
+          beforeTotalItems: list.numberOfItems(inSection: section),
+          beforeRelativeY: Double(attrs.frame.minY - list.contentOffset.y),
+          beforeVersion: beforeSnap.version
+        )
+      }
+
+      if dropAnchorBefore != nil {
+        UIView.performWithoutAnimation {
+          parent.onEnd?()
+          parent.onDragging(false)
+        }
+      } else {
+        parent.onEnd?()
+        parent.onDragging(false)
+      }
+
+      if let dropAnchorBefore, let lookup = parent.anchorLookup {
+        let id = parent.id
+        let isDraggingNow = parent.isDraggingNow
+        let section = dropAnchorBefore.section
+        let beforeTotalItems = dropAnchorBefore.beforeTotalItems
+        let beforeRelativeY = dropAnchorBefore.beforeRelativeY
+        let beforeVersion = dropAnchorBefore.beforeVersion
+        Task { @MainActor [weak list = dropAnchorBefore.list] in
+          guard let list,
+            let snap = await Self.waitForLayoutSync(
+              list: list,
+              section: section,
+              beforeTotalItems: beforeTotalItems,
+              afterVersion: beforeVersion,
+              expectCollapsed: false,
+              lookup: lookup,
+              shouldAbort: { isDraggingNow?() == true }
+            )
+          else { return }
+          Self.compensateScroll(
+            list: list, section: section, slots: snap.slots, targetId: id, beforeRelativeY: beforeRelativeY)
+        }
+      }
     }
 
     func dragInteraction(

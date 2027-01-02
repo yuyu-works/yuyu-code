@@ -160,9 +160,79 @@ public enum HomeReorder {
   }
 }
 
-/// Scroll compensation math when collapsing sibling groups at the start of a Bot or project drag.
+/// One contiguous item run inside a Home List section (a draggable Bot or project group, or a
+/// non-target notice/pinned-node run), used to compute a row's live `IndexPath.item` after sibling
+/// groups collapse or re-expand.
+public struct HomeSectionSlot: Equatable, Sendable {
+  /// Row identity for draggable Bots or projects, or nil for non-target cells.
+  public let id: String?
+  /// Number of `UICollectionView` items this entry occupies in the section right now.
+  public let cellCount: Int
+
+  public init(id: String? = nil, cellCount: Int) {
+    self.id = id
+    self.cellCount = max(0, cellCount)
+  }
+}
+
+/// Resolved `(section, item)` location and total section item count for a Home row.
+public struct HomeSectionPath: Equatable, Sendable {
+  public let section: Int
+  public let item: Int
+  public let sectionTotalItems: Int
+
+  public init(section: Int, item: Int, sectionTotalItems: Int) {
+    self.section = section
+    self.item = item
+    self.sectionTotalItems = sectionTotalItems
+  }
+}
+
+/// Pure index-path locator for Home rows after sibling groups collapse or re-expand.
+public enum HomeDragAnchor {
+  /// Returns the 0-based `IndexPath.item` of `targetId` within a single section, or nil if absent.
+  public static func itemIndex(in slots: [HomeSectionSlot], targetId: String) -> Int? {
+    var offset = 0
+    for slot in slots {
+      if slot.id == targetId { return offset }
+      offset += slot.cellCount
+    }
+    return nil
+  }
+
+  /// Returns the total number of `UICollectionView` items in a section.
+  public static func totalItems(in slots: [HomeSectionSlot]) -> Int {
+    slots.reduce(0) { $0 + $1.cellCount }
+  }
+
+  /// Locates `targetId` across ordered sections, returning its `(section, item)` and section count.
+  public static func locate(in sections: [[HomeSectionSlot]], targetId: String) -> HomeSectionPath? {
+    for (sectionIndex, slots) in sections.enumerated() {
+      if let item = itemIndex(in: slots, targetId: targetId) {
+        return HomeSectionPath(section: sectionIndex, item: item, sectionTotalItems: totalItems(in: slots))
+      }
+    }
+    return nil
+  }
+}
+
+/// Result of layout-based scroll compensation after sibling groups collapse or re-expand.
+public struct HomeDragCompensationOutcome: Equatable, Sendable {
+  /// Target `contentOffset.y` to apply, or nil when the layout position could not be resolved.
+  public let targetOffsetY: Double?
+  /// True when the 20pt finger-travel gate must stay armed (clamped at bounds OR missing layout).
+  public let keepTravelGate: Bool
+
+  public init(targetOffsetY: Double?, keepTravelGate: Bool) {
+    self.targetOffsetY = targetOffsetY
+    self.keepTravelGate = keepTravelGate
+  }
+}
+
+/// Scroll compensation math when collapsing sibling groups at the start of a Bot or project drag
+/// and when re-expanding them on drop.
 public struct HomeDragCompensation: Equatable, Sendable {
-  /// Clamped content offset Y to apply immediately after sibling groups collapse.
+  /// Clamped content offset Y to apply immediately after sibling groups collapse or re-expand.
   public let targetOffsetY: Double
   /// True when the list became too short to keep the dragged row at its original screen Y,
   /// requiring extra finger travel before the first swap.
@@ -185,6 +255,34 @@ public struct HomeDragCompensation: Equatable, Sendable {
     return HomeDragCompensation(
       targetOffsetY: clamped,
       requiresFingerTravel: abs(clamped - desired) > 1
+    )
+  }
+
+  /// Resolves scroll compensation by locating `targetId` in the current section `slots` and
+  /// querying collection-view layout attributes directly instead of measuring a potentially recycled
+  /// cell view. Keeps the travel gate armed whenever the item or layout frame cannot be resolved.
+  public static func resolveFromLayout(
+    beforeRelativeY: Double,
+    slots: [HomeSectionSlot],
+    targetId: String,
+    minOffsetY: Double,
+    maxOffsetY: Double,
+    layoutMinY: (_ item: Int) -> Double?
+  ) -> HomeDragCompensationOutcome {
+    guard let item = HomeDragAnchor.itemIndex(in: slots, targetId: targetId),
+      let afterMinY = layoutMinY(item)
+    else {
+      return HomeDragCompensationOutcome(targetOffsetY: nil, keepTravelGate: true)
+    }
+    let result = resolve(
+      beforeRelativeY: beforeRelativeY,
+      afterMinY: afterMinY,
+      minOffsetY: minOffsetY,
+      maxOffsetY: maxOffsetY
+    )
+    return HomeDragCompensationOutcome(
+      targetOffsetY: result.targetOffsetY,
+      keepTravelGate: result.requiresFingerTravel
     )
   }
 

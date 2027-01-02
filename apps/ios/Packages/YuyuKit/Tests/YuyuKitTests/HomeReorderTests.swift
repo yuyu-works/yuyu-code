@@ -361,4 +361,93 @@ import Testing
     #expect(!HomeDragCompensation.clearedTravel(dx: 8, dy: 10, minimumDistance: 20))
     #expect(HomeDragCompensation.clearedTravel(dx: 12, dy: 16, minimumDistance: 20))
   }
+
+  @Test func sectionSlotLocatorFindsIndexAcrossMultiSectionAndSingleSection() {
+    let sections: [[HomeSectionSlot]] = [
+      [HomeSectionSlot(id: "pin-b1", cellCount: 1), HomeSectionSlot(id: "pin-p1", cellCount: 4)],
+      [
+        HomeSectionSlot(cellCount: 1),  // gap notice
+        HomeSectionSlot(id: "b1", cellCount: 1),
+        HomeSectionSlot(id: "b2", cellCount: 1),
+        HomeSectionSlot(id: "p1", cellCount: 1),
+        HomeSectionSlot(cellCount: 2),  // pinned node (card + gap)
+        HomeSectionSlot(id: "p2", cellCount: 7),  // dragged row still expanded
+        HomeSectionSlot(id: "p3", cellCount: 1),
+      ],
+    ]
+    let p2 = HomeDragAnchor.locate(in: sections, targetId: "p2")
+    #expect(p2 == HomeSectionPath(section: 1, item: 6, sectionTotalItems: 14))
+    let p3 = HomeDragAnchor.locate(in: sections, targetId: "p3")
+    #expect(p3 == HomeSectionPath(section: 1, item: 13, sectionTotalItems: 14))
+    #expect(HomeDragAnchor.locate(in: sections, targetId: "missing") == nil)
+  }
+
+  @Test func layoutCompensationIgnoresRecycledCellAndKeepsGateWhenClampedOrMissing() {
+    // 1. Four expanded groups of 6 rows collapse above `p5`: `p5` moves from old item 28 to item 4.
+    // Even if the old cell view was recycled and still reports stale minY = 2100, layout attributes
+    // for item 4 report minY = 340 -> compensates fully to offset 40 and clears the 20pt travel gate.
+    let collapsedSlots: [HomeSectionSlot] = [
+      HomeSectionSlot(id: "p1", cellCount: 1),
+      HomeSectionSlot(id: "p2", cellCount: 1),
+      HomeSectionSlot(id: "p3", cellCount: 1),
+      HomeSectionSlot(id: "p4", cellCount: 1),
+      HomeSectionSlot(id: "p5", cellCount: 13),  // dragged project stays expanded
+      HomeSectionSlot(id: "p6", cellCount: 1),
+    ]
+    let layoutFrames: [Int: Double] = [0: 0, 1: 66, 2: 132, 3: 198, 4: 340, 17: 1300]
+    let fullComp = HomeDragCompensation.resolveFromLayout(
+      beforeRelativeY: 300,
+      slots: collapsedSlots,
+      targetId: "p5",
+      minOffsetY: 0,
+      maxOffsetY: 1200
+    ) { item in layoutFrames[item] }
+    #expect(fullComp == HomeDragCompensationOutcome(targetOffsetY: 40, keepTravelGate: false))
+
+    // 2. Clamped at top (cannot reach beforeRelativeY = 300 because afterMinY = 264):
+    // compensates as far as top (0) and keeps the 20pt travel gate armed.
+    let clampedComp = HomeDragCompensation.resolveFromLayout(
+      beforeRelativeY: 300,
+      slots: collapsedSlots,
+      targetId: "p5",
+      minOffsetY: 0,
+      maxOffsetY: 600
+    ) { item in item == 4 ? 264 : nil }
+    #expect(clampedComp == HomeDragCompensationOutcome(targetOffsetY: 0, keepTravelGate: true))
+
+    // 3. Missing item or nil layout attributes must NEVER release the 20pt travel gate.
+    let missingLayout = HomeDragCompensation.resolveFromLayout(
+      beforeRelativeY: 300,
+      slots: collapsedSlots,
+      targetId: "p5",
+      minOffsetY: 0,
+      maxOffsetY: 1200
+    ) { _ in nil }
+    #expect(missingLayout == HomeDragCompensationOutcome(targetOffsetY: nil, keepTravelGate: true))
+
+    let missingItem = HomeDragCompensation.resolveFromLayout(
+      beforeRelativeY: 300,
+      slots: collapsedSlots,
+      targetId: "gone",
+      minOffsetY: 0,
+      maxOffsetY: 1200
+    ) { item in layoutFrames[item] }
+    #expect(missingItem == HomeDragCompensationOutcome(targetOffsetY: nil, keepTravelGate: true))
+
+    // 4. On drop, sibling groups re-expand and `p5` now sits after `p1` (item 13, minY = 1020):
+    // the same layout-based resolver keeps `p5` at its screen height (beforeRelativeY = 220).
+    let reexpandedSlots: [HomeSectionSlot] = [
+      HomeSectionSlot(id: "p1", cellCount: 13),
+      HomeSectionSlot(id: "p5", cellCount: 13),
+      HomeSectionSlot(id: "p2", cellCount: 13),
+    ]
+    let dropComp = HomeDragCompensation.resolveFromLayout(
+      beforeRelativeY: 220,
+      slots: reexpandedSlots,
+      targetId: "p5",
+      minOffsetY: 0,
+      maxOffsetY: 2000
+    ) { item in item == 13 ? 1020 : nil }
+    #expect(dropComp == HomeDragCompensationOutcome(targetOffsetY: 800, keepTravelGate: false))
+  }
 }

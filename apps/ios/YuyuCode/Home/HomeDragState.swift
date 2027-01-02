@@ -9,6 +9,8 @@ struct HomeRowDrag {
   let id: String
   let enabled: Bool
   var stabilizesAnchorOnStart: Bool = false
+  var anchorLookup: (@MainActor () -> DragAnchorSnapshot?)? = nil
+  var isDraggingNow: (@MainActor () -> Bool)? = nil
   var previewCornerRadius: CGFloat? = 18
   var previewInsets: UIEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
   var moveUp: (() -> Void)? = nil
@@ -30,6 +32,9 @@ final class HomeDragState {
   private(set) var session = HomeDragSession()
   private(set) var collapseMode: CollapseMode = .none
   @ObservationIgnored private var activeHostId: String?
+  @ObservationIgnored private var sectionSlots: [String: [HomeSectionSlot]] = [:]
+  @ObservationIgnored private var sectionCollapsed = false
+  @ObservationIgnored private var sectionSnapshotVersion = 0
 
   var activeScope: String? { session.activeScope }
   var activeId: String? { session.activeId }
@@ -99,6 +104,20 @@ final class HomeDragState {
     cancel()
   }
 
+  /// Stores the latest rendered Home section slot layout (non-observed) so layout-based scroll
+  /// compensation can compute exact post-collapse / post-expand item indices.
+  func recordSections(_ sections: [String: [HomeSectionSlot]]) {
+    sectionSlots = sections
+    sectionCollapsed = collapseMode != .none
+    sectionSnapshotVersion &+= 1
+  }
+
+  func anchorSnapshot(forSection sectionKey: String) -> DragAnchorSnapshot? {
+    guard let slots = sectionSlots[sectionKey] else { return nil }
+    return DragAnchorSnapshot(
+      slots: slots, version: sectionSnapshotVersion, isCollapsed: sectionCollapsed)
+  }
+
   /// Resolves the target index inside the latest `ids` array from `(moved, prev, next)` at drop time.
   static func targetIndex(in ids: [String], moved: String, prev: String?, next: String?) -> Int? {
     guard let from = ids.firstIndex(of: moved) else { return nil }
@@ -136,6 +155,8 @@ extension View {
             onStart: drag.onStart,
             onEnd: drag.onEnd,
             stabilizesAnchorOnStart: drag.stabilizesAnchorOnStart,
+            anchorLookup: drag.anchorLookup,
+            isDraggingNow: drag.isDraggingNow,
             previewCornerRadius: drag.previewCornerRadius,
             previewInsets: drag.previewInsets,
             contextMenu: uiMenu,
