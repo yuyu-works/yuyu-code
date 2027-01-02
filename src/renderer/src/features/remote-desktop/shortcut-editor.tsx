@@ -103,12 +103,14 @@ export function ShortcutEditor({
   settings,
   literal,
   create,
+  locked,
   close,
   finalFocus,
 }: {
   settings: ReturnType<typeof useShortcutSettings>
   literal: boolean
   create: boolean
+  locked?: boolean
   close(): void
   finalFocus: RefObject<HTMLElement | null>
 }) {
@@ -120,8 +122,9 @@ export function ShortcutEditor({
   const { hand, others } = shortcutGroups(items ?? [], os)
   const full = hand.length + others.length >= MAX_SHORTCUTS
   const busy = !items || !!saving
+  const saveDisabled = busy || !!locked
   const move = (from: number, to: number) => {
-    if (!hand[from] || !hand[to] || from === to) return
+    if (locked || !hand[from] || !hand[to] || from === to) return
     update({ kind: 'move', id: hand[from].id, target: hand[to].id, after: from < to })
   }
   const back = () => {
@@ -130,6 +133,7 @@ export function ShortcutEditor({
     else setForm(null)
   }
   function apply(edit: ShortcutEdit) {
+    if (locked) return
     update(edit, () => {
       if (edit.kind === 'add') setDraft(emptyShortcut)
       back()
@@ -140,9 +144,9 @@ export function ShortcutEditor({
       key={item.id}
       item={item}
       index={index}
-      disabled={busy}
+      disabled={saveDisabled}
       os={os}
-      toggle={() => update({ kind: item.hand ? 'unpin' : 'pin', id: item.id })}
+      toggle={() => !locked && update({ kind: item.hand ? 'unpin' : 'pin', id: item.id })}
       edit={() => {
         const { name, key } = shortcutText(item, os, t)
         setForm({ id: item.id, name: name ?? '', nameChanged: !!item.key, key })
@@ -199,7 +203,7 @@ export function ShortcutEditor({
             }}
             os={os}
             literal={literal}
-            disabled={busy || (!form.id && full)}
+            disabled={saveDisabled || (!form.id && full)}
             saving={!!saving}
             cancel={() => {
               if (!form.id) setDraft(form)
@@ -247,7 +251,7 @@ export function ShortcutEditor({
               <ol aria-label={t('shortcuts.others')}>{others.map(row)}</ol>
             </GlideList>
             <div className="flex justify-end">
-              <Button size="md" disabled={busy || full} onClick={() => setForm(draft)}>
+              <Button size="md" disabled={saveDisabled || full} onClick={() => setForm(draft)}>
                 <Icon icon={Add01Icon} size={14} />
                 {t('shortcuts.add')}
               </Button>
