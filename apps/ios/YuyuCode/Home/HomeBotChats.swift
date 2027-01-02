@@ -96,22 +96,18 @@ struct HomeBotChats: View {
     let host = item.host
     let baseList = BotChatList(latestBot, on: host)
     let before = app.botChatOrders.order(hostId: host.id, botId: latestBot.id)
-    let listed: [BotChat] =
-      if let before {
-        BotChatOrdering.order(
-          baseList.chats,
-          mainId: baseList.mainId,
-          order: before,
-          id: \.id,
-          createdAt: \.createdAt,
-          activityAt: { chat in
-            let summary = chat.sessionId.flatMap { host.summary($0) }
-            return chat.activityTimestamp(summary: summary)
-          }
-        )
-      } else {
-        baseList.chats
+    let listed = BotChatOrdering.baseChatsForMove(
+      latest: baseList.chats,
+      screenOrder: list.every.map(\.id),
+      mainId: baseList.mainId,
+      before: before,
+      id: \.id,
+      createdAt: \.createdAt,
+      activityAt: { chat in
+        let summary = chat.sessionId.flatMap { host.summary($0) }
+        return chat.activityTimestamp(summary: summary)
       }
+    )
     guard
       let target = BotChatOrdering.targetForDrop(
         listed: listed, mainId: baseList.mainId, moved: moved, prev: prev, next: next, chatId: \.id),

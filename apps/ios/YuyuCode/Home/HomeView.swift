@@ -113,11 +113,6 @@ struct HomeView: View {
         drag.cancelIfHostDisconnected(disconnected)
       }
     }
-    .onChange(of: liveBotIdsByHost, initial: true) { _, byHost in
-      for (hostId, ids) in byHost {
-        app.botChatOrders.pruneBots(hostId: hostId, keeping: Set(ids))
-      }
-    }
     .onAppear {
       onScreen = true
       board.setCovered(false)
@@ -525,6 +520,7 @@ struct HomeView: View {
         scope: botScope,
         id: item.id,
         enabled: canDragBot,
+        stabilizesAnchorOnStart: true,
         previewCornerRadius: 18,
         previewInsets: UIEdgeInsets(top: 0, left: 12, bottom: open ? 0 : 8, right: 12),
         moveUp: botMoveUp,
@@ -634,6 +630,7 @@ struct HomeView: View {
         scope: projScope,
         id: item.id,
         enabled: canDragProject,
+        stabilizesAnchorOnStart: true,
         previewCornerRadius: 18,
         previewInsets: UIEdgeInsets(top: 0, left: 12, bottom: (unfolded || joinedBelow) ? 0 : 8, right: 12),
         moveUp: projectMoveUp,
@@ -841,14 +838,6 @@ struct HomeView: View {
 
   private var connectedHostIds: Set<String> {
     Set(hosts.filter(\.state.isConnected).map(\.id))
-  }
-
-  private var liveBotIdsByHost: [String: [String]] {
-    var result: [String: [String]] = [:]
-    for host in app.hosts where host.botsLoadedLive && host.gaps[.bots] == nil {
-      result[host.id] = host.bots.map(\.id)
-    }
-    return result
   }
 
   private func movable(_ item: HomeProject, across: Bool, among items: [HomeProject]) -> Bool {

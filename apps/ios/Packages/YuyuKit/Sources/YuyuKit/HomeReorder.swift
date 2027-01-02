@@ -87,3 +87,37 @@ public enum HomeReorder {
     connected && !readingLists && !readOnly && !filtered && !archived && hasSessionSort && movableCount > 1
   }
 }
+
+/// Scroll compensation math when collapsing sibling groups at the start of a Bot or project drag.
+public struct HomeDragCompensation: Equatable, Sendable {
+  /// Clamped content offset Y to apply immediately after sibling groups collapse.
+  public let targetOffsetY: Double
+  /// True when the list became too short to keep the dragged row at its original screen Y,
+  /// requiring extra finger travel before the first swap.
+  public let requiresFingerTravel: Bool
+
+  public init(targetOffsetY: Double, requiresFingerTravel: Bool) {
+    self.targetOffsetY = targetOffsetY
+    self.requiresFingerTravel = requiresFingerTravel
+  }
+
+  public static func resolve(
+    beforeRelativeY: Double,
+    afterMinY: Double,
+    minOffsetY: Double,
+    maxOffsetY: Double
+  ) -> HomeDragCompensation {
+    let desired = afterMinY - beforeRelativeY
+    let upper = max(minOffsetY, maxOffsetY)
+    let clamped = min(upper, max(minOffsetY, desired))
+    return HomeDragCompensation(
+      targetOffsetY: clamped,
+      requiresFingerTravel: abs(clamped - desired) > 1
+    )
+  }
+
+  /// Whether finger movement `(dx, dy)` has cleared the required minimum distance.
+  public static func clearedTravel(dx: Double, dy: Double, minimumDistance: Double = 20) -> Bool {
+    (dx * dx + dy * dy) >= (minimumDistance * minimumDistance)
+  }
+}

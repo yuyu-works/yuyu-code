@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// Shared payload carried by an in-app drag session so drops only land among matching peers and
 /// rapid boundary crossings do not ping-pong during the reorder spring animation.
@@ -9,15 +10,37 @@ private final class DragReorderPayload {
   let id: String
   private var lastTarget: String?
   private var lastSwap: ContinuousClock.Instant?
+  private var travelOrigin: CGPoint?
+  private var minimumTravel: Double = 0
+
+  var hasTravelGate: Bool { travelOrigin != nil && minimumTravel > 0 }
 
   init(scope: String, id: String) {
     self.scope = scope
     self.id = id
   }
 
-  /// Guards against oscillating back across the same pair while the list animates the swap.
-  func shouldSwap(with target: String) -> Bool {
+  func gateSwapUntilTravel(from origin: CGPoint, distance: Double = 20) {
+    travelOrigin = origin
+    minimumTravel = distance
+  }
+
+  func clearTravelGate() {
+    travelOrigin = nil
+    minimumTravel = 0
+  }
+
+  /// Guards against accidental swaps after collapsing a short list and rapid ping-ponging across
+  /// the same pair during the reorder spring animation.
+  func shouldSwap(with target: String, at location: CGPoint? = nil) -> Bool {
     guard target != id else { return false }
+    if let origin = travelOrigin, minimumTravel > 0 {
+      guard let location,
+        HomeDragCompensation.clearedTravel(
+          dx: Double(location.x - origin.x), dy: Double(location.y - origin.y), minimumDistance: minimumTravel)
+      else { return false }
+      clearTravelGate()
+    }
     let now = ContinuousClock.now
     if lastTarget == target, let lastSwap, now - lastSwap < .milliseconds(180) {
       return false
@@ -26,6 +49,68 @@ private final class DragReorderPayload {
     lastSwap = now
     return true
   }
+}
+
+/// Tracks active cell views per `(scope, id)` so scroll compensation can locate the dragged row
+/// immediately after sibling groups collapse.
+@MainActor
+private enum DragAnchorRegistry {
+  private final class WeakBox {
+    weak var view: UIView?
+    init(_ view: UIView) { self.view = view }
+  }
+
+  private static var cells: [String: WeakBox] = [:]
+
+  private static func key(scope: String, id: String) -> String { "\(scope)\u{0}\(id)" }
+
+  static func register(_ view: UIView, scope: String, id: String) {
+    cells[key(scope: scope, id: id)] = WeakBox(view)
+  }
+
+  static func unregister(_ view: UIView, scope: String, id: String) {
+    let k = key(scope: scope, id: id)
+    if cells[k]?.view == nil || cells[k]?.view === view {
+      cells.removeValue(forKey: k)
+    }
+  }
+
+  static func view(scope: String, id: String) -> UIView? {
+    let k = key(scope: scope, id: id)
+    guard let view = cells[k]?.view else {
+      cells.removeValue(forKey: k)
+      return nil
+    }
+    return view
+  }
+}
+
+/// List-wide fallback drop interaction installed once per `UICollectionView` so releasing a finger
+/// over inter-card gaps, footers, headers, or blank list space still commits `.move` instead of
+/// reporting `.cancel`. Only accepts in-app `DragReorderPayload` sessions and never alters order.
+@MainActor
+private final class ListDropCatcher: NSObject, UIDropInteractionDelegate {
+  private static let installed = NSMapTable<UICollectionView, ListDropCatcher>.weakToStrongObjects()
+  private lazy var interaction = UIDropInteraction(delegate: self)
+
+  static func ensureInstalled(on list: UICollectionView) {
+    guard installed.object(forKey: list) == nil else { return }
+    let catcher = ListDropCatcher()
+    list.addInteraction(catcher.interaction)
+    installed.setObject(catcher, forKey: list)
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession) -> Bool {
+    session.localDragSession?.items.first?.localObject is DragReorderPayload
+  }
+
+  func dropInteraction(
+    _ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession
+  ) -> UIDropProposal {
+    UIDropProposal(operation: .move)
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {}
 }
 
 /// Attaches UIKit drag-and-drop (and an optional native context menu) to the enclosing `List` or
@@ -43,6 +128,7 @@ struct ListDragReorder: UIViewRepresentable {
   var onDragging: (Bool) -> Void = { _ in }
   var onStart: (() -> Void)? = nil
   var onEnd: ((_ committed: Bool) -> Void)? = nil
+  var stabilizesAnchorOnStart: Bool = false
   var previewCornerRadius: CGFloat? = nil
   var previewInsets: UIEdgeInsets = .zero
   var contextMenu: (() -> UIMenu?)? = nil
@@ -53,6 +139,7 @@ struct ListDragReorder: UIViewRepresentable {
   func makeUIView(context: Context) -> Anchor {
     let view = Anchor()
     view.isUserInteractionEnabled = false
+    view.updateIdentity(scope: scope, id: id)
     context.coordinator.syncInteractions(on: view)
     return view
   }
@@ -60,6 +147,7 @@ struct ListDragReorder: UIViewRepresentable {
   func updateUIView(_ view: Anchor, context: Context) {
     context.coordinator.parent = self
     context.coordinator.drag.isEnabled = enabled
+    view.updateIdentity(scope: scope, id: id)
     context.coordinator.syncInteractions(on: view)
   }
 
@@ -71,6 +159,20 @@ struct ListDragReorder: UIViewRepresentable {
     }
     private weak var host: UIView?
     private var attached: [any UIInteraction] = []
+    private var registeredScope = ""
+    private var registeredId = ""
+
+    func updateIdentity(scope: String, id: String) {
+      guard scope != registeredScope || id != registeredId else { return }
+      if let host, !registeredId.isEmpty {
+        DragAnchorRegistry.unregister(host, scope: registeredScope, id: registeredId)
+      }
+      registeredScope = scope
+      registeredId = id
+      if let host, !registeredId.isEmpty {
+        DragAnchorRegistry.register(host, scope: scope, id: id)
+      }
+    }
 
     override func didMoveToSuperview() {
       super.didMoveToSuperview()
@@ -86,12 +188,25 @@ struct ListDragReorder: UIViewRepresentable {
       guard window != nil else { return detach() }
       var next = superview
       while let view = next, !(view is UICollectionReusableView) { next = view.superview }
+      if let reusable = next {
+        var ancestor = reusable.superview
+        while let view = ancestor, !(view is UICollectionView) { ancestor = view.superview }
+        if let list = ancestor as? UICollectionView {
+          ListDropCatcher.ensureInstalled(on: list)
+        }
+      }
       guard next !== host else {
+        if let host, !registeredId.isEmpty {
+          DragAnchorRegistry.register(host, scope: registeredScope, id: registeredId)
+        }
         syncHost()
         return
       }
       detach()
       host = next
+      if let host, !registeredId.isEmpty {
+        DragAnchorRegistry.register(host, scope: registeredScope, id: registeredId)
+      }
       syncHost()
     }
 
@@ -107,6 +222,9 @@ struct ListDragReorder: UIViewRepresentable {
     }
 
     func detach() {
+      if let host, !registeredId.isEmpty {
+        DragAnchorRegistry.unregister(host, scope: registeredScope, id: registeredId)
+      }
       attached.forEach { host?.removeInteraction($0) }
       attached = []
       host = nil
@@ -152,8 +270,55 @@ struct ListDragReorder: UIViewRepresentable {
       // Retain self on the session so `didEndWith` always runs even if the cell is recycled or
       // scrolled off-screen mid-drag.
       session.localContext = self
-      parent.onStart?()
-      parent.onDragging(true)
+      guard parent.stabilizesAnchorOnStart,
+        let cell = interaction.view,
+        let list = enclosingCollectionView(of: cell)
+      else {
+        parent.onStart?()
+        parent.onDragging(true)
+        return
+      }
+      let beforeRelativeY = Double(cell.frame.minY - list.contentOffset.y)
+      let payload = session.items.first?.localObject as? DragReorderPayload
+      let startLocation = session.location(in: list.window ?? list)
+      let scope = parent.scope
+      let id = parent.id
+      // Hold off swaps while sibling groups collapse so a layout shift cannot cause an accidental move.
+      payload?.gateSwapUntilTravel(from: startLocation, distance: 20)
+      UIView.performWithoutAnimation {
+        parent.onStart?()
+        parent.onDragging(true)
+      }
+      Task { @MainActor [weak list, weak cell] in
+        await Task.yield()
+        guard let list, list.window != nil else { return }
+        UIView.performWithoutAnimation {
+          list.layoutIfNeeded()
+        }
+        guard let anchor = DragAnchorRegistry.view(scope: scope, id: id) ?? cell,
+          anchor.window != nil
+        else { return }
+        let minOffsetY = Double(-list.adjustedContentInset.top)
+        let maxOffsetY = Double(list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height)
+        let result = HomeDragCompensation.resolve(
+          beforeRelativeY: beforeRelativeY,
+          afterMinY: Double(anchor.frame.minY),
+          minOffsetY: minOffsetY,
+          maxOffsetY: maxOffsetY
+        )
+        UIView.performWithoutAnimation {
+          list.setContentOffset(CGPoint(x: list.contentOffset.x, y: result.targetOffsetY), animated: false)
+        }
+        if !result.requiresFingerTravel {
+          payload?.clearTravelGate()
+        }
+      }
+    }
+
+    private func enclosingCollectionView(of view: UIView) -> UICollectionView? {
+      var ancestor = view.superview
+      while let current = ancestor, !(current is UICollectionView) { ancestor = current.superview }
+      return ancestor as? UICollectionView
     }
 
     func dragInteraction(
@@ -175,15 +340,25 @@ struct ListDragReorder: UIViewRepresentable {
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: any UIDropSession) {
-      guard parent.enabled, let payload = payload(session), payload.scope == parent.scope,
-        payload.shouldSwap(with: parent.id)
-      else { return }
+      guard parent.enabled, let payload = payload(session), payload.scope == parent.scope else { return }
+      let location = session.location(in: interaction.view?.window ?? interaction.view)
+      guard payload.shouldSwap(with: parent.id, at: location) else { return }
       parent.onReorder(payload.id)
     }
 
     func dropInteraction(
       _ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession
-    ) -> UIDropProposal { UIDropProposal(operation: .move) }
+    ) -> UIDropProposal {
+      if parent.enabled, let payload = payload(session), payload.scope == parent.scope, payload.hasTravelGate {
+        let location = session.location(in: interaction.view?.window ?? interaction.view)
+        if payload.shouldSwap(with: parent.id, at: location) {
+          parent.onReorder(payload.id)
+        }
+      }
+      return UIDropProposal(operation: .move)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {}
 
     private func payload(_ session: any UIDropSession) -> DragReorderPayload? {
       session.localDragSession?.items.first?.localObject as? DragReorderPayload

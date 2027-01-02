@@ -139,6 +139,42 @@ public enum BotChatOrdering {
     return target == moved ? nil : target
   }
 
+  /// Resolves the base chat list before applying a drag move. On the first drag (`before == nil`),
+  /// keeps the on-screen order (`screenOrder`) so peers whose timestamps shifted never swap
+  /// unexpectedly, while dropping removed chats and retaining newly arrived ones.
+  public static func baseChatsForMove<T>(
+    latest: [T],
+    screenOrder: [String],
+    mainId: String?,
+    before: BotChatOrder?,
+    id: (T) -> String,
+    createdAt: (T) -> Double,
+    activityAt: (T) -> Double
+  ) -> [T] {
+    if let before {
+      return order(latest, mainId: mainId, order: before, id: id, createdAt: createdAt, activityAt: activityAt)
+    }
+    var rank: [String: Int] = [:]
+    for (index, chatId) in screenOrder.enumerated() where rank[chatId] == nil {
+      rank[chatId] = index
+    }
+    let indexed = latest.enumerated().map { (offset: $0.offset, value: $0.element) }
+    let lead = indexed.filter { id($0.value) == mainId }.map(\.value)
+    let others =
+      indexed
+      .filter { id($0.value) != mainId }
+      .sorted { a, b in
+        switch (rank[id(a.value)], rank[id(b.value)]) {
+        case (let x?, let y?): return x < y
+        case (_?, nil): return true
+        case (nil, _?): return false
+        case (nil, nil): return a.offset < b.offset
+        }
+      }
+      .map(\.value)
+    return lead + others
+  }
+
   /// Drops entries whose keys satisfy `gone`, keeping the rest untouched.
   public static func prune(
     _ orders: [String: BotChatOrder],

@@ -7,6 +7,7 @@ struct HomeRowDrag {
   let scope: String
   let id: String
   let enabled: Bool
+  var stabilizesAnchorOnStart: Bool = false
   var previewCornerRadius: CGFloat? = 18
   var previewInsets: UIEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
   var moveUp: (() -> Void)? = nil
@@ -168,6 +169,7 @@ extension View {
             enabled: drag.enabled,
             onStart: drag.onStart,
             onEnd: drag.onEnd,
+            stabilizesAnchorOnStart: drag.stabilizesAnchorOnStart,
             previewCornerRadius: drag.previewCornerRadius,
             previewInsets: drag.previewInsets,
             contextMenu: uiMenu,

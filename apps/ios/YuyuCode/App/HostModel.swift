@@ -1985,6 +1985,7 @@ final class HostModel: Identifiable {
       saveLists()
       settleBotOrder()
       reconcileBotShares()
+      app?.botChatOrders.pruneBots(hostId: id, keeping: Set(bots.map(\.id)))
     } else if connection == welcomeGeneration, state.isConnected, !botsLoadedLive,
       cache.isPendingList(.bots, epoch: botsAskEpoch)
     {
@@ -2113,6 +2114,7 @@ final class HostModel: Identifiable {
   func moveBotHome(_ botId: String, toHostId hostId: String) async throws {
     try await client.moveBotHome(botId, hostId: hostId)
     cache.apply(.botRemoved(botId: botId))
+    app?.botChatOrders.set(nil, hostId: id, botId: botId)
     AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
     botAvatarVersions[botId, default: 0] &+= 1
     saveLists()
@@ -2434,6 +2436,7 @@ final class HostModel: Identifiable {
     try await client.deleteBot(botId, keepSessions: keepSessions)
     guard connection == welcomeGeneration, !wasRemoved else { return }
     cache.apply(.botRemoved(botId: botId))
+    app?.botChatOrders.set(nil, hostId: id, botId: botId)
     AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
     botAvatarVersions[botId, default: 0] &+= 1
     app?.prunePendingShares(forHost: id, botId: botId)
@@ -3080,6 +3083,7 @@ final class HostModel: Identifiable {
           discardDrafts(of: [sessionId])
           client.pictures.forget(sessions: [sessionId])
         case .botRemoved(let botId):
+          app?.botChatOrders.set(nil, hostId: id, botId: botId)
           AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
           botAvatarVersions[botId, default: 0] &+= 1
           app?.prunePendingShares(forHost: id, botId: botId)
@@ -3844,7 +3848,10 @@ final class HostModel: Identifiable {
     }
     guard !work.isInterrupted else { return }
     note(work.gaps, of: [.tasks, .bots])
-    if botsAnswered { reconcileBotShares() }
+    if botsAnswered {
+      reconcileBotShares()
+      app?.botChatOrders.pruneBots(hostId: id, keeping: Set(bots.map(\.id)))
+    }
     if gaps.isEmpty {
       connectionRecovery.reloadSucceeded(generation: generation)
     } else {
