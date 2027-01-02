@@ -420,7 +420,8 @@ export class ViewerClipboard {
   private takeBack(id: number): void {
     const at = this.sent.findIndex((text) => text.id === id)
     if (at < 0) return
-    const [{ before }] = this.sent.splice(at, 1) as [{ before: string | null }]
+    const { before } = this.sent[at]!
+    this.sent.splice(at, 1)
     const next = this.sent[at]
     if (next) next.before = before
     else this.both = before

@@ -187,7 +187,7 @@ export interface HostClip {
   files?: HostClipboardFiles
   link: ClipTransfer
   /** Whether a picture waits for the input that was sent before it. */
-  readonly placing: boolean
+  readonly placing?: boolean
   aim(id: number): void
   blur(discard?: boolean): void
   start(): void
