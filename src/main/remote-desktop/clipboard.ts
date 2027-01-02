@@ -284,7 +284,6 @@ export class ClipboardShare {
       done: (pasted: boolean) => void,
     ) => {
       const run = async () => {
-        const image = images.get(offer.id)
         await this.free()
         if (!offer.current()) return
         const expected = await this.unchanged(offer.stamp)
@@ -307,6 +306,8 @@ export class ClipboardShare {
         const stamp = await written
         if (stamp === null || (await this.sequence()) !== stamp)
           throw new Error('Clipboard changed')
+        // Its place may have come while it was being written.
+        const image = images.get(offer.id)
         const current = () =>
           offer.current() &&
           (image
@@ -397,7 +398,8 @@ export class ClipboardShare {
         if (open.length >= 2) open.at(-1)!.finish(false)
         const image = new ImagePaste(viewer.inputTarget, () => images.delete(id))
         images.set(id, image)
-        if (ended.delete(id)) image.finish(false, viewer.capture?.awaitingHandoverAck)
+        // What was typed right behind it could not know, as with an offer declined before a switch.
+        if (ended.delete(id)) image.finish(false, true)
         const place = (kept: boolean) => {
           if (kept) return image.attach(() => this.focus)
           if (file?.id === id) file = undefined

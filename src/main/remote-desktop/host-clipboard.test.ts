@@ -850,6 +850,44 @@ describe('input following an image paste', () => {
     expect(h.inputs()).toEqual([paste, paste])
   })
 
+  it('sends no Enter after a picture that ended before its place came', async () => {
+    const h = await ready()
+    h.clip.push(clipFrame(4, 1))
+    h.send({ type: 'clipboard.target', id: 1 })
+    h.send({ type: 'input', event: ENTER })
+    await advance()
+    expect(h.inputs()).toEqual([])
+    h.send({ type: 'input', event: ENTER })
+    expect(h.inputs()).toEqual([ENTER])
+  })
+
+  it('pastes a picture whose place came while it was being written', async () => {
+    const h = await ready()
+    const writing = Promise.withResolvers<void>()
+    const write = h.clipboard.writeImage!
+    h.clipboard.writeImage = async (...args) => {
+      await writing.promise
+      return write(...args)
+    }
+    h.clip.push(
+      clipFrame(
+        1,
+        1,
+        h.png.length,
+        new TextEncoder().encode(JSON.stringify(imageInfo(h.png))),
+        true,
+      ),
+    )
+    await advance()
+    h.clip.push(clipFrame(3, 1, 0, h.png))
+    await advance()
+    h.send({ type: 'clipboard.target', id: 1 })
+    h.send({ type: 'input', event: ENTER })
+    writing.resolve()
+    await advance(250)
+    expect(h.inputs()).toEqual([paste, ENTER])
+  })
+
   async function switching(begin?: () => void) {
     const h = await ready()
     // A pasted text waits on node:timers/promises.
