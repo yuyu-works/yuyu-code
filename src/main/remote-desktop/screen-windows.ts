@@ -565,8 +565,9 @@ export class ScreenWindows {
   private handControlOver(entry: Entry, close: () => void): boolean {
     const { hostId } = entry.target
     const own = liveContents(entry.window)
-    const around = own && this.displays.around(hostId, own)
-    if (entry.closing || entry.handing || !around?.others.length || this.quitting()) return false
+    if (!own || entry.closing || entry.handing || this.quitting()) return false
+    const around = this.displays.around(hostId, own)
+    if (!around?.others.length) return false
     const { viewerId: from, others } = around
     const stop = () => {
       clearTimeout(timer)
