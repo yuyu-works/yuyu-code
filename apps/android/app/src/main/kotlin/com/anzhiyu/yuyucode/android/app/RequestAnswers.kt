@@ -747,7 +747,7 @@ class RequestAnswerer(
                 val changed = awaited == false || changedWhileWaiting()
                 if (changed || beforeSend?.invoke() == false) {
                     // A side chat can still show a card fetched outside the main session cache.
-                    if (awaitCurrent != null || beforeSend != null || link != null || subject is ThreadRequest.BotTargetAccess ||
+                    if (beforeSend != null || link != null || subject is ThreadRequest.BotTargetAccess ||
                         request is ThreadRequest.BotWorkRequest || (!batchAllow && request is ThreadRequest.Permission)
                     ) {
                         val words = YuyuStrings.t("Couldn't send your answer")
