@@ -404,6 +404,7 @@ fun BotChatScreen(
     host: HostModel,
     botId: String,
     chatId: String = "main",
+    chatSelectionEpoch: Int = 0,
     draftQuote: String? = null,
     focusRequestId: String? = null,
     onBack: () -> Unit,
@@ -441,7 +442,7 @@ fun BotChatScreen(
     val sessionsById = remember(hostState.sessions) { hostState.sessions.associateBy { it.id } }
 
     // Active conversation ID (supports in-place switching via the title chat switcher).
-    var selectedChatId by rememberSaveable(host.id, botId, chatId) { mutableStateOf(chatId) }
+    var selectedChatId by rememberSaveable(host.id, botId, chatId, chatSelectionEpoch) { mutableStateOf(chatId) }
     val screenActive = remember { AtomicBoolean(true) }
     DisposableEffect(Unit) {
         onDispose { screenActive.set(false) }
@@ -2970,13 +2971,8 @@ fun BotChatScreen(
                                 }
                             },
                             onSwitchToMainChat = { targetChatId ->
-                                onNavigate(
-                                    AppRoute.BotChat(
-                                        hostId = host.id,
-                                        botId = bot.id,
-                                        chatId = targetChatId,
-                                    ),
-                                )
+                                if (targetChatId != activeChatId) app.botRename.clearUnless(host, bot.id, targetChatId)
+                                selectedChatId = targetChatId
                             },
                             onRetry = {
                                 approvalRefreshNonce += 1

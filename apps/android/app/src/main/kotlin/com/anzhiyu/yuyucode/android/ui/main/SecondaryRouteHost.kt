@@ -25,6 +25,10 @@ import com.anzhiyu.yuyucode.android.ui.overview.OverviewScreen
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -1028,16 +1032,27 @@ fun SecondaryRouteHost(
         is AppRoute.BotChat -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                ProvideThreadRefs(app = app, host = host, onNavigate = onNavigate) {
+                var localSelectionEpoch by rememberSaveable(route.hostId, route.botId, route.chatId) { mutableIntStateOf(0) }
+                val effectiveNavigate: (AppRoute) -> Unit = remember(route, onNavigate) {
+                    { next ->
+                        if (shouldResetBotChatSelection(route, next)) {
+                            localSelectionEpoch += 1
+                        } else {
+                            onNavigate(next)
+                        }
+                    }
+                }
+                ProvideThreadRefs(app = app, host = host, onNavigate = effectiveNavigate) {
                     BotChatScreen(
                         app = app,
                         host = host,
                         botId = route.botId,
                         chatId = route.chatId,
+                        chatSelectionEpoch = LocalBotChatSelectionEpoch.current + localSelectionEpoch,
                         draftQuote = route.draftQuote,
                         focusRequestId = route.focusRequestId,
                         onBack = onBack,
-                        onNavigate = onNavigate,
+                        onNavigate = effectiveNavigate,
                     )
                 }
             } else {

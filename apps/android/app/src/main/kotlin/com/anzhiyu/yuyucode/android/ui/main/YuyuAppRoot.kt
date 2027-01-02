@@ -61,6 +61,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -247,6 +249,7 @@ fun YuyuAppRoot(
 
     TrackOverviewAbsence(app)
     val backStacks = rememberSaveable(saver = BackStacksSaver) { emptyBackStacks() }
+    var botChatSelectionEpoch by rememberSaveable { mutableIntStateOf(0) }
 
     // Clear host-scoped routes whenever the active server instance switches so no screen from the
     // previous server remains mounted against a new isolated scope.
@@ -313,9 +316,14 @@ fun YuyuAppRoot(
                 backStacks[AppSection.Overview] = if (route is AppRoute.Overview) emptyList() else listOf(route)
                 app.setSection(AppSection.Overview)
                 app.updateActiveNavigationSnapshot(backStacks.toMap())
-            } else if (stack.lastOrNull() != route) {
-                backStacks[sec] = stack + route
-                app.updateActiveNavigationSnapshot(backStacks.toMap())
+            } else {
+                if (shouldResetBotChatSelection(stack.lastOrNull(), route)) {
+                    botChatSelectionEpoch += 1
+                }
+                if (stack.lastOrNull() != route) {
+                    backStacks[sec] = stack + route
+                    app.updateActiveNavigationSnapshot(backStacks.toMap())
+                }
             }
         }
     }
@@ -364,6 +372,10 @@ fun YuyuAppRoot(
     val replaceStack: (AppSection, List<AppRoute>) -> Unit = remember(app, backStacks) {
         { targetSection: AppSection, stack: List<AppRoute> ->
             app.setComputerMenuOpen(false)
+            val previousTop = backStacks[app.state.value.section].orEmpty().lastOrNull()
+            if (shouldResetBotChatSelection(previousTop, stack.lastOrNull())) {
+                botChatSelectionEpoch += 1
+            }
             if (app.state.value.section != targetSection) {
                 app.setSection(targetSection)
             }
@@ -401,6 +413,10 @@ fun YuyuAppRoot(
         }
         if (ui.phase == AppPhase.Welcome) {
             app.finishWelcome()
+        }
+        val previousTop = backStacks[app.state.value.section].orEmpty().lastOrNull()
+        if (shouldResetBotChatSelection(previousTop, cmd.stack.lastOrNull())) {
+            botChatSelectionEpoch += 1
         }
         app.setSection(cmd.section)
         backStacks[cmd.section] = cmd.stack
@@ -508,6 +524,7 @@ fun YuyuAppRoot(
         LocalSessionActionBridge provides sessionActionBridge,
         LocalArtifactHosts provides ui.hosts,
         LocalReturnToOriginSession provides returnToOriginSession,
+        LocalBotChatSelectionEpoch provides botChatSelectionEpoch,
     ) {
     Box(
         modifier = Modifier
@@ -2816,3 +2833,13 @@ private fun CrashReportBanner(
         }
     }
 }
+
+internal val LocalBotChatSelectionEpoch = compositionLocalOf { 0 }
+
+/** True when re-navigating to the same BotChat route must reset any in-place chat switch back to its target chat. */
+internal fun shouldResetBotChatSelection(currentTop: AppRoute?, nextTop: AppRoute?): Boolean =
+    currentTop is AppRoute.BotChat &&
+        nextTop is AppRoute.BotChat &&
+        currentTop.hostId == nextTop.hostId &&
+        currentTop.botId == nextTop.botId &&
+        currentTop.chatId == nextTop.chatId
