@@ -452,36 +452,7 @@ internal fun InboxView(
     val showHost = hosts.size > 1
     val rowPresentations = remember(
         visible, visibleThreads, states, snapshot, answers, showHost, botHomeSnapshots, languageVersion,
-    ) {
-        visible.associate { item ->
-            val row = buildReviewRowPresentation(item, states, snapshot, answers, showHost, botHomeSnapshots)
-            val thread = (item as? OverviewReviewItem.InboxMessage)?.let {
-                visibleThreads[it.host.id to it.item.effectiveSender]
-            }
-            val status = when {
-                thread?.isMuted == true -> YuyuStrings.t("Muted")
-                row.deferred -> YuyuStrings.t("Later (overview)")
-                else -> row.kindLabel
-            }
-            val title = if (thread != null) {
-                thread.senderName(item.hostState, states, snapshot, botHomeSnapshots)
-            } else {
-                row.sourceLabel
-            }
-            val subtitle = listOfNotNull(
-                status, row.projectLabel, row.hostName.takeIf { row.showHost },
-            ).filter { it.isNotBlank() }.distinct().joinToString(" · ")
-            item.key to InboxRowPresentation(
-                thread = thread,
-                title = title,
-                subtitle = subtitle,
-                preview = row.title,
-                failure = row.failureMessage,
-                tone = if (thread?.isUnreadFailure == true) InboxKindTone.Destructive else row.kindTone,
-                timestampMs = row.timestampMs,
-            )
-        }
-    }
+    ) { HashMap<String, InboxRowPresentation>() }
     val tracker = remember { InboxDetailReadTracker() }
     LaunchedEffect(foreground, selectedThread, selectedKey, selected?.hostState?.onlineEpoch) {
         if (selectedThread == null || selected !is OverviewReviewItem.InboxMessage) {
@@ -633,7 +604,34 @@ internal fun InboxView(
                             key = { it.key },
                             contentType = { if (it is OverviewReviewItem.InboxMessage) "inbox-row" else "review-row" },
                         ) { item ->
-                            val presentation = rowPresentations.getValue(item.key)
+                            val presentation = rowPresentations.getOrPut(item.key) {
+                                val row = buildReviewRowPresentation(item, states, snapshot, answers, showHost, botHomeSnapshots)
+                                val thread = (item as? OverviewReviewItem.InboxMessage)?.let {
+                                    visibleThreads[it.host.id to it.item.effectiveSender]
+                                }
+                                val status = when {
+                                    thread?.isMuted == true -> YuyuStrings.t("Muted")
+                                    row.deferred -> YuyuStrings.t("Later (overview)")
+                                    else -> row.kindLabel
+                                }
+                                val title = if (thread != null) {
+                                    thread.senderName(item.hostState, states, snapshot, botHomeSnapshots)
+                                } else {
+                                    row.sourceLabel
+                                }
+                                val subtitle = listOfNotNull(
+                                    status, row.projectLabel, row.hostName.takeIf { row.showHost },
+                                ).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                                InboxRowPresentation(
+                                    thread = thread,
+                                    title = title,
+                                    subtitle = subtitle,
+                                    preview = row.title,
+                                    failure = row.failureMessage,
+                                    tone = if (thread?.isUnreadFailure == true) InboxKindTone.Destructive else row.kindTone,
+                                    timestampMs = row.timestampMs,
+                                )
+                            }
                             val thread = presentation.thread
                             val onItemClick = remember(item, openRow) { { openRow(item) } }
                             InboxRow(
