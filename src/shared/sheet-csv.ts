@@ -162,6 +162,26 @@ function filled<T>(items: readonly T[], empty: (item: T) => boolean): number {
 const EMPTY_ROW: Row = { fields: [], end: '' }
 const EMPTY_LINE: readonly CsvCell[] = []
 
+const needsGuard = (cell: CsvCell | undefined): boolean =>
+  !!cell?.isText && FORMULA_PREFIX.test(cell.text) && !PURE_NUMBER.test(cell.text)
+
+function sharesGuardedInPlace(row: Row, line: readonly CsvCell[]): boolean {
+  for (let col = 0; col < line.length; col++) {
+    const cell = line[col]
+    if (needsGuard(cell) && same(row.fields[col], cell)) return true
+  }
+  return false
+}
+
+function addedQuotes(row: Row | undefined, line: readonly CsvCell[]): number {
+  let count = 0
+  for (let col = 0; col < line.length; col++) {
+    const cell = line[col]
+    if (needsGuard(cell) && !(row && same(row.fields[col], cell))) count++
+  }
+  return count
+}
+
 function oldRowKey(row: Row): string {
   const n = filled(row.fields, (f) => f.value === '')
   let key = ''
@@ -215,6 +235,7 @@ interface RowMatch {
 function matchReordered(
   rows: readonly Row[],
   old: readonly Row[],
+  after: readonly Row[],
   cells: readonly CsvCell[][],
   head: number,
   tail: number,
@@ -225,13 +246,18 @@ function matchReordered(
   if (head >= oldEnd) return {}
   if (oldEnd - head <= 1 && newEnd - head <= 1 && kept === cells.length) return {}
 
+  const aligned = Math.min(oldEnd, newEnd)
+  const inPlaceSame = new Set<number>()
+  for (let i = head; i < aligned; i++) {
+    if (sameRow(old[i]!, cells[i]!)) inPlaceSame.add(i)
+  }
+
+  // Stage 1: pure whole-row 1-to-1 reorder.
   const matchedRows = new Map<number, Row>()
   const usedOld = new Set<number>()
-  for (let i = head; i < Math.min(oldEnd, newEnd); i++) {
-    if (sameRow(old[i]!, cells[i]!)) {
-      matchedRows.set(i, old[i]!)
-      usedOld.add(i)
-    }
+  for (const i of inPlaceSame) {
+    matchedRows.set(i, old[i]!)
+    usedOld.add(i)
   }
   const pool = new Map<string, number[]>()
   for (let i = oldEnd - 1; i >= head; i--) {
@@ -256,11 +282,15 @@ function matchReordered(
   for (let i = kept; i < cells.length; i++) tryMatch(i)
   if (allWhole) return { rows: matchedRows, usedOld }
 
+  // Stage 2: strict 1-to-1 permutation of a subset of columns in place (range sort).
   if (cells.length <= rows.length) {
     const limit = Math.max(old.length, cells.length)
+    const skipTail = kept === old.length ? oldEnd : limit
     const diff: number[] = []
     let maxCols = 0
     for (let r = head; r < limit; r++) {
+      if (r < aligned && inPlaceSame.has(r)) continue
+      if (r >= skipTail && r < old.length) continue
       const was = rows[r] ?? EMPTY_ROW
       const now = cells[r] ?? EMPTY_LINE
       if (sameRow(was, now)) continue
@@ -299,7 +329,55 @@ function matchReordered(
     }
   }
 
-  return matchedRows.size > 0 ? { rows: matchedRows, usedOld } : {}
+  // Stage 3: mixed edits. First let rows that keep guarded cells in place hold their own old row,
+  // then let remaining rows claim unclaimed old rows, and only adopt the result when it adds
+  // strictly fewer single quotes than the positional layout.
+  const mixRows = new Map<number, Row>()
+  const mixUsed = new Set<number>()
+  for (let i = head; i < aligned; i++) {
+    if (inPlaceSame.has(i) || sharesGuardedInPlace(old[i]!, cells[i]!)) {
+      mixRows.set(i, old[i]!)
+      mixUsed.add(i)
+    }
+  }
+  const mixPool = new Map<string, number[]>()
+  for (let i = oldEnd - 1; i >= head; i--) {
+    if (mixUsed.has(i)) continue
+    const key = oldRowKey(old[i]!)
+    const bucket = mixPool.get(key)
+    if (bucket) bucket.push(i)
+    else mixPool.set(key, [i])
+  }
+  let hasCrossMatch = false
+  const claimMix = (i: number) => {
+    if (mixRows.has(i)) return
+    const key = newRowKey(cells[i]!)
+    const bucket = key === null ? undefined : mixPool.get(key)
+    if (bucket && bucket.length > 0) {
+      const oi = bucket.pop()!
+      mixRows.set(i, old[oi]!)
+      mixUsed.add(oi)
+      hasCrossMatch = true
+    }
+  }
+  for (let i = head; i < newEnd; i++) claimMix(i)
+  for (let i = kept; i < cells.length; i++) claimMix(i)
+  if (!hasCrossMatch) return {}
+
+  let posQuoted = 0
+  let mixQuoted = 0
+  const compareRow = (i: number) => {
+    const posFrom = i >= kept ? after[i - kept] : i < oldEnd ? old[i] : undefined
+    const mixFrom =
+      mixRows.get(i) ??
+      (i >= kept ? after[i - kept] : i < oldEnd && !mixUsed.has(i) ? old[i] : undefined)
+    if (posFrom === mixFrom) return
+    posQuoted += addedQuotes(posFrom, cells[i]!)
+    mixQuoted += addedQuotes(mixFrom, cells[i]!)
+  }
+  for (let i = head; i < newEnd; i++) compareRow(i)
+  for (let i = kept; i < cells.length; i++) compareRow(i)
+  return mixQuoted < posQuoted ? { rows: mixRows, usedOld: mixUsed } : {}
 }
 
 /**
@@ -342,7 +420,7 @@ export function csvOver(file: string, cells: readonly CsvCell[][]): string {
   ) {
     tail++
   }
-  const matched = matchReordered(rows, old, cells, head, tail, kept)
+  const matched = matchReordered(rows, old, after, cells, head, tail, kept)
   const widest = (counts: number[]) => counts.reduce((most, n) => Math.max(most, n), 0)
   const fileWidth = widest(old.map((row) => row.fields.length))
   const fileFilled = widest(old.map((row) => filled(row.fields, (f) => f.value === '')))
