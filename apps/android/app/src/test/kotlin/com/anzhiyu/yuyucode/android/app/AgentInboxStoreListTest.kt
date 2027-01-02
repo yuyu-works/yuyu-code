@@ -11,8 +11,15 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxRenderKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
+import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
 import com.anzhiyu.yuyucode.kit.model.CachedLists
+import com.anzhiyu.yuyucode.kit.model.HostedAgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.InboxDetailReadTracker
+import com.anzhiyu.yuyucode.kit.model.StepRoundSessionRef
+import com.anzhiyu.yuyucode.kit.model.StepState
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
+import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
+import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -555,5 +562,102 @@ class AgentInboxStoreListTest {
             gate.complete(Unit)
             host.stop()
         }
+    }
+
+    @Test
+    fun archivedCrossHostWorkflowTaskHidesRemoteStepInboxMessages() {
+        val currentStepMsg = AgentInboxItem(
+            id = "m-current",
+            sessionId = "s-remote-2",
+            kind = AgentInboxKind.HAND_OFF,
+            renderKind = AgentInboxRenderKind.QUESTION,
+            title = "Remote step current round",
+            unread = true,
+        )
+        val earlierRoundMsg = AgentInboxItem(
+            id = "m-earlier",
+            sessionId = "s-remote-1",
+            kind = AgentInboxKind.HAND_OFF,
+            renderKind = AgentInboxRenderKind.QUESTION,
+            title = "Remote step earlier round",
+            unread = true,
+        )
+        val unrelatedMsg = AgentInboxItem(
+            id = "m-other",
+            sessionId = "s-local-other",
+            kind = AgentInboxKind.HAND_OFF,
+            renderKind = AgentInboxRenderKind.QUESTION,
+            title = "Unrelated session",
+            unread = true,
+        )
+        val storeState = AgentInboxStoreState(
+            byKey = mapOf(
+                "host-b/m-current" to HostedAgentInboxItem("host-b", currentStepMsg),
+                "host-b/m-earlier" to HostedAgentInboxItem("host-b", earlierRoundMsg),
+                "host-b/m-other" to HostedAgentInboxItem("host-b", unrelatedMsg),
+            ),
+        )
+        val remoteStep = TaskStepSummary(
+            id = "build",
+            name = "Build",
+            state = StepState.DONE,
+            hostId = "host-b",
+            sessionId = "s-remote-2",
+            roundSessions = listOf(
+                StepRoundSessionRef(roundId = "r1", n = 1, sessionId = "s-remote-1", hostId = "host-b"),
+                StepRoundSessionRef(roundId = "r2", n = 2, sessionId = "s-remote-2", hostId = "host-b"),
+            ),
+        )
+        val activeTask = TaskSummary(
+            id = "task-1",
+            projectPath = "/work/app",
+            title = "Ship",
+            workflowId = "wf-1",
+            workflowName = "Ship",
+            status = TaskStatus.DONE,
+            steps = listOf(remoteStep),
+            archivedAt = null,
+        )
+        val archivedTask = activeTask.copy(archivedAt = 9_000.0)
+        val workerState = HostUiState(id = "host-b", name = "Worker")
+
+        // 1. Managing host knows task is archived -> both current and earlier remote-step messages are hidden (even under hostFilter).
+        val archivedStates = mapOf(
+            "host-a" to HostUiState(id = "host-a", name = "Owner", tasks = listOf(archivedTask)),
+            "host-b" to workerState,
+        )
+        assertEquals(
+            listOf("m-other"),
+            storeState.visibleInboxThreads(archivedStates).map { it.latest.id },
+        )
+        assertEquals(
+            listOf("m-other"),
+            storeState.visibleInboxThreads(archivedStates, hostFilter = "host-b").map { it.latest.id },
+        )
+
+        // 2. Managing host shows task as unarchived -> messages stay visible.
+        val activeStates = mapOf(
+            "host-a" to HostUiState(id = "host-a", name = "Owner", tasks = listOf(activeTask)),
+            "host-b" to workerState,
+        )
+        assertEquals(
+            setOf("m-current", "m-earlier", "m-other"),
+            storeState.visibleInboxThreads(activeStates).map { it.latest.id }.toSet(),
+        )
+
+        // 3. Managing host is not connected / unknown (absent or empty tasks) -> treated as unarchived.
+        val unknownOwnerStates = mapOf("host-b" to workerState)
+        assertEquals(
+            setOf("m-current", "m-earlier", "m-other"),
+            storeState.visibleInboxThreads(unknownOwnerStates).map { it.latest.id }.toSet(),
+        )
+        val offlineEmptyOwnerStates = mapOf(
+            "host-a" to HostUiState(id = "host-a", name = "Owner", tasks = emptyList()),
+            "host-b" to workerState,
+        )
+        assertEquals(
+            setOf("m-current", "m-earlier", "m-other"),
+            storeState.visibleInboxThreads(offlineEmptyOwnerStates).map { it.latest.id }.toSet(),
+        )
     }
 }

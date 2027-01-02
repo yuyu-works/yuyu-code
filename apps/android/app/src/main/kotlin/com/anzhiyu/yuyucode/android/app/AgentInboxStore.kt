@@ -69,14 +69,21 @@ private fun HostModel.ownsInbox(epoch: Long): Boolean = scopeJob?.isActive != fa
 internal fun AgentInboxStoreState.visibleInboxThreads(
     states: Map<String, HostUiState>,
     hostFilter: String? = null,
-): List<InboxSenderThread> = senderThreads { scoped ->
-    scoped.hostId in states && (hostFilter == null || hostFilter == scoped.hostId) &&
-        InboxArchiveState.isVisibleInInbox(
-            scoped,
-            { hostId, id -> states[hostId]?.isSessionArchived(id) == true },
-            { hostId, id -> states[hostId]?.tasks?.any { it.id == id && it.archivedAt != null } == true },
-            { hostId, id -> states[hostId]?.session(id)?.task?.taskId },
-        )
+): List<InboxSenderThread> {
+    if (byKey.isEmpty()) return emptyList()
+    val tasksByHost = states.mapValues { it.value.tasks }
+    return senderThreads { scoped ->
+        scoped.hostId in states && (hostFilter == null || hostFilter == scoped.hostId) &&
+            InboxArchiveState.isVisibleInInbox(
+                scoped = scoped,
+                isSessionArchived = { hostId, id -> states[hostId]?.isSessionArchived(id) == true },
+                isTaskArchived = { hostId, id -> states[hostId]?.tasks?.any { it.id == id && it.archivedAt != null } == true },
+                taskIdForSession = { hostId, id -> states[hostId]?.session(id)?.task?.taskId },
+                taskRefForSession = { hostId, sessionId, explicitTask ->
+                    InboxArchiveState.resolveTaskRef(tasksByHost, hostId, sessionId, explicitTask)
+                },
+            )
+    }
 }
 
 private suspend fun <T> HostModel.withInboxRestore(item: AgentInboxItem, action: suspend (Boolean) -> T): T {

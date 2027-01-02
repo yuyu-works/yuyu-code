@@ -71,15 +71,54 @@ data class InboxSenderThread(
 
 enum class InboxTabDot { NONE, UNREAD, WAITING }
 
+/** Managing computer and task ID for a workflow task referenced by an inbox message. */
+data class InboxTaskRef(val hostId: String, val taskId: String)
+
 object InboxArchiveState {
     fun isSessionArchived(summary: SessionSummary?, item: AgentInboxItem): Boolean =
         if (summary != null) summary.archivedAt != null else item.sessionArchived == true
+
+    /**
+     * Resolves which paired computer manages the workflow task owning ([sessionHostId], [sessionId]).
+     * Cross-host workflow steps live on the managing computer's [TaskSummary.steps] / `roundSessions`
+     * with `hostId == sessionHostId`. Returns null when unknown (e.g. managing computer unpaired).
+     */
+    fun resolveTaskRef(
+        tasksByHost: Map<String, List<TaskSummary>>,
+        sessionHostId: String,
+        sessionId: String,
+        explicitTaskId: String?,
+    ): InboxTaskRef? {
+        val cleanExplicit = explicitTaskId?.takeIf { it.isNotEmpty() }
+        if (cleanExplicit != null && tasksByHost[sessionHostId]?.any { it.id == cleanExplicit } == true) {
+            return InboxTaskRef(sessionHostId, cleanExplicit)
+        }
+        var archivedMatch: InboxTaskRef? = null
+        for ((taskHostId, tasks) in tasksByHost) {
+            if (taskHostId == sessionHostId) continue
+            for (task in tasks) {
+                if (cleanExplicit != null && task.id != cleanExplicit) continue
+                val ownsSession = task.steps.any { step ->
+                    (step.hostId == sessionHostId && step.sessionId == sessionId) ||
+                        step.roundSessions.orEmpty().any { r ->
+                            (r.hostId ?: step.hostId) == sessionHostId && r.sessionId == sessionId
+                        }
+                }
+                if (!ownsSession) continue
+                val ref = InboxTaskRef(taskHostId, task.id)
+                if (task.archivedAt == null) return ref
+                if (archivedMatch == null) archivedMatch = ref
+            }
+        }
+        return archivedMatch ?: cleanExplicit?.let { InboxTaskRef(sessionHostId, it) }
+    }
 
     fun isVisibleInInbox(
         scoped: HostedAgentInboxItem,
         isSessionArchived: (String, String) -> Boolean = { _, _ -> false },
         isTaskArchived: (String, String) -> Boolean = { _, _ -> false },
         taskIdForSession: (String, String) -> String? = { _, _ -> null },
+        taskRefForSession: ((String, String, String?) -> InboxTaskRef?)? = null,
     ): Boolean {
         val (host, item) = scoped
         if (item.isArchivedInInbox) return false
@@ -90,9 +129,11 @@ object InboxArchiveState {
                 isSessionArchived(host, sender.id)
             ) return false
         }
-        val task = item.taskId ?: sender.id.takeIf { sender.kind == AgentInboxSenderKind.TASK }
+        val explicitTask = item.taskId ?: sender.id.takeIf { sender.kind == AgentInboxSenderKind.TASK }
             ?: taskIdForSession(host, item.sessionId)
-        return task.isNullOrEmpty() || !isTaskArchived(host, task)
+        val resolved = taskRefForSession?.invoke(host, item.sessionId, explicitTask)
+            ?: explicitTask?.takeIf { it.isNotEmpty() }?.let { InboxTaskRef(host, it) }
+        return resolved == null || resolved.taskId.isEmpty() || !isTaskArchived(resolved.hostId, resolved.taskId)
     }
 }
 
