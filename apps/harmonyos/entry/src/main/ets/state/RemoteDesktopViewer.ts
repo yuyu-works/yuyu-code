@@ -1,7 +1,8 @@
 import {
   sameRdNode, ViewerTrace, RemoteDesktopClipboardShare, DataLaneForbidden, LaneRequestError, REMOTE_DESKTOP_REPLACES,
   DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopClient, RemoteDesktopDisabled, RemoteDesktopKeyTracker,
-  RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_LITERAL_CAPABILITY, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
+  RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_LITERAL_CAPABILITY,
+  REMOTE_DESKTOP_SIDE_BUTTONS_CAPABILITY, isRemoteDesktopSideButton, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
   decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll, RemoteDesktopDisplayTarget,
   REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY, parseRemoteDesktopCursorImage, parseRemoteDesktopCursorState, parseRemoteDesktopMuteStatus,
 } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -593,6 +594,8 @@ export class RemoteDesktopViewer {
         // Older computers leave the list out, and one whose plugin changed names what the new one takes.
         this.state.countsClicks = Array.isArray(e.capabilities) &&
           e.capabilities.includes(REMOTE_DESKTOP_CLICKS_CAPABILITY);
+        this.state.sideButtons = !this.legacy && Array.isArray(e.capabilities) &&
+          e.capabilities.includes(REMOTE_DESKTOP_SIDE_BUTTONS_CAPABILITY);
         this.state.literalKeys = !this.legacy && Array.isArray(e.capabilities) &&
           e.capabilities.includes(REMOTE_DESKTOP_LITERAL_CAPABILITY);
         this.supportsCursorImages = !this.legacy && Array.isArray(e.capabilities) &&
@@ -1322,6 +1325,8 @@ export class RemoteDesktopViewer {
 
   input(event: RemoteDesktopInputEvent, releaseOnly = false): void {
     if (!this.canInput(event)) return;
+    if (event.kind === 'mouseButton' && isRemoteDesktopSideButton(event.button) &&
+      !this.state.sideButtons && !(event.action === 'up' && this.buttons.has(event.button))) return;
     this.images.note(event, !!this.pasting);
     // Release a hold already sent even while the pasteboard is still being read.
     if ((event.kind === 'key' || event.kind === 'mouseButton') && event.action === 'up') {
@@ -1374,12 +1379,17 @@ export class RemoteDesktopViewer {
     if (lostFocus) this.blurClipboard();
     this.pasting?.release();
     if (this.closed || !this.state.control) return;
-    this.releaseButtons();
-    if (this.binary) this.send(this.binary.releaseAll());
-    else if (this.legacy && this.id) {
-      const ups = this.keys.releaseAll();
-      if (pluginSupportsRemoteDesktopInputReleaseAll(this.version)) this.send(this.client!.releaseAll(this.id));
-      else for (const up of ups) this.send(this.client!.input(this.id, up));
+    if (this.binary) {
+      const buttons = Array.from(this.buttons);
+      this.buttons.clear();
+      this.send(this.binary.releaseAll(buttons));
+    } else {
+      this.releaseButtons();
+      if (this.legacy && this.id) {
+        const ups = this.keys.releaseAll();
+        if (pluginSupportsRemoteDesktopInputReleaseAll(this.version)) this.send(this.client!.releaseAll(this.id));
+        else for (const up of ups) this.send(this.client!.input(this.id, up));
+      }
     }
   }
 

@@ -9,7 +9,12 @@ export const REMOTE_DESKTOP_MODIFIERS = ['meta', 'ctrl', 'alt', 'shift'] as cons
 export type RemoteDesktopModifier = (typeof REMOTE_DESKTOP_MODIFIERS)[number];
 
 export const REMOTE_DESKTOP_MOUSE_BUTTONS = ['left', 'right', 'middle'] as const;
-export type RemoteDesktopMouseButton = (typeof REMOTE_DESKTOP_MOUSE_BUTTONS)[number];
+export type RemoteDesktopMouseButton =
+  (typeof REMOTE_DESKTOP_MOUSE_BUTTONS)[number] | 'back' | 'forward';
+
+export function isRemoteDesktopSideButton(button: unknown): button is 'back' | 'forward' {
+  return button === 'back' || button === 'forward';
+}
 
 export const REMOTE_DESKTOP_MOUSE_ACTIONS = ['down', 'up', 'click', 'doubleClick'] as const;
 export type RemoteDesktopMouseAction = (typeof REMOTE_DESKTOP_MOUSE_ACTIONS)[number];
@@ -18,6 +23,8 @@ export type RemoteDesktopMouseAction = (typeof REMOTE_DESKTOP_MOUSE_ACTIONS)[num
 export const REMOTE_DESKTOP_MAX_CLICKS = 9;
 /** A host that names this takes `clicks` on a `mouseButton` event. */
 export const REMOTE_DESKTOP_CLICKS_CAPABILITY = 'input.clicks';
+/** A host that names this accepts `back` and `forward` mouse buttons. */
+export const REMOTE_DESKTOP_SIDE_BUTTONS_CAPABILITY = 'input.sideButtons';
 /** A Mac host that names this keeps `ctrl` literal when a key event carries `literal: true`. */
 export const REMOTE_DESKTOP_LITERAL_CAPABILITY = 'input.literal';
 
@@ -102,7 +109,8 @@ export function sanitizeRemoteDesktopInputEvent(value: unknown): RemoteDesktopIn
     case 'mouseButton': {
       if (
         typeof value.button !== 'string' ||
-        !(REMOTE_DESKTOP_MOUSE_BUTTONS as readonly string[]).includes(value.button)
+        (!isRemoteDesktopSideButton(value.button) &&
+          !(REMOTE_DESKTOP_MOUSE_BUTTONS as readonly string[]).includes(value.button))
       ) {
         return null;
       }
@@ -124,7 +132,9 @@ export function sanitizeRemoteDesktopInputEvent(value: unknown): RemoteDesktopIn
         action: value.action as RemoteDesktopMouseAction,
         ...(hasX ? { x: clampUnit(value.x as number), y: clampUnit(value.y as number) } : {}),
         ...(modifiers !== undefined ? { modifiers } : {}),
-        ...(isClickCount(value.clicks) ? { clicks: value.clicks } : {}),
+        ...(!isRemoteDesktopSideButton(value.button) && isClickCount(value.clicks)
+          ? { clicks: value.clicks }
+          : {}),
       };
     }
     case 'wheel': {

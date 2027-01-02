@@ -1903,7 +1903,7 @@ struct DesktopStage {
           controller: this.video, videoSize: this.videoSize, free: this.displayedPlan().free,
           mouseArea: this.mouseArea(),
           mouseBar: this.chrome && !this.ime && !this.displayedPlan().sideways ? this.displayedPlan().bar : undefined,
-          trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks,
+          trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks, sideButtons: this.info.sideButtons,
           canControl: !this.voiceStep && !this.shortcutStep && this.canSendInput(), imeOpen: this.ime, buttons: this.screenButtons(),
           mouseReady: this.mouseAvailable(),
           acceptsMouse: (wake: boolean): boolean => this.mouseAvailable(wake),
