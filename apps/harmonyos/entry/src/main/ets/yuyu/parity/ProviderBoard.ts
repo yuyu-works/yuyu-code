@@ -79,8 +79,11 @@ function serviceOrigins(provider: HostModelProvider): string[] {
 function newer(a: Copy, b: Copy): Copy {
   const left = a.provider.balance;
   const right = b.provider.balance;
-  if (!!left !== !!right) return left ? a : b;
-  if (!!left?.error !== !!right?.error) return left?.error ? b : a;
+  // A refresh that failed says more of a balance than never having been read.
+  const known = !!left || a.refreshFailed;
+  if (known !== (!!right || b.refreshFailed)) return known ? a : b;
+  const stale = a.refreshFailed || !!left?.error;
+  if (stale !== (b.refreshFailed || !!right?.error)) return stale ? b : a;
   const at = left?.fetchedAt ?? left?.updatedAt ?? 0;
   const bt = right?.fetchedAt ?? right?.updatedAt ?? 0;
   return at >= bt ? a : b;
@@ -187,8 +190,6 @@ export class ProviderBoard {
       const item = target.provider;
       const agents = new Set<string>();
       for (const copy of group) for (const agent of copy.agents) agents.add(agent);
-      // The retry target can be online even when the freshest cache is offline.
-      source.refreshFailed = source.refreshFailed || target.refreshFailed;
       const value = reading(source, id);
       sources.push(value);
       rows.set(id, { id, host: target.host.id, hostName: names.get(item.name)! > 1 ? target.host.name : '',

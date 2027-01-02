@@ -178,12 +178,21 @@ test('the balance tile dates an old amount by its last success', () => {
 test('the newest valid copy can be offline when its online refresh target times out', () => {
   const copies = { a: { at: 1 }, b: { at: 2, total: 30, online: false }, c: { at: 3, total: 50, error: 'bad', online: false } };
   const data = board(copies, 'en', [JSON.stringify(['a', 'provider-a', 1])]);
+  assert.equal(data.total, '$30.00');
+  assert.equal(data.page.title.failed, 0);
+  assert.equal(data.cards[0].host, 'a');
+  assert.deepEqual(data.cards[0].read, { kind: 'amount', amount: 30, currency: 'USD' });
+  assert.equal(board(copies).cards[0].read.amount, 30);
+});
+
+test('a refresh that times out on the only computer stays a failed reading', () => {
+  const data = board({ a: { at: 1, total: 30 } }, 'en', [JSON.stringify(['a', 'provider-a', 1])]);
   assert.equal(data.total, '');
   assert.equal(data.page.title.failed, 1);
-  assert.equal(data.cards[0].host, 'a');
-  assert.equal(data.cards[0].read.old, 30);
-  assert.equal(data.cards[0].read.at, 2);
-  assert.equal(board(copies).cards[0].read.amount, 30);
+  assert.deepEqual(data.cards[0].read, { kind: 'failed', old: 30, currency: 'USD', at: 1 });
+  const never = board({ a: { unread: true }, b: { unread: true, online: false } }, 'en', [JSON.stringify(['a', 'provider-a', undefined])]);
+  assert.equal(never.cards.length, 1);
+  assert.equal(never.cards[0].read.kind, 'failed');
 });
 
 test('preset and custom keys sharing a service domain stay out of the wallet sum', () => {
