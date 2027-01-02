@@ -833,14 +833,29 @@ class RequestStore(
 
     /** Re-reads [sessionId] after a conflict, returning true only when the fresh read succeeded. */
     suspend fun rereadSessionForConflict(host: HostModel, sessionId: String): Boolean {
+        val epoch = host.state.value.connectionEpoch
         if (!host.isOnline || hostById(host.id) !== host) return false
         return try {
             val key = "${host.id}/$sessionId"
             val before = _state.value.asksByKey[key]
             val open = host.client.requests(sessionId)
-            if (!host.isOnline || hostById(host.id) !== host) return false
+            if (!host.isOnline || hostById(host.id) !== host || host.state.value.connectionEpoch != epoch) return false
+            var applied = false
             _state.update { cur ->
-                if (cur.asksByKey[key] !== before) cur else cur.copy(asksByKey = cur.asksByKey + (key to open))
+                if (cur.asksByKey[key] !== before) {
+                    applied = false
+                    cur
+                } else {
+                    applied = true
+                    cur.copy(asksByKey = cur.asksByKey + (key to open))
+                }
+            }
+            if (applied) {
+                val summary = host.sessionSummary(sessionId)
+                askReads.recordFreshRead(
+                    key,
+                    WaitingReads.Mark(summary?.updatedAt ?: 0.0, epoch, summary?.permissionCount ?: 0),
+                )
             }
             onAsksRead(host.id, sessionId)
             true
@@ -1399,6 +1414,14 @@ internal class WaitingReads(private val answerSessions: MutableStateFlow<Set<Str
         outdated.remove(key)
         if (answerSessions != null) done.remove(key)
         settle(key, false)
+    }
+
+    /** Records a direct fresh read when no queued reader is running for [key]. */
+    @Synchronized
+    fun recordFreshRead(key: String, mark: Mark) {
+        if (key in running) return
+        done[key] = mark
+        settle(key, true)
     }
 
     /** Has the next [begin] read [key] whatever its mark, and a read on its way go again. */

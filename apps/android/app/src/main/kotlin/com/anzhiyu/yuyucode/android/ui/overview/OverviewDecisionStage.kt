@@ -98,7 +98,7 @@ import com.anzhiyu.yuyucode.android.ui.common.entersByItself
 import com.anzhiyu.yuyucode.android.ui.common.rememberImeVisibleState
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.android.ui.requests.AskedAccessRows
-import com.anzhiyu.yuyucode.android.ui.requests.RequestInteractiveContent
+import com.anzhiyu.yuyucode.android.ui.requests.ReloadableRequestInteractiveBody
 import com.anzhiyu.yuyucode.android.ui.requests.LocalRequestFolds
 import com.anzhiyu.yuyucode.android.ui.requests.PermissionDiffsSection
 import com.anzhiyu.yuyucode.android.ui.requests.PermissionRequestDetails
@@ -1473,6 +1473,7 @@ private fun BlockingStageBody(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
+                        sessionAnswers.failure(req)?.let { HostBanner(text = it) }
                     } else {
                         val directRoute = route as BotWorkApprovalRoute.Direct
                         val targetHost = if (botHomeHost != null && directRoute.targetHostId == botHomeHost.id) {
@@ -1484,16 +1485,29 @@ private fun BlockingStageBody(
                             if (fhid == botHomeHost?.id) botHomeHost else app.pairedBotHomeHostById(fhid)
                         }
                         val targetConnected = if (targetHost.id != item.host.id) targetHost.isOnline else connected
-                        RequestInteractiveContent(
+                        val reloadStatus = sessionAnswers.conflictReloadStatus(req)
+                        ReloadableRequestInteractiveBody(
                             request = req,
-                            compact = false,
-                            hostState = item.hostState,
                             host = item.host,
+                            hostState = item.hostState,
                             sessionId = sid,
+                            connected = targetConnected,
+                            failure = sessionAnswers.failure(req),
+                            reloadStatus = reloadStatus,
+                            onReload = {
+                                scope.launch {
+                                    item.host.answers.reloadAfterConflict(
+                                        sessionId = sid,
+                                        request = req,
+                                    ) {
+                                        app.requests.rereadSessionForConflict(item.host, sid)
+                                    }
+                                }
+                            },
                             onOpenSession = onOpenSource,
                             onOpenRoutine = { rid -> onNavigate(AppRoute.RoutineDetail(item.host.id, rid)) },
                             onAnswer = { decision, payload ->
-                                if (!targetConnected) return@RequestInteractiveContent
+                                if (!targetConnected) return@ReloadableRequestInteractiveBody
                                 val workRoute = botWorkReplyRoute(
                                     item.host, sid, botHomeHost, req,
                                     sessionSummary?.bot, matchingWorkReq, directRoute,
@@ -1529,7 +1543,6 @@ private fun BlockingStageBody(
                             },
                         )
                     }
-                    sessionAnswers.failure(req)?.let { HostBanner(text = it) }
                 }
                 needItem.kind is NeedItem.Kind.Task -> {
                     val kind = needItem.kind

@@ -77,7 +77,6 @@ import com.anzhiyu.yuyucode.android.app.NeedBot
 import com.anzhiyu.yuyucode.android.app.NeedItem
 import com.anzhiyu.yuyucode.android.app.ConflictReloadStatus
 import com.anzhiyu.yuyucode.android.app.RequestStore
-import com.anzhiyu.yuyucode.android.app.answerAllows
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -1429,38 +1428,19 @@ internal fun SheetThreadRequestBody(
         )
     }
 
-    val needsReload = reloadStatus != null
-    RequestInteractiveContent(
+    ReloadableRequestInteractiveBody(
         request = request,
         host = host,
-        compact = false,
-        confirmEnabled = !needsReload,
-        onAnswer = { decision, payload ->
-            if (connected && (!needsReload || !answerAllows(request, decision, payload))) {
-                onAnswer(decision, payload)
-            }
-        },
-        onOpenSession = onOpenSession,
         hostState = hostState,
-        onOpenRoutine = onOpenRoutine,
         sessionId = sessionId,
+        connected = connected,
+        failure = failure,
+        reloadStatus = reloadStatus,
+        onReload = onReload,
+        onAnswer = onAnswer,
+        onOpenSession = onOpenSession,
+        onOpenRoutine = onOpenRoutine,
     )
-
-    if (failure != null) {
-        HostBanner(text = failure)
-    }
-    if (reloadStatus != null && onReload != null) {
-        YuyuButton(
-            text = YuyuStrings.t("Read again"),
-            icon = YuyuIcon.Refresh,
-            style = YuyuButtonStyle.Primary,
-            compact = true,
-            loading = reloadStatus == ConflictReloadStatus.REFRESHING,
-            enabled = connected && reloadStatus != ConflictReloadStatus.REFRESHING,
-            onClick = onReload,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
 }
 
 /** Source mark for a pending request: Bot avatar, agent bubble, or segmented task ring. */

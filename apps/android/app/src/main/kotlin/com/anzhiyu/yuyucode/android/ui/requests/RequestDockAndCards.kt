@@ -494,23 +494,81 @@ internal fun RequestDock(
                             )
                         }
                     }
-                    if (dockReloadStatus != null && host != null && sessionId != null) {
-                        YuyuButton(
-                            text = YuyuStrings.t("Read again"),
-                            icon = YuyuIcon.Refresh,
-                            style = YuyuButtonStyle.Primary,
-                            compact = true,
-                            loading = dockReloadStatus == ConflictReloadStatus.REFRESHING,
-                            enabled = host.isOnline && dockReloadStatus != ConflictReloadStatus.REFRESHING,
-                            onClick = {
+                    if (host != null && sessionId != null) {
+                        ConflictReloadAction(
+                            reloadStatus = dockReloadStatus,
+                            enabled = host.isOnline,
+                            onReload = {
                                 dockScope.launch { host.answers.retryConflictReload(sessionId, current) }
                             },
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun ConflictReloadAction(
+    reloadStatus: ConflictReloadStatus?,
+    enabled: Boolean,
+    onReload: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (reloadStatus == null) return
+    YuyuButton(
+        text = YuyuStrings.t("Read again"),
+        icon = YuyuIcon.Refresh,
+        style = YuyuButtonStyle.Primary,
+        compact = true,
+        loading = reloadStatus == ConflictReloadStatus.REFRESHING,
+        enabled = enabled && reloadStatus != ConflictReloadStatus.REFRESHING,
+        onClick = onReload,
+        modifier = modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+internal fun ReloadableRequestInteractiveBody(
+    request: ThreadRequest,
+    host: HostModel,
+    hostState: HostUiState,
+    sessionId: String,
+    connected: Boolean,
+    failure: String?,
+    reloadStatus: ConflictReloadStatus?,
+    onReload: (() -> Unit)?,
+    onAnswer: (String, Map<String, Any?>) -> Unit,
+    onOpenSession: () -> Unit,
+    onOpenRoutine: (String) -> Unit,
+    compact: Boolean = false,
+) {
+    val needsReload = reloadStatus != null
+    RequestInteractiveContent(
+        request = request,
+        host = host,
+        compact = compact,
+        confirmEnabled = !needsReload,
+        onAnswer = { decision, payload ->
+            if (connected && (!needsReload || !answerAllows(request, decision, payload))) {
+                onAnswer(decision, payload)
+            }
+        },
+        onOpenSession = onOpenSession,
+        hostState = hostState,
+        onOpenRoutine = onOpenRoutine,
+        sessionId = sessionId,
+    )
+    if (failure != null) {
+        HostBanner(text = failure)
+    }
+    if (onReload != null) {
+        ConflictReloadAction(
+            reloadStatus = reloadStatus,
+            enabled = connected,
+            onReload = onReload,
+        )
     }
 }
 
