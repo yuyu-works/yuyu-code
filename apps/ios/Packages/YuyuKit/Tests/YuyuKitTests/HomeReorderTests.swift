@@ -181,7 +181,8 @@ import Testing
     _ = session.hover(scope: "session:p1", source: "a", over: "c", currentIds: shown)
     // Releasing over an inter-card gap, footer, tab bar, or nav bar (even if UIKit reports `.cancel`)
     // commits the last yielded order as long as we did not explicitly call `cancel()`.
-    let commit = try #require(session.end(scope: "session:p1", id: "a"))
+    let ended = session.end(scope: "session:p1", id: "a")
+    let commit = try #require(ended)
     #expect(commit.finalOrder == ["b", "c", "a", "d"])
     let anchors = try #require(
       HomeReorder.resolveDropAnchors(finalOrder: commit.finalOrder, moved: commit.moved, latestIds: shown))
@@ -210,7 +211,8 @@ import Testing
     let client = HostClient(channel: channel)
 
     let nextOrder = ["s2", "s1", "s3"]
-    let prior = try #require(cache.setSessionSort(.custom, order: nextOrder, for: .project(path)))
+    let saved = cache.setSessionSort(.custom, order: nextOrder, for: .project(path))
+    let prior = try #require(saved)
     #expect(cache.projects[0].sessionSort == .custom)
     #expect(cache.projects[0].sessionOrder == nextOrder)
 
@@ -227,7 +229,8 @@ import Testing
     #expect(cache.projects[0].sessionOrder == nil)
 
     // A concurrent newer update is not clobbered by a stale rollback.
-    let prior2 = try #require(cache.setSessionSort(.custom, order: ["s2", "s1"], for: .project(path)))
+    let saved2 = cache.setSessionSort(.custom, order: ["s2", "s1"], for: .project(path))
+    let prior2 = try #require(saved2)
     _ = cache.setSessionSort(.custom, order: ["s3", "s2", "s1"], for: .project(path))
     cache.restoreSessionSort(
       prior2.sort, order: prior2.order, for: .project(path), ifSort: .custom, ifOrder: ["s2", "s1"])

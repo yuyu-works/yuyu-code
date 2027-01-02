@@ -124,12 +124,12 @@ import YuyuKit
     let anchors = try #require(
       HomeReorder.resolveDropAnchors(
         finalOrder: ["main", "A", "D", "B", "C"], moved: "D", latestIds: listed.map(\.id)))
-    let target = try #require(
-      BotChatOrdering.targetForDrop(
-        listed: listed, mainId: "main", moved: "D", prev: anchors.prev, next: anchors.next, chatId: \.id))
-    let updated = try #require(
-      BotChatOrdering.move(
-        listed: listed, id: "D", target: target, before: nil, chatId: \.id, createdAt: \.createdAt))
+    let dropTarget = BotChatOrdering.targetForDrop(
+      listed: listed, mainId: "main", moved: "D", prev: anchors.prev, next: anchors.next, chatId: \.id)
+    let target = try #require(dropTarget)
+    let moved = BotChatOrdering.move(
+      listed: listed, id: "D", target: target, before: nil, chatId: \.id, createdAt: \.createdAt)
+    let updated = try #require(moved)
     #expect(updated.ids == ["main", "A", "D", "B", "C"])
   }
 
