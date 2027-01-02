@@ -37,6 +37,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
     t: (key: string, { count }: { count: number }) => `${key} ${count}`,
   }),
 }))
+vi.mock('@renderer/app/history', () => ({ backTo: vi.fn() }))
 vi.mock('@renderer/lib/platform', () => ({
   isWeb: false,
   platform: 'darwin',
