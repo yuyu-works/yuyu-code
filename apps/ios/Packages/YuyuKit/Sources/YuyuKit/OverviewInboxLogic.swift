@@ -2129,3 +2129,60 @@ public struct InboxTaskOwner: Hashable, Sendable {
     return nil
   }
 }
+
+/// Pre-indexed `(sessionHostId, sessionId) -> [InboxTaskOwner]` lookup table built once per pass
+/// over all known computers' tasks so per-message Inbox checks stay O(1).
+public struct InboxTaskOwnerIndex: Sendable {
+  private let ownersByStepSession: [StepSession: [InboxTaskOwner]]
+
+  public init(tasksByHost: [(hostId: String, tasks: [TaskSummary])]) {
+    self.init(tasksByHost: tasksByHost) { task, ownerHostId in
+      task.stepSessions(on: ownerHostId)
+    }
+  }
+
+  public init(
+    tasksByHost: [(hostId: String, tasks: [TaskSummary])],
+    stepSessions: (_ task: TaskSummary, _ ownerHostId: String) -> [StepSession]
+  ) {
+    var map: [StepSession: [InboxTaskOwner]] = [:]
+    for (ownerHostId, tasks) in tasksByHost {
+      for task in tasks {
+        let owner = InboxTaskOwner(hostId: ownerHostId, taskId: task.id)
+        for stepSession in stepSessions(task, ownerHostId) {
+          guard !stepSession.sessionId.isEmpty else { continue }
+          var list = map[stepSession] ?? []
+          if !list.contains(owner) {
+            list.append(owner)
+          }
+          map[stepSession] = list
+        }
+      }
+    }
+    self.ownersByStepSession = map
+  }
+
+  /// Resolves the owning computer and task for `(sessionHostId, sessionId)` in O(1), preferring a
+  /// match whose `taskId == hintedTaskId` and falling back to `(sessionHostId, hintedTaskId)` when
+  /// no known step owns the session.
+  public func resolve(
+    sessionHostId: String,
+    sessionId: String,
+    hintedTaskId: String? = nil
+  ) -> InboxTaskOwner? {
+    let hint = hintedTaskId.flatMap { $0.isEmpty ? nil : $0 }
+    if !sessionId.isEmpty,
+      let candidates = ownersByStepSession[StepSession(hostId: sessionHostId, sessionId: sessionId)],
+      !candidates.isEmpty
+    {
+      if let hint, let exact = candidates.first(where: { $0.taskId == hint }) {
+        return exact
+      }
+      return candidates[0]
+    }
+    if let hint {
+      return InboxTaskOwner(hostId: sessionHostId, taskId: hint)
+    }
+    return nil
+  }
+}
