@@ -39,9 +39,9 @@ const LOOKS_AFTER_MS = [100, 300, 700, 1_500]
  * How long an app that is told to paste has the clipboard to itself. On Windows only one at a time
  * can open it, and an app that is turned away pastes nothing.
  */
-export /** Pictures that may wait for their contents at once. */
+export const PASTE_MS = 200
+/** Pictures that may wait for their contents at once. */
 const MAX_PICTURES = 8
-const PASTE_MS = 200
 
 // The host and every viewer window may refer to the same native clipboard.
 const systemWrites = new WeakMap<TextClipboard, Promise<void>>()
