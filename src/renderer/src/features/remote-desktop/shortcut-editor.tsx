@@ -26,6 +26,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { shortcutText } from './shortcut-text'
 import { ShortcutForm, type ShortcutFormValue } from './shortcut-form'
 import type { useShortcutSettings } from './shortcut-settings'
+import './shortcut-editor.css'
 
 const emptyShortcut: ShortcutFormValue = {
   name: '',
@@ -54,11 +55,15 @@ function Row({
   const { name, symbol } = shortcutText(item, os, t)
   const { ref, handleRef } = useSortable({ id: item.id, index, disabled: disabled || !item.hand })
   return (
-    <li ref={item.hand ? ref : undefined} className="flex min-h-row items-center gap-1 rounded-lg">
+    <li
+      ref={item.hand ? ref : undefined}
+      data-hand={item.hand ? '' : undefined}
+      className="k-rd-shortcut-row flex min-h-row items-center gap-1 rounded-lg"
+    >
       <Button
         size="icon-sm"
         variant="ghost"
-        className="text-muted-foreground"
+        className="k-rd-shortcut-toggle text-muted-foreground"
         disabled={disabled}
         onClick={toggle}
         aria-description={item.hand ? undefined : t('shortcuts.keep')}
@@ -70,21 +75,25 @@ function Row({
       <Button
         variant="ghost"
         size="md"
-        className="min-w-0 flex-1 justify-between px-1.5 font-normal text-foreground"
+        className="k-rd-shortcut-edit min-w-0 flex-1 justify-between px-1.5 font-normal text-foreground"
         disabled={disabled}
         onClick={edit}
       >
-        <span className="min-w-0 truncate" title={name ?? symbol}>
+        <span className="k-rd-shortcut-name min-w-0 truncate" title={name ?? symbol}>
           {name ?? symbol}
         </span>
-        {name && <span className="shrink-0 text-small text-tertiary">{symbol}</span>}
+        {name ? (
+          <span className="k-rd-shortcut-symbol shrink-0 text-small text-tertiary">{symbol}</span>
+        ) : (
+          <span className="k-rd-shortcut-symbol k-rd-shortcut-symbol--empty" aria-hidden="true" />
+        )}
       </Button>
       {item.hand && (
         <button
           type="button"
           ref={handleRef}
           disabled={disabled}
-          className="flex size-7 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground focus-ring"
+          className="k-rd-shortcut-drag flex size-7 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground focus-ring"
           aria-label={t('shortcuts.reorder', { name: name ?? symbol })}
           aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
           onKeyDown={(event) => {
@@ -228,7 +237,7 @@ export function ShortcutEditor({
           <>
             <GlideList
               rows="li"
-              className="max-h-[min(55vh,26rem)] overflow-y-auto overscroll-contain"
+              className="k-rd-shortcut-list max-h-[min(55vh,26rem)] overflow-y-auto overscroll-contain"
             >
               <h3 className="mb-1 text-small font-medium text-tertiary">{t('shortcuts.hand')}</h3>
               <DragDropProvider
