@@ -452,4 +452,29 @@ struct AppActionBoundaryTests {
     #expect(readAgain.contains("readOwnComputers()"))
     #expect(readAgain.contains("resolvePendingMissingHost()"))
   }
+
+  @Test func inboxAndBotMemorySessionEntriesRouteBotMainThroughSharedOpener() throws {
+    let opener = try source("App/AppModel", from: "func openSessionOrBotChat(", to: "func openBotWorkSession(")
+    #expect(opener.contains("inPlace: Bool = false"))
+    #expect(opener.contains("openInPlace(.botChat(route))"))
+    #expect(opener.contains("openInPlace(.session(ref))"))
+
+    let detailFull = try source(
+      "Overview/InboxDetailPage", from: "if item.autoArchiveSummary == true {", to: "// MARK: - Visual Preview")
+    #expect(detailFull.components(separatedBy: "app.openSessionOrBotChat(").count - 1 == 3)
+
+    let detailMissing = try source(
+      "Overview/InboxDetailPage", from: "private var missingState: some View {", to: "// MARK: - Visual Artifact")
+    #expect(detailMissing.contains("app.openSessionOrBotChat(sessionId, on: host, regular: splitCanDockColumns)"))
+    #expect(!detailMissing.contains("app.open(SessionRef("))
+
+    let inboxSession = try source(
+      "Overview/InboxView", from: "case .session(let hostId, let sessionId):", to: "private func toggleUnread(")
+    #expect(inboxSession.contains("app.openSessionOrBotChat(sessionId, on: targetHost, inPlace: inSplitList)"))
+
+    let memoryOpen = try source(
+      "Bots/BotMemoryView", from: "Button(\"Open in session\")", to: "Button(\"Don’t\")")
+    #expect(memoryOpen.contains("app?.openSessionOrBotChat(proposal.sessionId, on: host)"))
+    #expect(!memoryOpen.contains("app?.open(SessionRef("))
+  }
 }

@@ -2541,10 +2541,19 @@ final class AppModel {
     _ sessionId: String,
     on host: HostModel,
     summary: SessionSummary? = nil,
-    regular: Bool = false
+    regular: Bool = false,
+    inPlace: Bool = false
   ) {
     if let route = botChatRoute(for: summary ?? host.summary(sessionId), on: host) {
-      open(.botChat(route))
+      if inPlace {
+        openInPlace(.botChat(route))
+      } else {
+        open(.botChat(route))
+      }
+    } else if inPlace {
+      let ref = SessionRef(hostId: host.id, sessionId: sessionId)
+      prefetch(ref)
+      openInPlace(.session(ref))
     } else {
       open(SessionRef(hostId: host.id, sessionId: sessionId), regular: regular)
     }

@@ -349,7 +349,8 @@ struct InboxDetailPage: View {
               let submission = AgentInboxHandOffSubmission.resolve(item: item, selectedOption: activeOption)
               let label = submission.label == .done ? String(localized: "Done") : nil
               submit(
-                host: host, generation: generation, thread: thread, draft: draft, answer: submission.answer, label: label)
+                host: host, generation: generation, thread: thread, draft: draft, answer: submission.answer,
+                label: label)
             },
             onApprove: {
               submitApproval(host: host, generation: generation, thread: thread, draft: draft, submission: primary)
@@ -464,7 +465,8 @@ struct InboxDetailPage: View {
           let sender = thread.sender
           let route = current
           Task {
-            guard isPageVisible, current == route, let removal = await app.agentInbox.removeSender(host: host, thread: thread)
+            guard isPageVisible, current == route,
+              let removal = await app.agentInbox.removeSender(host: host, thread: thread)
             else { return }
             if !embedded, isPageVisible, current == route { dismiss() }
             app.toast = Toast(
@@ -750,7 +752,7 @@ struct InboxDetailPage: View {
       return
     }
     if item.autoArchiveSummary == true {
-      app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
+      app.openSessionOrBotChat(item.sessionId, on: host, summary: info.summary, regular: splitCanDockColumns)
     } else if let task = info.task {
       app.open(TaskRef(hostId: host.id, taskId: task.id))
     } else if thread.sender.kind == .routine, let routine = info.routine,
@@ -766,10 +768,17 @@ struct InboxDetailPage: View {
           app.open(BotRef(hostId: hostId, botId: botId))
         }
       case .session(let hostId, let sessionId):
-        app.open(SessionRef(hostId: hostId, sessionId: sessionId), regular: splitCanDockColumns)
+        if let targetHost = app.host(hostId) {
+          app.openSessionOrBotChat(
+            sessionId, on: targetHost,
+            summary: targetHost.id == host.id ? info.summary : nil,
+            regular: splitCanDockColumns)
+        } else {
+          app.open(SessionRef(hostId: hostId, sessionId: sessionId), regular: splitCanDockColumns)
+        }
       }
     } else {
-      app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
+      app.openSessionOrBotChat(item.sessionId, on: host, summary: info.summary, regular: splitCanDockColumns)
     }
   }
 
@@ -1093,7 +1102,7 @@ struct InboxDetailPage: View {
       {
         Button("Full session") {
           guard app.pairedBotHomeHost(hostId) === host else { return }
-          app.open(SessionRef(hostId: hostId, sessionId: sessionId), regular: splitCanDockColumns)
+          app.openSessionOrBotChat(sessionId, on: host, regular: splitCanDockColumns)
         }
       }
     }
