@@ -334,6 +334,42 @@ describe('a CSV file saved over', () => {
     ).toBe('1,@alice\n2,@bob\n9,@carol\n')
   })
 
+  it('keeps untouched in-place formulas during mixed edits with guarded text', () => {
+    // Row 1 keeps =1+1 (evaluated as 2) in place while its other cells change and its old content
+    // moves to row 3 alongside +86 138.
+    const moved = saved('alice,+86 138,=1+1\nbob,+86 139,=2+2\n', {
+      A1: 'dave',
+      B1: 'plain',
+      C1: { f: '=1+1', v: 2 },
+      C2: { f: '=2+2', v: 4 },
+      A3: 'alice',
+      B3: '+86 138',
+      C3: { f: '=1+1', v: 2 },
+    })
+    expect(parseCsv(moved)[0]![2]).toBe('=1+1')
+
+    // Multi-row range move + copy where row 4 keeps =A1+1 in place next to guarded text rows.
+    const file =
+      'name,-4,@me\n-abc,"a,b",-abc\n"a,b","q""q","a,b"\n"3.5","-abc",=A1+1\n-b c,hello,+a\n,-b c,=A1+1\n,"q""q",=A1+1\n'
+    const toCell = (v: string) =>
+      v.startsWith('=')
+        ? { text: 'calc', formula: v }
+        : v === ''
+          ? { text: '', formula: null }
+          : { text: v, formula: null, isText: !/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(v) }
+    const want = [
+      ['name', '-4', '-abc'],
+      ['', '-b c', '=A1+1'],
+      ['-abc', 'a,b', '+a'],
+      ['a,b', 'q"q', '=A1+1'],
+      ['3.5', '-abc', '=A1+1'],
+      ['-b c', 'hello', '@me'],
+      ['', '-b c', '=A1+1'],
+      ['', 'q"q', 'a,b'],
+    ].map((row) => row.map(toCell))
+    expect(parseCsv(csvOver(file, want))[3]![2]).toBe('=A1+1')
+  })
+
   it('never does worse than positional save across 10,000 random mixed edits and never increases unquoted guarded text counts', () => {
     const pureNumber = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
     const formulaPrefix = /^[=+\-@\t\r]/
@@ -452,12 +488,13 @@ describe('a CSV file saved over', () => {
             : i < old.length - tail
               ? old[i]
               : undefined
-        if (from && blank(from) && line.every((c) => c.text === '')) return from
+        if (from && blank(from) && line.every((c) => c.text === '' && c.formula === null))
+          return from
         const count =
           from && !isPast
             ? Math.max(
                 from.fields.length + wider,
-                trimEnd(line, (c) => c.text === ''),
+                trimEnd(line, (c) => c.text === '' && c.formula === null),
                 1,
               )
             : Math.max(width, fileWidth + wider, isPast && from ? from.fields.length : 0)
@@ -506,7 +543,10 @@ describe('a CSV file saved over', () => {
       '-foo',
       '@amy',
       '@bob',
+      '+86 138',
       '+2+2',
+      '=1+1',
+      '=2+3',
       '\tindented',
       'plain',
       'a, b',
@@ -523,7 +563,7 @@ describe('a CSV file saved over', () => {
     const colLetters = ['A', 'B', 'C', 'D', 'E'] as const
     const toCellInput = (value: string): CellInput | undefined => {
       if (value === '') return undefined
-      if (value.startsWith('=')) return { v: value }
+      if (value.startsWith('=')) return { f: value, v: 2 }
       return value
     }
 
@@ -550,12 +590,17 @@ describe('a CSV file saved over', () => {
       const book = read(csv)
       const baseSheet = book.sheets[0]!
 
-      // Build editable row array of CellInput maps so we can test 3 mixed-edit patterns:
-      // 0: no sort, edit several cells; 1: copy one row and edit; 2: insert one row and edit.
+      // Build editable row array of CellInput maps covering mixed-edit patterns:
+      // 0: no sort + edit; 1: copy row + edit; 2: insert row + edit; 3: move row + edit.
       const rowCells: (CellInput | undefined)[][] = Array.from({ length: numRows }, (_, r) =>
-        Array.from({ length: numCols }, (_, c) => baseSheet.cells[`${colLetters[c]}${r + 1}`]),
+        Array.from({ length: numCols }, (_, c) => {
+          const cell = baseSheet.cells[`${colLetters[c]}${r + 1}`]
+          return cell && typeof cell === 'object' && 'f' in cell && cell.f
+            ? { ...cell, v: 2 }
+            : cell
+        }),
       )
-      const mode = trial % 3
+      const mode = trial % 4
       if (mode === 1) {
         const src = next() % numRows
         const dst = next() % numRows
@@ -564,6 +609,10 @@ describe('a CSV file saved over', () => {
         const at = next() % (numRows + 1)
         const inserted = Array.from({ length: numCols }, () => toCellInput(pick(pool)))
         rowCells.splice(at, 0, inserted)
+      } else if (mode === 3) {
+        const from = next() % numRows
+        const [movedRow] = rowCells.splice(from, 1)
+        rowCells.splice(next() % (rowCells.length + 1), 0, movedRow!)
       }
       const editCount = 1 + (next() % 4)
       for (let k = 0; k < editCount; k++) {
@@ -589,7 +638,11 @@ describe('a CSV file saved over', () => {
       const origCounts = new Map<string, number>()
       for (const row of parseCsv(csv)) {
         for (const field of row) {
-          if (isGuardedText(field)) origCounts.set(field, (origCounts.get(field) ?? 0) + 1)
+          if (
+            isGuardedText(field) &&
+            !(field.startsWith('=') && field.length <= SHEET_LIMITS.formula)
+          )
+            origCounts.set(field, (origCounts.get(field) ?? 0) + 1)
         }
       }
       const actualCounts = new Map<string, number>()
@@ -599,6 +652,11 @@ describe('a CSV file saved over', () => {
           const cell = gridCells[r]![c]!
           const got = actualRows[r]?.[c] ?? ''
           const posGot = posRows[r]?.[c] ?? ''
+          if (cell.formula !== null && posGot === cell.formula && got !== cell.formula) {
+            throw new Error(
+              `trial ${trial} (mode ${mode}) lost formula vs positional at (${r},${c}): want ${JSON.stringify(cell.formula)}, got ${JSON.stringify(got)}\noriginal: ${JSON.stringify(csv)}\nactual: ${JSON.stringify(actualCsv)}\npos: ${JSON.stringify(posCsv)}`,
+            )
+          }
           if (cell.isText && isGuardedText(cell.text)) {
             if (got === cell.text) {
               actualCounts.set(cell.text, (actualCounts.get(cell.text) ?? 0) + 1)

@@ -162,22 +162,24 @@ function filled<T>(items: readonly T[], empty: (item: T) => boolean): number {
 const EMPTY_ROW: Row = { fields: [], end: '' }
 const EMPTY_LINE: readonly CsvCell[] = []
 
-const needsGuard = (cell: CsvCell | undefined): boolean =>
-  !!cell?.isText && FORMULA_PREFIX.test(cell.text) && !PURE_NUMBER.test(cell.text)
+/** True when losing the original CSV field changes what gets written (a formula or guarded text). */
+const needsOrigin = (cell: CsvCell | undefined): boolean =>
+  cell?.formula != null ||
+  (!!cell?.isText && FORMULA_PREFIX.test(cell.text) && !PURE_NUMBER.test(cell.text))
 
-function sharesGuardedInPlace(row: Row, line: readonly CsvCell[]): boolean {
+function sharesOriginInPlace(row: Row, line: readonly CsvCell[]): boolean {
   for (let col = 0; col < line.length; col++) {
     const cell = line[col]
-    if (needsGuard(cell) && same(row.fields[col], cell)) return true
+    if (needsOrigin(cell) && same(row.fields[col], cell)) return true
   }
   return false
 }
 
-function addedQuotes(row: Row | undefined, line: readonly CsvCell[]): number {
+function lostOriginCount(row: Row | undefined, line: readonly CsvCell[]): number {
   let count = 0
   for (let col = 0; col < line.length; col++) {
     const cell = line[col]
-    if (needsGuard(cell) && !(row && same(row.fields[col], cell))) count++
+    if (needsOrigin(cell) && !(row && same(row.fields[col], cell))) count++
   }
   return count
 }
@@ -329,13 +331,13 @@ function matchReordered(
     }
   }
 
-  // Stage 3: mixed edits. First let rows that keep guarded cells in place hold their own old row,
-  // then let remaining rows claim unclaimed old rows, and only adopt the result when it adds
-  // strictly fewer single quotes than the positional layout.
+  // Stage 3: mixed edits. First let rows that keep formulas or guarded text in place hold their
+  // own old row, then let remaining rows claim unclaimed old rows, and only adopt the result when
+  // it loses strictly fewer original fields than the positional layout.
   const mixRows = new Map<number, Row>()
   const mixUsed = new Set<number>()
   for (let i = head; i < aligned; i++) {
-    if (inPlaceSame.has(i) || sharesGuardedInPlace(old[i]!, cells[i]!)) {
+    if (inPlaceSame.has(i) || sharesOriginInPlace(old[i]!, cells[i]!)) {
       mixRows.set(i, old[i]!)
       mixUsed.add(i)
     }
@@ -364,20 +366,20 @@ function matchReordered(
   for (let i = kept; i < cells.length; i++) claimMix(i)
   if (!hasCrossMatch) return {}
 
-  let posQuoted = 0
-  let mixQuoted = 0
+  let posLost = 0
+  let mixLost = 0
   const compareRow = (i: number) => {
     const posFrom = i >= kept ? after[i - kept] : i < oldEnd ? old[i] : undefined
     const mixFrom =
       mixRows.get(i) ??
       (i >= kept ? after[i - kept] : i < oldEnd && !mixUsed.has(i) ? old[i] : undefined)
     if (posFrom === mixFrom) return
-    posQuoted += addedQuotes(posFrom, cells[i]!)
-    mixQuoted += addedQuotes(mixFrom, cells[i]!)
+    posLost += lostOriginCount(posFrom, cells[i]!)
+    mixLost += lostOriginCount(mixFrom, cells[i]!)
   }
   for (let i = head; i < newEnd; i++) compareRow(i)
   for (let i = kept; i < cells.length; i++) compareRow(i)
-  return mixQuoted < posQuoted ? { rows: mixRows, usedOld: mixUsed } : {}
+  return mixLost < posLost ? { rows: mixRows, usedOld: mixUsed } : {}
 }
 
 /**
