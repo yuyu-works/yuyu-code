@@ -224,7 +224,7 @@ struct BotMemoryView: View {
             HStack(spacing: 8) {
               Button("Open in session") {
                 host.session(proposal.sessionId).revealOnOpen = (proposal.entryId, Int.max)
-                app?.open(SessionRef(hostId: host.id, sessionId: proposal.sessionId))
+                app?.openSessionOrBotChat(proposal.sessionId, on: host)
               }
               .buttonStyle(.primary(.small))
               Button("Don’t") { answer(proposal, remember: false) }

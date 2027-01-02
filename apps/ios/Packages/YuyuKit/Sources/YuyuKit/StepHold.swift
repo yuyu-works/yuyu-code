@@ -13,7 +13,6 @@ public struct StepHoldTarget: Equatable, Sendable {
   private let workflowId: String
   private let workflowHash: String
   private let createdAt: Double
-  private let originAvailable: Bool
 
   public init?(
     view: TaskView, ref: SessionTaskRef, taskHostId: String, sessionHostId: String, sessionId: String,
@@ -55,11 +54,11 @@ public struct StepHoldTarget: Equatable, Sendable {
     workflowId = view.workflowId
     workflowHash = view.workflowHash
     createdAt = view.createdAt
-    self.originAvailable = originAvailable
   }
 
   func matches(_ fresh: TaskView) -> Bool {
     let name = if case .talking(let name) = state { name } else { "" }
+    let originAvailable = if case .workflowStopped(let canReturn) = state { canReturn } else { false }
     return StepHoldTarget(
       view: fresh, ref: SessionTaskRef(taskId: taskId, stepId: stepId, roundId: roundId),
       taskHostId: taskHostId, sessionHostId: sessionHostId, sessionId: sessionId, connected: true,

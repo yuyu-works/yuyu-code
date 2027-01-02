@@ -89,6 +89,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -1579,6 +1580,7 @@ private fun RowScope.PhoneDockTabItem(
         modifier = Modifier
             .weight(1f)
             .fillMaxHeight()
+            .testTag("dock_${tabSection.name.lowercase()}")
             .semantics {
                 contentDescription = label
                 role = Role.Tab

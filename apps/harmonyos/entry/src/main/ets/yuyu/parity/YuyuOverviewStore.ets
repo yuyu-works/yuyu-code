@@ -178,12 +178,12 @@ function parentsBySession(nodes: HomeNode[]): Map<string, string> {
   const parents = new Map<string, string>();
   for (const node of nodes) {
     const owner = nodeKey(node);
-    for (const agent of node.subagents) parents.set(sessionKey(node.hostId, agent.id), owner);
+    for (const agent of node.subagents) parents.set(sessionKey(agent.hostId || node.hostId, agent.id), owner);
     for (const child of node.children) {
       const id = child.sessionId || child.session?.id;
-      const childHost = id ? stepSessionHost(node.hostId, id) : node.hostId;
+      const childHost = child.session?.hostId || (id ? stepSessionHost(node.hostId, id) : node.hostId);
       if (id) parents.set(sessionKey(childHost, id), owner);
-      for (const sub of child.subagents) parents.set(sessionKey(stepSessionHost(childHost, sub.id), sub.id), owner);
+      for (const sub of child.subagents) parents.set(sessionKey(sub.hostId || stepSessionHost(childHost, sub.id), sub.id), owner);
     }
   }
   return parents;

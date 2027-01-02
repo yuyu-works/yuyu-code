@@ -332,6 +332,14 @@ function merge(names) {
     } catch {
       if (!git('ls-files', '--unmerged')) throw new Error(`Applying ${tag} failed`)
     }
+    // A merge driver misses additions and modify/delete conflicts. This directory is
+    // generated entirely from our own artwork, including the choice cards.
+    if (upstream.name === 'main') {
+      const dir = 'src/renderer/src/assets/onboarding'
+      // Resolve the index first: restore refuses an unmerged path absent from HEAD.
+      if (git('ls-files', '--unmerged', '--', dir)) git('add', '-u', '--', dir)
+      git('restore', '--source=HEAD', '--staged', '--worktree', '--', dir)
+    }
     // What git commit --no-edit takes, here or after the conflicts are resolved by hand.
     writeFileSync(git('rev-parse', '--git-path', 'MERGE_MSG'), `${subject}\n\n${body}\n`)
     const unmerged = git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean)

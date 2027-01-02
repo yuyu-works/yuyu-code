@@ -2,14 +2,10 @@
 // of its look at the composer, or whichever of blinking, its own little act and nodding off is due
 // first. Asleep, holding still or out of sight, it has none.
 import type { Pet } from '@shared/settings'
-import { ACTS, runAct, type PetAct } from './acts'
+import { ACTS, runAct, CLICKS_MS, LOOK_MS, NAP_MS, type PetAct } from './acts'
+import { createBoat, type BoatFrame } from './boat'
 
-/** How long the pet looks at the composer after the last key. */
-export const LOOK_MS = 2200
-/** How long it goes without a key or a click before it nods off. */
-export const NAP_MS = 60_000
-/** Three clicks this close together make it roll over. */
-const CLICKS_MS = 900
+export { LOOK_MS, NAP_MS } from './acts'
 const BLINK_MS = [4000, 8000] as const
 const PLAY_MS = [20_000, 40_000] as const
 
@@ -17,12 +13,14 @@ const between = ([from, to]: readonly [number, number]) => from + Math.random() 
 
 export interface PetView {
   draw(pet: Pet, act: PetAct, frame: number): void
+  sail(frame: BoatFrame): void
+  changed?(boat: boolean): void
   /** The pet asked to leave is out of sight. */
   gone(): void
 }
 
 export interface PetActor {
-  /** Shows another pet in its place, without a show. */
+  /** Follows a change in Settings, including the echo of a menu choice. */
   dress(pet: Pet): void
   /** Dives into the composer, and `pet` climbs out and says hello. */
   swap(pet: Pet): void
@@ -43,15 +41,149 @@ export interface PetActor {
   setPaused(paused: boolean): void
 }
 
+// Keep the outgoing figure, its hit area and its clock until it has gone. Repeated choices
+// during the crossing only replace the destination. Pixel-to-pixel swaps use the same sheet acts.
 export function createPet(view: PetView, first: Pet): PetActor {
+  let paused = true
+  let still = false
+  let boat = first === 'yu'
+  // Opening the letter or hiding the companion may interrupt a swap.
+  let away: 'leaving' | 'gone' | null = null
+  let sending: 'sent' | 'failed' | null = null
+  let next: Pet | null = null
+  const make = (id: Pet, parked = false) =>
+    id === 'yu'
+      ? createBoat(view.sail, left, parked)
+      : createPixel({ draw: view.draw, gone: left }, id, parked)
+  let active = make(first)
+
+  function followMotion() {
+    active.setStill(still)
+    active.setPaused(paused)
+  }
+
+  function left() {
+    if (away) {
+      away = 'gone'
+      return view.gone()
+    }
+    if (!next) return
+    const id = next
+    next = null
+    // Both actors draw into the same figure. Retire the old clock without painting a last frame.
+    active.stop()
+    boat = id === 'yu'
+    const parked = sending !== null && !still
+    active = make(id, parked)
+    view.changed?.(boat)
+    followMotion()
+    if (sending === 'sent') return
+    if (sending === 'failed') {
+      sending = null
+      active.notSent()
+      return
+    }
+    if (!still && !paused) active.comeBack()
+  }
+
+  function change(to: Pet, swap: boolean) {
+    if (away || next) {
+      next = to
+      return
+    }
+    if (boat !== (to === 'yu')) {
+      next = to
+      active.leave()
+    } else if ('dress' in active) {
+      if (swap) active.swap(to)
+      else active.dress(to)
+    }
+  }
+
+  return {
+    dress: (to) => change(to, false),
+    swap: (to) => change(to, true),
+    leave() {
+      if (away === 'gone') return view.gone()
+      if (away) return
+      if (sending === 'failed') sending = null
+      away = 'leaving'
+      if (!next) active.leave()
+    },
+    comeBack() {
+      const wasAway = away
+      const gone = away === 'gone'
+      away = null
+      if (next) {
+        if (gone) left()
+        return
+      }
+      if (sending === 'sent' && !still) {
+        if (gone) {
+          active.holdSent()
+          followMotion()
+        } else if (wasAway === 'leaving') {
+          active.sent()
+        }
+        return
+      }
+      if (gone) followMotion()
+      active.comeBack()
+    },
+    typed(empty) {
+      if (!away && !next) active.typed(empty)
+    },
+    pressed() {
+      if (!away && !next) active.pressed()
+    },
+    sent() {
+      if (sending === 'sent') return
+      sending = 'sent'
+      if (!away && !next) active.sent()
+    },
+    notSent() {
+      if (sending !== 'sent') return
+      if (away) {
+        sending = null
+        return
+      }
+      if (next) {
+        sending = 'failed'
+        return
+      }
+      sending = null
+      active.notSent()
+    },
+    setStill(on) {
+      if (still === on) return
+      still = on
+      if (away === 'gone') return
+      active.setStill(on)
+      if (!on && sending === 'sent' && !away && !next) {
+        active.holdSent()
+      }
+    },
+    setPaused(on) {
+      paused = on
+      if (away !== 'gone') active.setPaused(on)
+    },
+  }
+}
+
+function createPixel(
+  view: Pick<PetView, 'draw' | 'gone'>,
+  first: Pet,
+  parked = false,
+): PetActor & { holdSent(): void; stop(): void } {
   let pet = first
   /** Who climbs out once the pet has dived in. */
   let next: Pet | null = null
-  let act: PetAct = 'sit'
-  let frame = 0
+  let act: PetAct = parked ? 'send' : 'sit'
+  let frame = parked ? ACTS.send.frames - 1 : 0
   let queue: PetAct[] = []
   /** Why it dives in, unless another one is to climb out. */
-  let diving: 'sent' | 'leaving' | null = null
+  let diving: 'sent' | 'leaving' | null = parked ? 'sent' : null
+  let sentDone = parked
   let still = false
   let paused = true
   let clicks: number[] = []
@@ -71,6 +203,7 @@ export function createPet(view: PetView, first: Pet): PetActor {
   }
   const run = (name: PetAct, ...then: PetAct[]) => {
     stop()
+    sentDone = false
     act = name
     queue = then
     stop = runAct(name, show, () => ended(name))
@@ -96,7 +229,12 @@ export function createPet(view: PetView, first: Pet): PetActor {
   function ended(name: PetAct) {
     if (name === 'send') {
       // It stays in until the page goes, or the message comes back.
-      if (diving === 'sent') return
+      if (diving === 'sent') {
+        land()
+        sentDone = true
+        show(ACTS.send.frames - 1)
+        return
+      }
       if (diving === 'leaving') return left()
       land()
     }
@@ -115,6 +253,12 @@ export function createPet(view: PetView, first: Pet): PetActor {
   }
   const dress = (to: Pet) => {
     if (to === (next ?? pet)) return
+    if (diving) {
+      next = null
+      pet = to
+      show(frame)
+      return
+    }
     const swapping = next !== null
     next = null
     pet = to
@@ -124,6 +268,7 @@ export function createPet(view: PetView, first: Pet): PetActor {
   const left = () => {
     stop()
     diving = null
+    sentDone = false
     act = 'sit'
     view.gone()
   }
@@ -137,8 +282,17 @@ export function createPet(view: PetView, first: Pet): PetActor {
     stirredAt = performance.now()
   }
 
-  show(0)
+  show(frame)
   return {
+    stop: () => stop(),
+    holdSent() {
+      stop()
+      land()
+      diving = 'sent'
+      sentDone = true
+      act = 'send'
+      show(ACTS.send.frames - 1)
+    },
     dress,
     swap(to) {
       stir()
@@ -148,12 +302,18 @@ export function createPet(view: PetView, first: Pet): PetActor {
     },
     leave() {
       land()
+      if (diving === 'sent') {
+        if (sentDone || still || paused) return left()
+        diving = 'leaving'
+        return
+      }
       if (still || paused) return left()
       diving = 'leaving'
       run('send')
     },
     comeBack() {
       diving = null
+      sentDone = false
       stir()
       if (still || paused) return sit()
       takeOver('back', 'hop')
@@ -172,17 +332,37 @@ export function createPet(view: PetView, first: Pet): PetActor {
       }
     },
     sent() {
-      if (still || diving) return
-      land()
+      if (still || diving === 'sent') return
+      if (diving === 'leaving') {
+        diving = 'sent'
+        if (paused) {
+          stop()
+          land()
+          sentDone = true
+          act = 'send'
+          show(ACTS.send.frames - 1)
+        }
+        return
+      }
       diving = 'sent'
-      if (!paused) return run('send')
-      stop()
-      act = 'send'
-      show(ACTS.send.frames - 1)
+      queue = []
+      if (paused) {
+        stop()
+        land()
+        sentDone = true
+        act = 'send'
+        show(ACTS.send.frames - 1)
+        return
+      }
+      if (act === 'send' && next !== null) return
+      land()
+      run('send')
     },
     notSent() {
       if (diving !== 'sent') return
+      land()
       diving = null
+      sentDone = false
       stir()
       if (still || paused) return sit()
       run('back')
@@ -202,6 +382,7 @@ export function createPet(view: PetView, first: Pet): PetActor {
       still = on
       if (diving === 'leaving') return left()
       diving = null
+      sentDone = false
       land()
       sit()
     },
@@ -215,6 +396,8 @@ export function createPet(view: PetView, first: Pet): PetActor {
       stir()
       if (diving !== 'sent') return sit()
       stop()
+      sentDone = true
+      act = 'send'
       show(ACTS.send.frames - 1)
     },
   }

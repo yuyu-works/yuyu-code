@@ -204,28 +204,48 @@ struct BotChoiceRow: View {
   var art: AnyView?
   let value: String
   let items: () -> [PopItem]
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    HStack(spacing: 12) {
-      if let art {
-        art.frame(width: 20, height: 20).padding(.horizontal, 1)
-      } else if let icon {
-        Image(icon: icon).font(Typography.icon(19)).foregroundStyle(Palette.iconInk).frame(width: 20, height: 20)
-          .padding(.horizontal, 1)
+    if typeSize.isAccessibilitySize {
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 12) {
+          leadingMark
+          BotRowText(title, note: note).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        menuButton
+          .frame(maxWidth: .infinity, alignment: .leading)
       }
-      BotRowText(title, note: note).frame(minWidth: 88, maxWidth: .infinity, alignment: .leading)
-      PopButton(items: items) {
-        MenuValue(text: Text(verbatim: value))
-          .font(Typography.scaled(15, relativeTo: .subheadline))
-          .frame(minHeight: 32)
-          .contentShape(Rectangle())
+    } else {
+      HStack(spacing: 12) {
+        leadingMark
+        BotRowText(title, note: note).frame(minWidth: 88, maxWidth: .infinity, alignment: .leading)
+        menuButton
+          .fixedSize(horizontal: false, vertical: true)
+          .layoutPriority(1)
       }
-      .buttonStyle(.plain)
-      .fixedSize(horizontal: false, vertical: true)
-      .layoutPriority(1)
-      .accessibilityLabel(title)
-      .accessibilityValue(Text(verbatim: value))
     }
+  }
+
+  @ViewBuilder private var leadingMark: some View {
+    if let art {
+      art.frame(width: 20, height: 20).padding(.horizontal, 1)
+    } else if let icon {
+      Image(icon: icon).font(Typography.icon(19)).foregroundStyle(Palette.iconInk).frame(width: 20, height: 20)
+        .padding(.horizontal, 1)
+    }
+  }
+
+  private var menuButton: some View {
+    PopButton(items: items) {
+      MenuValue(text: Text(verbatim: value), wrapsAtAccessibilitySize: true)
+        .font(Typography.scaled(15, relativeTo: .subheadline))
+        .frame(minHeight: 32)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(title)
+    .accessibilityValue(Text(verbatim: value))
   }
 }
 

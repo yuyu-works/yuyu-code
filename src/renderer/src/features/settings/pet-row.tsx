@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -11,6 +12,8 @@ import { ToggleGroup } from '@base-ui/react/toggle-group'
 import { useTranslation } from 'react-i18next'
 import { PET_CHOICES, type Pet, type PetChoice } from '@shared/settings'
 import { framePosition, runAct, type PetAct } from '@renderer/features/session/pet/acts'
+import { createBoat } from '@renderer/features/session/pet/boat'
+import { createFigure, useFigure, usePetMotion } from '@renderer/features/session/pet/figure'
 import { cellSize, watchScale } from '@renderer/features/session/pet/place'
 import { petSheet } from '@renderer/features/session/pet/sheets'
 import '@renderer/features/session/pet/pet.css'
@@ -21,7 +24,7 @@ import { BlockLine } from './rows'
 import { useApply } from './use-apply'
 
 /** Whom the tile for a different pet each day shows, at half size. */
-const SOME: readonly Pet[] = ['axo', 'bird', 'jelly', 'yu']
+const SOME: readonly Exclude<Pet, 'yu'>[] = ['axo', 'bird', 'jelly', 'seal']
 
 /** The switch for the pet on New session's composer and, while it is on, which one it is. */
 export function PetRow({ text }: { text: ReactNode }) {
@@ -57,9 +60,13 @@ export function PetRow({ text }: { text: ReactNode }) {
           }}
           className="k-pets"
         >
-          {PET_CHOICES.map((id) => (
-            <PetTile key={id} id={id} name={t(`appearance.pet.options.${id}`)} />
-          ))}
+          {PET_CHOICES.map((id) =>
+            id === 'yu' ? (
+              <BoatTile key={id} name={t('appearance.pet.options.yu')} />
+            ) : (
+              <PetTile key={id} id={id} name={t(`appearance.pet.options.${id}`)} />
+            ),
+          )}
         </ToggleGroup>
       )}
       <ControlError error={error} />
@@ -68,7 +75,26 @@ export function PetRow({ text }: { text: ReactNode }) {
 }
 
 /** One to pick, which does its own little act once while the pointer is on it. */
-function PetTile({ id, name }: { id: PetChoice; name: string }) {
+function BoatTile({ name }: { name: string }) {
+  const still = usePrefersReducedMotion()
+  const stage = useRef<HTMLSpanElement>(null)
+  const [figure] = useState(createFigure)
+  const [actor] = useState(() => createBoat(figure.sail))
+  useFigure(figure, stage, true)
+  useLayoutEffect(() => actor.setStill(still), [actor, still])
+  usePetMotion(actor, true, true)
+
+  return (
+    <Toggle value="yu" className="k-pet" aria-label={name} onMouseEnter={actor.breeze}>
+      <span className="k-pet__stage k-pet__boat" aria-hidden>
+        <span ref={stage} className="kettu-pet" />
+      </span>
+      <b>{name}</b>
+    </Toggle>
+  )
+}
+
+function PetTile({ id, name }: { id: Exclude<PetChoice, 'yu'>; name: string }) {
   const still = usePrefersReducedMotion()
   const scale = useSyncExternalStore(watchScale, () => window.devicePixelRatio)
   const some = id === 'daily'

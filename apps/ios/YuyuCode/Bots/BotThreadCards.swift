@@ -328,70 +328,83 @@ struct BotHandoffRow: View {
 
   var body: some View {
     let ended = ended
-    Button {
-      app.open(BotRef(hostId: model.host.id, botId: entry.botId))
-    } label: {
-      HStack(spacing: 8) {
-        if let bot = model.host.bot(entry.botId) {
-          BotAvatarView(avatar: bot.avatar, size: 22, host: model.host, botId: bot.id, fallbackName: bot.name)
-        } else {
-          Image(icon: .bot)
-            .font(Typography.icon(14))
-            .foregroundStyle(Palette.ink2)
-            .frame(width: 22, height: 22)
-            .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    let bot = model.host.isPairedBotHomeHost ? model.host.bot(entry.botId) : nil
+    Group {
+      if let bot {
+        Button {
+          app.open(BotRef(hostId: model.host.id, botId: bot.id))
+        } label: {
+          rowContent(bot: bot, ended: ended)
         }
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 5) {
-            Text(verbatim: entry.botName.isEmpty ? "@\(entry.botHandle)" : entry.botName)
-              .fontWeight(.semibold)
-              .foregroundStyle(Palette.threadInk)
-            if !entry.botHandle.isEmpty {
-              Text(verbatim: "@\(entry.botHandle)")
-                .foregroundStyle(Palette.threadFaint)
-            }
-            if entry.fromBot == true {
-              BotMiniTag("Handoff")
-            }
-            if let state = ended?.stateWords {
-              Text(verbatim: state)
-                .foregroundStyle(Palette.ink3)
-            } else {
-              Text(statusWord)
-                .foregroundStyle(statusColor)
-            }
+        .buttonStyle(.plain)
+      } else {
+        rowContent(bot: nil, ended: ended)
+      }
+    }
+    .padding(.vertical, 2)
+  }
+
+  private func rowContent(bot: BotView?, ended: BotRoutingReceiptCard.JobPresentation?) -> some View {
+    HStack(spacing: 8) {
+      if let bot {
+        BotAvatarView(avatar: bot.avatar, size: 22, host: model.host, botId: bot.id, fallbackName: bot.name)
+      } else {
+        Image(icon: .bot)
+          .font(Typography.icon(14))
+          .foregroundStyle(Palette.ink2)
+          .frame(width: 22, height: 22)
+          .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+      }
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 5) {
+          Text(verbatim: entry.botName.isEmpty ? "@\(entry.botHandle)" : entry.botName)
+            .fontWeight(.semibold)
+            .foregroundStyle(Palette.threadInk)
+          if !entry.botHandle.isEmpty {
+            Text(verbatim: "@\(entry.botHandle)")
+              .foregroundStyle(Palette.threadFaint)
           }
-          .lineLimit(1)
-          if let title = entry.title, !title.isEmpty {
-            Text(verbatim: title)
-              .fontWeight(.medium)
-              .foregroundStyle(Palette.ink)
-              .lineLimit(1)
+          if entry.fromBot == true {
+            BotMiniTag("Handoff")
           }
-          if let text = preview(ended), !text.isEmpty {
-            Text(verbatim: text)
-              .foregroundStyle(Palette.threadMuted)
-              .lineLimit(2)
-          }
-          if let dispatches = entry.dispatches, !dispatches.isEmpty {
-            Text("^[\(dispatches.count) task](inflect: true) dispatched")
-              .font(Typography.scaled(11.5, relativeTo: .caption2))
+          if let state = ended?.stateWords {
+            Text(verbatim: state)
               .foregroundStyle(Palette.ink3)
+          } else {
+            Text(statusWord)
+              .foregroundStyle(statusColor)
           }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .lineLimit(1)
+        if let title = entry.title, !title.isEmpty {
+          Text(verbatim: title)
+            .fontWeight(.medium)
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+        }
+        if let text = preview(ended), !text.isEmpty {
+          Text(verbatim: text)
+            .foregroundStyle(Palette.threadMuted)
+            .lineLimit(2)
+        }
+        if let dispatches = entry.dispatches, !dispatches.isEmpty {
+          Text("^[\(dispatches.count) task](inflect: true) dispatched")
+            .font(Typography.scaled(11.5, relativeTo: .caption2))
+            .foregroundStyle(Palette.ink3)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      if bot != nil {
         Image(icon: .chevronRight)
           .font(Typography.icon(12))
           .foregroundStyle(Palette.threadFaint)
       }
-      .threadFont(13.5, relativeTo: .footnote)
-      .padding(.horizontal, 11)
-      .padding(.vertical, 8)
-      .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-      .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
-    .padding(.vertical, 2)
+    .threadFont(13.5, relativeTo: .footnote)
+    .padding(.horizontal, 11)
+    .padding(.vertical, 8)
+    .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    .contentShape(Rectangle())
   }
 
   private func preview(_ ended: BotRoutingReceiptCard.JobPresentation?) -> String? {

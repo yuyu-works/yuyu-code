@@ -312,4 +312,43 @@ describe('dispatched bot_work rows in Overview and Overview Inbox', () => {
       expect(waitingKeys).toEqual([`session:${workSessionId}`])
     },
   )
+
+  it('does not merge an archived unloaded bot_work sender into the Bot main chat waiting group', async () => {
+    const { mainSessionId, workSessionId, workSenderKey } = await setupBotWork(
+      'one-host',
+      'hand_off',
+    )
+    // Mark the dispatched message read, then unload its archived bot_work session from the store.
+    const existing = useAgentInboxStore.getState().byId['work-hand_off']!
+    useAgentInboxStore.setState({
+      byId: {
+        [existing.id]: { ...existing, unread: false, sessionArchived: true },
+      },
+    })
+    const mainSession = sessions.useSessionsStore.getState().byId[mainSessionId]!
+    sessions.useSessionsStore.setState({ byId: { [mainSessionId]: mainSession } })
+    expect(sessions.useSessionsStore.getState().byId[workSessionId]).toBeUndefined()
+
+    useOverviewUiStore.getState().setTab('overview')
+    const { container } = render(
+      <TooltipProvider>
+        <NavBadge />
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    const overviewActiveKeys = [
+      ...container.querySelectorAll('.k-ov-group:not(.k-ov-group--idle) [data-overview-row]'),
+    ].map((el) => el.getAttribute('data-overview-row'))
+    expect(overviewActiveKeys).not.toContain(`session:${mainSessionId}`)
+
+    act(() => useOverviewUiStore.getState().setTab('inbox'))
+    await settle()
+    const waitingKeys = [
+      ...container.querySelectorAll('[data-group="waiting"] [data-inbox-item]'),
+    ].map((el) => el.getAttribute('data-inbox-item'))
+    expect(waitingKeys).not.toContain(`session:${mainSessionId}`)
+    expect(waitingKeys).toEqual([`inbox:${workSenderKey}`])
+  })
 })

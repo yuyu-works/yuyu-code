@@ -68,6 +68,31 @@ internal fun AppModel.keepSessionNoticeSplash(elapsedMs: Long): Boolean =
     elapsedMs < BootGate.LIMIT_MS && !lock.locked.value &&
         (waitingForSessionNotice || pendingExternalNav.value != null)
 
+internal data class BenchDemoLaunch(
+    val bench: Boolean,
+    val benchLists: Boolean,
+    val benchBots: Boolean,
+)
+
+/** Gates offline demo and benchmark intent extras behind Debug or bench build types. */
+internal fun resolveBenchDemoLaunch(
+    allowBenchExtras: Boolean,
+    demo: Boolean,
+    bench: Boolean,
+    benchLists: Boolean,
+    benchBots: Boolean,
+): BenchDemoLaunch? {
+    if (!allowBenchExtras || !demo) return null
+    return BenchDemoLaunch(
+        bench = bench,
+        benchLists = bench && benchLists,
+        benchBots = bench && benchBots,
+    )
+}
+
+internal fun shouldPlayBenchStream(allowBenchExtras: Boolean, benchStream: Boolean): Boolean =
+    allowBenchExtras && benchStream
+
 /**
  * Kettu Android 主 Activity。
  * 支持 Edge-to-Edge 全屏绘制、预测性返回、OAuth/AppLinks 深度链接、生物识别锁屏遮罩与 0.2s 后台模糊保护。
@@ -224,9 +249,18 @@ class MainActivity : AppCompatActivity() {
 
     /** The demo computer of Debug and bench builds, which a recreated activity's pages need too. */
     private fun loadDemoHost(intent: Intent?) {
-        if ((BuildConfig.DEBUG || BuildConfig.BENCH) && intent?.getBooleanExtra("kettu_demo", false) == true) {
-            appModel.loadDemoHostIfEmpty(bench = intent.getBooleanExtra("kettu_bench", false))
-        }
+        val launch = resolveBenchDemoLaunch(
+            allowBenchExtras = BuildConfig.DEBUG || BuildConfig.BENCH,
+            demo = intent?.getBooleanExtra("kettu_demo", false) == true,
+            bench = intent?.getBooleanExtra("kettu_bench", false) == true,
+            benchLists = intent?.getBooleanExtra("kettu_bench_lists", false) == true,
+            benchBots = intent?.getBooleanExtra("kettu_bench_bots", false) == true,
+        ) ?: return
+        appModel.loadDemoHostIfEmpty(
+            bench = launch.bench,
+            benchLists = launch.benchLists,
+            benchBots = launch.benchBots,
+        )
     }
 
     private fun handleIntent(intent: Intent?) {
@@ -235,7 +269,11 @@ class MainActivity : AppCompatActivity() {
         if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         // What is opened last wins over a link that still waits for its computer. The launcher opens nothing.
         if (intent.action != Intent.ACTION_MAIN) appModel.cancelIncomingLink()
-        if ((BuildConfig.DEBUG || BuildConfig.BENCH) && intent.getBooleanExtra("kettu_bench_stream", false)) {
+        if (shouldPlayBenchStream(
+                allowBenchExtras = BuildConfig.DEBUG || BuildConfig.BENCH,
+                benchStream = intent.getBooleanExtra("kettu_bench_stream", false),
+            )
+        ) {
             appModel.playBenchTurn()
         }
         intent.data?.let { uri ->

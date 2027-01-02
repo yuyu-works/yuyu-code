@@ -1487,6 +1487,7 @@
     "takeoverLedgerReconnectItem": "External channels here as needed"
   },
   "unavailable": {
+    "unpairedTitle": "That computer is not paired",
     "unpairedBody": "Pair the computer that runs this Bot to open it.",
     "title": "Bot temporarily unavailable",
     "body": "This Bot can't be opened right now. It may still be loading, its computer may be offline, or it may no longer exist.",

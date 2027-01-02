@@ -331,3 +331,60 @@ describe('超过 64 KiB 的大响应流式分块传输（response-stream）', ()
     }
   })
 })
+
+describe('conditional list responses', () => {
+  it('checks the current result before reusing it across connections', async () => {
+    let result = [{ text: 'first' }]
+    const t = await setupServer(() => result)
+    const device = await t.connect()
+    const welcome = await device.first
+    expect(welcome).toMatchObject({
+      features: expect.arrayContaining(['list-etag']),
+      listEpoch: expect.any(String),
+    })
+    const request = { type: 'request', method: 'routines.list', params: {} }
+    await device.send({ ...request, id: 1 })
+    await expect.poll(() => device.messages).toContainEqual({ type: 'response', id: 1, result })
+    await device.send({ ...request, id: 2, ifNoneMatch: '' })
+    type Answer = { id: number; etag: string }
+    const first = (): Answer | undefined => (device.messages as Answer[]).find((m) => m.id === 2)
+    await expect
+      .poll(first)
+      .toMatchObject({ etag: expect.stringMatching(/^[a-f0-9]{64}$/), result })
+    const ifNoneMatch = first()!.etag
+    device.close()
+    const next = await t.connect([RESPONSE_STREAM_FEATURE])
+    expect(await next.first).toHaveProperty(
+      'listEpoch',
+      (welcome as { listEpoch: string }).listEpoch,
+    )
+    await next.send({ ...request, id: 3, ifNoneMatch })
+    await expect
+      .poll(() => next.messages)
+      .toContainEqual({
+        type: 'response',
+        id: 3,
+        notModified: true,
+        etag: ifNoneMatch,
+      })
+    await next.send({ ...request, method: 'sessions.list', id: 4, ifNoneMatch })
+    await expect.poll(() => next.messages).toContainEqual({ type: 'response', id: 4, result })
+    result = [{ text: 'changed'.repeat(12_000) }]
+    await next.send({ ...request, id: 5, ifNoneMatch })
+    const header = () => (next.messages as (Answer & { stream: number })[]).find((m) => m.id === 5)
+    await expect.poll(header).toMatchObject({ type: 'response.stream', etag: expect.any(String) })
+    expect(header()!.etag).not.toBe(ifNoneMatch)
+    expect(JSON.parse(inflateRawSync(await next.download(header()!.stream)).toString())).toEqual(
+      result,
+    )
+    await next.send({ ...request, id: 6, ifNoneMatch: header()!.etag })
+    await expect
+      .poll(() => next.messages)
+      .toContainEqual({
+        type: 'response',
+        id: 6,
+        notModified: true,
+        etag: header()!.etag,
+      })
+  })
+})

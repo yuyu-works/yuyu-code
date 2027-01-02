@@ -54,6 +54,14 @@ nonisolated enum BotFigures {
 
   static let library: Library? = Library.load()
 
+  /// Triggers `library` decoding off the main thread at launch; any synchronous caller on the
+  /// main thread still blocks on `swift_once` until ready and never renders an empty frame.
+  static func prewarm() {
+    Task.detached(priority: .userInitiated) {
+      _ = BotFigures.library
+    }
+  }
+
   nonisolated final class Library: Sendable {
     let paths: [Path]
     let palettes: [String: [String: UInt32]]

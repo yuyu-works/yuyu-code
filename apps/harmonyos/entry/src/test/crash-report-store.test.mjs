@@ -89,7 +89,7 @@ test('only process crashes, freezes and script errors produce reports, never a m
 
 test('raw diagnostics, paths, account fields and arbitrary build strings never reach disk', t => {
   const { start, env, files } = fixture(t);
-  const privateText = 'private thread /Users/Private/name\npairing=ABCD-2345\nlogin=alice@example.org';
+  const privateText = 'private thread /Users/Private/name\npairing=WXYZ-2345\nlogin=alice@example.org';
   env.version = privateText;
   const [report] = start('JS_ERROR', env.now, 'TypeError: ' + privateText).list();
   assert.equal(report.detail, 'TypeError');
@@ -97,7 +97,7 @@ test('raw diagnostics, paths, account fields and arbitrary build strings never r
   assert.equal(start('CPP_CRASH', ++env.now, privateText).list()[0].detail, '');
   for (const path of files()) {
     const raw = fs.readFileSync(path, 'utf8');
-    assert.doesNotMatch(path + raw, /private|alice|users|ABCD|official|login|pairing/i);
+    assert.doesNotMatch(path + raw, /private|alice|users|WXYZ|official|login|pairing/i);
     assert.deepEqual(Object.keys(JSON.parse(raw)).sort(),
       ['api', 'at', 'checkFeedback', 'detail', 'estimated', 'kind', 'seen', 'submissionId', 'version']);
     assert.ok(Buffer.byteLength(raw) <= 512);

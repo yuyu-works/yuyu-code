@@ -1519,10 +1519,10 @@
       }
     },
     "pet": {
-      "next": "换一只",
-      "hide": "隐藏小宠物",
-      "choose": "选一只…",
-      "hidden": "已隐藏小宠物",
+      "next": "换一个",
+      "hide": "隐藏小伙伴",
+      "choose": "选一个…",
+      "hidden": "已隐藏小伙伴",
       "greetings": {
         "newyear": "新年快乐，新的一年也请多关照",
         "eve": "除夕快乐，早点回家吃饭",
@@ -2001,6 +2001,7 @@
     "sessionNotFound": "找不到此会话",
     "sessionNotFoundOnHost": "在 {{host}} 上找不到此会话。它可能已被删除，或该电脑仍在同步中。",
     "sessionNotFoundBody": "找不到此会话。它可能已被删除，或所属电脑仍在同步中。",
+    "hostUnpairedTitle": "那台电脑还没配对",
     "hostUnpairedBody": "先配对会话所在的电脑，再打开会话。",
     "hostUnknownTitle": "无法确定此会话属于哪台电脑",
     "hostUnknownBody": "为避免打开错误的会话，Kettu 不会悄悄回退到本机。请确认配对电脑已连接后重试。",

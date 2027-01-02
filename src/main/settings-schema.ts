@@ -3603,6 +3603,10 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
         else target[key] = normalizeBrowserProxy(value[key] as BrowserProxySettings, true)
         continue
       }
+      if (section === 'remoteDesktop' && key === 'shortcuts') {
+        target[key] = readRemoteDesktopShortcuts(value[key])
+        continue
+      }
       const lenient = normalizeLenientSettingField(section, key, value[key])
       if (lenient.handled) {
         target[key] = lenient.value
