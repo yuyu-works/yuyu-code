@@ -70,7 +70,7 @@ export class CaptureGate {
     const handover = this.handover
     if (!handover?.queue.length) return place(true)
     handover.queue.push(place)
-    if (handover.queue.length > MAX_INPUTS) this.cancelHandover(handover)
+    if (!this.acknowledged && handover.queue.length > MAX_INPUTS) this.cancelHandover(handover)
   }
 
   resetInput(): void {
@@ -100,6 +100,13 @@ export class CaptureGate {
     return true
   }
 
+  /** Counts from the first input of a switch. Its confirmation ends the count. */
+  private limit(handover: Handover): void {
+    if (this.acknowledged || handover.deadline !== undefined) return
+    handover.deadline = performance.now() + MAX_WAIT_MS
+    handover.timer = setTimeout(() => this.cancelHandover(handover), MAX_WAIT_MS)
+  }
+
   private cancelHandover(expired?: Handover): void {
     const handover = this.handover
     if (!handover || (expired && expired !== handover)) return
@@ -117,7 +124,8 @@ export class CaptureGate {
     if (message.type === 'clipboard.target') {
       // The contents travel separately and cannot be replayed with the queued input.
       if (!this.acknowledged) handover.releasesOnly = true
-      return false
+      this.limit(handover)
+      return this.expire()
     }
     if (
       message.type !== 'input' &&
@@ -134,14 +142,7 @@ export class CaptureGate {
       )
         return true
     }
-    if (
-      !this.acknowledged &&
-      handover.deadline === undefined &&
-      (message.type !== 'clipboard' || message.paste)
-    ) {
-      handover.deadline = performance.now() + MAX_WAIT_MS
-      handover.timer = setTimeout(() => this.cancelHandover(handover), MAX_WAIT_MS)
-    }
+    if (message.type !== 'clipboard' || message.paste) this.limit(handover)
     if (this.expire()) return true
     if (message.type === 'clipboard' && !message.paste) this.viewer.clip?.came?.(message)
     const { queue } = handover
@@ -149,7 +150,7 @@ export class CaptureGate {
     // A paste has its own position in the queue, even while its bytes are in flight.
     const merged = typeof last === 'function' ? undefined : this.mergeMoves(last, message)
     if (merged) queue[queue.length - 1] = merged
-    else if (queue.length >= MAX_INPUTS) this.cancelHandover(handover)
+    else if (!this.acknowledged && queue.length >= MAX_INPUTS) this.cancelHandover(handover)
     else queue.push(message)
     return true
   }
@@ -173,8 +174,6 @@ export class CaptureGate {
   private async flush(handover: Handover): Promise<void> {
     // Input arriving during a paste still belongs behind everything already received.
     while (this.handover === handover) {
-      // A write can finish after the deadline but before the timer gets a turn.
-      if (this.expire()) return
       const next = handover.queue.shift()
       if (!next) break
       if (typeof next === 'function') next(true)
@@ -185,10 +184,7 @@ export class CaptureGate {
         if (!this.viewer.inputTarget.image) await sent
       }
     }
-    if (this.handover === handover) {
-      clearTimeout(handover.timer)
-      this.handover = undefined
-    }
+    if (this.handover === handover) this.handover = undefined
   }
 
   // Clear the sender and every cache that can independently start a new decoding chain.
@@ -312,8 +308,14 @@ export class CaptureGate {
   ack(seq: number): void {
     if (!this.live || !this.sent.has(seq)) return
     const first = !this.acknowledged
+    // The timer itself can be late.
+    if (first) this.expire()
     this.acknowledged = true
     this.viewer.dataLaneVideo?.delivery?.cancelMediaRetry()
-    if (first && this.handover) void this.flush(this.handover)
+    const { handover } = this
+    if (!first || !handover) return
+    clearTimeout(handover.timer)
+    handover.deadline = undefined
+    void this.flush(handover)
   }
 }

@@ -84,6 +84,21 @@ export function displayController(session: Snapshot | null) {
   if (session.displayPeers?.includes(holder.viewerId)) return holder.viewerId
 }
 
+function takesDisplay(session: Snapshot): boolean {
+  return (
+    session.phase === 'live' &&
+    session.hasFirstFrame &&
+    !session.locked &&
+    session.notice?.code !== 'permission_lost'
+  )
+}
+
+/** Whether a click cannot bring over the control another window holds, or has asked for it. */
+export function displaySwitchBlocked(session: Snapshot | null): boolean {
+  const from = displayController(session)
+  return !!session && !!from && (!takesDisplay(session) || session.controlAsked === from)
+}
+
 /** One control decision per computer. Renderers share only explicit choices, never pending work. */
 export class ViewerAccess {
   intent: Reason = 'desktop'
@@ -94,7 +109,10 @@ export class ViewerAccess {
     viewerId: string
     index: number | null
     leave: (replacing?: boolean) => void
-    requested?: string
+    /** This window is about to close and takes no control any more. */
+    leaving?: boolean
+    /** Another window that is about to close and waits for this one to take over. */
+    closing?: string | undefined
     shared: boolean
   }
   granted?: RemoteDesktopMode
@@ -241,8 +259,8 @@ export class ViewerAccess {
     this.granted = mode
     this.waiting?.finish(true)
     const patch: Partial<Snapshot> = { mode, activeController }
-    const from = this.display?.requested
-    if (this.display) this.display.requested = undefined
+    const from = snapshot.controlAsked
+    if (from) patch.controlAsked = undefined
     // A refusal can name a viewer we mistook for a sibling. Offer ordinary takeover.
     if (from && activeController?.viewerId === from && mode === 'view')
       patch.displayPeers = snapshot.displayPeers?.filter((id) => id !== from)
@@ -509,7 +527,8 @@ export function createViewerControl(
       action.pending = { source, epoch: connectEpoch, viewerId, reply }
       await reply
       action.pending = undefined
-      if (access.action !== action) return
+      // The computer can be gone by now, or paired again.
+      if (access.action !== action || managed.get(hostId) !== entry) return
       const current = currentSession()
       const now = entry.snapshot.activeController?.viewerId
       const ownerReadOnly = entry.snapshot.watchOnly === 'owner'
@@ -726,14 +745,11 @@ export function createViewerControl(
 
   function switchDisplayControl(hostId: string | null, source: 'peer' | 'picture' | 'explicit') {
     const entry = hostId && managed.get(hostId)
-    if (!entry || !entry.binary || !entry.access.display) return
+    if (!entry || !entry.binary || !entry.access.display || entry.access.display.leaving) return
     const { snapshot, access } = entry
     const from = displayController(snapshot)
     if (
-      snapshot.phase !== 'live' ||
-      !snapshot.hasFirstFrame ||
-      snapshot.locked ||
-      snapshot.notice?.code === 'permission_lost' ||
+      !takesDisplay(snapshot) ||
       (source !== 'explicit' && (entry.sink?.small || entry.documentHidden))
     )
       return
@@ -749,14 +765,24 @@ export function createViewerControl(
         void changeMode(entry, 'control')
       return
     }
-    if (entry.access.display.requested === from) return
+    if (displaySwitchBlocked(snapshot)) return
     if (snapshot.watchOnly) {
       if (source !== 'explicit') return
       access.intent = 'desktop'
       commitSnapshot(entry, choice())
     }
-    entry.access.display.requested = from
+    commitSnapshot(entry, { controlAsked: from })
     entry.binary.send({ type: 'session.setMode', mode: 'control', from })
+  }
+
+  /** Tells the window that is about to close when nothing is left to wait for. */
+  function answerClosing({ hostId, snapshot, access: { display } }: ManagedSession) {
+    const from = display?.closing
+    if (!hostId || !from || snapshot.controlAsked === from) return
+    display.closing = undefined
+    const done = snapshot.activeController?.viewerId !== from
+    const { viewerId } = display
+    window.kettu?.displayWindows?.send({ type: 'relieved', hostId, viewerId, from, done })
   }
 
   async function toggleRemoteDesktopReadOnly(hostId: string | null): Promise<void> {
@@ -776,6 +802,7 @@ export function createViewerControl(
     probe,
     syncDisplay(entry: ManagedSession, patch: Partial<Snapshot>) {
       const { snapshot, access, hostId } = entry
+      if (patch.mode) answerClosing(entry)
       if (!hostId || typeof window === 'undefined') return
       if (
         snapshot.viewerId &&
@@ -804,11 +831,12 @@ export function createViewerControl(
       access.display?.leave(!!live)
       access.display = undefined
       snapshot.displayPeers = undefined
+      snapshot.controlAsked = undefined
       if (!live || !viewerId) return
       const api = window.kettu?.displayWindows
       if (!api) return
       snapshot.displayPeers = null
-      const display = {
+      const display: NonNullable<ViewerAccess['display']> = {
         viewerId,
         index,
         shared: false,
@@ -824,6 +852,13 @@ export function createViewerControl(
         // The last window can still request control after its sibling closes.
         if (update.peers.length) display.shared = true
         commitSnapshot(entry, { displayPeers: update.peers })
+        if (update.closing === viewerId) display.leaving = true
+        else if (update.closing) {
+          display.closing = update.closing
+          const holds = displayController(entry.snapshot) === update.closing
+          if (holds && access.intent !== 'pane-watch') switchDisplayControl(hostId, 'peer')
+          answerClosing(entry)
+        }
       })
       api.send({ type: 'state', hostId, viewerId, index, displays })
     },
