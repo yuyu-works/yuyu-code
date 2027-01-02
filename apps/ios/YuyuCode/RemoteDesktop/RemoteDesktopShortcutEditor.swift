@@ -286,6 +286,7 @@ struct RemoteDesktopShortcutEditor: View {
       .accessibilityAddTraits(.isButton)
     }
     .frame(minHeight: 54)
+    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 48 }
   }
 
   // MARK: - Add / Edit Composer
