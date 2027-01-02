@@ -956,3 +956,125 @@ test('Bot widgets count cross-host bot_work via resolveBotHomeHost just like Hom
     assert.equal(waitingSnap.bots.find(r => r.id === 'hostB/work').state, 'idle', mode + ': impostor stays idle');
   }
 });
+
+
+test('cold launch / reconnect updates Bot widgets after real refreshBots, refreshHostRemoteStatus, and loadHostRemoteAccess fetches', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  const { LiveSessions } = await import('../main/ets/state/LiveSessions.ts');
+  const makeHarness = ({ includeRequest }) => {
+    const { api, data } = launcher();
+    const { store } = openApp(new Map(), {
+      hostBotsShowOrigamiSupport: () => false,
+      sortBotsHomeOrder: list => list,
+      isSessionPending: () => false,
+    });
+    const hostA = { id: 'hostA', name: 'Mac', connection: 'direct', signal: 'connected' };
+    const hostB = { id: 'hostB', name: 'Linux', connection: 'direct', signal: 'connected' };
+    const botA = { ...bot('work', 'idle', 'hostA'), activeCount: 0, needsYouCount: 0, name: 'Deployer' };
+    const botB = { ...bot('work', 'idle', 'hostB'), activeCount: 0, needsYouCount: 0, name: 'Impostor' };
+    const req1 = {
+      id: 'req-1', hostId: 'hostA', targetHostId: 'hostB', botId: 'work',
+      status: 'running', title: 'Ship', updatedAt: 50,
+    };
+    const remoteStatusB = {
+      state: 'on', hostName: 'Linux', online: ['dev-a'],
+      devices: [{ id: 'dev-a', name: 'Mac', platform: 'macOS', kind: 'desktop', twoWayHostId: 'hostA' }],
+      relay: { state: 'off' },
+    };
+    store.hosts = [hostA, hostB];
+    store.connections.set('hostA', { carriesBytes: true, personalAgentSupported: true, connectionGeneration: 1 });
+    store.connections.set('hostB', { carriesBytes: true, personalAgentSupported: true, connectionGeneration: 1 });
+    const mkClient = (hostId, name) => ({
+      wire: new LiveSessions(hostId, name),
+      async call(req) {
+        if (req.method === 'bots.list') {
+          return {
+            botList: {
+              bots: [hostId === 'hostA' ? botA : botB],
+              requests: hostId === 'hostA' && includeRequest ? [req1] : [],
+              channels: [],
+            },
+          };
+        }
+        return {};
+      },
+    });
+    store.clients.set('hostA', mkClient('hostA', 'Mac'));
+    store.clients.set('hostB', mkClient('hostB', 'Linux'));
+    Object.assign(store, {
+      hostOnline: () => true,
+      sessionCardListReady: () => true,
+      saveListsToCache() {},
+      refreshHostBotMeta: async () => {},
+      refreshBotTargets: async () => {},
+      botChatsOrder: { taken: 0, listed: value => value, keepOnly() {} },
+      normalizeVisibleBot: value => value,
+      requestHost: async (hostId, method) => {
+        if (hostId === 'hostB' && method === 'remote.status') return remoteStatusB;
+        if (hostId === 'hostB' && method === 'settings.get') return {};
+        return null;
+      },
+    });
+    // Mirror production Index.bindCardUpdates() wiring.
+    api.observeCardAccount('app', 'a', { status: 'signedOut' });
+    const feed = api.sessionCardFeed;
+    store.cardOwner = () => feed.generation;
+    store.onSessionCardChange = (freshHost) => { api.updateSessionCard(store, freshHost); };
+    store.onCardBots = (id) => { feed.receivedBots(id); store.onSessionCardChange?.(); };
+
+    // Linux sessions.list arrives first with the cross-host bot_work session.
+    store.receiveUpdate('hostB', {
+      sessions: [],
+      botSessions: [{
+        id: 'w-remote', hostId: 'hostB', title: 'Ship build on Linux',
+        projectPath: '/srv/app', updatedAt: 50, phase: 'running', pendingRequestCount: 0,
+        origin: 'bot_work',
+        bot: { botId: 'work', role: 'work', homeHostId: 'dev-a', requestId: 'req-1' },
+      }],
+    });
+    return { store, data };
+  };
+
+  // 1. refreshBots writes botRequests before notifying onCardBots so widgets see running immediately.
+  {
+    const { store, data } = makeHarness({ includeRequest: true });
+    await store.refreshBots('hostB');
+    await store.refreshBots('hostA');
+    const botsSnap = data.storedHome('app', 'Bots');
+    const botSnap = data.storedHome('app', 'Bot');
+    assert.equal(botsSnap.bots.find(r => r.id === 'hostA/work')?.state, 'running',
+      'refreshBots must write botRequests before onCardBots triggers widget snapshot');
+    assert.equal(botsSnap.bots.find(r => r.id === 'hostB/work')?.state, 'idle');
+    assert.equal(botSnap.bots[0]?.id, 'hostA/work');
+    assert.equal(botSnap.bots[0]?.activity, 'Ship build on Linux');
+  }
+
+  // 2. refreshHostRemoteStatus notifies widgets after applying twoWayHostId links.
+  {
+    const { store, data } = makeHarness({ includeRequest: false });
+    await store.refreshBots('hostB');
+    await store.refreshBots('hostA');
+    assert.equal(data.storedHome('app', 'Bots').bots.find(r => r.id === 'hostA/work')?.state, 'idle',
+      'before remote.status, unknown dev-a is not yet linked to hostA');
+    await store.refreshHostRemoteStatus('hostB');
+    const botsSnap = data.storedHome('app', 'Bots');
+    const botSnap = data.storedHome('app', 'Bot');
+    assert.equal(botsSnap.bots.find(r => r.id === 'hostA/work')?.state, 'running',
+      'refreshHostRemoteStatus must trigger widget refresh after applyRemoteStatusRaw');
+    assert.equal(botsSnap.bots.find(r => r.id === 'hostB/work')?.state, 'idle');
+    assert.equal(botSnap.bots[0]?.id, 'hostA/work');
+    assert.equal(botSnap.bots[0]?.activity, 'Ship build on Linux');
+  }
+
+  // 3. loadHostRemoteAccess also notifies widgets after applying remote.status.
+  {
+    const { store, data } = makeHarness({ includeRequest: false });
+    await store.refreshBots('hostB');
+    await store.refreshBots('hostA');
+    await store.loadHostRemoteAccess('hostB');
+    const botsSnap = data.storedHome('app', 'Bots');
+    assert.equal(botsSnap.bots.find(r => r.id === 'hostA/work')?.state, 'running',
+      'loadHostRemoteAccess must trigger widget refresh after applyRemoteStatusRaw');
+    assert.equal(botsSnap.bots.find(r => r.id === 'hostB/work')?.state, 'idle');
+  }
+});
