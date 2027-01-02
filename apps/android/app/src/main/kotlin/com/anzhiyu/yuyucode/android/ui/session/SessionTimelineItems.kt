@@ -203,7 +203,6 @@ import com.anzhiyu.yuyucode.kit.model.PullRequest
 import com.anzhiyu.yuyucode.kit.model.QuestionEnd
 import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
-import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWorktree
 import com.anzhiyu.yuyucode.kit.model.SettingsChangeEntry
 import com.anzhiyu.yuyucode.kit.model.SshAccessOutcome
@@ -3070,11 +3069,11 @@ private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 internal fun SubagentCard(
     entry: SubagentEntry,
     host: HostModel,
-    sessions: List<SessionSummary>,
     onNavigate: (AppRoute) -> Unit,
 ) {
+    LocalRecompositionProbe.current?.invoke("SubagentCard")
     val colors = Palette.colors
-    val child = remember(entry.sessionId, sessions) { sessions.firstOrNull { it.id == entry.sessionId } }
+    val child = host.state.collectSliceAsState(host.id, entry.sessionId) { it.session(entry.sessionId) }.value
     val running = child?.status?.isRunning == true
     val waiting = (child?.permissionCount ?: 0) > 0
 

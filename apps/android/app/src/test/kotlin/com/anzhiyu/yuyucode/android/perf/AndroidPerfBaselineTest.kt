@@ -2078,6 +2078,11 @@ class AndroidPerfBaselineTest {
                     0,
                     counters.get("SessionScreen"),
                 )
+                assertEquals(
+                    "Unrelated session updates must not recompose SubagentCard",
+                    0,
+                    counters.get("SubagentCard"),
+                )
 
                 // Updating the started top-level session itself must reflect immediately on the card.
                 channel.tryEmitEvent(
