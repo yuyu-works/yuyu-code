@@ -1,5 +1,5 @@
 {
- "about": "「套餐额度」「余额」两页的共用用例。答案由 src/accounts.mjs 算出来，别手改；生成：src/accounts-cases.mjs。时间是毫秒，offset 是时区（分钟）。",
+ "about": "「套餐额度」「余额」两页的共用用例。答案由 src/accounts.mjs 算出来，别手改；生成：src/accounts-cases.mjs。时间是毫秒，offset 是时区（分钟）。balanceAccounts 那组是手写的：几台电脑的服务商合起来，要几张卡、加起来多少。",
  "now": 1804660500000,
  "offset": 480,
  "accounts": [
@@ -6036,7 +6036,7 @@
    }
   },
   {
-   "name": "上限是 0：当余额",
+   "name": "上限是 0：当没给上限的密钥",
    "provider": {
     "id": "x",
     "local": false,
@@ -6050,8 +6050,9 @@
     }
    },
    "want": {
-    "kind": "amount",
-    "amount": 5,
+    "kind": "keyQuota",
+    "left": 5,
+    "tone": "ok",
     "currency": "CNY"
    }
   },
@@ -6487,6 +6488,16 @@
      "count": 3,
      "out": 2,
      "key": 1,
+     "sums": [
+      {
+       "currency": "CNY",
+       "amount": 0
+      },
+      {
+       "currency": "USD",
+       "amount": 12.3
+      }
+     ],
      "failed": 1
     },
     "needs": 3,
@@ -6505,7 +6516,7 @@
    }
   },
   {
-   "name": "只有没读到的：旧数照样加进去",
+   "name": "没读到的：旧数不加进去",
    "providers": [
     {
      "id": "deepseek",
@@ -6536,7 +6547,7 @@
      "sums": [
       {
        "currency": "CNY",
-       "amount": 109.55
+       "amount": 86.4
       }
      ],
      "failed": 1
@@ -6875,6 +6886,1370 @@
      "cards": [],
      "none": []
     }
+   }
+  }
+ ],
+ "balanceAccounts": [
+  {
+   "name": "同名同尾号，一个钱包一个密钥：分两张，钱包进合计",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 30,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null,
+       "scope": "account"
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 7,
+       "currency": "CNY",
+       "fetchedAt": 1804653302000,
+       "error": null,
+       "scope": "key",
+       "limit": 20
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "amount",
+      "amount": 30,
+      "currency": "CNY"
+     },
+     {
+      "kind": "quota",
+      "left": 7,
+      "limit": 20,
+      "percent": 65,
+      "tone": "ok",
+      "currency": "CNY"
+     }
+    ],
+    "kind": "sum",
+    "sums": [
+     {
+      "currency": "CNY",
+      "amount": 30
+     }
+    ],
+    "failed": 0,
+    "separate": false
+   }
+  },
+  {
+   "name": "密钥那张排在前面也一样",
+   "sources": [
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 7,
+       "currency": "CNY",
+       "fetchedAt": 1804653302000,
+       "error": null,
+       "scope": "key",
+       "limit": 20
+      }
+     }
+    },
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 30,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null,
+       "scope": "account"
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "quota",
+      "left": 7,
+      "limit": 20,
+      "percent": 65,
+      "tone": "ok",
+      "currency": "CNY"
+     },
+     {
+      "kind": "amount",
+      "amount": 30,
+      "currency": "CNY"
+     }
+    ],
+    "kind": "sum",
+    "sums": [
+     {
+      "currency": "CNY",
+      "amount": 30
+     }
+    ],
+    "failed": 0,
+    "separate": false
+   }
+  },
+  {
+   "name": "同一服务两个尾号：分开列，不相加",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 30,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "5678"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 23,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "amount",
+      "amount": 30,
+      "currency": "CNY"
+     },
+     {
+      "kind": "amount",
+      "amount": 23,
+      "currency": "CNY"
+     }
+    ],
+    "kind": "separate",
+    "sums": [],
+    "failed": 0,
+    "separate": true
+   }
+  },
+  {
+   "name": "分开列的不挡别家进合计",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 30,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "5678"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 23,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    },
+    {
+     "host": "c",
+     "online": true,
+     "provider": {
+      "id": "p-c",
+      "name": "Demo",
+      "presetId": "other",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 5,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "amount",
+      "amount": 30,
+      "currency": "CNY"
+     },
+     {
+      "kind": "amount",
+      "amount": 23,
+      "currency": "CNY"
+     },
+     {
+      "kind": "amount",
+      "amount": 5,
+      "currency": "CNY"
+     }
+    ],
+    "kind": "sum",
+    "sums": [
+     {
+      "currency": "CNY",
+      "amount": 5
+     }
+    ],
+    "failed": 0,
+    "separate": true
+   }
+  },
+  {
+   "name": "预设和自定义的接口同域名：不相加",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {
+       "chat": "https://API.demo.example:443/v1"
+      },
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 31,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": null,
+      "endpoints": {
+       "chat": "https://api.demo.example/v2"
+      },
+      "key": {
+       "set": true,
+       "last4": "5678"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 32,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "amount",
+      "amount": 31,
+      "currency": "CNY"
+     },
+     {
+      "kind": "amount",
+      "amount": 32,
+      "currency": "CNY"
+     }
+    ],
+    "kind": "separate",
+    "sums": [],
+    "failed": 0,
+    "separate": true
+   }
+  },
+  {
+   "name": "哪一份副本的哪个接口同域名都算",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "first",
+      "endpoints": {
+       "chat": "https://first.example",
+       "responses": "https://shared.example/v1"
+      },
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 10,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "first",
+      "endpoints": {
+       "chat": "https://second.example"
+      },
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 18,
+       "currency": "CNY",
+       "fetchedAt": 1804653302000,
+       "error": null
+      }
+     }
+    },
+    {
+     "host": "c",
+     "online": true,
+     "provider": {
+      "id": "p-c",
+      "name": "Demo",
+      "presetId": null,
+      "endpoints": {
+       "chat": "http://shared.example:8080/v2"
+      },
+      "key": {
+       "set": true,
+       "last4": "5678"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 5,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "amount",
+      "amount": 18,
+      "currency": "CNY"
+     },
+     {
+      "kind": "amount",
+      "amount": 5,
+      "currency": "CNY"
+     }
+    ],
+    "kind": "separate",
+    "sums": [],
+    "failed": 0,
+    "separate": true
+   }
+  },
+  {
+   "name": "两个没有地址的自定义服务：照常相加",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": null,
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 4,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": null,
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 5,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "amount",
+      "amount": 4,
+      "currency": "CNY"
+     },
+     {
+      "kind": "amount",
+      "amount": 5,
+      "currency": "CNY"
+     }
+    ],
+    "kind": "sum",
+    "sums": [
+     {
+      "currency": "CNY",
+      "amount": 9
+     }
+    ],
+    "failed": 0,
+    "separate": false
+   }
+  },
+  {
+   "name": "没读到的留着旧数和日期，不进合计",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 86.4,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "other",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 23.15,
+       "currency": "CNY",
+       "fetchedAt": 1804653300000,
+       "error": "Balance request failed (HTTP 502)."
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "failed",
+      "old": 23.15,
+      "currency": "CNY",
+      "at": 1804653300000
+     },
+     {
+      "kind": "amount",
+      "amount": 86.4,
+      "currency": "CNY"
+     }
+    ],
+    "kind": "sum",
+    "sums": [
+     {
+      "currency": "CNY",
+      "amount": 86.4
+     }
+    ],
+    "failed": 1,
+    "separate": false
+   }
+  },
+  {
+   "name": "同一服务另一把没读到：不挡读到的那笔",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 30,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "5678"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 9,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": "Balance request failed (HTTP 502)."
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "failed",
+      "old": 9,
+      "currency": "CNY",
+      "at": 1804653301000
+     },
+     {
+      "kind": "amount",
+      "amount": 30,
+      "currency": "CNY"
+     }
+    ],
+    "kind": "sum",
+    "sums": [
+     {
+      "currency": "CNY",
+      "amount": 30
+     }
+    ],
+    "failed": 1,
+    "separate": false
+   }
+  },
+  {
+   "name": "停用的先排除，不拖掉正常那笔",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 30,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "5678"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 9,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      },
+      "disabled": true
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "amount",
+      "amount": 30,
+      "currency": "CNY"
+     }
+    ],
+    "kind": "sum",
+    "sums": [
+     {
+      "currency": "CNY",
+      "amount": 30
+     }
+    ],
+    "failed": 0,
+    "separate": false
+   }
+  },
+  {
+   "name": "停用的副本再新也不顶替",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 30,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 9,
+       "currency": "CNY",
+       "fetchedAt": 1804653302000,
+       "error": null
+      },
+      "disabled": true
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "amount",
+      "amount": 30,
+      "currency": "CNY"
+     }
+    ],
+    "kind": "sum",
+    "sums": [
+     {
+      "currency": "CNY",
+      "amount": 30
+     }
+    ],
+    "failed": 0,
+    "separate": false
+   }
+  },
+  {
+   "name": "旧电脑的 new-api 没给上限：先当密钥",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "new-api"
+      },
+      "balance": {
+       "total": 8,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "other",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 30,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "keyQuota",
+      "left": 8,
+      "tone": "ok",
+      "currency": "CNY"
+     },
+     {
+      "kind": "amount",
+      "amount": 30,
+      "currency": "CNY"
+     }
+    ],
+    "kind": "sum",
+    "sums": [
+     {
+      "currency": "CNY",
+      "amount": 30
+     }
+    ],
+    "failed": 0,
+    "separate": false
+   }
+  },
+  {
+   "name": "没写归属的副本跟着同一把密钥",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 8,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null,
+       "scope": "key"
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 12,
+       "currency": "CNY",
+       "fetchedAt": 1804653302000,
+       "error": null
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "keyQuota",
+      "left": 12,
+      "tone": "ok",
+      "currency": "CNY"
+     }
+    ],
+    "kind": "keys",
+    "sums": [
+     {
+      "currency": "CNY",
+      "amount": 12
+     }
+    ],
+    "failed": 0,
+    "separate": false
+   }
+  },
+  {
+   "name": "只有密钥：是密钥额度，不是余额",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 7,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null,
+       "scope": "key",
+       "limit": 20
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "5678"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 18.5,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null,
+       "scope": "key"
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "quota",
+      "left": 7,
+      "limit": 20,
+      "percent": 65,
+      "tone": "ok",
+      "currency": "CNY"
+     },
+     {
+      "kind": "keyQuota",
+      "left": 18.5,
+      "tone": "ok",
+      "currency": "CNY"
+     }
+    ],
+    "kind": "keys",
+    "sums": [
+     {
+      "currency": "CNY",
+      "amount": 25.5
+     }
+    ],
+    "failed": 0,
+    "separate": false
+   }
+  },
+  {
+   "name": "只有不限额的密钥",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": null,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null,
+       "unlimited": true
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "unlimited"
+     }
+    ],
+    "kind": "unlimited",
+    "sums": [],
+    "failed": 0,
+    "separate": false
+   }
+  },
+  {
+   "name": "钱包没读到时，密钥额度不顶上",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 30,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": "Balance request failed (HTTP 502).",
+       "scope": "account"
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "5678"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 7,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null,
+       "scope": "key",
+       "limit": 20
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "failed",
+      "old": 30,
+      "currency": "CNY",
+      "at": 1804653301000
+     },
+     {
+      "kind": "quota",
+      "left": 7,
+      "limit": 20,
+      "percent": 65,
+      "tone": "ok",
+      "currency": "CNY"
+     }
+    ],
+    "kind": "failed",
+    "sums": [],
+    "failed": 1,
+    "separate": false
+   }
+  },
+  {
+   "name": "不同币种不相加，也不算同一个钱包",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 30,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "5678"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 5,
+       "currency": "USD",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "amount",
+      "amount": 30,
+      "currency": "CNY"
+     },
+     {
+      "kind": "amount",
+      "amount": 5,
+      "currency": "USD"
+     }
+    ],
+    "kind": "sum",
+    "sums": [
+     {
+      "currency": "CNY",
+      "amount": 30
+     },
+     {
+      "currency": "USD",
+      "amount": 5
+     }
+    ],
+    "failed": 0,
+    "separate": false
+   }
+  },
+  {
+   "name": "一把密钥两个名字：两张卡，只算一次",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 10,
+       "currency": "CNY",
+       "fetchedAt": 1804653301000,
+       "error": null
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": true,
+     "provider": {
+      "id": "p-b",
+      "name": "Work",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 15,
+       "currency": "CNY",
+       "fetchedAt": 1804653302000,
+       "error": null
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "amount",
+      "amount": 10,
+      "currency": "CNY"
+     },
+     {
+      "kind": "amount",
+      "amount": 15,
+      "currency": "CNY"
+     }
+    ],
+    "kind": "sum",
+    "sums": [
+     {
+      "currency": "CNY",
+      "amount": 15
+     }
+    ],
+    "failed": 0,
+    "separate": false
    }
   }
  ],
