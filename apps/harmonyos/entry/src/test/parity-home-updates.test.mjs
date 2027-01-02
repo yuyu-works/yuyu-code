@@ -2218,3 +2218,77 @@ test('holding draggable rows without moving suppresses the immediate click and u
   batchCtrl.press();
   assert.equal(page.expanded.size, 1, 'subsequent normal tap must expand batch');
 });
+
+
+test('draggable rows also bind a direct 600ms LongPressGesture for screen reader menu with Move up/down and no reopen flicker', () => {
+  const h = createHomeHarness();
+  const sessionReorders = [];
+  const botReorders = [];
+  const projectReorders = [];
+  const page = openHome(h, makeInput({
+    sort: 'custom',
+    bots: [makeBot('a', 'alpha', { name: 'Alpha' }), makeBot('a', 'beta', { name: 'Beta' })],
+    projectsByHost: {
+      a: [
+        makeProject('Code', '/code', { sessionSort: 'activity', movable: true }),
+        makeProject('Docs', '/docs', { sessionSort: 'activity', movable: true }),
+      ],
+    },
+    sessions: [
+      makeSession('a', 's1', { title: 'RowOne', updatedAt: NOW }),
+      makeSession('a', 's2', { title: 'RowTwo', updatedAt: NOW - 1000 }),
+      makeSession('a', 's3', { title: 'RowThree', updatedAt: NOW - 2000 }),
+    ],
+  }), {
+    onReorderSessions: (...a) => sessionReorders.push(a),
+    onReorderBot: (...a) => botReorders.push(a),
+    onReorder: (c) => projectReorders.push(c),
+  });
+  attachLiveGeometry(page);
+  textOn(page);
+
+  for (const matcher of [
+    c => c.label.includes('RowTwo'),
+    c => c.label.includes('Beta'),
+    c => c.label.includes('Code'),
+  ]) {
+    const ctrl = findDragControl(page, matcher);
+    assert.equal(typeof ctrl.directHold, 'function', 'draggable row must directly bind LongPressGesture for a11y');
+    assert.equal(ctrl.directHoldArgs.duration, 600, 'direct LongPressGesture duration must be 600ms');
+    assert.ok(ctrl.directHoldArgs.duration > ctrl.drag.longPressArgs.duration, 'direct hold must be longer than 400ms drag hold');
+    page.menuOpen = false;
+    page.commands = [];
+    ctrl.directHold();
+    assert.equal(page.menuOpen, true, 'screen reader ActLongClick must open PopMenu');
+    const names = page.commands.map(cmd => cmd.name);
+    assert.ok(names.includes('Move up') || names.includes('Move down'), 'menu opened via direct hold must include Move up/down');
+    page.menuOpen = false;
+  }
+
+  // Invoking Move down from screen-reader opened menu actually dispatches reorder
+  const rowTwoCtrl = findDragControl(page, c => c.label.includes('RowTwo'));
+  rowTwoCtrl.directHold();
+  assert.ok(page.commands.some(c => c.name === 'Move up'));
+  assert.ok(page.commands.some(c => c.name === 'Move down'));
+  page.commands.find(c => c.name === 'Move down').action();
+  assert.equal(sessionReorders.length, 1);
+
+  // Holding past 0.6s without moving must NOT reopen/flicker the already-open menu
+  page.menuOpen = false;
+  page.commands = [];
+  rowTwoCtrl.drag.onAction(finger(260));
+  assert.equal(page.menuOpen, true);
+  const firstAnchor = page.anchor;
+  const firstCommands = page.commands;
+  rowTwoCtrl.directHold();
+  assert.equal(page.menuOpen, true);
+  assert.strictEqual(page.anchor, firstAnchor, '600ms direct long press must not replace anchor / reopen menu');
+  assert.strictEqual(page.commands, firstCommands, '600ms direct long press must not rebuild commands');
+
+  // Direct hold firing while dragging must NOT reopen menu
+  rowTwoCtrl.drag.start(finger(268));
+  assert.equal(page.menuOpen, false);
+  rowTwoCtrl.directHold();
+  assert.equal(page.menuOpen, false, 'direct long press mid-drag must stay ignored');
+  rowTwoCtrl.drag.cancel();
+});

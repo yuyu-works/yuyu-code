@@ -494,7 +494,8 @@ export struct YuyuHomeCard {
                   .onActionEnd((event: GestureEvent): void => this.onReorderEnd(event))
                   .onActionCancel((): void => this.onReorderCancel()),
               ).onCancel((): void => this.onReorderCancel()),
-            );
+            )
+            .gesture(LongPressGesture({ repeat: false, duration: 600 }).onAction((): void => this.onLongPress()));
         } else {
           Row() {
             YuyuHomeMark({ data: this.data, palette: this.palette, language: this.language,
@@ -702,7 +703,8 @@ export struct YuyuHomeHeading {
                   .onActionEnd((event: GestureEvent): void => this.onReorderEnd(event))
                   .onActionCancel((): void => this.onReorderCancel()),
               ).onCancel((): void => this.onReorderCancel()),
-            );
+            )
+            .gesture(LongPressGesture({ repeat: false, duration: 600 }).onAction((): void => this.onLongPress()));
         } else {
           Row({ space: 8 }) {
             if (this.data.kind === 'bot') {

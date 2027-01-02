@@ -1037,6 +1037,7 @@ export struct YuyuHomePage {
 
   private showMenu(id: string, target: HomeTarget, actions: HomeAction[], rowKey?: string): void {
     if (!actions.length) return;
+    if (this.menuOpen && this.anchor.id === id) return;
     const ui = this.getUIContext();
     const utils = ui.getComponentUtils();
     const stage = utils.getRectangleById('home-stage');
@@ -1662,6 +1663,13 @@ export struct YuyuHomePage {
     this.showMenu('row-' + live.key, homeTarget(live.block, live.line), this.menuActionsFor(live), live.key);
   }
 
+  private rowAccessibleLongPress(row: HomeRow): void {
+    if (this.isDragBlocked() || this.activeDrag !== null) return;
+    const live = this.currentRow(row);
+    if (this.menuOpen && this.anchor.id === 'row-' + live.key) return;
+    this.rowMenu(live);
+  }
+
   private swipeActions(row: HomeRow, start: boolean): HomeAction[] {
     const actions = row.actions ?? [];
     if (!row.line) return !start && actions.includes('allRead') ? ['allRead'] : [];
@@ -1829,7 +1837,7 @@ export struct YuyuHomePage {
           if (this.consumeSuppressedTap(live.key)) return;
           this.headingTap(live.block, live.mode ?? 'closed');
         },
-        onLongPress: (): void => this.rowMenu($$.row),
+        onLongPress: (): void => this.rowAccessibleLongPress($$.row),
         onReorderTouchDown: (): void => this.onRowTouchDown(),
         onReorderHold: (event: GestureEvent): void => this.onRowDragLongPress($$.row, event),
         onReorderHoldEnd: (): void => this.onRowDragLongPressEnd($$.row),
@@ -1851,7 +1859,7 @@ export struct YuyuHomePage {
       YuyuHomeCard({ data: $$.row.card, palette: this.palette, textSizeIndex: this.textSizeIndex,
         language: this.language, isDark: this.isDark, reduceMotion: this.reduced(),
         dragEnabled: $$.row.draggable === true,
-        onLongPress: (): void => this.rowMenu($$.row),
+        onLongPress: (): void => this.rowAccessibleLongPress($$.row),
         onReorderTouchDown: (): void => this.onRowTouchDown(),
         onReorderHold: (event: GestureEvent): void => this.onRowDragLongPress($$.row, event),
         onReorderHoldEnd: (): void => this.onRowDragLongPressEnd($$.row),
