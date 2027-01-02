@@ -526,10 +526,11 @@ struct AppActionBoundaryTests {
 
   @Test func nonInteractiveBotControlsDropButtonsDimMissingSessionsAndMatchBotHome() throws {
     let notice = try source(
-      "Bots/BotThreadCardsV2", from: "struct BotNoticeCard: View {", to: "struct BotWorkReadOnlyPermissionCard:")
+      "Bots/BotThreadCardsV2", from: "struct BotNoticeCard: View {", to: "struct BotEventLine: View {")
     #expect(notice.contains("let hasSession = !(live?.sessionId ?? entry.job.sessionId ?? \"\").isEmpty"))
+    #expect(notice.contains(".foregroundStyle(hasSession ? Palette.ink : Palette.ink3)"))
     #expect(notice.contains(".disabled(!hasSession)"))
-    #expect(notice.contains(".opacity(hasSession ? 1 : 0.55)"))
+    #expect(!notice.contains(".opacity("))
 
     let pill = try source(
       "Session/SessionBar", from: "struct BotWorkHeaderPill: View {", to: "struct SessionBackButton: View {")

@@ -226,7 +226,6 @@ struct BotNoticeCard: View {
       }
       .buttonStyle(.plain)
       .disabled(!hasSession)
-      .opacity(hasSession ? 1 : 0.55)
     }
     .padding(12)
     .frame(maxWidth: .infinity, alignment: .leading)
