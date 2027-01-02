@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A file the page pushes: its preview, at a line when a search found it there, or straight into
 /// the editor right after creating a new file.
@@ -262,6 +262,9 @@ struct FilesPage: View {
   @ViewBuilder private var content: some View {
     if let list = model.list {
       VStack(alignment: .leading, spacing: 0) {
+        if let failure = model.failure, !model.offline {
+          retryNote(message: Text(failure)) { Task { await model.load() } }
+        }
         results(list)
         if list.truncated {
           note(Text("This project has more files than the list shows."))
@@ -406,6 +409,22 @@ struct FilesPage: View {
     .padding(.leading, 16 + CGFloat(depth) * indent + Typography.iconSpace(14) + 8)
     .padding(.trailing, 20)
     .padding(.vertical, 6)
+  }
+
+  private func retryNote(message: Text, retry: @escaping () -> Void) -> some View {
+    HStack(spacing: 8) {
+      message
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .lineLimit(2)
+      Spacer(minLength: 8)
+      if !model.offline {
+        Button("Try again", action: retry)
+          .buttonStyle(.secondary(.small))
+      }
+    }
+    .padding(.horizontal, 24)
+    .padding(.top, 12)
   }
 
   private func note(_ text: Text) -> some View {
@@ -720,7 +739,7 @@ struct FilesPage: View {
       .padding(.horizontal, 24)
       .padding(.top, 12)
     case .failed(_, let message):
-      note(Text(message))
+      retryNote(message: Text(message)) { Task { await model.update(for: model.query, immediate: true) } }
     case .done(let query, let result):
       if result.matches.isEmpty {
         note(Text("No line contains “\(query)”."))

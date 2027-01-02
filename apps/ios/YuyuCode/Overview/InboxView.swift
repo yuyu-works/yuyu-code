@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Formatting helpers for timestamps in the Inbox list and message detail page.
 enum InboxTimeFormat {
@@ -304,12 +304,16 @@ struct InboxView: View {
         app.open(route)
       }
     case .session(let hostId, let sessionId):
-      let ref = SessionRef(hostId: hostId, sessionId: sessionId)
-      if inSplitList {
-        app.prefetch(ref)
-        app.openInPlace(.session(ref))
+      if let targetHost = app.host(hostId) {
+        app.openSessionOrBotChat(sessionId, on: targetHost, inPlace: inSplitList)
       } else {
-        app.open(ref)
+        let ref = SessionRef(hostId: hostId, sessionId: sessionId)
+        if inSplitList {
+          app.prefetch(ref)
+          app.openInPlace(.session(ref))
+        } else {
+          app.open(ref)
+        }
       }
     }
   }

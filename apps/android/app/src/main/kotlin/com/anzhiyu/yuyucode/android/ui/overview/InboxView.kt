@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -763,7 +764,7 @@ private fun InboxSection(label: String, count: Int) {
 @Composable
 internal fun InboxList(wide: Boolean, content: LazyListScope.() -> Unit) {
     LazyColumn(
-        modifier = if (wide) Modifier.width(344.dp).fillMaxHeight() else Modifier.fillMaxSize(),
+        modifier = (if (wide) Modifier.width(344.dp).fillMaxHeight() else Modifier.fillMaxSize()).testTag("inbox_list"),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 94.dp),
         content = content,
     )

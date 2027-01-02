@@ -70,6 +70,7 @@ import { useTerminalsStore } from '@renderer/stores/terminals'
 import { revealSurface } from '@renderer/features/shell/open-surfaces'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { hasSessionSidePanel, openBot, openSession } from '@renderer/stores/view'
 import { openViewer } from '@renderer/stores/viewer'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
@@ -275,7 +276,8 @@ export function UserContentView({
                 const summary = useSessionsStore.getState().byId[targetId]
                 const targetPath =
                   summary?.projectPath ?? onHost(item.clientHostId ?? null, item.projectPath)
-                openSession(targetId, targetPath)
+                if (summary) openSessionHome(summary)
+                else openSession(targetId, targetPath)
               }}
               className="inline-flex h-6 max-w-72 cursor-pointer items-center gap-1.5 overflow-hidden rounded-md bg-background/60 px-2 text-xs text-secondary shadow-card outline-none transition-colors duration-(--duration-fast) hover:text-primary focus-ring"
             >
@@ -712,7 +714,8 @@ function ChipText({
         const targetPath =
           summary?.projectPath ??
           onHost(chip.session.clientHostId ?? null, chip.session.projectPath)
-        openSession(targetId, targetPath)
+        if (summary) openSessionHome(summary)
+        else openSession(targetId, targetPath)
       }
     }
     if (chip.kind === 'skill') {

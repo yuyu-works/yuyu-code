@@ -17,6 +17,7 @@ import type { FileDiff, ProjectWorktreeSettings } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
 import { resolveRoutineBot } from '@shared/routine-bot'
 import { rawSessionId, sessionKey } from '@shared/session-keys'
+import { fitsPreparedSession } from '@shared/prepared-create'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { isEntryWaiting } from '@shared/thread-waiting'
 import type {
@@ -25818,6 +25819,227 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(pendingMod.hasPendingSessions()).toBe(false)
       expect(worktreeChoiceMod.useWorktreeChoice.getState().slug).toBeNull()
       expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBeUndefined()
+    })
+
+    it('sends only prepared-compatible params from desktop createSession so prepared sessions stay usable', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const projectPath = '/repo/prepared-fit'
+      viewMod.openNewSession(projectPath, 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+
+      const createCalls: HostParams<'sessions.create'>[] = []
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          createCalls.push(params as HostParams<'sessions.create'>)
+          const id = `sess-fit-${createCalls.length}`
+          return Promise.resolve(makeCreatedSummary(id, projectPath))
+        }
+        if (method === 'sessions.snapshot') {
+          const sessionId =
+            (params as { sessionId?: string } | undefined)?.sessionId ?? 'sess-fit-1'
+          return Promise.resolve(makeCreatedSnapshot(sessionId, projectPath))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // 1. Standard desktop create (with projectOwner, options, prompt, language, preparedId, requestId).
+      await actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        null,
+        [{ type: 'text', text: 'Run checks' }],
+        { mode: 'auto', model: 'sonnet' },
+        'prep-desktop-1',
+        paneId,
+        null,
+        null,
+        null,
+        {
+          draft: `new:${projectPath}`,
+          text: 'Run checks',
+          projectOwner: '/repo',
+        },
+      )
+      // 2. Sub-session create (with parentId, options, prompt, preparedId, requestId).
+      await actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        'parent-sess-1',
+        [{ type: 'text', text: 'Check sub-task' }],
+        { mode: 'ask' },
+        'prep-sub-1',
+        paneId,
+      )
+      // 3. Explicit provider create (provider + requestId).
+      await actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        null,
+        [{ type: 'text', text: 'Use custom provider' }],
+        { mode: 'auto' },
+        null,
+        paneId,
+        null,
+        null,
+        null,
+        null,
+        { providerId: 'prov-1', model: 'claude-sonnet' },
+      )
+      // 4. Worktree and role creates must stay excluded from prepared session adoption.
+      await actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        null,
+        [{ type: 'text', text: 'In worktree' }],
+        null,
+        'prep-wt-1',
+        paneId,
+        { base: 'main' },
+      )
+      await actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        null,
+        [{ type: 'text', text: 'As reviewer' }],
+        null,
+        'prep-role-1',
+        paneId,
+        null,
+        'reviewer',
+      )
+
+      expect(createCalls).toHaveLength(5)
+      for (const sent of createCalls.slice(0, 3)) {
+        expect(sent.requestId).toEqual(expect.any(String))
+        // Mirror host.ts's `sessions.create` handler which attaches `source` and optional `device`.
+        expect(fitsPreparedSession({ ...sent, source: 'user' })).toBe(true)
+        expect(
+          fitsPreparedSession({
+            ...sent,
+            source: 'user',
+            device: { id: 'dev-1', name: 'Phone' },
+          }),
+        ).toBe(true)
+      }
+      expect(fitsPreparedSession({ ...createCalls[3]!, source: 'user' })).toBe(false)
+      expect(fitsPreparedSession({ ...createCalls[4]!, source: 'user' })).toBe(false)
+    })
+
+    it('ignores late prepared summaries whose folder or scratch target disagrees with the current New session selection', async () => {
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+      const optionsMod = await import('./agent-options')
+
+      let resolvePrepareB!: (summary: SessionSummary) => void
+      const prepareB = new Promise<SessionSummary>((resolve) => {
+        resolvePrepareB = resolve
+      })
+      const makeSummary = (
+        id: string,
+        projectPath: string,
+        overrides: Partial<SessionSummary> = {},
+      ): SessionSummary =>
+        ({
+          id,
+          agentId: 'codex',
+          projectPath,
+          scratch: false,
+          title: null,
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 1,
+          updatedAt: 1,
+          parentId: null,
+          origin: 'user',
+          routine: null,
+          bot: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: `acp-${id}`,
+          prepared: { config: [], commands: [], notices: [], openedAt: 10 },
+          ...overrides,
+        }) as SessionSummary
+
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.prepare') {
+          const p = params as { projectPath?: string | null }
+          if (p.projectPath === '/repo/b') return prepareB
+          return Promise.resolve(makeSummary('prep-other', p.projectPath ?? '/scratch/s1'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Switch New session to project B; sessions.prepare for B is still in flight.
+      const openingB = preparedMod.prepare({
+        hostId: null,
+        agentId: 'codex',
+        projectPath: '/repo/b',
+        parentId: null,
+      })
+
+      // Late summary from project A (same host and agent, newer openedAt) must be rejected.
+      preparedMod.receivePrepared(
+        makeSummary('prep-a-late', '/repo/a', {
+          prepared: { config: [], commands: [], notices: [], openedAt: 99 },
+        }),
+        null,
+      )
+      expect(optionsMod.useAgentOptionsStore.getState().prepared?.summary).toBeNull()
+
+      // Late scratch summary while targeting real project B must also be rejected.
+      preparedMod.receivePrepared(
+        makeSummary('prep-scratch-late', '/scratch/s1', {
+          scratch: true,
+          prepared: { config: [], commands: [], notices: [], openedAt: 100 },
+        }),
+        null,
+      )
+      expect(optionsMod.useAgentOptionsStore.getState().prepared?.summary).toBeNull()
+
+      // Matching summary for project B is accepted.
+      const summaryB = makeSummary('prep-b', '/repo/b', {
+        prepared: { config: [], commands: [], notices: [], openedAt: 20 },
+      })
+      preparedMod.receivePrepared(summaryB, null)
+      expect(optionsMod.useAgentOptionsStore.getState().prepared?.summary?.id).toBe('prep-b')
+
+      // Even after B is ready, a late summary from project A with a newer openedAt must not replace B.
+      preparedMod.receivePrepared(
+        makeSummary('prep-a-newer', '/repo/a', {
+          prepared: { config: [], commands: [], notices: [], openedAt: 200 },
+        }),
+        null,
+      )
+      expect(optionsMod.useAgentOptionsStore.getState().prepared?.summary?.id).toBe('prep-b')
+
+      resolvePrepareB(summaryB)
+      await openingB
+
+      // Switching to No project rejects late project B summaries and accepts scratch summaries.
+      const openingScratch = preparedMod.prepare({
+        hostId: null,
+        agentId: 'codex',
+        projectPath: null,
+        parentId: null,
+      })
+      preparedMod.receivePrepared(
+        makeSummary('prep-b-late', '/repo/b', {
+          scratch: false,
+          prepared: { config: [], commands: [], notices: [], openedAt: 300 },
+        }),
+        null,
+      )
+      expect(optionsMod.useAgentOptionsStore.getState().prepared?.summary).toBeNull()
+      await openingScratch
     })
 
     it('preserves worktree across consecutive retries when a retry also fails', async () => {

@@ -103,6 +103,7 @@ import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -1983,7 +1984,7 @@ fun BotChatScreen(
                         }
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize().nestedScroll(readerScroll),
+                            modifier = Modifier.fillMaxSize().nestedScroll(readerScroll).testTag("bot_chat"),
                             contentPadding = PaddingValues(top = 8.dp, bottom = threadBottomPadding),
                         ) {
                         if (sessionState.hasOlder) {
@@ -2481,7 +2482,6 @@ fun BotChatScreen(
                                         is ThreadEntry.Subagent -> SubagentCard(
                                             entry = entry.entry,
                                             host = host,
-                                            sessions = hostState.sessions,
                                             onNavigate = onNavigate,
                                         )
 

@@ -1,17 +1,15 @@
 import YuyuKit
 import SwiftUI
 
-/// New session's opening while nothing is written: the fox beside the serif greeting for the moment.
+/// New session's opening while nothing is written: the brand mark beside the serif greeting.
 struct NewSessionHero: View {
   @Environment(AppModel.self) private var app
   /// Which of the moment's lines shows, drawn once per page.
   @State private var seed = Int.random(in: 0..<1000)
-  @ScaledMetric(relativeTo: .title2) private var fox: CGFloat = 30
 
   var body: some View {
     HStack(spacing: 10) {
-      Image(.onboardingSiteFox).resizable().interpolation(.high).frame(width: fox, height: fox)
-        .accessibilityHidden(true)
+      FoxMark(size: 30, relativeTo: .title2)
       TimelineView(.everyMinute) { context in
         Text(verbatim: NewSessionGreeting.line(at: context.date, app: app, seed: seed))
           .font(Typography.prose(26, relativeTo: .title2))

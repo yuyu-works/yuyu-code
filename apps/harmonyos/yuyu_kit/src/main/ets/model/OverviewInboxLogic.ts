@@ -83,7 +83,12 @@ export function inboxSenderThreads(
     if (isArchivedInInbox(item)) continue;
     if (!item.autoArchiveSummary && (archivedSession?.(host, item.sessionId) ||
       (sender.kind === 'session' && sender.id !== item.sessionId && archivedSession?.(host, sender.id)))) continue;
-    const taskId = item.taskId ?? (sender.kind === 'task' ? sender.id : taskIdForSession?.(host, item.sessionId));
+    const fromSession = taskIdForSession?.(host, item.sessionId);
+    const explicitTaskId = item.taskId ?? (sender.kind === 'task' ? sender.id : undefined);
+    const taskId = explicitTaskId === undefined
+      ? fromSession
+      : (fromSession !== undefined && fromSession.includes('/') && fromSession.endsWith('/' + explicitTaskId)
+        ? fromSession : explicitTaskId);
     if (taskId && archivedTask?.(host, taskId)) continue;
     const key = overviewWaitingKey(host, sender.kind, sender.id);
     const group = groups.get(key);

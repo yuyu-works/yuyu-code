@@ -1,7 +1,8 @@
 import { AccountViewState, COMPACT_HEIGHT_MAX_VP, TEAM_INSTANCES } from '@yuyu/kit';
 import { BackStep } from '../../components/BackStep';
 import { GlassButton } from '../../components/GlassParts';
-import { OnboardingSnowStage } from '../../components/OnboardingSnowStage';
+import { seaSceneForStep } from '../../components/OnboardingSeaLayout';
+import { OnboardingChooseTiles, OnboardingHarborTile, OnboardingSeaStage } from '../../components/OnboardingSeaStage';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { AppStore } from '../../state/AppStore';
 import { BarSize, TypeSize } from '../../theme/Metrics';
@@ -12,6 +13,10 @@ import { scaledFont, SERIF_FONT_FAMILY } from '../../theme/Typography';
 import { yuyuInstanceCopy } from '../YuyuInstanceText';
 import { accountWelcomeSteps, welcomeOffersNotifications, welcomeWay } from './YuyuWelcomeSteps';
 import type { WelcomeStageStep, WelcomeWay } from './YuyuWelcomeSteps';
+
+const PICTURE_TOP: number = 14;
+const PICTURE_GAP: number = 26;
+const PICTURE_BORDER: number = 0.5;
 
 @Component
 struct WelcomeAction {
@@ -55,6 +60,11 @@ export struct YuyuWelcomePage {
   @Prop permissionGranted: boolean = false;
   @Prop permissionRequested: boolean = false;
   @Prop heightVp: number = 840;
+  @Prop pictureLimit: number = 340;
+  @State private pictureWidth: number = 0;
+  private scrollHeight: number = 0;
+  private headingHeight: number = 0;
+  onPictureLimit: (limit: number) => void = () => {};
   @BuilderParam languageButton: () => void;
   @BuilderParam welcomeArt: () => void;
   @BuilderParam fields: () => void;
@@ -159,7 +169,19 @@ export struct YuyuWelcomePage {
     }
   }
 
+  private fitPicture(): void {
+    if (this.scrollHeight <= 0 || this.headingHeight <= 0) return;
+    // Measure the progress row and wrapped title together. Keep one line of the lead above the actions.
+    const lead = this.lead().length > 0 ? 9 + this.font(23) : 0;
+    const remaining = this.scrollHeight - this.headingHeight - lead - PICTURE_TOP - PICTURE_GAP - 2 * PICTURE_BORDER - 4;
+    this.onPictureLimit(remaining >= 84 ? Math.floor(remaining) : 0);
+  }
+
   private pictureHeight(): number {
+    return Math.min(this.pictureLimit, this.preferredHeight());
+  }
+
+  private preferredHeight(): number {
     if (this.heightVp < COMPACT_HEIGHT_MAX_VP) return 110;
     switch (this.step()) {
       case 'choose': return TEAM_INSTANCES ? Math.min(165, Math.max(90, this.heightVp - 684)) : 165;
@@ -178,9 +200,21 @@ export struct YuyuWelcomePage {
     Column() {
       if (this.step() === 'welcome') {
         this.welcomeArt();
+      } else if (this.step() === 'choose') {
+        OnboardingSeaStage({ scene: seaSceneForStep('choose'), dark: this.isDark,
+          initialWidth: this.pictureWidth, stageHeight: this.pictureHeight(), alignContent: Alignment.TopStart,
+        }) {
+          OnboardingChooseTiles({ stageHeight: this.pictureHeight(), dark: this.isDark, palette: this.palette });
+        }
+      } else if (this.step() === 'computers') {
+        OnboardingSeaStage({ scene: seaSceneForStep('computers'), dark: this.isDark,
+          initialWidth: this.pictureWidth, stageHeight: this.pictureHeight(), alignContent: Alignment.TopEnd,
+        }) {
+          OnboardingHarborTile({ stageHeight: this.pictureHeight(), dark: this.isDark, palette: this.palette });
+        }
       } else {
-        OnboardingSnowStage({ dark: this.isDark, pageColor: this.palette.app,
-          showNearHill: this.step() !== 'notifications', stageHeight: this.pictureHeight(),
+        OnboardingSeaStage({ scene: seaSceneForStep(this.step()), dark: this.isDark,
+          initialWidth: this.pictureWidth, stageHeight: this.pictureHeight(),
         }) {
           Stack() {
             YuyuIcon({ icon: this.pictureIcon(), iconSize: 31, tint: this.palette.ink });
@@ -191,9 +225,10 @@ export struct YuyuWelcomePage {
         }
       }
     }
-    .width('100%').borderRadius(28).clip(true).border({ width: 0.5, color: this.palette.line })
+    .width('100%').borderRadius(28).clip(true).border({ width: PICTURE_BORDER, color: this.palette.line })
     .shadow({ radius: 18, color: this.isDark ? '#24000000' : '#101E325A', offsetY: 10 })
-    .margin({ bottom: 26 });
+    .margin({ bottom: PICTURE_GAP })
+    .onAreaChange((_old: Area, area: Area): void => { this.pictureWidth = Number(area.width) - 2 * PICTURE_BORDER; });
   }
 
   private positionInWay(): number {
@@ -260,12 +295,21 @@ export struct YuyuWelcomePage {
   @Builder
   private Contents() {
     Column() {
-      this.Picture();
-      if (this.step() !== 'welcome') {
-        this.Progress();
+      if (this.pictureLimit > 0) {
+        this.Picture();
       }
-      Text(this.title()).fontFamily(SERIF_FONT_FAMILY).fontSize(this.font(31))
-        .fontColor(this.palette.ink).wordBreak(WordBreak.BREAK_WORD).width('100%');
+      Column() {
+        if (this.step() !== 'welcome') {
+          this.Progress();
+        }
+        Text(this.title()).fontFamily(SERIF_FONT_FAMILY).fontSize(this.font(31))
+          .fontColor(this.palette.ink).wordBreak(WordBreak.BREAK_WORD).width('100%');
+      }
+      .width('100%').alignItems(HorizontalAlign.Start)
+      .onAreaChange((_old: Area, area: Area): void => {
+        this.headingHeight = Number(area.height);
+        this.fitPicture();
+      });
       if (this.lead().length > 0) {
         Text(this.lead()).fontSize(this.font(16)).lineHeight(this.font(23)).fontColor(this.palette.ink2)
           .wordBreak(WordBreak.BREAK_WORD).width('100%').margin({ top: 9 });
@@ -290,7 +334,7 @@ export struct YuyuWelcomePage {
       }.width('100%').alignItems(HorizontalAlign.Start).margin({ top: 18 });
     }
     .width('100%').constraintSize({ maxWidth: 560 }).alignItems(HorizontalAlign.Start)
-    .padding({ left: 24, right: 24, top: 14, bottom: 16 });
+    .padding({ left: 24, right: 24, top: this.pictureLimit > 0 ? PICTURE_TOP : 4, bottom: 16 });
   }
 
   @Builder
@@ -374,7 +418,11 @@ export struct YuyuWelcomePage {
       ForEach([this.step()], (_step: WelcomeStageStep) => {
         Scroll() {
           this.Contents();
-        }.width('100%').layoutWeight(1).align(Alignment.Center).scrollBar(BarState.Off);
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+        .onAreaChange((_old: Area, area: Area): void => {
+          this.scrollHeight = Number(area.height);
+          this.fitPicture();
+        });
         Scroll() {
           this.Actions();
         }.width('100%').constraintSize({ maxHeight: '45%' }).scrollBar(BarState.Auto);

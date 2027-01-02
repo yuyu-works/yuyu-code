@@ -177,6 +177,24 @@ fun applyAgentInboxList(
     items: List<AgentInboxItem>,
     muted: List<AgentInboxSender>? = null,
 ): AgentInboxStoreState {
+    val mutedMatches = if (muted == null) hostId !in state.mutedByHost else state.mutedByHost[hostId] == muted
+    if (hostId in state.loadedHosts && mutedMatches) {
+        var existingHostCount = 0
+        for (entry in state.byKey.values) {
+            if (entry.hostId == hostId) existingHostCount += 1
+        }
+        var allSame = existingHostCount == items.size
+        if (allSame) {
+            val seenIds = HashSet<String>(items.size)
+            for (item in items) {
+                if (!seenIds.add(item.id) || state.byKey["$hostId/${item.id}"]?.item != item) {
+                    allSame = false
+                    break
+                }
+            }
+        }
+        if (allSame) return state
+    }
     val next = LinkedHashMap<String, HostedAgentInboxItem>(state.byKey.size + items.size)
     for ((key, entry) in state.byKey) {
         if (entry.hostId != hostId) next[key] = entry

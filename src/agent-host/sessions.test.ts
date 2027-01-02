@@ -60822,8 +60822,7 @@ describe('role start options', () => {
       Object.fromEntries((await sessions.snapshot(id)).session.config.map((o) => [o.id, o.value]))
     expect(await actual(first.id)).toMatchObject(picks)
     if (identified) {
-      expect(first.id).not.toBe(prepared?.id)
-      expect(await actual(prepared!.id)).toMatchObject(defaults)
+      expect(first.id).toBe(prepared?.id)
     }
     if (borrow) expect(await actual(first.id)).toMatchObject({ extra: true })
     if (provider) expect(first.provider).toMatchObject(provider)

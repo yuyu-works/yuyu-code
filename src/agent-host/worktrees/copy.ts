@@ -89,6 +89,7 @@ export async function copyLocalFiles(
   const ctx: CopyContext = { exec, platform, project: projectPath, worktree: worktreePath, result }
   const entries = [...(await readInclude(p.join(projectPath, INCLUDE_FILE))), ...extra]
   const seen = new Set<string>()
+  const valid: string[] = []
   for (const entry of entries) {
     const checked = checkIncludeEntry(entry, platform)
     if ('reason' in checked) {
@@ -97,8 +98,11 @@ export async function copyLocalFiles(
     }
     if (seen.has(checked.path)) continue
     seen.add(checked.path)
-    await copyEntry(ctx, checked.path)
+    if (await verifyEntry(ctx, checked.path)) valid.push(checked.path)
   }
+  if (valid.length === 0) return result
+  const tracked = await trackedFiles(ctx, valid)
+  for (const rel of valid) await copyNode(ctx, rel, tracked)
   return result
 }
 
@@ -111,7 +115,7 @@ async function readInclude(file: string): Promise<string[]> {
   }
 }
 
-async function copyEntry(ctx: CopyContext, rel: string): Promise<void> {
+async function verifyEntry(ctx: CopyContext, rel: string): Promise<boolean> {
   const source = join(ctx, ctx.project, rel)
   let real: string
   try {
@@ -119,30 +123,34 @@ async function copyEntry(ctx: CopyContext, rel: string): Promise<void> {
   } catch (error) {
     if (isMissing(error)) {
       ctx.result.skipped.push({ path: rel, reason: 'does not exist' })
-      return
+      return false
     }
     throw error
   }
   if (!insideRoot(ctx.project, real, ctx.platform)) {
     ctx.result.skipped.push({ path: rel, reason: 'resolves outside the project' })
-    return
+    return false
   }
-  const tracked = await trackedFiles(ctx, rel)
-  await copyNode(ctx, rel, tracked)
+  return true
 }
 
-/** The files git tracks at or under `rel`, as `/`-separated paths relative to the project. */
-async function trackedFiles(ctx: CopyContext, rel: string): Promise<Set<string>> {
-  const result = await ctx.exec('git', ['--literal-pathspecs', 'ls-files', '-z', '--', rel], {
-    cwd: ctx.project,
-    timeoutMs: GIT_TIMEOUT_MS,
-  })
-  try {
-    expectOk('git ls-files', result)
-  } catch (error) {
-    throw new HostError('git_error', (error as Error).message)
+/** The files git tracks at or under `rels`, as `/`-separated paths relative to the project. */
+async function trackedFiles(ctx: CopyContext, rels: readonly string[]): Promise<Set<string>> {
+  const tracked = new Set<string>()
+  for (let i = 0; i < rels.length; i += 200) {
+    const result = await ctx.exec(
+      'git',
+      ['--literal-pathspecs', 'ls-files', '-z', '--', ...rels.slice(i, i + 200)],
+      { cwd: ctx.project, timeoutMs: GIT_TIMEOUT_MS },
+    )
+    try {
+      expectOk('git ls-files', result)
+    } catch (error) {
+      throw new HostError('git_error', (error as Error).message)
+    }
+    for (const file of result.stdout.split('\0')) if (file) tracked.add(file)
   }
-  return new Set(result.stdout.split('\0').filter(Boolean))
+  return tracked
 }
 
 async function copyNode(ctx: CopyContext, rel: string, tracked: Set<string>): Promise<void> {

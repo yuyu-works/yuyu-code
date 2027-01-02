@@ -8,6 +8,11 @@ public struct TurnPlan: Equatable, Sendable {
   /// running turn starts none.
   public var isLatestTurns: Bool
 
+  public init(plan: PlanEntry, isLatestTurns: Bool) {
+    self.plan = plan
+    self.isLatestTurns = isLatestTurns
+  }
+
   public init?(_ entries: [ThreadEntry]) {
     var isLatestTurns = true
     for entry in entries.reversed() {

@@ -864,12 +864,7 @@
   --settings-term-branch: oklch(from var(--ansi-magenta) 0.74 c h);
   --settings-term-ok: oklch(from var(--ansi-green) 0.72 c h);
 
-  /* onboarding: the first run's sky over the paper snow, the tints of its two choices (Kettu's
-     fox, self-hosted's snow), its connection lines and the shadows under its pictures. */
-  --onboarding-sky-top: #e3ecf8;
-  --onboarding-sky-mid: color-mix(in srgb, var(--onboarding-sky-top) 50%, var(--bg-app));
-  --onboarding-sky-low: #e6ebf2;
-  --onboarding-star: transparent;
+  /* Onboarding: the two choices, connections and picture shadows. */
   --onboarding-fox-ink: color-mix(in srgb, var(--attention) 55%, var(--send));
   --onboarding-fox-tint: rgb(from var(--send) r g b / 9%);
   --onboarding-fox-line: rgb(from var(--send) r g b / 14%);
@@ -877,10 +872,7 @@
   --onboarding-snow-tint: rgb(from var(--onboarding-snow-ink) r g b / 9%);
   --onboarding-snow-line: rgb(from var(--onboarding-snow-ink) r g b / 15%);
   --onboarding-picture-shadow: rgb(from var(--scrim) r g b / 14%);
-  --onboarding-fox-shadow: rgb(from var(--attention) r g b / 16%);
-  --onboarding-glow-warm: rgb(from var(--send) r g b / 13%);
-  --onboarding-glow-cool: rgb(from var(--control-on) r g b / 4%);
-  --onboarding-wire: rgb(from var(--control-on) r g b / 55%);
+  --onboarding-wire: var(--control-on);
   --onboarding-relay-ring: rgb(from var(--send) r g b / 30%);
   --onboarding-relay-glow: rgb(from var(--send) r g b / 35%);
   --onboarding-mask: var(--canvas-ink);
@@ -1126,6 +1118,22 @@
   --button-destructive-bg: #dc2626;
   --switch-off: #c8c8cc;
   --status-dot-live: #22a06b;
+
+  /* The paper boat on New session. Only the paper and water change at night. */
+  --brand-boat-sail: #ff8f3e;
+  --brand-boat-back: #f46c1e;
+  --brand-boat-seam: #ffd08f;
+  --brand-boat-sun: #fff0c4;
+  --brand-boat-spring: #f04a35;
+  --brand-boat-red: #d12d22;
+  --brand-boat-lamp: #ffd27a;
+  --brand-boat-glow: #ffc460;
+  --brand-boat-paper: #f4f8fc;
+  --brand-boat-fold: #e2ebf4;
+  --brand-boat-shade: #c9d7e6;
+  --brand-boat-edge: #b3c5d8;
+  --brand-boat-water: #8cc1f3;
+  --brand-boat-wake: #7db8f5;
 
   /* yuyu: the letter New session's pet brings (features/session/letter), a picture of its own. The
      dark theme only dims its sky and paper. */
@@ -1700,14 +1708,6 @@
     --settings-term-ok: oklch(from var(--ansi-green) 0.72 c h);
 
     /* onboarding */
-    --onboarding-sky-top: #0b1122;
-    --onboarding-sky-mid: color-mix(
-      in srgb,
-      var(--onboarding-sky-top) 50%,
-      var(--onboarding-sky-low)
-    );
-    --onboarding-sky-low: #13151b;
-    --onboarding-star: rgb(from var(--canvas) r g b / 45%);
     --onboarding-fox-ink: var(--attention);
     --onboarding-fox-tint: rgb(from var(--edit-ring) r g b / 13%);
     --onboarding-fox-line: rgb(from var(--edit-ring) r g b / 18%);
@@ -1715,10 +1715,7 @@
     --onboarding-snow-tint: rgb(from var(--onboarding-snow-ink) r g b / 12%);
     --onboarding-snow-line: rgb(from var(--onboarding-snow-ink) r g b / 18%);
     --onboarding-picture-shadow: rgb(from var(--scrim) r g b / 40%);
-    --onboarding-fox-shadow: rgb(from var(--scrim) r g b / 50%);
-    --onboarding-glow-warm: rgb(from var(--send) r g b / 16%);
-    --onboarding-glow-cool: rgb(from var(--control-on) r g b / 5%);
-    --onboarding-wire: rgb(from var(--control-on) r g b / 60%);
+    --onboarding-wire: color-mix(in srgb, var(--control-on) 65%, var(--shell-ink));
     --onboarding-relay-ring: rgb(from var(--edit-ring) r g b / 32%);
     --onboarding-relay-glow: rgb(from var(--edit-ring) r g b / 30%);
     --onboarding-mask: var(--canvas-ink);
@@ -1915,6 +1912,13 @@
     --tab-active-fg: #f2f2f5;
     --tab-indicator: #e6e6e7;
     --switch-off: #3a3a3f;
+
+    --brand-boat-paper: #f3f7fb;
+    --brand-boat-fold: #dbe5ef;
+    --brand-boat-shade: #c0cedd;
+    --brand-boat-edge: #a9bbce;
+    --brand-boat-water: #5aa2ee;
+    --brand-boat-wake: #8cc2ff;
 
     /* yuyu: the letter New session's pet brings. */
     --letter-sky: #1f3170;
@@ -2449,14 +2453,6 @@
   --settings-term-ok: oklch(from var(--ansi-green) 0.72 c h);
 
   /* onboarding */
-  --onboarding-sky-top: #0b1122;
-  --onboarding-sky-mid: color-mix(
-    in srgb,
-    var(--onboarding-sky-top) 50%,
-    var(--onboarding-sky-low)
-  );
-  --onboarding-sky-low: #13151b;
-  --onboarding-star: rgb(from var(--canvas) r g b / 45%);
   --onboarding-fox-ink: var(--attention);
   --onboarding-fox-tint: rgb(from var(--edit-ring) r g b / 13%);
   --onboarding-fox-line: rgb(from var(--edit-ring) r g b / 18%);
@@ -2464,10 +2460,7 @@
   --onboarding-snow-tint: rgb(from var(--onboarding-snow-ink) r g b / 12%);
   --onboarding-snow-line: rgb(from var(--onboarding-snow-ink) r g b / 18%);
   --onboarding-picture-shadow: rgb(from var(--scrim) r g b / 40%);
-  --onboarding-fox-shadow: rgb(from var(--scrim) r g b / 50%);
-  --onboarding-glow-warm: rgb(from var(--send) r g b / 16%);
-  --onboarding-glow-cool: rgb(from var(--control-on) r g b / 5%);
-  --onboarding-wire: rgb(from var(--control-on) r g b / 60%);
+  --onboarding-wire: color-mix(in srgb, var(--control-on) 65%, var(--shell-ink));
   --onboarding-relay-ring: rgb(from var(--edit-ring) r g b / 32%);
   --onboarding-relay-glow: rgb(from var(--edit-ring) r g b / 30%);
   --onboarding-mask: var(--canvas-ink);
@@ -2660,6 +2653,13 @@
   --tab-active-fg: #f2f2f5;
   --tab-indicator: #e6e6e7;
   --switch-off: #3a3a3f;
+
+  --brand-boat-paper: #f3f7fb;
+  --brand-boat-fold: #dbe5ef;
+  --brand-boat-shade: #c0cedd;
+  --brand-boat-edge: #a9bbce;
+  --brand-boat-water: #5aa2ee;
+  --brand-boat-wake: #8cc2ff;
 
   /* yuyu: the letter New session's pet brings. */
   --letter-sky: #1f3170;
@@ -2948,14 +2948,6 @@
     var(--bg-surface)
   );
   --project-folder-body: color-mix(in srgb, var(--project-folder-tab) 74%, var(--canvas));
-  --onboarding-sky-top: light-dark(
-    color-mix(in srgb, var(--info) 16%, var(--bg-app)),
-    color-mix(in srgb, var(--info) 12%, var(--bg-sidebar))
-  );
-  --onboarding-sky-low: light-dark(
-    color-mix(in srgb, var(--bg-subtle) 65%, var(--bg-app)),
-    color-mix(in srgb, var(--bg-sidebar) 60%, var(--bg-app))
-  );
 
   /* Additional area aliases aligned to the installed theme palette. */
   --bg-tray: var(--bg-subtle);

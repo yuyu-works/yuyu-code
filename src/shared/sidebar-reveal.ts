@@ -119,8 +119,10 @@ export interface SidebarRevealInput {
    * sort below project-pinned rows in non-`custom` modes.
    */
   draftedIds?: ReadonlySet<string>
-  /** Hosts currently offline (`away`); used when checking live status filter matches. */
+  /** Hosts currently offline (`away`); used for active-first ordering and live status filters. */
   away?: readonly string[]
+  /** Whether `"Show active sessions first"` floats active rows ahead of inactive rows in each group. */
+  activeSessionsFirst?: boolean
   /** Active sidebar status filters (multi-select OR); sessions not matching report `'status-filtered'`. */
   sessionStatusFilters?: readonly SidebarStatusFilter[]
   /** Bot IDs whose project work sessions default to visible in the project sidebar (`showWorkInProjects === true`). */
@@ -443,6 +445,8 @@ function projectOrderedRevealRows(params: {
   tasks: Readonly<Record<string, TaskSummary>>
   draftedIds?: ReadonlySet<string>
   shownBotIds?: ReadonlySet<string>
+  activeSessionsFirst?: boolean
+  away?: boolean
   fallbackTitle: string
   locale?: string
 }): SidebarRow[] {
@@ -453,6 +457,8 @@ function projectOrderedRevealRows(params: {
     tasks,
     draftedIds,
     shownBotIds,
+    activeSessionsFirst,
+    away,
     fallbackTitle,
     locale,
   } = params
@@ -474,6 +480,8 @@ function projectOrderedRevealRows(params: {
     locale,
     projectKey: project.path,
     draftedIds,
+    activeSessionsFirst,
+    away,
     fallbackTitle,
   })
 }
@@ -483,11 +491,23 @@ function noProjectOrderedRevealRows(params: {
   sessionsById: Readonly<Record<string, SessionSummary>>
   noProject: NoProject | undefined
   draftedIds?: ReadonlySet<string>
+  activeSessionsFirst?: boolean
+  away?: boolean
   fallbackTitle: string
   locale?: string
   hostOfPath: (path: string) => string | null
 }): SidebarRow[] {
-  const { hostId, sessionsById, noProject, draftedIds, fallbackTitle, locale, hostOfPath } = params
+  const {
+    hostId,
+    sessionsById,
+    noProject,
+    draftedIds,
+    activeSessionsFirst,
+    away,
+    fallbackTitle,
+    locale,
+    hostOfPath,
+  } = params
   const nodes = buildSessionTree(
     sessionsById,
     Object.values(sessionsById),
@@ -503,6 +523,8 @@ function noProjectOrderedRevealRows(params: {
     unlistedPlacement: 'top',
     locale,
     draftedIds,
+    activeSessionsFirst,
+    away,
     fallbackTitle,
   })
 }
@@ -633,6 +655,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
   }
 
   const bypassLimit = shouldBypassSidebarRowLimit(input.sessionStatusFilters ?? [])
+  const resolvedAway = resolved.hostId !== null && Boolean(input.away?.includes(resolved.hostId))
 
   const tasks = input.tasks ?? {}
   const noProjects = input.noProjects ?? {}
@@ -698,6 +721,8 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
             tasks,
             draftedIds: input.draftedIds,
             shownBotIds: input.shownBotIds,
+            activeSessionsFirst: input.activeSessionsFirst,
+            away: resolvedAway,
             fallbackTitle,
             locale: input.locale,
           })
@@ -733,6 +758,8 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
           sessionsById: input.sessionsById,
           noProject,
           draftedIds: input.draftedIds,
+          activeSessionsFirst: input.activeSessionsFirst,
+          away: resolvedAway,
           fallbackTitle,
           locale: input.locale,
           hostOfPath,
@@ -761,6 +788,8 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
           tasks,
           draftedIds: input.draftedIds,
           shownBotIds: input.shownBotIds,
+          activeSessionsFirst: input.activeSessionsFirst,
+          away: resolvedAway,
           fallbackTitle,
           locale: input.locale,
         })
