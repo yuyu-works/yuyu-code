@@ -156,10 +156,15 @@ export function MainArea() {
     })),
   )
   const deferred = useDeferredValue(live)
+  // Between teams the page changes with the selection, or the new team's first page shows between.
+  const main =
+    'teamId' in live.main && 'teamId' in deferred.main && live.main.teamId !== deferred.main.teamId
+      ? live.main
+      : deferred.main
   return (
     <ErrorBoundary
       label="main-area"
-      resetKey={mainResetKey(deferred.main)}
+      resetKey={mainResetKey(main)}
       fallback={({ error, reset }) => (
         <PageSheet>
           <div className="flex h-full min-h-0 flex-col">
@@ -175,7 +180,7 @@ export function MainArea() {
       )}
     >
       <MainAreaContent
-        main={deferred.main}
+        main={main}
         layout={deferred.layout}
         selected={deferred.projectPath}
         visiblePanes={deferred.visiblePanes}

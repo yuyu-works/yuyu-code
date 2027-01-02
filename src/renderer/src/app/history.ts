@@ -3,6 +3,7 @@ import { hostOfBotKey } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
 import { hasPublishFlow } from '@renderer/features/marketplace/publish-flow'
 import { publishIdOf } from '@renderer/features/marketplace/published-keys'
+import { teamNotOpened } from '@renderer/features/team/team-landing'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
@@ -10,11 +11,13 @@ import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { taskGone } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
+import { isTeamRead, selectActiveTeam, useTeamsStore } from '@renderer/stores/teams'
 import { windowHosts } from '@renderer/stores/window-host'
 import {
   goBack,
   goForward,
   goTo,
+  registerTeamStepListener,
   stepBackTo,
   stepShows,
   type HistoryView,
@@ -42,12 +45,13 @@ export function historyKey(platform: string): 'y' | 'h' {
 /**
  * Whether a view of the history can still show: its session, or a sub-session's parent, is still
  * listed and not archived, its routine not deleted, its task not deleted or archived, its artifact
- * not deleted for good.
+ * not deleted for good, and its team still one that can be read.
  */
 export function canShow(view: HistoryView): boolean {
   if (view.kind === 'plugin-page')
     return view.hostId === null && windowHosts().includes(view.hostId)
   if (view.kind === 'session') return listed(view.sessionId)
+  if ('teamId' in view) return canShowTeam(view.teamId)
   if (view.kind === 'new') return !view.parentId || listed(view.parentId)
   if (view.kind === 'routine') {
     const { byId, loaded } = useRoutinesStore.getState()
@@ -98,6 +102,32 @@ export function canShow(view: HistoryView): boolean {
   }
   return true
 }
+
+/** The active team always shows, if only to say what became of it. */
+function canShowTeam(teamId: string): boolean {
+  const { snapshot } = useTeamsStore.getState()
+  if (!snapshot || snapshot.activeTeamId === teamId) return true
+  const team = snapshot.byTeamId[teamId]
+  return isTeamRead(team) && team.summary.myDeviceStatus !== 'removed' && !team.summary.removedInfo
+}
+
+/**
+ * Selects the team of a page that Back or Forward shows. Of several steps in a row only the last one
+ * counts. When the team cannot be selected, the step is taken back. The current server stays, since
+ * switching servers signs out of the one left.
+ */
+async function selectTeamOfStep(teamId: string, undo: () => boolean): Promise<void> {
+  const { snapshot } = useTeamsStore.getState()
+  if (!snapshot || snapshot.activeTeamId === teamId) return
+  const before = snapshot.activeTeamId
+  const name = snapshot.byTeamId[teamId]?.summary.name
+  const answer = await selectActiveTeam(teamId, true)
+  if (answer?.activeTeamId === teamId || !undo()) return
+  teamNotOpened(name)
+  if (answer) await selectActiveTeam(before, true)
+}
+
+registerTeamStepListener((teamId, undo) => void selectTeamOfStep(teamId, undo))
 
 /** Listed, with no archived session above it, since archiving a session takes its children. */
 function listed(sessionId: string): boolean {

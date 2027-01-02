@@ -4,12 +4,13 @@ import type { TeamDetailSnapshot, TeamsSnapshot, TeamSummary } from '@shared/tea
 import * as toasts from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { MainArea } from '@renderer/features/shell/main-area'
+import { back, canShow, forward, goToPlace, historyPlaces } from '@renderer/app/history'
 import { openTeam } from '@renderer/features/team/team-landing'
 import TeamInvitePage from '@renderer/features/team/invite-page'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAccountStore } from '@renderer/stores/account'
 import { applyTeamsSnapshot, useTeamsStore } from '@renderer/stores/teams'
-import { useViewStore } from '@renderer/stores/view'
+import { openTeamMembers, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 vi.mock('@renderer/stores/git', async (original) => ({
@@ -92,8 +93,11 @@ beforeEach(async () => {
   useAccountStore.setState({
     status: { state: 'signed-in', account: { id: 'owner' }, canCreateTeam: true } as never,
   })
-  useTeamsStore.setState({ loaded: true, snapshot: snapshot('Harbor') })
-  useViewStore.setState({ main: { kind: 'team-members', teamId: 'Harbor' } })
+  applyTeamsSnapshot(snapshot('Harbor'))
+  useViewStore.setState({
+    main: { kind: 'team-members', teamId: 'Harbor' },
+    history: { back: [], forward: [] },
+  })
 })
 
 afterEach(() => {
@@ -258,3 +262,88 @@ it.each(['cannot be selected', 'was not read yet'])(
     }
   },
 )
+
+const shownTeam = () => {
+  const { main } = useViewStore.getState()
+  return [
+    'teamId' in main && main.teamId,
+    useTeamsStore.getState().snapshot?.activeTeamId,
+    screen.queryByText('Robin') ? 'Robin' : screen.queryByText('Jade') ? 'Jade' : null,
+  ]
+}
+const HARBOR = ['Harbor', 'Harbor', 'Robin']
+const LOTUS = ['Lotus', 'Lotus', 'Jade']
+
+it('selects the team again with its page on Back, Forward and in the history', async () => {
+  await open()
+  await act(() => openTeam('Lotus'))
+  await settle()
+  expect(shownTeam()).toEqual(LOTUS)
+  act(back)
+  expect(shownTeam()).toEqual(HARBOR)
+  await settle()
+  expect(shownTeam()).toEqual(HARBOR)
+  act(forward)
+  await settle()
+  expect(shownTeam()).toEqual(LOTUS)
+  const [step] = historyPlaces(useViewStore.getState().history, 'back')
+  act(() => goToPlace('back', step!))
+  await settle()
+  expect(shownTeam()).toEqual(HARBOR)
+  expect(api.setActiveTeam.mock.calls).toEqual([['Lotus'], ['Harbor'], ['Lotus'], ['Harbor']])
+})
+
+it('keeps to the last of several quick steps whatever main says of the earlier ones', async () => {
+  await open()
+  await act(() => openTeam('Lotus'))
+  await settle()
+  const first = Promise.withResolvers<TeamsSnapshot>()
+  const last = Promise.withResolvers<TeamsSnapshot>()
+  api.setActiveTeam.mockReturnValueOnce(first.promise).mockReturnValueOnce(last.promise)
+  act(back)
+  act(forward)
+  expect(shownTeam()).toEqual(LOTUS)
+  await act(async () => {
+    applyTeamsSnapshot(snapshot('Harbor'))
+    first.resolve(snapshot('Harbor'))
+  })
+  expect(shownTeam()).toEqual(LOTUS)
+  await act(async () => last.resolve(snapshot('Lotus')))
+  expect(shownTeam()).toEqual(LOTUS)
+})
+
+it.each(['left', 'removed', 'unread'])('passes over the page of a team that is %s', async (how) => {
+  await open()
+  await act(() => openTeam('Lotus'))
+  act(() => openTeamMembers('Lotus'))
+  const now = snapshot('Lotus')
+  if (how === 'left') delete now.byTeamId.Harbor
+  else {
+    now.byTeamId.Harbor = detail(
+      'Harbor',
+      'Robin',
+      how === 'unread' ? UNREAD : { myDeviceStatus: 'removed' },
+    )
+  }
+  act(() => applyTeamsSnapshot(now))
+  expect(canShow({ kind: 'team-members', teamId: 'Harbor' })).toBe(false)
+  const before = api.setActiveTeam.mock.calls.length
+  act(back)
+  await settle()
+  expect(shownTeam()).toEqual(LOTUS)
+  expect(api.setActiveTeam).toHaveBeenCalledTimes(before)
+})
+
+it('takes the step back when its team cannot be selected', async () => {
+  const toast = vi.spyOn(toasts, 'toast').mockImplementation(() => {})
+  await open()
+  await act(() => openTeam('Lotus'))
+  await settle()
+  const { history } = useViewStore.getState()
+  api.setActiveTeam.mockRejectedValueOnce(new Error('closed'))
+  act(back)
+  await settle()
+  expect(shownTeam()).toEqual(LOTUS)
+  expect(useViewStore.getState().history).toBe(history)
+  expect(toast).toHaveBeenCalledOnce()
+})
