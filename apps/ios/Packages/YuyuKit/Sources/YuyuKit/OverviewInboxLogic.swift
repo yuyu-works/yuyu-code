@@ -905,7 +905,10 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     _ scoped: ScopedAgentInboxItem,
     isSessionArchived: (_ hostId: String, _ sessionId: String) -> Bool = { _, _ in false },
     isTaskArchived: (_ hostId: String, _ taskId: String) -> Bool = { _, _ in false },
-    taskIdForSession: (_ hostId: String, _ sessionId: String) -> String? = { _, _ in nil }
+    taskIdForSession: (_ hostId: String, _ sessionId: String) -> String? = { _, _ in nil },
+    taskOwnerForSession: (_ hostId: String, _ sessionId: String, _ hintedTaskId: String?) -> InboxTaskOwner? = {
+      _, _, _ in nil
+    }
   ) -> Bool {
     let item = scoped.item
     if item.isArchivedInInbox { return false }
@@ -918,11 +921,15 @@ public struct AgentInboxReducerState: Equatable, Sendable {
         return false
       }
     }
-    let resolvedTaskId =
+    let hintedTaskId =
       item.taskId
       ?? (item.resolvedSender.kind == .task ? item.resolvedSender.id : nil)
       ?? taskIdForSession(scoped.hostId, item.sessionId)
-    if let resolvedTaskId, !resolvedTaskId.isEmpty, isTaskArchived(scoped.hostId, resolvedTaskId) {
+    if let owner = taskOwnerForSession(scoped.hostId, item.sessionId, hintedTaskId) {
+      if !owner.taskId.isEmpty, isTaskArchived(owner.hostId, owner.taskId) {
+        return false
+      }
+    } else if let hintedTaskId, !hintedTaskId.isEmpty, isTaskArchived(scoped.hostId, hintedTaskId) {
       return false
     }
     return true
@@ -933,14 +940,18 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   public func senderThreads(
     isSessionArchived: (_ hostId: String, _ sessionId: String) -> Bool = { _, _ in false },
     isTaskArchived: (_ hostId: String, _ taskId: String) -> Bool = { _, _ in false },
-    taskIdForSession: (_ hostId: String, _ sessionId: String) -> String? = { _, _ in nil }
+    taskIdForSession: (_ hostId: String, _ sessionId: String) -> String? = { _, _ in nil },
+    taskOwnerForSession: (_ hostId: String, _ sessionId: String, _ hintedTaskId: String?) -> InboxTaskOwner? = {
+      _, _, _ in nil
+    }
   ) -> [InboxSenderThread] {
     let visible = items.values.filter {
       isVisibleInInbox(
         $0,
         isSessionArchived: isSessionArchived,
         isTaskArchived: isTaskArchived,
-        taskIdForSession: taskIdForSession
+        taskIdForSession: taskIdForSession,
+        taskOwnerForSession: taskOwnerForSession
       )
     }
     let grouped = Dictionary(grouping: visible) { scoped in
@@ -975,7 +986,10 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     sender: AgentInboxSender,
     isSessionArchived: (_ hostId: String, _ sessionId: String) -> Bool = { _, _ in false },
     isTaskArchived: (_ hostId: String, _ taskId: String) -> Bool = { _, _ in false },
-    taskIdForSession: (_ hostId: String, _ sessionId: String) -> String? = { _, _ in nil }
+    taskIdForSession: (_ hostId: String, _ sessionId: String) -> String? = { _, _ in nil },
+    taskOwnerForSession: (_ hostId: String, _ sessionId: String, _ hintedTaskId: String?) -> InboxTaskOwner? = {
+      _, _, _ in nil
+    }
   ) -> InboxSenderThread? {
     let matching = items.values
       .filter {
@@ -985,7 +999,8 @@ public struct AgentInboxReducerState: Equatable, Sendable {
             $0,
             isSessionArchived: isSessionArchived,
             isTaskArchived: isTaskArchived,
-            taskIdForSession: taskIdForSession
+            taskIdForSession: taskIdForSession,
+            taskOwnerForSession: taskOwnerForSession
           )
       }
       .map(\.item)
@@ -1012,7 +1027,10 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     nowMs: Double = Date.now.timeIntervalSince1970 * 1000,
     isSessionArchived: (_ hostId: String, _ sessionId: String) -> Bool = { _, _ in false },
     isTaskArchived: (_ hostId: String, _ taskId: String) -> Bool = { _, _ in false },
-    taskIdForSession: (_ hostId: String, _ sessionId: String) -> String? = { _, _ in nil }
+    taskIdForSession: (_ hostId: String, _ sessionId: String) -> String? = { _, _ in nil },
+    taskOwnerForSession: (_ hostId: String, _ sessionId: String, _ hintedTaskId: String?) -> InboxTaskOwner? = {
+      _, _, _ in nil
+    }
   ) -> InboxTabDot {
     var anyUnread = false
     for scoped in items.values {
@@ -1021,7 +1039,8 @@ public struct AgentInboxReducerState: Equatable, Sendable {
           scoped,
           isSessionArchived: isSessionArchived,
           isTaskArchived: isTaskArchived,
-          taskIdForSession: taskIdForSession
+          taskIdForSession: taskIdForSession,
+          taskOwnerForSession: taskOwnerForSession
         )
       else { continue }
       let sender = scoped.item.resolvedSender
@@ -1679,14 +1698,12 @@ public enum OverviewRunningNowLogic {
       }
     }
 
-    // 2. Active workflow tasks and their step sessions.
+    // 2. Active workflow tasks and their step sessions attributed to each step's executing host.
     for host in hosts {
       for task in host.tasks {
         guard let group = taskGroup(task: task, nodeNeedsYou: false) else { continue }
-        for step in task.steps {
-          if let sid = step.sessionId, !sid.isEmpty {
-            seenSessions.insert(RunningNowSessionKey(hostId: host.hostId, sessionId: sid))
-          }
+        for stepSession in task.stepSessions(on: host.hostId) {
+          seenSessions.insert(RunningNowSessionKey(hostId: stepSession.hostId, sessionId: stepSession.sessionId))
         }
         out.append(
           OverviewRunningNowRecord(
@@ -2064,5 +2081,108 @@ public enum LegacyUnarchiveFallback {
       }
     }
     return false
+  }
+}
+
+
+/// Owning computer and task ID for a workflow step session.
+public struct InboxTaskOwner: Hashable, Sendable {
+  public let hostId: String
+  public let taskId: String
+
+  public init(hostId: String, taskId: String) {
+    self.hostId = hostId
+    self.taskId = taskId
+  }
+
+  /// Resolves the owning computer and task for `(sessionHostId, sessionId)` by inspecting each
+  /// known computer's tasks' `stepSessions(on:)`. When `hintedTaskId` is non-empty, prefers a
+  /// matching task ID and falls back to `(sessionHostId, hintedTaskId)` if no step owns the
+  /// session. Never guesses across hosts when the owning computer is unavailable or unknown.
+  public static func resolve(
+    sessionHostId: String,
+    sessionId: String,
+    hintedTaskId: String? = nil,
+    tasksByHost: [(hostId: String, tasks: [TaskSummary])]
+  ) -> InboxTaskOwner? {
+    let hint = hintedTaskId.flatMap { $0.isEmpty ? nil : $0 }
+    if !sessionId.isEmpty {
+      let target = StepSession(hostId: sessionHostId, sessionId: sessionId)
+      var fallbackMatch: InboxTaskOwner?
+      for (ownerHostId, tasks) in tasksByHost {
+        for task in tasks {
+          guard task.stepSessions(on: ownerHostId).contains(target) else { continue }
+          let candidate = InboxTaskOwner(hostId: ownerHostId, taskId: task.id)
+          if let hint {
+            if task.id == hint { return candidate }
+            if fallbackMatch == nil { fallbackMatch = candidate }
+          } else {
+            return candidate
+          }
+        }
+      }
+      if let fallbackMatch { return fallbackMatch }
+    }
+    if let hint {
+      return InboxTaskOwner(hostId: sessionHostId, taskId: hint)
+    }
+    return nil
+  }
+}
+
+/// Pre-indexed `(sessionHostId, sessionId) -> [InboxTaskOwner]` lookup table built once per pass
+/// over all known computers' tasks so per-message Inbox checks stay O(1).
+public struct InboxTaskOwnerIndex: Sendable {
+  private let ownersByStepSession: [StepSession: [InboxTaskOwner]]
+
+  public init(tasksByHost: [(hostId: String, tasks: [TaskSummary])]) {
+    self.init(tasksByHost: tasksByHost) { task, ownerHostId in
+      task.stepSessions(on: ownerHostId)
+    }
+  }
+
+  public init(
+    tasksByHost: [(hostId: String, tasks: [TaskSummary])],
+    stepSessions: (_ task: TaskSummary, _ ownerHostId: String) -> [StepSession]
+  ) {
+    var map: [StepSession: [InboxTaskOwner]] = [:]
+    for (ownerHostId, tasks) in tasksByHost {
+      for task in tasks {
+        let owner = InboxTaskOwner(hostId: ownerHostId, taskId: task.id)
+        for stepSession in stepSessions(task, ownerHostId) {
+          guard !stepSession.sessionId.isEmpty else { continue }
+          var list = map[stepSession] ?? []
+          if !list.contains(owner) {
+            list.append(owner)
+          }
+          map[stepSession] = list
+        }
+      }
+    }
+    self.ownersByStepSession = map
+  }
+
+  /// Resolves the owning computer and task for `(sessionHostId, sessionId)` in O(1), preferring a
+  /// match whose `taskId == hintedTaskId` and falling back to `(sessionHostId, hintedTaskId)` when
+  /// no known step owns the session.
+  public func resolve(
+    sessionHostId: String,
+    sessionId: String,
+    hintedTaskId: String? = nil
+  ) -> InboxTaskOwner? {
+    let hint = hintedTaskId.flatMap { $0.isEmpty ? nil : $0 }
+    if !sessionId.isEmpty,
+      let candidates = ownersByStepSession[StepSession(hostId: sessionHostId, sessionId: sessionId)],
+      !candidates.isEmpty
+    {
+      if let hint, let exact = candidates.first(where: { $0.taskId == hint }) {
+        return exact
+      }
+      return candidates[0]
+    }
+    if let hint {
+      return InboxTaskOwner(hostId: sessionHostId, taskId: hint)
+    }
+    return nil
   }
 }

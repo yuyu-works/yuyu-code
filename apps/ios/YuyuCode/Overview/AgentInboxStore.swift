@@ -84,6 +84,17 @@ final class AgentInboxStore {
     app?.host(hostId)?.summary(sessionId)?.task?.taskId
   }
 
+  typealias TaskOwnerLookup = (_ hostId: String, _ sessionId: String, _ hintedTaskId: String?) -> InboxTaskOwner?
+
+  func taskOwnerLookup() -> TaskOwnerLookup {
+    let index = InboxTaskOwnerIndex(
+      tasksByHost: (app?.hosts ?? []).map { (hostId: $0.id, tasks: Array($0.tasks.values)) }
+    )
+    return { hostId, sessionId, hintedTaskId in
+      index.resolve(sessionHostId: hostId, sessionId: sessionId, hintedTaskId: hintedTaskId)
+    }
+  }
+
   // MARK: - Queries
 
   func openMessages(nowMs: Double = Date.now.timeIntervalSince1970 * 1000) -> [ScopedAgentInboxItem] {
@@ -91,11 +102,13 @@ final class AgentInboxStore {
   }
 
   /// All visible Inbox rows, one per sender across all computers, newest first.
-  func senderThreads() -> [InboxSenderThread] {
-    state.senderThreads(
+  func senderThreads(taskOwnerLookup: TaskOwnerLookup? = nil) -> [InboxSenderThread] {
+    let lookup = taskOwnerLookup ?? self.taskOwnerLookup()
+    return state.senderThreads(
       isSessionArchived: isSessionArchived,
       isTaskArchived: isTaskArchived,
-      taskIdForSession: taskIdForSession
+      taskIdForSession: taskIdForSession,
+      taskOwnerForSession: lookup
     )
   }
 
@@ -105,14 +118,15 @@ final class AgentInboxStore {
       sender: sender,
       isSessionArchived: isSessionArchived,
       isTaskArchived: isTaskArchived,
-      taskIdForSession: taskIdForSession
+      taskIdForSession: taskIdForSession,
+      taskOwnerForSession: taskOwnerLookup()
     )
   }
 
   func detail(for route: InboxDetailRoute) -> InboxDetail? {
     state.detail(
       for: route, isSessionArchived: isSessionArchived, isTaskArchived: isTaskArchived,
-      taskIdForSession: taskIdForSession)
+      taskIdForSession: taskIdForSession, taskOwnerForSession: taskOwnerLookup())
   }
 
   /// When the newest reply on this thread left this device, in ms of its clock; nil without one.
@@ -126,7 +140,8 @@ final class AgentInboxStore {
       nowMs: deferrals.nowMs,
       isSessionArchived: isSessionArchived,
       isTaskArchived: isTaskArchived,
-      taskIdForSession: taskIdForSession
+      taskIdForSession: taskIdForSession,
+      taskOwnerForSession: taskOwnerLookup()
     )
   }
 
@@ -621,19 +636,32 @@ final class AgentInboxStore {
     }
   }
 
-  func archiveState(_ item: AgentInboxItem, on host: HostModel?) -> InboxArchiveState {
+  func archiveState(
+    _ item: AgentInboxItem,
+    on host: HostModel?,
+    taskOwnerLookup: TaskOwnerLookup? = nil
+  ) -> InboxArchiveState {
     let summary = host?.summary(item.sessionId)
     let taskId = item.taskId ?? summary?.task?.taskId
+    let owner = host.flatMap { targetHost in
+      (taskOwnerLookup ?? self.taskOwnerLookup())(targetHost.id, item.sessionId, taskId)
+    }
+    let taskArchived =
+      owner.map { isTaskArchived(hostId: $0.hostId, taskId: $0.taskId) }
+      ?? (taskId.flatMap { host?.tasks[$0]?.archivedAt } != nil)
     return .resolve(
       item: item,
       sessionArchived: InboxArchiveState.isSessionArchived(summary: summary, item: item)
         || host?.isArchived(item.sessionId) == true,
-      containerArchived: host?.archivedProject(for: summary) != nil
-        || taskId.flatMap { host?.tasks[$0]?.archivedAt } != nil)
+      containerArchived: host?.archivedProject(for: summary) != nil || taskArchived)
   }
 
-  func isArchived(_ item: AgentInboxItem, on host: HostModel) -> Bool {
-    archiveState(item, on: host) != .active
+  func isArchived(
+    _ item: AgentInboxItem,
+    on host: HostModel,
+    taskOwnerLookup: TaskOwnerLookup? = nil
+  ) -> Bool {
+    archiveState(item, on: host, taskOwnerLookup: taskOwnerLookup) != .active
   }
 
   /// Submits an answer immediately (no 1.2s undo hold on mobile). Returns true on success.

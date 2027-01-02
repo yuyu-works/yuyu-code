@@ -68,7 +68,9 @@ import com.anzhiyu.yuyucode.android.ui.common.AnswerRow
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
+import com.anzhiyu.yuyucode.android.ui.common.resolveThreadRefRoute
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
@@ -128,12 +130,72 @@ import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionResult
 import com.anzhiyu.yuyucode.kit.model.ReplyCard
+import com.anzhiyu.yuyucode.kit.model.ThreadRefRecord
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.approvalWords
 import java.util.Locale
 import com.anzhiyu.yuyucode.android.ui.requests.AllowStep
 import com.anzhiyu.yuyucode.android.ui.requests.allowStep
+
+internal sealed interface WorkSessionOpenResult {
+    data class Navigate(val route: AppRoute) : WorkSessionOpenResult
+    data class Toast(val message: String) : WorkSessionOpenResult
+    data object Ignored : WorkSessionOpenResult
+}
+
+/**
+ * Shared routing policy for opening a Bot work/dispatched session from both BotChatScreen and
+ * SessionScreen cards:
+ * - Bot's own chat opens that Bot's chat when the Bot still exists, or falls back to the session.
+ * - Other sessions open on the computer they run on, never guessing another host.
+ * - Unpaired computers report unpaired; offline computers without a cached session report offline.
+ */
+internal fun resolveWorkSessionOpen(
+    currentHostId: String,
+    targetHostId: String?,
+    workSessionId: String?,
+    hostStatesById: Map<String, HostUiState>,
+): WorkSessionOpenResult {
+    val sid = workSessionId?.trim()?.takeIf { it.isNotEmpty() } ?: return WorkSessionOpenResult.Ignored
+    val resolvedHostId = targetHostId?.trim()?.takeIf { it.isNotEmpty() } ?: currentHostId
+    val targetState = hostStatesById[resolvedHostId]?.takeIf { it.isPairedBotHomeHost }
+        ?: return WorkSessionOpenResult.Toast(YuyuStrings.t("Target computer is not paired on this device."))
+    val session = targetState.session(sid)
+    if (session != null) {
+        val route = resolveThreadRefRoute(
+            ThreadRefRecord(hostId = resolvedHostId, session = session, request = null, requestHostId = null),
+            hostStatesById,
+        ) ?: AppRoute.Session(SessionRef(resolvedHostId, sid))
+        return WorkSessionOpenResult.Navigate(route)
+    }
+    if (targetState.effectiveLinkVisual() != HostLinkVisual.Online) {
+        return WorkSessionOpenResult.Toast(YuyuStrings.t("Computer is offline"))
+    }
+    return WorkSessionOpenResult.Navigate(AppRoute.Session(SessionRef(resolvedHostId, sid)))
+}
+
+internal fun openBotWorkSession(
+    app: AppModel,
+    currentHost: HostModel,
+    targetHostId: String?,
+    workSessionId: String?,
+    onNavigate: (AppRoute) -> Unit,
+) {
+    val hostStatesById = buildMap {
+        for (h in app.state.value.hosts) {
+            if (h.isPairedBotHomeHost) put(h.id, h.state.value)
+        }
+        if (currentHost.id !in this && currentHost.isPairedBotHomeHost) {
+            put(currentHost.id, currentHost.state.value)
+        }
+    }
+    when (val result = resolveWorkSessionOpen(currentHost.id, targetHostId, workSessionId, hostStatesById)) {
+        is WorkSessionOpenResult.Navigate -> onNavigate(result.route)
+        is WorkSessionOpenResult.Toast -> app.showToast(result.message)
+        WorkSessionOpenResult.Ignored -> Unit
+    }
+}
 
 // ============================================================================
 // 1. BotReceiptCard (`bot_receipt`)

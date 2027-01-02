@@ -154,7 +154,7 @@ function show({ disk = new Map(), enabled = true, teams = false, lang = 'en', st
     textOn(page);
   };
   textOn(page);
-  return { store, disk, page, backSteps, events, find, tap, s: ui.systemTabletStrings(lang), session, lock, server, seaStage };
+  return { store, disk, page, backSteps, events, find, tap, s: ui.systemTabletStrings(lang), session, lock, server, seaStage, welcomePage: { YuyuWelcomePage } };
 }
 
 test('the switch leaves the original welcome, language and choice controls untouched', () => {
@@ -494,7 +494,7 @@ test('every welcome step uses the expected sea illustration, keeps boats visible
       assert.equal(stages.length, 1, `enabled=${enabled} step=${step} must render one sea stage`);
       assert.equal(stages[0].scene, scene, `enabled=${enabled} step=${step}`);
       assert.equal(seaStage.seaSceneMedia(stages[0].scene), `app.media.onboarding_sea_${scene}`);
-      const seaImages = all(page, 'Image').filter(set => set.syncLoad?.[0] === true);
+      const seaImages = all(page, 'Image').filter(set => set.syncLoad?.[0] === false && set.autoResize?.[0] === true);
       assert.equal(seaImages.length, 1, `enabled=${enabled} step=${step} must render one sea image`);
       assert.deepEqual(seaImages[0].accessibilityLevel, ['no']);
       if (step === 'welcome') {
@@ -695,4 +695,149 @@ test('entering Computers never retries another account’s unavailable list or a
     tap(s.onbContinue);
     assert.equal(page.currentStep(), 'computers');
   }
+});
+
+
+test('landscape phone keeps the sea stage visible beside the text across steps and rotation', () => {
+  const { page, seaStage, welcomePage } = show({ lang: 'zh-CN' });
+  const welcomeRoot = all(page, 'YuyuWelcomePage')[0];
+  assert.ok(welcomeRoot?.onAreaChange?.[0], 'WelcomeView should observe viewport size changes');
+
+  // Tablet landscape (1280 x 800) on scan step: opening the keyboard shrinks the page to 1280 x 450
+  // while the window stays 1280 x 800. Layout must remain vertical so the pairing TextArea is never torn down.
+  page.windowWidthVp = 1280;
+  page.windowHeightVp = 800;
+  page.stepStack = ['welcome', 'choose', 'localNetwork', 'scan'];
+  page.store.onboardingStep = 'pair';
+  welcomeRoot.onAreaChange[0]({}, { width: 1280, height: 800 });
+  textOn(page);
+  const scanPageBefore = mountedComponents(page, welcomePage.YuyuWelcomePage)[0];
+  assert.equal(scanPageBefore.isSideBySide(), false);
+  const inputBefore = all(page, 'TextArea')[0];
+  assert.ok(inputBefore, 'scan step should render pairing TextArea');
+
+  // Keyboard shrinks page height to 450 while window stays 1280 x 800.
+  welcomeRoot.onAreaChange[0]({}, { width: 1280, height: 450 });
+  textOn(page);
+  const scanPageKeyboard = mountedComponents(page, welcomePage.YuyuWelcomePage)[0];
+  assert.equal(scanPageKeyboard.isSideBySide(), false, 'keyboard resize must not flip tablet landscape into side-by-side');
+  assert.equal(scanPageKeyboard, scanPageBefore, 'YuyuWelcomePage instance stays mounted across keyboard resize');
+  assert.equal(all(page, 'TextArea').length, 1, 'pairing TextArea stays mounted when keyboard opens');
+
+  // Portrait/tablet vertical Actions scroll sits directly under outer Column (45% of full page height, matching dev).
+  const directScrolls = all(scanPageKeyboard, 'Scroll').filter(node => node.constraintSize?.[0]?.maxHeight === '45%');
+  assert.equal(directScrolls.length, 1, 'vertical Actions scroll must use 45% maxHeight');
+  const outerColChildren = all(scanPageKeyboard, 'Column')[0];
+  assert.ok(outerColChildren, 'expected root Column');
+
+  // When the window actually becomes a landscape phone (844 x 390), switch to side-by-side even if pictureLimit hit 0.
+  page.pictureLimit = 0;
+  page.windowWidthVp = 844;
+  page.windowHeightVp = 390;
+  welcomeRoot.onAreaChange[0]({}, { width: 844, height: 390 });
+  textOn(page);
+  const sidePage = mountedComponents(page, welcomePage.YuyuWelcomePage)[0];
+  assert.equal(sidePage.isSideBySide(), true, 'real 844x390 window should use side-by-side layout');
+
+  // Landscape side inset reserves camera cutout width on both edges.
+  sidePage.sideInset = 36;
+  textOn(sidePage);
+  const paddedSideRow = all(sidePage, 'Row').find(row => row.padding?.[0]?.left === 56 && row.padding?.[0]?.right === 56);
+  assert.ok(paddedSideRow, 'side-by-side row must include SIDE_INSET_KEY on both edges');
+  const paddedTopBar = all(sidePage, 'Row').find(row => row.padding?.[0]?.left === ui.BarSize.edge + 36 && row.padding?.[0]?.right === ui.BarSize.edge + 36);
+  assert.ok(paddedTopBar, 'landscape top bar must include SIDE_INSET_KEY on both edges');
+
+  for (const [step, scene] of [['welcome', 'arrive'], ['choose', 'light'], ['computers', 'harbor'], ['signIn', 'calm']]) {
+    page.stepStack = step === 'welcome' ? ['welcome'] : ['welcome', step];
+    page.store.onboardingStep = step === 'welcome' ? 'welcome' : 'pair';
+    textOn(page);
+    const stages = mountedComponents(page, seaStage.OnboardingSeaStage);
+    assert.equal(stages.length, 1, `landscape step=${step} must keep the sea stage visible`);
+    assert.equal(stages[0].scene, scene, `landscape step=${step} scene`);
+    assert.ok(stages[0].stageHeight >= 120, `landscape step=${step} stageHeight=${stages[0].stageHeight} too small`);
+  }
+
+  // Rotate back to portrait phone (390 x 844), tablet (1024 x 768), and small landscape (640 x 320).
+  page.stepStack = ['welcome'];
+  page.store.onboardingStep = 'welcome';
+  for (const [w, h] of [[390, 844], [1024, 768], [640, 320]]) {
+    page.windowWidthVp = w;
+    page.windowHeightVp = h;
+    welcomeRoot.onAreaChange[0]({}, { width: w, height: h });
+    textOn(page);
+    const stages = mountedComponents(page, seaStage.OnboardingSeaStage);
+    assert.equal(stages.length, 1, `${w}x${h} must keep the sea stage visible`);
+    assert.ok(stages[0].stageHeight >= 120, `${w}x${h} stageHeight=${stages[0].stageHeight} too small`);
+  }
+});
+
+test('OnboardingSeaStage decodes off the UI thread with themed backdrop and swaps only after decode completes', () => {
+  const { page, seaStage } = show({ dark: false });
+  const stage = mountedComponents(page, seaStage.OnboardingSeaStage)[0];
+  assert.ok(stage, 'expected OnboardingSeaStage');
+
+  const rootStack = all(stage, 'Stack')[0];
+  assert.deepEqual(rootStack.backgroundColor, ['#EAF3FA'], 'light backdrop should match the sea sky tone');
+
+  let imgs = all(stage, 'Image');
+  assert.equal(imgs.length, 1);
+  assert.deepEqual(imgs[0].syncLoad, [false], 'sea image must not block the UI thread with syncLoad(true)');
+  assert.deepEqual(imgs[0].autoResize, [true], 'sea image should downsample to display bounds');
+  assert.deepEqual(imgs[0].interpolation, ['ImageInterpolation.Medium']);
+  assert.deepEqual(imgs[0].opacity, [0], 'sea image stays hidden over the backdrop until decoded');
+
+  // loadingStatus 0 (data ready, not decoded) must not reveal the image yet.
+  imgs[0].onComplete[0]({ loadingStatus: 0 });
+  textOn(stage);
+  assert.deepEqual(all(stage, 'Image')[0].opacity, [0]);
+
+  // loadingStatus 1 (decoded) reveals the image.
+  imgs[0].onComplete[0]({ loadingStatus: 1 });
+  textOn(stage);
+  assert.deepEqual(all(stage, 'Image')[0].opacity, [1]);
+
+  // Switching scene keeps the decoded image visible while the replacement decodes off-thread.
+  stage.scene = 'light';
+  stage.onVisualChanged();
+  textOn(stage);
+  imgs = all(stage, 'Image');
+  assert.equal(imgs.length, 2);
+  assert.deepEqual(imgs[0].opacity, [1], 'previous decoded scene stays visible during replacement decode');
+  assert.deepEqual(imgs[1].opacity, [0], 'incoming scene stays hidden until decoded');
+  const staleComplete = imgs[1].onComplete[0];
+
+  // Superseding with another scene ignores the stale decode callback.
+  stage.scene = 'harbor';
+  stage.onVisualChanged();
+  textOn(stage);
+  staleComplete({ loadingStatus: 1 });
+  textOn(stage);
+  imgs = all(stage, 'Image');
+  assert.equal(imgs.length, 2);
+  assert.deepEqual(imgs[1].opacity, [0]);
+
+  // Completing the active replacement swaps cleanly to a single visible layer.
+  imgs[1].onComplete[0]({ loadingStatus: 1 });
+  textOn(stage);
+  imgs = all(stage, 'Image');
+  assert.equal(imgs.length, 1);
+  assert.deepEqual(imgs[0].opacity, [1]);
+
+  // Switching to dark mode immediately updates the backdrop to night sea tone without flashing light artwork.
+  stage.dark = true;
+  stage.onVisualChanged();
+  textOn(stage);
+  assert.deepEqual(all(stage, 'Stack')[0].backgroundColor, ['#0E233A']);
+  imgs = all(stage, 'Image');
+  assert.equal(imgs.length, 1);
+  assert.deepEqual(imgs[0].opacity, [0]);
+  imgs[0].onComplete[0]({ loadingStatus: 1 });
+  textOn(stage);
+  assert.deepEqual(all(stage, 'Image')[0].opacity, [1]);
+});
+
+test('gitattributes protects HarmonyOS onboarding sea webps instead of the removed fox asset', () => {
+  const gitattributes = readFileSync(new URL('../../../../../.gitattributes', import.meta.url), 'utf8');
+  assert.ok(gitattributes.includes('apps/harmonyos/entry/src/main/resources/*/media/onboarding_sea_*.webp merge=ours'));
+  assert.equal(gitattributes.includes('apps/harmonyos/entry/src/main/resources/base/media/onboarding_fox.png'), false);
 });

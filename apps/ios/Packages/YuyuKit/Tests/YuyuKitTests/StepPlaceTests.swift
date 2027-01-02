@@ -676,6 +676,77 @@ import Testing
     #expect(!closing.isRunning && closedProbe.reads == 0)
   }
 
+  @Test @MainActor func taskViewRetryLoopRestartsFreshRoundAfterReconnectCancelMidRound() async {
+    @MainActor final class Probe {
+      var missing = true
+      var connected = true
+      var reads = 0
+      var waitingFirstRead: CheckedContinuation<Void, Never>?
+      var firstReadStarted: CheckedContinuation<Void, Never>?
+      var didStartFirstRead = false
+    }
+
+    let loop = TaskViewRetryLoop()
+    let probe = Probe()
+    let clock = StepHoldTestClock()
+    func trigger() {
+      loop.triggerIfNeeded(
+        wait: { try await clock.sleep($0) },
+        needsRetry: { probe.missing },
+        isConnected: { probe.connected },
+        read: {
+          probe.reads += 1
+          if probe.reads == 1 {
+            probe.didStartFirstRead = true
+            if let started = probe.firstReadStarted {
+              probe.firstReadStarted = nil
+              started.resume()
+            }
+            await withCheckedContinuation { continuation in
+              probe.waitingFirstRead = continuation
+            }
+          } else {
+            probe.missing = false
+          }
+        })
+    }
+
+    // Round 1 enters its 2s retry read and stalls on the old connection.
+    trigger()
+    await clock.waitForSleeperCount(1)
+    clock.advance(.seconds(2))
+    if !probe.didStartFirstRead {
+      await withCheckedContinuation { continuation in
+        probe.firstReadStarted = continuation
+      }
+    }
+    let runningBeforeCancel = loop.isRunning
+    #expect(runningBeforeCancel)
+
+    // Reconnect cancels Round 1 before starting Round 2, so Round 2 is not skipped by guard round == nil.
+    loop.cancel()
+    trigger()
+    await clock.waitForSleeperCount(2)
+    let runningAfterRestart = loop.isRunning
+    let durationsAfterRestart = clock.recordedDurations
+    #expect(runningAfterRestart)
+    #expect(durationsAfterRestart == [.seconds(2), .seconds(2)])
+
+    // Round 1 finishing late must not clear Round 2's active state.
+    probe.waitingFirstRead?.resume()
+    probe.waitingFirstRead = nil
+    await Task.yield()
+    let runningAfterStaleReadFinishes = loop.isRunning
+    #expect(runningAfterStaleReadFinishes)
+
+    // Round 2 completes on its 2s retry and loads the view.
+    clock.advance(.seconds(2))
+    while loop.isRunning { await Task.yield() }
+    let readsAfterRound2 = probe.reads
+    let missingAfterRound2 = probe.missing
+    #expect(readsAfterRound2 == 2 && !missingAfterRound2)
+  }
+
   @Test func taskPageModelRetriesMissingViewOnReconnectAndCancelsOnExit() throws {
     let section = try appSource("Tasks/TaskModel", from: "func start() async {", to: "func read() async {")
     #expect(section.contains("let retries = TaskViewRetryLoop()"))
@@ -683,6 +754,15 @@ import Testing
     #expect(section.contains("case .connected, .resumed, .foreground:"))
     #expect(section.contains("triggerMissingViewRetry(retries)"))
     #expect(section.contains("if removed || view != nil { retries.cancel() }"))
+
+    let reconnect = try appSource("Tasks/TaskModel", from: "case .connected, .resumed, .foreground:", to: "case .event:")
+    let cancelIndex = reconnect.range(of: "retries.cancel()")?.lowerBound
+    let readIndex = reconnect.range(of: "await read()")?.lowerBound
+    let triggerIndex = reconnect.range(of: "triggerMissingViewRetry(retries)")?.lowerBound
+    let hasOrderedRestart =
+      cancelIndex != nil && readIndex != nil && triggerIndex != nil
+      && cancelIndex! < readIndex! && readIndex! < triggerIndex!
+    #expect(hasOrderedRestart)
   }
 
   private func makeSessionSummary(id: String, activityTitle: String? = nil) throws -> SessionSummary {
@@ -819,6 +899,124 @@ import Testing
     let openStep = try appSource(
       "Home/HomeFamilyCard", from: "private func open(_ id: String)", to: "private func isSelected(")
     #expect(openStep.contains("app.stepHost(for: id, in: nil, summary: node.task, from: host)"))
+
+    let runningNow = try appSource(
+      "Overview/OverviewModel",
+      from: "// 1. Active Bot dispatches",
+      to: "// 3. Waiting or running Bot sessions")
+    let runningNowMain = try #require(runningNow.range(of: "// 2. Active workflow tasks & top-level sessions"))
+    let runningNowPrePass = runningNow[..<runningNowMain.lowerBound]
+    let runningNowBody = runningNow[runningNowMain.lowerBound...]
+    let prePassRegistersStepSessions =
+      runningNowPrePass.contains("task.stepSessions(on: host.id)")
+      && runningNowPrePass.contains("RunningNowSessionKey(hostId: stepSession.hostId, sessionId: stepSession.sessionId)")
+    let mainLoopAvoidsTaskHostKey =
+      !runningNowBody.contains("RunningNowSessionKey(hostId: host.id, sessionId: sid)")
+    #expect(prePassRegistersStepSessions)
+    #expect(mainLoopAvoidsTaskHostKey)
+
+    let childRow = try appSource(
+      "Home/HomeFamilyCard", from: "private func childRow(", to: "private var done: some View {")
+    let usesExecutingHostLiveState =
+      childRow.contains("HomeChild.isRunningLive(")
+      && childRow.contains("app.stepHost(otherHostId: other, from: host)?.state.isConnected")
+    let avoidsTaskHostLiveState = !childRow.contains("HomeCardEnd.running(live: host.state.isConnected)")
+    #expect(usesExecutingHostLiveState)
+    #expect(avoidsTaskHostLiveState)
+  }
+
+  @Test func homeChildRunningLiveFallsBackToTaskHostWhenStepHostIsUnpaired() throws {
+    let taskJSON: JSONValue = [
+      "id": "t-live",
+      "projectPath": "/repo",
+      "title": "Cross-host run",
+      "workflowId": "wf-1",
+      "workflowName": "CI",
+      "status": "running",
+      "steps": [
+        [
+          "id": "s-paired",
+          "name": "Paired remote",
+          "state": "running",
+          "rounds": 1,
+          "agentId": "codex",
+          "sessionId": "sess-paired",
+          "hostId": "worker-paired",
+        ],
+        [
+          "id": "s-unpaired",
+          "name": "Unpaired remote",
+          "state": "running",
+          "rounds": 1,
+          "agentId": "codex",
+          "sessionId": "sess-unpaired",
+          "hostId": "worker-unpaired",
+        ],
+      ],
+      "needsYou": false,
+      "error": false,
+      "running": true,
+      "agents": ["codex"],
+      "unread": false,
+      "createdAt": 1_000,
+      "updatedAt": 2_000,
+    ]
+    let task: TaskSummary = try taskJSON.decode()
+
+    let pairedStates: [String: Bool] = ["worker-paired": false]
+    let pairedOfflineWhileTaskOnline = HomeChild.isRunningLive(
+      stepHostId: "worker-paired",
+      sessionId: "sess-paired",
+      task: task,
+      taskHostConnected: true
+    ) { other in
+      guard let other else { return true }
+      return pairedStates[other]
+    }
+    #expect(pairedOfflineWhileTaskOnline == false)
+
+    let pairedOnlineWhileTaskOffline = HomeChild.isRunningLive(
+      stepHostId: "worker-paired",
+      sessionId: "sess-paired",
+      task: task,
+      taskHostConnected: false
+    ) { other in
+      guard let other else { return false }
+      return other == "worker-paired" ? true : nil
+    }
+    #expect(pairedOnlineWhileTaskOffline == true)
+
+    // Unpaired executing host returns nil from stepHost lookup -> falls back to task host state.
+    let unpairedWhileTaskOnline = HomeChild.isRunningLive(
+      stepHostId: "worker-unpaired",
+      sessionId: "sess-unpaired",
+      task: task,
+      taskHostConnected: true
+    ) { other in
+      guard let other else { return true }
+      return pairedStates[other]
+    }
+    let unpairedViaSessionLookupWhileTaskOnline = HomeChild.isRunningLive(
+      stepHostId: nil,
+      sessionId: "sess-unpaired",
+      task: task,
+      taskHostConnected: true
+    ) { other in
+      guard let other else { return true }
+      return pairedStates[other]
+    }
+    let unpairedWhileTaskOffline = HomeChild.isRunningLive(
+      stepHostId: "worker-unpaired",
+      sessionId: "sess-unpaired",
+      task: task,
+      taskHostConnected: false
+    ) { other in
+      guard let other else { return false }
+      return pairedStates[other]
+    }
+    #expect(unpairedWhileTaskOnline == true)
+    #expect(unpairedViaSessionLookupWhileTaskOnline == true)
+    #expect(unpairedWhileTaskOffline == false)
   }
 }
 

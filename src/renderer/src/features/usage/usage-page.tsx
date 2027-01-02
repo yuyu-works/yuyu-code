@@ -1278,7 +1278,9 @@ function ExportMenu({
     page.filters.scope !== filters.scope ||
     page.filters.model !== filters.model ||
     page.filters.project !== filters.project
-  const disabled = stale || waiting || page.missing.length > 0
+  // An account can outlive the computers it was used on; no reading is left to export then.
+  const gone = !!places && !places.some(({ hostId }) => page?.byHost.summaries.has(hostId))
+  const disabled = stale || waiting || gone || page.missing.length > 0
 
   const hostLabel = useMemo(() => {
     if (hosts.length === 0) return hostName(null)

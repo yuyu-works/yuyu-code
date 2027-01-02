@@ -887,7 +887,7 @@ private fun StandardRow(
 internal fun routineOwedListLine(routine: Routine, zh: Boolean): String = when (routine.owedWait) {
     Routine.Wait.OVERLAP -> YuyuStrings.t("Waiting for last run")
     Routine.Wait.BOT_SLOTS -> YuyuStrings.t("Waiting for its Bot")
-    Routine.Wait.BOT_DAILY -> YuyuStrings.t("Waiting for the Bot’s daily limit to reset")
+    Routine.Wait.BOT_DAILY -> YuyuStrings.t("Waiting for daily limit")
     Routine.Wait.PLAN_LIMIT, Routine.Wait.OTHER, null -> tr(zh, "Waiting for plan limits", "等待套餐额度")
 }
 

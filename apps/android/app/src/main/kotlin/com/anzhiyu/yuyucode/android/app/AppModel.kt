@@ -16,6 +16,7 @@ import android.os.SystemClock
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
@@ -172,6 +173,7 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.CachedLists
 import com.anzhiyu.yuyucode.kit.model.ComposerPreferences
+import com.anzhiyu.yuyucode.kit.model.BotChatOrder
 import com.anzhiyu.yuyucode.kit.model.DeviceCache
 import com.anzhiyu.yuyucode.kit.model.DraftStore
 import com.anzhiyu.yuyucode.kit.model.NoProject
@@ -298,6 +300,8 @@ data class AppUiState(
      * mix on Home. Each computer keeps the order of its own; this is all there is for one that does not.
      */
     val homeBotOrder: List<String> = emptyList(),
+    /** Per-device manual Bot chat orders keyed by `"$hostId/$botId"`. */
+    val botChatOrders: Map<String, BotChatOrder> = emptyMap(),
     val localMode: Boolean = false,
     val relayEnabled: Boolean = true,
     val preferredRelay: RelayPreference = RelayPreference.Automatic,
@@ -424,6 +428,8 @@ class AppModel(val context: Context) {
         saveState = { key, state -> saveGenUiDraftState(key, state) },
     )
     internal val botRename = BotRenameStore()
+    /** Session-only "Show all" toggles for Home sections and dispatched batches (cleared on app restart). */
+    internal val homeShowAllKeys = mutableStateMapOf<String, Boolean>()
     private val prefs = context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
         .also(ReadingStore::bind)
     internal val newSessionWorkspaces = NewSessionWorkspaces(
@@ -685,6 +691,10 @@ class AppModel(val context: Context) {
             account = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id,
         )
 
+    /** Persisted last signed-in account ID that owned `botChatOrders`; null while anonymous. */
+    private var botChatOrdersOwnerAccountId: String? =
+        prefs.getString(KEY_BOT_CHAT_ORDERS_ACCOUNT, null)?.takeIf { it.isNotBlank() }
+
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
@@ -887,6 +897,7 @@ class AppModel(val context: Context) {
             pinnedBots = botPrefsStore.pinnedBots(),
             botSortMode = botPrefsStore.sortMode(),
             homeBotOrder = savedBotOrder,
+            botChatOrders = readBotChatOrdersPref(),
             localMode = prefs.getBoolean("localMode", false),
             relayEnabled = prefs.getBoolean("relayEnabled", true),
             preferredRelay = loadNormalizedOfficialPreference(),
@@ -1549,7 +1560,9 @@ class AppModel(val context: Context) {
                     if (transition.notifyAccountChanged) {
                         targetScope.clearRoutineDrafts()
                         botRename.clearAll()
+                        homeShowAllKeys.clear()
                     }
+                    reconcileBotChatOrdersForAccount(status)
                     val signedIn = status is AccountStatus.SignedIn
                     val clearBotAvatars = shouldClearBotAvatarsOnAccountChange(
                         previousAccountId = lastSettledAccountId,
@@ -1939,6 +1952,8 @@ class AppModel(val context: Context) {
             previousScope.clearRoutineDrafts()
             genUiDrafts.clearAll()
             botRename.clearAll()
+            homeShowAllKeys.clear()
+            clearAllBotChatOrders(clearOwner = true)
         }
         notifications.retainTypedAnswers(emptySet())
         previousScope.account.endVoice()
@@ -2101,6 +2116,8 @@ class AppModel(val context: Context) {
                 pendingBotShareDispatcher.removeHost(id)
                 botReplyCatchUp.forgetHost(id)
                 genUiDrafts.removeHost(id)
+                clearHomeShowAllForHost(id)
+                removeBotChatOrdersForHost(id)
             }
             hostModels.remove(id)?.let {
                 botRename.clearHost(it)
@@ -2728,6 +2745,86 @@ class AppModel(val context: Context) {
         _state.update { it.copy(homeFlatProjectOrder = nextOrder) }
     }
 
+    /** Persists a Bot's manual chat order on this device, keyed by `"$hostId/$botId"`. */
+    fun setBotChatOrder(hostId: String, botId: String, order: BotChatOrder) {
+        val key = "$hostId/$botId"
+        val current = _state.value.botChatOrders
+        if (current[key] == order) return
+        val next = LinkedHashMap(current).apply { put(key, order) }
+        writeBotChatOrdersPref(next)
+        _state.update { it.copy(botChatOrders = next) }
+    }
+
+    internal fun removeBotChatOrder(hostId: String, botId: String) {
+        val key = "$hostId/$botId"
+        val current = _state.value.botChatOrders
+        if (key !in current) return
+        val next = current - key
+        writeBotChatOrdersPref(next)
+        _state.update { it.copy(botChatOrders = next) }
+    }
+
+    internal fun removeBotChatOrdersForHost(hostId: String) {
+        val prefix = "$hostId/"
+        val current = _state.value.botChatOrders
+        if (current.keys.none { it.startsWith(prefix) }) return
+        val next = current.filterKeys { !it.startsWith(prefix) }
+        writeBotChatOrdersPref(next)
+        _state.update { it.copy(botChatOrders = next) }
+    }
+
+    internal fun pruneBotChatOrdersForHost(hostId: String, validBotIds: Set<String>) {
+        val current = _state.value.botChatOrders
+        val next = pruneBotChatOrdersForHostMap(current, hostId, validBotIds)
+        if (next === current) return
+        writeBotChatOrdersPref(next)
+        _state.update { it.copy(botChatOrders = next) }
+    }
+
+    internal fun reconcileBotChatOrdersForAccount(status: AccountStatus) {
+        val decision = evaluateBotChatOrderAccountChange(botChatOrdersOwnerAccountId, status)
+        if (decision.clearOrders) {
+            clearAllBotChatOrders(clearOwner = false)
+        }
+        if (decision.nextOwnerAccountId != botChatOrdersOwnerAccountId) {
+            botChatOrdersOwnerAccountId = decision.nextOwnerAccountId
+            val editor = prefs.edit()
+            if (decision.nextOwnerAccountId == null) {
+                editor.remove(KEY_BOT_CHAT_ORDERS_ACCOUNT)
+            } else {
+                editor.putString(KEY_BOT_CHAT_ORDERS_ACCOUNT, decision.nextOwnerAccountId)
+            }
+            editor.apply()
+        }
+    }
+
+    internal fun clearAllBotChatOrders(clearOwner: Boolean = false) {
+        val hasOrders = _state.value.botChatOrders.isNotEmpty() || prefs.contains(KEY_BOT_CHAT_ORDERS)
+        val shouldClearOwner = clearOwner && (botChatOrdersOwnerAccountId != null || prefs.contains(KEY_BOT_CHAT_ORDERS_ACCOUNT))
+        if (!hasOrders && !shouldClearOwner) return
+        val editor = prefs.edit()
+        if (hasOrders) editor.remove(KEY_BOT_CHAT_ORDERS)
+        if (shouldClearOwner) {
+            botChatOrdersOwnerAccountId = null
+            editor.remove(KEY_BOT_CHAT_ORDERS_ACCOUNT)
+        }
+        editor.apply()
+        if (hasOrders) _state.update { it.copy(botChatOrders = emptyMap()) }
+    }
+
+    private fun readBotChatOrdersPref(): Map<String, BotChatOrder> {
+        val raw = prefs.getString(KEY_BOT_CHAT_ORDERS, null) ?: return emptyMap()
+        return runCatching { YuyuJson.decodeFromString<Map<String, BotChatOrder>>(raw) }.getOrDefault(emptyMap())
+    }
+
+    private fun writeBotChatOrdersPref(orders: Map<String, BotChatOrder>) {
+        if (orders.isEmpty()) {
+            prefs.edit().remove(KEY_BOT_CHAT_ORDERS).apply()
+        } else {
+            prefs.edit().putString(KEY_BOT_CHAT_ORDERS, YuyuJson.encodeToString(orders)).apply()
+        }
+    }
+
     /** 将当前可见的平铺顺序写入本机自定义序列，避免从最近活跃或名称排序切入拖拽时列表跳变。 */
     fun seedFlatProjectOrder(shownIds: List<String>) {
         val current = _state.value
@@ -3265,7 +3362,8 @@ class AppModel(val context: Context) {
         }
         val context = buildExternalSessionContext(hostId, sessionId, routineIdHint = routineIdHint)
         val projectStyle = _state.value.homeProjectStyle
-        val currentTab = _state.value.section.toExternalTab()
+        val currentSection = _state.value.section
+        val currentTab = currentSection.toExternalTab()
         val hostStatesById = hostModels.mapValues { it.value.state.value }
         val currentStacks = activeTabStacks.entries.associate { (sec, list) ->
             sec.toExternalTab() to list.map { it.toExternalRoute(hostStatesById) }
@@ -3283,6 +3381,14 @@ class AppModel(val context: Context) {
         ) {
             ExternalNavigationAction.KeepCurrent -> {
                 ensureTreeProjectExpandedForExternal(context)
+                val currentRoutes = activeTabStacks[currentSection].orEmpty()
+                if (currentRoutes.lastOrNull() is AppRoute.BotChat) {
+                    _externalNavQueue.value = ExternalNavCommand(
+                        section = currentSection,
+                        stack = currentRoutes,
+                        needsBackfill = false,
+                    )
+                }
             }
             is ExternalNavigationAction.Replace -> {
                 ensureTreeProjectExpandedForExternal(context)
@@ -3522,18 +3628,48 @@ class AppModel(val context: Context) {
         subscriptionAlerts?.removeHost(hostId)
         pendingBotShareDispatcher.removeHost(hostId)
         genUiDrafts.removeHost(hostId)
+        clearHomeShowAllForHost(hostId)
+        removeBotChatOrdersForHost(hostId)
         hostModels[hostId]?.let(botRename::clearHost)
     }
 
     /** Clears pending shares targeting a deleted or migrated Bot. */
     fun onHostBotRemoved(hostId: String, botId: String) {
         pendingBotShareDispatcher.removeBot(hostId, botId)
+        clearHomeShowAllForBot(hostId, botId)
+        removeBotChatOrder(hostId, botId)
         hostModels[hostId]?.let { botRename.clearBot(it, botId) }
+    }
+
+    internal fun clearHomeShowAllForHost(hostId: String) {
+        val botPrefix = "card-bot:$hostId/"
+        val projectPrefix = "project:$hostId/"
+        val batchPrefix = "batch:$hostId/"
+        val iterator = homeShowAllKeys.keys.iterator()
+        while (iterator.hasNext()) {
+            val key = iterator.next()
+            if (key.startsWith(botPrefix) || key.startsWith(projectPrefix) || key.startsWith(batchPrefix)) {
+                iterator.remove()
+            }
+        }
+    }
+
+    internal fun clearHomeShowAllForBot(hostId: String, botId: String) {
+        homeShowAllKeys.remove("card-bot:$hostId/$botId")
+        val batchSuffix = "/$hostId/$botId"
+        val iterator = homeShowAllKeys.keys.iterator()
+        while (iterator.hasNext()) {
+            val key = iterator.next()
+            if (key.startsWith("batch:") && key.endsWith(batchSuffix)) {
+                iterator.remove()
+            }
+        }
     }
 
     /** Prunes pending shares for Bots no longer present after a full Bot sync. */
     fun onHostBotsSynced(hostId: String, validBotIds: Set<String>) {
         pendingBotShareDispatcher.pruneMissingBots(hostId, validBotIds)
+        pruneBotChatOrdersForHost(hostId, validBotIds)
     }
 
     /**
@@ -4595,6 +4731,8 @@ class AppModel(val context: Context) {
         activeScope.resetUsage(hostId)
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
         setBotOrderUnsent(hostId, false)
+        clearHomeShowAllForHost(hostId)
+        removeBotChatOrdersForHost(hostId)
         taskScreenState.removeHost(hostId)
         val curState = _state.value
         val nextHostOrder = HomeSequenceOrder.removing(hostId, curState.hostOrder)
@@ -5524,6 +5662,8 @@ class AppModel(val context: Context) {
         private const val KEY_COMPUTER_FILTER = "computerFilter"
         private const val KEY_HOME_BOT_ORDER = "homeBotOrder"
         private const val KEY_HOME_BOT_ORDER_UNSENT = "homeBotOrderUnsent"
+        private const val KEY_BOT_CHAT_ORDERS = "botChatOrders"
+        private const val KEY_BOT_CHAT_ORDERS_ACCOUNT = "botChatOrdersAccount"
         private const val KEY_HOME_FOLDS = "homeFolds"
         private const val KEY_PINNED_BOTS = "pinnedBots"
         private const val KEY_NEW_SESSION_WORKSPACES = "newSessionWorkspaces"
@@ -6025,6 +6165,50 @@ internal class AppForegroundState(
         leavingForeground = true
         hasForegroundActivity = false
     }
+}
+
+/**
+ * Pure pruning helper invoked when a host finishes syncing its Bot list (never from Home
+ * composition). Returns the exact same map instance when no stored Bot key was removed.
+ */
+internal fun pruneBotChatOrdersForHostMap(
+    orders: Map<String, BotChatOrder>,
+    hostId: String,
+    validBotIds: Set<String>,
+): Map<String, BotChatOrder> {
+    val prefix = "$hostId/"
+    val next = orders.filterKeys { key ->
+        !key.startsWith(prefix) || key.removePrefix(prefix) in validBotIds
+    }
+    return if (next.size == orders.size) orders else next
+}
+
+/** Result of evaluating an account status update for per-device Bot chat order ownership. */
+internal data class BotChatOrderAccountDecision(
+    val clearOrders: Boolean,
+    val nextOwnerAccountId: String?,
+)
+
+/**
+ * Anonymous -> signed-in, cold-start unread login state, and sign-out/re-sign-in to the same
+ * account do not count as an account switch and keep existing Bot chat orders. Only moving from
+ * one signed-in account to a different signed-in account clears them.
+ */
+internal fun evaluateBotChatOrderAccountChange(
+    ownerAccountId: String?,
+    nextStatus: AccountStatus,
+): BotChatOrderAccountDecision {
+    val nextAccountId = (nextStatus as? AccountStatus.SignedIn)
+        ?.account
+        ?.profile
+        ?.id
+        ?.takeIf { it.isNotBlank() }
+        ?: return BotChatOrderAccountDecision(clearOrders = false, nextOwnerAccountId = ownerAccountId)
+    val switched = ownerAccountId != null && ownerAccountId != nextAccountId
+    return BotChatOrderAccountDecision(
+        clearOrders = switched,
+        nextOwnerAccountId = nextAccountId,
+    )
 }
 
 /**

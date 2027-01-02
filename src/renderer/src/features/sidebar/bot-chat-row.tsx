@@ -21,8 +21,7 @@ import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { compactAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
-import { useBotsStore } from '@renderer/stores/bots'
-import { openBot } from '@renderer/stores/view'
+import { pickBotChat } from '@renderer/features/bots/open-bot-chat'
 import { BotSubChatMenuItems } from './bot-menu'
 import { DraftTag } from './draft-tag'
 import { botChatStatus, hasSessionIndicator } from './row-status'
@@ -146,8 +145,7 @@ export const BotSubChatRow = memo(function BotSubChatRow({
         // The click that ends a drag, which the list has dealt with.
         if (event.defaultPrevented) return
         sessionPrefetch.cancel()
-        useBotsStore.getState().showChat(botId, chat.id)
-        openBot(botId)
+        pickBotChat(botId, chat.id, { open: true })
       }}
       onKeyDown={(event) => {
         if (event.defaultPrevented) return

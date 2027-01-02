@@ -179,7 +179,15 @@ struct HomeFamilyCard: View {
       if child.waits || step?.state == .needsYou {
         HomeCardEnd.waiting(max(1, child.asking?.permissionCount ?? 0))
       } else if child.running {
-        HomeCardEnd.running(live: host.state.isConnected)
+        let live = HomeChild.isRunningLive(
+          stepHostId: step?.hostId,
+          sessionId: child.sessionId,
+          task: node.task,
+          taskHostConnected: host.state.isConnected
+        ) { other in
+          app.stepHost(otherHostId: other, from: host)?.state.isConnected
+        }
+        HomeCardEnd.running(live: live)
       } else if step?.state == .done {
         done
       } else if step?.state == .error {

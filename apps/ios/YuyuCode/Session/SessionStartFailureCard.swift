@@ -11,7 +11,12 @@ struct SessionStartFailureCard: View {
   @State private var showDetail = false
 
   private var agentName: String {
-    model.host.agents.first { $0.id == session.agentId }?.name ?? model.host.harnessName(session.agentId)
+    SessionStartFailure.displayAgentName(
+      agentId: session.agentId,
+      agents: model.host.agents,
+      hideAccountNames: hideAccountNames,
+      fallbackAgentName: model.host.agentName
+    )
   }
 
   private var agentRemoved: Bool {

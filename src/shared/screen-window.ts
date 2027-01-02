@@ -27,8 +27,16 @@ export type DisplayAction =
   | { type: 'ended'; hostId: string }
   | { type: 'owner'; hostId: string; choiceAt: number }
   | { type: 'leave'; hostId: string; viewerId: string }
+  /** The answer to `closing`: whether that window has no control left to hand over. */
+  | { type: 'relieved'; hostId: string; viewerId: string; from: string; done: boolean }
   | { type: 'open'; target: ScreenHandover }
-export type DisplayUpdate = { hostId: string; viewerId: string; peers: string[] }
+export type DisplayUpdate = {
+  hostId: string
+  viewerId: string
+  peers: string[]
+  /** The window that is about to close. Another one takes its control over first. */
+  closing?: string
+}
 interface DisplayWindowsApi {
   select?(hostId: string, index: number): Promise<boolean>
   send(action: DisplayAction): void
@@ -47,6 +55,25 @@ export class DisplayWindows<T> {
   find(hostId: string, index: number) {
     for (const [win, member] of this.groups.get(hostId) ?? [])
       if (member.index === index) return win
+  }
+
+  /** Tells `win` that `closing` is about to close. False when it does not show that computer. */
+  tellClosing(hostId: string, win: T, closing: string): boolean {
+    const group = this.groups.get(hostId)
+    const own = group?.get(win)
+    if (!group || !own) return false
+    const peers = Array.from(group.values(), (m) => m.viewerId).filter((id) => id !== own.viewerId)
+    this.send(win, { hostId, viewerId: own.viewerId, peers, closing })
+    return true
+  }
+
+  /** The viewer of `win`, and the other windows that show the same computer. */
+  around(hostId: string, win: T): { viewerId: string; others: T[] } | null {
+    const group = this.groups.get(hostId)
+    const own = group?.get(win)
+    return group && own
+      ? { viewerId: own.viewerId, others: [...group.keys()].filter((key) => key !== win) }
+      : null
   }
 
   forget(win: T) {
@@ -229,6 +256,7 @@ export interface ScreenWindowEvents {
   'screen-window:open-failed': ScreenWindowFailure
   'screen-window:last-frame': ScreenWindowLastFrame
   'screen-window:host-online': null
+  'screen-window:shortcuts-changed': null
   /** To such a window: the main window wants its screen. */
   'screen-window:asked-back': null
   'screen-window:mark-hand-back': { id: string; cancel: boolean }
@@ -283,6 +311,8 @@ export interface ScreenWindowApi {
     /** Reads or replaces only the list for the computer bound to this window. */
     shortcutAccount(): Promise<string | null | undefined>
     shortcuts(items?: RemoteDesktopShortcut[]): Promise<RemoteDesktopShortcuts | undefined>
+    /** The computer's settings changed, its shortcuts perhaps among them. */
+    onShortcutsChanged(listener: () => void): () => void
     onHostOnline(listener: () => void): () => void
     /** Says that the window is connected and keeps the main window's read-only state current. */
     taken(watchOnly?: ScreenHandover['watchOnly'], choiceAt?: number): void

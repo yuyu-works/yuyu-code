@@ -4098,6 +4098,20 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     }
   }
 
+  it('names a listed team whose record could not be read yet', async () => {
+    const { teamId } = await bootstrapTeam(makeManager(ownerDir, ownerId), 'Lotus')
+    const other = makeManager(secondDevDir, ownerId)
+    drop = { path: /\/chain/, how: { status: 503, body: '{"error":"service_unavailable"}' } }
+    await other.syncAllTeams()
+    expect(other.setActiveTeam(teamId).activeTeamId).toBe(teamId)
+    expect(summaryOf(other, teamId)).toMatchObject({
+      name: 'Lotus',
+      connection: 'offline',
+      syncedAt: null,
+      myDeviceStatus: 'pending-enroll',
+    })
+  })
+
   it.each([403, 404] as const)('1 keeps the team keys when a gateway answers %s', async (how) => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)
@@ -5330,6 +5344,21 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       const summary = (id: string) =>
         owner.snapshot().byTeamId[teamId]!.projects.find((p) => p.projectId === id)!
       expect(summary(projectId).pendingInvitees).toEqual([memberId])
+      expect(summary(projectId).pendingInviteesUnread).toBeUndefined()
+      const service = { status: 503, body: '{"error":"service_unavailable"}' }
+      for (const path of [new RegExp(projectId + '/members$'), /\/projects$/]) {
+        // Who was known to wait stays listed while the answer is missing.
+        drop = { path, how: service }
+        await owner.syncTeam(server.instanceId, teamId)
+        expect(summary(projectId)).toMatchObject({
+          pendingInvitees: [memberId],
+          pendingInviteesUnread: true,
+        })
+      }
+      drop = null
+      await owner.syncTeam(server.instanceId, teamId)
+      expect(summary(projectId).pendingInvitees).toEqual([memberId])
+      expect(summary(projectId).pendingInviteesUnread).toBeUndefined()
       expect(summary(projectId).members.some((m) => m.accountId === memberId)).toBe(false)
       expect(project.members.has(memberId)).toBe(true)
       if (otherId) {

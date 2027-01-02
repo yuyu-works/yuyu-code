@@ -4,8 +4,8 @@ import { emptyParts } from '../../state/UsageTypes';
 import type { UsageHost, UsagePage } from '../../state/UsageTypes';
 import { addUsageParts, usageCurrencies, usageDayTotals } from '../../components/UsageStats';
 import { UsageFormat, usageText } from '../../components/UsageFormat';
-import { balancePage, balanceSums, currencyRank, keyBalance, money } from './UsageBalances';
-import type { BalancePage, Reading, UsageProvider } from './UsageBalances';
+import { balancePage, balanceScope, balanceSums, currencyRank, knownScope, money } from './UsageBalances';
+import type { BalancePage, BalanceScope, Reading, UsageProvider } from './UsageBalances';
 
 export interface ProviderRow {
   id: string;
@@ -58,7 +58,7 @@ interface Copy {
   origins: string[];
   currency: string;
   refreshFailed: boolean;
-  scope?: 'account' | 'key';
+  scope?: BalanceScope;
 }
 
 function serviceOrigins(provider: HostModelProvider): string[] {
@@ -76,25 +76,32 @@ function serviceOrigins(provider: HostModelProvider): string[] {
   return origins;
 }
 
+function failed(copy: Copy): boolean {
+  return copy.refreshFailed || !!copy.provider.balance?.error;
+}
+
+// A failed refresh keeps the last amount and its time; without one nothing was ever read.
+function everRead(copy: Copy): boolean {
+  const b = copy.provider.balance;
+  return !!b && (!failed(copy) || (b.total ?? b.remaining) != null || b.unlimited === true);
+}
+
 function newer(a: Copy, b: Copy): Copy {
+  const read = everRead(a);
+  if (read !== everRead(b)) return read ? a : b;
   const left = a.provider.balance;
   const right = b.provider.balance;
-  if (!!left !== !!right) return left ? a : b;
-  // A timed-out request says nothing about the validity of a cached amount.
-  const validLeft = !!left && !left.error && (left.unlimited || (left.total ?? left.remaining) != null);
-  const validRight = !!right && !right.error && (right.unlimited || (right.total ?? right.remaining) != null);
-  if (validLeft !== validRight) return validLeft ? a : b;
-  if (!!left?.error !== !!right?.error) return left?.error ? b : a;
   const at = left?.fetchedAt ?? left?.updatedAt ?? 0;
   const bt = right?.fetchedAt ?? right?.updatedAt ?? 0;
   if (at !== bt) return at > bt ? a : b;
-  return !a.host.online && b.host.online ? b : a;
+  // With nothing ever read, a failure says more than a copy still waiting.
+  return failed(a) === failed(b) || failed(a) !== read ? a : b;
 }
 
 function reading(copy: Copy, id: string): UsageProvider {
   const b = copy.provider.balance;
-  const balance = b ? { ...b, currency: copy.currency || b.currency, scope: copy.scope } : b;
-  return { id, reader: copy.provider.balanceReader, balance, failed: copy.refreshFailed };
+  const balance = b ? { ...b, currency: copy.currency || b.currency } : b;
+  return { id, reader: copy.provider.balanceReader, balance, failed: copy.refreshFailed, scope: copy.scope };
 }
 
 export class ProviderBoard {
@@ -109,6 +116,8 @@ export class ProviderBoard {
   month: string = '';
   monthCosts: number[] = [];
   loaded: boolean = false;
+  /** Every provider shown reads the quota of a key, so none of it is a balance. */
+  keysOnly: boolean = false;
 
   constructor(hosts: UsageHost[] = [], providers: Record<string, HostModelProvider[]> = {},
     configs: Record<string, Record<string, AgentProvidersConfig>> = {}, stats: UsagePage | null = null,
@@ -135,8 +144,7 @@ export class ProviderBoard {
         const origins = serviceOrigins(item);
         const suffix = item.last4?.trim();
         const service = suffix && origins.length ? JSON.stringify([origins[0], suffix]) : id;
-        if (!origins.length) origins.push(JSON.stringify(['reader', item.balanceReader]));
-        const currency = (item.balance?.currency ?? item.currency ?? '').trim().toUpperCase();
+        const currency = (item.balance?.currency || item.currency || '').trim().toUpperCase();
         if (currency) {
           const known = currencies.get(service);
           // A loading copy can inherit one known currency, never guess between two.
@@ -148,10 +156,10 @@ export class ProviderBoard {
     }
 
     // Older computers may omit the scope. Resolve it across synchronized copies before selecting a reading.
-    const scopes = new Map<string, 'account' | 'key' | 'mixed'>();
+    const scopes = new Map<string, BalanceScope | 'mixed'>();
     for (const copy of copies) {
       if (!copy.currency) copy.currency = currencies.get(copy.service) ?? '';
-      const scope = copy.provider.balance?.scope;
+      const scope = knownScope(copy.provider.balance);
       if (!scope) continue;
       const group = JSON.stringify([copy.service, copy.currency]);
       const previous = scopes.get(group);
@@ -165,9 +173,10 @@ export class ProviderBoard {
     const names = new Map<string, number>();
     for (const copy of copies) {
       const scope = scopes.get(JSON.stringify([copy.service, copy.currency]));
-      copy.scope = copy.provider.balance?.scope ?? (scope === 'mixed' ? undefined : scope);
-      const key = copy.scope ? copy.scope === 'key' : keyBalance(copy.provider.balance);
-      const account = JSON.stringify([copy.service, copy.currency, key]);
+      const shared = scope === 'mixed' ? undefined : scope;
+      copy.scope = balanceScope({ id: copy.id, reader: copy.provider.balanceReader, balance: copy.provider.balance,
+        scope: knownScope(copy.provider.balance) ?? shared });
+      const account = JSON.stringify([copy.service, copy.currency, copy.scope]);
       const origins = originsByAccount.get(account) ?? new Set<string>();
       for (const origin of copy.origins) origins.add(origin);
       originsByAccount.set(account, origins);
@@ -190,8 +199,6 @@ export class ProviderBoard {
       const item = target.provider;
       const agents = new Set<string>();
       for (const copy of group) for (const agent of copy.agents) agents.add(agent);
-      // The retry target can be online even when the freshest cache is offline.
-      source.refreshFailed = source.refreshFailed || target.refreshFailed;
       const value = reading(source, id);
       sources.push(value);
       rows.set(id, { id, host: target.host.id, hostName: names.get(item.name)! > 1 ? target.host.name : '',
@@ -206,7 +213,7 @@ export class ProviderBoard {
       const copy = accounts.get(account)!;
       const value = money(reading(copy, copy.id));
       totals.push(value);
-      if (value.keyQuota || (value.amount == null && value.old == null)) continue;
+      if (value.amount == null) continue;
       for (const origin of Array.from(originsByAccount.get(account)!)) {
         const group = JSON.stringify([origin, copy.currency]);
         const members: Reading[] = wallets.get(group) ?? [];
@@ -221,6 +228,7 @@ export class ProviderBoard {
       for (const member of members) member.separate = true;
     }
     this.page = balancePage(sources, totals);
+    this.keysOnly = sources.length > 0 && sources.every(s => balanceScope(s) === 'key');
     this.cards = this.page.order.cards.map(id => rows.get(id)!);
     this.none = this.page.order.none.map(id => rows.get(id)!);
     const values = balanceSums(totals, false);
@@ -258,7 +266,7 @@ export class ProviderBoard {
           this.amounts = title.sums.map(s => balanceAmount(s.amount, s.currency, language));
           this.heading = this.amounts.join(' + ');
           const n = totals.filter(r => !r.separate).filter(r => title.kind === 'keys' ? (r.left ?? 0) > 0 :
-            (r.amount ?? r.old ?? 0) > 0).length;
+            (r.amount ?? 0) > 0).length;
           notes.push(title.kind === 'keys' ? t('Remaining quota', '密钥剩余额度') : t(n === 1 ? '1 account' : n + ' accounts', n + ' 个账户加起来'));
           const avg = recent(stats, 7, title.sums.map(c => c.currency), language).total;
           if (avg) notes.push(t('7-day daily average ' + avg, '最近 7 天平均每天花 ' + avg));

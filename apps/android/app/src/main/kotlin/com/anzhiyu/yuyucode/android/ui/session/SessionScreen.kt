@@ -155,6 +155,7 @@ import com.anzhiyu.yuyucode.android.ui.bots.BotHandoffRow
 import com.anzhiyu.yuyucode.android.ui.bots.BotWorkApprovalRoute
 import com.anzhiyu.yuyucode.android.ui.bots.BotWorkAttributionChip
 import com.anzhiyu.yuyucode.android.ui.bots.findBotWorkRequest
+import com.anzhiyu.yuyucode.android.ui.bots.openBotWorkSession
 import com.anzhiyu.yuyucode.android.ui.bots.isBotWorkHostRestricted
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotSessionSourceLabel
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkApprovalRoute
@@ -2097,10 +2098,7 @@ fun SessionScreen(
                                             request = hostState.botRequests.firstOrNull { it.id == entry.entry.requestId },
                                             projectIcon = dispatchHostState.projectIcon(entry.entry.projectPath),
                                             onOpenSession = entry.entry.sessionId?.let { sid ->
-                                                {
-                                                    val targetHostId = entry.entry.targetHostId?.takeIf { it.isNotBlank() } ?: host.id
-                                                    onNavigate(AppRoute.Session(SessionRef(targetHostId, sid)))
-                                                }
+                                                { openBotWorkSession(app, host, entry.entry.targetHostId, sid, onNavigate) }
                                             },
                                             onDetachSession = entry.entry.sessionId?.takeIf { isOnline }?.let { sid ->
                                                 {
@@ -2151,7 +2149,7 @@ fun SessionScreen(
                                         host = host,
                                         hostState = hostState,
                                         onOpenWorkSession = { thid, sid ->
-                                            onNavigate(AppRoute.Session(SessionRef(thid ?: host.id, sid)))
+                                            openBotWorkSession(app, host, thid, sid, onNavigate)
                                         },
                                         onOpenTask = { bid, rid ->
                                             onNavigate(AppRoute.BotTaskDetail(host.id, bid, rid))
@@ -2163,7 +2161,7 @@ fun SessionScreen(
                                         host = host,
                                         hostState = hostState,
                                         onOpenWorkSession = { thid, sid ->
-                                            onNavigate(AppRoute.Session(SessionRef(thid ?: host.id, sid)))
+                                            openBotWorkSession(app, host, thid, sid, onNavigate)
                                         },
                                         onOpenTask = { bid, rid ->
                                             onNavigate(AppRoute.BotTaskDetail(host.id, bid, rid))
@@ -2174,7 +2172,7 @@ fun SessionScreen(
                                         entry = entry.entry,
                                         hostState = hostState,
                                         onOpenWorkSession = { thid, sid ->
-                                            onNavigate(AppRoute.Session(SessionRef(thid ?: host.id, sid)))
+                                            openBotWorkSession(app, host, thid, sid, onNavigate)
                                         },
                                         onOpenTask = { bid, rid ->
                                             onNavigate(AppRoute.BotTaskDetail(host.id, bid, rid))
@@ -2207,7 +2205,7 @@ fun SessionScreen(
                                         hostState = hostState,
                                         sessionId = sessionRef.sessionId,
                                         onOpenWorkSession = { thid, sid ->
-                                            onNavigate(AppRoute.Session(SessionRef(thid ?: host.id, sid)))
+                                            openBotWorkSession(app, host, thid, sid, onNavigate)
                                         },
                                         onAnswer = { decision, payload ->
                                             sessionModel.answerRequest(
@@ -2461,7 +2459,11 @@ fun SessionScreen(
                                         currentAgent.disabled != true && currentAgent.uninstalled != true && !hideAccountNames,
                                 ),
                                 sessionId = sessionRef.sessionId,
-                                agentName = currentAgent?.name ?: agentId,
+                                agentName = sessionStartFailureAgentName(
+                                    agent = currentAgent,
+                                    agentId = agentId,
+                                    hideAccountNames = hideAccountNames,
+                                ),
                                 hostName = hostState.name,
                                 retrying = sessionState.retryingTurn,
                                 startingOver = sessionState.startingOverTurn,
@@ -2885,7 +2887,7 @@ fun SessionScreen(
                                     requests = directPendingRequests,
                                     pause = dockPause,
                                     onOpenWorkSession = { thid, sid ->
-                                        onNavigate(AppRoute.Session(SessionRef(thid ?: host.id, sid)))
+                                        openBotWorkSession(app, host, thid, sid, onNavigate)
                                     },
                                     // The thread's links count all that waits, the dock only what it answers.
                                     activeIndex = directPendingRequests.indexOf(pendingRequests.getOrNull(activeRequestIndex)).coerceAtLeast(0),

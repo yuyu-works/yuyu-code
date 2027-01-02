@@ -124,7 +124,6 @@ internal fun balancePage(
         out + key > 0 -> BalanceTitle("need", failed, out + key, out, key, cash.ifEmpty { quotas })
         cash.isNotEmpty() -> BalanceTitle("sum", failed, sums = cash)
         quotas.isNotEmpty() -> BalanceTitle("keys", failed, sums = quotas)
-        wallets.isEmpty() && "keyQuota" in kinds -> BalanceTitle("keys", failed)
         "unlimited" in kinds -> BalanceTitle("unlimited", failed)
         failed > 0 -> BalanceTitle("failed", failed)
         "unread" in kinds -> BalanceTitle("reading", failed)

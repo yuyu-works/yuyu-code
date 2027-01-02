@@ -23,7 +23,7 @@ import * as words from '../main/ets/yuyu/YuyuWorkflowWords.ts';
 
 /** Each after what it is made of itself. */
 const FILES = [
-  'theme/Metrics', 'theme/PullColors', 'theme/Typography', 'theme/ArtifactStrings', 'theme/BotV2Strings',
+  'theme/Metrics', 'theme/PullColors', 'theme/Typography', 'theme/ArtifactStrings', 'theme/BotV2Strings', 'theme/DamagedPairingsStrings',
   'theme/HomeNewSessionStrings', 'theme/ProjectStrings', 'theme/RequestStrings', 'theme/SessionStrings', 'theme/Strings',
   'theme/PinStrings', 'theme/WorkflowStrings', 'theme/WorktreeStrings', 'components/GlassParts', 'components/TaskRing',
   'components/WorkflowCardParts', 'yuyu/YuyuTaskPauseDock',

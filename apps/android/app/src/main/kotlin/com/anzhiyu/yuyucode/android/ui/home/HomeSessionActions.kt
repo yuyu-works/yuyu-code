@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.PopupProperties
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
@@ -604,6 +605,7 @@ internal fun HomeProjectContextMenu(
     onOpenTerminal: () -> Unit,
     onArchiveProject: () -> Unit,
     onRemoveProject: () -> Unit,
+    focusable: Boolean = true,
 ) {
     val colors = Palette.colors
     var sortSubmenuOpen by remember(item.id) { mutableStateOf(false) }
@@ -627,6 +629,7 @@ internal fun HomeProjectContextMenu(
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = focusable),
     ) {
         if (showOpenProject) {
             DropdownMenuItem(

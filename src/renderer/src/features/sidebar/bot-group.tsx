@@ -82,6 +82,7 @@ import {
 } from '@renderer/features/bots/personal-agent'
 import '@renderer/features/bots/personal-agent.css'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
+import { pickBotChat } from '@renderer/features/bots/open-bot-chat'
 import { startNewBotChat } from '@renderer/features/bots/start-bot-chat'
 import { useFilteredBotEntries } from '@renderer/features/bots/use-paused-bot-filter'
 import { useOpenWork } from '@renderer/features/bots/use-bot-open-work'
@@ -1825,8 +1826,7 @@ function BotSubChats({
               if (target) moveListedBotChat(bot.id, ordered, id, target.id)
             }}
             onPress={(id) => {
-              useBotsStore.getState().showChat(bot.id, id)
-              openBot(bot.id)
+              pickBotChat(bot.id, id, { open: true })
             }}
             onPreview={setDrag}
           >

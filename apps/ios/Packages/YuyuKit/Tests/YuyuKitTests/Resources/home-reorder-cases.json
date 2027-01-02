@@ -1,0 +1,16 @@
+[
+  {"name":"往上挪一格","input":{"shown":["a","b","c","d","e","f","g","h"],"moved":"c","prev":"a","next":"b"},"want":["a","c","b","d","e","f","g","h"]},
+  {"name":"挪到最前面","input":{"shown":["a","b","c","d","e","f","g","h"],"moved":"d","prev":null,"next":"a"},"want":["d","a","b","c","e","f","g","h"]},
+  {"name":"往下挪，接在上面那条后面","input":{"shown":["a","b","c","d","e","f","g","h"],"moved":"a","prev":"c","next":"d"},"want":["b","c","a","d","e","f","g","h"]},
+  {"name":"挪到列出来的最后一条后面，没列出来的还在它后面","input":{"shown":["a","b","c","d","e","f","g","h"],"moved":"b","prev":"e","next":null},"want":["a","c","d","e","b","f","g","h"]},
+  {"name":"放回原处：不发请求","input":{"shown":["a","b","c","d","e","f","g","h"],"moved":"c","prev":"b","next":"d"},"want":null},
+  {"name":"多列出来的那条等你的（原来排第七）被拖到第二","input":{"shown":["a","b","c","d","e","f","g","h"],"moved":"g","prev":"a","next":"b"},"want":["a","g","b","c","d","e","f","h"]},
+  {"name":"会话带着跟在它下面的工作流一起走","input":{"shown":["a","run-a","b","c"],"follows":{"run-a":"a"},"moved":"a","prev":"b","next":"c"},"want":["b","a","run-a","c"]},
+  {"name":"放到带工作流的会话后面，不插进两行中间","input":{"shown":["a","run-a","b","c"],"follows":{"run-a":"a"},"moved":"c","prev":"a","next":"run-a"},"want":["a","run-a","c","b"]},
+  {"name":"只拖工作流那一行","input":{"shown":["a","run-a","b","c"],"follows":{"run-a":"a"},"moved":"run-a","prev":"b","next":"c"},"want":["a","b","run-a","c"]},
+  {"name":"Bot 派出去的一摞用它自己的编号","input":{"shown":["a","bot-work:B1:/p","c"],"moved":"bot-work:B1:/p","prev":null,"next":"a"},"want":["bot-work:B1:/p","a","c"]},
+  {"name":"已有次序里手机不认得的编号留在原位","input":{"shown":["a","b","c"],"saved":["x","a","draft:1","b","c"],"moved":"c","prev":null,"next":"a"},"want":["x","c","a","draft:1","b"]},
+  {"name":"不认得的连着两个","input":{"shown":["a","b","c"],"saved":["a","p","q","b","c"],"moved":"a","prev":"c","next":null},"want":["b","c","a","p","q"]},
+  {"name":"拖的那条刚好没了：不发请求","input":{"shown":["a","b"],"moved":"z","prev":"a","next":"b"},"want":null},
+  {"name":"上面那条刚好没了：不发请求","input":{"shown":["a","b","c"],"moved":"c","prev":"z","next":null},"want":null}
+]

@@ -38,7 +38,8 @@ import { createMediaPeer } from '../state/LibDataChannelPeerSystem';
 import { DesktopCursorPictures } from '../state/DesktopCursorPictures';
 import type { DesktopCursorPicture } from '../state/DesktopCursorPictures';
 import { DesktopMouseDevices } from '../state/DesktopMouseDevices';
-import { bindDesktopQuality } from '../state/DesktopQuality';
+import { bindDesktopQuality, emptyDesktopQualityBinding, syncDesktopQuality } from '../state/DesktopQuality';
+import type { DesktopQualityBinding } from '../state/DesktopQuality';
 import { DesktopSound } from '../state/DesktopSound';
 import { sessionStrings } from '../theme/SessionStrings';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
@@ -131,6 +132,7 @@ export struct RemoteDesktopPage {
   @StorageProp(WINDOW_HEIGHT_KEY) @Watch('syncOrientation') windowHeight: number = 840;
   @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('syncOrientation') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @StorageProp(APP_INACTIVE_PRIVACY_KEY) inactive: boolean = false;
+  @StorageProp(ACCOUNT_STATE_KEY) @Watch('syncQuality') accountState: AccountViewState | undefined = undefined;
   @State private attempt: number = 0;
   @State private phone: boolean = false;
   @State private reconnecting: boolean = false;
@@ -138,19 +140,20 @@ export struct RemoteDesktopPage {
   private updateTimer = -1;
   // Only an explicit restart replaces the canvas.
   private choices: DesktopChoices = new DesktopChoices();
+  private qualityBinding: DesktopQualityBinding = emptyDesktopQualityBinding();
   private visit = 0;
   private unwatchHost?: () => void;
   private reconnect: DesktopReconnect = new DesktopReconnect(
     (): boolean => {
       const host = this.store.hostById(this.hostId);
       if (!host && !this.store.sessionCardHostsReady) return false;
+      this.syncQuality();
       const scope = this.store.overviewResolutionScope(this.hostId);
       if (this.choices.refused(host?.connectionReason) || this.security.locked || !scope ||
         (this.choices.scope && this.choices.scope !== scope) || this.choices.allowed?.() === false) {
         this.reconnect.stop();
         return false;
       }
-      if (!this.choices.scope) this.bindQuality(scope);
       return !this.inactive && !this.security.authenticating && this.store.desktopReachable(this.hostId);
     },
     (): void => { this.choices.reopen?.(); },
@@ -169,7 +172,14 @@ export struct RemoteDesktopPage {
     const hostId = this.hostId;
     const visit = this.visit;
     this.choices.scope = scope;
-    bindDesktopQuality(this.choices, this.store, hostId,
+    this.qualityBinding = bindDesktopQuality(this.choices, this.store, hostId,
+      (): boolean => this.visit === visit && visit === latestVisit && this.hostId === hostId);
+  }
+
+  private syncQuality(): void {
+    const hostId = this.hostId;
+    const visit = this.visit;
+    this.qualityBinding = syncDesktopQuality(this.qualityBinding, this.choices, this.store, hostId,
       (): boolean => this.visit === visit && visit === latestVisit && this.hostId === hostId);
   }
 
@@ -187,6 +197,7 @@ export struct RemoteDesktopPage {
     this.unwatchHost = this.store.onHostConnectionChange((id: string): void => {
       if (id && id !== this.hostId) return;
       this.syncReason();
+      this.syncQuality();
       if (!this.choices.allowed) this.reconnect.sessionConnected();
     });
     this.syncReason();
@@ -244,6 +255,7 @@ export struct RemoteDesktopPage {
           reconnecting: this.reconnecting, waitReason: this.waitReason, reconnect: this.reconnect, choices: this.choices,
           phone: this.phone, retry: attempt > 0, onBack: this.onBack,
           setupOnly: this.setupOnly && attempt === 0,
+          onHostReady: (): void => this.syncQuality(),
           onRotate: (): void => this.orientation.turn(this.windowWidth < this.windowHeight),
           onRetry: (user: boolean = true): void => {
             this.reconnect.stop();
@@ -270,6 +282,7 @@ struct DesktopStage {
   retry: boolean = false;
   setupOnly: boolean = false;
   onBack: () => void = () => {};
+  onHostReady: () => void = () => {};
   onRotate: () => void = () => {};
   onRetry: (user?: boolean) => void = () => {};
   @StorageProp(TOP_INSET_KEY) @Watch('arrange') top: number = 0;
@@ -445,6 +458,8 @@ struct DesktopStage {
       clipboardNotice: (notice: DesktopClipboardNotice): void => {
         const copy = desktopControlsStrings(this.language);
         if (notice === 'pasteButton') showAppToast(copy.pasteButtonHint);
+        else if (notice === 'localOnly') showAppToast(copy.pasteLocalOnly);
+        else if (notice === 'inputDropped') showAppToast(copy.pasteInputDropped);
         else if (notice === 'readFailed') showAppToast(this.info.canPasteImage ? copy.pasteUnavailable : copy.pasteFailed);
         else if (notice === 'large') showAppToast(copy.imageLarge);
         else if (notice === 'stored') showAppToast(copy.imageStored);
@@ -455,7 +470,8 @@ struct DesktopStage {
         if (!this.visible || this.desktopOutput !== output) return;
         const copy = desktopControlsStrings(this.language);
         showAppToast(notice === 'local' ? copy.muteLocal :
-          notice === 'unsupported' ? copy.muteUnsupported : copy.muteDenied);
+          notice === 'unsupported' ? copy.muteUnsupported :
+          notice === 'timeout' ? copy.muteTimedOut : copy.muteDenied);
       },
       log: (line: string): void => { hilog.info(0x0000, 'YuyuCode', '%{public}s', line); },
       language: this.language,
@@ -496,8 +512,10 @@ struct DesktopStage {
         }
         if (state.hasPicture || state.phase === 'stopped' ||
           (state.notice !== 'display_asleep' && state.notice !== 'screen_locked')) this.resetWake();
+        const becameReady = !this.info.sessionReady && state.sessionReady;
         if (!this.info.hasPicture && state.hasPicture) this.viewId++;
         this.info = state;
+        if (becameReady) this.onHostReady();
         this.syncShortcuts();
         if (state.phase === 'live' && !this.streamed) {
           this.streamed = true;
@@ -1887,7 +1905,7 @@ struct DesktopStage {
           controller: this.video, videoSize: this.videoSize, free: this.displayedPlan().free,
           mouseArea: this.mouseArea(),
           mouseBar: this.chrome && !this.ime && !this.displayedPlan().sideways ? this.displayedPlan().bar : undefined,
-          trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks,
+          trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks, sideButtons: this.info.sideButtons,
           canControl: !this.voiceStep && !this.shortcutStep && this.canSendInput(), imeOpen: this.ime, buttons: this.screenButtons(),
           mouseReady: this.mouseAvailable(),
           acceptsMouse: (wake: boolean): boolean => this.mouseAvailable(wake),

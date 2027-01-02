@@ -571,6 +571,7 @@
     "trayTitle": "文件传输",
     "activeCount_other": "正在传输 {{count}} 项",
     "clearDone": "清除已完成",
+    "clearFailed": "清除失败的",
     "starting": "正在准备…",
     "done": "已完成",
     "doneWithSize": "已完成 · {{size}}",

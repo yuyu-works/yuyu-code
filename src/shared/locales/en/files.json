@@ -618,6 +618,7 @@
     "activeCount_one": "{{count}} active transfer",
     "activeCount_other": "{{count}} active transfers",
     "clearDone": "Clear done",
+    "clearFailed": "Clear failed",
     "starting": "Starting…",
     "done": "Completed",
     "doneWithSize": "Completed · {{size}}",

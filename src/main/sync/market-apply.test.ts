@@ -7,7 +7,7 @@ import { FakeSyncGateway } from './fake-gateway'
 import { applySyncedSkillRefUpserts } from './market-apply'
 import { SyncBackupStore } from './merge'
 import { exportPortableWorkspace, localOriginals, type ExportedSyncItems } from './provider'
-import { device, removeDevices, service } from './test-devices'
+import { device, removeDevices, sealWith, service } from './test-devices'
 
 afterEach(removeDevices)
 
@@ -68,7 +68,10 @@ it.each(['deleted', 'changed', 'cleared'])(
     const portable = exportPortableWorkspace(input)
     expect(portable.skills[`ref:${skill.id}`]).not.toHaveProperty('projects')
     expect(JSON.stringify(portable)).not.toContain(JSON.stringify(a))
-    const backups = new SyncBackupStore<ExportedSyncItems>(join(dir, 'sync/acc/backups'))
+    const backups = new SyncBackupStore<ExportedSyncItems>(
+      join(dir, 'sync/acc/backups'),
+      sealWith(local.keys),
+    )
     const { id } = await backups.createBackup({
       reason: 'before sync',
       domains: ['skills', 'mcp'],

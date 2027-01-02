@@ -41,7 +41,7 @@ import {
   type QuotaWindowItem,
 } from './use-plan-quota'
 import type { Board } from './yuyu-board'
-import { walletTotal, type Wallets } from './yuyu-money'
+import { walletNotes, walletTotal, walletWord, type Wallets } from './yuyu-money'
 import { compactDial } from './yuyu-rings'
 import './yuyu-top-cards.css'
 
@@ -103,13 +103,14 @@ export function UsageTopCards({
   const { t } = useTranslation('usage')
   const tile = useUsageStore((s) => s.tile)
   const { t: y } = useTranslation('yuyu')
-  const { only, totals, visible, needs } = wallets
-  const balance = useMemo(() => (only ? walletTotal(totals) : null), [only, totals])
+  const { only, visible, needs } = wallets
+  const balance = useMemo(() => (only ? walletTotal(wallets) : null), [only, wallets])
   const balanceNote = !only
     ? null
     : [
         visible.length && y('usagePage.providers', { count: visible.length }),
         needs && y('usagePage.attention', { n: needs }),
+        ...walletNotes(wallets, y),
       ]
         .filter(Boolean)
         .join(' · ') || y('usagePage.blind')
@@ -154,6 +155,8 @@ export function UsageTopCards({
         filtered={filtered}
         balance={balance}
         balanceNote={balanceNote}
+        balanceWord={walletWord(wallets, y)}
+        keysOnly={wallets.keysOnly}
         selected={view === 'quota'}
         id={quotaTabId}
         panelId={panelId}
@@ -343,6 +346,8 @@ function QuotaSummaryTile({
   now,
   balance,
   balanceNote,
+  balanceWord,
+  keysOnly,
   filtered,
   selected,
   id,
@@ -356,6 +361,8 @@ function QuotaSummaryTile({
   now: number
   balance: string | null
   balanceNote: string | null
+  balanceWord: string
+  keysOnly: boolean
   filtered: boolean
 }) {
   const { t: y } = useTranslation('yuyu')
@@ -377,7 +384,7 @@ function QuotaSummaryTile({
     num = balance ? (
       <span title={balance}>{balance}</span>
     ) : (
-      <span className="k-u-tile__word">{y('usagePage.metered')}</span>
+      <span className="k-u-tile__word">{balanceWord}</span>
     )
     foot = balanceNote
   } else if (filtered && !cards.length) {
@@ -512,6 +519,7 @@ function QuotaSummaryTile({
       tabIndex={selected ? 0 : -1}
       className="k-u-tile k-u-tile--quota"
       data-alone={alone ? '' : undefined}
+      data-balance={balance !== null ? '' : undefined}
       onClick={() => onSwitch('quota')}
       aria-live={SUBSCRIPTION_ACCOUNTS ? 'polite' : undefined}
       onBlur={SUBSCRIPTION_ACCOUNTS ? () => setReadKey(null) : undefined}
@@ -545,7 +553,11 @@ function QuotaSummaryTile({
         <span className="k-u-tile__txt">
           <span className="k-u-tile__head">
             <Icon icon={DashboardSpeed02Icon} size={15} />
-            <b>{t(balance !== null ? 'limits.balance' : 'quota.title')}</b>
+            <b>
+              {balance !== null && keysOnly
+                ? y('usagePage.keys')
+                : t(balance !== null ? 'limits.balance' : 'quota.title')}
+            </b>
             {!selected && (
               <span className="k-u-tile__go">
                 <Icon icon={ArrowRight01Icon} size={14} />

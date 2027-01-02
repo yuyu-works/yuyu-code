@@ -2472,6 +2472,7 @@ async function start(): Promise<void> {
     },
     event: (hostId, event) => {
       island.remoteEvent(hostId, event)
+      screenWindowsRef?.hostEvent(hostId, event)
       closeRemoteReminder(hostId, event)
       trayHostAgents?.event(hostId, event)
       const typed = event as HostEvent
@@ -2863,6 +2864,7 @@ async function start(): Promise<void> {
   })
   remoteHostRef = remoteHost
   const screenWindows = new ScreenWindows({ systemLocale, appState, account, remoteHost, cloudOn })
+  screenWindows.quitting = () => isAppQuitting()
   screenWindowsRef = screenWindows
   const userForwardsStatus = (): UserForwardsStatus => ({
     enabled: settings.get().remote.allowUserForwards,

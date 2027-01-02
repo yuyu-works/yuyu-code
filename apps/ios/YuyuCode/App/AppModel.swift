@@ -85,6 +85,7 @@ final class AppModel {
       didSet { defaults.set(homePinnedProjectOrder, forKey: "homePinnedProjectOrder") }
     }
     let folds = HomeFolds()
+    let botChatOrders = BotChatOrderStore()
     var addedComputers = 0
     var sample: AppModel?
     let isSample: Bool
@@ -499,6 +500,7 @@ final class AppModel {
   }
   /// Which parents on Home are folded, as the user left them.
   var folds: HomeFolds { core.folds }
+  var botChatOrders: BotChatOrderStore { core.botChatOrders }
   /// New session while it is open as the iPad's sheet; the iPhone pushes it as a page.
   var newSession: NewSessionTarget? {
     get { navigationTarget._newSession }
@@ -1544,6 +1546,9 @@ final class AppModel {
     followAccountTask?.cancel()
     let statuses = account.statuses()
     let initialAccountId = account.signedInId.value
+    if botChatOrders.handleAccountChange(initialAccountId) {
+      folds.clearAllEvery()
+    }
     core.newSessionOwner = DraftStore.NewSessionOwner(initialAccountId)
     claimNewSessionDrafts()
     followAccountTask = Task { [weak self] in
@@ -1582,6 +1587,9 @@ final class AppModel {
         if signedIn == false && now { allHosts.forEach { host in Task { await host.remote?.retry() } } }
         // Hosts of another account than this one end their connections; the others are tried again.
         if status != .signingIn && id != accountId {
+          if botChatOrders.handleAccountChange(id) {
+            folds.clearAllEvery()
+          }
           var filteredHostIds: Set<String> = []
           for host in allHosts {
             host.isolateHeldShares(for: id)
@@ -1657,6 +1665,31 @@ final class AppModel {
     }
     if nextHostFilter != hostFilter {
       hostFilter = nextHostFilter
+    }
+    if focusedSession != beforeFocus, foreground {
+      NotificationsModel.shared.syncLiveActivitiesNow(force: true)
+    }
+  }
+
+  /// Clears split selections and pops navigation stacks pointing at deleted sessions across every open window.
+  func pruneDeletedSessionNavigation(hostId: String, sessionIds: Set<String>) {
+    guard !sessionIds.isEmpty else { return }
+    let deletedRefs = Set(sessionIds.map { SessionRef(hostId: hostId, sessionId: $0) })
+    let beforeFocus = focusedSession
+    for window in core.allModels {
+      let result = DeletedSessionNavigation.prune(
+        selection: window._selection,
+        paths: window._paths,
+        deletedSessions: deletedRefs,
+        routeSession: { $0.deletedSessionRef }
+      )
+      if result.selection != window._selection {
+        window._selection = result.selection
+      }
+      if result.paths != window._paths {
+        window._paths = result.paths
+      }
+      window.sessionFocusStack.removeAll { deletedRefs.contains($0.ref) }
     }
     if focusedSession != beforeFocus, foreground {
       NotificationsModel.shared.syncLiveActivitiesNow(force: true)
@@ -3726,6 +3759,8 @@ final class AppModel {
     if homePinnedProjectOrder.contains(where: { $0.hasPrefix(prefix) }) {
       homePinnedProjectOrder.removeAll { $0.hasPrefix(prefix) }
     }
+    folds.clearEvery(hostId: host.id)
+    botChatOrders.removeHost(host.id)
     let beforeFocus = focusedSession
     for window in core.allModels {
       window.sessionFocusStack.removeAll { $0.ref.hostId == host.id }

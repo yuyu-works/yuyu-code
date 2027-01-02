@@ -61,8 +61,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -241,13 +244,14 @@ fun YuyuAppRoot(
     val accountStatus by app.account.status.collectAsState()
     val crashNotice by app.crashReports.notice.collectAsState()
     val pendingRoute by app.pendingRoute.collectAsState()
-    val pendingExternalNav by app.pendingExternalNav.collectAsState()
     val dustCoordinator = rememberDustCoordinator()
     val sessionActionBridge = remember { SessionActionBridge() }
     val colors = Palette.colors
 
     TrackOverviewAbsence(app)
     val backStacks = rememberSaveable(saver = BackStacksSaver) { emptyBackStacks() }
+    var botChatSelectionEpoch by rememberSaveable { mutableIntStateOf(0) }
+    val botChatSelectionStore = rememberSaveable(saver = BotChatSelectionStore.Saver) { BotChatSelectionStore() }
 
     // Clear host-scoped routes whenever the active server instance switches so no screen from the
     // previous server remains mounted against a new isolated scope.
@@ -256,6 +260,7 @@ fun YuyuAppRoot(
         if (lastActiveInstanceKey != ui.activeInstance.key) {
             lastActiveInstanceKey = ui.activeInstance.key
             AppSection.entries.forEach { sec -> backStacks[sec] = emptyList() }
+            botChatSelectionStore.clearAll()
         }
     }
 
@@ -314,9 +319,17 @@ fun YuyuAppRoot(
                 backStacks[AppSection.Overview] = if (route is AppRoute.Overview) emptyList() else listOf(route)
                 app.setSection(AppSection.Overview)
                 app.updateActiveNavigationSnapshot(backStacks.toMap())
-            } else if (stack.lastOrNull() != route) {
-                backStacks[sec] = stack + route
-                app.updateActiveNavigationSnapshot(backStacks.toMap())
+            } else {
+                if (route is AppRoute.BotChat) {
+                    botChatSelectionStore.reset(route.hostId, route.botId)
+                }
+                if (shouldResetBotChatSelection(stack.lastOrNull(), route)) {
+                    botChatSelectionEpoch += 1
+                }
+                if (stack.lastOrNull() != route) {
+                    backStacks[sec] = stack + route
+                    app.updateActiveNavigationSnapshot(backStacks.toMap())
+                }
             }
         }
     }
@@ -365,6 +378,13 @@ fun YuyuAppRoot(
     val replaceStack: (AppSection, List<AppRoute>) -> Unit = remember(app, backStacks) {
         { targetSection: AppSection, stack: List<AppRoute> ->
             app.setComputerMenuOpen(false)
+            val previousTop = backStacks[app.state.value.section].orEmpty().lastOrNull()
+            (stack.lastOrNull() as? AppRoute.BotChat)?.let {
+                botChatSelectionStore.reset(it.hostId, it.botId)
+            }
+            if (shouldResetBotChatSelection(previousTop, stack.lastOrNull())) {
+                botChatSelectionEpoch += 1
+            }
             if (app.state.value.section != targetSection) {
                 app.setSection(targetSection)
             }
@@ -393,21 +413,12 @@ fun YuyuAppRoot(
     var tabletRequestBarVisible by remember { mutableStateOf(false) }
 
     // Handle contextual external navigation stacks planned by ExternalNavigationPlanner.
-    LaunchedEffect(pendingExternalNav?.id) {
-        val cmd = pendingExternalNav ?: return@LaunchedEffect
-        val usage = cmd.stack.singleOrNull() as? AppRoute.Usage
-        if (usage != null && !app.canOpenUsage(usage)) {
-            app.consumePendingExternalNav()
-            return@LaunchedEffect
-        }
-        if (ui.phase == AppPhase.Welcome) {
-            app.finishWelcome()
-        }
-        app.setSection(cmd.section)
-        backStacks[cmd.section] = cmd.stack
-        app.updateActiveNavigationSnapshot(backStacks.toMap())
-        app.consumePendingExternalNav()
-    }
+    HandlePendingExternalNav(
+        app = app,
+        backStacks = backStacks,
+        onResetBotChatSelection = { botChatSelectionEpoch += 1 },
+        botChatSelectionStore = botChatSelectionStore,
+    )
 
     // 响应外部深链或通知快捷跳转
     LaunchedEffect(pendingRoute) {
@@ -509,6 +520,8 @@ fun YuyuAppRoot(
         LocalSessionActionBridge provides sessionActionBridge,
         LocalArtifactHosts provides ui.hosts,
         LocalReturnToOriginSession provides returnToOriginSession,
+        LocalBotChatSelectionEpoch provides botChatSelectionEpoch,
+        LocalBotChatSelectionStore provides botChatSelectionStore,
     ) {
     Box(
         modifier = Modifier
@@ -2818,3 +2831,124 @@ private fun CrashReportBanner(
         }
     }
 }
+
+internal data class BotChatSelectionKey(val hostId: String, val botId: String)
+
+private data class BotChatSelectionEntry(
+    val routeChatId: String,
+    val selectionEpoch: Int,
+    val selectedChatId: String,
+)
+
+/**
+ * Root-level store of each Bot's in-place selected chat, keyed by (hostId, botId), so switching
+ * between compact and wide/foldable layout slots keeps both the active chat and its unsent draft.
+ */
+@Stable
+internal class BotChatSelectionStore(initial: Map<BotChatSelectionKey, String> = emptyMap()) {
+    private val entries = mutableStateMapOf<BotChatSelectionKey, BotChatSelectionEntry>().apply {
+        for ((key, encoded) in initial) {
+            val parts = encoded.split(' ')
+            if (parts.size == 3) {
+                put(key, BotChatSelectionEntry(parts[0], parts[1].toIntOrNull() ?: 0, parts[2]))
+            }
+        }
+    }
+
+    fun resolve(hostId: String, botId: String, routeChatId: String, selectionEpoch: Int): String {
+        val saved = entries[BotChatSelectionKey(hostId, botId)]
+        return if (saved != null && saved.routeChatId == routeChatId && saved.selectionEpoch == selectionEpoch) {
+            saved.selectedChatId
+        } else {
+            routeChatId
+        }
+    }
+
+    fun select(hostId: String, botId: String, routeChatId: String, selectionEpoch: Int, selectedChatId: String) {
+        entries[BotChatSelectionKey(hostId, botId)] = BotChatSelectionEntry(
+            routeChatId = routeChatId,
+            selectionEpoch = selectionEpoch,
+            selectedChatId = selectedChatId,
+        )
+    }
+
+    fun reset(hostId: String, botId: String) {
+        entries.remove(BotChatSelectionKey(hostId, botId))
+    }
+
+    fun clearAll() {
+        entries.clear()
+    }
+
+    fun saveEntries(): List<String> = entries.entries.flatMap { (k, v) ->
+        listOf(k.hostId, k.botId, "${v.routeChatId} ${v.selectionEpoch} ${v.selectedChatId}")
+    }
+
+    companion object {
+        val Saver: Saver<BotChatSelectionStore, List<String>> = Saver(
+            save = { it.saveEntries() },
+            restore = { saved ->
+                val map = LinkedHashMap<BotChatSelectionKey, String>()
+                var i = 0
+                while (i + 2 < saved.size) {
+                    map[BotChatSelectionKey(saved[i], saved[i + 1])] = saved[i + 2]
+                    i += 3
+                }
+                BotChatSelectionStore(map)
+            },
+        )
+    }
+}
+
+internal val LocalBotChatSelectionStore = compositionLocalOf<BotChatSelectionStore?> { null }
+
+internal val LocalBotChatSelectionEpoch = compositionLocalOf { 0 }
+
+@Composable
+internal fun HandlePendingExternalNav(
+    app: AppModel,
+    backStacks: SnapshotStateMap<AppSection, List<AppRoute>>,
+    onResetBotChatSelection: () -> Unit,
+    botChatSelectionStore: BotChatSelectionStore? = null,
+) {
+    val ui by app.state.collectAsState()
+    val pendingExternalNav by app.pendingExternalNav.collectAsState()
+    LaunchedEffect(pendingExternalNav?.id) {
+        val cmd = pendingExternalNav ?: return@LaunchedEffect
+        val usage = cmd.stack.singleOrNull() as? AppRoute.Usage
+        if (usage != null && !app.canOpenUsage(usage)) {
+            app.consumePendingExternalNav()
+            return@LaunchedEffect
+        }
+        if (ui.phase == AppPhase.Welcome) {
+            app.finishWelcome()
+        }
+        val previousTop = backStacks[app.state.value.section].orEmpty().lastOrNull()
+        (cmd.stack.lastOrNull() as? AppRoute.BotChat)?.let {
+            botChatSelectionStore?.reset(it.hostId, it.botId)
+        }
+        if (shouldResetBotChatSelection(previousTop, cmd.stack.lastOrNull())) {
+            onResetBotChatSelection()
+        }
+        val sectionChanged = app.state.value.section != cmd.section
+        val stackChanged = backStacks[cmd.section] != cmd.stack
+        if (sectionChanged) {
+            app.setSection(cmd.section)
+        }
+        if (stackChanged) {
+            backStacks[cmd.section] = cmd.stack
+        }
+        if (sectionChanged || stackChanged) {
+            app.updateActiveNavigationSnapshot(backStacks.toMap())
+        }
+        app.consumePendingExternalNav()
+    }
+}
+
+/** True when re-navigating to the same BotChat route must reset any in-place chat switch back to its target chat. */
+internal fun shouldResetBotChatSelection(currentTop: AppRoute?, nextTop: AppRoute?): Boolean =
+    currentTop is AppRoute.BotChat &&
+        nextTop is AppRoute.BotChat &&
+        currentTop.hostId == nextTop.hostId &&
+        currentTop.botId == nextTop.botId &&
+        currentTop.chatId == nextTop.chatId

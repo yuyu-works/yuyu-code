@@ -6,8 +6,10 @@ import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import { FakeSyncGateway } from './fake-gateway'
 import { SyncBackupStore } from './merge'
 import { exportPortableWorkspace, type ExportedSyncItems } from './provider'
+import { SnapshotRetries } from './snapshot-retries'
 import { host as testHost } from './test-hosts'
-import { device, manager, removeDevices, service } from './test-devices'
+import type { SyncApplyBatch } from './manager'
+import { device, manager, removeDevices, sealWith, service } from './test-devices'
 
 afterEach(removeDevices)
 
@@ -19,7 +21,7 @@ async function workspace() {
   const local = await device()
   const gateway = new FakeSyncGateway()
   const dir = join(local.dir, 'sync', 'acc', 'backups')
-  const backups = new SyncBackupStore<ExportedSyncItems>(dir)
+  const backups = new SyncBackupStore<ExportedSyncItems>(dir, sealWith(local.keys))
   const roles = join(local.dir, USER_ROLES_DIR)
   const reviewer = join(roles, 'reviewer.md')
   await mkdir(roles, { recursive: true })
@@ -197,7 +199,10 @@ it.each(['too large', 'unreadable', 'multiple extensions'])(
     await mkdir(dir)
     const file = join(dir, 'flow.yaml')
     await writeFile(file, 'name: old')
-    const backups = new SyncBackupStore<ExportedSyncItems>(join(local.dir, 'sync/acc/backups'))
+    const backups = new SyncBackupStore<ExportedSyncItems>(
+      join(local.dir, 'sync/acc/backups'),
+      sealWith(local.keys),
+    )
     const { id } = await backups.createBackup({
       reason: 'pre-conflict-apply',
       domains: ['workflows'],
@@ -228,7 +233,7 @@ it.each(['too large', 'unreadable', 'multiple extensions'])(
 it('preserves a provider with an independent local key on restore', async () => {
   const a = await testHost(new FakeSyncGateway(), 'a')
   const dir = join(a.device.dir, 'sync/acc/backups')
-  const backups = new SyncBackupStore<ExportedSyncItems>(dir)
+  const backups = new SyncBackupStore<ExportedSyncItems>(dir, sealWith(a.device.keys))
   const target = await backups.createBackup({
     reason: 'pre-approval-apply',
     domains: ['optional'],
@@ -249,7 +254,7 @@ it('preserves a provider with an independent local key on restore', async () => 
   expect(a.providers().get(id)).toBeDefined()
   expect(a.keys.contentsForHost().providerKeys?.[id]).toBe(key)
   const [copy] = await backups.listBackups()
-  expect(await readFile(join(dir, copy!.id + '.json'), 'utf8')).not.toContain(key)
+  expect(JSON.stringify(await backups.readBackup(copy!.id))).not.toContain(key)
 })
 
 it.each(['hasDeletions', 'hasReplacements'] as const)(
@@ -323,7 +328,7 @@ it.each(['commands-roles', 'optional', 'selected'] as const)(
   async (domain) => {
     const a = await testHost(new FakeSyncGateway(), 'a')
     const dir = join(a.device.dir, 'sync/acc/backups')
-    const backups = new SyncBackupStore<ExportedSyncItems>(dir)
+    const backups = new SyncBackupStore<ExportedSyncItems>(dir, sealWith(a.device.keys))
     const target = await backups.createBackup({
       reason: 'pre-approval-apply',
       domains: domain === 'selected' ? ['optional', 'mcp'] : [domain],
@@ -367,7 +372,7 @@ it.each(['commands-roles', 'optional', 'selected'] as const)(
       })
     } else await a.sync.rollback(target.id)
     const [copy] = await backups.listBackups()
-    const json = await readFile(join(dir, copy!.id + '.json'), 'utf8')
+    const json = JSON.stringify(await backups.readBackup(copy!.id))
     expect(json).not.toMatch(
       /unique-endpoint|unique-mcp|private-provider-marker|private-mcp-marker/,
     )
@@ -424,11 +429,253 @@ it.each([true, false])(
     }
     const [copy] = await a.sync.listBackups()
     expect(copy!.reason).toBe('pre-rollback')
-    expect(
-      await readFile(join(a.device.dir, 'sync/acc/backups', copy!.id + '.json'), 'utf8'),
-    ).not.toContain(key)
+    const dir = join(a.device.dir, 'sync/acc/backups')
+    const backups = new SyncBackupStore<ExportedSyncItems>(dir, sealWith(a.device.keys))
+    expect(JSON.stringify(await backups.readBackup(copy!.id))).not.toContain(key)
     await a.sync.rollback(copy!.id)
     expect(a.providers().get(id)?.name).toBe('New')
     expect(a.keys.contentsForHost().providerKeys?.[id]).toBe(keyed ? key : undefined)
+  },
+)
+
+/** A computer whose command files can refuse to be read, with a snapshot of what they were. */
+async function retryable(names: readonly string[], gateway = new FakeSyncGateway()) {
+  const locked = new Set<string>()
+  const local = await device({
+    syncDirFs: {
+      readFile: async (file) => {
+        for (const name of locked) {
+          if (file.endsWith(`${name}.md`)) {
+            throw Object.assign(new Error('denied'), { code: 'EACCES' })
+          }
+        }
+        return readFile(file, 'utf8')
+      },
+    },
+  })
+  const backups = new SyncBackupStore<ExportedSyncItems>(
+    join(local.dir, 'sync/acc/backups'),
+    sealWith(local.keys),
+  )
+  for (const name of names) await local.write(name, `old ${name}`)
+  const target = await backups.createBackup({
+    reason: 'pre-approval-apply',
+    domains: ['commands-roles'],
+    itemCount: names.length,
+    state: exportPortableWorkspace(await local.adapter.readLocalInput()),
+  })
+  const host = service(local, gateway, { id: 'acc' })
+  const pending = async () => (await host.getState()).snapshotRetries?.[0]
+  const copies = async () =>
+    (await backups.listBackups()).filter(({ reason }) => reason === 'pre-rollback')
+  const commandsIn = async (id: string) => (await backups.readBackup(id))!.state['commands-roles']
+  return { local, locked, backups, target, host, pending, copies, commandsIn }
+}
+
+it('saves only what a retry overwrites, and can bring it back', async () => {
+  const { local, locked, target, host, pending, copies, commandsIn } = await retryable([
+    'ship',
+    'plan',
+  ])
+  try {
+    await local.write('ship', 'current')
+    await local.write('plan', 'edited')
+    locked.add('ship')
+    await expect(host.restoreSnapshot(target.id)).rejects.toThrow(/sync_rollback_partial/)
+    expect(await local.read('ship')).toBe('current')
+    locked.clear()
+    await local.write('mine', 'added since')
+    await host.retrySnapshot(target.id, (await pending())!.token)
+    expect(await local.read('ship')).toBe('old ship')
+    expect(await pending()).toBeUndefined()
+
+    const [copy, first] = await copies()
+    expect(await copies()).toHaveLength(2)
+    expect(Object.keys(await commandsIn(copy!.id))).toEqual(['command:ship'])
+    expect(Object.keys(await commandsIn(first!.id))).toEqual(['command:plan'])
+    await local.write('later', 'added later')
+    await host.restoreSnapshot(copy!.id)
+    expect(await local.read('ship')).toBe('current')
+    // The copy of one item says nothing about the others.
+    expect(await local.read('plan')).toBe('old plan')
+    expect(await local.read('mine')).toBe('added since')
+    expect(await local.read('later')).toBe('added later')
+  } finally {
+    host.stop()
+  }
+})
+
+it.each(['same', 'changed', 'damaged'])(
+  'uses a copy again only while it is good (%s)',
+  async (now) => {
+    const { local, backups, target, host, pending, copies } = await retryable(['ship'])
+    const apply = vi.spyOn(local.adapter, 'applyRemoteChanges')
+    try {
+      await local.write('ship', 'current')
+      apply.mockResolvedValueOnce({
+        upserts: [{ domain: 'commands-roles', itemId: 'command:ship', status: 'failed' }],
+      })
+      await expect(host.restoreSnapshot(target.id)).rejects.toThrow(/sync_rollback_failed/)
+      const [first] = await copies()
+      if (now === 'changed') await local.write('ship', 'newer')
+      if (now === 'damaged') {
+        await writeFile(join(local.dir, 'sync/acc/backups', `${first!.id}.sealed.json`), '{')
+      }
+      await host.retrySnapshot(target.id, (await pending())!.token)
+      expect(await local.read('ship')).toBe('old ship')
+      expect(await copies()).toHaveLength(now === 'same' ? 1 : 2)
+      const held = (await backups.readBackup((await copies())[0]!.id))!.state['commands-roles']
+      expect(held['command:ship']?.content).toBe(now === 'changed' ? 'newer' : 'current')
+    } finally {
+      apply.mockRestore()
+      host.stop()
+    }
+  },
+)
+
+it.each(['save fails', 'edited while saving', 'edited after', 'created meanwhile'])(
+  'changes nothing and keeps the retry when it stops (%s)',
+  async (scenario) => {
+    const { local, locked, target, host, pending } = await retryable(['ship'])
+    const real = SyncBackupStore.prototype.createBackup
+    const create = vi.spyOn(SyncBackupStore.prototype, 'createBackup')
+    const save = SnapshotRetries.prototype.save
+    const retire = vi.spyOn(SnapshotRetries.prototype, 'save')
+    try {
+      await local.write('ship', 'current')
+      locked.add('ship')
+      await expect(host.restoreSnapshot(target.id)).rejects.toThrow(/sync_rollback_failed/)
+      locked.clear()
+      const before = await pending()
+      if (scenario === 'save fails') create.mockRejectedValueOnce(new Error('ENOSPC'))
+      if (scenario === 'edited while saving') {
+        create.mockImplementationOnce(async function (this: SyncBackupStore, params) {
+          await local.write('ship', 'mine')
+          return real.call(this, params)
+        })
+      }
+      if (scenario === 'created meanwhile') await local.remove('ship')
+      if (scenario === 'edited after' || scenario === 'created meanwhile') {
+        retire.mockImplementationOnce(async function (this: SnapshotRetries, entries) {
+          await local.write('ship', 'mine')
+          return save.call(this, entries)
+        })
+      }
+      await expect(host.retrySnapshot(target.id, before!.token)).rejects.toThrow(
+        scenario === 'save fails' ? /\[sync_snapshot_save_failed\]$/ : /\[sync_retry_changed\]$/,
+      )
+      expect(await local.read('ship')).toBe(scenario === 'save fails' ? 'current' : 'mine')
+      expect(await pending()).toEqual(before)
+      await host.retrySnapshot(target.id, before!.token)
+      expect(await local.read('ship')).toBe('old ship')
+    } finally {
+      create.mockRestore()
+      retire.mockRestore()
+      host.stop()
+    }
+  },
+)
+
+it.each(Array.from({ length: 24 }, (_, seed) => seed + 1))(
+  'never overwrites an item that has no copy to go back to (order %i)',
+  async (seed) => {
+    let state = seed * 7919
+    const below = (limit: number) => {
+      state = (Math.imul(state, 1103515245) + 12345) >>> 0
+      return (state >>> 16) % limit
+    }
+    const names = ['ship', 'plan', 'fix']
+    const gateway = new FakeSyncGateway()
+    const computers = [await retryable(names, gateway), await retryable(names, gateway)]
+    const real = SyncBackupStore.prototype.createBackup
+    const create = vi.spyOn(SyncBackupStore.prototype, 'createBackup')
+    let edits = 0
+    let overwritten = 0
+    // Checked at the end, as the restore takes whatever is thrown inside it for a failed write.
+    const lost: string[] = []
+    const edit = (of: (typeof computers)[number]) =>
+      of.local.write([...names, 'mine'][below(4)]!, `edit ${++edits}`)
+    /** The snapshot that holds this text of a command. */
+    const copyWith = async (of: (typeof computers)[number], name: string, text: string) => {
+      for (const { id } of await of.copies()) {
+        if ((await of.commandsIn(id))[`command:${name}`]?.content === text) return id
+      }
+      return undefined
+    }
+    const last = computers.map(() => undefined as { name: string; text: string } | undefined)
+    for (const [i, of] of computers.entries()) {
+      const apply = of.local.adapter.applyRemoteChanges.bind(of.local.adapter)
+      vi.spyOn(of.local.adapter, 'applyRemoteChanges').mockImplementation(
+        async (batch: SyncApplyBatch, restored) => {
+          for (const item of [...batch.upserts, ...batch.deletes]) {
+            const name = item.itemId.replace('command:', '')
+            const text = await of.local.read(name)
+            const next = 'value' in item ? (item.value as { content: string }).content : null
+            if (text === null || text === next) continue
+            if (!(await copyWith(of, name, text))) lost.push(`${name}: ${text}`)
+            overwritten++
+            last[i] = { name, text }
+          }
+          return apply(batch, restored)
+        },
+      )
+    }
+    const step = async (of: (typeof computers)[number]) => {
+      switch (below(8)) {
+        case 0:
+        case 1:
+          return edit(of)
+        case 2:
+          return void of.locked.add(names[below(3)]!)
+        case 3:
+          return of.locked.clear()
+        case 4:
+          return void (await of.host.restoreSnapshot(of.target.id).catch(() => {}))
+      }
+      const before = await of.pending()
+      if (!before) return
+      if (below(2) === 0) of.locked.clear()
+      const meanwhile = below(4)
+      if (meanwhile === 0) create.mockRejectedValueOnce(new Error('ENOSPC'))
+      if (meanwhile === 1) {
+        create.mockImplementationOnce(async function (this: SyncBackupStore, params) {
+          await edit(of)
+          return real.call(this, params)
+        })
+      }
+      const retry = () => of.host.retrySnapshot(of.target.id, before.token)
+      const results = await Promise.allSettled(meanwhile === 2 ? [retry(), retry()] : [retry()])
+      const stopped = results.some(
+        (result) =>
+          result.status === 'rejected' &&
+          /sync_snapshot_save_failed|sync_retry_changed/.test(String(result.reason)),
+      )
+      if (stopped) expect(await of.pending()).toEqual(before)
+    }
+    try {
+      for (const of of computers)
+        for (const name of names) await of.local.write(name, `first ${name}`)
+      for (let n = 0; n < 24; n++) {
+        if (below(4) === 0) await Promise.all(computers.map(step))
+        else await step(computers[below(2)]!)
+      }
+      // Every run overwrites something, or it would prove nothing.
+      for (const of of computers) {
+        of.locked.clear()
+        create.mockReset().mockImplementation(real)
+        await edit(of)
+        await of.host.restoreSnapshot(of.target.id)
+      }
+      expect(lost).toEqual([])
+      expect(overwritten).toBeGreaterThan(0)
+      for (const [i, of] of computers.entries()) {
+        const { name, text } = last[i]!
+        await of.host.restoreSnapshot((await copyWith(of, name, text))!)
+        expect(await of.local.read(name)).toBe(text)
+      }
+    } finally {
+      create.mockRestore()
+      for (const { host } of computers) host.stop()
+    }
   },
 )

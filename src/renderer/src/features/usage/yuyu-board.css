@@ -63,6 +63,10 @@
 .y-meta {
   flex: 1;
 }
+.y-stats .y-meta {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 .y-find {
   padding: 0 9px;
   border: 1px solid var(--border-subtle);

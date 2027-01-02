@@ -26,6 +26,7 @@ import { rawSessionId } from '@shared/session-keys'
 import type { SessionReminder } from '@shared/session-reminders'
 import type { AgentId } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
+import { remoteStepTask } from '@shared/workflow-step-rows'
 import type { SessionSummary } from '@shared/agent-host'
 import { basename } from '@renderer/lib/format'
 import {
@@ -226,7 +227,8 @@ function isItemVisibleInInbox(
   const session = sessionsById[item.sessionId]
   if (session?.archivedAt != null && item.autoArchiveSummary !== true) return false
   const taskId = item.taskId ?? session?.task?.taskId
-  if (taskId && tasksById[taskId]?.archivedAt != null) return false
+  const task = (taskId ? tasksById[taskId] : undefined) ?? remoteStepTask(tasksById, item.sessionId)
+  if (task?.archivedAt != null) return false
   return true
 }
 
@@ -804,6 +806,7 @@ export interface ComputedInboxBadge {
   nextDeferAt: number | null
   watchedSessions: Map<string, WatchedSessionFields>
   watchedTasks: Map<string, boolean>
+  watchedRemoteStepSessions: Map<string, boolean>
   watchedBots: Map<string, WatchedBotFields>
 }
 
@@ -833,6 +836,7 @@ export function computeInboxBadge(input: ComputeInboxBadgeInput): ComputedInboxB
 
   const watchedSessions = new Map<string, WatchedSessionFields>()
   const watchedTasks = new Map<string, boolean>()
+  const watchedRemoteStepSessions = new Map<string, boolean>()
   const watchedBots = new Map<string, WatchedBotFields>()
 
   const watchSession = (sessionId: string): SessionSummary | undefined => {
@@ -853,6 +857,14 @@ export function computeInboxBadge(input: ComputeInboxBadgeInput): ComputedInboxB
   const watchTask = (taskId: string): boolean => {
     const archived = tasksById[taskId]?.archivedAt != null
     if (!watchedTasks.has(taskId)) watchedTasks.set(taskId, archived)
+    return archived
+  }
+
+  const watchRemoteStepTask = (sessionId: string): boolean => {
+    const archived = remoteStepTask(tasksById, sessionId)?.archivedAt != null
+    if (!watchedRemoteStepSessions.has(sessionId)) {
+      watchedRemoteStepSessions.set(sessionId, archived)
+    }
     return archived
   }
 
@@ -912,7 +924,12 @@ export function computeInboxBadge(input: ComputeInboxBadgeInput): ComputedInboxB
     const session = watchSession(item.sessionId)
     if (session?.archivedAt != null) continue
     const taskId = item.taskId ?? session?.task?.taskId
-    if (taskId && watchTask(taskId)) continue
+    if (taskId) {
+      if (watchTask(taskId)) continue
+      if (!(taskId in tasksById) && watchRemoteStepTask(item.sessionId)) continue
+    } else if (watchRemoteStepTask(item.sessionId)) {
+      continue
+    }
 
     const hostId = hosts[item.id] ?? null
     const sender = resolveItemSender(item)
@@ -981,6 +998,7 @@ export function computeInboxBadge(input: ComputeInboxBadgeInput): ComputedInboxB
     nextDeferAt,
     watchedSessions,
     watchedTasks,
+    watchedRemoteStepSessions,
     watchedBots,
   }
 }
@@ -990,6 +1008,7 @@ interface BadgeStoreState {
   nextDeferAt: number | null
   watchedSessions: Map<string, WatchedSessionFields>
   watchedTasks: Map<string, boolean>
+  watchedRemoteStepSessions: Map<string, boolean>
   watchedBots: Map<string, WatchedBotFields>
   inboxById: Readonly<Record<string, AgentInboxItem>>
   inboxHosts: Readonly<Record<string, string | null>>
@@ -1051,6 +1070,7 @@ function recomputeBadgeState(notify: boolean): InboxBadgeState {
     nextDeferAt: computed.nextDeferAt,
     watchedSessions: computed.watchedSessions,
     watchedTasks: computed.watchedTasks,
+    watchedRemoteStepSessions: computed.watchedRemoteStepSessions,
     watchedBots: computed.watchedBots,
     inboxById: inbox.byId,
     inboxHosts: inbox.hosts,
@@ -1086,10 +1106,16 @@ function watchedSessionsChanged(
 
 function watchedTasksChanged(
   watched: ReadonlyMap<string, boolean>,
+  watchedRemoteStepSessions: ReadonlyMap<string, boolean>,
   tasksById: Readonly<Record<string, TaskSummary>>,
 ): boolean {
   for (const [id, prevArchived] of watched) {
     if (Boolean(tasksById[id]?.archivedAt != null) !== prevArchived) return true
+  }
+  for (const [sessionId, prevArchived] of watchedRemoteStepSessions) {
+    if (Boolean(remoteStepTask(tasksById, sessionId)?.archivedAt != null) !== prevArchived) {
+      return true
+    }
   }
   return false
 }
@@ -1144,7 +1170,14 @@ function attachBadgeSubscriptions(): void {
       recomputeBadgeState(true)
     }),
     useTasksStore.subscribe((state) => {
-      if (badgeState && !watchedTasksChanged(badgeState.watchedTasks, state.summaries)) {
+      if (
+        badgeState &&
+        !watchedTasksChanged(
+          badgeState.watchedTasks,
+          badgeState.watchedRemoteStepSessions,
+          state.summaries,
+        )
+      ) {
         return
       }
       recomputeBadgeState(true)

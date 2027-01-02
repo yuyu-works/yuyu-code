@@ -25,6 +25,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxArtifact
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.isAgentInboxDeferred
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
+import com.anzhiyu.yuyucode.kit.model.AgentInboxSender
 import com.anzhiyu.yuyucode.kit.model.AgentInboxSenderKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
 import com.anzhiyu.yuyucode.kit.model.BotDelivery
@@ -442,33 +443,93 @@ internal data class OverviewReviewRowPresentation(
     val wholeTitle: String = title,
 )
 
+internal data class ResolvedInboxBot(
+    val hostId: String?,
+    val botId: String,
+    val bot: BotView?,
+    val name: String?,
+)
+
+internal fun resolveInboxBot(
+    botId: String?,
+    sessionId: String,
+    hostState: HostUiState,
+    allHostStates: Map<String, HostUiState>,
+    botHomeSnapshots: List<BotHomeHostSnapshot>? = null,
+): ResolvedInboxBot? {
+    val cleanBotId = botId?.takeIf { it.isNotBlank() } ?: return null
+    val botRef = hostState.session(sessionId)?.bot
+    if (botRef != null) {
+        val hasHost = hostState.id in allHostStates
+        val effectiveStates = if (hasHost) allHostStates else allHostStates + (hostState.id to hostState)
+        val effectiveSnapshots = botHomeSnapshots?.takeIf { hasHost }
+        val homeId = resolveBotHomeHostId(
+            sessionHostId = hostState.id,
+            botRef = botRef,
+            hostStatesById = effectiveStates,
+            snapshots = effectiveSnapshots,
+        )
+        val homeBotId = botRef.botId.ifBlank { cleanBotId }
+        val homeState = effectiveStates[homeId]?.takeIf { it.isPairedBotHomeHost }
+        val homeBot = homeState?.bot(homeBotId)
+        if (homeBot != null) {
+            return ResolvedInboxBot(
+                hostId = homeState.id,
+                botId = homeBot.id,
+                bot = homeBot,
+                name = homeBot.name.takeIf { it.isNotBlank() } ?: botRef.botName?.takeIf { it.isNotBlank() },
+            )
+        }
+        val fallbackName = botRef.botName?.takeIf { it.isNotBlank() }
+        return fallbackName?.let { ResolvedInboxBot(hostId = null, botId = homeBotId, bot = null, name = it) }
+    }
+    val localBot = hostState.takeIf { it.isPairedBotHomeHost }?.bot(cleanBotId) ?: return null
+    return ResolvedInboxBot(
+        hostId = hostState.id,
+        botId = localBot.id,
+        bot = localBot,
+        name = localBot.name.takeIf { it.isNotBlank() },
+    )
+}
+
 internal fun resolveInboxBotName(
     botId: String?,
     sessionId: String,
     hostState: HostUiState,
     allHostStates: Map<String, HostUiState>,
     botHomeSnapshots: List<BotHomeHostSnapshot>? = null,
-): String? {
-    val cleanBotId = botId?.takeIf { it.isNotBlank() } ?: return null
-    hostState.bot(cleanBotId)?.name?.takeIf { it.isNotBlank() }?.let { return it }
-    val botRef = hostState.session(sessionId)?.bot ?: return null
-    val hasHost = hostState.id in allHostStates
-    val effectiveStates = if (hasHost) allHostStates else allHostStates + (hostState.id to hostState)
-    val effectiveSnapshots = botHomeSnapshots?.takeIf { hasHost }
-    val homeId = resolveBotHomeHostId(
-        sessionHostId = hostState.id,
-        botRef = botRef,
-        hostStatesById = effectiveStates,
-        snapshots = effectiveSnapshots,
-    )
-    val homeBotId = botRef.botId.ifBlank { cleanBotId }
-    effectiveStates[homeId]
-        ?.takeIf { it.isPairedBotHomeHost }
-        ?.bot(homeBotId)
-        ?.name
-        ?.takeIf { it.isNotBlank() }
-        ?.let { return it }
-    return botRef.botName?.takeIf { it.isNotBlank() }
+): String? = resolveInboxBot(botId, sessionId, hostState, allHostStates, botHomeSnapshots)?.name
+
+internal fun resolveInboxMessageSourceName(
+    msg: AgentInboxItem,
+    hostState: HostUiState,
+    allHostStates: Map<String, HostUiState>,
+    snapshot: RequestStore.Snapshot,
+    botHomeSnapshots: List<BotHomeHostSnapshot>? = null,
+    sender: AgentInboxSender = msg.effectiveSender,
+): String {
+    val source = when (sender.kind) {
+        AgentInboxSenderKind.BOT -> resolveInboxBotName(
+            botId = sender.id,
+            sessionId = msg.sessionId,
+            hostState = hostState,
+            allHostStates = allHostStates,
+            botHomeSnapshots = botHomeSnapshots,
+        ) ?: msg.agentName?.takeIf { it.isNotBlank() }
+            ?: msg.agentId?.let { hostState.agentName(it) }
+        AgentInboxSenderKind.TASK -> hostState.tasks.firstOrNull { it.id == sender.id }?.title
+        AgentInboxSenderKind.ROUTINE -> snapshot.routinesByHost[hostState.id]?.firstOrNull { it.id == sender.id }?.name
+        AgentInboxSenderKind.SESSION -> msg.taskTitle.takeIf { it.isNotBlank() }
+            ?: hostState.session(msg.sessionId)?.displayTitle
+            ?: msg.agentName?.takeIf { it.isNotBlank() }
+            ?: msg.agentId?.let { hostState.agentName(it) }
+    }
+    return source?.takeIf { it.isNotBlank() }
+        ?: msg.taskTitle.takeIf { it.isNotBlank() }
+        ?: msg.agentName?.takeIf { it.isNotBlank() }
+        ?: msg.agentId?.let { hostState.agentName(it) }
+        ?: msg.title.takeIf { it.isNotBlank() }
+        ?: YuyuStrings.t("Agent")
 }
 
 internal fun buildReviewRowPresentation(
@@ -535,19 +596,13 @@ internal fun buildReviewRowPresentation(
     }
     is OverviewReviewItem.InboxMessage -> {
         val msg = item.item
-        val botId = msg.effectiveSender.takeIf { it.kind == AgentInboxSenderKind.BOT }?.id ?: msg.botId
-        val botName = resolveInboxBotName(
-            botId = botId,
-            sessionId = msg.sessionId,
+        val source = resolveInboxMessageSourceName(
+            msg = msg,
             hostState = item.hostState,
             allHostStates = allHostStates,
+            snapshot = snapshot,
             botHomeSnapshots = botHomeSnapshots,
         )
-        val source = botName
-            ?: msg.agentName?.takeIf { it.isNotBlank() }
-            ?: msg.agentId?.let { item.hostState.agentName(it) }
-            ?: msg.taskTitle.takeIf { it.isNotBlank() }
-            ?: YuyuStrings.t("Agent")
         val (kindLabel, kindTone) = when (msg.kind) {
             AgentInboxKind.HAND_OFF -> YuyuStrings.t("Your turn (overview)") to InboxKindTone.Info
             AgentInboxKind.DEFAULT_CHOSEN -> YuyuStrings.t("Picked a default") to InboxKindTone.Info

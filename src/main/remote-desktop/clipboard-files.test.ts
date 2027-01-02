@@ -27,6 +27,9 @@ import type { RemoteHost } from '../remote-host'
 import type { RemoteTransferItem } from '@shared/remote/transfers'
 import { clipboardTransferEvent, reportClipboardTransfer } from './clipboard-transfers'
 
+/** A click whose change number is not known. */
+const operation = { at: Promise.resolve(null), from: Promise.resolve(null) }
+
 const invoke = vi.hoisted(() => vi.fn())
 vi.mock('electron', () => ({
   ipcRenderer: { on: vi.fn(), invoke },
@@ -1030,7 +1033,7 @@ describe('desktop clipboard files', () => {
         share.follow(null)
         link.close()
       })
-      const poll = () => share['look'](peer, true)
+      const poll = () => share['look'](peer, operation)
       await poll()
       stamp++
       f.system.read = async () => [a]
@@ -1101,7 +1104,7 @@ describe('desktop clipboard files', () => {
       share.follow(null)
       link.close()
     })
-    const poll = () => share['look'](peer, true)
+    const poll = () => share['look'](peer, operation)
     await poll()
     expect.soft(offered).toHaveLength(0)
     stamp++
@@ -1159,7 +1162,7 @@ describe('desktop clipboard files', () => {
       share.follow(null)
       link.close()
     })
-    const poll = () => share['look'](peer, true)
+    const poll = () => share['look'](peer, operation)
     await poll()
     text = 'A'
     stamp++
@@ -1460,7 +1463,7 @@ describe('desktop clipboard files', () => {
         const take = async () => {
           f.system.read = async () => [b]
           stamp++
-          await share['look'](peer, true)
+          await share['look'](peer, operation)
           await vi.waitFor(() => expect(notices.at(-1)?.kind).toBe('files'))
           const notice = notices.at(-1)
           if (notice?.kind !== 'files') throw Error('Missing reverse offer')

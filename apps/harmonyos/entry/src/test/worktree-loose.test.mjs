@@ -25,6 +25,7 @@ import {
   newBranchFromCommitText,
   newBranchNamePlaceholderText,
   newBranchTitleText,
+  taskWorktreeOutcomeLines,
 } from '../main/ets/yuyu/YuyuWorktreeText.ts';
 
 const respond = (wire, req, result) => wire.receive({ type: 'response', id: req.id, result });
@@ -33,7 +34,7 @@ for (const kind of ['session', 'task']) {
   test(`${kind} terminals close only after the whole worktree has been removed`, async () => {
     const { sessionWorktreeQuestion, taskWorktreeQuestion } = load('state/WorktreeQuestions.ets', {
       ...load('theme/WorktreeStrings.ets', { WORKTREE_SAVED_DAYS, WORKTREE_SAVED_REFS }),
-      WorktreeRemoval, worktreeRemoveChoice,
+      WorktreeRemoval, worktreeRemoveChoice, taskWorktreeOutcomeLines,
     });
     const tree = { path: '/wt', branch: 'fix', base: 'main', lane: 'lane' };
     const outcomes = kind === 'session' ? ['removed', 'gone', 'partial', 'noSummary'] : ['removed', 'partial'];
@@ -311,7 +312,7 @@ test('a task closes its terminals only after complete worktree removal', async (
   const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
   const kit = await import('@yuyu/kit');
   const copy = load('theme/WorktreeStrings.ets', kit);
-  const { taskWorktreeQuestion } = load('state/WorktreeQuestions.ets', { ...kit, ...copy });
+  const { taskWorktreeQuestion } = load('state/WorktreeQuestions.ets', { ...kit, ...copy, taskWorktreeOutcomeLines });
   const tree = { lane: 'one', path: '/work/one', branch: 'task' };
   for (const outcome of ['refused', 'partial', 'removed']) {
     const calls = [];
@@ -333,4 +334,72 @@ test('a task closes its terminals only after complete worktree removal', async (
     if (outcome === 'removed') expected.push(['desk', tree.path, []]);
     assert.deepEqual(calls, expected, outcome);
   }
+});
+
+
+test('LiveSessions and taskWorktreeQuestion report removed paths, kept paths, and host notices on partial task worktree removal', async () => {
+  const wire = new LiveSessions('h', 'Mac');
+  const inspected = parseWorktreeInspection({
+    exists: true,
+    branchExists: true,
+    merged: false,
+    uncommitted: 2,
+    unpushed: 0,
+    others: [],
+    repositories: [
+      { repo: '/repo/clean', path: '/wt/clean', exists: true, branchExists: true, uncommitted: 0, unpushed: 0, merged: true },
+      { repo: '/repo/dirty', path: '/wt/dirty', exists: true, branchExists: true, uncommitted: 2, unpushed: 0, merged: false },
+    ],
+  });
+  const req = wire.removeTaskWorktree('t1', 'lane-1', inspected);
+  const update = respond(wire, req, {
+    task: { id: 't1', title: 'Release', status: 'done', keptWorktrees: [] },
+    kept: [{ repo: '/repo/dirty', path: '/wt/dirty', why: 'uncommitted', count: 2 }],
+    removedPaths: ['/wt/clean', '/wt/docs'],
+    notices: ['Kept branch note from host'],
+    saved: [],
+  });
+  assert.deepEqual(update.taskWorktreeRemoved?.removedPaths, ['/wt/clean', '/wt/docs']);
+  assert.deepEqual(update.taskWorktreeRemoved?.notices, ['Kept branch note from host']);
+
+  const kit = await import('@yuyu/kit');
+  const yuyuText = await import('../main/ets/yuyu/YuyuWorktreeText.ts');
+  const copy = load('theme/WorktreeStrings.ets', kit);
+  const { taskWorktreeQuestion } = load('state/WorktreeQuestions.ets', { ...kit, ...copy, ...yuyuText });
+  const tree = { lane: 'lane-1', path: '/wt', branch: 'feat/release', holds: [] };
+
+  for (const [lang, expectedRemoved, expectedKept] of [
+    ['en', 'Some worktrees were removed: /wt/clean · /wt/docs', '/wt/dirty: 2 uncommitted files'],
+    ['zh-CN', '已移除一部分工作树：/wt/clean · /wt/docs', '/wt/dirty：2 个未提交的文件'],
+  ]) {
+    const store = {
+      inspectTaskWorktree: async () => inspected,
+      removeTaskWorktree: async () => update.taskWorktreeRemoved,
+      endWorktreeTerminals: async () => { throw new Error('must not close terminals on partial removal'); },
+    };
+    const { removal } = taskWorktreeQuestion(store, 'h', 't1', tree, 'main', lang);
+    await removal.read();
+    await removal.answer();
+    assert.ok(removal.removed, lang);
+    assert.deepEqual(removal.removed.kept, [expectedRemoved, expectedKept, 'Kept branch note from host'], lang);
+  }
+
+  // Host notices on a complete removal are still surfaced while terminals still close.
+  const reqFull = wire.removeTaskWorktree('t1', 'lane-1', inspected);
+  const updateFull = respond(wire, reqFull, {
+    task: { id: 't1', title: 'Release', status: 'done', keptWorktrees: [] },
+    notices: ['Pruned stale metadata'],
+  });
+  assert.deepEqual(updateFull.taskWorktreeRemoved?.notices, ['Pruned stale metadata']);
+  const closedTerminals = [];
+  const storeFull = {
+    inspectTaskWorktree: async () => inspected,
+    removeTaskWorktree: async () => updateFull.taskWorktreeRemoved,
+    endWorktreeTerminals: async (...args) => closedTerminals.push(args),
+  };
+  const { removal: fullRemoval } = taskWorktreeQuestion(storeFull, 'h', 't1', tree, 'main', 'zh-CN');
+  await fullRemoval.read();
+  await fullRemoval.answer();
+  assert.equal(closedTerminals.length, 1);
+  assert.deepEqual(fullRemoval.removed?.kept, ['Pruned stale metadata']);
 });

@@ -5,7 +5,9 @@ import { summarizeQuotaCards } from '@shared/plan-quota'
 import { TrendCard } from '@renderer/features/usage/trend'
 import { usageTrend } from '@renderer/features/usage/series'
 import { NO_USAGE, type DayUsage } from '@shared/usage'
+import type { ModelProvider } from '@shared/providers'
 import { useAgentsStore } from '@renderer/stores/agents'
+import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { usageList } from '@renderer/features/usage/yuyu-names'
 import { Side } from '@renderer/features/usage/yuyu-summary'
 import { Preview } from '@renderer/features/usage/yuyu-dials'
@@ -26,6 +28,7 @@ import { UsageTopCards } from '@renderer/features/usage/yuyu-top-cards'
 import { useUsageStore } from '@renderer/stores/usage'
 import { i18n } from '@renderer/lib/i18n'
 import { useWallets } from '@renderer/features/usage/yuyu-money'
+import { Balances, WalletStrip } from '@renderer/features/usage/yuyu-balances'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { seedStores } from './fixtures'
 
@@ -138,6 +141,65 @@ it('shows the daily and monthly figures from the usage snapshot and the balance 
     act(() => useUsageStore.setState({ tile: saved }))
   }
 })
+
+function Money({ quota }: { quota: PlanQuotaState }) {
+  const wallets = useWallets(quota)
+  return (
+    <>
+      <TopCards quota={quota} />
+      <WalletStrip data={wallets} />
+      <Balances data={wallets} quota={quota} />
+    </>
+  )
+}
+
+it.each([
+  ['two keys of one service beside another', [100, 80, 5], null, '¥5.00', 1, 0],
+  ['a failed reading', [100, 5], 0, '¥5.00', 0, 1],
+  ['two keys of one service only', [100, 80], null, '—', 1, 0],
+] as const)(
+  'says what the balance total leaves out: %s',
+  (_, totals, broken, total, separate, failed) => {
+    seedStores()
+    const saved = useAgentProvidersStore.getState()
+    const shared = totals.length === 3 || broken === null
+    const providers = totals.map((value, i) => ({
+      id: 'p' + i,
+      name: 'Service ' + i,
+      presetId: shared && i < 2 ? 'demo' : 'other' + i,
+      endpoints: {},
+      key: { set: true, last4: '000' + i },
+      models: [],
+      balanceSpec: { reader: 'auto' },
+      balance: {
+        total: value,
+        currency: 'CNY',
+        fetchedAt: 1,
+        error: i === broken ? 'timeout' : null,
+      },
+    })) as unknown as ModelProvider[]
+    const state = { providers, configs: {}, loaded: true, loading: false }
+    useAgentProvidersStore.setState({ byHost: { __local__: state } })
+    try {
+      const { container } = render(<Money quota={{ ...quotaFor([]), providerHosts: [null] }} />)
+      const text = (selector: string) => container.querySelector(selector)?.textContent ?? ''
+      expect(text('#quota .k-u-tile__num')).toBe(total)
+      // The stylesheet lets the note wrap on a tile marked as a balance.
+      expect(container.querySelector('#quota[data-balance]')).not.toBeNull()
+      const notes = [
+        separate && i18n.t('yuyu:usagePage.separate'),
+        failed && i18n.t('yuyu:usagePage.unreadCount', { n: failed }),
+      ].filter(Boolean)
+      const places = ['#quota .k-u-tile__foot', '.y-stats .y-meta']
+      if (total !== '—') places.push('.y-spend small')
+      for (const place of places) for (const note of notes) expect(text(place)).toContain(note)
+      expect(text('.y-stats .y-meta')).toContain(total)
+    } finally {
+      cleanup()
+      useAgentProvidersStore.setState(saved, true)
+    }
+  },
+)
 
 it('keeps four rings and the same element count as the account list grows', () => {
   seedStores()

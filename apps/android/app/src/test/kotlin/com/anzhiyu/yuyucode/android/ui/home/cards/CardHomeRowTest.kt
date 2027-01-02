@@ -10,15 +10,23 @@ import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatPage
+import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.BotWorkVisibility
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.model.Project
+import com.anzhiyu.yuyucode.kit.model.SessionOrigin
+import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.botWorkGroupKey
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.Dispatchers
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.time.LocalDate
@@ -78,16 +86,19 @@ class CardHomeRowTest {
         }
     }
 
-    @Test fun onlyCombinedStacksSayMoreRunning() {
+    @Test fun tailStatusPicksOnlyTheMostPressingHiddenState() {
         val locale = YuyuStrings.currentLocale
-        fun counts(dispatchOnly: Boolean) = homeStackCounts(3, 0, 1, dispatchOnly)
         try {
             YuyuStrings.currentLocale = "zh"
-            assertEquals("3 个运行中 · 1 个有新结果", counts(true))
-            assertEquals("另有 3 个运行中 · 1 个有新结果", counts(false))
+            assertEquals(HomeTailStatus("2 个等你", urgent = true), homeTailStatus(waiting = 2, running = 5, fresh = 3))
+            assertEquals(HomeTailStatus("5 个运行中", urgent = false), homeTailStatus(waiting = 0, running = 5, fresh = 3))
+            assertEquals(HomeTailStatus("3 个有新结果", urgent = false), homeTailStatus(waiting = 0, running = 0, fresh = 3))
+            assertNull(homeTailStatus(waiting = 0, running = 0, fresh = 0))
             YuyuStrings.currentLocale = "en"
-            assertEquals("3 running · 1 new", counts(true))
-            assertEquals("3 more running · 1 new", counts(false))
+            assertEquals(HomeTailStatus("1 needs you", urgent = true), homeTailStatus(waiting = 1, running = 4, fresh = 1))
+            assertEquals(HomeTailStatus("4 running", urgent = false), homeTailStatus(waiting = 0, running = 4, fresh = 1))
+            assertEquals(HomeTailStatus("1 new", urgent = false), homeTailStatus(waiting = 0, running = 0, fresh = 1))
+            assertNull(homeTailStatus(waiting = 0, running = 0, fresh = 0))
         } finally {
             YuyuStrings.currentLocale = locale
         }
@@ -123,6 +134,8 @@ class CardHomeRowTest {
             assertEquals(50, section.rows.size)
             val list = section.plan(HomeListLimits(max = 5, short = 1), emptyMap())
             assertEquals(5, list.plan.full.size)
+            assertEquals(86, list.plan.fullStack?.more)
+            assertEquals(91, list.totalRows)
 
             val legacy = paged.copy(chatPage = null)
             val legacyState = host.state.value.copy(bots = listOf(legacy))
@@ -132,6 +145,55 @@ class CardHomeRowTest {
             )
             val legacySection = cardHomeRows(legacySnapshot, listOf(HomeBotItem(host, legacyState, legacy)), emptyList()).bots.single()
             assertEquals(50, legacySection.count)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test fun botWorkBatchUsesDesktopGroupKeyInCustomSessionOrder() {
+        val host = HostModel(
+            knownHost = KnownHost(name = "Host", publicKey = ByteArray(32) { 3 }),
+            channel = FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val bot = BotView(id = "b1", name = "Worker")
+            val groupKey = botWorkGroupKey(bot.id, "/p")
+            val project = Project(
+                path = "/p",
+                name = "Project",
+                sessionSort = SessionSort.CUSTOM,
+                sessionOrder = listOf("s1", groupKey, "s2"),
+            )
+            val sessions = listOf(
+                SessionSummary(id = "s1", agentId = "a", projectPath = "/p", status = SessionStatus.READY, updatedAt = 10.0),
+                SessionSummary(id = "s2", agentId = "a", projectPath = "/p", status = SessionStatus.READY, updatedAt = 20.0),
+                SessionSummary(
+                    id = "w1", agentId = "a", projectPath = "/p", status = SessionStatus.READY, updatedAt = 30.0,
+                    origin = SessionOrigin.BOT_WORK,
+                    bot = BotSessionRef(bot.id, visibility = BotWorkVisibility.PROJECT),
+                ),
+                SessionSummary(
+                    id = "w2", agentId = "a", projectPath = "/p", status = SessionStatus.READY, updatedAt = 40.0,
+                    origin = SessionOrigin.BOT_WORK,
+                    bot = BotSessionRef(bot.id, visibility = BotWorkVisibility.PROJECT),
+                ),
+            )
+            val state = host.state.value.copy(projects = listOf(project), bots = listOf(bot), sessions = sessions)
+            val snapshot = HomeProjectsSnapshot.build(
+                listOf(host to state), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
+                showEmpty = true, flatOrder = emptyList(),
+            )
+            val section = cardHomeRows(snapshot, listOf(HomeBotItem(host, state, bot)), emptyList()).projects.single()
+            assertEquals(listOf("s1", groupKey, "s2"), section.rows.map { it.itemId })
+            val planned = section.plan(HomeListLimits(max = 5, short = 1), emptyMap())
+            assertEquals(
+                listOf("s1", groupKey, "s2"),
+                planned.ordered.map { planned.byKey.getValue(it.id).itemId },
+            )
+            // A project counts one row per Bot work batch in its inline plan, not every session inside the batch.
+            assertEquals(3, planned.totalRows)
+            assertNull(planned.plan.fullStack)
+            assertFalse(section.filtered)
         } finally {
             host.stop()
         }

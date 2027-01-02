@@ -55,6 +55,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +81,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.anzhiyu.yuyucode.android.app.ConflictReloadStatus
 import com.anzhiyu.yuyucode.android.app.HandoffReview
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
@@ -230,8 +233,13 @@ internal fun RequestDock(
     if (requests.isEmpty()) return
     val colors = Palette.colors
     val haptics = rememberYuyuHaptics()
+    val dockScope = rememberCoroutineScope()
     val safeIndex = activeIndex.coerceIn(0, requests.lastIndex)
     val current = requests[safeIndex]
+    val dockAnswersBySession = host?.answers?.state?.collectAsState()?.value
+    val dockReloadStatus = sessionId?.let { sid ->
+        dockAnswersBySession?.get(sid)?.conflictReloadStatus(current)
+    }
 
     val density = LocalDensity.current
     val imeBottomPx = keyboardInsets.getBottom(density)
@@ -439,9 +447,13 @@ internal fun RequestDock(
                             ),
                         ) {
                             AnswerPauseScope(pauseView) {
+                                val reqReloadStatus = sessionId?.let { sid ->
+                                    dockAnswersBySession?.get(sid)?.conflictReloadStatus(req)
+                                }
                                 RequestInteractiveContent(
                                     request = req,
                                     compact = false,
+                                    confirmEnabled = reqReloadStatus == null,
                                     onAnswer = { decision, payload ->
                                         // AnimatedContent can still hold the outgoing card.
                                         if (req !is ThreadRequest.BotTargetAccess || req == current) onAnswer(req, decision, payload)
@@ -482,9 +494,81 @@ internal fun RequestDock(
                             )
                         }
                     }
+                    if (host != null && sessionId != null) {
+                        ConflictReloadAction(
+                            reloadStatus = dockReloadStatus,
+                            enabled = host.isOnline,
+                            onReload = {
+                                dockScope.launch { host.answers.retryConflictReload(sessionId, current) }
+                            },
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun ConflictReloadAction(
+    reloadStatus: ConflictReloadStatus?,
+    enabled: Boolean,
+    onReload: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (reloadStatus == null) return
+    YuyuButton(
+        text = YuyuStrings.t("Read again"),
+        icon = YuyuIcon.Refresh,
+        style = YuyuButtonStyle.Primary,
+        compact = true,
+        loading = reloadStatus == ConflictReloadStatus.REFRESHING,
+        enabled = enabled && reloadStatus != ConflictReloadStatus.REFRESHING,
+        onClick = onReload,
+        modifier = modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+internal fun ReloadableRequestInteractiveBody(
+    request: ThreadRequest,
+    host: HostModel,
+    hostState: HostUiState,
+    sessionId: String?,
+    connected: Boolean,
+    failure: String?,
+    reloadStatus: ConflictReloadStatus?,
+    onReload: (() -> Unit)?,
+    onAnswer: (String, Map<String, Any?>) -> Unit,
+    onOpenSession: () -> Unit,
+    onOpenRoutine: (String) -> Unit,
+    compact: Boolean = false,
+) {
+    val needsReload = reloadStatus != null
+    RequestInteractiveContent(
+        request = request,
+        host = host,
+        compact = compact,
+        confirmEnabled = !needsReload,
+        onAnswer = { decision, payload ->
+            if (connected && (!needsReload || !answerAllows(request, decision, payload))) {
+                onAnswer(decision, payload)
+            }
+        },
+        onOpenSession = onOpenSession,
+        hostState = hostState,
+        onOpenRoutine = onOpenRoutine,
+        sessionId = sessionId,
+    )
+    if (failure != null) {
+        HostBanner(text = failure)
+    }
+    if (onReload != null) {
+        ConflictReloadAction(
+            reloadStatus = reloadStatus,
+            enabled = connected,
+            onReload = onReload,
+        )
     }
 }
 
@@ -526,6 +610,7 @@ internal fun RequestInteractiveContent(
     onOpenDecisionCompare: ((DecisionEntry) -> Unit)? = null,
     inOwnSession: Boolean = false,
     dock: RequestDockViewport? = null,
+    confirmEnabled: Boolean = true,
 ) {
     val haptics = rememberYuyuHaptics()
     val pause = LocalAnswerPause.current?.pause
@@ -534,6 +619,7 @@ internal fun RequestInteractiveContent(
         // Also for what is not a tap, such as a screen reader's or a keyboard's click.
         if (pause?.active == true) return@answer
         if (folds.interceptAllow(requestFoldBlocksDecision(request, decision, payload))) return@answer
+        if (!confirmEnabled && !isRejectRequestDecision(decision)) return@answer
         if (isRejectRequestDecision(decision)) {
             haptics.reject()
         } else {
@@ -599,7 +685,7 @@ internal fun RequestInteractiveContent(
             host = host,
         )
         is ThreadRequest.BotTargetAccess -> key(host?.id ?: hostState?.id, sessionId, request.entry) {
-            BotTargetAccessRequestBody(request, compact, hapticOnAnswer)
+            BotTargetAccessRequestBody(request, compact, hapticOnAnswer, confirmEnabled = confirmEnabled)
         }
         is ThreadRequest.BotSshAccess -> BotSshAccessRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.BotChannelReply -> BotChannelReplyRequestBody(request, compact, hapticOnAnswer)
@@ -4206,6 +4292,7 @@ private fun BotTargetAccessRequestBody(
     request: ThreadRequest.BotTargetAccess,
     compact: Boolean,
     onAnswer: (String, Map<String, Any?>) -> Unit,
+    confirmEnabled: Boolean = true,
 ) {
     val colors = Palette.colors
     val entry = request.entry
@@ -4392,6 +4479,7 @@ private fun BotTargetAccessRequestBody(
                 YuyuButton(
                     text = YuyuStrings.t("Add as project & allow"),
                     icon = YuyuIcon.FolderAdd,
+                    enabled = confirmEnabled,
                     onClick = { onAnswer("allow_permanent", promotePayload) },
                     style = YuyuButtonStyle.Primary,
                     modifier = Modifier.weight(1.6f),
@@ -4409,6 +4497,7 @@ private fun BotTargetAccessRequestBody(
                 )
                 YuyuButton(
                     text = YuyuStrings.t("Allow once"),
+                    enabled = confirmEnabled,
                     onClick = { onAnswer("allow_once", payload) },
                     style = YuyuButtonStyle.Primary,
                     modifier = Modifier.mainAnswer().weight(1f),
@@ -4416,6 +4505,7 @@ private fun BotTargetAccessRequestBody(
                 )
                 YuyuButton(
                     text = if (canPromoteProject) YuyuStrings.t("Allow folder") else YuyuStrings.t("Always allow"),
+                    enabled = confirmEnabled,
                     onClick = { onAnswer("allow_permanent", payload) },
                     style = YuyuButtonStyle.Subtle,
                     modifier = Modifier.weight(1f),
@@ -4426,6 +4516,7 @@ private fun BotTargetAccessRequestBody(
                 YuyuButton(
                     text = YuyuStrings.t("Add as project & allow"),
                     icon = YuyuIcon.FolderAdd,
+                    enabled = confirmEnabled,
                     onClick = { onAnswer("allow_permanent", promotePayload) },
                     style = YuyuButtonStyle.Subtle,
                     maxLines = Int.MAX_VALUE,

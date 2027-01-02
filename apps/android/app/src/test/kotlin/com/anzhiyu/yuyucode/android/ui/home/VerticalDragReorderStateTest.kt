@@ -1,6 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.home
 
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -453,5 +455,187 @@ class VerticalDragReorderStateTest {
         assertNull(beforePath)
         assertTrue(cache.moveProject(movedPath, before = beforePath))
         assertEquals(listOf("/a", "/c", "/b"), cache.projects.map { it.path })
+    }
+
+    @Test
+    fun `normal release over gap tail header top bar or bottom bar commits while consumed cancel reverts`() {
+        // Compose delivers ACTION_CANCEL as !pressed + isConsumed == true; normal release has isConsumed == false.
+        assertFalse(shouldCancelDragOnPointerEnd(stillPressed = false, isConsumed = false))
+        assertTrue(shouldCancelDragOnPointerEnd(stillPressed = false, isConsumed = true))
+        assertTrue(shouldCancelDragOnPointerEnd(stillPressed = true, isConsumed = false))
+
+        val initial = listOf("s1", "s2", "s3")
+        // Tail row and header sit outside the draggable group keys; dragging onto top bar / bottom tab bar
+        // must stop overscroll once the item reaches its group edge and still commit on release.
+        var snapshot = buildLayout(
+            keys = initial,
+            startOffset = 100,
+            viewportStart = 0,
+            viewportEnd = 500,
+            prefixSlots = listOf(VerticalDragItemSlot(key = "heading:p1", index = 0, offset = 0, size = 100)),
+            suffixSlots = listOf(VerticalDragItemSlot(key = "tail:p1", index = 4, offset = 400, size = 44)),
+            startIndex = 1,
+        )
+        var commit: CommitRecord? = null
+        val state = VerticalDragReorderState(
+            layoutSnapshot = { snapshot },
+            pinViewport = {},
+            onStartHaptic = {},
+            onSwapHaptic = {},
+        )
+        state.startDrag("rows:p1", "s1", initial) { from, to, start, end ->
+            commit = CommitRecord(from, to, start, end)
+        }
+        // Drag past s2, sync layout, then drag far past s3 onto the tail row & bottom tab bar (y > 500).
+        state.onDragDelta(110f, 68f)
+        assertEquals(listOf("s2", "s1", "s3"), state.workingOrder)
+        snapshot = buildLayout(
+            keys = listOf("s2", "s1", "s3"),
+            startOffset = 100,
+            viewportStart = 0,
+            viewportEnd = 500,
+            prefixSlots = listOf(VerticalDragItemSlot(key = "heading:p1", index = 0, offset = 0, size = 100)),
+            suffixSlots = listOf(VerticalDragItemSlot(key = "tail:p1", index = 4, offset = 400, size = 44)),
+            startIndex = 1,
+        )
+        state.onFrame(68f)
+        state.onDragDelta(110f, 68f)
+        assertEquals(listOf("s2", "s3", "s1"), state.workingOrder)
+        snapshot = buildLayout(
+            keys = listOf("s2", "s3", "s1"),
+            startOffset = 100,
+            viewportStart = 0,
+            viewportEnd = 500,
+            prefixSlots = listOf(VerticalDragItemSlot(key = "heading:p1", index = 0, offset = 0, size = 100)),
+            suffixSlots = listOf(VerticalDragItemSlot(key = "tail:p1", index = 4, offset = 400, size = 44)),
+            startIndex = 1,
+        )
+        state.onFrame(68f)
+        // Finger moves onto bottom tab bar (way past viewportEnd=500): already at lastIndex & visible -> no overscroll!
+        state.onDragDelta(350f, 68f)
+        assertEquals(0f, state.overscrollVelocity, 0.001f)
+        state.endDrag(cancelled = shouldCancelDragOnPointerEnd(stillPressed = false, isConsumed = false))
+        assertEquals(CommitRecord(0, 2, initial, listOf("s2", "s3", "s1")), commit)
+
+        // Drag s3 up to index 0 and keep moving onto top bar (y < 0): stops upward overscroll and commits on release.
+        commit = null
+        snapshot = buildLayout(keys = initial, startOffset = 100, viewportStart = 0, viewportEnd = 500)
+        state.startDrag("rows:p1", "s3", initial) { from, to, start, end ->
+            commit = CommitRecord(from, to, start, end)
+        }
+        state.onDragDelta(-110f, 68f)
+        snapshot = buildLayout(keys = listOf("s1", "s3", "s2"), startOffset = 100, viewportStart = 0, viewportEnd = 500)
+        state.onFrame(68f)
+        state.onDragDelta(-110f, 68f)
+        snapshot = buildLayout(keys = listOf("s3", "s1", "s2"), startOffset = 100, viewportStart = 0, viewportEnd = 500)
+        state.onFrame(68f)
+        state.onDragDelta(-300f, 68f) // onto top bar above viewportStart
+        assertEquals(0f, state.overscrollVelocity, 0.001f)
+        state.endDrag(cancelled = shouldCancelDragOnPointerEnd(stillPressed = false, isConsumed = false))
+        assertEquals(CommitRecord(2, 0, initial, listOf("s3", "s1", "s2")), commit)
+    }
+
+    @Test
+    fun `post-drop align loop retries measure-adjust-remeasure up to 5 passes`() = runBlocking {
+        // Off-screen on pass 1 (estimated jump), off by 90px on pass 2 (scrollBy), exact on pass 3.
+        val offsets = ArrayDeque<Int?>(listOf(null, 510, 420))
+        var jumps = 0
+        val scrollDeltas = mutableListOf<Float>()
+        val passes = runPostDropAlignLoop(
+            desiredOffsetPx = 420,
+            awaitFrame = { true },
+            currentSlotOffset = { offsets.removeFirst() },
+            scrollToEstimatedAnchor = { jumps++; true },
+            scrollBy = { delta -> scrollDeltas.add(delta); delta },
+        )
+        assertEquals(3, passes)
+        assertEquals(1, jumps)
+        assertEquals(listOf(90f), scrollDeltas)
+
+        // Never exceeds MAX_POST_DROP_ALIGN_PASSES (5) even if layout keeps shifting.
+        val capped = runPostDropAlignLoop(
+            desiredOffsetPx = 420,
+            awaitFrame = { true },
+            currentSlotOffset = { 600 },
+            scrollToEstimatedAnchor = { true },
+            scrollBy = { delta -> delta },
+        )
+        assertEquals(MAX_POST_DROP_ALIGN_PASSES, capped)
+    }
+
+    @Test
+    fun `heading collapse anchors by collapsed heights and drop re-expansion keeps dropped row on screen`() {
+        // Pure math: 10 items (notices=100, headings=60 each), targetIndex=8 at desiredOffset=320 -> (idx=2, scrollOff=40).
+        val collapsedHeights = listOf(100, 60, 60, 60, 60, 60, 60, 60, 60, 60)
+        assertEquals(2 to 40, computeAnchorScrollPosition(collapsedHeights, targetIndex = 8, desiredOffsetPx = 320))
+        // Short list: only 160px above targetIndex=2 < desiredOffset=400 -> clamps to (0, 0).
+        assertEquals(0 to 0, computeAnchorScrollPosition(collapsedHeights, targetIndex = 2, desiredOffsetPx = 400))
+
+        // Case 1: Heavy collapse above p8 -> startDrag computes scroll target from collapsed order/heights
+        // synchronously (never relying on p8 remaining mounted), and endDrag restores expanded position.
+        val initial = listOf("p1", "p2", "p3")
+        var snapshot = buildLayout(initial, startOffset = 500, viewportStart = 0, viewportEnd = 1000)
+        val scrollRequests = mutableListOf<Pair<Int, Int>>()
+        val collapsedLayout = HomeLazyItemsLayout(
+            indexByKey = mapOf("p1" to 1, "p2" to 2, "p3" to 3),
+            heightsPx = listOf(100, 60, 60, 60),
+        )
+        // After drop, p1 re-expands with 6 cards (6 * 80px = 480px) above p2!
+        val expandedLayout = HomeLazyItemsLayout(
+            indexByKey = mapOf("p1" to 1, "p2" to 8, "p3" to 9),
+            heightsPx = listOf(100, 60, 80, 80, 80, 80, 80, 80, 60, 60),
+        )
+        val state = VerticalDragReorderState(
+            layoutSnapshot = { snapshot },
+            pinViewport = {},
+            onStartHaptic = {},
+            onSwapHaptic = {},
+            requestScrollToPosition = { idx, off -> scrollRequests.add(idx to off) },
+        )
+        state.setHeadingLayoutResolver { collapsed -> if (collapsed) collapsedLayout else expandedLayout }
+
+        // p2 is at offset 600 before collapsing expanded sections above.
+        state.startDrag("projects", "p2", initial, collapseOtherSections = true) { _, _, _, _ -> }
+        assertTrue(state.awaitingCollapseCompensation)
+        assertEquals(600, state.headingAnchorOffset)
+        // Collapsed height above p2 is 100+60=160 < 600 -> immediately requests (0, 0) synchronously!
+        assertEquals(listOf(0 to 0), scrollRequests)
+
+        // Deltas arriving before the collapsed frame settles must not trigger premature swaps.
+        state.onDragDelta(-200f, 68f)
+        assertEquals(initial, state.workingOrder)
+
+        // Simulate sufficient content above (settled at exact 600): zero shortfall, swaps immediately.
+        assertEquals(-420f, computeHeadingCollapseScrollDelta(beforeOffset = 600, afterOffset = 180))
+        val exact = state.completeCollapseCompensation(settledOffset = 600, minDragAfterShortfallPx = 72f)
+        assertEquals(0f, exact.shortfallPx)
+        assertEquals(0f, exact.swapGuardPx)
+        assertFalse(state.awaitingCollapseCompensation)
+        state.onDragDelta(-105f, 68f)
+        assertEquals(listOf("p2", "p1", "p3"), state.workingOrder)
+
+        // Release -> sections re-expand; endDrag anchors expanded scroll so p2 stays on screen!
+        scrollRequests.clear()
+        state.endDrag(cancelled = false)
+        assertNotNull(state.pendingDropRestore)
+        assertEquals("p2", state.pendingDropRestore?.key)
+        // Expanded heights above p2 (index 8) sum to 640px >= drop offset (~595px), so scroll anchors p2 on screen.
+        assertEquals(1, scrollRequests.size)
+        assertTrue(scrollRequests.single().first >= 0)
+
+        // Case 2: list is too short to scroll back (settled at 280 instead of 600 -> shortfall 320px).
+        snapshot = buildLayout(initial, startOffset = 500, viewportStart = 0, viewportEnd = 1000)
+        state.startDrag("projects", "p2", initial, collapseOtherSections = true) { _, _, _, _ -> }
+        val shortComp = state.completeCollapseCompensation(settledOffset = 280, minDragAfterShortfallPx = 80f)
+        assertEquals(320f, shortComp.shortfallPx)
+        assertEquals(80f, shortComp.swapGuardPx)
+        snapshot = buildLayout(initial, startOffset = 180, viewportStart = 0, viewportEnd = 1000)
+        // Small accidental movement (< 80px guard) must NOT swap.
+        state.onDragDelta(-60f, 68f)
+        assertEquals(initial, state.workingOrder)
+        // Deliberate extra drag clears the guard and crosses p1's midpoint -> swaps cleanly.
+        state.onDragDelta(-45f, 68f)
+        assertEquals(listOf("p2", "p1", "p3"), state.workingOrder)
+        state.endDrag(cancelled = true)
     }
 }

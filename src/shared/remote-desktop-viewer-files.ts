@@ -60,10 +60,12 @@ export class ViewerFiles {
     drop?: unknown[],
     focus = this.focus(),
     inspected = this.inspect(drop),
+    before?: Promise<void> | null,
   ): Promise<boolean> {
     this.dismiss()
     const turn = this.turn
     const selection = await inspected
+    await before?.catch(() => {})
     if (turn !== this.turn || !this.active()) return true
     if (!selection) return false
     if (typeof selection === 'string' || 'failure' in selection) {

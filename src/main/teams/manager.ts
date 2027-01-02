@@ -2047,6 +2047,7 @@ export class TeamManager {
     this.restoreRetryAt.delete(teamId)
     if (localState.leftVoluntarily && !pulled.ok) return {}
     if (!pulled.ok) {
+      if (meta) localState.cachedTeamName ??= meta.name
       // Never act on the old device's removal until its replacement has been checked.
       if (local.secrets?.pendingRecovery) {
         return asSaved(isSignInOver(pulled) ? 'signed-out' : 'offline', recoveryFailure(pulled))
@@ -2753,8 +2754,8 @@ export class TeamManager {
     }
 
     const people = this.peopleOf(pass, memberRows, projects)
-    if (pass.secrets && memberRows && projectsRes.ok && !pass.restoring && !isLocked(localState))
-      await notePendingInvitees(http, pass.secrets, projects, people.members)
+    if (!isLocked(localState))
+      await notePendingInvitees(pass, projects, people.members, !!memberRows && projectsRes.ok)
     const projectNames = new Map(projects.map((p) => [p.projectId, p.name]))
     if (
       secrets &&

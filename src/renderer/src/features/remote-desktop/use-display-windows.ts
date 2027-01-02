@@ -1,5 +1,5 @@
 import { REMOTE_DESKTOP_CONTROL_FROM } from '@shared/remote-desktop'
-import { displayController } from '@renderer/stores/remote-desktop-control'
+import { displayController, displaySwitchBlocked } from '@renderer/stores/remote-desktop-control'
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { ScreenHandover } from '@shared/screen-window'
 import {
@@ -44,6 +44,7 @@ export function useDisplayWindows(
   return {
     peer: from !== undefined,
     automatic: from !== undefined && !session?.watchOnly,
+    blocked: displaySwitchBlocked(session),
     activate,
     open:
       api &&

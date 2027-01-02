@@ -74,6 +74,7 @@ export struct TaskDock {
   onCancelTask?: () => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenDocument?: (artifactId: string, version: number, title: string, reviewRoundId?: string) => void;
+  onStepMoved?: () => void;
 
   @State noteText: string = '';
   /** The item the note was written for, so it is never sent with the answer to another. */
@@ -307,9 +308,17 @@ export struct TaskDock {
   }
 
   private canAnswer(identity: string): boolean {
+    if (!this.hostForeground || !this.hostOnline || this.busy) return false;
     const item = this.current();
-    return this.hostForeground && this.hostOnline && !this.busy && !this.answersWait &&
-      item !== undefined && this.needIdentity(item) === identity;
+    if (this.answersWait) {
+      if (this.pause.isOpening === false && !this.pause.isRevealing) this.onStepMoved?.();
+      return false;
+    }
+    if (item === undefined || this.needIdentity(item) !== identity) {
+      this.onStepMoved?.();
+      return false;
+    }
+    return true;
   }
 
   private typeNote(need: string, text: string): void {
@@ -333,7 +342,11 @@ export struct TaskDock {
   }
 
   private async answerRound(item: TaskNeedSummary, choice: boolean | string): Promise<void> {
-    if (!item.roundId || this.busy || !this.hostOnline || this.shownNeed !== taskNeedKey(item)) return;
+    if (!item.roundId || this.busy || !this.hostOnline) return;
+    if (this.shownNeed !== taskNeedKey(item)) {
+      this.onStepMoved?.();
+      return;
+    }
     const went = this.noteGoes();
     const note = this.noteText.trim() || undefined;
     const sent = typeof choice === 'boolean' ? await this.onReview?.(item.roundId, choice, note) :

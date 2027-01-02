@@ -44,6 +44,7 @@ import { registerThreadViewport } from '@renderer/stores/thread-refresh'
 import { isThreadWidthDragging, onThreadWidthDragEnd } from '@renderer/stores/thread-width'
 import {
   collapseHistoryGap,
+  flushReadyOlderPage,
   isFresh,
   loadForJump,
   loadGap,
@@ -105,18 +106,23 @@ import { estimateStyleFor, onTextLayoutChange, placeholderStyleFor } from './thr
 import { TurnStatus } from './turn-status'
 import { useSelectedText } from './use-selected-text'
 import {
-  buildItems,
   estimateOf,
   findItemForEntry,
   isSshRun,
   gapSplitIndex,
   lastSent,
-  replyKeys,
   signatureOf,
   withoutHidden,
   type Item,
-  type TurnStepChild,
 } from './thread-items'
+import {
+  planShowMoreWindow,
+  sameItem,
+  shiftWindowOnItemsChange,
+  shouldPrefetchOlder,
+  useIncrementalThreadItems,
+  useShownFrom,
+} from './thread-paging'
 import {
   advanceGapForViewport,
   computeIdleWindow,
@@ -161,69 +167,6 @@ const isWebClient = (): boolean =>
 
 /** What ends a hold of the scrollbar. */
 const RELEASES = ['pointerup', 'pointercancel', 'pointermove', 'pointerdown'] as const
-
-function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
-  if (a === b) return true
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
-}
-
-function sameTurnStepChildren(a: readonly TurnStepChild[], b: readonly TurnStepChild[]): boolean {
-  if (a === b) return true
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    const ca = a[i]!
-    const cb = b[i]!
-    if (ca.type !== cb.type || ca.key !== cb.key) return false
-    if (ca.type === 'run' && cb.type === 'run') {
-      if (ca.signature !== cb.signature || !sameStringArray(ca.ids, cb.ids)) return false
-    } else if (ca.type === 'entry' && cb.type === 'entry') {
-      if (ca.id !== cb.id || ca.char !== cb.char) return false
-    }
-  }
-  return true
-}
-
-function sameItem(a: Item, b: Item): boolean {
-  if (a === b) return true
-  if (a.type !== b.type || a.key !== b.key) return false
-  switch (a.type) {
-    case 'entry': {
-      const o = b as Extract<Item, { type: 'entry' }>
-      return (
-        a.id === o.id && a.endId === o.endId && a.turnStart === o.turnStart && a.char === o.char
-      )
-    }
-    case 'run': {
-      const o = b as Extract<Item, { type: 'run' }>
-      return a.signature === o.signature && sameStringArray(a.ids, o.ids)
-    }
-    case 'turn_steps': {
-      const o = b as Extract<Item, { type: 'turn_steps' }>
-      return sameStringArray(a.ids, o.ids) && sameTurnStepChildren(a.items, o.items)
-    }
-    case 'group': {
-      const o = b as Extract<Item, { type: 'group' }>
-      return sameStringArray(a.ids, o.ids)
-    }
-    case 'reply': {
-      const o = b as Extract<Item, { type: 'reply' }>
-      return (
-        a.endId === o.endId &&
-        a.latest === o.latest &&
-        sameStringArray(a.agentIds, o.agentIds) &&
-        sameStringArray(a.toolIds, o.toolIds)
-      )
-    }
-    case 'status': {
-      const o = b as Extract<Item, { type: 'status' }>
-      return a.afterSent === o.afterSent
-    }
-    case 'history_gap':
-      return true
-  }
-}
 
 interface ThreadItemProps {
   item: Item
@@ -433,41 +376,6 @@ function itemOf(items: readonly Item[], position: ReadingPosition): number {
       : (item.type === 'run' || item.type === 'group' || item.type === 'turn_steps') &&
         item.ids.includes(entry),
   )
-}
-
-/**
- * The index of the first rendered item. The rendered items start at an entry rather than an
- * index, so items arriving at the end never push older ones out, and a page loaded before them
- * shows only as the view comes near it. The first render starts at `first` at the latest.
- */
-function useShownFrom(
-  items: readonly Item[],
-  order: readonly string[],
-  first: number,
-  defaultStart: number,
-): { shownFrom: number; showFrom: (index: number) => void } {
-  const [from, setFrom] = useState(() => entryFrom(items, Math.min(first, defaultStart)))
-  const shownFrom = useMemo(() => {
-    if (from === null) return defaultStart
-    const start = order.indexOf(from)
-    if (start < 0) return defaultStart
-    for (let i = 0; i < items.length; i++) {
-      if (firstEntryOf(items[i]) === from) return i
-    }
-    let cursor = 0
-    for (let i = 0; i < items.length; i++) {
-      const id = firstEntryOf(items[i])
-      if (id === null) continue
-      const pos = order.indexOf(id, cursor)
-      if (pos >= 0) {
-        cursor = pos
-        if (pos >= start) return i
-      }
-    }
-    return items.length
-  }, [from, order, items, defaultStart])
-  const showFrom = useCallback((index: number) => setFrom(entryFrom(items, index)), [items])
-  return { shownFrom, showFrom }
 }
 
 /** The index past the items from `from` that fill a window by their estimates, at most `to`. */
@@ -836,12 +744,15 @@ export const Thread = memo(function Thread({
     () => gapSplitIndex(allOrder ?? [], allSignature, gapBeforeId),
     [allOrder, allSignature, gapBeforeId],
   )
-  const items = useMemo(
-    () => buildItems(order, signature, working, autoCollapseAfterTurn, gapIndex),
-    [order, signature, working, autoCollapseAfterTurn, gapIndex],
+  const { items, replies, prependDelta } = useIncrementalThreadItems(
+    sessionId,
+    order,
+    signature,
+    working,
+    autoCollapseAfterTurn,
+    gapIndex,
   )
   const statusLast = useMemo(() => items.at(-1)?.type === 'status', [items])
-  const replies = useMemo(() => replyKeys(items), [items])
   // Another session's footer may share a key, so a switch made from the keyboard starts clear.
   useEffect(() => () => hoverReply(null), [sessionId])
   const sent = lastSent(order, signature)
@@ -1170,24 +1081,18 @@ export const Thread = memo(function Thread({
     }
   }, [keyToIndex])
   const [windowState, setWindowState] = useState<{
+    items: readonly Item[]
     start: number
     end: number
     widthBucket: number
     heights: ReadonlyMap<string, number>
   } | null>(null)
-  // An older page moves every index, and the window goes with its items: left where it was, it
-  // would swap what the reader sees for placeholders.
-  const [windowItems, setWindowItems] = useState(items)
-  if (windowItems !== items) {
-    setWindowItems(items)
-    const first = windowState && windowItems[windowState.start]
-    if (first && items[windowState.start]?.key !== first.key) {
-      const start = items.findIndex((item) => item.key === first.key)
-      const by = start - windowState.start
-      if (start >= 0) setWindowState({ ...windowState, start, end: windowState.end + by })
-    }
-  }
-  const windowStateRef = useRef(windowState)
+  // An older page moves every index; derive the shifted window in O(1) without a second render.
+  const activeWindow = useMemo(
+    () => (windowState ? shiftWindowOnItemsChange(windowState, items, prependDelta) : null),
+    [windowState, items, prependDelta],
+  )
+  const windowStateRef = useRef(activeWindow)
   const pendingWindowRef = useRef<IndexRange | null>(null)
   const itemsRef = useRef(items)
   const shownFromRef = useRef(shownFrom)
@@ -1228,7 +1133,7 @@ export const Thread = memo(function Thread({
     pinTailRef.current = windowConfig.pinTail
   }, [items, shownFrom, pinnedKey, windowConfig.pinTail])
   useLayoutEffect(() => {
-    windowStateRef.current = windowState
+    windowStateRef.current = activeWindow
     pendingWindowRef.current = null
     const anchor = pendingScrollAnchor.current
     if (!anchor) return
@@ -1257,7 +1162,7 @@ export const Thread = memo(function Thread({
     if (keepForGap) {
       anchor.scrollTop = view.scrollTop
     }
-  }, [windowState, gapBeforeId])
+  }, [activeWindow, gapBeforeId])
   const steady = useRef<ScrollSteady | null>(null)
   const entrance = useRef<Entrance | null>(null)
   const heldForJumpRef = useRef(held)
@@ -1286,11 +1191,16 @@ export const Thread = memo(function Thread({
       steady.current = null
     }
   }, [sessionId])
-  // After a commit that may move the items, once the anchor above has placed the thread.
+  const renderedCount = items.length - shownFrom
+  const renderedSliceKey = `${items[shownFrom]?.key ?? ''}:${items.at(-1)?.key ?? ''}:${renderedCount}:${shownFrom > 0 ? 1 : 0}`
+  const activeWindowKey = activeWindow
+    ? `${items[activeWindow.start]?.key ?? ''}:${items[activeWindow.end]?.key ?? ''}:${activeWindow.widthBucket}`
+    : ''
+  // After a commit that may move rendered items, once the anchor above has placed the thread.
   useLayoutEffect(() => {
     heldForJumpRef.current = held
     steady.current?.settle()
-  }, [items, shownFrom, windowState, gap, held, followBottom, returnTo])
+  }, [renderedSliceKey, activeWindowKey, gap, held, followBottom, returnTo])
   useEffect(() => {
     void revealTick
     const waiting = revealing.current
@@ -1318,7 +1228,7 @@ export const Thread = memo(function Thread({
       setGap(null)
       return
     }
-    if (windowState !== null && (index < windowState.start || index > windowState.end)) {
+    if (activeWindow !== null && (index < activeWindow.start || index > activeWindow.end)) {
       pendingWindowRef.current = null
       setWindowState(null)
       return
@@ -1336,7 +1246,7 @@ export const Thread = memo(function Thread({
     gapOpen,
     gapStart,
     gapEnd,
-    windowState,
+    activeWindow,
     rememberRevealedOnKeptPage,
   ])
   const windowFrame = useRef(0)
@@ -1476,6 +1386,7 @@ export const Thread = memo(function Thread({
         setWindowState((prev) =>
           prev
             ? {
+                items: prev.items,
                 start: prev.start,
                 end: prev.end,
                 widthBucket: nextBucket,
@@ -1594,7 +1505,13 @@ export const Thread = memo(function Thread({
       pendingWindowRef.current = next
       startTransition(() => {
         setGap(null)
-        setWindowState({ start: next.start, end: next.end, widthBucket, heights })
+        setWindowState({
+          items: itemsRef.current,
+          start: next.start,
+          end: next.end,
+          widthBucket,
+          heights,
+        })
       })
       return
     }
@@ -1605,7 +1522,13 @@ export const Thread = memo(function Thread({
     captureScrollAnchor(view, column)
     pendingWindowRef.current = next
     startTransition(() =>
-      setWindowState({ start: next.start, end: next.end, widthBucket, heights }),
+      setWindowState({
+        items: itemsRef.current,
+        start: next.start,
+        end: next.end,
+        widthBucket,
+        heights,
+      }),
     )
   }, [
     items.length,
@@ -1722,7 +1645,13 @@ export const Thread = memo(function Thread({
               : { start: decision.start, end: decision.end }
             commitGap(() => {
               setGap(null)
-              setWindowState({ start: decision.start, end: decision.end, widthBucket, heights })
+              setWindowState({
+                items,
+                start: decision.start,
+                end: decision.end,
+                widthBucket,
+                heights,
+              })
             })
             scheduleIdleEvict()
             return
@@ -1743,23 +1672,31 @@ export const Thread = memo(function Thread({
     if (selected || returnPending || held || revealing.current !== null) return
 
     const prev = windowStateRef.current
-    if (prev === null && !gapOpenRef.current && renderedCount > windowConfig.hardCapMounted) {
+    if (prev === null && !gapOpenRef.current && renderedCount > windowConfig.hardCapMounted * 2) {
       const visible = visibleRange(view, column)
       const next =
         visible && expandWindowForScroll(null, visible, shownFrom, items.length, windowConfig)
       if (next) {
         measureBeforeEvict(column, next.start, next.end, null)
         captureScrollAnchor(view, column)
-        pendingWindowRef.current = null
-        setWindowState({
-          ...next,
-          widthBucket: activeWidthBucket.current,
-          heights: measuredHeights.current,
-        })
+        pendingWindowRef.current = next
+        startTransition(() =>
+          setWindowState({
+            items,
+            ...next,
+            widthBucket: activeWidthBucket.current,
+            heights: measuredHeights.current,
+          }),
+        )
       }
     }
     if (prev !== null) {
-      const visible = visibleRange(view, column)
+      const nearMountedTop =
+        prev.start === shownFrom &&
+        view.scrollTop < view.clientHeight &&
+        view.clientHeight <= 1200 &&
+        prev.end - prev.start >= 64
+      const visible = nearMountedTop ? null : visibleRange(view, column)
       if (visible) {
         const tailCutoff = items.length - windowConfig.pinTail
         const hasUnpinnedVisible = visible.start < tailCutoff
@@ -1785,7 +1722,7 @@ export const Thread = memo(function Thread({
             const heights = measuredHeights.current
             const widthBucket = activeWidthBucket.current
             pendingWindowRef.current = null
-            setWindowState({ start: next.start, end: next.end, widthBucket, heights })
+            setWindowState({ items, start: next.start, end: next.end, widthBucket, heights })
           }
         } else {
           const pending = pendingWindowRef.current
@@ -1807,7 +1744,7 @@ export const Thread = memo(function Thread({
               const widthBucket = activeWidthBucket.current
               pendingWindowRef.current = next
               startTransition(() =>
-                setWindowState({ start: next.start, end: next.end, widthBucket, heights }),
+                setWindowState({ items, start: next.start, end: next.end, widthBucket, heights }),
               )
             }
           }
@@ -1833,7 +1770,7 @@ export const Thread = memo(function Thread({
   const hasMoreHistory = shownFrom > 0 || hasOlder || hasHistoryGap
   const canCheckNearStart = hasMoreHistory && !held && !returnPending
   const needsWindowSync =
-    gapOpen || items.length - shownFrom > windowConfig.windowThreshold || windowState !== null
+    gapOpen || renderedCount > windowConfig.windowThreshold || activeWindow !== null
   const pendingCheckStart = useRef(false)
   const restingAutoLoadsRef = useRef(0)
   const lastAutoLoadRef = useRef<{
@@ -1890,7 +1827,42 @@ export const Thread = memo(function Thread({
     setOlderAutoPausedSession((prev) => (prev === nextPaused ? prev : nextPaused))
 
     if (action === 'show-more') {
-      startTransition(() => showFrom(shownFrom - MORE_ITEMS))
+      const nextFrom = Math.max(0, shownFrom - MORE_ITEMS)
+      const curWin = windowStateRef.current
+      const nextWin = planShowMoreWindow(
+        curWin,
+        nextFrom,
+        items.length,
+        windowConfig.hardCapMounted,
+        !selected && !returnPending && !held && revealing.current === null && !gapOpenRef.current,
+      )
+      if (nextWin?.measureBeforeEvict && content.current) {
+        measureBeforeEvict(content.current, nextWin.start, nextWin.end, curWin)
+      }
+      startTransition(() => {
+        showFrom(nextFrom)
+        if (nextWin) {
+          setWindowState({
+            items,
+            start: nextWin.start,
+            end: nextWin.end,
+            widthBucket: activeWidthBucket.current,
+            heights: measuredHeights.current,
+          })
+        }
+      })
+      const canPrefetch =
+        !held &&
+        !returnPending &&
+        !hasHistoryGap &&
+        !working &&
+        hasOlder &&
+        !restingAtBottom &&
+        userScrolledRef.current &&
+        !stalledWithoutScrollRef.current
+      if (shouldPrefetchOlder(view, canPrefetch, nextFrom)) {
+        void loadOlder(sessionId, false, { silent: true })
+      }
     } else if (action === 'load-older') {
       if (replica?.loadingOlder) return
       const started = loadOlder(sessionId)
@@ -1960,13 +1932,18 @@ export const Thread = memo(function Thread({
     }
   }, [
     sessionId,
+    items,
     order.length,
+    selected,
     held,
     returnPending,
+    working,
     hasOlder,
     hasHistoryGap,
     shownFrom,
     showFrom,
+    windowConfig.hardCapMounted,
+    measureBeforeEvict,
     loadHistoryGap,
   ])
 
@@ -2259,8 +2236,16 @@ export const Thread = memo(function Thread({
   }, [needsWindowSync, scheduleScrollSync, syncFollow, recordKeptPageScroll])
 
   useEffect(() => {
+    // Merge any completed silent prefetch at the start of the next frame, cancelling any stale
+    // scroll check from the pre-merge closure so it never interrupts an in-flight transition.
+    flushReadyOlderPage(sessionId, () => {
+      if (windowFrame.current !== 0) {
+        cancelAnimationFrame(windowFrame.current)
+        windowFrame.current = 0
+      }
+    })
     scheduleScrollSync()
-  }, [scheduleScrollSync, items.length, shownFrom])
+  }, [sessionId, scheduleScrollSync, renderedSliceKey])
 
   useEffect(
     () => () => {
@@ -2331,8 +2316,7 @@ export const Thread = memo(function Thread({
 
   // Read, not watched: an estimate matters only until its item first lays out.
   const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
-  const renderedCount = items.length - shownFrom
-  const canVirtualize = windowState !== null && renderedCount > windowConfig.windowThreshold
+  const canVirtualize = activeWindow !== null && renderedCount > windowConfig.windowThreshold
   const tailCutoff = items.length - windowConfig.pinTail
 
   return (
@@ -2395,13 +2379,13 @@ export const Thread = memo(function Thread({
                 const estimate = estimateOf(item, byId)
                 const spacingClass = index > 0 ? spacing(item, items[index - 1]!) : ''
                 const gapPlaceholder = gapOpen && index >= gapStart && index < gapEnd
-                const measured = canVirtualize ? windowState.heights.get(item.key) : undefined
+                const measured = canVirtualize ? activeWindow.heights.get(item.key) : undefined
                 const virtualizedHeight =
                   !gapPlaceholder &&
                   canVirtualize &&
                   index < tailCutoff &&
                   item.key !== pinnedKey &&
-                  (index < windowState.start || index > windowState.end)
+                  (index < activeWindow.start || index > activeWindow.end)
                     ? (measured ?? estimate)
                     : null
                 const isTail =

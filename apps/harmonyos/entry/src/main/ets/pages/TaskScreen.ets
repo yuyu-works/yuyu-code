@@ -25,13 +25,16 @@ import type { TaskUpdatePatch } from '../state/LiveSessions';
 import { mayHaveArrived } from '../state/PendingSend';
 import { WorkflowStepOver } from '../state/WorkflowNote';
 import type { WorkflowNote } from '../state/WorkflowNote';
-import { targetComputerNotPairedText, taskReadFailed } from '../yuyu/YuyuWorkflowText';
+import {
+  missingTargetComputerKind, targetComputerNotPairedText, taskReadFailed, taskStepChangedText, taskStepMoved,
+} from '../yuyu/YuyuWorkflowText';
 import { taskWorktreeQuestion } from '../state/WorktreeQuestions';
 import { BarSize, Motion } from '../theme/Metrics';
 import type { ThemePalette } from '../theme/Palette';
 import type { PopAnchor } from '../theme/PopPlace';
 import { withAlpha } from '../theme/PullColors';
 import { stringsFor } from '../theme/Strings';
+import { damagedPairingsStrings } from '../theme/DamagedPairingsStrings';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { taskStatusLabel, workflowCopy } from '../theme/WorkflowStrings';
@@ -112,6 +115,7 @@ export struct TaskScreen {
   onReturn: (sessionId: string) => void = () => {};
   onOpenDocument: (hostId: string, taskId: string, artifactId: string, version: number, title: string, reviewRoundId: string) => void = () => {};
   onOpenLink?: (url: string) => void;
+  onRepairPairing?: () => void;
   /** The files it works on, or the changes in them. */
   onOpenFolder: (hostId: string, path: string, panel: 'files' | 'changes') => void = () => {};
   /** A new conversation in its project, with what it made. */
@@ -440,14 +444,54 @@ export struct TaskScreen {
     };
   }
 
-  private async runAction(work: () => Promise<void>): Promise<boolean> {
+  private shownNeedOf(kind: 'review' | 'person' | 'retry' | 'circuit_breaker', stepId?: string,
+    roundId?: string): TaskNeedSummary | undefined {
+    const shown = this.displayedView ?? this.taskView();
+    if (shown === undefined || shown.summary.id !== this.taskId ||
+      (shown.summary.hostId !== undefined && shown.summary.hostId !== this.hostId)) {
+      return undefined;
+    }
+    const key = this.dockNeed;
+    return actionableTaskNeeds(shown, true).find((need: TaskNeedSummary): boolean => {
+      if (kind === 'review') return need.kind === 'review' && need.roundId === roundId;
+      if (kind === 'person') return need.kind === 'person' && need.roundId === roundId;
+      if (key.length > 0 && taskNeedKey(need) !== key) return false;
+      if (kind === 'circuit_breaker') return need.kind === 'circuit_breaker';
+      return need.stepId === stepId && (need.kind === 'blocked' || need.kind === 'stuck');
+    });
+  }
+
+  private async runAction(
+    work: () => Promise<void>,
+    need?: TaskNeedSummary,
+    blockedByGuard?: () => boolean,
+  ): Promise<boolean> {
     if (this.actionBusy || !this.hostOnline()) return false;
     this.actionBusy = true;
+    const host = this.hostId;
+    const task = this.taskId;
     try {
       await work();
       return true;
     } catch (e) {
-      this.store.showToast((e as Error).message, '', undefined, 'alert');
+      const error = e as Error;
+      const blocked = blockedByGuard !== undefined && blockedByGuard();
+      const moved = (need !== undefined || blocked) && await taskStepMoved({
+        error,
+        need,
+        blockedByGuard: blocked,
+        hostOnline: this.hostId === host && this.taskId === task && this.hostOnline() && !this.away(),
+        current: (): TaskViewSummary | undefined =>
+          this.hostId === host && this.taskId === task ? this.taskView() : undefined,
+        reread: async (): Promise<TaskViewSummary | undefined> => {
+          if (this.hostId !== host || this.taskId !== task) return undefined;
+          await this.store.loadTaskView(host, task);
+          return this.hostId === host && this.taskId === task ? this.taskView() : undefined;
+        },
+      });
+      if (this.hostId === host && this.taskId === task) {
+        this.store.showToast(moved ? taskStepChangedText(this.lang) : error.message, '', undefined, 'alert');
+      }
       return false;
     } finally {
       this.actionBusy = false;
@@ -573,6 +617,22 @@ export struct TaskScreen {
       outputs.filter((output: TaskDeliverable): boolean => output.kind === 'document'));
   }
 
+  private showMissingTargetComputerToast(targetHost: string): void {
+    const kind = missingTargetComputerKind(targetHost, this.store.hostsUnread, this.store.unreadableHostIds);
+    if (kind === 'unpaired') {
+      this.store.showToast(targetComputerNotPairedText(this.lang), '', undefined, 'alert');
+      return;
+    }
+    const damaged = damagedPairingsStrings(this.lang);
+    const message = kind === 'unread' ? damaged.closedTitle : damaged.oneDamaged;
+    const repair = this.onRepairPairing;
+    if (repair !== undefined) {
+      this.store.showToast(message, stringsFor(this.lang).hostsTitle, repair, 'alert', 6);
+    } else {
+      this.store.showToast(message, '', undefined, 'alert');
+    }
+  }
+
   private openSession(id: string): void {
     if (id.length === 0) return;
     const full = stepSessionKey(this.hostId, id);
@@ -582,7 +642,7 @@ export struct TaskScreen {
     }
     const targetHost = stepSessionHost(this.hostId, full);
     if (!this.store.hosts.some((host: HostSummary): boolean => host.id === targetHost)) {
-      this.store.showToast(targetComputerNotPairedText(this.lang), '', undefined, 'alert');
+      this.showMissingTargetComputerToast(targetHost);
       return;
     }
     this.onOpenSession(full);
@@ -1092,30 +1152,55 @@ export struct TaskScreen {
             },
             agentNameOf: (id: string): string => this.store.agentDisplayName(this.hostId, id),
             onReview: (roundId: string, approve: boolean, note?: string): Promise<boolean> => {
+              const need = this.shownNeedOf('review', undefined, roundId);
               return this.runAction(async (): Promise<void> => {
                 await this.store.reviewTaskRound(this.hostId, this.taskId, roundId, approve, note);
-              });
+              }, need);
             },
             onAnswer: (roundId: string, outcome: string, note?: string): Promise<boolean> => {
+              const need = this.shownNeedOf('person', undefined, roundId);
               return this.runAction(async (): Promise<void> => {
                 await this.store.answerTaskStep(this.hostId, this.taskId, roundId, outcome, note);
-              });
+              }, need);
             },
             onRetryStep: (stepId: string, identity: string, note?: string): Promise<boolean> => {
+              const host = this.hostId;
+              const task = this.taskId;
+              const need = this.shownNeedOf('retry', stepId);
+              const guard = this.guardNeed(stepId, identity);
+              let blocked = false;
               return this.runAction(async (): Promise<void> => {
-                await this.store.retryTaskStep(this.hostId, this.taskId, stepId, note, this.guardNeed(stepId, identity));
-              });
+                await this.store.retryTaskStep(this.hostId, this.taskId, stepId, note, (): boolean => {
+                  const ok = guard();
+                  if (!ok && this.hostId === host && this.taskId === task) blocked = true;
+                  return ok;
+                });
+              }, need, (): boolean => blocked);
             },
             onExtend: (by: TaskExtendLimit, note?: string): Promise<boolean> => {
+              const host = this.hostId;
+              const task = this.taskId;
+              const need = this.shownNeedOf('circuit_breaker');
+              const guard = this.guardNeed();
+              let blocked = false;
               return this.runAction(async (): Promise<void> => {
-                await this.store.extendTaskLimit(this.hostId, this.taskId, by, note, this.guardNeed());
-              });
+                await this.store.extendTaskLimit(this.hostId, this.taskId, by, note, (): boolean => {
+                  const ok = guard();
+                  if (!ok && this.hostId === host && this.taskId === task) blocked = true;
+                  return ok;
+                });
+              }, need, (): boolean => blocked);
             },
             onPickAgent: (stepId: string): void => this.pickAgent(stepId),
             onCancelTask: (): void => { this.stopping = true; },
             onOpenSession: (sessionId: string): void => this.openSession(sessionId),
             onOpenDocument: (artifactId: string, version: number, title: string, reviewRoundId?: string): void =>
               this.openDocument(artifactId, version, title, reviewRoundId ?? ''),
+            onStepMoved: (): void => {
+              if (this.summary() !== undefined) {
+                this.store.showToast(taskStepChangedText(this.lang), '', undefined, 'alert');
+              }
+            },
           });
         }
         .width('100%')
