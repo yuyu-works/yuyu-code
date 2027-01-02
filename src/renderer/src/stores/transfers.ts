@@ -86,6 +86,16 @@ export function clearCompletedTransfers(): void {
   }))
 }
 
+/** Dismisses all failed transfers, cancelling each on the host just like dismissing one by one. */
+export function clearFailedTransfers(): void {
+  const failed = useTransfersStore.getState().items.filter((item) => item.state === 'error')
+  if (failed.length === 0) return
+  for (const item of failed) giveUp(item)
+  useTransfersStore.setState((state) => ({
+    items: state.items.filter((item) => item.state !== 'error'),
+  }))
+}
+
 export async function cancelTransfer(id: string): Promise<void> {
   try {
     await window.kettu.remote.cancelTransfer(id)
