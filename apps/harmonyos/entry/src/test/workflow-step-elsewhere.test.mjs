@@ -5,7 +5,7 @@ import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-pag
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { parseTaskSummary, parseTaskView } from '../main/ets/state/WorkflowProtocol.ts';
-import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
+import { missingTargetComputerKind, targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
 import * as overviewWords from '../main/ets/yuyu/parity/YuyuOverviewText.ts';
 import { openApp } from './app-store.mjs';
 import { workflowParts } from './workflow-parts.mjs';
@@ -177,7 +177,7 @@ test('YuyuOverviewDetailPage openSession keeps remote step host and preserves lo
   const opened = [];
   const toasts = [];
   const scope = {
-    ...kit, ...overviewWords, targetComputerNotPairedText,
+    ...kit, ...overviewWords, missingTargetComputerKind, targetComputerNotPairedText, ...load('theme/DamagedPairingsStrings.ets'),
     LengthMetrics: { vp: n => n },
     scaledFont: n => n,
     securityLock: { isLocked: false },
@@ -890,4 +890,140 @@ test('archived task project disables only Keep going while Stop workflow stays e
   pendingRead.resolve(f2.view());
   await settle();
   assert.deepEqual(f2.calls, []);
+});
+
+
+test('TaskScreen and YuyuOverviewDetailPage distinguish damaged or unread pairings from unpaired computers and open repair', () => {
+  const { damagedPairingsStrings } = load('theme/DamagedPairingsStrings.ets');
+  const { stringsFor } = load('theme/Strings.ets');
+
+  // TaskScreen
+  for (const lang of ['zh-CN', 'en']) {
+    const view = remoteTaskView();
+    const opened = [];
+    const toasts = [];
+    let repaired = 0;
+    const store = {
+      hosts: [{ id: 'mac', name: 'Studio Mac' }],
+      hostsUnread: false,
+      unreadableHostIds: ['linux'],
+      tasks: [view.summary],
+      taskViewFor: (h, id) => (h === 'mac' && id === 't1' ? view : undefined),
+      loadTaskView: async () => view,
+      resolveWorkflowSource: async () => undefined,
+      isHostConnected: () => true,
+      isHostCutOff: () => false,
+      hostById: id => store.hosts.find(h => h.id === id),
+      hostSignal: () => 'connected',
+      findSession: () => undefined,
+      agentDisplayName: (_h, id) => id,
+      gitStatusByKey: {},
+      textSizeIndex: 2,
+      activeThread: { entries: [] },
+      workflowNoteRevision: 0,
+      workflowNote: () => ({ text: () => '', isSending: () => false, unanswered: () => undefined }),
+      showToast: (msg, action, onAction, icon) => toasts.push({ msg, action, onAction, icon }),
+    };
+    const screen = open(TaskScreen, {
+      store, hostId: 'mac', taskId: 't1', palette: {}, lang,
+      onOpenSession: sid => opened.push(sid),
+      onRepairPairing: () => { repaired += 1; },
+    });
+
+    // 1. Damaged pairing on target computer -> oneDamaged + repair action (not "not paired").
+    screen.openSession('linux/s-remote-2');
+    assert.deepEqual(opened, []);
+    assert.equal(toasts.length, 1);
+    assert.equal(toasts[0].msg, damagedPairingsStrings(lang).oneDamaged);
+    assert.equal(toasts[0].action, stringsFor(lang).hostsTitle);
+    assert.equal(toasts[0].icon, 'alert');
+    toasts[0].onAction();
+    assert.equal(repaired, 1);
+
+    // 2. Whole paired computer list unreadable -> closedTitle + repair action.
+    toasts.length = 0;
+    store.hostsUnread = true;
+    store.unreadableHostIds = [];
+    screen.openSession('linux/s-remote-2');
+    assert.equal(toasts.length, 1);
+    assert.equal(toasts[0].msg, damagedPairingsStrings(lang).closedTitle);
+    assert.equal(toasts[0].action, stringsFor(lang).hostsTitle);
+    toasts[0].onAction();
+    assert.equal(repaired, 2);
+
+    // 3. Truly unpaired -> targetComputerNotPairedText without repair action.
+    toasts.length = 0;
+    store.hostsUnread = false;
+    store.unreadableHostIds = [];
+    screen.openSession('linux/s-remote-2');
+    assert.equal(toasts.length, 1);
+    assert.equal(toasts[0].msg, targetComputerNotPairedText(lang));
+    assert.equal(toasts[0].action, '');
+    assert.equal(toasts[0].onAction, undefined);
+  }
+
+  // YuyuOverviewDetailPage
+  for (const lang of ['zh-CN', 'en']) {
+    const opened = [];
+    const toasts = [];
+    let repaired = 0;
+    const scope = {
+      ...kit, ...overviewWords, targetComputerNotPairedText, damagedPairingsStrings, stringsFor,
+      missingTargetComputerKind,
+      LengthMetrics: { vp: n => n },
+      scaledFont: n => n,
+      securityLock: { isLocked: false, lockCount: 0 },
+      accountSession: { sessionGeneration: 1 },
+      formatRelativeTimestamp: () => 'now',
+      formatRoutineSchedule: () => 'Every day',
+      claimOverviewAction: () => true,
+      releaseOverviewAction() {},
+      overviewNote: () => ({ text: () => '', isSending: () => false, unanswered: () => undefined }),
+      overviewRetryId: () => '',
+      overviewBotTarget: () => undefined,
+      OverviewSelection: class {},
+      HostCallError: class extends Error {},
+      HostRequestNotStarted: class extends Error {},
+      isUnsentHostRequest: () => false,
+    };
+    const { YuyuOverviewDetailPage } = load('yuyu/parity/YuyuOverviewDetailPage.ets', scope);
+    const store = {
+      hosts: [{ id: 'mac', name: 'Mac' }],
+      hostsUnread: false,
+      unreadableHostIds: ['linux'],
+      artifacts: [],
+      workflowOwner: () => 'o',
+      hostPairingKey: () => 'p',
+      hostConnectionGeneration: () => 1,
+      isHostConnected: () => true,
+      taskViewFor: () => undefined,
+      showToast: (msg, action, onAction, icon) => toasts.push({ msg, action, onAction, icon }),
+    };
+    const page = open(YuyuOverviewDetailPage, {
+      store,
+      item: { id: 'item-1', hostId: 'mac', kind: 'task' },
+      palette: {},
+      language: lang,
+      onOpenSession: sid => opened.push(sid),
+      onRepairPairing: () => { repaired += 1; },
+    });
+
+    page.openSession('linux/s-remote-2');
+    assert.deepEqual(opened, []);
+    assert.equal(toasts.length, 1);
+    assert.equal(toasts[0].msg, damagedPairingsStrings(lang).oneDamaged);
+    assert.equal(toasts[0].action, stringsFor(lang).hostsTitle);
+    toasts[0].onAction();
+    assert.equal(repaired, 1);
+
+    toasts.length = 0;
+    store.hostsUnread = true;
+    store.unreadableHostIds = [];
+    page.openSession('linux/s-remote-2');
+    assert.equal(toasts.length, 1);
+    assert.equal(toasts[0].msg, damagedPairingsStrings(lang).closedTitle);
+    assert.equal(toasts[0].action, stringsFor(lang).hostsTitle);
+    toasts[0].onAction();
+    assert.equal(repaired, 2);
+  }
 });

@@ -2,7 +2,7 @@
 // Upstream sync replaces entry/src/main/ets/theme/*Strings.ets whole, so copy
 // owned by Yuyu Code lives here and selects language by the same zh prefix rule.
 
-import type { LooseWorktreeCommits } from '../../../../../yuyu_kit/src/main/ets/model/WorktreeRemoval';
+import type { LooseWorktreeCommits, WorktreeHold } from '../../../../../yuyu_kit/src/main/ets/model/WorktreeRemoval';
 
 function isZh(language: string): boolean {
   return language.toLowerCase().startsWith('zh');
@@ -145,4 +145,46 @@ const setupZh: SetupText = {
 
 export function worktreeSetupText(language: string): SetupText {
   return isZh(language) ? setupZh : setupEn;
+}
+
+/** Lines shown in the removal sheet for a task worktree: removed checkouts, kept holds, and host notices. */
+export function taskWorktreeOutcomeLines(
+  holds: WorktreeHold[],
+  holdWords: (items: WorktreeHold[]) => string[],
+  removedPaths: string[] | undefined,
+  notices: string[] | undefined,
+  language: string,
+): string[] {
+  const zh = isZh(language);
+  const sep = zh ? '：' : ': ';
+  const lines: string[] = [];
+  const removed: string[] = [];
+  if (removedPaths !== undefined) {
+    for (let i = 0; i < removedPaths.length; i++) {
+      const item = removedPaths[i].trim();
+      if (item.length > 0) removed.push(item);
+    }
+  }
+  if (removed.length > 0) {
+    const label = zh ? '已移除一部分工作树' : 'Some worktrees were removed';
+    lines.push(`${label}${sep}${removed.join(' · ')}`);
+    for (let i = 0; i < holds.length; i++) {
+      const hold = holds[i];
+      const why = holdWords([hold])[0] ?? '';
+      const target = hold.path.length > 0 ? hold.path : hold.repo;
+      lines.push(target.length > 0 ? `${target}${sep}${why}` : why);
+    }
+  } else {
+    const reasons = holdWords(holds);
+    for (let i = 0; i < reasons.length; i++) {
+      lines.push(reasons[i]);
+    }
+  }
+  if (notices !== undefined) {
+    for (let i = 0; i < notices.length; i++) {
+      const note = notices[i].trim();
+      if (note.length > 0) lines.push(note);
+    }
+  }
+  return lines;
 }
