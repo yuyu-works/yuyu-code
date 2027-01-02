@@ -2070,7 +2070,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       async (again) => {
         const t = takeovers()
         const done = t.click('pane')
-        pruneRemoteDesktopSessions(new Set())
+        pruneRemoteDesktopSessions([])
         if (again) {
           t.panel()
           t.ready('view', true)
@@ -5965,7 +5965,12 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     'takes the control over from a window that is about to close: %s',
     async (how) => {
       const t = await besideWindow()
-      if (how === 'read-only') await setRemoteDesktopMode('pointer', 'view')
+      if (how === 'read-only') {
+        t.mode('control', 'v')
+        await toggleRemoteDesktopReadOnly('pointer')
+        t.mode('view', 'near')
+        expect(t.snapshot().watchOnly).toBe('user')
+      }
       if (how === 'locked') t.control({ type: 'notice', code: 'screen_locked', message: '' })
       if (how === 'no picture') {
         await selectRemoteDesktopDisplay('pointer', 1)

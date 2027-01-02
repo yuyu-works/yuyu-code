@@ -1123,6 +1123,13 @@ it.each([
       send({ type: 'open', target: { ...target, displayIndex: 0 } })
       expect(fake.event).not.toHaveBeenCalled()
       windows.closeOf(remaining.sender)
+      send({
+        type: 'relieved',
+        hostId: 'studio',
+        viewerId: 'main',
+        from: 'second',
+        done: true,
+      })
       send({ ...live, displays: [{ id: 78, index: 0 }] })
       expect(windows.list()).toEqual([])
       fake.show.mockClear()
@@ -1182,8 +1189,16 @@ it.each([
     windows.closeAll()
   }
   if (action === 'close' || action.startsWith('unplug')) {
-    if (action === 'close') windows.closeOf(first.sender)
-    else {
+    if (action === 'close') {
+      windows.closeOf(first.sender)
+      next.send({
+        type: 'relieved',
+        hostId: 'studio',
+        viewerId: 'second',
+        from: 'retry',
+        done: true,
+      })
+    } else {
       const displays = [{ id: 78, index: 0 }]
       if (action === 'unplug with spare') displays.push({ id: 79, index: 1 })
       next.send({ ...state, viewerId: 'second', displays })
