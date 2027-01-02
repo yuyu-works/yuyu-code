@@ -1,12 +1,17 @@
-import { cleanup, render, renderHook } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { DEFAULT_SETTINGS, type Pet } from '@shared/settings'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { PetLetter } from '@renderer/features/session/letter/pet-letter'
+import { useErrand } from '@renderer/features/session/letter/use-letter'
 import { createPet } from '@renderer/features/session/pet/actor'
 import { createFigure, usePetMotion } from '@renderer/features/session/pet/figure'
+import { NewSessionPet } from '@renderer/features/session/pet/new-session-pet'
 import { petPlace } from '@renderer/features/session/pet/place'
+import { useSkipped } from '@renderer/features/session/pet/skipped'
 import { setWindowBlurred } from '@renderer/lib/page-visibility'
-import { useLetterStore } from '@renderer/stores/letter'
+import { closedLetter, openLetter, useLetterStore } from '@renderer/stores/letter'
+import { useSettingsStore } from '@renderer/stores/settings'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -14,10 +19,18 @@ beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
 })
 
+const defaultSettingsUpdate = useSettingsStore.getState().update
+
 afterEach(() => {
   cleanup()
   setWindowBlurred(false)
-  useLetterStore.setState({ byHost: {} })
+  useLetterStore.setState({ byHost: {}, open: null, closing: false, waiting: null })
+  useSettingsStore.setState({
+    settings: DEFAULT_SETTINGS,
+    loaded: false,
+    update: defaultSettingsUpdate,
+  })
+  useSkipped.setState({ day: 0, turns: 0 })
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
@@ -168,3 +181,233 @@ it('caps the backing bitmap at high zoom and restores the native resolution on z
   figure.on(box, 2)
   expect([canvas.width, canvas.height]).toEqual([300, 184])
 })
+
+function seedLetter(hidden = true) {
+  useLetterStore.setState({
+    byHost: {
+      '': {
+        letter: {
+          id: 'letter-2026',
+          status: 'available',
+          amount: '1',
+          currency: 'CNY',
+          validHours: 1,
+          endsAt: Date.now() + 3600000,
+          expiresAt: null,
+        },
+        hidden,
+        read: false,
+        connected: false,
+        credits: {},
+      },
+    },
+    open: null,
+    closing: false,
+    waiting: null,
+  })
+}
+
+function mountNewSessionPet({
+  pet = 'yu' as Pet,
+  showPet = true,
+  submitting = false,
+  saveFails = false,
+}: {
+  pet?: Pet
+  showPet?: boolean
+  submitting?: boolean
+  saveFails?: boolean
+} = {}) {
+  let rejectNext = saveFails
+  useSettingsStore.setState({
+    settings: {
+      ...DEFAULT_SETTINGS,
+      appearance: { ...DEFAULT_SETTINGS.appearance, showPet, pet },
+    },
+    loaded: true,
+    async update(patch) {
+      if (rejectNext) throw new Error('save failed')
+      useSettingsStore.setState((state) => ({
+        settings: {
+          ...state.settings,
+          appearance: { ...state.settings.appearance, ...patch.appearance },
+        },
+      }))
+    },
+  })
+
+  // Give NewSessionPet a real composer seat with plenty of room for both boat and pixel pets.
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(672)
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+    x: 1108,
+    y: 293,
+    left: 1108,
+    top: 293,
+    right: 1108,
+    bottom: 293,
+    width: 0,
+    height: 0,
+    toJSON: () => ({}),
+  })
+  vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue({
+    x: 0,
+    y: 200,
+    left: 0,
+    top: 200,
+    right: 850,
+    bottom: 240,
+    width: 850,
+    height: 40,
+    toJSON: () => ({}),
+  })
+
+  const page = (isSubmitting: boolean) => (
+    <TooltipProvider>
+      <div>
+        <h1>New session</h1>
+        <div>
+          <NewSessionPet draft="draft-1" submitting={isSubmitting} blocked={false} />
+        </div>
+      </div>
+    </TooltipProvider>
+  )
+
+  const view = render(page(submitting))
+  return {
+    view,
+    setSubmitting: (next: boolean) => view.rerender(page(next)),
+    setRejectNext: (fail: boolean) => {
+      rejectNext = fail
+    },
+  }
+}
+
+it('stays hidden when a letter opens and closes while hiding is still under way', async () => {
+  seedLetter(true)
+  const { view } = mountNewSessionPet({ pet: 'yu', showPet: true })
+  const hit = view.container.querySelector<HTMLElement>('.kettu-pet__hit')!
+  expect(hit).not.toBeNull()
+
+  // Open the context menu and click the "Hide" item (the third menuitem when a letter exists).
+  fireEvent.contextMenu(hit)
+  const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+  expect(items.length).toBeGreaterThanOrEqual(4)
+  await act(async () => {
+    fireEvent.click(items[2]!)
+  })
+
+  // Still mid-departure: showPet is saved false, leaving is still true.
+  expect(useSettingsStore.getState().settings.appearance.showPet).toBe(false)
+  expect(view.container.querySelector('.kettu-pet')).not.toBeNull()
+
+  act(() => {
+    vi.advanceTimersByTime(300)
+  })
+  act(() => {
+    openLetter(false, null, true)
+  })
+  act(() => {
+    vi.advanceTimersByTime(100)
+  })
+  act(() => {
+    closedLetter()
+  })
+  act(() => {
+    vi.advanceTimersByTime(3000)
+  })
+
+  expect(view.container.querySelector('.kettu-pet')).toBeNull()
+})
+
+it('restores the companion after closing a letter when the saved switch was turned back on', async () => {
+  seedLetter(true)
+  const { view } = mountNewSessionPet({ pet: 'yu', showPet: true })
+  const hit = view.container.querySelector<HTMLElement>('.kettu-pet__hit')!
+
+  fireEvent.contextMenu(hit)
+  const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+  await act(async () => {
+    fireEvent.click(items[2]!)
+  })
+
+  act(() => {
+    vi.advanceTimersByTime(300)
+  })
+  act(() => {
+    openLetter(false, null, true)
+  })
+  act(() => {
+    vi.advanceTimersByTime(100)
+  })
+  // User undoes hiding or turns it back on in Settings while the letter is open.
+  act(() => {
+    useSettingsStore.setState((state) => ({
+      settings: {
+        ...state.settings,
+        appearance: { ...state.settings.appearance, showPet: true },
+      },
+    }))
+  })
+  act(() => {
+    vi.advanceTimersByTime(200)
+  })
+  act(() => {
+    closedLetter()
+  })
+  act(() => {
+    vi.advanceTimersByTime(3000)
+  })
+
+  const petBox = view.container.querySelector<HTMLElement>('.kettu-pet')
+  expect(petBox).not.toBeNull()
+  expect(petBox!.style.opacity).toBe('1')
+})
+
+it('does not call comeBack from useErrand when the saved switch is off', () => {
+  seedLetter(true)
+  const comeBack = vi.fn()
+  const leave = vi.fn()
+  const pressed = vi.fn()
+  const actor = {
+    dress: vi.fn(),
+    swap: vi.fn(),
+    leave,
+    comeBack,
+    typed: vi.fn(),
+    sent: vi.fn(),
+    notSent: vi.fn(),
+    pressed,
+    setStill: vi.fn(),
+    setPaused: vi.fn(),
+  }
+  const hook = renderHook(({ shown }: { shown: boolean }) => useErrand(actor, shown), {
+    initialProps: { shown: false },
+  })
+  act(() => {
+    openLetter(false, null, true)
+  })
+  act(() => {
+    vi.advanceTimersByTime(100)
+  })
+  act(() => {
+    closedLetter()
+  })
+  expect(comeBack).not.toHaveBeenCalled()
+  expect(pressed).not.toHaveBeenCalled()
+
+  // Also when shown was true on open, then turned off before closing.
+  hook.rerender({ shown: true })
+  act(() => {
+    openLetter(false, null, true)
+  })
+  act(() => {
+    vi.advanceTimersByTime(500)
+  })
+  expect(leave).toHaveBeenCalledTimes(1)
+  hook.rerender({ shown: false })
+  act(() => {
+    closedLetter()
+  })
+  expect(comeBack).not.toHaveBeenCalled()
+})
+

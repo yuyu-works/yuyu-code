@@ -56,6 +56,7 @@ export function NewSessionPet({
   const { t, i18n } = useTranslation(['session', 'common', 'yuyu'])
   const letter = useLetter()
   const [choice, ask] = usePetChoice()
+  const letterOpen = useLetterStore((s) => s.open !== null)
   const [day, setDay] = useState(() => dayOf(new Date()))
   const skipped = useSkipped((s) => (s.day === day ? s.turns : 0))
   const pet = petOn(choice.pet, day, skipped)
@@ -66,6 +67,7 @@ export function NewSessionPet({
   const still = usePrefersReducedMotion()
   /** Hidden from its own menu, and still on its way into the composer. */
   const [leaving, setLeaving] = useState(false)
+  if (leaving && choice.showPet) setLeaving(false)
   const hiddenHere = useRef(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [tipOpen, setTipOpen] = useState(false)
@@ -85,12 +87,19 @@ export function NewSessionPet({
   usePetMotion(actor, seated, boat, () => setDay(dayOf(new Date())))
   // Undo, turning it back on in Settings and a failed hide all restore the same companion.
   useLayoutEffect(() => {
-    if (choice.showPet && seated && hiddenHere.current) {
+    if (!choice.showPet) {
+      hiddenHere.current = true
+      return
+    }
+    if (letterOpen) {
       hiddenHere.current = false
-      setLeaving(false)
+      return
+    }
+    if (seated && hiddenHere.current) {
+      hiddenHere.current = false
       actor.comeBack()
     }
-  }, [actor, choice.showPet, seated])
+  }, [actor, choice.showPet, letterOpen, seated])
   useEffect(
     () =>
       onAppEvent((event) => {
@@ -103,7 +112,7 @@ export function NewSessionPet({
     if (submitting) actor.sent()
     else actor.notSent()
   }, [actor, submitting])
-  useErrand(actor)
+  useErrand(actor, choice.showPet)
 
   if (blocked) return null
   if (!(choice.showPet || leaving)) return <PetLetter place={null} />
