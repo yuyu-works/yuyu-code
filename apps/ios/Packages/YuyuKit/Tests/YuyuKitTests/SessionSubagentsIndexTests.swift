@@ -31,18 +31,18 @@ import Testing
       "agentId": "claude-code",
       "projectPath": "/p",
       "scratch": false,
-      "title": title.map(JSONValue.string) ?? nil,
+      "title": title.map(JSONValue.string) ?? .null,
       "status": "ready",
       "attention": "none",
       "permissionCount": 0,
       "createdAt": .double(createdAt),
       "updatedAt": .double(updatedAt),
-      "parentId": parentId.map(JSONValue.string) ?? nil,
+      "parentId": parentId.map(JSONValue.string) ?? .null,
       "origin": .string(origin.rawValue),
       "description": nil,
       "missing": false,
-      "archivedAt": archivedAt.map(JSONValue.double) ?? nil,
-      "acpSessionId": acpSessionId.map(JSONValue.string) ?? nil,
+      "archivedAt": archivedAt.map(JSONValue.double) ?? .null,
+      "acpSessionId": acpSessionId.map(JSONValue.string) ?? .null,
     ]).decode()
   }
 
@@ -88,28 +88,29 @@ import Testing
           id: id, parentId: parentId, origin: origin, createdAt: createdAt, archivedAt: archived)
       }
 
-      let built = HomeTreeBuilder.build(summaries: summaries, tasks: [:], projects: [])
+      let snapshot = summaries
+      let built = HomeTreeBuilder.build(summaries: snapshot, tasks: [:], projects: [])
       let index = built.index
 
       for id in ids {
         #expect(
-          SessionSubagents.directSubagents(of: id, index: index, summary: { summaries[$0] })
-            == SessionSubagents.directSubagents(of: id, in: summaries),
+          SessionSubagents.directSubagents(of: id, index: index, summary: { snapshot[$0] })
+            == SessionSubagents.directSubagents(of: id, in: snapshot),
           "directSubagents mismatch on seed \(seed) for \(id)"
         )
         #expect(
-          SessionSubagents.allSubagents(of: id, index: index, summary: { summaries[$0] })
-            == SessionSubagents.allSubagents(of: id, in: summaries),
+          SessionSubagents.allSubagents(of: id, index: index, summary: { snapshot[$0] })
+            == SessionSubagents.allSubagents(of: id, in: snapshot),
           "allSubagents mismatch on seed \(seed) for \(id)"
         )
         #expect(
-          SessionSubagents.childSessions(of: id, index: index, summary: { summaries[$0] })
-            == SessionSubagents.childSessions(of: id, in: summaries),
+          SessionSubagents.childSessions(of: id, index: index, summary: { snapshot[$0] })
+            == SessionSubagents.childSessions(of: id, in: snapshot),
           "childSessions mismatch on seed \(seed) for \(id)"
         )
         #expect(
-          SessionSubagents.subSessionList(of: id, index: index, summary: { summaries[$0] })
-            == referenceSubSessionList(of: id, in: summaries),
+          SessionSubagents.subSessionList(of: id, index: index, summary: { snapshot[$0] })
+            == referenceSubSessionList(of: id, in: snapshot),
           "subSessionList mismatch on seed \(seed) for \(id)"
         )
       }
@@ -146,22 +147,20 @@ import Testing
     #expect(unrelatedFires == 0)
 
     // Updating a direct child or sub-agent under root notifies.
-    #expect(
-      observe {
-        var next = child
-        next.updatedAt = 900
-        store.apply(.sessionSummary(next))
-      } == 1
-    )
+    let childUpdateFires = observe {
+      var next = child
+      next.updatedAt = 900
+      store.apply(.sessionSummary(next))
+    }
+    #expect(childUpdateFires == 1)
 
     // Reparenting a session under root updates homeIndex and notifies.
-    #expect(
-      observe {
-        var moved = unrelated
-        moved.parentId = "root"
-        store.apply(.sessionSummary(moved))
-      } == 1
-    )
+    let reparentFires = observe {
+      var moved = unrelated
+      moved.parentId = "root"
+      store.apply(.sessionSummary(moved))
+    }
+    #expect(reparentFires == 1)
     #expect(store.subSessionList(of: "root").map(\.id) == ["sub-1", "child-1", "other"])
   }
 
@@ -188,47 +187,56 @@ import Testing
     }
 
     // First lookup triggers one scan covering the whole roster.
-    #expect(lookup("conv-a", members: roster1, gen: 1) == "sess-a")
+    let firstA = lookup("conv-a", members: roster1, gen: 1)
+    #expect(firstA == "sess-a")
     #expect(scanCount == 1)
 
     // Repeated lookups for any member in the same roster + generation perform 0 scans.
     for _ in 0..<100 {
-      #expect(lookup("conv-a", members: roster1, gen: 1) == "sess-a")
-      #expect(lookup("conv-b", members: roster1, gen: 1) == "sess-b")
-      #expect(lookup("conv-missing", members: roster1, gen: 1) == nil)
+      let hitA = lookup("conv-a", members: roster1, gen: 1)
+      let hitB = lookup("conv-b", members: roster1, gen: 1)
+      let hitMissing = lookup("conv-missing", members: roster1, gen: 1)
+      #expect(hitA == "sess-a")
+      #expect(hitB == "sess-b")
+      #expect(hitMissing == nil)
     }
     #expect(scanCount == 1)
 
     // Bumping acpGeneration (e.g. a session's acpSessionId changed) invalidates and rescans once.
     table["conv-b"] = "sess-b-v2"
-    #expect(lookup("conv-b", members: roster1, gen: 2) == "sess-b-v2")
+    let gen2B = lookup("conv-b", members: roster1, gen: 2)
+    #expect(gen2B == "sess-b-v2")
     #expect(scanCount == 2)
-    #expect(lookup("conv-a", members: roster1, gen: 2) == "sess-a")
+    let gen2A = lookup("conv-a", members: roster1, gen: 2)
+    #expect(gen2A == "sess-a")
     #expect(scanCount == 2)
 
     // Changing the member roster invalidates and rescans once.
     table["conv-c"] = "sess-c"
     let roster2 = roster1 + [SwarmMember(name: "worker-c", conversationId: "conv-c", role: .worker)]
-    #expect(lookup("conv-c", members: roster2, gen: 2) == "sess-c")
+    let roster2C = lookup("conv-c", members: roster2, gen: 2)
+    #expect(roster2C == "sess-c")
     #expect(scanCount == 3)
-    #expect(lookup("conv-a", members: roster2, gen: 2) == "sess-a")
+    let roster2A = lookup("conv-a", members: roster2, gen: 2)
+    #expect(roster2A == "sess-a")
     #expect(scanCount == 3)
 
     // Reset forces a fresh scan on next call.
     cache.reset()
-    #expect(lookup("conv-a", members: roster2, gen: 2) == "sess-a")
+    let afterResetA = lookup("conv-a", members: roster2, gen: 2)
+    #expect(afterResetA == "sess-a")
     #expect(scanCount == 4)
   }
 }
 
-@Observable private final class IndexedSubSessionsStore {
+@Observable fileprivate final class IndexedSubSessionsStore {
   @ObservationIgnored private var cache = HostCache()
   @ObservationIgnored private var summaryRevision = 0
   private(set) var summaries: [String: SessionSummary] = [:]
   @ObservationIgnored private var byId: [String: Slot] = [:]
   private(set) var homeIndex = HomeTreeIndex()
 
-  @Observable private final class Slot {
+  @Observable fileprivate final class Slot {
     var value: SessionSummary?
     init(_ value: SessionSummary?) { self.value = value }
   }

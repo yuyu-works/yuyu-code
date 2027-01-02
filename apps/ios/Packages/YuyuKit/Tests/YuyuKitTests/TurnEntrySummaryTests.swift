@@ -68,13 +68,13 @@ private func userJSON(
   var obj: JSONObject = [
     "kind": "user",
     "id": .string(id),
-    "content": [["type": "text", "text": "Prompt \(id)"]],
+    "content": .array([.object(["type": "text", "text": .string("Prompt \(id)")])]),
   ]
   if let steered { obj["steered"] = .bool(steered) }
   if let approval { obj["approval"] = .bool(approval) }
   if let kettu { obj["kettu"] = .bool(kettu) }
   if let fromSession {
-    obj["from"] = ["sessionId": .string(fromSession), "title": "Peer"]
+    obj["from"] = .object(["sessionId": .string(fromSession), "title": "Peer"])
   }
   return obj
 }
@@ -126,10 +126,10 @@ private func decisionJSON(
     "title": .string("Choose \(id)"),
     "blocking": .bool(blocking),
     "status": .string(status),
-    "options": [
-      ["id": "a", "label": "Option A", "summary": "Summary A"],
-      ["id": "b", "label": "Option B", "summary": "Summary B"],
-    ],
+    "options": .array([
+      .object(["id": "a", "label": "Option A", "summary": "Summary A"]),
+      .object(["id": "b", "label": "Option B", "summary": "Summary B"]),
+    ]),
   ]
 }
 
@@ -285,7 +285,7 @@ private struct SplitMix64 {
         case 3:
           return userJSON(makeId("us"), steered: true)
         case 4:
-          return userJSON(makeId("ua"), approval: true, steered: rng.int(4) == 0 ? true : nil)
+          return userJSON(makeId("ua"), steered: rng.int(4) == 0 ? true : nil, approval: true)
         case 5:
           return userJSON(makeId("uf"), fromSession: "peer-1")
         case 6:

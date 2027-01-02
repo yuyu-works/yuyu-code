@@ -133,7 +133,7 @@ final class RequestStore {
       "permissionCount": .int(waiting ? 1 : 0),
       "createdAt": 1_000,
       "updatedAt": .double(updatedAt),
-      "parentId": parentId.map(JSONValue.string) ?? nil,
+      "parentId": parentId.map(JSONValue.string) ?? .null,
       "origin": .string(origin.rawValue),
       "description": nil,
       "missing": false,
@@ -154,7 +154,7 @@ final class RequestStore {
       "needsYou": .bool(needsYou),
       "needKinds": ["review"],
       "error": false,
-      "running": !needsYou,
+      "running": .bool(!needsYou),
       "branch": nil,
       "worktreePath": nil,
       "agents": ["claude-code"],
@@ -215,76 +215,69 @@ final class RequestStore {
     #expect(unrelated == 0)
 
     // Changing updatedAt on a waiting session notifies.
-    #expect(
-      observeRequests {
-        var s = waitMain
-        s.updatedAt = 900
-        host.cache.apply(.sessionSummary(s))
-      } == 1
-    )
+    let waitingBump = observeRequests {
+      var s = waitMain
+      s.updatedAt = 900
+      host.cache.apply(.sessionSummary(s))
+    }
+    #expect(waitingBump == 1)
     #expect(store.sources(in: app).first { $0.sessionId == "wait-1" }?.changedAt == 900)
 
     // Adding a new waiting session notifies.
-    #expect(
-      observeRequests {
-        var s = running
-        s.permissionCount = 1
-        s.attention = .permission
-        s.status = .awaitingPermission
-        s.updatedAt = 910
-        host.cache.apply(.sessionSummary(s))
-      } == 1
-    )
+    let newWaiting = observeRequests {
+      var s = running
+      s.permissionCount = 1
+      s.attention = .permission
+      s.status = .awaitingPermission
+      s.updatedAt = 910
+      host.cache.apply(.sessionSummary(s))
+    }
+    #expect(newWaiting == 1)
     #expect(store.sources(in: app).contains { $0.sessionId == "run-1" })
 
     // Resolving a waiting session notifies.
-    #expect(
-      observeRequests {
-        var s = waitMain
-        s.permissionCount = 0
-        s.attention = .none
-        s.status = .ready
-        s.updatedAt = 920
-        host.cache.apply(.sessionSummary(s))
-      } == 1
-    )
+    let resolvedWaiting = observeRequests {
+      var s = waitMain
+      s.permissionCount = 0
+      s.attention = .none
+      s.status = .ready
+      s.updatedAt = 920
+      host.cache.apply(.sessionSummary(s))
+    }
+    #expect(resolvedWaiting == 1)
     #expect(!store.sources(in: app).contains { $0.sessionId == "wait-1" })
 
     // Waiting subagent timestamp update notifies.
-    #expect(
-      observeRequests {
-        var s = subWaiting
-        s.updatedAt = 930
-        host.cache.apply(.sessionSummary(s))
-      } == 1
-    )
+    let subUpdate = observeRequests {
+      var s = subWaiting
+      s.updatedAt = 930
+      host.cache.apply(.sessionSummary(s))
+    }
+    #expect(subUpdate == 1)
 
     // Waiting child.asking timestamp update notifies.
-    #expect(
-      observeRequests {
-        var s = childWaiting
-        s.updatedAt = 940
-        host.cache.apply(.sessionSummary(s))
-      } == 1
-    )
+    let childUpdate = observeRequests {
+      var s = childWaiting
+      s.updatedAt = 940
+      host.cache.apply(.sessionSummary(s))
+    }
+    #expect(childUpdate == 1)
 
     // Waiting task update notifies.
-    #expect(
-      observeRequests {
-        var nextTask = task
-        nextTask.updatedAt = 950
-        host.cache.apply(.taskChanged(nextTask))
-      } == 1
-    )
-    #expect(
-      observeRequests {
-        var calmTask = task
-        calmTask.needsYou = false
-        calmTask.running = true
-        calmTask.updatedAt = 951
-        host.cache.apply(.taskChanged(calmTask))
-      } == 1
-    )
+    let taskUpdate = observeRequests {
+      var nextTask = task
+      nextTask.updatedAt = 950
+      host.cache.apply(.taskChanged(nextTask))
+    }
+    #expect(taskUpdate == 1)
+    let taskResolved = observeRequests {
+      var calmTask = task
+      calmTask.needsYou = false
+      calmTask.running = true
+      calmTask.updatedAt = 951
+      host.cache.apply(.taskChanged(calmTask))
+    }
+    #expect(taskResolved == 1)
     #expect(store.tasks(on: [host]).isEmpty)
   }
 }

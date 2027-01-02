@@ -29,11 +29,11 @@ import Testing
       "permissionCount": .int(waiting ? 1 : 0),
       "createdAt": .double(createdAt),
       "updatedAt": .double(updatedAt),
-      "parentId": parentId.map(JSONValue.string) ?? nil,
+      "parentId": parentId.map(JSONValue.string) ?? .null,
       "origin": .string(origin.rawValue),
       "description": nil,
       "missing": false,
-      "archivedAt": archivedAt.map(JSONValue.double) ?? nil,
+      "archivedAt": archivedAt.map(JSONValue.double) ?? .null,
     ]).decode()
   }
 
@@ -56,7 +56,7 @@ import Testing
       "at": 1,
       "needsYou": .bool(needsYou),
       "error": false,
-      "running": !needsYou,
+      "running": .bool(!needsYou),
       "branch": nil,
       "worktreePath": nil,
       "agents": ["claude-code"],
@@ -113,93 +113,85 @@ import Testing
     #expect(unrelatedFires == 0)
 
     // Waiting session updatedAt changes -> fires.
-    #expect(
-      observe {
-        var bumped = waiting
-        bumped.updatedAt = 500
-        store.apply(.sessionSummary(bumped))
-      } == 1
-    )
+    let waitingBumpFires = observe {
+      var bumped = waiting
+      bumped.updatedAt = 500
+      store.apply(.sessionSummary(bumped))
+    }
+    #expect(waitingBumpFires == 1)
 
     // Waiting session stops waiting -> fires (removed from cachedNeedsYou).
-    #expect(
-      observe {
-        var resolved = waiting
-        resolved.permissionCount = 0
-        resolved.attention = .none
-        resolved.status = .ready
-        resolved.updatedAt = 501
-        store.apply(.sessionSummary(resolved))
-      } == 1
-    )
+    let resolvedWaitingFires = observe {
+      var resolved = waiting
+      resolved.permissionCount = 0
+      resolved.attention = .none
+      resolved.status = .ready
+      resolved.updatedAt = 501
+      store.apply(.sessionSummary(resolved))
+    }
+    #expect(resolvedWaitingFires == 1)
     #expect(!store.cachedNeedsYou.contains { $0.id == "s-wait" })
 
     // Another session begins waiting -> fires (added to cachedNeedsYou).
-    #expect(
-      observe {
-        var nowWaiting = running
-        nowWaiting.permissionCount = 1
-        nowWaiting.attention = .permission
-        nowWaiting.status = .awaitingPermission
-        nowWaiting.updatedAt = 600
-        store.apply(.sessionSummary(nowWaiting))
-      } == 1
-    )
+    let newWaitingFires = observe {
+      var nowWaiting = running
+      nowWaiting.permissionCount = 1
+      nowWaiting.attention = .permission
+      nowWaiting.status = .awaitingPermission
+      nowWaiting.updatedAt = 600
+      store.apply(.sessionSummary(nowWaiting))
+    }
+    #expect(newWaitingFires == 1)
     #expect(store.cachedNeedsYou.contains { $0.id == "s-run" })
 
     // Waiting subagent timestamp changes -> fires.
-    #expect(
-      observe {
-        var nextSub = waitingSub
-        nextSub.updatedAt = 650
-        store.apply(.sessionSummary(nextSub))
-      } == 1
-    )
+    let waitingSubFires = observe {
+      var nextSub = waitingSub
+      nextSub.updatedAt = 650
+      store.apply(.sessionSummary(nextSub))
+    }
+    #expect(waitingSubFires == 1)
 
     // Child asking session changes timestamp -> fires.
-    #expect(
-      observe {
-        var nextChild = child
-        nextChild.updatedAt = 660
-        store.apply(.sessionSummary(nextChild))
-      } == 1
-    )
+    let childBumpFires = observe {
+      var nextChild = child
+      nextChild.updatedAt = 660
+      store.apply(.sessionSummary(nextChild))
+    }
+    #expect(childBumpFires == 1)
 
     // Child asking stops waiting -> fires.
-    #expect(
-      observe {
-        var calmChild = child
-        calmChild.permissionCount = 0
-        calmChild.attention = .none
-        calmChild.status = .ready
-        calmChild.updatedAt = 661
-        store.apply(.sessionSummary(calmChild))
-      } == 1
-    )
+    let childResolvedFires = observe {
+      var calmChild = child
+      calmChild.permissionCount = 0
+      calmChild.attention = .none
+      calmChild.status = .ready
+      calmChild.updatedAt = 661
+      store.apply(.sessionSummary(calmChild))
+    }
+    #expect(childResolvedFires == 1)
     #expect(!store.cachedNeedsYou.contains { $0.id == "p-child" })
 
     // Task ownWaits / updatedAt changes -> fires.
-    #expect(
-      observe {
-        var nextTask = task
-        nextTask.updatedAt = 700
-        store.updateTask(nextTask)
-      } == 1
-    )
-    #expect(
-      observe {
-        var calmTask = task
-        calmTask.needsYou = false
-        calmTask.running = true
-        calmTask.updatedAt = 701
-        store.updateTask(calmTask)
-      } == 1
-    )
+    let taskBumpFires = observe {
+      var nextTask = task
+      nextTask.updatedAt = 700
+      store.updateTask(nextTask)
+    }
+    #expect(taskBumpFires == 1)
+    let taskResolvedFires = observe {
+      var calmTask = task
+      calmTask.needsYou = false
+      calmTask.running = true
+      calmTask.updatedAt = 701
+      store.updateTask(calmTask)
+    }
+    #expect(taskResolvedFires == 1)
     #expect(!store.cachedNeedsYou.contains { $0.id == "task-1" })
   }
 }
 
-@Observable private final class NeedsYouTestStore {
+@Observable fileprivate final class NeedsYouTestStore {
   @ObservationIgnored private var cache = HostCache()
   @ObservationIgnored private var summaryRevision = 0
   private(set) var summaries: [String: SessionSummary] = [:]
