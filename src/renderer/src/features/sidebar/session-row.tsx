@@ -1600,7 +1600,7 @@ export const SessionRow = memo(function SessionRow({
                 onOpen={onOpen}
               />
             )}
-            <AnimatePresence initial={false}>
+            <AnimatePresence initial={false} presenceAffectsLayout={false}>
               {children.map((child, i) => (
                 <SessionRow
                   key={child.summary.id}

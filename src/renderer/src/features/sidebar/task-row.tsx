@@ -746,7 +746,7 @@ export const TaskRow = memo(function TaskRow({
       {hasSteps && (
         <SidebarFold open={expanded}>
           <ul className="flex flex-col">
-            <AnimatePresence initial={false}>
+            <AnimatePresence initial={false} presenceAffectsLayout={false}>
               {steps.map((step, i) => (
                 <StepRowItem
                   key={step.id}

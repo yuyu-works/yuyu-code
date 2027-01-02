@@ -285,7 +285,7 @@ function BotsSectionHeader({
         <ContextMenuTrigger render={headerButton} />
         {ctxMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
       </ContextMenu>
-      <AnimatePresence initial={false}>
+      <AnimatePresence initial={false} presenceAffectsLayout={false}>
         {folded && <BotFoldAvatars entries={entries} size={24} interactive onMore={onToggle} />}
       </AnimatePresence>
       <span className="kettu-bots-head__tools">
