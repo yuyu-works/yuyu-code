@@ -1433,6 +1433,8 @@ class AndroidPerfBaselineTest {
             // First verify PromptSuggestion yields while a blocking request is pending and replyInsteadMode=false.
             val pendingModel = host.sessionModel(pendingSessionId)
             pendingModel.open()
+            var suggestionShownWhenBlocked = false
+            var suggestionTexts: List<String> = emptyList()
             withPerfScene(content = {
                 ComposerTray(
                     board = sessionBoardWork(pendingSessionId, emptyList(), emptyList(), online = true),
@@ -1451,15 +1453,13 @@ class AndroidPerfBaselineTest {
                             pendingModel.state.value.activeSuggestion == "Suggested next prompt"
                     },
                 )
-                val composerTexts = allTexts()
-                assertFalse(
-                    "PromptSuggestion must stay hidden while a blocking pending request is unanswered; saw=$composerTexts",
-                    composerTexts.any { it.contains("Suggested next prompt") },
-                )
+                suggestionTexts = allTexts()
+                suggestionShownWhenBlocked = suggestionTexts.any { it.contains("Suggested next prompt") }
             }
             pendingModel.close()
 
             // Next open SessionScreen, tap "Reply instead", and confirm the return-to-card strip is visible.
+            var textsAfterReplyInstead: List<String> = emptyList()
             withPerfScene(content = {
                 SessionScreen(
                     app = app,
@@ -1483,16 +1483,21 @@ class AndroidPerfBaselineTest {
                     pumpUntil { pendingModel.state.value.replyInsteadMode },
                 )
                 repeat(10) { pumpFrame(32L) }
-                val textsAfterReplyInstead = allTexts()
-                assertTrue(
-                    "ComposerTray must show 'Replying instead of answering request' banner; saw=$textsAfterReplyInstead",
-                    textsAfterReplyInstead.contains("Replying instead of answering request"),
-                )
-                assertTrue(
-                    "ComposerTray must show 'Back to card' action; saw=$textsAfterReplyInstead",
-                    textsAfterReplyInstead.contains("Back to card"),
-                )
+                textsAfterReplyInstead = allTexts()
             }
+
+            assertTrue(
+                "ComposerTray must show 'Replying instead of answering request' banner (suggestionShown=$suggestionShownWhenBlocked); saw=$textsAfterReplyInstead",
+                textsAfterReplyInstead.contains("Replying instead of answering request"),
+            )
+            assertTrue(
+                "ComposerTray must show 'Back to card' action; saw=$textsAfterReplyInstead",
+                textsAfterReplyInstead.contains("Back to card"),
+            )
+            assertFalse(
+                "PromptSuggestion must stay hidden while a blocking pending request is unanswered; saw=$suggestionTexts",
+                suggestionShownWhenBlocked,
+            )
         } finally {
             app.state.value.hosts.forEach { it.stop() }
             shadowOf(Looper.getMainLooper()).idle()
@@ -1728,7 +1733,18 @@ class AndroidPerfBaselineTest {
             )
 
             // 7A. Drag swipe divider across 20 steps: 0 extra decodes and left preview never clears.
-            withPerfScene(widthDp = 411, heightDp = 891, density = 3f, content = {
+            // Use density=1f matching @Config qualifiers="w411dp-h891dp-mdpi" so Dialog window fits all stage + option rows.
+            var decodesBeforeDrag = 0
+            var decodesAfterDrag = 0
+            var leftDecodesBeforeDrag = 0
+            var leftDecodesAfterDrag = 0
+            var leftStartsBeforeDrag = 0
+            var leftStartsAfterDrag = 0
+            var blankStartsDuringDrag = 0
+            var minLeftStageWidth = Float.MAX_VALUE
+            var stageWidth = 0f
+
+            withPerfScene(widthDp = 411, heightDp = 891, density = 1f, content = {
                 DecisionCompareSheet(
                     entry = compareEntry,
                     sessionId = "s-swipe",
@@ -1739,23 +1755,27 @@ class AndroidPerfBaselineTest {
                     onDismiss = {},
                 )
             }) {
+                val settled = pumpUntil(maxSteps = 100, sleepMs = 15L) {
+                    val dlg = latestDialogWindow() ?: return@pumpUntil false
+                    val nodes = allNodes(dlg)
+                    val hasLeftStage = nodes.any {
+                        it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Option Left") == true &&
+                            it.boundsInRoot.height > 200f
+                    }
+                    val hasRightStage = nodes.any {
+                        it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Option Right") == true &&
+                            it.boundsInRoot.height > 200f
+                    }
+                    hasLeftStage && hasRightStage &&
+                        completedKeys.any { it.contains("blob-swipe-left") && it.endsWith("x260") } &&
+                        completedKeys.any { it.contains("blob-swipe-right") && it.endsWith("x260") } &&
+                        completedKeys.count { it.contains("blob-swipe-left") } >= 2 &&
+                        completedKeys.count { it.contains("blob-swipe-right") } >= 2
+                }
                 assertTrue(
-                    "DecisionCompareSheet dialog and initial stage images did not settle",
-                    pumpUntil(maxSteps = 100, sleepMs = 15L) {
-                        val dlg = latestDialogWindow() ?: return@pumpUntil false
-                        val nodes = allNodes(dlg)
-                        val hasLeftStage = nodes.any {
-                            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Option Left") == true &&
-                                it.boundsInRoot.height > 500f
-                        }
-                        val hasRightStage = nodes.any {
-                            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Option Right") == true &&
-                                it.boundsInRoot.height > 500f
-                        }
-                        hasLeftStage && hasRightStage &&
-                            completedKeys.count { it.contains("blob-swipe-left") } >= 2 &&
-                            completedKeys.count { it.contains("blob-swipe-right") } >= 2
-                    },
+                    "DecisionCompareSheet dialog and initial stage images did not settle " +
+                        "(dlg=${latestDialogWindow() != null}, completed=$completedKeys)",
+                    settled,
                 )
 
                 val dialogWindow = requireNotNull(latestDialogWindow())
@@ -1764,11 +1784,12 @@ class AndroidPerfBaselineTest {
                     .filter { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Option Right") == true }
                     .maxBy { it.boundsInRoot.height }
                 val stageBounds = rightStageNode.boundsInRoot
-                assertTrue("Expected full swipe stage width > 900px; got $stageBounds", stageBounds.width > 900f)
+                stageWidth = stageBounds.width
+                assertTrue("Expected full swipe stage width > 300px; got $stageBounds", stageBounds.width > 300f)
 
-                val decodesBeforeDrag = decodeStarts.get()
-                val leftDecodesBeforeDrag = leftDecodeStarts.get()
-                val leftStartsBeforeDrag = leftRequestStarts.get()
+                decodesBeforeDrag = decodeStarts.get()
+                leftDecodesBeforeDrag = leftDecodeStarts.get()
+                leftStartsBeforeDrag = leftRequestStarts.get()
                 trackingDrag = true
 
                 val downTime = SystemClock.uptimeMillis()
@@ -1818,7 +1839,6 @@ class AndroidPerfBaselineTest {
                 dispatchTouch(MotionEvent.ACTION_MOVE, stageBounds.left + stageBounds.width * 0.12f, dragY)
                 pumpFrame(16L)
                 var lastX = stageBounds.left + stageBounds.width * 0.12f
-                var minLeftStageWidth = Float.MAX_VALUE
                 for (step in 0 until 20) {
                     val ratio = 0.15f + (0.70f * step / 19f)
                     lastX = stageBounds.left + stageBounds.width * ratio
@@ -1834,41 +1854,15 @@ class AndroidPerfBaselineTest {
                     if (w < minLeftStageWidth) minLeftStageWidth = w
                 }
                 dispatchTouch(MotionEvent.ACTION_UP, lastX, dragY)
-                repeat(5) {
+                repeat(10) {
                     pumpFrame(16L)
-                    Thread.sleep(10L)
+                    Thread.sleep(15L)
                 }
                 trackingDrag = false
-
-                val swipeReport = "decodes=$decodesBeforeDrag->${decodeStarts.get()}, " +
-                    "leftDecodes=$leftDecodesBeforeDrag->${leftDecodeStarts.get()}, " +
-                    "leftStarts=$leftStartsBeforeDrag->${leftRequestStarts.get()}, " +
-                    "leftBlankStarts=${leftBlankStarts.get()}, " +
-                    "minLeftStageWidth=$minLeftStageWidth, stageWidth=${stageBounds.width}"
-                assertEquals(
-                    "Dragging swipe divider 20 steps must not trigger extra Coil decodes ($swipeReport)",
-                    decodesBeforeDrag,
-                    decodeStarts.get(),
-                )
-                assertEquals(
-                    "Dragging swipe divider 20 steps must not re-decode left option ($swipeReport)",
-                    leftDecodesBeforeDrag,
-                    leftDecodeStarts.get(),
-                )
-                assertEquals(
-                    "Dragging swipe divider 20 steps must not restart left image request ($swipeReport)",
-                    leftStartsBeforeDrag,
-                    leftRequestStarts.get(),
-                )
-                assertEquals(
-                    "Left image must never flash blank during 20 swipe steps ($swipeReport)",
-                    0,
-                    leftBlankStarts.get(),
-                )
-                assertTrue(
-                    "Left image must remain laid out at full stage size across all 20 drag steps ($swipeReport)",
-                    minLeftStageWidth >= stageBounds.width - 2f,
-                )
+                decodesAfterDrag = decodeStarts.get()
+                leftDecodesAfterDrag = leftDecodeStarts.get()
+                leftStartsAfterDrag = leftRequestStarts.get()
+                blankStartsDuringDrag = leftBlankStarts.get()
             }
 
             // 7B. When DecisionPreviewView container genuinely resizes, placeholderMemoryCacheKey must hold previous key.
@@ -1879,6 +1873,8 @@ class AndroidPerfBaselineTest {
             )
             val widthState = mutableStateOf(114.dp)
             val heightState = mutableStateOf(74.dp)
+            var resizeInitialKey = ""
+            var resizePlaceholderKey: String? = null
             withPerfScene(widthDp = 411, heightDp = 891, density = 3f, content = {
                 Box(Modifier.size(width = widthState.value, height = heightState.value)) {
                     DecisionPreviewView(
@@ -1896,7 +1892,7 @@ class AndroidPerfBaselineTest {
                         completedKeys.any { it.contains("blob-swipe-resize") && it.endsWith(":342x222") }
                     },
                 )
-                val initialKey = completedKeys.first { it.contains("blob-swipe-resize") && it.endsWith(":342x222") }
+                resizeInitialKey = completedKeys.first { it.contains("blob-swipe-resize") && it.endsWith(":342x222") }
 
                 widthState.value = 300.dp
                 heightState.value = 200.dp
@@ -1906,15 +1902,46 @@ class AndroidPerfBaselineTest {
                         completedKeys.any { it.contains("blob-swipe-resize") && it.endsWith(":900x600") }
                     },
                 )
-                val resizeRequestPair = observedPlaceholders.lastOrNull { (key, _) ->
+                resizePlaceholderKey = observedPlaceholders.lastOrNull { (key, _) ->
                     key != null && key.contains("blob-swipe-resize") && key.endsWith(":900x600")
-                }
-                assertEquals(
-                    "Resized DecisionPreviewView must set placeholderMemoryCacheKey to previously loaded sized key",
-                    initialKey,
-                    resizeRequestPair?.second,
-                )
+                }?.second
             }
+
+            val swipeReport = "decodes=$decodesBeforeDrag->$decodesAfterDrag, " +
+                "leftDecodes=$leftDecodesBeforeDrag->$leftDecodesAfterDrag, " +
+                "leftStarts=$leftStartsBeforeDrag->$leftStartsAfterDrag, " +
+                "leftBlankStarts=$blankStartsDuringDrag, " +
+                "minLeftStageWidth=$minLeftStageWidth, stageWidth=$stageWidth, " +
+                "resizePlaceholder=$resizePlaceholderKey (expected=$resizeInitialKey)"
+            assertEquals(
+                "Dragging swipe divider 20 steps must not trigger extra Coil decodes ($swipeReport)",
+                decodesBeforeDrag,
+                decodesAfterDrag,
+            )
+            assertEquals(
+                "Dragging swipe divider 20 steps must not re-decode left option ($swipeReport)",
+                leftDecodesBeforeDrag,
+                leftDecodesAfterDrag,
+            )
+            assertEquals(
+                "Dragging swipe divider 20 steps must not restart left image request ($swipeReport)",
+                leftStartsBeforeDrag,
+                leftStartsAfterDrag,
+            )
+            assertEquals(
+                "Left image must never flash blank during 20 swipe steps ($swipeReport)",
+                0,
+                blankStartsDuringDrag,
+            )
+            assertTrue(
+                "Left image must remain laid out at full stage size across all 20 drag steps ($swipeReport)",
+                minLeftStageWidth >= stageWidth - 2f,
+            )
+            assertEquals(
+                "Resized DecisionPreviewView must set placeholderMemoryCacheKey to previously loaded sized key ($swipeReport)",
+                resizeInitialKey,
+                resizePlaceholderKey,
+            )
         } finally {
             Coil.reset()
             sessionBlobCache.clear()
