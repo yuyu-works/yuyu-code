@@ -760,6 +760,9 @@ final class HostModel: Identifiable {
       self?.sessionModels[sessionId]?.unwatched()
       self?.scheduleReleaseThreads()
     }
+    botScreens.onShowSettled = { [weak self] token, succeeded in
+      self?.cache.settleBotUnreadClear(token: token, succeeded: succeeded)
+    }
     asking.onSlow { [weak self] in self?.answersSlowly = $0 }
     readAhead = threadReadAhead(over: channel)
     asking.onWait { [weak self] in self?.app?.allHosts.forEach { $0.readAhead?.update() } }
@@ -2056,46 +2059,46 @@ final class HostModel: Identifiable {
     agents.menuAgents.filter { $0.capabilities?.mcpHttp != false }
   }
 
-  /// 登记或更新某个页面正在查看的 Bot 与对话会话；已连接时同步本地乐观清除未读并有序上报 `bots.show`。
+  /// Registers a screen viewing a Bot chat and optimistically clears unread state for that chat alone.
   func botAppear(_ screen: UUID, botId: String, chatSessionId: String? = nil) {
-    if state.isConnected {
-      clearBotUnreadOptimistically(botId)
+    if let token = botScreens.appear(screen, botId: botId, chatSessionId: chatSessionId) {
+      clearBotUnreadOptimistically(botId, chatSessionId: chatSessionId, pendingToken: token)
     }
-    botScreens.appear(screen, botId: botId, chatSessionId: chatSessionId)
   }
 
-  /// 撤销某个页面的 Bot 可见性声明；仅当不再有任何页面查看该 Bot 时才向主机上报切换或 `nil`。
+  /// Releases a screen's Bot visibility claim and updates optimistic unread state if another screen surfaces.
   func botDisappear(_ screen: UUID) {
-    botScreens.disappear(screen)
-  }
-
-  /// 对当前位于前台的全部 Bot 乐观清除本地未读态（避免在 `bots.show` 回推前或 `bots.list` 旧快照覆盖时闪烁）。
-  private func clearUnreadForVisibleBots() {
-    guard state.isConnected else { return }
-    for botId in botScreens.shownBotIds {
-      clearBotUnreadOptimistically(botId)
+    if let token = botScreens.disappear(screen), let active = botScreens.active {
+      clearBotUnreadOptimistically(active.botId, chatSessionId: active.chatSessionId, pendingToken: token)
     }
   }
 
-  /// 仅当本地缓存中指定 Bot 确实处于未读态时才写入清除，避免触发多余的列表发布。
-  private func clearBotUnreadOptimistically(_ botId: String) {
-    guard cache.bots[botId]?.unread == true else { return }
-    cache.clearBotUnread(botId)
+  /// Optimistically clears unread state for the active visible Bot chat after reconnect or resume.
+  private func clearUnreadForVisibleBots(pendingToken: Int?) {
+    guard state.isConnected, let active = botScreens.active else { return }
+    clearBotUnreadOptimistically(active.botId, chatSessionId: active.chatSessionId, pendingToken: pendingToken)
+  }
+
+  /// Clears unread state for the viewed chat only and updates the Bot badge from remaining unread chats.
+  private func clearBotUnreadOptimistically(_ botId: String, chatSessionId: String?, pendingToken: Int?) {
+    let hasUnreadChat = chatSessionId.flatMap { cache.summaries[$0]?.attention == .unread } ?? false
+    guard cache.bots[botId]?.unread == true || hasUnreadChat || pendingToken != nil else { return }
+    cache.clearBotUnread(botId, chatSessionId: chatSessionId, pendingToken: pendingToken)
   }
 
   /// Takes a Bot's unread mark off without opening it: it shows for an instant, as its chat would.
   func markBotSeen(_ botId: String) {
     let screen = UUID()
-    clearBotUnreadOptimistically(botId)
-    botScreens.appear(screen, botId: botId)
+    if let token = botScreens.appear(screen, botId: botId) {
+      clearBotUnreadOptimistically(botId, chatSessionId: nil, pendingToken: token)
+    }
     botScreens.disappear(screen)
   }
 
   /// 刷新单个 Bot 最新视图。
   func refreshBot(_ botId: String) async {
     let askedAt = cache.botChatsTaken
-    guard state.isConnected, var fresh = try? await client.bot(botId) else { return }
-    if botScreens.isShowing(botId), fresh.unread { fresh.unread = false }
+    guard state.isConnected, let fresh = try? await client.bot(botId) else { return }
     cache.applyBotSnapshot(fresh, askedAt: askedAt)
     saveLists()
   }
@@ -2840,18 +2843,18 @@ final class HostModel: Identifiable {
           client.invalidateArtifactLists()
           MediaLoading.invalidateHost(hostId: id)
           sessionModels.values.forEach { $0.bumpMediaGeneration() }
-          botScreens.reconnected()
+          let showToken = botScreens.reconnected()
           deviceListWatcher.reconnected()
-          clearUnreadForVisibleBots()
+          clearUnreadForVisibleBots(pendingToken: showToken)
         } else {
           screens.resumed()
           sessionModels.values.forEach { $0.retryPendingResync() }
           if MediaLoading.invalidateHost(hostId: id, minInterval: .seconds(5)) {
             sessionModels.values.forEach { $0.bumpMediaGeneration() }
           }
-          botScreens.resumed()
+          let showToken = botScreens.resumed()
           deviceListWatcher.resumed()
-          clearUnreadForVisibleBots()
+          clearUnreadForVisibleBots(pendingToken: showToken)
           let visible = screens.sessionIds
           if !visible.isEmpty {
             Task { [weak self] in
@@ -3045,16 +3048,8 @@ final class HostModel: Identifiable {
         listeners.values.forEach { $0.yield(json) }
         followers.values.forEach { $0.yield(.event(json)) }
       default:
-        let normalizedEvent: HostEvent
-        if case .botChanged(var bot) = event, state.isConnected, botScreens.isShowing(bot.id), bot.unread {
-          // 当前前台正在查看该 Bot 时，过滤在 `bots.show` 落盘前到达的过期 `unread == true` 事件，避免蓝点闪烁。
-          bot.unread = false
-          normalizedEvent = .botChanged(bot)
-        } else {
-          normalizedEvent = event
-        }
         let beforeEvent = cache.summaries
-        cache.apply(normalizedEvent)
+        cache.apply(event)
         saveLists()
         // A task's page reads its whole view from the event, of which the list keeps the summary.
         switch event {
@@ -3833,7 +3828,6 @@ final class HostModel: Identifiable {
     if case .success(let bots) = work.bots, bots.hasSnapshot, cache.isPendingList(.bots, epoch: botsAskEpoch) {
       botsAnswered = true
       cache.load(bots: bots, askedAt: botsAskedAt)
-      clearUnreadForVisibleBots()
       hasLiveBotsSync = true
     } else {
       hasLiveBotsSync = false
