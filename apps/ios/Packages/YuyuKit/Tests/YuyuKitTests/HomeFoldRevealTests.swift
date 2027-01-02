@@ -35,5 +35,9 @@ struct HomeFoldRevealTests {
 
     let state = try source("Home/HomeDragState")
     #expect(state.contains("content.accessibilityActions {"))
+
+    let content = try source("Home/HomeContent")
+    #expect(content.contains("project.workflowMovedNoticeRows = WorkflowMovedNotice.rowCount(for: project)"))
+    #expect(home.contains("item.workflowMovedNoticeRows"))
   }
 }

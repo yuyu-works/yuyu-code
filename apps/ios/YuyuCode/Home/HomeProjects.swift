@@ -13,6 +13,9 @@ struct HomeProject: Identifiable, Equatable {
   var preview: HomePreview<HomeRow>?
   /// Its workflows that were stopped or whose result went back, the latest first.
   var workflowHistory: [TaskSummary] = []
+  /// Cached row count (0 or 1) for `WorkflowMovedNotice`, computed inside `HomeContent.build`
+  /// so drawing Home never observes per-session summaries directly.
+  var workflowMovedNoticeRows = 0
 
   init(host: HostModel, project: Project?, nodes: [HomeNode], sessionCount: Int? = nil) {
     self.host = host
@@ -27,6 +30,7 @@ struct HomeProject: Identifiable, Equatable {
     lhs.host === rhs.host && lhs.project == rhs.project && lhs.nodes == rhs.nodes
       && lhs.sessionCount == rhs.sessionCount && lhs.preview == rhs.preview
       && lhs.workflowHistory == rhs.workflowHistory
+      && lhs.workflowMovedNoticeRows == rhs.workflowMovedNoticeRows
   }
 
   /// Builds one host's project rows: `No project` fixed first (when scratch sessions or tasks exist),

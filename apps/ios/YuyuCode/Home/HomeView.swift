@@ -985,7 +985,7 @@ struct HomeView: View {
       let collapsedByDrag = drag.collapsesOtherProjects(for: item.id)
       let unfolded = !collapsedByDrag && (open[item.foldKey] ?? false)
       guard unfolded else { return HomeSectionSlot(id: item.id, cellCount: 1) }
-      let notice = WorkflowMovedNotice.rowCount(for: item)
+      let notice = WorkflowMovedNotice.isDismissed ? 0 : item.workflowMovedNoticeRows
       let rows = item.visibleRows(app.folds).reduce(0) { $0 + $1.homeCellCount }
       let tail: Int =
         if let preview = item.preview {

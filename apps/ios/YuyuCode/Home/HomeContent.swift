@@ -221,6 +221,7 @@ struct HomeContent: Equatable {
         let total = item.nodes.count { $0.effectivePinScope == nil || $0.effectivePinScope == .project }
         var project = HomeProject(host: item.host, project: item.project, nodes: nodes, sessionCount: total)
         project.workflowHistory = item.workflowHistory
+        project.workflowMovedNoticeRows = WorkflowMovedNotice.rowCount(for: project)
         let keeping: String? =
           switch splitSelection {
           case .session(let hostId, let sessionId)? where hostId == item.host.id:
