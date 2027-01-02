@@ -481,28 +481,56 @@ import Testing
     var recorded = 0
 
     // Inactive capture passes presses through without recording.
-    #expect(!capture.begin(usage: 0x0E, active: false) { recorded += 1; return true })
+    let inactiveDown = capture.begin(usage: 0x0E, active: false) {
+      recorded += 1
+      return true
+    }
+    #expect(!inactiveDown)
     #expect(recorded == 0 && capture.activeUsages.isEmpty)
 
     // Accepted key-down swallows repeat presses and its matching key-up, while leaving other keys alone.
-    #expect(capture.begin(usage: 0x0E, active: true) { recorded += 1; return true })
-    #expect(capture.begin(usage: 0x0E, active: true) { recorded += 1; return true })
+    let firstDown = capture.begin(usage: 0x0E, active: true) {
+      recorded += 1
+      return true
+    }
+    let repeatDown = capture.begin(usage: 0x0E, active: true) {
+      recorded += 1
+      return true
+    }
+    #expect(firstDown && repeatDown)
     #expect(recorded == 1 && capture.activeUsages == [0x0E])
-    #expect(!capture.end(usage: 0x04))
-    #expect(capture.end(usage: 0x0E))
-    #expect(!capture.end(usage: 0x0E) && capture.activeUsages.isEmpty)
+    let otherUp = capture.end(usage: 0x04)
+    #expect(!otherUp)
+    let matchedUp = capture.end(usage: 0x0E)
+    #expect(matchedUp)
+    let extraUp = capture.end(usage: 0x0E)
+    #expect(!extraUp && capture.activeUsages.isEmpty)
 
     // Unaccepted key-down (e.g. pure modifier on Mac) is not tracked, so key-up passes through too.
-    #expect(!capture.begin(usage: 0xE3, active: true) { false })
-    #expect(!capture.end(usage: 0xE3))
+    let modifierDown = capture.begin(usage: 0xE3, active: true) { false }
+    let modifierUp = capture.end(usage: 0xE3)
+    #expect(!modifierDown && !modifierUp)
 
     // Losing focus mid-press synthesizes releases for all held keys and clears state for later recording.
-    #expect(capture.begin(usage: 0x0F, active: true) { recorded += 1; return true })
-    #expect(capture.begin(usage: 0x04, active: true) { recorded += 1; return true })
-    #expect(capture.loseFocus() == [0x04, 0x0F])
-    #expect(capture.activeUsages.isEmpty && capture.loseFocus().isEmpty)
-    #expect(capture.begin(usage: 0x0F, active: true) { recorded += 1; return true })
-    #expect(recorded == 4)
+    let heldF = capture.begin(usage: 0x0F, active: true) {
+      recorded += 1
+      return true
+    }
+    let heldA = capture.begin(usage: 0x04, active: true) {
+      recorded += 1
+      return true
+    }
+    #expect(heldF && heldA)
+    let released = capture.loseFocus()
+    #expect(released == [0x04, 0x0F])
+    #expect(capture.activeUsages.isEmpty)
+    let afterLoss = capture.loseFocus()
+    #expect(afterLoss.isEmpty)
+    let nextDown = capture.begin(usage: 0x0F, active: true) {
+      recorded += 1
+      return true
+    }
+    #expect(nextDown && recorded == 4)
   }
 
   @Test func clipNameInputPreservesMarkedTextDuringCompositionAndClipsAfterCommit() {

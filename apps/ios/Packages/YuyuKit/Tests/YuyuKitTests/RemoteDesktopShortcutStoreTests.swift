@@ -513,7 +513,7 @@ import Testing
       }
     default:
       let setup = await Setup()
-      defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+      defer { try? FileManager.default.removeItem(at: setup.store.file) }
       let desktop = FakeDesktop(key: setup.host.key)
       let channel = setup.channel(connect: { _ in desktop.connect() })
       let lane = try await ClientDataLane.dial(via: channel)
@@ -553,7 +553,7 @@ import Testing
 
   @Test func quietWelcomeKeepsTheEditorAndWaitsForTheFailedWrite() async throws {
     let setup = await Setup()
-    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    defer { try? FileManager.default.removeItem(at: setup.store.file) }
     await setup.host.speak(3)
     var timing = fastTiming
     timing.hostSilence = .milliseconds(50)
@@ -675,7 +675,7 @@ import Testing
   @Test(arguments: [true, false])
   func channelResumeDeliversTheShortcutWriteExactlyOnce(alreadyRead: Bool) async throws {
     let setup = await Setup()
-    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    defer { try? FileManager.default.removeItem(at: setup.store.file) }
     let applied = Mutex<[JSONValue]>([])
     await setup.host.speak(2)
     await setup.host.onRequest { method, params, _ in
@@ -1323,7 +1323,7 @@ import Testing
           id: String(format: "u-%08d", i), name: "K\(i)", key: .init(code: code, modifiers: mods), hand: false))
       filler.append(item.json)
     }
-    host.shortcuts = ["mac": filler]
+    host.shortcuts = ["mac": .array(filler)]
     host.broadcast()
     try await wait { phone.isReady && phone.groups.isFull }
     #expect(!phone.saveDraft())
