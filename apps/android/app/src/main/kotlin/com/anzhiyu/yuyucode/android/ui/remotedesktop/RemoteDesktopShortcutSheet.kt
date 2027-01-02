@@ -143,6 +143,7 @@ internal fun ColumnScope.RemoteDesktopShortcutSheetContent(
     val listState = rememberLazyListState()
     val reorder = rememberVerticalDragReorderState(listState)
     val handIds by rememberUpdatedState(hand.map { it.id })
+    val latestDraft by rememberUpdatedState(draft)
     LaunchedEffect(handIds, ready) {
         val dragging = reorder.draggingItemKey
         if (dragging != null && (!ready || dragging !in handIds)) reorder.endDrag(cancelled = true)
@@ -226,18 +227,27 @@ internal fun ColumnScope.RemoteDesktopShortcutSheetContent(
                         onDraftChange(ShortcutDraft())
                     } else {
                         val key = current.currentKey(mac) ?: return@clickable
+                        val submittedId = current.sessionId
+                        val finish: (Boolean) -> Unit = { ok ->
+                            if (latestDraft?.sessionId == submittedId) {
+                                if (ok) {
+                                    onDraftChange(null)
+                                    onDraftErrorChange(null)
+                                } else {
+                                    onDraftErrorChange(YuyuStrings.t("Couldn’t save. Try again."))
+                                }
+                            }
+                        }
+                        onDraftErrorChange(null)
                         val result = if (current.targetId == null) {
-                            shortcuts.addShortcut(key, current.name, current.hand, current.nameEdited)
+                            shortcuts.addShortcut(key, current.name, current.hand, current.nameEdited, finish)
                         } else {
                             shortcuts.editShortcut(
-                                current.targetId, key, current.name, current.hand, current.nameEdited,
+                                current.targetId, key, current.name, current.hand, current.nameEdited, finish,
                             )
                         }
                         when (result) {
-                            is RemoteShortcut.MutationResult.Ok -> {
-                                onDraftChange(null)
-                                onDraftErrorChange(null)
-                            }
+                            is RemoteShortcut.MutationResult.Ok -> Unit
                             RemoteShortcut.MutationResult.Duplicate -> {
                                 onDraftErrorChange(YuyuStrings.t("You already have this one"))
                             }
@@ -259,7 +269,7 @@ internal fun ColumnScope.RemoteDesktopShortcutSheetContent(
     }
 
     if (current != null) {
-        if (shortcuts.loading) {
+        if (shortcuts.loading || shortcuts.saving) {
             Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                 DotMatrix(size = 18.dp, color = DarkYuyuColors.control, animated = true)
             }
@@ -270,11 +280,13 @@ internal fun ColumnScope.RemoteDesktopShortcutSheetContent(
                 onClick = shortcuts::retry,
             )
         }
+        val visibleDraftError = if (shortcuts.readFailed || shortcuts.loading || shortcuts.saving) null else draftError
         key("shortcut-maker") {
             ShortcutMaker(
                 draft = current,
                 mac = mac,
-                error = draftError,
+                error = visibleDraftError,
+                busy = shortcuts.saving,
                 canDelete = ready,
                 onChange = { next ->
                     onDraftErrorChange(null)
@@ -283,9 +295,17 @@ internal fun ColumnScope.RemoteDesktopShortcutSheetContent(
                 onDelete = current.targetId?.let { id ->
                     {
                         if (shortcuts.canEdit) {
-                            shortcuts.deleteShortcut(id)
-                            onDraftChange(null)
+                            val submittedId = current.sessionId
                             onDraftErrorChange(null)
+                            shortcuts.deleteShortcut(id) { ok ->
+                                if (latestDraft?.sessionId != submittedId) return@deleteShortcut
+                                if (ok) {
+                                    onDraftChange(null)
+                                    onDraftErrorChange(null)
+                                } else {
+                                    onDraftErrorChange(YuyuStrings.t("Couldn’t save. Try again."))
+                                }
+                            }
                         }
                     }
                 },

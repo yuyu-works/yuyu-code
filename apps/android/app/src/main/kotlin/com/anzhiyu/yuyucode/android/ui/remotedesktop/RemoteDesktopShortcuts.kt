@@ -171,10 +171,11 @@ internal class DesktopShortcutList(
         name: String,
         hand: Boolean,
         nameEdited: Boolean,
+        onComplete: ((Boolean) -> Unit)? = null,
     ): RemoteShortcut.MutationResult {
         if (!canEdit) return RemoteShortcut.MutationResult.Invalid
         val result = RemoteShortcut.addShortcut(entries, key, name, hand, mac, nameEdited)
-        if (result is RemoteShortcut.MutationResult.Ok) edit(result.entries)
+        if (result is RemoteShortcut.MutationResult.Ok) edit(result.entries, onComplete)
         return result
     }
 
@@ -184,47 +185,71 @@ internal class DesktopShortcutList(
         name: String,
         hand: Boolean,
         nameEdited: Boolean,
+        onComplete: ((Boolean) -> Unit)? = null,
     ): RemoteShortcut.MutationResult {
         if (!canEdit) return RemoteShortcut.MutationResult.Invalid
         val result = RemoteShortcut.editShortcut(entries, targetId, key, name, hand, mac, nameEdited)
-        if (result is RemoteShortcut.MutationResult.Ok && result.entries != entries) edit(result.entries)
+        if (result is RemoteShortcut.MutationResult.Ok) edit(result.entries, onComplete)
         return result
     }
 
-    fun deleteShortcut(targetId: String) = edit(RemoteShortcut.deleteShortcut(entries, targetId, mac))
+    fun deleteShortcut(targetId: String, onComplete: ((Boolean) -> Unit)? = null) =
+        edit(RemoteShortcut.deleteShortcut(entries, targetId, mac), onComplete)
 
-    private fun edit(next: List<RemoteShortcutEntry>) {
+    private fun edit(next: List<RemoteShortcutEntry>, onComplete: ((Boolean) -> Unit)? = null) {
         val key = owner ?: return
-        if (!canEdit || next == entries) return
+        if (!canEdit) return
+        if (next == entries) {
+            onComplete?.invoke(true)
+            return
+        }
         val revision = readAt
         saveFailed = false
+        if (local) {
+            if (store.hasPendingWrite) {
+                read()
+                return
+            }
+            val ok = try {
+                check(here() && canManageProvider() && revision == store.changes.value)
+                val encoded = RemoteShortcut.encode(next)
+                prefs.setShortcuts(key, encoded.toString())
+                entries = readLocal(key)
+                true
+            } catch (_: Exception) {
+                saveFailed = true
+                false
+            }
+            onComplete?.invoke(ok)
+            return
+        }
         phase = Phase.Saving
         val saved = store.save {
             check(here() && canManageProvider() && revision == store.changes.value)
             val encoded = RemoteShortcut.encode(next)
-            if (local) {
-                prefs.setShortcuts(key, encoded.toString())
-                readLocal(key)
-            } else {
-                val patch = HostSettingsPatch(buildJsonObject {
-                    put("remoteDesktop", buildJsonObject {
-                        put("shortcuts", buildJsonObject { put(os, encoded) })
-                    })
+            val patch = HostSettingsPatch(buildJsonObject {
+                put("remoteDesktop", buildJsonObject {
+                    put("shortcuts", buildJsonObject { put(os, encoded) })
                 })
-                val reply = host.client.updateHostSettings(patch)
-                RemoteShortcut.read(checkNotNull(reply.desktopShortcuts)[os], mac)
-            }
+            })
+            val reply = host.client.updateHostSettings(patch)
+            RemoteShortcut.read(checkNotNull(reply.desktopShortcuts)[os], mac)
         } ?: return read()
         request = scope.launch {
             val confirmed = try { saved.await() } catch (_: Exception) { null }
-            if (!isActive || !here()) return@launch
+            if (!isActive || !here()) {
+                if (phase == Phase.Saving) phase = Phase.Ready
+                return@launch
+            }
             if (confirmed != null) {
                 entries = confirmed
                 phase = Phase.Ready
+                onComplete?.invoke(true)
                 if (readAt != store.changes.value) read()
             } else if (editing) {
                 // Reload the host copy after a failed save; if that fails too, show load failure alone.
                 saveFailed = true
+                onComplete?.invoke(false)
                 read(preserveSaveFailed = true)
             } else {
                 phase = Phase.Ready
@@ -625,6 +650,8 @@ internal fun autoNameForCombo(key: RemoteShortcutKey?, mac: Boolean): String {
     return YuyuStrings.t(recognized.nameKey)
 }
 
+private var nextShortcutDraftSessionId = 1L
+
 internal data class ShortcutDraft(
     val targetId: String? = null,
     val editingPreset: Boolean = false,
@@ -634,6 +661,7 @@ internal data class ShortcutDraft(
     val nameEdited: Boolean = false,
     val hand: Boolean = true,
     val tab: ShortcutKeyTab = ShortcutKeyTab.LETTERS_NUMBERS,
+    val sessionId: Long = nextShortcutDraftSessionId++,
 ) {
     val isEditing: Boolean get() = targetId != null
 

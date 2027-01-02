@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 internal class DesktopShortcutStore(private val scope: CoroutineScope) {
     val changes = MutableStateFlow(0L)
     private var write: Job? = null
+    val hasPendingWrite: Boolean get() = write != null
 
     suspend fun awaitWrite() {
         write?.join()

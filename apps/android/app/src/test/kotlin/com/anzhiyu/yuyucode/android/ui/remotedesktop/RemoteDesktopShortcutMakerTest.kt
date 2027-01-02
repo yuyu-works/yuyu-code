@@ -1126,4 +1126,144 @@ class RemoteDesktopShortcutMakerTest {
             host.stop()
         }
     }
+
+    @Test
+    fun saveAndDeleteWaitForHostConfirmationKeepDraftOnFailureAndIgnoreLateReplies() {
+        var failWrite = false
+        var writeGate = CompletableDeferred<Unit>()
+        var confirmed = buildJsonObject {
+            put("remoteDesktop", buildJsonObject {
+                put("enabled", true)
+                put("shortcuts", buildJsonObject {
+                    put("mac", RemoteShortcut.encode(listOf(RemoteShortcutEntry.Preset("copy", hand = true))))
+                    put("windows", JsonArray(emptyList()))
+                })
+            })
+        }
+        val channel = FakeHostChannel()
+            .handle("settings.get") { _, _ -> confirmed }
+            .handle("settings.update") { _, params ->
+                writeGate.await()
+                check(!failWrite)
+                val shortcutsObj = params.getValue("patch").jsonObject
+                    .getValue("remoteDesktop").jsonObject
+                    .getValue("shortcuts").jsonObject
+                confirmed = buildJsonObject {
+                    put("remoteDesktop", buildJsonObject {
+                        put("enabled", true)
+                        put("shortcuts", shortcutsObj)
+                    })
+                }
+                confirmed
+            }
+        val host = HostModel(KnownHost(name = "Studio", publicKey = ByteArray(32) { 1 }), channel, deviceCache = null)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val list = DesktopShortcutList(
+            host = host,
+            prefs = RemoteDesktopPrefs(settings(hashMapOf()), tablet = false),
+            server = "one",
+            mac = true,
+            account = AccountStatus.PlainSignedOut,
+            scope = scope,
+        ) { true }
+        val draft = mutableStateOf<ShortcutDraft?>(null)
+        val draftError = mutableStateOf<String?>(null)
+        try {
+            scope.launch { list.watch() }
+            list.open()
+            LargeTextAndNarrowLayoutTest().withScene(402, 874, 1f, content = {
+                Column(Modifier.fillMaxSize()) {
+                    RemoteDesktopShortcutSheetContent(
+                        mac = true,
+                        shortcuts = list,
+                        draft = draft.value,
+                        draftError = draftError.value,
+                        onDraftChange = { draft.value = it },
+                        onDraftErrorChange = { draftError.value = it },
+                        onClose = {},
+                    )
+                }
+            }) {
+                val saveLabel = YuyuStrings.t("Save (shortcut)")
+                val deleteLabel = YuyuStrings.t("Delete (shortcut)")
+                val notSaved = YuyuStrings.t("Couldn’t save. Try again.")
+                fun click(label: String) {
+                    assertTrue(assertButtonOnScreen(label).config[SemanticsActions.OnClick].action!!.invoke())
+                    settle()
+                }
+                fun saveNode() = clickableAncestor(findTextNode(saveLabel).first)
+
+                // 1. Add shortcut: stays on editor while waiting, locks Save/inputs, fails with error and keeps draft, retries to success.
+                click(YuyuStrings.t("Add (shortcut)"))
+                click(YuyuStrings.t("Command"))
+                click("B")
+                assertTrue(editor().config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Build")))
+                settle()
+
+                failWrite = true
+                writeGate = CompletableDeferred()
+                click(saveLabel)
+                assertTrue(list.saving)
+                assertTrue("Editor must stay open while saving", draft.value != null)
+                assertTrue(saveNode().config.getOrNull(SemanticsProperties.Disabled) != null)
+                assertTrue(clickableAncestor(findTextNode("K").first).config.getOrNull(SemanticsProperties.Disabled) != null)
+                assertTrue(editor().config.getOrNull(SemanticsProperties.Disabled) != null)
+                // Double-tapping during save sends only one write.
+                assertEquals(1, channel.count("settings.update"))
+
+                writeGate.complete(Unit)
+                settle()
+                assertFalse(list.saving)
+                assertTrue("Failed save must keep draft open", draft.value != null)
+                assertEquals("Build", draft.value?.name)
+                assertEquals(notSaved, draftError.value)
+                assertTrue(hasText(notSaved))
+
+                // Retry save succeeds and closes the editor only after host confirmation.
+                failWrite = false
+                writeGate = CompletableDeferred()
+                click(saveLabel)
+                assertTrue(list.saving && draft.value != null)
+                assertEquals(2, channel.count("settings.update"))
+                writeGate.complete(Unit)
+                settle()
+                assertNull(draft.value)
+                assertNull(draftError.value)
+                assertTrue(list.hand.any { it.name == "Build" })
+
+                // 2. Delete waits for host reply; failure stays on edit page with notSaved; retry closes after reply.
+                val buildItem = list.hand.single { it.name == "Build" }
+                draft.value = ShortcutDraft.forEdit(buildItem, mac = true)
+                settle()
+                failWrite = true
+                writeGate = CompletableDeferred()
+                click(deleteLabel)
+                assertTrue(list.saving && draft.value?.targetId == buildItem.id)
+                writeGate.complete(Unit)
+                settle()
+                assertEquals(buildItem.id, draft.value?.targetId)
+                assertEquals(notSaved, draftError.value)
+
+                // 3. Cancel and open a different item while delete is in flight: late reply must not touch the new edit.
+                failWrite = false
+                writeGate = CompletableDeferred()
+                click(deleteLabel)
+                assertTrue(list.saving)
+                click(YuyuStrings.t("Cancel"))
+                val copyItem = list.hand.single { it.id == "copy" }
+                val newerDraft = ShortcutDraft.forEdit(copyItem, mac = true)
+                draft.value = newerDraft
+                settle()
+                writeGate.complete(Unit)
+                settle()
+                assertEquals(newerDraft.sessionId, draft.value?.sessionId)
+                assertEquals("copy", draft.value?.targetId)
+                assertNull(draftError.value)
+            }
+        } finally {
+            writeGate.complete(Unit)
+            scope.cancel()
+            host.stop()
+        }
+    }
 }
