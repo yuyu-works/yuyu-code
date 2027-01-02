@@ -458,4 +458,21 @@ import Testing
     #expect(
       List.moveEdit(in: hand, from: IndexSet(integer: 2), to: 1) == .move(id: "save", target: "paste", after: false))
   }
+
+  @Test func unnamedRowsShowAndSpeakKeysOnceWhileNamedRowsKeepTrailingKeys() {
+    let named = List.rowPresentation(title: "切换应用", symbol: "⌘⇥")
+    #expect(named.leadingTitle == "切换应用")
+    #expect(named.showsTrailingKeys)
+    #expect(named.accessibilityText == "切换应用, ⌘⇥")
+
+    let unnamedMac = List.rowPresentation(title: nil, symbol: "⇧⌘T")
+    #expect(unnamedMac.leadingTitle == nil)
+    #expect(!unnamedMac.showsTrailingKeys)
+    #expect(unnamedMac.accessibilityText == "⇧⌘T")
+
+    let unnamedWin = List.rowPresentation(title: "", symbol: "Ctrl+Shift+K")
+    #expect(unnamedWin.leadingTitle == nil)
+    #expect(!unnamedWin.showsTrailingKeys)
+    #expect(unnamedWin.accessibilityText == "Ctrl+Shift+K")
+  }
 }

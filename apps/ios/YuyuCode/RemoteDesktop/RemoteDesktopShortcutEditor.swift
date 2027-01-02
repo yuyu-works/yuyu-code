@@ -237,6 +237,8 @@ struct RemoteDesktopShortcutEditor: View {
 
   private func row(_ item: Shortcut, atHand: Bool) -> some View {
     let spoken = item.spokenTitle(mac: mac)
+    let presentation = RemoteDesktopShortcutList.rowPresentation(
+      title: item.title(mac: mac), symbol: item.symbol(mac: mac))
     return HStack(spacing: 4) {
       Button {
         if atHand { store.unpin(item.id) } else { store.pin(item.id) }
@@ -260,20 +262,31 @@ struct RemoteDesktopShortcutEditor: View {
         store.startEditing(item, title: spoken)
       } label: {
         HStack(spacing: 8) {
-          Text(verbatim: spoken)
-            .font(.desktop(16))
-            .foregroundStyle(.white)
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-          Spacer(minLength: 8)
-          ShortcutKeyCapsView(key: item.key(isMac: mac), isMac: mac, fontSize: 14, iconSize: 15)
-            .foregroundStyle(.white.opacity(0.55))
+          if let leadingTitle = presentation.leadingTitle {
+            Text(verbatim: leadingTitle)
+              .font(.desktop(16))
+              .foregroundStyle(.white)
+              .multilineTextAlignment(.leading)
+              .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if presentation.showsTrailingKeys {
+              ShortcutKeyCapsView(key: item.key(isMac: mac), isMac: mac, fontSize: 14, iconSize: 15)
+                .foregroundStyle(.white.opacity(0.55))
+            }
+          } else {
+            ShortcutKeyCapsView(key: item.key(isMac: mac), isMac: mac, fontSize: 16, iconSize: 18)
+              .foregroundStyle(.white)
+            Spacer(minLength: 0)
+          }
         }
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(Text(verbatim: presentation.accessibilityText))
+      .accessibilityAddTraits(.isButton)
     }
     .frame(minHeight: 54)
   }
