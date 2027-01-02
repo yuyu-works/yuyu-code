@@ -272,6 +272,7 @@ export class ClipboardShare {
     viewer.clip?.close()
     const pace = viewer.caller.via === 'relay' ? new ClipPace() : undefined
     let file: { id: number; focus: number; input: ViewerRecord['inputTarget'] } | undefined
+    let picture: number | undefined
     const images = new Map<number, ImagePaste>()
     /** Pictures that were over before the control lane said where they go. */
     const ended = new Set<number>()
@@ -318,7 +319,9 @@ export class ClipboardShare {
           offer.current() &&
           (image
             ? image.focused(viewer.inputTarget, this.focus, PASTE_MS)
-            : file?.id === offer.id &&
+            : // A picture that nobody waits for any more is only stored.
+              offer.id !== picture &&
+              file?.id === offer.id &&
               file.focus === this.focus &&
               file.input === viewer.inputTarget)
         const pasted = offer.paste && current() && (await paste(current))
@@ -347,7 +350,7 @@ export class ClipboardShare {
       active,
       offered: (id, kind) => {
         if (kind === 'files') images.get(id)?.finish(true)
-        else if (file?.id === id) file = undefined
+        else picture = id
       },
       ended: (id) => {
         const image = images.get(id)
@@ -368,10 +371,8 @@ export class ClipboardShare {
       write: (bytes) => sink.write(bytes),
       failed: () => clip.close(),
       large: () => this.peer?.send({ type: 'clipboard.image', status: 'large' }),
-      image: (bytes, offer) => {
-        // From here on only a picture that still waits for its contents is pasted.
-        if (file?.id === offer.id) file = undefined
-        return deliver(
+      image: (bytes, offer) =>
+        deliver(
           offer,
           (committed, expected) =>
             this.clipboard.writeImage!(bytes, offer.signal, expected, committed),
@@ -381,8 +382,7 @@ export class ClipboardShare {
               id: offer.id,
               status: pasted ? 'pasted' : 'stored',
             }),
-        )
-      },
+        ),
     })
     const clip: HostClip = {
       files,

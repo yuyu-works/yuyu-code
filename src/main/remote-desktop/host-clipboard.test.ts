@@ -958,6 +958,34 @@ describe('input following an image paste', () => {
     expect(h.inputs()).toEqual([])
   })
 
+  it('does not paste a picture that a click gave up while it was written', async () => {
+    const h = await ready()
+    const writing = Promise.withResolvers<void>()
+    const syncing = Promise.withResolvers<void>()
+    const write = h.clipboard.writeImage!
+    h.clipboard.writeImage = async (...args) => {
+      await writing.promise
+      return write(...args)
+    }
+    h.clipboard.write = () => syncing.promise
+    const info = new TextEncoder().encode(JSON.stringify(imageInfo(h.png)))
+    h.clip.push(clipFrame(1, 1, h.png.length, info, true))
+    await advance()
+    h.clip.push(clipFrame(3, 1, 0, h.png))
+    await advance()
+    // The click has to wait for the text before it, so nothing has been clicked yet.
+    h.send(clipboardParts(1, 'sync')[0]!)
+    h.send({ type: 'clipboard.target', id: 1 })
+    h.send({
+      type: 'input',
+      event: { kind: 'mouseButton', button: 'left', action: 'down' },
+    })
+    writing.resolve()
+    await advance(250)
+    expect(h.images).toEqual([h.png])
+    expect(h.inputs()).not.toContainEqual(paste)
+  })
+
   it('goes on with a picture when a text is pasted behind a replaced one', async () => {
     const h = await ready()
     const info = new TextEncoder().encode(JSON.stringify(imageInfo(h.png)))
