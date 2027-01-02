@@ -253,7 +253,7 @@ describe('ClipboardShare', () => {
   }
 
   it('sends the same text again once it was copied again', async () => {
-    const { state, share, sent, copy, look } = await counted()
+    const { state, share, sent, look } = await counted()
     expect(await look()).toBe(0)
     expect(await look('from before')).toBe(1)
     expect(await look()).toBe(1)

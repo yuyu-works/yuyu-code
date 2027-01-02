@@ -5938,13 +5938,13 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     })
     const t = cursorSession('view')
     t.ready(['session.controlFrom'])
-    t.frame(1)
-    await flushMicrotasks()
     if (handover)
       attachRemoteDesktopViewer('pointer', 'Mac', noopCanvasSink, {
         handover,
         initialMode: 'view',
       })
+    t.frame(1)
+    await flushMicrotasks()
     const holder = (viewerId: string) =>
       ({ viewerId, deviceId: 'd', deviceName: 'Here', via: 'direct' }) as const
     const mode = (value: 'control' | 'view', viewerId: string) =>
