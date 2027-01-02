@@ -216,7 +216,7 @@ export interface CameText {
   paste: boolean
   /** Aborted once a newer one came. One to be pasted has none: that is not to be left out. */
   signal?: AbortSignal
-  /** The change number when a sync came that has to wait for a picture or a route switch. */
+  /** The change number when a sync came. */
   stamp?: Promise<number | null>
 }
 
@@ -504,21 +504,16 @@ export class ClipboardShare {
 
   /**
    * Takes a part as it comes, and gives the text once it is complete. What came before it and still
-   * waits, or is being written, makes way. `late` is an earlier text that still waits for a picture.
+   * waits, or is being written, makes way.
    */
-  receive(
-    part: RemoteDesktopClipboardPart,
-    image?: ImagePaste,
-    late?: Promise<void>,
-  ): CameText | null {
+  receive(part: RemoteDesktopClipboardPart, image?: ImagePaste): CameText | null {
     const text = this.assembler.push(part)
     if (text === null) return null
     const clip = part.paste && this.peer?.clip?.()
     if (clip && !image?.pending && !clip.placing && !clip.files?.finishingDrop) clip.link.cancel()
     this.newest?.abort()
     this.newest = part.paste ? null : new AbortController()
-    const stamp =
-      this.arrivals.get(part) ?? (!part.paste && (image || late) ? this.sequence() : undefined)
+    const stamp = part.paste ? undefined : (this.arrivals.get(part) ?? this.sequence())
     return { text, paste: part.paste === true, signal: this.newest?.signal, stamp }
   }
 

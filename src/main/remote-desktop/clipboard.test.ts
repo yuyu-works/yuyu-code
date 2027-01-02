@@ -222,6 +222,65 @@ describe('ClipboardShare', () => {
     expect(sent).toEqual([])
   })
 
+  const counted = async () => {
+    const state = { stamp: 1 as number | null }
+    const board = new FakeClipboard()
+    const sent: unknown[] = []
+    const copy = (text: string) => {
+      board.held = { kind: 'text', text }
+      if (state.stamp !== null) state.stamp++
+    }
+    const share = new ClipboardShare(
+      {
+        read: board.read,
+        write: async (text) => {
+          board.written.push(text)
+          copy(text)
+        },
+        sequence: async () => state.stamp,
+      },
+      vi.fn(),
+    )
+    share.follow({ viewerId: 'a', send: (message: unknown) => void sent.push(message) })
+    await vi.advanceTimersByTimeAsync(0)
+    const look = async () => {
+      share.noteInput(COPY)
+      await vi.advanceTimersByTimeAsync(2_000)
+      return sent.length
+    }
+    return { state, board, share, sent, copy, look }
+  }
+
+  it('sends the same text again once it was copied again', async () => {
+    const { state, share, sent, copy, look } = await counted()
+    expect(await look()).toBe(0)
+    copy('from before')
+    expect(await look()).toBe(1)
+    expect(await look()).toBe(1)
+    expect(await share.keep(share.receive(clipboardParts(0, 'theirs')[0]!)!)).toBe(true)
+    expect(await look()).toBe(1)
+    copy('theirs')
+    expect(await look()).toBe(2)
+    expect(sent).toMatchObject([{ text: 'from before' }, { text: 'theirs' }])
+    // Without a change number the text alone tells.
+    state.stamp = null
+    expect(await look()).toBe(2)
+  })
+
+  it('keeps what was copied here while a sync waited behind a pasted text', async () => {
+    const { board, share, copy } = await counted()
+    const came = (text: string, paste = false) => share.receive(clipboardParts(0, text, paste)[0]!)!
+    const pasted = came('pasted', true)
+    const first = came('first')
+    expect(await share.keep(pasted)).toBe(true)
+    expect(await share.keep(first)).toBe(true)
+    const second = came('second')
+    await vi.advanceTimersByTimeAsync(0)
+    copy('mine')
+    expect(await share.keep(second)).toBe(false)
+    expect(board.held).toEqual({ kind: 'text', text: 'mine' })
+  })
+
   it('stays away from it while an app pastes, and then goes on', async () => {
     const { clipboard, share, sent } = await setUp()
     share.noteInput(COPY)
