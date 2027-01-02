@@ -415,4 +415,41 @@ struct AppActionBoundaryTests {
       #expect((zh["value"] as? String)?.isEmpty == false)
     }
   }
+
+  @Test func missingExternalComputerWaitsUntilKnownHostsOpenAndExplainsOutcome() throws {
+    #expect(
+      MissingComputerDisposition.resolve(
+        hostId: "own-1", ownComputerIds: ["own-1"], otherAccountHostIds: [],
+        knownHostsOpened: false, ownComputersOpened: false) == .pickOwnComputer)
+    #expect(
+      MissingComputerDisposition.resolve(
+        hostId: "other-1", ownComputerIds: [], otherAccountHostIds: ["other-1"],
+        knownHostsOpened: true) == .otherAccount)
+    #expect(
+      MissingComputerDisposition.resolve(
+        hostId: "paired-unread", ownComputerIds: [], otherAccountHostIds: [],
+        knownHostsOpened: false) == .waitForReadout)
+    #expect(
+      MissingComputerDisposition.resolve(
+        hostId: "own-unread", ownComputerIds: [], otherAccountHostIds: [],
+        knownHostsOpened: true, ownComputersOpened: false) == .waitForReadout)
+    #expect(
+      MissingComputerDisposition.resolve(
+        hostId: "missing-1", ownComputerIds: [], otherAccountHostIds: [],
+        knownHostsOpened: true, ownComputersOpened: true) == .notPaired)
+
+    let offer = try source(
+      "App/AppModel", from: "private func offerOwnComputer(", to: "private func openOverviewDetail(")
+    #expect(offer.contains("MissingComputerDisposition.resolve("))
+    #expect(offer.contains("knownHostsOpened: knownHosts.readout.opened"))
+    #expect(offer.contains("otherAccountHostIds: Set(otherAccountHosts.map(\\.id))"))
+    #expect(offer.contains("ClosingReason.otherAccount.notice"))
+    #expect(offer.contains("showComputerNotPaired()"))
+    #expect(offer.contains("resolvePendingMissingHost()"))
+
+    let readAgain = try source(
+      "App/AppModel", from: "private func readAgain()", to: "func startOverKnownHosts(")
+    #expect(readAgain.contains("readOwnComputers()"))
+    #expect(readAgain.contains("resolvePendingMissingHost()"))
+  }
 }
