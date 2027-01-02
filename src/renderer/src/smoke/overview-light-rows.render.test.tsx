@@ -16,6 +16,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { TaskSummary } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { inboxUndoQueue, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { formatInboxClock, formatInboxTime } from '@renderer/features/inbox/time-format'
 import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
 import OverviewPage from '@renderer/features/overview/overview-page'
 import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
@@ -802,6 +803,27 @@ describe('Overview & Inbox near-filled rows', () => {
     } finally {
       unobserve()
       scroller.remove()
+    }
+  })
+
+  it('updates cached clock and weekday formatting after runtime timezone changes', () => {
+    const at = Date.UTC(2026, 11, 13, 2, 30, 0) // Sun 02:30 UTC -> Sat 21:30 UTC-5 -> Sun 10:30 UTC+8
+    const now = Date.UTC(2026, 11, 16, 12, 0, 0) // Wed 12:00 UTC (3-4 days later in every timezone)
+    const offsetSpy = vi.spyOn(Date.prototype, 'getTimezoneOffset')
+    try {
+      offsetSpy.mockReturnValue(0)
+      expect(formatInboxClock(at, 'en')).toBe('02:30')
+      expect(formatInboxTime(at, 'en', now)).toBe('Sun')
+
+      offsetSpy.mockReturnValue(300)
+      expect(formatInboxClock(at, 'en')).toBe('21:30')
+      expect(formatInboxTime(at, 'en', now)).toBe('Sat')
+
+      offsetSpy.mockReturnValue(-480)
+      expect(formatInboxClock(at, 'en')).toBe('10:30')
+      expect(formatInboxTime(at, 'en', now)).toBe('Sun')
+    } finally {
+      offsetSpy.mockRestore()
     }
   })
 })
