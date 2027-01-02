@@ -167,6 +167,19 @@ struct RunningNowItem: Identifiable {
       }
     }
 
+    // Record every active workflow task's step sessions under their executing computer before
+    // listing sessions across any host, so remote steps never appear again as standalone rows.
+    for host in app.hosts {
+      for node in host.homeTree {
+        guard case .task(let task) = node.kind,
+          OverviewRunningNowLogic.taskGroup(task: task, nodeNeedsYou: node.needsYou) != nil
+        else { continue }
+        for stepSession in task.stepSessions(on: host.id) {
+          seenSessions.insert(RunningNowSessionKey(hostId: stepSession.hostId, sessionId: stepSession.sessionId))
+        }
+      }
+    }
+
     for host in app.hosts {
       // 2. Active workflow tasks & top-level sessions from Home's tree.
       for node in host.homeTree {
@@ -174,11 +187,6 @@ struct RunningNowItem: Identifiable {
         case .task(let task):
           guard let group = OverviewRunningNowLogic.taskGroup(task: task, nodeNeedsYou: node.needsYou) else {
             continue
-          }
-          for step in task.steps {
-            if let sid = step.sessionId, !sid.isEmpty {
-              seenSessions.insert(RunningNowSessionKey(hostId: host.id, sessionId: sid))
-            }
           }
           let stepStates = task.steps.map(\.state)
           let activeAgent =

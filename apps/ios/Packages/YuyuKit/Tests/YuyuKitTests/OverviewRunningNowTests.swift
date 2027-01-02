@@ -48,22 +48,23 @@ private func makeOverviewTask(
   error: Bool = false,
   updatedAt: Double = 3_000,
   stepSessionId: String? = nil,
+  stepHostId: String? = nil,
   stepState: StepState = .running
 ) throws -> TaskSummary {
   var steps: [JSONValue] = []
   if let stepSessionId {
-    steps.append(
-      .object([
-        "id": "step-1",
-        "name": "Build",
-        "state": .string(stepState.rawValue),
-        "rounds": .int(1),
-        "agentId": "claude-code",
-        "sessionId": .string(stepSessionId),
-        "startedAt": .double(2_000),
-        "endedAt": .null,
-      ])
-    )
+    var stepObj: JSONObject = [
+      "id": "step-1",
+      "name": "Build",
+      "state": .string(stepState.rawValue),
+      "rounds": .int(1),
+      "agentId": "claude-code",
+      "sessionId": .string(stepSessionId),
+      "startedAt": .double(2_000),
+      "endedAt": .null,
+    ]
+    if let stepHostId { stepObj["hostId"] = .string(stepHostId) }
+    steps.append(.object(stepObj))
   }
   let json: JSONObject = [
     "id": .string(id),
@@ -324,5 +325,17 @@ struct HomeRunningTests {
       id: "work", status: .running, origin: .botWork, phase: "waiting_background", backgroundTasks: 1)
     let job = BotRequest(id: "job", botId: "b", title: "Build", sessionId: "work", status: .running)
     #expect(OverviewRunningNowLogic.botDispatchGroup(request: job, targetSession: work) == nil)
+  }
+
+  @Test(arguments: [false, true])
+  func remoteWorkflowStepIsDeduplicatedAcrossHostOrder(remoteFirst: Bool) throws {
+    let task = try makeOverviewTask(
+      id: "t-remote", status: .running, running: true, stepSessionId: "s-step", stepHostId: "worker")
+    let remoteStepSession = try makeOverviewSession(id: "s-step", status: .running, origin: .user)
+    let owner = OverviewRunningNowHostSnapshot(hostId: "owner", tasks: [task])
+    let worker = OverviewRunningNowHostSnapshot(hostId: "worker", sessions: [remoteStepSession])
+    let collected = OverviewRunningNowLogic.collect(hosts: remoteFirst ? [worker, owner] : [owner, worker])
+    let ids = collected.map(\.id)
+    #expect(ids == ["task:owner/t-remote"])
   }
 }

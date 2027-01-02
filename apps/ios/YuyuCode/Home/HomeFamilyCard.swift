@@ -179,7 +179,10 @@ struct HomeFamilyCard: View {
       if child.waits || step?.state == .needsYou {
         HomeCardEnd.waiting(max(1, child.asking?.permissionCount ?? 0))
       } else if child.running {
-        HomeCardEnd.running(live: host.state.isConnected)
+        let other =
+          (step?.hostId?.isEmpty == false ? step?.hostId : nil)
+          ?? child.sessionId.flatMap { node.task?.otherHost(of: $0) }
+        HomeCardEnd.running(live: app.stepHost(otherHostId: other, from: host)?.state.isConnected == true)
       } else if step?.state == .done {
         done
       } else if step?.state == .error {

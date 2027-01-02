@@ -899,6 +899,29 @@ import Testing
     let openStep = try appSource(
       "Home/HomeFamilyCard", from: "private func open(_ id: String)", to: "private func isSelected(")
     #expect(openStep.contains("app.stepHost(for: id, in: nil, summary: node.task, from: host)"))
+
+    let runningNow = try appSource(
+      "Overview/OverviewModel",
+      from: "// 1. Active Bot dispatches",
+      to: "// 3. Waiting or running Bot sessions")
+    let runningNowMain = try #require(runningNow.range(of: "// 2. Active workflow tasks & top-level sessions"))
+    let runningNowPrePass = runningNow[..<runningNowMain.lowerBound]
+    let runningNowBody = runningNow[runningNowMain.lowerBound...]
+    let prePassRegistersStepSessions =
+      runningNowPrePass.contains("task.stepSessions(on: host.id)")
+      && runningNowPrePass.contains("RunningNowSessionKey(hostId: stepSession.hostId, sessionId: stepSession.sessionId)")
+    let mainLoopAvoidsTaskHostKey =
+      !runningNowBody.contains("RunningNowSessionKey(hostId: host.id, sessionId: sid)")
+    #expect(prePassRegistersStepSessions)
+    #expect(mainLoopAvoidsTaskHostKey)
+
+    let childRow = try appSource(
+      "Home/HomeFamilyCard", from: "private func childRow(", to: "private var done: some View {")
+    let usesExecutingHostLiveState =
+      childRow.contains("app.stepHost(otherHostId: other, from: host)?.state.isConnected == true")
+    let avoidsTaskHostLiveState = !childRow.contains("HomeCardEnd.running(live: host.state.isConnected)")
+    #expect(usesExecutingHostLiveState)
+    #expect(avoidsTaskHostLiveState)
   }
 }
 

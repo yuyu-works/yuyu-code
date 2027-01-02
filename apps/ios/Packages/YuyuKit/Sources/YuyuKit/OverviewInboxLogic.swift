@@ -1679,14 +1679,12 @@ public enum OverviewRunningNowLogic {
       }
     }
 
-    // 2. Active workflow tasks and their step sessions.
+    // 2. Active workflow tasks and their step sessions attributed to each step's executing host.
     for host in hosts {
       for task in host.tasks {
         guard let group = taskGroup(task: task, nodeNeedsYou: false) else { continue }
-        for step in task.steps {
-          if let sid = step.sessionId, !sid.isEmpty {
-            seenSessions.insert(RunningNowSessionKey(hostId: host.hostId, sessionId: sid))
-          }
+        for stepSession in task.stepSessions(on: host.hostId) {
+          seenSessions.insert(RunningNowSessionKey(hostId: stepSession.hostId, sessionId: stepSession.sessionId))
         }
         out.append(
           OverviewRunningNowRecord(
