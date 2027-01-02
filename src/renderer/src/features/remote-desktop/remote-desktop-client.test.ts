@@ -4496,7 +4496,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(t.sent().filter((sent) => sent.endsWith('up'))).toEqual([])
       t.key('up', meta)
       await vi.advanceTimersByTimeAsync(400)
-      expect(t.sent().slice(5)).toEqual([`${meta} up`, 'KeyZ up', 'KeyC up'])
+      expect(t.sent().slice(5)).toEqual([`${meta} up`, 'KeyC up', 'KeyZ up'])
       t.key('up', 'ShiftLeft')
       expect(t.sent().at(-1)).toBe('ShiftLeft up')
     })
