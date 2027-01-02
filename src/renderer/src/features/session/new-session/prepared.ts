@@ -345,6 +345,8 @@ export async function prepare(t: PrepareTarget, replace = false, again = true): 
     hostId: t.hostId,
     agentId: t.agentId,
     parentId: t.parentId,
+    projectPath: t.projectPath,
+    projectOwner: t.projectOwner ?? null,
     summary: current?.key === key ? current.summary : null,
     opening: true,
     error: null,
@@ -389,6 +391,8 @@ export async function prepare(t: PrepareTarget, replace = false, again = true): 
       hostId: t.hostId,
       agentId: t.agentId,
       parentId: t.parentId,
+      projectPath: t.projectPath,
+      projectOwner: t.projectOwner ?? null,
       summary,
       opening: false,
       error: null,
@@ -508,6 +512,36 @@ export function sessionStarted(
   }
 }
 
+function sameFolder(a: string, b: string): boolean {
+  const norm = (value: string): string => {
+    const stripped = value.replace(/[\\/]+$/, '')
+    const win = /^[A-Za-z]:/.test(stripped) || stripped.startsWith('\\\\')
+    return win ? stripped.replace(/\//g, '\\').toLowerCase() : stripped || '/'
+  }
+  return norm(a) === norm(b)
+}
+
+function matchesPreparedTarget(current: PreparedState, summary: SessionSummary): boolean {
+  if ((summary.parentId ?? null) !== current.parentId) return false
+  const expectedPath =
+    current.projectPath !== undefined
+      ? current.projectPath
+      : target && keyOf(target) === current.key
+        ? target.projectPath
+        : undefined
+  if (expectedPath === undefined) return true
+  if (expectedPath === null) return summary.scratch === true
+  if (summary.scratch && current.parentId === null) return false
+  if (!sameFolder(summary.projectPath, expectedPath)) return false
+  const expectedOwner =
+    current.projectOwner !== undefined
+      ? current.projectOwner
+      : target && keyOf(target) === current.key
+        ? (target.projectOwner ?? null)
+        : null
+  return (summary.projectOwner ?? null) === expectedOwner
+}
+
 /**
  * A summary of a prepared session, which the host sends to this window alone: the one it holds,
  * changed, or the one that replaced it after the agent's settings changed.
@@ -518,6 +552,7 @@ export function receivePrepared(summary: SessionSummary, hostId: string | null):
   if (!current || current.hostId !== hostId || current.agentId !== summary.agentId) return
   if (summary.status !== 'ready') return
   const held = current.summary
+  if (held?.id !== summary.id && !matchesPreparedTarget(current, summary)) return
   if (
     held &&
     held.id !== summary.id &&

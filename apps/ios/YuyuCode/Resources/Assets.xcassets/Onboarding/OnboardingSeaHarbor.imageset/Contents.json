@@ -1,7 +1,7 @@
 {
   "images" : [
     {
-      "filename" : "scene-account-day.jpg",
+      "filename" : "harbor-day.heic",
       "idiom" : "universal"
     },
     {
@@ -11,7 +11,7 @@
           "value" : "dark"
         }
       ],
-      "filename" : "scene-account-night.jpg",
+      "filename" : "harbor-night.heic",
       "idiom" : "universal"
     }
   ],
