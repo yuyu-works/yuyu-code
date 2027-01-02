@@ -9,6 +9,7 @@ import type { ReactElement, ReactNode } from 'react'
 import type { StateCreator } from 'zustand/vanilla'
 import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
 import { clipFrame } from '@shared/remote-desktop-clip'
+import { clipboardParts } from '@shared/remote-desktop-clipboard'
 import type { ClipWrite } from '@shared/remote-desktop-clip-lane'
 import { ASK_FILE_BYTES, type FileSelection, type PageFileCall } from '@shared/remote-desktop-files'
 import type { Platform } from '@shared/platform'
@@ -3925,6 +3926,103 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     }
     return { ...t, selection, files, sent, lock, paste, offer, accept, transfers }
   }
+
+  it('releases only the keys when the computer is unlocked', async () => {
+    const text = Promise.withResolvers<{ kind: 'none' }>()
+    const clipboard = { read: () => text.promise, write: vi.fn() }
+    vi.stubGlobal('window', { kettu: { remoteDesktop: { clipboard } } })
+    const t = await paintedSession()
+    t.control(imageSharing)
+    t.control({ type: 'notice', code: 'screen_locked', afterSeq: 1, message: '' })
+    t.frame(2)
+    await flushMicrotasks()
+    t.fake.sent.length = 0
+    const key = { ...ctrl, ctrlKey: false, code: 'KeyA' }
+    sendRemoteDesktopInput('pointer', click)
+    pasteIntoRemoteDesktop('pointer', 'pasted')
+    sendRemoteDesktopKeyEvent('pointer', 'down', key)
+    t.control({ type: 'notice', code: 'screen_unlocked', message: '' })
+    expect(t.inputs()).toEqual([click])
+    text.resolve({ kind: 'none' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.fake.sent.filter((m) => m.type !== 'video.ack')).toMatchObject([
+      { type: 'input', event: click },
+      { type: 'clipboard', text: 'pasted', paste: true },
+      { type: 'input', event: { code: 'KeyA', action: 'down' } },
+      { type: 'input', event: { code: 'KeyA', action: 'up' } },
+    ])
+  })
+
+  it.each([
+    'a picture',
+    'a local copy',
+    'a newer copy',
+    'hiding',
+    'leaving',
+    'losing control',
+    'a lock',
+    'reconnecting',
+  ])('keeps a text copied there during a display switch until %s', async (next) => {
+    let stamp = 1
+    const write = vi.fn(async (_text: string) => void stamp++)
+    const clipboard = { read: async () => ({ kind: 'none' }), write, sequence: async () => stamp }
+    vi.stubGlobal('window', { kettu: { remoteDesktop: { clipboard } } })
+    const t = await paintedSession()
+    t.control(imageSharing)
+    await selectRemoteDesktopDisplay('pointer', 1)
+    const copied = (text: string) => t.control({ ...clipboardParts(0, text)[0]! })
+    copied('old')
+    t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+    copied('there')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(write).not.toHaveBeenCalled()
+    if (next === 'a local copy') stamp++
+    if (next === 'a newer copy') copied('newer')
+    if (next === 'hiding') {
+      setRemoteDesktopDocumentHidden('pointer', true)
+      setRemoteDesktopDocumentHidden('pointer', false)
+    }
+    if (next === 'leaving') {
+      detachRemoteDesktopViewer('pointer')
+      attachRemoteDesktopViewer('pointer', 'Mac', noopCanvasSink)
+    }
+    if (next === 'losing control')
+      for (const mode of ['view', 'control'] as const)
+        t.control({ type: 'mode.changed', viewerId: 'v', mode, activeController: null })
+    if (next === 'a lock')
+      for (const code of ['screen_locked', 'screen_unlocked'] as const)
+        t.control({ type: 'notice', code, message: '' })
+    if (next === 'reconnecting') {
+      t.fake.emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' })
+      await vi.advanceTimersByTimeAsync(1_500)
+      t.fake.emit({ type: 'phase', phase: 'live', routeKind: 'p2p' })
+      t.control({ ...imageSharing, activeDisplayIndex: 1 })
+    }
+    t.frame(3, false, 1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.snapshot().hasFirstFrame).toBe(true)
+    const kept = { 'a picture': ['there'], 'a newer copy': ['newer'] }[next] ?? []
+    expect(write.mock.calls.map(([text]) => text)).toEqual(kept)
+  })
+
+  it.each(['in order', 'left behind'])(
+    'offers dropped files behind a text pasted before them (%s)',
+    async (way) => {
+      const t = await fileSession()
+      const text = Promise.withResolvers<{ kind: 'none' }>()
+      Object.assign(window.kettu.remoteDesktop!.clipboard!, { read: () => text.promise })
+      pasteIntoRemoteDesktop('pointer', 'pasted')
+      t.paste(true)
+      await vi.advanceTimersByTimeAsync(10)
+      const offers = () => t.sent.filter((frame) => frame[1] === 1).length
+      expect(offers()).toBe(0)
+      if (way === 'left behind') releaseRemoteDesktopInputs('pointer')
+      text.resolve({ kind: 'none' })
+      await vi.advanceTimersByTimeAsync(0)
+      const texts = t.fake.sent.filter((m) => m.type === 'clipboard')
+      expect([texts.length, offers()]).toEqual(way === 'in order' ? [1, 1] : [0, 0])
+    },
+  )
 
   async function readingPicture(desktop: boolean, first?: RemoteDesktopInputEvent) {
     const frames: Uint8Array[] = []

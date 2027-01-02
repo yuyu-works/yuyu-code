@@ -93,8 +93,9 @@ export class ViewerClipboard {
   get filesConnected(): boolean {
     return !!this.files && this.connected
   }
+  /** Files go behind a text that was pasted before them. */
   async pasteFiles(drop?: unknown[]): Promise<boolean> {
-    return (await this.files?.paste(drop)) ?? false
+    return (await this.files?.paste(drop, undefined, undefined, this.pasting)) ?? false
   }
   fileStatus(message: FileStatus): void {
     this.files?.status(message)
