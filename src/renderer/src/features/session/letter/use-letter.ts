@@ -15,18 +15,19 @@ export function useLetter(): Letter | null {
 }
 
 /** The pet goes along with its letter, and climbs out again once that is put away. */
-export function useErrand(actor: PetActor): void {
+export function useErrand(actor: PetActor, shown = true): void {
   const away = useLetterStore((s) => s.open !== null)
   const gone = useRef(false)
   useEffect(() => {
     if (!away) {
-      if (gone.current) actor.comeBack()
+      if (gone.current && shown) actor.comeBack()
       gone.current = false
       return
     }
+    if (!shown) return
     gone.current = true
     actor.pressed()
     const timer = setTimeout(() => actor.leave(), HOP_MS)
     return () => clearTimeout(timer)
-  }, [actor, away])
+  }, [actor, away, shown])
 }

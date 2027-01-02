@@ -11,7 +11,7 @@ import { useViewStore } from '@renderer/stores/view'
 import { SessionRow } from './session-row'
 import { useIsSessionTabStop } from './tab-stop-store'
 
-const listeners = new WeakMap<Element, (near: boolean) => void>()
+const listeners = new Map<Element, (near: boolean) => void>()
 let observer: IntersectionObserver | undefined
 
 function observeRow(element: HTMLElement, setNear: (near: boolean) => void) {
@@ -28,6 +28,10 @@ function observeRow(element: HTMLElement, setNear: (near: boolean) => void) {
   return () => {
     listeners.delete(element)
     observer?.unobserve(element)
+    if (!listeners.size) {
+      observer?.disconnect()
+      observer = undefined
+    }
   }
 }
 
@@ -83,10 +87,16 @@ export function ProjectSessionRow({ defer, ...props }: Props) {
       }
       data-sort-past-limit={sortGroupKey && pastLimit ? '' : undefined}
     >
-      <div data-pick-id={id} className="ui-as-chat-row" data-indent={props.indent || undefined}>
+      <div
+        data-kettu-slot="session-row"
+        data-pick-id={id}
+        className="ui-as-chat-row"
+        data-indent={props.indent || undefined}
+      >
         <button
           type="button"
           className="ui-as-side__item ui-as-chat-row__link select-none"
+          data-kettu-slot="sidebar-item"
           data-sidebar-row=""
           data-session-id={id}
           data-row-stop={props.tabStopDisabled ? undefined : id}

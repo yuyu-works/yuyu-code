@@ -8,6 +8,8 @@ import {
   workflowInHistory,
   placeWorkflows,
   quickStop,
+  remoteStepTask,
+  stepSessionRoundNumber,
 } from './workflow-step-rows'
 
 function makeStep(overrides: Partial<TaskStepSummary> = {}): TaskStepSummary {
@@ -185,5 +187,75 @@ describe('workflow returns', () => {
     expect(taskFrom({ done }, source.id, 1)).toBe(done)
     expect(taskFrom({ done, run }, source.id, 1)).toBe(run)
     expect(taskFrom({ done }, source.id)).toBeUndefined()
+  })
+})
+
+describe('remoteStepTask and stepSessionRoundNumber', () => {
+  it('finds owning tasks for remote step current and historical rounds across statuses', () => {
+    const hostId = 'a'.repeat(32)
+    const r1 = `kettu-host:${hostId}:step-r1`
+    const r2 = `kettu-host:${hostId}:step-r2`
+    const doneTask: TaskSummary = {
+      ...makeTask([
+        makeStep({
+          id: 'local',
+          sessionId: 'local-only',
+        }),
+        makeStep({
+          id: 'remote',
+          hostId,
+          rounds: 2,
+          sessionId: r2,
+          roundSessions: [
+            { roundId: 'round-1', n: 1, sessionId: r1, agentId: 'codex', hostId },
+            { roundId: 'round-2', n: 2, sessionId: r2, agentId: 'codex', hostId },
+          ],
+        }),
+      ]),
+      id: 'task-done',
+      status: 'done',
+    }
+    const summaries = { [doneTask.id]: doneTask }
+
+    expect(remoteStepTask(summaries, r2)).toBe(doneTask)
+    expect(remoteStepTask(summaries, r1)).toBe(doneTask)
+    expect(remoteStepTask(summaries, 'local-only')).toBeUndefined()
+  })
+
+  it('resolves round numbers from view or roundSessions and returns null when unrecognized', () => {
+    const task = makeTask([
+      makeStep({
+        id: 'known',
+        rounds: 2,
+        sessionId: 'sess-r2',
+        roundSessions: [
+          { roundId: 'r1', n: 1, sessionId: 'sess-r1', agentId: 'codex' },
+          { roundId: 'r2', n: 2, sessionId: 'sess-r2', agentId: 'codex' },
+        ],
+      }),
+      makeStep({
+        id: 'legacy',
+        rounds: 2,
+        sessionId: 'sess-legacy',
+      }),
+    ])
+    expect(stepSessionRoundNumber(task, undefined, 'sess-r1')).toBe(1)
+    expect(stepSessionRoundNumber(task, undefined, 'sess-r2')).toBe(2)
+    expect(stepSessionRoundNumber(task, undefined, 'sess-legacy')).toBeNull()
+    expect(
+      stepSessionRoundNumber(
+        task,
+        { updatedAt: 1300, rounds: [{ sessionId: 'sess-legacy', n: 2 } as never] },
+        'sess-legacy',
+      ),
+    ).toBe(2)
+    // Newer summary wins over a stale view when the same session is reused for a later round.
+    expect(
+      stepSessionRoundNumber(
+        { ...task, updatedAt: 2000 },
+        { updatedAt: 1000, rounds: [{ sessionId: 'sess-r2', n: 1 } as never] },
+        'sess-r2',
+      ),
+    ).toBe(2)
   })
 })

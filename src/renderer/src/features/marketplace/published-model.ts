@@ -25,7 +25,8 @@ import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { AGENT_NAMES } from '@renderer/stores/agents'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openNewSession, openSession } from '@renderer/stores/view'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
+import { openNewSession } from '@renderer/stores/view'
 import { homeShort } from './model'
 import type { ItemKind } from './rows'
 import { communitySubject, type TileSubject } from './tile-art'
@@ -112,7 +113,7 @@ export function knownSession(sessionId: string | null | undefined) {
 
 export function openKnownSession(sessionId: string | null | undefined): void {
   const session = knownSession(sessionId)
-  if (session) openSession(session.id, session.projectPath)
+  if (session) openSessionHome(session)
 }
 
 /** Whether `folder` is `parent` or inside it, by either separator. */

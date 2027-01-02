@@ -19,6 +19,10 @@ export interface PreparedState {
   agentId: AgentId
   /** The parent session when preparing a sub-session, or null for a top-level session. */
   parentId: string | null
+  /** The folder it was asked for, or null for No project (scratch). */
+  projectPath?: string | null
+  /** The owning project when `projectPath` is an extra folder of it. */
+  projectOwner?: string | null
   /** Its summary once its agent has answered; null while it opens. */
   summary: SessionSummary | null
   /** A prepare is on its way, for this key: the first, or a replacement. */

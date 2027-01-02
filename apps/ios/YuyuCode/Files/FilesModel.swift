@@ -1,7 +1,7 @@
 import CryptoKit
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// The Files page's state: the project's files, their uncommitted changes, which folders are
 /// open, and what the filter or the content search found.
@@ -344,8 +344,10 @@ final class FilesModel {
   }
 
   private func loadList() async {
+    failure = nil
     do {
       let list = try await host.client.files(projectPath)
+      guard !Task.isCancelled else { return }
       self.list = list
       pruneFolderReads(for: list)
       await rebuildTree()
@@ -353,8 +355,11 @@ final class FilesModel {
         await loadExpandedIgnoredFolders(force: true)
       }
       failure = nil
+    } catch is CancellationError {
+      return
     } catch {
-      failure = error.localizedDescription
+      guard !Task.isCancelled else { return }
+      failure = host.words(for: error) ?? error.localizedDescription
     }
   }
 
@@ -438,7 +443,7 @@ final class FilesModel {
   }
 
   /// Follows what is typed: a filter at once, a `?` search after a pause in the typing.
-  func update(for query: String) async {
+  func update(for query: String, immediate: Bool = false) async {
     guard let list else { return }
     if let text = Self.searchText(query) {
       filtered = nil
@@ -446,14 +451,20 @@ final class FilesModel {
         search = .idle
         return
       }
-      try? await Task.sleep(for: .milliseconds(250))
-      if Task.isCancelled { return }
+      if !immediate {
+        try? await Task.sleep(for: .milliseconds(250))
+        if Task.isCancelled { return }
+      }
       search = .searching(text)
       do {
         let result = try await host.client.searchFiles(projectPath, query: text)
-        if !Task.isCancelled { search = .done(text, result) }
+        if !Task.isCancelled, Self.searchText(self.query) == text { search = .done(text, result) }
+      } catch is CancellationError {
+        return
       } catch {
-        if !Task.isCancelled { search = .failed(text, error.localizedDescription) }
+        if !Task.isCancelled, Self.searchText(self.query) == text {
+          search = .failed(text, host.words(for: error) ?? error.localizedDescription)
+        }
       }
     } else {
       search = .idle

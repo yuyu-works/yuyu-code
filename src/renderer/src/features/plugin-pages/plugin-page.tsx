@@ -44,6 +44,8 @@ import { useCornered } from '@renderer/features/shell/corner'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   openMarketplace,
   openPluginPageView,
@@ -211,7 +213,9 @@ export default function PluginPage({
         return
       }
       if (target.kind === 'session') {
-        openSession(target.sessionId, target.projectPath)
+        const summary = useSessionsStore.getState().byId[target.sessionId]
+        if (summary) openSessionHome(summary)
+        else openSession(target.sessionId, target.projectPath)
         return
       }
       if (target.kind === 'marketplace') {
@@ -235,8 +239,11 @@ export default function PluginPage({
       // Walk past pages of the now-disabled plugin to reach the session or marketplace behind them.
       let cursor: PluginPageReturn | undefined = target.returnTo
       while (cursor && cursor.kind === 'page') cursor = cursor.returnTo
-      if (cursor?.kind === 'session') openSession(cursor.sessionId, cursor.projectPath)
-      else if (cursor?.kind === 'marketplace')
+      if (cursor?.kind === 'session') {
+        const summary = useSessionsStore.getState().byId[cursor.sessionId]
+        if (summary) openSessionHome(summary)
+        else openSession(cursor.sessionId, cursor.projectPath)
+      } else if (cursor?.kind === 'marketplace')
         openMarketplace({ item: cursor.item, tab: 'installed' })
       else newSessionInPlace()
     },

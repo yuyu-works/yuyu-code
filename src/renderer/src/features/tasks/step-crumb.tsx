@@ -7,6 +7,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import type { RoundView, TaskSummary, TaskView } from '@shared/workflow'
+import { stepSessionRoundNumber } from '@shared/workflow-step-rows'
 import { backTo } from '@renderer/app/history'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -31,11 +32,11 @@ const WORKING = new Set(['queued', 'starting', 'working', 'picking', 'stuck'])
  * A step's session at the start of its top bar: its task's ring and name, back to the task's page,
  * then a chevron before the step's own mark and name; with the round it is on past the first.
  */
-export function TaskCrumb({ summary }: { summary: SessionSummary }) {
-  const ref = summary.task!
-  const task = useTasksStore((s) => s.summaries[ref.taskId])
+export function TaskCrumb({ summary, taskId }: { summary: SessionSummary; taskId?: string }) {
+  const id = taskId ?? summary.task?.taskId ?? ''
+  const task = useTasksStore((s) => (id ? s.summaries[id] : undefined))
   // Read here for the round and the sent back note, which the bar and the thread show.
-  useTaskView(ref.taskId)
+  useTaskView(id, Boolean(id))
   if (!task) return null
   return <TaskCrumbLink task={task} />
 }
@@ -71,16 +72,18 @@ export function TaskCrumbLink({ task }: { task: TaskSummary }) {
 }
 
 /** After a step's title in its top bar: the round its session works on, past the first. */
-export function StepRoundBadge({ summary }: { summary: SessionSummary }) {
+export function StepRoundBadge({ summary, taskId }: { summary: SessionSummary; taskId?: string }) {
   const { t } = useTranslation('tasks')
-  const view = useTasksStore((s) => (summary.task ? s.views[summary.task.taskId] : undefined))
-  const round = sessionRound(view, summary.id)
-  if (!round || round.n < 2) return null
+  const id = taskId ?? summary.task?.taskId ?? null
+  const task = useTasksStore((s) => (id ? s.summaries[id] : undefined))
+  const view = useTasksStore((s) => (id ? s.views[id] : undefined))
+  const round = stepSessionRoundNumber(task, view, summary.id)
+  if (!round || round < 2) return null
   return (
     <span className="ks-round-badge h-5 shrink-0 rounded-md bg-(--shell-chip) px-1.5 text-[calc(11.5px*var(--ui-scale))] leading-5 text-(--shell-muted)">
-      <span className="ks-round-badge__full">{t('round', { n: round.n })}</span>
+      <span className="ks-round-badge__full">{t('round', { n: round })}</span>
       <span aria-hidden className="ks-round-badge__short tabular">
-        R{round.n}
+        R{round}
       </span>
     </span>
   )

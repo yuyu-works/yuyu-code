@@ -9071,11 +9071,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
             this.bots = sortBotsHomeOrder(this.bots.filter((b: BotView): boolean => b.hostId !== id).concat(normalizedBots));
             this.lastBotList.set(client, request);
             this.botListGeneration.set(client, generation);
-            if (owner === this.cardOwner?.()) this.onCardBots?.(id);
             this.botChatsOrder.keepOnly(this.bots);
             this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== id)
               .concat(list.requests)
               .sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
+            if (owner === this.cardOwner?.()) this.onCardBots?.(id);
             this.botChannels = this.botChannels.filter((c: BotChannelView): boolean => c.hostId !== id).concat(list.channels);
             if (list.personalBotId !== undefined) {
               this.personalBotIdByHost = recordSet(this.personalBotIdByHost, id, list.personalBotId);
@@ -18251,6 +18251,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
       const val = await this.requestHost(hostId, 'remote.status', null);
       if (val !== null) {
         this.applyRemoteStatusRaw(hostId, val);
+        this.onSessionCardChange?.();
       }
     } catch {
       // Older hosts or transient disconnects may not return remote.status; retry on next connect or remote.changed.
@@ -18271,6 +18272,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
     const statusTask = this.requestHost(hostId, 'remote.status', null).then((val: Object | null): void => {
       if (val !== null) {
         this.applyRemoteStatusRaw(hostId, val);
+        this.onSessionCardChange?.();
         loadedAny = true;
       }
     }).catch(captureError);

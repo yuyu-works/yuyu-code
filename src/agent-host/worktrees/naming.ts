@@ -1,5 +1,6 @@
-// A new worktree's branch named by its agent: the name is written while the worktree is prepared,
-// and taken only before the first message goes, at most NAME_WAIT_MS after preparing ends.
+// A new worktree's branch named by its agent: the name is written while the worktree is created
+// and prepared, and taken only before the first message goes, at most NAME_WAIT_MS from when
+// naming starts.
 
 export const NAME_WAIT_MS = 3_000
 
@@ -7,9 +8,15 @@ export const NAME_WAIT_MS = 3_000
 export class BranchNaming {
   private settling: Promise<void> | null = null
   private dropped = false
+  private readonly startedAt: number
 
   /** `slug` resolves to null when no name was written; it never rejects. */
-  constructor(private readonly slug: Promise<string | null>) {}
+  constructor(
+    private readonly slug: Promise<string | null>,
+    private readonly now: () => number = Date.now,
+  ) {
+    this.startedAt = now()
+  }
 
   /**
    * Waits up to `waitMs` for the name and hands it to `apply`, which must not reject. A later call
@@ -26,12 +33,18 @@ export class BranchNaming {
   }
 
   private async run(apply: (slug: string) => Promise<void>, waitMs: number): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const late = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), waitMs)
-    })
-    const slug = await Promise.race([this.slug, late])
-    clearTimeout(timer)
+    const remaining = Math.max(0, waitMs - Math.max(0, this.now() - this.startedAt))
+    let slug: string | null
+    if (remaining === 0) {
+      slug = await Promise.race([this.slug, Promise.resolve(null)])
+    } else {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const late = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), remaining)
+      })
+      slug = await Promise.race([this.slug, late])
+      clearTimeout(timer)
+    }
     if (slug === null || this.dropped) return
     await apply(slug)
   }

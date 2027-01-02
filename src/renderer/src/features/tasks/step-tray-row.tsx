@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { hostOfSessionKey } from '@shared/session-keys'
 import type { SessionView } from '@shared/thread'
 import type { HeldByUser, TaskStepSummary, TaskSummary } from '@shared/workflow'
+import { remoteStepTask } from '@shared/workflow-step-rows'
 import { toast } from '@renderer/components/ui/toast'
 import { composerRunState } from '@renderer/features/session/composer/composer-state'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -27,25 +28,6 @@ import {
 } from './workflow-stop'
 
 type Action = 'retry' | 'cancel'
-
-// A step created on another computer has no local SessionTaskRef. Match only qualified
-// session IDs from the task store, sharing one lookup across open composers per snapshot.
-const remoteSteps = new WeakMap<Record<string, TaskSummary>, Map<string, TaskSummary>>()
-
-function remoteStepTask(summaries: Record<string, TaskSummary>, sessionId: string) {
-  let index = remoteSteps.get(summaries)
-  if (!index) {
-    index = new Map()
-    for (const task of Object.values(summaries)) {
-      if (task.status !== 'running' && task.status !== 'cancelled') continue
-      for (const step of task.steps) {
-        if (step.hostId && step.sessionId) index.set(step.sessionId, task)
-      }
-    }
-    remoteSteps.set(summaries, index)
-  }
-  return index.get(sessionId)
-}
 
 function HeldActions({
   task,

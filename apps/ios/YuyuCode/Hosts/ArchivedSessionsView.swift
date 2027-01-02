@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// 单台电脑的已归档会话列表页：按日期分组、支持搜索与项目/Agent 筛选、点行只读预览、
 /// 行尾静默恢复/删除双图标按钮，以及多选批量恢复与批量删除。
@@ -49,16 +49,35 @@ struct ArchivedSessionsView: View {
   private var allArchived: [SessionSummary] { host.archivedSessions }
   private var searchWords: [String] { ArchivedSessionsModel.queryWords(query) }
 
-  private var shown: [SessionSummary] {
-    ArchivedSessionsModel.filter(
+  private func filterArchived(
+    project: ArchivedProjectFilter,
+    agentId: String? = nil,
+    query: String = ""
+  ) -> [SessionSummary] {
+    var cachedSnapshots: [BotHomeHostSnapshot]?
+    func snapshots() -> [BotHomeHostSnapshot] {
+      if let cachedSnapshots { return cachedSnapshots }
+      let built = app.botHomeHostSnapshots()
+      cachedSnapshots = built
+      return built
+    }
+    let botHomeHostId = botFilter.map { app.resolveBotHomeHost(for: $0, on: host.id, snapshotsProvider: snapshots) }
+    return ArchivedSessionsModel.filter(
       allArchived,
-      project: projectFilter,
+      project: project,
       botId: botFilter?.botId,
-      agentId: agentFilter,
+      botHomeHostId: botHomeHostId,
+      resolveBotHomeHost: botFilter == nil
+        ? nil : { app.resolveBotHomeHost(for: $0, on: host.id, snapshotsProvider: snapshots) },
+      agentId: agentId,
       query: query,
       projectName: { host.projectName($0) },
       agentName: { host.agentName($0) }
     )
+  }
+
+  private var shown: [SessionSummary] {
+    filterArchived(project: projectFilter, agentId: agentFilter, query: query)
   }
 
   private var groups: [ArchivedDateGroup] {
@@ -66,7 +85,7 @@ struct ArchivedSessionsView: View {
   }
 
   private var projectScopedArchived: [SessionSummary] {
-    ArchivedSessionsModel.filter(allArchived, project: .all, botId: botFilter?.botId)
+    filterArchived(project: .all)
   }
 
   private var projectFacets: [ArchivedProjectFacet] {
@@ -78,15 +97,7 @@ struct ArchivedSessionsView: View {
   }
 
   private var agentFacets: [ArchivedAgentFacet] {
-    let scoped = ArchivedSessionsModel.filter(
-      allArchived,
-      project: projectFilter,
-      botId: botFilter?.botId,
-      agentId: nil,
-      query: "",
-      projectName: { host.projectName($0) },
-      agentName: { host.agentName($0) }
-    )
+    let scoped = filterArchived(project: projectFilter)
     return ArchivedSessionsModel.agentFacets(scoped, agentName: { host.agentName($0) })
   }
 

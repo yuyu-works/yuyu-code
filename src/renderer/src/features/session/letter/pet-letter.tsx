@@ -41,7 +41,13 @@ const HELD = { left: -13, top: 17 }
 const INSET = 24
 const BEAT_MS = 550
 
-export function PetLetter({ place }: { place: PetPlace | null }) {
+export function PetLetter({
+  place,
+  aboard,
+}: {
+  place: PetPlace | null
+  aboard?: (element: HTMLButtonElement | null) => void
+}) {
   const { t } = useTranslation(['yuyu', 'common'])
   const letter = useLetter()
   const wanted = useLetterStore((s) => {
@@ -52,8 +58,10 @@ export function PetLetter({ place }: { place: PetPlace | null }) {
   const scale = useSyncExternalStore(watchScale, () => window.devicePixelRatio)
   const [menuOpen, setMenuOpen] = useState(false)
   const post = useRef<HTMLImageElement>(null)
+  const paper = useRef<SVGSVGElement>(null)
+  const picture = aboard ? paper : post
   const here = letter !== null && wanted
-  useBeat(post, here && !away)
+  useBeat(picture, here && !away && !aboard)
 
   useEffect(() => {
     const ask = () => void loadLetter(null, null)
@@ -71,9 +79,13 @@ export function PetLetter({ place }: { place: PetPlace | null }) {
 
   if (!letter || !here) return null
   const cell = place?.cell ?? cellSize(scale)
-  const left = place ? place.left + HELD.left * cell : -INSET - CELLS.width * cell
-  const top = place ? place.top + HELD.top * cell : -CELLS.height * cell
-  const open = () => openLetter(true, post.current?.getBoundingClientRect() ?? null)
+  const left = aboard
+    ? -80 - CELLS.width * cell
+    : place
+      ? place.left + HELD.left * cell
+      : -INSET - CELLS.width * cell
+  const top = place && !aboard ? place.top + HELD.top * cell : -CELLS.height * cell
+  const open = () => openLetter(true, picture.current?.getBoundingClientRect() ?? null, !!aboard)
   const draw = () => void import('./art').then(({ readyArt }) => readyArt()).catch(() => {})
   const hide = () => {
     markLetter(letter.id, 'hidden')
@@ -91,16 +103,43 @@ export function PetLetter({ place }: { place: PetPlace | null }) {
       <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <Tooltip disabled={menuOpen}>
           <TooltipTrigger
+            ref={aboard}
             render={<ContextMenuTrigger render={<button type="button" />} />}
             className="kettu-letter-post focus-ring"
             data-letter-home=""
             aria-label={t('letter.post.label')}
-            style={{ '--cell': `${cell}px`, left, top } as CSSProperties}
+            style={
+              {
+                '--cell': `${cell}px`,
+                left,
+                top,
+                transformOrigin: aboard ? 'bottom right' : undefined,
+              } as CSSProperties
+            }
             onPointerEnter={draw}
             onFocus={draw}
             onClick={open}
           >
-            <img ref={post} src={postUrl} alt="" draggable={false} />
+            {aboard ? (
+              <svg ref={paper} viewBox="0 0 30 22" aria-hidden>
+                <rect x=".5" y=".5" width="29" height="21" fill="var(--letter-paper-foot)" />
+                <path d="M.5 21.5 15 9l14.5 12.5Z" fill="var(--letter-paper)" />
+                <path d="M.5 21.5 15 9l14.5 12.5" fill="none" stroke="var(--letter-line)" />
+                <path d="M.5.5H29.5L15 14Z" fill="var(--letter-paper)" />
+                <path
+                  d="M.5.5H29.5V21.5H.5Z M.5.5 15 14 29.5.5"
+                  fill="none"
+                  stroke="var(--letter-gilt)"
+                  strokeOpacity=".55"
+                  strokeWidth=".85"
+                  strokeLinejoin="round"
+                />
+                <path d="M11.5 13 15 9.5 18.5 13 15 16.5Z" fill="var(--brand-boat-sail)" />
+                <path d="M15 16.5V9.5l3.5 3.5Z" fill="var(--brand-boat-back)" />
+              </svg>
+            ) : (
+              <img ref={post} src={postUrl} alt="" draggable={false} />
+            )}
           </TooltipTrigger>
           <TooltipContent>{t('letter.post.label')}</TooltipContent>
         </Tooltip>
@@ -120,10 +159,13 @@ export function PetLetter({ place }: { place: PetPlace | null }) {
 }
 
 /** Bobs in steps, as the pet's own frames do, on one slow timer while someone can see it. */
-function useBeat(post: RefObject<HTMLElement | null>, on: boolean) {
+function useBeat(post: RefObject<Element | null>, on: boolean) {
   const still = usePrefersReducedMotion()
   useEffect(() => {
-    if (!on || still) return
+    if (!on || still) {
+      post.current?.parentElement?.removeAttribute('data-beat')
+      return
+    }
     let timer: ReturnType<typeof setInterval> | undefined
     let beat = 0
     const follow = (quiet: boolean) => {
