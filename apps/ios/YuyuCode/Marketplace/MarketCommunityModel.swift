@@ -116,9 +116,12 @@ extension MarketplaceModel {
     await loadCommunityInstalled(refresh: true)
   }
 
-  func loadCommunityInstalled(refresh: Bool = false) async {
+  func loadCommunityInstalled(refresh: Bool = false, batch: MarketFleet.Batch? = nil) async {
+    guard batch?.current != false else { return }
     let revision = accountRevision
-    if let read = try? await host.client.communityInstalled(refresh: refresh), revision == accountRevision {
+    if let read = try? await host.client.communityInstalled(refresh: refresh), revision == accountRevision,
+      batch?.current != false
+    {
       communityInstalled = read
     }
   }
@@ -370,6 +373,7 @@ extension MarketplaceModel {
 
   /// Bypasses cache to check whether an installed MCP server has an update.
   func checkSingleServerUpdate(_ kept: MarketServer) async {
+    guard kept.canCheckForUpdates else { return }
     let key = "check:server:\(kept.id)"
     guard !busy.contains(key) else { return }
     busy.insert(key)
@@ -421,7 +425,10 @@ extension MarketplaceModel {
 
   /// A skill from a listing at the listing's version, keeping its agents and switch.
   @discardableResult
-  func updateCommunitySkill(_ kept: MarketSkill, announce: Bool = true) async -> MarketUpdateOutcome {
+  func updateCommunitySkill(
+    _ kept: MarketSkill, announce: Bool = true, batch: MarketFleet.Batch? = nil
+  ) async -> MarketUpdateOutcome {
+    guard batch?.current != false else { return .failed }
     guard let listing = CommunityIds.listing(of: kept.id), !busy.contains("community:\(listing)") else {
       return .noUpdate
     }
@@ -429,17 +436,25 @@ extension MarketplaceModel {
     defer { busy.remove("community:\(listing)") }
     do {
       let skill = try await host.client.addSkill(.kettu(id: listing))
+      guard batch?.current != false else { return .failed }
       let result = MarketUpdateOutcome.forSkillUpdate(beforeVersion: kept.version, afterVersion: skill.version)
       try await editSkillsByID(
+        batch: batch,
         put: { skills in
           guard let current = skills.first(where: { $0.id == kept.id }) else { return [] }
           var updated = skill
           updated.agents = current.agents
           updated.on = current.on
+          if batch != nil {
+            updated.displayName = current.displayName
+            updated.projects = current.projects
+          }
           return [updated]
         }, remove: skill.id == kept.id ? [] : [kept.id])
-      await loadCommunityInstalled(refresh: true)
-      if announce {
+      skillFilesCache[kept.id] = nil
+      if skill.id != kept.id { skillFilesCache[skill.id] = nil }
+      await loadCommunityInstalled(refresh: true, batch: batch)
+      if announce, batch?.current != false {
         if result == .updated {
           show(String(localized: "\(MarketText.title(skill.name)) updated to \(skill.version ?? "")."))
         } else {
@@ -448,7 +463,7 @@ extension MarketplaceModel {
       }
       return result
     } catch {
-      if announce {
+      if announce, batch?.current != false {
         show(
           String(localized: "Couldn't update \(MarketText.title(kept.name)): \(error.localizedDescription)"),
           ok: false)
@@ -460,18 +475,20 @@ extension MarketplaceModel {
   /// 将社区 Workflow 安装到宿主库，支持一步安装并批准（兼容旧宿主回退）。
   @discardableResult
   func addCommunityWorkflow(
-    _ listingId: String, name: String, update: Bool = false, approve: Bool = false, announce: Bool = true
+    _ listingId: String, name: String, update: Bool = false, approve: Bool = false, announce: Bool = true,
+    batch: MarketFleet.Batch? = nil
   ) async -> WorkflowEntry? {
     let key = "community:\(listingId)"
-    guard !busy.contains(key) else { return nil }
+    guard batch?.current != false, !busy.contains(key) else { return nil }
     busy.insert(key)
     defer { busy.remove(key) }
     do {
       let shouldApprove = approve && !update
       let entry = try await host.client.addCommunityWorkflow(listingId, approve: shouldApprove ? true : nil)
+      guard batch?.current != false else { return nil }
       WorkflowLibrary.of(host).keep(entry)
-      await loadCommunityInstalled(refresh: true)
-      if announce {
+      await loadCommunityInstalled(refresh: true, batch: batch)
+      if announce, batch?.current != false {
         if update, let staged = entry.pending {
           let version = staged.version ?? ""
           if !version.isEmpty {
@@ -492,7 +509,7 @@ extension MarketplaceModel {
       }
       return entry
     } catch {
-      if announce {
+      if announce, batch?.current != false {
         show(
           update
             ? String(localized: "Couldn't update \(name): \(error.localizedDescription)")
@@ -532,24 +549,28 @@ extension MarketplaceModel {
   /// Installs a staged bundle with the values filled in: the host moves it into place and gives
   /// the server to keep, whose environment values go to the key store.
   @discardableResult
-  func commitBundle(_ plan: BundlePlan, values: [String: String], updating kept: MarketServer?) async -> Bool {
+  func commitBundle(
+    _ plan: BundlePlan, values: [String: String], updating kept: MarketServer?,
+    submission: BundleSubmission? = nil, onFailure: ((String, Bool) -> Void)? = nil
+  ) async -> Bool {
     guard let token = plan.token else { return false }
     let (args, env) = plan.split(values)
     let server: CatalogServer
     do {
-      server = try await host.client.bundleCommit(token: token, values: args)
+      let attempt = submission ?? BundleSubmission()
+      server = try await attempt.commit(host.client, token: token, args: args)
     } catch {
-      show(
-        kept == nil
-          ? String(localized: "Couldn't install \(plan.name): \(error.localizedDescription)")
-          : String(localized: "Couldn't update \(plan.name): \(error.localizedDescription)"), ok: false)
+      let message = kept == nil
+        ? String(localized: "Couldn't install \(plan.name): \(error.localizedDescription)")
+        : String(localized: "Couldn't update \(plan.name): \(error.localizedDescription)")
+      if let onFailure { onFailure(message, false) } else { show(message, ok: false) }
       return false
     }
     if let kept {
       await updateCommunityServer(kept, to: server, values: env)
       return true
     }
-    let done = await installServer(server, agents: .all, values: env)
+    let done = await installServer(server, agents: .all, values: env, onFailure: onFailure)
     if done { await loadCommunityInstalled(refresh: true) }
     return done
   }

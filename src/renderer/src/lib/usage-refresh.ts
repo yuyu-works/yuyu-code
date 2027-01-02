@@ -1,6 +1,15 @@
-import { isPageHidden, subscribePageVisibility } from './page-visibility'
+import {
+  getViewAttention,
+  isUserPresent,
+  subscribeViewAttention,
+  type ViewAttention,
+} from './view-attention'
 
-const USAGE_CHANGE_INTERVAL_MS = 10_000
+export const USAGE_REFRESH_INTERVAL_MS: Record<Exclude<ViewAttention, 'hidden'>, number> = {
+  active: 10_000,
+  unfocused: 60_000,
+  away: 10 * 60_000,
+}
 
 type Host = string | null
 export type UsageReadKind = 'manual' | 'auto'
@@ -9,10 +18,12 @@ interface Read {
   kind: UsageReadKind
   finishedAt: number | null
   pending: UsageReadKind | null
+  away?: boolean
+  immediate?: boolean
   cancel?: () => void
 }
 
-/** Only consecutive automatic reads are spaced out, separately for each computer. */
+/** Paces automatic usage reads by view attention, separately for each computer. */
 export class UsageRefresh {
   private readonly reads = new Map<Host, Read>()
 
@@ -34,10 +45,18 @@ export class UsageRefresh {
     }
   }
 
+  /** Records a read fulfilled outside this instance without clobbering an active or pending one. */
+  note(hostId: Host, kind: UsageReadKind): void {
+    const current = this.reads.get(hostId)
+    if (current && (current.finishedAt === null || current.pending !== null)) return
+    this.reads.set(hostId, { kind, finishedAt: this.now(), pending: null })
+  }
+
   changed(hostId: Host): void {
     const read: Read = this.reads.get(hostId) ?? { kind: 'manual', finishedAt: 0, pending: null }
     this.reads.set(hostId, read)
     read.pending ??= 'auto'
+    if (!isUserPresent()) read.away = true
     this.schedule(hostId, read)
   }
 
@@ -46,11 +65,16 @@ export class UsageRefresh {
     const read = this.reads.get(hostId)
     if (!read) return
     read.kind = 'manual'
+    read.immediate = true
     if (!read.pending) return
     read.pending = 'manual'
     read.cancel?.()
     read.cancel = undefined
     this.schedule(hostId, read)
+  }
+
+  isReading(hostId: Host): boolean {
+    return this.reads.get(hostId)?.finishedAt === null
   }
 
   /** A partial answer cannot make the whole page fresh while another is outstanding. */
@@ -73,20 +97,36 @@ export class UsageRefresh {
       read.cancel = undefined
       this.schedule(hostId, read)
     }
-    if (isPageHidden()) {
-      read.cancel = subscribePageVisibility((hidden) => {
-        if (!hidden) check()
+    const attention = getViewAttention()
+    if (attention === 'hidden') {
+      read.cancel = subscribeViewAttention((next) => {
+        if (next !== 'hidden') check()
       })
       return
     }
-    const wait = read.kind === 'auto' ? read.finishedAt + USAGE_CHANGE_INTERVAL_MS - this.now() : 0
-    if (wait <= 0 || wait > USAGE_CHANGE_INTERVAL_MS) {
+    if (attention === 'away') read.away = true
+    const interval = USAGE_REFRESH_INTERVAL_MS[attention]
+    const returned = Boolean(read.away) && isUserPresent()
+    const spaced =
+      read.finishedAt > 0 &&
+      read.pending === 'auto' &&
+      !read.immediate &&
+      !returned &&
+      (read.kind === 'auto' || attention !== 'active')
+    const wait = spaced ? read.finishedAt + interval - this.now() : 0
+    if (wait <= 0 || wait > interval) {
       const kind = read.pending
       read.pending = null
+      read.away = false
+      read.immediate = false
       this.refresh(hostId, kind)
       return
     }
     const timer = setTimeout(check, wait)
-    read.cancel = () => clearTimeout(timer)
+    const unsub = subscribeViewAttention(() => check())
+    read.cancel = () => {
+      clearTimeout(timer)
+      unsub()
+    }
   }
 }

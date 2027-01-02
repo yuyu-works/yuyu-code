@@ -74,12 +74,17 @@ const BEHIND_FEATURE = {
     'browser.handedBack',
   ],
   [kit.SYNC_APPROVALS_FEATURE]: ['sync.resolveGateItems', 'sync.approveKeyHandoff', 'sync.rejectKeyHandoff'],
+  [kit.BOT_WORK_SPEND_FEATURE]: ['bots.spend'],
 };
 // In the host's table for the computer that shows the browser. The host refuses it from a phone.
 const NOT_FROM_PHONES = 'browser.handedBack';
 const features = Object.keys(BEHIND_FEATURE);
 const announced = features.filter((feature) => [remoteHost, ...shared].some((source) => source.includes(`'${feature}'`)));
 const waiting = new Set(features.filter((feature) => !announced.includes(feature)).flatMap((feature) => BEHIND_FEATURE[feature]));
+if (!announced.includes(kit.BOT_WORK_SPEND_FEATURE)) {
+  // Older hosts do not accept `work` on bots.create; AppStore strips it unless bot-work-spend is advertised.
+  ALLOWED.set('bots.create', 'sends unknown work');
+}
 
 // Sender controls are negotiated by the presence of the muted list, including an empty one.
 // On a host with that capability all three calls must be present and match the real table.
@@ -115,7 +120,7 @@ const READ_ONLY = new Set([
   'artifacts.versions', 'artifacts.watch',
   'attachments.held', 'attachments.read',
   'bots.channelsList', 'bots.chats', 'bots.checkFolder', 'bots.export', 'bots.get', 'bots.groups', 'bots.list', 'bots.listTargets',
-  'bots.memoryProposals', 'bots.readAvatar', 'bots.show', 'bots.spaceList', 'bots.workspaceList',
+  'bots.memoryProposals', 'bots.readAvatar', 'bots.show', 'bots.spaceList', 'bots.spend', 'bots.workspaceList',
   'bots.workspaceRead',
   'browser.screenshot', 'browser.tabs',
   'commands.list',

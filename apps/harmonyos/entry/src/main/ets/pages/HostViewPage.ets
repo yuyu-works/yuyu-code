@@ -15,6 +15,7 @@ import {
   hostRelayRouteFromSlot,
   hostRemoteDesktopPath,
   IOS_PARITY_UI,
+  directOnlyUnreachableDetailText,
   ownRelayDisplayName,
   parseHostRelayRouteUi,
   PRO_RELAY,
@@ -725,7 +726,7 @@ export struct HostViewPage {
             });
 
             // Host identity header card
-            Column() {
+            Column({ space: 10 }) {
               if (this.stackHeaderButton()) {
                 Column({ space: 12 }) {
                   this.HostHeaderIdentity();
@@ -748,7 +749,16 @@ export struct HostViewPage {
                 .alignItems(VerticalAlign.Center)
                 .width('100%');
               }
+              if (this.store.isDirectOnlyUnreachableHost(this.hostId)) {
+                Text(directOnlyUnreachableDetailText(this.strings.language, this.store.isPhoneDevice()))
+                  .fontSize(scaledFont(13, this.store.textSizeIndex))
+                  .lineHeight(scaledFont(18.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink2)
+                  .wordBreak(WordBreak.BREAK_WORD)
+                  .width('100%');
+              }
             }
+            .alignItems(HorizontalAlign.Start)
             .padding(14)
             .borderRadius(16)
             .backgroundColor(this.palette.card)

@@ -173,6 +173,17 @@
   color: var(--thread-ink);
 }
 
+.k-oi-row > .k-oi-row__title:only-child {
+  align-self: flex-start;
+  margin-inline-start: 42px;
+  margin-top: max(1px, calc((12px * var(--ui-scale) * var(--line-height-ui) - 19px) / 2));
+  margin-bottom: max(0px, calc(12px * var(--ui-scale) * var(--line-height-ui) / 2 + 9.5px));
+}
+
+.k-oi-row[data-new] > .k-oi-row__title:only-child {
+  margin-inline-start: 57px;
+}
+
 .k-oi-row__time {
   flex: none;
   font-size: calc(12px * var(--ui-scale));
@@ -232,8 +243,8 @@
   padding-left: 12px;
 }
 
-/* Keep the project/context subtitle visible on narrow reading panes, truncating gracefully. */
-.k-oi-two[data-narrow] .k-oi-from .k-ib-top__name {
+/* A split reading pane can be narrower than the single-pane view. Keep the actions in reach. */
+.k-oi-from .k-ib-top__name {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;

@@ -35,7 +35,7 @@ import {
   useTeamPolling,
   useTeamsStore,
 } from '@renderer/stores/teams'
-import { openNewSession, openSettings } from '@renderer/stores/view'
+import { openNewSession, openSettings, useViewStore } from '@renderer/stores/view'
 import { useConfirmDialog } from './confirm-dialog'
 import { OwnDeviceCard } from './own-device-card'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
@@ -160,21 +160,26 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   }
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
+    if (busy) return
     setBusy(key)
     setError(null)
     setInfoNotice(null)
     try {
       await fn()
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
   }
 
   const dismissTeam = async () => {
+    const page = useViewStore.getState().main
     const res = await window.kettu?.teams?.dismissRemovedTeam(teamId)
-    if (res && !res.ok) return setError(formatTeamError(t, res.code))
+    if (res && !res.ok) return setError(formatTeamError(t, res))
+    if (page !== useViewStore.getState().main) return
     await selectActiveTeam(null)
-    openNewSession(null, null)
+    if (page === useViewStore.getState().main) openNewSession(null, null)
   }
   const { instanceId, myAccountId } = detail.summary
   // Sign-in can change the account before the team snapshot catches up.
@@ -203,27 +208,52 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
         onAnswer={(answer) => {
           request(null)
           if (answer.ok) openNewSession(null, null)
-          else setError(formatTeamError(t, answer.code))
+          else setError(formatTeamError(t, answer))
         }}
       />
     )
 
+  const sendRequest = (alarmId?: string) =>
+    void runAction('enroll-own', async () => {
+      const res = await window.kettu?.teams?.startOwnDeviceEnrollment(
+        teamId,
+        detail.summary.instanceId,
+        alarmId,
+      )
+      if (res && !res.ok) setError(formatTeamError(t, res))
+    })
+
+  const requestApproval = () => confirmEnrollment(detail.summary, sendRequest)
+
   // Frame B7: Full-page removed-from-team state
   if (detail.summary.myDeviceStatus === 'removed' || detail.summary.removedInfo) {
+    const revoked = detail.summary.removedInfo?.deviceRevoked
     return (
       <TeamPageLayout
         glyph={Shield01Icon}
         title={detail.summary.name}
-        state={<span>{t('teamWorkspace.common.statusRemoved')}</span>}
+        state={<span>{ownDeviceText(t, detail.summary)}</span>}
         tone="warn"
       >
         <TeamCard>
           <div className="yy-team-status-hero">
             <div className="yy-team-status-hero__head" data-tone="warn">
               <TeamIcon icon={Shield01Icon} size={18} />
-              <h1>{t('teamWorkspace.devices.removedTitle', { team: detail.summary.name })}</h1>
+              <h1>
+                {revoked
+                  ? t(
+                      revoked === 'self'
+                        ? 'teamWorkspace.devices.selfRevokedTitle'
+                        : 'teamWorkspace.devices.revokedTitle',
+                    )
+                  : t('teamWorkspace.devices.removedTitle', { team: detail.summary.name })}
+              </h1>
             </div>
-            <p className="yy-team-status-hero__body">{t('teamWorkspace.devices.removedBody')}</p>
+            <p className="yy-team-status-hero__body">
+              {t(
+                revoked ? 'teamWorkspace.devices.revokedBody' : 'teamWorkspace.devices.removedBody',
+              )}
+            </p>
             {error && (
               <p role="alert" className="yy-team-inline-error">
                 {error}
@@ -231,6 +261,15 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
             )}
             {!removing && (
               <div className="yy-team-buttons">
+                {revoked && !isWebShrinkOnly && (
+                  <Button
+                    size="md"
+                    disabled={busy !== null || signedInId !== myAccountId}
+                    onClick={requestApproval}
+                  >
+                    {t('teamWorkspace.devices.requestAgainBtn')}
+                  </Button>
+                )}
                 <Button
                   size="md"
                   loading={busy !== null}
@@ -243,6 +282,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
               </div>
             )}
           </div>
+          {dialog}
           {removing && (
             <div className="yy-team-remove-box">
               {removeQuestion(t('teamWorkspace.devices.dismissRemoved'), true)}
@@ -266,7 +306,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
     (reasonCode !== 'code_mismatch' &&
       reasonCode !== 'code_mismatch_approved' &&
       reasonCode !== 'approver_mismatch')
-  const isMissing = isLocked && detail.summary.lockState.reasonCode === 'team_missing'
+  const isMissing = isLocked && !detail.summary.updateRequired && reasonCode === 'team_missing'
   const wentBack = isWebShrinkOnly ? [] : rolledBackItems(detail)
   // These have a notice of their own, which says what to do about them.
   const isExplained =
@@ -292,7 +332,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const resync = () =>
     void runAction('resync', async () => {
       const res = await window.kettu?.teams?.resyncScope(teamId)
-      if (res && !res.ok) setError(formatResyncError(t, res.code))
+      if (res && !res.ok) setError(formatResyncError(t, res))
     })
 
   const compareRecords = () =>
@@ -301,34 +341,22 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
       const res = await window.kettu?.teams?.replayRestoreHistory(teamId)
       if (!res) return
       if (res.ok) setRestored(res.data)
-      else if (res.code === 'restore_over') setInfoNotice(formatTeamError(t, res.code))
-      else setError(t('teamWorkspace.restore.brokeOff', { reason: formatTeamError(t, res.code) }))
+      else if (res.code === 'restore_over') setInfoNotice(formatTeamError(t, res))
+      else setError(t('teamWorkspace.restore.brokeOff', { reason: formatTeamError(t, res) }))
     })
 
   const goOnWithOlder = () =>
     void runAction('go-on', async () => {
       const res = await window.kettu?.teams?.acceptRolledBack(teamId, wentBack)
-      if (res && !res.ok) setError(formatResyncError(t, res.code))
+      if (res && !res.ok) setError(formatResyncError(t, res))
     })
-
-  const sendRequest = (alarmId?: string) =>
-    void runAction('enroll-own', async () => {
-      const res = await window.kettu?.teams?.startOwnDeviceEnrollment(
-        teamId,
-        detail.summary.instanceId,
-        alarmId,
-      )
-      if (res && !res.ok) setError(formatTeamError(t, res.code))
-    })
-
-  const requestApproval = () => confirmEnrollment(detail.summary, sendRequest)
 
   const revealCode = async (approverDeviceId: string): Promise<string | null> => {
     let code: string | null = null
     await runAction('sas-reveal', async () => {
       const res = await window.kettu?.teams?.lockAndRevealSas(teamId, approverDeviceId)
       if (res?.ok) code = res.data.safetyCode
-      else if (res) setError(formatTeamError(t, res.code))
+      else if (res) setError(formatTeamError(t, res))
     })
     return code
   }
@@ -336,7 +364,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const answerCode = (requestId: string, matches: boolean) =>
     void runAction('sas-answer', async () => {
       const res = await window.kettu?.teams?.answerSafetyCode(teamId, requestId, matches)
-      if (res && !res.ok) setError(formatTeamError(t, res.code))
+      if (res && !res.ok) setError(formatTeamError(t, res))
     })
 
   const askToRevoke = (dev: TeamDeviceRecord, saidLast = false) => {
@@ -363,7 +391,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
           if (!res || res.ok) return
           // Another device may have gone since this page was read.
           if (res.code === 'last_device' && !isLast) askToRevoke(dev, true)
-          else setError(formatTeamError(t, res.code))
+          else setError(formatTeamError(t, res))
         }),
     })
   }
@@ -514,7 +542,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
           onKeep={() =>
             void runAction('m4-accept', async () => {
               const res = await window.kettu?.teams?.confirmMethod4Join(teamId, true)
-              if (res && !res.ok) setError(formatTeamError(t, res.code))
+              if (res && !res.ok) setError(formatTeamError(t, res))
             })
           }
           onLeave={() =>
@@ -524,7 +552,8 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
               action: t('teamWorkspace.devices.method4LeaveBtn'),
               run: () =>
                 void runAction('m4-reject', async () => {
-                  await window.kettu?.teams?.confirmMethod4Join(teamId, false)
+                  const res = await window.kettu?.teams?.confirmMethod4Join(teamId, false)
+                  if (res && !res.ok) setError(formatTeamError(t, res))
                 }),
             })
           }
@@ -629,7 +658,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                   onClick={() =>
                     void runAction('rotate-keys', async () => {
                       const res = await window.kettu?.teams?.rotateScopeKeys(teamId)
-                      if (res && !res.ok) setError(formatTeamError(t, res.code))
+                      if (res && !res.ok) setError(formatTeamError(t, res))
                     })
                   }
                 >
@@ -666,7 +695,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                         setRotateYtrkDraft(res.data)
                         setRotateYtrkAnswers({})
                       } else if (res && !res.ok) {
-                        setError(formatTeamError(t, res.code))
+                        setError(formatTeamError(t, res))
                       }
                     })
                   }
@@ -695,6 +724,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                   <Button
                     size="sm"
                     variant="secondary"
+                    disabled={busy !== null}
                     onClick={() => {
                       void window.kettu?.teams?.cancelRecoveryDraft(rotateYtrkDraft.draftToken)
                       setRotateYtrkDraft(null)
@@ -718,7 +748,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                           confirmedGroups: buildConfirmedGroups(rotateYtrkDraft, rotateYtrkAnswers),
                         })
                         if (res?.ok) setRotateYtrkDraft(null)
-                        else if (res && !res.ok) setError(formatTeamError(t, res.code))
+                        else if (res && !res.ok) setError(formatTeamError(t, res))
                       })
                     }
                   >
@@ -787,7 +817,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                             setRecoverProjCode('')
                             setInfoNotice(t('teamWorkspace.members.checklistDone'))
                           } else if (res && !res.ok) {
-                            setError(formatTeamError(t, res.code))
+                            setError(formatTeamError(t, res))
                           }
                         })
                       }
@@ -825,7 +855,8 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     disabled={blocked}
                     onClick={() =>
                       void runAction('revoke-ta', async () => {
-                        await window.kettu?.teams?.revokeTransferAccept(teamId)
+                        const res = await window.kettu?.teams?.revokeTransferAccept(teamId)
+                        if (res && !res.ok) setError(formatTeamError(t, res))
                       })
                     }
                   >
@@ -847,7 +878,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                               setTransferAcceptDraft(res.data)
                               setTransferAcceptAnswers({})
                             } else if (res && !res.ok) {
-                              setError(formatTeamError(t, res.code))
+                              setError(formatTeamError(t, res))
                             }
                           })
                         }
@@ -870,6 +901,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                         <Button
                           size="sm"
                           variant="secondary"
+                          disabled={busy !== null}
                           onClick={() => {
                             void window.kettu?.teams?.cancelRecoveryDraft(
                               transferAcceptDraft.draftToken,
@@ -897,7 +929,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                                 ),
                               })
                               if (res?.ok) setTransferAcceptDraft(null)
-                              else if (res && !res.ok) setError(formatTeamError(t, res.code))
+                              else if (res && !res.ok) setError(formatTeamError(t, res))
                             })
                           }
                         >
@@ -959,7 +991,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                             setTransferOldCode('')
                             setInfoNotice(t('teamWorkspace.members.checklistDone'))
                           } else if (res && !res.ok) {
-                            setError(formatTeamError(t, res.code))
+                            setError(formatTeamError(t, res))
                           }
                         })
                       }
@@ -1060,7 +1092,7 @@ function OwnerRecovery({
                   })
                   if (result && !result.ok) {
                     if (result.code === 'reauth_required') setNeedsSignIn(true)
-                    else setError(formatTeamError(t, result.code))
+                    else setError(formatTeamError(t, result))
                   } else if (result?.ok) {
                     setRecoverCode('')
                   }
@@ -1102,7 +1134,7 @@ function OwnerRecovery({
                           setRecoverNewDraft(prep.data)
                           setRecoverNewAnswers({})
                         } else if (prep) {
-                          setError(formatTeamError(t, prep.code))
+                          setError(formatTeamError(t, prep))
                         }
                       })
                     }
@@ -1179,7 +1211,7 @@ function OwnerRecovery({
                     } else if (res.code === 'reauth_required') {
                       setNeedsSignIn(true)
                     } else {
-                      setError(formatTeamError(t, res.code))
+                      setError(formatTeamError(t, res))
                     }
                   })
                 }

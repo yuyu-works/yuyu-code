@@ -17,6 +17,7 @@ import type {
 } from '@yuyu/kit';
 import {
   buildHostRelayChain,
+  directOnlyUnreachableDetailText,
   classifyHostActiveRoute,
   effectiveHostRelayPreference,
   formatHostRouteDisplay,
@@ -1003,6 +1004,20 @@ export struct HostsView {
           }
           .width('100%')
           .padding({ left: 4, right: 48, top: 6 });
+
+          if (this.store.isDirectOnlyUnreachableHost(this.inspectedHost()!.id)) {
+            Column() {
+              Text(directOnlyUnreachableDetailText(this.strings.language, this.store.isPhoneDevice()))
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .lineHeight(scaledFont(19, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .wordBreak(WordBreak.BREAK_WORD)
+                .width('100%');
+            }
+            .alignItems(HorizontalAlign.Start)
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .groupCard();
+          }
 
           // 3-figure strip matching iOS HostView FigureStrip
           Row({ space: 0 }) {

@@ -196,7 +196,9 @@ test('a request that takes the place of the composer waits before it can be answ
   assert.match(bot, /@Watch\('onStoreChanged'\) store/);
   assert.match(bot, /onStoreChanged\(\): void \{[\s\S]*?this\.syncDockPlace\(\);/);
   assert.match(task, /@Watch\('follow'\) store/);
-  assert.match(task, /follow\(\): void \{\s*this\.syncDockPlace\(\);/);
+  // A deleted task leaves the page. On a live task the dock must sync before any actions appear.
+  const follow = task.match(/follow\(\): void \{[\s\S]*?\n  \}/)?.[0] ?? '';
+  assert.match(follow, /this\.hadTask = hasTask;\s*this\.syncDockPlace\(\);\s*this\.showInitialActions\(\);/);
   assert.equal(count(session, /arrival: this\.dockPlace\.entry/g), 1);
   assert.equal(count(bot, /arrival: this\.dockPlace\.entry/g), 2, 'an empty chat has an approval dock of its own');
   assert.equal(count(task, /arrival: this\.dockPlace\.entry/g), 1);

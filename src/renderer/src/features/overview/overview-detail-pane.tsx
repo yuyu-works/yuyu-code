@@ -68,7 +68,7 @@ import { runStatus } from '@renderer/features/routines/model'
 import { quickArchiveSession } from '@renderer/features/sidebar/archive-with-undo'
 import { useOutputs } from '@renderer/features/sidebar/use-outputs'
 import { archiveTask, updateTask } from '@renderer/features/tasks/actions'
-import { latestRound } from '@renderer/features/tasks/model'
+import { latestRound, openStepSession } from '@renderer/features/tasks/model'
 import { StepNeedCards } from '@renderer/features/tasks/needs'
 import { removeStepAttachment } from '@renderer/features/tasks/step-attachments'
 import { retriggerStepWithDraft } from '@renderer/features/tasks/retrigger-step'
@@ -81,9 +81,10 @@ import { agentName } from '@renderer/stores/agents'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { resumeInterruptedSession } from '@renderer/stores/sessions'
+import { openTaskOn } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { focusSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
-import { openArtifact, openRoutine, openSession, openTask } from '@renderer/stores/view'
+import { openArtifact, openRoutine, openSession } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { OverviewFlowGraph } from './overview-flow-graph'
 import type { OverviewWorkItem } from './overview-model'
@@ -335,7 +336,7 @@ export function OverviewDetailPane({
 
   const openFullTarget = () => {
     if (item.kind === 'flow') {
-      openTask(item.id)
+      openTaskOn(item.id, item.hostId)
       return
     }
     if (item.kind === 'time') {
@@ -361,12 +362,15 @@ export function OverviewDetailPane({
   }
 
   const isFlow = item.kind === 'flow' && item.activityTask !== undefined
-  const taskSummary = item.activityTask?.task
+  const currentTask = useTasksStore((s) => (isFlow ? s.summaries[item.id] : undefined))
+  const taskSummary = currentTask ?? item.activityTask?.task
+  const defaultStepSource =
+    taskView && taskSummary && taskView.updatedAt >= taskSummary.updatedAt ? taskView : taskSummary
   const activeStepId =
     isFlow && taskSummary
       ? selectedStepId && taskSummary.steps.some((s) => s.id === selectedStepId)
         ? selectedStepId
-        : defaultOverviewFlowStep(taskSummary)
+        : defaultOverviewFlowStep(defaultStepSource!)
       : null
   const activeStepSummary =
     isFlow && taskSummary && activeStepId
@@ -382,18 +386,19 @@ export function OverviewDetailPane({
       ? null
       : stepHostLabel || (stepHostId ? hostName(stepHostId) : null)
 
-  const statusText =
-    item.state === 'wait'
+  const ended =
+    item.ended || taskSummary?.status === 'cancelled' || taskView?.status === 'cancelled'
+  const statusText = ended
+    ? t('overview.tag.stopped')
+    : item.state === 'wait'
       ? t('overview.detail.stateWaiting')
-      : item.ended
-        ? t('overview.tag.stopped')
-        : item.state === 'cut'
-          ? t('overview.detail.stateInterrupted')
-          : item.state === 'run'
-            ? t('overview.detail.stateRunning')
-            : item.state === 'done'
-              ? t('overview.detail.stateDone')
-              : t('overview.detail.stateIdle')
+      : item.state === 'cut'
+        ? t('overview.detail.stateInterrupted')
+        : item.state === 'run'
+          ? t('overview.detail.stateRunning')
+          : item.state === 'done'
+            ? t('overview.detail.stateDone')
+            : t('overview.detail.stateIdle')
 
   const startedLabel = item.startedAt ? formatInboxTime(item.startedAt, i18n.language, now) : ''
   const elapsedLabel =
@@ -409,7 +414,7 @@ export function OverviewDetailPane({
 
   const showComposer =
     sessionSummary !== null && sessionSummary.origin !== 'bot_work' && item.state !== 'idle'
-  const showWorkflowComposer = isFlow && taskSummary !== undefined && !item.ended
+  const showWorkflowComposer = isFlow && taskSummary !== undefined && !ended
   const promptAtLabel =
     threadExtracts.firstPromptAt !== null
       ? formatInboxTime(threadExtracts.firstPromptAt, i18n.language, now)
@@ -490,7 +495,7 @@ export function OverviewDetailPane({
             activeStepId={activeStepId}
             manualStep={selectedStepId === activeStepId}
             hostId={item.hostId}
-            ended={item.ended}
+            ended={ended}
             onSelectStep={onSelectStep}
           />
         )}
@@ -1060,7 +1065,7 @@ function WorkflowDetailSection({
 
   const inspectedStep = steps.find((s) => s.id === activeStepId) ?? steps[0] ?? null
   const inspectedState = inspectedStep
-    ? overviewFlowStepState(inspectedStep.state, taskSummary.status)
+    ? overviewFlowStepState(inspectedStep.state, taskSummary.status, inspectedStep)
     : 'todo'
   const latestRound =
     taskView && inspectedStep
@@ -1202,9 +1207,11 @@ function WorkflowDetailSection({
                 <button
                   type="button"
                   onClick={() =>
-                    openSession(
+                    openStepSession(
                       inspectedStep.sessionId!,
-                      inspectedStep.projectPath ?? taskSummary.projectPath,
+                      taskSummary.projectPath,
+                      inspectedStep.hostId,
+                      inspectedStep.projectPath,
                     )
                   }
                 >
@@ -1336,7 +1343,8 @@ function WorkflowStepComposer({
       } else {
         const sent = await retriggerStepWithDraft(
           targetHostId,
-          targetTaskId,
+          task,
+          view,
           targetStepId,
           liveDraft,
           sentTextVersion,

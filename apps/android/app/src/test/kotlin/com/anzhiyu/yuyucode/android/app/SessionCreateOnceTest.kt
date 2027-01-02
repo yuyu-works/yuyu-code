@@ -135,7 +135,7 @@ class SessionCreateOnceTest {
                     type = "image",
                     name = name,
                     mimeType = mimeType,
-                    size = bytes.size,
+                    size = bytes.size.toLong(),
                 ),
                 source = saved,
             )
@@ -260,7 +260,7 @@ class SessionCreateOnceTest {
 
     @Test
     fun reconnectedWorkflowRequiresRetry() =
-        checkSubmission("workflow", "The connection to the computer dropped. Try again once it's back.")
+        checkSubmission("workflow", "The connection changed. Try again.")
 
     @Test
     fun changedSelectionRequiresAnAgent() = checkSubmission("agent", "Choose an agent first.")
@@ -278,7 +278,7 @@ class SessionCreateOnceTest {
             host.refreshAll()
             host.applyHostSettings(HostSettings())
             val form = NewSessionFormState(
-                host.id, "/work/app", false, agent.id, null, "my draft", emptyList(), emptyList(), host.id,
+                host.id, "/work/app", false, agent.id, null, "my draft", emptyList(), emptyList(),
             )
             val storage = MemoryAttachmentStorage()
             val items = if (step == "upload") {

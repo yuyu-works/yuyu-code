@@ -2,9 +2,16 @@
 // main window. Whichever gets it connects and takes the control over first, and only then does the
 // other let go, so the computer never sees its last viewer leave, which may lock it.
 
+import { GRANT_WAIT_MS, latestChoice } from './remote-desktop-control'
 import { randomId } from '@shared/random-id'
 import type { RemoteDesktopRouteKind } from '@shared/remote-desktop'
-import type { ScreenHandover, ScreenWindowError, ScreenWindowState } from '@shared/screen-window'
+import type {
+  ScreenHandover,
+  ScreenWindowError,
+  ScreenWindowFailure,
+  ScreenWindowLastFrame,
+  ScreenWindowState,
+} from '@shared/screen-window'
 import { toast } from '@renderer/components/ui/toast'
 import {
   connectRemoteDesktopSession,
@@ -12,15 +19,22 @@ import {
   isRemoteDesktopSessionAlive,
   recordRemoteDesktopConnectError,
   recordRemoteDesktopWindowClosed,
+  remoteDesktopHandover,
+  prepareCardWindow,
+  mergeWindowChoice,
   remoteDesktopSessionKey,
   setRemoteDesktopLastFrame,
   useRemoteDesktopSessionsStore,
-  type RemoteDesktopAttachOptions,
   type RemoteDesktopSessionSnapshot,
 } from './remote-desktop-sessions'
 import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
-import { useScreenWindowsStore } from './screen-window-list'
-import { openRemoteDesktop, openRemoteDesktopHub, useViewStore } from './view'
+import { smallScreens, useScreenWindowsStore, type ScreenReturn } from './screen-window-list'
+import {
+  bindScreenWindowActions,
+  initScreenWindows as subscribeScreenWindows,
+} from './screen-windows-init'
+import { runWithoutUnsavedGuard } from './unsaved-guard'
+import { guardViewChange, openRemoteDesktop, openRemoteDesktopHub, useViewStore } from './view'
 
 /** Whether this client can show a screen in a window of its own. */
 export const hasScreenWindows =
@@ -35,6 +49,7 @@ interface PendingWindowOpen {
   requestId?: string
   hostName: string
   /** True when the main-window connection was started solely to open this window. */
+  second?: ScreenHandover
   ownedConnect: boolean
   stopSub: (() => void) | null
 }
@@ -86,8 +101,8 @@ function cancelMove(hostId: string): PendingWindowOpen | null {
   return pending
 }
 
-const returns = new Map<string, () => void>()
 let keptHosts: ReadonlySet<string> | undefined
+let additional: readonly ScreenWindowState[] = []
 
 // Removing the window while its page is open would mount a new viewer.
 function leaveWindowPage(hostId: string): void {
@@ -99,11 +114,13 @@ function leaveWindowPage(hostId: string): void {
 
 function pruneWindows(kept: ReadonlySet<string>): void {
   keptHosts = kept
+  for (const win of additional)
+    if (!kept.has(win.hostId)) window.kettu.screenWindows?.close(win.hostId, win.requestId)
   const { windows } = useScreenWindowsStore.getState()
   const ids = new Set([
     ...pendingOpens.keys(),
     ...takenMeta.keys(),
-    ...returns.keys(),
+    ...Object.keys(useScreenWindowsStore.getState().returning),
     ...windows.map((w) => w.hostId),
   ])
   for (const id of ids) {
@@ -121,8 +138,7 @@ function pruneWindows(kept: ReadonlySet<string>): void {
 }
 
 function endReturn(hostId: string): void {
-  returns.get(hostId)?.()
-  returns.delete(hostId)
+  useScreenWindowsStore.getState().returning[hostId]?.stop()
   useScreenWindowsStore.setState((s) => {
     const returning = { ...s.returning }
     delete returning[hostId]
@@ -134,24 +150,41 @@ function sessionOf(hostId: string): RemoteDesktopSessionSnapshot | undefined {
   return useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey(hostId)]
 }
 
-function receive(list: readonly ScreenWindowState[]): void {
+export function receiveScreenWindows(list: readonly ScreenWindowState[]): void {
   const { windows: before, returning } = useScreenWindowsStore.getState()
   const current = list.filter((w) => {
     if (!keptHosts || keptHosts.has(w.hostId)) return true
     window.kettu.screenWindows?.close(w.hostId, w.requestId)
     return false
   })
-  const windows = current.filter(
-    (w) =>
-      !prefix ||
-      !w.requestId?.startsWith(prefix) ||
-      pendingOpens.get(w.hostId)?.requestId === w.requestId ||
-      before.some((prev) => prev.requestId === w.requestId),
-  )
-  useScreenWindowsStore.setState({ windows })
+  // A second display keeps its own stream; it never retires the main page's viewer.
+  const previousAdditional = additional
+  additional = current.filter((w) => w.additional)
+  for (const w of additional) if (w.taken && w.watchOnly === 'owner') mergeWindowChoice(w.hostId, w)
+  const windows = current
+    .filter((w) => !w.additional)
+    .filter(
+      (w) =>
+        !prefix ||
+        !w.requestId?.startsWith(prefix) ||
+        pendingOpens.get(w.hostId)?.requestId === w.requestId ||
+        before.some((prev) => prev.requestId === w.requestId) ||
+        previousAdditional.some(
+          (prev) => prev.hostId === w.hostId && prev.requestId === w.requestId,
+        ),
+    )
+  useScreenWindowsStore.setState({ windows, additional })
   const taken = (list: readonly ScreenWindowState[], hostId: string): boolean =>
     list.some((w) => w.hostId === hostId && w.taken)
   for (const w of windows) {
+    if (w.taken) mergeWindowChoice(w.hostId, w)
+    const returningScreen = returning[w.hostId]
+    if (returningScreen) {
+      const prev = before.find((other) => other.hostId === w.hostId)
+      if (!w.taken || prev?.requestId !== w.requestId) endReturn(w.hostId)
+      else if (prev?.watchOnly !== w.watchOnly || prev?.choiceAt !== w.choiceAt)
+        returningScreen.choose(w)
+    }
     if (taken(windows, w.hostId) && !taken(before, w.hostId)) {
       const prevSession = sessionOf(w.hostId)
       takenMeta.set(w.hostId, {
@@ -159,8 +192,12 @@ function receive(list: readonly ScreenWindowState[]): void {
         startedAt: prevSession?.connectedAt ?? Date.now(),
         routeKind: prevSession?.routeKind ?? null,
       })
-      clearPendingOpen(w.hostId)
+      const pending = clearPendingOpen(w.hostId)
       disconnectRemoteDesktopSession(w.hostId, 'moved')
+      smallScreens.getState()[w.hostId]?.dismiss()
+      window.kettu.screenWindows?.soundReleased?.(w.hostId, w.requestId)
+      if (pending?.second && pending.requestId === w.requestId)
+        window.kettu.displayWindows?.send({ type: 'open', target: pending.second })
     }
   }
   for (const prev of before) {
@@ -178,6 +215,7 @@ function receive(list: readonly ScreenWindowState[]): void {
         meta?.hostName ?? prev.hostName,
         meta?.startedAt ?? null,
         meta?.routeKind ?? null,
+        prev,
       )
     } else {
       // Closed before taking over (e.g. cancelled or failed).
@@ -191,7 +229,13 @@ function receive(list: readonly ScreenWindowState[]): void {
   }
 }
 
-function receiveOpenFailed(hostId: string, error: ScreenWindowError): void {
+export function receiveScreenWindowOpenFailed({
+  hostId,
+  requestId,
+  error,
+}: ScreenWindowFailure): void {
+  if (keptHosts && !keptHosts.has(hostId)) return
+  if (requestId && pendingOpens.get(hostId)?.requestId !== requestId) return
   const pending = clearPendingOpen(hostId)
   const session = sessionOf(hostId)
   if (pending?.ownedConnect) {
@@ -207,64 +251,40 @@ function receiveOpenFailed(hostId: string, error: ScreenWindowError): void {
   recordRemoteDesktopConnectError(hostId, pending?.hostName ?? session?.hostName ?? '', error)
 }
 
-/** Follows the windows that show a screen. */
+export function receiveScreenWindowLastFrame({
+  hostId,
+  requestId,
+  dataUrl,
+}: ScreenWindowLastFrame): void {
+  const win = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
+  if (!win || (requestId && win.requestId !== requestId)) return
+  setRemoteDesktopLastFrame(hostId, win.hostName, dataUrl)
+}
+
+// A viewer can import this module before the first separate window emits an event.
+bindScreenWindowActions({ cancelMove, pruneWindows })
+
+export function receiveScreenDisconnect(hostId: string): void {
+  const session = sessionOf(hostId)
+  if (session && isRemoteDesktopSessionAlive(session.phase))
+    disconnectRemoteDesktopSession(hostId, 'user')
+}
+
+/** Use the same subscriptions synchronously when the transport is already loaded. */
 export function initScreenWindows(): void {
-  const api = window.kettu.screenWindows
-  if (!api) return
-  useScreenWindowsStore.setState({ cancelMove, pruneWindows })
-  let changed = false
-  api.onChanged((windows) => {
-    changed = true
-    receive(windows)
+  subscribeScreenWindows({
+    receiveScreenWindows,
+    receiveScreenWindowOpenFailed,
+    receiveScreenWindowLastFrame,
+    receiveScreenDisconnect,
   })
-  api.onOpenFailed(({ hostId, requestId, error }) => {
-    if (keptHosts && !keptHosts.has(hostId)) return
-    if (requestId && pendingOpens.get(hostId)?.requestId !== requestId) return
-    receiveOpenFailed(hostId, error)
-  })
-  api.onLastFrame(({ hostId, requestId, dataUrl }) => {
-    const win = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
-    if (!win || (requestId && win.requestId !== requestId)) return
-    setRemoteDesktopLastFrame(hostId, win.hostName, dataUrl)
-  })
-  api.list().then(
-    (windows) => {
-      if (!changed) receive(windows)
-    },
-    (error: unknown) => console.error('Could not read the windows that show a screen', error),
-  )
 }
 
 /** Moves the screen the main window shows to a window of its own. */
-export function moveScreenOut(hostId: string): void {
-  const api = window.kettu.screenWindows
-  if (!api) return
-  const existingWin = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
-  if (existingWin?.taken) {
-    showScreenWindow(hostId)
-    return
-  }
-  if (pendingOpens.has(hostId)) return
+export function moveScreenOut(hostId: string, second?: number): void {
   const session = sessionOf(hostId)
   if (!session) return
-  const requestId = windowRequestId()
-  pendingOpens.set(hostId, {
-    requestId,
-    hostName: session.hostName,
-    ownedConnect: false,
-    stopSub: null,
-  })
-  setOpening(hostId, true)
-  api.open({
-    requestId,
-    hostId,
-    hostName: session.hostName,
-    platform: hostPlatformById(useHostPlatformsStore.getState(), hostId),
-    mode: session.mode,
-    quality: session.quality,
-    routeKind: session.routeKind,
-    deferShow: true,
-  })
+  openScreenInOwnWindow(hostId, session.hostName, session.routeKind, true, second)
 }
 
 /**
@@ -277,10 +297,14 @@ export function openScreenInOwnWindow(
   hostId: string,
   hostName: string,
   fallbackRouteKind: RemoteDesktopRouteKind | null = null,
+  fromPage = false,
+  second?: number,
 ): void {
   const api = window.kettu.screenWindows
   if (!api) return
   const existingWin = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
+  const small = smallScreens.getState()[hostId]
+  if (small) return small.focus()
   if (existingWin?.taken) {
     showScreenWindow(hostId)
     return
@@ -288,29 +312,52 @@ export function openScreenInOwnWindow(
   if (pendingOpens.has(hostId)) return
 
   const current = sessionOf(hostId)
-  if (current && (current.phase === 'live' || current.phase === 'paused')) {
-    if (!current.ownLane) {
-      toast(NO_LANE_ERROR.message, undefined, { tone: 'warning' })
-      return
-    }
-    const requestId = windowRequestId()
-    pendingOpens.set(hostId, { requestId, hostName, ownedConnect: false, stopSub: null })
-    setOpening(hostId, true)
-    api.open({
-      requestId,
-      hostId,
-      hostName: current.hostName || hostName,
-      mode: current.mode,
-      quality: current.quality,
-      routeKind: current.routeKind ?? fallbackRouteKind,
-      deferShow: true,
-    })
+  const connected = current?.phase === 'live' || current?.phase === 'paused'
+  if (connected && !current.ownLane) {
+    toast(NO_LANE_ERROR.message, undefined, { tone: 'warning' })
     return
   }
-
-  const pending: PendingWindowOpen = { hostName, ownedConnect: true, stopSub: null }
+  const pending: PendingWindowOpen = { hostName, ownedConnect: !connected, stopSub: null }
   pendingOpens.set(hostId, pending)
   setOpening(hostId, true)
+  const open = (source: RemoteDesktopSessionSnapshot) => {
+    prepareCardWindow(source, fromPage, (session, upgrade) => {
+      if (pendingOpens.get(hostId) !== pending) return
+      if (!session) {
+        clearPendingOpen(hostId)
+        return
+      }
+      pending.requestId = windowRequestId()
+      if (fromPage && !upgrade && session.mode === 'view') {
+        // An occupancy broadcast can precede our actual grant. Keep that grant on the page.
+        pending.stopSub = useRemoteDesktopSessionsStore.subscribe(() => {
+          const page = sessionOf(hostId)
+          if (page?.viewerId === session.viewerId && page?.mode === 'control') cancelMove(hostId)
+        })
+      }
+      const target: ScreenHandover = {
+        requestId: pending.requestId,
+        hostId,
+        hostName: session.hostName || hostName,
+        platform: hostPlatformById(useHostPlatformsStore.getState(), hostId),
+        ...remoteDesktopHandover(session, upgrade),
+        ...(session.displays.length > 1 ? { displayIndex: session.activeDisplayIndex } : {}),
+        ...(session.quality ? { quality: session.quality } : {}),
+        routeKind: session.routeKind ?? fallbackRouteKind,
+        deferShow: true,
+      }
+      if (second !== undefined)
+        pending.second = {
+          ...target,
+          displayIndex: second,
+          mode: 'view',
+          replaces: undefined,
+          deferShow: false,
+        }
+      api.open(target)
+    })
+  }
+  if (connected) return open(current)
 
   const check = (): void => {
     if (pendingOpens.get(hostId) !== pending || pending.requestId) return
@@ -325,16 +372,7 @@ export function openScreenInOwnWindow(
         recordRemoteDesktopConnectError(hostId, hostName, NO_LANE_ERROR)
         return
       }
-      pending.requestId = windowRequestId()
-      api.open({
-        requestId: pending.requestId,
-        hostId,
-        hostName: session.hostName || hostName,
-        mode: session.mode,
-        quality: session.quality,
-        routeKind: session.routeKind ?? fallbackRouteKind,
-        deferShow: true,
-      })
+      open(session)
       return
     }
     if (session.phase === 'error' || session.phase === 'closed') {
@@ -375,34 +413,117 @@ export function bringScreenBack(hostId: string): void {
 
 /** Goes on in the main window with the screen a window of its own hands back. */
 export function takeScreenBack(handover: ScreenHandover): void {
-  const { hostId, hostName, mode, quality, requestId } = handover
-  if (keptHosts && !keptHosts.has(hostId)) return
-  const win = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
-  if (requestId && win?.requestId !== requestId) return
-  returns.get(hostId)?.()
-  const attach: RemoteDesktopAttachOptions = { initialMode: mode, quality, takeOver: true }
-  useScreenWindowsStore.setState((s) => ({ returning: { ...s.returning, [hostId]: attach } }))
-  let connecting = false
-  const stop = useRemoteDesktopSessionsStore.subscribe(() => {
-    const session = sessionOf(hostId)
-    if (!session) return
-    if (session.phase === 'live') {
-      stop()
-      window.kettu.screenWindows?.close(hostId, requestId)
-    } else if (session.phase === 'error' || session.phase === 'closed') {
-      // Closed is also what it was before it connects.
-      if (!connecting) return
-      stop()
-      endReturn(hostId)
-      if (session.viewerError) {
-        toast(session.viewerError.message, undefined, { tone: 'warning' })
-      }
-    } else {
-      connecting = true
-    }
+  const { hostId, requestId } = handover
+  const source = () => {
+    const { windows, returning } = useScreenWindowsStore.getState()
+    if (returning[hostId] || (keptHosts && !keptHosts.has(hostId))) return
+    return windows.find(
+      (w) => w.hostId === hostId && w.taken && (!requestId || w.requestId === requestId),
+    )
+  }
+  const original = source()
+  if (!original) return
+  // A cancelled or superseded prompt must leave no pending return behind.
+  guardViewChange(() => {
+    const win = source()
+    if (!win || win.requestId !== original.requestId) return
+    smallScreens.getState()[hostId]?.dismiss()
+    startReturn(
+      handover,
+      win,
+      win.watchOnly !== original.watchOnly || win.choiceAt !== original.choiceAt,
+    )
+    runWithoutUnsavedGuard(() => openRemoteDesktop(hostId, handover.hostName))
   })
-  returns.set(hostId, stop)
-  openRemoteDesktop(hostId, hostName)
+}
+
+function startReturn(handover: ScreenHandover, win: ScreenWindowState, changed: boolean): void {
+  const { hostId, quality } = handover
+  const source = changed ? win : latestChoice(handover, win)
+  let choice = latestChoice(sessionOf(hostId), source)
+  let mode = choice.watchOnly || changed ? ('view' as const) : handover.mode
+  let unsubscribe: (() => void) | undefined
+  let watch: ScreenReturn['choose'] | undefined
+  const active = () => useScreenWindowsStore.getState().returning[hostId] === attach
+  const attach: ScreenReturn = {
+    displayIndex: handover.displayIndex,
+    get initialMode() {
+      return mode
+    },
+    get watchOnly() {
+      return choice.watchOnly
+    },
+    get choiceAt() {
+      return choice.choiceAt
+    },
+    get replaces() {
+      return mode === 'control' ? handover.replaces : undefined
+    },
+    ...(quality ? { quality } : {}),
+    handover: true,
+    stop() {
+      unsubscribe?.()
+    },
+    choose(next) {
+      // A change invalidates the original grant, even if the source has since cleared read-only.
+      mode = 'view'
+      choice = latestChoice(sessionOf(hostId), next)
+      watch?.(choice)
+    },
+    onAttach(current, granted, update) {
+      if (!active()) return
+      attach.stop()
+      watch = update
+      let deadline: ReturnType<typeof setTimeout> | undefined
+      const check = () => {
+        if (!active()) return
+        const session = sessionOf(hostId)
+        if (
+          !current() ||
+          !useScreenWindowsStore
+            .getState()
+            .windows.some((w) => w.hostId === hostId && w.requestId === win.requestId) ||
+          !session?.attached ||
+          session.phase === 'error' ||
+          session.phase === 'closed'
+        ) {
+          endReturn(hostId)
+          if (session?.viewerError)
+            toast(session.viewerError.message, undefined, { tone: 'warning' })
+          return
+        }
+        if (session.viewerId) {
+          // Only the first status is due by then, not a mode change or the window closing.
+          clearTimeout(deadline)
+          deadline = undefined
+        }
+        if (session.phase !== 'live') return
+        if (!session.viewerId) {
+          // The first picture ends the frame watchdog even if the grant never arrives.
+          if (session.hasFirstFrame)
+            deadline ??= setTimeout(() => {
+              if (active() && current() && !sessionOf(hostId)?.viewerId)
+                disconnectRemoteDesktopSession(hostId, 'moved')
+            }, GRANT_WAIT_MS)
+          return
+        }
+        if (mode === 'view' && granted() === 'control') return
+        if (granted() !== mode || session.mode !== mode) {
+          endReturn(hostId)
+          return
+        }
+        attach.stop()
+        window.kettu.screenWindows?.close(hostId, win.requestId)
+      }
+      const stop = useRemoteDesktopSessionsStore.subscribe(check)
+      unsubscribe = () => {
+        clearTimeout(deadline)
+        stop()
+      }
+      check()
+    },
+  }
+  useScreenWindowsStore.setState((s) => ({ returning: { ...s.returning, [hostId]: attach } }))
 }
 
 /** Test-only helper to clear module state cleanly between cases. */
@@ -410,8 +531,8 @@ export function resetScreenWindowsForTest(): void {
   for (const pending of pendingOpens.values()) pending.stopSub?.()
   pendingOpens.clear()
   takenMeta.clear()
-  for (const stop of returns.values()) stop()
-  returns.clear()
+  for (const screen of Object.values(useScreenWindowsStore.getState().returning)) screen.stop()
   keptHosts = undefined
-  useScreenWindowsStore.setState({ windows: [], returning: {}, opening: {} })
+  additional = []
+  useScreenWindowsStore.setState({ windows: [], additional: [], returning: {}, opening: {} })
 }

@@ -32,6 +32,7 @@ type Turn = 'scroll' | 'ctrl' | 'cmd' | 'pinch' | 'steps' | 'ctrlZoom'
 /** A turn belongs to one canvas and one kind of input, even across a modifier change mid-frame. */
 export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSession) {
   const { local, remote, send, keys } = session
+  const owner = canvas.ownerDocument?.defaultView ?? window
   let physicalCtrl = false
   let plainGlide = false
   let turn: Turn | null = null
@@ -184,21 +185,21 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
     stop()
   }
   canvas.addEventListener('wheel', onWheel, { passive: false })
-  window.addEventListener('keydown', modifier, true)
-  window.addEventListener('keyup', modifier, true)
-  window.addEventListener('pointermove', modifier, { capture: true, passive: true })
-  window.addEventListener('pointerdown', finish, true)
-  window.addEventListener('blur', blur)
+  owner.addEventListener('keydown', modifier, true)
+  owner.addEventListener('keyup', modifier, true)
+  owner.addEventListener('pointermove', modifier, { capture: true, passive: true })
+  owner.addEventListener('pointerdown', finish, true)
+  owner.addEventListener('blur', blur)
   return {
     stop,
     finish,
     detach() {
       canvas.removeEventListener('wheel', onWheel)
-      window.removeEventListener('keydown', modifier, true)
-      window.removeEventListener('keyup', modifier, true)
-      window.removeEventListener('pointermove', modifier, true)
-      window.removeEventListener('pointerdown', finish, true)
-      window.removeEventListener('blur', blur)
+      owner.removeEventListener('keydown', modifier, true)
+      owner.removeEventListener('keyup', modifier, true)
+      owner.removeEventListener('pointermove', modifier, true)
+      owner.removeEventListener('pointerdown', finish, true)
+      owner.removeEventListener('blur', blur)
       stop()
     },
   }

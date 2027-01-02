@@ -53,7 +53,7 @@ export interface SwarmContextValue {
   ) => void
 }
 
-function subscribeSwarmCoordinator(listener: () => void): () => void {
+export function subscribeSwarmCoordinator(listener: () => void): () => void {
   const unsubSessions = useSessionsStore.subscribe(listener)
   const unsubThreads = useThreadsStore.subscribe(listener)
   return () => {
@@ -164,6 +164,7 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
         member,
         coordinatorSessionId,
         useSessionsStore.getState().byId,
+        useThreadsStore.getState().replicas,
       )
       if (!targetId) return false
       const targetSummary = useSessionsStore.getState().byId[targetId]

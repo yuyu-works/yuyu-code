@@ -12,6 +12,7 @@ import {
 } from '@shared/hook-failure'
 import { WORKFLOW_CARD_TOOLS, workflowToolOfCall } from '@shared/mcp-call'
 import type { Platform } from '@shared/platform'
+import { isAgentBuiltinSource } from '@shared/slash'
 import {
   isSkillCommand,
   isToolContent,
@@ -38,6 +39,7 @@ import type { ModelTokens } from '../connection'
 import { currentLocale, t } from '../i18n'
 import { CANCELLED_TOOL_STATUS_META } from './plain-commands'
 import { ambiguousMappedPath } from '../mapped-paths'
+import { nameOpenCodeModes } from '../opencode/mode-names'
 import { extractMutationInputPaths } from '../patch-paths'
 import { normalizeLocalPath } from '../paths'
 import { parseAutoReview } from './agy-auto-review'
@@ -848,6 +850,7 @@ function mapConfigOption(option: acp.SessionConfigOption): ConfigOption | null {
 export function mapConfig(
   options: readonly acp.SessionConfigOption[] | null | undefined,
   modes: acp.SessionModeState | null | undefined,
+  agentId?: AgentId,
 ): ConfigOption[] {
   const mapped = (options ?? []).map(mapConfigOption).filter((o): o is ConfigOption => o !== null)
   if (modes && modes.availableModes.length > 0 && !mapped.some((o) => o.category === 'mode')) {
@@ -864,7 +867,7 @@ export function mapConfig(
       })),
     })
   }
-  return withoutDuplicateMode(mapped)
+  return nameOpenCodeModes(withoutDuplicateMode(mapped), agentId)
 }
 
 /** Whether an ACP command carries skill metadata or matches a discovered skill name. */
@@ -886,6 +889,19 @@ export function isAcpCommandSkill(
   )
 }
 
+/** Whether an ACP command carries metadata marking it as built into the agent itself. */
+export function isAcpCommandBuiltin(command: { readonly _meta?: unknown }): boolean {
+  const meta = command._meta
+  if (typeof meta !== 'object' || meta === null) return false
+  const record = meta as Record<string, unknown>
+  return (
+    record.builtin === true ||
+    record.isBuiltin === true ||
+    isAgentBuiltinSource(record.source) ||
+    isAgentBuiltinSource(record.origin)
+  )
+}
+
 /** Each name once, the first sent: agy sends a skill once for each folder it found it in. */
 export function mapCommands(
   commands: readonly acp.AvailableCommand[],
@@ -895,10 +911,13 @@ export function mapCommands(
   const listed = new Map<string, SlashCommand>()
   for (const command of commands) {
     const isSkill = isAcpCommandSkill(command, skills)
+    const agentBuiltin = !isSkill && isAcpCommandBuiltin(command)
     const existing = listed.get(command.name)
     if (existing) {
       if (isSkill && existing.kind !== 'skill') {
-        listed.set(command.name, { ...existing, kind: 'skill' })
+        const next: SlashCommand = { ...existing, kind: 'skill' }
+        delete next.agentBuiltin
+        listed.set(command.name, next)
       }
       continue
     }
@@ -907,6 +926,7 @@ export function mapCommands(
       description: command.description,
       ...(command.input?.hint ? { inputHint: command.input.hint } : {}),
       ...(isSkill ? { kind: 'skill' as const } : {}),
+      ...(agentBuiltin ? { agentBuiltin: true } : {}),
     })
   }
   return markStackable([...listed.values()], stackable)
@@ -1299,14 +1319,14 @@ export function mapSessionUpdate(
         changes: { commands: mapCommands(update.availableCommands, skills, stackable) },
       })
       break
-    case 'config_option_update':
+    case 'config_option_update': {
+      const next = mapConfig(update.configOptions, null, ctx.thread.session.agentId)
       out.patches.push({
         op: 'session.update',
-        changes: {
-          config: mergeConfig(ctx.thread.session.config, mapConfig(update.configOptions, null)),
-        },
+        changes: { config: mergeConfig(ctx.thread.session.config, next) },
       })
       break
+    }
     case 'current_mode_update': {
       const config = ctx.thread.session.config
       const target =

@@ -9,6 +9,8 @@ export interface YuyuUiCopy {
   versionNumber: string;
   imageFallback: string;
   // Bots
+  botPermissionSync: string;
+  botPermissionRetry: string;
   scopePlaceholder: string;
   discardChangeTitle: string;
   discardChangeBody: string;
@@ -110,6 +112,7 @@ export interface YuyuUiCopy {
   thirdPartyNotices: string;
   noticeLoadFailed: string;
   searchPresets: string;
+  providerGetKey: string;
   memoryProviderReady: string;
   // Large-file & unified diff notices
   diffBinaryNotice: string;
@@ -133,6 +136,8 @@ export interface YuyuUiCopy {
 const EN: YuyuUiCopy = {
   versionNumber: 'Version {n}',
   imageFallback: 'Image',
+  botPermissionSync: 'Syncing',
+  botPermissionRetry: 'Couldn’t sync group permissions. Tap to retry.',
   scopePlaceholder: 'e.g. yuyu-works/yuyu-code',
   discardChangeTitle: 'Discard this change?',
   discardChangeBody: 'This deletes its worktree and local branch on the computer, with anything not committed or pushed. This can’t be undone.',
@@ -230,6 +235,7 @@ const EN: YuyuUiCopy = {
   thirdPartyNotices: 'Third-party notices',
   noticeLoadFailed: 'Couldn’t load {name}',
   searchPresets: 'Search presets',
+  providerGetKey: 'Get an API key from {console}',
   memoryProviderReady: 'Available',
   diffBinaryNotice: 'A binary file’s change is not shown.',
   diffSameNotice: 'Both sides of this file are the same now.',
@@ -251,6 +257,8 @@ const EN: YuyuUiCopy = {
 const ZH: YuyuUiCopy = {
   versionNumber: '第 {n} 版',
   imageFallback: '图片',
+  botPermissionSync: '同步中',
+  botPermissionRetry: '没能同步群聊权限，点这里重试。',
   scopePlaceholder: '例如：yuyu-works/yuyu-code',
   discardChangeTitle: '丢弃这次改动？',
   discardChangeBody: '电脑上的工作树和本地分支会被删掉，没提交、没推送的改动也一起删掉。无法恢复。',
@@ -348,6 +356,7 @@ const ZH: YuyuUiCopy = {
   thirdPartyNotices: '第三方许可声明',
   noticeLoadFailed: '无法加载 {name}',
   searchPresets: '搜索预设',
+  providerGetKey: '去{console}获取 API 密钥',
   memoryProviderReady: '可用',
   diffBinaryNotice: '不显示二进制文件的更改。',
   diffSameNotice: '此文件两侧的内容现在相同。',

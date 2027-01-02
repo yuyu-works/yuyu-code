@@ -160,7 +160,42 @@ export interface ReadAheadWriteResult {
   bytesWritten: number;
 }
 
-/** Offloads read-ahead disk I/O and JSON work off the UI thread (TaskPool on HarmonyOS). */
+export interface OpenedThreadWriteInput {
+  threadsFolder: string;
+  notesFile: string;
+  hostId: string;
+  key: string;
+  targetPath: string;
+  payload: string;
+  savedAt: number;
+  note: CachedThreadNote | null;
+  limits: ResolvedDeviceCacheLimits;
+  expectedKeys: string[];
+  knownNotes: NoteEntry[] | null;
+}
+
+export interface OpenedThreadWriteResult {
+  ok: boolean;
+  writtenPath?: string;
+  notes?: NoteEntry[];
+  bytesWritten: number;
+}
+
+export interface BackgroundFileWriteInput {
+  path: string;
+  payload: string;
+  treeFolder?: string;
+  treeSuffix?: string;
+  keepTrees?: number;
+}
+
+export interface BackgroundFileWriteResult {
+  ok: boolean;
+  writtenPath?: string;
+  bytesWritten: number;
+}
+
+/** Offloads cache disk I/O and fsync work off the UI thread (TaskPool on HarmonyOS). */
 export interface CacheBackgroundOps {
   loadNotes(hostFolder: string, threadsFolder: string, notesFile: string, hostId: string): Promise<NotesLoadResult>;
   writeReadAhead(input: ReadAheadWriteInput): Promise<ReadAheadWriteResult>;
@@ -172,6 +207,8 @@ export interface CacheBackgroundOps {
     keys: string[],
     knownNotes: NoteEntry[] | null,
   ): Promise<NotesLoadResult>;
+  writeOpenedThread?(input: OpenedThreadWriteInput): Promise<OpenedThreadWriteResult>;
+  writeFile?(input: BackgroundFileWriteInput): Promise<BackgroundFileWriteResult>;
 }
 
 interface Envelope {
@@ -659,6 +696,89 @@ export function removeSessionsFromFiles(
   return { unreadable: false, notes: entriesFromNotesMap(notes) };
 }
 
+/** Writes a pre-serialized opened thread, prunes stale copies, evicts, and updates threads.json (stateless for TaskPool). */
+export function writeOpenedThreadToFiles(
+  files: CacheFileOps,
+  input: OpenedThreadWriteInput,
+): OpenedThreadWriteResult {
+  const stalePaths: string[] = [];
+  for (const path of files.list(input.threadsFolder)) {
+    const parsed = parseThreadFilePath(path);
+    if (parsed !== undefined && parsed.key === input.key && parsed.path !== input.targetPath) {
+      stalePaths.push(parsed.path);
+    }
+  }
+  const bytesWritten = utf8Length(input.payload);
+  try {
+    files.write(input.targetPath, input.payload);
+  } catch {
+    return { ok: false, bytesWritten: 0 };
+  }
+  for (let i = 0; i < stalePaths.length; i++) {
+    try { files.remove(stalePaths[i], false); } catch { /* Keep going. */ }
+  }
+  let notes: Map<string, CachedThreadNote> | undefined;
+  if (input.knownNotes !== null) {
+    notes = notesMapFromEntries(input.knownNotes);
+  } else {
+    const loaded = loadNotesFromFiles(files, input.threadsFolder, input.notesFile, input.hostId);
+    notes = loaded.unreadable ? undefined : notesMapFromEntries(loaded.notes);
+  }
+  if (notes !== undefined) {
+    if (input.note !== null) notes.set(input.key, input.note);
+    const evicted = evictThreadFiles(files, input.threadsFolder, input.limits, input.expectedKeys, notes);
+    for (let i = 0; i < evicted.length; i++) notes.delete(evicted[i]);
+    try {
+      files.write(input.notesFile, encodeNotesRecord(notes, input.savedAt));
+    } catch {
+      // Notes can be rebuilt next time.
+    }
+    return {
+      ok: true,
+      writtenPath: input.targetPath,
+      notes: entriesFromNotesMap(notes),
+      bytesWritten,
+    };
+  }
+  evictThreadFiles(files, input.threadsFolder, input.limits, input.expectedKeys, undefined);
+  return {
+    ok: true,
+    writtenPath: input.targetPath,
+    notes: undefined,
+    bytesWritten,
+  };
+}
+
+/** Writes a pre-serialized lists or project tree file off the UI thread (stateless for TaskPool). */
+export function writeFileToFiles(
+  files: CacheFileOps,
+  input: BackgroundFileWriteInput,
+): BackgroundFileWriteResult {
+  const bytesWritten = utf8Length(input.payload);
+  try {
+    files.write(input.path, input.payload);
+  } catch {
+    return { ok: false, bytesWritten: 0 };
+  }
+  if (input.treeFolder !== undefined && input.treeSuffix !== undefined && input.keepTrees !== undefined) {
+    let kept = 1;
+    for (const file of files.list(input.treeFolder).sort().reverse()) {
+      if (file === input.path) continue;
+      if (!file.endsWith(input.treeSuffix) && kept < input.keepTrees) {
+        kept++;
+        continue;
+      }
+      try { files.remove(file, false); } catch { /* Best-effort cleanup. */ }
+    }
+  }
+  return { ok: true, writtenPath: input.path, bytesWritten };
+}
+
+interface InFlightSave {
+  save: PendingSave;
+  snapshot: CacheSnapshot;
+}
+
 export class DeviceCache implements BotAvatarDiskCache {
   /** The pictures of the same computers, which take a folder of their own. */
   pictures: PictureStore | undefined;
@@ -680,6 +800,9 @@ export class DeviceCache implements BotAvatarDiskCache {
   private queueDepth: number = 0;
   private inFlightBackground: number = 0;
   private busyThreadHosts: Map<string, number> = new Map();
+  private busyFileHosts: Map<string, number> = new Map();
+  private fileChanges: Map<string, number> = new Map();
+  private inFlightSaves: Map<string, InFlightSave> = new Map();
   private pendingRemoveHostCounts: Map<string, number> = new Map();
   private pendingClearAllCount: number = 0;
   private saveSeq: number = 0;
@@ -835,6 +958,16 @@ export class DeviceCache implements BotAvatarDiskCache {
     return next;
   }
 
+  private fileChangeOf(pendingKey: string): number {
+    return this.fileChanges.get(pendingKey) ?? 0;
+  }
+
+  private bumpFileChange(pendingKey: string): number {
+    const next = (this.fileChanges.get(pendingKey) ?? 0) + 1;
+    this.fileChanges.set(pendingKey, next);
+    return next;
+  }
+
   private addHostCount(counts: Map<string, number>, hostId: string, delta: number): void {
     const next = (counts.get(hostId) ?? 0) + delta;
     if (next <= 0) counts.delete(hostId);
@@ -922,10 +1055,18 @@ export class DeviceCache implements BotAvatarDiskCache {
     const identity = JSON.stringify([owner, hostId, project]);
     const key = cacheFileKey(identity);
     const folder = this.hostFolder(hostId) + '/trees';
-    const pending = this.pending.get(folder + '/pending-' + key);
+    const pendingKey = folder + '/pending-' + key;
+    const pending = this.pending.get(pendingKey);
     if (pending !== undefined) {
       const latest = this.readPending(pending);
       return latest && 'identity' in latest && latest.identity === identity ? latest : undefined;
+    }
+    const inFlight = this.inFlightSaves.get(pendingKey);
+    if (inFlight !== undefined &&
+        inFlight.save.generation === this.generation(hostId) &&
+        inFlight.save.cleared === this.cleared &&
+        'identity' in inFlight.snapshot && inFlight.snapshot.identity === identity) {
+      return inFlight.snapshot;
     }
     try {
       const file = this.files.list(folder).filter((path: string): boolean => path.endsWith('-' + key + '.json')).sort().pop();
@@ -994,27 +1135,45 @@ export class DeviceCache implements BotAvatarDiskCache {
   }
 
   lists(hostId: string): CachedLists | undefined {
-    const pending = this.pending.get(this.listsFile(hostId));
+    const key = this.listsFile(hostId);
+    const pending = this.pending.get(key);
     if (pending !== undefined) {
       const cached = this.readPending(pending);
       if (cached !== undefined && 'sessions' in cached) return cached;
     }
-    return decodeEnvelope<CachedLists>(this.files.read(this.listsFile(hostId)));
+    const inFlight = this.inFlightSaves.get(key);
+    if (inFlight !== undefined &&
+        inFlight.save.generation === this.generation(hostId) &&
+        inFlight.save.cleared === this.cleared &&
+        'sessions' in inFlight.snapshot) {
+      return inFlight.snapshot;
+    }
+    return decodeEnvelope<CachedLists>(this.files.read(key));
   }
 
   thread(hostId: string, sessionId: string): CachedThread | undefined {
-    const pending = this.pending.get(this.threadPendingKey(hostId, sessionId));
+    const pendingKey = this.threadPendingKey(hostId, sessionId);
+    const key = cacheFileKey(sessionId);
+    const pending = this.pending.get(pendingKey);
     if (pending !== undefined && pending.kind === 'thread' &&
         pending.generation === this.generation(hostId) &&
         pending.cleared === this.cleared &&
-        pending.change === this.changeOf(hostId, cacheFileKey(sessionId))) {
+        pending.change === this.changeOf(hostId, key)) {
       const cached = this.readPending(pending);
       if (cached !== undefined && 'thread' in cached) {
         const trimmed = trimCachedThread(cached, this.limits);
         if (trimmed !== undefined) return trimmed;
       }
     }
-    const key = cacheFileKey(sessionId);
+    const inFlight = this.inFlightSaves.get(pendingKey);
+    if (inFlight !== undefined &&
+        inFlight.save.kind === 'thread' &&
+        inFlight.save.generation === this.generation(hostId) &&
+        inFlight.save.cleared === this.cleared &&
+        inFlight.save.change === this.changeOf(hostId, key) &&
+        'thread' in inFlight.snapshot) {
+      return inFlight.snapshot;
+    }
     const folder = this.threadsFolder(hostId);
     let best: ParsedThreadFile | undefined;
     for (const path of this.files.list(folder)) {
@@ -1076,8 +1235,10 @@ export class DeviceCache implements BotAvatarDiskCache {
     const identity = JSON.stringify([owner, hostId, project]);
     const key = cacheFileKey(identity);
     const snapshot: CachedProjectTree = { savedAt: Date.now(), identity, list, reads: Array.from(reads.entries()) };
-    this.put(this.hostFolder(hostId) + '/trees/pending-' + key, {
-      hostId, generation: this.generation(hostId), cleared: this.cleared, change: 0,
+    const pendingKey = this.hostFolder(hostId) + '/trees/pending-' + key;
+    const change = this.bumpFileChange(pendingKey);
+    this.put(pendingKey, {
+      hostId, generation: this.generation(hostId), cleared: this.cleared, change,
       seq: ++this.saveSeq, queuedAt: snapshot.savedAt, kind: 'tree', key,
       read: (): CachedProjectTree => snapshot,
     });
@@ -1101,11 +1262,13 @@ export class DeviceCache implements BotAvatarDiskCache {
   }
 
   saveLists(hostId: string, read: () => CachedLists | undefined): void {
-    this.put(this.listsFile(hostId), {
+    const pendingKey = this.listsFile(hostId);
+    const change = this.bumpFileChange(pendingKey);
+    this.put(pendingKey, {
       hostId,
       generation: this.generation(hostId),
       cleared: this.cleared,
-      change: 0,
+      change,
       seq: ++this.saveSeq,
       queuedAt: Date.now(),
       kind: 'lists',
@@ -1284,12 +1447,12 @@ export class DeviceCache implements BotAvatarDiskCache {
   }
 
   private schedule(): void {
-    if (this.timer !== undefined || !this.hasUnqueuedPending()) return;
+    if (this.retired || this.timer !== undefined || !this.hasUnqueuedPending()) return;
     if (this.firstSaveAt === 0) this.firstSaveAt = Date.now();
     const wait = Math.min(this.delay, Math.max(0, this.firstSaveAt + this.longestWait - Date.now()));
     this.timer = setTimeout((): void => {
       this.timer = undefined;
-      this.writePending();
+      this.writePending(true);
       if (this.hasUnqueuedPending()) this.schedule();
     }, wait);
   }
@@ -1301,7 +1464,7 @@ export class DeviceCache implements BotAvatarDiskCache {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
-    this.writePending();
+    this.writePending(false);
   }
 
   /** Flushes pending saves and waits until every queued disk operation has settled. */
@@ -1333,56 +1496,264 @@ export class DeviceCache implements BotAvatarDiskCache {
     return save.read();
   }
 
+  private canOffloadSave(save: PendingSave): boolean {
+    if (this.background === undefined) return false;
+    return save.kind === 'thread'
+      ? this.background.writeOpenedThread !== undefined
+      : this.background.writeFile !== undefined;
+  }
+
   private canWriteImmediately(save: PendingSave): boolean {
     if (this.pendingClearAllCount > 0) return false;
     if ((this.pendingRemoveHostCounts.get(save.hostId) ?? 0) > 0) return false;
-    if (save.kind !== 'thread') return true;
-    return (this.busyThreadHosts.get(save.hostId) ?? 0) === 0;
+    if (save.kind === 'thread') {
+      return (this.busyThreadHosts.get(save.hostId) ?? 0) === 0;
+    }
+    return (this.busyFileHosts.get(save.hostId) ?? 0) === 0;
   }
 
-  private writePending(): void {
+  private writePending(preferBackground: boolean = false): void {
     if (this.pending.size === 0) {
       this.firstSaveAt = 0;
       return;
     }
     const immediate: Array<[string, PendingSave]> = [];
+    const offloaded: Array<[string, PendingSave]> = [];
     let deferredMaxSeq = 0;
     const deferredThreadHosts = new Set<string>();
+    const deferredFileHosts = new Set<string>();
     for (const [pendingKey, save] of Array.from(this.pending.entries())) {
       const threadKey = save.kind === 'thread' ? cacheFileKey(save.key) : '';
       if (save.generation !== this.generation(save.hostId) || save.cleared !== this.cleared ||
-          (save.kind === 'thread' && save.change !== this.changeOf(save.hostId, threadKey))) {
+          (save.kind === 'thread' && save.change !== this.changeOf(save.hostId, threadKey)) ||
+          (save.kind !== 'thread' && save.change !== this.fileChangeOf(pendingKey))) {
         this.pending.delete(pendingKey);
         continue;
       }
-      if (this.canWriteImmediately(save)) {
+      if (preferBackground && save.seq <= this.queuedFlushUpToSeq) {
+        continue;
+      }
+      if (preferBackground && this.canOffloadSave(save)) {
+        offloaded.push([pendingKey, save]);
+        this.pending.delete(pendingKey);
+      } else if (this.canWriteImmediately(save)) {
         immediate.push([pendingKey, save]);
         this.pending.delete(pendingKey);
       } else {
         this.freezePending(save);
         if (save.seq > deferredMaxSeq) deferredMaxSeq = save.seq;
         if (save.kind === 'thread') deferredThreadHosts.add(save.hostId);
+        else deferredFileHosts.add(save.hostId);
       }
     }
     if (deferredMaxSeq > this.queuedFlushUpToSeq) {
       this.queuedFlushUpToSeq = deferredMaxSeq;
       const upToSeq = deferredMaxSeq;
-      const hosts = Array.from(deferredThreadHosts);
-      for (let i = 0; i < hosts.length; i++) this.addHostCount(this.busyThreadHosts, hosts[i], 1);
+      const threadHosts = Array.from(deferredThreadHosts);
+      const fileHosts = Array.from(deferredFileHosts);
+      for (let i = 0; i < threadHosts.length; i++) this.addHostCount(this.busyThreadHosts, threadHosts[i], 1);
+      for (let i = 0; i < fileHosts.length; i++) this.addHostCount(this.busyFileHosts, fileHosts[i], 1);
       void this.enqueue(async (): Promise<void> => {
         try {
           this.writePendingNow(upToSeq);
         } finally {
-          for (let i = 0; i < hosts.length; i++) this.addHostCount(this.busyThreadHosts, hosts[i], -1);
+          for (let i = 0; i < threadHosts.length; i++) this.addHostCount(this.busyThreadHosts, threadHosts[i], -1);
+          for (let i = 0; i < fileHosts.length; i++) this.addHostCount(this.busyFileHosts, fileHosts[i], -1);
           if (this.queuedFlushUpToSeq === upToSeq) this.queuedFlushUpToSeq = 0;
+          if (!this.retired && this.hasUnqueuedPending()) this.schedule();
         }
       });
+    }
+    if (offloaded.length > 0) {
+      this.writeWorkBackground(offloaded);
     }
     if (!this.hasUnqueuedPending()) {
       this.firstSaveAt = 0;
     }
     if (immediate.length > 0) {
       this.writeWork(immediate);
+    }
+  }
+
+  private writeWorkBackground(work: Array<[string, PendingSave]>): void {
+    work.sort((a, b): number => a[1].queuedAt - b[1].queuedAt || a[1].seq - b[1].seq);
+    for (let idx = 0; idx < work.length; idx++) {
+      const pendingKey = work[idx][0];
+      const save = work[idx][1];
+      const hostId = save.hostId;
+      const threadKey = save.kind === 'thread' ? cacheFileKey(save.key) : '';
+      if (save.generation !== this.generation(hostId) || save.cleared !== this.cleared) continue;
+      if (save.kind === 'thread' && save.change !== this.changeOf(hostId, threadKey)) continue;
+      if (save.kind !== 'thread' && save.change !== this.fileChangeOf(pendingKey)) continue;
+      let cached: CacheSnapshot | undefined;
+      try {
+        cached = this.readPending(save);
+      } catch {
+        const stillSame = save.generation === this.generation(hostId) &&
+          save.cleared === this.cleared &&
+          (save.kind === 'thread'
+            ? save.change === this.changeOf(hostId, threadKey)
+            : save.change === this.fileChangeOf(pendingKey));
+        if (!this.retired && stillSame && !this.pending.has(pendingKey)) {
+          this.pending.set(pendingKey, save);
+        }
+        continue;
+      }
+      if (cached === undefined) continue;
+      save.snapshot = cached;
+      save.frozen = true;
+
+      if (save.kind === 'thread') {
+        const bgWriteThread = this.background?.writeOpenedThread;
+        if (bgWriteThread === undefined) continue;
+        const trimmed = trimCachedThread(cached as CachedThread, this.limits);
+        if (trimmed === undefined) continue;
+        const folder = this.threadsFolder(hostId);
+        const openedAt = Math.max(1, Math.trunc(trimmed.savedAt));
+        const targetPath = folder + '/' + openedAt + '-' + threadKey + '.json';
+        // JSON.stringify remains on the caller thread; only disk I/O and fsync go off-thread.
+        const payload = JSON.stringify({ version: 1, savedAt: trimmed.savedAt, content: trimmed });
+        const note = makeCachedThreadNote(hostId, trimmed) ?? null;
+        const deletionAtStart = this.deletionOf(hostId, threadKey);
+        this.inFlightSaves.set(pendingKey, { save, snapshot: trimmed });
+        this.addHostCount(this.busyThreadHosts, hostId, 1);
+        void this.enqueue(async (): Promise<void> => {
+          try {
+            if (save.generation !== this.generation(hostId) ||
+                save.cleared !== this.cleared ||
+                save.change !== this.changeOf(hostId, threadKey)) {
+              return;
+            }
+            const known = this.notesCache.get(hostId);
+            const input: OpenedThreadWriteInput = {
+              threadsFolder: folder,
+              notesFile: this.notesFile(hostId),
+              hostId,
+              key: threadKey,
+              targetPath,
+              payload,
+              savedAt: trimmed.savedAt,
+              note,
+              limits: this.limits,
+              expectedKeys: Array.from(this.expected.get(hostId) ?? []),
+              knownNotes: known !== undefined ? entriesFromNotesMap(known) : null,
+            };
+            this.inFlightBackground++;
+            let result: OpenedThreadWriteResult;
+            try {
+              result = await bgWriteThread(input);
+            } catch {
+              result = { ok: false, bytesWritten: 0 };
+            } finally {
+              this.inFlightBackground--;
+            }
+            if (result.ok) {
+              this.bytesWrittenCount += result.bytesWritten;
+            }
+            const hostAlive = this.generation(hostId) === save.generation && this.cleared === save.cleared;
+            const deletedMeanwhile = this.deletionOf(hostId, threadKey) !== deletionAtStart;
+            const supersededMeanwhile = this.changeOf(hostId, threadKey) !== save.change;
+            if (!hostAlive) {
+              if (result.writtenPath !== undefined) {
+                try { this.files.remove(result.writtenPath, false); } catch { /* Best-effort cleanup. */ }
+              }
+              return;
+            }
+            if (deletedMeanwhile) {
+              if (result.writtenPath !== undefined) {
+                try { this.files.remove(result.writtenPath, false); } catch { /* Best-effort cleanup. */ }
+              }
+              if (result.notes !== undefined) {
+                const cleanedNotes = notesMapFromEntries(result.notes);
+                cleanedNotes.delete(threadKey);
+                this.notesCache.set(hostId, cleanedNotes);
+                try {
+                  this.files.write(this.notesFile(hostId), encodeNotesRecord(cleanedNotes, Date.now()));
+                } catch { /* Notes can be rebuilt next time. */ }
+              } else {
+                this.notesCache.delete(hostId);
+              }
+              return;
+            }
+            if (result.ok) {
+              if (result.notes !== undefined) {
+                this.notesCache.set(hostId, notesMapFromEntries(result.notes));
+              }
+            } else if (!this.retired && !supersededMeanwhile && !this.pending.has(pendingKey)) {
+              this.pending.set(pendingKey, save);
+              this.schedule();
+            }
+          } finally {
+            if (this.inFlightSaves.get(pendingKey)?.save === save) {
+              this.inFlightSaves.delete(pendingKey);
+            }
+            this.addHostCount(this.busyThreadHosts, hostId, -1);
+          }
+        });
+      } else {
+        const bgWriteFile = this.background?.writeFile;
+        if (bgWriteFile === undefined) continue;
+        let targetPath: string;
+        let treeFolder: string | undefined;
+        let treeSuffix: string | undefined;
+        let keepTrees: number | undefined;
+        if (save.kind === 'lists') {
+          targetPath = this.listsFile(hostId);
+        } else {
+          treeFolder = this.hostFolder(hostId) + '/trees';
+          treeSuffix = '-' + save.key + '.json';
+          targetPath = treeFolder + '/' + cached.savedAt + treeSuffix;
+          keepTrees = 8;
+        }
+        const payload = JSON.stringify({ version: 1, savedAt: cached.savedAt, content: cached });
+        this.inFlightSaves.set(pendingKey, { save, snapshot: cached });
+        this.addHostCount(this.busyFileHosts, hostId, 1);
+        void this.enqueue(async (): Promise<void> => {
+          try {
+            if (save.generation !== this.generation(hostId) ||
+                save.cleared !== this.cleared ||
+                save.change !== this.fileChangeOf(pendingKey)) {
+              return;
+            }
+            const input: BackgroundFileWriteInput = {
+              path: targetPath,
+              payload,
+              treeFolder,
+              treeSuffix,
+              keepTrees,
+            };
+            this.inFlightBackground++;
+            let result: BackgroundFileWriteResult;
+            try {
+              result = await bgWriteFile(input);
+            } catch {
+              result = { ok: false, bytesWritten: 0 };
+            } finally {
+              this.inFlightBackground--;
+            }
+            if (result.ok) {
+              this.bytesWrittenCount += result.bytesWritten;
+            }
+            const hostAlive = this.generation(hostId) === save.generation && this.cleared === save.cleared;
+            const supersededMeanwhile = this.fileChangeOf(pendingKey) !== save.change;
+            if (!hostAlive) {
+              if (result.writtenPath !== undefined) {
+                try { this.files.remove(result.writtenPath, false); } catch { /* Best-effort cleanup. */ }
+              }
+              return;
+            }
+            if (!this.retired && !result.ok && !supersededMeanwhile && !this.pending.has(pendingKey)) {
+              this.pending.set(pendingKey, save);
+              this.schedule();
+            }
+          } finally {
+            if (this.inFlightSaves.get(pendingKey)?.save === save) {
+              this.inFlightSaves.delete(pendingKey);
+            }
+            this.addHostCount(this.busyFileHosts, hostId, -1);
+          }
+        });
+      }
     }
   }
 
@@ -1407,6 +1778,7 @@ export class DeviceCache implements BotAvatarDiskCache {
       const threadKey = save.kind === 'thread' ? cacheFileKey(save.key) : '';
       if (save.generation !== this.generation(save.hostId) || save.cleared !== this.cleared) continue;
       if (save.kind === 'thread' && save.change !== this.changeOf(save.hostId, threadKey)) continue;
+      if (save.kind !== 'thread' && save.change !== this.fileChangeOf(pendingKey)) continue;
       try {
         const cached = this.readPending(save);
         if (cached === undefined) continue;
@@ -1461,9 +1833,12 @@ export class DeviceCache implements BotAvatarDiskCache {
         }
       } catch {
         // Keep failed save for the next write unless superseded or removed meanwhile.
-        const stillSame = save.generation === this.generation(save.hostId) &&
+        const stillSame = !this.retired &&
+          save.generation === this.generation(save.hostId) &&
           save.cleared === this.cleared &&
-          (save.kind !== 'thread' || save.change === this.changeOf(save.hostId, threadKey));
+          (save.kind === 'thread'
+            ? save.change === this.changeOf(save.hostId, threadKey)
+            : save.change === this.fileChangeOf(pendingKey));
         if (stillSame && !this.pending.has(pendingKey)) {
           this.pending.set(pendingKey, save);
         }
@@ -1498,7 +1873,9 @@ export class DeviceCache implements BotAvatarDiskCache {
     for (let i = 0; i < sessionIds.length; i++) {
       const sid = sessionIds[i];
       const key = cacheFileKey(sid);
-      this.pending.delete(this.threadPendingKey(hostId, sid));
+      const pKey = this.threadPendingKey(hostId, sid);
+      this.pending.delete(pKey);
+      this.inFlightSaves.delete(pKey);
       this.bumpChange(hostId, key);
       this.bumpDeletion(hostId, key);
       cachedNotes?.delete(key);
@@ -1547,6 +1924,9 @@ export class DeviceCache implements BotAvatarDiskCache {
     for (const [key, save] of this.pending) {
       if (save.hostId === hostId) this.pending.delete(key);
     }
+    for (const [key, inflight] of this.inFlightSaves) {
+      if (inflight.save.hostId === hostId) this.inFlightSaves.delete(key);
+    }
     if (!this.hasUnqueuedPending()) this.firstSaveAt = 0;
     this.notesCache.delete(hostId);
     this.expected.delete(hostId);
@@ -1580,6 +1960,7 @@ export class DeviceCache implements BotAvatarDiskCache {
     const nextCleared = this.cleared + 1;
     this.cleared = nextCleared;
     this.pending.clear();
+    this.inFlightSaves.clear();
     this.notesCache.clear();
     this.expected.clear();
     this.firstSaveAt = 0;

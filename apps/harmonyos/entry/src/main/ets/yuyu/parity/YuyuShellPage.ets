@@ -59,7 +59,7 @@ export struct YuyuShellPage {
   private computers(link: ComputersDestination): void {
     if (link === 'back') this.leave();
     else if (link === 'add') this.nav.openPage({ kind: 'addComputer' });
-    else if (link === 'usage') this.nav.openPage({ kind: 'usage', hostId: '' });
+    else if (link === 'usage') this.nav.openPage({ kind: 'usage', hostId: '', openQuota: true });
     else if (link === 'servers') this.nav.openPage(searchPage('server'));
     else this.nav.openComputersLink(link);
   }
@@ -112,6 +112,7 @@ export struct YuyuShellPage {
         if (action === 'newSession') this.nav.newSession(id);
         else this.nav.openComputer(id, action);
       },
+      onQuota: (id: string): void => this.nav.openPage({ kind: 'usage', hostId: id, openQuota: true }),
       onAgent: (id, agent) => this.nav.openComputer(id, 'agents', agent),
       onTeam: this.nav.openTeam,
     });
@@ -130,12 +131,14 @@ export struct YuyuShellPage {
       });
     } else {
       YuyuUsageRoute({
+        openQuota: this.route.openQuota === true, quotaVisit: this.route.visit ?? 0,
         usageAgentId: this.route.usageAgentId ?? '', providerCardId: this.route.providerCardId ?? '',
         store: this.store, palette: this.palette, language: this.strings.language, isDark: this.isDark,
         textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
         hostId: this.route.hostId ?? '',
         topInset: this.topInset, bottomInset: this.bottomInset,
         onLeave: this.nav.back, onOpenCard: this.nav.openUsageCard,
+        onProviders: (host: string): void => this.nav.openComputer(host, 'providers'),
         onOpenAgent: (host, agent) => this.nav.openComputer(host, 'agents', agent),
       });
     }

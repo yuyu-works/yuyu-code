@@ -1,12 +1,13 @@
 import { LengthMetrics } from '@kit.ArkUI';
-import { OverviewBucket, overviewDocumentExcerpt, rawSessionIdOf } from '@yuyu/kit';
+import { isHostOfflineErrorCode, OverviewBucket, overviewDocumentExcerpt, stepSessionHost, stepSessionKey } from '@yuyu/kit';
 import type {
-  ArtifactSummary, HandedDocument, PlanStep, RoundView, SessionOutputArtifact, SessionOutputs, SessionSummary,
+  ArtifactSummary, HandedDocument, HostSummary, PlanStep, RoundView, SessionOutputArtifact, SessionOutputs, SessionSummary,
   TaskDeliverable, TaskStepSummary, TaskViewSummary,
 } from '@yuyu/kit';
 import { PinPlaceSheet } from '../../components/PinPlaceSheet';
 import type { PinTarget } from '../../components/PinPlaceSheet';
 import type { AppStore } from '../../state/AppStore';
+import { HostCallError, HostRequestNotStarted, isUnsentHostRequest } from '../../state/HostSessions';
 import { securityLock } from '../../state/SecurityLockStore';
 import { BarSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
@@ -22,6 +23,7 @@ import type { OverviewAction } from './YuyuOverviewActions';
 import { YuyuOverviewFlowViews } from './YuyuOverviewFlowViews';
 import { overviewBotTarget, overviewStatus, overviewStepName, overviewStepState } from './YuyuOverviewStore';
 import type { OverviewWorkItem } from './YuyuOverviewStore';
+import { targetComputerNotPairedText } from '../YuyuWorkflowText';
 import { overviewCount, overviewWords } from './YuyuOverviewText';
 import { routineAgentLabel } from './YuyuRoutineCardParts';
 import type { OverviewWords } from './YuyuOverviewText';
@@ -203,6 +205,18 @@ export struct YuyuOverviewDetailPage {
     return overviewRetryId(overviewNote(this.store, this.item), this.item);
   }
 
+  private failureText(error: Error | undefined): string {
+    if (error === undefined) return this.w().failed;
+    if (isUnsentHostRequest(error) || error.message === 'Host is offline' ||
+      (error instanceof HostCallError && (error.code === 'offline' || isHostOfflineErrorCode(error.code)))) {
+      return this.w().offline;
+    }
+    if (error instanceof HostRequestNotStarted && error.message.length > 0) {
+      return error.message;
+    }
+    return this.w().failed;
+  }
+
   private async send(retryId: string = ''): Promise<void> {
     if (!this.available() || !this.canWrite() || !this.draft().trim()) return;
     if (retryId ? this.retryId() !== retryId : this.pending()) return;
@@ -211,16 +225,18 @@ export struct YuyuOverviewDetailPage {
     const target = new OverviewSelection(this.store, item);
     const key = this.lastDetail;
     let sent = false;
+    let error: Error | undefined = undefined;
     try {
       sent = await target.sendNote(retryId);
-    } catch {
+    } catch (e) {
       sent = false;
+      error = e instanceof Error ? e : undefined;
     } finally {
       releaseOverviewAction(item.id);
     }
     if (!this.ready || key !== this.lastDetail || !this.available()) return;
     this.revision++;
-    this.store.showToast(sent ? this.w().sent : this.pending() ? this.w().pendingReply : this.w().failed);
+    this.store.showToast(sent ? this.w().sent : this.pending() ? this.w().pendingReply : this.failureText(error));
     this.sync();
   }
 
@@ -231,7 +247,13 @@ export struct YuyuOverviewDetailPage {
 
   private openSession(id: string): void {
     if (!id) return;
-    this.onOpenSession(this.item.hostId + '/' + rawSessionIdOf(id));
+    const full = stepSessionKey(this.item.hostId, id);
+    const targetHost = stepSessionHost(this.item.hostId, full);
+    if (targetHost !== this.item.hostId && !this.store.hosts.some((host: HostSummary): boolean => host.id === targetHost)) {
+      this.store.showToast(targetComputerNotPairedText(this.language), '', undefined, 'alert');
+      return;
+    }
+    this.onOpenSession(full);
   }
 
   private openDocument(doc: HandedDocument): void {
@@ -461,7 +483,7 @@ export struct YuyuOverviewDetailPage {
             this.Label(() => overviewStatus(this.item, this.w()) + ' · ' + formatRelativeTimestamp(this.item.updatedAt, this.language));
             if (this.item.request) {
               this.ButtonLabel(() => this.w().review + ' · ' + this.item.request!.title,
-                () => this.onOpenRequest(this.item.hostId, this.item.request!.id));
+                () => this.onOpenRequest(this.item.request!.hostId, this.item.request!.id));
             } else if (this.item.handOff) {
               this.ButtonLabel(() => this.w().review + ' · ' + this.item.handOff!.title,
                 () => this.onOpenInbox(this.item.hostId, this.item.handOff!.id));

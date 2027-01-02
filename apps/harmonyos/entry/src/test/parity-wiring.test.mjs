@@ -1,11 +1,16 @@
+import * as subDraft from '../main/ets/state/SubSessionDraft.ts';
 import { pendingPlanKey } from '../main/ets/state/RequestStore.ts';
 import { downloadOnlyUnsupportedText, supportedFleetStrategy } from '../main/ets/yuyu/YuyuUpdateBatch.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
+import * as recoveryText from '../main/ets/yuyu/YuyuSessionRecoveryText.ts';
+import { localizeTurnFailedTitle } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, mountedComponent, mountedComponents, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
+import { all, controls, load, mountedComponent, mountedComponents, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { AttachmentDraft, attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
 import { hasUpdatableAgents, tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { yuyuInstanceCopy } from '../main/ets/yuyu/YuyuInstanceText.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
@@ -136,6 +141,34 @@ test('a cold classic demo keeps shortcuts pending without a real computer read',
   shortcut('overview');
   assert.equal(page.topRoute(), undefined);
   assert.equal(JSON.parse(page.pendingDeepLink).link.kind, 'overview');
+});
+
+test('routine pauses open the sending computer’s list in the current shell', () => {
+  const { page, store, link } = phone(true);
+  link(kit.parseExternalDeepLink(kit.buildNotificationDeepLinkUri({ kind: 'routine', hostId: 'b' })));
+  assert.deepEqual(page.topRoute().parity, { kind: 'routines', hostId: 'b' });
+  assert.equal(store.selectedHostId, 'a');
+});
+
+test('an ended workflow notifies unless its page is in front', t => {
+  const told = [];
+  const { page, store } = coldPhone(t, {
+    resolveLanguage: () => 'en', notificationController: { publishTurnEvent: input => told.push(input.taskId) },
+  });
+  page.aboutToAppear();
+  const ended = (foreground, hostId = 'a') => {
+    told.length = 0;
+    store.onTurnCompleted({ hostId, hostName: 'Mac', sessionId: '', taskId: 't1', sessionTitle: 'Done', summaryText: '', isError: false },
+      foreground, null);
+    return told.join();
+  };
+  assert.equal(ended(true), 't1');
+  page.navStack = [{ id: 1, kind: 'task_detail', hostId: 'a', taskId: 't1' }];
+  assert.equal(ended(true), '');
+  assert.equal(ended(false), 't1');
+  assert.equal(ended(true, 'b'), 't1', 'the same id on another computer');
+  page.navStack = [...page.navStack, { id: 2, kind: 'session', hostId: 'a' }];
+  assert.equal(ended(true), 't1');
 });
 
 test('a rejected computer read shows Home with the pairing recovery action', async t => {
@@ -666,20 +699,21 @@ test('usage never selects Computers, changes the global computer or replaces its
   page.openSettings();
   const source = page.topRoute();
   assert.deepEqual(source.parity, { kind: 'you' });
-  const check = (hostId, open) => {
+  const check = (hostId, open, quota = true) => {
     open();
-    assert.deepEqual(page.topRoute().parity, { kind: 'usage', hostId });
+    assert.deepEqual(page.topRoute().parity, quota ? { kind: 'usage', hostId, openQuota: true } :
+      { kind: 'usage', hostId });
     assert.equal(page.currentTab, 2);
     assert.equal(store.selectedHostId, 'a');
     assert.equal(page.onBackPress(), true);
     assert.equal(page.topRoute(), source);
   };
-  check('a', () => page.switchToTab(3));
+  check('a', () => page.switchToTab(3), false);
   check('', () => page.switchToUsageForHost(''));
   check('b', () => link({ kind: 'usage', hostId: 'b', agentId: 'g' }));
   check('b', () => link({ kind: 'usage', notificationId: 9, hostId: 'b', action: 'open' }));
   check('b', () => link({ kind: 'usage', cardOwner: 'me' }));
-  check('a', () => { shortcut('usage'); shortcut('usage'); });
+  check('a', () => { shortcut('usage'); shortcut('usage'); }, false);
   link({ kind: 'usage', cardOwner: 'other' });
   assert.equal(page.topRoute(), source);
   assert.deepEqual(calls, []);
@@ -1247,6 +1281,7 @@ test('computer shortcuts reach their own panels without changing the home comput
 test('screen setup only shows the permission guide until the user retries', () => {
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
     ...load('yuyu/RemoteDesktopStrings.ets'), yuyuShownName: kit.yuyuShownName,
+    shortcutOS: kit.shortcutOS, shortcutGroups: kit.shortcutGroups,
     loadStoredBooleanPref: (_key, value) => value, loadStoredNumberPref: (_key, value) => value,
   });
   const stage = Object.assign(Object.create(DesktopStage.struct.prototype), {
@@ -1602,7 +1637,9 @@ test('the same overview, shortcut and usage card occupy one route per destinatio
   const card = () => link({ kind: 'usage', cardOwner: 'me' });
   card();
   const usage = page.topRoute();
+  assert.equal(usage.parity.openQuota, true);
   card();
+  assert.ok(usage.parity.visit);
   page.pushShell({ kind: 'usage', hostId: 'a' });
   assert.deepEqual(page.navStack, [need, usage]);
   page.pushShell({ kind: 'usage', hostId: 'b' });
@@ -1919,6 +1956,31 @@ function routedChat(width, enabled = true) {
   return { page, store, show, link };
 }
 
+test('MCP notices in Bot chats open the server on the session computer and return to the chat', () => {
+  const { NoticeCard } = load('components/NoticeCard.ets', { ...parts, ...recoveryText, localizeTurnFailedTitle });
+  for (const host of ['a', 'b']) {
+    const { page, show } = routedChat(390);
+    page.openBotChat(host, 'helper', 'side');
+    const source = page.topRoute();
+    const chat = show();
+    const before = page.navStack.length;
+    const notice = Object.assign(new NoticeCard.struct(), {
+      entry: { id: 'n', kind: 'notice', text: 'MCP', severity: 'error', mcpServer: { id: 'calendar' } },
+      palette: {}, lang: 'en',
+      onOpenMcpServer: chat.onOpenMcpServer && (id => chat.onOpenMcpServer(host, id)),
+    });
+    const open = controls(notice).find(button => button.label.includes('Open server'));
+    assert.ok(open);
+    open.press();
+    const target = page.topRoute();
+    assert.equal(page.navStack.length, before + 1);
+    assert.deepEqual([target.kind, target.hostId, target.mcpServerId], ['mcp_server', host, 'calendar']);
+    page.onBackPress();
+    assert.equal(page.topRoute(), source);
+    assert.equal(show().resolvedFullSessionId(), host + '/sess-side');
+  }
+});
+
 test('opening a routine in a Bot chat returns to that chat on Back', () => {
   for (const width of [390, 1366]) {
     const { page, show } = routedChat(width);
@@ -1987,26 +2049,67 @@ for (const width of [390, 1366]) {
   });
 }
 
-test('a session notice for a known Bot main conversation visits its profile above the original chat', async () => {
-  const { page, store } = phone(true, { noticedRequest });
+test('a session notice, widget, request, or external link for a Bot conversation opens its chat without leaving a hidden session', async () => {
+  const { page, store, link } = phone(true, { noticedRequest });
   page.openBotChat('a', 'assistant', 'side');
   const source = page.topRoute();
-  store.findSession = () => ({ hostId: 'b', origin: 'bot_main', bot: { botId: 'helper' }, projectPath: '' });
+  store.findSession = id => ({
+    hostId: 'b',
+    origin: 'bot_main',
+    bot: { botId: 'helper' },
+    projectPath: '',
+  });
   store.resolveBotHomeHost = () => 'b';
   store.hasPairedHost = () => true;
-  store.botById = () => ({ id: 'helper' });
+
+  // 1. Matching Bot chat without entryId (notification / widget / request / external link) opens that chat, never botAbout.
+  store.botById = () => ({
+    id: 'helper',
+    chats: [{ id: 'side', kind: 'user', sessionId: 'incoming' }],
+  });
   await page.handleNoticePress({ ...incomingNotice, entryId: '' });
-  const home = page.topRoute();
-  assert.deepEqual(home.parity, { kind: 'botAbout', hostId: 'b', botId: 'helper' });
+  const fromNotice = page.topRoute();
+  assert.deepEqual([fromNotice.kind, fromNotice.hostId, fromNotice.botId, fromNotice.chatId, fromNotice.entryId],
+    ['bot_chat', 'b', 'helper', 'side', '']);
   assert.equal(store.activeSessionId, null);
   page.onBackPress();
   assert.equal(page.topRoute(), source);
-  // While the chat list is still loading, keep the exact message in the session.
+  assert.equal(store.activeSessionId, null);
+
+  link({ kind: 'session', hostId: 'b', sessionId: 'incoming' });
+  const fromLink = page.topRoute();
+  assert.deepEqual([fromLink.kind, fromLink.hostId, fromLink.botId, fromLink.chatId, fromLink.entryId],
+    ['bot_chat', 'b', 'helper', 'side', '']);
+  assert.equal(store.activeSessionId, null);
+  page.onBackPress();
+  assert.equal(page.topRoute(), source);
+
+  // Matching Bot chat with entryId still forwards entryId to that chat.
   await page.handleNoticePress(incomingNotice);
+  const fromEntry = page.topRoute();
+  assert.deepEqual([fromEntry.kind, fromEntry.hostId, fromEntry.botId, fromEntry.chatId, fromEntry.entryId],
+    ['bot_chat', 'b', 'helper', 'side', incomingNotice.entryId]);
+  assert.equal(store.activeSessionId, null);
+  page.onBackPress();
+  assert.equal(page.topRoute(), source);
+
+  // 2. While the chat list does not match the session, fall back to the session itself (never botAbout) both with and without entryId.
+  store.botById = () => ({ id: 'helper' });
+  await page.handleNoticePress({ ...incomingNotice, entryId: '' });
+  assert.equal(page.topRoute().kind, 'session');
+  assert.equal(page.topRoute().sessionId, incomingNotice.sessionId);
+  assert.equal(page.topRoute().entryId, '');
+  page.onBackPress();
+  assert.equal(page.topRoute(), source);
+  assert.equal(store.activeSessionId, null);
+
+  await page.handleNoticePress(incomingNotice);
+  assert.equal(page.topRoute().kind, 'session');
   assert.equal(page.topRoute().sessionId, incomingNotice.sessionId);
   assert.equal(page.topRoute().entryId, incomingNotice.entryId);
   page.onBackPress();
   assert.equal(page.topRoute(), source);
+  assert.equal(store.activeSessionId, null);
 });
 
 for (const [width, height] of [[390, 900], [1366, 900], [820, 920]]) {
@@ -2049,7 +2152,7 @@ test('an external Bot job has a new profile parent while a message opens its exa
   store.findSession = id => ({ hostId: 'a', origin: id === 'a/job' ? 'bot_work' : 'bot_main',
     bot: { botId: 'same' }, projectPath: '' });
   store.resolveBotHomeHost = () => 'b';
-  store.hasPairedHost = id => id === 'b';
+  store.hasPairedHost = id => id === 'a' || id === 'b';
   store.botById = () => ({ id: 'same', chats: [{ id: 'side', kind: 'user', sessionId: 'source' }] });
   link({ kind: 'session', hostId: 'a', sessionId: 'job', entryId: 'hit' });
   assert.equal(page.topRoute().sessionId, 'a/job');
@@ -3337,4 +3440,590 @@ test('every page closes by its own route', () => {
     assert.doesNotMatch(body, /this\.popRoute\(\)/, name);
     assert.match(body, /this\.closePage\(route\)/, name);
   }
+});
+
+test('a completed child form only opens its session while it is the current page', () => {
+  for (const state of ['front', 'covered', 'gone', 'replacement', 'account']) {
+    const { page, store, show, accountSession } = heldPages(['NewSubSessionPage']);
+    page.openSubSessionPage('a/parent', 'newSubSession');
+    const form = page.topRoute();
+    const done = show('NewSubSessionPage').onCreated;
+    if (state === 'covered') page.openSessionInStack('b/other');
+    if (state === 'gone' || state === 'replacement') page.popRoute();
+    if (state === 'replacement') page.openSubSessionPage('a/parent', 'newSubSession');
+    if (state === 'account') accountSession.sessionGeneration++;
+    const stack = page.navStack;
+    const current = page.topRoute();
+    page.sidebarOpenCompact = state === 'gone';
+    done('a/child');
+    if (state === 'front') {
+      assert.equal(page.topRoute().sessionId, 'a/child');
+      assert.equal(store.activeSessionId, 'a/child');
+    } else {
+      assert.equal(page.topRoute(), current, state);
+      assert.notEqual(store.activeSessionId, 'a/child');
+      if (state !== 'covered') assert.equal(page.navStack, stack, state);
+      if (state === 'gone') assert.equal(page.sidebarOpenCompact, true);
+    }
+    if (state !== 'account') assert.ok(!page.navStack.includes(form));
+  }
+});
+
+test('covering a child form keeps its draft until its own route is removed', () => {
+  const { page, show } = heldPages(['NewSubSessionPage'], true);
+  page.openSubSessionPage('a/parent', 'newSubSession');
+  let discarded = 0;
+  const saved = { discard() { discarded++; } };
+  show('NewSubSessionPage').formForRoute(saved);
+  page.openSessionInStack('b/other');
+  page.onNavStackChanged();
+  page.popRoute();
+  page.onNavStackChanged();
+  assert.equal(show('NewSubSessionPage').formForRoute({}), saved);
+  assert.equal(discarded, 0);
+  page.popRoute();
+  page.onNavStackChanged();
+  assert.equal(discarded, 1);
+});
+
+const { NewSubSessionPage } = load('pages/NewSubSessionPage.ets', { ...kit, ...subDraft, attachmentsReady });
+
+function sendingChild(split) {
+  const { page, store, show, accountSession } = heldPages(['NewSubSessionPage'], split);
+  const answer = Promise.withResolvers();
+  const opened = [];
+  Object.assign(store, {
+    findSession: id => ({ id, agentId: 'agent' }), hostAgentsByHost: { a: [{ id: 'agent' }] },
+    agentOptionsByHost: { a: [] }, hostSignal: () => 'connected', isOfficialDisabled: () => false,
+    refreshHostAgents() {}, refreshHostModelProviders() {}, refreshAgentOptions: async () => true,
+    defaultProviderView: () => null,
+    workflowOwner: () => 'owner',
+    draftsMap: new Map(),
+    boxesMap: new Map(),
+    openDraftBox(id, host) {
+      let box = store.boxesMap.get(id);
+      if (!box) {
+        box = new AttachmentDraft(host, [], {}, () => {
+          const prev = store.draftsMap.get(id) ?? { text: '' };
+          store.draftsMap.set(id, { ...prev, attachments: box.records() });
+        });
+        store.boxesMap.set(id, box);
+      }
+      return box;
+    },
+    closeDraftBox() {},
+    draftText(id) { return store.draftsMap.get(id)?.text ?? ''; },
+    draftOptions(id) { return store.draftsMap.get(id)?.options; },
+    setDraft(id, text) {
+      const prev = store.draftsMap.get(id) ?? { text: '' };
+      store.draftsMap.set(id, { ...prev, text });
+    },
+    setDraftOptions(id, options) {
+      const prev = store.draftsMap.get(id) ?? { text: '' };
+      store.draftsMap.set(id, { ...prev, options });
+    },
+    clearSentDraft(id) {
+      store.setDraft(id, '');
+      store.setDraftOptions(id, undefined);
+    },
+    prepareDraftSend: () => true,
+    draftGuard(id) {
+      const snap = store.draftsMap.get(id);
+      return () => store.draftsMap.get(id) === snap;
+    },
+    sendOnce: () => answer.promise,
+    openSession(id) { opened.push(id); store.activeSessionId = id; },
+  });
+  page.openSubSessionPage('a/parent', 'newSubSession');
+  const route = page.topRoute();
+  const mount = () => open(NewSubSessionPage, show('NewSubSessionPage'));
+  const first = mount();
+  first.prompt = 'Build';
+  const sent = first.send();
+  assert.equal(first.starting, true);
+  first.aboutToDisappear();
+  page.openSessionInStack('b/other');
+  page.onNavStackChanged();
+  const back = () => { page.popRoute(); page.onNavStackChanged(); };
+  const finish = async () => { answer.resolve('a/child'); await sent; };
+  return { page, store, route, mount, back, finish, opened, accountSession };
+}
+
+test('a child sent before a notification opens after remounting the same pending form', async () => {
+  for (const split of [false, true]) {
+    const f = sendingChild(split);
+    f.back();
+    assert.equal(f.mount().starting, true);
+    await f.finish();
+    assert.equal(f.page.topRoute().sessionId, 'a/child');
+    assert.equal(f.store.activeSessionId, 'a/child');
+    assert.deepEqual(f.opened, ['b/other', 'a/child']);
+  }
+});
+
+test('a covered child receipt waits for its own route, including across unlock', async () => {
+  for (const locked of [false, true]) {
+    const f = sendingChild(false);
+    f.page.security.locked = locked;
+    await f.finish();
+    f.page.security.locked = false;
+    f.page.onSecurityChange();
+    assert.equal(f.store.activeSessionId, 'b/other');
+    assert.ok(f.page.navStack.includes(f.route));
+    f.back();
+    await settle();
+    f.page.onNavStackChanged();
+    assert.equal(f.page.topRoute().sessionId, 'a/child');
+    assert.equal(f.store.activeSessionId, 'a/child');
+    assert.deepEqual(f.opened, ['b/other', 'a/child']);
+  }
+});
+
+test('a remounted child submission still waits for unlock and respects a replacement draft', async () => {
+  for (const change of ['none', 'account', 'gone', 'draft', 'queue']) {
+    const f = sendingChild(true);
+    f.back();
+    const current = f.mount();
+    f.page.security.locked = true;
+    await f.finish();
+    assert.deepEqual(f.opened, ['b/other']);
+    if (change === 'account') f.accountSession.sessionGeneration++;
+    if (change === 'gone') f.back();
+    if (change === 'queue') current.form.draft = new AttachmentDraft('a', [], {}, () => {});
+    if (change === 'draft') {
+      f.page.childForms.delete(f.route.id);
+      f.mount().prompt = 'Another task';
+    }
+    f.page.security.locked = false;
+    f.page.onSecurityChange();
+    assert.equal(f.store.activeSessionId === 'a/child', change === 'none', change);
+    assert.equal(current.starting, false);
+  }
+});
+
+test('a child sent from a discarded or replaced shared form cannot open', async () => {
+  for (const change of ['gone', 'draft', 'account']) {
+    const f = sendingChild(false);
+    f.back();
+    if (change === 'gone') f.back();
+    if (change === 'account') f.accountSession.sessionGeneration++;
+    if (change === 'draft') f.page.childForms.delete(f.route.id);
+    const next = change === 'draft' ? f.mount() : undefined;
+    if (next) next.prompt = 'Keep me';
+    await f.finish();
+    assert.deepEqual(f.opened, ['b/other']);
+    if (next) assert.equal(next.prompt, 'Keep me');
+  }
+});
+
+test('a late child creation leaves a new draft mounted on the same route', () => {
+  for (const split of [false, true]) {
+    const { page, store, show } = heldPages(['NewSubSessionPage'], split);
+    page.openSubSessionPage('a/parent', 'newSubSession');
+    const route = page.topRoute();
+    const first = show('NewSubSessionPage');
+    const sent = first.onVisit?.();
+    page.openSessionInStack('b/other');
+    assert.equal(page.popRoute(), true);
+    const next = show('NewSubSessionPage');
+    const editing = next.onVisit?.();
+    first.onCreated('a/first', sent);
+    assert.equal(page.topRoute(), route);
+    assert.notEqual(store.activeSessionId, 'a/first');
+    next.onCreated('a/second', editing);
+    assert.equal(page.topRoute().sessionId, 'a/second');
+    assert.equal(store.activeSessionId, 'a/second');
+  }
+});
+
+test('removing a Bot reveals the previous chat even when both hosts use the same Bot ID', () => {
+  for (const id of ['same', 'other']) {
+    const { page, store, show } = heldPages(['BotSettingsPage', 'BotChatPage']);
+    page.openBotChat('a', 'same', 'side');
+    const previous = page.topRoute();
+    page.openBotChat('b', id, 'main');
+    store.activeSessionId = 'b/thread';
+    page.openBotSettings('b', id);
+    show('BotSettingsPage').onDeleted();
+    assert.deepEqual(page.navStack, [previous]);
+    assert.deepEqual([page.activeBotHostId, page.activeBotId], ['a', 'same']);
+    assert.equal(show('BotChatPage').chatId, 'side');
+    assert.equal(store.activeSessionId, null);
+  }
+});
+
+test('unlock consumes a child receipt only for the same submission and account', () => {
+  for (const change of ['none', 'account', 'visit', 'gone']) {
+    const { page, store, show, accountSession } = heldPages(['NewSubSessionPage']);
+    page.openSubSessionPage('a/parent', 'newSubSession');
+    const form = show('NewSubSessionPage');
+    const sent = form.onVisit();
+    page.security.locked = true;
+    form.onCreated('a/child', sent);
+    assert.notEqual(store.activeSessionId, 'a/child');
+    if (change === 'visit') form.onVisit();
+    if (change === 'account') accountSession.sessionGeneration++;
+    if (change === 'gone') page.popRoute();
+    page.security.locked = false;
+    page.onSecurityChange();
+    assert.equal(store.activeSessionId === 'a/child', change === 'none', change);
+  }
+});
+
+test('ShellNav openBotChat forwards string entryId from inbox without marking fromParitySearch', () => {
+  const { page } = phone();
+  page.pushShell({ kind: 'need', hostId: 'b', targetId: 'b/s::q', entryId: 'e1' });
+  const nav = page.shellNav();
+  nav.openBotChat('b', 'helper', 'side', 'e1');
+  const route = page.topRoute();
+  assert.deepEqual([route.kind, route.hostId, route.botId, route.chatId, route.entryId, route.fromParitySearch],
+    ['bot_chat', 'b', 'helper', 'side', 'e1', false]);
+});
+
+test('Index blocks unpaired computers across session, need, and external deep links without false alarms on cold start', async () => {
+  const { page, store, link } = phone();
+  const toasts = [];
+  store.showToast = (text, _a, _b, tone) => toasts.push([text, tone]);
+  store.hasPairedHost = id => store.hosts.some(h => h.id === id);
+  const expected = [targetComputerNotPairedText('en'), 'alert'];
+
+  // 1. Warm app: unpaired targets across openSessionInStack, openNeedItem, openSessionWithExternalPlan, and all 4 deep-link kinds.
+  const calls = [
+    () => page.openSessionInStack('unpaired/s1'),
+    () => page.openSessionWithExternalPlan('unpaired/s1'),
+    () => page.openNeedItem({ kind: 'bot_work', hostId: 'unpaired', sessionId: 'unpaired/s1' }),
+    () => page.openNeedItem({ kind: 'bot_work', hostId: 'a', botHomeHostId: 'unpaired', botId: 'bot-1' }),
+    () => page.openNeedItem({ kind: 'task', hostId: 'unpaired', task: { id: 't1', projectPath: '' } }),
+    () => link({ kind: 'session', hostId: 'unpaired', sessionId: 's1' }),
+    () => link({ kind: 'task', hostId: 'unpaired', taskId: 't1' }),
+    () => link({ kind: 'bot', hostId: 'unpaired', botId: 'bot-1' }),
+    () => link({ kind: 'bot', hostId: 'unpaired', botId: 'bot-1', chatId: 'main' }),
+    () => link({ kind: 'routine', hostId: 'unpaired', routineId: 'r1' }),
+    () => link({ kind: 'routine', hostId: 'unpaired' }),
+  ];
+  for (const run of calls) {
+    toasts.length = 0;
+    run();
+    assert.equal(page.topRoute(), undefined);
+    assert.equal(store.activeSessionId, null);
+    assert.deepEqual(toasts, [expected]);
+  }
+
+  const coldOpts = {
+    ...parts, ...trail, YuyuShellPage, YuyuShellTabs, IOS_PARITY_UI: true,
+    accountScopeKey: () => 'account', accountSession: { state: { status: 'signedIn' }, sessionGeneration: 1 },
+    securityLock: { isLocked: false, nowMs: () => 1234 },
+    teamOverviewRows: () => [], showComputers() {}, emptyInstanceSnapshot: () => ({ activeId: 'first', gate: '', certAlert: null, policy: {} }),
+  };
+  // 2. Cold start: deep link for a paired host waits for restoreHosts instead of falsely claiming unpaired.
+  const cold = launch(coldOpts);
+  const coldToasts = [];
+  Object.assign(cold.page.store, {
+    hosts: [], hostsUnread: false, unreadableHostIds: [],
+    hasPairedHost: id => cold.page.store.hosts.some(h => h.id === id),
+    findSession: () => undefined, openSession(id) { cold.page.store.activeSessionId = id; },
+    showToast: (text, _a, _b, tone) => coldToasts.push([text, tone]),
+  });
+  cold.page.teamInFrontId = () => '';
+  cold.page.pendingDeepLink = JSON.stringify({ link: { kind: 'session', hostId: 'b', sessionId: 's-cold' } });
+  cold.page.aboutToAppear();
+  // Before restoreHosts finishes, must NOT have toasted not-paired or navigated yet.
+  assert.deepEqual(coldToasts, []);
+  assert.equal(cold.page.topRoute(), undefined);
+  // Paired hosts finish loading from disk -> link opens cleanly without error.
+  cold.page.store.hosts = [{ id: 'b' }];
+  cold.restored.resolve();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(coldToasts, []);
+  assert.equal(cold.page.topRoute()?.sessionId, 'b/s-cold');
+
+  // 3. Cold start: deep link for an unpaired host waits for restoreHosts and then toasts not-paired.
+  const coldUnpaired = launch(coldOpts);
+  const unpairedToasts = [];
+  Object.assign(coldUnpaired.page.store, {
+    hosts: [], hostsUnread: false, unreadableHostIds: [],
+    hasPairedHost: id => coldUnpaired.page.store.hosts.some(h => h.id === id),
+    findSession: () => undefined, openSession(id) { coldUnpaired.page.store.activeSessionId = id; },
+    showToast: (text, _a, _b, tone) => unpairedToasts.push([text, tone]),
+  });
+  coldUnpaired.page.teamInFrontId = () => '';
+  coldUnpaired.page.pendingDeepLink = JSON.stringify({ link: { kind: 'task', hostId: 'ghost', taskId: 't1' } });
+  coldUnpaired.page.aboutToAppear();
+  assert.deepEqual(unpairedToasts, []);
+  coldUnpaired.page.store.hosts = [{ id: 'b' }];
+  coldUnpaired.restored.resolve();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(unpairedToasts, [expected]);
+  assert.equal(coldUnpaired.page.topRoute(), undefined);
+
+  // 3b. Cold start: notification press for a paired host waits for restoreHosts instead of falsely claiming unpaired.
+  const coldNotice = launch({ ...coldOpts, resolvePendingPressEnvelope: raw => JSON.parse(raw) });
+  const noticeToasts = [];
+  Object.assign(coldNotice.page.store, {
+    hosts: [], hostsUnread: false, unreadableHostIds: [],
+    hasPairedHost: id => coldNotice.page.store.hosts.some(h => h.id === id),
+    findSession: () => undefined, openSession(id) { coldNotice.page.store.activeSessionId = id; },
+    showToast: (text, _a, _b, tone) => noticeToasts.push([text, tone]),
+  });
+  coldNotice.page.consumeNotificationAction = Object.getPrototypeOf(coldNotice.page).consumeNotificationAction;
+  coldNotice.page.teamInFrontId = () => '';
+  coldNotice.page.pendingNotificationAction = JSON.stringify({
+    action: 'open', sessionId: 'b/s-notice', entryId: '', itemId: '', requestId: '', replyText: '',
+  });
+  coldNotice.page.aboutToAppear();
+  assert.deepEqual(noticeToasts, []);
+  assert.equal(coldNotice.page.topRoute(), undefined);
+  coldNotice.page.store.hosts = [{ id: 'b' }];
+  coldNotice.restored.resolve();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(noticeToasts, []);
+  assert.equal(coldNotice.page.topRoute()?.sessionId, 'b/s-notice');
+
+  // 4. Unreadable pairing store never falsely reports a computer as unpaired.
+  toasts.length = 0;
+  store.hostsUnread = true;
+  page.openSessionInStack('unreadable-host/s1');
+  assert.deepEqual(toasts, []);
+  assert.equal(page.topRoute()?.sessionId, 'unreadable-host/s1');
+  store.hostsUnread = false;
+  page.onBackPress();
+
+  store.unreadableHostIds = ['locked-host'];
+  page.openSessionInStack('locked-host/s2');
+  assert.deepEqual(toasts, []);
+  assert.equal(page.topRoute()?.sessionId, 'locked-host/s2');
+  store.unreadableHostIds = [];
+  page.onBackPress();
+});
+
+
+test('Index opens Home sessions for computers in the list with other_account, removed, or rejected reasons, and rejects absent computers', () => {
+  const expected = [targetComputerNotPairedText('en'), 'alert'];
+  for (const reason of ['other_account', 'removed', 'rejected']) {
+    let home;
+    const { page, store } = phone(true, { HomeSessionsTab(props) { home = props; } });
+    const toasts = [];
+    store.hosts = [{ id: 'a' }, { id: 'b', connectionReason: reason }];
+    store.hostById = id => store.hosts.find(h => h.id === id);
+    store.hasPairedHost = id => kit.isPairedBotHomeHost(store.hostById(id));
+    store.showToast = (text, _a, _b, tone) => toasts.push([text, tone]);
+    assert.equal(store.hasPairedHost('b'), false, reason);
+    assert.ok(store.hostById('b'), reason);
+
+    page.build = () => page.ShellLayout();
+    textOn(page);
+    assert.ok(home && typeof home.onSelectSession === 'function', reason);
+
+    // Home session tap for a listed host with connectionReason opens normally with no alert toast.
+    home.onSelectSession('b/s-home');
+    assert.equal(page.topRoute()?.kind, 'session', reason);
+    assert.equal(page.topRoute()?.sessionId, 'b/s-home', reason);
+    assert.equal(store.activeSessionId, 'b/s-home', reason);
+    assert.deepEqual(toasts, [], reason);
+    page.onBackPress();
+
+    // External session plan for the same listed host also opens normally with no alert toast.
+    page.openSessionWithExternalPlan('b/s-ext');
+    assert.equal(page.topRoute()?.kind, 'session', reason);
+    assert.equal(page.topRoute()?.sessionId, 'b/s-ext', reason);
+    assert.deepEqual(toasts, [], reason);
+    page.onBackPress();
+
+    // openNeedItem for Bot home on that host does NOT toast "not paired", and keeps hasPairedHost guard against opening Bot.
+    page.openNeedItem({ kind: 'bot_work', hostId: 'a', botHomeHostId: 'b', botId: 'bot-1' });
+    assert.equal(page.topRoute(), undefined, reason);
+    assert.deepEqual(toasts, [], reason);
+
+    // Home session tap for a host completely absent from store.hosts toasts not-paired and does not open.
+    home.onSelectSession('ghost/s-gone');
+    assert.equal(page.topRoute(), undefined, reason);
+    assert.equal(store.activeSessionId, null, reason);
+    assert.deepEqual(toasts.splice(0), [expected], reason);
+
+    // External session plan for an absent host also toasts not-paired and does not open.
+    page.openSessionWithExternalPlan('ghost/s-gone');
+    assert.equal(page.topRoute(), undefined, reason);
+    assert.equal(store.activeSessionId, null, reason);
+    assert.deepEqual(toasts.splice(0), [expected], reason);
+  }
+});
+
+test('opening remote desktop over existing pages renders FullScreenSlot reactively and survives layout, lock and background changes', () => {
+  // Model ArkUI's @BuilderParam behavior: when YuyuWideLayout enters its detail branch while
+  // hasDetail stays true, the inline arrow runs only once and mounts whatever @Builder it called.
+  // ets-page.mjs re-runs arrows on every draw, so capture the first mounted @Builder method and
+  // re-render only that builder across route changes (static regression guard also lives in
+  // arkui-bindings.test.mjs).
+  {
+    const { PanelCover: RemoteDesktopStub } = load('components/BackStep.ets', {
+      backSteps: { registerPanel: () => () => {}, notifyCover() {} },
+    });
+    const { page } = phone(true, { RemoteDesktopPage: RemoteDesktopStub });
+    const firstBuilderFor = setup => {
+      page.clearRoutes();
+      setup();
+      page.build = () => page.ShellLayout();
+      textOn(page);
+      const tabs = mountedComponent(page, YuyuShellTabs);
+      let mountedBuilder = '';
+      const proto = Object.getPrototypeOf(page);
+      const restore = [];
+      for (const name of Object.getOwnPropertyNames(proto)) {
+        if (!/^[A-Z]/.test(name) || typeof proto[name] !== 'function') continue;
+        const orig = page[name];
+        page[name] = function (...args) {
+          if (!mountedBuilder) mountedBuilder = name;
+          return orig.apply(this, args);
+        };
+        restore.push(() => { delete page[name]; });
+      }
+      try {
+        page.build = () => tabs.detail();
+        textOn(page);
+      } finally {
+        restore.forEach(fn => fn());
+      }
+      return mountedBuilder;
+    };
+
+    // Computer detail -> remote desktop while hasDetail stays true.
+    const detailBuilder = firstBuilderFor(() => page.openHostView('a'));
+    page.openHostManage('a', 'remoteDesktop');
+    page.build = () => page[detailBuilder]();
+    textOn(page);
+    assert.ok(mountedComponent(page, RemoteDesktopStub),
+      `${detailBuilder} must render RemoteDesktopPage when host_desktop is pushed over computer detail`);
+
+    // Reverse: remote desktop opened directly -> another page pushed over it.
+    const desktopBuilder = firstBuilderFor(() => page.openHostManage('a', 'remoteDesktop'));
+    page.pushShell({ kind: 'search' });
+    page.build = () => page[desktopBuilder]();
+    textOn(page);
+    assert.equal(mountedComponent(page, RemoteDesktopStub), undefined);
+    assert.equal(mountedComponent(page, YuyuShellPage)?.route?.kind, 'search',
+      `${desktopBuilder} must render a page pushed over host_desktop instead of going blank`);
+  }
+
+  // Full shell walk through YuyuShellTabs -> YuyuWideLayout -> ShellDetailSlot.
+  let mounts = 0;
+  let unmounts = 0;
+  const { PanelCover: RemoteDesktopStub } = load('components/BackStep.ets', {
+    backSteps: {
+      registerPanel: () => {
+        mounts++;
+        return () => { unmounts++; };
+      },
+      notifyCover() {},
+    },
+  });
+  const { page, store } = phone(true, { RemoteDesktopPage: RemoteDesktopStub });
+  page.build = () => page.ShellLayout();
+  textOn(page);
+  const slot = id => all(page, 'Column').find(node => node.id?.[0] === 'shell-' + id);
+
+  // 1. Computer detail -> remote desktop -> back returns one step to computer detail.
+  page.openHostView('a');
+  textOn(page);
+  const computerDetail = page.topRoute();
+  assert.deepEqual(computerDetail.parity, { kind: 'computers', hostId: 'a' });
+  assert.equal(mountedComponent(page, RemoteDesktopStub), undefined);
+
+  page.openHostManage('a', 'remoteDesktop');
+  textOn(page);
+  const desktop = mountedComponent(page, RemoteDesktopStub);
+  assert.ok(desktop);
+  assert.equal(desktop.hostId, 'a');
+  assert.equal(desktop.setupOnly, false);
+  assert.equal(page.wideWindow().fullScreen, true);
+  assert.equal(page.statusBarBackground(), LIGHT_PALETTE.app);
+
+  // Rotation, foldable unfold, tablet two-column split, app lock and background never rebuild it.
+  for (const [width, height] of [[390, 844], [844, 390], [832, 741], [1280, 800], [390, 844]]) {
+    page.viewportWidth = width;
+    page.viewportHeight = height;
+    textOn(page);
+    assert.equal(mountedComponent(page, RemoteDesktopStub), desktop, `${width}x${height}`);
+    if (width === 1280) {
+      assert.equal(slot('detail').width[0], 1280);
+      assert.equal(slot('root').visibility[0], 'Visibility.None');
+    }
+  }
+  page.security.locked = true;
+  textOn(page);
+  assert.equal(mountedComponent(page, RemoteDesktopStub), desktop);
+  page.security.locked = false;
+  textOn(page);
+  assert.equal(mountedComponent(page, RemoteDesktopStub), desktop);
+  page.hostForeground = false;
+  textOn(page);
+  assert.equal(mountedComponent(page, RemoteDesktopStub), desktop);
+  page.hostForeground = true;
+  textOn(page);
+  assert.equal(mountedComponent(page, RemoteDesktopStub), desktop);
+  assert.equal(mounts, 1);
+  assert.equal(unmounts, 0);
+
+  // Back pops only host_desktop and restores computer detail.
+  assert.equal(page.onBackPress(), true);
+  textOn(page);
+  assert.equal(page.topRoute(), computerDetail);
+  assert.equal(mountedComponent(page, RemoteDesktopStub), undefined);
+  assert.equal(mountedComponent(page, YuyuShellPage)?.route?.kind, 'computers');
+  assert.equal(unmounts, 1);
+
+  // 2. Permission guide (setupOnly: true) over computer detail -> back returns one step.
+  page.shellNav(computerDetail.id).openComputer('a', 'screenSetup');
+  textOn(page);
+  const guide = mountedComponent(page, RemoteDesktopStub);
+  assert.ok(guide);
+  assert.equal(guide.setupOnly, true);
+  assert.equal(page.onBackPress(), true);
+  textOn(page);
+  assert.equal(page.topRoute(), computerDetail);
+  assert.equal(mountedComponent(page, RemoteDesktopStub), undefined);
+
+  // 3. Session -> remote desktop -> back returns one step without closing activeSessionId.
+  page.clearRoutes();
+  page.openSessionInStack('a/s');
+  textOn(page);
+  const sessionRoute = page.topRoute();
+  page.openHostManage('a', 'remoteDesktop');
+  textOn(page);
+  assert.ok(mountedComponent(page, RemoteDesktopStub));
+  assert.equal(page.onBackPress(), true);
+  textOn(page);
+  assert.equal(page.topRoute(), sessionRoute);
+  assert.equal(store.activeSessionId, 'a/s');
+  assert.equal(mountedComponent(page, RemoteDesktopStub), undefined);
+
+  // 4. Direct from Computers tab -> remote desktop -> back preserves the root tab instance.
+  page.selectShellTab(3);
+  textOn(page);
+  const rootTab = mountedComponent(page, TabRoot);
+  page.openHostManage('a', 'remoteDesktop');
+  textOn(page);
+  assert.ok(mountedComponent(page, RemoteDesktopStub));
+  assert.equal(page.onBackPress(), true);
+  textOn(page);
+  assert.equal(page.topRoute(), undefined);
+  assert.equal(page.currentTab, 3);
+  assert.equal(mountedComponent(page, TabRoot), rootTab);
+
+  // 5. Tablet split view restores sidebar when leaving remote desktop.
+  page.viewportWidth = 1280;
+  page.viewportHeight = 800;
+  page.openHostView('a');
+  textOn(page);
+  assert.equal(slot('root').visibility[0], 'Visibility.Visible');
+  page.openHostManage('a', 'remoteDesktop');
+  textOn(page);
+  assert.equal(slot('root').visibility[0], 'Visibility.None');
+  assert.equal(slot('detail').width[0], 1280);
+  assert.equal(page.onBackPress(), true);
+  textOn(page);
+  assert.equal(slot('root').visibility[0], 'Visibility.Visible');
+  assert.equal(mountedComponent(page, YuyuShellPage)?.route?.kind, 'computers');
 });

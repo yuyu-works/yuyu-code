@@ -982,6 +982,22 @@ describe('keepInSight, rowInSight, and limitSidebarRows', () => {
     ).toBe(false)
   })
 
+  it('keeps project-pinned tasks in sight and ahead of drafted rows', () => {
+    const pinnedTask = makeTask({
+      id: 't-pinned',
+      status: 'done',
+      running: false,
+      needsYou: false,
+      pinnedAt: 100,
+      pinScope: 'project',
+    })
+    const draftedSession = makeNode({ id: 's-draft' })
+    const rows: FullRow[] = [taskRow(pinnedTask), sessionRow(draftedSession)]
+    const prioritized = prioritizeDraftRows(rows, new Set(['s-draft']), { sortMode: 'activity' })
+    expect(prioritized.map((r) => r.id)).toEqual(['t-pinned', 's-draft'])
+    expect(rowInSight(taskRow(pinnedTask), null)).toBe(true)
+  })
+
   it('ignores archived drafted sessions and tasks in keepInSight and rowInSight', () => {
     const archived = makeNode({ id: 's-arch', archivedAt: 123 })
     const archivedChildParent = makeNode(

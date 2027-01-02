@@ -181,6 +181,7 @@ function makeHarness(tmpDir: string) {
         ? { optionId: answer.optionId, kind: 'allow_once' as const }
         : ('cancelled' as const),
     ),
+    markRead: vi.fn(),
     shownChanged: vi.fn((sessionId) => {
       shownChangedIds.push(sessionId)
     }),
@@ -2582,6 +2583,100 @@ describe('BotManager chats', () => {
     expect(redirected?.text).toContain('was archived')
     expect(redirected?.text).toContain('redirected to the default chat')
     expect((await manager.workOf(bot.id)).find((r) => r.id === work.id)?.archivedAt).not.toBeNull()
+  })
+
+  describe('Bot unread badge', () => {
+    async function twoChats() {
+      const unread = new Set<string>()
+      const muted = new Set<string>()
+      h.bridge.isChatUnread = (id) => unread.has(id) && !muted.has(id)
+      h.bridge.markRead = (id) => {
+        unread.delete(id)
+      }
+      const manager = h.makeManager()
+      const bot = await manager.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })
+      const { sessionId: main } = await manager.sendMain({ botId: bot.id, text: 'Main' })
+      const { chatId } = await manager.newChat(bot.id)
+      const { sessionId: other } = await manager.sendChat({ botId: bot.id, chatId, text: 'Other' })
+      async function reply(sessionId: string) {
+        await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+        unread.add(sessionId)
+        await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+      }
+      return { manager, bot, main, other, chatId, unread, muted, reply }
+    }
+
+    it('stays on until the last unread chat is opened', async () => {
+      const { manager, bot, main, other, unread, reply } = await twoChats()
+      await reply(main)
+      await reply(other)
+      await manager.show(bot.id, 'port', main)
+      expect(unread).toEqual(new Set([other]))
+      expect((await manager.get(bot.id)).unread).toBe(true)
+      await manager.show(bot.id, 'port', other)
+      expect((await manager.get(bot.id)).unread).toBe(false)
+    })
+
+    it('lights up for replies in either chat while the other is shown', async () => {
+      const { manager, bot, main, other, reply } = await twoChats()
+      for (const [shown, background] of [
+        [main, other],
+        [other, main],
+      ] as const) {
+        await manager.show(bot.id, 'port', shown)
+        expect((await manager.get(bot.id)).unread).toBe(false)
+        await reply(background)
+        const changed = h.emitted.filter((event) => event.type === 'bot.changed')
+        expect(changed.at(-1)?.bot).toMatchObject({ unread: true })
+      }
+    })
+
+    it('keeps unread siblings when a chat is read directly and ignores muted chats', async () => {
+      const { manager, bot, main, other, unread, muted, reply } = await twoChats()
+      await reply(main)
+      await reply(other)
+      unread.delete(other)
+      await manager.onSessionSeen(other)
+      expect((await manager.get(bot.id)).unread).toBe(true)
+      muted.add(main)
+      expect((await manager.get(bot.id)).unread).toBe(false)
+    })
+
+    it.each(['archiveChat', 'deleteChat'] as const)(
+      'recomputes the badge on %s',
+      async (action) => {
+        const { manager, bot, main, other, chatId, reply } = await twoChats()
+        await reply(other)
+        expect((await manager.get(bot.id)).unread).toBe(true)
+        expect((await manager[action](bot.id, chatId)).unread).toBe(false)
+        await reply(main)
+        expect((await manager.get(bot.id)).unread).toBe(true)
+      },
+    )
+  })
+
+  it('marks only the explicitly viewed archived chat as read', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })
+    const main = await manager.sendMain({ botId: bot.id, text: 'Unread reply' })
+    const { chatId } = await manager.newChat(bot.id)
+    const other = await manager.sendChat({ botId: bot.id, chatId, text: 'Past thread' })
+    await manager.archiveChat(bot.id, chatId)
+
+    await manager.show(bot.id, 'port-1', other.sessionId)
+    expect.soft(manager.showingPortsForMainSession(main.sessionId)).toEqual([])
+    expect.soft(manager.showingPortsForMainSession(other.sessionId)).toEqual(['port-1'])
+    expect(h.bridge.markRead).toHaveBeenCalledExactlyOnceWith(other.sessionId)
+  })
+
+  it('shows the default chat when the named session is missing', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })
+    const main = await manager.sendMain({ botId: bot.id, text: 'Default thread' })
+
+    await manager.show(bot.id, 'port-1', 'missing-session')
+    expect(manager.showingPortsForMainSession(main.sessionId)).toEqual(['port-1'])
+    expect(h.bridge.markRead).toHaveBeenCalledExactlyOnceWith(main.sessionId)
   })
 
   it('syncs chat.archived, shownChats, default succession, card migration, persistence, and bot.changed when a bot_main session is archived outside archiveChat (#7860)', async () => {

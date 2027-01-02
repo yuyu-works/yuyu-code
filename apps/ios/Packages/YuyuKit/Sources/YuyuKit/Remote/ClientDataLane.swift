@@ -254,7 +254,10 @@ public final class ClientDataLane: Sendable {
 
   /// Called before a dedicated lane is handed to the viewer.
   func restrictDesktop(to viewerId: String, purpose: RDViewerPurpose? = nil) {
-    muxTransport.restrict(to: RDStreamScope(viewerId: viewerId, purpose: purpose))
+    muxTransport.restrict(
+      to: RDStreamScope(
+        viewerId: viewerId, purpose: purpose, media: welcomeFeatures.contains(RemoteDesktopBinaryConstants.mediaFeature)
+      ))
   }
 
   var hasIdleTimer: Bool {

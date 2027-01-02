@@ -62,14 +62,14 @@ function autoLine(t: TFunction<'settings'>, { memory, rule }: IdleReleaseState):
 }
 
 /** Whether idle sessions are compacted before their prompt cache expires, and its parameters. */
-export function IdleCompact({ text }: { text: ReactNode }) {
+export function IdleCompact({ text, botMain = false }: { text: ReactNode; botMain?: boolean }) {
   const { t } = useTranslation('settings')
   const { useSettingsStore } = useHostScope()
   const idle = useSettingsStore((s) => s.settings.idleSessions) ?? DEFAULT_SETTINGS.idleSessions
-  const on = idle.compact === true
-  const hasMinPercent = typeof idle.compactMinPercent === 'number'
-  const hasLeadMinutes = typeof idle.compactLeadMinutes === 'number'
-  const hasShortCache = typeof idle.compactShortCache === 'boolean'
+  const on = botMain ? idle.compactBotMain === true : idle.compact === true
+  const hasMinPercent = !botMain && typeof idle.compactMinPercent === 'number'
+  const hasLeadMinutes = (!botMain || !idle.compact) && typeof idle.compactLeadMinutes === 'number'
+  const hasShortCache = !botMain && typeof idle.compactShortCache === 'boolean'
   const hasPolicyControls = hasMinPercent || hasLeadMinutes || hasShortCache
   const [apply, error] = useApply()
   const set = (change: Partial<IdleSessionsSettings>) => apply({ idleSessions: change })
@@ -78,9 +78,9 @@ export function IdleCompact({ text }: { text: ReactNode }) {
       <BlockLine text={text}>
         <ControlError error={error} />
         <SettingSwitch
-          label={t('agents.idle.compact.name')}
+          label={t(botMain ? 'agents.idle.compactBotMain.name' : 'agents.idle.compact.name')}
           checked={on}
-          onChange={(compact) => set({ compact })}
+          onChange={(compact) => set(botMain ? { compactBotMain: compact } : { compact })}
         />
       </BlockLine>
       {on && hasPolicyControls && (

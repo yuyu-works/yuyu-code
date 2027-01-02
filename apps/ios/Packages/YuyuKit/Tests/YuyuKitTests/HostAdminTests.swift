@@ -290,6 +290,18 @@ private let settings: JSONValue = [
     #expect(unknownModeProxy == .environment)
   }
 
+  @Test func channelSummaryTracksOnlyReportedChannels() {
+    let summary = HostSettings.Updates.channelSummary
+    #expect(summary(["stable", "beta"]) == .mixed)
+    #expect(summary(["beta", "stable"]) == .mixed)
+    #expect(summary(["stable", nil]) == .stable)
+    #expect(summary(["beta"]) == .beta)
+    #expect(summary(["stable", "stable"]) == .stable)
+    #expect(summary(["beta", nil, "beta"]) == .beta)
+    #expect(summary([nil, nil]) == nil)
+    #expect(summary([]) == nil)
+  }
+
   @Test func automaticUpdateSwitchLeavesMatchingComputersAlone() {
     #expect(HostSettings.Updates.automaticMode(from: "download", enabling: true) == nil)
     #expect(HostSettings.Updates.automaticMode(from: "download", enabling: false) == "notify")
@@ -1609,6 +1621,307 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     b.account?.id = "new-login"
     let saved = NewSessionChoice(id: selected.id, accountID: selected.accountID)
     #expect(NewSessionAccount(agents: [a, b], settings: nil, last: nil, explicit: saved) == nil)
+  }
+
+  @MainActor @Test func newSessionUsesHostLastUsedAgentWhenUnsetIsLast() async throws {
+    let a = try account("codex~a")
+    let b = try account("codex~b")
+    let c = try account("codex~c")
+    let d = try account("codex~d")
+    let all = [a, b, c, d]
+
+    func makeSettings(
+      defaultAgent: JSONValue = .null,
+      unset: JSONValue? = .string("last"),
+      lastUsed: JSONValue? = nil,
+      disabled: [String] = []
+    ) throws -> HostSettings {
+      var general: JSONObject = ["sessionTitles": true, "defaultAgent": defaultAgent]
+      if let unset { general["defaultAgentUnset"] = unset }
+      if let lastUsed { general["lastUsedAgent"] = lastUsed }
+      var host = try settings.decode(as: HostSettings.self)
+      host.general = try JSONValue.object(general).decode(as: HostSettings.General.self)
+      host.disabledAgents = disabled
+      return host
+    }
+
+    func summary(_ id: String) -> JSONValue {
+      [
+        "id": .string("held-" + id), "agentId": .string(id), "status": "ready", "projectPath": "/test",
+        "scratch": false, "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 1,
+        "origin": "user", "missing": false,
+      ]
+    }
+
+    // 1. Decode/encode lastUsedAgent and ignore empty or non-string values without failing decode.
+    let hostLastB = try makeSettings(lastUsed: .string("  codex~b  "))
+    #expect(hostLastB.general.lastUsedAgent == b.id)
+    #expect(hostLastB.general.defaultAgent == nil)
+    #expect(hostLastB.general.defaultAgentSetting == .lastUsed)
+    #expect(hostLastB.sessionDefault(in: all) == nil)
+    let encoded = try JSONEncoder().encode(hostLastB.general)
+    let decoded = try JSONDecoder().decode(HostSettings.General.self, from: encoded)
+    #expect(decoded == hostLastB.general)
+
+    for badLast in [JSONValue.int(7), .bool(false), .string(""), .string("   "), .array([]), .null] {
+      let decodedBad = try makeSettings(lastUsed: badLast)
+      #expect(decodedBad.general.lastUsedAgent == nil)
+    }
+
+    // 2. First item & phone local history are a, computer policy is last with lastUsedAgent = b -> picks & prepares b.
+    let picked = try #require(NewSessionAccount(agents: all, settings: hostLastB, last: a.id))
+    #expect(picked.id == b.id)
+    let channel = RecordingChannel(["sessions.prepare": summary(b.id)])
+    let client = HostClient(channel: channel)
+    _ = try await picked.prepare(on: client, project: nil, options: [:], provider: nil)
+    #expect(channel.requests.last?.method == "sessions.prepare")
+    #expect(channel.requests.last?.params["agentId"] == JSONValue.string(b.id))
+
+    // Fixed default c and explicit choice d each take precedence over lastUsedAgent b.
+    let pinnedC = try makeSettings(defaultAgent: .string(c.id), unset: .string("last"), lastUsed: .string(b.id))
+    #expect(NewSessionAccount(agents: all, settings: pinnedC, last: a.id)?.id == c.id)
+    #expect(NewSessionAccount(agents: all, settings: hostLastB, last: a.id, explicit: NewSessionChoice(d))?.id == d.id)
+    #expect(NewSessionAccount(agents: all, settings: pinnedC, last: a.id, explicit: NewSessionChoice(d))?.id == d.id)
+    // A disabled fixed default falls back to local/first rather than jumping to lastUsedAgent.
+    let disabledPinnedC = try makeSettings(
+      defaultAgent: .string(c.id), unset: .string("last"), lastUsed: .string(b.id), disabled: [c.id])
+    #expect(NewSessionAccount(agents: all, settings: disabledPinnedC, last: a.id)?.id == a.id)
+
+    // 3. Switching computers uses each computer's own lastUsedAgent (never leaks across hosts),
+    // and late-arriving settings update automatic picks without overriding an explicit choice.
+    var hostOneSettings = SessionAccountSettings()
+    let acceptedOne = hostOneSettings.accept(hostLastB)
+    #expect(acceptedOne)
+    #expect(NewSessionAccount(
+      agents: all, settings: hostOneSettings.value, last: a.id, waiting: hostOneSettings.waiting)?.id == b.id)
+
+    var hostTwoSettings = SessionAccountSettings()
+    #expect(NewSessionAccount(
+      agents: all, settings: hostTwoSettings.value, last: a.id, waiting: hostTwoSettings.waiting) == nil)
+    let hostTwoLastC = try makeSettings(unset: .string("last"), lastUsed: .string(c.id))
+    let acceptedTwo = hostTwoSettings.accept(hostTwoLastC)
+    #expect(acceptedTwo)
+    #expect(NewSessionAccount(
+      agents: all, settings: hostTwoSettings.value, last: a.id, waiting: hostTwoSettings.waiting)?.id == c.id)
+    #expect(NewSessionAccount(
+      agents: all, settings: hostTwoSettings.value, last: a.id, explicit: NewSessionChoice(d),
+      waiting: hostTwoSettings.waiting)?.id == d.id)
+
+    // Disconnecting clears host settings (including lastUsedAgent).
+    hostTwoSettings.disconnected()
+    #expect(hostTwoSettings.value == nil)
+    #expect(hostTwoSettings.waiting)
+
+    // Disabled, removed, or ineligible b falls back to local history / first; unavailable explicit stays nil.
+    let disabledB = try makeSettings(unset: .string("last"), lastUsed: .string(b.id), disabled: [b.id])
+    #expect(NewSessionAccount(agents: all, settings: disabledB, last: a.id)?.id == a.id)
+    #expect(NewSessionAccount(agents: [a, c], settings: hostLastB, last: a.id)?.id == a.id)
+    var stoppedB = b
+    stoppedB.uninstalled = true
+    #expect(NewSessionAccount(agents: [a, stoppedB, c], settings: hostLastB, last: a.id)?.id == a.id)
+    var replacedD = d
+    replacedD.account?.id = "different-login"
+    #expect(NewSessionAccount(
+      agents: [a, b, replacedD], settings: hostLastB, last: a.id, explicit: NewSessionChoice(d)) == nil)
+
+    // 4. Older hosts missing fields and "ask" policy keep previous behavior and never write history as fixed default.
+    let legacy = try makeSettings(defaultAgent: .null, unset: nil, lastUsed: nil)
+    #expect(legacy.general.defaultAgent == nil)
+    #expect(legacy.general.defaultAgentSetting == .ask)
+    #expect(NewSessionAccount(agents: all, settings: legacy, last: a.id)?.id == a.id)
+    #expect(NewSessionAccount(agents: all, settings: legacy, last: nil)?.id == a.id)
+
+    let askWithLast = try makeSettings(defaultAgent: .null, unset: .string("ask"), lastUsed: .string(b.id))
+    #expect(askWithLast.general.defaultAgent == nil)
+    #expect(askWithLast.general.defaultAgentSetting == .ask)
+    #expect(askWithLast.sessionDefault(in: all) == nil)
+    #expect(NewSessionAccount(agents: all, settings: askWithLast, last: a.id)?.id == a.id)
+  }
+
+  @MainActor @Test func switchingHostWithoutExplicitChoiceMatchesOpeningTargetHostDirectly() async throws {
+    let claudeA = try account("claude-code~a")
+    let codexWork = try account("codex~work")
+    let claudeB = try account("claude-code~b")
+    let codexPrivate = try account("codex~private")
+    let codexOther = try account("codex~other")
+    let agentsA = [claudeA, codexWork]
+    let agentsB = [claudeB, codexPrivate]
+
+    func makeSettings(
+      defaultAgent: JSONValue = .null,
+      unset: JSONValue? = .string("last"),
+      lastUsed: JSONValue? = nil,
+      disabled: [String] = []
+    ) throws -> HostSettings {
+      var general: JSONObject = ["sessionTitles": true, "defaultAgent": defaultAgent]
+      if let unset { general["defaultAgentUnset"] = unset }
+      if let lastUsed { general["lastUsedAgent"] = lastUsed }
+      var host = try settings.decode(as: HostSettings.self)
+      host.general = try JSONValue.object(general).decode(as: HostSettings.General.self)
+      host.disabledAgents = disabled
+      return host
+    }
+
+    func summary(_ id: String) -> JSONValue {
+      [
+        "id": .string("held-" + id), "agentId": .string(id), "status": "ready", "projectPath": "/test",
+        "scratch": false, "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 1,
+        "origin": "user", "missing": false,
+      ]
+    }
+
+    func preparedAgent(for resolved: NewSessionAccount) async throws -> String? {
+      let channel = RecordingChannel(["sessions.prepare": summary(resolved.id)])
+      let client = HostClient(channel: channel)
+      _ = try await resolved.prepare(on: client, project: nil, options: [:], provider: nil)
+      #expect(channel.requests.last?.method == "sessions.prepare")
+      return channel.requests.last?.params["agentId"]?.stringValue
+    }
+
+    let settingsA = try makeSettings(defaultAgent: .null, unset: .string("last"), lastUsed: .string(codexWork.id))
+
+    func verifySwitchMatchesDirect(
+      targetAgents: [AgentStatus],
+      targetSettings: HostSettings?,
+      lastHost: String?,
+      lastAgent: String?,
+      expected: String
+    ) async throws {
+      var page = NewSessionAgentSelection()
+      page.settle(hostId: "host-a", lastSessionHostId: lastHost, lastSessionAgentId: lastAgent)
+      #expect(page.choice == nil)
+      let onA = try #require(page.account(agents: agentsA, settings: settingsA))
+      #expect(onA.id == codexWork.id)
+      page.previousAutomatic = NewSessionChoice(codexWork)
+
+      page.switchHost(
+        to: "host-b", nextAgents: targetAgents, nextSettings: targetSettings, currentAgent: onA.id,
+        lastSessionHostId: lastHost, lastSessionAgentId: lastAgent)
+      #expect(page.hostId == "host-b")
+      #expect(page.choice == nil)
+      #expect(page.previousAutomatic == nil)
+      let switched = try #require(page.account(agents: targetAgents, settings: targetSettings))
+
+      var direct = NewSessionAgentSelection()
+      direct.settle(hostId: "host-b", lastSessionHostId: lastHost, lastSessionAgentId: lastAgent)
+      let opened = try #require(direct.account(agents: targetAgents, settings: targetSettings))
+
+      #expect(switched.id == expected)
+      #expect(opened.id == expected)
+      #expect(switched.id == opened.id)
+      let switchedPrepared = try await preparedAgent(for: switched)
+      let openedPrepared = try await preparedAgent(for: opened)
+      #expect(switchedPrepared == expected)
+      #expect(openedPrepared == expected)
+    }
+
+    // 1. Target B is "ask": must not inherit A's codex harness from A's lastUsedAgent.
+    let askB = try makeSettings(defaultAgent: .null, unset: .string("ask"), lastUsed: .string(codexPrivate.id))
+    try await verifySwitchMatchesDirect(
+      targetAgents: agentsB, targetSettings: askB, lastHost: "host-a", lastAgent: claudeA.id, expected: claudeB.id)
+
+    // 2. Target B is an older host missing unset/lastUsed fields.
+    let legacyB = try makeSettings(defaultAgent: .null, unset: nil, lastUsed: nil)
+    try await verifySwitchMatchesDirect(
+      targetAgents: agentsB, targetSettings: legacyB, lastHost: "host-a", lastAgent: claudeA.id, expected: claudeB.id)
+
+    // 3. Target B's lastUsedAgent is disabled, even when another codex account exists on B.
+    let disabledLastB = try makeSettings(
+      defaultAgent: .null, unset: .string("last"), lastUsed: .string(codexPrivate.id), disabled: [codexPrivate.id])
+    try await verifySwitchMatchesDirect(
+      targetAgents: [claudeB, codexPrivate, codexOther], targetSettings: disabledLastB,
+      lastHost: "host-a", lastAgent: claudeA.id, expected: claudeB.id)
+
+    // 4. Target B's lastUsedAgent was removed from B.
+    let removedLastB = try makeSettings(
+      defaultAgent: .null, unset: .string("last"), lastUsed: .string("codex~gone"))
+    try await verifySwitchMatchesDirect(
+      targetAgents: agentsB, targetSettings: removedLastB, lastHost: "host-a", lastAgent: claudeA.id,
+      expected: claudeB.id)
+
+    // 5. Target B has a valid fixed default.
+    let pinnedB = try makeSettings(defaultAgent: .string(codexPrivate.id), unset: .string("ask"), lastUsed: nil)
+    try await verifySwitchMatchesDirect(
+      targetAgents: agentsB, targetSettings: pinnedB, lastHost: "host-a", lastAgent: claudeA.id,
+      expected: codexPrivate.id)
+
+    // 6. Target B has a valid lastUsedAgent under "last".
+    let lastB = try makeSettings(
+      defaultAgent: .null, unset: .string("last"), lastUsed: .string(codexPrivate.id))
+    try await verifySwitchMatchesDirect(
+      targetAgents: agentsB, targetSettings: lastB, lastHost: "host-a", lastAgent: claudeA.id,
+      expected: codexPrivate.id)
+
+    // 7. Target B has its own phone last session history under "ask": preserved even when A used another harness.
+    let settingsAClaude = try makeSettings(
+      defaultAgent: .null, unset: .string("last"), lastUsed: .string(claudeA.id))
+    var ownHistoryPage = NewSessionAgentSelection()
+    ownHistoryPage.settle(hostId: "host-a", lastSessionHostId: "host-b", lastSessionAgentId: codexPrivate.id)
+    let onAClaude = try #require(ownHistoryPage.account(agents: agentsA, settings: settingsAClaude))
+    #expect(onAClaude.id == claudeA.id)
+    ownHistoryPage.switchHost(
+      to: "host-b", nextAgents: agentsB, nextSettings: askB, currentAgent: onAClaude.id,
+      lastSessionHostId: "host-b", lastSessionAgentId: codexPrivate.id)
+    var ownHistoryDirect = NewSessionAgentSelection()
+    ownHistoryDirect.settle(hostId: "host-b", lastSessionHostId: "host-b", lastSessionAgentId: codexPrivate.id)
+    let switchedOwn = try #require(ownHistoryPage.account(agents: agentsB, settings: askB))
+    let openedOwn = try #require(ownHistoryDirect.account(agents: agentsB, settings: askB))
+    #expect(switchedOwn.id == codexPrivate.id)
+    #expect(openedOwn.id == codexPrivate.id)
+    let switchedOwnPrepared = try await preparedAgent(for: switchedOwn)
+    let openedOwnPrepared = try await preparedAgent(for: openedOwn)
+    #expect(switchedOwnPrepared == codexPrivate.id)
+    #expect(openedOwnPrepared == codexPrivate.id)
+
+    // 8. Exact agent id match on A (without suffix) must not bleed into B when automatic.
+    let opencode = try account("opencode")
+    let plainCodex = try account("codex")
+    let settingsPlainA = try makeSettings(
+      defaultAgent: .null, unset: .string("last"), lastUsed: .string(plainCodex.id))
+    var exactPage = NewSessionAgentSelection()
+    exactPage.settle(hostId: "host-a", lastSessionHostId: "host-a", lastSessionAgentId: plainCodex.id)
+    let exactOnA = try #require(exactPage.account(agents: [opencode, plainCodex], settings: settingsPlainA))
+    #expect(exactOnA.id == plainCodex.id)
+    exactPage.switchHost(
+      to: "host-b", nextAgents: [opencode, plainCodex], nextSettings: askB, currentAgent: exactOnA.id,
+      lastSessionHostId: "host-a", lastSessionAgentId: plainCodex.id)
+    var exactDirect = NewSessionAgentSelection()
+    exactDirect.settle(hostId: "host-b", lastSessionHostId: "host-a", lastSessionAgentId: plainCodex.id)
+    let exactSwitched = try #require(exactPage.account(agents: [opencode, plainCodex], settings: askB))
+    let exactOpened = try #require(exactDirect.account(agents: [opencode, plainCodex], settings: askB))
+    #expect(exactSwitched.id == opencode.id)
+    #expect(exactOpened.id == opencode.id)
+
+    // 9. An explicit manual pick on A still carries its harness as fallback on an "ask" target B,
+    // while clearing explicit choice and yielding to B's own pinned default when present.
+    var manualPage = NewSessionAgentSelection()
+    manualPage.settle(hostId: "host-a", lastSessionHostId: "host-a", lastSessionAgentId: claudeA.id)
+    manualPage.choose(agent: codexWork.id, in: agentsA)
+    let manualOnA = try #require(manualPage.account(agents: agentsA, settings: settingsA))
+    #expect(manualOnA.id == codexWork.id)
+    manualPage.switchHost(
+      to: "host-b", nextAgents: agentsB, nextSettings: askB, currentAgent: manualOnA.id,
+      lastSessionHostId: "host-a", lastSessionAgentId: claudeA.id)
+    #expect(manualPage.choice == nil)
+    let manualOnAskB = try #require(manualPage.account(agents: agentsB, settings: askB))
+    #expect(manualOnAskB.id == codexPrivate.id)
+    let manualPrepared = try await preparedAgent(for: manualOnAskB)
+    #expect(manualPrepared == codexPrivate.id)
+    let pinnedClaudeB = try makeSettings(defaultAgent: .string(claudeB.id), unset: .string("ask"))
+    #expect(manualPage.account(agents: agentsB, settings: pinnedClaudeB)?.id == claudeB.id)
+
+    // 10. An invalidated explicit draft stays blocked on A and never leaks its harness onto B after switching.
+    var staleDraftPage = NewSessionAgentSelection()
+    staleDraftPage.settle(
+      hostId: "host-a", explicit: NewSessionChoice(id: codexWork.id, accountID: "previous-login"),
+      lastSessionHostId: "host-a", lastSessionAgentId: claudeA.id)
+    #expect(staleDraftPage.account(agents: agentsA, settings: settingsA) == nil)
+    staleDraftPage.switchHost(
+      to: "host-b", nextAgents: agentsB, nextSettings: askB, currentAgent: nil,
+      lastSessionHostId: "host-a", lastSessionAgentId: claudeA.id)
+    #expect(staleDraftPage.choice == nil)
+    let afterStaleSwitch = try #require(staleDraftPage.account(agents: agentsB, settings: askB))
+    #expect(afterStaleSwitch.id == claudeB.id)
   }
 }
 

@@ -6,6 +6,7 @@ import {
   resolveCells,
   SHEET_LIMITS,
   workbookText,
+  type CellInput,
   type Workbook,
 } from '@shared/artifact-sheet'
 import { keptOfSheet, sheetId, univerData, workbookOf } from './univer-data'
@@ -30,6 +31,119 @@ const styles = (book: Workbook) => resolveCells(book, book.sheets[0]!).map((cell
 function rich(dataStream: string, more: Partial<ICellData> = {}): ICellData {
   return { v: null, p: { id: 'd', documentStyle: {}, body: { dataStream } }, ...more } as ICellData
 }
+
+it('refuses a cell over the workbook limit instead of dropping the last saved value', () => {
+  const width = SHEET_LIMITS.cells / SHEET_LIMITS.rows
+  const row = Object.fromEntries(Array.from({ length: width }, (_, i) => [i, { v: 1 }]))
+  const cellData = Object.fromEntries(Array.from({ length: SHEET_LIMITS.rows }, (_, i) => [i, row]))
+  cellData[0] = { ...row, [width]: { v: 2 } }
+  const data = {
+    id: 'workbook',
+    sheetOrder: ['s'],
+    sheets: { s: { id: 's', name: 'Data', cellData } },
+  } as unknown as IWorkbookData
+  const book = workbookOf(data, {}, FACE, new Map())
+  expect(book.sheets[0]?.cells.T10000).toBe(1)
+  expect(parseWorkbook(workbookText(book))).toHaveProperty('problems')
+})
+
+it('keeps a large named format and the last value when saving an older workbook', () => {
+  const sheet = {
+    name: 'Data',
+    cells: { IV10000: 7 },
+    formats: [{ range: 'A1:IV10000', style: 'b' }],
+  }
+  const book: Workbook = { sheets: [sheet], styles: { b: { bold: true } } }
+  const data = univerData(book, FACE) as IWorkbookData
+  const kept = new Map([[sheetId(0), keptOfSheet(sheet, book)]])
+  const saved = workbookOf(data, book, FACE, kept)
+  expect(values(saved)).toEqual([7])
+  expect(compareWorkbooks(book, saved)).toEqual([])
+  expect(saved.sheets[0]?.formats).toEqual([{ range: 'A1:IV10000', style: { bold: true } }])
+})
+
+describe('single-cell changes under compact range formats', () => {
+  function reopen(book: Workbook, edit?: (cell: ICellData) => void, col = 0): Workbook {
+    const data = univerData(book, FACE) as IWorkbookData
+    const id = sheetId(0)
+    edit?.(data.sheets[id]!.cellData![0]![col]!)
+    const kept = new Map([[id, keptOfSheet(book.sheets[0]!, book)]])
+    const parsed = parseWorkbook(workbookText(workbookOf(data, book, FACE, kept)))
+    if ('problems' in parsed) throw new Error(parsed.problems.join(' '))
+    return parsed.book
+  }
+
+  it('keeps bold off in A1 through a second save without expanding the range', () => {
+    const sheet = {
+      name: 'Data',
+      cells: { A1: 'first', B1: 'next', IV10000: 7 },
+      formats: [{ range: 'A1:IV10000', style: 'b' }],
+    }
+    const book: Workbook = { sheets: [sheet], styles: { b: { bold: true } } }
+    const edited = reopen(book, (a1) => {
+      a1.s = { bl: 0 }
+    })
+    for (const saved of [edited, reopen(edited)]) {
+      expect(styles(saved).map((s) => Boolean(s.bold))).toEqual([false, true, true])
+      expect(values(saved)).toEqual(['first', 'next', 7])
+      expect(saved.sheets[0]!.formats).toEqual([{ range: 'A1:IV10000', style: { bold: true } }])
+      expect(compareWorkbooks(book, saved)).toEqual([
+        { sheet: 'Data', index: 0, range: 'A1', cells: 1 },
+      ])
+    }
+    const restored = reopen(edited, (a1) => {
+      a1.s = { bl: 1 }
+    })
+    expect(compareWorkbooks(book, restored)).toEqual([])
+  })
+
+  it('keeps a single override inline when other cells use every named style', () => {
+    const cells: Record<string, CellInput> = { B1: 2, C1: 3 }
+    for (let row = 1; row < SHEET_LIMITS.styles; row++) {
+      const color = '#' + row.toString(16).padStart(6, '0')
+      cells['A' + row] = { v: row, s: { color } }
+    }
+    const formats = [{ range: 'A1:IV10000', style: { bold: true } }]
+    const book: Workbook = { sheets: [{ name: 'Data', cells, formats }] }
+    const edited = reopen(
+      book,
+      (b1) => {
+        b1.s = { bl: 0 }
+      },
+      1,
+    )
+    for (const saved of [edited, reopen(edited)]) {
+      expect(Object.keys(saved.styles!)).toHaveLength(SHEET_LIMITS.styles)
+      expect(saved.sheets[0]!.cells.B1).toEqual({ v: 2, s: { bold: false } })
+      expect(styles(saved)[2]!.bold).toBe(true)
+      expect(compareWorkbooks(book, saved)).toEqual([
+        { sheet: 'Data', index: 0, range: 'B1', cells: 1 },
+      ])
+    }
+  })
+
+  it('remembers cleared flags across overlapping formats when the grid omits its style', () => {
+    const book: Workbook = {
+      sheets: [
+        {
+          name: 'Data',
+          cells: { A1: 1, B1: 2, A2: 3 },
+          formats: [
+            { range: 'A1:IV10000', style: { bold: true, wrap: true } },
+            { range: 'A1:B1', style: { italic: true, underline: true, strike: true } },
+          ],
+        },
+      ],
+    }
+    const edited = reopen(book, (a1) => {
+      delete a1.s
+    })
+    const [first, next, below] = styles(reopen(edited))
+    expect(Object.values(first!).some(Boolean)).toBe(false)
+    expect(next).toEqual({ bold: true, wrap: true, italic: true, underline: true, strike: true })
+    expect(below).toEqual({ bold: true, wrap: true })
+  })
+})
 
 describe('a cell the grid keeps as rich text', () => {
   it('is saved with all of its lines', () => {

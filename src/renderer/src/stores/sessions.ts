@@ -8,7 +8,20 @@ import {
   type ProjectGroup,
   type SessionSummary,
 } from '@shared/agent-host'
-import { botWorkBotId, botWorkGroupKey, botWorkGroups } from '@shared/bot-work-groups'
+import {
+  buildSessionTree,
+  byLatestSessionNode,
+  foldBotWorkRows,
+  listedOrigin,
+  orderSidebarRows,
+  projectListedSession,
+  sidebarRowPinnedAt,
+  sidebarRowUpdatedAt,
+  toSortableSidebarRow,
+  type ListedRow,
+  type SessionNode,
+  type SidebarRow,
+} from '@shared/sidebar-rows'
 import { projectGroupCollapseKey } from '@shared/project-groups'
 import {
   getProjectOwnershipIndex,
@@ -28,9 +41,7 @@ import { userWaitingCount } from '@shared/session-groups'
 import {
   compareSortableSidebarRows,
   isGloballyPinned,
-  isProjectPinned,
   isSidebarPinned,
-  latestActivityOf,
   type SortableSidebarRow,
 } from '@shared/session-pin'
 import { collectVisibleSidebarOrder } from '@shared/sidebar-collapsed'
@@ -232,33 +243,7 @@ function listed(summary: SessionSummary): SessionSummary {
   return shown.parentId === left.targetParent ? shown : { ...shown, parentId: left.targetParent }
 }
 
-/** 项目侧边栏默认收录的普通会话来源：定时任务、工作流步骤与 Bot 会话各自拥有独立视图。 */
-export function listedOrigin(summary: Pick<SessionSummary, 'origin' | 'side'>): boolean {
-  return (
-    !summary.side &&
-    summary.origin !== 'routine' &&
-    summary.origin !== 'task' &&
-    summary.origin !== 'bot_main' &&
-    summary.origin !== 'bot_work'
-  )
-}
-
-/**
- * Whether a session belongs in a project's sidebar list: ordinary project sessions plus Bot
- * work sessions (`origin === 'bot_work'`) whose effective visibility is `'project'` (explicit
- * `summary.bot.visibility === 'project'`, or absent `visibility` on a Bot in `shownBotIds`).
- */
-export function projectListedSession(
-  summary: Pick<SessionSummary, 'origin' | 'bot' | 'side'>,
-  shownBotIds?: ReadonlySet<string>,
-): boolean {
-  if (listedOrigin(summary)) return true
-  if (summary.origin !== 'bot_work') return false
-  if (summary.bot?.visibility === 'project') return true
-  if (summary.bot?.visibility === 'bot_private') return false
-  const botId = summary.bot?.botId
-  return Boolean(botId && shownBotIds?.has(botId))
-}
+export { listedOrigin, projectListedSession } from '@shared/sidebar-rows'
 
 function sameJsonValue(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true
@@ -984,25 +969,7 @@ export function sideChatsForSummaries(
   )
 }
 
-/** Include the owner of every request counted on this row, even below a finished sub-agent.
- * Ordinary sub-sessions have their own rows and collect their own requests. */
-export function subagentsForRow(
-  parentId: string,
-  childrenOf: (id: string) => readonly SessionSummary[],
-): SessionSummary[] {
-  const agents: SessionSummary[] = []
-  const seen = new Set([parentId])
-  const visit = (id: string): void => {
-    for (const child of childrenOf(id)) {
-      if (child.origin !== 'subagent' || child.archivedAt != null || seen.has(child.id)) continue
-      seen.add(child.id)
-      if (id === parentId || child.permissionCount > 0) agents.push(child)
-      visit(child.id)
-    }
-  }
-  visit(parentId)
-  return agents
-}
+export { subagentsForRow } from '@shared/sidebar-rows'
 
 /** O(1) 获取各主机当前运行中（非归档、非子 Agent）的会话计数映射。 */
 export function runningByHostCounts(
@@ -2824,28 +2791,9 @@ export function isScratchFolder(byId: Record<string, SessionSummary>, path: stri
   return list ? list.length > 0 && list.every((s) => s.scratch) : false
 }
 
-export interface SessionNode {
-  summary: SessionSummary
-  /**
-   * The sub-sessions the user started, one level deep: a sub-session's own sub-sessions list here
-   * too, by when they were created.
-   */
-  children: SessionNode[]
-  /** The agent's sub-agents of this session, theirs included, shown as a badge, not as rows. */
-  subagents: SessionSummary[]
-  /** Unarchived side chats of this session (never shown as rows; used to aggregate row status). */
-  sides?: readonly SessionSummary[]
-  /** Pending permission requests here, in its sub-agents and in its sub-sessions. */
-  permissionCount: number
-  /** Whether this session or one of its sub-sessions is running; sub-agents run on its badge. */
-  running: boolean
-  /** The same two for the row alone, with its sub-agents' requests but not its sub-sessions'. */
-  own: { permissionCount: number; running: boolean }
-  /** When this session or anything under it was last active, which "Last active" sorts by. */
-  latestAt: number
-}
+export type { SessionNode } from '@shared/sidebar-rows'
 
-const byLatest = (a: SessionNode, b: SessionNode): number => b.latestAt - a.latestAt
+const byLatest = byLatestSessionNode
 
 /** The host a session is on, null being this computer. */
 export function hostOfSession(
@@ -3260,55 +3208,12 @@ function buildTree(
   rootKept: (s: SessionSummary) => boolean,
   asides?: ReadonlyMap<string, SessionSummary[]>,
 ): SessionNode[] {
-  const listed = byId instanceof Set ? (id: string) => byId.has(id) : (id: string) => !!byId[id]
-  const children = new Map<string, SessionSummary[]>()
-  const roots: SessionSummary[] = []
-  for (const s of candidates) {
-    if (!within(s) || s.archivedAt) continue
-    if (s.parentId && listed(s.parentId)) {
-      const list = children.get(s.parentId) ?? []
-      list.push(s)
-      children.set(s.parentId, list)
-    } else if (rootKept(s) && s.origin !== 'subagent') {
-      roots.push(s)
-    }
-  }
-  const kids = (id: string) =>
-    (children.get(id) ?? []).slice().sort((a, b) => a.createdAt - b.createdAt)
-  // Sub-sessions at any depth, sub-agents' included, as one level.
-  const subSessions = (id: string): SessionSummary[] =>
-    kids(id).flatMap((child) =>
-      child.origin === 'subagent' ? subSessions(child.id) : [child, ...subSessions(child.id)],
-    )
-  const latestAt = latestActivityOf<SessionSummary>((id) => children.get(id))
-  const row = (summary: SessionSummary, nested: SessionNode[]): SessionNode => {
-    const subagents = subagentsForRow(summary.id, kids)
-    const own = {
-      permissionCount: subagents.reduce(
-        (n, child) => n + child.permissionCount,
-        summary.permissionCount,
-      ),
-      running: isActive(summary),
-    }
-    const sides = unarchivedSidesFor(asides, summary.id)
-    return {
-      summary,
-      children: nested,
-      subagents,
-      ...(sides.length > 0 ? { sides } : {}),
-      permissionCount: own.permissionCount + nested.reduce((n, k) => n + k.permissionCount, 0),
-      running: own.running || nested.some((k) => k.running),
-      own,
-      latestAt: latestAt(summary),
-    }
-  }
-  return roots.map((root) =>
-    row(
-      root,
-      subSessions(root.id)
-        .sort((a, b) => a.createdAt - b.createdAt)
-        .map((child) => row(child, [])),
-    ),
+  return buildSessionTree(
+    byId,
+    candidates,
+    within,
+    rootKept,
+    asides ? (id) => unarchivedSidesFor(asides, id) : undefined,
   )
 }
 
@@ -3347,16 +3252,7 @@ function sameNode(a: SessionNode, b: SessionNode): boolean {
   )
 }
 
-/**
- * Sessions and tasks are peers in a group. Only steps nest below a task.
- */
-export type SidebarRow =
-  | { kind: 'session'; id: string; node: SessionNode }
-  | { kind: 'task'; id: string; task: TaskSummary; origin?: SessionNode }
-  | { kind: 'bot-work'; id: string; botId: string; nodes: SessionNode[] }
-
-/** A row that stands for one session or one task. */
-export type ListedRow = Extract<SidebarRow, { kind: 'session' | 'task' }>
+export type { ListedRow, SidebarRow } from '@shared/sidebar-rows'
 
 export function sidebarRows(
   nodes: readonly SessionNode[],
@@ -3370,84 +3266,13 @@ export function sidebarRows(
 }
 
 /** Latest activity first, as a project's group lists its rows. */
-export const byActivity = (row: SidebarRow): number => -rowUpdatedAt(row)
+export const byActivity = (row: SidebarRow): number => -sidebarRowUpdatedAt(row)
 
 /** In the order they were pinned, as Pinned lists its rows. */
-export const byPin = (row: SidebarRow): number => rowPinnedAt(row)
+export const byPin = (row: SidebarRow): number => sidebarRowPinnedAt(row)
 
-const newestOf = (nodes: readonly SessionNode[], at: (node: SessionNode) => number): number =>
-  nodes.reduce((latest, node) => Math.max(latest, at(node)), 0)
-
-/** A Bot's row sorts by the newest of its sessions, whatever the sort. */
-function rowUpdatedAt(row: SidebarRow): number {
-  if (row.kind === 'session') return row.node.latestAt
-  if (row.kind === 'bot-work') return newestOf(row.nodes, (node) => node.latestAt)
-  return Math.max(row.task.updatedAt, row.origin?.latestAt ?? 0)
-}
-
-function rowCreatedAt(row: SidebarRow): number {
-  if (row.kind === 'session') return row.node.summary.createdAt
-  if (row.kind === 'bot-work') return newestOf(row.nodes, (node) => node.summary.createdAt)
-  return row.task.createdAt
-}
-
-function rowPinnedAt(row: SidebarRow): number {
-  if (row.kind === 'bot-work') return 0
-  return (row.kind === 'session' ? row.node.summary.pinnedAt : row.task.pinnedAt) ?? 0
-}
-
-function rowTitle(row: SidebarRow): string {
-  if (row.kind === 'session') return sessionTitle(row.node.summary)
-  if (row.kind === 'bot-work') return row.nodes[0]?.summary.bot?.botName?.trim() || row.botId
-  return row.task.title?.trim() || row.task.id
-}
-
-const newestFirst = (a: SessionNode, b: SessionNode): number =>
-  byLatest(a, b) || (a.summary.id < b.summary.id ? -1 : 1)
-
-/**
- * `rows` with the work sessions of each Bot that has two or more among them folded into one row,
- * in the place of the first of them, newest first inside. `projectKey` is the project's, which
- * with the Bot's id makes the row's own.
- */
 function foldBotWork(rows: SidebarRow[], projectKey: string): SidebarRow[] {
-  const sessionRows = rows.filter(
-    (row): row is Extract<SidebarRow, { kind: 'session' }> => row.kind === 'session',
-  )
-  const groups = botWorkGroups(sessionRows, (row) => botWorkBotId(row.node.summary))
-  if (groups.size === 0) return rows
-  const folded: SidebarRow[] = []
-  for (const row of rows) {
-    const botId = row.kind === 'session' ? botWorkBotId(row.node.summary) : null
-    const group = botId ? groups.get(botId) : undefined
-    if (!botId || !group) {
-      folded.push(row)
-    } else if (group[0] === row) {
-      folded.push({
-        kind: 'bot-work',
-        id: botWorkGroupKey(botId, projectKey),
-        botId,
-        nodes: group.map((member) => member.node).sort(newestFirst),
-      })
-    }
-  }
-  return folded
-}
-
-function toSortableRow(row: SidebarRow, needTitle = true): SortableSidebarRow {
-  return {
-    id: row.id,
-    projectPinned:
-      (row.kind === 'session' && isProjectPinned(row.node.summary)) ||
-      (row.kind === 'task' && isProjectPinned(row.task)),
-    sidebarPinned:
-      (row.kind === 'session' && isSidebarPinned(row.node.summary)) ||
-      (row.kind === 'task' && isSidebarPinned(row.task)),
-    pinnedAt: rowPinnedAt(row),
-    updatedAt: rowUpdatedAt(row),
-    createdAt: rowCreatedAt(row),
-    title: needTitle ? rowTitle(row) : '',
-  }
+  return foldBotWorkRows(rows, projectKey)
 }
 
 /**
@@ -3473,7 +3298,7 @@ export function compareSidebarRows(
   const keyOf = (row: SidebarRow): SortableSidebarRow => {
     let key = cache.get(row)
     if (!key) {
-      key = toSortableRow(row, needTitle)
+      key = toSortableSidebarRow(row, { needTitle, sessionTitle })
       cache.set(row, key)
     }
     return key
@@ -3495,20 +3320,16 @@ export function sortedSidebarRows(
   locale?: string,
   projectKey?: string,
 ): SidebarRow[] {
-  const built = buildSidebarRows(nodes, tasks)
-  const rows: SidebarRow[] = projectKey === undefined ? built : foldBotWork(built, projectKey)
-  if (rows.length <= 1) return rows
-  const compare = compareSortableSidebarRows(
+  return orderSidebarRows({
+    nodes,
+    tasks,
     mode,
     customOrder,
     unlistedPlacement,
-    locale ?? (i18n.language || undefined),
-  )
-  const needTitle = mode === 'name'
-  const decorated = rows.map((row) => ({ row, key: toSortableRow(row, needTitle) }))
-  decorated.sort((a, b) => compare(a.key, b.key))
-  const sorted = decorated.map((entry) => entry.row)
-  return mode === 'custom' ? sorted : placeWorkflows(sorted, tasks)
+    locale: locale ?? (i18n.language || undefined),
+    projectKey,
+    sessionTitle,
+  })
 }
 
 /**

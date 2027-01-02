@@ -6,13 +6,14 @@
 // - Whether cloud features are on, which only the computer itself changes
 
 import {
+  botWorkSpendCopy,
   DEFAULT_IDLE_COMPACT_LEAD_MINUTES,
   DEFAULT_IDLE_COMPACT_MIN_PERCENT,
   IDLE_COMPACT_LEAD_MINUTES,
   IDLE_COMPACT_MIN_PERCENTS,
 } from '@yuyu/kit';
 import type {
-  ConfigChoice, HostLightModelConfig, HostSettings, HostSettingsPatch, IdleReleasePolicy, IdleReleaseState, LightAgentChoice,
+  ConfigChoice, HostLightModelConfig, HostSettings, HostSettingsIdleSessionsPatch, HostSettingsPatch, IdleReleasePolicy, IdleReleaseState, LightAgentChoice,
   RichAgentStatus, SessionConfig,
 } from '@yuyu/kit';
 import type { AgentStartOptions } from '../state/BotProtocol';
@@ -312,6 +313,12 @@ export struct HostGeneralSettingsPage {
 
   private async setIdleCompact(compact: boolean): Promise<void> {
     await this.store.updateHostSettingsPatch(this.hostId, { idleSessions: { compact } });
+  }
+
+  private async setIdleCompactBotMain(compactBotMain: boolean): Promise<void> {
+    const idle: HostSettingsIdleSessionsPatch = { compactBotMain };
+    const patch: HostSettingsPatch = { idleSessions: idle };
+    await this.store.updateHostSettingsPatch(this.hostId, patch);
   }
 
   private async setIdleCompactMinPercent(raw: string): Promise<void> {
@@ -887,6 +894,30 @@ export struct HostGeneralSettingsPage {
                       }.width('100%');
                     }
                   }
+                }
+                .alignItems(HorizontalAlign.Start)
+                .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+                .border({ width: 0.5, color: this.palette.line }).width('100%');
+              }
+
+              if (typeof this.settings()?.idleSessions?.compactBotMain === 'boolean') {
+                Column({ space: 10 }) {
+                  Row({ space: 10 }) {
+                    Column({ space: 4 }) {
+                      Text(botWorkSpendCopy(this.strings.language).idleCompactBotMainTitle)
+                        .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                      Text(botWorkSpendCopy(this.strings.language).idleCompactBotMainDesc)
+                        .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                    }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+                    HostSwitch({
+                      label: botWorkSpendCopy(this.strings.language).idleCompactBotMainTitle,
+                      usable: this.canChange(),
+                      on: this.settings()?.idleSessions?.compactBotMain === true,
+                      current: (): boolean => this.settings()?.idleSessions?.compactBotMain === true,
+                      change: (on: boolean): Promise<void> => this.setIdleCompactBotMain(on),
+                      palette: this.palette, language: this.strings.language,
+                    });
+                  }.width('100%');
                 }
                 .alignItems(HorizontalAlign.Start)
                 .padding(14).borderRadius(14).backgroundColor(this.palette.card)

@@ -53,12 +53,47 @@ class WorktreeQuestionsTest {
     private fun FixtureChannel.discards(): List<JsonObject> =
         recorded.filter { it.method == "bots.deliveryAction" }.map { it.params }
 
+    private val task = """
+        {"id":"t1","projectPath":"/p","title":"Ship","workflowId":"w1","workflowName":"Flow","status":"done",
+         "createdAt":1,"updatedAt":2,"text":"","pace":"balanced","workflow":{"name":"Flow","steps":[]},"workflowHash":"h"}
+    """
+
+    @Test
+    fun `task worktree receipts keep failures without restoring a removed task`() = runBlocking {
+        val view = YuyuJson.decodeFromString<TaskView>(task)
+        val tree = TaskKeptWorktree("lane", "/work", "feature")
+        val channel = FixtureChannel().respondJson("tasks.inspectWorktree", clean)
+        val host = host(0x57, channel)
+        val questions = WorktreeQuestions { null }
+        try {
+            for (outcome in listOf("older host", "event first", "removed")) {
+                channel.emitEvent("task.changed", YuyuJson.parseToJsonElement("""{"type":"task.changed","task":$task}"""))
+                assertTrue("t1" in host.tasksById())
+                channel.handle("tasks.removeWorktree") {
+                    val id = if (outcome == "event first") "t1" else "other"
+                    channel.emitEvent("task.removed", YuyuJson.parseToJsonElement("""{"type":"task.removed","taskId":"$id"}"""))
+                    val flag = if (outcome == "removed") """"taskRemoved":true,""" else ""
+                    YuyuJson.parseToJsonElement(
+                        """{$flag"task":$task,"kept":[{"repo":"/p","path":"/work","why":"failed","message":"busy"}]}""",
+                    )
+                }
+                val updates = mutableListOf<TaskView?>()
+                questions.askAboutTask(host, view, tree, updated = { updates.add(it) }, done = {})
+                val removal = questions.open.value!!.removal
+                removal.read()
+                removal.answer(removal.state.value.inspected!!)
+                assertTrue(removal.state.value.removed!!.kept.single().contains("busy"))
+                assertEquals(if (outcome == "older host") "t1" else null, updates.single()?.id)
+                assertEquals(outcome == "older host", "t1" in host.tasksById())
+                assertTrue(channel.recorded.none { it.method == "terminals.kill" })
+            }
+        } finally {
+            host.stop()
+        }
+    }
+
     @Test
     fun `task terminals end only after the entire worktree was removed`() = runBlocking {
-        val task = """
-            {"id":"t1","projectPath":"/p","title":"Ship","workflowId":"w1","workflowName":"Flow","status":"done",
-             "createdAt":1,"updatedAt":2,"text":"","pace":"balanced","workflow":{"name":"Flow","steps":[]},"workflowHash":"h"}
-        """
         val view = YuyuJson.decodeFromString<TaskView>(task)
         val tree = TaskKeptWorktree("lane", "/work", "feature")
         val channel = FixtureChannel()

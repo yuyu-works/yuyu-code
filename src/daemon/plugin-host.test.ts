@@ -14,6 +14,7 @@ import {
   type PluginHostToMain,
 } from '@shared/plugin-host'
 import { connectPort, listenPorts, privateSocketPath, type SocketPath } from '@shared/socket-port'
+import { nodeMinify } from '../../tools/build/node-minify'
 import { PluginHostClient } from '../agent-host/plugin-runtime/client'
 import { startPluginHost } from '../plugin-host/start'
 import { PluginHost } from './plugin-host'
@@ -61,8 +62,9 @@ async function bundledHost(outDir: string): Promise<string> {
     build: {
       ssr: fileURLToPath(new URL('../plugin-host/node-main.ts', import.meta.url)),
       outDir,
-      minify: false,
-      rolldownOptions: { output: { format: 'cjs', entryFileNames: 'plugin-host.cjs' } },
+      rolldownOptions: {
+        output: { format: 'cjs', entryFileNames: 'plugin-host.cjs', minify: nodeMinify },
+      },
     },
   })
   return path.join(outDir, 'plugin-host.cjs')

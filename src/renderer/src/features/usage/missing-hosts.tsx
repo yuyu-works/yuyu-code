@@ -7,32 +7,40 @@ import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import { Notice } from '@renderer/features/routines/kit'
-import { loadUsagePage, useUsageStore, type UsagePage as PageData } from '@renderer/stores/usage'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { reachable, retryUsageTile, retryUsageBody, useUsageStore } from '@renderer/stores/usage'
 import { useHostName } from '@renderer/stores/window-host'
 
-export function MissingHosts({ page }: { page: PageData }) {
+interface Props {
+  missing: (string | null)[]
+  unread?: boolean
+  retry?: 'body' | 'tile' | 'both'
+}
+
+export function MissingHosts({ missing, unread, retry: target = 'body' }: Props) {
   const { t, i18n } = useTranslation('usage')
   const hostName = useHostName()
+  const canRetry = useHostsStore(() => missing.some(reachable))
   const loading = useUsageStore((s) => s.loading)
   const names = useMemo(
-    () =>
-      new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(
-        page.missing.map(hostName),
-      ),
-    [i18n.language, page.missing, hostName],
+    () => new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(missing.map(hostName)),
+    [i18n.language, missing, hostName],
   )
-  if (page.missing.length === 0) return null
-  const retry = (
+  if (missing.length === 0) return null
+  const retry = canRetry && (
     <Button
-      size={page.unread ? 'md' : 'sm'}
+      size={unread ? 'md' : 'sm'}
       variant="secondary"
-      disabled={loading}
-      onClick={() => void loadUsagePage()}
+      disabled={target === 'body' && loading}
+      onClick={() => {
+        if (target !== 'body') retryUsageTile(missing)
+        if (target !== 'tile' && !loading) retryUsageBody(missing)
+      }}
     >
       {t('error.retry')}
     </Button>
   )
-  if (page.unread) {
+  if (unread) {
     return (
       <Notice
         tone="amber"

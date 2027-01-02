@@ -252,6 +252,7 @@ async function startHost(dir: string, repo: string, wrap: (exec: Exec) => Exec =
     removeBotWorktree: (id, why, options) =>
       counted(() => sessions.removeBotWorktree(id, why, options)),
   } as BotSessionBridge
+  let elapsed = 0
   const bots: BotManager = new BotManager({
     userDataPath: dir,
     platform: PLATFORM,
@@ -264,6 +265,7 @@ async function startHost(dir: string, repo: string, wrap: (exec: Exec) => Exec =
     sessions: bridge,
     emit: () => {},
     log: () => {},
+    now: () => Date.now() + elapsed,
     reportDebounceMs: 1,
     webhooks: {
       secret: (id: string) => secrets.get(id) ?? null,
@@ -348,6 +350,9 @@ async function startHost(dir: string, repo: string, wrap: (exec: Exec) => Exec =
     call,
     folder,
     stop,
+    pass: (ms: number) => {
+      elapsed += ms
+    },
     end: (stopReason: StopReason = 'end_turn') => turns.shift()!(stopReason),
     refuse: (error: Error | null) => {
       refuse = error
@@ -1131,10 +1136,12 @@ describe('a base without an upstream, with a git that ends with 128 (#10248)', (
     await settle()
     return { ...work, folder }
   }
-  const sweep = (h: Host): Promise<void> =>
-    (
+  const sweep = (h: Host, advanceMs = 0): Promise<void> => {
+    if (advanceMs > 0) h.pass(advanceMs)
+    return (
       h.bots as unknown as { deliveryActions: { sweepDeliveries(): Promise<void> } }
     ).deliveryActions.sweepDeliveries()
+  }
   const cleaned = async (h: Host, work: { botId: string; id: string }): Promise<boolean> =>
     (await h.request(work.botId, work.id)).delivery?.cleanedAt !== undefined
 
@@ -1153,12 +1160,12 @@ describe('a base without an upstream, with a git that ends with 128 (#10248)', (
       const { dir, repo } = await makeRepo()
       const h = await startHost(dir, repo, oldGit)
       const work = await deliveredWork(h, repo)
-      await sweep(h)
+      await sweep(h, 15 * 60_000)
       expect(existsSync(path.join(work.folder, 'new.txt'))).toBe(true)
       expect(await cleaned(h, work)).toBe(false)
 
       git(repo, 'merge', '-q', h.sessions.summary(work.sessionId).branch!)
-      await sweep(h)
+      await sweep(h, 60 * 60_000)
       expect(existsSync(work.folder)).toBe(false)
       expect(await cleaned(h, work)).toBe(true)
     },
@@ -1204,11 +1211,11 @@ describe('a base without an upstream, with a git that ends with 128 (#10248)', (
 
       git(repo, 'merge', '-q', h.sessions.summary(work.sessionId).branch!)
       await writeFile(path.join(work.folder, 'more.txt'), 'more\n')
-      await sweep(h)
+      await sweep(h, 15 * 60_000)
       expect(existsSync(path.join(work.folder, 'more.txt'))).toBe(true)
 
       await rm(path.join(work.folder, 'more.txt'))
-      await sweep(h)
+      await sweep(h, 60 * 60_000)
       expect(existsSync(work.folder)).toBe(false)
       expect(await cleaned(h, work)).toBe(true)
       expect((await h.request(work.botId, work.id)).delivery?.choice).toBe('discard')

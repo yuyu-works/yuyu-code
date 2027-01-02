@@ -49,7 +49,8 @@ final class Model {
     (0..<rowCount).map { ConversationItem(id: String(97201 + $0 - (rowCount - 20))) }
   }
   var didInsert: () -> Void = {}
-  func makeWaitingRows() {}
+  var hasWaitingRows = false
+  func makeWaitingRows(atLeastRows: Int? = nil) -> Int { 0 }
   var loadingOlder = false, pageEntryChanged = false
   var threadGeneration = 0, reads = 0, inserts = 0
   var pageEntries = Set<String>()
@@ -179,11 +180,13 @@ enum ThreadListScrollPlan {
     contentHeight: Double, boundsHeight: Double, topInset: Double, bottomInset: Double
   ) -> Double { max(-topInset, contentHeight + bottomInset - boundsHeight) }
 ${between(read('../Packages/YuyuKit/Sources/YuyuKit/ThreadListScrollPlan'), '  public static func leadingRowCount', '  /// Validates a scroll target')}
+${method('../Packages/YuyuKit/Sources/YuyuKit/ThreadListScrollPlan', 'remainingToBottom')}
 }
 typealias UICollectionView = ThreadListScroller
 // A size notification is synchronous. The next passive update can come after display.
 final class NSKeyValueObservation {
-  enum Option { case new }
+  enum Option { case old, new }
+  struct Change { let oldValue, newValue: CGSize }
   var active = true
   func invalidate() { active = false }
 }
@@ -210,6 +213,8 @@ final class UIUpdateLink {
   }
 }
 final class ThreadListScroller {
+${between(scroller, '  var shouldPinBottom:', '  private weak var containerProbeView:')}
+  init() { observeContentSize(of: self) }
   struct Pan {
     enum State { case possible, began, changed }
     var state = State.possible
@@ -239,7 +244,7 @@ final class ThreadListScroller {
   }
 ${between(scroller, '  var waitingAtTop:', '  /// Only a thread that still fits')}
   func resolveLiveCollectionView() -> UICollectionView? { self }
-${scroller.match(/^  private static let (maxRetries|retryInterval|settleTolerance|requiredSettledChecks)\b.*$/gm).join('\n')}
+${scroller.match(/^  private static let (maxRetries|retryInterval|settleTolerance|requiredSettledChecks|synchronousPinTolerance)\b.*$/gm).join('\n')}
   var gap: Double {
     contentSize.height - bounds.height + adjustedContentInset.bottom - contentOffset.y
   }
@@ -248,14 +253,14 @@ ${scroller.match(/^  private static let (maxRetries|retryInterval|settleToleranc
   var collectionView: UICollectionView? { self }
   var contentOffset = CGPoint.zero
   var contentSize = CGSize(width: 400, height: 9716) {
-    didSet { resized?() }
+    didSet { resized?(oldValue, contentSize) }
   }
-  private var resized: (() -> Void)?
+  private var resized: ((CGSize, CGSize) -> Void)?
   func observe(_ key: KeyPath<UICollectionView, CGSize>, options: [NSKeyValueObservation.Option],
-               changeHandler: @escaping (UICollectionView, Void) -> Void) -> NSKeyValueObservation {
+               changeHandler: @escaping (UICollectionView, NSKeyValueObservation.Change) -> Void) -> NSKeyValueObservation {
     let observation = NSKeyValueObservation()
-    resized = { [weak self, weak observation] in
-      if let self, observation?.active == true { changeHandler(self, ()) }
+    resized = { [weak self, weak observation] old, new in
+      if let self, observation?.active == true { changeHandler(self, .init(oldValue: old, newValue: new)) }
     }
     return observation
   }
@@ -266,12 +271,13 @@ ${scroller.match(/^  private var sent: .*$/m)[0]}
   var animationSent: Bool { sent != nil }
   var settles = 0
   func scrollToBottom(
-    animated: Bool, stopIfUserDragging: Bool, settle: Bool,
-    onlyIf: () -> Bool, resolveTarget: () -> ThreadListScrollPlan.Target?
+    animated: Bool, stopIfUserDragging: Bool, settle: Bool, landing: Bool = false,
+    onlyIf: () -> Bool, onSettled: () -> Void = {}, resolveTarget: () -> ThreadListScrollPlan.Target?
   ) {
     guard onlyIf(), resolveTarget() != nil, !stopIfUserDragging || !(isTracking || isDragging) else { return }
     if settle { settles += 1 }
     scrollCollectionToBottom(self, animated: animated)
+    onSettled()
   }
   func animateOutput() { scrollCollectionToBottom(self, animated: true) }
 ${method('Session/ThreadListScroller', 'scrollCollectionToBottom')}
@@ -290,9 +296,9 @@ ${between(read('../Packages/YuyuKit/Sources/YuyuKit/ThreadOutlineTracker'), 'pub
 private final class Replay {
   let model = Model(), listScroller = ThreadListScroller(), scrollState = ScrollTracking()
   var hiddenAbove: Int?, windowGeneration = 0, follows = 0
-  var outlineOpen = false, outlineHeld = false
+  var entered = false, outlineOpen = false, outlineHeld = false
   func insertingAbove(_ action: () -> Void) { action() }
-  func scrollToEnd(animated: Bool) { scrollToEnd(animated, false) }
+  func scrollToEnd(animated: Bool, requireIdle: Bool = false) { scrollToEnd(animated, requireIdle) }
   func scrollToEnd(_ animated: Bool, _ idle: Bool) {
     follows += 1
     listScroller.scrollToBottom(animated: animated, stopIfUserDragging: true, settle: false,
@@ -861,8 +867,15 @@ const growth = [
 // actual callbacks with the same samples, including a display before the next update.
 test('frame contract: measured growth needs a synchronous offset correction', () => {
   const watch = method('Session/ThreadListScroller', 'watchEndGrowth')
-  const observer = watch.match(/list\.observe\(\\\.contentSize[^\n]+\n([\s\S]*?)^    }/m)?.[1]
-  const synchronous = observer?.includes('correctGrowth()') && !/async|Task|await/.test(observer)
+  const observe = method('Session/ThreadListScroller', 'observeContentSize')
+  const handler = method('Session/ThreadListScroller', 'handleContentSizeChange')
+  const observer = observe.match(/list\.observe\(\\\.contentSize[^\n]+\n([\s\S]*?)^    }/m)?.[1]
+  const synchronous =
+    read('Session/ThreadListScroller').includes('observeContentSize(of: collectionView)') &&
+    observer?.includes('self?.handleContentSizeChange(') &&
+    handler.includes('correctEndGrowth()') &&
+    watch.includes('correctEndGrowth = correctGrowth') &&
+    !/async|Task|await/.test(observer + handler)
   const misses = []
   for (const [label, ms, before, after, gap, shift = 0] of growth) {
     const delta = after - before + (watch.includes('previousOffset - list.contentOffset.y') ? shift : 0)

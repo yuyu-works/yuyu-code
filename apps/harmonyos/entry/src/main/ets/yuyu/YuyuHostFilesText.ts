@@ -36,6 +36,7 @@ export interface HostFilesCopy {
   hostNoMatch: string;
   hostEmpty: string;
   hostTruncated: string;
+  hostTruncatedTotal: string;
   hostUpload: string;
   hostUploadLimit: string;
   hostUploadEmpty: string;
@@ -63,7 +64,7 @@ const EN: HostFilesCopy = {
   hostPacking: 'Packing ZIP…',
   hostArchiveFailed: 'Couldn’t archive this folder on the host.',
   hostMissing: 'The file no longer exists. Refresh the folder.',
-  hostFileChanged: 'The file changed during download. Refresh and try again.',
+  hostFileChanged: 'The file changed during download. Try again.',
   hostReadBusy: 'The computer is busy transferring files. Try again later.',
   hostReadTimeout: 'The download timed out. Check the connection and try again.',
   hostReadOffline: 'The computer is offline. Reconnect and try again.',
@@ -93,6 +94,7 @@ const EN: HostFilesCopy = {
   hostNoMatch: 'Nothing here has that name.',
   hostEmpty: 'This folder is empty.',
   hostTruncated: 'Only the first {count} items are shown.',
+  hostTruncatedTotal: 'Only the first {count} of {total} items are shown.',
   hostUpload: 'Upload',
   hostUploadLimit: 'Choose a file up to 20 MiB.',
   hostUploadEmpty: 'Empty files cannot be uploaded.',
@@ -120,7 +122,7 @@ const ZH: HostFilesCopy = {
   hostPacking: '正在打包 ZIP…',
   hostArchiveFailed: '没能在电脑上打包这个文件夹。',
   hostMissing: '文件已不存在，请刷新文件夹。',
-  hostFileChanged: '下载期间文件有变动，请刷新后重试。',
+  hostFileChanged: '文件在下载时被改动，请重试。',
   hostReadBusy: '电脑正在传输其他文件，请稍后重试。',
   hostReadTimeout: '下载超时，请检查连接后重试。',
   hostReadOffline: '电脑已离线，请重新连接后再试。',
@@ -150,6 +152,7 @@ const ZH: HostFilesCopy = {
   hostNoMatch: '没有名称相符的文件或文件夹。',
   hostEmpty: '这个文件夹是空的。',
   hostTruncated: '只列了前 {count} 项。',
+  hostTruncatedTotal: '只显示前 {count} 项，共 {total} 项。',
   hostUpload: '上传',
   hostUploadLimit: '请选择不超过 20 MiB 的文件。',
   hostUploadEmpty: '空文件不能上传。',

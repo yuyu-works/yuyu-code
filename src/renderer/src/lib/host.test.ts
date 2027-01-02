@@ -2206,6 +2206,39 @@ describe('synced Bots sharing botId across hosts', () => {
     }
   })
 
+  it('keeps an unpaired work target distinct from this computer in a remote Bot list', () => {
+    const other = 'e'.repeat(32)
+    const botId = 'dispatch'
+    const bot = makeBotView({ id: botId, name: 'Dispatch', handle: 'dispatch' })
+    const request = (id: string, targetHostId: string) =>
+      makeBotRequest({ id, botId, targetHostId, sessionId: id })
+    followRemoteHosts((id) => id === HOST_A)
+    followBotHosts((id) => id === HOST_A)
+    followComputerIds({ hostOfDevice: () => null, isSelf: (id) => id === 'self' })
+    try {
+      useBotsStore.getState().receiveBotList(
+        {
+          bots: [bot],
+          requests: [request('here', 'self'), request('there', other)],
+          channels: [],
+        },
+        HOST_A,
+      )
+      const { requestsById } = useBotsStore.getState()
+      expect(requestsById.here).toMatchObject({ targetHostId: null, sessionId: 'here' })
+      expect(requestsById.there).toMatchObject({
+        targetHostId: other,
+        sessionId: sessionKeyForHost('there', other),
+      })
+    } finally {
+      useBotsStore.getState().receiveBotList({ bots: [], requests: [], channels: [] }, HOST_A)
+      followComputerIds({ hostOfDevice: () => null, isSelf: () => null })
+      followRemoteHosts(() => true)
+      followBotHosts(() => true)
+      forgetHostSessions(HOST_A)
+    }
+  })
+
   it('tells whose Bot sent work by the pairing, the request and its own ID (#1108)', () => {
     const DEVICE_A = 'd'.repeat(32)
     const OWN_DEVICE = 'c'.repeat(32)
@@ -2574,6 +2607,34 @@ describe('isWindowRevokedError', () => {
 })
 
 describe('fromHost and fromHostEvent fast qualification paths', () => {
+  it.for(['providers.discover', 'agentProviders.discover'])(
+    'keeps %s IDs unchanged for import without learning session routes',
+    (method, { onTestFinished }) => {
+      onTestFinished(() => forgetHostSessions(HOST_A))
+      const entry = { id: 'pi:command-code', agentId: 'pi', sourceFile: '/pi/models.json' }
+      const result = fromHost(HOST_A, method, [{ ...entry }]) as (typeof entry)[]
+      expect.soft(result).toEqual([entry])
+      expect.soft(sessionHost(entry.id)).toBeNull()
+      const input = { agentId: entry.agentId, discoveredId: result[0]!.id, name: 'command-code' }
+      for (const importing of ['providers.import', 'agentProviders.import']) {
+        expect(toHost(importing, input, 0)).toEqual({ ...input, discoveredId: entry.id })
+      }
+    },
+  )
+
+  it.for(['sessions.list', 'sessions.get'])(
+    'still qualifies %s IDs and learns their session routes',
+    (method, { onTestFinished }) => {
+      onTestFinished(() => forgetHostSessions(HOST_A))
+      const rawId = `provider-regression-${method}`
+      const summary = { id: rawId, agentId: 'pi', projectPath: '/repo' }
+      fromHost(HOST_A, method, method === 'sessions.list' ? [summary] : summary)
+      expect(summary.id).toBe(`kettu-host:${HOST_A}:${rawId}`)
+      expect(summary.projectPath).toBe(onHost(HOST_A, '/repo'))
+      expect(sessionHost(rawId)).toBe(HOST_A)
+    },
+  )
+
   it('qualifies sessions.list arrays and SessionListDelta with worktrees and bot refs', () => {
     try {
       const worktree = {

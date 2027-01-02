@@ -41,7 +41,7 @@ test('old positions and external tab names cannot send Usage to Computers', () =
 test('links and notifications keep their target and leave replies and other existing actions alone', () => {
   assert.deepEqual(model.externalPage({ kind: 'usage', hostId: 'a', agentId: 'g' }, 'b'),
     { kind: 'usage', hostId: 'a', agentId: 'g' });
-  assert.deepEqual(model.externalPage({ kind: 'usage', notificationId: 7 }, 'b'), { kind: 'usage', hostId: 'b' });
+  assert.deepEqual(model.externalPage({ kind: 'usage', notificationId: 7 }, 'b'), { kind: 'usage', hostId: 'b', openQuota: true });
   assert.deepEqual(model.externalPage({ kind: 'overview' }, 'b'), { kind: 'overview' });
   assert.deepEqual(model.externalPage({ kind: 'overview', hostId: 'a', requestId: 'r' }, 'b'),
     { kind: 'need', hostId: 'a', targetId: 'r' });
@@ -74,7 +74,7 @@ test('only pending work and unresolved failures mark their tab, with waiting tak
 function store() {
   return {
     hosts: [], hostsUnread: true, tasks: [], routines: [], textSizeIndex: 3, reduceMotion: true,
-    requestBarHeight: 44, inboxThreads: () => [], globalNeedItems: () => [], requests: 0, subscriptions: 0,
+    requestBarHeight: 44, inboxThreads: () => [], globalNeedItems: () => [], findSession: () => undefined, requests: 0, subscriptions: 0,
     checkRoutineCopies() {},
     onHostConnectionChange() { this.subscriptions++; return () => this.subscriptions--; },
     onHostEvent() { return () => {}; },
@@ -338,6 +338,8 @@ test('every navigation callback has a caller and carries the exact computer, row
   need.onOpenTeamMembers('team');
   need.onOpenTask('h', 't');
   need.onOpenBot('h', 'b');
+  need.onOpenBotChat('h', 'b', 'main');
+  need.onOpenBotTasks('h', 'b', 'req-0123456789ab');
   need.onOpenLink(url);
   assert.deepEqual(calls.slice(10), [
     ['openArtifact', art], ['openPage', { kind: 'artifacts', destination: 'trash', hostId: 'b', project: '/p' }], ['openPage', { kind: 'tasks' }],
@@ -347,7 +349,7 @@ test('every navigation callback has a caller and carries the exact computer, row
     ['openSession', 'worker', 'worker/session-2'], ['openArtifactLink', url, 'worker'],
     ['openTaskDocument', 'desk', '', 'report', 3, 'Release notes', ''],
     ['openWaitingDevice', 'team', 'req'], ['openTeamMembers', 'team'], ['openTask', 'h', 't'],
-    ['openBot', 'h', 'b'], ['openLink', url, 'worker'],
+    ['openBot', 'h', 'b'], ['openBotChat', 'h', 'b', 'main'], ['openBotTasks', 'h', 'b', 'req-0123456789ab'], ['openLink', url, 'worker'],
   ]);
   const at = calls.length;
   const chats = page('botChats');
@@ -380,7 +382,7 @@ test('every navigation callback has a caller and carries the exact computer, row
     ['openBotChat', 'h', 'b', 'parallel'], ['dispatchBot', 'h', 'b'], ['openBotPanel', 'h', 'b', 'memory'],
     ['openBotSettings', 'h', 'b', 'system', 'lifecycle'], ['openPausedCalls', 'h', 'b'],
     ['openPage', { kind: 'youDetail', setting: 'account' }], ['openUsageCard', card],
-    ['openPage', { kind: 'addComputer' }], ['openPage', { kind: 'usage', hostId: '' }],
+    ['openPage', { kind: 'addComputer' }], ['openPage', { kind: 'usage', hostId: '', openQuota: true }],
     ['openComputersLink', 'updates'], ['newSession', 'h'], ['openComputer', 'h', 'report', undefined, recorded],
     ['openTeam', 'server', 'team'],
   ]);

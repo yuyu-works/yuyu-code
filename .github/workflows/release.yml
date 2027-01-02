@@ -361,10 +361,15 @@ jobs:
           if-no-files-found: error
 
   test:
-    name: Test
+    name: Test (${{ matrix.shard }}/3)
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      # Each shard reports its own failures, so rerunning failed jobs repeats only those shards.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -375,12 +380,16 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: node tools/yuyu/check-leaks.mjs
-      - run: node tools/yuyu/check-bridge-version.mjs
-      - run: pnpm typecheck
+      - if: matrix.shard == 1
+        run: node tools/yuyu/check-leaks.mjs
+      - if: matrix.shard == 1
+        run: node tools/yuyu/check-bridge-version.mjs
+      - if: matrix.shard == 1
+        run: pnpm typecheck
         env:
-          NODE_OPTIONS: --max-old-space-size=8192
-      - run: pnpm test
+          # The uncached host type check needs more than 8 GB, as in ci.yml.
+          NODE_OPTIONS: --max-old-space-size=12288
+      - run: pnpm test --shard=${{ matrix.shard }}/3
 
   # Installs the published release before this version on macOS, Windows and Linux, gives it
   # sessions, projects and settings, puts this build over it and checks they are all still there.

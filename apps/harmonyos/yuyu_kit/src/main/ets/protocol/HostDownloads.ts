@@ -39,6 +39,7 @@ interface Download {
   group?: PendingMultiDownload;
   slot?: StreamSlot;
   deflated: boolean;
+  etag?: string;
   expectedSize?: number;
   bytes?: Uint8Array;
   chunks?: Uint8Array[];
@@ -84,12 +85,15 @@ export function findStreamPlaceholders(value: unknown): StreamPlaceholder[] {
   return found;
 }
 
+export type StreamResponseHandler = (id: number, result: unknown, rawBytes: Uint8Array, etag?: string) => void;
+export type RawResponseHandler = (bytes: Uint8Array, etag?: string) => void;
+
 // Reassembles host-initiated even byte streams for:
 // 1. Binary field placeholders (`artifacts.file`, `sessions.blob`, `media.read`, `artifacts.export`) where fields carry `{ $stream, size }`.
 // 2. Chunked large JSON responses (`response.stream`) with optional raw deflate compression.
 export class HostDownloads {
   private active: Map<number, Download> = new Map();
-  private rawResponseHandlers: Map<number, (bytes: Uint8Array) => void> = new Map();
+  private rawResponseHandlers: Map<number, RawResponseHandler> = new Map();
   private archiveWriters = new Map<number, ArchiveWriter>();
   private allocated: number = 0;
 
@@ -97,17 +101,20 @@ export class HostDownloads {
   private readonly cancel: (stream: number) => void;
   private readonly compression?: ChannelCompression;
   private readonly onFailure?: (id: number, cause: ResponseFailure) => void;
+  private readonly onStreamResponse?: StreamResponseHandler;
 
   constructor(
     deliver: (raw: string) => void,
     cancel: (stream: number) => void,
     compression?: ChannelCompression,
     onFailure?: (id: number, cause: ResponseFailure) => void,
+    onStreamResponse?: StreamResponseHandler,
   ) {
     this.deliver = deliver;
     this.cancel = cancel;
     this.compression = compression;
     this.onFailure = onFailure;
+    this.onStreamResponse = onStreamResponse;
   }
 
   private validStreamId(stream: number): boolean {
@@ -193,7 +200,7 @@ export class HostDownloads {
     }
   }
 
-  beginResponse(request: number, stream: number, size: number, deflated: boolean): void {
+  beginResponse(request: number, stream: number, size: number, deflated: boolean, etag?: string): void {
     this.archiveWriters.delete(request);
     if (!this.validStreamId(stream) || this.active.has(stream) ||
       !Number.isSafeInteger(size) || size < 0 || size > MAX_CHANNEL_MESSAGE - this.allocated) {
@@ -206,6 +213,7 @@ export class HostDownloads {
       kind: 'response',
       request,
       deflated,
+      etag,
       expectedSize: size,
       bytes: new Uint8Array(size),
       offset: 0,
@@ -341,14 +349,21 @@ export class HostDownloads {
       if (rawHandler !== undefined) {
         this.release(stream, item);
         this.rawResponseHandlers.delete(item.request);
-        rawHandler(payload);
+        rawHandler(payload, item.etag);
         return;
       }
       const text = await decodeChannelText(payload);
       if (this.active.get(stream) !== item) return;
-      const raw = JSON.stringify({ type: 'response', id: item.request, result: JSON.parse(text) });
+      const parsed: unknown = JSON.parse(text);
       this.release(stream, item);
-      this.deliver(raw);
+      if (this.onStreamResponse !== undefined) {
+        this.onStreamResponse(item.request, parsed, payload, item.etag);
+        return;
+      }
+      const envelope: Record<string, unknown> = item.etag !== undefined
+        ? { type: 'response', id: item.request, result: parsed, etag: item.etag }
+        : { type: 'response', id: item.request, result: parsed };
+      this.deliver(JSON.stringify(envelope));
     } catch {
       if (this.active.get(stream) !== item) return;
       this.release(stream, item);
@@ -357,7 +372,7 @@ export class HostDownloads {
   }
 
   /** Delivers an inflated `response.stream` payload directly as raw UTF-8 bytes without JSON parsing. */
-  expectRawResponse(request: number, onBytes: (bytes: Uint8Array) => void): void {
+  expectRawResponse(request: number, onBytes: RawResponseHandler): void {
     this.rawResponseHandlers.set(request, onBytes);
   }
 

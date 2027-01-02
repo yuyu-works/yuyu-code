@@ -146,7 +146,9 @@ export struct ThemeSwatchPreview {
         Image(this.imageDataUrl)
           .width(this.swatchWidth)
           .height(this.swatchHeight)
-          .objectFit(ImageFit.Cover);
+          .objectFit(ImageFit.Cover)
+          .autoResize(true)
+          .interpolation(ImageInterpolation.Medium);
       } else if (this.pinnedMode === 'light') {
         this.HalfSwatch(this.light, true);
       } else if (this.pinnedMode === 'dark') {
@@ -521,7 +523,9 @@ export struct ThemeListingDetailSection {
               .width('100%')
               .height(170)
               .borderRadius(14)
-              .objectFit(ImageFit.Cover);
+              .objectFit(ImageFit.Cover)
+              .autoResize(true)
+              .interpolation(ImageInterpolation.Medium);
           }
 
           // Interactive live token preview surface

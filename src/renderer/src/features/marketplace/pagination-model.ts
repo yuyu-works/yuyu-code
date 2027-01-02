@@ -1,16 +1,109 @@
 // Pagination token builder and cursor-buffering hook for Marketplace Discover kind pages.
 
 import { useEffect, useRef, type RefObject } from 'react'
-import {
-  computeMarketPagination,
-  type MarketPaginationCalcInput,
-  type MarketPaginationCalcResult,
-} from '@shared/marketplace-discover'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { communityScopeKey, type CommunityScope } from '@renderer/stores/marketplace'
 import { useListMemory } from './list-memory'
 
-export { computeMarketPagination, type MarketPaginationCalcInput, type MarketPaginationCalcResult }
+export interface MarketPaginationCalcInput<T> {
+  rawPage: number
+  entries: readonly T[]
+  totalCount: number
+  totalIsOpen: boolean
+  hasMorePages: boolean
+  needsFullBuffer?: boolean
+  /**
+   * Prefix length of `entries` whose relative order is finalized before further server pages load
+   * (used by `'recent'` when untimed or older local entries follow server-sorted timed items).
+   */
+  readyCount?: number
+  loadingMore: boolean
+  moreError: string | null
+  pageSize: number
+  localCount: number
+  loadedCommunityCount: number
+}
+
+export interface MarketPaginationCalcResult<T> {
+  page: number
+  totalPages: number
+  totalCount: number
+  maxNavigablePage: number
+  shown: readonly T[]
+  needsMore: boolean
+  neededCommunity: number
+  pageLoading: boolean
+  pendingSlots: number
+  rangeStart: number
+  rangeEnd: number
+  isLastPage: boolean
+}
+
+/** Pure pagination slice and cursor-buffer target calculation for Discover kind pages. */
+export function computeMarketPagination<T>({
+  rawPage,
+  entries,
+  totalCount,
+  totalIsOpen,
+  hasMorePages,
+  needsFullBuffer = false,
+  readyCount,
+  loadingMore,
+  moreError,
+  pageSize,
+  localCount,
+  loadedCommunityCount,
+}: MarketPaginationCalcInput<T>): MarketPaginationCalcResult<T> {
+  const knownTotal = Math.max(totalCount, entries.length)
+  const totalPages = Math.max(1, Math.ceil(knownTotal / pageSize))
+  const maxNavigablePage = totalIsOpen && hasMorePages ? totalPages + 1 : totalPages
+  const page = Math.min(Math.max(1, rawPage), maxNavigablePage)
+
+  const start = (page - 1) * pageSize
+  const end = start + pageSize
+  const finalizedCount =
+    hasMorePages && readyCount !== undefined
+      ? Math.min(entries.length, Math.max(0, readyCount))
+      : entries.length
+  const drainingFull = Boolean(needsFullBuffer && hasMorePages)
+  const needsMore = drainingFull || (finalizedCount < end && hasMorePages)
+  const pageLoading = loadingMore || (needsMore && !moreError)
+  // While draining all pages for client-filtered or A-Z views, hold partial slices behind skeletons
+  // so viewed pages never reshuffle as remaining cursor pages arrive (unless an error requires Retry).
+  const shown =
+    drainingFull && !moreError
+      ? []
+      : hasMorePages && !moreError && readyCount !== undefined
+        ? entries.slice(start, Math.min(end, finalizedCount))
+        : entries.slice(start, end)
+  const neededCommunity = needsFullBuffer
+    ? Number.POSITIVE_INFINITY
+    : readyCount !== undefined
+      ? Math.max(loadedCommunityCount + 1, loadedCommunityCount + Math.max(0, end - finalizedCount))
+      : Math.max(loadedCommunityCount + 1, end - localCount)
+
+  const expectedOnPage =
+    totalIsOpen || drainingFull ? pageSize : Math.min(pageSize, Math.max(0, knownTotal - start))
+  const pendingSlots = pageLoading ? Math.max(0, expectedOnPage - shown.length) : 0
+  const rangeStart = shown.length > 0 ? start + 1 : 0
+  const rangeEnd = shown.length > 0 ? start + shown.length : 0
+  const isLastPage = !hasMorePages && page >= totalPages
+
+  return {
+    page,
+    totalPages,
+    totalCount: knownTotal,
+    maxNavigablePage,
+    shown,
+    needsMore,
+    neededCommunity,
+    pageLoading,
+    pendingSlots,
+    rangeStart,
+    rangeEnd,
+    isLastPage,
+  }
+}
 
 export type PaginationToken = number | 'ellipsis-left' | 'ellipsis-right'
 

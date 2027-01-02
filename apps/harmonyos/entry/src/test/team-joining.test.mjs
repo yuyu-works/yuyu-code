@@ -60,6 +60,17 @@ async function comparing(kinds = [], options = {}) {
   return { ...team, checker, digits: (await world.digits(requestId(), checker)).split(' ') };
 }
 
+test('waiting for approval does not promise team tasks in either language', async () => {
+  const { flows, screen } = await joining([]);
+  await screen.shows('wait');
+  assert.match(screen.lines[0], /核准这台手机/);
+  assert.doesNotMatch(screen.lines.join(' '), /任务|task/i);
+  screen.language = 'en';
+  flows.update();
+  assert.match(screen.lines[0], /approve this phone/);
+  assert.doesNotMatch(screen.lines.join(' '), /任务|task/i);
+});
+
 test('a phone asks once and shows its code to another phone of the user', async () => {
   const { app, devices: [, phone], flows, pass, requestId, screen, world } = await joining([COMPUTER, PHONE]);
   await screen.shows('code');

@@ -418,7 +418,7 @@ export struct UsageTabView {
 
   @Builder
   private Dashboard() {
-    UsageDashboard({ page: this.store.usage!.page!, metric: this.selection.metric, agentId: this.selection.agentId || null,
+    UsageDashboard({ loading: this.store.usage!.loading, page: this.store.usage!.page!, metric: this.selection.metric, agentId: this.selection.agentId || null,
       agentNames: this.agentNames(), agentOrder: Object.keys(this.agentNames()), palette: this.palette,
       language: this.strings.language, textSizeIndex: this.store.textSizeIndex, rangeLabel: this.rangeLabel(this.store.usage!.page!) });
   }

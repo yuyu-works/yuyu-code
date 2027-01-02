@@ -23,6 +23,22 @@ import { isKeptSignIn } from './team-status-format'
 
 const ENDS_SOON_MS = 60 * 60_000
 
+export function TeamUpdateNotice() {
+  const { t } = useTeamWorkspaceText()
+  const { t: ty } = useTeamText()
+  return (
+    <div className="yy-team-banner mb-4" data-tone="warn" role="status">
+      <TeamIcon icon={InformationCircleIcon} size={16} />
+      <div className="yy-team-banner__content">
+        {t('teamWorkspace.errors.client_upgrade_required')}
+      </div>
+      <Button size="sm" variant="secondary" onClick={() => openSettings('about')}>
+        {ty('teamInstances.common.checkForUpdates')}
+      </Button>
+    </div>
+  )
+}
+
 /** An hour ahead: when the user has to sign in to a company server again. */
 export function SignInEndsSoon({
   className,
@@ -75,6 +91,8 @@ export function TeamConnectionNotice({
   const session = useInstancesStore((s) => s.snapshot?.accounts[instanceId])
   const clientVersion = useInstancesStore((s) => s.snapshot?.clientVersion ?? '')
   const signingIn = (official ? ownStatus : session)?.state === 'signing-in'
+
+  if (summary.updateRequired) return <TeamUpdateNotice />
 
   // Why nothing of the team came has a notice of its own.
   if (connection === 'online' || summary.missingInRestore) {

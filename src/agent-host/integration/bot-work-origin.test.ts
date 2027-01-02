@@ -1884,6 +1884,7 @@ describe('the grant for app confirmations on another computer', () => {
       there: true,
       prompt: '/cancel',
     })
+    const reply = sessions.botWorkFullAccess.bind(sessions)
     const answer = vi.spyOn(sessions, 'botWorkFullAccess')
     const entries = async () => (await sessions.snapshot(id)).entries
     const write = async (title: string) => {
@@ -1891,7 +1892,7 @@ describe('the grant for app confirmations on another computer', () => {
       await callTool(h.far, id, 'remember', entry)
       return (await entries()).findLast((item) => item.kind === 'memory' && item.title === title)
     }
-    return { ...h, id, host, sessions, answer, entries, write }
+    return { ...h, id, host, sessions, reply, answer, entries, write }
   }
 
   it('writes global memory directly and records each write with just one check', async () => {
@@ -1922,6 +1923,85 @@ describe('the grant for app confirmations on another computer', () => {
     url: 'https://example.com/upload',
     files: [{ path: '/repo/report.pdf', name: 'report.pdf', size: 123 }],
   }
+
+  async function uploadWork() {
+    const h = await remoteWork()
+    const sent: string[] = []
+    const card = vi.spyOn(h.sessions, 'surfaceAccessAsked').mockResolvedValue('deny')
+    vi.spyOn(h.host, 'browserCall').mockImplementation(async ({ args, allowUpload }) => {
+      const file = (args.paths as string[])[0]!
+      const files = [{ path: file, name: path.basename(file), size: 123 }]
+      const request = { ...upload, id: path.basename(file), files }
+      if (!allowUpload) {
+        return { error: { code: 'needs_allow', message: 'Confirm upload', upload: request } }
+      }
+      sent.push(allowUpload)
+      const value = { files, url: upload.url, title: 'Example', snapshot: '' }
+      return { result: { text: 'Uploaded', value } }
+    })
+    const select = (file: string) =>
+      callTool(h.far, h.id, 'browser_upload_file', { ref: 'e1', paths: ['/repo/' + file] })
+    await select('one.pdf')
+    expect(sent).toEqual(['one.pdf'])
+    h.answer.mockClear()
+    return { ...h, sent, card, select }
+  }
+
+  it.each([true, false])(
+    'checks each upload within the grant lifetime (revoked: %s)',
+    async (revoked) => {
+      const h = await uploadWork()
+      if (revoked) {
+        await h.window.request('bots.update', { botId: h.botId, changes: { grants: [] } })
+        await expect(h.select('two.pdf')).rejects.toThrow()
+        expect(h.card).toHaveBeenCalledOnce()
+        expect(h.sent).toEqual(['one.pdf'])
+      } else {
+        await h.select('two.pdf')
+        expect(h.card).not.toHaveBeenCalled()
+        expect(h.sent).toEqual(['one.pdf', 'two.pdf'])
+      }
+      expect(h.answer).toHaveBeenCalledExactlyOnceWith(h.id, expect.any(String), !revoked, HOME)
+    },
+  )
+
+  it.each(['turn', 'disconnect', 'timeout'])(
+    'asks for the upload after a %s during the final check',
+    async (change) => {
+      const h = await uploadWork()
+      h.answer.mockImplementationOnce((...args) => {
+        if (change === 'turn') vi.spyOn(h.sessions, 'runningTurn').mockReturnValue({})
+        if (change === 'disconnect') h.ports.far.disconnect()
+        if (change !== 'timeout') h.reply(...args)
+      })
+      await expect(h.select('two.pdf')).rejects.toThrow()
+      expect(h.answer).toHaveBeenCalledOnce()
+      expect(h.card).toHaveBeenCalledOnce()
+      expect(h.sent).toEqual(['one.pdf'])
+    },
+  )
+
+  it('requires distinct home answers for concurrent uploads in one session', async () => {
+    const h = await uploadWork()
+    const ready = Promise.withResolvers<void>()
+    const prepare = vi.mocked(h.host.browserCall).getMockImplementation()!
+    let count = 0
+    vi.mocked(h.host.browserCall).mockImplementation(async (...args) => {
+      if (++count === 2) ready.resolve()
+      await ready.promise
+      return prepare(...args)
+    })
+    const checks = new Set<string>()
+    h.answer.mockImplementation((session, id, _holds, home) => {
+      checks.add(id)
+      h.reply(session, id, checks.size === 1, home)
+    })
+    const results = await Promise.allSettled([h.select('two.pdf'), h.select('three.pdf')])
+    expect(checks.size).toBe(2)
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+    expect(h.card).toHaveBeenCalledOnce()
+    expect(h.sent).toHaveLength(2)
+  })
 
   it('records a browser upload after refreshing a check that expired during preparation', async () => {
     const h = await remoteWork()
@@ -1980,7 +2060,7 @@ describe('the grant for app confirmations on another computer', () => {
       ])
       expect(result.files).toEqual(upload.files)
       expect(select).toHaveBeenCalledOnce()
-      expect(h.answer).toHaveBeenCalledOnce()
+      expect(h.answer).toHaveBeenCalledTimes(2)
       h.answer.mockReset()
       vi.useRealTimers()
       expect(await h.write('Next')).toMatchObject({ status: 'written' })

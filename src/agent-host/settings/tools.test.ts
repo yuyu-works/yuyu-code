@@ -900,6 +900,24 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
       values: { rules: 'git status', every: false },
     }) as unknown as InstalledYuyuPlugin
 
+  it('previews and applies global proxy changes from custom to off to environment', async () => {
+    const h = makeBotSettingsTools({ directAccess: false })
+    const change = (value: string) =>
+      h.tools.call(caller, CHANGE_SETTINGS, { changes: [{ id: 'advanced.proxy', value }] })
+    const url = 'http://proxy.example:8080'
+    await change(url)
+    expect(h.readFile().proxy).toMatchObject({ mode: 'custom', url })
+    await change('off')
+    const off = { value: 'off', text: 'advanced.proxy.off' }
+    expect(h.askSpy.mock.calls[1]?.[1].items).toMatchObject([{ from: { value: url }, to: off }])
+    expect(h.readFile().proxy).toEqual({ mode: 'off' })
+    await change('')
+    expect(h.askSpy.mock.calls[2]?.[1].items).toMatchObject([
+      { from: off, to: { value: '', text: 'advanced.proxy.useEnvironment' } },
+    ])
+    expect(h.readFile().proxy).toEqual({ mode: 'environment' })
+  })
+
   it('applies ordinary settings directly with inline Undo when directAccess is true', async () => {
     const h = makeBotSettingsTools({ directAccess: true })
     const res = await h.tools.call(caller, CHANGE_SETTINGS, {
@@ -1374,6 +1392,36 @@ describe('SettingsTools for a plugin, which asks nobody', () => {
       changes: [{ id: 'agents.antigravity-auto-compact:antigravity', value: false }],
     })
     expect(offRes.isError).toBeUndefined()
-    expect(file.agents.antigravity?.autoCompactThreshold).toBe(false)
+    expect(file.agents.antigravity?.autoCompactThreshold).toBeUndefined()
+  })
+
+  it('resolves sidebar-arrangement choices to strings', async () => {
+    const readKey = (catalog: object) => (key: string) => {
+      const value = key
+        .split('.')
+        .reduce<unknown>((at, part) => (at as Record<string, unknown> | undefined)?.[part], catalog)
+      if (value !== null && typeof value === 'object') {
+        throw new Error(`key '${key}' returned an object instead of string.`)
+      }
+      return typeof value === 'string' ? value : key
+    }
+    expect(() => readKey(enSettings)('appearance.sidebarArrangement.byHost')).toThrow('object')
+    expect(() => readKey(zhSettings)('appearance.sidebarArrangement.flat')).toThrow('object')
+    for (const [catalog, expected] of [
+      [enSettings, ['By computer', 'Flat']],
+      [zhSettings, ['按电脑', '平铺']],
+    ] as const) {
+      const { tools } = makeTools({}, { words: readKey(catalog), english: readKey(enSettings) })
+      const res = await tools.call({ sessionId: 's1', project: '/project' }, FIND_SETTINGS, {
+        query: 'sidebar arrangement',
+      })
+      expect(res.isError).not.toBe(true)
+      const { rows } = res.structuredContent as {
+        rows: { id: string; valueText?: string; values?: { label: string }[] }[]
+      }
+      const row = rows.find((item) => item.id === 'appearance.sidebar-arrangement')
+      expect(row?.valueText).toBe(expected[0])
+      expect(row?.values?.map((option) => option.label)).toEqual(expected)
+    }
   })
 })

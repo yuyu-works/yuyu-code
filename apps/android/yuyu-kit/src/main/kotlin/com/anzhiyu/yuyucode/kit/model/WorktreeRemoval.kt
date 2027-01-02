@@ -408,6 +408,8 @@ data class TaskWorktreeRemoved(
     val kept: List<WorktreeHold>? = null,
     /** The commits no branch has any more. */
     val saved: List<WorktreeSavedCommits>? = null,
+    /** The task is a snapshot from before removal, not a live task. */
+    val taskRemoved: Boolean = false,
 )
 
 /** What a removal did. */

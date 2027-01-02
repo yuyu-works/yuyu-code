@@ -46,10 +46,20 @@ extension WorkflowStepRow {
       case nil: nil
       }
     round = step.rounds
+    let sessionSummary: SessionSummary? = step.sessionId.flatMap { id in
+      let other = view?.otherHost(of: id) ?? task.otherHost(of: id) ?? step.hostId
+      let target: HostModel? =
+        if let app = host.app {
+          app.stepHost(otherHostId: other, from: host)
+        } else {
+          other == nil || other == host.id ? host : nil
+        }
+      return target?.summary(id)
+    }
     line =
       look == .now && last?.state == .picking
       ? String(localized: "Picking who's next")
-      : WorkflowWords.line(step, look: look, of: view, session: step.sessionId.flatMap { host.summary($0) })
+      : WorkflowWords.line(step, look: look, of: view, session: sessionSummary)
     startedAt = step.startedAt
     endedAt = step.endedAt
     if let last, let document = last.document {
@@ -409,7 +419,9 @@ struct WorkflowStepDetails: View {
   let view: TaskView
   let host: HostModel
   let openSession: (String) -> Void
+  @Environment(AppModel.self) private var app
   @State private var screen = UUID()
+  @State private var watchedHost: HostModel?
 
   /// The conversation the workflow came from does a step of some; that one is no step's own.
   private var sessionId: String? {
@@ -417,17 +429,31 @@ struct WorkflowStepDetails: View {
     return id == view.from?.sessionId ? nil : id
   }
 
-  var body: some View {
-    WorkflowStepFactsFace(facts: facts, openSession: openSession)
-      .task(id: "\(sessionId ?? "")/\(host.state.isConnected)") {
-        guard let sessionId, host.state.isConnected else { return }
-        host.screens.appear(screen, sessionId: sessionId)
-        await host.session(sessionId).load()
-      }
-      .onDisappear { host.screens.disappear(screen) }
+  private var sessionHost: HostModel? {
+    guard let sessionId else { return nil }
+    return app.stepHost(for: sessionId, in: view, summary: view.summary, from: host)
   }
 
-  private var facts: WorkflowStepFacts {
+  var body: some View {
+    let target = sessionHost
+    WorkflowStepFactsFace(facts: facts(on: target), openSession: openSession)
+      .task(id: "\(target?.id ?? "")/\(sessionId ?? "")/\(target?.state.isConnected == true)") {
+        if let previous = watchedHost, previous !== target {
+          previous.screens.disappear(screen)
+          watchedHost = nil
+        }
+        guard let sessionId, let target, target.state.isConnected else { return }
+        watchedHost = target
+        target.screens.appear(screen, sessionId: sessionId)
+        await target.session(sessionId).load()
+      }
+      .onDisappear {
+        (watchedHost ?? sessionHost)?.screens.disappear(screen)
+        watchedHost = nil
+      }
+  }
+
+  private func facts(on sessionHost: HostModel?) -> WorkflowStepFacts {
     var facts = WorkflowStepFacts()
     let rounds = view.rounds.filter { $0.stepId == row.id }
     facts.rounds = rounds.dropLast().map { round in
@@ -446,7 +472,7 @@ struct WorkflowStepDetails: View {
     facts.said = rounds.compactMap { $0.sentBack?.by == "person" ? $0.sentBack?.note?.noteValue : nil }
     facts.said += view.notes.filter { $0.at >= since && $0.at <= end }.map(\.text)
     facts.session = sessionId
-    if let sessionId { facts.count(host.session(sessionId)) }
+    if let sessionId, let sessionHost { facts.count(sessionHost.session(sessionId)) }
     return facts
   }
 }

@@ -5,6 +5,7 @@
 // Pure ArkTS-strict TypeScript (no any/unknown, no object spread).
 
 import { decodeBase64Url, encodeBase64Url } from '../crypto/BaseEncoding';
+import { isHostVersionKnownOlderThan, parseStableVersionParts } from '../yuyu/StableVersion';
 import type { RelayGroup, RelayRoutingMode } from '../protocol/ProtocolTypes';
 import { parseHttpOrigin, RELAY_URL, trustedRelay } from '../protocol/Relay';
 import { isValidPin, pinnedTarget } from '../protocol/RelayPin';
@@ -179,6 +180,8 @@ export interface HostLightModelConfig {
 
 export interface HostSettingsGeneral {
   defaultAgentUnset?: string;
+  /** Most recently used agent id on this computer; omitted when unknown or on older hosts. */
+  lastUsedAgent?: string;
   strictPermissions?: boolean;
   agentPasswords?: boolean;
   locale: string;
@@ -377,6 +380,8 @@ export interface HostSettingsIdleSessions {
   maxLive?: number;
   /** Whether idle sessions compact context once before prompt cache expires; undefined on older hosts. */
   compact?: boolean;
+  /** Independent for Bot main chats. Defaults to true. Absent on hosts without this feature. */
+  compactBotMain?: boolean;
   /** Minimum context-window share (%) before idle compaction runs; undefined on older hosts. */
   compactMinPercent?: number;
   /** Minutes before prompt cache expiry when idle compaction triggers; undefined on older hosts. */
@@ -500,6 +505,7 @@ export interface HostSettingsIdleSessionsPatch {
   minutes?: number;
   maxLive?: number | null;
   compact?: boolean;
+  compactBotMain?: boolean;
   compactMinPercent?: number;
   compactLeadMinutes?: number;
   compactShortCache?: boolean;
@@ -1579,8 +1585,15 @@ export type NotificationKindKey =
   | 'updates'
   | 'device';
 
+// Only the settings page supplies a version. Bulk changes and delivery use the reported choices.
+function canOfferPlanLimits(version?: string): boolean {
+  if (!version) return false;
+  const parts = parseStableVersionParts(version);
+  return parts !== null && parts.some(part => part > 0) && !isHostVersionKnownOlderThan(version, '0.2.14');
+}
+
 export function offeredNotificationKinds(
-  choices: HostNotificationChoices, includeExpiry: boolean = true,
+  choices: HostNotificationChoices, includeExpiry: boolean = true, settingsHostVersion?: string,
 ): NotificationKindKey[] {
   const list: NotificationKindKey[] = [];
   if (choices.permission !== undefined) list.push('permission');
@@ -1588,7 +1601,7 @@ export function offeredNotificationKinds(
   if (choices.errors !== undefined) list.push('errors');
   if (choices.routines !== undefined) list.push('routines');
   if (choices.tasks !== undefined) list.push('tasks');
-  if (choices.planLimits !== undefined) list.push('planLimits');
+  if (choices.planLimits !== undefined || canOfferPlanLimits(settingsHostVersion)) list.push('planLimits');
   if (includeExpiry && choices.subscriptionExpiry !== undefined) list.push('subscriptionExpiry');
   if (choices.updates !== undefined) list.push('updates');
   if (choices.device !== undefined) list.push('device');
@@ -1639,7 +1652,7 @@ export function notificationKindsPatch(
   let active = offered.filter((kind: NotificationKindKey): boolean => restore.includes(kind));
   if (active.length === 0) {
     active = offered.filter((kind: NotificationKindKey): boolean =>
-      peers.some((other: HostNotificationChoices): boolean => isNotificationKindEnabled(other, kind)));
+      kind !== 'planLimits' && peers.some((other: HostNotificationChoices): boolean => isNotificationKindEnabled(other, kind)));
   }
   if (active.length === 0) {
     active = offered.filter((kind: NotificationKindKey): boolean =>
@@ -1851,6 +1864,12 @@ export interface ProviderModel {
 }
 
 export interface ProviderBalance {
+  scope?: 'account' | 'key';
+  fetchedAt?: number;
+  limit?: number;
+  unlimited?: boolean;
+  toppedUp?: number;
+  granted?: number;
   amount?: number;
   currency?: string;
   total?: number;
@@ -1864,6 +1883,9 @@ export interface ProviderPreset {
   id: string;
   name: string;
   zhName?: string;
+  icon?: string;
+  consoleName?: string;
+  zhConsoleName?: string;
   category: ProviderCategory;
   website?: string;
   apiKeyUrl?: string;
@@ -1879,8 +1901,35 @@ export interface ProviderPreset {
   wire?: Object;
 }
 
+/** Only catalog entries are localized. A saved provider's name belongs to its owner. */
+export function presetDisplayName(preset: ProviderPreset, language: string): string {
+  return language === 'zh-CN' && preset.zhName ? preset.zhName : preset.name;
+}
+
+export function presetDescription(preset: ProviderPreset, language: string): string | undefined {
+  return language === 'zh-CN' && preset.zhDescription ? preset.zhDescription : preset.description;
+}
+
+export function presetConsoleName(preset: ProviderPreset, language: string): string {
+  if (language === 'zh-CN') return preset.zhConsoleName || preset.zhName || preset.name;
+  return preset.consoleName || preset.name;
+}
+
+export function consoleInText(name: string, language: string): string {
+  if (language !== 'zh-CN') return name;
+  const left = /^[A-Za-z0-9]/.test(name) ? ' ' : '';
+  const right = /[A-Za-z0-9]$/.test(name) ? ' ' : '';
+  return left + name + right;
+}
+
 export interface HostModelProvider {
+  /** Only for matching synchronized copies in memory. */
+  last4?: string;
+  currency?: string;
+  balanceReader?: string;
+  isLocal?: boolean;
   id: string;
+  icon?: string;
   name: string;
   presetId?: string;
   category: ProviderCategory;

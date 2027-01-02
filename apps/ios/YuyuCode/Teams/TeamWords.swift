@@ -27,6 +27,7 @@ extension TeamDetail {
   /// The most pressing thing about it. Nil while nothing is known yet.
   var status: TeamStatus? {
     switch standing {
+    case .updateRequired: return TeamStatus(text: yuyuText("company.status.update"), tone: .warn)
     case .unreached: return TeamStatus(text: yuyuText("Can’t connect"))
     case .signInNeeded: return TeamStatus(text: yuyuText("company.status.signInAgain"))
     case .ended:

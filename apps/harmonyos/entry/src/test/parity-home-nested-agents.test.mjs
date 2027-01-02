@@ -36,11 +36,14 @@ const { YuyuProjectListPage } = load('yuyu/parity/YuyuProjectListPage.ets', part
 
 test('expanded Home opens a running subagent dispatched by a child session', () => {
   const opened = [];
-  const page = open(YuyuHomePage, { input: snapshot([child]), palette: {}, reduceMotion: true,
-    onOpenSession: (...args) => opened.push(args) });
+  const page = open(YuyuHomePage, {
+    inputBox: new home.HomeInputBox(snapshot([child])), inputVersion: 1, palette: {}, reduceMotion: true,
+    onOpenSession: (...args) => opened.push(args),
+  });
   controls(page).find(c => c.label.startsWith('1 sub-session')).press();
   assert.match(textOn(page), /Child/);
-  page.input = snapshot([child, delegate]);
+  page.inputBox.current = snapshot([child, delegate]);
+  page.inputVersion++;
   assert.match(textOn(page), /1 sub-session running.*Child.*Delegate/);
   controls(page).find(c => c.label.includes('Delegate')).press();
   assert.deepEqual(opened, [['a', 'a/Delegate']]);
@@ -97,8 +100,10 @@ const leaf = session('Leaf', { origin: 'subagent', parentId: assistant.id, phase
 
 for (const [name, Page] of [['Home', YuyuHomePage], ['Project', YuyuProjectListPage]]) {
   function expand(data, tag, opened) {
-    const input = Page === YuyuHomePage ? data : projectInput(data);
-    const page = open(Page, { input, palette: {}, nowMs: 3, reduceMotion: true,
+    const props = Page === YuyuHomePage
+      ? { inputBox: new home.HomeInputBox(data), inputVersion: 1 }
+      : { input: projectInput(data) };
+    const page = open(Page, { ...props, palette: {}, nowMs: 3, reduceMotion: true,
       onOpenSession: (...args) => opened.push(args) });
     const button = controls(page).find(c => c.label.startsWith(tag));
     assert.ok(button, textOn(page));

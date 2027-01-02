@@ -190,7 +190,7 @@ export function usageBreakdown(page: UsagePage, grouping: UsageGrouping, metric:
   const summary = page.summary;
   const scope = page.scope;
   const sums = new Map<string, UsageBreakdownRow>();
-  if (page.dailyOnly) {
+  if (page.dailyOnly || (grouping === 'agent' && usageKind(metric, scope) === 'turns')) {
     if (grouping !== 'agent') return [];
     for (const row of summary.days) {
       const at = page.starts[row.day];

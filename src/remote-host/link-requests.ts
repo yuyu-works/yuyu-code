@@ -16,6 +16,8 @@ import { BEFORE_FIRST_CONNECTION, HeldInput, terminalInput } from '@shared/termi
 import { PROGRESS_MS, UploadQueue } from '@shared/remote/upload-queue'
 import type { DataLaneRouteKind } from '@shared/remote/relay-pace'
 import type { Via } from './dial'
+import type { Welcome } from '@shared/remote/protocol'
+import { ListAnswers, type ListRead } from './list-answers'
 import { paceMemory } from './relay-pace'
 
 export function desktopUploads(
@@ -39,6 +41,7 @@ const MAX_DEPTH = 64
 
 /** The session requests go on. */
 export interface RequestWire {
+  welcome?: Welcome
   uploads?: UploadQueue
   send(value: unknown): void
   sendBytes(stream: number, data: Uint8Array): Promise<void>
@@ -60,6 +63,8 @@ interface Outgoing {
   attempt: number
   /** Nobody waits for the answer any more: its streams are given up once it names them. */
   cancelled?: true
+  list?: ListRead
+  unconditional?: boolean
 }
 
 interface Upload {
@@ -74,6 +79,8 @@ interface Awaited {
   left: number
   /** When the asker last heard that it keeps coming. */
   toldAt?: number
+  list?: ListRead
+  etag?: unknown
 }
 
 type Download =
@@ -105,6 +112,7 @@ export interface LinkRequestsOptions {
 }
 
 export class LinkRequests {
+  readonly lists = new ListAnswers()
   /** Main's requests not answered yet, by main's id, in the order main sent them. */
   private readonly outgoing = new Map<number, Outgoing>()
   private readonly byWire = new Map<number, Outgoing>()
@@ -265,6 +273,7 @@ export class LinkRequests {
     this.once?.finish({ error: 'closed' })
     this.queue?.close()
     this.queue = wire.uploads ?? new UploadQueue({ protocol: 0, ping: () => {} })
+    this.lists.welcome(wire.welcome)
     this.wire = wire
     this.attached = true
     this.syncWaiting()
@@ -413,7 +422,8 @@ export class LinkRequests {
     const id = this.nextWire++
     outgoing.wire = id
     this.byWire.set(id, outgoing)
-    wire.send({ ...message, id })
+    outgoing.list = outgoing.unconditional ? undefined : this.lists.begin(message)
+    wire.send({ ...message, id, ...(outgoing.list && { ifNoneMatch: outgoing.list.tag }) })
   }
 
   /** Main hears a request failed here, before or without the host answering it. */
@@ -445,6 +455,25 @@ export class LinkRequests {
       )
     }
     if (places.length === 0) {
+      const list = outgoing.list
+      if (value.type === 'response' && value.notModified === true) {
+        const result = list && this.lists.restore(list, value.etag)
+        if (result === undefined) {
+          if (!list || !this.lists.current(list) || !this.wire) {
+            return this.reject(outgoing, internal('No matching list response'))
+          }
+          outgoing.unconditional = true
+          this.outgoing.set(outgoing.id, outgoing)
+          return this.post(this.wire, outgoing)
+        }
+        this.syncWaiting()
+        return this.toMain({ type: 'response', id: outgoing.id, result })
+      }
+      if (list && value.type === 'response' && value.result !== undefined) {
+        this.lists.save(list, value.etag, JSON.stringify(value.result))
+        this.syncWaiting()
+        return this.toMain({ type: 'response', id: outgoing.id, result: value.result })
+      }
       this.syncWaiting()
       return this.toMain(message)
     }
@@ -489,7 +518,13 @@ export class LinkRequests {
       })
     }
     const message: Record<string, unknown> = { type: 'response', id: outgoing.id }
-    const awaited: Awaited = { message, streams: [stream], left: 1 }
+    const awaited: Awaited = {
+      message,
+      streams: [stream],
+      left: 1,
+      list: outgoing.list,
+      etag: value.etag,
+    }
     this.downloads.set(stream, {
       kind: 'response',
       ...(encoding === 'deflate' ? { encoding: 'deflate' } : {}),
@@ -519,6 +554,7 @@ export class LinkRequests {
             : joinedBytes
         const json = new TextDecoder('utf-8', { fatal: true }).decode(plain)
         awaited.message.result = JSON.parse(json)
+        if (awaited.list) this.lists.save(awaited.list, awaited.etag, json)
         this.toMain(awaited.message)
       } catch {
         this.fail(awaited, internal('The streamed response could not be decoded'))

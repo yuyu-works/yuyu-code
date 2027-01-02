@@ -36,10 +36,11 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
   let activeDisplayScrollWidth: Double
   let hostIsMacOS: Bool
   let pictureSize: CGSize?
-  let hasPicture: Bool
+  let visiblePicture: Int?
   let fallbackImage: UIImage?
   let usingJpegFallback: Bool
   let cursor: RemoteDesktopCursorState
+  let cursorPicture: RemoteDesktopCursorImage.Picture?
   let cursorIncluded: Bool
   let localCursorEnabled: Bool
   let canControl: Bool
@@ -47,6 +48,8 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
   let countsClicks: Bool
   let hasStickyModifiers: Bool
   let showsMouseKeys: Bool
+  let pointerEnabled: Bool
+  let pointerControls: RemoteDesktopHardwarePointer.Controls
   /// Where the keyboard's keys start, while it is up.
   let keyboardTop: CGFloat?
   let covers: RemoteDesktopViewport.Covers
@@ -67,16 +70,19 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
       activeDisplayScrollWidth: activeDisplayScrollWidth,
       hostIsMacOS: hostIsMacOS,
       pictureSize: pictureSize,
-      hasPicture: hasPicture,
+      hasPicture: visiblePicture != nil && visiblePicture == stream.visiblePicture,
       fallbackImage: fallbackImage,
       usingJpegFallback: usingJpegFallback,
       cursor: cursor,
+      cursorPicture: cursorPicture,
       cursorIncluded: cursorIncluded,
       localCursorEnabled: localCursorEnabled,
       canControl: canControl,
       countsClicks: countsClicks,
       hasStickyModifiers: hasStickyModifiers,
       showsMouseKeys: showsMouseKeys,
+      pointerEnabled: pointerEnabled,
+      pointerControls: pointerControls,
       keyboardTop: keyboardTop,
       covers: covers,
       viewport: viewport
@@ -100,16 +106,24 @@ final class RemoteDesktopCanvasUIView: UIView {
   private var videoSize = CGSize(width: 1920, height: 1080)
   private var hasPicture = false
   private var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
+  private var cursorPicture: RemoteDesktopCursorImage.Picture?
   private var cursorIncluded = true
   private var localCursorEnabled = true
   private var canControl = false
   private var countsClicks = false
   private var hasStickyModifiers = false
   private var showsMouseKeys = true
+  private var pointerEnabled = false
+  private var pointerControls: RemoteDesktopHardwarePointer.Controls?
+  private lazy var pointerInput = RemoteDesktopPointerInput(canvas: self)
+  private var edgeClock: CADisplayLink?
   private var keyboardTop: CGFloat?
+  private var keyboardAvoidance = RemoteDesktopHardwarePointer.KeyboardAvoidance()
   private var lift: CGFloat = 0
   private var viewport = RemoteDesktopViewport()
   private var lastBoundsSize: CGSize = .zero
+  private var lastOrigin = CGPoint.zero
+  private var panningAfterResize = false
 
   var onViewportChange: ((RemoteDesktopViewport) -> Void)?
 
@@ -117,6 +131,7 @@ final class RemoteDesktopCanvasUIView: UIView {
   private lazy var surfaceGesture: RemoteDesktopSurfaceGesture = {
     RemoteDesktopSurfaceGesture(
       context: { [weak self] in self?.touchContext() ?? RemoteDesktopCanvasTouch.Context() },
+      delayedClick: { [weak self] in self?.stream.delayedClick() },
       perform: { [weak self] in self?.perform($0) }
     )
   }()
@@ -159,6 +174,7 @@ final class RemoteDesktopCanvasUIView: UIView {
 
     addGestureRecognizer(surfaceGesture)
     addGestureRecognizer(trackpadPinchGesture)
+    pointerInput.refresh()
 
     NotificationCenter.default.addObserver(
       self, selector: #selector(stopScrollGlide), name: UIApplication.willResignActiveNotification, object: nil
@@ -175,14 +191,36 @@ final class RemoteDesktopCanvasUIView: UIView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  private func confirmInstalledJPEG() {
+    guard !fallbackImageView.isHidden, let image = fallbackImageView.image else { return }
+    Task { [weak self] in
+      guard let self, self.window != nil, self.fallbackImageView.image === image else { return }
+      self.stream.installedJPEG(image)
+    }
+  }
+
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window != nil {
+      pointerInput.refreshDevices()
+      pointerInput.refresh()
+      if stream.visiblePicture == nil { videoContainer.isHidden = true }
+      confirmInstalledJPEG()
+      stream.onCoverPicture = { [weak self] in
+        self?.videoContainer.isHidden = true
+        self?.fallbackImageView.image = nil
+      }
       stream.onStopScrollGlide = { [weak self] in self?.stopScrollGlide() }
       stream.onSettleTap = { [weak self] in self?.settleTap() }
+      stream.onDiscardTouches = { [weak self] in self?.discardTouches() }
+      stream.onHandOff = { [weak self] in self?.surfaceGesture.handOff() }
     } else {
+      stream.onCoverPicture = nil
       stream.onStopScrollGlide = nil
       stream.onSettleTap = nil
+      stream.onHandOff = nil
+      stream.onDiscardTouches = nil
+      releasePointer()
       surfaceGesture.tearDown()
     }
   }
@@ -193,6 +231,15 @@ final class RemoteDesktopCanvasUIView: UIView {
 
   private func settleTap() {
     surfaceGesture.settleTap()
+  }
+
+  private func discardTouches() {
+    // The stream releases held buttons and cursor control itself. Never flush a waiting tap here.
+    _ = surfaceGesture.handleEnvironmentChange(
+      modeChanged: false, countsChanged: false, controlChanged: true, displayChanged: true, countsClicks: countsClicks)
+    isTrackpadDragging = false
+    isDirectDragging = false
+    isPanTrackingTrackpad = false
   }
 
   func update(
@@ -206,12 +253,15 @@ final class RemoteDesktopCanvasUIView: UIView {
     fallbackImage: UIImage?,
     usingJpegFallback: Bool,
     cursor: RemoteDesktopCursorState,
+    cursorPicture: RemoteDesktopCursorImage.Picture?,
     cursorIncluded: Bool,
     localCursorEnabled: Bool,
     canControl: Bool,
     countsClicks: Bool,
     hasStickyModifiers: Bool,
     showsMouseKeys: Bool,
+    pointerEnabled: Bool,
+    pointerControls: RemoteDesktopHardwarePointer.Controls,
     keyboardTop: CGFloat?,
     covers: RemoteDesktopViewport.Covers,
     viewport: RemoteDesktopViewport
@@ -223,7 +273,7 @@ final class RemoteDesktopCanvasUIView: UIView {
       needsRelayout = true
     }
     let countsChanged = self.countsClicks != countsClicks
-    let controlLost = self.canControl && !canControl
+    let controlChanged = RemoteDesktopCanvasTouch.controlChanged(from: self.canControl, to: canControl)
     let displayChanged = self.activeDisplayIndex != activeDisplayIndex
     self.activeDisplayIndex = activeDisplayIndex
     self.activeDisplayScrollWidth = activeDisplayScrollWidth
@@ -235,11 +285,11 @@ final class RemoteDesktopCanvasUIView: UIView {
       surfaceGesture.stopGlide()
     }
     let wasFollowing = isPanTrackingTrackpad || surfaceGesture.isTrackpadFollowing
-    if modeChanged || countsChanged || controlLost || displayChanged {
+    if modeChanged || countsChanged || controlChanged || displayChanged {
       let actions = surfaceGesture.handleEnvironmentChange(
         modeChanged: modeChanged,
         countsChanged: countsChanged,
-        controlLost: controlLost,
+        controlChanged: controlChanged,
         displayChanged: displayChanged,
         countsClicks: countsClicks
       )
@@ -264,12 +314,17 @@ final class RemoteDesktopCanvasUIView: UIView {
     videoContainer.isHidden = !hasPicture
     fallbackImageView.image = fallbackImage
     fallbackImageView.isHidden = !(usingJpegFallback && fallbackImage != nil)
+    if !hasPicture { confirmInstalledJPEG() }
     self.cursor = cursor
+    self.cursorPicture = cursorPicture
     self.cursorIncluded = cursorIncluded
     self.localCursorEnabled = localCursorEnabled
     self.pointerSpeed = pointerSpeed
     self.hasStickyModifiers = hasStickyModifiers
     self.showsMouseKeys = showsMouseKeys
+    self.pointerEnabled = pointerEnabled
+    self.pointerControls = pointerControls
+    if !pointerEnabled || !hasPicture || !canControl { releasePointer() }
     var viewport = viewport
     viewport.covers = covers
     if self.viewport != viewport {
@@ -292,12 +347,13 @@ final class RemoteDesktopCanvasUIView: UIView {
         }
       }
     }
+    pointerInput.refresh()
   }
 
   private func touchContext() -> RemoteDesktopCanvasTouch.Context {
     RemoteDesktopCanvasTouch.Context(
       isTrackpad: touchMode == .trackpad,
-      canControl: canControl,
+      canControl: canControl && stream.canControl,
       countsClicks: countsClicks,
       holdsMouseKey: stream.holdsMouseKey,
       isMac: hostIsMacOS,
@@ -305,23 +361,18 @@ final class RemoteDesktopCanvasUIView: UIView {
       viewport: viewport,
       videoSize: video,
       containerSize: container,
-      lift: Double(lift)
+      lift: Double(lift),
+      cursor: .init(x: stream.cursor.x, y: stream.cursor.y)
     )
   }
 
   /// Moves the picture up while the keyboard is there, so that it does not cover the pointer.
-  private func liftForKeyboard() {
-    let picture = videoContainer.frame
-    lift =
-      keyboardTop.map {
-        RemoteDesktopLayout.lift(above: $0, below: viewport.covers.top, pointer: pointerPosition.y, picture: picture)
-      } ?? 0
+  private func liftForKeyboard(layout: Bool = false) {
+    let next = keyboardAvoidance.lift(for: stream.pointer, in: pointerContext, cursor: cursor, layout: layout)
+    guard next != Double(lift) else { return }
+    lift = next
     stage.frame.origin.y = -lift
-  }
-
-  private var pointerPosition: CGPoint {
-    let point = viewport.viewPoint(forNormalized: cursor.x, y: cursor.y, videoSize: video, containerSize: container)
-    return CGPoint(x: point.x, y: point.y)
+    pointerInput.refresh()
   }
 
   private var container: RemoteDesktopViewport.Size {
@@ -332,11 +383,20 @@ final class RemoteDesktopCanvasUIView: UIView {
     RemoteDesktopViewport.Size(width: Double(videoSize.width), height: Double(videoSize.height))
   }
 
+  /// Where the picture's view starts on the screen. A split view can move the window itself.
+  private var screenOrigin: CGPoint {
+    guard let window else { return convert(CGPoint.zero, to: nil) }
+    return convert(CGPoint.zero, to: window.screen.coordinateSpace)
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     if lastBoundsSize != .zero, bounds.size != lastBoundsSize {
       stopScrollGlide()
     }
+    let origin = screenOrigin
+    if lastBoundsSize != bounds.size || lastOrigin != origin { panningAfterResize = true }
+    lastOrigin = origin
     lastBoundsSize = bounds.size
     stage.frame = CGRect(x: 0, y: -lift, width: bounds.width, height: bounds.height)
     var clamped = viewport
@@ -356,22 +416,27 @@ final class RemoteDesktopCanvasUIView: UIView {
     stream.decoder.layer.frame = videoContainer.bounds
     CATransaction.commit()
     fallbackImageView.frame = videoContainer.bounds
-    if keyboardTop != nil { liftForKeyboard() }
-    updateCursorOverlay()
+    updateCursorOverlay(layout: true)
+    pointerInput.refresh()
+    if panningAfterResize { updateEdgeClock() }
   }
 
-  private func updateCursorOverlay() {
-    // The buttons act where the pointer is, so it stays in sight with them.
-    let steering = canControl && (touchMode == .trackpad || showsMouseKeys)
-    let byFinger = canControl && !steering
+  private func updateCursorOverlay(layout: Bool = false) {
+    if layout, panningAfterResize {
+      stream.layoutPointer(in: pointerContext)
+      readCursor()
+    }
+    if keyboardTop != nil { liftForKeyboard(layout: layout) }
     let videoBounds = videoContainer.bounds
-    // A steered pointer stays visible when Windows hides its own. Never overlay a visible host pointer.
-    let drawLocally = !cursorIncluded || (localCursorEnabled && !cursor.visible)
-    let showPin =
-      hasPicture && !byFinger && drawLocally && cursor.isDrawn(steering: steering, inPicture: cursorIncluded)
-      && videoBounds.width > 0 && videoBounds.height > 0
-    cursorPin.isHidden = !showPin
-    guard showPin else { return }
+    guard hasPicture, videoBounds.width > 0, videoBounds.height > 0,
+      let cursor = stream.pointer.overlay(
+        for: self.cursor, included: cursorIncluded, in: pointerContext, localCursorEnabled: localCursorEnabled,
+        touchSteering: touchMode == .trackpad || showsMouseKeys)
+    else {
+      cursorPin.isHidden = true
+      return
+    }
+    cursorPin.isHidden = false
     // Draw the pointer at its real size relative to how large the desktop is drawn on this device.
     let scale = RemoteDesktopCursorMetrics.scale(
       videoRectWidth: Double(videoBounds.width),
@@ -379,6 +444,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     )
     cursorPin.configure(
       shape: cursor.shape,
+      picture: cursorPicture,
       dragging: isTrackpadDragging || stream.holdsMouseKey,
       modifiersActive: hasStickyModifiers,
       readOnly: !canControl,
@@ -387,6 +453,72 @@ final class RemoteDesktopCanvasUIView: UIView {
     let x = cursor.x.isFinite ? min(1, max(0, cursor.x)) : 0.5
     let y = cursor.y.isFinite ? min(1, max(0, cursor.y)) : 0.5
     cursorPin.positionHotspot(at: CGPoint(x: x * videoBounds.width, y: y * videoBounds.height))
+  }
+
+  // MARK: - Mouse and trackpad
+
+  var pointerContext: RemoteDesktopHardwarePointer.Context {
+    var context = RemoteDesktopHardwarePointer.Context(
+      viewport: viewport, video: video, container: container, lift: lift, keyboardTop: keyboardTop.map { Double($0) },
+      canControl: canControl && stream.canControl, hasPicture: hasPicture && !stream.isSwitchingDisplay,
+      live: pointerEnabled && stream.pointerLive && window != nil, isMac: hostIsMacOS,
+      screenWidth: activeDisplayScrollWidth, controls: pointerControls)
+    let origin = screenOrigin
+    context.screenOrigin = .init(x: origin.x, y: origin.y)
+    return context
+  }
+
+  func mouseChanged(connected: Bool) {
+    guard connected != stream.mouseConnected else { return }
+    stream.mouseConnected = connected
+    if !connected { stream.nativePointer = UIDevice.current.userInterfaceIdiom != .phone }
+  }
+
+  func receivePointer(_ action: RemoteDesktopHardwarePointer.Action, at point: CGPoint, flags: UIKeyModifierFlags) {
+    panningAfterResize = false
+    if !stream.nativePointer { stream.nativePointer = true }
+    stream.sendPointer(action, at: .init(x: point.x, y: point.y), flags: flags, in: pointerContext)
+    syncCursorOverlayFromStream()
+    updateEdgeClock()
+  }
+
+  private func updateEdgeClock() {
+    if stream.pointer.pan(in: pointerContext, seconds: 1.0 / 60) == nil {
+      stopEdgeClock()
+    } else if edgeClock == nil {
+      let link = CADisplayLink(target: self, selector: #selector(panAtPointer))
+      link.add(to: .main, forMode: .common)
+      edgeClock = link
+    }
+  }
+
+  @objc private func panAtPointer(_ link: CADisplayLink) {
+    guard let point = stream.pointer.location,
+      let next = stream.pointer.pan(in: pointerContext, seconds: link.targetTimestamp - link.timestamp)
+    else { return stopEdgeClock() }
+    lift = next.lift
+    commitViewport(next.viewport)
+    // Layout moves the desktop locally. The next physical event carries the new hotspot.
+    guard !panningAfterResize else { return }
+    stream.sendPointer(.hover, at: point, flags: [], in: pointerContext, panning: true)
+    syncCursorOverlayFromStream()
+  }
+
+  private func stopEdgeClock() {
+    edgeClock?.invalidate()
+    edgeClock = nil
+  }
+
+  func leavePointer(hoverEnded: Bool = false) {
+    stream.leavePointer(hoverEnded: hoverEnded)
+    if stream.pointer.location == nil { stopEdgeClock() }
+    updateCursorOverlay()
+  }
+
+  func releasePointer() {
+    stopEdgeClock()
+    stream.releasePointer()
+    updateCursorOverlay()
   }
 
   // MARK: - Gesture Handlers
@@ -405,6 +537,12 @@ final class RemoteDesktopCanvasUIView: UIView {
           .left, .click, at: CGPoint(x: point.x, y: point.y), order: order,
           haptic: hapticLight, intensity: order == .next ? 0.65 : 0.45
         )
+
+      case .desktopClick(let point):
+        guard canControl, !stream.holdsMouseKey else { continue }
+        stream.sendMouseButton(.left, action: .click, x: point.x, y: point.y)
+        syncCursorOverlayFromStream()
+        hapticLight.impactOccurred(intensity: 0.45)
 
       case .directDoubleClick(let point):
         click(.left, .doubleClick, at: CGPoint(x: point.x, y: point.y), haptic: hapticLight, intensity: 0.65)
@@ -462,9 +600,11 @@ final class RemoteDesktopCanvasUIView: UIView {
         stream.sendWheel(deltaX: dx, deltaY: dy, x: anchor.x, y: anchor.y)
 
       case .pinch(let anchor, let factor, let dx, let dy):
+        leavePointer()
         applyPinch(anchor: anchor, factor: factor, dx: dx, dy: dy)
 
       case .panViewport(let dx, let dy):
+        leavePointer()
         applyViewportPan(dx: dx, dy: dy)
       }
     }
@@ -475,6 +615,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     let anchor = RemoteDesktopViewport.Point(x: Double(center.x), y: Double(center.y))
     switch gesture.state {
     case .began:
+      stopEdgeClock()
       stopScrollGlide()
       let scale = Double(gesture.scale)
       if scale.isFinite, scale > 0, scale != 1 {
@@ -486,8 +627,8 @@ final class RemoteDesktopCanvasUIView: UIView {
       guard scale.isFinite, scale > 0, scale != 1 else { return }
       applyPinch(anchor: anchor, factor: scale)
       gesture.scale = 1
-    case .ended, .cancelled, .failed:
-      break
+    case .ended:
+      if stream.pointer.location != nil { receivePointer(.hover, at: center, flags: gesture.modifierFlags) }
     default:
       break
     }
@@ -543,7 +684,12 @@ final class RemoteDesktopCanvasUIView: UIView {
     case .trackpad:
       stream.sendTrackpadMouseButton(button, action: action, order: order)
     case .direct:
-      guard let point, let norm = picturePoint(at: point) else { return }
+      guard let point,
+        let norm = surfaceGesture.engine.picturePoint(at: .init(x: point.x, y: point.y), in: touchContext())
+      else {
+        if button == .left { stream.missedClick() }
+        return
+      }
       // One that follows goes where the first went, so the pointer stays there.
       if order == .first { stream.sendDirectMove(x: norm.x, y: norm.y) }
       stream.sendMouseButton(button, action: action, x: norm.x, y: norm.y, order: order)
@@ -554,38 +700,26 @@ final class RemoteDesktopCanvasUIView: UIView {
 
   // MARK: - Coordinate Helpers
 
-  /// Where on the computer's screen a point of this view is, or nil beside the picture.
-  private func picturePoint(at point: CGPoint) -> RemoteDesktopViewport.Point? {
-    let slack = CGFloat(RemoteDesktopCanvasTouch.edgeSlack)
-    let near = videoContainer.frame.insetBy(dx: -slack, dy: -slack)
-    return near.contains(convert(point, to: stage)) ? normalizedPoint(for: point) : nil
-  }
-
-  private func normalizedPoint(for point: CGPoint) -> RemoteDesktopViewport.Point? {
-    viewport.normalizedPoint(
-      for: RemoteDesktopViewport.Point(x: Double(point.x), y: Double(point.y + lift)),
-      videoSize: video,
-      containerSize: container,
-      clampToBounds: true
-    )
-  }
-
   private func applyViewportPan(dx: Double, dy: Double) {
     var next = viewport
     next.pan(dx: dx, dy: dy, videoSize: video, containerSize: container)
     commitViewport(next)
   }
 
-  private func syncCursorOverlayFromStream() {
+  private func readCursor() {
     cursor = stream.cursor
+    cursorPicture = stream.cursorImages.picture(for: cursor)
+  }
+
+  private func syncCursorOverlayFromStream() {
+    readCursor()
     updateCursorOverlay()
   }
 
   private func autoFollowZoomedCursor() {
-    cursor = stream.cursor
-    defer { if keyboardTop != nil { liftForKeyboard() } }
+    readCursor()
     guard viewport.scale > 1.0 else {
-      updateCursorOverlay()
+      updateCursorOverlay(layout: true)
       return
     }
     var next = viewport
@@ -598,7 +732,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     if next != viewport {
       commitViewport(next)
     } else {
-      updateCursorOverlay()
+      updateCursorOverlay(layout: true)
     }
   }
 
@@ -615,8 +749,9 @@ final class RemoteDesktopCanvasUIView: UIView {
 /// have been delivered in each frame.
 private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
   private let contextProvider: () -> RemoteDesktopCanvasTouch.Context
+  private let delayedClick: () -> Void
   private let perform: ([RemoteDesktopCanvasTouch.Action]) -> Void
-  private var engine = RemoteDesktopCanvasTouch()
+  private(set) var engine = RemoteDesktopCanvasTouch()
   private var activeTouches: [UITouch] = []
   private var fingerIds: [ObjectIdentifier: Int] = [:]
   private var nextFingerId = 1
@@ -626,11 +761,14 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
 
   init(
     context: @escaping () -> RemoteDesktopCanvasTouch.Context,
+    delayedClick: @escaping () -> Void,
     perform: @escaping ([RemoteDesktopCanvasTouch.Action]) -> Void
   ) {
     self.contextProvider = context
+    self.delayedClick = delayedClick
     self.perform = perform
     super.init(target: nil, action: nil)
+    allowedTouchTypes = [UITouch.TouchType.direct, .indirect, .pencil].map { NSNumber(value: $0.rawValue) }
   }
 
   var isTrackpadFollowing: Bool { engine.isTrackpadFollowing }
@@ -653,12 +791,18 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
     tell(engine.settleTap(in: contextProvider()))
   }
 
+  func handOff() {
+    let actions = engine.handOff(in: contextProvider())
+    discardTouches()
+    if !actions.isEmpty { perform(actions) }
+  }
+
   func tearDown() {
     let context = contextProvider()
     let actions = handleEnvironmentChange(
       modeChanged: false,
       countsChanged: false,
-      controlLost: !context.canControl,
+      controlChanged: !context.canControl,
       displayChanged: true,
       countsClicks: context.countsClicks
     )
@@ -670,18 +814,26 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
   func handleEnvironmentChange(
     modeChanged: Bool,
     countsChanged: Bool,
-    controlLost: Bool,
+    controlChanged: Bool,
     displayChanged: Bool,
     countsClicks: Bool
   ) -> [RemoteDesktopCanvasTouch.Action] {
-    let hadTouches = !activeTouches.isEmpty
+    if engine.hasPendingClick, !displayChanged, contextProvider().canControl, modeChanged || countsChanged {
+      settleTap()
+    }
     let actions = engine.handleEnvironmentChange(
       modeChanged: modeChanged,
       countsChanged: countsChanged,
-      controlLost: controlLost,
+      controlChanged: controlChanged,
       displayChanged: displayChanged,
       countsClicks: countsClicks
     )
+    discardTouches()
+    return actions
+  }
+
+  private func discardTouches() {
+    let hadTouches = !activeTouches.isEmpty
     activeTouches.removeAll()
     fingerIds.removeAll()
     keepTime()
@@ -690,15 +842,11 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
       isEnabled = false
       isEnabled = true
     }
-    return actions
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-    guard Self.pointerButtons(of: event).isAccepted else {
-      for touch in touches { ignore(touch, for: event) }
-      return
-    }
     pruneEndedTouches()
+    (view as? RemoteDesktopCanvasUIView)?.leavePointer()
     let existing = activeTouches.map { makeFinger(for: $0) }
     var added: [RemoteDesktopCanvasTouch.Finger] = []
     var time: TimeInterval = 0
@@ -743,6 +891,7 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
     removeTouches(ended)
     let remaining = activeTouches.map { makeFinger(for: $0) }
     tell(engine.touchesEnded(endedFingers, remaining: remaining, at: time, in: contextProvider()))
+    if engine.hasPendingClick { delayedClick() }
     if activeTouches.isEmpty {
       state = state == .possible ? .failed : .ended
     }
@@ -813,12 +962,6 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
     }
   }
 
-  private static func pointerButtons(of event: UIEvent) -> RemoteDesktopCanvasTouch.PointerButtons {
-    let mask = event.buttonMask
-    if mask.isEmpty { return .none }
-    return mask == .primary ? .primary : .nonPrimary
-  }
-
   private func tell(_ actions: [RemoteDesktopCanvasTouch.Action]) {
     if engine.isActivelyRecognizing {
       state = state == .possible ? .began : .changed
@@ -848,6 +991,7 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
 /// Crisp high-contrast local cursor overlay rendered at the projected trackpad hotspot so pointer
 /// movement has zero perceived network latency even over cellular relays.
 private final class RemoteDesktopCursorOverlayView: UIView {
+  private let pictureLayer = CALayer()
   private let edgeLayer = CAShapeLayer()
   private let inkLayer = CAShapeLayer()
   private let ringLayer = CAShapeLayer()
@@ -873,6 +1017,7 @@ private final class RemoteDesktopCursorOverlayView: UIView {
       shape.lineCap = .round
       layer.addSublayer(shape)
     }
+    layer.addSublayer(pictureLayer)
     draw(pointer)
   }
 
@@ -881,19 +1026,35 @@ private final class RemoteDesktopCursorOverlayView: UIView {
 
   func configure(
     shape: RemoteDesktopCursorState.Shape,
+    picture: RemoteDesktopCursorImage.Picture?,
     dragging: Bool,
     modifiersActive: Bool,
     readOnly: Bool,
     scale: Double
   ) {
     let factor = RemoteDesktopCursorMetrics.clamp(scale)
-    if currentShape != shape || currentScale != factor {
+    let changed = currentShape != shape || currentScale != factor
+    if changed {
       currentShape = shape
       currentScale = factor
       pointer = RemoteDesktopPointer(shape)
       draw(pointer)
     }
-    alpha = readOnly ? 0.55 : 1.0
+    if changed || edgeLayer.isHidden != (picture != nil) || (pictureLayer.contents as AnyObject?) !== picture?.bitmap {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      edgeLayer.isHidden = picture != nil
+      inkLayer.isHidden = picture != nil
+      pictureLayer.contents = picture?.bitmap
+      if let picture {
+        pictureLayer.frame = CGRect(
+          x: pointer.hotspot.x * factor - picture.hotspot.x,
+          y: pointer.hotspot.y * factor - picture.hotspot.y,
+          width: picture.size.width, height: picture.size.height)
+      }
+      CATransaction.commit()
+    }
+    alpha = readOnly && picture == nil ? 0.55 : 1.0
     if dragging || modifiersActive {
       ringLayer.isHidden = false
       let ringColor = dragging ? UIColor(Palette.switchOn) : UIColor(Palette.paneYou)
@@ -937,7 +1098,8 @@ private final class RemoteDesktopCursorOverlayView: UIView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     edgeLayer.path = scaledPath
-    edgeLayer.lineWidth = CGFloat(RemoteDesktopCursorMetrics.lineWidth(base: pointer.solid ? 3.2 : 4.4, scale: currentScale))
+    edgeLayer.lineWidth = CGFloat(
+      RemoteDesktopCursorMetrics.lineWidth(base: pointer.solid ? 3.2 : 4.4, scale: currentScale))
     edgeLayer.shadowRadius = 3 * factor
     edgeLayer.shadowOffset = CGSize(width: 0, height: 1.5 * factor)
     inkLayer.path = scaledPath

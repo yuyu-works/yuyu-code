@@ -1,5 +1,5 @@
 import { overviewAnswerMatches, permissionAnswerKey, permissionToVerify } from '../../../../../../yuyu_kit/src/main/ets/index';
-import type { InboxSenderThread, OpenRequest } from '../../../../../../yuyu_kit/src/main/ets/index';
+import type { AgentInboxAnswer, AgentInboxItem, InboxSenderThread, OpenRequest } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { NeedItem, PendingSessionAskState } from '../../state/RequestStore';
 import { withSessionChanges } from '../../state/SessionUpdates';
 import type { TeamOverviewRow } from '../YuyuTeamViewText';
@@ -75,6 +75,22 @@ function scopedKey(hostId: string, key: string): string {
 
 export function needKey(line: NeedLine): string {
   return scopedKey(line.hostId, line.key);
+}
+
+// Only a Bot with no outstanding action can go straight to chat.
+export function inboxRowDetail(thread: InboxSenderThread): AgentInboxItem | undefined {
+  const action = thread.waitingHandOff ?? thread.allItems.find(msg =>
+    msg.status === 'open' && (msg.options?.length ?? 0) > 0 &&
+    (msg.kind === 'default_chosen' || msg.kind === 'failed' || msg.kind === 'report'));
+  if (action) return action;
+  if (thread.sender.kind === 'bot' && !thread.allItems.some(msg => msg.kind === 'hand_off' && msg.status === 'open')) {
+    return undefined;
+  }
+  return thread.latest;
+}
+
+export function inboxReadTarget(thread: InboxSenderThread, item: AgentInboxItem): InboxSenderThread {
+  return withSessionChanges(thread, { latest: item, earlier: [], allItems: [item] });
 }
 
 function requestWithoutGenUiDraft(request: OpenRequest | undefined): OpenRequest | undefined {
@@ -179,4 +195,119 @@ export function resolveInboxTarget(hostId: string, id: string, candidates: Inbox
   if (matches.length === 0) return undefined;
   if (matches.length > 1) return null;
   return { hostId: matches[0].hostId, key: matches[0].key };
+}
+
+function lenPrefixed(value: string | undefined): string {
+  if (value === undefined) return '-:';
+  return `${value.length}:${value}`;
+}
+
+function encodeInboxAnswer(answer: AgentInboxAnswer | undefined): string {
+  if (answer === undefined) return '-:';
+  if (typeof answer === 'string') return `s:${lenPrefixed(answer)}`;
+  return `r:${lenPrefixed(answer.option)}:${lenPrefixed(answer.text)}`;
+}
+
+/**
+ * Compact revision key for an inbox sender thread covering every field rendered in YuyuNeedPage
+ * or read by click, selection, and sender-action handlers.
+ */
+export function inboxThreadRevision(thread: InboxSenderThread): string {
+  const parts: string[] = [
+    thread.id,
+    thread.hostId,
+    thread.sender.kind,
+    thread.sender.id,
+    thread.latest.id,
+    thread.isMuted ? '1' : '0',
+    thread.supportsSenderActions ? '1' : '0',
+    thread.hasWaitingHandOff ? '1' : '0',
+    thread.waitingHandOff?.id ?? '',
+    thread.hasUnread ? '1' : '0',
+    thread.isUnreadFailure ? '1' : '0',
+    `${thread.sortTimestamp}`,
+    `${thread.allItems.length}`,
+  ];
+  for (let i = 0; i < thread.allItems.length; i++) {
+    const item = thread.allItems[i];
+    const done = item.done;
+    parts.push(
+      item.id,
+      item.unread ? '1' : '0',
+      `${item.createdAt}`,
+      `${item.updatedAt}`,
+      item.kind,
+      item.status,
+      done !== undefined ? `${done.at}:${encodeInboxAnswer(done.answer)}:${lenPrefixed(done.label)}:${lenPrefixed(done.outcome)}` : '',
+      item.laterAt !== undefined ? `${item.laterAt}` : '',
+      `${item.options?.length ?? 0}`,
+      lenPrefixed(item.title),
+      item.sessionId,
+      lenPrefixed(item.taskTitle),
+      item.agentName ?? '',
+      item.agentId ?? '',
+      item.botId ?? '',
+      lenPrefixed(item.notDone),
+      item.sessionArchived === true ? '1' : '0',
+      item.wasArchived === true ? '1' : '0',
+      item.autoArchiveSummary === true ? '1' : '0',
+    );
+  }
+  return parts.join('\u0001');
+}
+
+function sameNeedHost(a: NeedHost, b: NeedHost): boolean {
+  return a.id === b.id && a.name === b.name && a.online === b.online && a.loaded === b.loaded;
+}
+
+function sameTeamOverviewRow(a: TeamOverviewRow, b: TeamOverviewRow): boolean {
+  return a.teamId === b.teamId &&
+    a.requestId === b.requestId &&
+    a.kind === b.kind &&
+    a.person === b.person &&
+    a.isMine === b.isMine &&
+    a.title === b.title &&
+    a.detail === b.detail &&
+    a.askedAt === b.askedAt;
+}
+
+function sameNeedReview(a: NeedReview, b: NeedReview): boolean {
+  return a.hostId === b.hostId &&
+    a.key === b.key &&
+    a.kind === b.kind &&
+    a.title === b.title &&
+    a.detail === b.detail &&
+    a.at === b.at &&
+    a.revision === b.revision &&
+    a.unread === b.unread &&
+    a.messageId === b.messageId &&
+    a.status === b.status &&
+    a.danger === b.danger;
+}
+
+/** Field-by-field NeedView equality that exits on the first mismatch without allocating strings. */
+export function sameNeedView(a: NeedView, b: NeedView): boolean {
+  if (a === b) return true;
+  if (a.empty !== b.empty) return false;
+  if (a.unreadHosts.length !== b.unreadHosts.length) return false;
+  if (a.notes.length !== b.notes.length) return false;
+  if (a.teams.length !== b.teams.length) return false;
+  if (a.waiting.length !== b.waiting.length) return false;
+  if (a.messages.length !== b.messages.length) return false;
+  for (let i = 0; i < a.unreadHosts.length; i++) {
+    if (a.unreadHosts[i] !== b.unreadHosts[i]) return false;
+  }
+  for (let i = 0; i < a.notes.length; i++) {
+    if (a.notes[i].state !== b.notes[i].state || !sameNeedHost(a.notes[i].host, b.notes[i].host)) return false;
+  }
+  for (let i = 0; i < a.teams.length; i++) {
+    if (!sameTeamOverviewRow(a.teams[i], b.teams[i])) return false;
+  }
+  for (let i = 0; i < a.waiting.length; i++) {
+    if (!sameNeedReview(a.waiting[i], b.waiting[i])) return false;
+  }
+  for (let i = 0; i < a.messages.length; i++) {
+    if (!sameNeedReview(a.messages[i], b.messages[i])) return false;
+  }
+  return true;
 }

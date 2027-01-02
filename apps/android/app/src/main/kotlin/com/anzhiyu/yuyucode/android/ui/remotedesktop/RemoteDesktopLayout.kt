@@ -1,8 +1,13 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import com.anzhiyu.yuyucode.kit.model.DesktopMouseArea
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportArea
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import kotlin.math.abs
@@ -55,6 +60,11 @@ internal object RemoteDesktopMetrics {
     const val KEY_ROW_HEIGHT = 56f
     const val KEY_ROW_PADDING = 8f
 
+    const val SHORTCUT_HEIGHT = 44f
+    const val SHORTCUT_GAP = 8f
+    const val SHORTCUT_SHIFT = 52f
+    const val SIDE_SHORTCUT_WIDTH = 64f
+
     /** Larger text wraps instead of pushing its neighbors away. */
     const val MAX_FONT_SCALE = 1.3f
 }
@@ -70,6 +80,11 @@ internal data class RemoteDesktopLayoutInput(
     val insetBottom: Float = 0f,
     val tablet: Boolean = false,
     val fontScale: Float = 1f,
+    /** True only when at least one shortcut is kept at hand and the strip is not hidden. */
+    val hasHandShortcuts: Boolean = false,
+    val showMouseKeys: Boolean = true,
+    /** Height of the top-left latency pill when visible in landscape, or zero when hidden. */
+    val latencyHeight: Float = 0f,
 )
 
 /** Where everything that stays on screen goes, in dp from its top left corner. */
@@ -89,7 +104,22 @@ internal data class RemoteDesktopLayout(
     val toolbarInset: Float,
     /** The largest the Controls panel gets. */
     val panel: Rect,
+    val shortcuts: Rect? = null,
+    val shortcutsBacking: Rect? = null,
 ) {
+    /** Only the visible toolbar or keyboard row obscures the desktop under the mouse. */
+    fun mouseArea(
+        window: RemoteDesktopLayoutInput, toolbarVisible: Boolean, covered: Float, video: Rect,
+        display: RemoteDesktopDisplay? = null, mac: Boolean = false,
+    ): DesktopMouseArea {
+        val right = if (toolbarVisible && sideways) clear.right else window.width - window.insetRight
+        val bottom = window.height - max(covered, window.insetBottom)
+        val bar = if (toolbarVisible && !sideways) DesktopMouseArea.Toolbar(toolbar.left, toolbar.right, toolbar.top) else null
+        return DesktopMouseArea(
+            video.left, video.top, video.width, video.height, clear.left, clear.top, right, bottom, display, mac, bar,
+        )
+    }
+
     /** [clear] in the terms of a zoomed picture, which can bring each of its edges there. */
     val viewportArea: TrackpadViewportArea
         get() = if (picture.isEmpty) {
@@ -105,6 +135,10 @@ internal data class RemoteDesktopLayout(
 
     /** Whether the picture at [drawn] reaches under the toolbar, which then needs a backing. */
     fun toolbarCovers(drawn: Rect): Boolean = drawn.overlaps(strip.deflate(ROUNDING))
+
+    /** Whether the picture at [drawn] reaches under the hand shortcut strip, which then needs a backing. */
+    fun shortcutsCover(drawn: Rect): Boolean =
+        shortcuts != null && drawn.overlaps(shortcuts.deflate(ROUNDING))
 
     /**
      * The mouse keys that are wholly on the picture at [drawn], which has to show through them. The
@@ -157,10 +191,9 @@ private const val MOUSE_KEYS_WIDTH =
     MIDDLE_FROM_EDGE + 2f * MOUSE_KEY_STEP + RemoteDesktopMetrics.MOUSE_KEY_TARGET / 2f
 
 /**
- * Places the picture, the toolbar, the mouse keys and the panel. The controls use the black bars
- * beside the picture and float over it only where the bars are too small. The picture makes room for
- * the toolbar, by moving into the opposite bar and on a tablet also by getting smaller. For the mouse
- * keys it moves on a tablet alone.
+ * Places the picture, the toolbar, the mouse keys, the optional hand shortcut strip and the panel.
+ * When [RemoteDesktopLayoutInput.hasHandShortcuts] is false, every box matches mainline exactly.
+ * The four toolbar buttons never move for the shortcut strip.
  */
 internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktopLayout {
     val sideways = input.width > input.height && !input.tablet
@@ -172,6 +205,7 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktop
     }
     val beside = !sideways && fitBeside(input, toolbar)
     val picture = outOfTheWay(input, clear, sideways, if (beside) toolbar.top else mouseKeysTop(toolbar))
+
     val targets = LinkedHashMap<RemoteDesktopControl, Rect>()
     if (sideways) {
         // Turning the phone brings the rightmost item to the top.
@@ -186,14 +220,25 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktop
         }
     }
 
+    val shortcuts = if (input.hasHandShortcuts) {
+        shortcutStripBounds(input, toolbar, picture, sideways, beside)
+    } else null
+    val shortcutsBacking = shortcuts?.let { box ->
+        if (sideways) Rect(0f, 0f, box.right + 4f, input.height)
+        else Rect(0f, box.top - 4f, input.width, toolbar.top)
+    }
+
     val mouseKeys = when {
-        sideways -> sideMouseKeys(input, toolbar)
+        sideways -> sideMouseKeys(input, toolbar, shortcuts)
         beside -> mouseKeysBeside(input, toolbar)
-        else -> bottomMouseKeys(input, toolbar, picture)
+        else -> bottomMouseKeys(input, toolbar, picture, shortcuts != null)
     }
     // A small split-screen window has no room for them. The gestures on the picture still work.
     val screen = Rect(input.insetLeft, input.insetTop, input.width - input.insetRight, input.height)
-    if (mouseKeys.values.all { screen.holds(it) } && !anyOverlap(mouseKeys.values + toolbar)) targets += mouseKeys
+    val obstacles = if (shortcuts != null) listOf(toolbar, shortcuts) else listOf(toolbar)
+    if (mouseKeys.values.all { screen.holds(it) } && !anyOverlap(mouseKeys.values + obstacles)) {
+        targets += mouseKeys
+    }
 
     return RemoteDesktopLayout(
         sideways = sideways,
@@ -208,7 +253,41 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktop
         targets = targets,
         toolbarInset = if (sideways) input.insetRight else 0f,
         panel = panelBounds(input, toolbar, sideways),
+        shortcuts = shortcuts,
+        shortcutsBacking = shortcutsBacking,
     )
+}
+
+private fun shortcutStripBounds(
+    input: RemoteDesktopLayoutInput,
+    toolbar: Rect,
+    picture: Rect,
+    sideways: Boolean,
+    beside: Boolean,
+): Rect? {
+    if (sideways) {
+        val latencyOffset = if (input.latencyHeight > 0f) input.latencyHeight + 6f else 0f
+        val top = input.insetTop + 8f + latencyOffset
+        val bottom = input.height - input.insetBottom - 8f
+        if (bottom - top < RemoteDesktopMetrics.SHORTCUT_HEIGHT) return null
+        if (toolbar.left - input.insetLeft < RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH) return null
+        // Sit inside the left black bar when it fits; otherwise pin to the left safe edge and back it.
+        val left = if (picture.left - input.insetLeft >= RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH + 4f) {
+            picture.left - 4f - RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH
+        } else {
+            input.insetLeft
+        }
+        return Rect(left, top, left + RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH, bottom)
+    }
+    val bottom = toolbar.top - RemoteDesktopMetrics.SHORTCUT_GAP
+    val top = bottom - RemoteDesktopMetrics.SHORTCUT_HEIGHT
+    if (top < input.insetTop) return null
+    val left = input.insetLeft
+    val maxRight = input.width - input.insetRight
+    val wheelLeft = maxRight - WHEEL_FROM_EDGE - RemoteDesktopMetrics.WHEEL_TARGET_WIDTH / 2f
+    val right = if (beside && input.showMouseKeys) min(maxRight, wheelLeft - 8f) else maxRight
+    if (right - left < 64f) return null
+    return Rect(left, top, right, bottom)
 }
 
 /** The shared column of notices, before the top inset and latency label are applied. */
@@ -245,7 +324,6 @@ private fun bottomToolbar(input: RemoteDesktopLayoutInput): Rect {
         else -> min(room, RemoteDesktopMetrics.TOOLBAR_MAX_LENGTH)
     }
     val left = input.insetLeft + (room - width) / 2f
-    // Icon, gap and two lines of label.
     val height = max(RemoteDesktopMetrics.TOOLBAR_HEIGHT, 34f + 30f * input.fontScale)
     val bottom = input.height - input.insetBottom
     return Rect(left, bottom - height, left + width, bottom)
@@ -320,16 +398,18 @@ private fun bottomMouseKeys(
     input: RemoteDesktopLayoutInput,
     toolbar: Rect,
     picture: Rect,
+    shortcuts: Boolean,
 ): Map<RemoteDesktopControl, Rect> {
     val middleX = input.width / 2f
-    val keyY = toolbar.top - MOUSE_KEYS_ABOVE
+    val originalY = toolbar.top - MOUSE_KEYS_ABOVE
+    val keyY = if (shortcuts) originalY - RemoteDesktopMetrics.SHORTCUT_SHIFT else originalY
     val left = mouseKey(middleX - MOUSE_KEY_SPREAD, keyY)
     val right = mouseKey(middleX + MOUSE_KEY_SPREAD, keyY)
     val edge = input.width - input.insetRight
     val halfWheel = RemoteDesktopMetrics.WHEEL_HEIGHT / 2f
     val halfKey = RemoteDesktopMetrics.MOUSE_KEY_TARGET / 2f
     // The wheel and the middle key share a line below the picture, as far down as the rest allows.
-    var lowest = keyY
+    var lowest = if (shortcuts) toolbar.top - RemoteDesktopMetrics.SHORTCUT_SHIFT - halfWheel else originalY
     if (edge - MIDDLE_FROM_EDGE - halfKey < right.right) lowest = min(lowest, right.top - halfKey)
     val lineY = min(picture.bottom + 12f + halfWheel, lowest)
     return mapOf(
@@ -340,11 +420,19 @@ private fun bottomMouseKeys(
     )
 }
 
-private fun sideMouseKeys(input: RemoteDesktopLayoutInput, toolbar: Rect): Map<RemoteDesktopControl, Rect> {
+private fun sideMouseKeys(
+    input: RemoteDesktopLayoutInput,
+    toolbar: Rect,
+    shortcuts: Rect?,
+): Map<RemoteDesktopControl, Rect> {
     val halfWheel = RemoteDesktopMetrics.WHEEL_HEIGHT / 2f
     val halfKey = RemoteDesktopMetrics.MOUSE_KEY_TARGET / 2f
     // The middle of the picture, or as close to it as a narrow window lets both keys be.
-    val middleX = min(input.width / 2f, toolbar.left - MOUSE_KEY_SPREAD - halfKey)
+    val maxMiddle = toolbar.left - MOUSE_KEY_SPREAD - halfKey
+    val minMiddle = (shortcuts?.right ?: 0f) + MOUSE_KEY_SPREAD + halfKey
+    val middleX = min(input.width / 2f, maxMiddle).let {
+        if (shortcuts != null && minMiddle <= maxMiddle) max(it, minMiddle) else it
+    }
     val keyY = input.height - max(64f, input.insetBottom + halfKey)
     val left = mouseKey(middleX - MOUSE_KEY_SPREAD, keyY)
     val right = mouseKey(middleX + MOUSE_KEY_SPREAD, keyY)
@@ -388,6 +476,25 @@ internal fun scrollingCellWidth(
     } ?: base
 }
 
+/** Widen the buttons just enough to reveal part of the next label when the row scrolls. */
+internal fun shortcutWidths(
+    room: Float,
+    natural: List<Float>,
+    gap: Float = RemoteDesktopMetrics.KEY_GAP,
+    padding: Float = RemoteDesktopMetrics.KEY_ROW_PADDING,
+): List<Float> {
+    if (natural.isEmpty() || natural.sum() + gap * (natural.size - 1) + 2 * padding <= room) return natural
+    for (extra in 0..32) {
+        var x = padding
+        for (width in natural) {
+            if ((room - x) / (width + extra) in 0.3f..0.7f) return natural.map { it + extra }
+            x += width + extra + gap
+            if (x >= room) break
+        }
+    }
+    return natural
+}
+
 /** The width of each of [count] keys in the row above the keyboard, which has [room] to scroll in. */
 internal fun keyWidth(room: Float, count: Int): Float = scrollingCellWidth(
     room = room,
@@ -407,6 +514,62 @@ internal fun panelTileWidth(panelWidth: Float, count: Int, fontScale: Float): Fl
     padding = RemoteDesktopMetrics.PANEL_PADDING,
     change = -4..30,
 )
+
+internal class DesktopKeyboardPlacement(val shift: Float, private val mouse: Boolean, private val usedMouse: Boolean) {
+    fun applyBounds(
+        view: TrackpadViewportState, touchArea: TrackpadViewportArea, edgeFollow: Boolean,
+    ): TrackpadViewportState {
+        if ((mouse && view.zoom > 1f) || view.area == touchArea) return view
+        val touch = view.copy(area = touchArea).withRemoteCursor(view.cursorX, view.cursorY, edgeFollow)
+        // Changing input devices must not pan the picture, even between two fingers' taps.
+        // Retry as the user pans. A different geometry starts with the ordinary touch bounds.
+        if (usedMouse && (touch.panX != view.panX || touch.panY != view.panY)) return view
+        return touch
+    }
+}
+
+private class MouseHandoff {
+    var used = false
+    var cursor = Offset.Unspecified
+}
+
+@Composable
+internal fun rememberDesktopKeyboardShift(
+    mouse: Boolean,
+    view: TrackpadViewportState,
+    fitted: Rect,
+    container: Size,
+    visibleTop: Float,
+    visibleBottom: Float,
+    margin: Float,
+): DesktopKeyboardPlacement {
+    val last = remember { floatArrayOf(0f) }
+    val handoff = remember(view.zoom, container, fitted, visibleTop, visibleBottom, margin) { MouseHandoff() }
+    val cursor = Offset(view.cursorX, view.cursorY)
+    // The keyboard margin resumes on cursor movement, independently of the pan limits.
+    val keepLift = mouse || (visibleBottom < container.height && handoff.cursor == cursor)
+    val shift = when {
+        visibleBottom >= container.height -> 0f
+        // Panning changes the unshifted bottom every frame. Only sample it on takeover or resize.
+        keepLift -> remember(handoff) {
+            last[0].coerceIn(0f, max(0f, view.drawn(fitted).bottom - visibleBottom))
+        }
+        else -> keyboardShift(
+            previous = last[0],
+            picture = view.drawn(fitted),
+            pointerY = fitted.top + fitted.height * view.desktopToViewportNormalized(view.cursorX, view.cursorY).second,
+            visibleTop = visibleTop,
+            visibleBottom = visibleBottom,
+            margin = margin,
+        )
+    }
+    SideEffect {
+        last[0] = shift
+        if (mouse) handoff.used = true
+        handoff.cursor = if (keepLift) cursor else Offset.Unspecified
+    }
+    return DesktopKeyboardPlacement(shift, mouse, handoff.used)
+}
 
 /**
  * How far the picture moves up, in the unit of its bounds, so that the keyboard does not cover the

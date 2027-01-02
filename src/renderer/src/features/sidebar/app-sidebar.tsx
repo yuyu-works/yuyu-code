@@ -88,6 +88,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
@@ -99,9 +101,6 @@ import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { isBetaPromptEligible } from '@shared/updates'
 import { HostNoticeCard } from '@renderer/features/shell/host-notice-card'
 import { useHostNotice } from '@renderer/features/shell/use-host-notice'
-import { BetaVerifyCard } from '@renderer/features/updates/beta-verify-card'
-import { UpdateCardView } from '@renderer/features/updates/update-card'
-import { FleetSidebarCard } from '@renderer/features/updates/fleet-sidebar-card'
 import { NoticeCard } from '@renderer/features/updates/update-notice'
 import { useUpdates } from '@renderer/features/updates/use-updates'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
@@ -247,7 +246,7 @@ import { RenameScope } from './rename-scope'
 import { collapsedFolderStatus, folderStatusText } from './folder-status'
 import { MIN_HIDDEN_ROWS, resolveGroupRows, ROWS_SHOWN } from './row-limit'
 import { RowEnd, SessionIndicator } from './session-indicator'
-import { SessionRow } from './session-row'
+import { ProjectSessionRow } from './project-session-row'
 import {
   readRememberedSidebarScrollTop,
   rememberSidebarScrollTop,
@@ -273,6 +272,21 @@ import { RowHostName } from './row-host-name'
 import { UnreadHosts } from './unread-hosts'
 
 // Not among the code that every start reads.
+const FleetSidebarCard = lazyPart(() =>
+  import('@renderer/features/updates/fleet-sidebar-card').then((module) => ({
+    default: module.FleetSidebarCard,
+  })),
+)
+const BetaVerifyCard = lazyPart(() =>
+  import('@renderer/features/updates/beta-verify-card').then((module) => ({
+    default: module.BetaVerifyCard,
+  })),
+)
+const UpdateCardView = lazyPart(() =>
+  import('@renderer/features/updates/update-card').then((module) => ({
+    default: module.UpdateCardView,
+  })),
+)
 
 const EMPTY_DRAFTED_IDS: ReadonlySet<string> = new Set()
 const EMPTY_PROJECT_GROUPS: readonly ProjectGroupModel[] = []
@@ -607,7 +621,9 @@ export function SidebarList() {
                     onClick={() => openTeamProject(activeTeam.summary.teamId, proj.projectId)}
                   >
                     <Glyph icon={GitBranchIcon} size={15} />
-                    <span className="truncate">{proj.name ?? proj.code}</span>
+                    <span className="truncate" title={proj.name ?? proj.code}>
+                      {proj.name ?? proj.code}
+                    </span>
                   </button>
                 ))
               )}
@@ -685,7 +701,9 @@ export function SidebarList() {
                       onClick={() => void openTeam(team.teamId)}
                     >
                       <Glyph icon={UserGroupIcon} size={15} />
-                      <span className="truncate">{team.name}</span>
+                      <span className="truncate" title={team.name}>
+                        {team.name}
+                      </span>
                     </button>
                   ))}
               {!isWebShrinkOnly && (
@@ -2297,6 +2315,7 @@ export const ProjectGroup = memo(function ProjectGroup({
   }
   const showingAllRows = open && allShown && collapsible
   const themed = useThemeComponent('sidebar.project')
+  const customRow = useThemeComponent('sidebar.session')
   const moreRef = useRef<HTMLElement>(null)
   const folderRowRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -2594,6 +2613,7 @@ export const ProjectGroup = memo(function ProjectGroup({
             <AnimatePresence initial={false}>
               {limited.rows.map((row, index) => (
                 <GroupRow
+                  defer={!isWeb && !customRow && limited.rows.length > 100 && index >= 32}
                   key={row.id}
                   row={row}
                   indent
@@ -2630,6 +2650,7 @@ export const ProjectGroup = memo(function ProjectGroup({
 
 /** A session's row or a task's, as a group lists it. */
 const GroupRow = memo(function GroupRow({
+  defer,
   row,
   indent,
   tabStopDisabled,
@@ -2637,6 +2658,7 @@ const GroupRow = memo(function GroupRow({
   sortGroupKey,
   pastLimit,
 }: {
+  defer: boolean
   row: SidebarRow
   indent?: boolean
   tabStopDisabled?: boolean
@@ -2646,7 +2668,8 @@ const GroupRow = memo(function GroupRow({
 }) {
   if (row.kind === 'session') {
     return (
-      <SessionRow
+      <ProjectSessionRow
+        defer={defer}
         node={row.node}
         indent={indent}
         tabStopDisabled={tabStopDisabled}
@@ -2728,7 +2751,8 @@ export function SidebarNotices() {
       (card.kind === 'several' &&
         card.items.some((item) => item.kind === 'app' && item.notice.kind !== 'updated'))),
   )
-  const showBetaCard = (betaEligible || betaHolding) && !fleetBlocksBeta && !cardBlocksBeta
+  const showBetaCard =
+    BETA_VERIFICATION && (betaEligible || betaHolding) && !fleetBlocksBeta && !cardBlocksBeta
   return (
     <div className="kettu-foot-cards">
       {insecure && <InsecureCard />}
@@ -2739,14 +2763,22 @@ export function SidebarNotices() {
       {offer && <RemoteOfferCard offer={offer} />}
       {idleBots.length > 0 && <IdleBotsCard bots={idleBots} />}
       {showBetaCard ? (
-        <BetaVerifyCard onHoldChange={setBetaHolding} />
+        <PartBoundary>
+          <BetaVerifyCard onHoldChange={setBetaHolding} />
+        </PartBoundary>
       ) : fleet ? (
-        <FleetSidebarCard fleet={fleet} />
+        <PartBoundary>
+          <FleetSidebarCard fleet={fleet} />
+        </PartBoundary>
       ) : card ? (
-        <UpdateCardView card={card} items={items} batch={batch} />
-      ) : (
-        BETA_VERIFICATION && <BetaVerifyCard onHoldChange={setBetaHolding} />
-      )}
+        <PartBoundary>
+          <UpdateCardView card={card} items={items} batch={batch} />
+        </PartBoundary>
+      ) : BETA_VERIFICATION ? (
+        <PartBoundary>
+          <BetaVerifyCard onHoldChange={setBetaHolding} />
+        </PartBoundary>
+      ) : null}
       <StarCard
         blocked={
           insecure ||

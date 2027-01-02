@@ -7,6 +7,7 @@ const UNTIMED_PICTURE_WAIT_US = 3_000_000
  * ends only when the viewer draws it, including any replacement for a bad frame. */
 export class DisplaySleep {
   private notice?: { atUs: number; captureUs: number | null }
+  private lastWakeMs = -Infinity
   private lastCaptureUs = 0
   private captureOffsetUs: number | null = null
   waking = false
@@ -22,6 +23,15 @@ export class DisplaySleep {
   clear(): void {
     this.notice = undefined
     this.waking = false
+  }
+
+  // A numbered lock can be followed immediately by another sleep notice.
+  // Keep the cooldown across both, and always send releases.
+  takeWake(input: RemoteDesktopInputEvent, nowMs: number): boolean {
+    if (input.kind === 'mouseButton' || (input.kind === 'key' && input.action === 'up')) return true
+    if (nowMs - this.lastWakeMs < 5_000) return false
+    this.lastWakeMs = nowMs
+    return true
   }
 
   fresh(captureUs: number, recvAtUs: number): boolean {

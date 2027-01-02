@@ -79,10 +79,15 @@ final class TeamInvite {
       return !server.isOfficial ? .signIn(server) : app.canUseOwnComputers ? .elsewhere : .blocked
     }
     guard app.account.isSignedIn, obstacle != .signInNeeded else { return .signIn(server) }
-    if let obstacle { return .stopped(obstacle) }
+    if let stop { return .stopped(stop) }
     guard let preview else { return .loading }
     if !isBusy, let team = app.teams.team(preview.team), team.ending == nil { return .member(team) }
     return .preview(preview)
+  }
+
+  private var stop: TeamObstacle? {
+    if app.teams.listNeedsUpdate, obstacle?.isVerificationFailure != true { return .updateRequired }
+    return obstacle
   }
 
   private func server(of invitation: TeamInvitation) -> ServerInstance? {
@@ -104,7 +109,7 @@ final class TeamInvite {
       case .signIn: return .signIn(app.activeInstance)
       case .unsupported: return .unsupported
       case .load:
-        if let obstacle { return .stopped(obstacle) }
+        if let stop { return .stopped(stop) }
         return .loading
       }
     }
@@ -121,7 +126,7 @@ final class TeamInvite {
       guard app.account.isSignedIn, obstacle != .signInNeeded else {
         return .newServer(origin: nil, official: .signIn)
       }
-      if let obstacle { return .stopped(obstacle) }
+      if let stop { return .stopped(stop) }
       return isOfficials == nil ? .loading : .newServer(origin: nil, official: nil)
     }
   }
@@ -352,6 +357,7 @@ struct TeamInvitePages: View {
         reach: .cut, other: .users, title: yuyuText("You didn’t join \(team)"),
         text: yuyuText("Nothing changed on this phone.")
       ) { closeButton }
+    case .stopped(.updateRequired): TeamAppUpdate(close: close)
     case .stopped(let obstacle): stopped(obstacle)
     }
   }
@@ -694,15 +700,20 @@ private struct InvitePromises: View {
     VStack(alignment: .leading, spacing: 14) {
       Text("After you join", tableName: "Yuyu").font(.subheadline.weight(.semibold)).foregroundStyle(Palette.ink)
         .accessibilityAddTraits(.isHeader)
-      promise(
-        yuyuText("Your computer is never handed over to anyone"),
-        yuyuText("Every task waits for your review and confirmation before running on your computer."))
+      if YuyuBrand.TEAM_TASKS {
+        promise(
+          yuyuText("Your computer is never handed over to anyone"),
+          yuyuText("Every task waits for your review and confirmation before running on your computer."))
+      }
       promise(
         yuyuText("Your own skills, prompts, memory and sessions stay private"),
         yuyuText("The team can’t see or change them."))
-      promise(
-        yuyuText("Task details unlock once \(inviter) checks your device"),
-        yuyuText("Until then, only IDs and status are shown."))
+      let note = yuyuText("Until then, only IDs and status are shown.")
+      if YuyuBrand.TEAM_TASKS {
+        promise(yuyuText("Task details unlock once \(inviter) checks your device"), note)
+      } else {
+        promise(yuyuText("You’ll see shared skills and prompts once \(inviter) checks your device"), note)
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(.top, 22)

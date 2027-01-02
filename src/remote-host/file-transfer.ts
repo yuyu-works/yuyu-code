@@ -10,6 +10,16 @@
 // `FileDownload` and `FileUpload` go on over a new connection from where the last one stopped. A host
 // up to 0.2.0 answers downloads from an offset, but knows neither `resume` nor `hash-file`.
 
+import { matchesVersion, type FileVersion } from '@shared/remote-desktop-files'
+import {
+  resolveFiles,
+  receipt,
+  type UploadReceipt,
+  FILE_CHANGED,
+  isClipboardRequest,
+  fileStillSelected,
+  clipboardPath,
+} from './clipboard-files'
 import { createHash, randomBytes, randomUUID, type Hash } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import {
@@ -42,6 +52,7 @@ import type { DataLaneRouter, IncomingLaneRequest, OpenDataStreamOptions } from 
 import { askToReceive, type RequestInboxConfirmation } from './inbox'
 import {
   runTransfer,
+  transferFailureOf,
   TransferFailure,
   type TransferAttempt,
   type TransferRunOptions,
@@ -79,12 +90,9 @@ const UPLOAD_FILE_MODE = 0o600
 const UPLOAD_RM_RETRY_OPTIONS = { force: true, maxRetries: 3, retryDelay: 50 } as const
 const HARDLINK_UNSUPPORTED_CODES = new Set(['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV'])
 const HARDLINK_FALLBACK_CODES = new Set([
+  ...HARDLINK_UNSUPPORTED_CODES,
   'EPERM',
   'EACCES',
-  'EXDEV',
-  'ENOTSUP',
-  'EOPNOTSUPP',
-  'ENOSYS',
   'EINVAL',
   'EMLINK',
 ])
@@ -183,21 +191,9 @@ export interface TransferWriteHandle {
   close(): Promise<void>
 }
 
-export interface UploadFinalizeFs {
-  link: typeof link
-  lstat: typeof lstat
-  open: typeof open
-  rename: typeof rename
-  rm: typeof rm
-}
-
-const DEFAULT_UPLOAD_FINALIZE_FS: UploadFinalizeFs = {
-  link,
-  lstat,
-  open,
-  rename,
-  rm,
-}
+const RENAME_FS = { lstat, open, rename, rm }
+const DEFAULT_UPLOAD_FINALIZE_FS = { ...RENAME_FS, link }
+export type UploadFinalizeFs = typeof DEFAULT_UPLOAD_FINALIZE_FS
 
 export interface HostFileTransferServiceOptions {
   getInboxConfig: () => RemoteInboxSettings
@@ -377,9 +373,13 @@ export class HostFileTransferService {
   }
 
   private async handleIncoming(request: IncomingLaneRequest): Promise<void> {
-    const meta = request.meta
+    const meta = isPlainObject(request.meta) ? resolveFiles(request.device.id, request.meta) : null
     if (!isPlainObject(meta) || typeof meta.op !== 'string') {
       request.reject({ code: 'invalid_params', message: 'file-transfer meta.op is required' })
+      return
+    }
+    if (meta !== request.meta && !(await fileStillSelected(meta))) {
+      request.reject(FILE_CHANGED)
       return
     }
     switch (meta.op) {
@@ -466,6 +466,14 @@ export class HostFileTransferService {
       return
     }
 
+    if (meta !== request.meta && meta.expected) {
+      const opened = await handle.stat().catch(() => null)
+      if (!opened || !opened.isFile() || !matchesVersion(opened, meta.expected as FileVersion)) {
+        await handle.close().catch(() => {})
+        request.reject(FILE_CHANGED)
+        return
+      }
+    }
     const stream = request.accept()
     let cancelled = false
     stream.onClose(() => {
@@ -513,7 +521,10 @@ export class HostFileTransferService {
       if (!stream.closed) {
         void stream.cancel({
           code: 'internal',
-          message: error instanceof Error ? error.message : 'File read failed',
+          message:
+            !isClipboardRequest(request.meta) && error instanceof Error
+              ? error.message
+              : 'File read failed',
         })
       }
     } finally {
@@ -556,7 +567,10 @@ export class HostFileTransferService {
       if (!stream.closed) {
         void stream.cancel({
           code: 'internal',
-          message: error instanceof Error ? error.message : 'File read failed',
+          message:
+            !isClipboardRequest(request.meta) && error instanceof Error
+              ? error.message
+              : 'File read failed',
         })
       }
     }
@@ -794,6 +808,7 @@ export class HostFileTransferService {
     resume: { key: string; stopBy(stop: () => void): void } | null,
   ): Promise<void> {
     const { targetRoot, sizeBytes } = upload
+    const clipboard = isClipboardRequest(request.meta)
     const saved = resume ? this.saved.get(resume.key) : undefined
     if (
       saved &&
@@ -909,7 +924,11 @@ export class HostFileTransferService {
             const errno = portErrorCode(err)
             writeError = {
               code: errno === 'ENOSPC' ? 'disk_full' : 'io_error',
-              message: err instanceof Error ? err.message : String(err),
+              message: clipboard
+                ? 'File write failed'
+                : err instanceof Error
+                  ? err.message
+                  : String(err),
             }
             resolveStreamDone()
           }
@@ -1014,7 +1033,8 @@ export class HostFileTransferService {
           encodeNdjson({
             done: false,
             error: 'io_error',
-            message: err instanceof Error ? err.message : 'Failed to persist uploaded file',
+            message:
+              !clipboard && err instanceof Error ? err.message : 'Failed to persist uploaded file',
           }),
         )
         await stream.end()
@@ -1030,7 +1050,8 @@ export class HostFileTransferService {
           encodeNdjson({
             done: false,
             error: 'io_error',
-            message: err instanceof Error ? err.message : 'Failed to finalize uploaded file',
+            message:
+              !clipboard && err instanceof Error ? err.message : 'Failed to finalize uploaded file',
           }),
         )
         await stream.end()
@@ -1044,7 +1065,7 @@ export class HostFileTransferService {
         sha256: actualSha,
       }
       if (resume) this.remember(resume.key, targetRoot, done)
-      await stream.write(encodeNdjson(done))
+      await stream.write(encodeNdjson(receipt(request.meta, done)))
       await stream.end()
     } catch (error) {
       await closeHandle()
@@ -1052,7 +1073,7 @@ export class HostFileTransferService {
       if (!stream.closed) {
         void stream.cancel({
           code: 'internal',
-          message: error instanceof Error ? error.message : 'Upload failed',
+          message: !clipboard && error instanceof Error ? error.message : 'Upload failed',
         })
       }
     }
@@ -1065,7 +1086,7 @@ export class HostFileTransferService {
     const ack: PushFileAck = { ok: true, resumeOffset: done.bytesWritten, resumable: true }
     try {
       await stream.write(encodeNdjson(ack))
-      await stream.write(encodeNdjson(done))
+      await stream.write(encodeNdjson(receipt(request.meta, done)))
       await stream.end()
     } catch {
       // Its connection is gone as well; the next one asks again.
@@ -1155,13 +1176,15 @@ export class HostFileTransferService {
   }
 }
 
-async function commitUploadWithoutOverwrite(
+export async function commitUploadWithoutOverwrite(
   partPath: string,
   root: string,
   safeName: string,
-  fsOps: UploadFinalizeFs,
+  fsOps: typeof RENAME_FS & { link?: typeof link } = RENAME_FS,
 ): Promise<{ savedName: string; savedPath: string }> {
-  let hardLinkUnsupported = false
+  // Clipboard batches reserve and rename. Ordinary uploads can try a hard link first.
+  let tryLink = fsOps.link
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW
   for (let i = 0; i < MAX_COLLISION_ATTEMPTS; i++) {
     const candidate = formatCollisionFilename(safeName, i)
     const dest = path.join(root, candidate)
@@ -1169,40 +1192,26 @@ async function commitUploadWithoutOverwrite(
       throw new Error('Resolved destination path escaped target directory')
     }
 
-    if (!hardLinkUnsupported) {
+    if (tryLink) {
       try {
-        await fsOps.link(partPath, dest)
+        await tryLink(partPath, dest)
         await fsOps.rm(partPath, UPLOAD_RM_RETRY_OPTIONS).catch(() => {})
         return { savedName: candidate, savedPath: dest }
       } catch (error) {
         const code = (error as NodeJS.ErrnoException | undefined)?.code
-        if (code === 'EEXIST' || code === 'EISDIR') {
-          continue
-        }
-        if (!code || !HARDLINK_FALLBACK_CODES.has(code)) {
-          throw error
-        }
-        if (HARDLINK_UNSUPPORTED_CODES.has(code)) {
-          hardLinkUnsupported = true
-        }
+        if (code === 'EEXIST' || code === 'EISDIR') continue
+        if (!code || !HARDLINK_FALLBACK_CODES.has(code)) throw error
+        if (HARDLINK_UNSUPPORTED_CODES.has(code)) tryLink = undefined
       }
     }
 
-    // Fallback when hard links are unsupported (e.g. FAT32/exFAT/SMB) or blocked by a directory
-    // collision: atomically reserve an exclusive placeholder so rename never clobbers an existing
-    // file, directory, or symlink.
+    // Reserve the name exclusively before renaming on volumes without hard links.
     let placeholder: FileHandle
     try {
-      placeholder = await fsOps.open(
-        dest,
-        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW,
-        UPLOAD_FILE_MODE,
-      )
+      placeholder = await fsOps.open(dest, flags, UPLOAD_FILE_MODE)
     } catch (openErr) {
       const openCode = (openErr as NodeJS.ErrnoException | undefined)?.code
-      if (openCode === 'EEXIST' || openCode === 'EISDIR') {
-        continue
-      }
+      if (openCode === 'EEXIST' || openCode === 'EISDIR') continue
       if (openCode === 'EPERM' || openCode === 'EACCES') {
         const existing = await fsOps.lstat(dest).catch(() => null)
         if (existing) continue
@@ -1211,11 +1220,6 @@ async function commitUploadWithoutOverwrite(
     }
     try {
       await placeholder.close()
-    } catch (closeErr) {
-      await fsOps.rm(dest, UPLOAD_RM_RETRY_OPTIONS).catch(() => {})
-      throw closeErr
-    }
-    try {
       await fsOps.rename(partPath, dest)
       return { savedName: candidate, savedPath: dest }
     } catch (renameErr) {
@@ -1617,6 +1621,13 @@ export class FileDownload {
         if (!this.source || this.written < this.source.sizeBytes) await this.pull(attempt, options)
         return await this.verify(attempt, options)
       } catch (error) {
+        if (
+          clipboardPath(this.params.path) &&
+          error instanceof PortRequestError &&
+          isPlainObject(error.data) &&
+          error.data.reason === 'changed'
+        )
+          throw new TransferFailure('changed', error.message)
         if (!(error instanceof SourceChanged)) throw error
         if (++this.startsOver > MAX_STARTS_OVER) {
           throw new TransferFailure('changed', error.message, { cause: error })
@@ -1731,7 +1742,7 @@ export class FileDownload {
       await stream.end()
       throwIfAborted(signal)
     } catch (error) {
-      cancelAfter(stream, error)
+      cancelAfter(stream, clipboardPath(this.params.path) ? undefined : error)
       throw error
     } finally {
       letGo()
@@ -1744,7 +1755,8 @@ export class FileDownload {
     options: Parameters<FileDownload['run']>[0] & object,
   ): Promise<string> {
     const sha256 = this.hasher.copy().digest('hex')
-    if (this.pieces < 2) return sha256
+    const clipboard = clipboardPath(this.params.path)
+    if (!clipboard && this.pieces < 2) return sha256
     options.onPhase?.('verifying')
     let stream: MuxStream
     try {
@@ -1761,7 +1773,7 @@ export class FileDownload {
       )
     } catch (error) {
       // A host up to 0.2.0 cannot say; each piece came from a file of the same size and time.
-      if (portErrorCode(error) === 'invalid_params') return sha256
+      if (!clipboard && portErrorCode(error) === 'invalid_params') return sha256
       throw error
     }
     const letGo = endWithAttempt(stream, attempt)
@@ -1776,6 +1788,11 @@ export class FileDownload {
       )
       await stream.end().catch(() => {})
       const { sizeBytes, mtimeMs } = this.source!
+      if (
+        clipboard &&
+        (result.sizeBytes !== sizeBytes || result.mtimeMs !== mtimeMs || result.sha256 !== sha256)
+      )
+        throw new TransferFailure('changed', 'The selected file changed')
       if (result.sizeBytes !== sizeBytes || result.mtimeMs !== mtimeMs) {
         throw new SourceChanged('The file changed on the host')
       }
@@ -1784,7 +1801,7 @@ export class FileDownload {
       }
       return sha256
     } catch (error) {
-      cancelAfter(stream, error)
+      cancelAfter(stream, clipboardPath(this.params.path) ? undefined : error)
       throw error
     } finally {
       letGo()
@@ -2071,6 +2088,7 @@ export class FileUpload {
     private readonly hostId: string,
     private readonly params: {
       localPath: string
+      expected?: FileVersion
       filename?: string
       targetDir?: string
       projectPath?: string
@@ -2082,7 +2100,7 @@ export class FileUpload {
     options: TransferRunOptions & {
       onProgress?: (progress: { bytesSent: number; totalBytes: number }) => void
     } = {},
-  ): Promise<PushFileDone> {
+  ): Promise<UploadReceipt> {
     this.startsOver = 0
     return runTransfer(async (attempt) => {
       for (;;) {
@@ -2101,12 +2119,21 @@ export class FileUpload {
 
   /** Takes the checksum of the file, unless it is the one this upload began with. */
   private async prepare(signal: AbortSignal | undefined): Promise<number> {
-    const info = await stat(this.params.localPath)
+    const { localPath, expected } = this.params
+    const info = expected ? await lstat(localPath) : await stat(localPath)
+    if (expected && (!info.isFile() || !matchesVersion(info, expected)))
+      throw new TransferFailure('changed', 'The selected file changed')
     if (!info.isFile()) throw new Error('Only regular files can be pushed')
     if (this.source?.size !== info.size || this.source.mtimeMs !== info.mtimeMs) {
       this.sha256 = await hashFile(this.params.localPath, () => throwIfAborted(signal))
+      if (expected && !matchesVersion(await lstat(localPath), expected))
+        throw new TransferFailure('changed', 'The selected file changed')
       this.source = { size: info.size, mtimeMs: info.mtimeMs }
       this.resumable = false
+    } else {
+      // Reusing the checksum skips the read that normally checks access before connecting.
+      const file = await open(localPath, 'r')
+      await file.close()
     }
     // A host that keeps nothing may still be removing the last part under the old name.
     if (!this.resumable) this.transferId = randomUUID()
@@ -2122,10 +2149,16 @@ export class FileUpload {
   private async push(
     attempt: TransferAttempt,
     options: Parameters<FileUpload['run']>[0] & object,
-  ): Promise<PushFileDone> {
+  ): Promise<UploadReceipt> {
     const { params } = this
     throwIfAborted(options.signal)
-    const size = await this.prepare(options.signal)
+    const size = await this.prepare(options.signal).catch((error: unknown) => {
+      const first = !this.source && !options.retry
+      if (first || options.signal?.aborted || error instanceof TransferFailure) throw error
+      throw new TransferFailure(transferFailureOf(error), 'Could not read the source file', {
+        cause: error,
+      })
+    })
     const stream = await openTransferStream(
       this.openDataStream,
       this.hostId,
@@ -2174,6 +2207,8 @@ export class FileUpload {
 
       const file = await open(params.localPath, 'r')
       try {
+        if (params.expected && !matchesVersion(await file.stat(), params.expected))
+          throw new TransferFailure('changed', 'The selected file changed')
         const chunkBuf = Buffer.allocUnsafe(CHUNK_BYTES)
         while (offset + sent < size) {
           throwIfAborted(signal)
@@ -2192,7 +2227,7 @@ export class FileUpload {
       await stream.end()
 
       const done = await frames.next()
-      if (isPlainObject(done) && done.done === true) return done as unknown as PushFileDone
+      if (isPlainObject(done) && done.done === true) return done as unknown as UploadReceipt
       const message =
         isPlainObject(done) && typeof done.message === 'string' ? done.message : 'Upload failed'
       const code = isPlainObject(done) ? done.error : null
@@ -2202,7 +2237,7 @@ export class FileUpload {
       }
       throw new TransferFailure(code === 'disk_full' ? 'disk_full' : 'failed', message)
     } catch (error) {
-      cancelAfter(stream, error)
+      cancelAfter(stream, clipboardPath(params.targetDir) ? undefined : error)
       // Sent again, a file this host may have saved already would be there twice.
       if (allSent && !this.resumable && !signal.aborted && !(error instanceof TransferFailure)) {
         throw new TransferFailure(
@@ -2232,11 +2267,13 @@ async function sendChunk(stream: MuxStream, data: Uint8Array, signal: AbortSigna
 }
 
 /** Pushes any local file directly to a remote host's targetDir (or default inbox) over Data Lane. */
-export function pushLocalFileToRemote(
+export async function pushLocalFileToRemote(
   openDataStream: FileTransferOpenStreamFn,
   hostId: string,
   params: ConstructorParameters<typeof FileUpload>[2],
   options?: Parameters<FileUpload['run']>[0],
 ): Promise<PushFileDone> {
-  return new FileUpload(openDataStream, hostId, params).run(options)
+  const done = await new FileUpload(openDataStream, hostId, params).run(options)
+  if (!done.savedPath) throw new Error('Missing upload destination')
+  return { ...done, savedPath: done.savedPath }
 }

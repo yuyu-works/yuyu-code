@@ -10,6 +10,7 @@ export const TOOL_DIGESTS_FEATURE = 'tool-digests';
 export const TOOL_OUTPUT_APPEND_FEATURE = 'tool-output-append';
 export const SESSION_LIST_DELTA_FEATURE = 'session-list-delta';
 export const RESPONSE_STREAM_FEATURE = 'response-stream';
+export const LIST_ETAG_FEATURE = 'list-etag';
 export const DEVICE_LIST_WATCH_FEATURE = 'device-list-watch';
 export const STANDBY_FEATURE = 'standby';
 export const PUSH_FEATURE = 'push';
@@ -24,9 +25,19 @@ export const BROWSER_CONTROL_FEATURE = 'browser-control';
 export const SYNC_APPROVALS_FEATURE = 'sync-approvals';
 /** The host keeps the chats of a Bot it moves to another computer, in its archive. Without it they are deleted. */
 export const BOT_MOVE_KEEPS_CHATS_FEATURE = 'bot-move-keeps-chats';
+/** The host accepts Bot.work and serves bots.spend and usage.sessions. */
+export const BOT_WORK_SPEND_FEATURE = 'bot-work-spend';
 // Upload support is announced by the host's welcome.
 export const BYTES_FEATURE = 'bytes';
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+
+export function hostHasBotWorkSpendFeature(features: ReadonlyArray<string> | undefined): boolean {
+  if (!Array.isArray(features)) return false;
+  for (let i = 0; i < features.length; i++) {
+    if (features[i] === BOT_WORK_SPEND_FEATURE) return true;
+  }
+  return false;
+}
 
 export interface ProtocolRange {
   min: number;
@@ -231,6 +242,7 @@ export interface WelcomeMessage {
   protocol: number;
   host: WelcomeHostInfo;
   features: string[];
+  listEpoch?: string;
   role: 'owner';
   device: WelcomeDeviceInfo;
   terminal: boolean;

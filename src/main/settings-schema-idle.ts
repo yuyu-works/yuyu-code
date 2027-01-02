@@ -27,6 +27,7 @@ export const IDLE_SESSIONS_FIELDS: Record<string, Check> = {
   inView: oneOf(...IN_VIEW_MINUTES),
   limit: oneOf(...IDLE_LIMITS),
   compact: isBoolean,
+  compactBotMain: isBoolean,
   compactMinPercent: oneOf(...IDLE_COMPACT_MIN_PERCENTS),
   compactLeadMinutes: oneOf(...IDLE_COMPACT_LEAD_MINUTES),
   compactShortCache: isBoolean,

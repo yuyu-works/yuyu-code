@@ -1,7 +1,12 @@
 // Pure sidebar reveal-path derivation for locating and auto-following active sessions.
 
-import type { NoProject, Project, ProjectGroup, SessionSummary } from './agent-host'
-import { botWorkBotId, botWorkGroupKey, botWorkGroups } from './bot-work-groups'
+import {
+  isActivelyRunning,
+  type NoProject,
+  type Project,
+  type ProjectGroup,
+  type SessionSummary,
+} from './agent-host'
 import {
   findProjectForPath as findCanonicalProjectForPath,
   findProjectForSession as findCanonicalProjectForSession,
@@ -9,29 +14,27 @@ import {
   sessionBelongsToProject as sessionOwnedByProject,
 } from './project-ownership'
 import { projectGroupCollapseKey } from './project-groups'
+import { isGloballyPinned, isSidebarPinned } from './session-pin'
+import { limitSidebarRows, rowInSight, SIDEBAR_ROWS_SHOWN } from './sidebar-drafts'
+import { hasMultiHostHeadings, pinsUnderHostHeadings } from './sidebar-pins'
 import {
-  compareSortableSidebarRows,
-  isGloballyPinned,
-  isProjectPinned,
-  isSidebarPinned,
-  latestActivityOf,
-  type SortableSidebarRow,
-} from './session-pin'
+  buildSessionTree,
+  byLatestSessionNode,
+  listedOrigin,
+  orderSidebarGroupRows,
+  projectListedSession,
+  type SidebarRow,
+} from './sidebar-rows'
 import {
   matchesSidebarStatusFilters,
   shouldBypassSidebarRowLimit,
   type SidebarStatusFilter,
   type SidebarViewSessionNode,
 } from './sidebar-view'
-import { hasMultiHostHeadings, pinsUnderHostHeadings } from './sidebar-pins'
 import type { TaskSummary } from './workflow'
-import { allTaskStepSessionIds, placeWorkflows, workflowInHistory } from './workflow-step-rows'
+import { allTaskStepSessionIds, workflowInHistory } from './workflow-step-rows'
 
-/** Number of top-level rows shown per project group before "Show N more". */
-export const SIDEBAR_ROWS_SHOWN = 5
-
-/** Minimum hidden rows required to fold a group; hiding 1 row behind a 1-row button saves no space. */
-export const SIDEBAR_MIN_HIDDEN_ROWS = 2
+export { SIDEBAR_MIN_HIDDEN_ROWS, SIDEBAR_ROWS_SHOWN } from './sidebar-drafts'
 
 export const SIDEBAR_PINNED_GROUP = 'pinned'
 export const SIDEBAR_NO_PROJECT_GROUP = 'no-project'
@@ -140,27 +143,6 @@ export interface SidebarRevealViewPatch {
   collapsedProjects?: Record<string, true>
   expandedParents?: Record<string, boolean>
   allRowsShown?: Record<string, true>
-}
-
-function isListedOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
-  return (
-    summary.origin !== 'routine' &&
-    summary.origin !== 'task' &&
-    summary.origin !== 'bot_main' &&
-    summary.origin !== 'bot_work'
-  )
-}
-
-function isProjectListedSession(
-  summary: Pick<SessionSummary, 'origin' | 'bot'>,
-  shownBotIds?: ReadonlySet<string>,
-): boolean {
-  if (isListedOrigin(summary)) return true
-  if (summary.origin !== 'bot_work') return false
-  if (summary.bot?.visibility === 'project') return true
-  if (summary.bot?.visibility === 'bot_private') return false
-  const botId = summary.bot?.botId
-  return Boolean(botId && shownBotIds?.has(botId))
 }
 
 function isSessionArchived(
@@ -367,7 +349,7 @@ function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext 
   }
 
   if (isGloballyPinned(rootSession)) {
-    if (!isListedOrigin(rootSession) || !isListedOrigin(displaySession)) {
+    if (!listedOrigin(rootSession) || !listedOrigin(displaySession)) {
       return { ok: false, reason: 'unlisted' }
     }
     if (isSessionInArchivedProject(rootSession, projects)) {
@@ -385,7 +367,7 @@ function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext 
   }
 
   if (rootSession.scratch) {
-    if (!isListedOrigin(rootSession) || !isListedOrigin(displaySession)) {
+    if (!listedOrigin(rootSession) || !listedOrigin(displaySession)) {
       return { ok: false, reason: 'unlisted' }
     }
     return {
@@ -400,8 +382,8 @@ function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext 
   }
 
   if (
-    !isProjectListedSession(rootSession, input.shownBotIds) ||
-    !isProjectListedSession(displaySession, input.shownBotIds)
+    !projectListedSession(rootSession, input.shownBotIds) ||
+    !projectListedSession(displaySession, input.shownBotIds)
   ) {
     return { ok: false, reason: 'unlisted' }
   }
@@ -428,64 +410,33 @@ function sessionBelongsToProject(
   allProjects: readonly Project[],
   shownBotIds?: ReadonlySet<string>,
 ): boolean {
-  if (session.scratch || !isProjectListedSession(session, shownBotIds)) return false
+  if (session.scratch || !projectListedSession(session, shownBotIds)) return false
   return sessionOwnedByProject(session, project, allProjects)
 }
 
-function collectDraftedRootIds(
-  sessionsById: Readonly<Record<string, SessionSummary>>,
-  draftedIds: ReadonlySet<string> | undefined,
-): Set<string> {
-  const roots = new Set<string>()
-  if (!draftedIds || draftedIds.size === 0) return roots
-  for (const id of draftedIds) {
-    const start = sessionsById[id]
-    if (!start || start.archivedAt != null || start.origin === 'subagent') continue
-    if (isSessionArchived(sessionsById, id)) continue
-    const seen = new Set<string>([start.id])
-    let root = start
-    while (root.parentId && sessionsById[root.parentId]) {
-      const parent = sessionsById[root.parentId]!
-      if (seen.has(parent.id)) break
-      seen.add(parent.id)
-      root = parent
-    }
-    if (root.archivedAt == null && root.origin !== 'subagent') roots.add(root.id)
-  }
-  return roots
-}
-
-function prioritizeDraftSortableRows(
-  rows: SortableSidebarRow[],
-  draftedRowIds: ReadonlySet<string>,
-  sortMode: Project['sessionSort'] | undefined,
-): SortableSidebarRow[] {
-  if (sortMode === 'custom' || draftedRowIds.size === 0 || rows.length < 2) return rows
-  const pinned: SortableSidebarRow[] = []
-  const drafted: SortableSidebarRow[] = []
-  const rest: SortableSidebarRow[] = []
-  for (const row of rows) {
-    if (row.projectPinned) pinned.push(row)
-    else if (draftedRowIds.has(row.id)) drafted.push(row)
-    else rest.push(row)
-  }
-  return drafted.length === 0 ? rows : [...pinned, ...drafted, ...rest]
-}
-
-interface ProjectRevealRows {
-  groupTasks: TaskSummary[]
-  rows: SortableSidebarRow[]
-  draftedRowIds: Set<string>
-  /** The id of the folded row of a Bot's work that lists a session's row, by the session's id. */
-  botWorkRowOf: ReadonlyMap<string, string>
+/** Whether `topRowId` would be folded behind "Show more" when no session is open. */
+function isRowFoldedInGroup(params: {
+  rows: readonly SidebarRow[]
+  topRowId: string
+  draftedIds?: ReadonlySet<string>
+  rowsShown: number
+}): boolean {
+  const { rows, topRowId, draftedIds, rowsShown } = params
+  const limited = limitSidebarRows(
+    rows,
+    false,
+    (row) => rowInSight(row, null, draftedIds),
+    rowsShown,
+  )
+  if (limited.hidden === 0) return false
+  return rows.some((row) => row.id === topRowId) && !limited.rows.some((row) => row.id === topRowId)
 }
 
 /**
- * The rows a project's group lists, unsorted: its top-level sessions, with each Bot's work folded
- * into one row once the project lists two or more of it, and its tasks, which take the rows of the
- * sessions they started from.
+ * The ordered rows a project's group lists, using the same session-tree, Bot-work folding,
+ * sorting, draft-prioritization, and workflow-placement pipeline as the sidebar list.
  */
-function projectRevealRows(params: {
+function projectOrderedRevealRows(params: {
   project: Project
   allProjects: readonly Project[]
   sessionsById: Readonly<Record<string, SessionSummary>>
@@ -493,172 +444,67 @@ function projectRevealRows(params: {
   draftedIds?: ReadonlySet<string>
   shownBotIds?: ReadonlySet<string>
   fallbackTitle: string
-}): ProjectRevealRows {
-  const { project, allProjects, sessionsById, tasks, draftedIds, shownBotIds, fallbackTitle } =
-    params
-  const roots = new Map<string, SessionSummary>()
-  const listed: SessionSummary[] = []
-  for (const summary of Object.values(sessionsById)) {
-    if (summary.archivedAt != null) continue
-    if (!sessionBelongsToProject(summary, project, allProjects, shownBotIds)) continue
-    listed.push(summary)
-    if (summary.parentId && sessionsById[summary.parentId]) continue
-    if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
-    roots.set(summary.id, summary)
-  }
-  const latestAt = latestActivityOf(indexChildren(listed))
-
-  const groupTasks = listedTasksForProject(tasks, project, allProjects)
-  const draftedRoots = collectDraftedRootIds(sessionsById, draftedIds)
-  const draftedRowIds = new Set<string>()
-  const sessions = [...roots.values()]
-  const groups = botWorkGroups(sessions, botWorkBotId)
-  const botWorkRowOf = new Map<string, string>()
-  const groupRows = new Map<string, SortableSidebarRow>()
-
-  const rows: SortableSidebarRow[] = []
-  for (const summary of sessions) {
-    if (draftedRoots.has(summary.id)) draftedRowIds.add(summary.id)
-    const botId = botWorkBotId(summary)
-    const group = botId ? groups.get(botId) : undefined
-    if (botId && group) {
-      const id = botWorkGroupKey(botId, project.path)
-      botWorkRowOf.set(summary.id, id)
-      if (draftedRoots.has(summary.id)) draftedRowIds.add(id)
-      const row = groupRows.get(id)
-      if (row) {
-        row.updatedAt = Math.max(row.updatedAt, latestAt(summary))
-        row.createdAt = Math.max(row.createdAt, summary.createdAt)
-        continue
-      }
-      const folded: SortableSidebarRow = {
-        id,
-        projectPinned: false,
-        pinnedAt: 0,
-        updatedAt: latestAt(summary),
-        createdAt: summary.createdAt,
-        title: summary.bot?.botName?.trim() || botId,
-      }
-      groupRows.set(id, folded)
-      rows.push(folded)
-      continue
-    }
-    rows.push({
-      id: summary.id,
-      projectPinned: isProjectPinned(summary),
-      pinnedAt: summary.pinnedAt ?? 0,
-      updatedAt: latestAt(summary),
-      createdAt: summary.createdAt,
-      title: summary.title?.trim() || fallbackTitle,
-    })
-  }
-  for (const task of groupTasks) {
-    if (workflowInHistory(task, task.from ? sessionsById[task.from.sessionId] : undefined)) continue
-    if (draftedIds?.size && allTaskStepSessionIds(task).some((id) => draftedIds.has(id))) {
-      draftedRowIds.add(task.id)
-    }
-    rows.push({
-      id: task.id,
-      projectPinned: isProjectPinned(task),
-      pinnedAt: task.pinnedAt ?? 0,
-      updatedAt: task.updatedAt,
-      createdAt: task.createdAt,
-      title: task.title?.trim() || task.id,
-    })
-  }
-  return { rows, draftedRowIds, botWorkRowOf, groupTasks }
-}
-
-function isTopRowTruncatedInProject(params: {
-  topRowId: string
-  project: Project
-  revealRows: ProjectRevealRows
-  rowsShown: number
   locale?: string
-}): boolean {
-  const { topRowId, project, revealRows, rowsShown, locale } = params
-  const { rows, draftedRowIds } = revealRows
-
-  // Rows holding unsent drafts stay in sight past `rowsShown` via `rowInSight`.
-  if (draftedRowIds.has(topRowId) || rows.length < rowsShown + SIDEBAR_MIN_HIDDEN_ROWS) return false
-  const sortMode = project.sessionSort ?? 'activity'
-  const sorted = [...rows].sort(
-    compareSortableSidebarRows(sortMode, project.sessionOrder, 'top', locale),
+}): SidebarRow[] {
+  const {
+    project,
+    allProjects,
+    sessionsById,
+    tasks,
+    draftedIds,
+    shownBotIds,
+    fallbackTitle,
+    locale,
+  } = params
+  const nodes = buildSessionTree(
+    sessionsById,
+    Object.values(sessionsById),
+    (summary) => sessionBelongsToProject(summary, project, allProjects, shownBotIds),
+    (summary) => !isGloballyPinned(summary) && !summary.archivedAt,
+  ).sort(byLatestSessionNode)
+  const groupTasks = listedTasksForProject(tasks, project, allProjects).filter(
+    (task) => !workflowInHistory(task, task.from ? sessionsById[task.from.sessionId] : undefined),
   )
-  const ordered = prioritizeDraftSortableRows(
-    sortMode === 'custom' ? sorted : placeWorkflows(sorted, revealRows.groupTasks),
-    draftedRowIds,
-    sortMode,
-  )
-  const index = ordered.findIndex((row) => row.id === topRowId)
-  if (index < rowsShown) return false
-  let hidden = 0
-  for (let i = rowsShown; i < ordered.length; i++) {
-    const row = ordered[i]!
-    if (!row.projectPinned && !draftedRowIds.has(row.id)) hidden++
-  }
-  return hidden >= SIDEBAR_MIN_HIDDEN_ROWS
+  return orderSidebarGroupRows({
+    nodes,
+    tasks: groupTasks,
+    mode: project.sessionSort ?? 'activity',
+    customOrder: project.sessionOrder,
+    unlistedPlacement: 'top',
+    locale,
+    projectKey: project.path,
+    draftedIds,
+    fallbackTitle,
+  })
 }
 
-function isTopRowTruncatedInNoProject(params: {
-  topRowId: string
+function noProjectOrderedRevealRows(params: {
   hostId: string | null
   sessionsById: Readonly<Record<string, SessionSummary>>
   noProject: NoProject | undefined
   draftedIds?: ReadonlySet<string>
-  rowsShown: number
   fallbackTitle: string
   locale?: string
   hostOfPath: (path: string) => string | null
-}): boolean {
-  const {
-    topRowId,
-    hostId,
+}): SidebarRow[] {
+  const { hostId, sessionsById, noProject, draftedIds, fallbackTitle, locale, hostOfPath } = params
+  const nodes = buildSessionTree(
     sessionsById,
-    noProject,
-    draftedIds,
-    rowsShown,
-    fallbackTitle,
-    locale,
-    hostOfPath,
-  } = params
-  const draftedRoots = collectDraftedRootIds(sessionsById, draftedIds)
-  const draftedRowIds = new Set<string>()
-  const rows: SortableSidebarRow[] = []
-  const listed = Object.values(sessionsById).filter(
+    Object.values(sessionsById),
     (summary) =>
-      summary.archivedAt == null &&
-      summary.scratch &&
-      isListedOrigin(summary) &&
-      hostOfPath(summary.projectPath) === hostId,
-  )
-  const latestAt = latestActivityOf(indexChildren(listed))
-  for (const summary of listed) {
-    if (summary.parentId && sessionsById[summary.parentId]) continue
-    if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
-    if (draftedRoots.has(summary.id)) draftedRowIds.add(summary.id)
-    rows.push({
-      id: summary.id,
-      projectPinned: isProjectPinned(summary),
-      pinnedAt: summary.pinnedAt ?? 0,
-      updatedAt: latestAt(summary),
-      createdAt: summary.createdAt,
-      title: summary.title?.trim() || fallbackTitle,
-    })
-  }
-
-  if (draftedRowIds.has(topRowId) || rows.length < rowsShown + SIDEBAR_MIN_HIDDEN_ROWS) return false
-  const sortMode = noProject?.sessionSort ?? 'activity'
-  rows.sort(compareSortableSidebarRows(sortMode, noProject?.sessionOrder, 'top', locale))
-  const ordered = prioritizeDraftSortableRows(rows, draftedRowIds, sortMode)
-  const index = ordered.findIndex((row) => row.id === topRowId)
-  if (index < rowsShown) return false
-  let hidden = 0
-  for (let i = rowsShown; i < ordered.length; i++) {
-    const row = ordered[i]!
-    if (!row.projectPinned && !draftedRowIds.has(row.id)) hidden++
-  }
-  return hidden >= SIDEBAR_MIN_HIDDEN_ROWS
+      summary.scratch && listedOrigin(summary) && hostOfPath(summary.projectPath) === hostId,
+    (summary) => !isGloballyPinned(summary) && !summary.archivedAt,
+  ).sort(byLatestSessionNode)
+  return orderSidebarGroupRows({
+    nodes,
+    tasks: [],
+    mode: noProject?.sessionSort ?? 'activity',
+    customOrder: noProject?.sessionOrder,
+    unlistedPlacement: 'top',
+    locale,
+    draftedIds,
+    fallbackTitle,
+  })
 }
 
 function pushUnique(target: string[], key: string): void {
@@ -718,9 +564,7 @@ function buildRevealSessionNode(
     }
     const ownPermissionCount =
       summary.permissionCount + subagents.reduce((sum, a) => sum + a.permissionCount, 0)
-    const ownRunning =
-      summary.status === 'awaiting_permission' ||
-      (summary.status === 'running' && summary.phase !== 'waiting_background')
+    const ownRunning = isActivelyRunning(summary)
     return {
       summary,
       children,
@@ -846,25 +690,27 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
         openPins(resolved.hostId, isSidebarPinned(resolved.task))
       } else if (resolved.project) {
         expandProjectFolder(resolved.project, resolved.hostId)
-        if (
-          !bypassLimit &&
-          isTopRowTruncatedInProject({
-            topRowId: resolved.task.id,
+        if (!bypassLimit) {
+          const rows = projectOrderedRevealRows({
             project: resolved.project,
-            revealRows: projectRevealRows({
-              project: resolved.project,
-              allProjects: input.projects,
-              sessionsById: input.sessionsById,
-              tasks,
-              draftedIds: input.draftedIds,
-              shownBotIds: input.shownBotIds,
-              fallbackTitle,
-            }),
-            rowsShown,
+            allProjects: input.projects,
+            sessionsById: input.sessionsById,
+            tasks,
+            draftedIds: input.draftedIds,
+            shownBotIds: input.shownBotIds,
+            fallbackTitle,
             locale: input.locale,
           })
-        ) {
-          showAllRowsKey = resolved.project.path
+          if (
+            isRowFoldedInGroup({
+              rows,
+              topRowId: resolved.task.id,
+              draftedIds: input.draftedIds,
+              rowsShown,
+            })
+          ) {
+            showAllRowsKey = resolved.project.path
+          }
         }
       }
       break
@@ -881,51 +727,62 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
       else openHost(resolved.hostId)
       pushUnique(expandCollapsedKeys, groupKey)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
-      if (
-        !bypassLimit &&
-        isTopRowTruncatedInNoProject({
-          topRowId: resolved.rootSession.id,
+      if (!bypassLimit) {
+        const rows = noProjectOrderedRevealRows({
           hostId: resolved.hostId,
           sessionsById: input.sessionsById,
           noProject,
           draftedIds: input.draftedIds,
-          rowsShown,
           fallbackTitle,
           locale: input.locale,
           hostOfPath,
         })
-      ) {
-        showAllRowsKey = groupKey
+        if (
+          isRowFoldedInGroup({
+            rows,
+            topRowId: resolved.rootSession.id,
+            draftedIds: input.draftedIds,
+            rowsShown,
+          })
+        ) {
+          showAllRowsKey = groupKey
+        }
       }
       break
     }
     case 'project-session': {
       expandProjectFolder(resolved.project, resolved.hostId)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
-      const revealRows = projectRevealRows({
-        project: resolved.project,
-        allProjects: input.projects,
-        sessionsById: input.sessionsById,
-        tasks,
-        draftedIds: input.draftedIds,
-        shownBotIds: input.shownBotIds,
-        fallbackTitle,
-      })
-      // A Bot's work folded into its row shows once that row opens, and the row stands for it.
-      const botWorkRow = revealRows.botWorkRowOf.get(resolved.rootSession.id)
-      if (botWorkRow !== undefined) pushUnique(expandParentIds, botWorkRow)
-      const topRowId = botWorkRow ?? resolved.rootSession.id
-      if (
-        !bypassLimit &&
-        isTopRowTruncatedInProject({
-          topRowId,
+      if (!bypassLimit || resolved.rootSession.origin === 'bot_work') {
+        const rows = projectOrderedRevealRows({
           project: resolved.project,
-          revealRows,
-          rowsShown,
+          allProjects: input.projects,
+          sessionsById: input.sessionsById,
+          tasks,
+          draftedIds: input.draftedIds,
+          shownBotIds: input.shownBotIds,
+          fallbackTitle,
           locale: input.locale,
         })
-      ) {
-        showAllRowsKey = resolved.project.path
+        // A Bot's work folded into its row shows once that row opens, and the row stands for it.
+        const botWorkRow = rows.find(
+          (row): row is Extract<SidebarRow, { kind: 'bot-work' }> =>
+            row.kind === 'bot-work' &&
+            row.nodes.some((node) => node.summary.id === resolved.rootSession.id),
+        )
+        if (botWorkRow !== undefined) pushUnique(expandParentIds, botWorkRow.id)
+        const topRowId = botWorkRow?.id ?? resolved.rootSession.id
+        if (
+          !bypassLimit &&
+          isRowFoldedInGroup({
+            rows,
+            topRowId,
+            draftedIds: input.draftedIds,
+            rowsShown,
+          })
+        ) {
+          showAllRowsKey = resolved.project.path
+        }
       }
       break
     }

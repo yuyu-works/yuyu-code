@@ -14,6 +14,9 @@ export function useIdleSessionRows(): RowDef[] {
   const { hostId, useSettingsStore } = useHostScope()
   // An older host has no such setting and would refuse the change.
   const compacts = useSettingsStore((s) => typeof s.settings.idleSessions?.compact === 'boolean')
+  const botCompacts = useSettingsStore(
+    (s) => typeof s.settings.idleSessions?.compactBotMain === 'boolean',
+  )
   const state = useIdleRelease(hostId)
   const group: GroupDef = { id: 'idle-sessions', label: t('agents.idle.group') }
   const fallback: RowDef[] = (state?.fallback ?? []).map((version) => ({
@@ -31,6 +34,13 @@ export function useIdleSessionRows(): RowDef[] {
     layout: 'block',
     render: (text) => <IdleCompact text={text} />,
   }
+  const botCompact: RowDef = {
+    id: 'idle-compact-bot-main',
+    setting: 'agents.idle-compact-bot-main',
+    group,
+    layout: 'block',
+    render: (text) => <IdleCompact text={text} botMain />,
+  }
   return [
     ...fallback,
     {
@@ -41,5 +51,6 @@ export function useIdleSessionRows(): RowDef[] {
       render: (text) => <IdleRelease text={text} state={state ?? null} />,
     },
     ...(compacts ? [compact] : []),
+    ...(botCompacts ? [botCompact] : []),
   ]
 }

@@ -9,6 +9,8 @@ import YuyuKit
 
 /// What covers the screen for a team. One can go over into another.
 enum TeamFlow {
+  /// The list itself was blocked, before there was a team page to show.
+  case updateRequired
   /// This phone asks to be let in.
   case join(TeamJoin)
   /// The user lets another device in.
@@ -59,6 +61,11 @@ struct TeamFlowPages: View {
           if next == nil { closeOnce() }
         }
         switch flow {
+        case .updateRequired: TeamAppUpdate(close: { go(nil) })
+        case .join(let join) where join.obstacle == .updateRequired || app.teams.team(join.team)?.requiresUpdate == true:
+          TeamAppUpdate(close: { go(nil) }, team: app.teams.team(join.team))
+        case .approve(let approval) where approval.needsUpdate:
+          TeamAppUpdate(close: { go(nil) })
         case .join(let join): TeamJoinPages(join: join, go: go).id(ObjectIdentifier(join))
         case .approve(let approval): TeamApprovalPages(approval: approval, go: go).id(ObjectIdentifier(approval))
         case .invite(let invite):
@@ -104,6 +111,15 @@ extension AppModel {
     open(.team(TeamRoute(team: team, page: .devices)))
   }
 
+  func openTeamInput(_ text: String) -> Bool {
+    switch HostedTeamGate.input(text, enabled: teamInstancesEnabled, sample: isSample) {
+    case .approval: teams.flow = .approve(TeamApproval(code: text, teams: teams))
+    case .invite: openInvite(text)
+    case nil: return false
+    }
+    return true
+  }
+
   /// Starts with an invite. A link only fills it in.
   func openInvite(_ text: String = "") { teams.flow = .invite(TeamInvite(text, app: self)) }
 
@@ -117,7 +133,7 @@ extension AppModel {
       guard !isSample, HostedTeamGate.acceptsInvite(url.absoluteString) else { return false }
     }
     switch teams.flow {
-    case nil, .invite:
+    case nil, .invite, .updateRequired:
       interruptPairing()
       openInvite(url.absoluteString)
     // What is under way goes first, since only the user can tell whether it is still needed.
@@ -157,6 +173,7 @@ extension TeamObstacle {
   /// What to say of it wherever it comes up, on a page of its own.
   func trouble(in team: String, hosted: Bool) -> TeamTrouble {
     switch self {
+    case .updateRequired: TeamTrouble(title: TeamAppUpdate.title)
     case .cannotKeep:
       TeamTrouble(
         title: yuyuText("This phone can’t store team keys right now"),

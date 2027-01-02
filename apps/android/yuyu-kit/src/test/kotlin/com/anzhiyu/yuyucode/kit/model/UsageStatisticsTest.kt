@@ -1,11 +1,42 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import java.time.Instant
 import java.time.ZoneOffset
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
 class UsageStatisticsTest {
+    @Test
+    fun trendFiltersEachDayBeforeCalculatingTheAverageAndPeak() {
+        val calendar = UsageCalendar(ZoneOffset.UTC, firstWeekday = 1)
+        // The first two days of January 2024 fall in the same week and month.
+        val start = Instant.parse("2024-01-01T00:00:00Z").toEpochMilli().toDouble()
+        val summary = UsageSummary(days = listOf(
+            DayUsage(0, "a", TokenParts(input = 2, turns = 1, cost = 2.0)),
+            DayUsage(0, "b", TokenParts(input = 4, turns = 1, cost = 1.0)),
+            DayUsage(1, "a", TokenParts(input = 10, turns = 6, cost = 5.0)),
+            DayUsage(2, "hidden", TokenParts(input = 500, turns = 100, cost = 99.0)),
+        ))
+        for ((count, unit) in listOf(7 to TrendUnit.DAY, 100 to TrendUnit.WEEK, 740 to TrendUnit.MONTH)) {
+            val range = DayRange(start, calendar.addDays(count, start))
+            val days = calendar.dayTotals(summary, calendar.dayStarts(range), null)
+            val trend = calendar.trend(days, range)
+            assertEquals(unit, trend.unit)
+            val agents = UsageCalendar.series(trend.bars, listOf("a", "b", "hidden"))
+            fun visible(metric: UsageMetric, hidden: Set<String> = setOf("hidden")) =
+                calendar.trendFigures(days, range, metric, UsageScope.KETTU, agents, hidden)
+            val tokens = checkNotNull(visible(UsageMetric.TOKENS))
+            assertEquals(2, tokens.activeDays)
+            assertEquals(8.0, checkNotNull(tokens.average), 0.0)
+            assertEquals(UsageFigures.Peak(calendar.addDays(1, start), 10.0), tokens.peak)
+            assertEquals(4.0, checkNotNull(visible(UsageMetric.REQUESTS)?.average), 0.0)
+            assertEquals(5.0, checkNotNull(visible(UsageMetric.COST)?.peak?.total), 0.0)
+            assertNull(visible(UsageMetric.TOKENS, agents.toSet()))
+            assertEquals(500.0, checkNotNull(visible(UsageMetric.TOKENS, emptySet())?.peak?.total), 0.0)
+        }
+    }
+
     @Test
     fun cacheRateCountsAllInputAndExcludesGeneratedTokens() {
         assertNull(TokenParts(output = 1).cacheRatio())

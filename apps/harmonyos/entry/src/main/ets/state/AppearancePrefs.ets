@@ -43,6 +43,37 @@ export const APPEARANCE_KEY_DESKTOP_POINTER: string = 'desktopPointer';
 export const APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS: string = 'desktopMouseButtons';
 export const APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS: string = 'desktopTouchMouseButtons';
 export const APPEARANCE_KEY_DESKTOP_POINTER_SPEED: string = 'desktopPointerSpeed';
+
+// A private server scope and a computer ID leave seven bytes for the prefix.
+export function desktopSoundKey(scope: string, hostId: string): string {
+  return 'rd.a.' + scope + '.' + hostId;
+}
+
+export function desktopMuteKey(scope: string, hostId: string): string {
+  return 'rd.m.' + scope + '.' + hostId;
+}
+
+export function desktopShortcutKey(scope: string, hostId: string, os: string): string {
+  return (os === 'mac' ? 'rd.km.' : 'rd.kw.') + scope + '.' + hostId;
+}
+
+// The unpairing hook also forgets mute choices and local shortcut lists for older computers.
+export function forgetDesktopSound(scope: string, hostId?: string): void {
+  const prefixes = [desktopSoundKey(scope, ''), desktopMuteKey(scope, ''),
+    desktopShortcutKey(scope, '', 'mac'), desktopShortcutKey(scope, '', 'windows')];
+  if (hostId !== undefined) {
+    for (const prefix of prefixes) deleteAppearancePref(prefix + hostId);
+    return;
+  }
+  if (!storage) return;
+  try {
+    for (const key of Object.keys(storage.getAllSync())) {
+      if (prefixes.some((prefix: string): boolean => key.startsWith(prefix))) storage.deleteSync(key);
+    }
+    void storage.flush().catch((): void => {});
+  } catch { /* Failure to remove a preference cannot prevent unpairing. */ }
+}
+
 export const APPEARANCE_KEY_SHOW_FINISHED_SUBAGENTS: string = 'showFinishedSubagents';
 
 export interface AppearancePreferences {

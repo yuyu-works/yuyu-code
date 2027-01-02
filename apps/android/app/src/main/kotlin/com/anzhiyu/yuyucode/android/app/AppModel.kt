@@ -32,8 +32,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -122,11 +124,13 @@ import com.anzhiyu.yuyucode.android.widget.WidgetSessionItem
 import com.anzhiyu.yuyucode.android.widget.WidgetSessionsSnapshot
 import com.anzhiyu.yuyucode.android.widget.WidgetSnapshotStore
 import com.anzhiyu.yuyucode.android.widget.buildWidgetPlanHostInput
+import com.anzhiyu.yuyucode.android.ui.bots.BotRenameStore
 import com.anzhiyu.yuyucode.android.ui.files.FileEditorDraftStore
 import com.anzhiyu.yuyucode.android.ui.newsession.AndroidNewSessionAttachmentStorage
 import com.anzhiyu.yuyucode.android.ui.session.ThreadMediaCache
 import com.anzhiyu.yuyucode.android.widget.carryInvalidations
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionDrafts
+import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineCreation
 import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineTextDrafts
 import com.anzhiyu.yuyucode.android.widget.resolveWidgetRequest
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarStore
@@ -193,6 +197,8 @@ import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.ProviderImportLink
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.PlanLimitDisplayMode
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopImageFiles
+import com.anzhiyu.yuyucode.kit.model.RoutineDraft
 import com.anzhiyu.yuyucode.kit.model.RunningSendMode
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
@@ -316,6 +322,7 @@ data class AppUiState(
     /** Opens the scanner over onboarding without carrying pairing material. */
     val scannerRequest: Long? = null,
     val hosts: List<HostModel> = emptyList(),
+    val visibleHostsInitialized: Boolean = false,
     val otherAccountHostCount: Int = 0,
     val activeInstance: ServerInstance = ServerInstance.official(),
     val instances: List<ServerInstance> = listOf(ServerInstance.official()),
@@ -416,7 +423,9 @@ class AppModel(val context: Context) {
         isHostOnline = { hostId -> hostModels[hostId]?.isOnline == true },
         saveState = { key, state -> saveGenUiDraftState(key, state) },
     )
+    internal val botRename = BotRenameStore()
     private val prefs = context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
+        .also(ReadingStore::bind)
     internal val newSessionWorkspaces = NewSessionWorkspaces(
         read = { prefs.getStringSet(KEY_NEW_SESSION_WORKSPACES, emptySet())?.toSet() ?: emptySet() },
         write = { keys -> prefs.edit().putStringSet(KEY_NEW_SESSION_WORKSPACES, HashSet(keys)).apply() },
@@ -498,6 +507,11 @@ class AppModel(val context: Context) {
     val ownRelayDiscoveryStore: OwnRelayDiscoveryStore get() = activeScope.ownRelayDiscoveryStore
     val deviceKeyStore: DeviceKeyStore get() = activeScope.deviceKeyStore
     val knownHostStore: KnownHostStore get() = activeScope.knownHostStore
+
+    // Cost can change without a handoff. Active desktop viewers read the latest policy on receipt.
+    private val desktopCostSignals = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    internal val desktopCostChanges = desktopCostSignals.asSharedFlow()
+
     private val readAheadNetworkTracker = ReadAheadNetworkTracker()
 
     internal val readAheadNetwork: ThreadReadAhead.Network?
@@ -531,6 +545,13 @@ class AppModel(val context: Context) {
 
     val drafts: DraftStore get() = activeScope.drafts
     internal val routineDrafts: RoutineTextDrafts get() = activeScope.routineDrafts
+
+    /** Sends a new routine, which goes on when its page is left. [state] is what the page showed. */
+    internal fun createRoutine(host: HostModel, draft: RoutineDraft, state: HostUiState, last: RoutineCreation?) =
+        RoutineCreation.start(
+            scope, routineDrafts, host.client, draft, state,
+            known = requests.state.value.routinesByHost[host.id]?.mapTo(HashSet()) { it.id }, last = last,
+        )
     internal val newSessionDrafts: NewSessionDrafts get() = activeScope.newSessionDrafts
     /** What waits for a Bot on the server in use. It stays with that server when another takes its place. */
     val pendingBotShares: PendingBotShareStore get() = activeScope.pendingBotShares
@@ -749,8 +770,7 @@ class AppModel(val context: Context) {
     private val backgroundTaskHold = BackgroundTaskHold()
     private var backgroundHoldTimerJob: Job? = null
     /** True once visible host models have been populated from [knownHostStore] or demo fixtures. */
-    @Volatile
-    private var visibleHostsInitialized: Boolean = false
+    private val visibleHostsInitialized: Boolean get() = _state.value.visibleHostsInitialized
     private var visibleHostsAccountId: String? = null
 
     private data class PendingWidgetSync(
@@ -805,6 +825,8 @@ class AppModel(val context: Context) {
         scope.launch(Dispatchers.IO) {
             ThreadMediaCache.forCacheDir(activeScope.layout.cacheRoot).prune()
         }
+        scope.launch(Dispatchers.IO) { RemoteDesktopImageFiles(activeScope.layout.cacheRoot).sweep() }
+        scope.launch(Dispatchers.IO) { sweepFileCopies(activeScope.layout.cacheRoot) }
         crashReports.install()
         notifications.ensureChannels()
         wireNotificationQuickAnswer()
@@ -1285,13 +1307,13 @@ class AppModel(val context: Context) {
     }
 
     /** An answer went to a request that no longer waits: says so, and reads what waits now. */
-    internal fun onRequestGone(host: HostModel, sessionId: String) {
+    internal fun onRequestGone(host: HostModel, sessionId: String, requestId: String) {
         requests.rereadSession(host, sessionId)
         val words = YuyuStrings.t("This request is no longer waiting, so your answer wasn't used.")
         if (foregroundState.isInForeground()) {
             showToast(words)
         } else {
-            notifications.showAnswerNotSent(host.id, sessionId, words)
+            notifications.showAnswerNotSent(host.id, sessionId, words, requestId)
         }
     }
 
@@ -1331,7 +1353,7 @@ class AppModel(val context: Context) {
         whenSessionReady {
             if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) finishWelcome()
             if (hostId.isNotEmpty() && hostId !in hostModels) {
-                showToast(YuyuStrings.t("This item is no longer available."))
+                showToast(YuyuStrings.t("Target computer is not paired on this device."))
             } else {
                 _externalNavQueue.value = ExternalNavCommand(
                     section = AppSection.Overview,
@@ -1514,6 +1536,7 @@ class AppModel(val context: Context) {
                     subscriptionAlerts?.syncLogin(subscriptionLogin())
                     externalPairing.invalidateSession()
                     val transition = PreSignInLocalState.evaluateAccountTransition(status, lastSettledAccountId)
+                    targetScope.newSessionDrafts.selectAccount(transition, targetScope.knownHostStore)
                     if (transition.ignoreTransitional) {
                         if (!initialized) {
                             applyRegionsActive()
@@ -1525,6 +1548,7 @@ class AppModel(val context: Context) {
                     }
                     if (transition.notifyAccountChanged) {
                         targetScope.clearRoutineDrafts()
+                        botRename.clearAll()
                     }
                     val signedIn = status is AccountStatus.SignedIn
                     val clearBotAvatars = shouldClearBotAvatarsOnAccountChange(
@@ -1570,6 +1594,16 @@ class AppModel(val context: Context) {
                             AccountAvatarRegistry.syncForAccount(accountId = accountId, rawUrl = avatarUrl)
                         }
                     }
+            }
+            launch {
+                initialRegionsReady.await()
+                targetScope.knownHostStore.readout.collect { readout ->
+                    if (activeScope === targetScope && readout.complete) {
+                        val drafts = targetScope.newSessionDrafts
+                        val transition = PreSignInLocalState.evaluateAccountTransition(targetScope.account.status.value, drafts.accountId)
+                        if (!transition.notifyAccountChanged) drafts.selectAccount(transition, targetScope.knownHostStore)
+                    }
+                }
             }
             launch {
                 initialRegionsReady.await()
@@ -1881,13 +1915,13 @@ class AppModel(val context: Context) {
         subscriptionAlerts?.clear(hostModels.keys)
         pendingExpiry = null
         pendingSessionNotice = null
-        visibleHostsInitialized = false
+        _state.update { it.copy(visibleHostsInitialized = false) }
         val previousHostIds = hostModels.keys.toList()
         for (id in previousHostIds) {
             pairingRequests.onHostDropped(id)
             agentInbox.removeHost(id)
             clearLiveUpdateStateForHost(id)
-            notifications.tasks.removeHost(id)
+            notifications.removeHost(id)
             taskScreenState.clearInMemoryForHost(id)
             hostModels.remove(id)?.stop()
         }
@@ -1904,6 +1938,7 @@ class AppModel(val context: Context) {
         } else {
             previousScope.clearRoutineDrafts()
             genUiDrafts.clearAll()
+            botRename.clearAll()
         }
         notifications.retainTypedAnswers(emptySet())
         previousScope.account.endVoice()
@@ -2057,7 +2092,7 @@ class AppModel(val context: Context) {
             pairingRequests.onHostDropped(id)
             agentInbox.removeHost(id)
             clearLiveUpdateStateForHost(id)
-            notifications.tasks.removeHost(id)
+            notifications.removeHost(id)
             taskScreenState.clearInMemoryForHost(id)
             // Locked down or signed out, a computer is out of reach but still paired, and so is what waits for it.
             botCatchUpJobs.remove(id)?.cancel()
@@ -2068,6 +2103,7 @@ class AppModel(val context: Context) {
                 genUiDrafts.removeHost(id)
             }
             hostModels.remove(id)?.let {
+                botRename.clearHost(it)
                 it.stopSavingCache()
                 it.stop()
             }
@@ -2115,11 +2151,11 @@ class AppModel(val context: Context) {
             }
             cur.copy(
                 hosts = orderedVisibleHosts(cur.hostOrder),
+                visibleHostsInitialized = true,
                 hostFilter = validFilter,
                 otherAccountHostCount = otherCount,
             )
         }
-        visibleHostsInitialized = true
         visibleHostsAccountId = currentAccountId
         typedAnswers.syncIfNeeded()
         resumeSessionNotice()
@@ -2253,6 +2289,7 @@ class AppModel(val context: Context) {
                 context,
                 object : BroadcastReceiver() {
                     override fun onReceive(context: Context, intent: Intent) {
+                        desktopCostSignals.tryEmit(Unit)
                         val next = queryReadAheadNetwork(cm)
                         if (readAheadNetworkTracker.onDataSaverChanged(next) ==
                             ReadAheadNetworkTracker.Action.UPDATE_ELIGIBILITY
@@ -2278,6 +2315,9 @@ class AppModel(val context: Context) {
                     null
                 } else {
                     queryReadAheadNetwork(cm)
+                }
+                if (!decision.stale && decision.transition == NetworkTransitionFilter.Transition.NONE) {
+                    desktopCostSignals.tryEmit(Unit)
                 }
                 handleNetworkTransition(filter, decision, network)
             },
@@ -2428,11 +2468,11 @@ class AppModel(val context: Context) {
             hostModels[offlineModel.id] = offlineModel
         }
 
-        visibleHostsInitialized = true
         _state.update {
             it.copy(
                 phase = AppPhase.Main,
                 hosts = orderedVisibleHosts(it.hostOrder),
+                visibleHostsInitialized = true,
             )
         }
     }
@@ -3470,17 +3510,19 @@ class AppModel(val context: Context) {
 
     /** Clears pending shares and inbox state when a host forgets this device. */
     fun onHostForgotten(hostId: String) {
-        notifications.tasks.removeHost(hostId)
+        notifications.removeHost(hostId)
         activeScope.resetUsage(hostId)
         agentInbox.removeHost(hostId)
         subscriptionAlerts?.removeHost(hostId)
         pendingBotShareDispatcher.removeHost(hostId)
         genUiDrafts.removeHost(hostId)
+        hostModels[hostId]?.let(botRename::clearHost)
     }
 
     /** Clears pending shares targeting a deleted or migrated Bot. */
     fun onHostBotRemoved(hostId: String, botId: String) {
         pendingBotShareDispatcher.removeBot(hostId, botId)
+        hostModels[hostId]?.let { botRename.clearBot(it, botId) }
     }
 
     /** Prunes pending shares for Bots no longer present after a full Bot sync. */
@@ -4327,7 +4369,7 @@ class AppModel(val context: Context) {
                     publishingPairing = false
                 }
                 committed = true
-                notifications.tasks.removeHost(id)
+                notifications.removeHost(id)
                 subscriptionAlerts?.removeHost(id)
                 request.abort = null
                 request.deviceName?.takeIf { it != _state.value.chosenDeviceName }?.let(::setChosenDeviceName)
@@ -4525,8 +4567,9 @@ class AppModel(val context: Context) {
         genUiDrafts.removeHost(hostId)
         newSessionWorkspaces.removeHost(hostId)
         clearLiveUpdateStateForHost(hostId)
-        notifications.tasks.removeHost(hostId)
+        notifications.removeHost(hostId)
         hostModels.remove(hostId)?.let {
+            botRename.clearHost(it)
             it.stopSavingCache()
             it.stopSavingDrafts()
             it.stop()
@@ -4663,6 +4706,11 @@ class AppModel(val context: Context) {
         // ProcessLifecycleOwner.onStop 约延迟 700ms 才回调，此时已处深后台：仅维持/更新已启动的保活，不再新起服务
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
         AppIconSwitcher.onLeftScreen(context)
+    }
+
+    /** Releases non-essential in-memory host caches when Android asks to trim memory. */
+    fun trimMemory() {
+        hostModels.values.toList().forEach { it.remote?.trimListCache() }
     }
 
     /** Invoked when the user taps Stop on the background keep-alive notification. */
@@ -5573,7 +5621,7 @@ internal fun resolveBotDeliveryDeepLinkTarget(
                 bot.chatForSessionId(sid) != null || bot.mainSessionId == sid
             }
         }
-    val resolvedBotId = resolvedBot?.id ?: botId?.takeIf { it.isNotBlank() }
+    val resolvedBotId = resolvedBot?.id ?: botId?.takeIf { it.isNotBlank() && hostState?.isBotConfirmedMissing(it) != true }
 
     if (openArtifactDirectly && !artifactId.isNullOrBlank()) {
         val inferredHostId = deliverableHostId?.trim()?.takeIf { it.isNotEmpty() }

@@ -9,6 +9,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../main/ets/index.ts';
 import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+import { usageLimitsDurationName, usageLimitsResetTime } from '../../../entry/src/main/ets/state/UsageLimitsFormat.ts';
 import { SessionCardFeed } from '../../../entry/src/main/ets/form/SessionCardFeed.ts';
 import { launch } from '../../../entry/src/test/external-arrival.mjs';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
@@ -57,6 +58,8 @@ function controller({ themed = [], refuse = () => false, dates = false, failWrit
     },
   }) };
   const parts = {
+    ...load('theme/SystemTabletStrings.ets'), ...load('theme/RoutineStrings.ets', kit),
+    usageLimitsDurationName, usageLimitsResetTime,
     ...kit, ...subscriptionAlerts, PublishedNotices, SUBSCRIPTION_DATES: dates, preferences, canIUse: () => true, hilog: { warn() {} },
     AppStorage: { setOrCreate() {} }, ...noticeAnswers, notificationPermissionOption, waitingNotification,
     cryptoFramework: { createMd(algorithm) {
@@ -141,12 +144,15 @@ test('the buttons work on a notification shown without its tone, and end when no
   assert.deepEqual(await press(() => true), [false, null]);
 });
 
-test('a reached plan limit sounds like an error, and news with a notification sounds once', async () => {
+test('a plan alert without its computer stays silent, and news with a notification sounds once', async () => {
   const phone = controller();
   const app = phone.start();
   app.setSoundChoice('error', 'basso');
   app.setSoundChoice('approval', 'glass');
-  assert.equal(app.handleHostSoundEvent('host:attention', { kind: 'plan-limit', level: 'reached' }), true);
+  assert.equal(app.handleHostSoundEvent('host:attention', { kind: 'plan-limit', level: 'reached' }), false);
+  phone.runTimers();
+  assert.deepEqual(phone.played, []);
+  app.handleHostSoundEvent('host:attention', { kind: 'error' });
   phone.runTimers();
   assert.deepEqual(phone.played, ['yuyu_sound_basso.wav']);
   app.handleHostSoundEvent('host:attention', { kind: 'permission' });
@@ -312,6 +318,7 @@ function subscriptionPhone(notificationController = {}, system = {}) {
   sessionCardFeed.observe('local', { status: 'signedOut' });
   const { page, ability, messages } = launch({
     sessionCardFeed, SUBSCRIPTION_DATES: system.SUBSCRIPTION_DATES ?? true, showComputers() {}, notificationController,
+    resolveLanguage: () => 'en',
     themeStore: { attachUIContext() {}, initialize() {}, handleHostWireEvent() {}, refresh() {} },
   }, { sessionCardFeed });
   const { store } = openApp(new Map(), {
@@ -330,6 +337,152 @@ function subscriptionPhone(notificationController = {}, system = {}) {
   page.account.status = 'signedOut';
   return { sessionCardFeed, agent, page, ability, messages, store };
 }
+
+function agentPhone() {
+  const phone = controller();
+  const app = phone.start();
+  app.setSoundChoice('error', 'basso');
+  app.setSoundChoice('turnEnded', 'glass');
+  const { page, ability, store } = subscriptionPhone(app, { SUBSCRIPTION_DATES: false });
+  page.strings = () => ({ language: 'zh-CN' });
+  store.hosts[0].version = '0.2.14';
+  page.aboutToAppear();
+  const send = async (attention, flat = false, host = 'one') => {
+    const client = new HostSessions(host, 'Studio', async () => {}, update => store.receiveUpdate(host, update));
+    const event = flat ? { type: 'host:attention', ...attention } : { type: 'attention', attention };
+    client.receive(JSON.stringify({ type: 'event', event }));
+    await tick();
+    phone.runTimers();
+  };
+  const tap = notice => {
+    ability.onNewWant(notice.wantAgent.wants[0]);
+    page.consumeDeepLink();
+  };
+  return { ...phone, app, page, store, send, tap };
+}
+
+test('workflow alerts wait for this computer’s settings without waiting for its task list', async () => {
+  for (const response of ['off', 'failed', 'private', 'on', 'reconnected']) {
+    const { store, notices, published, played, app } = agentPhone();
+    app.prefs.showDetails = true;
+    Object.assign(store.hosts[0], { name: 'Mac', signal: 'connected', connection: 'direct', pushSupported: true });
+    const connection = { pushSupported: true, connectionGeneration: 1 };
+    store.connections.set('one', connection);
+    const requests = [];
+    const client = new HostSessions('one', 'Mac', async raw => { requests.push(JSON.parse(raw)); },
+      update => store.receiveUpdate('one', update));
+    store.clients.set('one', client);
+    const read = store.refreshHostNotifications('one', true);
+    const event = { type: 'attention', attention: {
+      kind: 'task-ended', taskId: 't1', title: 'Secret project', body: 'Private step',
+    } };
+    client.receive({ type: 'event', event });
+    await tick();
+    assert.deepEqual([notices, played], [[], []], response);
+    assert.deepEqual(requests.map(r => r.method), ['notifications.get']);
+    const id = requests[0].id;
+    if (response === 'reconnected') connection.connectionGeneration++;
+    const choices = { turnEnded: response !== 'off', details: response !== 'private', permission: true };
+    client.receive(response === 'failed'
+      ? { type: 'error', id, error: { code: 'offline', message: 'Unavailable' } }
+      : { type: 'response', id, result: { choices } });
+    await read;
+    await tick();
+    assert.deepEqual(played, []);
+    store.clients.delete('one');
+    client.close();
+    if (response !== 'private' && response !== 'on') {
+      assert.deepEqual(published, [], response);
+      continue;
+    }
+    assert.deepEqual(published, ['yuyu_sound_glass.wav']);
+    const content = notices[0].content.normal;
+    if (response === 'private') {
+      assert.doesNotMatch(JSON.stringify(content), /Secret|Private/);
+      assert.match(content.text, /Workflow ended/);
+    } else {
+      assert.deepEqual([content.title, content.text], ['Secret project', 'Private step']);
+    }
+  }
+});
+
+test('plan limits require an explicit opt-in for both the alert and sound, including legacy events', async () => {
+  const { store, page, send, tap, notices, published, played, app } = agentPhone();
+  const limit = { kind: 'plan-limit', agentId: 'codex', key: 'week', level: 'near', usedPercent: 91,
+    title: 'Weekly limit 91% used', body: 'Studio',
+    titleTemplate: { key: 'planLimitNotice.near', params: { limit: { key: 'planWindow.seven_day' }, percent: 91 } } };
+  for (const choices of [undefined, {}, { permission: true }, { turnEnded: true, planLimits: false }]) {
+    store.hostNotificationsByHost = choices ? { one: { choices } } : {};
+    assert.equal(store.allowsLocalNotification('one', 'planLimits'), false);
+    await send(limit);
+    await send(limit, true);
+  }
+  assert.deepEqual([published, played], [[], []]);
+  // A quota warning or reset is not a finished turn. Reaching the limit is not a failed turn either.
+  app.prefs.turnEnded = false;
+  app.prefs.errors = false;
+  store.hostNotificationsByHost = { one: { choices: { planLimits: true, details: true } } };
+  await send(limit);
+  assert.deepEqual(published, ['yuyu_sound_glass.wav']);
+  assert.deepEqual(played, []);
+  assert.equal(notices[0].content.normal.title, '每周限额已用 91%');
+  assert.equal(notices[0].content.normal.text, 'Studio');
+  tap(notices[0]);
+  assert.deepEqual(store.usageHosts().map(host => host.id), ['one']);
+  assert.equal(page.currentTab, 3);
+
+  const at = Date.UTC(2034, 3, 4, 12);
+  await send({ ...limit, sessionId: 's1', level: 'reached', title: 'Build', titleTemplate: undefined,
+    bodyTemplate: { key: 'planLimitNotice.sessionReached', params: {
+      limit: { key: 'planWindow.five_hour' }, time: { key: 'planLimitNotice.resetTime', params: { time: at } },
+    } } }, true);
+  assert.deepEqual(published, ['yuyu_sound_glass.wav', 'yuyu_sound_basso.wav']);
+  assert.equal(notices[1].id, notices[0].id);
+  assert.match(notices[1].content.normal.text, /^5 小时限额已用完 · .*月.*日 重置$/);
+  const opens = [];
+  page.openSessionWithExternalPlan = id => opens.push(id);
+  tap(notices[1]);
+  assert.deepEqual(opens, ['one/s1']);
+  app.prefs.showDetails = false;
+  await send({ ...limit, key: undefined });
+  await send({ ...limit, key: '' });
+  assert.equal(notices[2].id, notices[3].id);
+  assert.notEqual(notices[2].id, notices[0].id);
+  assert.doesNotMatch(JSON.stringify(notices[2].content), /Studio|91|codex/);
+  store.hostNotificationsByHost.other = { choices: { planLimits: true } };
+  await send(limit, false, 'other');
+  assert.notEqual(notices[4].id, notices[0].id);
+  assert.deepEqual(played, []);
+});
+
+test('routine pauses follow routines alone, replace by agent and open this computer’s routines', async () => {
+  const { store, page, send, tap, notices, published, played, app } = agentPhone();
+  const pause = { kind: 'routine-paused', agentId: 'codex', title: 'On hold', body: 'Weekly limit reached',
+    titleTemplate: { key: 'routines.pausedTitle', params: { agent: 'Studio' } },
+    bodyTemplate: { key: 'routines.pausedReachedNoReset', params: { limit: 'seven_day', label: 'Weekly' } } };
+  for (const choices of [{ permission: true }, { routines: false, planLimits: true }]) {
+    store.hostNotificationsByHost = { one: { choices } };
+    await send(pause);
+    await send(pause, true);
+  }
+  assert.deepEqual([published, played], [[], []]);
+  app.prefs.errors = false;
+  store.hostNotificationsByHost.one.choices = { routines: true, details: true, planLimits: false };
+  await send(pause);
+  assert.deepEqual(published, ['yuyu_sound_basso.wav']);
+  assert.equal(notices[0].content.normal.title, 'Studio 的定时任务先停着');
+  assert.equal(notices[0].content.normal.text, '每周额度用完了');
+  tap(notices[0]);
+  assert.equal(page.currentTab, 2);
+  assert.equal(store.selectedHostId, 'one');
+  store.hostNotificationsByHost.one.choices.details = false;
+  await send(pause, true);
+  await send({ ...pause, agentId: 'other' });
+  assert.doesNotMatch(JSON.stringify(notices[1].content), /Studio|Weekly|每周/);
+  assert.equal(notices[0].id, notices[1].id);
+  assert.notEqual(notices[0].id, notices[2].id);
+  assert.deepEqual(played, []);
+});
 
 test('host subscription snapshots reach the paired usage card once and withdrawals stay silent', async () => {
   const { HostAdmin } = await hostModule('main/host-admin.ts');
@@ -492,7 +645,7 @@ function liveConnection(t, dates = true, owner = 'owner') {
     if (request.method === 'notifications.get') requests.push(request);
     else queueMicrotask(() => client.receive({ type: 'error', id: request.id, error: { code: 'unknown_method' } }));
   }, update => store.receiveUpdate('one', update));
-  t.after(() => client.close());
+  t.after(() => { store.clients.delete('one'); client.close(); });
   store.clients.set('one', client);
   const link = { connectionGeneration: 0, pushSupported: false, accountChanged() {} };
   store.connections.set('one', link);
@@ -1487,7 +1640,7 @@ test('mixed subscription snapshots deduplicate each item at its own level across
   assert.equal(phone.notices.length, 2);
 });
 
-test('nested attention accepts only subscription alerts and never borrows outer fields', () => {
+test('nested attention rejects malformed alerts and never borrows outer fields', () => {
   const wire = new LiveSessions('one', 'Studio');
   const event = { type: 'attention', kind: 'subscription-expiry', level: 'soon', key: 'outer' };
   const alert = { kind: 'subscription-expiry', level: 'stopped', key: 'inner', agentId: 'codex',
@@ -1629,4 +1782,269 @@ test('reset clears all device overrides together only after a current confirmati
   const restored = device.start();
   for (const key of kit.NOTIFICATION_SOUND_SCENARIOS) assert.equal(restored.soundChoice(key), 'auto');
   assert.deepEqual(device.played, []);
+});
+
+test('plan notices await the same computer and account before alerting once', async () => {
+  for (const response of ['on', 'off', 'reconnected', 'account', 'retry', 'immediate']) {
+    const { store, published, runTimers } = agentPhone();
+    Object.assign(store.hosts[0], { signal: 'connected', connection: 'direct', pushSupported: true });
+    const connection = { pushSupported: true, connectionGeneration: 1 };
+    store.connections.set('one', connection);
+    const requests = [];
+    const client = new HostSessions('one', 'Mac', async raw => requests.push(JSON.parse(raw)),
+      update => store.receiveUpdate('one', update));
+    store.clients.set('one', client);
+    let read = store.refreshHostNotifications('one', true);
+    client.receive({ type: 'event', event: { type: 'attention', attention: {
+      kind: 'plan-limit', agentId: 'codex', key: 'week', level: 'near', usedPercent: 91,
+      title: 'Weekly limit 91% used', body: 'Studio',
+    } } });
+    store.receiveUpdate('other', { notificationsState: { choices: { planLimits: true } } });
+    await tick();
+    runTimers();
+    assert.deepEqual(published, []);
+    if (response === 'reconnected') connection.connectionGeneration++;
+    if (response === 'account') store.accountConnectionEpoch++;
+    if (response === 'retry') {
+      client.receive({ type: 'error', id: requests[0].id, error: { code: 'offline', message: 'Offline' } });
+      await read;
+      read = store.refreshHostNotifications('one');
+    }
+    const choices = { planLimits: response !== 'off' };
+    client.receive({ type: 'response', id: requests.at(-1).id, result: { choices } });
+    if (response === 'immediate') {
+      client.receive({ type: 'event', event: { type: 'attention', attention: {
+        kind: 'plan-limit', agentId: 'codex', key: 'day', level: 'near', usedPercent: 91,
+        title: 'Day limit 91% used', body: 'Studio',
+      } } });
+    }
+    await read;
+    if (response !== 'immediate') store.receiveUpdate('one', { notificationsState: { choices: { planLimits: true } } });
+    await tick();
+    runTimers();
+    assert.equal(published.length, response === 'immediate' ? 2 : ['on', 'retry'].includes(response) ? 1 : 0, response);
+    client.close();
+  }
+});
+
+function quotaConnection(t) {
+  const { store } = agentPhone();
+  Object.assign(store.hosts[0], { signal: 'connected', connection: 'direct', pushSupported: true });
+  const connection = { pushSupported: true, connectionGeneration: 1 };
+  store.connections.set('one', connection);
+  const requests = [], events = [];
+  const client = new HostSessions('one', 'Mac', async raw => requests.push(JSON.parse(raw)),
+    update => store.receiveUpdate('one', update));
+  store.clients.set('one', client);
+  t.after(() => { store.clients.delete('one'); client.close(); });
+  store.onHostEvent((id, event) => {
+    if (event.raw.kind === 'plan-limit' && store.allowsHostSound(id, event)) events.push(event.raw.key);
+  });
+  const attend = attention => client.receive({ type: 'event', event: { type: 'attention', attention } });
+  const send = key => attend({ kind: 'plan-limit', agentId: 'codex', key, level: 'near', usedPercent: 91 });
+  const reply = (enabled, id = requests.at(-1).id) => client.receive(enabled === null
+    ? { type: 'error', id, error: { code: 'offline', message: 'Offline' } }
+    : { type: 'response', id, result: { choices: { planLimits: enabled } } });
+  const read = () => store.refreshHostNotifications('one');
+  const set = () => client.call(client.wire.setNotifications({ planLimits: true }));
+  return { store, client, connection, requests, events, attend, send, reply, read, set };
+}
+
+for (const enabled of [true, false]) {
+  test('a failed quota preference refresh preserves confirmed ' + enabled, async t => {
+    const f = quotaConnection(t);
+    let read = f.read();
+    f.reply(enabled);
+    await read;
+    read = f.read();
+    f.send('week');
+    f.reply(null);
+    await read;
+    f.send('day');
+    assert.deepEqual(f.events, enabled ? ['week', 'day'] : []);
+    const write = f.set();
+    f.reply(true);
+    await write;
+    assert.deepEqual(f.events, enabled ? ['week', 'day'] : []);
+  });
+}
+
+test('unconfirmed quota events retry after failure and keep every distinct key', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = quotaConnection(t);
+  const read = f.read();
+  const keys = Array.from({ length: 65 }, (_, i) => 'limit-' + i);
+  keys.forEach(f.send);
+  f.send(keys[0]);
+  f.reply(null);
+  await read;
+  t.mock.timers.tick(2000);
+  await tick();
+  assert.equal(f.requests.length, 2);
+  f.reply(true);
+  await tick();
+  assert.deepEqual(f.events, keys);
+});
+
+test('only the current quota read can release a backlog, never an opt-in write', async t => {
+  const f = quotaConnection(t);
+  const first = f.read();
+  f.send('old');
+  const second = f.read();
+  f.reply(true, f.requests[0].id);
+  await first;
+  f.send('second');
+  assert.deepEqual(f.events, []);
+  const write = f.set();
+  f.reply(true);
+  await write;
+  assert.deepEqual(f.events, []);
+  f.reply(true, f.requests[1].id);
+  await second;
+  f.send('new');
+  assert.deepEqual(f.events, ['new']);
+});
+
+test('the first quota read retries before an event arrives and ignores a retired connection', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = quotaConnection(t);
+  const first = f.read();
+  f.reply(null);
+  await first;
+  t.mock.timers.tick(1000);
+  await tick();
+  assert.equal(f.requests.length, 2);
+  f.connection.connectionGeneration++;
+  const current = f.read();
+  f.send('week');
+  f.reply(true, f.requests[1].id);
+  await tick();
+  assert.deepEqual(f.events, []);
+  f.reply(true);
+  await current;
+  assert.deepEqual(f.events, ['week']);
+});
+
+// Two failed reads leave nothing scheduled until an alert or the foreground asks again.
+async function pausedQuota(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = quotaConnection(t);
+  delete f.store.setForeground; // Remove the launch fixture's stub and use AppStore.
+  for (const link of f.store.connections.values()) link.setForeground = () => {};
+  for (const name of ['readChangingLists', 'measureHostClock', 'refreshDevices', 'onCardUsage']) f.store[name] = () => {};
+  const reads = () => f.requests.filter(r => r.method === 'notifications.get');
+  const answer = async enabled => { f.reply(enabled, reads().at(-1).id); await tick(); };
+  const wait = async ms => { t.mock.timers.tick(ms); await tick(); };
+  const comeBack = async () => { f.store.setForeground(false); f.store.setForeground(true); await tick(); };
+  void f.read();
+  await answer(null);
+  await wait(1000);
+  assert.equal(reads().length, 2);
+  await answer(null);
+  return { ...f, reads, answer, wait, comeBack };
+}
+
+test('failed quota reads stop after one quick retry while no alert waits', async t => {
+  const f = await pausedQuota(t);
+  for (const ms of [2000, 30000, 60000]) await f.wait(ms);
+  assert.equal(f.reads().length, 2);
+});
+
+for (const enabled of [true, false]) {
+  test('a new quota alert resumes one paused read and honors ' + enabled, async t => {
+    const f = await pausedQuota(t);
+    f.send('week');
+    f.send('week');
+    await f.comeBack();
+    await f.wait(2000);
+    assert.equal(f.reads().length, 3);
+    f.send('week');
+    await f.comeBack();
+    await f.wait(5000);
+    assert.equal(f.reads().length, 3);
+    await f.answer(enabled);
+    assert.deepEqual(f.events, enabled ? ['week'] : []);
+    await f.comeBack();
+    await f.wait(60000);
+    assert.equal(f.reads().length, 3);
+  });
+
+  test('returning to the foreground resumes one paused quota read and honors ' + enabled, async t => {
+    const f = await pausedQuota(t);
+    await f.comeBack();
+    await f.comeBack();
+    assert.equal(f.reads().length, 3);
+    await f.answer(null);
+    await f.wait(60000);
+    assert.equal(f.reads().length, 3);
+    await f.comeBack();
+    assert.equal(f.reads().length, 4);
+    f.send('week');
+    await f.answer(enabled);
+    assert.deepEqual(f.events, enabled ? ['week'] : []);
+    await f.comeBack();
+    assert.equal(f.reads().length, 4);
+  });
+}
+
+test('the foreground leaves offline, unsupported and confirmed quota choices alone', async t => {
+  const f = await pausedQuota(t);
+  f.store.hosts[0].signal = 'offline';
+  await f.comeBack();
+  assert.equal(f.reads().length, 2);
+  f.store.hosts[0].signal = 'connected';
+  await f.comeBack();
+  assert.equal(f.reads().length, 3);
+  f.client.receive({ type: 'error', id: f.reads().at(-1).id, error: { code: 'unknown_method', message: 'Unknown' } });
+  await tick();
+  await f.comeBack();
+  await f.wait(60000);
+  assert.equal(f.reads().length, 3);
+  const write = f.set();
+  f.reply(true);
+  await write;
+  await f.comeBack();
+  assert.equal(f.reads().length, 3);
+});
+
+test('a held expiry reminder keeps its settings read retrying until it is delivered', async t => {
+  const f = await pausedQuota(t);
+  const delivered = [];
+  f.store.subscriptionInbox = new subscriptionAlerts.SubscriptionInbox({ observeSubscriptions() {} });
+  f.store.onHostEvent((_id, event) => {
+    if (event.raw.kind === 'subscription-expiry') delivered.push(event.raw.key);
+  });
+  const notice = reminder();
+  f.attend(notice);
+  await tick();
+  assert.equal(f.reads().length, 3);
+  await f.answer(null);
+  await f.wait(2000);
+  assert.equal(f.reads().length, 4);
+  assert.deepEqual(delivered, []);
+  await f.answer(true);
+  assert.deepEqual(delivered, [notice.key]);
+});
+
+test('any other alert resumes one paused settings read without starting a poll', async t => {
+  const f = await pausedQuota(t);
+  for (const sessionId of ['s1', 's2']) f.attend({ kind: 'permission', sessionId, title: 'Approve', body: 'Run' });
+  await tick();
+  assert.equal(f.reads().length, 3);
+  await f.answer(null);
+  await f.wait(60000);
+  assert.equal(f.reads().length, 3);
+});
+
+test('a path probe without a welcome preserves the current quota read and confirmed choice', async t => {
+  const f = quotaConnection(t);
+  f.connection.welcomeGeneration = 1;
+  const read = f.read();
+  f.send('week');
+  f.connection.connectionGeneration++;
+  f.reply(true);
+  await read;
+  f.connection.connectionGeneration++;
+  f.send('day');
+  assert.deepEqual(f.events, ['week', 'day']);
 });

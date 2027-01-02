@@ -569,13 +569,15 @@ it('queues the desktop control ack and bytes together ahead of video', async () 
     open(REMOTE_DESKTOP_ID, 'rd/video'),
     open(REMOTE_DESKTOP_ID, 'rd/control'),
     open('another', 'rd/control'),
+    open(REMOTE_DESKTOP_ID, 'rd/audio'),
   ])
   await run(400)
-  const [video, control, other] = await opened
+  const [video, control, other, audio] = await opened
   const parts = (high: boolean) => ['lane.ack', 1, 2, 'stream.end'].map((part) => ({ part, high }))
   expect(sent.get(video.id)).toEqual(parts(false))
   expect(sent.get(other.id)).toEqual(parts(false))
   expect(sent.get(control.id)).toEqual(parts(true))
+  expect(sent.get(audio.id)).toEqual(parts(false))
 })
 
 describe('files through a relay that serves all alike', () => {

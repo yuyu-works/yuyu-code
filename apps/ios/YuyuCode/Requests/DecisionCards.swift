@@ -11,6 +11,7 @@ private final class DecisionImageCache: @unchecked Sendable {
   private let cache: NSCache<NSString, UIImage> = {
     let c = NSCache<NSString, UIImage>()
     c.countLimit = 48
+    c.totalCostLimit = 16 * 1024 * 1024
     return c
   }()
 
@@ -19,7 +20,9 @@ private final class DecisionImageCache: @unchecked Sendable {
   }
 
   func store(_ image: UIImage, for key: String) {
-    cache.setObject(image, forKey: key as NSString)
+    let cost = image.cgImage.map { $0.bytesPerRow * $0.height }
+      ?? Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+    cache.setObject(image, forKey: key as NSString, cost: max(1, cost))
   }
 }
 
@@ -32,11 +35,41 @@ struct DecisionPreviewView: View {
   let host: HostModel
   var fallbackImage: DecisionFallbackImage? = nil
   var compact: Bool = false
+  var targetSize: CGSize? = nil
 
+  private nonisolated struct PreviewSource: Equatable {
+    let hostId: String
+    let sessionId: String
+    let blobId: String?
+    let inlineImage: ContentRef?
+    let htmlBlobId: String?
+    let artifactId: String?
+  }
+
+  private nonisolated struct LoadKey: Equatable {
+    let source: PreviewSource
+    let width: Int
+    let height: Int
+  }
+
+  @Environment(\.displayScale) private var displayScale
+  @State private var loadedSource: PreviewSource?
   @State private var image: UIImage?
   @State private var loadedHTML: String?
   @State private var artifact: ArtifactSummary?
   @State private var loading = false
+  @State private var loadToken = 0
+
+  private var effectiveSize: CGSize {
+    targetSize ?? (compact ? CGSize(width: 34, height: 26) : CGSize(width: 112, height: 74))
+  }
+
+  private var pixelBounds: (width: Int, height: Int) {
+    (
+      max(1, Int((effectiveSize.width * displayScale).rounded(.up))),
+      max(1, Int((effectiveSize.height * displayScale).rounded(.up)))
+    )
+  }
 
   private var blobId: String? {
     option.preview?.imageBlobHash ?? fallbackImage?.blobId
@@ -50,25 +83,42 @@ struct DecisionPreviewView: View {
     option.preview?.htmlBlobHash
   }
 
-  private var inlineHTML: String? {
-    option.preview?.inlineHTML ?? loadedHTML
+  private var currentSource: PreviewSource {
+    PreviewSource(
+      hostId: host.id, sessionId: sessionId, blobId: blobId,
+      inlineImage: blobId == nil ? fallbackImage?.image : nil,
+      htmlBlobId: htmlBlobId, artifactId: artifactId)
+  }
+
+  private func blobCacheKey(for bounds: (width: Int, height: Int)) -> String? {
+    guard let blobId else { return nil }
+    return "\(host.id):\(sessionId):\(blobId):\(bounds.width)x\(bounds.height)"
   }
 
   var body: some View {
+    let source = currentSource
+    let bounds = pixelBounds
+    let sameSource = loadedSource == source
+    let cachedImage = blobCacheKey(for: bounds).flatMap { DecisionImageCache.shared.image(for: $0) }
+    let shownImage = sameSource ? (cachedImage ?? image) : cachedImage
+    let shownHTML = option.preview?.inlineHTML ?? (sameSource ? loadedHTML : nil)
+    let shownArtifact = sameSource ? artifact : nil
+    let shownLoading = sameSource && loading
+
     ZStack {
       Palette.subtle
-      if let image {
-        Image(uiImage: image)
+      if let shownImage {
+        Image(uiImage: shownImage)
           .resizable()
           .scaledToFit()
           .frame(maxWidth: .infinity, maxHeight: .infinity)
-      } else if let inlineHTML {
-        DecisionHTMLPreview(html: inlineHTML)
+      } else if let shownHTML {
+        DecisionHTMLPreview(html: shownHTML)
           .allowsHitTesting(false)
-      } else if let artifact {
-        ArtifactThumbnail(host: host, artifact: artifact)
+      } else if let shownArtifact {
+        ArtifactThumbnail(host: host, artifact: shownArtifact)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
-      } else if loading {
+      } else if shownLoading {
         ProgressView().controlSize(compact ? .mini : .small)
       } else {
         VStack(spacing: compact ? 2 : 5) {
@@ -87,48 +137,76 @@ struct DecisionPreviewView: View {
       }
     }
     .clipped()
-    .task(id: "\(sessionId):\(blobId ?? ""):\(htmlBlobId ?? ""):\(artifactId ?? "")") {
+    .task(id: LoadKey(source: source, width: bounds.width, height: bounds.height)) {
       await loadPreview()
     }
   }
 
   private func loadPreview() async {
-    if let inlineData = fallbackImage?.inlineImageData, blobId == nil,
-      let decoded = UIImage(data: inlineData)
-    {
-      image = decoded
-      return
+    loadToken += 1
+    let token = loadToken
+    loading = false
+    let source = currentSource
+    let fitSize = effectiveSize
+    let scale = displayScale
+    let bounds = pixelBounds
+    let cacheKey = blobCacheKey(for: bounds)
+    let cached = cacheKey.flatMap { DecisionImageCache.shared.image(for: $0) }
+    if loadedSource != source {
+      loadedSource = source
+      image = cached
+      loadedHTML = nil
+      artifact = nil
+    } else if let cached {
+      image = cached
     }
-    if let blobId {
-      let cacheKey = "\(host.id):\(sessionId):\(blobId)"
-      if let cached = DecisionImageCache.shared.image(for: cacheKey) {
-        image = cached
-        return
-      }
-      loading = true
-      defer { loading = false }
-      if let loaded = try? await host.client.blob(sessionId, hash: blobId),
-        let decoded = UIImage(data: loaded.bytes)
-      {
-        DecisionImageCache.shared.store(decoded, for: cacheKey)
+    if cached != nil { return }
+    if let inlineData = fallbackImage?.inlineImageData, blobId == nil {
+      let decoded = await Task.detached(priority: .userInitiated) {
+        MediaLoading.downsampled(inlineData, fitting: fitSize, scale: scale)
+      }.value
+      guard !Task.isCancelled, loadToken == token else { return }
+      if let decoded {
         image = decoded
         return
       }
     }
-    if let htmlBlobId, option.preview?.inlineHTML == nil {
+    if let blobId, let cacheKey {
       loading = true
-      defer { loading = false }
+      defer { if loadToken == token { loading = false } }
+      if let loaded = try? await host.client.blob(sessionId, hash: blobId) {
+        guard !Task.isCancelled, loadToken == token else { return }
+        let bytes = loaded.bytes
+        let decoded = await Task.detached(priority: .userInitiated) {
+          MediaLoading.downsampled(bytes, fitting: fitSize, scale: scale)
+        }.value
+        guard !Task.isCancelled, loadToken == token else { return }
+        if let decoded {
+          DecisionImageCache.shared.store(decoded, for: cacheKey)
+          image = decoded
+          return
+        }
+      }
+    }
+    guard !Task.isCancelled, loadToken == token else { return }
+    if let htmlBlobId, option.preview?.inlineHTML == nil {
+      guard loadedHTML == nil else { return }
+      loading = true
+      defer { if loadToken == token { loading = false } }
       if let loaded = try? await host.client.blob(sessionId, hash: htmlBlobId),
+        !Task.isCancelled, loadToken == token,
         let html = String(data: loaded.bytes, encoding: .utf8), !html.isEmpty
       {
         loadedHTML = html
         return
       }
     }
+    guard !Task.isCancelled, loadToken == token else { return }
     if let artifactId {
+      guard artifact == nil else { return }
       loading = true
-      defer { loading = false }
-      if let list = try? await host.client.artifacts() {
+      defer { if loadToken == token { loading = false } }
+      if let list = try? await host.client.artifacts(), !Task.isCancelled, loadToken == token {
         artifact = list.first { $0.id == artifactId }
       }
     }
@@ -775,17 +853,18 @@ struct DecisionCompareSheet: View {
           let h = max(1, geo.size.height)
           let splitX = w * splitRatio
           ZStack {
+            let stageSize = CGSize(width: max(112, w.rounded(.up)), height: max(74, h.rounded(.up)))
             // Right option full background
             DecisionPreviewView(
               option: rightOption, letter: entry.optionLetter(for: rightOption.id),
-              sessionId: model.id, host: model.host
+              sessionId: model.id, host: model.host, targetSize: stageSize
             )
             .frame(width: w, height: h)
 
             // Left option clipped to [0, splitX]
             DecisionPreviewView(
               option: leftOption, letter: entry.optionLetter(for: leftOption.id),
-              sessionId: model.id, host: model.host
+              sessionId: model.id, host: model.host, targetSize: stageSize
             )
             .frame(width: w, height: h)
             .mask(alignment: .leading) {
@@ -833,48 +912,56 @@ struct DecisionCompareSheet: View {
         .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
 
       case .side:
-        HStack(spacing: 8) {
-          sidePane(leftOption)
-          sidePane(rightOption)
+        GeometryReader { geo in
+          let paneSize = CGSize(
+            width: max(112, ((geo.size.width - 8) / 2).rounded(.up)),
+            height: max(74, geo.size.height.rounded(.up)))
+          HStack(spacing: 8) {
+            sidePane(leftOption, targetSize: paneSize)
+            sidePane(rightOption, targetSize: paneSize)
+          }
         }
 
       case .flip:
         let active = showingRightInFlip ? rightOption : leftOption
         let other = showingRightInFlip ? leftOption : rightOption
-        Button {
-          withAnimation(.easeInOut(duration: 0.16)) { showingRightInFlip.toggle() }
-        } label: {
-          ZStack {
-            DecisionPreviewView(
-              option: active, letter: entry.optionLetter(for: active.id),
-              sessionId: model.id, host: model.host
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        GeometryReader { geo in
+          let stageSize = CGSize(width: max(112, geo.size.width.rounded(.up)), height: max(74, geo.size.height.rounded(.up)))
+          Button {
+            withAnimation(.easeInOut(duration: 0.16)) { showingRightInFlip.toggle() }
+          } label: {
+            ZStack {
+              DecisionPreviewView(
+                option: active, letter: entry.optionLetter(for: active.id),
+                sessionId: model.id, host: model.host, targetSize: stageSize
+              )
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            VStack {
-              Spacer()
-              HStack {
-                stageBadge(fullTag(active))
+              VStack {
                 Spacer()
-                stageBadge(String(localized: "Tap to flip to \(pairLabel(other))"))
+                HStack {
+                  stageBadge(fullTag(active))
+                  Spacer()
+                  stageBadge(String(localized: "Tap to flip to \(pairLabel(other))"))
+                }
+                .padding(10)
               }
-              .padding(10)
             }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
           }
-          .clipShape(shape)
-          .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
+          .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
       }
     }
   }
 
-  private func sidePane(_ option: DecisionOption) -> some View {
+  private func sidePane(_ option: DecisionOption, targetSize: CGSize) -> some View {
     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
     return ZStack(alignment: .bottomLeading) {
       DecisionPreviewView(
         option: option, letter: entry.optionLetter(for: option.id),
-        sessionId: model.id, host: model.host
+        sessionId: model.id, host: model.host, targetSize: targetSize
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       stageBadge(fullTag(option))

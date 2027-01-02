@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+import { resolveShownBotChatSession } from './bots'
 import {
+  botChatJustLoaded,
   FrontBotTracker,
   FrontSessionsTracker,
   OpenedSessionsTracker,
@@ -543,5 +545,101 @@ describe('OpenedSessionsTracker', () => {
     tracker.note(view(['a']))
     expect(tracker.note(view(['a'], ['a', 'b']))).toEqual([])
     expect(tracker.note(view(['a', 'b']))).toEqual(['b'])
+  })
+})
+
+describe('botChatJustLoaded', () => {
+  it('counts switching from a blank chat on a loaded Bot back to an existing chat as opened', () => {
+    const tracker = new OpenedSessionsTracker()
+    tracker.note({ shown: [], held: [], focused: null })
+    const previous = { botId: 'bot-a', chat: null, read: true }
+    const next = { botId: 'bot-a', chat: 'chat-old' }
+    const chatRead = botChatJustLoaded(previous, next)
+    const opened = tracker.note({ shown: [next.chat], held: [], focused: null })
+    expect(chatRead).toBe(false)
+    expect(chatRead ? opened.filter((id) => id !== next.chat) : opened).toEqual(['chat-old'])
+  })
+
+  it('does not count a chat as opened when the Bot chat list just loaded', () => {
+    const tracker = new OpenedSessionsTracker()
+    tracker.note({ shown: [], held: [], focused: null })
+    const previous = { botId: 'bot-a', chat: null, read: false }
+    const next = { botId: 'bot-a', chat: 'chat-1' }
+    const chatRead = botChatJustLoaded(previous, next)
+    const opened = tracker.note({ shown: [next.chat], held: [], focused: null })
+    expect(chatRead).toBe(true)
+    expect(chatRead ? opened.filter((id) => id !== next.chat) : opened).toEqual([])
+  })
+
+  it('counts switching to another Bot as opened', () => {
+    expect(
+      botChatJustLoaded(
+        { botId: 'bot-a', chat: null, read: false },
+        { botId: 'bot-b', chat: 'chat-b' },
+      ),
+    ).toBe(false)
+    expect(
+      botChatJustLoaded(
+        { botId: null, chat: null, read: false },
+        { botId: 'bot-b', chat: 'chat-b' },
+      ),
+    ).toBe(false)
+  })
+
+  it('counts switching from one chat to another on the same Bot as opened', () => {
+    expect(
+      botChatJustLoaded(
+        { botId: 'bot-a', chat: 'chat-1', read: true },
+        { botId: 'bot-a', chat: 'chat-2' },
+      ),
+    ).toBe(false)
+  })
+
+  it('counts leaving a blank user chat resolved via resolveShownBotChatSession as opened', () => {
+    const bot = {
+      id: 'bot-1',
+      mainSessionId: 'bot-sess-old',
+      defaultChatId: 'old-chat',
+      createdAt: 1_700_000_000_000,
+      chats: [
+        {
+          id: 'old-chat',
+          kind: 'main' as const,
+          sessionId: 'bot-sess-old',
+          title: 'Main',
+          archived: false,
+          createdAt: 1_700_000_000_000,
+          updatedAt: 1_700_000_000_000,
+        },
+        {
+          id: 'blank-chat',
+          kind: 'user' as const,
+          sessionId: null,
+          title: '',
+          archived: false,
+          createdAt: 1_700_000_001_000,
+          updatedAt: 1_700_000_001_000,
+        },
+      ],
+    }
+    const startingChat: Record<string, true> = {}
+    const blankChat = resolveShownBotChatSession(bot, { [bot.id]: 'blank-chat' }, startingChat)
+    const existingChat = resolveShownBotChatSession(bot, { [bot.id]: 'old-chat' }, startingChat)
+    expect(blankChat).toBeNull()
+    expect(existingChat).toBe('bot-sess-old')
+
+    const tracker = new OpenedSessionsTracker()
+    tracker.note({ shown: [], held: [], focused: null })
+    const chatRead = botChatJustLoaded(
+      { botId: bot.id, chat: blankChat, read: true },
+      { botId: bot.id, chat: existingChat },
+    )
+    const opened = tracker.note({
+      shown: existingChat ? [existingChat] : [],
+      held: [],
+      focused: null,
+    })
+    expect(chatRead).toBe(false)
+    expect(chatRead ? opened.filter((id) => id !== existingChat) : opened).toEqual(['bot-sess-old'])
   })
 })

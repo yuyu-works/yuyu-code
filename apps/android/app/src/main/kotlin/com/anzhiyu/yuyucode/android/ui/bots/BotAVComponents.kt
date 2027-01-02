@@ -112,6 +112,7 @@ fun BotAVProfileHeader(
     isPersonalAgent: Boolean = false,
     modifier: Modifier = Modifier,
     waitingLabel: String = YuyuStrings.t("Waiting for you (board)"),
+    todaySpend: BotSpendDisplay = BotSpendDisplay.EMPTY,
 ) {
     val colors = Palette.colors
     val avatarSize = if (compact) 54.dp else 64.dp
@@ -252,6 +253,10 @@ fun BotAVProfileHeader(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 310.dp),
             )
+        }
+
+        if (!todaySpend.isEmpty) {
+            BotSpendSummaryLine(display = todaySpend)
         }
     }
 }
@@ -1108,6 +1113,7 @@ fun BotChatSwitcherSheet(
     onFindInChat: (() -> Unit)? = null,
     onOpenSideChat: (() -> Unit)? = null,
     onOpenBotPage: () -> Unit,
+    onCopySessionId: (String) -> Unit,
     onRenameCurrent: () -> Unit,
     onSetDefaultCurrent: () -> Unit,
     onArchiveCurrent: () -> Unit,
@@ -1388,7 +1394,20 @@ fun BotChatSwitcherSheet(
                         )
                         rows++
                     }
-                    if (isOnline && !currentChat.archived) {
+                    val shownSession = currentChat.sessionId?.takeIf { it.isNotBlank() }
+                    currentChat.copyableSessionId(shownSession?.let { sessionsById[it] })?.let { id ->
+                        if (rows > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                        BotSwitcherActionRow(
+                            icon = YuyuIcon.Copy,
+                            title = YuyuStrings.t("Copy session ID"),
+                            onClick = {
+                                onDismiss()
+                                onCopySessionId(id)
+                            },
+                        )
+                        rows++
+                    }
+                    if (isOnline && (!currentChat.archived || shownSession != null)) {
                         if (rows > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                         BotSwitcherActionRow(
                             icon = YuyuIcon.Edit,
@@ -1396,6 +1415,22 @@ fun BotChatSwitcherSheet(
                             onClick = {
                                 onDismiss()
                                 onRenameCurrent()
+                            },
+                        )
+                        rows++
+                    }
+                    if (isOnline && shownSession != null) {
+                        val unread = sessionsById[shownSession]?.hasUnreadMark
+                            ?: (currentChat.unread == true)
+                        if (rows > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                        BotSwitcherActionRow(
+                            icon = if (unread) YuyuIcon.MailOpen else YuyuIcon.Mail,
+                            title = YuyuStrings.t(if (unread) "Mark as read" else "Mark as unread"),
+                            onClick = {
+                                onDismiss()
+                                host.state.value.bot(bot.id)?.chat(currentChat.id)?.readTarget(shownSession)?.let {
+                                    host.markSessionUnread(it, !unread)
+                                }
                             },
                         )
                         rows++
@@ -1567,6 +1602,13 @@ fun BotColumnSheet(
     val taskSections = remember(botRequests) { BotTaskSections.build(botRequests) }
     val handedOff = remember(bot, hostState.botRequests) { handedOffJobs(bot, hostState.botRequests) }
     val memoryProposals = hostState.botMemoryProposals[botId].orEmpty()
+    val todaySpend = rememberBotTodaySpendDisplay(
+        app = app,
+        host = host,
+        hostState = hostState,
+        botId = bot.id,
+        isOnline = isOnline,
+    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1629,6 +1671,7 @@ fun BotColumnSheet(
                 activeCount = activeCount,
                 compact = true,
                 waitingLabel = botWaitingLabel(bot, taskSections.needsYou, handedOff.needsYou, hostState.botRequests),
+                todaySpend = todaySpend,
             )
 
             BotAVSegmentedBar(

@@ -280,13 +280,14 @@ struct TeamUpdateRemark: View {
 
 extension TeamDetail {
   /// Whether what is not known of it is on its way, so that a page may say it is loading.
-  var isComing: Bool { reach == .current && pause == nil && ending == nil }
+  var isComing: Bool { !requiresUpdate && reach == .current && pause == nil && ending == nil }
 
   /// Why nothing of it can be changed for now, for the pages with buttons that would.
   func holdup(hosted: Bool) -> TeamTrouble? {
     if let pause {
       return pause.isDamagedKey ? .damagedKey : TeamObstacle.paused.trouble(in: title, hosted: hosted)
     }
+    if requiresUpdate { return TeamTrouble(title: TeamAppUpdate.title) }
     return isRestoring ? TeamObstacle.restoring.trouble(in: title, hosted: hosted) : nil
   }
 

@@ -796,7 +796,7 @@ test('a share picks an agent per computer and ignores actions from the previous 
   });
   const page = openShare();
   store.hostRichAgentsByHost = { h1: [{ id: 'codex', account: { id: 'first' } }] };
-  store.defaultStartAgentForHost = () => store.hostAgentsByHost.h1[1];
+  store.newSessionStartAgent = () => store.hostAgentsByHost.h1[1];
   const menu = () => all(page, 'Row').find(row => row.bindMenu)?.bindMenu[0];
   await press(page, copy.shareNewSession);
   await press(page, 'Mac');

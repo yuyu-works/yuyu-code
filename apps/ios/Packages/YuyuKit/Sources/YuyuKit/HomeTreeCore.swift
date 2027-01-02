@@ -8,6 +8,22 @@ extension SessionSummary {
   public var working: Bool { status.isRunning || status == .starting }
 }
 
+/// Filters and deterministically orders waiting Bot main sessions (`bot_main`).
+public enum WaitingBotMainSessions {
+  public static func matches(_ summary: SessionSummary?) -> Bool {
+    guard let summary else { return false }
+    return summary.archivedAt == nil && summary.origin == .botMain && summary.waits
+  }
+
+  public static func list(in summaries: [String: SessionSummary]) -> [SessionSummary] {
+    summaries.values
+      .filter { matches($0) }
+      .sorted { a, b in
+        a.updatedAt != b.updatedAt ? a.updatedAt > b.updatedAt : a.id < b.id
+      }
+  }
+}
+
 extension TaskSummary {
   /// The steps that started, in the order they first started, as rows under the task.
   public var startedSteps: [TaskStepSummary] {
@@ -248,8 +264,18 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
   /// The parent's own sub-agent that asks, whose request shows on the parent's row.
   public var askingSubagent: SessionSummary? { allSubagents.first(where: \.waits) }
 
+  /// Children whose waiting state applies to this node: a cancelled workflow's steps never put the
+  /// stopped workflow back into Needs you.
+  private var waitingChildren: [HomeChild] {
+    guard case .task(let task) = kind, task.status == .cancelled else { return children }
+    return children.filter {
+      if case .step = $0.kind { return false }
+      return true
+    }
+  }
+
   /// What waits for the user here or below: what puts the row in Needs you.
-  public var needsYou: Bool { ownWaits || askingSubagent != nil || children.contains(where: \.waits) }
+  public var needsYou: Bool { ownWaits || askingSubagent != nil || waitingChildren.contains(where: \.waits) }
 
   /// Failed descendants belong in Needs you but do not add a permission or a question.
   public var hasFailedDescendant: Bool {
@@ -270,7 +296,7 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
   /// The requests waiting here and below, each session that asks counting one; a task counts
   /// each step that waits for the user, and one when it is stuck.
   public var requests: Int {
-    var count = children.count { child in
+    var count = waitingChildren.count { child in
       // A step's own request is counted with the task's steps below; its sub-agent's is not.
       if case .step = child.kind { return child.session?.waits == false && child.waits }
       return child.waits
@@ -340,7 +366,7 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
 
   /// The session that asks on the parent's row while it is folded: its own, else the first child's.
   public var askingChild: HomeChild? {
-    children.first(where: \.waits)
+    waitingChildren.first(where: \.waits)
   }
 
   /// Builds the followed Live Activity state for a workflow task node, preferring any matching

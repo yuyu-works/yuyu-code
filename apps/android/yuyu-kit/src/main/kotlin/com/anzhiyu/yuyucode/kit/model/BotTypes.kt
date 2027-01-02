@@ -1133,6 +1133,94 @@ data class BotLimits(
     }
 }
 
+/** Optional agent/model/effort override for work dispatched by a Bot (`Bot.work`). */
+@Serializable
+data class BotWorkModel(
+    val agentId: String,
+    val model: String? = null,
+    val effort: String? = null,
+) {
+    /** Encodes the exact 3-key wire object expected by `bots.create` and `bots.update`. */
+    fun toJsonObject(): JsonObject = buildJsonObject {
+        put("agentId", agentId)
+        val cleanModel = model?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanModel == null) put("model", JsonNull) else put("model", cleanModel)
+        val cleanEffort = effort?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanEffort == null) put("effort", JsonNull) else put("effort", cleanEffort)
+    }
+}
+
+/** Amounts in their original currencies; unpriced usage contributes tokens only (`bots.spend`). */
+@Serializable
+data class SessionSpend(
+    val costs: Map<String, Double> = emptyMap(),
+    @Serializable(with = FlexibleLongSerializer::class)
+    val tokens: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val unpricedTokens: Long = 0L,
+) {
+    /** Positive finite costs merged by uppercased currency code, never mixing currencies. */
+    fun normalizedCosts(): Map<String, Double> {
+        if (costs.isEmpty()) return emptyMap()
+        val merged = LinkedHashMap<String, Double>()
+        for ((rawCode, amount) in costs) {
+            val code = rawCode.trim().uppercase(Locale.ROOT)
+            if (code.isEmpty() || !amount.isFinite() || amount <= 0.0) continue
+            merged[code] = (merged[code] ?: 0.0) + amount
+        }
+        return merged
+    }
+
+    val safeTokens: Long get() = tokens.coerceAtLeast(0L)
+    val safeUnpricedTokens: Long get() = unpricedTokens.coerceAtLeast(0L)
+
+    /** True when any positive cost or token count was recorded. */
+    val hasUsage: Boolean
+        get() = normalizedCosts().isNotEmpty() || safeTokens > 0L || safeUnpricedTokens > 0L
+
+    operator fun plus(other: SessionSpend): SessionSpend {
+        val merged = LinkedHashMap<String, Double>()
+        for ((code, amount) in normalizedCosts()) {
+            merged[code] = (merged[code] ?: 0.0) + amount
+        }
+        for ((code, amount) in other.normalizedCosts()) {
+            merged[code] = (merged[code] ?: 0.0) + amount
+        }
+        return SessionSpend(
+            costs = merged,
+            tokens = safeTokens + other.safeTokens,
+            unpricedTokens = safeUnpricedTokens + other.safeUnpricedTokens,
+        )
+    }
+
+    companion object {
+        val EMPTY: SessionSpend = SessionSpend()
+    }
+}
+
+/** Daily Bot spend split between conversations and dispatched work (`bots.spend`). */
+@Serializable
+data class BotSpend(
+    val chat: SessionSpend = SessionSpend.EMPTY,
+    val work: SessionSpend = SessionSpend.EMPTY,
+    val missingHosts: List<String> = emptyList(),
+) {
+    /** Combined spend across chats and dispatched work, keeping currencies separate. */
+    val total: SessionSpend get() = chat + work
+
+    /** Non-blank missing computer names or IDs in host order, deduplicated. */
+    val cleanMissingHosts: List<String>
+        get() = missingHosts.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    /** True when any spend was recorded or any computer could not be counted. */
+    val hasAnythingToShow: Boolean
+        get() = chat.hasUsage || work.hasUsage || cleanMissingHosts.isNotEmpty()
+
+    companion object {
+        val EMPTY: BotSpend = BotSpend()
+    }
+}
+
 /** Full Bot view sent by the Home Host, combining configuration, ROLE.md, grants, chats, and live counts. */
 @Serializable
 data class BotView(
@@ -1141,6 +1229,7 @@ data class BotView(
     val handle: String = "",
     val description: String = "",
     val avatar: BotAvatar = BotAvatar.DEFAULT,
+    val work: BotWorkModel? = null,
     val agentId: String = "claude-code",
     val model: String? = null,
     val effort: String? = null,
@@ -1188,6 +1277,7 @@ data class BotView(
     val grantAsks: List<BotGrantAsk>? = null,
     val pausedCalls: List<BotPausedCall>? = null,
     val showWorkInProjects: Boolean? = null,
+    private val grantHolds: JsonElement? = null,
 ) {
     /** Effective aggregate status, ensuring paused flag is reflected when idle. */
     val effectiveStatus: BotStatus
@@ -1371,11 +1461,15 @@ data class BotView(
         return allChats.firstOrNull { it.sessionId == sessionId }
     }
 
-    /** 返回对话允许的最高权限级别（外部渠道按入口 `maxLevel` 配置，缺省 `read`，可放开至 `full`）。 */
+    /** The owner's current group limit, including temporary channel holds. */
     fun chatCeiling(chat: BotChat?): BotGrantLevel {
         if (chat == null || !chat.isOutsideGroup) return BotGrantLevel.FULL
         val key = chat.channel?.channelKey ?: return BotGrantLevel.FULL
-        return channels?.get(key)?.maxLevel ?: BotGrantLevel.READ
+        val held = (grantHolds as? JsonArray)?.any { it.str("kind") == "channel" && it.str("channelKey") == key }
+        val binding = channels?.get(key)
+        val owner = binding?.access.str("owner")
+        if (held == true || owner == "ask" || owner == "ignore") return BotGrantLevel.READ
+        return binding?.maxLevel ?: BotGrantLevel.READ
     }
 
     /** Effective grant level for [chat], never exceeding [chatCeiling]. */
@@ -1469,6 +1563,7 @@ data class BotDraft(
     val agentId: String = "claude-code",
     val model: String? = null,
     val effort: String? = null,
+    val work: BotWorkModel? = null,
     val grants: List<BotGrant>? = null,
     val authorizedHosts: List<BotAuthorizedHost>? = null,
     val unassignedTargetPolicy: BotUnassignedTargetPolicy? = null,
@@ -1492,6 +1587,7 @@ data class BotDraft(
         put("agentId", agentId)
         model?.takeIf { it.isNotBlank() }?.let { put("model", it) }
         effort?.takeIf { it.isNotBlank() }?.let { put("effort", it) }
+        if (work != null) put("work", work.toJsonObject())
         if (grants != null) {
             put("grants", buildJsonArray { grants.forEach { add(it.toJsonObject()) } })
         }
@@ -1528,6 +1624,8 @@ data class BotChanges(
     val effort: String? = null,
     val clearModel: Boolean = false,
     val clearEffort: Boolean = false,
+    val work: BotWorkModel? = null,
+    val clearWork: Boolean = false,
     val grants: List<BotGrant>? = null,
     val authorizedHosts: List<BotAuthorizedHost>? = null,
     val unassignedTargetPolicy: BotUnassignedTargetPolicy? = null,
@@ -1564,6 +1662,11 @@ data class BotChanges(
             put("effort", JsonNull)
         } else {
             effort?.takeIf { it.isNotBlank() }?.let { put("effort", it) }
+        }
+        if (clearWork) {
+            put("work", JsonNull)
+        } else if (work != null) {
+            put("work", work.toJsonObject())
         }
         if (grants != null) {
             put("grants", buildJsonArray { grants.forEach { add(it.toJsonObject()) } })

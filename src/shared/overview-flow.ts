@@ -16,8 +16,14 @@ import {
   type Point,
 } from './flow-layout'
 import {
+  resolveDefaultTaskStepId,
+  wasWorkflowStepStarted,
+  type DefaultTaskStepInput,
+} from './task-workbench'
+import {
   DEFAULT_SEND_BACK_LIMIT,
   isBackArrow,
+  normalizeHeldByUser,
   outcomeName,
   stepName,
   WORKFLOW_FORMAT,
@@ -25,13 +31,14 @@ import {
   type TaskEnd,
   type TaskStatus,
   type TaskStepSummary,
-  type TaskSummary,
   type TaskSummaryEdge,
   type TaskView,
   type Workflow,
   type WorkflowOutcome,
   type WorkflowStep,
 } from './workflow'
+
+export { wasWorkflowStepStarted }
 
 export type OverviewFlowMode = 'compact' | 'expanded' | 'vertical'
 
@@ -177,9 +184,18 @@ const VERTICAL_METRICS: FlowMetrics = {
 export function overviewFlowStepState(
   state: StepState,
   taskStatus: TaskStatus,
+  step?: Pick<TaskStepSummary, 'rounds' | 'startedAt' | 'sessionId' | 'heldByUser'>,
 ): OverviewFlowStepState {
   if (taskStatus === 'cancelled') {
     if (state === 'running' || state === 'needs_you' || state === 'waiting') return 'cut'
+    if (state === 'not_reached' && step !== undefined && wasWorkflowStepStarted(step)) return 'cut'
+  }
+  if (
+    taskStatus === 'running' &&
+    step !== undefined &&
+    normalizeHeldByUser(step.heldByUser) !== null
+  ) {
+    return 'cut'
   }
   switch (state) {
     case 'done':
@@ -400,6 +416,134 @@ function edgeWasTaken(
   return fromState === 'done' && toState !== undefined && toState !== 'todo'
 }
 
+function computeForwardRanks(
+  steps: readonly TaskStepSummary[],
+  indexById: ReadonlyMap<string, number>,
+  edgesByFrom: ReadonlyMap<string, readonly TaskSummaryEdge[]>,
+): Map<string, number> {
+  // Forward ranks: each step sits one rank past the deepest forward predecessor.
+  const rows = new Map<string, number>()
+  for (let idx = 0; idx < steps.length; idx++) {
+    const step = steps[idx]!
+    let best = -1
+    for (let p = 0; p < idx; p++) {
+      const prev = steps[p]!
+      const prevEdges = edgesByFrom.get(prev.id)
+      if (!prevEdges) continue
+      let feeds = false
+      for (let e = 0; e < prevEdges.length; e++) {
+        const edge = prevEdges[e]!
+        if (!isEdgeBack(edge, indexById, p) && edge.to.includes(step.id)) {
+          feeds = true
+          break
+        }
+      }
+      if (feeds) {
+        best = Math.max(best, (rows.get(prev.id) ?? 0) + 1)
+      }
+    }
+    rows.set(step.id, best >= 0 ? best : idx === 0 ? 0 : (rows.get(steps[idx - 1]!.id) ?? 0) + 1)
+  }
+  return rows
+}
+
+const COMPACT_EMPTY_LABELS: OverviewFlowLabels = {
+  wait: '',
+  round: () => '',
+  shortRound: () => '',
+}
+
+/**
+ * Computes the exact pixel height of a horizontal Overview flowchart strip.
+ * Uses the shared forward-rank layout directly for simple compact DAGs (no skip-rank or taken
+ * back-arrow lanes) and falls back to `buildOverviewFlow` for everything else.
+ */
+export function estimateOverviewFlowStripHeight(params: {
+  steps: readonly TaskStepSummary[]
+  edges: readonly TaskSummaryEdge[] | undefined
+  sendBackLimit?: number
+  taskStatus: TaskStatus
+  mode: 'compact' | 'expanded'
+  availableWidth: number
+}): number | undefined {
+  const { steps, edges, sendBackLimit, taskStatus, mode, availableWidth } = params
+  if (!edges || steps.length === 0) return undefined
+
+  if (mode === 'compact') {
+    const indexById = new Map<string, number>()
+    for (let i = 0; i < steps.length; i++) indexById.set(steps[i]!.id, i)
+    const edgesByFrom = new Map<string, TaskSummaryEdge[]>()
+    let hasTakenBack = false
+    for (let i = 0; i < edges.length; i++) {
+      const raw = edges[i]!
+      const fromIdx = indexById.get(raw.from)
+      if (fromIdx === undefined) continue
+      const validTargets = raw.to.filter((t) => indexById.has(t))
+      if (validTargets.length === 0) continue
+      const edge: TaskSummaryEdge =
+        validTargets.length === raw.to.length ? raw : { ...raw, to: validTargets }
+      if (isEdgeBack(edge, indexById, fromIdx)) {
+        if ((edge.taken ?? 0) > 0) {
+          hasTakenBack = true
+          break
+        }
+        continue
+      }
+      let list = edgesByFrom.get(edge.from)
+      if (!list) {
+        list = []
+        edgesByFrom.set(edge.from, list)
+      }
+      list.push(edge)
+    }
+
+    if (!hasTakenBack) {
+      const rows = computeForwardRanks(steps, indexById, edgesByFrom)
+      let hasSkip = false
+      for (const [fromId, list] of edgesByFrom) {
+        const fromRow = rows.get(fromId) ?? 0
+        for (let i = 0; i < list.length; i++) {
+          const targets = list[i]!.to
+          for (let j = 0; j < targets.length; j++) {
+            if ((rows.get(targets[j]!) ?? fromRow + 1) > fromRow + 1) {
+              hasSkip = true
+              break
+            }
+          }
+          if (hasSkip) break
+        }
+        if (hasSkip) break
+      }
+
+      if (!hasSkip) {
+        const rankCounts = new Map<number, number>()
+        let maxParallel = 1
+        for (const r of rows.values()) {
+          const c = (rankCounts.get(r) ?? 0) + 1
+          rankCounts.set(r, c)
+          if (c > maxParallel) maxParallel = c
+        }
+        const rowsWidth =
+          maxParallel * COMPACT_METRICS.nodeW + (maxParallel - 1) * COMPACT_METRICS.colGap
+        const originY = COMPACT_METRICS.pad + (COMPACT_METRICS.laneStart * 5) / 6
+        const y0 = Math.floor(originY) - 2
+        return Math.max(1, Math.ceil(originY + rowsWidth - y0 + 2))
+      }
+    }
+  }
+
+  const layout = buildOverviewFlow({
+    steps,
+    edges,
+    sendBackLimit,
+    taskStatus,
+    mode,
+    availableWidth: mode === 'compact' ? 100_000 : availableWidth,
+    labels: COMPACT_EMPTY_LABELS,
+  })
+  return layout.kind === 'graph' ? layout.height : undefined
+}
+
 /**
  * Shapes `TaskSummary.steps` and `TaskSummary.edges` into a `Workflow` accepted by `layoutFlow()`.
  * Inserts virtual pass-through nodes for asymmetric parallel branches so shorter branches run
@@ -429,20 +573,7 @@ function shapeSummaryFlow(
     edgeMeta.set(`${edge.from}\0${edge.outcome}`, edge)
   }
 
-  // Forward ranks: each step sits one rank past the deepest forward predecessor.
-  const rows = new Map<string, number>()
-  steps.forEach((step, idx) => {
-    let best = -1
-    for (let p = 0; p < idx; p++) {
-      const prev = steps[p]!
-      const prevEdges = edgesByFrom.get(prev.id) ?? []
-      const feeds = prevEdges.some((e) => !isEdgeBack(e, indexById, p) && e.to.includes(step.id))
-      if (feeds) {
-        best = Math.max(best, (rows.get(prev.id) ?? 0) + 1)
-      }
-    }
-    rows.set(step.id, best >= 0 ? best : idx === 0 ? 0 : (rows.get(steps[idx - 1]!.id) ?? 0) + 1)
-  })
+  const rows = computeForwardRanks(steps, indexById, edgesByFrom)
 
   // Identify steps with multiple distinct forward outcomes (fork labels shown in expanded/vertical).
   const forkingSteps = new Set<string>()
@@ -597,7 +728,7 @@ export function buildOverviewFlow(params: {
   const stepById = new Map<string, { step: TaskStepSummary; index: number }>()
 
   steps.forEach((step, index) => {
-    stateById.set(step.id, overviewFlowStepState(step.state, taskStatus))
+    stateById.set(step.id, overviewFlowStepState(step.state, taskStatus, step))
     labelById.set(step.id, summaryStepLabel(step))
     stepById.set(step.id, { step, index })
   })
@@ -1006,19 +1137,7 @@ export function buildOverviewFlow(params: {
   }
 }
 
-/** Picks the default inspected step for a workflow: waiting/error first, then running, stopped, else last reached. */
-export function defaultOverviewFlowStep(
-  task: Pick<TaskSummary, 'steps' | 'status'>,
-): string | null {
-  if (task.steps.length === 0) return null
-  const states = task.steps.map((step) => ({
-    id: step.id,
-    state: overviewFlowStepState(step.state, task.status),
-  }))
-  for (const target of ['wait', 'error', 'now', 'cut'] as const) {
-    const found = states.find((item) => item.state === target)
-    if (found) return found.id
-  }
-  const lastDone = [...states].reverse().find((item) => item.state === 'done')
-  return lastDone?.id ?? task.steps[0]!.id
+/** Picks the default inspected step for a workflow, sharing the same rule as TaskPage. */
+export function defaultOverviewFlowStep(task: DefaultTaskStepInput): string | null {
+  return resolveDefaultTaskStepId(task)
 }

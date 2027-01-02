@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 // The Marketplace of a host, as its agent host and settings speak it (`src/shared/marketplace.ts`):
 // the MCP servers its catalog lists and the ones Kettu keeps on the host, and the skills. Keys
@@ -272,8 +273,88 @@ public enum MarketOAuthBrowserState {
   }
 }
 
+/// A host's input names. Dropping the connection or saving keys invalidates any older read.
+@MainActor @Observable public final class MarketInputNames {
+  public private(set) var saved: [String: [String]]?
+  public private(set) var held: [String: [String]] = [:]
+  @ObservationIgnored private var revision = 0
+
+  public init() {}
+
+  public func replace(_ names: [String: [String]]?) {
+    revision &+= 1
+    saved = names
+    if names == nil { held = [:] }
+  }
+
+  public func load(_ client: HostClient) async {
+    replace(nil)
+    let read = revision
+    async let pending = try? client.marketHeldKeys()
+    let names = try? await client.marketKeys()
+    guard !Task.isCancelled, revision == read else { return }
+    saved = names
+    let waiting = await pending
+    guard !Task.isCancelled, revision == read else { return }
+    held = waiting ?? [:]
+  }
+}
+
+/// The requirements and saved input names seen by one workflow on one connection.
+@MainActor @Observable public final class WorkflowMarketState {
+  public private(set) var settings: MarketSettings?
+  public let inputs = MarketInputNames()
+  @ObservationIgnored private(set) var reading: Task<Void, Never>?
+  @ObservationIgnored private(set) var refreshing: Task<Void, Never>?
+
+  public init() {}
+
+  public func receive(_ update: HostUpdate, from client: HostClient) {
+    switch update {
+    case .connected, .resumed, .foreground:
+      stop()
+      reading = Task { [weak self] in
+        let latest = try? await client.marketplace()
+        guard !Task.isCancelled else { return }
+        self?.settings = latest
+      }
+    case .event(let event) where event["type"]?.stringValue == "settings.changed":
+      reading?.cancel()
+      let previous = settings
+      settings = try? MarketSettings(hostSettings: event["settings"] ?? .null)
+      if let previous, previous.mcp == settings?.mcp { return }
+    case .event(let event) where event["type"]?.stringValue == "market.keysChanged": break
+    default: return
+    }
+    refreshing?.cancel()
+    inputs.replace(nil)
+    refreshing = Task { [inputs] in
+      guard !Task.isCancelled else { return }
+      await inputs.load(client)
+    }
+  }
+
+  public func stop() {
+    reading?.cancel()
+    refreshing?.cancel()
+    settings = nil
+    inputs.replace(nil)
+  }
+}
+
 /// A server Kettu keeps, in the host settings' `marketplace.mcp`.
 public struct MarketServer: Hashable, Sendable, Codable, Identifiable {
+  /// A missing read cannot establish whether a required input has been supplied.
+  public func missingRequiredInputs(in saved: [String: [String]]?) -> Bool? {
+    let required = spec.inputs.filter(\.required)
+    if required.isEmpty { return false }
+    guard let saved else { return nil }
+    let names = saved[id] ?? []
+    return required.contains { input in !names.contains(input.name) }
+  }
+
+  public var canCheckForUpdates: Bool { !id.hasPrefix("local-mcpb:") }
+
   /// The registry's name, or `manual:<uuid>`.
   public var id: String
   /// What agents call it.
@@ -370,6 +451,25 @@ public struct MarketServer: Hashable, Sendable, Codable, Identifiable {
 /// One server of the catalog, with the spec Kettu would install.
 public struct CatalogServer: Hashable, Sendable, Codable, Identifiable {
   public var id: String
+
+  /// The host returns local bundles through the same call as marketplace bundles.
+  public var source: String {
+    if id.hasPrefix("local-mcpb:") { return "manual" }
+    return CommunityIds.listing(of: id) != nil ? "kettu" : "registry"
+  }
+
+  public func installEntry(in current: [MarketServer], agents: MarketAgents) -> MarketServer {
+    if source == "manual", var previous = current.first(where: { $0.id == id }) {
+      previous.title = title
+      previous.version = version
+      previous.spec = spec
+      return previous
+    }
+    return MarketServer(
+      id: id, name: MarketServer.name(for: id, kept: current.filter { $0.id != id }), title: title,
+      source: source, version: version, spec: spec, agents: agents, on: true)
+  }
+
   public var title: String
   public var publisher: String
   /// Published by the maker of the service.
@@ -447,6 +547,7 @@ public struct MarketSearch: Hashable, Sendable, Codable {
 public struct MarketSkill: Hashable, Sendable, Codable, Identifiable {
   public var id: String
   public var name: String
+  public var displayName: String? = nil
   public var description: String
   /// `catalog`, `github`, `local` or `kettu`.
   public var source: String
@@ -456,12 +557,15 @@ public struct MarketSkill: Hashable, Sendable, Codable, Identifiable {
   public var on: Bool
   public var projects: McpProjects?
 
-  private enum Keys: String, CodingKey { case id, name, description, source, origin, version, agents, on, projects }
+  private enum Keys: String, CodingKey {
+    case id, name, displayName, description, source, origin, version, agents, on, projects
+  }
 
   public func encode(to encoder: any Encoder) throws {
     var c = encoder.container(keyedBy: Keys.self)
     try c.encode(id, forKey: .id)
     try c.encode(name, forKey: .name)
+    try c.encodeIfPresent(displayName, forKey: .displayName)
     try c.encode(description, forKey: .description)
     try c.encode(source, forKey: .source)
     try c.encode(origin, forKey: .origin)
@@ -798,6 +902,10 @@ public struct MarketSettings: Hashable, Sendable, Codable {
   public var skills: [MarketSkill]
   /// 被用户关闭的 Kettu 内置 Skill 名称列表（与桌面端 `settings-schema.ts` 的 `disabledBuiltinSkills` 保持一致）。
   public var disabledBuiltinSkills: [String]?
+
+  public func workflowServer(_ reference: String) -> MarketServer? {
+    mcp.first { $0.name == reference } ?? mcp.first { $0.id == reference }
+  }
 
   public init(hostSettings: JSONValue) throws {
     self = try (hostSettings["marketplace"] ?? .null).decode()

@@ -79,6 +79,7 @@ import {
   mergeHostAliases,
   normalizeHostDisplayName,
   normalizeHostRelayRoute,
+  offlineConnection,
   PAIR_HOST_TIMEOUT_MS,
   sameSshAddress,
   sameWslDistro,
@@ -854,6 +855,7 @@ class HostSession {
     this.uploads = desktopUploads(kind, this.welcome!.protocol, ping, via, id)
     return {
       uploads: this.uploads,
+      welcome: this.welcome ?? undefined,
       send: (value) => this.send(value),
       sendBytes: (stream, data) => channel.sendBytes(stream, data),
       buffered: () => channel.buffered(),
@@ -1337,6 +1339,7 @@ class HostLink {
    * connected, and one of this account is tried again.
    */
   accountChanged(): void {
+    this.requests.lists.clear()
     if (this.closed || this.host?.removed || this.paused) return
     if (this.folded()) {
       if (this.stoppedFor('other_account')) return
@@ -1451,7 +1454,7 @@ class HostLink {
   private clearRetrying(): void {
     if (this.connection.state !== 'offline' || !this.connection.retrying) return
     this.set({
-      state: 'offline',
+      ...offlineConnection(this.connection),
       ...(this.connection.relay ? { relay: this.connection.relay } : {}),
       ...(this.connection.wslPaused ? { wslPaused: this.connection.wslPaused } : {}),
       ...(this.connection.sshPaused ? { sshPaused: this.connection.sshPaused } : {}),
@@ -1817,6 +1820,7 @@ class HostLink {
 
   /** Forgotten, or the client stops: the connection ends and is not tried again. */
   close(): void {
+    this.requests.lists.clear()
     this.closed = true
     this.sshActiveReconnect = false
     this.sshIdle.stop()
@@ -3340,6 +3344,7 @@ class HostLink {
       this.sshActiveReconnect = false
       if (this.resumeToken !== null && reason !== 'other_account') this.lose()
     }
+    if (reason === 'removed' || reason === 'other_account') this.requests.lists.clear()
     if (reason === 'removed') {
       hosts.update(this.id, { removed: true })
       void this.client.options.twoWay?.hostRemoved(this.id, 'peer')
@@ -3372,10 +3377,12 @@ class HostLink {
       this.sshActiveReconnect = true
       this.sshActiveReconnectUntil = kept ? this.keptUntil : performance.now() + resumeMs
     }
-    if (!welcomed && !taking) return this.failed()
+    if (!welcomed && !taking) return this.failed(undefined, undefined, reason)
     // Reconnecting in place: the host shows as offline only once a try fails.
     this.failures = 0
-    this.set({ state: 'connecting' })
+    this.set(
+      reason === 'stopping' ? { state: 'connecting', closing: reason } : { state: 'connecting' },
+    )
     this.schedule(this.client.retryDelay(1))
   }
 
@@ -3612,7 +3619,11 @@ class HostLink {
     }
   }
 
-  private failed(relay?: RelayProblem, sshFailure?: SshConnectionFailure): void {
+  private failed(
+    relay?: RelayProblem,
+    sshFailure?: SshConnectionFailure,
+    reason?: ClosingReason | null,
+  ): void {
     this.failures++
     this.expireKept()
     if (this.sshPaused) return
@@ -3639,7 +3650,7 @@ class HostLink {
     }
     if (this.sshManualOnly) {
       if (this.sshActiveReconnect && performance.now() < this.sshActiveReconnectUntil) {
-        this.set(relay ? { state: 'offline', relay } : { state: 'offline' })
+        this.set({ ...offlineConnection(this.connection, reason), ...(relay ? { relay } : {}) })
         this.schedule(this.client.retryDelay(this.failures))
         return
       }
@@ -3649,7 +3660,7 @@ class HostLink {
     const explicitFailure = this.sshExplicitWake ? failure : undefined
     this.sshExplicitWake = false
     this.set({
-      state: 'offline',
+      ...offlineConnection(this.connection, reason),
       ...(relay ? { relay } : {}),
       ...(explicitFailure ? { sshFailure: explicitFailure } : {}),
     })

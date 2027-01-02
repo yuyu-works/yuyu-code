@@ -42,6 +42,7 @@ import { OwnRelayCapabilities } from '../main/webhook-route'
 import type { ForkedHost } from './forked-host'
 import type { DaemonHostPool } from './host-pool'
 import { Hosts, type HostsOptions } from './hosts'
+import { DAEMON_SHUTDOWN_TIMEOUTS } from './run-signals'
 
 const HOST_ONLINE = '0123456789abcdef0123456789abcdef'
 const HOST_OFFLINE = 'fedcba9876543210fedcba9876543210'
@@ -53,6 +54,7 @@ interface HostsTestView {
   deviceHost: ForkedHost<MainToDeviceHost, DeviceHostToMain>
   remote: {
     start(): void
+    stop(): Promise<void>
     post(message: MainToRemoteHost): boolean
   }
   terminalCalls: Map<number, unknown>
@@ -125,6 +127,54 @@ function makeDaemonHosts(
     ...overrides,
   })
 }
+
+describe('Daemon host shutdown', () => {
+  it.each(['remote', 'terminal', 'hostPool'] as const)(
+    'waits for session writes before reporting a %s stop failure',
+    async (host) => {
+      vi.useFakeTimers()
+      const hosts = makeDaemonHosts()
+      const internal = hosts as unknown as HostsTestView
+      const failure = new Error('stop failed')
+      const events: string[] = []
+      const failingHost: { stop(): Promise<void> } = internal[host]
+      vi.spyOn(failingHost, 'stop').mockRejectedValue(failure)
+      const allowSave = Promise.withResolvers<void>()
+      vi.spyOn(internal.agent, 'stop').mockImplementation(async () => {
+        await allowSave.promise
+        events.push('saved')
+      })
+      const done = hosts.stop().catch((error: unknown) => {
+        events.push('failed')
+        return error
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(failingHost.stop).toHaveBeenCalledOnce()
+      expect(internal.agent.stop).toHaveBeenCalledOnce()
+      expect(events).toEqual([])
+      allowSave.resolve()
+      expect(await done).toBe(failure)
+      expect(events).toEqual(['saved', 'failed'])
+    },
+  )
+
+  it('limits the wait for device notice to leave time for session writes', async () => {
+    vi.useFakeTimers()
+    const hosts = makeDaemonHosts()
+    const internal = hosts as unknown as HostsTestView
+    vi.spyOn(internal.remote, 'stop').mockImplementation(() => new Promise<void>(() => {}))
+    const agent = vi.spyOn(internal.agent, 'stop')
+    const pool = vi.spyOn(internal.hostPool, 'stop')
+    const done = hosts.stop()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(agent).not.toHaveBeenCalled()
+    expect(pool).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(DAEMON_SHUTDOWN_TIMEOUTS.hostsStopMs / 2)
+    expect(agent).toHaveBeenCalledOnce()
+    expect(pool).toHaveBeenCalledOnce()
+    await done
+  })
+})
 
 describe('Daemon relay credentials', () => {
   const expiresAt = Date.now() + 60_000
@@ -392,6 +442,13 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
             result: { entries: [{ kind: 'agent', markdown: 'Remote agent answer' }] },
           })
           return
+        case 'usage.sessions':
+          remote.send({
+            type: 'response',
+            id: msg.id,
+            result: { costs: {}, tokens: 7, unpricedTokens: 7 },
+          })
+          return
         case 'sessions.requests':
           remote.send({
             type: 'response',
@@ -493,7 +550,11 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
       type: 'remote-host:hosts',
       hosts: [
         {
-          ...makeRemoteHost(HOST_ONLINE, 'Studio Mac', 'online'),
+          ...makeRemoteHost(HOST_ONLINE, 'Studio Mac', 'online', [
+            LOAD_FEATURE,
+            SESSION_SCOPE_FEATURE,
+            'bot-work-spend',
+          ]),
           version: BOT_MOVE_VERIFIED_SINCE ?? '99.0.0',
         },
         makeRemoteHost(HOST_OFFLINE, 'Sleepy Mac', 'offline'),
@@ -581,6 +642,13 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         hostId: HOST_ONLINE,
         op: 'versions',
         id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+      },
+      session_spend: {
+        kind: 'session_spend',
+        hostId: HOST_ONLINE,
+        sessionIds: ['work-1'],
+        from: 1,
+        to: 2,
       },
       read_work_requests: {
         kind: 'read_work_requests',

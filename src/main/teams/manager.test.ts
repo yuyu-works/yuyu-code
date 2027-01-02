@@ -44,6 +44,12 @@ import {
 } from '@shared/teams'
 import * as jsonFile from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
+import { publicationVersion } from './form-drafts'
+import {
+  parseCreateProjectInput,
+  parsePublishResourceInput,
+  parseTeamFormRequest,
+} from './ipc-validate'
 import { TaskStore, type StoredSubmission } from '../team-tasks/storage'
 import {
   TeamManager,
@@ -2104,6 +2110,277 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   }
 
   describe('saving a recovery code', () => {
+    it('binds queued project creation to the account that read the draft and retains its receipt', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const admin = await addMember(owner, teamId, ownerDir, memberId)
+      expect((await owner.changeMemberRole(teamId, memberId, 'admin')).ok).toBe(true)
+      await admin.syncTeam(server.instanceId, teamId)
+      expect(admin.snapshot().byTeamId[teamId]!.summary.myRole).toBe('admin')
+      const scope = {
+        teamId,
+        instanceId: server.instanceId,
+        myAccountId: ownerId,
+        form: 'project' as const,
+      }
+      const values = { name: 'Studio', attemptId: generateUuidV4() }
+      const page = {}
+      const other = {}
+      await owner.formDraft({ ...scope, values }, page)
+      await owner.formDraft(scope, other)
+      const input = parseCreateProjectInput({ ...scope, ...values, enableProjectRecovery: false })
+      const first = await owner.act(teamId, () => owner.createProject(input, page))
+      if (!first.ok) throw new Error(first.code)
+      await owner.formDraft({ ...scope, values, discard: true }, page)
+      expect(await owner.formDraft(scope, other)).toBeNull()
+      const start = sent.length
+      expect(await owner.act(teamId, () => owner.createProject(input, other))).toMatchObject({
+        ok: true,
+        data: { previous: true, projectId: first.data.projectId },
+      })
+      expect(await admin.act(teamId, () => admin.createProject(input, other))).toMatchObject({
+        ok: false,
+        message: 'project_draft_changed',
+      })
+      expect(server.teams.get(teamId)!.projects.size).toBe(1)
+      expect(sent.slice(start).some((s) => s.startsWith('POST '))).toBe(false)
+    })
+
+    it.each(['instance', 'attempt', 'account', 'window', 'replaced', 'removed'])(
+      'rechecks the project draft in the team queue (%s)',
+      async (change) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const scope = {
+          teamId,
+          instanceId: server.instanceId,
+          myAccountId: ownerId,
+          form: 'project' as const,
+        }
+        const values = { name: 'Studio', attemptId: generateUuidV4() }
+        const page = {}
+        await owner.formDraft({ ...scope, values }, page)
+        const input = parseCreateProjectInput({
+          ...scope,
+          ...values,
+          enableProjectRecovery: false,
+          ...(change === 'instance' && { instanceId: 'other' }),
+          ...(change === 'account' && { myAccountId: memberId }),
+          ...(change === 'attempt' && { attemptId: generateUuidV4() }),
+        })
+        if (change === 'replaced')
+          await owner.formDraft(
+            { ...scope, values: { ...values, attemptId: generateUuidV4() } },
+            {},
+          )
+        if (change === 'removed') await owner.formDraft({ ...scope, values, discard: true }, {})
+        const start = sent.length
+        const result = await owner.act(teamId, () =>
+          owner.createProject(input, change === 'window' ? {} : page),
+        )
+        expect(result).toMatchObject({ ok: false, message: 'project_draft_changed' })
+        expect(sent.slice(start).some((s) => s.startsWith('POST '))).toBe(false)
+      },
+    )
+
+    it.each([false, true])(
+      'recognizes the same creation draft in both queued windows (recovery: %s)',
+      async (enableProjectRecovery) => {
+        let owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const draft = { teamId, name: 'Studio', attemptId: generateUuidV4(), enableProjectRecovery }
+        const input = parseCreateProjectInput({
+          ...draft,
+          ...(enableProjectRecovery ? await newCode(owner, 4) : {}),
+        })
+        drop = { path: /.*/, how: 'lost' }
+        expect((await owner.createProject(input)).ok).toBe(false)
+        drop = null
+        const projects = server.teams.get(teamId)!.projects
+        const [projectId] = projects.keys()
+        const other = parseCreateProjectInput({
+          ...draft,
+          ...(enableProjectRecovery ? await newCode(owner, 4) : {}),
+        })
+        const [first, second] = await Promise.all([
+          owner.act(teamId, () => owner.createProject(input)),
+          owner.act(teamId, () => owner.createProject(other)),
+        ])
+        expect(first).toEqual({ ok: true, data: { projectId } })
+        expect(projects.size).toBe(1)
+        expect(second).toEqual({
+          ok: true,
+          data: { projectId, previous: true, ...(enableProjectRecovery && { unusedCode: true }) },
+        })
+        expect(sent.filter((x) => x === `POST /api/v1/teams/${teamId}/projects`)).toHaveLength(1)
+        const another = { ...other, attemptId: generateUuidV4() }
+        const made = await owner.act(teamId, () => owner.createProject(another))
+        if (!made.ok) throw new Error(made.code)
+        expect(made.data.projectId).not.toBe(projectId)
+        owner.stop()
+        owner = makeManager(ownerDir, ownerId)
+        await owner.syncAllTeams()
+        for (const [retry, id] of [
+          [input, projectId],
+          [another, made.data.projectId],
+        ] as const) {
+          expect(await owner.act(teamId, () => owner.createProject(retry))).toEqual({
+            ok: true,
+            data: { projectId: id, previous: true },
+          })
+        }
+        expect(projects.size).toBe(2)
+      },
+    )
+
+    it.each(['replay', 'lost', 'rejected', 'offline'] as const)(
+      'checks the project creation before asking for a retry (%s)',
+      async (outcome) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const input = {
+          teamId,
+          name: 'Studio',
+          enableProjectRecovery: true,
+          ...(await newCode(owner, 4)),
+        }
+        const path = `/api/v1/teams/${teamId}/projects`
+        between = async (url, forward) => {
+          if (url !== path) return forward()
+          between = null
+          if (outcome !== 'rejected') await forward()
+          if (outcome === 'lost') throw new TypeError('fetch failed')
+          if (outcome === 'offline') drop = { path: /\/projects\/[^/]+\/chain\//, how: 'network' }
+          // A duplicate POST sees the project ID already in use.
+          return Response.json({ error: 'team_conflict' }, { status: 409 })
+        }
+        let result = await owner.createProject(input)
+        if (outcome === 'rejected') {
+          expect(result.ok).toBe(false)
+          expect(server.teams.get(teamId)!.projects.size).toBe(0)
+          return
+        }
+        if (outcome === 'offline') {
+          expect(result.ok).toBe(false)
+          drop = null
+          result = await owner.createProject(input)
+        }
+        const [projectId] = server.teams.get(teamId)!.projects.keys()
+        expect(result).toEqual({ ok: true, data: { projectId } })
+        expect(owner.snapshot().byTeamId[teamId]!.projects).toMatchObject([
+          { projectId, name: 'Studio', hasProjectRecovery: true },
+        ])
+        expect(await owner.createProject(input)).toMatchObject({
+          ok: false,
+          code: 'recovery_expired',
+        })
+        expect(sent.filter((x) => x === 'POST ' + path)).toHaveLength(1)
+      },
+    )
+
+    it.each([false, true])(
+      'distinguishes an earlier project from the edited retry after a lost reply (recovery: %s)',
+      async (enableProjectRecovery) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const input = {
+          teamId,
+          name: 'Studio',
+          description: 'First draft',
+          enableProjectRecovery,
+          ...(enableProjectRecovery ? await newCode(owner, 4) : {}),
+        }
+        drop = { path: /.*/, how: 'lost' }
+        expect((await owner.createProject(input)).ok).toBe(false)
+        drop = null
+        const projects = server.teams.get(teamId)!.projects
+        const [projectId] = projects.keys()
+        const retry = await owner.createProject({ ...input, description: 'Later edits' })
+        expect(retry).toEqual({ ok: true, data: { projectId, previous: true } })
+        expect(projects.size).toBe(1)
+        expect(owner.snapshot().byTeamId[teamId]!.projects).toMatchObject([
+          { projectId, description: 'First draft', hasProjectRecovery: enableProjectRecovery },
+        ])
+        expect(sent.filter((x) => x === `POST /api/v1/teams/${teamId}/projects`)).toHaveLength(1)
+      },
+    )
+
+    it.each([false, true])(
+      'keeps a replacement code unused when the earlier project exists (restart: %s)',
+      async (restart) => {
+        let owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const input = {
+          teamId,
+          name: 'Studio',
+          enableProjectRecovery: true,
+          ...(await newCode(owner, 4)),
+        }
+        drop = { path: /.*/, how: 'lost' }
+        expect((await owner.createProject(input)).ok).toBe(false)
+        drop = null
+        const projects = server.teams.get(teamId)!.projects
+        const [projectId] = projects.keys()
+        if (restart) {
+          owner.stop()
+          owner = makeManager(ownerDir, ownerId)
+          await owner.syncAllTeams()
+        }
+        const next = { ...input, ...(await newCode(owner, 4)) }
+        expect(await owner.createProject(next)).toEqual({
+          ok: true,
+          data: { projectId, previous: true, unusedCode: true },
+        })
+        expect(await owner.createProject(input)).toMatchObject({
+          ok: false,
+          code: 'recovery_expired',
+        })
+        expect(sent.filter((x) => x === `POST /api/v1/teams/${teamId}/projects`)).toHaveLength(1)
+        const made = await owner.createProject({ ...next, name: 'Another' })
+        if (!made.ok) throw new Error(made.code)
+        expect(made.data.projectId).not.toBe(projectId)
+        expect(projects.size).toBe(2)
+      },
+    )
+
+    it('sends the edited draft if the first request did not reach the server', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const existing = await owner.createProject({
+        teamId,
+        name: 'Studio',
+        enableProjectRecovery: false,
+      })
+      if (!existing.ok) throw new Error(existing.code)
+      const input = {
+        teamId,
+        name: 'Studio',
+        description: 'First draft',
+        enableProjectRecovery: true,
+        ...(await newCode(owner, 4)),
+      }
+      drop = { path: /.*/, how: 'network' }
+      expect((await owner.createProject(input)).ok).toBe(false)
+      drop = null
+      const retry = await owner.createProject({ ...input, description: 'Later edits' })
+      if (!retry.ok) throw new Error(retry.code)
+      const { projectId } = retry.data
+      expect(retry.data).toEqual({ projectId })
+      expect(projectId).not.toBe(existing.data.projectId)
+      expect(owner.snapshot().byTeamId[teamId]!.projects).toContainEqual(
+        expect.objectContaining({
+          projectId,
+          description: 'Later edits',
+          hasProjectRecovery: true,
+        }),
+      )
+      expect(await owner.createProject(input)).toMatchObject({
+        ok: false,
+        code: 'recovery_expired',
+      })
+      expect(sent.filter((x) => x === `POST /api/v1/teams/${teamId}/projects`)).toHaveLength(3)
+    })
+
     it.each([false, true])(
       'keeps a single project after losing the reply (recovery enabled: %s)',
       async (enableProjectRecovery) => {
@@ -2696,6 +2973,341 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     if (!ycrsReject.ok) expect(ycrsReject.code).toBe('offline_only')
   })
 
+  it.each([true, false])(
+    'stops signing after logout during the last draft read (queued: %s)',
+    async (queued) => {
+      const cipher = fakeCipher()
+      const owner = makeManager(ownerDir, ownerId, { cipher })
+      const { teamId } = await bootstrapTeam(owner)
+      const { instanceId, myAccountId } = owner.snapshot().byTeamId[teamId]!.summary
+      const scope = { teamId, instanceId, myAccountId, form: 'resource' as const }
+      const values = { name: 'Guide', kind: 'prompt' as const, body: 'Edited' }
+      const page = {}
+      const checkId = generateUuidV4()
+      await owner.formDraft({ ...scope, values }, page)
+      await owner.formDraft({ ...scope, preflight: { id: checkId, values } }, page)
+      const decrypt = cipher.decrypt.bind(cipher)
+      cipher.decrypt = async (bytes) => {
+        const read = await decrypt(bytes)
+        if (read.result === JSON.stringify(values)) access = 'signed-out'
+        return read
+      }
+      const publish = () =>
+        owner.publishResourceVersion({ teamId, ...values, scope: 'team', checkId }, page)
+      const start = sent.length
+      const result = await (queued ? owner.act(teamId, publish) : publish())
+      expect(access).toBe('signed-out')
+      expect(sent.slice(start).some((x) => x.startsWith('POST '))).toBe(false)
+      expect(result).toMatchObject({ ok: false, code: 'unauthorized' })
+    },
+  )
+
+  it.each(['offline', 'team', 'project'] as const)(
+    'blocks publication until the successful withdrawal is read back (%s)',
+    async (failure) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      let projectId: string | undefined
+      if (failure === 'project') {
+        const created = await owner.createProject({
+          teamId,
+          name: 'Studio',
+          enableProjectRecovery: false,
+        })
+        if (!created.ok) throw new Error(created.code)
+        projectId = created.data.projectId
+      }
+      const scope = projectId ? ('project' as const) : ('team' as const)
+      const values = { name: 'Guide', kind: 'prompt' as const, body: 'First' }
+      const input = { teamId, scope, projectId, ...values }
+      const first = await owner.publishResourceVersion(input)
+      if (!first.ok) throw new Error(first.code)
+      const { resourceId, version } = first.data
+      const { instanceId, myAccountId } = owner.snapshot().byTeamId[teamId]!.summary
+      const page = {}
+      const before = async () => {
+        const id = generateUuidV4()
+        await owner.formDraft(
+          {
+            form: 'resource',
+            instanceId,
+            myAccountId,
+            teamId,
+            projectId,
+            resourceId,
+            preflight: { id, values },
+          },
+          page,
+        )
+        return id
+      }
+      const checked = await before()
+      between = async (path, forward) => {
+        const result = await forward()
+        if (path.endsWith('/withdrawals') && sent.at(-1)?.startsWith('PUT ')) {
+          drop = { path: failure === 'offline' ? /.*/ : /\/withdrawals/, how: 'network' }
+          between = null
+        }
+        return result
+      }
+      const stop = await owner.act(teamId, () =>
+        owner.withdrawResourceVersion({
+          teamId,
+          scope,
+          projectId,
+          resourceId,
+          version,
+          resourceScope: scope,
+          mode: 'security-stop',
+          reason: 'security',
+        }),
+      )
+      expect(stop.ok).toBe(true)
+      expect(drop).not.toBeNull()
+      drop = null
+      const put = (checkId: string) =>
+        owner.act(teamId, () =>
+          owner.publishResourceVersion({ ...input, resourceId, checkId }, page),
+        )
+      const writes = sent.length
+      expect(await put(checked)).toMatchObject({ ok: false, message: 'version_conflict' })
+      expect(await put(await before())).toMatchObject({ ok: false, message: 'version_conflict' })
+      expect(sent.slice(writes).some((x) => x.startsWith('PUT '))).toBe(false)
+      await owner.syncTeam(instanceId, teamId)
+      expect(
+        owner.snapshot().byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)
+          ?.withdrawn,
+      ).toBeTruthy()
+      expect(await put(await before())).toMatchObject({ ok: false, message: 'version_conflict' })
+      expect((await owner.publishResourceVersion({ ...input, name: 'Another' })).ok).toBe(true)
+    },
+  )
+
+  it('publishes new edits to a legacy draft opened with the current body', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const input = {
+      teamId,
+      scope: 'team' as const,
+      kind: 'prompt' as const,
+      name: 'Guide',
+      body: 'First',
+    }
+    const first = await owner.publishResourceVersion(input)
+    if (!first.ok) throw new Error(first.code)
+    const { resourceId } = first.data
+    const { instanceId, myAccountId } = owner.snapshot().byTeamId[teamId]!.summary
+    const scope = { teamId, instanceId, myAccountId, resourceId, form: 'resource' as const }
+    const page = {}
+    const old = { kind: input.kind, name: 'Renamed', body: input.body }
+    await owner.formDraft({ ...scope, values: old })
+    const opened = await owner.formDraft(scope, page)
+    const values = { ...opened!, body: 'New user input' }
+    await owner.formDraft({ ...scope, values, changed: { body: old.body } }, page)
+    const checkId = generateUuidV4()
+    const saved = await owner.formDraft({ ...scope, preflight: { id: checkId, values } }, page)
+    expect(saved).toEqual(values)
+    const publish = { ...input, resourceId, name: values.name, body: values.body, checkId }
+    expect(await owner.publishResourceVersion(publish, page)).toMatchObject({
+      ok: true,
+      data: { version: 2 },
+    })
+  })
+
+  it.each([true, false])(
+    'does not treat a read as review of an older draft (legacy: %s)',
+    async (legacy) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const input = {
+        teamId,
+        scope: 'team' as const,
+        kind: 'prompt' as const,
+        name: 'Guide',
+        body: 'First',
+      }
+      const first = await owner.publishResourceVersion(input)
+      if (!first.ok) throw new Error(first.code)
+      const { resourceId, version, digestHex } = first.data
+      const { instanceId, myAccountId } = owner.snapshot().byTeamId[teamId]!.summary
+      const scope = { teamId, instanceId, myAccountId, resourceId, form: 'resource' as const }
+      const values = {
+        kind: input.kind,
+        name: 'Renamed',
+        body: input.body,
+        ...(!legacy && { base: { version, digestHex } }),
+      }
+      await owner.formDraft({ ...scope, values })
+      const newer = await owner.publishResourceVersion({ ...input, resourceId, body: 'Second' })
+      if (!newer.ok) throw new Error(newer.code)
+      const page = {}
+      await owner.formDraft(scope, page)
+      const checkId = generateUuidV4()
+      await owner.formDraft({ ...scope, preflight: { id: checkId, values } }, page)
+      const publish = { ...input, resourceId, name: values.name, checkId }
+      const writes = sent.length
+      expect(await owner.publishResourceVersion(publish, page)).toMatchObject({
+        ok: false,
+        message: 'version_conflict',
+      })
+      expect(sent.slice(writes).some((entry) => entry.startsWith('PUT '))).toBe(false)
+      const reviewed = { version: newer.data.version, digestHex: newer.data.digestHex }
+      const id = generateUuidV4()
+      await owner.formDraft({ ...scope, preflight: { id, values } }, page)
+      expect(
+        (await owner.publishResourceVersion({ ...publish, checkId: id, reviewed }, page)).ok,
+      ).toBe(true)
+    },
+  )
+
+  it.each([
+    'withdrawn',
+    'deleted',
+    'unreadable',
+    'replaced',
+    'created',
+    'superseded',
+    'different text',
+    'absent',
+  ])('rechecks the resource and draft under the publication lock (%s)', async (change) => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const input = {
+      teamId,
+      scope: 'team' as const,
+      name: 'Guide',
+      body: 'First',
+      kind: 'prompt' as const,
+    }
+    const made = await owner.publishResourceVersion(input)
+    if (!made.ok) throw new Error(made.code)
+    const { resourceId, version, digestHex } = made.data
+    const { instanceId, myAccountId } = owner.snapshot().byTeamId[teamId]!.summary
+    const scope = { teamId, instanceId, myAccountId, resourceId, form: 'resource' as const }
+    const page = {}
+    const values = {
+      name: 'Revised',
+      kind: input.kind,
+      body: 'Edited',
+      base: { version, digestHex },
+    }
+    if (['deleted', 'unreadable', 'replaced'].includes(change))
+      await owner.formDraft({ ...scope, values })
+    const id = generateUuidV4()
+    await owner.formDraft(parseTeamFormRequest({ ...scope, preflight: { id, values } }), page)
+    if (change === 'withdrawn') {
+      const stopped = await owner.act(teamId, () =>
+        owner.withdrawResourceVersion({
+          teamId,
+          scope: 'team',
+          resourceScope: 'team',
+          resourceId,
+          version,
+          reason: 'security',
+          mode: 'security-stop',
+        }),
+      )
+      expect(stopped.ok).toBe(true)
+      await owner.syncTeam(instanceId, teamId)
+      expect(
+        owner.snapshot().byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)
+          ?.withdrawn,
+      ).toBeTruthy()
+    }
+    if (change === 'deleted') await owner.formDraft({ ...scope, values, discard: true })
+    if (change === 'unreadable') {
+      writeFileSync(
+        join(teamDir(ownerDir, ownerId, teamId), 'drafts', 'team', resourceId + '.enc.json'),
+        '{}',
+      )
+    }
+    if (change === 'replaced')
+      await owner.formDraft({ ...scope, values: { ...values, name: ' Revised ' } })
+    if (change === 'created') await owner.formDraft({ ...scope, values })
+    if (change === 'superseded')
+      await owner.formDraft({ ...scope, preflight: { id: generateUuidV4(), values } }, page)
+    const send = parsePublishResourceInput({
+      ...input,
+      resourceId,
+      name: values.name,
+      checkId: id,
+      body: change === 'different text' ? 'Different' : values.body,
+    })
+    const writes = sent.length
+    const result = await owner.act(teamId, () => owner.publishResourceVersion(send, page))
+    if (change === 'absent') expect(result).toMatchObject({ ok: true, data: { version: 2 } })
+    else {
+      expect(result).toMatchObject({ ok: false, message: 'version_conflict' })
+      expect(sent.slice(writes).some((entry) => entry.startsWith('PUT '))).toBe(false)
+    }
+  })
+
+  it.each(['account', 'team', 'window', 'same'])(
+    'binds a new resource check to its own context (%s)',
+    async (change) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const detail = owner.snapshot().byTeamId[teamId]!
+      const { instanceId, myAccountId } = detail.summary
+      const page = {}
+      const id = generateUuidV4()
+      const values = { kind: 'prompt' as const, name: 'Guide', body: 'First' }
+      await owner.formDraft(
+        { teamId, instanceId, myAccountId, form: 'resource', preflight: { id, values } },
+        page,
+      )
+      const accountId = change === 'account' ? generateUuidV4() : myAccountId
+      const target = change === 'team' ? generateUuidV4() : teamId
+      const next = await publicationVersion(
+        { userDataPath: ownerDir, cipher: fakeCipher() } as TeamManagerOptions,
+        { accountId, storageKey: STORAGE_KEY, instanceId },
+        { ...detail, summary: { ...detail.summary, myAccountId: accountId, teamId: target } },
+        { ...values, teamId: target, scope: 'team', checkId: id },
+        change === 'window' ? {} : page,
+      )
+      expect(next).toBe(change === 'same' ? 1 : 0)
+    },
+  )
+
+  it('rejects an editor that queued publication before another window published', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const input = {
+      teamId,
+      scope: 'team' as const,
+      kind: 'prompt' as const,
+      name: 'Guide',
+      body: 'First',
+    }
+    const first = await owner.publishResourceVersion(input)
+    if (!first.ok) throw new Error(first.code)
+    const { resourceId } = first.data
+    const page = {}
+    const { instanceId, myAccountId } = owner.snapshot().byTeamId[teamId]!.summary
+    const checkId = generateUuidV4()
+    const values = { ...input, name: 'New name' }
+    await owner.formDraft(
+      {
+        teamId,
+        instanceId,
+        myAccountId,
+        resourceId,
+        form: 'resource',
+        preflight: { id: checkId, values },
+      },
+      page,
+    )
+    const next = await owner.publishResourceVersion({ ...input, resourceId, body: 'Other window' })
+    expect(next.ok).toBe(true)
+    const writes = sent.length
+    const stale = await owner.publishResourceVersion(
+      { ...input, resourceId, name: 'New name', checkId },
+      page,
+    )
+    expect(stale).toMatchObject({ ok: false, message: 'version_conflict' })
+    expect(sent.slice(writes).some((entry) => entry.startsWith('PUT '))).toBe(false)
+  })
+
   it('manages projects, repositories, team/project resources, activations/deactivations, and withdrawals via cloud routes', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner, 'Mobile Core')
@@ -2924,6 +3536,36 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(member.snapshot().byTeamId[teamId]!.summary.myRole).toBe('owner')
   })
 
+  it('keeps removal pending until the project changes and remembers completion offline', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    await addMember(owner, teamId, memberDir, memberId)
+    const made = await owner.createProject({ teamId, name: 'Infra', enableProjectRecovery: false })
+    if (!made.ok) throw new Error(made.code)
+    const { projectId } = made.data
+    const grant = await owner.setProjectMemberRole({
+      teamId,
+      projectId,
+      accountId: memberId,
+      role: 'member',
+    })
+    expect(grant.ok).toBe(true)
+    drop = { path: /\/rekey$/, how: 'network' }
+    expect(
+      (await owner.removeOrSuspendMember({ teamId, accountId: memberId, action: 'remove' })).ok,
+    ).toBe(true)
+    const status = (manager: TeamManager) =>
+      manager.snapshot().byTeamId[teamId]!.postRemovalChecklists[0]!.rotatedProjects[0]!.status
+    expect(status(owner)).toBe('pending')
+    drop = null
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(status(owner)).toBe('rotated')
+    drop = { path: /./, how: 'network' }
+    const restarted = makeManager(ownerDir, ownerId)
+    await restarted.syncAllTeams()
+    expect(status(restarted)).toBe('rotated')
+  })
+
   it('auto-rekeys projects after member removal, raises alarm on unsafe owner rekey, and replays restore history', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const member = makeManager(memberDir, memberId)
@@ -2965,6 +3607,8 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(afterRemoval.summary.memberCount).toBe(1)
     expect(afterRemoval.members.map((m) => m.accountId)).toEqual([ownerId])
     const ownerProj = afterRemoval.projects[0]!
+    expect(afterRemoval.postRemovalChecklists[0]!.rotatedProjects[0]!.status).toBe('rotated')
+    expect(removed.ok && removed.data?.rotatedProjects[0]?.status).toBe('rotated')
     expect(ownerProj.rekeyPending).toBe(false)
     expect(ownerProj.writesPaused).toBe(false)
     expect(ownerProj.members.map((m) => m.accountId)).toEqual([ownerId])
@@ -3518,6 +4162,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         removedInfo: { keysCleared: true },
       }
       expect(summaryOf(member, teamId)).toMatchObject(removed)
+      expect(summaryOf(member, teamId)?.removedInfo?.deviceRevoked).toBeUndefined()
       expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
 
       const restarted = makeManager(memberDir, memberId)
@@ -3528,6 +4173,31 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     },
   )
 
+  it('distinguishes a computer signed out by its owner and lets it apply again', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const second = await askingComputer(teamId)
+    expect((await readCode(owner, teamId, second)).ok).toBe(true)
+    await second.syncTeam(server.instanceId, teamId)
+    const { deviceId } = (await secretsOf(secondDevDir, ownerId, teamId))!.device!
+    expect((await owner.revokeDevice(teamId, deviceId)).ok).toBe(true)
+    await second.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(second, teamId)?.removedInfo?.deviceRevoked).toBe('self')
+    expect(keyFiles(secondDevDir, ownerId, teamId)).toEqual([])
+    const restarted = makeManager(secondDevDir, ownerId)
+    const signedOut = { myDeviceStatus: 'removed', removedInfo: { deviceRevoked: 'self' } }
+    await restarted.syncAllTeams()
+    expect(summaryOf(restarted, teamId)).toMatchObject(signedOut)
+    await restarted.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(restarted, teamId)).toMatchObject(signedOut)
+    drop = { path: /./, how: 'network' }
+    await restarted.syncAllTeams()
+    expect(summaryOf(restarted, teamId)?.removedInfo?.deviceRevoked).toBe('self')
+    drop = null
+    expect((await restarted.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+    expect(summaryOf(restarted, teamId)?.myDeviceStatus).toBe('waiting-approval')
+  })
+
   it('1 clears the keys when the record shows this computer as revoked', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)
@@ -3536,7 +4206,15 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect((await owner.revokeDevice(teamId, deviceId)).ok).toBe(true)
     await member.syncTeam(server.instanceId, teamId)
     expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('removed')
+    expect(summaryOf(member, teamId)?.removedInfo?.deviceRevoked).toBe('other')
     expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+
+    expect(
+      (await owner.removeOrSuspendMember({ teamId, accountId: memberId, action: 'remove' })).ok,
+    ).toBe(true)
+    await member.syncAllTeams()
+    expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('removed')
+    expect(summaryOf(member, teamId)?.removedInfo?.deviceRevoked).toBeUndefined()
   })
 
   it('1 keeps the keys when the record ends before this computer was approved', async () => {
@@ -3773,6 +4451,16 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const { resources } = earlier.snapshot().byTeamId[teamId]!
     expect(resources.map((r) => r.active)).toEqual([false, false])
     const other = resources.find((r) => r.resourceId !== resourceId)!.resourceId
+    expect(
+      await earlier.publishResourceVersion({
+        teamId,
+        scope: 'team',
+        resourceId,
+        kind: 'skill',
+        name: 'Review',
+        body: 'New',
+      }),
+    ).toMatchObject({ ok: false, message: 'version_conflict' })
     expect(await withdraw(earlier, other)).toEqual({ ok: false, code: 'network' })
 
     drop = null
@@ -4206,6 +4894,166 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(await readCode(owner, teamId, first)).toEqual({ ok: true, data: undefined })
   })
 
+  it('reports a first mistyped group before a busy request read and still checks a correction online', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId, requestId, approverDeviceId } = await startedCheck(owner, member)
+    const shown = await member.lockAndRevealSas(teamId, approverDeviceId)
+    if (!shown.ok) throw new Error(shown.code)
+    await owner.syncTeam(server.instanceId, teamId)
+    const right = shown.data.safetyCode.split(' ')
+    const wrong = [...right]
+    wrong[0] = right[0] === '11111' ? '22222' : '11111'
+    const submit = (confirmedSafetyCodeGroups: string[]) =>
+      owner.act(teamId, () =>
+        owner.approveDeviceRequest({
+          teamId,
+          requestId,
+          method: 'admin-sas',
+          confirmedSafetyCodeGroups,
+        }),
+      )
+    drop = {
+      path: new RegExp(requestId + '$'),
+      how: { status: 503, body: '{"error":"service_unavailable"}' },
+    }
+    sent.length = 0
+    expect(await submit(wrong)).toMatchObject({ ok: false, code: 'sas_mismatch' })
+    expect(sent).toEqual([])
+    expect(await submit(right)).toMatchObject({ ok: false, code: 'service' })
+    expect(server.confirmOpenInviteCalls).toBe(0)
+    drop = null
+    expect((await submit(right)).ok).toBe(true)
+  })
+
+  it('drops just the withdrawn request on submission without reloading the team', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId, requestId, approverDeviceId } = await startedCheck(owner, member)
+    const shown = await member.lockAndRevealSas(teamId, approverDeviceId)
+    if (!shown.ok) throw new Error(shown.code)
+    const other = await askingComputer(teamId)
+    const keep = pendingOf(other, teamId)!.requestId
+    await owner.syncTeam(server.instanceId, teamId)
+    const detail = () => owner.snapshot().byTeamId[teamId]!
+    const right = shown.data.safetyCode.split(' ')
+    const wrong = [...right]
+    wrong[0] = right[0] === '11111' ? '22222' : '11111'
+    const submit = (confirmedSafetyCodeGroups: string[]) =>
+      owner.act(teamId, () =>
+        owner.approveDeviceRequest({
+          teamId,
+          requestId,
+          method: 'admin-sas',
+          confirmedSafetyCodeGroups,
+        }),
+      )
+    server.teams.get(teamId)!.requests.delete(requestId)
+    expect(await submit(wrong)).toMatchObject({ ok: false, code: 'sas_mismatch' })
+    expect(detail().enrollmentRequests).toHaveLength(2)
+    drop = { path: new RegExp(requestId + '$'), how: 'network' }
+    expect(await submit(right)).toMatchObject({ ok: false, code: 'network' })
+    expect(detail().enrollmentRequests).toHaveLength(2)
+    drop = null
+    sent.length = 0
+    expect(await submit(right)).toMatchObject({ ok: false, code: 'request_expired' })
+    expect(sent).toEqual(['GET /api/v1/teams/' + teamId + '/devices/requests/' + requestId])
+    expect(detail().enrollmentRequests.map((r) => r.requestId)).toEqual([keep])
+    expect(detail().summary.pendingApprovalsCount).toBe(1)
+  })
+
+  it('starts an approval without rereading the team library', { timeout: 120_000 }, async () => {
+    const waits: number[] = []
+    let remaining = 120
+    const owner = makeManager(ownerDir, ownerId, {
+      wait: async (ms) => {
+        waits.push(ms)
+        remaining = 120
+        clock += ms
+      },
+    })
+    const { teamId } = await bootstrapTeam(owner)
+    const team = server.teams.get(teamId)!
+    for (let i = 1; i < 20; i++) {
+      const accountId = generateUuidV4()
+      team.members.set(accountId, { accountId, role: 'member', status: 'active' })
+    }
+    for (let i = 0; i < 20; i++) {
+      const made = await owner.createProject({
+        teamId,
+        name: 'Project ' + i,
+        enableProjectRecovery: false,
+      })
+      if (!made.ok) throw new Error(made.code)
+    }
+    // Seed the library without refreshing the entire team after every publication.
+    const snapshot = owner.snapshot().byTeamId[teamId]!
+    const skip = vi.spyOn(owner, 'syncTeam').mockResolvedValue({ ok: true, data: snapshot })
+    try {
+      for (const projectId of team.projects.keys()) {
+        for (let i = 0; i < 10; i++) {
+          const published = await owner.publishResourceVersion({
+            teamId,
+            projectId,
+            scope: 'project',
+            kind: 'prompt',
+            name: 'Check ' + i,
+            body: 'Verify the release.',
+          })
+          if (!published.ok) throw new Error(published.code)
+        }
+      }
+    } finally {
+      skip.mockRestore()
+    }
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(owner.snapshot().byTeamId[teamId]!.resources).toHaveLength(200)
+    expect(owner.snapshot().byTeamId[teamId]!.members).toHaveLength(20)
+    const second = await askingComputer(teamId)
+    const { requestId } = pendingOf(second, teamId)!
+    const newWindow = () => {
+      sent.length = 0
+      waits.length = 0
+      remaining = 120
+      between = async (_path, forward) => {
+        if (remaining-- > 0) return forward()
+        return Response.json({ error: 'rate_limited', retryAfter: 60 }, { status: 429 })
+      }
+    }
+    newWindow()
+    expect((await owner.syncTeam(server.instanceId, teamId)).ok).toBe(true)
+    expect(waits.every((ms) => ms === 60_000)).toBe(true)
+    newWindow()
+    const start = await owner.startSasChallenge(teamId, requestId)
+    if (!start.ok) throw new Error(start.code)
+    expect(sent).toEqual([
+      'GET /api/v1/teams/' + teamId + '/devices/requests/' + requestId,
+      'POST /api/v1/teams/' + teamId + '/devices/requests/' + requestId + '/sas',
+    ])
+    expect(waits).toEqual([])
+    const card = () => owner.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!
+    expect(card()).toMatchObject({
+      approverChallengeSent: true,
+      checkExpiresAt: start.data.expiresAt,
+    })
+    between = null
+    await second.syncTeam(server.instanceId, teamId)
+    const check = pendingOf(second, teamId)!.challenges[0]!
+    const shown = await second.lockAndRevealSas(teamId, check.approverDeviceId)
+    if (!shown.ok) throw new Error(shown.code)
+    const confirmedSafetyCodeGroups = shown.data.safetyCode.split(' ')
+    newWindow()
+    const result = await owner.approveDeviceRequest({
+      teamId,
+      requestId,
+      method: 'own-sas',
+      confirmedSafetyCodeGroups,
+    })
+    expect(result.ok).toBe(true)
+    expect(sent.findIndex((path) => path.endsWith('/approve'))).toBe(2)
+    expect(card()).toBeUndefined()
+  })
+
   it('4 does not call a timed out check a mismatch', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const member = makeManager(memberDir, memberId)
@@ -4392,6 +5240,117 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     await member.syncTeam(server.instanceId, teamId)
     expect(member.snapshot().byTeamId[teamId]!.projects.map((p) => p.name)).toEqual(['Web'])
   })
+
+  it.each(['sender', 'other computer', 'sender with another unaccepted invite'])(
+    'lets a lead add only the accepted project after a repeat request approved by the %s',
+    async (where) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const member = makeManager(memberDir, memberId)
+      const { teamId } = await bootstrapTeam(owner)
+      const made = await owner.createProject({
+        teamId,
+        name: 'Lagoon',
+        enableProjectRecovery: false,
+      })
+      if (!made.ok) throw new Error(made.code)
+      const { projectId } = made.data
+      const prompt = await owner.publishResourceVersion({
+        teamId,
+        projectId,
+        scope: 'project',
+        kind: 'prompt',
+        name: 'Checklist',
+        body: 'Review changes.',
+      })
+      if (!prompt.ok) throw new Error(prompt.code)
+      const active = await owner.activateProjectResources({
+        teamId,
+        projectId,
+        entries: [{ ...prompt.data, scope: 'project' }],
+      })
+      expect(active.ok).toBe(true)
+      const approver = where === 'other computer' ? await askingComputer(teamId) : owner
+      if (owner !== approver) {
+        expect((await readCode(owner, teamId, approver)).ok).toBe(true)
+        await approver.syncTeam(server.instanceId, teamId)
+      }
+      const invite = await owner.createInvite({ teamId, targetAccountId: memberId, projectId })
+      if (!invite.ok) throw new Error(invite.code)
+      let otherId: string | undefined
+      if (where === 'sender with another unaccepted invite') {
+        const other = await owner.createProject({
+          teamId,
+          name: 'Reef',
+          enableProjectRecovery: false,
+        })
+        if (!other.ok) throw new Error(other.code)
+        otherId = other.data.projectId
+        expect(
+          (await owner.createInvite({ teamId, projectId: otherId, targetAccountId: memberId })).ok,
+        ).toBe(true)
+      }
+      const joined = await member.joinAndEnrollFromInvite(invite.data.nativeLink!)
+      if (!joined.ok || !joined.data.requestId) throw new Error('join failed')
+      const project = server.teams.get(teamId)!.projects.get(projectId)!
+      expect(project.members.has(memberId)).toBe(true)
+      clock += 49 * 3600_000
+      await member.syncTeam(server.instanceId, teamId)
+      const again = await member.startOwnDeviceEnrollment(teamId, server.instanceId)
+      if (!again.ok) throw new Error(again.code)
+      const { requestId } = again.data
+      expect(requestId).not.toBe(joined.data.requestId)
+      await approver.syncTeam(server.instanceId, teamId)
+      const card = approver.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!
+      expect(card).toMatchObject({
+        requestId,
+        inviteId: null,
+        projectId: null,
+      })
+      expect((await approver.startSasChallenge(teamId, requestId)).ok).toBe(true)
+      await member.syncTeam(server.instanceId, teamId)
+      const [check] = pendingOf(member, teamId)!.challenges
+      const shown = await member.lockAndRevealSas(teamId, check!.approverDeviceId)
+      if (!shown.ok) throw new Error(shown.code)
+      const approved = await approver.approveDeviceRequest({
+        teamId,
+        requestId,
+        method: 'admin-sas',
+        projectId: card.projectId,
+        confirmedSafetyCodeGroups: shown.data.safetyCode.split(' '),
+      })
+      expect(approved.ok).toBe(true)
+      expect((await member.answerSafetyCode(teamId, requestId, true)).ok).toBe(true)
+      if (summaryOf(member, teamId)?.myDeviceStatus === 'needs-method4-confirm') {
+        expect((await member.confirmMethod4Join(teamId, true)).ok).toBe(true)
+      }
+      expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('approved')
+      expect(member.snapshot().byTeamId[teamId]!.projects.some((p) => p.myRole)).toBe(false)
+      expect(member.snapshot().byTeamId[teamId]!.resources).toEqual([])
+      if (owner !== approver) await owner.syncTeam(server.instanceId, teamId)
+      const summary = (id: string) =>
+        owner.snapshot().byTeamId[teamId]!.projects.find((p) => p.projectId === id)!
+      expect(summary(projectId).pendingInvitees).toEqual([memberId])
+      expect(summary(projectId).members.some((m) => m.accountId === memberId)).toBe(false)
+      expect(project.members.has(memberId)).toBe(true)
+      if (otherId) {
+        expect(server.teams.get(teamId)!.projects.get(otherId)!.members.has(memberId)).toBe(false)
+        expect(summary(otherId).pendingInvitees).toBeUndefined()
+      }
+      const grant = await owner.setProjectMemberRole({
+        teamId,
+        projectId,
+        accountId: memberId,
+        role: 'member',
+      })
+      expect(grant.ok).toBe(true)
+      expect(summary(projectId).pendingInvitees).toBeUndefined()
+      await member.syncTeam(server.instanceId, teamId)
+      expect(member.snapshot().byTeamId[teamId]!.projects[0]?.name).toBe('Lagoon')
+      expect((await member.runContent(teamId, projectId))?.resources).toMatchObject([
+        { resource: { body: 'Review changes.' } },
+      ])
+    },
+  )
 
   it('4 leaves no key behind when the user declines what the invite led to', async () => {
     const owner = makeManager(ownerDir, ownerId)

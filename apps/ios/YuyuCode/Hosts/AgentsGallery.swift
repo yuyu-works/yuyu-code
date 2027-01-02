@@ -264,6 +264,7 @@
           "strictPermissions": false, "agentPasswords": false},
         "agentOrder": ["claude-code", "codex", "deepseek", "gemini"],
         "agentProxies": {}, "startedSessions": {"working": 4, "reports": 20, "unarchived": 20},
+        "idleSessions": {"compact": false, "compactBotMain": true},
         "computerUse": {"enabled": true, "pauseOnUse": true,
           "allowedApps": [{"id": "com.apple.finder", "name": "Finder"}, {"id": "com.apple.Notes", "name": "Notes"},
             {"id": "com.example.sketch", "name": "Sketch"}]},

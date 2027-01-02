@@ -51,6 +51,105 @@ import YuyuKit
     }
   }
 
+  @Test(arguments: [true, false])
+  func shortcutReleasesInEitherOrder(commandFirst: Bool) {
+    var keys = RemoteDesktopHardwareKeys()
+    let down = keys.event(
+      usage: 6, action: .down, letterOrDigit: "KeyC", modifiers: [.meta], composing: false, canControl: true)
+    let up = keys.event(
+      usage: 6, action: .up, letterOrDigit: "KeyC", modifiers: commandFirst ? [] : [.meta],
+      composing: false, canControl: true)
+    let messages = [down, up].compactMap { $0 }.map { RemoteDesktopViewerToHostControl.input($0).json }
+    #expect(messages == [
+      ["type": "input", "event": ["kind": "key", "code": "KeyC", "action": "down", "modifiers": ["meta"]]],
+      ["type": "input", "event": ["kind": "key", "code": "KeyC", "action": "up"]],
+    ])
+    #expect(keys.releaseAll().isEmpty)
+  }
+
+  @Test func inactiveWindowKeepsMarkedTextWithoutSendingInput() {
+    let field = Field()
+    var scene = RemoteDesktopScene()
+    var keys = RemoteDesktopHardwareKeys()
+    func update(_ foreground: Bool, visible: Bool = true, unlocked: Bool = true,
+      controls: Bool = true, switching: Bool = false) -> Bool {
+      _ = scene.setSceneActive(visible, foreground: foreground, started: true, unlocked: unlocked,
+        generation: 1, canOpen: false)
+      let input = scene.input(unlocked: unlocked, controlsSession: controls, rendered: true, switching: switching)
+      if !input.canKeepKeyboard { field.dropLetters() }
+      return input.hasControl
+    }
+    _ = update(true)
+    field.type("ni")
+    let active = update(false)
+    let key = keys.event(usage: 80, action: .down, special: "ArrowLeft", modifiers: [], composing: false,
+      canControl: active)
+    #expect(!active && key == nil && field.computer.isEmpty)
+    #expect(field.markedLetters == "ni" && field.typing.composing == "ni")
+    if update(true), field.markedLetters == "ni" { field.choose("你") }
+    #expect(field.computer == [.text("你")])
+    for change in ["background", "lock", "disconnect", "switch"] {
+      _ = update(true)
+      field.type("hao")
+      _ = update(false, visible: change != "background", unlocked: change != "lock",
+        controls: change != "disconnect", switching: change == "switch")
+      #expect(field.markedLetters == nil && field.typing.composing.isEmpty)
+    }
+  }
+
+  @Test func markedAndOrdinaryKeysStayWithTheField() {
+    let field = Field()
+    var keys = RemoteDesktopHardwareKeys()
+    field.type("ni")
+    let shortcut = keys.event(
+      usage: 6, action: .down, letterOrDigit: "KeyC", modifiers: [.meta],
+      composing: field.markedLetters != nil, canControl: true)
+    let arrow = keys.event(
+      usage: 80, action: .down, special: "ArrowLeft", modifiers: [], composing: true, canControl: true)
+    field.dropLetters()
+    let late = keys.event(
+      usage: 6, action: .up, letterOrDigit: "KeyC", modifiers: [.meta], composing: false, canControl: true)
+    let ordinary = keys.event(
+      usage: 6, action: .down, letterOrDigit: "KeyC", modifiers: [.shift], composing: false, canControl: true)
+    let blocked = keys.event(
+      usage: 6, action: .down, letterOrDigit: "KeyC", modifiers: [.meta], composing: false, canControl: false)
+    #expect([shortcut, arrow, late, ordinary, blocked].allSatisfy { $0 == nil })
+    #expect(keys.releaseAll().isEmpty)
+  }
+
+  @Test func leavingDuringAShortcutReleasesEveryHeldKeyOnce() {
+    var keys = RemoteDesktopHardwareKeys()
+    let down = keys.event(
+      usage: 6, action: .down, letterOrDigit: "KeyC", modifiers: [.meta], composing: false, canControl: true)
+    let arrow = keys.event(
+      usage: 80, action: .down, special: "ArrowLeft", modifiers: [], composing: false, canControl: true)
+    #expect(down == .key(code: "KeyC", action: .down, modifiers: [.meta]))
+    #expect(arrow == .key(code: "ArrowLeft", action: .down))
+    var queue = RemoteDesktopInputQueue()
+    for release in keys.releaseAll() { queue.add(release) }
+    var sent: [RemoteDesktopInputEvent] = []
+    while let next = queue.next(canControl: false) { sent.append(next) }
+    #expect(sent.count == 2)
+    #expect(sent.contains(.key(code: "KeyC", action: .up)))
+    #expect(sent.contains(.key(code: "ArrowLeft", action: .up)))
+    let late = keys.event(
+      usage: 6, action: .up, letterOrDigit: "KeyC", modifiers: [.meta], composing: false, canControl: true)
+    #expect(late == nil)
+    #expect(keys.releaseAll().isEmpty)
+  }
+
+  @Test func successiveShortcutsReleaseTheOriginalCodes() {
+    var keys = RemoteDesktopHardwareKeys()
+    for (usage, code, modifier) in [(6, "KeyC", RemoteDesktopModifier.meta), (30, "Digit1", .ctrl)] {
+      let down = keys.event(
+        usage: usage, action: .down, letterOrDigit: code, modifiers: [modifier], composing: false, canControl: true)
+      let up = keys.event(usage: usage, action: .up, modifiers: [], composing: true, canControl: false)
+      #expect(down == .key(code: code, action: .down, modifiers: [modifier]))
+      #expect(up == .key(code: code, action: .up))
+    }
+    #expect(keys.releaseAll().isEmpty)
+  }
+
   @Test func aWordNotOnScreenYetKeepsBackspaceReturnAndEscapeFromTheComputer() {
     for (code, left, sent) in [
       ("Backspace", "niha", []), ("Enter", "", [.text("nihao")]), ("Escape", "", []),

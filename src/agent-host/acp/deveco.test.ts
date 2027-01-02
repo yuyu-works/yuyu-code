@@ -3,6 +3,7 @@
 
 import { PassThrough } from 'node:stream'
 import { describe, expect, it } from 'vitest'
+import { templateText } from '@shared/template-text'
 import { configLocations } from '../agent-details'
 import { DEVECO } from '../agents/deveco'
 import type { HostedContext } from '../driver'
@@ -107,13 +108,18 @@ describe('DevEco Code over ACP', () => {
     }
   })
 
-  it('takes its models and modes from the session it opens', async () => {
+  it('localizes the four DevEco modes without changing the open session', async () => {
     const { connection } = start(MODELS)
     try {
       await connection.initialize('1.0.0')
       const { config } = await connection.newSession('/repo', { mcpServers: [] })
-      const shown = JSON.stringify(config)
-      for (const { value } of [...MODELS, ...MODES]) expect(shown).toContain(value)
+      expect(config.find((o) => o.category === 'model')?.choices).toEqual(MODELS)
+      const mode = config.find((o) => o.category === 'mode')
+      expect(mode).toMatchObject({ id: 'mode', value: 'build', choices: MODES })
+      const labels = (locale: 'en' | 'zh-CN') =>
+        mode?.choices?.map((choice) => templateText(choice.nameTemplate, locale) ?? choice.name)
+      expect(labels('zh-CN')).toEqual(['构建', '目标', '计划', '问答'])
+      expect(labels('en')).toEqual(['Build', 'Goal', 'Plan', 'Ask'])
     } finally {
       connection.close()
     }

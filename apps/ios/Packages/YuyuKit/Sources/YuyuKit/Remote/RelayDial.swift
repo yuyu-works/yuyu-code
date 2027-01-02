@@ -301,11 +301,12 @@ extension Relay {
   }
 
   /// A retry with a fresh token keeps the first try's deadline and its accumulated waits.
-  fileprivate static func dial(
+  static func dial(
     relays: [RelayEndpoint], id: String, token: @escaping @Sendable () async -> String?,
     shared: DialToken, stagger: Duration, mode: RelayRoutingMode, tierStagger: Duration? = nil,
     allowed: @escaping @Sendable () -> Bool, regions: RelayRegionService?,
     roundExpired: @escaping @Sendable () -> Bool = { false }, comparing: Bool = false,
+    waitForTimeout: @escaping @Sendable (DialToken, Duration) async -> Void = { await $0.waitForTimeout($1) },
     open: @escaping @Sendable (URL, _ pin: String?) throws -> any RelaySocket,
     trackOwnRelay: @escaping @Sendable (any RelaySocket, URL) -> any RelaySocket = { socket, _ in socket },
     attempted: @escaping @Sendable (String, RelayAttempt) -> Void
@@ -581,7 +582,7 @@ extension Relay {
 
       if let timeout = shared.timeout {
         group.addTask {
-          await shared.waitForTimeout(timeout)
+          await waitForTimeout(shared, timeout)
           return Task.isCancelled ? .cancelled : .timeout
         }
       }

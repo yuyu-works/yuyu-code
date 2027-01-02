@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.canOpenBotOnHost
 import com.anzhiyu.yuyucode.android.app.YuyuStrings.t
 import com.anzhiyu.yuyucode.android.app.YuyuStrings.tf
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -159,7 +160,7 @@ internal fun RoutineCardSettings(
     val ownRunner = runner.ownRunner
     val effective = runner.routine
     val botName = bot?.name ?: t("Bot")
-    val openBot: (() -> Unit)? = botId?.let { id -> { navigate(AppRoute.BotPage(page.host.id, id)) } }
+    val openBot: (() -> Unit)? = botId?.takeIf { state.canOpenBotOnHost(it) }?.let { id -> { navigate(AppRoute.BotPage(page.host.id, id)) } }
     val model = ModelOptions(state, effective)
     val modelName = if (botId == null || ownRunner) model.label else
         listOfNotNull(bot?.let { state.formatModelChoiceLabel(it.agentId, it.model) }, bot?.effort)

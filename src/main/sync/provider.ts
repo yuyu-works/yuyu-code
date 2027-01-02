@@ -18,6 +18,7 @@ import { syncedBotTools } from '@shared/bot-tools'
 import {
   disambiguatedPortableProjectKey,
   isPortableAgent,
+  memoryItemId,
   normalizePortableProjectLabel,
   normalizePortableRepoId,
   type HostSyncInstalledPlugin,
@@ -41,6 +42,7 @@ import {
 import { syncedModelEdits } from '@shared/model-edits'
 import type { YuyuBuiltinGroup } from '@shared/yuyu-builtin'
 import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
+import { isLocalBundleId } from '@shared/market-server-id'
 import {
   IMAGE_AVATAR_STAND_IN,
   isLeftOutValue,
@@ -124,6 +126,7 @@ import {
 } from '@shared/theme-tweaks'
 import type { WorkflowDefaultStepAgent } from '@shared/workflow'
 import { isAsInstalled } from './availability'
+import { portableVault } from './local-bundles'
 import {
   isNoPart,
   keepSplitParts,
@@ -284,6 +287,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'idleSessions.compactMinPercent',
   'idleSessions.compactLeadMinutes',
   'idleSessions.compactShortCache',
+  'idleSessions.compactBotMain',
   'startedSessions',
   'bots',
   'usage.sidebar',
@@ -298,6 +302,8 @@ export const PORTABLE_SETTINGS_KEYS = [
   // other synced computers away from stable.
   'updates.autoUpdateSafeExtensions',
   'updates.checkAgents',
+  'remoteDesktop.shortcuts.mac',
+  'remoteDesktop.shortcuts.windows',
   'memory.providers',
 ] as const
 
@@ -456,6 +462,7 @@ export interface LocalSkillFileInput {
 }
 
 export interface LocalCustomSkillInput {
+  omittedFiles?: number
   id: string
   name: string
   description: string
@@ -516,6 +523,7 @@ export type PortableMcpItem =
     }
 
 export interface LocalWorkflowInput {
+  hasSiblings?: boolean
   id: string
   name: string
   description?: string
@@ -581,6 +589,7 @@ export interface LocalBotPersonaInput {
 }
 
 export interface PortableBotPersonaItem {
+  work?: { agentId: HarnessId; model: string | null; effort: string | null } | null
   kind: 'bot_persona'
   id: string
   name: string
@@ -937,17 +946,7 @@ export interface SyncProviderOptions {
   maxThemeTweakBytes?: number
 }
 
-export function memoryItemId({
-  layer,
-  id,
-  projectKey,
-  botId,
-}: Pick<HostSyncMemoryEntry, 'layer' | 'id' | 'projectKey' | 'botId'>): string {
-  if (layer === 'global') return `global:${id}`
-  return layer === 'project'
-    ? `project:${projectKey || 'default'}:${id}`
-    : `bot:${botId || 'default'}:${id}`
-}
+export { memoryItemId }
 
 export interface ExportedSyncItems {
   settings: Record<string, unknown>
@@ -1285,7 +1284,7 @@ export function sanitizeMcpServer(
   server: MarketServer,
   normalizer: ProjectPathNormalizer = defaultProjectNormalizer,
 ): Extract<PortableMcpItem, { kind: 'server' }> | null {
-  if (server.source === 'plugin') return null
+  if (server.source === 'plugin' || isLocalBundleId(server.id)) return null
   let needsCredentials = false
   let keyLeftOut = lacksSpecKey(server)
   let sanitizedSpec: McpSpec
@@ -1754,6 +1753,7 @@ export function sanitizeBotPersona(
     agentId: harnessOf(bot.agentId),
     model: bot.model,
     effort: bot.effort,
+    work: bot.work ? { ...bot.work, agentId: harnessOf(bot.work.agentId) } : null,
     roleMarkdown,
     limits: cloneJson(bot.limits),
     ...(bot.chatLevel !== undefined ? { chatLevel: bot.chatLevel } : {}),
@@ -2452,7 +2452,9 @@ export function exportPortableWorkspace(
   // 10. secrets 域（E2EE 凭据库，由独立 HKDF 子密钥加密，绝不含主机/设备身份私钥）
   const secrets: Record<string, PortableSecretItem> = {}
   if (input.secretsVault) {
-    const vault = input.secretsVault
+    const vault = portableVault(input.secretsVault, ({ domain, itemId, reason }) =>
+      leaveOut(domain, itemId, reason),
+    )
     for (const [providerId, apiKey] of Object.entries(vault.providerKeys ?? {})) {
       // The key of a plugin's provider is a copy of the plugin's own secret, which syncs as that.
       if (providerId && apiKey && pluginProvider(providerId) === null) {

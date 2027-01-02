@@ -1,4 +1,5 @@
 import { back } from '@renderer/app/history'
+import { withAutomaticNavigation } from '@renderer/app/navigation-context'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { closeBotMemoryDoc, setBotRecord } from '@renderer/stores/bot-panel'
@@ -22,7 +23,8 @@ export function startNewBotChat(botId: string): void {
     newChat(botId, { awaited: true }).catch((error: unknown) => {
       toast(errorMessage(error), undefined, { tone: 'warning' })
       const waits = botId in useBotsStore.getState().startingChat
-      waitForChat(botId, false)
+      // Revealing the previous chat on failure should preserve its manual unread mark.
+      withAutomaticNavigation(() => waitForChat(botId, false))
       // A user still on the page this click opened goes back to where it was made.
       if (waits && opened !== before && lastStep() === opened) back()
     })
