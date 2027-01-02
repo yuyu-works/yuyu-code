@@ -1,7 +1,7 @@
 import CoreText
+import SwiftUI
 import YuyuHighlight
 import YuyuKit
-import SwiftUI
 
 /// The agent's Markdown in the system font, drawn natively from Foundation's parse: block
 /// structure from each run's presentation intent, inline styles from the attributed runs, and
@@ -194,7 +194,8 @@ struct MarkdownText: View {
           let parts = tallAt.map { TallText.parts(block.text, size: $0) } ?? [block.text]
           VStack(alignment: .leading, spacing: spacing) {
             ForEach(parts.indices, id: \.self) { part in
-              inline(parts[part], context, leading: index == 0 && part == 0, replyFont: replyFont).font(font).lineSpacing(spacing)
+              inline(parts[part], context, leading: index == 0 && part == 0, replyFont: replyFont).font(font)
+                .lineSpacing(spacing)
                 .modifier(ChipsDrawn(on: chips))
             }
           }
@@ -826,11 +827,12 @@ struct MarkdownText: View {
   /// before leaving the app.
   private var linkAction: OpenURLAction {
     OpenURLAction { [openPullRequest, openPluginLink, openFileLink, artifactLinkHost, threadRefs] url in
-      if threadRefs?.open(url) == true { return .handled }
       if let link = ArtifactLink(url), let host = artifactLinkHost, let app = host.app {
+        app.dismissSheetsInWindow()
         app.openArtifact(link, on: host)
         return .handled
       }
+      if threadRefs?.open(url) == true { return .handled }
       if openPullRequest?(url) == true || openPluginLink?(url) == true { return .handled }
       if openFileLink?(url) == true { return .handled }
       if LinkConfirmation.shared.ask(url) { return .handled }
@@ -1454,7 +1456,8 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
     let key = String(part) as NSString
     if !streaming, let kept = keptParts.object(forKey: key) { return kept.blocks }
     let raw = MarkdownHtmlComments.strip(String(part))
-    let prepared = keepingLineBreaks(MathMarkup.prepare(InlineSvgMarkup.prepare(raw, streaming: streaming), streaming: streaming))
+    let prepared = keepingLineBreaks(
+      MathMarkup.prepare(InlineSvgMarkup.prepare(raw, streaming: streaming), streaming: streaming))
     let blocks = parsePrepared(prepared)
     if keep && !streaming { keptParts.setObject(Kept(blocks), forKey: key, cost: key.length) }
     return blocks

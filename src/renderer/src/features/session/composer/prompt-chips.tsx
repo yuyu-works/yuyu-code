@@ -30,6 +30,7 @@ import {
   resolveActiveRepository,
 } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import {
@@ -362,7 +363,8 @@ export function usePromptChips({
         sessionKeyForHost(chip.session.sessionId, targetHost) ?? chip.session.sessionId
       const summary = useSessionsStore.getState().byId[targetId]
       const targetPath = summary?.projectPath ?? onHost(targetHost, chip.session.projectPath)
-      openSession(targetId, targetPath)
+      if (summary) openSessionHome(summary)
+      else openSession(targetId, targetPath)
       return
     }
     if (chip.kind === 'bot') {

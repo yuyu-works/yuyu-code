@@ -1892,4 +1892,73 @@ describe('computeSessionRevealPlan keeps rows already in sight folded', () => {
     expect(taskTailCount).toBeGreaterThan(100)
     expect(noProjectChecked).toBeGreaterThan(2000)
   })
+
+  it('expands truncated project and No-project groups when activeSessionsFirst pushes an idle session past rowsShown', () => {
+    const project = makeProject({ path: '/repo' })
+    // Base updatedAt order: s1..s5 idle (top 5), s6 idle, s7 running (oldest).
+    // With activeSessionsFirst enabled, s7 floats to index 0 so s5 moves to index 5 (6th row)
+    // and folds behind "Show 2 more" together with s6.
+    const sessionsById: Record<string, SessionSummary> = {
+      s1: makeSession({ id: 's1', projectPath: '/repo', updatedAt: 700 }),
+      s2: makeSession({ id: 's2', projectPath: '/repo', updatedAt: 600 }),
+      s3: makeSession({ id: 's3', projectPath: '/repo', updatedAt: 500 }),
+      s4: makeSession({ id: 's4', projectPath: '/repo', updatedAt: 400 }),
+      s5: makeSession({ id: 's5', projectPath: '/repo', updatedAt: 300 }),
+      s6: makeSession({ id: 's6', projectPath: '/repo', updatedAt: 200 }),
+      s7: makeSession({
+        id: 's7',
+        projectPath: '/repo',
+        updatedAt: 100,
+        status: 'running',
+        phase: 'working',
+      }),
+    }
+
+    const withActiveFirst = computeSessionRevealPlan({
+      sessionId: 's5',
+      sessionsById,
+      projects: [project],
+      activeSessionsFirst: true,
+    })
+    expect(withActiveFirst).toMatchObject({ ok: true, showAllRowsKey: '/repo' })
+
+    const withoutActiveFirst = computeSessionRevealPlan({
+      sessionId: 's5',
+      sessionsById,
+      projects: [project],
+      activeSessionsFirst: false,
+    })
+    expect(withoutActiveFirst).toMatchObject({ ok: true, showAllRowsKey: null })
+
+    // Away remote hosts suppress active-first floating, so s5 stays in the first 5 rows.
+    const hostId = 'a'.repeat(32)
+    const remotePath = `kettu-host:${hostId}:/repo`
+    const remoteProject = makeProject({ path: remotePath })
+    const remoteSessions = Object.fromEntries(
+      Object.entries(sessionsById).map(([id, item]) => [id, { ...item, projectPath: remotePath }]),
+    )
+    const awayPlan = computeSessionRevealPlan({
+      sessionId: 's5',
+      sessionsById: remoteSessions,
+      projects: [remoteProject],
+      away: [hostId],
+      activeSessionsFirst: true,
+    })
+    expect(awayPlan).toMatchObject({ ok: true, showAllRowsKey: null })
+
+    // Same rule for No-project (scratch) groups.
+    const scratchSessions = Object.fromEntries(
+      Object.entries(sessionsById).map(([id, item]) => [
+        id,
+        { ...item, scratch: true, projectPath: '/scratch' },
+      ]),
+    )
+    const scratchPlan = computeSessionRevealPlan({
+      sessionId: 's5',
+      sessionsById: scratchSessions,
+      projects: [],
+      activeSessionsFirst: true,
+    })
+    expect(scratchPlan).toMatchObject({ ok: true, showAllRowsKey: noProjectGroupKey(null) })
+  })
 })

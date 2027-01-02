@@ -712,3 +712,46 @@ test('inbox list and detail show Bot name for local and cross-host Bot work with
     assert.equal(reviewMod.reviewItemSubtitle(detailItem, true), 'Codex · app · Linux');
   }
 });
+
+
+test('an archived task hides inbox messages from its remote step sessions across hosts', () => {
+  for (const step of [
+    { id: 'remote', name: 'Remote', state: 'done', rounds: 1, sessionId: 'h2/s-remote' },
+    { id: 'remote', name: 'Remote', state: 'done', rounds: 2, sessionId: 'h2/s-later', roundSessions: ['h2/s-remote', 'h2/s-later'] },
+  ]) {
+    const { store } = inbox(true);
+    store.tasks = [{ id: 't1', hostId: 'h1', archivedAt: 4, steps: [step] }];
+    store.taskSessions = [{
+      id: 'h2/s-remote', hostId: 'h2', title: 'Remote step', phase: 'idle', updatedAt: 5,
+      pendingRequestCount: 0, task: { taskId: 't1', stepId: 'remote', roundId: 'r1' },
+    }];
+    let state = kit.createEmptyAgentInboxState();
+    // Remote step message without taskId, with bare taskId, and an unrelated same-id local session on h1.
+    state = kit.applyAgentInboxList(state, 'h2', [
+      item('m-remote-plain', { sessionId: 's-remote', sender: { kind: 'session', id: 's-remote' } }),
+      item('m-remote-task', { sessionId: 's-remote', taskId: 't1', sender: { kind: 'bot', id: 'bot-step' } }),
+    ], []);
+    state = kit.applyAgentInboxList(state, 'h1', [
+      item('m-local-same-id', { sessionId: 's-remote', sender: { kind: 'session', id: 's-remote' } }),
+    ], []);
+    store.agentInboxState = state;
+    const threads = store.inboxThreads();
+    assert.deepEqual(threads.map(row => row.hostId + '/' + row.latest.id), ['h1/m-local-same-id']);
+  }
+
+  // An active task on h1 whose step runs on h2 must not be hidden by an unrelated archived h2/t1.
+  {
+    const { store } = inbox(true);
+    store.tasks = [
+      { id: 't1', hostId: 'h1', steps: [{ id: 'remote', name: 'Remote', state: 'running', rounds: 1, sessionId: 'h2/s-remote' }] },
+      { id: 't1', hostId: 'h2', archivedAt: 9, steps: [] },
+    ];
+    let state = kit.createEmptyAgentInboxState();
+    state = kit.applyAgentInboxList(state, 'h2', [
+      item('m-active', { sessionId: 's-remote', taskId: 't1', sender: { kind: 'session', id: 's-remote' } }),
+    ], []);
+    store.agentInboxState = state;
+    const threads = store.inboxThreads();
+    assert.deepEqual(threads.map(row => row.hostId + '/' + row.latest.id), ['h2/m-active']);
+  }
+});

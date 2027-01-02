@@ -44,7 +44,7 @@ export function BotUnavailable({
   retrying: boolean
   onRetry: () => void
 }) {
-  const { t } = useTranslation(['bots', 'common'])
+  const { t } = useTranslation('bots')
   const canGoBack = useViewStore((s) => s.history.back.length > 0)
   const kind = resolveBotUnavailableKind({
     hostId,
@@ -65,7 +65,7 @@ export function BotUnavailable({
 
   const title =
     kind === 'unpaired'
-      ? t('common:deepLink.hostUnpaired')
+      ? t('unavailable.unpairedTitle')
       : kind === 'offline'
         ? t('unavailable.offlineTitle', { host: hostName ?? t('state.relocatedOtherComputer') })
         : kind === 'loading'

@@ -12,7 +12,7 @@ struct RoutineCardSettings: View {
   @State private var editingPrompt = false
 
   private var live: Bool { host.state.isConnected }
-  private var bot: BotView? { routine.botId.flatMap(host.bot) }
+  private var bot: BotView? { host.isPairedBotHomeHost ? routine.botId.flatMap(host.bot) : nil }
   private var full: Bool? { routine.displayedBotFullAccess(connected: live, features: host.features) }
   private var runAgent: RoutineRunAgent? {
     guard let bot else { return nil }
@@ -90,22 +90,28 @@ struct RoutineCardSettings: View {
   private var runner: some View {
     VStack(spacing: 0) {
       if let botId = routine.botId {
-        Button {
-          openBot(botId)
-        } label: {
-          row(Text("Bot"), value: bot?.name ?? botId, icon: .bot, avatar: true)
+        if let bot {
+          Button {
+            openBot(bot.id)
+          } label: {
+            row(Text("Bot"), value: bot.name, icon: .bot, avatar: true)
+          }
+        } else {
+          row(Text("Bot"), value: botId, icon: .bot, fixed: true, avatar: true)
         }
         if ownRunner {
           agentAndModelRows
-        } else {
+        } else if let bot {
           Button {
-            openBot(botId)
+            openBot(bot.id)
           } label: {
-            let name = bot.map { BotDisplay.modelDisplayName(for: $0, on: host) }
-            let effort = bot.flatMap { BotDisplay.effortDisplayName(for: $0, on: host) }
+            let name = BotDisplay.modelDisplayName(for: bot, on: host)
+            let effort = BotDisplay.effortDisplayName(for: bot, on: host)
             row(
-              Text("Model"), value: [name ?? modelTitle, effort].compactMap(\.self).joined(separator: " · "), icon: .cpu)
+              Text("Model"), value: [name, effort].compactMap(\.self).joined(separator: " · "), icon: .cpu)
           }
+        } else {
+          row(Text("Model"), value: modelTitle, icon: .cpu, fixed: true)
         }
       } else {
         agentAndModelRows
@@ -139,10 +145,14 @@ struct RoutineCardSettings: View {
   private var permissions: some View {
     VStack(spacing: 0) {
       if let botId = routine.botId, full == nil {
-        Button {
-          openBot(botId)
-        } label: {
-          row(Text("Permissions"), value: String(localized: "What \(bot?.name ?? botId) may do"), icon: .shield)
+        if let bot {
+          Button {
+            openBot(bot.id)
+          } label: {
+            row(Text("Permissions"), value: String(localized: "What \(bot.name) may do"), icon: .shield)
+          }
+        } else {
+          row(Text("Permissions"), value: String(localized: "What \(botId) may do"), icon: .shield, fixed: true)
         }
       } else {
         Button {
@@ -243,6 +253,7 @@ struct RoutineCardSettings: View {
   }
 
   private func openBot(_ id: String) {
+    guard host.isPairedBotHomeHost, host.bot(id) != nil else { return }
     app.open(.bot(BotRef(hostId: host.id, botId: id)))
   }
 

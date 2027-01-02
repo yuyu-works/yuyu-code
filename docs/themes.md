@@ -16,7 +16,7 @@ This reference documents the tokens and stable DOM selectors exposed by the Kett
 - **Approvals and sign-in follow the theme**: Permission and command approvals, install and publish confirmations, plugin permission consent, sign-in and secret entry, delete confirmations, and update prompts take the theme's tokens, fonts, `theme.css`, and components like everything else (from 0.1.98; earlier versions draw them in the built-in theme). They carry `data-kettu-trust` with their kind, such as `permission` or `sign-in`. Every word on them is Kettu's: text that CSS writes (`content`, `list-style-type` and the like) and words a component template writes itself are left out there. The steps of an animation write no text anywhere: such a declaration in `@keyframes` is taken out, and the rest of the animation plays (from 0.1.99). With **Settings › Appearance › Keep approvals and sign-in in Kettu's look** on, they stay in the built-in theme inside an isolated Shadow DOM layer, where Kettu draws every part itself, menus and popovers opened from there included (from 0.1.99). A theme's own error notices and "Restore default appearance" always stay there.
 - **All other interface colors derive from theme tokens**: Every other custom property in `tokens.css` is either a documented token in `THEME_TOKENS` / `THEME_VALUE_TOKENS` or derived from one via `color-mix()` or relative colors (`rgb(from ...)` / `oklch(from ...)`), enforced by `pnpm lint`. Palette-only themes therefore theme the whole interface cohesively without specifying every area token.
 - **Component slots fall back to the theme palette**: Every component-slot and area color token defaults to the semantic palette token it derives from, so themes that only define base palette tokens stay cohesive automatically.
-- **Mobile client compatibility**: Mobile clients ignore desktop/web-specific color tokens they do not consume (such as menu bar tray panel, embedded renderer, onboarding, or desktop pane tokens) and fall back to each platform's built-in colors.
+- **Mobile client compatibility**: Mobile clients ignore desktop/web-specific color tokens they do not consume (such as menu bar tray panel, embedded renderer, or desktop pane tokens) and fall back to each platform's built-in colors.
 
 ## Package Files
 
@@ -407,18 +407,16 @@ Each palette's `-bg` and `-fg` backing/monogram tokens derive automatically from
 | Project icon colors | `project-icon-red`, `project-icon-orange`, `project-icon-yellow`, `project-icon-green`, `project-icon-blue`, `project-icon-purple`, `project-icon-pink`, `project-icon-slate` | `ansi-red`, `attention-dot`, `ansi-yellow`, `ansi-green`, `ansi-blue`, `ansi-magenta`, `ansi-bright-magenta`, `text-tertiary` |
 | Default folder icon | `project-folder-tab` (`#1a8cf0`), `project-folder-body` (`#45b6ff`)                                                                                                           | `ansi-blue`, `color-mix(in srgb, var(--project-folder-tab) 74%, var(--canvas))`                                               |
 
-#### Panes, Onboarding, Composer Effort, and Semantic Fills
+#### Panes, Composer Effort, and Semantic Fills
 
-| Token                    | Light Default | Dark Default | Palette Fallback when Omitted                                                                                                   |
-| ------------------------ | ------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `pane-agent`             | `#f2581b`     | `#ff6a2b`    | `send`                                                                                                                          |
-| `pane-asks`              | `#fa5615`     | `#fa6e28`    | `attention-dot`                                                                                                                 |
-| `pane-you`               | `#0ea5e9`     | `#38bdf8`    | `info`                                                                                                                          |
-| `onboarding-sky-top`     | `#e3ecf8`     | `#0b1122`    | `light-dark(color-mix(in srgb, var(--info) 16%, var(--bg-app)), color-mix(in srgb, var(--info) 12%, var(--bg-sidebar)))`        |
-| `onboarding-sky-low`     | `#e6ebf2`     | `#13151b`    | `light-dark(color-mix(in srgb, var(--bg-subtle) 65%, var(--bg-app)), color-mix(in srgb, var(--bg-sidebar) 60%, var(--bg-app)))` |
-| `composer-ultra-text`    | `#7c3aed`     | `#a78bfa`    | `ansi-magenta`                                                                                                                  |
-| `destructive-foreground` | `#ffffff`     | `#121213`    | `bg-surface`                                                                                                                    |
-| `on-fill`                | `#ffffff`     | `#ffffff`    | Built-in `#ffffff` unless explicitly overridden                                                                                 |
+| Token                    | Light Default | Dark Default | Palette Fallback when Omitted                   |
+| ------------------------ | ------------- | ------------ | ----------------------------------------------- |
+| `pane-agent`             | `#f2581b`     | `#ff6a2b`    | `send`                                          |
+| `pane-asks`              | `#fa5615`     | `#fa6e28`    | `attention-dot`                                 |
+| `pane-you`               | `#0ea5e9`     | `#38bdf8`    | `info`                                          |
+| `composer-ultra-text`    | `#7c3aed`     | `#a78bfa`    | `ansi-magenta`                                  |
+| `destructive-foreground` | `#ffffff`     | `#121213`    | `bg-surface`                                    |
+| `on-fill`                | `#ffffff`     | `#ffffff`    | Built-in `#ffffff` unless explicitly overridden |
 
 #### Plan Limits and Usage Meters (Palette Fallbacks)
 
