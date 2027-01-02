@@ -5,7 +5,12 @@ struct HomeLimits: Equatable {
   let short: Int
 }
 
-/// Keep both presentations on the board. A fold only selects one, without rereading the host.
+/// How many rows of a Bot or project Home lists in place.
+enum HomeListLength: Equatable {
+  case normal, shortened, every
+}
+
+/// Keep all presentations on the board. A fold only selects one, without rereading the host.
 /// Each block goes where its most pressing row belongs, and is shown or put away whole.
 struct HomePreview<Row: Identifiable & Equatable>: Equatable where Row.ID == String {
   let plan: HomeListPlan
@@ -13,11 +18,27 @@ struct HomePreview<Row: Identifiable & Equatable>: Equatable where Row.ID == Str
   let rows: [String: Row]
   let order: [String]
   let waiting: Int
+  /// Total rows on the host, including unloaded older Bot chats.
+  let total: Int
   /// What a block holds after its first row.
   private let below: [String: [Row]]
 
+  /// Rows the host reports beyond what is loaded on this device.
+  var unloadedCount: Int { max(0, total - order.count) }
+
+  /// Every loaded row in display order.
+  var every: [Row] {
+    order.flatMap { id in [rows[id]].compactMap(\.self) + (below[id] ?? []) }
+  }
+
   init(
-    _ blocks: [[Row]], kind: HomeListPlan.Kind, limits: HomeLimits, previous: [String] = [],
+    _ blocks: [[Row]],
+    kind: HomeListPlan.Kind,
+    limits: HomeLimits,
+    manual: Bool = false,
+    total: Int? = nil,
+    keeping: String? = nil,
+    previous: [String] = [],
     item: (Row) -> HomeListPlan.Item
   ) {
     let named = Dictionary(
@@ -26,29 +47,51 @@ struct HomePreview<Row: Identifiable & Equatable>: Equatable where Row.ID == Str
     below = named.compactMapValues { $0.count > 1 ? Array($0.dropFirst()) : nil }
     let items = blocks.compactMap { HomeListPlan.Item($0.map(item)) }
     waiting = items.count { $0.state == .wait }
-    let fixed = kind == .bot ? 1 : 0
-    let rest = items.dropFirst(fixed)
-    let ranks = Dictionary(uniqueKeysWithValues: previous.enumerated().map { ($1, $0) })
-    var ordered = Array(items.prefix(fixed))
-    for state in [HomeListPlan.State.wait, .run, .new, .read] {
-      var group = rest.filter { $0.state == state }
-      // Streaming changes updatedAt. Keep existing peers in place and append newcomers.
-      if !ranks.isEmpty && state != .read {
-        group.sort { (ranks[$0.id] ?? Int.max) < (ranks[$1.id] ?? Int.max) }
+    let ordered: [HomeListPlan.Item]
+    if manual {
+      ordered = items
+    } else {
+      let fixed = kind == .bot ? 1 : 0
+      let rest = items.dropFirst(fixed)
+      let ranks = Dictionary(uniqueKeysWithValues: previous.enumerated().map { ($1, $0) })
+      var grouped = Array(items.prefix(fixed))
+      for state in [HomeListPlan.State.wait, .run, .new, .read] {
+        var group = rest.filter { $0.state == state }
+        // Streaming changes updatedAt. Keep existing peers in place and append newcomers.
+        if !ranks.isEmpty && state != .read {
+          group.sort { (ranks[$0.id] ?? Int.max) < (ranks[$1.id] ?? Int.max) }
+        }
+        grouped.append(contentsOf: group)
       }
-      ordered.append(contentsOf: group)
+      ordered = grouped
     }
     order = ordered.map(\.id)
-    plan = HomeListPlan(kind: kind, items: ordered, max: limits.maximum, short: limits.short)
+    self.total = max(total ?? ordered.count, ordered.count)
+    plan = HomeListPlan(
+      kind: kind, items: ordered, max: limits.maximum, short: limits.short, total: total, keeping: keeping)
   }
 
-  func shown(shortened: Bool) -> [Row] {
-    let ids = shortened ? plan.short ?? plan.full : plan.full
-    return ids.flatMap { id in [rows[id]].compactMap(\.self) + (below[id] ?? []) }
+  func shown(_ length: HomeListLength) -> [Row] {
+    switch length {
+    case .every:
+      return every
+    case .shortened:
+      let ids = plan.short ?? plan.full
+      return ids.flatMap { id in [rows[id]].compactMap(\.self) + (below[id] ?? []) }
+    case .normal:
+      return plan.full.flatMap { id in [rows[id]].compactMap(\.self) + (below[id] ?? []) }
+    }
   }
 
-  func stack(shortened: Bool) -> HomeListPlan.Stack? {
-    shortened && plan.canShorten ? plan.shortStack : plan.fullStack
+  func stack(_ length: HomeListLength) -> HomeListPlan.Stack? {
+    switch length {
+    case .every:
+      return nil
+    case .shortened:
+      return plan.canShorten ? plan.shortStack : plan.fullStack
+    case .normal:
+      return plan.fullStack
+    }
   }
 }
 

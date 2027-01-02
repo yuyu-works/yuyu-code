@@ -6,36 +6,61 @@ struct HomeBotChats: View {
   let list: HomePreview<BotChat>
   let dispatch: HomeDispatch
   let workRunning: Int
+  let foldKey: String
+  let loader: HomeBotChatLoader
+  let fold: (_ open: Bool, _ shortened: Bool?) -> Void
+  let setEvery: (_ every: Bool) -> Void
+  let collapseToNormal: () -> Void
   let showWork: () -> Void
   let actions: BotChatActions
   let showAll: () -> Void
   let selected: (BotChat) -> Bool
+  @Environment(AppModel.self) private var app
 
   var body: some View {
-    let shown = list.order.prefix(5).compactMap { list.rows[$0] }
-    let count = max(item.bot.openChatCount, list.rows.count)
+    let length = app.folds.length(for: foldKey)
+    let shown = list.shown(length)
+    let total = max(item.bot.openChatCount, list.total)
     ForEach(shown) { chat in
       HomeBotChatRow(
         item: item, chat: chat, main: chat.id == item.bot.defaultChat?.id, selected: selected(chat), actions: actions
       )
       .transition(.identity).zIndex(-1).homeListRow()
     }
-    if count > 5 {
-      let hidden = list.order.dropFirst(5).count { id in
-        list.rows[id]?.homeItem(on: item.host).state == .run
+    HomeMoreTail(
+      preview: list,
+      length: length,
+      allLabel: Text("All \(total) chats", tableName: "Yuyu"),
+      dim: item.host.isOffline,
+      visibleCells: shown.count,
+      loading: loader.isLoading(item.id),
+      expand: { expandChats(length: length, shownCount: shown.count) },
+      collapse: collapseToNormal,
+      toggleShort: { fold(true, length != .shortened) },
+      openAll: showAll
+    )
+    if dispatch.count > 0 {
+      HomeDispatchLine(dispatch: dispatch, workRunning: workRunning, dim: item.host.isOffline, open: showWork)
+    }
+  }
+
+  private func expandChats(length: HomeListLength, shownCount: Int) {
+    let hasHiddenLoaded = length != .every && shownCount < list.order.count
+    let hasUnloaded = item.bot.chatCursor(archived: false) != nil || list.unloadedCount > 0
+    if hasHiddenLoaded {
+      setEvery(true)
+      if item.host.state.isConnected && hasUnloaded {
+        loader.loadAll(for: item, app: app)
       }
-      HomeMoreRow(count: count, dim: item.host.isOffline, hiddenRunningCount: hidden, open: showAll)
-        .accessibilityLabel(Text("All \(count) chats with \(item.bot.name)"))
-        .accessibilityValue(Text("\(hidden) more running", tableName: "Yuyu"), isEnabled: hidden > 0)
-        .homeListRow()
-    } else if dispatch.count > 0 {
-      HomeCardStack(
-        mark: .grid(dispatch.agents), title: Text("\(dispatch.count) dispatched sessions", tableName: "Yuyu"),
-        detail: HomeCardStatus.activity(running: workRunning, waiting: dispatch.waiting)
-          ?? Text(verbatim: dispatch.names.prefix(3).joined(separator: " · ")),
-        dim: item.host.isOffline, open: showWork
-      )
-      .homeCardPile().homeCardInsets(bottom: 13).homeListRow()
+    } else if hasUnloaded {
+      if !item.host.state.isConnected {
+        app.toast = Toast(message: String(localized: "This computer is offline."), action: String(localized: "OK")) {}
+      } else {
+        setEvery(true)
+        loader.loadAll(for: item, app: app)
+      }
+    } else {
+      setEvery(true)
     }
   }
 }

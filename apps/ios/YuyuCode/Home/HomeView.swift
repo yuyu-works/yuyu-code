@@ -32,6 +32,8 @@ struct HomeView: View {
   @State private var dragging: String?
   /// A computer's heading is in the air.
   @State private var movingComputer = false
+  /// Loads unloaded older open chats of Bots expanded inline on Home.
+  @State private var botLoader = HomeBotChatLoader()
 
   /// The computer the list is narrowed to, while it is still paired.
   private var filtered: HostModel? { app.hostFilter.flatMap(app.host) }
@@ -43,9 +45,10 @@ struct HomeView: View {
     let companyHome = app.showsCompanyHome
     let limits = HomeLimits(maximum: maximum, short: short)
     let canSwitch = UIDevice.current.userInterfaceIdiom == .pad && !companyHome && !app.hosts.isEmpty
+    let splitSelection = currentSplitSelection
     let key = HomeBoard.Key(
       app, hosts: hosts, botOrder: botOrder, pinnedBotOrder: pinnedBotOrder, limits: limits,
-      activity: canSwitch && app.showHomeActivity)
+      activity: canSwitch && app.showHomeActivity, splitSelection: splitSelection)
     let content = board.content(key) { previous in
       if key.activity {
         let live = RunningNowItem.items(in: app)
@@ -54,7 +57,8 @@ struct HomeView: View {
           activity: HomeActivity(app, hosts: hosts, live: live))
       }
       return HomeContent.build(
-        app, hosts: hosts, botOrder: botOrder, pinnedBotOrder: pinnedBotOrder, limits: limits, previous: previous)
+        app, hosts: hosts, botOrder: botOrder, pinnedBotOrder: pinnedBotOrder, limits: limits, previous: previous,
+        splitSelection: splitSelection)
     }
     let open = HomeTreeExpansion.resolve(
       projects: content.allProjects.map(\.treeMeta), savedFolds: app.folds.savedStates)
@@ -109,6 +113,7 @@ struct HomeView: View {
       onScreen = false
       dragging = nil
       movingComputer = false
+      botLoader.cancelAll()
       board.setCovered(true)
     }
     .task(id: onScreen ? runs.key(followed) : nil) {
@@ -494,6 +499,10 @@ struct HomeView: View {
       if open {
         HomeBotChats(
           item: item, list: line.preview, dispatch: line.dispatch, workRunning: line.running.work,
+          foldKey: key, loader: botLoader,
+          fold: { nextOpen, nextShortened in fold(key, open: nextOpen, shortened: nextShortened) },
+          setEvery: { every in setEvery(key, every) },
+          collapseToNormal: { collapseToNormal(key) },
           showWork: { sessionList = .bot(host: item.host.id, id: item.bot.id, page: .dispatched) },
           actions: chatActions,
           showAll: { sessionList = .bot(host: item.host.id, id: item.bot.id, page: .chats) }
@@ -504,10 +513,25 @@ struct HomeView: View {
     }
   }
 
-  private func fold(_ key: String, open: Bool, shortened: Bool? = nil) {
+  private func withFoldTransaction(_ body: () -> Void) {
     var transaction = Transaction(animation: reduceMotion ? nil : .homeFold)
     transaction.disablesAnimations = reduceMotion
-    withTransaction(transaction) { app.folds.set(key: key, open: open, shortened: shortened) }
+    withTransaction(transaction, body)
+  }
+
+  private func fold(_ key: String, open: Bool, shortened: Bool? = nil) {
+    withFoldTransaction { app.folds.set(key: key, open: open, shortened: shortened) }
+  }
+
+  private func setEvery(_ key: String, _ every: Bool) {
+    withFoldTransaction { app.folds.setEvery(key: key, every) }
+  }
+
+  private func collapseToNormal(_ key: String) {
+    withFoldTransaction {
+      app.folds.setEvery(key: key, false)
+      app.folds.set(key: key, open: true, shortened: false)
+    }
   }
 
   @ViewBuilder private func projects(_ items: [HomeProject], open: [String: Bool], across: Bool, inPinned: Bool = false)
@@ -529,7 +553,7 @@ struct HomeView: View {
       .homeListRow()
       if unfolded {
         WorkflowMovedNotice(item: item).transition(.identity).zIndex(-1)
-        let shortened = app.folds.isShortened(key: item.foldKey)
+        let length = app.folds.length(for: item.foldKey)
         let shown = item.visibleRows(app.folds)
         ForEach(shown) { row in
           if row.botId == nil {
@@ -537,7 +561,7 @@ struct HomeView: View {
               HomeNodeRow(
                 node: node, run: node.session.flatMap { runs.line(item.host, $0) }, runs: runs, selected: isOpen(node)
               )
-                .transition(.identity).zIndex(-1)
+              .transition(.identity).zIndex(-1)
             }
           } else {
             HomeBotWorkRow(row: row, selected: row.nodes.contains(where: isOpen)) {
@@ -546,14 +570,18 @@ struct HomeView: View {
           }
         }
         if let preview = item.preview {
-          HomePreviewTail(
-            preview: preview, title: Text("All \(item.sessionCount) sessions", tableName: "Yuyu"),
-            shortened: shortened, dim: item.host.isOffline, visibleCells: shown.reduce(0) { $0 + $1.homeCellCount },
+          HomeMoreTail(
+            preview: preview,
+            length: length,
+            allLabel: Text("All \(item.sessionCount) sessions", tableName: "Yuyu"),
+            dim: item.host.isOffline,
+            visibleCells: shown.reduce(0) { $0 + $1.homeCellCount },
             leading: { WorkflowMovedNotice.rowCount(for: item) },
-            agent: { $0.nodes.first?.cardAgent(in: app) },
-            name: { $0.nodes.first?.title ?? "" },
-            toggle: { fold(item.foldKey, open: true, shortened: !shortened) },
-            open: { item.openProjectPage(in: app) })
+            expand: { setEvery(item.foldKey, true) },
+            collapse: { collapseToNormal(item.foldKey) },
+            toggleShort: { fold(item.foldKey, open: true, shortened: length != .shortened) },
+            openAll: { item.openProjectPage(in: app) }
+          )
         }
       }
     }
@@ -593,6 +621,23 @@ struct HomeView: View {
   }
 
   // MARK: What is open beside the list
+
+  private var currentSplitSelection: HomeSplitSelection? {
+    guard inSplitLayout else { return nil }
+    if let ref = app.selection {
+      return .session(hostId: ref.hostId, sessionId: ref.sessionId)
+    }
+    switch app.paths[.home]?.first {
+    case .session(let ref):
+      return .session(hostId: ref.hostId, sessionId: ref.sessionId)
+    case .task(let ref):
+      return .task(hostId: ref.hostId, taskId: ref.taskId)
+    case .botChat(let route):
+      return .botChat(hostId: route.hostId, botId: route.botId, chatId: route.chatId)
+    default:
+      return nil
+    }
+  }
 
   private func isOpen(_ node: HomeNode) -> Bool {
     guard inSplitLayout else { return false }

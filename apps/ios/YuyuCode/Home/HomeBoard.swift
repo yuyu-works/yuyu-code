@@ -9,6 +9,13 @@ import YuyuKit
 ///
 /// What the user changes shows at once: a change of the `Key` in the same draw, and the first
 /// change after a quiet moment on the next turn of the run loop.
+/// Active detail selection in iPad split layout so the sidebar keeps an unlisted selected item visible.
+enum HomeSplitSelection: Equatable {
+  case session(hostId: String, sessionId: String)
+  case task(hostId: String, taskId: String)
+  case botChat(hostId: String, botId: String, chatId: String)
+}
+
 @Observable
 final class HomeBoard {
   /// What the user sets about the list, whose change is drawn with its animation.
@@ -26,9 +33,11 @@ final class HomeBoard {
     let pinnedBotOrder: String
     let botFolds: [String: Bool]
     let limits: HomeLimits
+    let splitSelection: HomeSplitSelection?
 
     init(
-      _ app: AppModel, hosts: [HostModel], botOrder: String, pinnedBotOrder: String, limits: HomeLimits, activity: Bool
+      _ app: AppModel, hosts: [HostModel], botOrder: String, pinnedBotOrder: String, limits: HomeLimits,
+      activity: Bool, splitSelection: HomeSplitSelection? = nil
     ) {
       self.hosts = hosts.map(ObjectIdentifier.init)
       self.activity = activity
@@ -42,6 +51,7 @@ final class HomeBoard {
       self.pinnedBotOrder = pinnedBotOrder
       botFolds = app.folds.savedStates.filter { $0.key.hasPrefix("bot:") || $0.key.hasPrefix("host:") }
       self.limits = limits
+      self.splitSelection = splitSelection
     }
   }
 

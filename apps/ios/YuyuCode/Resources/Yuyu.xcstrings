@@ -23386,13 +23386,19 @@
         }
       }
     },
-    "How many each Bot or project lists on Home. The rest go into the last stack. If none of the listed ones needs you, one that does is added.": {
+    "How many each Bot or project lists on Home. Tap Show more for the rest. If none of the listed ones needs you, one that does is added.": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "How many each Bot or project lists on Home. Tap Show more for the rest. If none of the listed ones needs you, one that does is added."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "一个 Bot、一个项目在首页列几个，其余的收在最后一叠。等你处理的没列进来时，会多列一个。"
+            "value": "一个 Bot、一个项目在首页列几个，其余的点「再显示」在原地列出来。等你处理的没列进来时，会多列一个。"
           }
         }
       }
@@ -28337,6 +28343,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "%2$@ 等 %1$lld 台电脑那边花的没算进来"
+          }
+        }
+      }
+    },
+    "Show %lld more": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show %lld more"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再显示 %lld 个"
           }
         }
       }

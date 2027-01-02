@@ -271,40 +271,6 @@ private struct HomeEntryCard<Mark: View, Content: View>: View {
   }
 }
 
-/// The way to the rest of a project's sessions or a Bot's chats.
-struct HomeMoreRow: View {
-  let count: Int
-  let dim: Bool
-  var hiddenRunningCount = 0
-  let open: () -> Void
-
-  @ViewBuilder private var title: some View {
-    if hiddenRunningCount > 0 {
-      Text("All \(count) · \(hiddenRunningCount) more running", tableName: "Yuyu")
-        .multilineTextAlignment(.leading)
-        .lineLimit(nil)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 4)
-    } else {
-      Text("All \(count)")
-    }
-  }
-
-  var body: some View {
-    Button(action: open) {
-      HStack(spacing: 9) {
-        Image(icon: .more).font(Typography.icon(17)).foregroundStyle(Palette.ink3).frame(width: 18)
-        title.font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.ink3)
-          .monospacedDigit()
-        Spacer(minLength: 8)
-        Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.faint).frame(width: 18)
-      }
-      .homeRow(leading: HomeSize.session, dim: dim)
-    }
-    .buttonStyle(RowPressStyle())
-  }
-}
-
 /// Where the first Bot of a computer is made.
 struct HomeFirstBotRow: View {
   let host: HostModel

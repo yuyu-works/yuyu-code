@@ -173,7 +173,7 @@ struct HomeProject: Identifiable, Equatable {
   var blocks: [[HomeRow]] { currentSessionSort == .custom ? rows.map { [$0] } : rows.blocks }
 
   func visibleRows(_ folds: HomeFolds) -> [HomeRow] {
-    preview?.shown(shortened: folds.isShortened(key: foldKey)) ?? []
+    preview?.shown(folds.length(for: foldKey)) ?? []
   }
 
   /// 打开该项目的项目会话页（无项目会话则进入无项目页）。
