@@ -57,13 +57,12 @@ function Row({
   return (
     <li
       ref={item.hand ? ref : undefined}
-      data-hand={item.hand ? '' : undefined}
       className="k-rd-shortcut-row flex min-h-row items-center gap-1 rounded-lg"
     >
       <Button
         size="icon-sm"
         variant="ghost"
-        className="k-rd-shortcut-toggle text-muted-foreground"
+        className="text-muted-foreground"
         disabled={disabled}
         onClick={toggle}
         aria-description={item.hand ? undefined : t('shortcuts.keep')}
@@ -82,10 +81,8 @@ function Row({
         <span className="k-rd-shortcut-name min-w-0 truncate" title={name ?? symbol}>
           {name ?? symbol}
         </span>
-        {name ? (
+        {name && (
           <span className="k-rd-shortcut-symbol shrink-0 text-small text-tertiary">{symbol}</span>
-        ) : (
-          <span className="k-rd-shortcut-symbol k-rd-shortcut-symbol--empty" aria-hidden="true" />
         )}
       </Button>
       {item.hand && (
@@ -93,7 +90,7 @@ function Row({
           type="button"
           ref={handleRef}
           disabled={disabled}
-          className="k-rd-shortcut-drag flex size-7 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground focus-ring"
+          className="flex size-7 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground focus-ring"
           aria-label={t('shortcuts.reorder', { name: name ?? symbol })}
           aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
           onKeyDown={(event) => {

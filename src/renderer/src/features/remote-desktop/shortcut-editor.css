@@ -1,75 +1,35 @@
-/* Narrow shortcut list: stack the name above the key combo and action buttons.
-   Wide viewports stay on the single-row flex layout defined on each row. */
+/* Narrow shortcut list: keep the toggle left and drag handle right while stacking
+   the name above the key combo in the middle. Wide viewports stay on one line. */
 .k-rd-shortcut-list {
   container: k-rd-shortcuts / inline-size;
 }
 
-.k-rd-shortcut-symbol--empty {
-  display: none;
-}
-
 @container k-rd-shortcuts (max-width: 25em) {
-  .k-rd-shortcut-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    grid-template-rows: auto calc(var(--control-height) + 4px * var(--ui-scale));
-    align-items: start;
-    column-gap: var(--spacing);
-    row-gap: 0;
+  .k-rd-shortcut-row:has(.k-rd-shortcut-symbol) {
+    padding-block: calc(2px * var(--ui-scale));
   }
 
-  .k-rd-shortcut-edit {
-    grid-column: 1 / -1;
-    grid-row: 1 / 3;
-    display: flex;
+  .k-rd-shortcut-edit:has(.k-rd-shortcut-symbol) {
     flex-direction: column;
     align-items: stretch;
-    justify-content: flex-start;
+    justify-content: center;
     gap: calc(2px * var(--ui-scale));
-    width: 100%;
     height: auto;
-    min-width: 0;
-    padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale)) calc(4px * var(--ui-scale));
+    min-height: var(--control-height);
+    padding-block: calc(5px * var(--ui-scale));
     text-align: left;
   }
 
-  .k-rd-shortcut-name {
-    width: 100%;
+  .k-rd-shortcut-edit:has(.k-rd-shortcut-symbol) .k-rd-shortcut-name {
     line-height: calc(18px * var(--ui-scale));
   }
 
   .k-rd-shortcut-symbol {
-    display: block;
+    flex-shrink: 1;
     min-width: 0;
-    min-height: var(--control-height);
-    line-height: var(--control-height);
-    margin-right: calc(var(--control-height) + var(--spacing));
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .k-rd-shortcut-row[data-hand] .k-rd-shortcut-symbol {
-    margin-right: calc(var(--control-height) * 2 + var(--spacing) * 2);
-  }
-
-  .k-rd-shortcut-toggle {
-    grid-column: 2;
-    grid-row: 2;
-    z-index: 1;
-    align-self: start;
-  }
-
-  .k-rd-shortcut-row:not([data-hand]) .k-rd-shortcut-toggle {
-    grid-column: 3;
-    margin-right: calc(4px * var(--ui-scale));
-  }
-
-  .k-rd-shortcut-drag {
-    grid-column: 3;
-    grid-row: 2;
-    z-index: 1;
-    align-self: start;
-    margin-right: calc(4px * var(--ui-scale));
+    line-height: calc(16px * var(--ui-scale));
   }
 }
