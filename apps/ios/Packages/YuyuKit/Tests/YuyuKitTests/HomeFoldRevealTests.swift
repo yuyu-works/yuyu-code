@@ -16,4 +16,22 @@ struct HomeFoldRevealTests {
     let notice = try source("WorkflowRecord")
     #expect(notice.contains("moved(in: item, since: since).isEmpty ? 0 : 1"))
   }
+
+  @Test func dropCatcherNoDirectBotsObservationAndStableMoveAccessibility() throws {
+    let ios = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+    func source(_ rel: String) throws -> String {
+      try String(contentsOf: ios.appendingPathComponent("YuyuCode/\(rel).swift"), encoding: .utf8)
+    }
+
+    let drag = try source("Common/DragReorder")
+    #expect(drag.contains("ListDropCatcher.ensureInstalled(on: list)"))
+    #expect(drag.contains("UIDropProposal(operation: .move)"))
+
+    let home = try source("Home/HomeView")
+    #expect(!home.contains("host.bots"))
+    #expect(!home.contains("liveBotIdsByHost"))
+
+    let state = try source("Home/HomeDragState")
+    #expect(state.contains("content.accessibilityActions {"))
+  }
 }

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
-import YuyuKit
+
+@testable import YuyuKit
 
 @Suite struct HomeReorderTests {
   private struct Example: Decodable {
@@ -96,5 +97,231 @@ import YuyuKit
       !HomeReorder.canDragProjectRows(
         connected: true, readingLists: false, readOnly: false, filtered: false, archived: false,
         hasSessionSort: true, movableCount: 1))
+  }
+
+  private actor RecordingChannel: HostChannel {
+    struct Call: Equatable, Sendable {
+      let method: String
+      let params: JSONValue
+    }
+
+    var calls: [Call] = []
+    var failNext = false
+
+    func setFailNext(_ fail: Bool) { failNext = fail }
+
+    func recordedCalls() -> [Call] { calls }
+
+    func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+      calls.append(Call(method: method, params: params))
+      if failNext {
+        failNext = false
+        throw HostRequestError(code: "internal", message: "refused")
+      }
+      return .null
+    }
+
+    nonisolated func messages() -> AsyncStream<ChannelMessage> {
+      AsyncStream { $0.finish() }
+    }
+  }
+
+  @Test func dragEmitsSingleCommitOnDropOnly() async throws {
+    let channel = RecordingChannel()
+    let client = HostClient(channel: channel)
+    let shown = ["a", "b", "c", "d", "e"]
+
+    var session = HomeDragSession()
+    session.begin(scope: "session:p1", id: "e", ids: shown)
+    // Hovering across 4 rows mutates only liveOrder and sends zero requests.
+    let h1 = session.hover(scope: "session:p1", source: "e", over: "d", currentIds: shown)
+    let h2 = session.hover(scope: "session:p1", source: "e", over: "c", currentIds: shown)
+    let h3 = session.hover(scope: "session:p1", source: "e", over: "b", currentIds: shown)
+    let h4 = session.hover(scope: "session:p1", source: "e", over: "a", currentIds: shown)
+    #expect(h1 && h2 && h3 && h4)
+    #expect(session.liveOrder == ["e", "a", "b", "c", "d"])
+    let beforeDrop = await channel.recordedCalls()
+    #expect(beforeDrop.isEmpty)
+
+    let dropped = session.end(scope: "session:p1", id: "e", committed: true)
+    let commit = try #require(dropped)
+    let anchors = try #require(
+      HomeReorder.resolveDropAnchors(finalOrder: commit.finalOrder, moved: commit.moved, latestIds: shown))
+    let order = try #require(
+      HomeReorder.reorder(shown: shown, moved: commit.moved, prev: anchors.prev, next: anchors.next))
+    try await client.setSessionSort(.custom, for: .project("/p"), order: order)
+
+    let afterDrop = await channel.recordedCalls()
+    #expect(afterDrop.count == 1)
+    #expect(afterDrop[0].method == "projects.setSessionSort")
+    #expect(
+      afterDrop[0].params
+        == .object([
+          "sort": .string("custom"),
+          "path": .string("/p"),
+          "order": .array([.string("e"), .string("a"), .string("b"), .string("c"), .string("d")]),
+        ]))
+
+    // A second end call or dragging away and back to the original slot emits nothing.
+    let duplicateEnd = session.end(scope: "session:p1", id: "e", committed: true)
+    #expect(duplicateEnd == nil)
+    session.begin(scope: "session:p1", id: "b", ids: shown)
+    let movedAway = session.hover(scope: "session:p1", source: "b", over: "c", currentIds: shown)
+    let movedBack = session.hover(scope: "session:p1", source: "b", over: "c", currentIds: shown)
+    #expect(movedAway && movedBack)
+    let backToOrigin = session.end(scope: "session:p1", id: "b", committed: true)
+    #expect(backToOrigin == nil)
+  }
+
+  @Test func dropInGapCommitsLastOrderWhileCancelDiscards() throws {
+    let shown = ["a", "b", "c", "d"]
+    var session = HomeDragSession()
+    session.begin(scope: "session:p1", id: "a", ids: shown)
+    _ = session.hover(scope: "session:p1", source: "a", over: "b", currentIds: shown)
+    _ = session.hover(scope: "session:p1", source: "a", over: "c", currentIds: shown)
+    // Finger releases over an inter-card gap or footer: ListDropCatcher accepts `.move` (`committed: true`)
+    // without triggering any further hover, preserving the last yielded order.
+    let gapCommit = try #require(session.end(scope: "session:p1", id: "a", committed: true))
+    #expect(gapCommit.finalOrder == ["b", "c", "a", "d"])
+    let anchors = try #require(
+      HomeReorder.resolveDropAnchors(finalOrder: gapCommit.finalOrder, moved: gapCommit.moved, latestIds: shown))
+    let order = HomeReorder.reorder(shown: shown, moved: gapCommit.moved, prev: anchors.prev, next: anchors.next)
+    #expect(order == ["b", "c", "a", "d"])
+
+    // System interruption (incoming call / backgrounding) ends with `committed: false` -> discarded.
+    session.begin(scope: "session:p1", id: "a", ids: shown)
+    _ = session.hover(scope: "session:p1", source: "a", over: "d", currentIds: shown)
+    let cancelled = session.end(scope: "session:p1", id: "a", committed: false)
+    #expect(cancelled == nil)
+  }
+
+  @Test func sessionSortFailureRollsBackCacheWithoutClobberingNewerOrder() async throws {
+    var cache = HostCache()
+    let path = "/Users/dev/app"
+    cache.load(projects: [
+      Project(
+        path: path, name: "app", missing: false, lastOpenedAt: 100,
+        order: 0, movable: true, sessionSort: .activity, sessionOrder: nil)
+    ])
+    let channel = RecordingChannel()
+    await channel.setFailNext(true)
+    let client = HostClient(channel: channel)
+
+    let nextOrder = ["s2", "s1", "s3"]
+    let prior = try #require(cache.setSessionSort(.custom, order: nextOrder, for: .project(path)))
+    #expect(cache.projects[0].sessionSort == .custom)
+    #expect(cache.projects[0].sessionOrder == nextOrder)
+
+    var threw = false
+    do {
+      try await client.setSessionSort(.custom, for: .project(path), order: nextOrder)
+    } catch {
+      threw = true
+      cache.restoreSessionSort(
+        prior.sort, order: prior.order, for: .project(path), ifSort: .custom, ifOrder: nextOrder)
+    }
+    #expect(threw)
+    #expect(cache.projects[0].sessionSort == .activity)
+    #expect(cache.projects[0].sessionOrder == nil)
+
+    // A concurrent newer update is not clobbered by a stale rollback.
+    let prior2 = try #require(cache.setSessionSort(.custom, order: ["s2", "s1"], for: .project(path)))
+    _ = cache.setSessionSort(.custom, order: ["s3", "s2", "s1"], for: .project(path))
+    cache.restoreSessionSort(
+      prior2.sort, order: prior2.order, for: .project(path), ifSort: .custom, ifOrder: ["s2", "s1"])
+    #expect(cache.projects[0].sessionOrder == ["s3", "s2", "s1"])
+  }
+
+  @Test func sessionSortUndoSendsOriginalSortAndOrderOrEmptyArray() async throws {
+    var cache = HostCache()
+    let path = "/Users/dev/app"
+    cache.load(projects: [
+      Project(
+        path: path, name: "app", missing: false, lastOpenedAt: 100,
+        order: 0, movable: true, sessionSort: .activity, sessionOrder: nil)
+    ])
+    let channel = RecordingChannel()
+    let client = HostClient(channel: channel)
+
+    let previousSort = cache.projects[0].sessionSort ?? .activity
+    let previousOrder = cache.projects[0].sessionOrder
+    let draggedOrder = ["s3", "s1", "s2"]
+    _ = cache.setSessionSort(.custom, order: draggedOrder, for: .project(path))
+    try await client.setSessionSort(.custom, for: .project(path), order: draggedOrder)
+
+    // Undo restores previous sort and sends empty array when there was no prior order.
+    let undoOrder = previousOrder ?? []
+    _ = cache.setSessionSort(previousSort, order: undoOrder, for: .project(path))
+    try await client.setSessionSort(previousSort, for: .project(path), order: undoOrder)
+
+    let calls = await channel.recordedCalls()
+    #expect(calls.count == 2)
+    #expect(
+      calls[1].params
+        == .object([
+          "sort": .string("activity"),
+          "path": .string(path),
+          "order": .array([]),
+        ]))
+    #expect(cache.projects[0].sessionSort == .activity)
+    #expect(cache.projects[0].sessionOrder == [])
+  }
+
+  @Test func accessibilityMoveStepsOverSessionAndWorkflowBlock() throws {
+    let rows = ["s1", "w1", "s2"]
+    let follows = ["w1": "s1"]
+
+    // Moving S1 down steps over S2 as one block [s1, w1].
+    let s1Down = try #require(HomeReorder.accessibilityMoveAnchors(rows: rows, follows: follows, moved: "s1", delta: 1))
+    let afterS1Down = HomeReorder.reorder(
+      shown: rows, follows: follows, moved: "s1", prev: s1Down.prev, next: s1Down.next)
+    #expect(afterS1Down == ["s2", "s1", "w1"])
+
+    // Moving S2 up steps before the whole [s1, w1] block.
+    let s2Up = try #require(HomeReorder.accessibilityMoveAnchors(rows: rows, follows: follows, moved: "s2", delta: -1))
+    let afterS2Up = HomeReorder.reorder(shown: rows, follows: follows, moved: "s2", prev: s2Up.prev, next: s2Up.next)
+    #expect(afterS2Up == ["s2", "s1", "w1"])
+
+    // Moving only the workflow row W1 up/down still works cleanly.
+    let w1Up = try #require(HomeReorder.accessibilityMoveAnchors(rows: rows, follows: follows, moved: "w1", delta: -1))
+    #expect(
+      HomeReorder.reorder(shown: rows, follows: follows, moved: "w1", prev: w1Up.prev, next: w1Up.next)
+        == ["w1", "s1", "s2"])
+    let w1Down = try #require(HomeReorder.accessibilityMoveAnchors(rows: rows, follows: follows, moved: "w1", delta: 1))
+    #expect(
+      HomeReorder.reorder(shown: rows, follows: follows, moved: "w1", prev: w1Down.prev, next: w1Down.next)
+        == ["s1", "s2", "w1"])
+
+    #expect(HomeReorder.accessibilityMoveAnchors(rows: rows, follows: follows, moved: "s1", delta: -1) == nil)
+    #expect(HomeReorder.accessibilityMoveAnchors(rows: rows, follows: follows, moved: "s2", delta: 1) == nil)
+  }
+
+  @Test func dropWalksUpwardWhenRowAboveWasArchivedMidDrag() throws {
+    // Dragged D below B -> finalOrder [a, b, d, c], then B was archived mid-drag -> latest [a, c, d].
+    let anchors = try #require(
+      HomeReorder.resolveDropAnchors(finalOrder: ["a", "b", "d", "c"], moved: "d", latestIds: ["a", "c", "d"]))
+    #expect(anchors.prev == "a")
+    #expect(anchors.next == "c")
+    let order = HomeReorder.reorder(shown: ["a", "c", "d"], moved: "d", prev: anchors.prev, next: anchors.next)
+    #expect(order == ["a", "d", "c"])
+
+    // If the dragged item itself disappeared mid-drag, resolveDropAnchors returns nil.
+    #expect(
+      HomeReorder.resolveDropAnchors(finalOrder: ["a", "b", "d", "c"], moved: "d", latestIds: ["a", "c"]) == nil)
+  }
+
+  @Test func scrollCompensationKeepsAnchorOrGatesShortList() {
+    // Long list: desired offset stays in bounds -> exact compensation, no travel gate needed.
+    let exact = HomeDragCompensation.resolve(beforeRelativeY: 200, afterMinY: 320, minOffsetY: 0, maxOffsetY: 600)
+    #expect(exact.targetOffsetY == 120)
+    #expect(!exact.requiresFingerTravel)
+
+    // Short list: collapsing sibling groups hits top clamp -> requires finger travel before swap.
+    let clamped = HomeDragCompensation.resolve(beforeRelativeY: 350, afterMinY: 120, minOffsetY: 0, maxOffsetY: 80)
+    #expect(clamped.targetOffsetY == 0)
+    #expect(clamped.requiresFingerTravel)
+
+    #expect(!HomeDragCompensation.clearedTravel(dx: 8, dy: 10, minimumDistance: 20))
+    #expect(HomeDragCompensation.clearedTravel(dx: 12, dy: 16, minimumDistance: 20))
   }
 }

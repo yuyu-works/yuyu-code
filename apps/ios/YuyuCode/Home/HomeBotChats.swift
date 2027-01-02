@@ -135,22 +135,24 @@ struct HomeBotChats: View {
   }
 
   private func expandChats(length: HomeListLength, shownCount: Int) {
-    let hasHiddenLoaded = length != .every && shownCount < list.order.count
     let hasUnloaded = item.bot.chatCursor(archived: false) != nil || list.unloadedCount > 0
-    if hasHiddenLoaded {
+    switch HomeBotExpandAction.resolve(
+      showingAll: length == .every,
+      shownCount: shownCount,
+      loadedCount: list.order.count,
+      hasUnloaded: hasUnloaded,
+      connected: item.host.state.isConnected
+    ) {
+    case .showLoadedOnly:
       setEvery(true)
-      if item.host.state.isConnected && hasUnloaded {
-        loader.loadAll(for: item, app: app)
-      }
-    } else if hasUnloaded {
-      if !item.host.state.isConnected {
-        app.toast = Toast(message: String(localized: "This computer is offline."), action: String(localized: "OK")) {}
-      } else {
-        setEvery(true)
-        loader.loadAll(for: item, app: app)
-      }
-    } else {
+    case .showLoadedAndFetch:
       setEvery(true)
+      loader.loadAll(for: item, app: app)
+    case .fetchMore:
+      setEvery(true)
+      loader.loadAll(for: item, app: app)
+    case .showOfflineNotice:
+      app.toast = Toast(message: String(localized: "This computer is offline."), action: String(localized: "OK")) {}
     }
   }
 }

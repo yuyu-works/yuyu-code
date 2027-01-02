@@ -1,6 +1,7 @@
 import Observation
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// Per-row drag-and-drop configuration passed from Home into reusable row components.
 struct HomeRowDrag {
@@ -26,17 +27,17 @@ final class HomeDragState {
     case none, bots, projects
   }
 
-  private(set) var activeScope: String?
-  private(set) var activeId: String?
+  private(set) var session = HomeDragSession()
   private(set) var collapseMode: CollapseMode = .none
-  private(set) var liveOrder: [String] = []
-  @ObservationIgnored private var initialOrder: [String] = []
   @ObservationIgnored private var activeHostId: String?
 
-  var isDragging: Bool { activeId != nil }
+  var activeScope: String? { session.activeScope }
+  var activeId: String? { session.activeId }
+  var liveOrder: [String] { session.liveOrder }
+  var isDragging: Bool { session.isDragging }
 
   func isDragging(_ id: String, in scope: String) -> Bool {
-    activeScope == scope && activeId == id
+    session.isDragging(id, in: scope)
   }
 
   func collapsesOtherBots(for id: String) -> Bool {
@@ -48,52 +49,26 @@ final class HomeDragState {
   }
 
   func begin(scope: String, id: String, ids: [String], hostId: String?, collapse: CollapseMode = .none) {
-    activeScope = scope
-    activeId = id
-    initialOrder = ids
-    liveOrder = ids
+    session.begin(scope: scope, id: id, ids: ids)
     activeHostId = hostId
     collapseMode = collapse
   }
 
   func hover(scope: String, source: String, over target: String, currentIds: [String]) {
-    guard activeScope == scope, activeId == source, source != target else { return }
-    let existing = Set(currentIds)
-    var next = liveOrder.filter { existing.contains($0) }
-    for id in currentIds where !next.contains(id) {
-      next.append(id)
-    }
-    guard let from = next.firstIndex(of: source), let to = next.firstIndex(of: target), from != to else {
-      return
-    }
-    let moved = next.remove(at: from)
-    next.insert(moved, at: to)
+    var next = session
+    guard next.hover(scope: scope, source: source, over: target, currentIds: currentIds) else { return }
     withAnimation(.snappy(duration: 0.2)) {
-      liveOrder = next
+      session = next
     }
   }
 
   func ordered<T>(_ items: [T], scopePrefix: String, id: (T) -> String) -> [T] {
-    guard let activeScope, activeScope.hasPrefix(scopePrefix), !liveOrder.isEmpty else { return items }
-    return ordered(items, scope: activeScope, id: id)
+    guard let activeScope = session.activeScope, activeScope.hasPrefix(scopePrefix) else { return items }
+    return session.ordered(items, scope: activeScope, id: id)
   }
 
   func ordered<T>(_ items: [T], scope: String, id: (T) -> String) -> [T] {
-    guard activeScope == scope, !liveOrder.isEmpty else { return items }
-    var rank: [String: Int] = [:]
-    for (index, itemId) in liveOrder.enumerated() where rank[itemId] == nil {
-      rank[itemId] = index
-    }
-    return items.enumerated().sorted { a, b in
-      let ra = rank[id(a.element)]
-      let rb = rank[id(b.element)]
-      switch (ra, rb) {
-      case (let x?, let y?): return x < y
-      case (_?, nil): return true
-      case (nil, _?): return false
-      case (nil, nil): return a.offset < b.offset
-      }
-    }.map(\.element)
+    session.ordered(items, scope: scope, id: id)
   }
 
   func end(
@@ -102,33 +77,27 @@ final class HomeDragState {
     committed: Bool,
     onCommit: (_ movedId: String, _ finalOrder: [String]) -> Void
   ) {
-    guard activeScope == scope, activeId == id else { return }
-    let finalOrder = liveOrder
-    let didMove = finalOrder != initialOrder
-    clear()
-    guard committed, didMove, finalOrder.contains(id) else { return }
-    onCommit(id, finalOrder)
+    guard session.isDragging(id, in: scope) else { return }
+    let result = session.end(scope: scope, id: id, committed: committed)
+    collapseMode = .none
+    activeHostId = nil
+    if let result {
+      onCommit(result.moved, result.finalOrder)
+    }
   }
 
   func cancel() {
-    guard activeId != nil else { return }
+    guard session.isDragging else { return }
     withAnimation(.snappy(duration: 0.2)) {
-      clear()
+      session.cancel()
+      collapseMode = .none
+      activeHostId = nil
     }
   }
 
   func cancelIfHostDisconnected(_ hostId: String) {
     guard activeHostId == hostId else { return }
     cancel()
-  }
-
-  private func clear() {
-    activeScope = nil
-    activeId = nil
-    collapseMode = .none
-    liveOrder = []
-    initialOrder = []
-    activeHostId = nil
   }
 
   /// Resolves the target index inside the latest `ids` array from `(moved, prev, next)` at drop time.

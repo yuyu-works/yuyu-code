@@ -177,3 +177,83 @@ public struct HomeDragCompensation: Equatable, Sendable {
     (dx * dx + dy * dy) >= (minimumDistance * minimumDistance)
   }
 }
+
+/// Pure in-memory drag session state shared between HomeDragState and unit tests.
+/// Reordering hovers mutate only `liveOrder` without emitting requests; a single commit is produced
+/// only when `end(scope:id:committed:)` finishes with `committed == true` and a changed order.
+public struct HomeDragSession: Equatable, Sendable {
+  public private(set) var activeScope: String?
+  public private(set) var activeId: String?
+  public private(set) var liveOrder: [String] = []
+  private var initialOrder: [String] = []
+
+  public init() {}
+
+  public var isDragging: Bool { activeId != nil }
+
+  public func isDragging(_ id: String, in scope: String) -> Bool {
+    activeScope == scope && activeId == id
+  }
+
+  public mutating func begin(scope: String, id: String, ids: [String]) {
+    activeScope = scope
+    activeId = id
+    initialOrder = ids
+    liveOrder = ids
+  }
+
+  /// Moves `source` to `target`'s slot in `liveOrder`, syncing against `currentIds` so items added
+  /// or removed mid-drag stay consistent. Returns true when `liveOrder` changed.
+  @discardableResult
+  public mutating func hover(scope: String, source: String, over target: String, currentIds: [String]) -> Bool {
+    guard activeScope == scope, activeId == source, source != target else { return false }
+    let existing = Set(currentIds)
+    var next = liveOrder.filter { existing.contains($0) }
+    for id in currentIds where !next.contains(id) {
+      next.append(id)
+    }
+    guard let from = next.firstIndex(of: source), let to = next.firstIndex(of: target), from != to else {
+      return false
+    }
+    let moved = next.remove(at: from)
+    next.insert(moved, at: to)
+    liveOrder = next
+    return true
+  }
+
+  public func ordered<T>(_ items: [T], scope: String, id: (T) -> String) -> [T] {
+    guard activeScope == scope, !liveOrder.isEmpty else { return items }
+    var rank: [String: Int] = [:]
+    for (index, itemId) in liveOrder.enumerated() where rank[itemId] == nil {
+      rank[itemId] = index
+    }
+    return items.enumerated().sorted { a, b in
+      let ra = rank[id(a.element)]
+      let rb = rank[id(b.element)]
+      switch (ra, rb) {
+      case (let x?, let y?): return x < y
+      case (_?, nil): return true
+      case (nil, _?): return false
+      case (nil, nil): return a.offset < b.offset
+      }
+    }.map(\.element)
+  }
+
+  /// Finishes the drag. Returns `(moved, finalOrder)` once when `committed == true` and the order
+  /// actually changed; returns `nil` when cancelled, dropped back in place, or already ended.
+  public mutating func end(scope: String, id: String, committed: Bool) -> (moved: String, finalOrder: [String])? {
+    guard activeScope == scope, activeId == id else { return nil }
+    let finalOrder = liveOrder
+    let didMove = finalOrder != initialOrder
+    cancel()
+    guard committed, didMove, finalOrder.contains(id) else { return nil }
+    return (moved: id, finalOrder: finalOrder)
+  }
+
+  public mutating func cancel() {
+    activeScope = nil
+    activeId = nil
+    liveOrder = []
+    initialOrder = []
+  }
+}

@@ -97,3 +97,32 @@ public struct HomeListPlan: Equatable, Sendable {
     shortStack = canShorten ? Stack(items, excluding: shortIds, total: all) : nil
   }
 }
+
+/// Action taken when tapping "Show X more" under a Bot on Home.
+public enum HomeBotExpandAction: Equatable, Sendable {
+  /// Show already-loaded chats in place without requesting more pages.
+  case showLoadedOnly
+  /// Show already-loaded chats in place and fetch remaining pages from the host.
+  case showLoadedAndFetch
+  /// Already showing every loaded chat; fetch remaining pages from the host.
+  case fetchMore
+  /// Already showing every loaded chat, but the host is offline so show the offline notice.
+  case showOfflineNotice
+
+  public static func resolve(
+    showingAll: Bool,
+    shownCount: Int,
+    loadedCount: Int,
+    hasUnloaded: Bool,
+    connected: Bool
+  ) -> HomeBotExpandAction {
+    let hasHiddenLoaded = !showingAll && shownCount < loadedCount
+    if hasHiddenLoaded {
+      return (connected && hasUnloaded) ? .showLoadedAndFetch : .showLoadedOnly
+    }
+    if hasUnloaded {
+      return connected ? .fetchMore : .showOfflineNotice
+    }
+    return .showLoadedOnly
+  }
+}

@@ -99,4 +99,47 @@ import YuyuKit
     let kept = BotChatOrdering.prune(orders) { $0.hasPrefix("h1/") }
     #expect(Array(kept.keys) == ["h2/b1"])
   }
+
+  @Test func firstDragKeepsScreenOrderWhenPeersShiftedTimestamps() throws {
+    // Screen order (kept by HomePreview): main, A, B, C, D.
+    // B received a newer message than A, so latest activity order puts B before A.
+    let latest = [
+      Chat(id: "main", createdAt: 1, at: 1),
+      Chat(id: "B", createdAt: 3, at: 900),
+      Chat(id: "A", createdAt: 2, at: 500),
+      Chat(id: "C", createdAt: 4, at: 300),
+      Chat(id: "D", createdAt: 5, at: 100),
+    ]
+    let screenOrder = ["main", "A", "B", "C", "D"]
+    // Drag D directly after A -> final visible order [main, A, D, B, C].
+    let listed = BotChatOrdering.baseChatsForMove(
+      latest: latest,
+      screenOrder: screenOrder,
+      mainId: "main",
+      before: nil,
+      id: \.id,
+      createdAt: \.createdAt,
+      activityAt: \.at
+    )
+    let anchors = try #require(
+      HomeReorder.resolveDropAnchors(
+        finalOrder: ["main", "A", "D", "B", "C"], moved: "D", latestIds: listed.map(\.id)))
+    let target = try #require(
+      BotChatOrdering.targetForDrop(
+        listed: listed, mainId: "main", moved: "D", prev: anchors.prev, next: anchors.next, chatId: \.id))
+    let updated = try #require(
+      BotChatOrdering.move(
+        listed: listed, id: "D", target: target, before: nil, chatId: \.id, createdAt: \.createdAt))
+    #expect(updated.ids == ["main", "A", "D", "B", "C"])
+  }
+
+  @Test func accountChangeOnlyClearsWhenLeavingSignedInAccount() {
+    // Cold start or signing in from signed-out must keep saved orders.
+    #expect(!BotChatOrdering.shouldClearForAccountChange(previous: nil, next: "acc-1"))
+    #expect(!BotChatOrdering.shouldClearForAccountChange(previous: nil, next: nil))
+    #expect(!BotChatOrdering.shouldClearForAccountChange(previous: "acc-1", next: "acc-1"))
+    // Switching accounts or signing out clears them.
+    #expect(BotChatOrdering.shouldClearForAccountChange(previous: "acc-1", next: "acc-2"))
+    #expect(BotChatOrdering.shouldClearForAccountChange(previous: "acc-1", next: nil))
+  }
 }
