@@ -202,8 +202,8 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
     #expect(!withStopped.contains(3) && !withStopped.contains(2))
     #expect(withStopped.count <= 3)
 
-    // Mild zoom does not wake full-res 1200 px stills, but does wake a 320 px shrunk still.
-    let mildZoom = fit.fitZoom * 1.25
+    // At zoom 0.15 (576 px on 3x), full-res 1200 px stills stay static while 320 px shrunk stills wake up.
+    let mildZoom = 0.15
     let mild = CanvasStillPlan.Viewport(
       camera: Camera(x: 196 - (p3.x + 640) * mildZoom, y: 426 - (p3.y + 400) * mildZoom, z: mildZoom),
       width: 393, height: 852, fitZoom: fit.fitZoom, scale: 3)
@@ -226,7 +226,7 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
     let fit = fittedViewport(layout, width: 768, height: 1024, scale: 2)
     let vp = CanvasStillPlan.Viewport(
       camera: Camera(x: 10, y: 80, z: 0.45), width: 768, height: 1024, fitZoom: fit.fitZoom, scale: 2)
-    // 10 pages * 4 MB = 40 MB (> 32 MB): shrinking farthest pages to half width brings total under budget with 0 drops.
+    // Rows wrap at 6 pages (0..5 on row 0, 6..9 on row 1), so page 5 is farthest from the viewport on page 0.
     let fullStills = Dictionary(
       uniqueKeysWithValues: (0..<10).map { ($0, CanvasStillPlan.StillInfo(bytes: 4_000_000, pixelWidth: 1200)) })
 
@@ -234,13 +234,13 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
       stills: fullStills, pages: layout.pages, viewport: vp, selected: 0, maxBytes: 32_000_000)
     #expect(!shrinkOnly.isEmpty)
     #expect(shrinkOnly.allSatisfy { if case .shrink(_, 600) = $0 { true } else { false } })
-    #expect(shrinkOnly.first == .shrink(9, targetPixelWidth: 600))
+    #expect(shrinkOnly.first == .shrink(5, targetPixelWidth: 600))
 
     // Memory warning shrinks off-screen stills to <= 320 px and leaves visible page 0 untouched.
     let warnActions = CanvasStillPlan.trimActions(
       stills: fullStills, pages: layout.pages, viewport: vp, selected: 0,
       maxBytes: 32_000_000, memoryWarning: true)
-    #expect(warnActions.contains(.shrink(9, targetPixelWidth: CanvasStillPlan.memoryWarningMaxPixels)))
+    #expect(warnActions.contains(.shrink(5, targetPixelWidth: CanvasStillPlan.memoryWarningMaxPixels)))
     #expect(!warnActions.contains { if case .shrink(0, _) = $0 { true } else { false } })
     #expect(!warnActions.contains { if case .drop = $0 { true } else { false } })
 
@@ -252,18 +252,18 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
     #expect(firstDrop != nil && lastShrink != nil && lastShrink! < firstDrop!)
     let dropped: Set<Int> = Set(
       tight.compactMap { if case .drop(let i) = $0 { i } else { nil } })
-    #expect(dropped.contains(9))
+    #expect(dropped.contains(5))
     #expect(!dropped.contains(0))
 
     // A dropped page can be recaptured when brought back into view (attempts still below maxAutoAttempts).
     let remaining = Set(0..<10).subtracting(dropped)
-    let p9 = layout.pages[9]
-    let panTo9 = CanvasStillPlan.Viewport(
-      camera: Camera(x: -p9.x * 0.45 + 10, y: -p9.y * 0.45 + 80, z: 0.45),
+    let p5 = layout.pages[5]
+    let panTo5 = CanvasStillPlan.Viewport(
+      camera: Camera(x: -p5.x * 0.45 + 10, y: -p5.y * 0.45 + 80, z: 0.45),
       width: 768, height: 1024, fitZoom: fit.fitZoom, scale: 2)
     let recapture = CanvasStillPlan.nextCapture(
-      pages: layout.pages, viewport: panTo9, selected: 0, live: [0], stills: remaining, attempts: [9: 1])
-    #expect(recapture == 9)
+      pages: layout.pages, viewport: panTo5, selected: 0, live: [0], stills: remaining, attempts: [5: 1])
+    #expect(recapture == 5)
   }
 
   @Test func memoryWarningCooldownPausesThenResumesOneByOne() {
