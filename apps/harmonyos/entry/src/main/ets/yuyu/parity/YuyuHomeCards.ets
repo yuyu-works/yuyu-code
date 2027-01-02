@@ -16,6 +16,8 @@ import { workflowLineText, workflowRingStates, workflowRowLine } from '../YuyuWo
 import type { WorkflowLine } from '../YuyuWorkflowWords';
 import type { HomeRun } from './YuyuHomeModel';
 
+export const HOME_CARD_RADIUS: number = 18;
+
 export type HomeCardState = 'read' | 'new' | 'run' | 'wait' | 'error';
 
 export interface HomeFace {
@@ -518,7 +520,7 @@ export struct YuyuHomeCard {
         if (this.data.expanded && this.childrenContent) {
           this.childrenContent();
         }
-      }.width('100%').borderRadius(18).backgroundColor(this.palette.card)
+      }.width('100%').borderRadius(HOME_CARD_RADIUS).backgroundColor(this.palette.card)
         .border({ width: 0.5, color: this.palette.lineSubtle })
         .margin({ bottom: this.data.stacked && !this.data.expanded ? 12 : 0 });
     }.width('100%');
@@ -740,8 +742,8 @@ export struct YuyuHomeHeading {
     }.width('100%')
       .backgroundColor(this.card() ? this.palette.card : (this.clearBackground ? Color.Transparent : this.palette.desk))
       .borderRadius(this.card() ? {
-        topLeft: this.data.joinAbove ? 0 : 18, topRight: this.data.joinAbove ? 0 : 18,
-        bottomLeft: this.data.joinBelow ? 0 : 18, bottomRight: this.data.joinBelow ? 0 : 18,
+        topLeft: this.data.joinAbove ? 0 : HOME_CARD_RADIUS, topRight: this.data.joinAbove ? 0 : HOME_CARD_RADIUS,
+        bottomLeft: this.data.joinBelow ? 0 : HOME_CARD_RADIUS, bottomRight: this.data.joinBelow ? 0 : HOME_CARD_RADIUS,
       } : 0);
   }
 }

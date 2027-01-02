@@ -24,7 +24,7 @@ import { movedNotice, RECORD_SINCE_KEY } from '../YuyuWorkflowRecord';
 import type { RecordedWorkflow } from '../YuyuWorkflowRecord';
 import { sourceRowLine } from '../YuyuWorkflowWords';
 import type { WorkflowLine } from '../YuyuWorkflowWords';
-import { homeCardLine, workflowCard, YuyuHomeCard, YuyuHomeHeading, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
+import { HOME_CARD_RADIUS, homeCardLine, workflowCard, YuyuHomeCard, YuyuHomeHeading, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
 import type { HomeCardData, HomeFace, HomeHeadingData } from './YuyuHomeCards';
 import { botListWords, homeAllWord, homeShowLess, homeShowMore, homeTailStatus } from './YuyuHomeListText';
 import { batchNested, blockActions, homeAway, homeMore, homeSentRow, homeTarget, HomeInputBox, hostActions, lineActions, homeCan, homeNested, homeOnline, homeRun, homeSelection, homeView, retainHomeOrder, toggleHomeMode, workflowPairs } from './YuyuHomeModel';
@@ -1876,11 +1876,20 @@ export struct YuyuHomePage {
     }.width('100%').padding({ bottom: 9 });
   }
 
+  private isRowLifted(row: HomeRow): boolean {
+    return this.draggingKey === row.key || this.liftingKey === row.key;
+  }
+
+  private isFloatingHeading(row: HomeRow): boolean {
+    return row.heading !== undefined &&
+      (this.draggingKey === row.key || (!this.reduced() && this.liftingKey === row.key));
+  }
+
   @Builder
   private Item($$: HomeItemArg) {
     if ($$.row.heading) {
       YuyuHomeHeading({ data: $$.row.heading, palette: this.palette, textSizeIndex: this.textSizeIndex,
-        clearBackground: this.clearBackground, isDark: this.isDark, reduceMotion: this.reduced(),
+        clearBackground: this.clearBackground || this.isFloatingHeading($$.row), isDark: this.isDark, reduceMotion: this.reduced(),
         dragEnabled: $$.row.draggable === true,
         language: this.language, onRecord: (): void => this.showRecord(this.currentRow($$.row).block.key),
         onReadMoved: (): void => { this.recordSince = 0; },
@@ -2088,19 +2097,23 @@ export struct YuyuHomePage {
                 ListItem() {
                   // The inset travels with the card. Measure it before adding the row gap.
                   Column() {
-                    this.Item({ row: row });
+                    Column() {
+                      this.Item({ row: row });
+                    }.width('100%')
+                      .borderRadius(HOME_CARD_RADIUS)
+                      .clip(this.isFloatingHeading(row))
+                      .backgroundColor(this.isFloatingHeading(row) ? this.palette.card : Color.Transparent)
+                      .shadow(!this.reduced() && this.isRowLifted(row)
+                        ? { radius: 16, color: this.isDark ? '#55000000' : '#26000000', offsetX: 0, offsetY: 6 }
+                        : { radius: 0, color: Color.Transparent });
                   }.width('100%').padding({ left: 12, right: 12 })
                     .translate({ y: this.draggingKey === row.key ? this.dragTranslateY : 0 })
-                    .scale(!this.reduced() && (this.draggingKey === row.key || this.liftingKey === row.key)
-                      ? { x: 1.03, y: 1.03 } : { x: 1, y: 1 })
-                    .shadow(!this.reduced() && (this.draggingKey === row.key || this.liftingKey === row.key)
-                      ? { radius: 16, color: this.isDark ? '#55000000' : '#26000000', offsetX: 0, offsetY: 6 }
-                      : { radius: 0, color: Color.Transparent })
+                    .scale(!this.reduced() && this.isRowLifted(row) ? { x: 1.03, y: 1.03 } : { x: 1, y: 1 })
                     .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
                       if (Number(next.height) > 0) this.heights.set(row.key, Number(next.height));
                     });
                 }.id('row-' + row.key).width('100%')
-                  .zIndex(this.draggingKey === row.key || this.liftingKey === row.key ? 1 : 0)
+                  .zIndex(this.isRowLifted(row) ? 1 : 0)
                   .padding({ bottom: row.heading && (!row.heading.collapsed || row.heading.joinBelow) ? 0 : 8 })
                   .backgroundColor(this.rowBackground())
                   .transition(this.tailEffect(row))

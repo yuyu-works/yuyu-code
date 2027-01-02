@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponents, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuHomeText.ts';
@@ -2478,4 +2478,76 @@ test('upward auto-scroll keeps scrolling until first slot clears sticky host hea
   assert.equal(page.autoScrollSpeed, 0, 'headerless group must keep stopping at listTop');
   assert.equal(page.autoScrollTimer, -1);
   s4Ctrl.drag.cancel();
+});
+
+
+test('drag shadow sits on inner card-width container with card radius, heading floats opaque, and reduced motion keeps zero shadow/scale', () => {
+  const h = createHomeHarness({ freshRows: true });
+  const page = openHome(h, makeInput({
+    sort: 'custom',
+    bots: [makeBot('a', 'alpha', { name: 'Alpha' }), makeBot('a', 'beta', { name: 'Beta' })],
+    projectsByHost: { a: [makeProject('Code', '/code', { sessionSort: 'custom', sessionOrder: ['s1', 's2'], movable: true })] },
+    sessions: [
+      makeSession('a', 's1', { title: 'CardOne', updatedAt: NOW }),
+      makeSession('a', 's2', { title: 'CardTwo', updatedAt: NOW - 1000 }),
+    ],
+  }), { reduceMotion: false });
+  attachLiveGeometry(page);
+  textOn(page);
+
+  const rowShells = () => {
+    const outerCols = all(page, 'Column').filter(s => s.padding?.[0]?.left === 12 && s.padding?.[0]?.right === 12 && s.translate && s.scale && s.onSizeChange);
+    const innerCols = all(page, 'Column').filter(s => s.borderRadius?.[0] === 18 && s.shadow);
+    return { outerCols, innerCols };
+  };
+
+  // Resting state: outer columns never bind shadow; all inner card-width wrappers have 0 shadow and transparent bg
+  let { outerCols, innerCols } = rowShells();
+  assert.ok(outerCols.length > 0 && outerCols.length === innerCols.length);
+  for (const o of outerCols) {
+    assert.equal(o.shadow, undefined, 'outer padded column must never cast shadow');
+    assert.deepEqual(o.scale[0], { x: 1, y: 1 });
+  }
+  for (const i of innerCols) {
+    assert.equal(i.shadow[0].radius, 0);
+    assert.equal(i.backgroundColor[0], 'Color.Transparent');
+    assert.equal(i.clip[0], false);
+  }
+
+  // Lift session card: inner card-width wrapper gets 18vp rounded shadow (no extra bg/clip), outer gets scale 1.03
+  const s1Ctrl = findDragControl(page, c => c.label.includes('CardOne'));
+  s1Ctrl.drag.onAction(finger(260));
+  ({ outerCols, innerCols } = rowShells());
+  assert.equal(outerCols.filter(o => o.scale[0].x === 1.03).length, 1);
+  const liftedCards = innerCols.filter(i => i.shadow[0].radius === 16);
+  assert.equal(liftedCards.length, 1);
+  assert.equal(liftedCards[0].borderRadius[0], 18);
+  assert.equal(liftedCards[0].backgroundColor[0], 'Color.Transparent');
+  s1Ctrl.drag.groupCancel();
+
+  // Lift expanded Bot heading: inner card-width wrapper floats as an opaque clipped card with 18vp radius + shadow
+  const betaCtrl = findDragControl(page, c => c.label.includes('Beta'));
+  betaCtrl.drag.onAction(finger(200));
+  ({ outerCols, innerCols } = rowShells());
+  const liftedHeadings = innerCols.filter(i => i.shadow[0].radius === 16);
+  assert.equal(liftedHeadings.length, 1);
+  assert.equal(liftedHeadings[0].clip[0], true, 'floating heading must clip to card corner radius');
+  assert.equal(liftedHeadings[0].backgroundColor[0], page.palette.card, 'floating expanded heading must have solid card background');
+  const betaHeadings = mountedComponents(page, cards.YuyuHomeHeading).filter(c => c.data?.title === 'Beta');
+  assert.equal(betaHeadings[0]?.clearBackground, true, 'floating expanded heading must clear its square desk fill');
+  betaCtrl.drag.groupCancel();
+
+  // Reduced motion: zero shadow and 1x scale even while dragging; expanded heading still gets opaque card backing mid-drag
+  page.reduceMotion = true;
+  betaCtrl.drag.onAction(finger(200));
+  ({ outerCols, innerCols } = rowShells());
+  assert.equal(outerCols.filter(o => o.scale[0].x !== 1).length, 0);
+  assert.equal(innerCols.filter(i => i.shadow[0].radius !== 0).length, 0);
+  assert.equal(innerCols.filter(i => i.backgroundColor[0] === page.palette.card).length, 0);
+  betaCtrl.drag.start(finger(208));
+  ({ outerCols, innerCols } = rowShells());
+  assert.equal(outerCols.filter(o => o.scale[0].x !== 1).length, 0);
+  assert.equal(innerCols.filter(i => i.shadow[0].radius !== 0).length, 0);
+  assert.equal(innerCols.filter(i => i.backgroundColor[0] === page.palette.card).length, 1, 'dragging expanded heading under reduced motion stays opaque');
+  betaCtrl.drag.cancel();
 });
