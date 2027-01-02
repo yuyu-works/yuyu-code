@@ -17,6 +17,9 @@ import { DesktopMuteThere } from './DesktopMuteThere';
 import type { DesktopMuteNotice, DesktopMuteStep } from './DesktopMuteThere';
 export type { DesktopMuteNotice };
 import { DesktopCaptureClock, DisplayInterruption } from './DesktopCaptureClock';
+import { DesktopNoDisplayPoll } from './DesktopNoDisplayPoll';
+import { DesktopReconnect, desktopEnding } from './DesktopReconnect';
+export { DesktopReconnect };
 import { sharedClipboardQueue } from './DesktopClipboardQueue';
 import type { ClipboardWriteJob } from './DesktopClipboardQueue';
 import { desktopNoticeAfter, desktopSetup, desktopWakePress, DesktopPictureDeadline } from './RemoteDesktopNoPicture';
@@ -144,6 +147,7 @@ export class RemoteDesktopViewer {
   private earlyBytes = 0;
   private awaiting?: (accepted: boolean) => void;
   private readonly timeout = new DesktopPictureDeadline();
+  private readonly noDisplayPoll: DesktopNoDisplayPoll;
   private privacyTimer?: ReturnType<typeof setTimeout>;
   private decodeRetry?: ReturnType<typeof setTimeout>;
   private pendingRecovery?: PictureRecovery;
@@ -171,6 +175,12 @@ export class RemoteDesktopViewer {
       write: (bytes, current, written) => this.writeImage(bytes, current, written),
       notice: kind => this.output.clipboardNotice(kind),
       publish: () => { if (!this.closed) this.publish(); },
+    });
+    this.noDisplayPoll = new DesktopNoDisplayPoll({
+      nowMs: () => this.output.nowMs(),
+      active: () => this.shouldPollNoDisplay(),
+      ask: () => this.client!.status(),
+      onStatus: status => this.handleNoDisplayPollStatus(status),
     });
   }
 
@@ -445,6 +455,7 @@ export class RemoteDesktopViewer {
       clearInterval(this.ping);
       this.timeout.stop();
       this.timeout.clearStartup();
+      this.noDisplayPoll.stop();
       this.publish();
       const alive = await answers().catch(() => false);
       this.state.askingHost = false;
@@ -599,6 +610,7 @@ export class RemoteDesktopViewer {
         pending.forEach((packet, index) => this.video(packet, index >= before));
         if (this.closed) return;
         this.allowWake();
+        this.syncNoDisplayPoll();
       } else this.correctScreen(screens);
     }
     if (type === 'session.ready' || type === 'mode.changed') {
@@ -792,6 +804,7 @@ export class RemoteDesktopViewer {
         this.waitForPermissionPicture();
       }
     }
+    this.syncNoDisplayPoll();
   }
 
   private updateLatency(): boolean {
@@ -1481,7 +1494,10 @@ export class RemoteDesktopViewer {
       this.displays.clear();
     } else if (!this.missingDisplay || !this.state.screens.length) this.deadline(15000);
     this.state.screens = screens;
-    if (this.missingDisplay) return;
+    if (this.missingDisplay) {
+      this.syncNoDisplayPoll();
+      return;
+    }
     this.missingDisplay = true;
     this.state.waitingForSurface = false;
     this.timeout.clearStartup();
@@ -1496,6 +1512,44 @@ export class RemoteDesktopViewer {
       this.beginDisplaySwitch();
       this.binary.changeDisplay(false);
     }
+    this.syncNoDisplayPoll();
+  }
+
+  private shouldPollNoDisplay(): boolean {
+    return !this.closed && this.ready && this.missingDisplay && !this.state.screens.length &&
+      !this.state.askingHost && this.state.notice !== 'display_asleep' &&
+      this.client !== undefined && this.binding?.allowed() !== false && this.output.watching?.() !== false;
+  }
+
+  private syncNoDisplayPoll(): void {
+    this.noDisplayPoll.sync(this.shouldPollNoDisplay());
+  }
+
+  private pickReturningScreen(screens: number[]): number | undefined {
+    const id = this.choices.displayId;
+    const matches = screens.filter(i => id !== undefined && displayId(this.displays.get(i)) === id);
+    if (matches.length === 1) return matches[0];
+    if (screens.includes(this.state.screen)) return this.state.screen;
+    return screens.find(i => this.displays.get(i)?.primary === true) ?? screens[0];
+  }
+
+  private handleNoDisplayPollStatus(raw: unknown): void {
+    const status = record(raw);
+    if (!status || this.closed || !this.ready || !this.missingDisplay || this.state.screens.length > 0) return;
+    const hadSelection = this.selecting !== undefined;
+    this.event({ type: 'remoteDesktop.status', status });
+    if (this.closed || !this.missingDisplay || this.displays.size === 0) return;
+    const screens = Array.from(this.displays.keys());
+    if (hadSelection) {
+      if (this.selecting !== undefined && screens.includes(this.selecting)) {
+        this.state.screens = screens;
+        this.requestDisplay(this.selecting);
+      }
+      return;
+    }
+    this.state.screens = screens;
+    const target = this.pickReturningScreen(screens);
+    if (target !== undefined) this.requestDisplay(target);
   }
 
   private listDisplays(rows: DesktopEvent[], active?: number): number[] {
@@ -1546,6 +1600,7 @@ export class RemoteDesktopViewer {
   private restoreMissingDisplay(index: number): boolean {
     if (!this.missingDisplay || !this.displays.has(index)) return false;
     this.missingDisplay = false;
+    this.noDisplayPoll.stop();
     this.deadline(15000);
     this.state.screens = Array.from(this.displays.keys());
     if (this.state.notice === 'no_active_display') this.state.notice = this.state.screenLocked ? 'screen_locked' : '';
@@ -1798,6 +1853,7 @@ export class RemoteDesktopViewer {
     this.answer(false);
     this.timeout.stop();
     this.timeout.clearStartup();
+    this.noDisplayPoll.stop();
     this.clearDecodeRetry();
     clearInterval(this.ping);
     clearTimeout(this.fpsRefresh);
@@ -1815,7 +1871,7 @@ export class RemoteDesktopViewer {
     this.trace = undefined;
     this.state.issue = reason;
     clearTimeout(this.privacyTimer);
-    this.state.privacy = reason === 'paused' || ending(this.state) !== 'over' ?
+    this.state.privacy = reason === 'paused' || desktopEnding(this.state) !== 'over' ?
       this.state.privacy.reconnecting() : this.state.privacy.end();
     this.choices.privacy = this.state.privacy;
     this.binary?.close();
@@ -1825,121 +1881,3 @@ export class RemoteDesktopViewer {
   }
 }
 
-const REOPEN_CHECK_MS = 1500;
-const WAITS = [0, 1000, 2000, 4000, 8000, 10000];
-
-type Ending = 'lost' | 'cut' | 'full' | 'missed' | 'stopped' | 'over';
-
-function ending(state: DesktopViewState): Ending {
-  if (state.previousNode) return 'over';
-  if (state.stoppedPlugin) return 'stopped';
-  if (state.cut || state.issue === 'offline') return 'cut';
-  if (state.lost) return 'lost';
-  if (state.issue === 'timeout') return 'missed';
-  if (state.issue !== 'restricted') return 'over';
-  if (state.failure?.nodeSkipped) return 'missed';
-  if (state.failure?.nodeEnd === 'refused' && state.failure.relay !== 'account-limit') return 'over';
-  switch (state.failure?.relay) {
-    case 'account-limit': return 'full';
-    case 'busy': case 'declined': case 'approval-timeout': case 'host-signed-out': case 'signed-out':
-    case 'forbidden': case 'host-policy': case 'policy': case 'unsupported': return 'over';
-    default: return 'missed';
-  }
-}
-
-export class DesktopReconnect {
-  private readonly reachable: () => boolean;
-  private readonly reopen: () => void;
-  private readonly changed: (active: boolean) => void;
-  private readonly nowMs: () => number;
-  private timer?: ReturnType<typeof setTimeout>;
-  private shownAt?: number;
-  private hadPicture = false;
-  private tries = 0;
-  private fullUntil = 0;
-  private active = false;
-
-  constructor(reachable: () => boolean, reopen: () => void, changed: (active: boolean) => void, nowMs: () => number) {
-    this.reachable = reachable;
-    this.reopen = reopen;
-    this.changed = changed;
-    this.nowMs = nowMs;
-  }
-
-  get isActive(): boolean { return this.active; }
-
-  pictureCame(): void {
-    clearTimeout(this.timer);
-    this.timer = undefined;
-    this.hadPicture = true;
-    this.shownAt = this.nowMs();
-    this.fullUntil = 0;
-    this.active = false;
-    this.changed(false);
-  }
-
-  stopped(state: DesktopViewState, streamed: boolean): boolean {
-    const now = this.nowMs();
-    if (this.shownAt !== undefined && now - this.shownAt >= 30000) this.tries = 0;
-    this.shownAt = undefined;
-    this.hadPicture = this.hadPicture || streamed;
-    const why = ending(state);
-    if (why === 'over' || (why === 'stopped' && !this.hadPicture) ||
-      ((why === 'missed' || why === 'full') && (!this.hadPicture || streamed))) {
-      this.stop();
-      return false;
-    }
-    this.active = true;
-    this.changed(true);
-    if (why === 'full') {
-      this.fullUntil = now + 5000;
-      this.wait(5000);
-    } else if (why === 'cut') this.wait(REOPEN_CHECK_MS);
-    else this.tryAgain();
-    return true;
-  }
-
-  sessionConnected(): void {
-    if (this.timer !== undefined && this.nowMs() >= this.fullUntil && this.reachable()) this.wait(0);
-  }
-
-  networkChanged(): void {
-    if (!this.active) return;
-    this.tries = 0;
-    this.fullUntil = 0;
-    this.tryAgain();
-  }
-
-  resume(): void {
-    this.shownAt = undefined;
-    this.hadPicture = true;
-    this.active = true;
-    this.changed(true);
-    this.networkChanged();
-  }
-
-  stop(): void {
-    clearTimeout(this.timer);
-    this.timer = undefined;
-    this.active = false;
-    this.shownAt = undefined;
-    this.hadPicture = false;
-    this.tries = 0;
-    this.fullUntil = 0;
-    this.changed(false);
-  }
-
-  private tryAgain(): void {
-    this.wait(WAITS[Math.min(this.tries++, WAITS.length - 1)]);
-  }
-
-  private wait(ms: number): void {
-    clearTimeout(this.timer);
-    this.timer = setTimeout((): void => {
-      this.timer = undefined;
-      if (!this.active) return;
-      if (this.reachable()) this.reopen();
-      else if (this.active) this.wait(REOPEN_CHECK_MS);
-    }, ms);
-  }
-}
