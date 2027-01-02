@@ -273,7 +273,8 @@ describe('sidebar page switch row re-renders', () => {
       await settle()
       guard.expectNoCrash('Deferred placeholders')
 
-      const fullCount = () => container.querySelectorAll('[data-kettu-slot="session-row"]').length
+      const fullCount = () =>
+        container.querySelectorAll('[data-session-id] .ui-as-chat-row__logo').length
       const totalCount = () => container.querySelectorAll('[data-session-id]').length
       expect(totalCount()).toBe(105)
       expect(fullCount()).toBe(32)
@@ -297,6 +298,72 @@ describe('sidebar page switch row re-renders', () => {
       expect(container.querySelector('[data-session-id="S80"]')).toBeNull()
       expect(totalCount()).toBe(104)
       expect(fullCount()).toBe(32)
+      guard.restore()
+    } finally {
+      vi.stubGlobal('IntersectionObserver', origIO)
+    }
+  })
+
+  it('releases the shared row observer once all deferred rows unmount', async () => {
+    const origIO = globalThis.IntersectionObserver
+    const firstObserved: Element[] = []
+    const secondObserved: Element[] = []
+    let firstDisconnected = 0
+    class FirstObserver {
+      observe(el: Element) {
+        firstObserved.push(el)
+      }
+      unobserve() {}
+      disconnect() {
+        firstDisconnected++
+      }
+    }
+    class SecondObserver {
+      observe(el: Element) {
+        secondObserved.push(el)
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('IntersectionObserver', FirstObserver)
+    try {
+      setSessions(105)
+      act(() => {
+        useViewStore.setState({
+          main: { kind: 'session', sessionId: 'S1' } as never,
+          allRowsShown: { [SITE]: true },
+          activeSessionsFirst: false,
+        })
+      })
+      const guard = mountGuard()
+      const first = render(
+        <TooltipProvider>
+          <SidebarList />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      await settle()
+      guard.expectNoCrash('Shared row observer first mount')
+      expect(firstObserved.length).toBeGreaterThan(0)
+      expect(firstDisconnected).toBe(0)
+
+      first.unmount()
+      await settle()
+      expect(firstDisconnected).toBe(1)
+
+      vi.stubGlobal('IntersectionObserver', SecondObserver)
+      const second = render(
+        <TooltipProvider>
+          <SidebarList />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      await settle()
+      guard.expectNoCrash('Shared row observer second mount')
+      expect(secondObserved.length).toBe(firstObserved.length)
+
+      second.unmount()
+      await settle()
       guard.restore()
     } finally {
       vi.stubGlobal('IntersectionObserver', origIO)
