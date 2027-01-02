@@ -1376,7 +1376,21 @@ internal class VerticalDragReorderState internal constructor(
         groupKey: String,
         itemKey: String,
         groupItemKeys: List<String>,
-        collapseOtherSections: Boolean = false,
+        onCommit: (fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit,
+    ) = startDrag(
+        groupKey = groupKey,
+        itemKey = itemKey,
+        groupItemKeys = groupItemKeys,
+        collapseOtherSections = false,
+        onCommit = onCommit,
+    )
+
+    /** Starts a vertical drag-to-reorder gesture for [itemKey] within [groupKey]. */
+    fun startDrag(
+        groupKey: String,
+        itemKey: String,
+        groupItemKeys: List<String>,
+        collapseOtherSections: Boolean,
         onCommit: (fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit,
     ) {
         if (groupItemKeys.size <= 1 || itemKey !in groupItemKeys) return
