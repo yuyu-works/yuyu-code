@@ -27,9 +27,13 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -99,6 +103,7 @@ import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import kotlin.math.abs
+import kotlin.math.hypot
 
 // ============================================================================
 // 首页按电脑分组模型、快照计算、H1 分组头、M1 配置菜单与双模式拖拽排序组件
@@ -1240,6 +1245,10 @@ internal class VerticalDragReorderState internal constructor(
     var draggingItemKey by mutableStateOf<String?>(null)
         private set
 
+    /** Item key currently lifted after holding past the long-press threshold (before or without drag). */
+    var holdingItemKey by mutableStateOf<String?>(null)
+        private set
+
     /** Live visual key order for the active group during an ongoing drag. */
     var workingOrder by mutableStateOf<List<String>?>(null)
         private set
@@ -1280,6 +1289,21 @@ internal class VerticalDragReorderState internal constructor(
         return reordered
     }
 
+    /** Marks [itemKey] as lifted on long-press hold before drag starts. */
+    fun beginHold(itemKey: String) {
+        holdingItemKey = itemKey
+    }
+
+    /** Clears the lifted hold mark for [itemKey]. */
+    fun endHold(itemKey: String) {
+        if (holdingItemKey == itemKey) holdingItemKey = null
+    }
+
+    /** Clears any active hold state (e.g. when app goes to background). */
+    fun clearHold() {
+        holdingItemKey = null
+    }
+
     /** Starts a vertical drag-to-reorder gesture for [itemKey] within [groupKey]. */
     fun startDrag(
         groupKey: String,
@@ -1288,6 +1312,7 @@ internal class VerticalDragReorderState internal constructor(
         onCommit: (fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit,
     ) {
         if (groupItemKeys.size <= 1 || itemKey !in groupItemKeys) return
+        holdingItemKey = null
         activeGroupKey = groupKey
         draggingItemKey = itemKey
         initialOrder = groupItemKeys
@@ -1329,6 +1354,7 @@ internal class VerticalDragReorderState internal constructor(
 
         activeGroupKey = null
         draggingItemKey = null
+        holdingItemKey = null
         workingOrder = null
         dragOffsetY = 0f
         overscrollVelocity = 0f
@@ -1499,6 +1525,19 @@ internal fun rememberVerticalDragReorderState(
     val density = LocalDensity.current
     val edgeThresholdPx = remember(density) { with(density) { 68.dp.toPx() } }
     val state = remember(listState, haptics) { VerticalDragReorderState(listState, haptics) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, state) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                state.clearHold()
+                if (state.draggingItemKey != null) {
+                    state.endDrag(cancelled = true)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(state.draggingItemKey) {
         if (state.draggingItemKey == null) return@LaunchedEffect
@@ -1517,14 +1556,48 @@ internal fun rememberVerticalDragReorderState(
     return state
 }
 
+/** Applies the lifted 1.03x scale, vertical drag translation, and elevation shadow to a row container. */
+internal fun Modifier.homeDragVisual(
+    itemKey: String,
+    reorderState: VerticalDragReorderState,
+    scale: Float = 1.03f,
+    cornerRadius: Dp = 18.dp,
+    horizontalPadding: Dp = 0.dp,
+): Modifier = composed {
+    val isDragging = reorderState.draggingItemKey == itemKey
+    val isLifted = isDragging || reorderState.holdingItemKey == itemKey
+    if (!isLifted) return@composed this
+    val colors = Palette.colors
+    val shape = RoundedCornerShape(cornerRadius)
+    this
+        .zIndex(10f)
+        .graphicsLayer {
+            translationY = if (isDragging) reorderState.dragOffsetY else 0f
+            scaleX = scale
+            scaleY = scale
+        }
+        .then(if (horizontalPadding > 0.dp) Modifier.padding(horizontal = horizontalPadding) else Modifier)
+        .yuyuShadow(
+            elevation = 8.dp,
+            shape = shape,
+            ambientAlphaLight = 0.08f,
+            spotAlphaLight = 0.16f,
+            ambientAlphaDark = 0.30f,
+            spotAlphaDark = 0.50f,
+        )
+        .clip(shape)
+        .background(colors.card)
+        .border(0.5.dp, colors.control.copy(alpha = 0.35f), shape)
+}
+
 /**
- * Visual lift & direct in-place hold-and-drag reorder container for Home project rows.
+ * Visual lift & direct in-place hold-and-drag reorder container for Home rows and headings.
  *
- * - Tap opens/toggles the row.
- * - Moving before the long-press timeout yields to `LazyColumn` scrolling and `SwipeRevealRow`.
- * - Holding without moving past drag threshold opens [onLongPressMenu].
- * - Holding and dragging vertically when [dragEnabled] is true lifts the row and swaps slots live
- *   within [groupKey] via [reorderState], committing on release.
+ * - Tap opens/toggles the row (unless a child control already consumed the tap).
+ * - Moving before the long-press timeout yields to `LazyColumn` scrolling and card swipes.
+ * - Holding ~0.4s lifts the row (1.03x + shadow + haptic) and opens [onLongPressMenu] immediately
+ *   when [onDismissMenu] is provided; releasing without moving keeps the menu open, while moving
+ *   past touch slop dismisses the menu and begins dragging within [groupKey].
  */
 internal fun Modifier.inPlaceHoldDragProject(
     itemKey: String,
@@ -1537,8 +1610,12 @@ internal fun Modifier.inPlaceHoldDragProject(
     onCommit: (fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit,
     onAccessibilityStep: ((delta: Int) -> Unit)? = null,
     accessibilityStateDescription: String? = null,
+    onDismissMenu: (() -> Unit)? = null,
+    onHoldChanged: ((Boolean) -> Unit)? = null,
+    applyLiftVisuals: Boolean = true,
+    liftScale: Float = 1.03f,
+    holdTimeoutMs: Long = 400L,
 ): Modifier = composed {
-    val colors = Palette.colors
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val edgeThresholdPx = remember(density) { with(density) { 68.dp.toPx() } }
@@ -1547,10 +1624,18 @@ internal fun Modifier.inPlaceHoldDragProject(
     val latestDragEnabled by rememberUpdatedState(dragEnabled)
     val latestOnTap by rememberUpdatedState(onTap)
     val latestOnLongPressMenu by rememberUpdatedState(onLongPressMenu)
+    val latestOnDismissMenu by rememberUpdatedState(onDismissMenu)
+    val latestOnHoldChanged by rememberUpdatedState(onHoldChanged)
     val latestOnCommit by rememberUpdatedState(onCommit)
     val latestOnAccessibilityStep by rememberUpdatedState(onAccessibilityStep)
     val isDragging = reorderState.draggingItemKey == itemKey
-    val shape = RoundedCornerShape(12.dp)
+
+    // Cancel an in-flight drag immediately if the row becomes non-draggable (e.g. host disconnects).
+    LaunchedEffect(isDragging, dragEnabled) {
+        if (isDragging && !dragEnabled) {
+            reorderState.endDrag(cancelled = true)
+        }
+    }
 
     val swipeActions = LocalSwipeRevealActions.current
     val reorderActions = if (dragEnabled && onAccessibilityStep != null && groupItemKeys.size > 1) {
@@ -1594,22 +1679,38 @@ internal fun Modifier.inPlaceHoldDragProject(
         }
     }
 
+    val visuals = if (applyLiftVisuals) {
+        Modifier.homeDragVisual(
+            itemKey = itemKey,
+            reorderState = reorderState,
+            scale = liftScale,
+            cornerRadius = 12.dp,
+            horizontalPadding = 8.dp,
+        )
+    } else {
+        Modifier
+    }
+
     this
-        .zIndex(if (isDragging) 10f else 0f)
+        .then(visuals)
         .pointerInput(itemKey) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val touchSlop = viewConfiguration.touchSlop
                 var releasedBeforeLongPress = false
                 var movedBeforeLongPress = false
+                var tapConsumedByChild = false
+                val timeout = minOf(viewConfiguration.longPressTimeoutMillis, holdTimeoutMs)
 
-                withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                withTimeoutOrNull(timeout) {
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
                             releasedBeforeLongPress = true
-                            if (!change.isConsumed) {
+                            if (change.isConsumed) {
+                                tapConsumedByChild = true
+                            } else {
                                 change.consume()
                             }
                             break
@@ -1624,14 +1725,14 @@ internal fun Modifier.inPlaceHoldDragProject(
                 }
 
                 if (releasedBeforeLongPress) {
-                    latestOnTap()
+                    if (!tapConsumedByChild) latestOnTap()
                     return@awaitEachGesture
                 }
                 if (movedBeforeLongPress) {
                     return@awaitEachGesture
                 }
 
-                // Long-press threshold reached while held stationary.
+                // Long-press threshold (~0.4s) reached while held stationary.
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 val canDragNow = latestDragEnabled && latestGroupKeys.size > 1
                 if (!canDragNow) {
@@ -1639,17 +1740,23 @@ internal fun Modifier.inPlaceHoldDragProject(
                     return@awaitEachGesture
                 }
 
+                val liveDismissMenu = latestOnDismissMenu
                 var dragStarted = false
                 var accumDy = 0f
-                val dragTriggerSlop = touchSlop * 0.7f
+                reorderState.beginHold(itemKey)
+                latestOnHoldChanged?.invoke(true)
+                if (liveDismissMenu != null) {
+                    latestOnLongPressMenu()
+                }
                 try {
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
+                            val cancelled = change.isConsumed
                             if (dragStarted) {
-                                reorderState.endDrag(cancelled = false)
-                            } else {
+                                reorderState.endDrag(cancelled = cancelled)
+                            } else if (!cancelled && liveDismissMenu == null) {
                                 latestOnLongPressMenu()
                             }
                             break
@@ -1657,14 +1764,18 @@ internal fun Modifier.inPlaceHoldDragProject(
                         val dy = change.position.y - change.previousPosition.y
                         if (!dragStarted) {
                             accumDy += dy
-                            if (abs(change.position.y - down.position.y) > dragTriggerSlop) {
+                            val totalDx = abs(change.position.x - down.position.x)
+                            val totalDy = abs(change.position.y - down.position.y)
+                            if (hypot(totalDx, totalDy) > touchSlop) {
                                 dragStarted = true
+                                liveDismissMenu?.invoke()
+                                latestOnHoldChanged?.invoke(false)
                                 change.consume()
                                 reorderState.startDrag(
                                     groupKey = latestGroupKey,
                                     itemKey = itemKey,
                                     groupItemKeys = latestGroupKeys,
-                                    onCommit = latestOnCommit,
+                                    onCommit = { from, to, init, fin -> latestOnCommit(from, to, init, fin) },
                                 )
                                 reorderState.onDragDelta(accumDy, edgeThresholdPx)
                             }
@@ -1674,37 +1785,13 @@ internal fun Modifier.inPlaceHoldDragProject(
                         }
                     }
                 } finally {
+                    reorderState.endHold(itemKey)
+                    latestOnHoldChanged?.invoke(false)
                     if (dragStarted && reorderState.draggingItemKey == itemKey) {
                         reorderState.endDrag(cancelled = true)
                     }
                 }
             }
         }
-        .graphicsLayer {
-            if (isDragging) {
-                translationY = reorderState.dragOffsetY
-                scaleX = 1.015f
-                scaleY = 1.015f
-            }
-        }
-        .then(
-            if (isDragging) {
-                Modifier
-                    .padding(horizontal = 8.dp)
-                    .yuyuShadow(
-                        elevation = 8.dp,
-                        shape = shape,
-                        ambientAlphaLight = 0.08f,
-                        spotAlphaLight = 0.16f,
-                        ambientAlphaDark = 0.30f,
-                        spotAlphaDark = 0.50f,
-                    )
-                    .clip(shape)
-                    .background(colors.card)
-                    .border(0.5.dp, colors.control.copy(alpha = 0.35f), shape)
-            } else {
-                Modifier
-            },
-        )
         .then(a11yModifier)
 }

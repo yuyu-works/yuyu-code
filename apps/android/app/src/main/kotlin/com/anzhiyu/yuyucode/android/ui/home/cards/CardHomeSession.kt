@@ -57,6 +57,7 @@ internal fun CardHomeSession(
     state: CardHomeState,
     pinned: Boolean,
     modifier: Modifier,
+    dragSpec: CardRowDragSpec? = null,
 ) {
     val node = row.node
     val subtitle = row.statusLine(state.nowMs, state.zone, state.today).withContext(
@@ -76,10 +77,10 @@ internal fun CardHomeSession(
             }
         }
     }
-    CardHomeControls(row, state, modifier) { onOpen, onLongClick ->
+    CardHomeControls(row, state, modifier, dragSpec = dragSpec) { onOpen, onLongClick, gesture ->
         CardSessionTree(
             node, row.title, subtitle, row.agent, row.waiting, row.running > 0, row.fresh,
-            onOpen = onOpen, onLongClick = onLongClick,
+            onOpen = onOpen, onLongClick = onLongClick, gesture = gesture,
             onSession = onSession,
             onStep = onStep,
             channel = row.channel, channelIcon = row.channelIcon, dispatchedBy = row.bot?.bot?.takeIf { row.chat == null },
@@ -102,6 +103,7 @@ internal fun CardSessionTree(
     onSession: (String) -> Unit,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
+    gesture: Modifier? = null,
     channel: String? = null,
     dispatchedBy: BotView? = null,
     batch: Boolean = false,
@@ -158,7 +160,8 @@ internal fun CardSessionTree(
         title = title, subtitle = subtitle.text, agentId = agent, modifier = modifier,
         progress = subtitle.progress, spokenSubtitle = subtitle.spoken,
         inlineStep = run != null && unfolds && tagTitle == null,
-        onClick = onOpen, onLongClick = onLongClick, waiting = if (unseen) 0 else waiting, running = running && !unseen,
+        onClick = onOpen, onLongClick = onLongClick, gesture = gesture,
+        waiting = if (unseen) 0 else waiting, running = running && !unseen,
         unread = if (open) node.ownUnread else unread, stacked = batch, tone = tone, dimmed = offline,
         mark = {
             if (batch && dispatchedBy != null) {

@@ -95,6 +95,7 @@ internal fun HomeSessionCard(
     mark: (@Composable () -> Unit)? = null,
     tag: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    gesture: Modifier? = null,
     children: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -111,7 +112,7 @@ internal fun HomeSessionCard(
         }
         Column(Modifier.padding(bottom = if (stacked) 12.dp else 0.dp).fillMaxWidth().cardSurface()) {
             Row(
-                Modifier.fillMaxWidth().openRow(onClick, onLongClick)
+                Modifier.fillMaxWidth().then(gesture ?: Modifier.openRow(onClick, onLongClick))
                     .heightIn(min = 66.dp).padding(start = 13.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

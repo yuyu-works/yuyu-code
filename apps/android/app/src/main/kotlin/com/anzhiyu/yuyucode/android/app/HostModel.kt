@@ -167,12 +167,15 @@ import com.anzhiyu.yuyucode.kit.client.retryFailed as rpcRetryFailed
 import com.anzhiyu.yuyucode.kit.client.issue
 import com.anzhiyu.yuyucode.kit.client.isMethodUnavailable
 import com.anzhiyu.yuyucode.kit.client.kettuCommands
+import com.anzhiyu.yuyucode.kit.client.SessionSortGroup
 import com.anzhiyu.yuyucode.kit.client.moveProject as rpcMoveProject
 import com.anzhiyu.yuyucode.kit.client.noProject as rpcNoProject
 import com.anzhiyu.yuyucode.kit.client.pinBot as rpcPinBot
 import com.anzhiyu.yuyucode.kit.client.pinProject as rpcPinProject
 import com.anzhiyu.yuyucode.kit.client.pluginRefs
 import com.anzhiyu.yuyucode.kit.client.removeProject as rpcRemoveProject
+import com.anzhiyu.yuyucode.kit.client.setPinnedBotOrder as rpcSetPinnedBotOrder
+import com.anzhiyu.yuyucode.kit.client.setSessionSort as rpcSetSessionSort
 import com.anzhiyu.yuyucode.kit.client.updateRoutine as rpcUpdateRoutine
 import com.anzhiyu.yuyucode.kit.client.updateTask as rpcUpdateTask
 import com.anzhiyu.yuyucode.kit.model.HostSettingsPatch
@@ -310,6 +313,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionDraft
 import com.anzhiyu.yuyucode.kit.model.SessionOutputs
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
+import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
@@ -5106,6 +5110,53 @@ class HostModel(
                 refreshAll()
                 reportActionError(it.message)
             }
+        }
+    }
+
+    /**
+     * Optimistically updates a project's (or No project's) session sort and order, sending a single
+     * `projects.setSessionSort` RPC and rolling back local cache state if the request fails.
+     */
+    suspend fun saveSessionSortOrder(
+        projectPath: String?,
+        sort: SessionSort,
+        order: List<String>?,
+    ): Result<Pair<SessionSort?, List<String>?>> {
+        val previous = hostCache.setSessionSort(projectPath, sort, order)
+            ?: return Result.failure(IllegalStateException("Project not found"))
+        publishCache()
+        persistLists()
+        val group = if (projectPath != null) SessionSortGroup.Project(projectPath) else SessionSortGroup.NoProject
+        return try {
+            client.rpcSetSessionSort(sort = sort, group = group, order = order)
+            Result.success(previous)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            hostCache.restoreSessionSort(projectPath, previous.first, previous.second)
+            publishCache()
+            persistLists()
+            reportActionError(e.message)
+            Result.failure(e)
+        }
+    }
+
+    /** Optimistically saves pinned Bot order on this host via a single `projects.setPinnedBotOrder` RPC. */
+    suspend fun savePinnedBotOrder(order: List<String>): Result<Unit> {
+        val previous = hostCache.setPinnedBotOrder(order)
+        publishCache()
+        persistLists()
+        return try {
+            client.rpcSetPinnedBotOrder(order)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            hostCache.setPinnedBotOrder(previous)
+            publishCache()
+            persistLists()
+            reportActionError(e.message)
+            Result.failure(e)
         }
     }
 

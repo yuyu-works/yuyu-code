@@ -46,6 +46,7 @@ internal fun CardHomeSection.plan(limits: HomeListLimits, previous: Map<String, 
     val ordered = orderHomeCards(
         rows.map { it.item() }, main, previous, sort,
         follows = if (sort == SessionSort.CUSTOM) emptyMap() else runsBelowTheirSource(),
+        manualOrder = manualOrder,
     )
     // Bot total comes from chatPage.open.total (may exceed loaded rows); projects count one per row.
     val totalRows = if (bot != null && !filtered) maxOf(count, ordered.size) else ordered.size
@@ -125,11 +126,60 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
     val hasDispatched = section.bot != null && section.dispatched.isNotEmpty()
     val hasAnyTail = hasPrimaryTail || hasDispatched
 
-    val rows = if (reveal != null && !reveal.opening && reveal.exitingRows != null) {
+    val baseRows = if (reveal != null && !reveal.opening && reveal.exitingRows != null) {
         reveal.exitingRows.filter { it in list.byKey }
     } else {
         visible
     }
+    val rowGroupKey = "rows:${section.key}"
+    val rows = state.reorder.orderedForGroup(rowGroupKey, baseRows) { it }
+    val botItem = section.bot
+    val projectItem = section.project
+    val mainChatKey = if (botItem != null) {
+        botItem.bot.defaultChat?.id?.let { "chat:${botItem.key}/$it" } ?: list.allKeys.firstOrNull()
+    } else null
+    val groupDragEnabled = when {
+        projectItem != null -> canDragProjectSessions(section)
+        botItem != null -> canDragBotChats(section)
+        else -> false
+    }
+    val draggableKeys = when {
+        !groupDragEnabled -> emptyList()
+        botItem != null -> rows.filter { it != mainChatKey }
+        else -> rows
+    }
+    val onRowCommit: (Int, Int, List<String>, List<String>) -> Unit = { fromIdx, toIdx, initialKeys, finalKeys ->
+        val liveSection = state.live.sections[section.key]
+        val liveList = state.live.lists[section.key]
+        if (liveSection != null && liveList != null) {
+            if (liveSection.project != null) {
+                state.app.launchPersistentAction {
+                    commitProjectSessionReorder(
+                        app = state.app,
+                        section = liveSection,
+                        list = liveList,
+                        fromIndex = fromIdx,
+                        toIndex = toIdx,
+                        initialKeys = initialKeys,
+                        finalKeys = finalKeys,
+                    )
+                }
+            } else if (liveSection.bot != null) {
+                val targetBot = liveSection.bot
+                commitBotChatReorder(
+                    section = liveSection,
+                    list = liveList,
+                    fromIndex = fromIdx,
+                    toIndex = toIdx,
+                    initialKeys = initialKeys,
+                    finalKeys = finalKeys,
+                    currentOrder = state.live.botChatOrders[targetBot.key],
+                    onSaveOrder = { nextOrder -> state.app.setBotChatOrder(targetBot.host.id, targetBot.bot.id, nextOrder) },
+                )
+            }
+        }
+    }
+
     val lastRowIndex = rows.lastIndex
     rows.forEachIndexed { idx, key ->
         val animIdx = reveal?.indexOf(key)
@@ -138,12 +188,25 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
         } else Modifier
         // Lift the tail line 5dp closer to the last card (3dp instead of 8dp gap).
         val bottom = if (hasAnyTail && idx == lastRowIndex) 3.dp else 8.dp
-        cardRow(list.byKey.getValue(key), state, reveal = clip, bottomPadding = bottom)
+        val rowDraggable = groupDragEnabled && key in draggableKeys && draggableKeys.size > 1
+        val dragSpec = CardRowDragSpec(
+            groupKey = rowGroupKey,
+            groupItemKeys = draggableKeys,
+            dragEnabled = rowDraggable,
+            onCommit = onRowCommit,
+            onAccessibilityStep = { delta ->
+                val cur = draggableKeys.indexOf(key)
+                val target = cur + delta
+                if (cur in draggableKeys.indices && target in draggableKeys.indices) {
+                    val next = draggableKeys.toMutableList().apply { add(target, removeAt(cur)) }
+                    onRowCommit(cur, target, draggableKeys, next)
+                }
+            },
+        )
+        cardRow(list.byKey.getValue(key), state, reveal = clip, bottomPadding = bottom, dragSpec = dragSpec)
     }
 
     val tailClip = if (reveal != null && reveal.animateTail) reveal.row(0, 1, tail = true) else Modifier
-    val botItem = section.bot
-    val projectItem = section.project
 
     if (hasPrimaryTail) {
         val toggleShorten: (() -> Unit)? = if (!showAll && plan.canShorten) ({

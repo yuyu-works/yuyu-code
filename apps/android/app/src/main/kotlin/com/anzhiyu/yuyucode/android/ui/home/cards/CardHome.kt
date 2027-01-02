@@ -46,6 +46,7 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.android.ui.home.VerticalDragReorderState
 import com.anzhiyu.yuyucode.android.ui.home.compactHeaderConnection
 import com.anzhiyu.yuyucode.android.ui.home.homeHostFoldKey
+import com.anzhiyu.yuyucode.kit.model.BotChatOrder
 import com.anzhiyu.yuyucode.kit.model.HOME_BOTS_FOLD_KEY
 import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
 import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
@@ -66,6 +67,7 @@ internal class CardHomeActions(
     val openProject: (HomeProject) -> Unit,
     val newSession: (HomeProject) -> Unit,
     val moveBot: (String, String) -> Unit,
+    val movePinnedBots: (HostModel, List<String>) -> Unit,
     val moveProject: (HostModel?, Boolean, Boolean, Int, Int, List<String>, List<String>) -> Unit,
     val peek: (HomeBotItem) -> Unit,
     val showComputerPlace: Boolean,
@@ -78,7 +80,8 @@ internal class CardHomeActions(
     val archive: (HostModel, SessionSummary) -> Unit,
     val delete: (HostModel, SessionSummary) -> Unit,
     val deleteTask: (HostModel, TaskSummary) -> Unit,
-    val projectMenu: @Composable (HomeProject, Boolean, () -> Unit) -> Unit,
+    val projectMenu: @Composable (HomeProject, Boolean, Boolean, () -> Unit) -> Unit,
+    val botMenu: @Composable (HomeBotItem, Boolean, Boolean, () -> Unit) -> Unit,
 )
 
 @Stable
@@ -97,6 +100,7 @@ internal class CardHomeState(
     val record: WorkflowRecordNotice,
     val showAll: SnapshotStateMap<String, Boolean>,
     val botPaging: HomeBotPagingController,
+    val live: CardHomeLiveSnapshot,
     val zone: ZoneId = ZoneId.systemDefault(),
     val today: LocalDate = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate(),
     val sectionOrders: Map<String, CardSectionsOrder> = emptyMap(),
@@ -116,6 +120,7 @@ internal fun CardHome(
     sort: HomeProjectSort,
     showEmpty: Boolean,
     folds: Map<String, Boolean>,
+    botChatOrders: Map<String, BotChatOrder>,
     region: RelayRegionService.Snapshot,
     shares: List<Pair<String, List<PendingBotShare>>>,
     sidebar: Boolean,
@@ -130,8 +135,8 @@ internal fun CardHome(
     empty: @Composable () -> Unit,
 ) {
     val isTablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
-    val rows = remember(snapshot, bots, needs, LocalLanguageVersion.current) {
-        cardHomeRows(snapshot, bots, needs)
+    val rows = remember(snapshot, bots, needs, botChatOrders, LocalLanguageVersion.current) {
+        cardHomeRows(snapshot, bots, needs, botChatOrders)
     }
     var activeOnly by rememberSaveable { mutableStateOf(false) }
     val sections = remember(rows, showBots, activeOnly) {
@@ -181,12 +186,19 @@ internal fun CardHome(
     val record = rememberWorkflowRecordNotice()
     val showAll = app.homeShowAllKeys
     val botPaging = rememberHomeBotPaging(app)
+    val live = remember { CardHomeLiveSnapshot() }
+    val sectionsByKey = remember(sections) { sections.associateBy { it.key } }
+    SideEffect {
+        live.sections = sectionsByKey
+        live.lists = lists
+        live.botChatOrders = botChatOrders
+    }
     val state = remember(
-        app, actions, folds, reorder, grouped, sort, nowMs, expanded, lists, opened, motion, record, showAll, botPaging, zone, today, sectionOrders,
+        app, actions, folds, reorder, grouped, sort, nowMs, expanded, lists, opened, motion, record, showAll, botPaging, live, zone, today, sectionOrders,
     ) {
         CardHomeState(
             app, actions, folds, reorder, grouped, sort, nowMs, expanded, lists, opened,
-            motion, record, showAll, botPaging, zone, today, sectionOrders,
+            motion, record, showAll, botPaging, live, zone, today, sectionOrders,
         )
     }
     val onToggleActiveOnly = remember { { activeOnly = !activeOnly } }
@@ -201,7 +213,7 @@ internal fun CardHome(
     }
     LazyColumn(
         state = listState,
-        userScrollEnabled = reorder.draggingItemKey == null,
+        userScrollEnabled = reorder.draggingItemKey == null && reorder.holdingItemKey == null,
         modifier = Modifier.fillMaxSize().then(
             if (transparentBackground && !sidebar) Modifier else Modifier.background(Palette.colors.desk),
         ).padding(top = top),

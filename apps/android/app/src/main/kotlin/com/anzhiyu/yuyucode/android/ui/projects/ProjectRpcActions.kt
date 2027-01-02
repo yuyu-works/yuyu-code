@@ -193,9 +193,10 @@ object ProjectRpcActions {
         host: HostModel,
         projectPath: String?,
         sort: SessionSort,
+        order: List<String>? = null,
     ): Result<Unit> = runCatchingActive {
         val group = if (projectPath != null) SessionSortGroup.Project(projectPath) else SessionSortGroup.NoProject
-        host.client.setSessionSort(sort = sort, group = group)
+        host.client.setSessionSort(sort = sort, group = group, order = order)
         host.refreshAll()
     }
 
