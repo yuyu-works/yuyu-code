@@ -200,6 +200,7 @@ export * from './model/UnifiedPatch';
 export * from './model/ArtifactLink';
 export * from './model/FileEditorState';
 export * from './model/ArtifactModels';
+export * from './model/CanvasStillPlan';
 export * from './model/TerminalModels';
 export * from './model/TerminalOutput';
 export * from './model/MobileDeviceModels';

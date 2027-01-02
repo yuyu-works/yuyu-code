@@ -32,7 +32,7 @@ class FakeIntersectionObserver implements IntersectionObserver {
   static readonly instances: FakeIntersectionObserver[] = []
 
   static rowObserver(): FakeIntersectionObserver {
-    const found = FakeIntersectionObserver.instances.find((io) => io.rootMargin === '480px 0px')
+    const found = FakeIntersectionObserver.instances.findLast((io) => io.rootMargin === '480px 0px')
     if (!found) throw new Error('Expected project-session-row IntersectionObserver to be created')
     return found
   }
@@ -171,7 +171,9 @@ function mountSidebar() {
     )
   }
   const observedTarget = (id: string): Element | null => {
-    const io = FakeIntersectionObserver.instances.find((item) => item.rootMargin === '480px 0px')
+    const io = FakeIntersectionObserver.instances.findLast(
+      (item) => item.rootMargin === '480px 0px',
+    )
     if (!io) return null
     const wrapper = rowWrapper(id)
     if (wrapper && io.observed.has(wrapper)) return wrapper
@@ -232,6 +234,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup()
+  FakeIntersectionObserver.instances.length = 0
   clearSelection()
   clearSidebarReorderState()
   useTasksStore.setState({ summaries: {} })

@@ -917,14 +917,14 @@
       }
     },
     "showPet": {
-      "name": "Show pet",
-      "description": "A small pixel pet sits on the box when you start a new session, and dresses up for holidays. Pick “Daily” to meet a different one each day.",
-      "keywords": "pet pixel fish holiday costume new session home daily Yuyu Lolo Mochi Pip Puddles Jelly Coral Shelly"
+      "name": "Show companion",
+      "description": "A paper boat floats on the box when you start a new session. It fills its sail as you type and changes for some holidays. Pick another one, or “Daily” to meet a different one each day.",
+      "keywords": "paper boat companion pet pixel holiday costume new session home daily Lolo Mochi Pip Puddles Jelly Coral Shelly"
     },
     "pet": {
-      "name": "Pet",
+      "name": "Companion",
       "options": {
-        "yu": "Yuyu",
+        "yu": "Paper boat",
         "axo": "Lolo",
         "seal": "Mochi",
         "bird": "Pip",

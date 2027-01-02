@@ -22,32 +22,40 @@ export class ImagePaste {
   private focus?: number
   private previous?: ImagePaste
   private preceding?: Promise<void>
-  before?: Promise<unknown>
+  private readonly placing = Promise.withResolvers<void>()
+  placed = false
+  /** An outcome that came before the picture had its place among the input. */
+  private ended = false
+  private before?: Promise<unknown>
   pressed = false
 
   constructor(
     private readonly input: ViewerRecord['inputTarget'],
     private readonly remove: () => void,
-  ) {
-    // The offer can arrive before queued pointer moves let us attach to the input.
-    this.before = beforeImage(input)
+  ) {}
+
+  /** Done once everything before the picture is, which a route switch may still hold. */
+  get ready(): Promise<unknown> | undefined {
+    return this.placed ? this.before : this.placing.promise.then(() => this.before)
   }
 
   attach(focus: () => number): void {
     if (this.settled) return
+    this.placed = true
     const input = this.input
     this.previous = input.image
     if (this.previous?.declined) this.previous.finish(false)
     this.before = beforeImage(input)
-    this.preceding = input.paste
+    const first = input.paste
+    this.preceding = first
     const aim = () => {
-      this.preceding = undefined
+      if (this.preceding === first) this.preceding = undefined
       if (this.previous?.failed) this.failed = true
       this.previous = undefined
       this.focus = focus()
     }
-    if (this.preceding)
-      input.paste = this.preceding.then(() => {
+    if (first)
+      input.paste = first.then(() => {
         aim()
         return this.result.promise
       })
@@ -61,20 +69,31 @@ export class ImagePaste {
       if (input.image === this) input.image = undefined
       if (input.paste === paste) input.paste = undefined
     })
+    this.placing.resolve()
+    if (this.ended) this.settle()
   }
 
   get pending(): boolean {
-    return !this.settled && !this.declined
+    return !this.settled && !this.declined && !this.ended
   }
 
   /** The picture itself still needs the writer. Only reserve it once the picture is done. */
   enqueueText(paste: boolean, enqueue: () => Promise<void>): Promise<void> {
+    if (paste && this.declined && !this.waiting) {
+      // An Enter after this text still has the missing picture before it.
+      const run = () => (this.discarded ? undefined : enqueue())
+      const work = this.preceding ? this.preceding.then(run) : enqueue()
+      const over = () => {
+        if (this.preceding === held) this.preceding = undefined
+      }
+      // A text that could not be pasted does not hold back what follows it.
+      const held: Promise<void> = work.then(over, over)
+      this.preceding = held
+      return work
+    }
     const before = this.input.paste
     if (!before) return enqueue()
-    if (paste) {
-      this.waiting = true
-      if (this.declined) this.finish(false)
-    }
+    if (paste) this.waiting = true
     return before.then(() => {
       if (this.discarded || (paste && this.failed && this.cut)) return
       return enqueue()
@@ -99,9 +118,16 @@ export class ImagePaste {
       this.declined = true
       return
     }
+    // Keys queued behind it have yet to see how it went.
+    if (this.placed || this.discarded) this.settle()
+    else this.ended = true
+  }
+
+  private settle(): void {
     this.settled = true
     clearTimeout(this.timer)
     this.remove()
+    this.placing.resolve()
     this.result.resolve()
   }
 
@@ -115,7 +141,8 @@ export class ImagePaste {
     if (event?.kind === 'key' && event.action === 'up')
       return this.waiting ? this.input.paste : this.preceding
     if (event?.kind === 'mouseButton') {
-      if (event.action !== 'up') {
+      // Once pasted it cannot be given up: what was typed behind it goes out before the click.
+      if (event.action !== 'up' && !this.pressed) {
         this.previous?.wait(event)
         this.finish(false)
         if (!this.waiting && !this.preceding) this.failed = false
@@ -123,12 +150,14 @@ export class ImagePaste {
       return this.waiting ? this.input.paste : this.preceding
     }
     if (event && event.kind !== 'key' && event.kind !== 'text') return
-    if (this.declined) {
-      if (event?.kind !== 'key' || (event.code !== 'Enter' && event.code !== 'NumpadEnter')) return
+    // Once an Enter follows it, the rest has to stay behind that.
+    if (this.declined && !this.waiting) {
+      if (event?.kind !== 'key' || (event.code !== 'Enter' && event.code !== 'NumpadEnter'))
+        return this.preceding
       this.finish(false)
     }
     this.waiting = true
-    return this.input.paste
+    return this.input.paste ?? Promise.resolve()
   }
 
   allows(event?: RemoteDesktopInputEvent): boolean {

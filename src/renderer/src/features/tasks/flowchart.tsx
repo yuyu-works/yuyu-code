@@ -65,7 +65,7 @@ import { cn } from '@renderer/lib/utils'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
-import { openSession } from '@renderer/stores/view'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { useChartMorph, type ChartRect } from './chart-morph'
 import {
   flowLaneEdges,
@@ -759,7 +759,7 @@ function SourcePill({
         className,
         'pointer-events-auto cursor-pointer outline-none hover:shadow-(--shell-card-shadow-hover) focus-visible:ring-[1.5px] focus-visible:ring-(--focus)',
       )}
-      onClick={() => openSession(session.id, session.projectPath)}
+      onClick={() => openSessionHome(session)}
     >
       <AgentMark
         agent={session.agentId}

@@ -24,6 +24,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
+import type { ThreadPaletteBox } from './ThreadRowBoxes';
 import type { AppLanguage } from '../theme/Strings';
 import { sessionStrings, workCount, workVerb } from '../theme/SessionStrings';
 import { requestStrings } from '../theme/RequestStrings';
@@ -72,20 +73,37 @@ function iconFor(entry: ThreadEntry): string {
 @Component
 export struct WorkLine {
   @ObjectLink store: AppStore;
-  @Prop keyId: string = '';
-  @Prop anchorId: string = '';
-  @Prop @Watch('trackActivity') entries: ThreadEntry[] = [];
-  @Prop palette: ThemePalette;
+  keyId: string = '';
+  anchorId: string = '';
+  entries: ThreadEntry[] = [];
+  paletteBox?: ThreadPaletteBox = undefined;
+  @Prop paletteVersion: number = 0;
+  @Prop palette?: ThemePalette = undefined;
   @Prop language: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop expandedKeys: string[] = [];
   @Prop online: boolean = true;
-  @Prop hostId: string = '';
+  hostId: string = '';
   @Prop folder: string = '';
-  @Prop sessionId: string = '';
-  @Prop blobUrls: Record<string, string> = {};
+  sessionId: string = '';
+  blobUrls?: Record<string, string> = undefined;
   @Prop blobsRevision: number = 0;
   times: ToolTimes = new ToolTimes();
+
+  private activePalette(): ThemePalette {
+    const _v = this.paletteVersion;
+    void _v;
+    return this.paletteBox !== undefined ? this.paletteBox.current : this.palette!;
+  }
+
+  private blobUrlFor(hash: string): string | undefined {
+    const _rev = this.blobsRevision;
+    void _rev;
+    const key = `${this.sessionId}:${hash}`;
+    const fromStore = this.store?.sessionBlobsByKey !== undefined ? this.store.sessionBlobsByKey[key] : undefined;
+    if (fromStore !== undefined) return fromStore;
+    return this.blobUrls !== undefined ? this.blobUrls[key] : undefined;
+  }
   onToggle: (id: string) => void = () => {};
   onUndoMemory: (entryId: string) => Promise<void> = async () => {};
   onOpenBotMemory: () => void = () => {};
@@ -169,30 +187,34 @@ export struct WorkLine {
             String(this.truncatedOutputText(rawText, 14).hiddenLines),
           ))
             .fontSize(scaledFont(12, this.textSizeIndex))
-            .fontColor(this.palette.threadMuted);
+            .fontColor(this.activePalette().threadMuted);
           Text(sessionStrings(this.language).showAllOutput)
             .fontSize(scaledFont(12, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.control)
+            .fontColor(this.activePalette().control)
             .onClick((): void => this.toggleOutputFull(entryId));
         }
         .width('100%')
         .alignItems(VerticalAlign.Center);
 
         MarkdownText({
-          blocks: this.cachedBlocks(
+          staticBlocks: this.cachedBlocks(
             `out-short:${entryId}:${rawText.length}`,
             this.truncatedOutputText(rawText, 14).text,
           ),
-          palette: this.palette,
+          paletteBox: this.paletteBox,
+          paletteVersion: this.paletteVersion,
+          palette: this.paletteBox === undefined ? this.palette : undefined,
           textSizeIndex: this.textSizeIndex,
           language: this.language,
           onOpenArtifactLink: this.onOpenArtifactLink,
         });
       } else {
         MarkdownText({
-          blocks: this.cachedBlocks(`out:${entryId}:${rawText.length}`, rawText),
-          palette: this.palette,
+          staticBlocks: this.cachedBlocks(`out:${entryId}:${rawText.length}`, rawText),
+          paletteBox: this.paletteBox,
+          paletteVersion: this.paletteVersion,
+          palette: this.paletteBox === undefined ? this.palette : undefined,
           textSizeIndex: this.textSizeIndex,
           language: this.language,
           onOpenArtifactLink: this.onOpenArtifactLink,
@@ -201,7 +223,7 @@ export struct WorkLine {
           Text(sessionStrings(this.language).showLess)
             .fontSize(scaledFont(12, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.control)
+            .fontColor(this.activePalette().control)
             .onClick((): void => this.toggleOutputFull(entryId));
         }
       }
@@ -249,7 +271,7 @@ export struct WorkLine {
       images.push(...(entry.tool?.images ?? []));
       const blobs = entry.tool?.imageBlobs ?? [];
       for (let i = 0; i < blobs.length; i++) {
-        const url = this.blobUrls[`${this.sessionId}:${blobs[i].hash}`];
+        const url = this.blobUrlFor(blobs[i].hash);
         if (url !== undefined && url.length > 0) images.push(url);
       }
     }
@@ -260,7 +282,7 @@ export struct WorkLine {
     const out: string[] = (entry.tool?.images ?? []).slice();
     const blobs = entry.tool?.imageBlobs ?? [];
     for (let i = 0; i < blobs.length; i++) {
-      const url = this.blobUrls[`${this.sessionId}:${blobs[i].hash}`];
+      const url = this.blobUrlFor(blobs[i].hash);
       if (url !== undefined && url.length > 0) out.push(url);
     }
     return out;
@@ -270,7 +292,7 @@ export struct WorkLine {
     const blobs = entry.tool?.imageBlobs ?? [];
     const out: ImageBlobRef[] = [];
     for (let i = 0; i < blobs.length; i++) {
-      if (this.blobUrls[`${this.sessionId}:${blobs[i].hash}`] === undefined) {
+      if (this.blobUrlFor(blobs[i].hash) === undefined) {
         out.push(blobs[i]);
       }
     }
@@ -299,7 +321,7 @@ export struct WorkLine {
     }
     const blobs = entry.tool?.imageBlobs ?? [];
     for (let i = 0; i < blobs.length; i++) {
-      if (this.blobUrls[`${this.sessionId}:${blobs[i].hash}`] === undefined) {
+      if (this.blobUrlFor(blobs[i].hash) === undefined) {
         this.onEnsureBlob(blobs[i].hash);
       }
     }
@@ -392,9 +414,9 @@ export struct WorkLine {
     Row({ space: -6 }) {
       ForEach(this.icons(), (icon: string) => {
         Stack() {
-          YuyuIcon({ icon, iconSize: 13, tint: this.palette.threadText });
-        }.width(22).height(22).borderRadius(7).backgroundColor(this.palette.subtle)
-          .border({ width: 0.75, color: this.palette.app });
+          YuyuIcon({ icon, iconSize: 13, tint: this.activePalette().threadText });
+        }.width(22).height(22).borderRadius(7).backgroundColor(this.activePalette().subtle)
+          .border({ width: 0.75, color: this.activePalette().app });
       }, (icon: string): string => icon);
     }
   }
@@ -403,10 +425,10 @@ export struct WorkLine {
   private StepLabel(entry: ThreadEntry, compact: boolean) {
     Row({ space: 5 }) {
       Text(this.stepVerb(entry))
-        .fontSize(scaledFont(14.5, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.threadInk)
+        .fontSize(scaledFont(14.5, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.activePalette().threadInk)
         .maxLines(1);
       if (this.title(entry).length > 0) {
-        Text(this.title(entry)).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.threadText)
+        Text(this.title(entry)).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.activePalette().threadText)
           .fontFamily(entry.tool !== undefined ? MONO_FONT_FAMILY : '')
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
       } else {
@@ -414,14 +436,14 @@ export struct WorkLine {
       }
       if (entry.tool?.status === 'error' || entry.tool?.status === 'cancelled') {
         Text(entry.tool?.status === 'error' ? sessionStrings(this.language).failed : sessionStrings(this.language).stopped)
-          .fontSize(scaledFont(11, this.textSizeIndex)).fontColor(this.palette.dangerStrong)
-          .padding({ left: 4, right: 4 }).height(18).borderRadius(5).backgroundColor(this.palette.dangerTint);
+          .fontSize(scaledFont(11, this.textSizeIndex)).fontColor(this.activePalette().dangerStrong)
+          .padding({ left: 4, right: 4 }).height(18).borderRadius(5).backgroundColor(this.activePalette().dangerTint);
       }
       if (entry.tool?.diffs !== undefined && entry.tool.diffs.length > 0) {
         Text(`+${entry.tool.diffs.reduce((sum: number, diff: DiffFile): number => sum + diff.added, 0)}`)
-          .fontSize(11).fontColor(this.palette.added);
+          .fontSize(11).fontColor(this.activePalette().added);
         Text(`−${entry.tool.diffs.reduce((sum: number, diff: DiffFile): number => sum + diff.removed, 0)}`)
-          .fontSize(11).fontColor(this.palette.removed);
+          .fontSize(11).fontColor(this.activePalette().removed);
       }
       if (entry.kind === 'memory' && entry.memoryWrite !== undefined &&
         (entry.memoryWrite.layer === 'project' || entry.memoryWrite.layer === 'bot') &&
@@ -429,12 +451,12 @@ export struct WorkLine {
         entry.memoryWrite.undo !== undefined && this.online) {
         Row({ space: 4 }) {
           if (this.isUndoSpinning(entry.id)) {
-            TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 11, reduceMotion: this.store.reduceMotion });
+            TurnDots({ phase: 'chase', color: this.activePalette().control, dotGridSize: 11, reduceMotion: this.store.reduceMotion });
           }
           Text(requestStrings(this.language).undo)
             .fontSize(scaledFont(12, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.control);
+            .fontColor(this.activePalette().control);
         }
         .alignItems(VerticalAlign.Center)
         .opacity(this.isUndoPending(entry.id) && !this.isUndoSpinning(entry.id) ? 0.5 : 1)
@@ -444,7 +466,7 @@ export struct WorkLine {
       if (this.entryTime(entry) !== undefined) {
         Text(`${compact ? '· ' : ''}${stepTime(this.entryTime(entry) ?? 0, this.language === 'zh-CN')}`)
           .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(entry.tool?.status === 'running' ?
-            this.palette.att : this.palette.threadFaint).maxLines(1);
+            this.activePalette().att : this.activePalette().threadFaint).maxLines(1);
       }
     }.width('100%').constraintSize({ minHeight: 28 });
   }
@@ -454,15 +476,19 @@ export struct WorkLine {
     Column({ space: 8 }) {
       if (entry.tool?.rawInput && entry.tool.rawInput !== entry.tool.target) {
         MarkdownText({
-          blocks: this.cachedBlocks(`in:${entry.id}:${entry.tool.rawInput.length}`, `\`\`\`\n${entry.tool.rawInput}\n\`\`\``),
-          palette: this.palette,
+          staticBlocks: this.cachedBlocks(`in:${entry.id}:${entry.tool.rawInput.length}`, `\`\`\`\n${entry.tool.rawInput}\n\`\`\``),
+          paletteBox: this.paletteBox,
+          paletteVersion: this.paletteVersion,
+          palette: this.paletteBox === undefined ? this.palette : undefined,
           textSizeIndex: this.textSizeIndex,
           language: this.language,
         });
       } else if (entry.tool?.target && workKind(entry) === 'execute') {
         MarkdownText({
-          blocks: this.cachedBlocks(`cmd:${entry.id}:${entry.tool.target.length}`, `\`\`\`\n${entry.tool.target}\n\`\`\``),
-          palette: this.palette,
+          staticBlocks: this.cachedBlocks(`cmd:${entry.id}:${entry.tool.target.length}`, `\`\`\`\n${entry.tool.target}\n\`\`\``),
+          paletteBox: this.paletteBox,
+          paletteVersion: this.paletteVersion,
+          palette: this.paletteBox === undefined ? this.palette : undefined,
           textSizeIndex: this.textSizeIndex,
           language: this.language,
         });
@@ -472,23 +498,23 @@ export struct WorkLine {
       }
       ForEach(entry.tool?.diffs ?? (entry.tool?.diff !== undefined ? [entry.tool.diff] : []),
         (diff: DiffFile) => {
-          DiffBlock({ diff, palette: this.palette, textSizeIndex: this.textSizeIndex, language: this.language });
+          DiffBlock({ diff, palette: this.activePalette(), textSizeIndex: this.textSizeIndex, language: this.language });
         }, (diff: DiffFile, idx: number): string => `${idx}:${diff.path}:${diff.added}:${diff.removed}`);
       if (entry.tool?.digested === true) {
         Row({ space: 8 }) {
           if (this.online) {
-            TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 16 });
+            TurnDots({ phase: 'read', color: this.activePalette().ink3, dotGridSize: 16 });
             Text(this.language === 'zh-CN' ? '正在加载完整内容…' : 'Loading full output…')
-              .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.threadMuted)
+              .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.activePalette().threadMuted)
               .layoutWeight(1);
             Text(this.language === 'zh-CN' ? '重试' : 'Retry')
               .fontSize(scaledFont(12, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.activePalette().control)
               .onClick((): void => { this.onHydrateEntry(entry.id); });
           } else {
             Text(this.language === 'zh-CN' ? '联网后可查看完整内容' : 'Connect to load full output')
-              .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.threadMuted);
+              .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.activePalette().threadMuted);
           }
         }.width('100%').padding({ top: 4, bottom: 4 });
       }
@@ -513,10 +539,10 @@ export struct WorkLine {
       }, (_source: string, index: number): string => `${this.blobsRevision}:${index}`);
       ForEach(this.pendingToolBlobs(entry), (ref: ImageBlobRef) => {
         Row({ space: 8 }) {
-          TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 14 });
+          TurnDots({ phase: 'read', color: this.activePalette().ink3, dotGridSize: 14 });
           Text(this.language === 'zh-CN' ? '正在加载图片…' : 'Loading image…')
-            .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.threadMuted);
-        }.padding(8).borderRadius(8).backgroundColor(this.palette.card)
+            .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.activePalette().threadMuted);
+        }.padding(8).borderRadius(8).backgroundColor(this.activePalette().card)
           .onAppear((): void => this.onEnsureBlob(ref.hash));
       }, (ref: ImageBlobRef): string => ref.hash);
       if (this.nonDuplicateToolRefs(entry).length > 0) {
@@ -526,7 +552,7 @@ export struct WorkLine {
           sessionId: this.sessionId,
           projectPath: this.folder,
           refs: this.nonDuplicateToolRefs(entry),
-          palette: this.palette,
+          palette: this.activePalette(),
           language: this.language,
           textSizeIndex: this.textSizeIndex,
           onOpenMedia: (item: MediaItem): void => {
@@ -534,34 +560,34 @@ export struct WorkLine {
           },
         });
       }
-    }.alignItems(HorizontalAlign.Start).width('100%').padding(9).backgroundColor(this.palette.subtle).borderRadius(12);
+    }.alignItems(HorizontalAlign.Start).width('100%').padding(9).backgroundColor(this.activePalette().subtle).borderRadius(12);
   }
 
   build() {
     Column({ space: 3 }) {
       Row({ space: 8 }) {
         YuyuIcon({ icon: this.expandedKeys.includes(this.keyId) ? 'chevron-down' : 'chevron-right',
-          iconSize: 12, tint: this.palette.threadMuted });
+          iconSize: 12, tint: this.activePalette().threadMuted });
         this.Tiles();
         if (this.entries.length === 1) {
           Column() { this.StepLabel(this.entries[0], true); }.layoutWeight(1);
         } else {
-          Text(this.summary()).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.threadInk)
+          Text(this.summary()).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.activePalette().threadInk)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
           if (this.entries.some((entry: ThreadEntry): boolean => entry.tool?.status === 'error')) {
             Text(`${this.entries.filter((entry: ThreadEntry): boolean => entry.tool?.status === 'error').length} ${sessionStrings(this.language).failed}`)
-              .fontColor(this.palette.dangerStrong).fontSize(11).maxLines(1);
+              .fontColor(this.activePalette().dangerStrong).fontSize(11).maxLines(1);
           }
           if (this.duration().length > 0) {
             Text(this.duration()).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.active() ?
-              this.palette.control : this.palette.threadFaint).maxLines(1);
+              this.activePalette().control : this.activePalette().threadFaint).maxLines(1);
           }
         }
         if (!this.expandedKeys.includes(this.keyId)) {
           ForEach(this.images().slice(0, 3), (source: string) => {
             Image(source).width(38).height(26).objectFit(ImageFit.Cover).borderRadius(5);
           }, (_source: string, index: number): string => String(index));
-          if (this.images().length > 3) Text(`+${this.images().length - 3}`).fontSize(11).fontColor(this.palette.threadFaint);
+          if (this.images().length > 3) Text(`+${this.images().length - 3}`).fontSize(11).fontColor(this.activePalette().threadFaint);
         }
       }.width('100%').constraintSize({ minHeight: 34 }).onClick((): void => {
         if (this.entries.length === 1 && this.entries[0].kind === 'memory' &&
@@ -585,7 +611,7 @@ export struct WorkLine {
               Column({ space: 4 }) {
                 Row({ space: 8 }) {
                   Column().width(8.5).height(8.5).borderRadius(5)
-                    .backgroundColor(item.item.tool?.status === 'running' ? this.palette.fox : this.palette.threadRail);
+                    .backgroundColor(item.item.tool?.status === 'running' ? this.activePalette().fox : this.activePalette().threadRail);
                   Column() { this.StepLabel(item.item, false); }.layoutWeight(1);
                 }.width('100%').onClick((): void => {
                   if (item.item.kind === 'memory' && item.item.memoryWrite?.layer === 'bot') {
@@ -601,11 +627,11 @@ export struct WorkLine {
                 if (this.expandedKeys.includes(item.item.id)) this.Detail(item.item);
               }.id(`${this.anchorId}:${encodeURIComponent(item.item.id)}`).width('100%');
             }).key((entry: ThreadEntry): string => entry.id);
-          }.border({ width: { left: 1.5 }, color: this.palette.threadRail }).padding({ left: 10 }).margin({ left: 20 });
+          }.border({ width: { left: 1.5 }, color: this.activePalette().threadRail }).padding({ left: 10 }).margin({ left: 20 });
         }
       } else if (this.lastOutput().length > 0) {
         Text(this.lastOutput()).fontSize(scaledFont(12, this.textSizeIndex)).fontFamily(MONO_FONT_FAMILY)
-          .fontColor(this.palette.threadMuted).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontColor(this.activePalette().threadMuted).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%').padding({ left: 20 });
       }
     }.id(this.anchorId).alignItems(HorizontalAlign.Start).width('100%');

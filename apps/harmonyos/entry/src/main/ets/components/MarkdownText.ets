@@ -46,6 +46,7 @@ import type { InlineMathCacheEntry } from '../state/InlineMathStore';
 import type { ReplyGalleryLoader } from '../state/ReplyGalleryCache';
 import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import type { ThemePalette } from '../theme/Palette';
+import type { ThreadPaletteBox } from './ThreadRowBoxes';
 import {
   YUYU_READING_FONT_KEY,
   ReadingFontChoice,
@@ -83,7 +84,9 @@ struct MarkdownCode {
   }
   @Prop codeLanguage: string = '';
   @Prop title: string = '';
-  @Prop palette: ThemePalette;
+  paletteBox?: ThreadPaletteBox = undefined;
+  @Prop paletteVersion: number = 0;
+  @Prop palette?: ThemePalette = undefined;
   @Prop language: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   onSelectLine?: (words: string) => void;
@@ -91,19 +94,26 @@ struct MarkdownCode {
   @State copied: boolean = false;
   private copyTimer: number = -1;
 
+  private activePalette(): ThemePalette {
+    const _v = this.paletteVersion;
+    void _v;
+    return this.paletteBox !== undefined ? this.paletteBox.current : this.palette!;
+  }
+
   aboutToDisappear(): void {
     clearTimeout(this.copyTimer);
   }
 
   private tokenColor(kind: string): string {
+    const p = this.activePalette();
     switch (kind) {
-      case 'keyword': return this.palette.syntaxKeyword;
-      case 'string': return this.palette.syntaxString;
-      case 'number': return this.palette.syntaxNumber;
-      case 'function': return this.palette.syntaxFunction;
-      case 'type': return this.palette.syntaxType;
-      case 'comment': return this.palette.syntaxComment;
-      default: return this.palette.ink;
+      case 'keyword': return p.syntaxKeyword;
+      case 'string': return p.syntaxString;
+      case 'number': return p.syntaxNumber;
+      case 'function': return p.syntaxFunction;
+      case 'type': return p.syntaxType;
+      case 'comment': return p.syntaxComment;
+      default: return p.ink;
     }
   }
 
@@ -145,7 +155,7 @@ struct MarkdownCode {
       YuyuIcon({
         icon: this.copied ? 'check' : 'copy',
         iconSize: 13,
-        tint: this.copied ? this.palette.ok : this.palette.threadMuted,
+        tint: this.copied ? this.activePalette().ok : this.activePalette().threadMuted,
       });
     }
     .width(30)
@@ -163,7 +173,7 @@ struct MarkdownCode {
         Row({ space: 8 }) {
           Text(this.headerLabel())
             .fontSize(scaledFont(12, this.textSizeIndex))
-            .fontColor(this.palette.codeBlockHeaderFg)
+            .fontColor(this.activePalette().codeBlockHeaderFg)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
@@ -226,17 +236,17 @@ struct MarkdownCode {
                   : `Show ${this.allLines().length - CODE_PREVIEW_LINES} more lines`))
                 .fontSize(scaledFont(12, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink2);
+                .fontColor(this.activePalette().ink2);
               YuyuIcon({
                 icon: this.expanded ? 'chevron-up' : 'chevron-down',
                 iconSize: 11,
-                tint: this.palette.ink2,
+                tint: this.activePalette().ink2,
               });
             }
             .padding({ left: 10, right: 10, top: 5, bottom: 5 });
           }
-          .backgroundColor(this.palette.card)
-          .border({ width: 0.5, color: this.palette.lineSubtle })
+          .backgroundColor(this.activePalette().card)
+          .border({ width: 0.5, color: this.activePalette().lineSubtle })
           .borderRadius(999)
           .onClick((): void => { this.expanded = !this.expanded; });
         }
@@ -247,17 +257,21 @@ struct MarkdownCode {
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')
-    .borderRadius(this.palette.radii.codeBlock)
+    .borderRadius(this.activePalette().radii.codeBlock)
     .clip(true)
-    .backgroundColor(this.palette.codeBlock)
-    .border({ width: 0.5, color: this.palette.codeBlockBorder });
+    .backgroundColor(this.activePalette().codeBlock)
+    .border({ width: 0.5, color: this.activePalette().codeBlockBorder });
   }
 }
 
 @Component
 export struct MarkdownText {
-  @Prop @Watch('onBlocks') blocks: MarkdownBlock[] = [];
-  @Prop @Watch('syncInlineMath') palette: ThemePalette;
+  @Prop @Watch('onBlocks') blocks?: MarkdownBlock[] = undefined;
+  /** Immutable blocks passed by reference when the row key already recreates the component on content changes. */
+  staticBlocks?: MarkdownBlock[] = undefined;
+  paletteBox?: ThreadPaletteBox = undefined;
+  @Prop @Watch('syncInlineMath') paletteVersion: number = 0;
+  @Prop @Watch('syncInlineMath') palette?: ThemePalette = undefined;
   @Prop language: AppLanguage = 'en';
   @Prop @Watch('syncInlineMath') textSizeIndex: number = 2;
   @Prop user: boolean = false;
@@ -301,11 +315,21 @@ export struct MarkdownText {
     this.threadRefTick++;
   };
 
+  private resolvedBlocks(): MarkdownBlock[] {
+    return this.staticBlocks ?? this.blocks ?? [];
+  }
+
+  private activePalette(): ThemePalette {
+    const _v = this.paletteVersion;
+    void _v;
+    return this.paletteBox !== undefined ? this.paletteBox.current : this.palette!;
+  }
+
   /** Follows the records the text names, and nothing when it names none. */
   private syncThreadRefs(): void {
     const refs = this.threadRefs;
     if (refs === undefined) return;
-    const names = this.blocks.some((block: MarkdownBlock): boolean => this.blockNamesRef(block));
+    const names = this.resolvedBlocks().some((block: MarkdownBlock): boolean => this.blockNamesRef(block));
     if (names && !this.namesThreadRefs) refs.subscribe(this.onThreadRefsChanged);
     if (!names && this.namesThreadRefs) refs.unsubscribe(this.onThreadRefsChanged);
     this.namesThreadRefs = names;
@@ -320,7 +344,7 @@ export struct MarkdownText {
   }
 
   private blocksRefToken(): string {
-    return this.blocks.map((block: MarkdownBlock): string => this.blockRefToken(block)).join('\n');
+    return this.resolvedBlocks().map((block: MarkdownBlock): string => this.blockRefToken(block)).join('\n');
   }
 
   /** What the references of a block show now; a change of it makes that block again. */
@@ -375,8 +399,9 @@ export struct MarkdownText {
 
   private matchesSearch(key: string): boolean {
     const hit = this.searchHit;
-    if (!hit || hit.line >= 0 || !this.blocks[hit.block]) return false;
-    return this.blockRenderKey(this.blocks[hit.block], hit.block) + hit.cell === key;
+    const list = this.resolvedBlocks();
+    if (!hit || hit.line >= 0 || !list[hit.block]) return false;
+    return this.blockRenderKey(list[hit.block], hit.block) + hit.cell === key;
   }
 
   private inlineController(key: string, spans: MarkdownSpan[], font: number, bold: boolean, muted: boolean): TextController {
@@ -411,8 +436,9 @@ export struct MarkdownText {
   }
 
   private refInk(part: ThreadRefPart): string {
-    if (part.role !== 'title') return this.palette.ink3;
-    return part.view?.dim === true ? this.palette.ink2 : this.palette.ink;
+    const p = this.activePalette();
+    if (part.role !== 'title') return p.ink3;
+    return part.view?.dim === true ? p.ink2 : p.ink;
   }
 
 
@@ -443,8 +469,9 @@ export struct MarkdownText {
   }
 
   private onBlocks(): void {
+    const list = this.resolvedBlocks();
     this.syncInlineMath();
-    this.setNeedsArtifactTitles(hasUnnamedArtifact(this.blocks));
+    this.setNeedsArtifactTitles(hasUnnamedArtifact(list));
     this.stopRepository?.();
     const github = this.threadRefs?.github;
     if (!github) {
@@ -453,7 +480,7 @@ export struct MarkdownText {
     }
     const refresh = (): void => {
       this.linkedSpans = new WeakMap<MarkdownSpan[], MarkdownSpan[]>();
-      this.githubRefs = gitHubReferencesIn(this.blocks, github.repository);
+      this.githubRefs = gitHubReferencesIn(this.resolvedBlocks(), github.repository);
       this.threadRefTick++;
     };
     refresh();
@@ -499,14 +526,16 @@ export struct MarkdownText {
   }
 
   private inlineMathCssColor(span: MarkdownSpan, bold: boolean, muted: boolean): string {
+    const p = this.activePalette();
     const raw = muted
-      ? this.palette.ink3
-      : (this.user ? this.palette.messageUserFg : (bold || span.bold === true ? this.palette.ink : this.palette.prose));
+      ? p.ink3
+      : (this.user ? p.messageUserFg : (bold || span.bold === true ? p.ink : p.prose));
     return argbHexToCssColor(raw);
   }
 
   private displayMathInkColor(): string {
-    return this.user ? this.palette.messageUserFg : this.palette.ink;
+    const p = this.activePalette();
+    return this.user ? p.messageUserFg : p.ink;
   }
 
   private displayMathCssColor(): string {
@@ -548,8 +577,9 @@ export struct MarkdownText {
   private syncInlineMath(): void {
     const seen = new Set<string>();
     const nextKeys: string[] = [];
-    for (let i = 0; i < this.blocks.length; i++) {
-      const block = this.blocks[i];
+    const list = this.resolvedBlocks();
+    for (let i = 0; i < list.length; i++) {
+      const block = list[i];
       if (this.isDisplayMathBlock(block)) {
         if (!(this.streaming && block.unclosed === true)) {
           const key = inlineMathStore.request(
@@ -822,8 +852,9 @@ export struct MarkdownText {
   // Matches iOS MarkdownText.gap(_:after:em:leading:) vertical rhythm.
   private blockGap(index: number): number {
     if (index <= 0) return 0;
-    const block = this.blocks[index];
-    const prev = this.blocks[index - 1];
+    const list = this.resolvedBlocks();
+    const block = list[index];
+    const prev = list[index - 1];
     if (this.user) {
       return block.kind === 'heading' ? 10 : 6;
     }
@@ -899,22 +930,25 @@ export struct MarkdownText {
   }
 
   private blocksForRender(): MarkdownBlock[] {
-    // Touch reactive layout width, math revision, copy state, online state, and thread-ref ticks so ArkUI V1
-    // re-evaluates ForEach keys when width buckets, connection status, or cached formula states change.
+    const list = this.resolvedBlocks();
+    // Touch reactive layout width, math revision, copy state, online state, palette version, and thread-ref ticks
+    // so ArkUI V1 re-evaluates ForEach keys when width buckets, connection status, theme, or formula states change.
     if (
       this.mathRenderTick < 0 ||
       this.threadRefTick < 0 ||
+      this.paletteVersion < 0 ||
       this.effectiveContainerWidthVp() < 0 ||
       this.copiedDisplayMathKey.length < 0 ||
       (this.galleryOnline ? 1 : 0) < 0
     ) {
-      return this.blocks;
+      return list;
     }
-    return this.blocks;
+    return list;
   }
 
   private blockRenderKey(block: MarkdownBlock, index: number): string {
-    const prevKind = index > 0 ? this.blocks[index - 1].kind : 'none';
+    const list = this.resolvedBlocks();
+    const prevKind = index > 0 ? list[index - 1].kind : 'none';
     const base = block.renderKey ?? `${index}:${block.kind}`;
     const repo = this.threadRefs?.github?.repository;
     const mathTok = this.blockMathStatusToken(block) + this.blockRefToken(block) +
@@ -998,20 +1032,21 @@ export struct MarkdownText {
   }
 
   private selectWords(blockIndex: number, spans: MarkdownSpan[], start: number, end: number): void {
-    if (!this.onSelectWords || start < 0 || end <= start || !this.blocks[blockIndex]) return;
+    const list = this.resolvedBlocks();
+    if (!this.onSelectWords || start < 0 || end <= start || !list[blockIndex]) return;
     let line = '';
     for (const span of this.placed(spans)) {
       // Inline images have no stable text offsets. Do not guess the range that follows one.
       if (span.inlineMath || span.threadRef) {
-        if (end > line.length) this.onSelectWords(this.blocks[blockIndex], '');
-        else this.onSelectWords(this.blocks[blockIndex], line.slice(start, end));
+        if (end > line.length) this.onSelectWords(list[blockIndex], '');
+        else this.onSelectWords(list[blockIndex], line.slice(start, end));
         return;
       }
       if (span.style === 'code') line += `\u202F${span.text}\u202F`;
       else if (span.style === 'link') line += this.linkText(span);
       else line += span.text;
     }
-    this.onSelectWords(this.blocks[blockIndex], end <= line.length ? line.slice(start, end) : '');
+    this.onSelectWords(list[blockIndex], end <= line.length ? line.slice(start, end) : '');
   }
 
   @Builder
@@ -1028,7 +1063,7 @@ export struct MarkdownText {
     if (this.namesThreadRefs && this.namesListedRef(spans, true)) {
       RunningThreadRefs({
         press: this.refPress(textKey, spans, font, bold, muted),
-        color: this.palette.fox,
+        color: this.activePalette().fox,
         sizeFp: this.refMarkSize(font),
         reduceMotion: this.threadRefs?.reduceMotion ?? false,
       }) {
@@ -1047,7 +1082,7 @@ export struct MarkdownText {
       ForEach(this.placed(spans), (span: MarkdownSpan) => {
         if (span.threadRef?.role === 'mark') {
           ImageSpan(span.threadRef.view?.mark === 'running' ? runningMarkPlaceholder() :
-            threadRefMarkImage(span.threadRef.view?.mark ?? 'idle', this.getUIContext().fp2px(this.refMarkSize(font)), this.palette))
+            threadRefMarkImage(span.threadRef.view?.mark ?? 'idle', this.getUIContext().fp2px(this.refMarkSize(font)), this.activePalette()))
             .width(`${this.refMarkSize(font)}fp`)
             .height(`${this.refMarkSize(font)}fp`)
             .objectFit(ImageFit.Contain)
@@ -1056,12 +1091,12 @@ export struct MarkdownText {
             .margin({ top: `${this.refMarkSize(font) * 0.2}fp`, right: `${this.refMarkSize(font) * 0.26}fp` })
             .onClick((): void => this.threadRefs?.onOpen(span.threadRef!.target));
         } else if (span.threadRef?.role === 'unlisted') {
-          Span(span.text).fontColor(this.palette.ink3);
+          Span(span.text).fontColor(this.activePalette().ink3);
         } else if (span.threadRef !== undefined) {
           Span(span.text)
             .fontWeight(bold || span.bold === true ? 600 : FontWeight.Normal)
             .fontStyle(span.italic === true ? FontStyle.Italic : FontStyle.Normal)
-            .decoration({ type: TextDecorationType.Underline, color: this.palette.lineStrong })
+            .decoration({ type: TextDecorationType.Underline, color: this.activePalette().lineStrong })
             .fontColor(this.refInk(span.threadRef))
             .accessibilityText(`${span.threadRef.view?.spoken ?? ''}, ${span.text}`)
             .onClick((): void => this.threadRefs?.onOpen(span.threadRef!.target));
@@ -1078,58 +1113,58 @@ export struct MarkdownText {
               Span(this.inlineMathErrorFine(span, font, bold, muted))
                 .fontFamily(themeCodeFontFamily())
                 .fontSize(scaledFont(Math.max(12, font - 1.5), this.textSizeIndex))
-                .fontColor(this.palette.ink);
+                .fontColor(this.activePalette().ink);
             }
             if (this.inlineMathErrorWrong(span, font, bold, muted).length > 0) {
               Span(this.inlineMathErrorWrong(span, font, bold, muted))
                 .fontFamily(themeCodeFontFamily())
                 .fontSize(scaledFont(Math.max(12, font - 1.5), this.textSizeIndex))
-                .fontColor(this.palette.dangerStrong);
+                .fontColor(this.activePalette().dangerStrong);
             }
           } else {
             Span(`\u202F${span.text}\u202F`)
               .fontFamily(SERIF_FONT_FAMILY)
               .fontStyle(FontStyle.Italic)
               .fontSize(scaledFont(font, this.textSizeIndex))
-              .textBackgroundStyle({ color: this.palette.subtle, radius: 4 })
-              .fontColor(this.palette.ink);
+              .textBackgroundStyle({ color: this.activePalette().subtle, radius: 4 })
+              .fontColor(this.activePalette().ink);
           }
         } else if (span.style === 'code') {
           Span(`\u202F${span.text}\u202F`)
             .fontFamily(themeCodeFontFamily())
             .fontSize(scaledFont(this.user ? 13.5 : Math.round(font * 0.9 * 2) / 2, this.textSizeIndex))
             .fontWeight(bold || span.bold === true ? 600 : FontWeight.Normal)
-            .textBackgroundStyle({ color: this.palette.codeInlineBg, radius: 4 })
-            .fontColor(this.palette.codeInline);
+            .textBackgroundStyle({ color: this.activePalette().codeInlineBg, radius: 4 })
+            .fontColor(this.activePalette().codeInline);
         } else if (span.style === 'link' && span.linkKind === 'artifact' && this.onOpenArtifactLink === undefined) {
           Span(this.linkText(span))
             .fontFamily(span.code === true ? themeCodeFontFamily() : this.proseFontFamily())
             .fontWeight(bold || span.bold === true ? 600 : FontWeight.Normal)
             .fontStyle(span.italic === true ? FontStyle.Italic : FontStyle.Normal)
-            .fontColor(muted ? this.palette.ink3 : (this.user ? this.palette.messageUserFg : this.palette.prose));
+            .fontColor(muted ? this.activePalette().ink3 : (this.user ? this.activePalette().messageUserFg : this.activePalette().prose));
         } else if (span.style === 'link' && this.onSelectWords !== undefined) {
           // Symbols occupy extra selection positions. Keep the document link's text selectable as drawn.
           Span(this.linkText(span))
-            .decoration({ type: TextDecorationType.Underline, color: this.palette.lineStrong })
-            .fontColor(muted ? this.palette.ink3 : this.palette.ink)
+            .decoration({ type: TextDecorationType.Underline, color: this.activePalette().lineStrong })
+            .fontColor(muted ? this.activePalette().ink3 : this.activePalette().ink)
             .onClick((): void => this.handleLinkTap(span));
         } else if (span.style === 'link') {
           if (span.linkKind === 'image') {
             SymbolSpan($r('sys.symbol.picture'))
               .fontSize(scaledFont(Math.max(12, font - 1), this.textSizeIndex))
-              .fontColor([this.palette.threadInk]);
+              .fontColor([this.activePalette().threadInk]);
           } else if (span.linkKind === 'file' || span.linkKind === 'artifact') {
             SymbolSpan($r('sys.symbol.doc_text'))
               .fontSize(scaledFont(Math.max(12, font - 1), this.textSizeIndex))
-              .fontColor([this.palette.threadInk]);
+              .fontColor([this.activePalette().threadInk]);
           } else if (span.linkKind === 'mailto') {
             SymbolSpan($r('sys.symbol.envelope'))
               .fontSize(scaledFont(Math.max(12, font - 1), this.textSizeIndex))
-              .fontColor([this.palette.ink3]);
+              .fontColor([this.activePalette().ink3]);
           } else {
             SymbolSpan($r('sys.symbol.worldclock'))
               .fontSize(scaledFont(Math.max(12, font - 1), this.textSizeIndex))
-              .fontColor([this.palette.ink3]);
+              .fontColor([this.activePalette().ink3]);
           }
           Span('\u202F');
           if (span.linkKind === 'file' || span.linkKind === 'image') {
@@ -1137,13 +1172,13 @@ export struct MarkdownText {
               .fontFamily(span.code === true ? themeCodeFontFamily() : this.proseFontFamily())
               .fontWeight(bold || span.bold === true ? 600 : FontWeight.Normal)
               .fontStyle(span.italic === true ? FontStyle.Italic : FontStyle.Normal)
-              .decoration({ type: TextDecorationType.Underline, color: this.palette.lineStrong })
-              .fontColor(muted ? this.palette.ink3 : this.palette.ink)
+              .decoration({ type: TextDecorationType.Underline, color: this.activePalette().lineStrong })
+              .fontColor(muted ? this.activePalette().ink3 : this.activePalette().ink)
               .onClick((): void => this.handleLinkTap(span));
             if (splitFileLineSuffix(span.text).line.length > 0) {
               Span(splitFileLineSuffix(span.text).line)
-                .decoration({ type: TextDecorationType.Underline, color: this.palette.lineStrong })
-                .fontColor(this.palette.ink3)
+                .decoration({ type: TextDecorationType.Underline, color: this.activePalette().lineStrong })
+                .fontColor(this.activePalette().ink3)
                 .onClick((): void => this.handleLinkTap(span));
             }
           } else {
@@ -1151,8 +1186,8 @@ export struct MarkdownText {
               .fontFamily(span.code === true ? themeCodeFontFamily() : this.proseFontFamily())
               .fontWeight(bold || span.bold === true ? 600 : FontWeight.Normal)
               .fontStyle(span.italic === true ? FontStyle.Italic : FontStyle.Normal)
-              .decoration({ type: TextDecorationType.Underline, color: this.palette.lineStrong })
-              .fontColor(muted ? this.palette.ink3 : this.palette.ink)
+              .decoration({ type: TextDecorationType.Underline, color: this.activePalette().lineStrong })
+              .fontColor(muted ? this.activePalette().ink3 : this.activePalette().ink)
               .onClick((): void => this.handleLinkTap(span));
           }
         } else {
@@ -1163,9 +1198,9 @@ export struct MarkdownText {
               type: struck || span.style === 'strike' || span.strike === true
                 ? TextDecorationType.LineThrough : TextDecorationType.None,
             })
-            .fontColor(muted ? this.palette.ink3 :
-              (this.user ? this.palette.messageUserFg :
-                (bold || span.style === 'strong' || span.bold === true ? this.palette.ink : this.palette.prose)));
+            .fontColor(muted ? this.activePalette().ink3 :
+              (this.user ? this.activePalette().messageUserFg :
+                (bold || span.style === 'strong' || span.bold === true ? this.activePalette().ink : this.activePalette().prose)));
         }
       }, (span: MarkdownSpan, spanIndex: number): string => this.spanRenderKey(span, spanIndex, font, bold, muted, maxMathWidthVp));
     }
@@ -1184,13 +1219,14 @@ export struct MarkdownText {
   }
 
   private alertAccentColor(kind: MarkdownAlertKind | undefined): string {
+    const p = this.activePalette();
     switch (kind) {
-      case 'note': return this.palette.primaryInk;
-      case 'tip': return this.palette.success;
-      case 'important': return this.palette.violet;
-      case 'warning': return this.palette.warning;
-      case 'caution': return this.palette.danger;
-      default: return this.palette.lineStrong;
+      case 'note': return p.primaryInk;
+      case 'tip': return p.success;
+      case 'important': return p.violet;
+      case 'warning': return p.warning;
+      case 'caution': return p.danger;
+      default: return p.lineStrong;
     }
   }
 
@@ -1221,15 +1257,15 @@ export struct MarkdownText {
   private TaskCheckbox(done: boolean, continued: boolean) {
     Stack({ alignContent: Alignment.Center }) {
       if (done) {
-        YuyuIcon({ icon: 'check', iconSize: 11, tint: this.palette.onFill });
+        YuyuIcon({ icon: 'check', iconSize: 11, tint: this.activePalette().onFill });
       }
     }
     .width(16)
     .height(16)
     .margin({ top: 5 })
     .borderRadius(4.5)
-    .backgroundColor(done ? this.palette.control : this.palette.card)
-    .border(done ? { width: 0 } : { width: 1.5, color: this.palette.ink3 })
+    .backgroundColor(done ? this.activePalette().control : this.activePalette().card)
+    .border(done ? { width: 0 } : { width: 1.5, color: this.activePalette().ink3 })
     .opacity(continued ? 0 : 1);
   }
 
@@ -1243,9 +1279,9 @@ export struct MarkdownText {
         .copyOption(CopyOptions.LocalDevice)
         .width('100%')
         .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-        .backgroundColor(this.palette.codeBlock)
+        .backgroundColor(this.activePalette().codeBlock)
         .borderRadius(10)
-        .border({ width: 0.5, color: this.palette.line });
+        .border({ width: 0.5, color: this.activePalette().line });
     } else if (this.displayMathPixelMap(block) !== undefined) {
       Row({ space: 8 }) {
         Scroll() {
@@ -1264,7 +1300,7 @@ export struct MarkdownText {
           Text(`(${block.equationNumber})`)
             .fontSize(scaledFont(13, this.textSizeIndex))
             .fontFamily(SERIF_FONT_FAMILY)
-            .fontColor(this.palette.ink3)
+            .fontColor(this.activePalette().ink3)
             .padding({ right: 4 })
             .flexShrink(0);
         }
@@ -1278,12 +1314,12 @@ export struct MarkdownText {
           Text('LaTeX')
             .fontSize(11)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink3)
+            .fontColor(this.activePalette().ink3)
             .maxLines(1)
             .flexShrink(0);
           Text(this.displayMathErrorMessage(block))
             .fontSize(11)
-            .fontColor(this.palette.danger)
+            .fontColor(this.activePalette().danger)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
@@ -1291,7 +1327,7 @@ export struct MarkdownText {
             ? (this.language === 'zh-CN' ? '已复制' : 'Copied')
             : (this.language === 'zh-CN' ? '复制' : 'Copy'))
             .fontSize(11.5)
-            .fontColor(this.palette.ink3)
+            .fontColor(this.activePalette().ink3)
             .maxLines(1)
             .flexShrink(0)
             .accessibilityText(this.copiedDisplayMathKey === this.displayMathKey(block)
@@ -1304,10 +1340,10 @@ export struct MarkdownText {
 
         Text() {
           if (this.displayMathErrorFine(block).length > 0) {
-            Span(this.displayMathErrorFine(block)).fontColor(this.palette.ink);
+            Span(this.displayMathErrorFine(block)).fontColor(this.activePalette().ink);
           }
           if (this.displayMathErrorWrong(block).length > 0) {
-            Span(this.displayMathErrorWrong(block)).fontColor(this.palette.dangerStrong);
+            Span(this.displayMathErrorWrong(block)).fontColor(this.activePalette().dangerStrong);
           }
         }
         .fontSize(scaledFont(12.5, this.textSizeIndex))
@@ -1317,9 +1353,9 @@ export struct MarkdownText {
       }
       .width('100%')
       .padding(12)
-      .backgroundColor(this.palette.codeBlock)
+      .backgroundColor(this.activePalette().codeBlock)
       .borderRadius(12)
-      .border({ width: 0.5, color: this.palette.dangerBorder });
+      .border({ width: 0.5, color: this.activePalette().dangerBorder });
     } else {
       Row({ space: 8 }) {
         Scroll() {
@@ -1340,7 +1376,7 @@ export struct MarkdownText {
           Text(`(${block.equationNumber})`)
             .fontSize(scaledFont(13, this.textSizeIndex))
             .fontFamily(SERIF_FONT_FAMILY)
-            .fontColor(this.palette.ink3)
+            .fontColor(this.activePalette().ink3)
             .padding({ right: 4 })
             .flexShrink(0);
         }
@@ -1371,7 +1407,7 @@ export struct MarkdownText {
           equationNumber: block.equationNumber ?? 0,
           streaming: this.streaming && block.unclosed === true,
           zh: this.language === 'zh-CN',
-          palette: this.palette,
+          palette: this.activePalette(),
         });
       }
       .width('100%')
@@ -1385,7 +1421,9 @@ export struct MarkdownText {
           codeLanguage: block.language ?? '',
           onSelectLine: this.onSelectWords ? (words: string): void => this.onSelectWords?.(block, words) : undefined,
           title: block.title ?? '',
-          palette: this.palette,
+          paletteBox: this.paletteBox,
+          paletteVersion: this.paletteVersion,
+          palette: this.paletteBox === undefined ? this.palette : undefined,
           language: this.language,
           textSizeIndex: this.textSizeIndex,
         });
@@ -1416,7 +1454,7 @@ export struct MarkdownText {
               }
               .border({
                 width: { bottom: rowIndex === 0 ? 1 : (rowIndex < (block.rows?.length ?? 0) - 1 ? 0.5 : 0) },
-                color: rowIndex === 0 ? this.palette.line : this.palette.lineSubtle,
+                color: rowIndex === 0 ? this.activePalette().line : this.activePalette().lineSubtle,
               });
             }, (row: MarkdownSpan[][], rowIndex: number): string =>
               `${rowIndex}:${row.map((c: MarkdownSpan[]): string => c.map((s: MarkdownSpan): string => s.text).join('') + this.spansMathStatusToken(c, 13.5, rowIndex === 0, rowIndex === 0)).join('|')}`);
@@ -1431,7 +1469,7 @@ export struct MarkdownText {
         Row() {
           Blank();
           Button() {
-            YuyuIcon({ icon: 'copy', iconSize: 12, tint: this.palette.threadFaint });
+            YuyuIcon({ icon: 'copy', iconSize: 12, tint: this.activePalette().threadFaint });
           }
           .width(28)
           .height(24)
@@ -1449,7 +1487,7 @@ export struct MarkdownText {
           this.TaskCheckbox(block.task, block.continued === true);
         } else {
           Text(block.marker ?? '•')
-            .fontColor(this.palette.ink3)
+            .fontColor(this.activePalette().ink3)
             .fontSize(scaledFont(16, this.textSizeIndex))
             .lineHeight(scaledFont(this.user ? 21 : Math.round(16 * 1.65), this.textSizeIndex))
             .opacity(block.continued === true ? 0 : 1);
@@ -1496,7 +1534,7 @@ export struct MarkdownText {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
       .padding({ left: 12 })
-      .border({ width: { left: 2 }, color: this.palette.lineStrong });
+      .border({ width: { left: 2 }, color: this.activePalette().lineStrong });
     } else if (block.kind === 'card_gallery') {
       Column() {
         ReplyGalleryCard({
@@ -1504,7 +1542,7 @@ export struct MarkdownText {
           galleryItems: block.galleryItems ?? [],
           galleryNote: block.galleryNote ?? '',
           galleryDone: block.galleryDone !== false,
-          palette: this.palette,
+          palette: this.activePalette(),
           language: this.language,
           textSizeIndex: this.textSizeIndex,
           galleryOnline: this.galleryOnline,
@@ -1519,7 +1557,7 @@ export struct MarkdownText {
         .fontFamily(this.proseFontFamily())
         .fontSize(scaledFont(13, this.textSizeIndex))
         .lineHeight(scaledFont(18, this.textSizeIndex))
-        .fontColor(this.palette.threadMuted)
+        .fontColor(this.activePalette().threadMuted)
         .copyOption(CopyOptions.LocalDevice)
         .width('100%')
         .padding({ left: this.listBlockIndent(block) });
@@ -1528,12 +1566,12 @@ export struct MarkdownText {
         .fontFamily(this.proseFontFamily())
         .fontSize(scaledFont(13, this.textSizeIndex))
         .lineHeight(scaledFont(18, this.textSizeIndex))
-        .fontColor(this.palette.threadMuted)
+        .fontColor(this.activePalette().threadMuted)
         .copyOption(CopyOptions.LocalDevice)
         .width('100%')
         .padding({ left: this.listBlockIndent(block) });
     } else if (block.kind === 'rule') {
-      Divider().color(this.palette.line).width('100%');
+      Divider().color(this.activePalette().line).width('100%');
     } else {
       this.Inline(
         block.spans,
@@ -1571,7 +1609,7 @@ export struct MarkdownText {
       ForEach(this.githubRefs, (ref: GitHubReference) => {
         GitHubReferenceChip({
           reference: ref, references: this.threadRefs?.github, visible: this.githubVisible,
-          language: this.language, palette: this.palette, textSizeIndex: this.textSizeIndex,
+          language: this.language, palette: this.activePalette(), textSizeIndex: this.textSizeIndex,
         });
       }, (ref: GitHubReference): string => ref.href);
     }

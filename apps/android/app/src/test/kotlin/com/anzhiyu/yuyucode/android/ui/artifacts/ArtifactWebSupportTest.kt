@@ -80,6 +80,8 @@ class ArtifactWebSupportTest {
         assertTrue(prepared.contains("""<meta name="viewport" content="width=460"""))
         assertTrue(prepared.indexOf("width=460") < prepared.indexOf("</head>"))
         assertTrue(prepared.contains("pointer-events:none !important"))
+        assertTrue(prepared.contains("RTCPeerConnection"))
+        assertTrue(prepared.contains("x-dns-prefetch-control"))
     }
 
     @Test

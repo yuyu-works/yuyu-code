@@ -11,18 +11,21 @@ extension PlanEntry {
   var stepNumber: Int { (currentIndex ?? items.count - 1) + 1 }
 }
 
-/// Opacity from 1 to 0.38 and back over 1.6 s.
+/// Opacity from 1 to 0.38 and back over 1.6 s, run in Core Animation on the shared clock.
 struct Breathing: ViewModifier {
   let active: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  /// Extra room around `content` so the opacity mask never clips overhanging strokes or glyphs.
+  private static let bleed: CGFloat = 8
 
   func body(content: Content) -> some View {
     if active && !reduceMotion {
-      // 限制呼吸动画帧率上限为 30fps，并在 Reduce Motion 开启时静态渲染
-      TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
-        let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
-        content.opacity(0.69 + 0.31 * cos(t * 2 * .pi))
-      }
+      content
+        .padding(Self.bleed)
+        .mask {
+          LoopOpacity(low: 0.38, period: 1.6)
+        }
+        .padding(-Self.bleed)
     } else {
       content
     }

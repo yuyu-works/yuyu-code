@@ -1434,6 +1434,7 @@
     "takeoverLedgerReconnectItem": "外部渠道，按需在本机重新连接"
   },
   "unavailable": {
+    "unpairedTitle": "那台电脑还没配对",
     "unpairedBody": "先配对 Bot 所在的电脑，再打开 Bot。",
     "title": "暂时找不到这个 Bot",
     "body": "当前无法打开这个 Bot，可能仍在加载、所在电脑离线，或该 Bot 已不存在。",

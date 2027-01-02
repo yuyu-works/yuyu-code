@@ -249,7 +249,7 @@ export const BotWorkGroupRow = memo(function BotWorkGroupRow({
       </div>
       <SidebarFold open={open}>
         <ul className="flex flex-col">
-          <AnimatePresence initial={false}>
+          <AnimatePresence initial={false} presenceAffectsLayout={false}>
             {nodes.map((node, index) => (
               <SessionRow
                 key={node.summary.id}

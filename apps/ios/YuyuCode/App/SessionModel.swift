@@ -695,10 +695,8 @@ final class SessionModel {
     let waitingRows = turns.waiting > 0
     if hasWaitingRows != waitingRows { hasWaitingRows = waitingRows }
     if firstEntryId != entries.first?.id { firstEntryId = entries.first?.id }
-    let decision = entries.lazy.compactMap { entry -> DecisionEntry? in
-      if case .decision(let decision) = entry, decision.isBlockingWaiting { decision } else { nil }
-    }.first
-    if waitingDecision != decision { waitingDecision = decision }
+    let summary = ThreadEntrySummary.merge(turns.turns) { $0.facts.entrySummary }
+    if waitingDecision != summary.waitingDecision { waitingDecision = summary.waitingDecision }
     let failed = if case .notice(let notice) = entries.last { notice.severity == .error } else { false }
     if endsInError != failed { endsInError = failed }
     let facts = turns.turns.map(\.facts)
@@ -709,36 +707,23 @@ final class SessionModel {
         botWorkDirectRestricted = false
       }
     }
-    let plan = TurnPlan(entries)
-    if latestPlan != plan { latestPlan = plan }
+    if latestPlan != summary.latestPlan { latestPlan = summary.latestPlan }
     let users = facts.reduce(0) { $0 + $1.users }
     if userMessages != users { userMessages = users }
     let sent = facts.contains { $0.sent }
     if hasSentMessages != sent { hasSentMessages = sent }
     let workflow = facts.contains { $0.callsWorkflow }
     if callsWorkflow != workflow { callsWorkflow = workflow }
-    let editable = Rewind.editableOwnPromptIds(in: entries)
-    if editableOwnPromptIds != editable { editableOwnPromptIds = editable }
-    let lastUser = Rewind.lastUserEntryId(in: entries)
-    if lastTurnUserId != lastUser { lastTurnUserId = lastUser }
-    let lastEnd = Rewind.lastTurnEndId(in: entries)
-    if lastTurnEndId != lastEnd { lastTurnEndId = lastEnd }
+    if editableOwnPromptIds != summary.editableOwnPromptIds {
+      editableOwnPromptIds = summary.editableOwnPromptIds
+    }
+    if lastTurnUserId != summary.lastTurnUserId { lastTurnUserId = summary.lastTurnUserId }
+    if lastTurnEndId != summary.lastTurnEndId { lastTurnEndId = summary.lastTurnEndId }
     let latestStart = turns.turns.last.map { entries[$0.entries.lowerBound].id }
     if latestTurnStartId != latestStart { latestTurnStartId = latestStart }
-    var overtaken: Set<String> = []
-    for (before, turn) in zip(turns.turns, turns.turns.dropFirst()) {
-      guard case .user(let user) = entries[turn.entries.lowerBound], user.steered == true else { continue }
-      let end = entries[before.entries].last { if case .turnEnd = $0 { true } else { false } }
-      if let end { overtaken.insert(end.id) }
-    }
-    if overtakenEndIds != overtaken { overtakenEndIds = overtaken }
+    if overtakenEndIds != summary.overtakenEndIds { overtakenEndIds = summary.overtakenEndIds }
     // 当会话中出现已授予的 SSH 访问租约时，按需触发一次租约快照拉取以精确显示「撤销」按钮。
-    if host.state.isConnected,
-      entries.contains(where: {
-        if case .sshAccess(let ask) = $0 { return ask.activeLeaseId != nil }
-        return false
-      })
-    {
+    if host.state.isConnected, summary.hasActiveSshLease {
       let sessionId = id
       Task { [weak host] in
         await host?.ensureSshLeasesLoaded(for: sessionId)
@@ -3600,8 +3585,11 @@ struct TurnFacts {
   /// Its steps still going, by kind, and its sub-agents' sessions, for the running turn's line.
   var active: [ToolEntry.Kind: Int] = [:]
   var subagents: [String] = []
+  /// Per-turn summary merged incrementally in `entriesChanged(edit:)`.
+  let entrySummary: TurnEntrySummary
 
   init(_ entries: ArraySlice<ThreadEntry>) {
+    entrySummary = TurnEntrySummary(entries)
     for entry in entries {
       if let request = OpenRequest(entry) { requests.append(request) }
       switch entry {

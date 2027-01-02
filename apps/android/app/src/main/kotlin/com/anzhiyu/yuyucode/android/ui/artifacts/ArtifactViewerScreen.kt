@@ -4,20 +4,24 @@ import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -100,6 +104,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -117,6 +122,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -155,10 +161,13 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -183,6 +192,7 @@ import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.AllowLandscapeEffect
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
@@ -292,7 +302,7 @@ private data class RuntimeCapabilityPrompt(
 )
 
 /** 在画布上长按放图钉后待提交的临时位置锚点。 */
-private data class CanvasPinDraft(
+internal data class CanvasPinDraft(
     val worldX: Double,
     val worldY: Double,
     val page: CommentAnchor.Page?,
@@ -993,165 +1003,52 @@ fun ArtifactViewerScreen(
             )
         }
 
-        // 主体内容隔离查看区
-        Box(
+        // 主体内容隔离查看区（拆成独立子组件，给 ArtifactViewerScreen 留出充足 DEX 寄存器余量）
+        ArtifactViewerPayloadBody(
+            loading = loading,
+            errorText = errorText,
+            payload = payload,
+            titleText = titleText,
+            sandboxHostId = proxyHostId ?: host.id,
+            artifactId = artifactId,
+            host = host,
+            isHostOnline = hostUi.linkVisual == HostLinkVisual.Online,
+            isReadOnlyProxy = isReadOnlyProxy,
+            desktopView = desktopView,
+            showDocumentSource = showDocumentSource,
+            isLandscape = isLandscape,
+            slidesImmersive = slidesImmersive,
+            selectedCanvasSheetId = selectedCanvasSheetId,
+            parsedInitialPlace = parsedInitialPlace,
+            reloadNonce = reloadNonce,
+            runtimeScript = runtimeScript,
+            threads = threads,
+            activeSessions = activeSessions,
+            fetchArtifactFile = ::fetchArtifactFile,
+            onRetryLoad = { reloadNonce++ },
+            onToggleSlidesChrome = {
+                slidesChromeHidden = slidesChromeHiddenAfterTap(
+                    currentHidden = slidesChromeHidden,
+                    isLandscape = isLandscape,
+                )
+            },
+            onRuntimeMessage = ::handlePageRuntimeRequest,
+            onLinkClick = ::handleArtifactLink,
+            onSelectCanvasSheet = { selectedCanvasSheetId = it },
+            onCurrentCanvasPageChanged = { currentCanvasPage = it },
+            onLongPressCanvasPin = { draft ->
+                if (!isReadOnlyProxy) {
+                    canvasPinDraft = draft
+                    canvasPinCommentText = ""
+                }
+            },
+            onTapCanvasPin = { if (!isReadOnlyProxy) activeSheet = ViewerSheetKind.COMMENTS },
+            onOpenSession = { sid -> onNavigate(AppRoute.Session(SessionRef(host.id, sid))) },
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .then(if (slidesImmersive) Modifier else Modifier.navigationBarsPadding()),
-        ) {
-            when {
-                loading && payload == null -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 24.dp, color = colors.ink3, animated = true)
-                    }
-                }
-                errorText != null && payload == null -> {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        YuyuIconView(icon = YuyuIcon.Alert, size = 30.dp, tint = colors.dangerStrong)
-                        SelectionContainer {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text(
-                                    text = YuyuStrings.t("Could not open this artifact"),
-                                    style = YuyuType.navTitle,
-                                    color = colors.ink,
-                                )
-                                Text(text = errorText.orEmpty(), style = YuyuType.facts, color = colors.ink3)
-                            }
-                        }
-                        YuyuButton(
-                            text = YuyuStrings.t("Retry"),
-                            style = YuyuButtonStyle.Subtle,
-                            compact = true,
-                            onClick = { reloadNonce++ },
-                        )
-                    }
-                }
-                else -> {
-                    when (val p = payload) {
-                        is ViewerPayload.Page -> {
-                            SandboxedArtifactWebView(
-                                hostId = proxyHostId ?: host.id,
-                                artifactId = artifactId,
-                                html = p.html,
-                                version = p.content.version,
-                                desktopView = desktopView,
-                                runtimeScript = runtimeScript,
-                                pins = ArtifactComments.pins(threads),
-                                fetchFile = { v, path -> fetchArtifactFile(v, path) },
-                                onRuntimeMessage = ::handlePageRuntimeRequest,
-                                onExternalLink = ::handleArtifactLink,
-                                entryPath = p.entryPath,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        is ViewerPayload.Document -> {
-                            DocumentArtifactView(
-                                markdown = p.markdown,
-                                initialSection = parsedInitialPlace as? YuyuLink.Artifact.Place.Section,
-                                showSource = showDocumentSource,
-                                onLinkClick = ::handleArtifactLink,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        is ViewerPayload.Slides -> {
-                            val startSlideIndex = remember(p.deck, parsedInitialPlace) {
-                                (parsedInitialPlace as? YuyuLink.Artifact.Place.Slide)
-                                    ?.let { YuyuLink.resolveSlideIndex(p.deck.slides, it) }
-                                    ?: 0
-                            }
-                            SlidesArtifactView(
-                                deck = p.deck,
-                                version = p.content.version,
-                                fetchFile = { v, path -> fetchArtifactFile(v, path) },
-                                initialSlideIndex = startSlideIndex,
-                                isLandscape = isLandscape,
-                                chromeHidden = slidesImmersive,
-                                onToggleChrome = {
-                                    slidesChromeHidden = slidesChromeHiddenAfterTap(
-                                        currentHidden = slidesChromeHidden,
-                                        isLandscape = isLandscape,
-                                    )
-                                },
-                                onLinkClick = ::handleArtifactLink,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        is ViewerPayload.Sheet -> {
-                            SheetArtifactView(
-                                workbook = p.workbook,
-                                initialRange = parsedInitialPlace as? YuyuLink.Artifact.Place.Range,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        is ViewerPayload.Diagram -> {
-                            DiagramArtifactView(
-                                diagram = p.diagram,
-                                initialPageId = (parsedInitialPlace as? YuyuLink.Artifact.Place.Page)?.id,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        is ViewerPayload.Board -> {
-                            val activeSheetId = selectedCanvasSheetId ?: p.document.canvases.firstOrNull()?.id.orEmpty()
-                            val layout = remember(p.document, activeSheetId, p.files) {
-                                p.document.layout(activeSheetId) { it in p.files }
-                            }
-                            InteractiveCanvasArtifactView(
-                                sandboxHostId = proxyHostId ?: host.id,
-                                artifactId = artifactId,
-                                document = p.document,
-                                layout = layout,
-                                initialFrameId = (parsedInitialPlace as? YuyuLink.Artifact.Place.Frame)?.id,
-                                version = p.content.version,
-                                activeSheetId = activeSheetId,
-                                runtimeScript = runtimeScript,
-                                threads = threads,
-                                activeSessions = activeSessions,
-                                host = host,
-                                fetchFile = { v, path -> fetchArtifactFile(v, path) },
-                                onRuntimeMessage = ::handlePageRuntimeRequest,
-                                onExternalLink = ::handleArtifactLink,
-                                onSelectSheet = { selectedCanvasSheetId = it },
-                                onCurrentPageChanged = { currentCanvasPage = it },
-                                onLongPressPin = { draft ->
-                                    if (!isReadOnlyProxy) {
-                                        canvasPinDraft = draft
-                                        canvasPinCommentText = ""
-                                    }
-                                },
-                                onTapPin = { if (!isReadOnlyProxy) activeSheet = ViewerSheetKind.COMMENTS },
-                                onOpenSession = { sid ->
-                                    onNavigate(AppRoute.Session(SessionRef(host.id, sid)))
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        is ViewerPayload.UnknownType -> {
-                            UnknownArtifactTypeView(
-                                title = titleText,
-                                typeName = p.typeName,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        is ViewerPayload.Unreadable -> {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(text = p.reason, style = YuyuType.body, color = colors.ink3)
-                            }
-                        }
-                        null -> Unit
-                    }
-                }
-            }
-        }
+        )
     }
 
     // ------------------------------------------------------------------------
@@ -1293,6 +1190,192 @@ fun ArtifactViewerScreen(
             openExternalUrl(context, url)
         },
     )
+}
+
+/**
+ * Artifact 查看器主体分发组件：独立承接加载态、错误态与全部 payload 视图，
+ * 避免 `ArtifactViewerScreen` 超过 DEX 256 寄存器限制触发 ART `VerifyError`。
+ */
+@Composable
+private fun ArtifactViewerPayloadBody(
+    loading: Boolean,
+    errorText: String?,
+    payload: ViewerPayload?,
+    titleText: String,
+    sandboxHostId: String,
+    artifactId: String,
+    host: HostModel,
+    isHostOnline: Boolean,
+    isReadOnlyProxy: Boolean,
+    desktopView: Boolean,
+    showDocumentSource: Boolean,
+    isLandscape: Boolean,
+    slidesImmersive: Boolean,
+    selectedCanvasSheetId: String?,
+    parsedInitialPlace: YuyuLink.Artifact.Place?,
+    reloadNonce: Int,
+    runtimeScript: String,
+    threads: List<CommentThread>,
+    activeSessions: List<ArtifactSession>,
+    fetchArtifactFile: suspend (Int, String) -> ByteArray,
+    onRetryLoad: () -> Unit,
+    onToggleSlidesChrome: () -> Unit,
+    onRuntimeMessage: (String, (String) -> Unit) -> Unit,
+    onLinkClick: (String) -> Unit,
+    onSelectCanvasSheet: (String) -> Unit,
+    onCurrentCanvasPageChanged: (Pair<CommentAnchor.Page, String>?) -> Unit,
+    onLongPressCanvasPin: (CanvasPinDraft) -> Unit,
+    onTapCanvasPin: () -> Unit,
+    onOpenSession: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    Box(modifier = modifier) {
+        when {
+            loading && payload == null -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    DotMatrix(size = 24.dp, color = colors.ink3, animated = true)
+                }
+            }
+            errorText != null && payload == null -> {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    YuyuIconView(icon = YuyuIcon.Alert, size = 30.dp, tint = colors.dangerStrong)
+                    SelectionContainer {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = YuyuStrings.t("Could not open this artifact"),
+                                style = YuyuType.navTitle,
+                                color = colors.ink,
+                            )
+                            Text(text = errorText, style = YuyuType.facts, color = colors.ink3)
+                        }
+                    }
+                    YuyuButton(
+                        text = YuyuStrings.t("Retry"),
+                        style = YuyuButtonStyle.Subtle,
+                        compact = true,
+                        onClick = onRetryLoad,
+                    )
+                }
+            }
+            else -> {
+                when (val p = payload) {
+                    is ViewerPayload.Page -> {
+                        SandboxedArtifactWebView(
+                            hostId = sandboxHostId,
+                            artifactId = artifactId,
+                            html = p.html,
+                            version = p.content.version,
+                            desktopView = desktopView,
+                            runtimeScript = runtimeScript,
+                            pins = ArtifactComments.pins(threads),
+                            fetchFile = fetchArtifactFile,
+                            onRuntimeMessage = onRuntimeMessage,
+                            onExternalLink = onLinkClick,
+                            entryPath = p.entryPath,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    is ViewerPayload.Document -> {
+                        DocumentArtifactView(
+                            markdown = p.markdown,
+                            initialSection = parsedInitialPlace as? YuyuLink.Artifact.Place.Section,
+                            showSource = showDocumentSource,
+                            onLinkClick = onLinkClick,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    is ViewerPayload.Slides -> {
+                        val startSlideIndex = remember(p.deck, parsedInitialPlace) {
+                            (parsedInitialPlace as? YuyuLink.Artifact.Place.Slide)
+                                ?.let { YuyuLink.resolveSlideIndex(p.deck.slides, it) }
+                                ?: 0
+                        }
+                        SlidesArtifactView(
+                            deck = p.deck,
+                            version = p.content.version,
+                            fetchFile = fetchArtifactFile,
+                            initialSlideIndex = startSlideIndex,
+                            isLandscape = isLandscape,
+                            chromeHidden = slidesImmersive,
+                            onToggleChrome = onToggleSlidesChrome,
+                            onLinkClick = onLinkClick,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    is ViewerPayload.Sheet -> {
+                        SheetArtifactView(
+                            workbook = p.workbook,
+                            initialRange = parsedInitialPlace as? YuyuLink.Artifact.Place.Range,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    is ViewerPayload.Diagram -> {
+                        DiagramArtifactView(
+                            diagram = p.diagram,
+                            initialPageId = (parsedInitialPlace as? YuyuLink.Artifact.Place.Page)?.id,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    is ViewerPayload.Board -> {
+                        val activeSheetId = selectedCanvasSheetId ?: p.document.canvases.firstOrNull()?.id.orEmpty()
+                        val layout = remember(p.document, activeSheetId, p.files) {
+                            p.document.layout(activeSheetId) { it in p.files }
+                        }
+                        val sig = remember(p.content, reloadNonce) {
+                            "${p.content.version}|${p.content.files.joinToString(",") { "${it.path}:${it.size}" }}|$reloadNonce"
+                        }
+                        InteractiveCanvasArtifactView(
+                            sandboxHostId = sandboxHostId,
+                            artifactId = artifactId,
+                            document = p.document,
+                            layout = layout,
+                            initialFrameId = (parsedInitialPlace as? YuyuLink.Artifact.Place.Frame)?.id,
+                            version = p.content.version,
+                            activeSheetId = activeSheetId,
+                            runtimeScript = runtimeScript,
+                            threads = threads,
+                            activeSessions = activeSessions,
+                            host = host,
+                            fetchFile = fetchArtifactFile,
+                            onRuntimeMessage = onRuntimeMessage,
+                            onExternalLink = onLinkClick,
+                            onSelectSheet = onSelectCanvasSheet,
+                            onCurrentPageChanged = onCurrentCanvasPageChanged,
+                            onLongPressPin = if (isReadOnlyProxy) { _ -> } else onLongPressCanvasPin,
+                            onTapPin = if (isReadOnlyProxy) { {} } else onTapCanvasPin,
+                            onOpenSession = onOpenSession,
+                            contentSignature = sig,
+                            isHostOnline = isHostOnline,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    is ViewerPayload.UnknownType -> {
+                        UnknownArtifactTypeView(
+                            title = titleText,
+                            typeName = p.typeName,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    is ViewerPayload.Unreadable -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(text = p.reason, style = YuyuType.body, color = colors.ink3)
+                        }
+                    }
+                    null -> Unit
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -4553,7 +4636,7 @@ private fun canvasNoteColor(color: CanvasNote.NoteColor, isDark: Boolean): Color
 }
 
 @Composable
-private fun InteractiveCanvasArtifactView(
+internal fun InteractiveCanvasArtifactView(
     sandboxHostId: String,
     artifactId: String,
     document: CanvasDocument,
@@ -4574,18 +4657,72 @@ private fun InteractiveCanvasArtifactView(
     onTapPin: () -> Unit,
     onOpenSession: (String) -> Unit,
     modifier: Modifier = Modifier,
+    contentSignature: String = "",
+    isHostOnline: Boolean = true,
+    previewRenderer: (@Composable (CanvasFramePreviewSpec, Modifier) -> Unit)? = null,
+    lowMemorySignal: Int = 0,
+    lowMemoryPauseMs: Long = CANVAS_LOW_MEMORY_PAUSE_MS,
 ) {
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val appContext = LocalContext.current.applicationContext
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val trimScope = rememberCoroutineScope()
 
-    var zoom by remember(activeSheetId) { mutableFloatStateOf(0.4f) }
-    var panX by remember(activeSheetId) { mutableFloatStateOf(0f) }
-    var panY by remember(activeSheetId) { mutableFloatStateOf(0f) }
-    var initialized by remember(activeSheetId) { mutableStateOf(false) }
-    var pendingFrameId by remember(initialFrameId) { mutableStateOf(initialFrameId) }
-    var selectedPageIndex by remember(activeSheetId) { mutableIntStateOf(0) }
-    var focusedPageIndex by remember(activeSheetId) { mutableStateOf<Int?>(null) }
+    var zoom by remember(sandboxHostId, artifactId, activeSheetId) { mutableFloatStateOf(0.4f) }
+    var panX by remember(sandboxHostId, artifactId, activeSheetId) { mutableFloatStateOf(0f) }
+    var panY by remember(sandboxHostId, artifactId, activeSheetId) { mutableFloatStateOf(0f) }
+    var initialized by remember(sandboxHostId, artifactId, activeSheetId) { mutableStateOf(false) }
+    var pendingFrameId by remember(sandboxHostId, artifactId, initialFrameId) { mutableStateOf(initialFrameId) }
+    var selectedPageIndex by remember(sandboxHostId, artifactId, activeSheetId) { mutableIntStateOf(0) }
+    var focusedPageIndex by remember(sandboxHostId, artifactId, activeSheetId) { mutableStateOf<Int?>(null) }
+
+    val safeSelectedIndex = clampCanvasPageIndex(selectedPageIndex, layout.pages.size)
+    LaunchedEffect(layout.pages.size, sandboxHostId, artifactId, activeSheetId) {
+        val clamped = clampCanvasPageIndex(selectedPageIndex, layout.pages.size)
+        if (selectedPageIndex != clamped) selectedPageIndex = clamped
+        val focus = focusedPageIndex
+        if (focus != null && focus !in layout.pages.indices) focusedPageIndex = null
+    }
+
+    val stillStore = remember(sandboxHostId, artifactId, version, activeSheetId, contentSignature) { CanvasStillStore() }
+    val st = remember(stillStore) { CanvasStillRuntimeState(isHostOnline) }
+    var inBackground by remember { mutableStateOf(false) }
+
+    DisposableEffect(stillStore, lifecycleOwner, appContext) {
+        val obs = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_STOP) inBackground = true
+            else if (e == Lifecycle.Event.ON_START) {
+                inBackground = false
+                st.lowMemoryPaused = false
+            }
+        }
+        val cb = object : ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) { if (isCanvasLowMemoryTrimLevel(level)) st.triggerLowMemory() }
+            override fun onConfigurationChanged(newConfig: Configuration) = Unit
+            @Deprecated("Deprecated in Java") override fun onLowMemory() { st.triggerLowMemory() }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        appContext.registerComponentCallbacks(cb)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(obs)
+            appContext.unregisterComponentCallbacks(cb)
+            stillStore.clear()
+        }
+    }
+    LaunchedEffect(lowMemorySignal, stillStore) {
+        if (lowMemorySignal > 0) st.triggerLowMemory()
+    }
+    LaunchedEffect(stillStore, st.lowMemorySeq) {
+        if (st.lowMemorySeq > 0 && st.lowMemoryPaused) {
+            delay(lowMemoryPauseMs)
+            st.lowMemoryPaused = false
+        }
+    }
+    LaunchedEffect(isHostOnline, stillStore) {
+        st.handleHostOnlineChange(isHostOnline)
+    }
 
     // 聚焦单页时按系统返回键优先退出聚焦回到画布
     BackHandler(enabled = focusedPageIndex != null) {
@@ -4595,8 +4732,8 @@ private fun InteractiveCanvasArtifactView(
     val pageBoxes = remember(layout) { layout.pageBoxes }
 
     // 同步当前选中页给外部 CommentsSheet
-    LaunchedEffect(selectedPageIndex, focusedPageIndex, layout) {
-        val activeIdx = focusedPageIndex ?: selectedPageIndex
+    LaunchedEffect(safeSelectedIndex, focusedPageIndex, layout) {
+        val activeIdx = focusedPageIndex ?: safeSelectedIndex
         val placed = layout.pages.getOrNull(activeIdx)
         if (placed != null) {
             onCurrentPageChanged(
@@ -4607,22 +4744,32 @@ private fun InteractiveCanvasArtifactView(
         }
     }
 
-    BoxWithConstraints(
-        modifier = modifier
-            .background(if (colors.isDark) Color(0xFF121316) else Color(0xFFF6F7F9)),
-    ) {
+    val canvasBg = if (colors.isDark) Color(0xFF121316) else Color(0xFFF6F7F9)
+    BoxWithConstraints(modifier = modifier) {
         val viewportW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val viewportH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+        val fitAllZoom = remember(layout, viewportW, viewportH) {
+            min((viewportW - 96f) / layout.width.coerceAtLeast(320.0).toFloat(), (viewportH - 144f) / layout.height.coerceAtLeast(240.0).toFloat()).coerceIn(0.12f, 1.5f)
+        }
+        val frameRects = remember(layout.pages) {
+            layout.pages.mapIndexed { idx, p -> CanvasFrameRect(idx, p.x, p.y, p.page.width, p.page.height, !p.page.blank && !p.page.file.isNullOrBlank()) }
+        }
+        val canvasViewport = CanvasViewport(panX.toDouble(), panY.toDouble(), zoom.toDouble(), fitAllZoom.toDouble(), viewportW.toDouble(), viewportH.toDouble())
+        val latestViewport by rememberUpdatedState(canvasViewport)
+        val latestFrameRects by rememberUpdatedState(frameRects)
+        fun stillSizeFor(p: com.anzhiyu.yuyucode.kit.model.PlacedPage): CanvasStillSize {
+            val d = density.density.coerceIn(1f, 4f).toDouble()
+            return computeCanvasStillSize(p.page.width, p.page.height, (p.page.width * fitAllZoom) / d, d)
+        }
 
         fun fitAll() {
             val contentW = layout.width.coerceAtLeast(320.0).toFloat()
             val contentH = layout.height.coerceAtLeast(240.0).toFloat()
-            val pad = 48f
-            val fitZ = min((viewportW - pad * 2f) / contentW, (viewportH - pad * 3f) / contentH)
-                .coerceIn(0.12f, 1.5f)
-            zoom = fitZ
-            panX = (viewportW - contentW * fitZ) / 2f - layout.x.toFloat() * fitZ
-            panY = (viewportH - contentH * fitZ) / 2f - layout.y.toFloat() * fitZ
+            zoom = fitAllZoom
+            panX = (viewportW - contentW * fitAllZoom) / 2f - layout.x.toFloat() * fitAllZoom
+            panY = (viewportH - contentH * fitAllZoom) / 2f - layout.y.toFloat() * fitAllZoom
+            st.lowMemoryPaused = false
+            st.viewportEpoch++
         }
 
         fun focusPage(index: Int) {
@@ -4634,6 +4781,7 @@ private fun InteractiveCanvasArtifactView(
             zoom = fitZ
             panX = (viewportW - pw * fitZ) / 2f - placed.x.toFloat() * fitZ
             panY = (viewportH - ph * fitZ) / 2f - placed.y.toFloat() * fitZ
+            st.viewportEpoch++
         }
 
         fun zoomAroundViewportCenter(factor: Float) {
@@ -4648,9 +4796,10 @@ private fun InteractiveCanvasArtifactView(
             zoom = next.zoom
             panX = next.panX
             panY = next.panY
+            st.viewportEpoch++
         }
 
-        LaunchedEffect(activeSheetId, layout, viewportW, viewportH) {
+        LaunchedEffect(sandboxHostId, artifactId, activeSheetId, layout, viewportW, viewportH) {
             if (!initialized && (layout.pages.isNotEmpty() || layout.notes.isNotEmpty())) {
                 initialized = true
                 val frame = pendingFrameId?.let { id -> layout.pages.indexOfFirst { it.page.id == id } }
@@ -4664,12 +4813,119 @@ private fun InteractiveCanvasArtifactView(
             }
         }
 
+        val hardPaused = focusedPageIndex != null || inBackground || st.lowMemoryPaused || !initialized
+        LaunchedEffect(stillStore, st.stillVersion, st.lowMemorySeq, st.isInteracting, st.viewportEpoch) {
+            val plan = planCanvasStillTrim(
+                latestFrameRects,
+                latestViewport,
+                stillStore.entries(),
+                lowMemory = st.lowMemoryPaused,
+            )
+            if (st.isInteracting) {
+                if (st.lowMemoryPaused && stillStore.evictOnly(plan.evict)) st.stillVersion++
+                return@LaunchedEffect
+            }
+            if (stillStore.evictOnly(plan.evict)) st.stillVersion++
+            val jobs = stillStore.beginShrinks(plan.shrink)
+            if (jobs.isNotEmpty()) {
+                trimScope.launch {
+                    for ((item, origBmp) in jobs) {
+                        val scaled = withContext(Dispatchers.Default) {
+                            runCatching {
+                                Bitmap.createScaledBitmap(origBmp, item.widthPx, item.heightPx, true)
+                            }.getOrNull()
+                        }
+                        if (stillStore.finishShrink(item.index, origBmp, scaled)) {
+                            st.stillVersion++
+                        }
+                    }
+                }
+            }
+        }
+        LaunchedEffect(
+            stillStore, st.stillVersion, hardPaused, st.isInteracting, safeSelectedIndex,
+            st.failedIndices, st.stoppedIndices, st.autoOpenCounts, st.viewportEpoch, viewportW, viewportH, st.capturingIndex,
+        ) {
+            val captured = stillStore.snapshotKeys()
+            val shrunk = if (st.lowMemoryPaused) emptySet() else stillStore.shrunkKeys()
+            val kept = resolveInFlightCanvasCapture(
+                latestFrameRects, latestViewport, safeSelectedIndex, st.capturingIndex,
+                captured, st.failedIndices, st.stoppedIndices, st.isInteracting, hardPaused, shrunk,
+            )
+            if (kept != null) {
+                st.capturingIndex = kept
+                return@LaunchedEffect
+            }
+            val next = if (hardPaused || st.isInteracting) null else selectNextCanvasCapture(
+                latestFrameRects, latestViewport, safeSelectedIndex, captured, st.failedIndices, st.stoppedIndices, false, st.autoOpenCounts, shrunk = shrunk,
+            )
+            if (next != null) st.autoOpenCounts = st.autoOpenCounts + (next to ((st.autoOpenCounts[next] ?: 0) + 1))
+            st.capturingIndex = next
+        }
+        LaunchedEffect(stillStore, st.capturingIndex, st.isInteracting) {
+            val idx = st.capturingIndex ?: return@LaunchedEffect
+            if (st.isInteracting) return@LaunchedEffect
+            delay(12_000L)
+            if (st.capturingIndex == idx && (stillStore.get(idx) == null || stillStore.isShrunk(idx))) {
+                st.onFrameOutcome(idx, stopped = false)
+            }
+        }
+        val plannedLive = selectLiveCanvasFrames(
+            frameRects, canvasViewport, safeSelectedIndex, st.capturingIndex,
+            st.failedIndices, st.stoppedIndices, focusedPageIndex != null, inBackground, st.lowMemoryPaused,
+        ).toSet()
+        val livePageIndices = if (st.isInteracting && focusedPageIndex == null) {
+            st.stableLive.filterTo(LinkedHashSet()) { it !in st.failedIndices && it !in st.stoppedIndices }
+        } else {
+            plannedLive.also { st.stableLive = it }
+        }
+        val activeCaptureIdx = st.capturingIndex?.takeIf { it in livePageIndices && it != safeSelectedIndex }
+        val capPlaced = activeCaptureIdx?.let { layout.pages.getOrNull(it) }
+        val capFile = capPlaced?.page?.file
+        if (activeCaptureIdx != null && capPlaced != null && !capFile.isNullOrBlank()) {
+            val sz = stillSizeFor(capPlaced)
+            val sc = min(1f, min(viewportW / sz.widthPx, viewportH / sz.heightPx))
+            val sw = (sz.widthPx * sc).roundToInt().coerceAtLeast(1)
+            val sh = (sz.heightPx * sc).roundToInt().coerceAtLeast(1)
+            val capNonce = st.retryNonces[activeCaptureIdx] ?: 0
+            key("cap", stillStore, activeCaptureIdx, capNonce) {
+                CanvasFramePreviewWebView(
+                    sandboxHostId, artifactId, version, capFile,
+                    capPlaced.page.width.toInt().coerceAtLeast(64), capPlaced.page.height.toInt().coerceAtLeast(64),
+                    sw, sh, fetchFile, Modifier.size(with(density) { sw.toDp() }, with(density) { sh.toDp() }),
+                    sz, true, true, capNonce, activeCaptureIdx, previewRenderer, {},
+                    { st.onStillReady(stillStore, activeCaptureIdx, it) },
+                    { st.onFrameOutcome(activeCaptureIdx, false) },
+                    { st.onFrameOutcome(activeCaptureIdx, true) },
+                )
+            }
+        }
+
         // 画布手势交互区（双指缩放 + 单指平移 + 长按放图钉）
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(canvasBg)
                 .clipToBounds()
-                .pointerInput(activeSheetId, layout) {
+                .pointerInput(sandboxHostId, artifactId, activeSheetId) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var active = false
+                        do {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            if (!active && (ev.changes.count { it.pressed } >= 2 || ev.changes.any { it.positionChanged() })) {
+                                active = true
+                                st.isInteracting = true
+                            }
+                        } while (ev.changes.any { it.pressed })
+                        if (active) {
+                            st.isInteracting = false
+                            st.lowMemoryPaused = false
+                            st.viewportEpoch++
+                        }
+                    }
+                }
+                .pointerInput(sandboxHostId, artifactId, activeSheetId, layout) {
                     detectTransformGestures { centroid, pan, gestureZoom, _ ->
                         val next = computeCanvasZoomAroundAnchor(
                             currentZoom = zoom,
@@ -4686,7 +4942,7 @@ private fun InteractiveCanvasArtifactView(
                         panY = next.panY
                     }
                 }
-                .pointerInput(activeSheetId, layout) {
+                .pointerInput(sandboxHostId, artifactId, activeSheetId, layout) {
                     detectTapGestures(
                         onDoubleTap = { pos ->
                             val wx = ((pos.x - panX) / zoom).toDouble()
@@ -4825,25 +5081,6 @@ private fun InteractiveCanvasArtifactView(
             }
 
             // 2) 页面画框、便签与图钉：放入无界画布世界层，彻底绕开父 Box 屏幕宽高钳制导致放大裁切
-            val livePageIndices = remember(layout.pages, selectedPageIndex, panX, panY, zoom, viewportW, viewportH) {
-                val centerWorldX = ((viewportW / 2f) - panX) / zoom
-                val centerWorldY = ((viewportH / 2f) - panY) / zoom
-                layout.pages.indices
-                    .filter { !layout.pages[it].page.blank && !layout.pages[it].page.file.isNullOrBlank() }
-                    .sortedBy { idx ->
-                        if (idx == selectedPageIndex) {
-                            -1.0
-                        } else {
-                            val p = layout.pages[idx]
-                            val dx = (p.x + p.page.width / 2.0) - centerWorldX
-                            val dy = (p.y + p.page.height / 2.0) - centerWorldY
-                            dx * dx + dy * dy
-                        }
-                    }
-                    .take(8)
-                    .toSet()
-            }
-
             val stickyBg = if (colors.isDark) Color(0xFF5A4812) else Color(0xFFFFF0B3)
             val stickyInk = if (colors.isDark) Color(0xFFFDEEB5) else Color(0xFF4D3B00)
             val coordRegex = remember { Regex("""@\((-?\d+),(-?\d+)\)""") }
@@ -4860,7 +5097,7 @@ private fun InteractiveCanvasArtifactView(
                         panY = panY,
                     )
                     val wDp = with(density) { frame.widthPx.toDp() }
-                    val isSelected = idx == selectedPageIndex
+                    val isSelected = idx == safeSelectedIndex
                     val drawingAgent = activeSessions.firstOrNull {
                         it.editing && (it.focus?.page == placed.page.id || it.focus?.path == placed.page.file)
                     }
@@ -4900,6 +5137,9 @@ private fun InteractiveCanvasArtifactView(
                         }
                     }
 
+                    val pageFile = placed.page.file
+                    val stillBmp = st.stillVersion.let { stillStore.get(idx) }
+                    val showRetry = !placed.page.blank && !pageFile.isNullOrBlank() && stillBmp == null && (idx in st.failedIndices || idx in st.stoppedIndices)
                     Box(
                         modifier = Modifier
                             .canvasWorldPlacement(
@@ -4908,6 +5148,7 @@ private fun InteractiveCanvasArtifactView(
                                 fixedWidthPx = frame.widthPx,
                                 fixedHeightPx = frame.heightPx,
                             )
+                            .testTag("canvas-frame-$idx")
                             .shadow(if (isSelected) 10.dp else 4.dp, RoundedCornerShape(8.dp))
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (placed.page.blank) colors.subtle else Color.White)
@@ -4917,57 +5158,47 @@ private fun InteractiveCanvasArtifactView(
                                 shape = RoundedCornerShape(8.dp),
                             )
                             .clickable {
-                                if (selectedPageIndex == idx && !placed.page.blank && !placed.page.file.isNullOrBlank()) {
+                                st.lowMemoryPaused = false
+                                if (showRetry) {
+                                    st.retryManual(idx)
+                                    selectedPageIndex = idx
+                                } else if (safeSelectedIndex == idx && !placed.page.blank && !pageFile.isNullOrBlank()) {
                                     focusedPageIndex = idx
                                 } else {
                                     selectedPageIndex = idx
                                 }
                             },
                     ) {
-                        val pageFile = placed.page.file
-                        if (!placed.page.blank && !pageFile.isNullOrBlank() && idx in livePageIndices) {
-                            key(placed.page.id ?: pageFile) {
-                                CanvasFramePreviewWebView(
-                                    hostId = sandboxHostId,
-                                    artifactId = artifactId,
-                                    version = version,
-                                    pageFile = pageFile,
-                                    pageWidthCss = placed.page.width.toInt().coerceAtLeast(64),
-                                    pageHeightCss = placed.page.height.toInt().coerceAtLeast(64),
-                                    renderedWidthPx = frame.widthPx,
-                                    renderedHeightPx = frame.heightPx,
-                                    fetchFile = fetchFile,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
+                        if (stillBmp != null) {
+                            Image(remember(stillBmp) { stillBmp.asImageBitmap() }, null, Modifier.fillMaxSize().testTag("canvas-still-$idx"), contentScale = ContentScale.FillBounds)
                         } else {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    text = pageTitle,
-                                    style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${placed.page.width.toInt()}×${placed.page.height.toInt()}",
-                                    style = YuyuType.tag,
-                                    color = colors.ink3,
-                                    maxLines = 1,
-                                )
-                                if (placed.page.blank) {
+                            Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(pageTitle, style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${placed.page.width.toInt()}×${placed.page.height.toInt()}", style = YuyuType.tag, color = colors.ink3, maxLines = 1)
+                                if (placed.page.blank || showRetry) {
                                     Spacer(Modifier.height(4.dp))
                                     Text(
-                                        text = YuyuStrings.t("Drawing…"),
-                                        style = YuyuType.tag,
-                                        color = colors.faint,
+                                        YuyuStrings.t(if (placed.page.blank) "Drawing…" else "Couldn’t load. Tap to retry."),
+                                        style = YuyuType.tag, color = if (placed.page.blank) colors.faint else colors.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                            }
+                        }
+                        if (!placed.page.blank && !pageFile.isNullOrBlank() && idx in livePageIndices && idx != activeCaptureIdx) {
+                            val nonce = st.retryNonces[idx] ?: 0
+                            val needsFreshStill = stillBmp == null || (stillStore.isShrunk(idx) && !st.lowMemoryPaused)
+                            key(stillStore, placed.page.id ?: pageFile, nonce) {
+                                var painted by remember(stillStore, idx, nonce) { mutableStateOf(false) }
+                                CanvasFramePreviewWebView(
+                                    sandboxHostId, artifactId, version, pageFile,
+                                    placed.page.width.toInt().coerceAtLeast(64), placed.page.height.toInt().coerceAtLeast(64),
+                                    frame.widthPx, frame.heightPx, fetchFile, Modifier.fillMaxSize().alpha(if (painted) 1f else 0.004f),
+                                    stillSizeFor(placed), false, needsFreshStill, nonce, idx, previewRenderer,
+                                    { painted = true },
+                                    { st.onStillReady(stillStore, idx, it) },
+                                    { st.onFrameOutcome(idx, false) },
+                                    { st.onFrameOutcome(idx, true) },
+                                )
                             }
                         }
 
@@ -5160,25 +5391,25 @@ private fun InteractiveCanvasArtifactView(
                 YuyuIconView(
                     icon = YuyuIcon.ChevronLeft,
                     size = 15.dp,
-                    tint = if (selectedPageIndex > 0) colors.ink else colors.disabled,
+                    tint = if (safeSelectedIndex > 0) colors.ink else colors.disabled,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .clickable(enabled = selectedPageIndex > 0) { focusPage(selectedPageIndex - 1) }
+                        .clickable(enabled = safeSelectedIndex > 0) { focusPage(safeSelectedIndex - 1) }
                         .padding(5.dp),
                 )
                 Text(
-                    text = "${selectedPageIndex + 1}/${layout.pages.size}",
+                    text = "${safeSelectedIndex + 1}/${layout.pages.size}",
                     style = YuyuType.tag,
                     color = colors.ink2,
-                    modifier = Modifier.clickable { focusPage(selectedPageIndex) },
+                    modifier = Modifier.clickable { focusPage(safeSelectedIndex) },
                 )
                 YuyuIconView(
                     icon = YuyuIcon.ChevronRight,
                     size = 15.dp,
-                    tint = if (selectedPageIndex < layout.pages.lastIndex) colors.ink else colors.disabled,
+                    tint = if (safeSelectedIndex < layout.pages.lastIndex) colors.ink else colors.disabled,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .clickable(enabled = selectedPageIndex < layout.pages.lastIndex) { focusPage(selectedPageIndex + 1) }
+                        .clickable(enabled = safeSelectedIndex < layout.pages.lastIndex) { focusPage(safeSelectedIndex + 1) }
                         .padding(5.dp),
                 )
             }
@@ -5192,7 +5423,7 @@ private fun InteractiveCanvasArtifactView(
                     .clickable { fitAll() }
                     .padding(horizontal = 7.dp, vertical = 4.dp),
             )
-            val focusedCandidate = layout.pages.getOrNull(selectedPageIndex)
+            val focusedCandidate = layout.pages.getOrNull(safeSelectedIndex)
             if (focusedCandidate != null && !focusedCandidate.page.blank && !focusedCandidate.page.file.isNullOrBlank()) {
                 Text(
                     text = if (YuyuStrings.isChinese()) "聚焦" else "Focus",
@@ -5201,17 +5432,16 @@ private fun InteractiveCanvasArtifactView(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(colors.primaryBg)
-                        .clickable { focusedPageIndex = selectedPageIndex }
+                        .clickable { focusedPageIndex = safeSelectedIndex }
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                 )
             }
         }
 
         // 单页全屏交互聚焦层（对齐 iOS FocusedPageView：可真实点击交互、上下翻页并返回画布）
-        val activeFocusIdx = focusedPageIndex
+        val activeFocusIdx = focusedPageIndex?.takeIf { it in layout.pages.indices }
         val activeFocusPlaced = activeFocusIdx?.let { layout.pages.getOrNull(it) }
-        val activeFocusFile = activeFocusPlaced?.page?.file
-        if (activeFocusIdx != null && activeFocusPlaced != null && !activeFocusFile.isNullOrBlank()) {
+        if (activeFocusIdx != null && activeFocusPlaced != null) {
             CanvasFocusedPageOverlay(
                 hostId = sandboxHostId,
                 artifactId = artifactId,
@@ -5236,6 +5466,7 @@ private fun InteractiveCanvasArtifactView(
                 },
                 onClose = { focusedPageIndex = null },
                 modifier = Modifier.fillMaxSize(),
+                contentRenderer = previewRenderer?.let { { _, m -> Box(m.testTag("canvas-focused-web")) } },
             )
         }
     }
@@ -5331,6 +5562,7 @@ private class CanvasScaledWebContainer(
     private val surfaceWidthPx: Int,
     private val surfaceHeightPx: Int,
     val webView: WebView,
+    val disposed: AtomicBoolean = AtomicBoolean(false),
 ) : ViewGroup(context) {
     init {
         clipChildren = false
@@ -5407,27 +5639,32 @@ private fun CanvasFramePreviewWebView(
     renderedHeightPx: Int,
     fetchFile: suspend (Int, String) -> ByteArray,
     modifier: Modifier = Modifier,
+    targetStillSize: CanvasStillSize = CanvasStillSize(480, 300), captureOnly: Boolean = false,
+    needsStill: Boolean = true, retryNonce: Int = 0, pageIndex: Int = 0,
+    previewRenderer: (@Composable (CanvasFramePreviewSpec, Modifier) -> Unit)? = null,
+    onPainted: () -> Unit = {}, onStillCaptured: (Bitmap) -> Unit = {},
+    onFetchFailed: () -> Unit = {}, onProcessStopped: () -> Unit = {},
 ) {
+    if (previewRenderer != null) {
+        previewRenderer(CanvasFramePreviewSpec(pageIndex, version, pageFile, targetStillSize, needsStill, retryNonce, fetchFile, onPainted, onStillCaptured, onFetchFailed), modifier)
+        return
+    }
     val density = LocalDensity.current
     val cleanPath = pageFile.trimStart('/').ifEmpty { ArtifactPaths.ENTRY }
     val sandboxHost = remember(hostId, artifactId) { artifactSandboxHost(hostId, artifactId) }
-    var html by remember(version, cleanPath) { mutableStateOf<String?>(null) }
+    var html by remember(version, cleanPath, retryNonce) { mutableStateOf<String?>(null) }
+    val curPainted by rememberUpdatedState(onPainted)
+    val curCaptured by rememberUpdatedState(onStillCaptured)
+    val curFailed by rememberUpdatedState(onFetchFailed)
+    val curStopped by rememberUpdatedState(onProcessStopped)
+    val needsStillRef = remember { AtomicBoolean(needsStill) }.apply { set(needsStill) }
+    val targetStillRef = remember { AtomicReference(targetStillSize) }.apply { set(targetStillSize) }
 
-    LaunchedEffect(version, cleanPath) {
-        html = runCatching {
-            withContext(Dispatchers.IO) {
-                String(fetchFile(version, cleanPath), Charsets.UTF_8)
-            }
-        }.getOrNull()
+    LaunchedEffect(version, cleanPath, retryNonce) {
+        val loaded = runCatching { withContext(Dispatchers.IO) { String(fetchFile(version, cleanPath), Charsets.UTF_8) } }.getOrNull()
+        if (loaded != null) html = loaded else curFailed()
     }
-
-    val rawHtml = html
-    if (rawHtml == null) {
-        Box(modifier.background(Palette.colors.subtle), contentAlignment = Alignment.Center) {
-            DotMatrix(size = 16.dp, color = Palette.colors.ink3, animated = true)
-        }
-        return
-    }
+    val rawHtml = html ?: return
 
     val pageUrl = remember(sandboxHost, version, cleanPath) {
         buildArtifactSandboxUrl(sandboxHost, version, cleanPath)
@@ -5435,12 +5672,9 @@ private fun CanvasFramePreviewWebView(
     val preparedHtml = remember(rawHtml, pageWidthCss) {
         prepareCanvasFramePreviewHtml(rawHtml = rawHtml, pageWidthCss = pageWidthCss)
     }
-    val surface = remember(pageWidthCss, pageHeightCss, density.density) {
-        computeCanvasPreviewSurfaceSize(
-            pageWidthCss = pageWidthCss,
-            pageHeightCss = pageHeightCss,
-            density = density.density,
-        )
+    val surface = remember(captureOnly, targetStillSize, pageWidthCss, pageHeightCss, density.density) {
+        if (captureOnly) targetStillSize.toPreviewSurface(pageWidthCss)
+        else computeCanvasPreviewSurfaceSize(pageWidthCss, pageHeightCss, density.density, max(targetStillSize.widthPx, 960).coerceAtMost(CANVAS_STILL_MAX_WIDTH_PX))
     }
 
     val currentFetchFile by rememberUpdatedState(fetchFile)
@@ -5463,13 +5697,15 @@ private fun CanvasFramePreviewWebView(
         ),
     )
 
-    var loadedKey by remember { mutableStateOf("") }
-    var renderRecoveryNonce by remember { mutableIntStateOf(0) }
+    val loadedKeyRef = remember { AtomicReference("") }
+    val capturedKeyRef = remember { AtomicReference("") }
+    val visualSeq = remember { AtomicLong(0L) }
 
-    key(renderRecoveryNonce, surface.widthPx, surface.heightPx) {
+    key(surface.widthPx, surface.heightPx) {
         AndroidView(
             modifier = modifier,
             factory = { ctx ->
+                val viewDisposed = AtomicBoolean(false)
                 // 覆写触控分发返回 false，保证画布拖拽、双指缩放与点击/双击手势 100% 穿透到外层 Compose
                 val previewWebView = object : WebView(ctx) {
                     override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean = false
@@ -5564,9 +5800,28 @@ private fun CanvasFramePreviewWebView(
                             }
                         }
 
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            if (view == null || viewDisposed.get() || url.isNullOrBlank() || url == "about:blank") return
+                            val loadTag = loadedKeyRef.get()
+                            val reqId = visualSeq.incrementAndGet()
+                            view.postVisualStateCallback(reqId, object : WebView.VisualStateCallback() {
+                                override fun onComplete(requestId: Long) {
+                                    if (requestId != reqId || viewDisposed.get()) return
+                                    view.postOnAnimation {
+                                        if (viewDisposed.get()) return@postOnAnimation
+                                        curPainted()
+                                        if (needsStillRef.get() && capturedKeyRef.compareAndSet("", loadTag)) {
+                                            captureWebViewStill(view, targetStillRef.get())?.let(curCaptured)
+                                        }
+                                    }
+                                }
+                            })
+                        }
+                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                            if (request?.isForMainFrame == true && !viewDisposed.get()) curFailed()
+                        }
                         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                            loadedKey = ""
-                            renderRecoveryNonce++
+                            if (!viewDisposed.get()) curStopped()
                             return true
                         }
                     }
@@ -5576,6 +5831,7 @@ private fun CanvasFramePreviewWebView(
                     surfaceWidthPx = surface.widthPx,
                     surfaceHeightPx = surface.heightPx,
                     webView = previewWebView,
+                    disposed = viewDisposed,
                 ).apply {
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -5586,14 +5842,16 @@ private fun CanvasFramePreviewWebView(
             },
             update = { container ->
                 container.applyPreviewScale(renderedWidthPx, renderedHeightPx)
-                val key = "$renderRecoveryNonce|$sandboxHost|$version|$cleanPath|${surface.widthPx}x${surface.heightPx}|${preparedHtml.hashCode()}"
-                if (loadedKey != key) {
-                    loadedKey = key
+                val key = "$sandboxHost|$version|$cleanPath|${surface.widthPx}x${surface.heightPx}|${preparedHtml.hashCode()}|$retryNonce"
+                if (loadedKeyRef.get() != key) {
+                    loadedKeyRef.set(key)
+                    capturedKeyRef.set("")
                     container.webView.setInitialScale(surface.initialScalePercent)
                     container.webView.loadUrl(pageUrl)
                 }
             },
             onRelease = { container ->
+                container.disposed.set(true)
                 container.webView.stopLoading()
                 container.removeView(container.webView)
                 container.webView.destroy()
@@ -5620,14 +5878,17 @@ private fun CanvasFocusedPageOverlay(
     onNext: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    contentRenderer: (@Composable (String, Modifier) -> Unit)? = null,
 ) {
     val colors = Palette.colors
+    val isBlankPage = placed.page.blank || placed.page.file.isNullOrBlank()
     val pageFile = placed.page.file ?: ArtifactPaths.ENTRY
     val pageTitle = placed.page.name ?: YuyuStrings.tf("Page %lld", placed.page.number)
-    var html by remember(version, pageFile) { mutableStateOf<String?>(null) }
-    var failed by remember(version, pageFile) { mutableStateOf(false) }
+    var html by remember(version, pageFile, isBlankPage) { mutableStateOf<String?>(null) }
+    var failed by remember(version, pageFile, isBlankPage) { mutableStateOf(false) }
 
-    LaunchedEffect(version, pageFile) {
+    LaunchedEffect(version, pageFile, isBlankPage) {
+        if (isBlankPage) return@LaunchedEffect
         html = runCatching {
             withContext(Dispatchers.IO) {
                 String(fetchFile(version, pageFile), Charsets.UTF_8)
@@ -5695,6 +5956,7 @@ private fun CanvasFocusedPageOverlay(
                         size = 16.dp,
                         tint = if (pageIndex < totalPages - 1) colors.ink else colors.disabled,
                         modifier = Modifier
+                            .testTag("canvas-focus-next")
                             .clip(CircleShape)
                             .clickable(enabled = pageIndex < totalPages - 1, onClick = onNext)
                             .padding(4.dp),
@@ -5705,7 +5967,17 @@ private fun CanvasFocusedPageOverlay(
         HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
 
         val contentHtml = html
-        if (contentHtml == null) {
+        if (isBlankPage) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("canvas-focused-blank"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(YuyuStrings.t("Drawing…"), style = YuyuType.body, color = colors.faint)
+            }
+        } else if (contentHtml == null) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -5718,6 +5990,8 @@ private fun CanvasFocusedPageOverlay(
                     DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
+        } else if (contentRenderer != null) {
+            contentRenderer(contentHtml, Modifier.weight(1f).fillMaxWidth())
         } else {
             SandboxedArtifactWebView(
                 hostId = hostId,

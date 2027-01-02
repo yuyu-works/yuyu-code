@@ -385,7 +385,7 @@ struct UsageTile {
     let today = page.calendar.day(of: now)
     let from = page.calendar.add(days: -29, to: today)
     let days = page.days(agent: nil).filter { $0.day >= from }
-    self.today = days.last { $0.day == today }?.total ?? 0
+    self.today = UsagePageMerge.tileToday(page, now: now)
     month = days.reduce(0) { $0 + $1.total }
     let summed = days.reduce(into: TokenParts()) { $0.add($1.parts) }
     currencyCosts = summed.pricedCurrencies

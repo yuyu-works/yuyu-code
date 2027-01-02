@@ -92,9 +92,9 @@ import {
   runWithoutUnsavedGuard,
   useUnsavedGuard,
 } from '@renderer/stores/unsaved-guard'
-import { openBotManage, openSession } from '@renderer/stores/view'
+import { openBotManage } from '@renderer/stores/view'
 import { refreshBotMemoryOverview, useBotMemoryStore } from './bot-memory-store'
-import { openBotChat } from './open-bot-chat'
+import { openBotChat, openSessionHome } from './open-bot-chat'
 import { readBotMemoryAccess, useBotMemoryAccess } from './use-bot-memory-access'
 
 function formatMemoryMarkdown(entry: { title: string; description: string; body: string }): string {
@@ -600,7 +600,7 @@ export function BotMemoryDocPage({
     if (sourceSummary) {
       guardMainNavigation(() => {
         closeBotMemoryDoc()
-        openSession(sourceSummary.id, sourceSummary.projectPath)
+        openSessionHome(sourceSummary)
       })
     }
   }

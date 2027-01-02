@@ -2,7 +2,10 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ArtifactSummary } from '@shared/artifacts'
 import type { AppCommand } from '@shared/ipc'
+import type { HostsStatus } from '@shared/remote/hosts'
 import { useAppCommands } from '@renderer/app/commands'
+import { toast as affectToast } from '@renderer/components/affect/toaster'
+import * as toastUi from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import ArtifactViewer from '@renderer/features/artifacts/artifact-viewer'
 import { BotArtifactDrawer } from '@renderer/features/bots/bot-artifact-drawer'
@@ -11,7 +14,9 @@ import { hintArtifactHost } from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useArtifactWalk } from '@renderer/stores/artifact-walk'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
-import { MAIN_ARTIFACT_PANEL, openOverview, useViewStore } from '@renderer/stores/view'
+import { initHosts, useHostsStore } from '@renderer/stores/hosts'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { MAIN_ARTIFACT_PANEL, openOverview, openUsage, useViewStore } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 const REPORT = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
@@ -40,12 +45,13 @@ let guard: ReturnType<typeof mountGuard>
 const bridge = window.kettu
 
 /** Gives some calls of the preload bridge, none of which answer in these tests, an answer. */
-function answering(name: 'app' | 'artifacts', calls: Record<string, unknown>): void {
+function answering(name: 'app' | 'artifacts' | 'hosts', calls: Record<string, unknown>): void {
   const over = <T extends object>(target: T, own: Record<string, unknown>): T =>
     new Proxy(target, {
       get: (known, key) => (key in own ? own[key as string] : Reflect.get(known, key)),
     })
-  const value = over(bridge, { [name]: over(bridge[name], calls) })
+  const current = window.kettu
+  const value = over(current, { [name]: over(current[name], calls) })
   Object.defineProperty(window, 'kettu', { value, configurable: true })
 }
 
@@ -60,7 +66,15 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  affectToast.dismiss()
   cleanup()
+  useSessionsStore.setState((state) => {
+    if (!Object.keys(state.byId).some((id) => id.startsWith('kettu-host:'))) return state
+    const byId = Object.fromEntries(
+      Object.entries(state.byId).filter(([id]) => !id.startsWith('kettu-host:')),
+    )
+    return { byId }
+  })
   guard.restore()
   await applyLanguage('en')
   Object.defineProperty(window, 'kettu', { value: bridge, configurable: true })
@@ -227,4 +241,331 @@ it('opens an artifact from outside the app at the place its link names', async (
   const place = { kind: 'frame', id: 'p_ab12' } as const
   act(() => send!({ kind: 'open-artifact', artifactId: UNLISTED, place }))
   await waitFor(() => expect(opened()).toEqual({ shown: UNLISTED, place }))
+})
+
+describe('hostsReadFailed deep-link retry', () => {
+  const HOST_A = 'a'.repeat(32)
+  const REMOTE_JOB_ID = `kettu-host:${HOST_A}:remote-job`
+
+  function liveRetryButton(): HTMLButtonElement | null {
+    const live = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-toast-id]:not([data-removing])'),
+    )
+    for (const el of live) {
+      const btn = Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find(
+        (b) => b.textContent?.trim() === 'Retry',
+      )
+      if (btn) return btn
+    }
+    return null
+  }
+
+  function setupHostsReadFailed(options?: { deferStatus?: boolean }) {
+    const baseStatus = useHostsStore.getState().status!
+    const failedStatus: HostsStatus = {
+      ...baseStatus,
+      hosts: null,
+      hostsReadFailed: true,
+      keyFailed: false,
+    }
+    const recoveredStatus: HostsStatus = {
+      ...baseStatus,
+      hosts: [
+        {
+          id: HOST_A,
+          name: 'Studio',
+          platform: 'darwin' as const,
+          connection: { state: 'online' as const, relay: 'self' as const },
+          lastOnlineAt: Date.now(),
+        } as never,
+      ],
+      hostsReadFailed: false,
+      keyFailed: false,
+    }
+    const running = useSessionsStore.getState().byId.running!
+    const remoteSession = {
+      ...running,
+      id: REMOTE_JOB_ID,
+      projectPath: `kettu-host:${HOST_A}:/srv/app`,
+    }
+
+    useHostsStore.setState({ status: failedStatus })
+    useSessionsStore.setState((state) => {
+      const byId = { ...state.byId }
+      delete byId[REMOTE_JOB_ID]
+      return { byId }
+    })
+
+    let sendCommand: ((command: AppCommand) => void) | undefined
+    let onHostsChanged: ((status: HostsStatus) => void) | undefined
+    let statusDeferred = options?.deferStatus ? Promise.withResolvers<HostsStatus>() : null
+
+    const retry = vi.fn(async () => {})
+    const status = vi.fn(async () => {
+      if (statusDeferred) return statusDeferred.promise
+      return failedStatus
+    })
+
+    answering('app', {
+      onCommand: (listener: typeof sendCommand) => {
+        sendCommand = listener
+        return () => {}
+      },
+    })
+    answering('hosts', {
+      retry,
+      status,
+      onChanged: (listener: typeof onHostsChanged) => {
+        onHostsChanged = listener
+        return () => {}
+      },
+    })
+    initHosts()
+
+    const toastSpy = vi.spyOn(toastUi, 'toast')
+    const Window = () => {
+      useAppCommands()
+      return <toastUi.Toaster />
+    }
+    render(<Window />, guard.rootOptions)
+
+    const sendRemoteLink = () => {
+      act(() =>
+        sendCommand!({
+          kind: 'open-session',
+          sessionId: 'remote-job',
+          hostId: HOST_A,
+          fromDeepLink: true,
+        }),
+      )
+    }
+
+    const addRemoteSession = () => {
+      useSessionsStore.setState((state) => ({
+        byId: { ...state.byId, [remoteSession.id]: remoteSession },
+      }))
+    }
+
+    const pushRecovered = () => {
+      act(() => {
+        addRemoteSession()
+        onHostsChanged!(recoveredStatus)
+      })
+    }
+
+    const resolveDeferredStatus = (next: HostsStatus) => {
+      const deferred = statusDeferred
+      statusDeferred = null
+      deferred?.resolve(next)
+    }
+
+    return {
+      failedStatus,
+      recoveredStatus,
+      remoteSession,
+      retry,
+      status,
+      toastSpy,
+      sendCommand: (command: AppCommand) => act(() => sendCommand!(command)),
+      sendRemoteLink,
+      addRemoteSession,
+      pushRecovered,
+      resolveDeferredStatus,
+    }
+  }
+
+  it('waits for hosts:changed after retry returns and opens on one click without a second failure toast', async () => {
+    const { remoteSession, retry, status, toastSpy, sendRemoteLink, pushRecovered } =
+      setupHostsReadFailed()
+
+    sendRemoteLink()
+    const retryButton = await waitFor(() => {
+      const btn = liveRetryButton()
+      expect(btn).not.toBeNull()
+      return btn!
+    })
+    expect(toastSpy).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(retryButton)
+    await waitFor(() => {
+      expect(retry).toHaveBeenCalledOnce()
+      expect(status).toHaveBeenCalledOnce()
+    })
+    await settle()
+
+    // status() still reported hostsReadFailed; no second error toast should appear while waiting.
+    expect(toastSpy).toHaveBeenCalledTimes(1)
+    expect(useViewStore.getState().main).toEqual({ kind: 'overview' })
+
+    pushRecovered()
+    await waitFor(() => {
+      expect(useViewStore.getState().main).toEqual({
+        kind: 'session',
+        sessionId: remoteSession.id,
+      })
+    })
+    expect(toastSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('stays on a newer link clicked while waiting for retry', async () => {
+    const {
+      recoveredStatus,
+      retry,
+      status,
+      sendCommand,
+      sendRemoteLink,
+      addRemoteSession,
+      pushRecovered,
+      resolveDeferredStatus,
+    } = setupHostsReadFailed({ deferStatus: true })
+
+    sendRemoteLink()
+    fireEvent.click(
+      await waitFor(() => {
+        const btn = liveRetryButton()
+        expect(btn).not.toBeNull()
+        return btn!
+      }),
+    )
+    await waitFor(() => {
+      expect(retry).toHaveBeenCalledOnce()
+      expect(status).toHaveBeenCalledOnce()
+    })
+
+    // While retry is in flight, a second link opens a local session.
+    sendCommand({ kind: 'open-session', sessionId: 'running', fromDeepLink: true })
+    await waitFor(() => {
+      expect(useViewStore.getState().main).toEqual({ kind: 'session', sessionId: 'running' })
+    })
+
+    // Even when the hosts read recovers afterwards, the cancelled first retry must not take over.
+    act(() => addRemoteSession())
+    resolveDeferredStatus(recoveredStatus)
+    pushRecovered()
+    await settle()
+
+    expect(useViewStore.getState().main).toEqual({ kind: 'session', sessionId: 'running' })
+  })
+
+  it('does not jump away when the user manually switches pages while waiting for retry', async () => {
+    const {
+      recoveredStatus,
+      retry,
+      status,
+      sendRemoteLink,
+      addRemoteSession,
+      pushRecovered,
+      resolveDeferredStatus,
+    } = setupHostsReadFailed({ deferStatus: true })
+
+    sendRemoteLink()
+    fireEvent.click(
+      await waitFor(() => {
+        const btn = liveRetryButton()
+        expect(btn).not.toBeNull()
+        return btn!
+      }),
+    )
+    await waitFor(() => {
+      expect(retry).toHaveBeenCalledOnce()
+      expect(status).toHaveBeenCalledOnce()
+    })
+
+    // User manually switches to Usage while waiting.
+    act(() => openUsage())
+    await waitFor(() => {
+      expect(useViewStore.getState().main.kind).toBe('usage')
+    })
+
+    act(() => addRemoteSession())
+    resolveDeferredStatus(recoveredStatus)
+    pushRecovered()
+    await settle()
+
+    expect(useViewStore.getState().main.kind).toBe('usage')
+  })
+
+  it('prompts once after timeout when hostsReadFailed persists and still succeeds on a second Retry', async () => {
+    vi.useFakeTimers()
+    try {
+      const { remoteSession, retry, toastSpy, sendRemoteLink, pushRecovered } =
+        setupHostsReadFailed()
+
+      sendRemoteLink()
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(toastSpy).toHaveBeenCalledTimes(1)
+
+      fireEvent.click(liveRetryButton()!)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4_900)
+      })
+      // Still within the 5-second wait window: must not have re-prompted yet.
+      expect(toastSpy).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200)
+      })
+      // Timed out while hostsReadFailed is still true: re-prompts once with Retry available.
+      expect(toastSpy).toHaveBeenCalledTimes(2)
+      expect(retry).toHaveBeenCalledTimes(1)
+
+      const retryAgain = liveRetryButton()!
+      fireEvent.click(retryAgain)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+      expect(retry).toHaveBeenCalledTimes(2)
+      expect(toastSpy).toHaveBeenCalledTimes(2)
+
+      pushRecovered()
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(useViewStore.getState().main).toEqual({
+        kind: 'session',
+        sessionId: remoteSession.id,
+      })
+      expect(toastSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('opens immediately on Retry when the computer list already recovered', async () => {
+    const { remoteSession, toastSpy, sendRemoteLink, pushRecovered } = setupHostsReadFailed()
+    const consoleError = vi.spyOn(console, 'error')
+    const errors: unknown[] = []
+    const onError = (event: ErrorEvent) => {
+      errors.push(event.error ?? event.message)
+    }
+    window.addEventListener('error', onError)
+    try {
+      sendRemoteLink()
+      const retryButton = await waitFor(() => {
+        const btn = liveRetryButton()
+        expect(btn).not.toBeNull()
+        return btn!
+      })
+      expect(toastSpy).toHaveBeenCalledTimes(1)
+
+      // The computers list recovers on its own before the user clicks Retry.
+      pushRecovered()
+      await settle()
+
+      fireEvent.click(retryButton)
+      await waitFor(() => {
+        expect(useViewStore.getState().main).toEqual({
+          kind: 'session',
+          sessionId: remoteSession.id,
+        })
+      })
+      expect(toastSpy).toHaveBeenCalledTimes(1)
+      expect(consoleError).not.toHaveBeenCalled()
+      expect(errors).toEqual([])
+    } finally {
+      window.removeEventListener('error', onError)
+    }
+  })
 })

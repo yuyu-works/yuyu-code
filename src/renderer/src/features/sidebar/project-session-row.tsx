@@ -11,7 +11,7 @@ import { useViewStore } from '@renderer/stores/view'
 import { SessionRow } from './session-row'
 import { useIsSessionTabStop } from './tab-stop-store'
 
-const listeners = new WeakMap<Element, (near: boolean) => void>()
+const listeners = new Map<Element, (near: boolean) => void>()
 let observer: IntersectionObserver | undefined
 
 function observeRow(element: HTMLElement, setNear: (near: boolean) => void) {
@@ -28,6 +28,10 @@ function observeRow(element: HTMLElement, setNear: (near: boolean) => void) {
   return () => {
     listeners.delete(element)
     observer?.unobserve(element)
+    if (!listeners.size) {
+      observer?.disconnect()
+      observer = undefined
+    }
   }
 }
 
