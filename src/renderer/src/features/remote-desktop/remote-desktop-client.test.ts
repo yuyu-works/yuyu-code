@@ -10568,6 +10568,27 @@ describe('full viewer sound', () => {
       expect(sent()).toBe(first + 1)
     },
   )
+  it('leaves an unanswered mute to the next click after the route changes', () => {
+    const { line, viewer } = setup()
+    viewer.output(['audio.listen', 'audio.mute'])
+    viewer.toggle()
+    viewer.control(true)
+    const off = { type: 'audio.mute.state', state: 'off', requested: false } as const
+    viewer.receive(off)
+    viewer.mute(true)
+    viewer.moved()
+    viewer.receive(off)
+    expect(line.handle.send).toHaveBeenCalledTimes(2)
+    vi.advanceTimersByTime(5_000)
+    for (let i = 0; i < 2; i++) {
+      viewer.moved()
+      viewer.receive(off)
+    }
+    expect(line.handle.send).toHaveBeenCalledTimes(2)
+    expect(viewer.snapshot().muteAsking).toBeUndefined()
+    viewer.mute(true)
+    expect(line.handle.send).toHaveBeenCalledTimes(3)
+  })
   it('keeps the choice of this session when the browser stores nothing', () => {
     const { viewer } = setup(true)
     viewer.toggle()

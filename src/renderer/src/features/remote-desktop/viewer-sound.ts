@@ -238,13 +238,16 @@ export class ViewerSound {
     if (this.controlling === on) return
     this.controlling = on
     this.asked = undefined
+    this.overdue = false
     this.muteDue = on && !this.refused ? 'saved' : undefined
     if (this.status.muteAsking) this.update(this.status)
     this.repeatMute()
   }
   /** The picture and its sound are on another route, where nothing has been asked yet. */
   moved() {
-    this.muteDue = this.asked === true || this.muteDue === 'click' ? 'click' : 'saved'
+    const due = this.asked === true || this.muteDue === 'click' ? 'click' : 'saved'
+    // After the button was freed, only another click asks again.
+    this.muteDue = this.overdue ? undefined : due
     this.asked = undefined
     const { mute, ...rest } = this.status
     if (mute || this.status.muteAsking) this.update(rest)
@@ -285,6 +288,7 @@ export class ViewerSound {
       this.saveMute(false)
     }
     if (denied || requested === this.asked) this.asked = undefined
+    if (requested && this.asked === undefined) this.overdue = false
     const shown = this.status.muteNotice
     const muteNotice = reason ? { reason } : shown?.reason === 'unanswered' ? undefined : shown
     this.update({ ...this.status, mute: message, muteNotice })
@@ -335,6 +339,7 @@ export class ViewerSound {
       })
       this.player = player
       this.asked = undefined
+      this.overdue = false
       this.muteDue = 'saved'
       if (this.status.muteAsking) this.update(this.status)
       this.requestId = ++nextRequest
