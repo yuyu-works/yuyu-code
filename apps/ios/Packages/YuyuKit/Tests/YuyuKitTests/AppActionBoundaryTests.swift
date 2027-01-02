@@ -523,4 +523,46 @@ struct AppActionBoundaryTests {
     #expect(opener.contains("case .projectFile(let relativePath, let line):"))
     #expect(opener.contains("openedFile = InboxOpenedFile("))
   }
+
+  @Test func nonInteractiveBotControlsDropButtonsDimMissingSessionsAndMatchBotHome() throws {
+    let notice = try source(
+      "Bots/BotThreadCardsV2", from: "struct BotNoticeCard: View {", to: "struct BotWorkReadOnlyPermissionCard:")
+    #expect(notice.contains("let hasSession = !(live?.sessionId ?? entry.job.sessionId ?? \"\").isEmpty"))
+    #expect(notice.contains(".disabled(!hasSession)"))
+    #expect(notice.contains(".opacity(hasSession ? 1 : 0.55)"))
+
+    let pill = try source(
+      "Session/SessionBar", from: "struct BotWorkHeaderPill: View {", to: "struct SessionBackButton: View {")
+    #expect(pill.contains("if let openBotChat {"))
+    #expect(pill.contains("pillLabel(clickable: false)"))
+    #expect(!pill.contains(".disabled(openBotChat == nil)"))
+
+    let handoff = try source(
+      "Bots/BotThreadCards", from: "struct BotHandoffRow: View {", to: "private func preview(")
+    #expect(handoff.contains("let bot = model.host.isPairedBotHomeHost ? model.host.bot(entry.botId) : nil"))
+    #expect(handoff.contains("if let bot {"))
+    #expect(handoff.contains("if bot != nil {"))
+
+    let routineSettings = try source(
+      "Routines/Cards/RoutineCardSettings", from: "private var runner: some View {",
+      to: "private func heading(")
+    #expect(routineSettings.contains("row(Text(\"Bot\"), value: botId, icon: .bot, fixed: true, avatar: true)"))
+    #expect(routineSettings.contains("row(Text(\"Model\"), value: modelTitle, icon: .cpu, fixed: true)"))
+    #expect(routineSettings.contains("icon: .shield, fixed: true)"))
+
+    let workPage = try source(
+      "Bots/BotWorkSessionsPage", from: "static func sessions(for item: HostBot, in app: AppModel)",
+      to: "func matches(_ query: String)")
+    #expect(
+      workPage.contains("app.resolveBotHomeHost(for: ref, on: target.id, snapshotsProvider: snapshots) == item.host.id")
+    )
+    #expect(!workPage.contains("(ref.homeHostId ?? target.id) == item.host.id"))
+
+    let workCount = try source(
+      "Bots/BotWorkSessionsPage", from: "private func archivedCount(", to: ".count")
+    #expect(
+      workCount.contains(
+        "let botHomeHostId = app.resolveBotHomeHost(for: ref, on: host.id, snapshotsProvider: snapshots)"))
+    #expect(workCount.contains("botHomeHostId: botHomeHostId"))
+  }
 }
