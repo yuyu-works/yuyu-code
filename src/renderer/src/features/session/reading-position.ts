@@ -602,9 +602,11 @@ export function attachScaleHold({
   let quietAt = 0
   /** Where the last placement left the thread, whose scroll event is not the reader's. */
   let placedTop: number | null = null
+  let userScrolling = false
 
   const read = (): void => {
     readTimer = null
+    userScrolling = false
     if (paused?.() || scaleNow() !== scale) return
     if (following?.()) {
       spot = 'end'
@@ -616,7 +618,8 @@ export function attachScaleHold({
     spot = atEnd ? 'end' : topSpot(viewport, content)
   }
   const readSoon = (): void => {
-    readTimer ??= setTimeout(read, SPOT_READ_MS)
+    if (readTimer !== null) clearTimeout(readTimer)
+    readTimer = setTimeout(read, SPOT_READ_MS)
   }
   const release = (): void => {
     holdUntil = 0
@@ -667,6 +670,11 @@ export function attachScaleHold({
     }
     const top = viewport.scrollTop
     if (placedTop !== null && Math.abs(top - placedTop) < 1) return false
+    if (userScrolling && placedTop === null) {
+      release()
+      readSoon()
+      return false
+    }
     if (spot && spot !== 'end') {
       const box = spotBox(content, spot)
       const now = box && {
@@ -687,8 +695,10 @@ export function attachScaleHold({
   }
 
   const onIntent = (): void => {
+    userScrolling = true
     release()
     placedTop = null
+    readSoon()
   }
   const onPointerDown = (event: PointerEvent): void => {
     if (event.target === viewport) onIntent()
