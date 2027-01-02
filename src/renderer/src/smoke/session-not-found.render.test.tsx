@@ -196,6 +196,54 @@ describe('SessionView missing and unknown-host recovery (#11158)', () => {
     expect(mdRef.querySelector('button')?.textContent).toBe('Other')
   })
 
+  it('waits for the pairing list without flashing offline and omits periods on unpaired titles', async () => {
+    const status = useHostsStore.getState().status!
+    useHostsStore.setState({ status: { ...status, hosts: null, hostsReadFailed: false } })
+
+    const { container } = render(
+      <TooltipProvider>
+        <BotUnavailable
+          hostId="other"
+          hostName={null}
+          offline={false}
+          hostLoading={false}
+          botsLoaded
+          retrying={false}
+          onRetry={() => {}}
+        />
+        <SessionView sessionId="kettu-host:other:job" embedded />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    // Before the paired-hosts list arrives, neither Bot nor Session flashes offline or unpaired.
+    expect(
+      container.querySelector('[data-bot-unavailable]')?.getAttribute('data-bot-unavailable'),
+    ).toBe('loading')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(remoteRequest).not.toHaveBeenCalled()
+    expect(localRequest).not.toHaveBeenCalled()
+
+    // Once the list arrives without the computer, both titles omit the trailing period.
+    act(() => useHostsStore.setState({ status }))
+    await settle()
+
+    const botTitle = container.querySelector('[data-bot-unavailable] [data-slot="empty-title"]')
+    expect(botTitle?.textContent).toBe('That computer is not paired')
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toContain('That computer is not paired')
+    expect(alert.textContent).not.toContain('That computer is not paired.')
+
+    await act(async () => {
+      await applyLanguage('zh-CN')
+    })
+    await settle()
+    expect(botTitle?.textContent).toBe('那台电脑还没配对')
+    expect(screen.getByRole('alert').textContent).toContain('那台电脑还没配对')
+    expect(screen.getByRole('alert').textContent).not.toContain('那台电脑还没配对。')
+  })
+
   it('explains an unpaired session without probing another computer', async () => {
     render(
       <TooltipProvider>

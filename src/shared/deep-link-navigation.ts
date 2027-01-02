@@ -30,6 +30,7 @@ export type DeepLinkFailureReason =
   | 'host_unavailable'
   | 'host_unpaired'
   | 'host_offline'
+  | 'hosts_read_failed'
   | 'load_failed'
   | 'timed_out'
 
@@ -121,6 +122,8 @@ export interface DeepLinkHydrationSnapshot<
   remoteHosts: readonly DeepLinkRemoteHostInfo[] | null
   /** True when the device key failed to decrypt so no paired remote host can connect. */
   remoteHostsKeyFailed: boolean
+  /** True when reading the saved paired hosts list from disk failed. */
+  remoteHostsReadFailed?: boolean
   /** Whether a paired remote host's live session/project lists have been committed since launch. */
   isRemoteHostListed(hostId: string): boolean
   /** Whether a paired remote host's latest open-connection list sync failed. */
@@ -171,7 +174,13 @@ export function normalizeDeepLinkHostScope(hostId: string | undefined): DeepLink
 }
 
 type RemoteHostWaitState =
-  'pending' | 'ready' | 'host_unavailable' | 'host_unpaired' | 'host_offline' | 'failed'
+  | 'pending'
+  | 'ready'
+  | 'host_unavailable'
+  | 'host_unpaired'
+  | 'host_offline'
+  | 'hosts_read_failed'
+  | 'failed'
 
 function classifyRemoteHostState<
   S extends DeepLinkSessionLike,
@@ -193,6 +202,9 @@ function classifyRemoteHostState<
       : snapshot.isRemoteHostListsFailed(id)
   if (snapshot.remoteHostsDisabled || snapshot.remoteHostsKeyFailed) {
     return isReady(hostId) ? 'ready' : 'host_unavailable'
+  }
+  if (snapshot.remoteHostsReadFailed) {
+    return isReady(hostId) ? 'ready' : 'hosts_read_failed'
   }
   if (snapshot.remoteHosts === null) {
     return isReady(hostId) ? 'ready' : 'pending'
@@ -224,7 +236,12 @@ function hasAnyPendingRemoteHosts<
   snapshot: DeepLinkHydrationSnapshot<S, P, A, R>,
   mode: 'lists' | 'tasks' | 'artifacts' | 'bots',
 ): boolean {
-  if (snapshot.remoteHostsDisabled || snapshot.remoteHostsKeyFailed) return false
+  if (
+    snapshot.remoteHostsDisabled ||
+    snapshot.remoteHostsKeyFailed ||
+    snapshot.remoteHostsReadFailed
+  )
+    return false
   if (snapshot.remoteHosts === null) return true
   for (const host of snapshot.remoteHosts) {
     if (host.removed) continue
@@ -566,6 +583,9 @@ export function createDeepLinkNavigationCoordinator<
     if (localFailed || hydrationErrored) {
       return { kind: 'failed', reason: 'load_failed', notify }
     }
+    if (snapshot.remoteHostsReadFailed && !snapshot.remoteHostsDisabled) {
+      return { kind: 'failed', reason: 'hosts_read_failed', notify }
+    }
     return { kind: 'failed', reason: 'session_not_found', notify }
   }
 
@@ -681,6 +701,9 @@ export function createDeepLinkNavigationCoordinator<
     if (localFailed || anyRemoteArtifactsFailed(snapshot)) {
       return { kind: 'failed', reason: 'load_failed', notify }
     }
+    if (snapshot.remoteHostsReadFailed && !snapshot.remoteHostsDisabled) {
+      return { kind: 'failed', reason: 'hosts_read_failed', notify }
+    }
     return { kind: 'failed', reason: 'artifact_not_found', notify }
   }
 
@@ -740,6 +763,9 @@ export function createDeepLinkNavigationCoordinator<
     if (!localReady && !localFailed) return 'wait'
     if (hasAnyPendingRemoteHosts(snapshot, 'bots')) return 'wait'
     if (localFailed) return { kind: 'failed', reason: 'load_failed', notify }
+    if (snapshot.remoteHostsReadFailed && !snapshot.remoteHostsDisabled) {
+      return { kind: 'failed', reason: 'hosts_read_failed', notify }
+    }
     return { kind: 'failed', reason: 'request_not_found', notify }
   }
 
@@ -763,6 +789,9 @@ export function createDeepLinkNavigationCoordinator<
     // A list that failed says nothing about the task: its page says so and tries again.
     if ((snapshot.tasksError ?? null) !== null || anyRemoteTasksFailed(snapshot)) {
       return { kind: 'open-task', taskId: command.taskId }
+    }
+    if (snapshot.remoteHostsReadFailed && !snapshot.remoteHostsDisabled) {
+      return { kind: 'failed', reason: 'hosts_read_failed', notify: true }
     }
     return { kind: 'failed', reason: 'session_not_found', notify: false }
   }
