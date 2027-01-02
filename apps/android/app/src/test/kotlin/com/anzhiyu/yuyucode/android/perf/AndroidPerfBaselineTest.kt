@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import android.os.Looper
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -18,6 +20,7 @@ import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
@@ -25,6 +28,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.view.descendants
@@ -48,7 +55,9 @@ import com.anzhiyu.yuyucode.android.ui.common.LocalRecompositionProbe
 import com.anzhiyu.yuyucode.android.ui.common.MdBlock
 import com.anzhiyu.yuyucode.android.ui.common.ReplyGalleryCard
 import com.anzhiyu.yuyucode.android.ui.common.ReplyGalleryMedia
+import com.anzhiyu.yuyucode.android.ui.composer.ComposerTray
 import com.anzhiyu.yuyucode.android.ui.overview.InboxView
+import com.anzhiyu.yuyucode.android.ui.requests.DecisionCompareSheet
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionOptionRow
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionPreviewView
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionThreadCard
@@ -91,6 +100,7 @@ import com.anzhiyu.yuyucode.kit.model.ThreadState
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.UserEntry
 import com.anzhiyu.yuyucode.kit.model.applyAgentInboxList
+import com.anzhiyu.yuyucode.kit.model.sessionBoardWork
 import com.anzhiyu.yuyucode.kit.remote.SESSION_LIST_DELTA_FEATURE
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -115,6 +125,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -163,6 +174,17 @@ class AndroidPerfBaselineTest {
         private val heightPx: Int,
         private val frames: BroadcastFrameClock,
     ) {
+        private fun layoutWindow(target: ViewGroup) {
+            val wSpec = View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY)
+            val hSpec = View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY)
+            target.measure(wSpec, hSpec)
+            target.layout(0, 0, widthPx, heightPx)
+            target.descendants.filterIsInstance<RootForTest>().singleOrNull()?.measureAndLayoutForTest()
+        }
+
+        fun latestDialogWindow(): ViewGroup? =
+            ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.window?.decorView as? ViewGroup
+
         fun pumpFrame(advanceMs: Long = 16L) {
             val main = shadowOf(Looper.getMainLooper())
             if (advanceMs > 0L) {
@@ -173,11 +195,41 @@ class AndroidPerfBaselineTest {
             Snapshot.sendApplyNotifications()
             frames.sendFrame(SystemClock.uptimeMillis() * 1_000_000L)
             main.idle()
-            val wSpec = View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY)
-            val hSpec = View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY)
-            window.measure(wSpec, hSpec)
-            window.layout(0, 0, widthPx, heightPx)
-            window.descendants.filterIsInstance<RootForTest>().singleOrNull()?.measureAndLayoutForTest()
+            layoutWindow(window)
+            latestDialogWindow()?.let(::layoutWindow)
+        }
+
+        fun allNodes(target: ViewGroup = window): List<SemanticsNode> {
+            val root = target.descendants.filterIsInstance<RootForTest>().singleOrNull()
+                ?.semanticsOwner?.unmergedRootSemanticsNode ?: return emptyList()
+            val out = mutableListOf<SemanticsNode>()
+            fun collect(node: SemanticsNode) {
+                out += node
+                node.children.forEach(::collect)
+            }
+            collect(root)
+            return out
+        }
+
+        fun allTexts(target: ViewGroup = window): List<String> =
+            allNodes(target).flatMap { node ->
+                node.config.getOrNull(SemanticsProperties.Text)?.map { it.text }.orEmpty()
+            }
+
+        fun clickText(text: String, target: ViewGroup = window) {
+            val node = allNodes(target).firstOrNull { candidate ->
+                candidate.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
+            } ?: error("Expected semantics node with text '$text'; saw=${allTexts(target)}")
+            var cur: SemanticsNode? = node
+            while (cur != null) {
+                val click = cur.config.getOrNull(SemanticsActions.OnClick)
+                if (click != null) {
+                    assertTrue("Clicking '$text' returned false", click.action?.invoke() == true)
+                    return
+                }
+                cur = cur.parent
+            }
+            error("No clickable ancestor for text '$text'")
         }
 
         fun pumpUntil(maxSteps: Int = 60, sleepMs: Long = 10L, predicate: () -> Boolean): Boolean {
@@ -1297,6 +1349,577 @@ class AndroidPerfBaselineTest {
             app.state.value.hosts.forEach { it.stop() }
             shadowOf(Looper.getMainLooper()).idle()
             tempDir.deleteRecursively()
+        }
+    }
+
+    // =========================================================================
+    // 6A. ComposerTray slice preserves blocking pending requests:
+    //     "Reply instead -> Back to card" banner appears & PromptSuggestion yields
+    // =========================================================================
+    @Test
+    fun composerTrayShowsBackToCardAndHidesSuggestionWhenRequestPending() {
+        val nowMs = 1_764_000_000_000.0
+        val pendingSessionId = "perf-pending-req"
+        val app = AppModel(RuntimeEnvironment.getApplication())
+        try {
+            app.loadDemoHostIfEmpty(bench = true)
+            val host = app.state.value.hosts.single()
+            val channel = host.channel as FixtureChannel
+
+            val pendingEntries = listOf(
+                buildJsonObject {
+                    put("kind", "user")
+                    put("id", "u-req-1")
+                    put("content", buildJsonArray {
+                        add(buildJsonObject {
+                            put("type", "text")
+                            put("text", "Run the deploy script")
+                        })
+                    })
+                    put("at", nowMs - 20_000.0)
+                },
+                buildJsonObject {
+                    put("kind", "tool")
+                    put("id", "t-req-1")
+                    put("title", "Run deploy.sh")
+                    put("toolKind", "execute")
+                    put("status", "pending")
+                    put("content", JsonArray(emptyList()))
+                    put("locations", JsonArray(emptyList()))
+                    put("permission", buildJsonObject {
+                        put("requestId", "perm-req-1")
+                        put("options", buildJsonArray {
+                            add(buildJsonObject {
+                                put("id", "allow-once")
+                                put("name", "Allow once")
+                                put("kind", "allow_once")
+                            })
+                        })
+                    })
+                },
+            )
+            val pendingSnapshot = buildJsonObject {
+                put("session", buildJsonObject {
+                    put("id", pendingSessionId)
+                    put("agentId", "claude-code")
+                    put("projectPath", "/Users/demo/Projects/YuyuApp")
+                    put("status", "ready")
+                    put("title", "Pending approval session")
+                    put("createdAt", nowMs - 120_000.0)
+                    put("updatedAt", nowMs)
+                    put("origin", "user")
+                    put("queue", JsonArray(emptyList()))
+                    put("queuePaused", false)
+                    put("suggestion", "Suggested next prompt")
+                })
+                put("entries", JsonArray(pendingEntries))
+                put("seq", 0)
+            }
+
+            channel.respond(
+                "sessions.list",
+                buildJsonArray {
+                    add(buildSessionSummaryJson(pendingSessionId, "Pending approval session", "ready", nowMs))
+                },
+            )
+            channel.handle("sessions.open") { pendingSnapshot }
+            channel.handle("sessions.snapshot") { pendingSnapshot }
+            channel.respondOk("sessions.watch")
+            channel.respondOk("sessions.unwatch")
+            channel.respondOk("sessions.show")
+            channel.respondOk("sessions.attachEarly")
+            host.scheduleRefresh()
+
+            // First verify PromptSuggestion yields while a blocking request is pending and replyInsteadMode=false.
+            val pendingModel = host.sessionModel(pendingSessionId)
+            pendingModel.open()
+            withPerfScene(content = {
+                ComposerTray(
+                    board = sessionBoardWork(pendingSessionId, emptyList(), emptyList(), online = true),
+                    openBoard = {},
+                    sessionModel = pendingModel,
+                    host = host,
+                    onNavigate = {},
+                    onOpenSideChat = {},
+                )
+            }) {
+                assertTrue(
+                    "Pending permission request and suggestion did not load in time",
+                    pumpUntil {
+                        host.isOnline &&
+                            pendingModel.state.value.pendingRequests.size == 1 &&
+                            pendingModel.state.value.activeSuggestion == "Suggested next prompt"
+                    },
+                )
+                val composerTexts = allTexts()
+                assertFalse(
+                    "PromptSuggestion must stay hidden while a blocking pending request is unanswered; saw=$composerTexts",
+                    composerTexts.any { it.contains("Suggested next prompt") },
+                )
+            }
+            pendingModel.close()
+
+            // Next open SessionScreen, tap "Reply instead", and confirm the return-to-card strip is visible.
+            withPerfScene(content = {
+                SessionScreen(
+                    app = app,
+                    host = host,
+                    sessionRef = SessionRef(host.id, pendingSessionId),
+                    onBack = {},
+                    onNavigate = {},
+                )
+            }) {
+                assertTrue(
+                    "Pending permission request did not load in SessionScreen",
+                    pumpUntil { host.isOnline && pendingModel.state.value.pendingRequests.size == 1 },
+                )
+                assertTrue(
+                    "Expected RequestDock to show 'Reply instead'; texts=${allTexts()}",
+                    allTexts().contains("Reply instead"),
+                )
+                clickText("Reply instead")
+                assertTrue(
+                    "Reply instead mode did not engage",
+                    pumpUntil { pendingModel.state.value.replyInsteadMode },
+                )
+                repeat(10) { pumpFrame(32L) }
+                val textsAfterReplyInstead = allTexts()
+                assertTrue(
+                    "ComposerTray must show 'Replying instead of answering request' banner; saw=$textsAfterReplyInstead",
+                    textsAfterReplyInstead.contains("Replying instead of answering request"),
+                )
+                assertTrue(
+                    "ComposerTray must show 'Back to card' action; saw=$textsAfterReplyInstead",
+                    textsAfterReplyInstead.contains("Back to card"),
+                )
+            }
+        } finally {
+            app.state.value.hosts.forEach { it.stop() }
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    // =========================================================================
+    // 6B. ComposerTray slice preserves hasTurns when olderCursor != null and
+    //     the latest page contains no User entries, while streaming stays 0 recompositions
+    // =========================================================================
+    @Test
+    fun composerTrayPreservesHasTurnsWithOlderCursorWithoutUserEntries() {
+        val nowMs = 1_764_000_000_000.0
+        val longTailSessionId = "perf-long-tail"
+        val app = AppModel(RuntimeEnvironment.getApplication())
+        val counters = RecompositionCounters()
+        try {
+            app.loadDemoHostIfEmpty(bench = true)
+            val host = app.state.value.hosts.single()
+            val channel = host.channel as FixtureChannel
+
+            // Latest page contains ONLY non-User entries, with olderCursor = 40.
+            val tailOnlyEntries = listOf(
+                buildJsonObject {
+                    put("kind", "thought")
+                    put("id", "th-tail-only")
+                    put("markdown", "Continuing multi-step tool run.")
+                    put("streaming", false)
+                },
+                buildJsonObject {
+                    put("kind", "tool")
+                    put("id", "t-tail-only")
+                    put("title", "Inspect build output")
+                    put("toolKind", "read")
+                    put("status", "completed")
+                    put("content", JsonArray(emptyList()))
+                    put("locations", JsonArray(emptyList()))
+                },
+                buildJsonObject {
+                    put("kind", "agent")
+                    put("id", "m-tail-only")
+                    put("markdown", "Still working on the final step.")
+                    put("attachments", JsonArray(emptyList()))
+                    put("streaming", true)
+                    put("at", nowMs - 1_000.0)
+                },
+            )
+            val longTailSnapshot = buildOpenSessionSnapshot(
+                sessionId = longTailSessionId,
+                nowMs = nowMs,
+                entries = tailOnlyEntries,
+                older = 40,
+            )
+
+            channel.respond(
+                "sessions.list",
+                buildJsonArray {
+                    add(buildSessionSummaryJson(longTailSessionId, "Long tail session", "ready", nowMs))
+                },
+            )
+            channel.respond(
+                "agentProviders.listAll",
+                buildJsonObject {
+                    put(
+                        "claude-code",
+                        buildJsonObject {
+                            put("bindings", JsonArray(emptyList()))
+                            put("officialDisabled", true)
+                        },
+                    )
+                },
+            )
+            channel.handle("sessions.open") { longTailSnapshot }
+            channel.handle("sessions.snapshot") { longTailSnapshot }
+            channel.respondOk("sessions.watch")
+            channel.respondOk("sessions.unwatch")
+            channel.respondOk("sessions.show")
+            channel.respondOk("sessions.attachEarly")
+            host.scheduleRefresh()
+
+            val longTailModel = host.sessionModel(longTailSessionId)
+            longTailModel.open()
+            withPerfScene(counters = counters, content = {
+                ComposerTray(
+                    board = sessionBoardWork(longTailSessionId, emptyList(), emptyList(), online = true),
+                    openBoard = {},
+                    sessionModel = longTailModel,
+                    host = host,
+                    onNavigate = {},
+                    onOpenSideChat = {},
+                )
+            }) {
+                assertTrue(
+                    "Long tail session and agentProviders did not load in time",
+                    pumpUntil {
+                        host.isOnline &&
+                            host.state.value.isOfficialDisabled("claude-code") &&
+                            longTailModel.state.value.olderCursor == 40 &&
+                            longTailModel.state.value.entries.size == 3
+                    },
+                )
+                val tailTexts = allTexts()
+                assertFalse(
+                    "Long session with olderCursor != null must not be treated as empty ('No sources'); saw=$tailTexts",
+                    tailTexts.contains("No sources"),
+                )
+
+                counters.reset()
+                repeat(12) { idx ->
+                    channel.tryEmitEvent(
+                        "session.patches",
+                        buildJsonObject {
+                            put("batch", buildJsonObject {
+                                put("sessionId", longTailSessionId)
+                                put("seq", idx + 1)
+                                put("patches", buildJsonArray {
+                                    add(buildJsonObject {
+                                        put("op", "entry.appendText")
+                                        put("id", "m-tail-only")
+                                        put("text", "stream-$idx ")
+                                    })
+                                })
+                            })
+                        },
+                    )
+                    longTailModel.flushPendingPatches()
+                    pumpFrame(0L)
+                }
+                assertEquals(
+                    "Streaming agent text on long tail session must still cause 0 ComposerTray recompositions",
+                    0,
+                    counters.get("ComposerTray"),
+                )
+            }
+            longTailModel.close()
+        } finally {
+            app.state.value.hosts.forEach { it.stop() }
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    // =========================================================================
+    // 7. DecisionCompareSheet Swipe drag 20 steps: 0 extra decodes, no blank flash,
+    //    and DecisionPreviewView resize uses placeholderMemoryCacheKey
+    // =========================================================================
+    @Test
+    fun decisionCompareSwipeDoesNotRedecodeOrFlashBlank() {
+        val largePng = generateSolidPng(width = 3000, height = 4000)
+        val largePngB64 = Base64.getEncoder().encodeToString(largePng)
+
+        val decodeStarts = AtomicInteger(0)
+        val leftDecodeStarts = AtomicInteger(0)
+        val leftRequestStarts = AtomicInteger(0)
+        val leftBlankStarts = AtomicInteger(0)
+        val completedKeys = CopyOnWriteArrayList<String>()
+        val observedPlaceholders = CopyOnWriteArrayList<Pair<String?, String?>>()
+        var trackingDrag = false
+        lateinit var loader: ImageLoader
+
+        val listener = object : EventListener {
+            override fun onStart(request: ImageRequest) {
+                val key = request.memoryCacheKey?.key
+                val placeholder = request.placeholderMemoryCacheKey?.key
+                observedPlaceholders += key to placeholder
+                if (key != null && key.contains("blob-swipe-left")) {
+                    leftRequestStarts.incrementAndGet()
+                    if (trackingDrag) {
+                        val hitCache = request.memoryCacheKey?.let { loader.memoryCache?.get(it) } != null
+                        val hitPlaceholder = request.placeholderMemoryCacheKey?.let { loader.memoryCache?.get(it) } != null
+                        if (!hitCache && !hitPlaceholder) {
+                            leftBlankStarts.incrementAndGet()
+                        }
+                    }
+                }
+            }
+
+            override fun decodeStart(request: ImageRequest, decoder: Decoder, options: Options) {
+                decodeStarts.incrementAndGet()
+                if (request.memoryCacheKey?.key?.contains("blob-swipe-left") == true) {
+                    leftDecodeStarts.incrementAndGet()
+                }
+            }
+
+            override fun onSuccess(request: ImageRequest, result: SuccessResult) {
+                val key = result.memoryCacheKey?.key ?: request.memoryCacheKey?.key
+                if (key != null) completedKeys += key
+            }
+        }
+
+        val appContext = RuntimeEnvironment.getApplication()
+        loader = ImageLoader.Builder(appContext)
+            .allowHardware(false)
+            .eventListener(listener)
+            .build()
+        Coil.setImageLoader(loader)
+        sessionBlobCache.clear()
+
+        val app = AppModel(appContext)
+        try {
+            app.loadDemoHostIfEmpty(bench = true)
+            val host = app.state.value.hosts.single()
+            val channel = host.channel as FixtureChannel
+            channel.handle("sessions.blob") {
+                buildJsonObject {
+                    put("mimeType", "image/png")
+                    put("bytes", largePngB64)
+                }
+            }
+            host.scheduleRefresh()
+            val main = shadowOf(Looper.getMainLooper())
+            repeat(60) {
+                main.idleFor(Duration.ofMillis(16))
+                if (host.isOnline) return@repeat
+                Thread.sleep(10)
+            }
+
+            val optLeft = DecisionOption(
+                id = "opt-left",
+                label = "Option Left",
+                preview = DecisionOptionPreview.Image(blobId = "blob-swipe-left"),
+            )
+            val optRight = DecisionOption(
+                id = "opt-right",
+                label = "Option Right",
+                preview = DecisionOptionPreview.Image(blobId = "blob-swipe-right"),
+            )
+            val compareEntry = DecisionEntry(
+                id = "dec-swipe",
+                title = "Compare mockups",
+                compare = DecisionCompareMode.SWIPE,
+                status = DecisionStatus.WAITING,
+                options = listOf(optLeft, optRight),
+            )
+
+            // 7A. Drag swipe divider across 20 steps: 0 extra decodes and left preview never clears.
+            withPerfScene(widthDp = 411, heightDp = 891, density = 3f, content = {
+                DecisionCompareSheet(
+                    entry = compareEntry,
+                    sessionId = "s-swipe",
+                    host = host,
+                    selectedOptionId = "opt-right",
+                    onSelectOption = {},
+                    onPick = {},
+                    onDismiss = {},
+                )
+            }) {
+                assertTrue(
+                    "DecisionCompareSheet dialog and initial stage images did not settle",
+                    pumpUntil(maxSteps = 100, sleepMs = 15L) {
+                        val dlg = latestDialogWindow() ?: return@pumpUntil false
+                        val nodes = allNodes(dlg)
+                        val hasLeftStage = nodes.any {
+                            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Option Left") == true &&
+                                it.boundsInRoot.height > 500f
+                        }
+                        val hasRightStage = nodes.any {
+                            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Option Right") == true &&
+                                it.boundsInRoot.height > 500f
+                        }
+                        hasLeftStage && hasRightStage &&
+                            completedKeys.count { it.contains("blob-swipe-left") } >= 2 &&
+                            completedKeys.count { it.contains("blob-swipe-right") } >= 2
+                    },
+                )
+
+                val dialogWindow = requireNotNull(latestDialogWindow())
+                val root = dialogWindow.descendants.filterIsInstance<RootForTest>().single() as View
+                val rightStageNode = allNodes(dialogWindow)
+                    .filter { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Option Right") == true }
+                    .maxBy { it.boundsInRoot.height }
+                val stageBounds = rightStageNode.boundsInRoot
+                assertTrue("Expected full swipe stage width > 900px; got $stageBounds", stageBounds.width > 900f)
+
+                val decodesBeforeDrag = decodeStarts.get()
+                val leftDecodesBeforeDrag = leftDecodeStarts.get()
+                val leftStartsBeforeDrag = leftRequestStarts.get()
+                trackingDrag = true
+
+                val downTime = SystemClock.uptimeMillis()
+                fun dispatchTouch(action: Int, x: Float, y: Float): Boolean {
+                    val now = SystemClock.uptimeMillis()
+                    val props = arrayOf(
+                        MotionEvent.PointerProperties().apply {
+                            id = 0
+                            toolType = MotionEvent.TOOL_TYPE_FINGER
+                        },
+                    )
+                    val coords = arrayOf(
+                        MotionEvent.PointerCoords().apply {
+                            this.x = x
+                            this.y = y
+                            pressure = 1f
+                            size = 1f
+                        },
+                    )
+                    val ev = MotionEvent.obtain(
+                        downTime,
+                        now,
+                        action,
+                        1,
+                        props,
+                        coords,
+                        0,
+                        0,
+                        1f,
+                        1f,
+                        0,
+                        0,
+                        InputDevice.SOURCE_TOUCHSCREEN,
+                        0,
+                    )
+                    return try {
+                        root.dispatchTouchEvent(ev)
+                    } finally {
+                        ev.recycle()
+                    }
+                }
+
+                val dragY = stageBounds.center.y
+                dispatchTouch(MotionEvent.ACTION_DOWN, stageBounds.left + stageBounds.width * 0.50f, dragY)
+                pumpFrame(16L)
+                // Prime past touch slop, then sweep 20 distinct positions across the stage.
+                dispatchTouch(MotionEvent.ACTION_MOVE, stageBounds.left + stageBounds.width * 0.12f, dragY)
+                pumpFrame(16L)
+                var lastX = stageBounds.left + stageBounds.width * 0.12f
+                var minLeftStageWidth = Float.MAX_VALUE
+                for (step in 0 until 20) {
+                    val ratio = 0.15f + (0.70f * step / 19f)
+                    lastX = stageBounds.left + stageBounds.width * ratio
+                    assertTrue(
+                        "Swipe drag step $step was not consumed by compare stage",
+                        dispatchTouch(MotionEvent.ACTION_MOVE, lastX, dragY),
+                    )
+                    pumpFrame(16L)
+                    val leftStageNode = allNodes(dialogWindow)
+                        .filter { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Option Left") == true }
+                        .maxByOrNull { it.boundsInRoot.height }
+                    val w = leftStageNode?.boundsInRoot?.width ?: 0f
+                    if (w < minLeftStageWidth) minLeftStageWidth = w
+                }
+                dispatchTouch(MotionEvent.ACTION_UP, lastX, dragY)
+                repeat(5) {
+                    pumpFrame(16L)
+                    Thread.sleep(10L)
+                }
+                trackingDrag = false
+
+                val swipeReport = "decodes=$decodesBeforeDrag->${decodeStarts.get()}, " +
+                    "leftDecodes=$leftDecodesBeforeDrag->${leftDecodeStarts.get()}, " +
+                    "leftStarts=$leftStartsBeforeDrag->${leftRequestStarts.get()}, " +
+                    "leftBlankStarts=${leftBlankStarts.get()}, " +
+                    "minLeftStageWidth=$minLeftStageWidth, stageWidth=${stageBounds.width}"
+                assertEquals(
+                    "Dragging swipe divider 20 steps must not trigger extra Coil decodes ($swipeReport)",
+                    decodesBeforeDrag,
+                    decodeStarts.get(),
+                )
+                assertEquals(
+                    "Dragging swipe divider 20 steps must not re-decode left option ($swipeReport)",
+                    leftDecodesBeforeDrag,
+                    leftDecodeStarts.get(),
+                )
+                assertEquals(
+                    "Dragging swipe divider 20 steps must not restart left image request ($swipeReport)",
+                    leftStartsBeforeDrag,
+                    leftRequestStarts.get(),
+                )
+                assertEquals(
+                    "Left image must never flash blank during 20 swipe steps ($swipeReport)",
+                    0,
+                    leftBlankStarts.get(),
+                )
+                assertTrue(
+                    "Left image must remain laid out at full stage size across all 20 drag steps ($swipeReport)",
+                    minLeftStageWidth >= stageBounds.width - 2f,
+                )
+            }
+
+            // 7B. When DecisionPreviewView container genuinely resizes, placeholderMemoryCacheKey must hold previous key.
+            val resizeOpt = DecisionOption(
+                id = "opt-resize",
+                label = "Resize Option",
+                preview = DecisionOptionPreview.Image(blobId = "blob-swipe-resize"),
+            )
+            val widthState = mutableStateOf(114.dp)
+            val heightState = mutableStateOf(74.dp)
+            withPerfScene(widthDp = 411, heightDp = 891, density = 3f, content = {
+                Box(Modifier.size(width = widthState.value, height = heightState.value)) {
+                    DecisionPreviewView(
+                        option = resizeOpt,
+                        letter = "A",
+                        sessionId = "s-swipe",
+                        host = host,
+                        modifier = Modifier.size(width = widthState.value, height = heightState.value),
+                    )
+                }
+            }) {
+                assertTrue(
+                    "Initial resize preview did not load at 342x222",
+                    pumpUntil(maxSteps = 80, sleepMs = 15L) {
+                        completedKeys.any { it.contains("blob-swipe-resize") && it.endsWith(":342x222") }
+                    },
+                )
+                val initialKey = completedKeys.first { it.contains("blob-swipe-resize") && it.endsWith(":342x222") }
+
+                widthState.value = 300.dp
+                heightState.value = 200.dp
+                assertTrue(
+                    "Resized preview did not load at 900x600",
+                    pumpUntil(maxSteps = 80, sleepMs = 15L) {
+                        completedKeys.any { it.contains("blob-swipe-resize") && it.endsWith(":900x600") }
+                    },
+                )
+                val resizeRequestPair = observedPlaceholders.lastOrNull { (key, _) ->
+                    key != null && key.contains("blob-swipe-resize") && key.endsWith(":900x600")
+                }
+                assertEquals(
+                    "Resized DecisionPreviewView must set placeholderMemoryCacheKey to previously loaded sized key",
+                    initialKey,
+                    resizeRequestPair?.second,
+                )
+            }
+        } finally {
+            Coil.reset()
+            sessionBlobCache.clear()
+            app.state.value.hosts.forEach { it.stop() }
+            shadowOf(Looper.getMainLooper()).idle()
         }
     }
 
