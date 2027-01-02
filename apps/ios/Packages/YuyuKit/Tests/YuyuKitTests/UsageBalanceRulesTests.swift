@@ -7,6 +7,7 @@ import Testing
   private struct Fixture: Decodable {
     let balances: [BalanceCase]
     let balancePages: [PageCase]
+    let balanceAccounts: [AccountsCase]
     let secondTab: [TabCase]
 
     static func load() throws -> Self {
@@ -26,6 +27,26 @@ import Testing
     let name: String
     let providers: [UsagePageRules.Provider]
     let want: UsagePageRules.BalancePage
+  }
+
+  private struct AccountsCase: Decodable {
+    struct Synced: Decodable {
+      let host: String
+      let online: Bool
+      let provider: HostModelProvider
+    }
+
+    struct Added: Decodable, Equatable {
+      let cards: [UsagePageRules.Money]
+      let kind: String
+      let sums: [UsagePageRules.Sum]
+      let failed: Int
+      let separate: Bool
+    }
+
+    let name: String
+    let sources: [Synced]
+    let want: Added
   }
 
   private struct TabCase: Decodable {
@@ -142,11 +163,7 @@ import Testing
     #expect(cases.count == 25)
     for item in cases {
       let value = UsagePageRules.money(item.provider)
-      if item.provider.reader == "sub2api", item.provider.balance?.limit == 0 {
-        #expect(value == UsagePageRules.Money(kind: "keyQuota", left: 5, tone: "ok", currency: "CNY"))
-      } else {
-        #expect(value == item.want, "\(item.name)")
-      }
+      #expect(value == item.want, "\(item.name)")
     }
   }
 
@@ -157,19 +174,25 @@ import Testing
       let page = UsagePageRules.balancePage(item.providers)
       #expect(page.needs == item.want.needs, "\(item.name)")
       #expect(page.order == item.want.order, "\(item.name)")
-      if item.want.title.kind == "need" {
-        // The action count no longer replaces the available balances on the tile.
-        #expect(page.title.out == item.want.title.out, "\(item.name)")
-        #expect(page.title.key == item.want.title.key, "\(item.name)")
-        #expect(page.title.sums?.map(\.currency) == ["CNY", "USD"])
-        #expect(page.title.sums?.map(\.amount) == [0, 12.3])
-      } else if item.want.title.kind == "sum", item.want.title.failed > 0 {
-        // The shared fixture includes an old balance in the current total.
-        #expect(page.title.sums?.map(\.amount) == [86.4])
-        #expect(page.title.failed == 1)
-      } else {
-        #expect(page.title == item.want.title, "\(item.name)")
+      #expect(page.title == item.want.title, "\(item.name)")
+    }
+  }
+
+  @Test func balancesOfSeveralComputers() throws {
+    let cases = try Fixture.load().balanceAccounts
+    #expect(cases.count == 18)
+    for item in cases {
+      let sources = item.sources.map { row in
+        UsageBalanceAccounts.Source(hostId: row.host, provider: row.provider, online: row.online, agents: [])
       }
+      let result = UsageBalanceAccounts(sources)
+      let title = result.page.title
+      let sums = title.sums ?? []
+      let cards = result.page.order.cards.compactMap { id in result.cards.first { $0.id == id }?.reading }
+      let found = AccountsCase.Added(
+        cards: cards, kind: result.hasSeparateBalances && sums.isEmpty ? "separate" : title.kind, sums: sums,
+        failed: title.failed, separate: result.hasSeparateBalances)
+      #expect(found == item.want, "\(item.name)")
     }
   }
 

@@ -21,12 +21,19 @@ public struct UsageBalanceAccounts: Sendable {
       .init(id: id, local: provider.isLocal, reader: provider.balanceSpec?.reader, balance: provider.balance)
     }
 
-    fileprivate var service: Service {
+    /// The services its money may sit with: the preset, then the host of every address.
+    fileprivate var services: [Service] {
       let currency = (provider.balance?.currency ?? provider.currency ?? "")
         .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-      if let preset = provider.presetId, !preset.isEmpty { return .preset(preset, currency) }
-      return .custom(provider.endpoints.primaryHost?.lowercased() ?? "", currency)
+      let hosts = provider.endpoints.hosts.map { host -> Service in
+        let name = host.lowercased()
+        return .custom(name.hasSuffix(".") ? String(name.dropLast()) : name, currency)
+      }
+      guard let preset = provider.presetId, !preset.isEmpty else { return hosts.filter(\.isKnown) }
+      return [Service.preset(preset, currency)] + hosts.filter(\.isKnown)
     }
+
+    fileprivate var service: Service { services.first ?? .custom("", "") }
 
     fileprivate var walletID: String? {
       guard let value = provider.balance?.accountId?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -112,9 +119,10 @@ public struct UsageBalanceAccounts: Sendable {
   public let keyTile: UsagePageRules.Money?
 
   public init(_ sources: [Source]) {
+    let shown = sources.filter { !$0.provider.isLocal && !$0.provider.disabled }
     // Scope belongs to the copies, even if the newest successful reading came from an older host.
     var copies: [Identity: Copies] = [:]
-    for source in sources where !source.provider.isLocal {
+    for source in shown {
       let scope = source.input.knownScope
       if let scope { copies[source.copy, default: Copies()].scopes.insert(scope) }
       if scope != .key, let id = source.walletID {
@@ -125,11 +133,13 @@ public struct UsageBalanceAccounts: Sendable {
     var keys: [CardKey] = []
     var accounts: [Account: Source] = [:]
     var order: [Account] = []
-    for source in sources where !source.provider.isLocal {
+    var services: [Account: Set<Service>] = [:]
+    for source in shown {
       let account = copies[source.copy, default: Copies()].account(for: source)
       let key = CardKey(account: account, name: source.provider.name)
       if groups[key] == nil { keys.append(key) }
       groups[key, default: []].append(source)
+      services[account, default: []].formUnion(source.services)
       if let previous = accounts[account] {
         if source.isNewer(than: previous) { accounts[account] = source }
       } else {
@@ -151,14 +161,14 @@ public struct UsageBalanceAccounts: Sendable {
         showHost: (names[key.name]?.count ?? 0) > 1)
     }
     var wallets: [Service: [Identity]] = [:]
-    let readings = order.compactMap { account -> (Service, UsagePageRules.Money)? in
+    let readings = order.compactMap { account -> (Set<Service>, UsagePageRules.Money)? in
       guard let source = accounts[account] else { return nil }
       let reading = UsagePageRules.money(source.input, scope: account.scope)
-      let service = source.service
-      if reading.amount != nil, service.isKnown {
-        wallets[service, default: []].append(account.identity)
+      let known = services[account] ?? []
+      if reading.amount != nil {
+        for service in known { wallets[service, default: []].append(account.identity) }
       }
-      return (service, reading)
+      return (known, reading)
     }
     let ambiguous = Set(
       wallets.compactMap { service, group -> Service? in
@@ -170,8 +180,8 @@ public struct UsageBalanceAccounts: Sendable {
         return nil
       })
     hasSeparateBalances = !ambiguous.isEmpty
-    let totals = readings.compactMap { service, reading in
-      reading.amount != nil && ambiguous.contains(service) ? nil : reading
+    let totals = readings.compactMap { known, reading in
+      reading.amount != nil && !ambiguous.isDisjoint(with: known) ? nil : reading
     }
     let page = UsagePageRules.balancePage(
       cards: cards.map { (id: $0.id, scope: $0.scope, value: $0.reading) }, totals: totals)

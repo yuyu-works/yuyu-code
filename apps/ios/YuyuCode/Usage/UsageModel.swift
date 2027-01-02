@@ -469,7 +469,7 @@ final class UsagePageModel {
 
   private func refreshBalances(_ host: HostModel) async -> [String] {
     var failed: [String] = []
-    for provider in host.providers where !provider.isLocal && provider.balanceSpec != nil {
+    for provider in host.providers where !provider.isLocal && !provider.disabled && provider.balanceSpec != nil {
       guard !Task.isCancelled, shows(host) else { return [] }
       if !(await host.refreshUsageBalance(provider)) { failed.append(provider.name) }
     }
