@@ -114,6 +114,8 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup()
+  // Without an account, every later snapshot would be dropped as a signed-out one.
+  resetTeams('owner')
   vi.restoreAllMocks()
   useTeamsStore.setState(initial)
   useViewStore.setState(view)
@@ -499,6 +501,5 @@ it.each(['signs out', 'signs out with Settings open', 'is out of the team', 'is 
     expect(useViewStore.getState().settings.open).toBe(how === 'signs out with Settings open')
     expect(api.setActiveTeam).toHaveBeenLastCalledWith(null)
     expect(toast).toHaveBeenCalledTimes(how.startsWith('signs out') ? 0 : 1)
-    resetTeams()
   },
 )
