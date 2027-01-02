@@ -93,6 +93,11 @@ test('HarmonyOS canvas viewer enforces sandbox locks, deferred 200ms PixelMap re
   assert.match(viewerSource, /requestAnimationFrame/);
   assert.match(viewerSource, /this\.liveFrames\.has/);
   assert.doesNotMatch(viewerSource, /this\.liveFrameSet\(/);
+  assert.doesNotMatch(viewerSource, /\bpm\.scale\(/);
+  assert.match(viewerSource, /idx !== this\.capturingIndex \|\| idx === this\.selectedPageIndex/);
+  assert.match(viewerSource, /this\.capturingIndex < this\.sheetPages\(\)\.length/);
+  assert.match(viewerSource, /getComponentSnapshot/);
+  assert.match(viewerSource, /enableWholeWebPageDrawing/);
   assert.match(abilitySource, /CANVAS_MEMORY_TRIM_KEY/);
   assert.match(abilitySource, /onMemoryLevel/);
 });

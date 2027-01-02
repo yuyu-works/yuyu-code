@@ -1211,6 +1211,11 @@ struct CanvasFrameWebView {
   private capturedOnce: boolean = false;
 
   aboutToAppear(): void {
+    try {
+      webview.WebviewController.enableWholeWebPageDrawing();
+    } catch {
+      /* ignore if ArkWeb already initialized */
+    }
     void this.loadFrameHtml();
   }
 
@@ -1289,10 +1294,26 @@ struct CanvasFrameWebView {
     return !this.disposed && gen === this.loadGen;
   }
 
+  private async captureViaComponentSnapshot(reqSize: CanvasStillSize): Promise<image.PixelMap | undefined> {
+    if (this.disposed) return undefined;
+    try {
+      const density = readScreenDensity();
+      const natW = Math.max(1, this.frame.width * density);
+      const natH = Math.max(1, this.frame.height * density);
+      const snapScale = Math.max(0.15, Math.min(1, Math.min(reqSize.widthPx / natW, reqSize.heightPx / natH)));
+      return await this.getUIContext().getComponentSnapshot().get(this.webId, {
+        scale: snapScale,
+        waitUntilRenderFinished: true,
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
   private async captureStill(): Promise<boolean> {
     if (this.disposed) return false;
     const reqSize = computeCanvasSnapshotRequestSize(this.frame.width, this.frame.height, this.targetStillSize);
-    const pm = await new Promise<image.PixelMap | undefined>((resolve: (v: image.PixelMap | undefined) => void): void => {
+    let pm = await new Promise<image.PixelMap | undefined>((resolve: (v: image.PixelMap | undefined) => void): void => {
       let settled = false;
       const timer = setTimeout((): void => {
         if (settled) return;
@@ -1320,6 +1341,9 @@ struct CanvasFrameWebView {
         }
       }
     });
+    if (pm === undefined && !this.disposed) {
+      pm = await this.captureViaComponentSnapshot(reqSize);
+    }
     if (pm === undefined) return false;
     try {
       if (this.disposed || this.onStillCaptured === undefined) {
@@ -1331,21 +1355,28 @@ struct CanvasFrameWebView {
         releasePixelMapNow(pm);
         return false;
       }
+      let outPm: image.PixelMap = pm;
       if (imgSize.width > reqSize.widthPx || imgSize.height > reqSize.heightPx) {
         const factor = Math.min(reqSize.widthPx / imgSize.width, reqSize.heightPx / imgSize.height);
-        await pm.scale(factor, factor);
+        const scaledW = Math.max(1, Math.round(imgSize.width * factor));
+        const scaledH = Math.max(1, Math.round(imgSize.height * factor));
+        const copied = await scalePixelMapToCopy(pm, scaledW, scaledH);
+        if (copied !== undefined) {
+          releasePixelMapNow(pm);
+          outPm = copied;
+        }
       }
       if (this.disposed || this.onStillCaptured === undefined) {
-        releasePixelMapNow(pm);
+        releasePixelMapNow(outPm);
         return false;
       }
-      const finalSize = pm.getImageInfoSync().size;
-      const bytes = pm.getPixelBytesNumber();
+      const finalSize = outPm.getImageInfoSync().size;
+      const bytes = outPm.getPixelBytesNumber();
       if (finalSize.width <= 0 || finalSize.height <= 0 || bytes <= 0) {
-        releasePixelMapNow(pm);
+        releasePixelMapNow(outPm);
         return false;
       }
-      this.onStillCaptured(pm, finalSize.width, finalSize.height, bytes);
+      this.onStillCaptured(outPm, finalSize.width, finalSize.height, bytes);
       return true;
     } catch {
       releasePixelMapNow(pm);
@@ -1357,10 +1388,11 @@ struct CanvasFrameWebView {
     if (!this.needsStill || this.capturedOnce || this.disposed || gen !== this.loadGen) return;
     this.capturedOnce = true;
     const task = async (): Promise<void> => {
+      await this.delayMs(140);
       if (this.disposed || gen !== this.loadGen) return;
       let ok = await this.captureStill();
       if (!ok && !this.disposed && gen === this.loadGen) {
-        await this.delayMs(120);
+        await this.delayMs(160);
         if (!this.disposed && gen === this.loadGen) ok = await this.captureStill();
       }
       if (!ok && !this.disposed && gen === this.loadGen) {
@@ -1442,45 +1474,52 @@ struct CanvasFrameWebView {
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.preparedHtml.length > 0 && this.frameUrl.length > 0) {
-        Web({ src: this.frameUrl, controller: this.controller, incognitoMode: true })
-          .id(this.webId)
-          .width(this.frame.width)
-          .height(this.frame.height)
-          .scale({ x: this.zoomScale, y: this.zoomScale, centerX: 0, centerY: 0 })
-          .opacity(this.captureOnly || this.painted ? 1 : 0.004)
-          .javaScriptAccess(true)
-          .javaScriptOnDocumentStart([{ script: CANVAS_NO_PEERS_SCRIPT, scriptRules: ['*'] }])
-          .domStorageAccess(true)
-          .fileAccess(false)
-          .geolocationAccess(false)
-          .databaseAccess(false)
-          .multiWindowAccess(false)
-          .zoomAccess(false)
-          .hitTestBehavior(HitTestMode.None)
-          .backgroundColor(Color.Transparent)
-          .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
-            const reqUrl = event.data.getRequestUrl();
-            if (reqUrl === this.frameUrl) return false;
-            return event.data.isMainFrame();
-          })
-          .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse =>
-            this.interceptRequest(event.request.getRequestUrl()),
-          )
-          .onPageEnd((event: OnPageEndEvent): void => {
-            if (this.disposed || event.url.length === 0 || event.url === 'about:blank') return;
-            const gen = this.loadGen;
-            void this.waitForFontsAndFrames(gen).then((ready: boolean): void => {
-              if (!ready || this.disposed || gen !== this.loadGen) return;
-              this.painted = true;
-              this.queueSnapshotCapture(gen);
+        Stack({ alignContent: Alignment.TopStart }) {
+          Web({ src: this.frameUrl, controller: this.controller, incognitoMode: true })
+            .id(this.webId)
+            .width(this.frame.width)
+            .height(this.frame.height)
+            .javaScriptAccess(true)
+            .javaScriptOnDocumentStart([{ script: CANVAS_NO_PEERS_SCRIPT, scriptRules: ['*'] }])
+            .domStorageAccess(true)
+            .fileAccess(false)
+            .geolocationAccess(false)
+            .databaseAccess(false)
+            .multiWindowAccess(false)
+            .zoomAccess(false)
+            .hitTestBehavior(HitTestMode.None)
+            .backgroundColor(Color.Transparent)
+            .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
+              const reqUrl = event.data.getRequestUrl();
+              if (reqUrl === this.frameUrl) return false;
+              return event.data.isMainFrame();
+            })
+            .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse =>
+              this.interceptRequest(event.request.getRequestUrl()),
+            )
+            .onPageEnd((event: OnPageEndEvent): void => {
+              if (this.disposed || event.url.length === 0 || event.url === 'about:blank') return;
+              const gen = this.loadGen;
+              void this.waitForFontsAndFrames(gen).then((ready: boolean): void => {
+                if (!ready || this.disposed || gen !== this.loadGen) return;
+                this.painted = true;
+                this.queueSnapshotCapture(gen);
+              });
+            })
+            .onErrorReceive((ev: OnErrorReceiveEvent): void => {
+              if (!this.disposed && !this.painted && ev.request.isMainFrame() && ev.error.getErrorCode() !== -3 &&
+                this.onFetchFailed !== undefined) {
+                this.onFetchFailed();
+              }
+            })
+            .onRenderExited((): void => {
+              if (!this.disposed && this.onProcessStopped !== undefined) this.onProcessStopped();
             });
-          })
-          .onErrorReceive((ev: OnErrorReceiveEvent): void => {
-            if (!this.disposed && ev.request.isMainFrame() && this.onFetchFailed !== undefined) this.onFetchFailed();
-          })
-          .onRenderExited((): void => {
-            if (!this.disposed && this.onProcessStopped !== undefined) this.onProcessStopped();
-          });
+        }
+        .width(this.frame.width)
+        .height(this.frame.height)
+        .scale({ x: this.zoomScale, y: this.zoomScale, centerX: 0, centerY: 0 })
+        .opacity(this.captureOnly || this.painted ? 1 : 0.004);
       }
     }
     .width('100%')
@@ -2195,14 +2234,18 @@ export struct ArtifactCanvasViewer {
           }.width('100%').height('100%').backgroundColor(this.palette.app);
         } else {
           ForEach(
-            this.capturingIndex !== null && this.capturingIndex !== this.selectedPageIndex && this.liveFrames.has(this.capturingIndex) ? [this.capturingIndex] : [],
+            this.capturingIndex !== null && this.capturingIndex !== this.selectedPageIndex &&
+              this.capturingIndex < this.sheetPages().length && this.liveFrames.has(this.capturingIndex)
+              ? [this.capturingIndex] : [],
             (capIdx: number) => {
-              this.FrameWebSlot(
-                this.sheetPages()[capIdx], capIdx,
-                Math.min(1, this.stageW / Math.max(64, this.sheetPages()[capIdx].width), this.stageH / Math.max(64, this.sheetPages()[capIdx].height)),
-                true,
-                this.stillGen,
-              );
+              if (capIdx >= 0 && capIdx < this.sheetPages().length) {
+                this.FrameWebSlot(
+                  this.sheetPages()[capIdx], capIdx,
+                  Math.min(1, this.stageW / Math.max(64, this.sheetPages()[capIdx].width), this.stageH / Math.max(64, this.sheetPages()[capIdx].height)),
+                  true,
+                  this.stillGen,
+                );
+              }
             },
             (capIdx: number): string => `cap:${this.stillGen}:${this.activeSheetId}:${this.version}:${capIdx}:${this.retryNonces.get(capIdx) ?? 0}`,
           );
@@ -2230,12 +2273,13 @@ export struct ArtifactCanvasViewer {
                     }
                     .width('100%').height('100%').justifyContent(FlexAlign.Center).padding(8);
                   }
-                  if (!frame.blank && frame.file.length > 0 && this.liveFrames.has(idx) && idx !== this.capturingIndex) {
+                  if (!frame.blank && frame.file.length > 0 && this.liveFrames.has(idx) &&
+                    (idx !== this.capturingIndex || idx === this.selectedPageIndex)) {
                     this.FrameWebSlot(frame, idx, this.zoomScale, false, this.stillGen);
                   }
                 }
-                .width(Math.max(48, Math.round(frame.width * this.zoomScale)))
-                .height(Math.max(48, Math.round(frame.height * this.zoomScale)))
+                .width(Math.max(1, Math.round(frame.width * this.zoomScale)))
+                .height(Math.max(1, Math.round(frame.height * this.zoomScale)))
                 .backgroundColor(frame.blank ? this.palette.subtle : '#FFFFFF')
                 .borderRadius(8)
                 .clip(true)
