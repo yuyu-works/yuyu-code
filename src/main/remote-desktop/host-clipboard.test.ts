@@ -20,7 +20,7 @@ import {
   type ClipboardText,
   type RemoteDesktopOwnClipboard,
 } from '@shared/remote-desktop-clipboard'
-import { clipFrame, imageInfo } from '@shared/remote-desktop-clip'
+import { clipFrame, IMAGE_PASTE_WAIT_MS, imageInfo } from '@shared/remote-desktop-clip'
 import { FileShelf } from './clipboard-files'
 import { RemoteDesktopHostService, type RemoteDesktopLanePortMessage } from './host-service'
 import type {
@@ -829,8 +829,12 @@ describe('input following an image paste', () => {
     expect(h.inputs()).toEqual([paste, paste, ENTER])
   })
 
-  async function switching() {
+  async function switching(begin?: () => void) {
     const h = await ready()
+    // A pasted text waits on node:timers/promises.
+    vi.useRealTimers()
+    vi.useFakeTimers({ fakeNodeBuiltins: true })
+    begin?.()
     const writing = Promise.withResolvers<void>()
     h.clipboard.write = async () => {
       await writing.promise
@@ -877,21 +881,26 @@ describe('input following an image paste', () => {
   })
 
   it('ends the wait of a picture that a cancelled switch leaves behind', async () => {
-    const set = vi.spyOn(globalThis, 'setTimeout')
-    const clear = vi.spyOn(globalThis, 'clearTimeout')
-    onTestFinished(() => {
-      set.mockRestore()
-      clear.mockRestore()
+    const waits: unknown[] = []
+    const ended = new Set<unknown>()
+    const h = await switching(() => {
+      const { setTimeout: set, clearTimeout: clear } = globalThis
+      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) => {
+        const timer = set(run, ms)
+        if (ms === IMAGE_PASTE_WAIT_MS) waits.push(timer)
+        return timer
+      }) as typeof setTimeout)
+      vi.spyOn(globalThis, 'clearTimeout').mockImplementation((timer) => {
+        ended.add(timer)
+        clear(timer)
+      })
     })
-    const h = await switching()
-    const waits = vi
-      .mocked(setTimeout)
-      .mock.calls.flatMap(([, ms], i) =>
-        ms === 8_000 ? [vi.mocked(setTimeout).mock.results[i]!.value] : [],
-      )
+    onTestFinished(() => {
+      vi.restoreAllMocks()
+    })
     expect(waits).toHaveLength(1)
     h.request()
-    expect(vi.mocked(clearTimeout).mock.calls.flat()).toContain(waits[0])
+    expect(ended).toContain(waits[0])
     h.write()
     await h.confirm()
     await advance(300)
