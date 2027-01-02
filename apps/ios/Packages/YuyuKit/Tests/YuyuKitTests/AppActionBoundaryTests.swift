@@ -601,4 +601,27 @@ struct AppActionBoundaryTests {
     #expect(usesSharedOpener)
     #expect(avoidsRawSessionRef)
   }
+
+  @Test func sessionStartFailureCardUsesHarnessNameAndMasksCopyableDetail() throws {
+    let naming = try source(
+      "Session/SessionStartFailureCard", from: "private var agentName: String {", to: "private var agentRemoved: Bool {"
+    )
+    let usesHarnessName = naming.contains("model.host.harnessName(session.agentId)")
+    let avoidsCustomRegistrationName = !naming.contains("agents.first")
+    #expect(usesHarnessName)
+    #expect(avoidsCustomRegistrationName)
+
+    let body = try source("Session/SessionStartFailureCard", from: "var body: some View {", to: "if card.showRetry")
+    let passesHideAccountNames = try source(
+      "Session/SessionStartFailureCard", from: "SessionStartFailure.resolve(", to: "var body: some View {"
+    ).contains("hideAccountNames: hideAccountNames")
+    let stoppedUsesAgentName = body.contains(#"Text("\(agentName) stopped")"#)
+    let fallbackUsesAgentName = body.contains(#"Text("\(agentName) could not continue this session.", tableName: "Yuyu")"#)
+    let selectableDetailOnlyFromMaskedCard =
+      body.contains("if let detail = card.detail") && body.contains(".textSelection(.enabled)")
+    #expect(passesHideAccountNames)
+    #expect(stoppedUsesAgentName)
+    #expect(fallbackUsesAgentName)
+    #expect(selectableDetailOnlyFromMaskedCard)
+  }
 }
