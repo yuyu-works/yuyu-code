@@ -4011,7 +4011,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     'reconnecting',
   ])('keeps a text copied there during a display switch until %s', async (next) => {
     let stamp = 1
-    const write = vi.fn(async (_text: string) => void stamp++)
+    const write = vi.fn<(text: string) => Promise<void>>(async () => void stamp++)
     const clipboard = { read: async () => ({ kind: 'none' }), write, sequence: async () => stamp }
     vi.stubGlobal('window', { kettu: { remoteDesktop: { clipboard } } })
     const t = await paintedSession()
