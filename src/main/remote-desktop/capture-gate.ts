@@ -143,6 +143,7 @@ export class CaptureGate {
       handover.timer = setTimeout(() => this.cancelHandover(handover), MAX_WAIT_MS)
     }
     if (this.expire()) return true
+    if (message.type === 'clipboard' && !message.paste) this.viewer.clip?.came?.(message)
     const { queue } = handover
     const last = queue.at(-1)
     // A paste has its own position in the queue, even while its bytes are in flight.

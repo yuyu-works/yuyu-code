@@ -190,6 +190,8 @@ export interface HostClip {
   link: ClipTransfer
   /** Whether a picture waits for the input that was sent before it. */
   readonly placing?: boolean
+  /** Notes what is on this clipboard as a text comes that is only taken later. */
+  came?(part: RemoteDesktopClipboardPart): void
   aim(id: number): void
   blur(discard?: boolean): void
   start(): void
@@ -238,6 +240,8 @@ export class ClipboardShare {
   private lastChange?: Promise<number | null>
   /** The change number after the last write of our own. */
   private own?: Promise<number | null>
+  /** The change number when a text came that a route switch holds back. */
+  private readonly arrivals = new WeakMap<RemoteDesktopClipboardPart, Promise<number | null>>()
   private tail = Promise.resolve()
   /** Serialize both formats through the paste itself, not just the native write. */
   enqueue(task: () => Promise<void>): Promise<void> {
@@ -386,6 +390,7 @@ export class ClipboardShare {
       get placing() {
         return [...images.values()].some((image) => !image.placed || image.pending)
       },
+      came: (part) => void this.arrivals.set(part, this.sequence()),
       blur: (discard) => {
         file = undefined
         for (const image of images.values()) {
@@ -509,7 +514,8 @@ export class ClipboardShare {
     if (clip && !image?.pending && !clip.placing && !clip.files?.finishingDrop) clip.link.cancel()
     this.newest?.abort()
     this.newest = part.paste ? null : new AbortController()
-    const stamp = !part.paste && (image || late) ? this.sequence() : undefined
+    const stamp =
+      this.arrivals.get(part) ?? (!part.paste && (image || late) ? this.sequence() : undefined)
     return { text, paste: part.paste === true, signal: this.newest?.signal, stamp }
   }
 

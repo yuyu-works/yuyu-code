@@ -804,6 +804,25 @@ describe('input following an image paste', () => {
     },
   )
 
+  it.each([false, true])('keeps a copy made here during a route switch (%s)', async (copied) => {
+    const h = await ready()
+    const writes: string[] = []
+    h.clipboard.write = async (value) => {
+      writes.push(value)
+      h.changed()
+    }
+    h.send({ type: 'session.setMode', mode: 'view' })
+    h.send({ type: 'session.takeOver' })
+    await advance()
+    h.send(clipboardParts(1, 'sync')[0]!)
+    await advance(10)
+    if (copied) h.changed()
+    h.picture(2, false, false)
+    h.ack(2)
+    await advance(300)
+    expect(writes).toEqual(copied ? [] : ['sync'])
+  })
+
   it('replaces the picture that waits, not the one on its way', async () => {
     const h = await ready()
     const finish = await h.image()
