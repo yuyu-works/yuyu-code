@@ -4446,13 +4446,22 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       if (when === 'the pointer moves without ⌘') reconcileRemoteDesktopModifiers('pointer', none)
       if (when === 'the next key comes without ⌘')
         sendRemoteDesktopKeyEvent('pointer', 'down', { ...none, code: 'KeyA' })
-      const up = ['KeyX up', 'KeyC up', ...(capture ? [`${meta} up`] : [])]
-      const next = when === 'the next key comes without ⌘' ? ['KeyA down'] : []
-      expect(t.sent()).toEqual([...down, ...up, ...next])
+      // Another key ends the wait. Otherwise one that is still down has time to repeat.
+      const next = when === 'the next key comes without ⌘'
+      if (next) expect(t.sent()).toEqual([...down, 'KeyX up', 'KeyC up', 'KeyA down'])
+      else {
+        down.push(...(capture ? [`${meta} up`] : []))
+        await vi.advanceTimersByTimeAsync(399)
+        expect(t.sent()).toEqual(down)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(t.sent()).toEqual([...down, 'KeyC up', 'KeyX up'])
+      }
       // One that was held longer still says so, and is not released twice.
+      const sent = t.sent()
       t.key('up', meta)
       t.key('up', 'KeyC')
-      expect(t.sent()).toEqual([...down, ...up, ...next])
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(t.sent()).toEqual(sent)
     })
 
     it('keeps a key down that was held before ⌘ or is still repeating after it', async () => {
@@ -4465,11 +4474,14 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(t.sent().filter((sent) => sent.endsWith('up'))).toEqual([])
       t.fake.sent.length = 0
       t.key('up', meta)
-      for (let i = 0; i < 2; i++) t.key('down', 'ArrowRight', true)
+      for (let i = 0; i < 2; i++) {
+        await vi.advanceTimersByTimeAsync(300)
+        t.key('down', 'ArrowRight', true)
+      }
+      await vi.advanceTimersByTimeAsync(1_000)
       t.key('up', 'ArrowRight')
       t.key('up', 'ArrowDown')
       expect(t.sent()).toEqual([
-        'ArrowRight up',
         'ArrowRight down',
         'ArrowRight down',
         'ArrowRight up',
@@ -4483,7 +4495,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       for (const code of ['KeyC', 'ShiftLeft', 'KeyZ', 'KeyC']) t.key('down', code)
       expect(t.sent().filter((sent) => sent.endsWith('up'))).toEqual([])
       t.key('up', meta)
-      expect(t.sent().slice(5)).toEqual(['KeyZ up', 'KeyC up', `${meta} up`])
+      await vi.advanceTimersByTimeAsync(400)
+      expect(t.sent().slice(5)).toEqual([`${meta} up`, 'KeyC up', 'KeyZ up'])
       t.key('up', 'ShiftLeft')
       expect(t.sent().at(-1)).toBe('ShiftLeft up')
     })
@@ -4496,7 +4509,61 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       pasteIntoRemoteDesktop('pointer', '')
       expect(t.sent()).toEqual([`${meta} down`, 'KeyV down'])
       t.key('up', meta)
-      expect(t.sent().slice(2)).toEqual(['KeyV up', `${meta} up`])
+      await vi.advanceTimersByTimeAsync(400)
+      expect(t.sent().slice(2)).toEqual([`${meta} up`, 'KeyV up'])
+    })
+
+    it.each(['the same key', 'a click', 'a wheel', 'its own release', 'leaving'])(
+      'releases a key left down by ⌘ before %s, and only once',
+      async (next) => {
+        const t = await typing(false)
+        t.key('down', meta)
+        t.key('down', 'KeyC')
+        t.key('up', meta)
+        expect(t.sent()).toEqual(['KeyC down'])
+        if (next === 'the same key') t.key('down', 'KeyC')
+        if (next === 'a click')
+          sendRemoteDesktopInput('pointer', { kind: 'mouseButton', button: 'left', action: 'down' })
+        if (next === 'a wheel')
+          sendRemoteDesktopInput('pointer', { kind: 'wheel', deltaX: 0, deltaY: 1 })
+        if (next === 'its own release') t.key('up', 'KeyC')
+        if (next === 'leaving') releaseRemoteDesktopInputs('pointer')
+        const last = t
+          .inputs()
+          .slice(1)
+          .map((event) => event.kind)
+        expect(last).toEqual(
+          next === 'the same key'
+            ? ['key', 'key']
+            : next === 'a click'
+              ? ['key', 'mouseButton']
+              : next === 'a wheel'
+                ? ['key', 'wheel']
+                : ['key'],
+        )
+        const again = next === 'the same key'
+        if (again) t.key('up', 'KeyC')
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(t.sent()).toEqual([
+          'KeyC down',
+          'KeyC up',
+          ...(again ? ['KeyC down', 'KeyC up'] : []),
+        ])
+      },
+    )
+
+    it('releases a key left down by ⌘ once an input method takes it over', async () => {
+      const t = await typing(false)
+      t.key('down', meta)
+      t.key('down', 'KeyC')
+      t.key('up', meta)
+      await vi.advanceTimersByTimeAsync(300)
+      const key = { code: 'KeyC', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }
+      sendRemoteDesktopKeyEvent('pointer', 'down', { ...key, repeat: true, keyCode: 229 })
+      expect(t.sent()).toEqual(['KeyC down', 'KeyC up'])
+      sendRemoteDesktopKeyEvent('pointer', 'up', { ...key, isComposing: true })
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(t.sent()).toEqual(['KeyC down', 'KeyC up'])
     })
 
     it('waits for the release itself where browsers report it', async () => {
