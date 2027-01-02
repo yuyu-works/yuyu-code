@@ -887,3 +887,72 @@ test('stale project replies never reach the cache or widgets and project events 
   await assert.rejects(disconnected);
   assert.equal(name(), undefined);
 });
+
+
+test('Bot widgets count cross-host bot_work via resolveBotHomeHost just like Home, without crediting worker impostors', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  for (const mode of ['twoWay', 'botRequest']) {
+    const { api, data } = launcher();
+    const { store } = openApp();
+    const hostA = { id: 'hostA', name: 'Mac', connection: 'direct', signal: 'connected' };
+    const hostB = { id: 'hostB', name: 'Linux', connection: 'direct', signal: 'connected' };
+    const botA = { ...bot('work', 'idle', 'hostA'), activeCount: 0, needsYouCount: 0, name: 'Deployer' };
+    const botB = { ...bot('work', 'idle', 'hostB'), activeCount: 0, needsYouCount: 0, name: 'Impostor' };
+    const remoteWork = {
+      id: 'hostB/w-remote', hostId: 'hostB', title: 'Ship build on Linux',
+      projectPath: '/srv/app', updatedAt: 50, phase: 'running', pendingRequestCount: 0,
+      origin: 'bot_work',
+      bot: { botId: 'work', role: 'work', homeHostId: 'dev-a', requestId: 'req-1' },
+    };
+    const unknownWork = {
+      id: 'hostB/w-unknown', hostId: 'hostB', title: 'Foreign job',
+      projectPath: '/srv/app', updatedAt: 60, phase: 'needs_you', pendingRequestCount: 1,
+      origin: 'bot_work',
+      bot: { botId: 'work', role: 'work', homeHostId: 'dev-unpaired' },
+    };
+    store.hosts = [hostA, hostB];
+    store.bots = [botA, botB];
+    store.sessions = [];
+    store.botSessions = [remoteWork, unknownWork];
+    store.botRequests = mode === 'botRequest'
+      ? [{ id: 'req-1', hostId: 'hostA', targetHostId: 'hostB', botId: 'work', status: 'running', title: 'Ship', updatedAt: 50 }]
+      : [];
+    store.remoteAccessStatusByHost = mode === 'twoWay'
+      ? { hostB: { devices: [{ id: 'dev-a', twoWayHostId: 'hostA' }] } }
+      : {};
+    store.sessionCardListReady = () => true;
+
+    api.observeCardAccount('app', 'a', { status: 'signedOut' });
+    const feed = api.sessionCardFeed;
+    feed.receivedBots('hostA');
+    feed.receivedBots('hostB');
+    api.updateSessionCard(store, 'hostA');
+    api.updateSessionCard(store, 'hostB');
+
+    const botsSnap = data.storedHome('app', 'Bots');
+    const botSnap = data.storedHome('app', 'Bot');
+    const rowA = botsSnap.bots.find(r => r.id === 'hostA/work');
+    const rowB = botsSnap.bots.find(r => r.id === 'hostB/work');
+    assert.ok(rowA, mode + ': hostA bot present');
+    assert.ok(rowB, mode + ': hostB bot present');
+    assert.equal(rowA.state, 'running', mode + ': remote work marks home Bot running');
+    assert.equal(rowB.state, 'idle', mode + ': worker impostor stays idle');
+    assert.equal(botSnap.bots[0].id, 'hostA/work', mode + ': single Bot card picks active home Bot');
+    assert.equal(botSnap.bots[0].activity, 'Ship build on Linux', mode + ': remote work title shown on Bot card');
+
+    // Escalated remote work moves home Bot to waiting ahead of running/idle.
+    let cardNotified = 0;
+    store.onSessionCardChange = () => { cardNotified++; api.updateSessionCard(store); };
+    store.receiveUpdate('hostB', {
+      botSessions: [
+        { ...remoteWork, id: 'w-remote', phase: 'needs_you', pendingRequestCount: 1, updatedAt: 70 },
+        { ...unknownWork, id: 'w-unknown' },
+      ],
+    });
+    assert.equal(cardNotified, 1, mode + ': botSessions-only update triggers widget refresh');
+    const waitingSnap = data.storedHome('app', 'Bots');
+    assert.equal(waitingSnap.bots[0].id, 'hostA/work', mode + ': waiting remote work sorts first');
+    assert.equal(waitingSnap.bots[0].state, 'waiting', mode + ': remote needs_you marks home Bot waiting');
+    assert.equal(waitingSnap.bots.find(r => r.id === 'hostB/work').state, 'idle', mode + ': impostor stays idle');
+  }
+});

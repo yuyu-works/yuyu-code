@@ -15569,6 +15569,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
       this.onCardUsage?.();
       selectionDirty = true;
       listsDirty = true;
+    } else if (update.botSessions !== undefined || update.botRequest !== undefined ||
+      update.botRequests !== undefined || update.remoteChanged !== undefined) {
+      this.onSessionCardChange?.();
     }
     if (selectionDirty) this.syncSelection();
     if (listsDirty) {
