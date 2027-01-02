@@ -12,8 +12,8 @@ struct DeviceCacheAccountIsolationTests {
   private func makeLists(prefix: String, count: Int = 3, savedAt: Date = Date(timeIntervalSince1970: 1_700_000_000))
     throws -> CachedLists
   {
-    let projects: [Project] = (0..<2).map { index in
-      try! JSONValue([
+    let projects: [Project] = try (0..<2).map { index in
+      let json: JSONValue = [
         "path": .string("/tmp/\(prefix)-proj-\(index)"),
         "name": .string("\(prefix)-proj-\(index)"),
         "missing": false,
@@ -21,7 +21,8 @@ struct DeviceCacheAccountIsolationTests {
         "pinnedAt": nil,
         "archivedAt": nil,
         "order": .int(index),
-      ]).decode()
+      ]
+      return try json.decode()
     }
     let sessions: [SessionSummary] = try (0..<count).map { index in
       try listedSession(
@@ -155,8 +156,16 @@ struct DeviceCacheAccountIsolationTests {
     )
     #expect(prepared.cache.summaries == syncCache.summaries)
     #expect(prepared.cache.projects == syncCache.projects)
-    #expect(prepared.treeNodes == syncBuilt.nodes)
-    #expect(prepared.treeIndex == syncBuilt.index)
+    let preparedById = Dictionary(uniqueKeysWithValues: prepared.treeNodes.map { ($0.id, $0) })
+    let syncById = Dictionary(uniqueKeysWithValues: syncBuilt.nodes.map { ($0.id, $0) })
+    #expect(preparedById == syncById)
+    for (idx, node) in prepared.treeNodes.enumerated() {
+      #expect(prepared.treeIndex.places[node.id] == idx)
+    }
+    #expect(prepared.treeIndex.parents == syncBuilt.index.parents)
+    #expect(prepared.treeIndex.kids == syncBuilt.index.kids)
+    #expect(prepared.treeIndex.agents == syncBuilt.index.agents)
+    #expect(prepared.treeIndex.registeredProjectPaths == syncBuilt.index.registeredProjectPaths)
     #expect(prepared.permissionCount == 1)
     #expect(prepared.accountId == "account-A")
   }

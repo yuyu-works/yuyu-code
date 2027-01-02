@@ -46,7 +46,8 @@ struct HostReloadPlanTests {
     batcher.begin()
     if batcher.markDirty() { publishCount += 1 }
     if batcher.markDirty() { publishCount += 1 }
-    #expect(!batcher.end())
+    let innerEnded = batcher.end()
+    #expect(!innerEnded)
     #expect(batcher.isBatching)
     #expect(publishCount == 1)
     if batcher.end() { publishCount += 1 }
@@ -55,7 +56,8 @@ struct HostReloadPlanTests {
 
     // An empty batch triggers no publish.
     batcher.begin()
-    #expect(!batcher.end())
+    let emptyEnded = batcher.end()
+    #expect(!emptyEnded)
     #expect(publishCount == 2)
   }
 
