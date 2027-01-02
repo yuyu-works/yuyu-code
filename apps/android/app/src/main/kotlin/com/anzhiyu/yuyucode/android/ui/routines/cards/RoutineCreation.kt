@@ -31,6 +31,11 @@ internal class RoutineCreation private constructor(
     /** The computer may have made it and not been able to say so. */
     private var unanswered = false
 
+    val isActive: Boolean get() = !outcome.isCompleted
+
+    fun matches(hostId: String?, candidate: RoutineDraft): Boolean =
+        host.id == hostId && draft == candidate
+
     suspend fun await(): Result<Routine> = outcome.await()
 
     /** Older computers ignore `requestId`, so one already made there is told by being new and the same. */
@@ -43,6 +48,16 @@ internal class RoutineCreation private constructor(
          * Sends [draft]. Sending the same one again after [last] got no answer reuses its
          * `requestId` for newer computers and checks the list first for older ones.
          */
+        /** Resumes an in-flight or failed creation when opening an empty form or re-opening the same copy. */
+        fun resumeFor(
+            stagedDraft: RoutineDraft?,
+            stagedHostId: String?,
+            pending: RoutineCreation?,
+        ): Triple<RoutineDraft?, String?, RoutineCreation?> {
+            val sent = pending?.takeIf { stagedDraft == null || it.matches(stagedHostId, stagedDraft) }
+            return if (sent == null) Triple(stagedDraft, stagedHostId, null) else Triple(sent.draft, sent.host.id, sent)
+        }
+
         fun start(
             scope: CoroutineScope,
             drafts: RoutineTextDrafts,
@@ -52,7 +67,9 @@ internal class RoutineCreation private constructor(
             known: Set<String>?,
             last: RoutineCreation?,
         ): RoutineCreation {
-            val retried = last?.takeIf { it.unanswered && it.host.id == host.id && it.draft == draft }
+            drafts.creation?.takeIf { it.isActive && it.matches(host.id, draft) }?.let { return it }
+            val previous = last ?: drafts.creation?.takeIf { it.matches(host.id, draft) }
+            val retried = previous?.takeIf { it.unanswered && it.host.id == host.id && it.draft == draft }
             val creation = RoutineCreation(
                 draft = draft,
                 host = host,

@@ -168,4 +168,40 @@ class RoutineCreationTest {
         assertNotNull(nextSameId)
         assertNotEquals(afterRefusalId, nextSameId)
     }
+
+    @Test
+    fun `re-submitting or reopening the same copy while in flight or unanswered deduplicates`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        channel.handle("routines.create") { gate.await(); YuyuJson.encodeToJsonElement(made("copy-1")) }
+        val first = send()
+        // Re-submitting the same draft before the first call settles returns the active creation.
+        val second = send(last = null)
+        assertSame(first, second)
+        assertEquals(1, creates)
+
+        // Reopening Duplicate for the same routine while in flight resumes that active creation.
+        val (_, _, resumedActive) = RoutineCreation.resumeFor(draft, mac.id, drafts.creation)
+        assertSame(first, resumedActive)
+        val (_, _, otherCopy) = RoutineCreation.resumeFor(draft.copy(name = "Other"), mac.id, drafts.creation)
+        assertNull(otherCopy)
+
+        gate.complete(Unit)
+        assertEquals("copy-1", first.await().getOrThrow().id)
+        assertNull(drafts.creation)
+
+        // After an unanswered failure, reopening Duplicate without passing last reuses the same requestId.
+        channel.clearRecorded()
+        channel.fail("routines.create", "timeout")
+        val lost = send(known = null)
+        assertTrue(lost.await().isFailure)
+        val (_, _, resumedLost) = RoutineCreation.resumeFor(draft, mac.id, drafts.creation)
+        assertSame(lost, resumedLost)
+
+        channel.respond("routines.create", YuyuJson.encodeToJsonElement(made("copy-2")))
+        val retried = send(known = null, last = null)
+        assertEquals("copy-2", retried.await().getOrThrow().id)
+        assertEquals(2, creates)
+        assertNotNull(createRequestIds[0])
+        assertEquals(createRequestIds[0], createRequestIds[1])
+    }
 }
