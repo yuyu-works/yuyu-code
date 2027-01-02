@@ -149,14 +149,56 @@ import com.anzhiyu.yuyucode.kit.remote.HostRelayPreference
 import com.anzhiyu.yuyucode.kit.remote.OwnRelay
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
 internal fun Pair<Double, UsageTotal>.dashboardTotalAt(
     now: Double = System.currentTimeMillis().toDouble(),
-) = second.takeIf { first == UsageCalendar().day(now) }
+    calendar: UsageCalendar = UsageCalendar(),
+) = second.takeIf { first == calendar.day(now) }
+
+internal suspend fun loadDashboardTodayUsage(
+    day: Double,
+    calendar: UsageCalendar = UsageCalendar(),
+    nowMs: () -> Long = { System.currentTimeMillis() },
+    fetch: suspend (from: Double, to: Double) -> UsageTotal?,
+): Pair<Double, UsageTotal>? {
+    val nextDay = calendar.addDays(1, day)
+    val total = fetch(day, nextDay) ?: return null
+    if (calendar.day(nowMs().toDouble()) != day) return null
+    return day to total
+}
+
+internal suspend fun collectDashboardTodayUsage(
+    calendar: UsageCalendar = UsageCalendar(),
+    nowMs: () -> Long = { System.currentTimeMillis() },
+    waitMs: suspend (Long) -> Unit = { delay(it) },
+    fetch: suspend (from: Double, to: Double) -> UsageTotal?,
+    onReading: (Pair<Double, UsageTotal>?) -> Unit,
+) {
+    while (true) {
+        val day = calendar.day(nowMs().toDouble())
+        val reading = runCatchingActive {
+            loadDashboardTodayUsage(day = day, calendar = calendar, nowMs = nowMs, fetch = fetch)
+        }.getOrNull()
+        if (reading != null) {
+            onReading(reading)
+        } else if (calendar.day(nowMs().toDouble()) != day) {
+            onReading(null)
+            continue
+        }
+        val nextDay = calendar.addDays(1, day)
+        val remainingMs = nextDay.toLong() - nowMs()
+        if (remainingMs > 0L) {
+            waitMs(remainingMs)
+        }
+        onReading(null)
+        while (calendar.day(nowMs().toDouble()) == day) {
+            waitMs((nextDay.toLong() - nowMs()).coerceAtLeast(1L))
+        }
+    }
+}
 
 // ============================================================================
 // 4. HostDashboardScreen：单台电脑主机仪表盘（实时负载 4 格卡 + 完整管理入口）
@@ -186,10 +228,18 @@ fun HostDashboardScreen(
     var remote by remember(host.id) { mutableStateOf<RemoteAccessStatus?>(null) }
     var syncState by remember(host.id) { mutableStateOf<HostConfigSyncState?>(null) }
     var todayUsage by remember(host.id) { mutableStateOf<Pair<Double, UsageTotal>?>(null) }
-    LaunchedEffect(todayUsage) {
-        val day = todayUsage?.first ?: return@LaunchedEffect
-        delay(UsageCalendar().addDays(1, day).toLong() - System.currentTimeMillis())
-        if (todayUsage?.first == day) todayUsage = null
+    LaunchedEffect(host.id, online) {
+        if (!online) {
+            val day = todayUsage?.first ?: return@LaunchedEffect
+            val remainingMs = UsageCalendar().addDays(1, day).toLong() - System.currentTimeMillis()
+            if (remainingMs > 0L) delay(remainingMs)
+            if (todayUsage?.first == day) todayUsage = null
+            return@LaunchedEffect
+        }
+        collectDashboardTodayUsage(
+            fetch = { from, to -> host.client.dashboardUsageTotal(from = from, to = to) },
+            onReading = { todayUsage = it },
+        )
     }
     var activeRoutinesCount by remember(host.id) { mutableStateOf<Int?>(null) }
     val remoteDesktopStatus = rememberRemoteDesktopStatus(host = host, online = online)
@@ -246,16 +296,6 @@ fun HostDashboardScreen(
         if (YuyuBrand.CLOUD_SYNC) {
             runCatching { host.client.syncStatus() }.onSuccess { syncState = it }
         }
-        runCatchingActive {
-            val cal = Calendar.getInstance().apply {
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            host.client.dashboardUsageTotal(from = cal.timeInMillis.toDouble(), to = System.currentTimeMillis().toDouble())
-                ?.let { cal.timeInMillis.toDouble() to it }
-        }.getOrNull()?.let { todayUsage = it }
         runCatching { host.client.routines() }.onSuccess { list ->
             activeRoutinesCount = list.routines.count { it.state.rawValue == "on" }
         }
