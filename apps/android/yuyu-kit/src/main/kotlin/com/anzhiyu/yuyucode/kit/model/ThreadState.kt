@@ -427,25 +427,19 @@ class ThreadState private constructor(
 
     /** Pre-decoded older page produced off the main thread for fast splice onto [ThreadState]. */
     class DecodedOlderPage internal constructor(
-        internal val entries: List<DecodedEntry>,
+        internal val entries: List<Triple<String, JsonObject, ThreadEntry>>,
         val older: Int?,
-    )
-
-    internal class DecodedEntry(
-        val id: String,
-        val raw: JsonObject,
-        val parsed: ThreadEntry,
     )
 
     /** Applies a pre-decoded [DecodedOlderPage] without re-running JSON deserialization on the main thread. */
     fun applyDecodedPage(page: DecodedOlderPage) {
         val beforeRev = _revision
         val added = ArrayList<String>(page.entries.size)
-        for (item in page.entries) {
-            if (item.id in _raw) continue
-            added.add(item.id)
-            _raw[item.id] = item.raw
-            _byId[item.id] = item.parsed
+        for ((id, raw, parsed) in page.entries) {
+            if (id in _raw) continue
+            added.add(id)
+            _raw[id] = raw
+            _byId[id] = parsed
         }
         if (added.isNotEmpty()) {
             _order.addAll(0, added)
@@ -797,12 +791,12 @@ class ThreadState private constructor(
     companion object {
         /** Decodes an [OlderPage] into [DecodedOlderPage] so callers can run deserialization off the main thread. */
         fun decodePage(page: OlderPage): DecodedOlderPage {
-            val decoded = ArrayList<DecodedEntry>(page.entries.size)
+            val decoded = ArrayList<Triple<String, JsonObject, ThreadEntry>>(page.entries.size)
             val seen = HashSet<String>(page.entries.size)
             for (entry in page.entries) {
                 val id = entry.str("id") ?: continue
                 if (!seen.add(id)) continue
-                decoded.add(DecodedEntry(id = id, raw = entry, parsed = ThreadEntry.fromJson(entry)))
+                decoded.add(Triple(id, entry, ThreadEntry.fromJson(entry)))
             }
             return DecodedOlderPage(entries = decoded, older = page.older)
         }

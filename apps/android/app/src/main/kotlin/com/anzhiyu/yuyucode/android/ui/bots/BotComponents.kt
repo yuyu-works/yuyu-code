@@ -69,7 +69,6 @@ import com.anzhiyu.yuyucode.android.ui.common.BotAvatarLoadState
 import com.anzhiyu.yuyucode.android.ui.common.BotAvatarRegistry
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
-import com.anzhiyu.yuyucode.android.ui.common.LocalRecompositionProbe
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.common.TypingDotsCapsule
@@ -123,7 +122,6 @@ fun BotAvatarView(
     motionMode: BotAvatarMotionMode = BotAvatarMotionMode.LIST,
     interactive: Boolean = false,
 ) {
-    LocalRecompositionProbe.current?.invoke("BotAvatarView")
     val colors = Palette.colors
     val shape = RoundedCornerShape(size * 0.265f)
 

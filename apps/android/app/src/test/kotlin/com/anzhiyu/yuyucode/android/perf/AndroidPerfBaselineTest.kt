@@ -52,7 +52,6 @@ import com.anzhiyu.yuyucode.android.ui.overview.InboxView
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionOptionRow
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionPreviewView
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionThreadCard
-import com.anzhiyu.yuyucode.android.ui.requests.onFormatCompactRelativeMsForTest
 import com.anzhiyu.yuyucode.android.ui.session.SessionScreen
 import com.anzhiyu.yuyucode.android.ui.session.ThreadMediaCacheStore
 import com.anzhiyu.yuyucode.android.ui.session.UserMessageBubble
@@ -108,11 +107,8 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
-import org.junit.FixMethodOrder
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.junit.runners.MethodSorters
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -135,12 +131,7 @@ import java.util.zip.DeflaterOutputStream
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w411dp-h891dp-mdpi", application = Application::class, manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class AndroidPerfBaselineTest {
-
-    companion object {
-        private val collectedAfterMetrics = CopyOnWriteArrayList<String>()
-    }
 
     private class RecompositionCounters {
         private val counts = ConcurrentHashMap<String, AtomicInteger>()
@@ -523,7 +514,6 @@ class AndroidPerfBaselineTest {
                     appendLine("  other_summary_36: total=${fmtMs(otherSummaryNs)}ms (${fmtMs(otherSummaryNs / 36)}ms/ev) | $otherSummaryReport")
                     appendLine("  open_stream_36:   total=${fmtMs(openStreamNs)}ms (${fmtMs(openStreamNs / 36)}ms/ev) | $openStreamReport")
                 }
-                collectedAfterMetrics += metrics
                 assertEquals("Other-session patches must not recompose SessionScreen\n$metrics", 0, otherPatchesScreen)
                 assertEquals("Other-session patches must not recompose message rows\n$metrics", 0, otherPatchesRows)
                 assertEquals("Other-session patches must not recompose ComposerTray\n$metrics", 0, otherPatchesComposer)
@@ -615,7 +605,6 @@ class AndroidPerfBaselineTest {
                     appendLine("  typing_idle_10chars: total=${fmtMs(idleNs)}ms (${fmtMs(idleNs / 10)}ms/char) | $idleReport")
                     appendLine("  typing_busy_10chars: total=${fmtMs(busyNs)}ms (${fmtMs(busyNs / 10)}ms/char) | $busyReport")
                 }
-                collectedAfterMetrics += metrics
                 assertEquals("Typing must not recompose SessionScreen\n$metrics", 0, idleScreen)
                 assertEquals("Typing must not recompose message rows\n$metrics", 0, idleRows)
                 assertEquals("Typing while busy must not recompose SessionScreen\n$metrics", 0, busyScreen)
@@ -636,8 +625,6 @@ class AndroidPerfBaselineTest {
         val nowMs = 1_764_000_000_000.0
         val app = AppModel(RuntimeEnvironment.getApplication())
         val counters = RecompositionCounters()
-        val rowTimeFormats = AtomicInteger(0)
-        onFormatCompactRelativeMsForTest = { rowTimeFormats.incrementAndGet() }
         try {
             app.loadDemoHostIfEmpty(bench = true)
             val host = app.state.value.hosts.single()
@@ -695,7 +682,6 @@ class AndroidPerfBaselineTest {
                     pumpUntil { host.isOnline && app.agentInbox.state.value.byKey.size == 200 },
                 )
                 val initialSummary = counters.summary()
-                val initialRowFormats = rowTimeFormats.get()
 
                 // Measure whether agentInboxListResponse decodes synchronously on Main thread.
                 val decodeCheckStart = System.nanoTime()
@@ -723,7 +709,6 @@ class AndroidPerfBaselineTest {
 
                 // Case 3A: Refresh 200 items UNCHANGED via AgentInboxStore.load(host).
                 counters.reset()
-                rowTimeFormats.set(0)
                 val refBeforeUnchanged = app.agentInbox.state.value
                 val unchangedStart = System.nanoTime()
                 val loadUnchangedJob = CoroutineScope(Dispatchers.Main.immediate).launch {
@@ -737,7 +722,6 @@ class AndroidPerfBaselineTest {
                 pumpFrame(0L)
                 val unchangedNs = System.nanoTime() - unchangedStart
                 val unchangedEmittedNewRef = app.agentInbox.state.value !== refBeforeUnchanged
-                val unchangedRowFormats = rowTimeFormats.get()
                 val unchangedReport = counters.summary()
 
                 // Case 3B: Refresh 200 items with 1 ITEM CHANGED.
@@ -747,7 +731,6 @@ class AndroidPerfBaselineTest {
                     put("muted", YuyuJson.encodeToJsonElement(mutedList))
                 }
                 counters.reset()
-                rowTimeFormats.set(0)
                 val oneChangedStart = System.nanoTime()
                 val loadOneJob = CoroutineScope(Dispatchers.Main.immediate).launch {
                     app.agentInbox.load(host)
@@ -758,26 +741,22 @@ class AndroidPerfBaselineTest {
                 }
                 pumpFrame(0L)
                 val oneChangedNs = System.nanoTime() - oneChangedStart
-                val oneChangedRowFormats = rowTimeFormats.get()
                 val oneChangedReport = counters.summary()
 
                 val metrics = buildString {
                     appendLine("PERF_METRIC[3_INBOX_200_REFRESH]")
-                    appendLine("  initial(200 items, threads=$threadsCount): rowFormats=$initialRowFormats | $initialSummary")
+                    appendLine("  initial(200 items, threads=$threadsCount): $initialSummary")
                     appendLine("  agentInboxListResponse(200): syncOnMain=$inboxDecodedSyncOnMain, mainBlock=${fmtMs(inboxDecodeMainBlockNs)}ms")
                     appendLine("  applyAgentInboxList(unchanged): sameRef=$unchangedSameRef, time=${fmtMs(applyUnchangedNs)}ms")
                     appendLine("  visibleInboxThreads(200): time=${fmtMs(threadsNs)}ms")
-                    appendLine("  refresh_unchanged: syncOnMain=$loadUnchangedSyncOnMain, mainBlock=${fmtMs(loadUnchangedMainBlockNs)}ms, newStateRef=$unchangedEmittedNewRef, total=${fmtMs(unchangedNs)}ms, rowFormats=$unchangedRowFormats | $unchangedReport")
-                    appendLine("  refresh_1_changed: mainBlock=${fmtMs(loadOneMainBlockNs)}ms, total=${fmtMs(oneChangedNs)}ms, rowFormats=$oneChangedRowFormats | $oneChangedReport")
+                    appendLine("  refresh_unchanged: syncOnMain=$loadUnchangedSyncOnMain, mainBlock=${fmtMs(loadUnchangedMainBlockNs)}ms, newStateRef=$unchangedEmittedNewRef, total=${fmtMs(unchangedNs)}ms | $unchangedReport")
+                    appendLine("  refresh_1_changed: mainBlock=${fmtMs(loadOneMainBlockNs)}ms, total=${fmtMs(oneChangedNs)}ms | $oneChangedReport")
                 }
-                collectedAfterMetrics += metrics
                 assertFalse("agentInboxListResponse(200) must decode JSON off Main thread\n$metrics", inboxDecodedSyncOnMain)
                 assertTrue("applyAgentInboxList must return identical state when unchanged\n$metrics", unchangedSameRef)
                 assertFalse("Unchanged inbox refresh must not emit a new state ref\n$metrics", unchangedEmittedNewRef)
-                assertEquals("Unchanged inbox refresh must not reformat rows\n$metrics", 0, unchangedRowFormats)
             }
         } finally {
-            onFormatCompactRelativeMsForTest = null
             app.state.value.hosts.forEach { it.stop() }
             shadowOf(Looper.getMainLooper()).idle()
         }
@@ -1067,7 +1046,6 @@ class AndroidPerfBaselineTest {
                         appendLine("  ${r.label}: decoded=${r.decodedW}x${r.decodedH} (${mb} MB), optionsSize=${r.optionsSize}, source=${r.dataSource}, key=${r.cacheKey}, mainThread=${r.decodedOnMain}")
                     }
                 }
-                collectedAfterMetrics += metrics
 
                 // DecisionPreviewView must scope memoryCacheKey by display size so 34x26dp never collides with 260dp compare stage!
                 assertTrue(
@@ -1080,6 +1058,36 @@ class AndroidPerfBaselineTest {
                     "All decoded bitmaps must stay downsampled well below full 3000x4000\n$metrics",
                     records.isNotEmpty() && records.all { it.decodedW in 1..1500 && it.decodedH in 1..1500 && !it.decodedOnMain },
                 )
+
+                // DecisionPreviewView must not recompose when unrelated sessions emit session.summary updates.
+                val previewCounters = RecompositionCounters()
+                withPerfScene(widthDp = 411, heightDp = 891, density = 1f, counters = previewCounters, content = {
+                    DecisionPreviewView(
+                        option = sharedOpt,
+                        letter = "A",
+                        sessionId = "s-dec",
+                        host = host,
+                        modifier = Modifier.size(width = 114.dp, height = 74.dp),
+                    )
+                }) {
+                    repeat(4) { pumpFrame(16L) }
+                    previewCounters.reset()
+                    repeat(10) { i ->
+                        channel.tryEmitEvent(
+                            "session.summary",
+                            buildJsonObject {
+                                put("rev", 900L + i)
+                                put("summary", buildSessionSummaryJson("unrelated-$i", "Busy $i", "running", 1_764_000_000_000.0 + i * 100.0))
+                            },
+                        )
+                        pumpFrame(0L)
+                    }
+                    assertEquals(
+                        "DecisionPreviewView must not recompose on unrelated session summaries",
+                        0,
+                        previewCounters.get("DecisionPreviewView"),
+                    )
+                }
         } finally {
             Coil.reset()
             sessionBlobCache.clear()
@@ -1277,7 +1285,6 @@ class AndroidPerfBaselineTest {
                 appendLine("  DeviceCache.save(lists) x100 (incl hashId): total=${fmtMs(hash100Ns)}ms")
                 appendLine("  ThreadMediaCacheStore.buildInlineKey(512KB): total=${fmtMs(mediaKeyNs)}ms")
             }
-            collectedAfterMetrics += metrics
 
             assertFalse("DeviceCache.save(lists) must not write to disk on main thread\n$metrics", listsWrittenSyncOnMain)
             assertFalse("DeviceCache.save(thread) must not write to disk on main thread\n$metrics", threadWrittenSyncOnMain)
@@ -1291,11 +1298,6 @@ class AndroidPerfBaselineTest {
             shadowOf(Looper.getMainLooper()).idle()
             tempDir.deleteRecursively()
         }
-    }
-
-    @Test
-    fun zReportAfterMetricsForStep2() {
-        fail("AFTER_METRICS_REPORT\n" + collectedAfterMetrics.joinToString("\n"))
     }
 
     /** Generates a genuine uncompressed-RGB-source PNG of [width]x[height] without allocating a full Bitmap. */

@@ -32,10 +32,7 @@ internal fun <T, R> StateFlow<T>.collectSliceAsState(
     return sliceFlow.collectAsState(initial = initial)
 }
 
-/**
- * Projects [HostUiState] to the subset relevant to a single open session so unrelated sessions,
- * host load ticks, and other sessions' tabs/viewers do not trigger recomposition.
- */
+/** Projects [HostUiState] to the subset relevant to one open session. */
 internal fun HostUiState.forSession(
     sessionId: String,
     includeDescendants: Boolean = false,
@@ -50,10 +47,9 @@ internal fun HostUiState.forSession(
             if (s.parentId != null) hasParented = true
         }
         if (!hasParented) {
-            if (self != null) listOf(self) else emptyList()
+            listOfNotNull(self)
         } else {
-            val keep = HashSet<String>(8)
-            keep.add(sessionId)
+            val keep = HashSet<String>(8).apply { add(sessionId) }
             var cur = self?.parentId
             var hops = 0
             while (cur != null && keep.add(cur) && hops++ < 32) {
@@ -65,25 +61,20 @@ internal fun HostUiState.forSession(
                 while (added && depth++ < 8) {
                     added = false
                     for (s in sessions) {
-                        if (s.parentId != null && s.parentId in keep && keep.add(s.id)) {
-                            added = true
-                        }
+                        if (s.parentId != null && s.parentId in keep && keep.add(s.id)) added = true
                     }
                 }
             }
             sessions.filter { it.id in keep }
         }
     }
-    val tabs = if (sessionId.isEmpty()) emptyMap() else browserTabsBySession[sessionId]?.let { mapOf(sessionId to it) } ?: emptyMap()
-    val viewers = if (sessionId.isEmpty()) emptyMap() else sessionViewers[sessionId]?.let { mapOf(sessionId to it) } ?: emptyMap()
-    val taskSess = if (sessionId.isEmpty()) emptyMap() else taskSessionsById[sessionId]?.let { mapOf(sessionId to it) } ?: emptyMap()
     return copy(
         load = null,
         liveLoad = null,
         sessions = relevantSessions,
-        taskSessionsById = taskSess,
-        browserTabsBySession = tabs,
-        sessionViewers = viewers,
+        taskSessionsById = taskSessionsById[sessionId]?.let { mapOf(sessionId to it) } ?: emptyMap(),
+        browserTabsBySession = browserTabsBySession[sessionId]?.let { mapOf(sessionId to it) } ?: emptyMap(),
+        sessionViewers = sessionViewers[sessionId]?.let { mapOf(sessionId to it) } ?: emptyMap(),
     )
 }
 
