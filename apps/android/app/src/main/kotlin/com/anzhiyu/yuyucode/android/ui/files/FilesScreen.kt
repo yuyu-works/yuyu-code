@@ -1553,6 +1553,10 @@ fun FileViewerScreen(
             }
             return
         }
+        if (!host.isOnline) {
+            app.showToast(YuyuStrings.t("Computer is offline"))
+            return
+        }
         scope.launch {
             downloadingFile = true
             runFileDownload(host.state.value.name, app::downloadToast, ::onThisPage, { shareExistingOrDownloadFile(preferOpen) }) {
@@ -1950,16 +1954,21 @@ fun FileViewerScreen(
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                         )
                     }
+                    val canShareFile = !downloadingFile && (isOnline || downloadedApk?.file?.isFile == true)
                     Box(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
                             .background(colors.card)
                             .border(0.5.dp, colors.line, CircleShape)
-                            .clickable(enabled = !downloadingFile) { downloadAndShareFile(preferOpen = false) },
+                            .clickable(enabled = canShareFile) { downloadAndShareFile(preferOpen = false) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        YuyuIconView(icon = YuyuIcon.Share, size = 16.dp, tint = colors.ink)
+                        YuyuIconView(
+                            icon = YuyuIcon.Share,
+                            size = 16.dp,
+                            tint = if (canShareFile) colors.ink else colors.disabled,
+                        )
                     }
                 }
             },
@@ -2163,6 +2172,7 @@ fun FileViewerScreen(
                                     ApkFileActionPane(
                                         fileName = media.name,
                                         remoteSizeBytes = media.size.toLong(),
+                                        isOnline = isOnline,
                                         downloading = downloadingFile,
                                         downloadProgress = apkDownloadProgress,
                                         downloadedApk = downloadedApk,
@@ -2195,9 +2205,17 @@ fun FileViewerScreen(
                                         YuyuButton(
                                             text = if (downloadingFile) YuyuStrings.t("Downloading…") else YuyuStrings.t("Download / Open"),
                                             compact = true,
-                                            enabled = !downloadingFile,
+                                            enabled = !downloadingFile && isOnline,
                                             onClick = { downloadAndShareFile(preferOpen = true) },
                                         )
+                                        if (!isOnline) {
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(
+                                                text = YuyuStrings.t("Computer is offline"),
+                                                style = YuyuType.facts,
+                                                color = colors.ink3,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2211,6 +2229,7 @@ fun FileViewerScreen(
                             ApkFileActionPane(
                                 fileName = fileName,
                                 remoteSizeBytes = bin.size.toLong(),
+                                isOnline = isOnline,
                                 downloading = downloadingFile,
                                 downloadProgress = apkDownloadProgress,
                                 downloadedApk = downloadedApk,
@@ -2227,9 +2246,16 @@ fun FileViewerScreen(
                                 YuyuButton(
                                     text = if (downloadingFile) YuyuStrings.t("Downloading…") else YuyuStrings.t("Download / Open"),
                                     compact = true,
-                                    enabled = !downloadingFile,
+                                    enabled = !downloadingFile && isOnline,
                                     onClick = { downloadAndShareFile(preferOpen = true) },
                                 )
+                                if (!isOnline) {
+                                    Text(
+                                        text = YuyuStrings.t("Computer is offline"),
+                                        style = YuyuType.facts,
+                                        color = colors.ink3,
+                                    )
+                                }
                             }
                         }
                     }
@@ -2241,6 +2267,7 @@ fun FileViewerScreen(
                             ApkFileActionPane(
                                 fileName = fileName,
                                 remoteSizeBytes = large.size.toLong(),
+                                isOnline = isOnline,
                                 downloading = downloadingFile,
                                 downloadProgress = apkDownloadProgress,
                                 downloadedApk = downloadedApk,
@@ -2268,9 +2295,16 @@ fun FileViewerScreen(
                                 YuyuButton(
                                     text = if (downloadingFile) YuyuStrings.t("Downloading…") else YuyuStrings.t("Download file"),
                                     compact = true,
-                                    enabled = !downloadingFile,
+                                    enabled = !downloadingFile && isOnline,
                                     onClick = { downloadAndShareFile(preferOpen = false) },
                                 )
+                                if (!isOnline) {
+                                    Text(
+                                        text = YuyuStrings.t("Computer is offline"),
+                                        style = YuyuType.facts,
+                                        color = colors.ink3,
+                                    )
+                                }
                             }
                         }
                     }
@@ -2779,6 +2813,7 @@ private data class DownloadedApkRecord(
 private fun ApkFileActionPane(
     fileName: String,
     remoteSizeBytes: Long,
+    isOnline: Boolean,
     downloading: Boolean,
     downloadProgress: Pair<Long, Long>?,
     downloadedApk: DownloadedApkRecord?,
@@ -2926,9 +2961,17 @@ private fun ApkFileActionPane(
                 text = if (downloading) YuyuStrings.t("Downloading…") else YuyuStrings.t("Download file"),
                 icon = YuyuIcon.Download,
                 compact = true,
-                enabled = !downloading,
+                enabled = !downloading && isOnline,
                 onClick = onDownload,
             )
+            if (!isOnline) {
+                Text(
+                    text = YuyuStrings.t("Computer is offline"),
+                    style = YuyuType.facts,
+                    color = colors.ink3,
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
     }
 }

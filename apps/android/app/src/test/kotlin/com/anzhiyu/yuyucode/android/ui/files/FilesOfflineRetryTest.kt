@@ -24,6 +24,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.encodeToJsonElement
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -155,6 +156,53 @@ class FilesOfflineRetryTest {
         ) { host ->
             settle { hasText("clip.mp4") && hasText("Try again") }
             assertTryAgainFollowsConnection(host)
+        }
+    }
+
+    @Test
+    fun mediaPreviewDownloadDisablesOfflineWithReasonAndReenablesOnline() {
+        val channel = FixtureChannel()
+            .respond(
+                "files.read",
+                YuyuJson.encodeToJsonElement<FileContent>(
+                    FileContent.Media(
+                        path = "clip.mp4",
+                        media = MediaFile(name = "clip.mp4", kind = MediaKind.VIDEO, mimeType = "video/mp4", size = 1024),
+                    ),
+                ),
+            )
+            .fail("file.read", "timeout", "Media timed out")
+            .respond("git.status", JsonNull)
+            .respond("git.changes", buildJsonArray {})
+            .respond("git.fileDiff", JsonNull)
+        withHostScene(
+            channel = channel,
+            content = { app, host ->
+                FileViewerScreen(
+                    app = app,
+                    host = host,
+                    projectPath = "/work",
+                    filePath = "clip.mp4",
+                    onBack = {},
+                    onNavigate = {},
+                )
+            },
+        ) { host ->
+            settle { hasText("clip.mp4") && hasText("Download / Open") }
+            fun downloadButton() = clickableAncestor(findTextNode("Download / Open").first)
+
+            assertNull(downloadButton().config.getOrNull(SemanticsProperties.Disabled))
+            assertFalse(hasText("Computer is offline"))
+
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Failed()))
+            settle { downloadButton().config.getOrNull(SemanticsProperties.Disabled) != null }
+            assertNotNull(downloadButton().config.getOrNull(SemanticsProperties.Disabled))
+            assertTrue(hasText("Computer is offline"))
+
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            settle { downloadButton().config.getOrNull(SemanticsProperties.Disabled) == null }
+            assertNull(downloadButton().config.getOrNull(SemanticsProperties.Disabled))
+            assertFalse(hasText("Computer is offline"))
         }
     }
 }
