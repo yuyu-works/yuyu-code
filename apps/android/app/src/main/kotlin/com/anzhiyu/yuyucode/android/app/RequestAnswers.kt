@@ -741,11 +741,14 @@ class RequestAnswerer(
                 // Routine cards must still represent the complete request after authentication.
                 // Other surfaces keep their existing comparison of the approval subject.
                 // Keep the send reserved while an inbox refresh finishes, then compare the live card.
-                val changed = awaitCurrent?.invoke() == false || changedWhileWaiting()
-                if (beforeSend?.invoke() == false || changed) {
+                val awaited = awaitCurrent?.let { await ->
+                    withTimeoutOrNull(conflictReloadTimeoutMs) { await() } ?: false
+                }
+                val changed = awaited == false || changedWhileWaiting()
+                if (changed || beforeSend?.invoke() == false) {
                     // A side chat can still show a card fetched outside the main session cache.
-                    if (beforeSend != null || link != null || subject is ThreadRequest.BotTargetAccess || request is ThreadRequest.BotWorkRequest ||
-                        (!batchAllow && request is ThreadRequest.Permission)
+                    if (awaitCurrent != null || beforeSend != null || link != null || subject is ThreadRequest.BotTargetAccess ||
+                        request is ThreadRequest.BotWorkRequest || (!batchAllow && request is ThreadRequest.Permission)
                     ) {
                         val words = YuyuStrings.t("Couldn't send your answer")
                         edit(sessionId) { it.copy(failures = it.failures + (requestId to words)) }
@@ -1409,6 +1412,31 @@ internal fun answerAllows(request: ThreadRequest, decision: String, payload: Map
         is ThreadRequest.FileAccess,
         -> false
     }
+
+/**
+ * Whether an answer declines, skips, or dismisses [request] without granting access or submitting
+ * user answers (so inbox detail can send it immediately without waiting for a queued refresh).
+ */
+internal fun answerDeclines(
+    request: ThreadRequest,
+    decision: String,
+    payload: Map<String, Any?> = emptyMap(),
+): Boolean {
+    if (answerAllows(request, decision, payload)) return false
+    return when (request) {
+        is ThreadRequest.Questions -> false
+        is ThreadRequest.Elicitation -> payload["values"] == null
+        is ThreadRequest.BotWorkRequest -> request.entry.permission?.let { perm ->
+            perm.questions.isNullOrEmpty() && (perm.elicitation == null || payload["values"] == null)
+        } == true
+        is ThreadRequest.BotDelivery -> BotDeliveryAction.fromRaw(decision) == BotDeliveryAction.DISCARD
+        is ThreadRequest.MemoryProposal -> decision != "remember" && decision != "allow"
+        is ThreadRequest.ControlStep -> decision != "done"
+        is ThreadRequest.ProblemReport -> decision != "sent" && decision != "saved"
+        is ThreadRequest.Decision -> DecisionAnswerKind.fromRaw(decision) == DecisionAnswerKind.NONE
+        else -> true
+    }
+}
 
 private fun grantsSessionAccess(optionId: String?): Boolean =
     optionId == KETTU_ALLOW_SESSION_OPTION_ID

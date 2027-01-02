@@ -37,6 +37,8 @@ import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.PluginsUnavailable
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
+import com.anzhiyu.yuyucode.kit.model.BotDeliveryEntry
+import com.anzhiyu.yuyucode.kit.model.FormValue
 import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
@@ -2640,5 +2642,61 @@ class RequestAnswererTest {
         assertTrue(answers.of("s1").blocksConfirmUntilReload(rev1))
         assertFalse(answers.answer("s1", rev1, "allow_permanent", mapOf("level" to BotGrantLevel.COMMANDS)))
         assertEquals(1, channel.recorded.size)
+    }
+
+    @Test
+    fun `answerDeclines recognizes rejections without treating questions or forms as declines`() {
+        val question = PendingQuestion(
+            header = "Choice",
+            question = "Pick an option",
+            options = listOf(PendingQuestion.Choice("A")),
+        )
+        val questionsReq = ThreadRequest.Questions(
+            tool = ToolEntry(id = "tool-q", title = "Ask", permission = permission),
+            permission = permission,
+            questions = listOf(question),
+        )
+        assertFalse(answerDeclines(questionsReq, "questions", mapOf("answers" to emptyList<QuestionAnswer>())))
+
+        val form = PendingElicitation.Form(server = "srv", message = "Fill", fields = emptyList())
+        val elicitationReq = ThreadRequest.Elicitation(
+            tool = ToolEntry(id = "tool-e", title = "Form", permission = permission),
+            permission = permission,
+            elicitation = form,
+        )
+        assertFalse(answerDeclines(elicitationReq, "submit", mapOf("values" to mapOf("name" to FormValue.Text("ok")))))
+        assertTrue(answerDeclines(elicitationReq, "reject_once", mapOf("optionId" to options.last().id)))
+
+        val workQuestion = ThreadRequest.BotWorkRequest(
+            BotWorkRequestEntry(id = "bw-q", permission = permission.copy(questions = listOf(question))),
+        )
+        assertFalse(answerDeclines(workQuestion, "questions", mapOf("answers" to emptyList<QuestionAnswer>())))
+
+        val workForm = ThreadRequest.BotWorkRequest(
+            BotWorkRequestEntry(id = "bw-f", permission = permission.copy(elicitation = form)),
+        )
+        assertFalse(answerDeclines(workForm, "submit", mapOf("values" to mapOf("k" to FormValue.Text("v")))))
+        assertTrue(answerDeclines(workForm, "reject_once", mapOf("optionId" to options.last().id)))
+
+        val targetAccess = ThreadRequest.BotTargetAccess(
+            BotTargetAccessEntry(id = "ta-1", requestedProjectPath = "/repo", level = BotGrantLevel.COMMANDS),
+        )
+        assertTrue(answerDeclines(targetAccess, "decline"))
+        assertFalse(answerDeclines(targetAccess, "allow_once", mapOf("level" to BotGrantLevel.READ)))
+        assertFalse(answerDeclines(targetAccess, "allow_permanent", mapOf("level" to BotGrantLevel.COMMANDS)))
+
+        assertTrue(answerDeclines(request, "reject_once", mapOf("optionId" to options.last().id)))
+        assertFalse(answerDeclines(request, "allow_once", mapOf("optionId" to options.first().id)))
+
+        val delivery = ThreadRequest.BotDelivery(BotDeliveryEntry(id = "bd-1", requestId = "r-1"))
+        assertTrue(answerDeclines(delivery, "discard"))
+        assertFalse(answerDeclines(delivery, "merge"))
+
+        val decisionReq = ThreadRequest.Decision(
+            DecisionEntry(id = "dec-1", title = "Pick", options = listOf(DecisionOption(id = "a", label = "A"))),
+        )
+        assertTrue(answerDeclines(decisionReq, DecisionAnswerKind.NONE.rawValue))
+        assertFalse(answerDeclines(decisionReq, DecisionAnswerKind.REVISE.rawValue))
+        assertFalse(answerDeclines(decisionReq, DecisionAnswerKind.PICK.rawValue))
     }
 }

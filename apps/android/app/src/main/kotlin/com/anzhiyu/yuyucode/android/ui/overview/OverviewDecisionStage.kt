@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.answerDeclines
 import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.app.approvalSubject
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -655,11 +656,12 @@ internal fun OverviewDecisionStage(
                             val selectedOption = req.permission.options.firstOrNull { it.id == optionId }
                             val noteInAnswer = noteText != null && selectedOption?.note == true
                             val fullPayload = overviewPermissionAnswerPayload(payload, selectedOption, noteText)
+                            val declining = answerDeclines(req, decision, fullPayload)
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
-                                awaitCurrent = { item.awaitCurrent(app) },
-                                beforeSend = { item.stillWaiting(app) },
+                                awaitCurrent = if (declining) null else ({ item.awaitCurrent(app) }),
+                                beforeSend = if (declining) null else ({ item.stillWaiting(app) }),
                                 decision = decision,
                                 payload = fullPayload,
                                 onAnsweredSuspend = {
@@ -795,11 +797,12 @@ internal fun OverviewDecisionStage(
                             val decision = selectedOption?.kind?.rawValue ?: "reject_once"
                             val payload = planPermissionAnswerPayload(selectedOption, noteText)
                             val noteInAnswer = noteText != null && selectedOption?.note == true
+                            val declining = answerDeclines(req, decision, payload)
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
-                                awaitCurrent = { item.awaitCurrent(app) },
-                                beforeSend = { item.stillWaiting(app) },
+                                awaitCurrent = if (declining) null else ({ item.awaitCurrent(app) }),
+                                beforeSend = if (declining) null else ({ item.stillWaiting(app) }),
                                 decision = decision,
                                 payload = payload,
                                 onAnsweredSuspend = {
@@ -1514,11 +1517,12 @@ private fun BlockingStageBody(
                                 )
                                 // The online Bot chat re-reads and matches its forwarded card before sending.
                                 val viaOfflineWork = workRoute != null && targetHost !== item.host && !item.host.isOnline
+                                val declining = answerDeclines(req, decision, payload)
                                 item.host.answers.answerWithFallback(
                                     trackingSessionId = sid,
                                     targetSessionId = directRoute.targetSessionId,
-                                    awaitCurrent = { viaOfflineWork || item.awaitCurrent(app) },
-                                    beforeSend = { item.stillWaiting(app, viaOfflineWork) },
+                                    awaitCurrent = if (declining) null else ({ viaOfflineWork || item.awaitCurrent(app) }),
+                                    beforeSend = if (declining) null else ({ item.stillWaiting(app, viaOfflineWork) }),
                                     targetClient = targetHost.client,
                                     request = req,
                                     decision = decision,
