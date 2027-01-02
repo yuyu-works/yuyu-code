@@ -15,6 +15,12 @@ import { hasAllShownParts, partsOf, type ShownPart } from '@shared/yuyu/shown-pa
 import { builtinToolName, displayServerName, displayToolTitle } from '@shared/yuyu/tool-labels'
 import { AGENT_INBOX_ARCHIVED_LABEL } from '@shared/agent-inbox'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import { fitsPreparedSession } from '@shared/prepared-create'
+import {
+  prefetchWorktreeRuntime,
+  resolveRuntime,
+  type PrefetchedRuntime,
+} from './sessions/prefetch-runtime'
 import { evaluateExistingWorktreeAccess } from './sessions/external-worktree-policy'
 import { shouldPreservePendingRewind } from './sessions/rewind-failure'
 import { isExistingWorktreeRequest } from '@shared/existing-worktree'
@@ -1548,33 +1554,6 @@ function reopenedWorkScope(record: SessionRecord): PermissionScope | null {
 
 type CreateParams = Parameters<SessionManager['create']>[0]
 type RetryResult = NonNullable<HostResult<'sessions.retry'>>
-
-/** What of a create a prepared session can take: what it was opened with, or `adopt` applies. */
-const PREPARED_CREATE_PARAMS: ReadonlySet<string> = new Set<keyof CreateParams>([
-  'agentId',
-  'projectPath',
-  'projectOwner',
-  'parentId',
-  'provider',
-  'options',
-  'preparedId',
-  'prompt',
-  'source',
-  'title',
-  'language',
-  'device',
-])
-
-/**
- * Whether a prepared session can stand in for the one a create asks for. Anything else the create
- * gives, such as who started it or the permissions it is held to, takes a session of its own: a
- * prepared one would drop it, and may be in a wider mode the user picked in New session.
- */
-function fitsPreparedSession(params: CreateParams): boolean {
-  return Object.entries(params).every(
-    ([name, value]) => PREPARED_CREATE_PARAMS.has(name) || value === undefined || value === null,
-  )
-}
 export class SessionManager {
   // Unsubscribing drops the driver thread. A session without stored history still needs to
   // re-evaluate automatic speed against the provider address on the next open.
@@ -16387,9 +16366,7 @@ export class SessionManager {
           params.startedBy === undefined &&
           params.remoteStartedBy === undefined,
         source: params.source,
-        ...(preparedCandidate.explicit || preparedCandidate.options === undefined
-          ? {}
-          : { options: preparedCandidate.options }),
+        ...(preparedCandidate.options === undefined ? {} : { options: preparedCandidate.options }),
       })
       if (adopted) return adopted
     }
@@ -16543,6 +16520,22 @@ export class SessionManager {
             botModeLevel,
           )
         : undefined
+    const resolvedProvider = this.resolveInitialProvider(
+      params.agentId,
+      params.provider,
+      params.options,
+    )
+    let prefetched: { externalConfigChanged: boolean; runtime?: PrefetchedRuntime } | undefined
+    const prefetchForWorktree = async (): Promise<void> => {
+      prefetched = await prefetchWorktreeRuntime(
+        this.deps,
+        params,
+        projectPath,
+        resolvedProvider,
+        Boolean(prompt),
+        (config) => this.isDegradedAgyConfig(params.agentId, config),
+      )
+    }
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (existingWorktree !== undefined) {
@@ -16552,6 +16545,7 @@ export class SessionManager {
         botWorktreeForLevel(botLevel!, { extraFolder: params.registerProject === false }) &&
         !(params.currentBranch === true && this.worktrees.botsOnCurrentBranch(projectPath))
       ) {
+        await prefetchForWorktree()
         worktree = await this.worktrees.createBotWorktree(
           projectPath,
           params.title?.trim() || (prompt && fallbackTitle(prompt)) || '',
@@ -16564,6 +16558,7 @@ export class SessionManager {
       }
     } else if (requestedNewWorktree !== undefined) {
       if (isScratch) throw invalidParams(t('session.worktreeNeedsRepo'))
+      await prefetchForWorktree()
       const request = buildWorktreeCreateRequest(
         requestedNewWorktree,
         (prompt && fallbackTitle(prompt)) ?? '',
@@ -16580,11 +16575,6 @@ export class SessionManager {
     const folders = worktree
       ? undefined
       : (parentRecord?.folders ?? (await this.sessionFoldersOf(projectPath, projectOwner)))
-    const resolvedProvider = this.resolveInitialProvider(
-      params.agentId,
-      params.provider,
-      params.options,
-    )
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
@@ -16640,18 +16630,21 @@ export class SessionManager {
     if (startedOutside) record.startedOutside = true
     if (params.startedBy !== undefined) record.startedBy = params.startedBy
     if (params.remoteStartedBy !== undefined) record.remoteStartedBy = params.remoteStartedBy
-    let externalConfigChanged: boolean
+    let externalConfigChanged = prefetched?.externalConfigChanged ?? false
     try {
       if (stepAllowedPaths) {
         record.stepAllowedPaths = [...stepAllowedPaths]
         await this.recordStepBase(record)
       }
-      externalConfigChanged =
-        (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
+      externalConfigChanged ||=
+        !prefetched && (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
       const pending = this.runRemovals.beforeChild(params.parentId, starter)
       if (pending) await pending
     } catch (error) {
-      if (newWorktree && worktree) void this.worktrees.discardWorktree(projectPath, worktree)
+      if (newWorktree && worktree) {
+        this.worktrees.dropBranchName(worktree.path)
+        void this.worktrees.discardWorktree(projectPath, worktree)
+      }
       throw error
     }
     const kept = joinNeeds(commandTools, roleTools)
@@ -16946,10 +16939,14 @@ export class SessionManager {
         }
       }
       this.syncRunningSnapshot()
-      await this.startNew(live)
+      await this.startNew(live, prefetched?.runtime)
     } catch (error) {
       if (this.keepFailedBotStart(live, error)) return this.summary(live.id)
-      if (!(error instanceof HostError && error.code === 'auth_required')) {
+      const waitForSignIn =
+        error instanceof HostError &&
+        error.code === 'auth_required' &&
+        live.thread.session.status === 'auth_required'
+      if (!waitForSignIn) {
         // Gone is dropped already; nothing left to show, so its message stays in its draft.
         const removed =
           error instanceof HostError &&
@@ -18719,10 +18716,7 @@ export class SessionManager {
   private preparedCandidateForCreate(
     params: CreateParams,
     portId?: string,
-  ):
-    | { preparedId: string; explicit: true }
-    | { preparedId: string; explicit: false; options?: Record<string, string | boolean> }
-    | null {
+  ): { preparedId: string; options?: Record<string, string | boolean> } | null {
     if (!fitsPreparedSession(params)) return null
     const resolved = this.resolveInitialProvider(params.agentId, params.provider, params.options)
     if (params.preparedId !== undefined) {
@@ -18743,7 +18737,10 @@ export class SessionManager {
       ) {
         return null
       }
-      return { preparedId: params.preparedId, explicit: true }
+      return {
+        preparedId: params.preparedId,
+        ...(params.options ? { options: resolved.options } : {}),
+      }
     }
     if (portId === undefined) return null
     const slot = this.preparedSlots.get(portId)
@@ -18762,7 +18759,6 @@ export class SessionManager {
     }
     return {
       preparedId: candidate.id,
-      explicit: false,
       ...(params.options ? { options: resolved.options } : {}),
     }
   }
@@ -18824,6 +18820,7 @@ export class SessionManager {
           live,
           requestedOptions,
           live.thread.session.config,
+          { ignoreRememberedMode: live.prepared.externalConfigChanged === true },
         )
         if (
           !live.prepared ||
@@ -19015,9 +19012,9 @@ export class SessionManager {
    * deleted, or whose project is removed, before or while it starts is not saved again, and the
    * start fails with `not_found`.
    */
-  private startNew(live: Live): Promise<void> {
+  private startNew(live: Live, prefetchedRuntime?: PrefetchedRuntime): Promise<void> {
     if (live.record.pendingFirstStart && !live.first) return this.runOpening(live)
-    const opening = this.openNew(live).catch(async (error: unknown) => {
+    const opening = this.openNew(live, prefetchedRuntime).catch(async (error: unknown) => {
       if (!live.record.pendingFirstStart || live.thread.session.status !== 'starting') throw error
       if (!this.isLiveCurrent(live.id, live)) throw error
       await this.letGo(live).catch(() => {})
@@ -19048,7 +19045,7 @@ export class SessionManager {
     this.startsEnded = true
   }
 
-  private async openNew(live: Live): Promise<void> {
+  private async openNew(live: Live, prefetchedRuntime?: PrefetchedRuntime): Promise<void> {
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
     const aborted = (): boolean => live.startSignal?.aborted === true
     if (this.isNonInteractiveStart(live.record) && live.first !== null && !live.record.provider) {
@@ -19079,15 +19076,15 @@ export class SessionManager {
     }
     let runtime: AgentRuntime
     try {
-      await this.deps.agentProviders?.ensureAddedAgentConfig?.(live.record.agentId)
-      await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(
+      runtime = await resolveRuntime(
+        this.deps,
         live.record.agentId,
         live.record.provider,
-      )
-      if (gone()) throw removedWhileStarting()
-      if (aborted()) throw routineStartCancelled()
-      runtime = await timeStep('ensureReady', () =>
-        this.deps.agents.ensureReady(live.record.agentId),
+        prefetchedRuntime,
+        () => {
+          if (gone()) throw removedWhileStarting()
+          if (aborted()) throw routineStartCancelled()
+        },
       )
     } catch (error) {
       // Its failure, such as the agent's exit, no longer belongs to a session that went meanwhile.

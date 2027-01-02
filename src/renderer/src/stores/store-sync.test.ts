@@ -17,6 +17,7 @@ import type { FileDiff, ProjectWorktreeSettings } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
 import { resolveRoutineBot } from '@shared/routine-bot'
 import { rawSessionId, sessionKey } from '@shared/session-keys'
+import { fitsPreparedSession } from '@shared/prepared-create'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { isEntryWaiting } from '@shared/thread-waiting'
 import type {
@@ -25818,6 +25819,113 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(pendingMod.hasPendingSessions()).toBe(false)
       expect(worktreeChoiceMod.useWorktreeChoice.getState().slug).toBeNull()
       expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBeUndefined()
+    })
+
+    it('sends only prepared-compatible params from desktop createSession so prepared sessions stay usable', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const projectPath = '/repo/prepared-fit'
+      viewMod.openNewSession(projectPath, 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+
+      const createCalls: HostParams<'sessions.create'>[] = []
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          createCalls.push(params as HostParams<'sessions.create'>)
+          const id = `sess-fit-${createCalls.length}`
+          return Promise.resolve(makeCreatedSummary(id, projectPath))
+        }
+        if (method === 'sessions.snapshot') {
+          const sessionId =
+            (params as { sessionId?: string } | undefined)?.sessionId ?? 'sess-fit-1'
+          return Promise.resolve(makeCreatedSnapshot(sessionId, projectPath))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // 1. Standard desktop create (with projectOwner, options, prompt, language, preparedId, requestId).
+      await actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        null,
+        [{ type: 'text', text: 'Run checks' }],
+        { mode: 'auto', model: 'sonnet' },
+        'prep-desktop-1',
+        paneId,
+        null,
+        null,
+        null,
+        {
+          draft: `new:${projectPath}`,
+          text: 'Run checks',
+          projectOwner: '/repo',
+        },
+      )
+      // 2. Sub-session create (with parentId, options, prompt, preparedId, requestId).
+      await actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        'parent-sess-1',
+        [{ type: 'text', text: 'Check sub-task' }],
+        { mode: 'ask' },
+        'prep-sub-1',
+        paneId,
+      )
+      // 3. Explicit provider create (provider + requestId).
+      await actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        null,
+        [{ type: 'text', text: 'Use custom provider' }],
+        { mode: 'auto' },
+        null,
+        paneId,
+        null,
+        null,
+        null,
+        null,
+        { providerId: 'prov-1', model: 'claude-sonnet' },
+      )
+      // 4. Worktree and role creates must stay excluded from prepared session adoption.
+      await actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        null,
+        [{ type: 'text', text: 'In worktree' }],
+        null,
+        'prep-wt-1',
+        paneId,
+        { base: 'main' },
+      )
+      await actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        null,
+        [{ type: 'text', text: 'As reviewer' }],
+        null,
+        'prep-role-1',
+        paneId,
+        null,
+        'reviewer',
+      )
+
+      expect(createCalls).toHaveLength(5)
+      for (const sent of createCalls.slice(0, 3)) {
+        expect(sent.requestId).toEqual(expect.any(String))
+        // Mirror host.ts's `sessions.create` handler which attaches `source` and optional `device`.
+        expect(fitsPreparedSession({ ...sent, source: 'user' })).toBe(true)
+        expect(
+          fitsPreparedSession({
+            ...sent,
+            source: 'user',
+            device: { id: 'dev-1', name: 'Phone' },
+          }),
+        ).toBe(true)
+      }
+      expect(fitsPreparedSession({ ...createCalls[3]!, source: 'user' })).toBe(false)
+      expect(fitsPreparedSession({ ...createCalls[4]!, source: 'user' })).toBe(false)
     })
 
     it('preserves worktree across consecutive retries when a retry also fails', async () => {
