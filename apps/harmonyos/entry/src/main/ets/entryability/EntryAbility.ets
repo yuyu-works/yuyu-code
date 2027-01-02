@@ -16,6 +16,7 @@ import { systemShare } from '@kit.ShareKit';
 import BuildProfile from 'BuildProfile';
 import {
   fileNameFromUri,
+  HostLink,
   isForeignShareUri,
   isLikelyHttpUrl,
   SHARED_ATTACHMENT_MAX_COUNT,
@@ -244,6 +245,9 @@ export default class EntryAbility extends UIAbility {
     if (shouldTrimAvatarMemoryOnLevel(level, this.isForeground)) {
       accountAvatarStore.clearMemory();
       botAvatarImageStore.clearMemory();
+    }
+    if (level >= AbilityConstant.MemoryLevel.MEMORY_LEVEL_LOW) {
+      HostLink.trimAllListCaches();
     }
   }
 
