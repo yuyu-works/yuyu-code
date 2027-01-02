@@ -51,9 +51,9 @@ struct RemoteDesktopShortcutEditor: View {
       }
       switch store.editorPage {
       case .composer:
-        if store.isReading {
+        if store.isSaving || store.isReading {
           ProgressView().controlSize(.small).padding(.bottom, 6)
-        } else if !store.isReady {
+        } else if store.failure == .read || !store.isReady {
           retry
         }
         composer
@@ -101,7 +101,7 @@ struct RemoteDesktopShortcutEditor: View {
       if editor.isComposing {
         Button {
           focus = nil
-          editor.mode = .list
+          store.cancelEditing()
         } label: {
           Text("Cancel")
             .foregroundStyle(accent)
@@ -278,7 +278,12 @@ struct RemoteDesktopShortcutEditor: View {
       VStack(alignment: .leading, spacing: 12) {
         preview
 
-        if isDuplicateKey || editor.validationError == .duplicate {
+        if editor.saveError && store.isReady {
+          Text("Couldn’t save. Try again.", tableName: "Yuyu")
+            .font(.desktop(13, .medium))
+            .foregroundStyle(Palette.dangerStrong)
+            .padding(.horizontal, 4)
+        } else if isDuplicateKey || editor.validationError == .duplicate {
           Text("You already have this one", tableName: "Yuyu")
             .font(.desktop(13, .medium))
             .foregroundStyle(Palette.dangerStrong)
@@ -310,12 +315,11 @@ struct RemoteDesktopShortcutEditor: View {
         nameRow
         keepAtHandRow
 
-        if case .edit(let id, _) = editor.mode {
+        if case .edit = editor.mode {
           Button {
             guard stream.canManageShortcuts else { return }
             focus = nil
-            store.delete(id)
-            editor.mode = .list
+            _ = store.deleteEditing()
           } label: {
             Text("Delete (shortcut)", tableName: "Yuyu")
               .font(.desktop(16, .medium))
@@ -331,13 +335,15 @@ struct RemoteDesktopShortcutEditor: View {
           .padding(.top, 4)
         }
       }
+      .disabled(store.isSaving)
+      .opacity(store.isSaving ? 0.55 : 1)
       .padding(.horizontal, 16)
       .padding(.top, 4)
       .padding(.bottom, 24)
     }
     .scrollDismissesKeyboard(.interactively)
     .background {
-      HardwareShortcutCaptureView(active: editor.isComposing && focus != .name) { usage, modifiers in
+      HardwareShortcutCaptureView(active: editor.isComposing && focus != .name && !store.isSaving) { usage, modifiers in
         guard editor.draft.recordHardwareKey(hidUsage: usage, modifiers: modifiers, isMac: mac) else { return false }
         if let code = editor.draft.code {
           editor.tab = RemoteDesktopShortcutDraft.tab(for: code)
@@ -596,6 +602,7 @@ struct RemoteDesktopShortcutEditor: View {
           } else {
             autoFilledName = nil
             editor.nameEdited = true
+            editor.saveError = false
           }
         }
     }
@@ -611,6 +618,7 @@ struct RemoteDesktopShortcutEditor: View {
     Button {
       focus = nil
       editor.atHand.toggle()
+      editor.saveError = false
     } label: {
       HStack {
         Text("Keep at hand", tableName: "Yuyu")
@@ -635,6 +643,7 @@ struct RemoteDesktopShortcutEditor: View {
 
   private func afterDraftKeyChanged() {
     editor.validationError = nil
+    editor.saveError = false
     guard editor.mode == .add, !editor.nameEdited else { return }
     let recognized = selectedKey.flatMap { Shortcut.recognizedTitle(for: $0, mac: mac) } ?? ""
     if editor.name != recognized {

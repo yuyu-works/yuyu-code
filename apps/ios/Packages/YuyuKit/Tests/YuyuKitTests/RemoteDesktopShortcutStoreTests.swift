@@ -1092,12 +1092,166 @@ import Testing
     #expect(savedUnnamed && editor.mode == .list && !phone.isSaving && host.writes.isEmpty)
     #expect(phone.items == [named, unnamed])
 
-    // Changing only At hand still writes the pin change.
+    // Changing only At hand still writes the pin change and waits for confirmation before leaving the composer.
     phone.startEditing(unnamed, title: "")
     editor.atHand = true
     let pinnedUnnamed = phone.saveDraft()
-    #expect(pinnedUnnamed && editor.mode == .list)
+    #expect(pinnedUnnamed && editor.isComposing)
     try await wait { phone.isReady && host.writes.count == 1 }
+    #expect(editor.mode == .list)
     #expect(phone.handItems.map(\.id) == ["u-1234abcd", "u-5678ef01"])
+  }
+
+  @Test func saveDraftWaitsForHostReplyAndStaysOnComposerOnFailure() async throws {
+    let host = ShortcutComputer(["mac": [copy.json]])
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    phone.openEditor()
+    try await wait { phone.isReady }
+    let editor = try #require(phone.editor)
+
+    // 1. Save succeeds only after the host replies; double-tapping sends only one write.
+    phone.startAdding()
+    editor.draft.toggle(.meta)
+    editor.draft.select("KeyB")
+    editor.name = "Build"
+    editor.nameEdited = true
+    editor.atHand = true
+    host.hold = "settings.update"
+    #expect(phone.saveDraft())
+    #expect(phone.isSaving && editor.mode == .add && phone.editorPage == .composer)
+    #expect(!phone.saveDraft())
+    try await wait { host.waiting }
+    #expect(host.writes.count == 1 && editor.mode == .add && editor.name == "Build")
+    host.resume()
+    try await wait { phone.isReady }
+    #expect(editor.mode == .list && !editor.saveError && phone.handItems.contains(where: { $0.name == "Build" }))
+
+    // 2. Save failure keeps the draft open with saveError, and retrying succeeds.
+    phone.startAdding()
+    editor.draft.toggle(.shift)
+    editor.draft.toggle(.meta)
+    editor.draft.select("KeyK")
+    editor.name = "Deploy"
+    editor.nameEdited = true
+    editor.atHand = false
+    host.rejectHeldWrite = true
+    #expect(phone.saveDraft())
+    try await wait { host.waiting }
+    #expect(phone.isSaving && editor.mode == .add)
+    host.resume()
+    try await wait { phone.isReady }
+    #expect(editor.mode == .add && editor.saveError && phone.failure == .save)
+    #expect(editor.name == "Deploy" && editor.draft.code == "KeyK" && !editor.atHand)
+    #expect(host.writes.count == 2)
+    #expect(phone.saveDraft())
+    try await wait { phone.isReady }
+    #expect(editor.mode == .list && !editor.saveError && phone.groups.others.contains(where: { $0.name == "Deploy" }))
+  }
+
+  @Test func deleteEditingWaitsForHostReplyAndStaysOnFailure() async throws {
+    let custom = try #require(
+      RemoteDesktopShortcut.custom(id: "u-1234abcd", name: "Build", key: .init(code: "KeyB", modifiers: [.meta]), hand: true))
+    let host = ShortcutComputer(["mac": [custom.json]])
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    phone.openEditor()
+    try await wait { phone.isReady }
+    let editor = try #require(phone.editor)
+    phone.startEditing(custom, title: "Build")
+
+    // Failed delete keeps the edit screen open with saveError, and double-tap sends only one write.
+    host.rejectHeldWrite = true
+    #expect(phone.deleteEditing())
+    #expect(phone.isSaving && editor.editingId == custom.id)
+    #expect(!phone.deleteEditing())
+    try await wait { host.waiting }
+    #expect(host.writes.count == 1)
+    host.resume()
+    try await wait { phone.isReady }
+    #expect(editor.editingId == custom.id && editor.saveError && phone.failure == .save)
+    #expect(phone.items == [custom])
+
+    // Retrying delete waits until confirmed, then returns to the list.
+    host.hold = "settings.update"
+    #expect(phone.deleteEditing())
+    try await wait { host.waiting }
+    #expect(phone.isSaving && editor.editingId == custom.id && !editor.saveError)
+    host.resume()
+    try await wait { phone.isReady }
+    #expect(editor.mode == .list && !editor.saveError && phone.items.isEmpty)
+  }
+
+  @Test func localOldHostSavesAndDeletesImmediatelyWithoutSpinning() async throws {
+    let host = ShortcutComputer(nil)
+    let phone = viewer(host, id: "legacy-sync")
+    defer { phone.stop() }
+    phone.openEditor()
+    try await wait { phone.isReady }
+    let editor = try #require(phone.editor)
+
+    phone.startAdding()
+    editor.draft.toggle(.meta)
+    editor.draft.select("KeyB")
+    editor.name = "LocalBuild"
+    editor.nameEdited = true
+    #expect(phone.saveDraft())
+    #expect(!phone.isSaving && editor.mode == .list && host.writes.isEmpty)
+    let created = try #require(phone.handItems.first(where: { $0.name == "LocalBuild" }))
+
+    phone.startEditing(created, title: "LocalBuild")
+    #expect(phone.deleteEditing())
+    #expect(!phone.isSaving && editor.mode == .list && phone.items.isEmpty && host.writes.isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func lateSaveReplyDoesNotTouchNewEditOrReopenClosedSheet(fails: Bool) async throws {
+    let host = ShortcutComputer(["mac": [copy.json]])
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    phone.openEditor()
+    try await wait { phone.isReady }
+    let firstEditor = try #require(phone.editor)
+
+    // 1. Cancel and open another item while save is in flight: late reply must not close or mark error on the new edit.
+    phone.startAdding()
+    firstEditor.draft.toggle(.meta)
+    firstEditor.draft.select("KeyB")
+    firstEditor.name = "First"
+    firstEditor.nameEdited = true
+    if fails { host.rejectHeldWrite = true } else { host.hold = "settings.update" }
+    #expect(phone.saveDraft())
+    try await wait { host.waiting }
+    phone.cancelEditing()
+    phone.startEditing(copy, title: "Copy")
+    let secondToken = firstEditor.token
+    host.resume()
+    try await wait { phone.isReady }
+    #expect(phone.editor === firstEditor && firstEditor.editingId == "copy" && firstEditor.token == secondToken)
+    #expect(!firstEditor.saveError)
+
+    // 2. Closing the whole sheet while save is in flight lets the write finish without reopening or leaving a spinner.
+    phone.startAdding()
+    firstEditor.draft.toggle(.meta)
+    firstEditor.draft.select("KeyG")
+    firstEditor.name = "Second"
+    firstEditor.nameEdited = true
+    if fails { host.rejectHeldWrite = true } else { host.hold = "settings.update" }
+    #expect(phone.saveDraft())
+    try await wait { host.waiting }
+    phone.editor = nil
+    host.resume()
+    try await wait { !phone.isSaving && phone.isReady }
+    #expect(phone.editor == nil && !phone.isSaving)
+    #expect(host.writes.count == 2)
   }
 }
