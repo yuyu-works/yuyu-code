@@ -45,7 +45,10 @@ function detail(teamId: string, displayName: string, own: Partial<TeamSummary> =
       method4Confirmation: null,
       ...own,
     },
-    members: [{ accountId: 'member', displayName, role: 'member', status: 'active' }],
+    members:
+      own.syncedAt === null
+        ? []
+        : [{ accountId: 'member', displayName, role: 'member', status: 'active' }],
     enrollmentRequests: [],
     projects: [],
     resources: [],
@@ -392,4 +395,20 @@ it('goes back past a team to a session without staying in the team', async () =>
   back()
   await settle()
   expect(ownPage()).toMatchObject([{ kind: 'session' }, 'Harbor'])
+})
+
+it('shows the members that came when a browser could not read another list', async () => {
+  await open()
+  const partly = snapshot('Lotus', {
+    connection: 'offline',
+    syncedAt: null,
+    myDeviceStatus: 'browser',
+  })
+  partly.byTeamId.Lotus!.members = snapshot('Lotus').byTeamId.Lotus!.members
+  api.setActiveTeam.mockResolvedValue(partly)
+  await act(() => openTeam('Lotus'))
+  await settle()
+  expect(screen.getByText('Jade')).toBeTruthy()
+  expect(useTeamsStore.getState().opening).toBeNull()
+  expect(api.syncTeam).not.toHaveBeenCalled()
 })

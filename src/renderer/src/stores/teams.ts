@@ -63,7 +63,9 @@ export function resetTeams(id?: string): void {
 /** Whether anything of a team can show: what was read or saved of it, or this computer's request. */
 export function isTeamRead(detail: TeamDetailSnapshot | undefined): detail is TeamDetailSnapshot {
   if (!detail) return false
-  const { summary } = detail
+  const { summary, members, projects, invites, devices } = detail
+  // A browser shows the lists that came even when another did not.
+  if (members.length || projects.length || invites.length || devices.length) return true
   return !(
     summary.connection === 'offline' &&
     summary.syncedAt === null &&
