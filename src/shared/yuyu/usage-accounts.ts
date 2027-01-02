@@ -403,9 +403,10 @@ export function moneyOrder(list: readonly UsageProvider[]) {
 function balanceSums(readings: readonly BalanceReading[], keys: boolean) {
   const amounts = new Map<string, number>()
   for (const m of readings) {
-    const value = keys ? ('left' in m ? m.left : -1) : 'amount' in m ? m.amount : -1
-    if (value < 0 || !('currency' in m)) continue
-    amounts.set(m.currency, (amounts.get(m.currency) ?? 0) + value)
+    const value = keys ? 'left' in m && m.left : 'amount' in m && m.amount
+    const currency = 'currency' in m && m.currency
+    if (typeof value !== 'number' || value < 0 || !currency) continue
+    amounts.set(currency, (amounts.get(currency) ?? 0) + value)
   }
   const rank = (c: string) => (c === 'CNY' ? 0 : c === 'USD' ? 1 : 2)
   return [...amounts]

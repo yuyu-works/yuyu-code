@@ -108,7 +108,7 @@ it.each(cases.balanceAccounts)('adds up the balances of several computers: $name
         reader: provider.balanceSpec.reader,
         balance: provider.balance,
         provider,
-      }) as WalletSource,
+      }) as unknown as WalletSource,
   )
   const { visible, title, separate } = usageWallets(sources, new Set(['a', 'b', 'c']))
   expect({

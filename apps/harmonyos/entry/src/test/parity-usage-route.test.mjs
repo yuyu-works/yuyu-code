@@ -1788,7 +1788,7 @@ test('another quota notice from the original host replaces an in-page selection'
   assert.equal(f.board().today, 32);
 });
 
-test('balance timeout keeps the latest valid amount on the tile and the retry row', async t => {
+test('balance timeout keeps the latest valid amount on the retry row, outside the total', async t => {
   const at = Date.now() - 60000;
   const provider = (total, fetchedAt) => ({
     id: 'p', name: 'Studio', enabled: true, presetId: 'demo', balanceReader: 'custom', last4: '4321',
@@ -1812,13 +1812,13 @@ test('balance timeout keeps the latest valid amount on the tile and the retry ro
   await f.page.readBalances([item]);
   assert.deepEqual(calls, [['a', 'providers.refreshBalance']]);
   const page = render();
-  assert.equal(page.providers.total, '¥30.00');
+  assert.equal(page.providers.total, '');
   assert.equal(page.providers.cards.length, 1);
   const [row] = page.providers.cards;
   assert.equal(row.host, 'a');
   assert.equal(row.read.old, 30);
   assert.equal(row.read.at, at);
   const text = textOn(page);
-  assert.match(text, /¥30\.00.*Studio.*¥30\.00.*Could not read.*Last read .*\d\d:\d\d.*Retry/);
+  assert.match(text, /Balance Could not read.*Studio.*¥30\.00.*Could not read.*Last read .*\d\d:\d\d.*Retry/);
   assert.doesNotMatch(text, /¥10\.00|Left in account/);
 });
