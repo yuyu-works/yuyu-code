@@ -8,6 +8,22 @@ extension SessionSummary {
   public var working: Bool { status.isRunning || status == .starting }
 }
 
+/// Filters and deterministically orders waiting Bot main sessions (`bot_main`).
+public enum WaitingBotMainSessions {
+  public static func matches(_ summary: SessionSummary?) -> Bool {
+    guard let summary else { return false }
+    return summary.archivedAt == nil && summary.origin == .botMain && summary.waits
+  }
+
+  public static func list(in summaries: [String: SessionSummary]) -> [SessionSummary] {
+    summaries.values
+      .filter { matches($0) }
+      .sorted { a, b in
+        a.updatedAt != b.updatedAt ? a.updatedAt > b.updatedAt : a.id < b.id
+      }
+  }
+}
+
 extension TaskSummary {
   /// The steps that started, in the order they first started, as rows under the task.
   public var startedSteps: [TaskStepSummary] {

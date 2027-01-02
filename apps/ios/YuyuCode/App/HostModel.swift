@@ -138,7 +138,7 @@ final class HostModel: Identifiable {
   private(set) var cachedHomeTree: [HomeNode] = []
   /// The same parents by Home's groups, in the order each shows.
   private(set) var homeGroups = HomeGroups()
-  @ObservationIgnored var homeIndex = HomeTreeIndex()
+  private(set) var homeIndex = HomeTreeIndex()
   @ObservationIgnored var workflowSnapshots: [String: TaskView] = [:]
   @ObservationIgnored private var workflowNotes: [String: WorkflowNote] = [:]
   /// Workflows asked to stop whose answer has not come.
@@ -163,6 +163,8 @@ final class HostModel: Identifiable {
   private(set) var cachedPermissionCountByProject: [String?: Int] = [:]
   private(set) var cachedOverviewBadge = 0
   private(set) var cachedReadyCount = 0
+  /// 当前宿主机上处于等待用户审批的 Bot 对话会话（`bot_main`，含已上报的 `bot_work_request` 与授权请求）。
+  private(set) var waitingBotMainSessions: [SessionSummary] = []
   private(set) var projects: [Project] = []
   /// The No project group's orders; nil until a host that keeps them has said.
   private(set) var noProject: NoProject?
@@ -478,11 +480,19 @@ final class HostModel: Identifiable {
       summaryRevision = cache.summaryRevision
       let before = summaries
       summaries = cache.summaries
+      var waitingBotMainTouched = false
       for id in changed ?? Set(before.keys).union(summaries.keys) where before[id] != summaries[id] {
         summaryById[id] = summaries[id]
         touched.insert(id)
+        if WaitingBotMainSessions.matches(before[id]) || WaitingBotMainSessions.matches(summaries[id]) {
+          waitingBotMainTouched = true
+        }
         if HomeTreeIndex.moves(before[id], summaries[id]) { moved = true }
         if let old = before[id], let new = summaries[id] { readAhead?.changed(from: old, to: new) }
+      }
+      if waitingBotMainTouched {
+        let nextWaiting = WaitingBotMainSessions.list(in: summaries)
+        if waitingBotMainSessions != nextWaiting { waitingBotMainSessions = nextWaiting }
       }
       if changed == nil {
         summaryMutationSeq += 1
@@ -599,7 +609,7 @@ final class HostModel: Identifiable {
 
   private func buildHomeTreeWhole() {
     let (nodes, index) = buildHomeTree()
-    homeIndex = index
+    if homeIndex != index { homeIndex = index }
     cachedHomeTree = nodes
     homeGroups = HomeGroups(nodes)
     setHomeTotals(HomeTotals(nodes))
@@ -1779,15 +1789,20 @@ final class HostModel: Identifiable {
     }
   }
 
-  /// Archived itself or below a parent that is, as the host decides: a sub-session leaves with its tree.
-  func isArchived(_ id: String) -> Bool {
+  /// When a session left the list, on its own or with a parent; nil while it is in the list.
+  func archivedAt(_ id: String) -> Double? {
     var seen: Set<String> = []
     var current = summary(id)
     while let summary = current, seen.insert(summary.id).inserted {
-      if summary.archivedAt != nil { return true }
+      if let at = summary.archivedAt { return at }
       current = summary.parentId.flatMap { self.summary($0) }
     }
-    return false
+    return nil
+  }
+
+  /// Archived itself or below a parent that is, as the host decides: a sub-session leaves with its tree.
+  func isArchived(_ id: String) -> Bool {
+    archivedAt(id) != nil
   }
 
   /// Returns the archived project that owns `summary`, or nil when the session is scratch or in an
@@ -1824,14 +1839,6 @@ final class HostModel: Identifiable {
   }
 
   // MARK: Bots
-
-  /// 当前宿主机上处于等待用户审批的 Bot 对话会话（`bot_main`，含已上报的 `bot_work_request` 与授权请求）。
-  var waitingBotMainSessions: [SessionSummary] {
-    summaries.values.filter {
-      $0.archivedAt == nil && $0.origin == .botMain && $0.waits
-    }
-    .sorted { $0.updatedAt > $1.updatedAt }
-  }
 
   func bot(_ id: String) -> BotView? {
     botById[id]

@@ -27,7 +27,7 @@ final class SessionModel {
 
   var boardWork: SessionBoardWork {
     SessionBoardWork(
-      id: id, summaries: host.summaries, index: host.homeIndex,
+      id: id, summary: { host.summary($0) }, index: host.homeIndex,
       tasks: session?.id == id ? session?.background ?? [] : [],
       connected: host.signal == .online, connecting: host.boardConnecting, loaded: host.boardListReady,
       listCached: host.cachedAt != nil, listGap: host.gaps[.sessions] != nil, sessionCached: cachedAt != nil,
@@ -412,7 +412,7 @@ final class SessionModel {
     self.host = host
     self.id = id
     attachments = DraftAttachments(host: host, kept: true)
-    summary = host.summaries[id]
+    summary = host.summary(id)
     mirrorSummary()
     // Here rather than when the screen appears, so its first frame is the saved thread.
     drawCached()
@@ -570,7 +570,7 @@ final class SessionModel {
     let folder = summary?.folder ?? projectPath
     if self.folder != folder { self.folder = folder }
     if pr != summary?.pr { pr = summary?.pr }
-    let parent = session?.parentId.flatMap { host.summaries[$0]?.agentId } ?? session?.agentId
+    let parent = session?.parentId.flatMap { host.summary($0)?.agentId } ?? session?.agentId
     if parentAgentId != parent { parentAgentId = parent }
   }
 

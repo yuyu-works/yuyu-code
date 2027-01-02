@@ -284,7 +284,6 @@ final class SuggestionCards {
 
   /// The workflow that goes with the conversation now: at work, or done while this was archived.
   var runningTask: TaskSummary? {
-    WorkflowPlacement.latest(
-      host.tasks, source: sessionId, archivedAt: HomeTreeBuilder.archivedAt(sessionId, summaries: host.summaries))
+    WorkflowPlacement.latest(host.tasks, source: sessionId, archivedAt: host.archivedAt(sessionId))
   }
 }
