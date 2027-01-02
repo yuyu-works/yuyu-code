@@ -121,5 +121,14 @@ class CardHomeMotionTest {
         assertEquals(20, maxAnimatedHomeRows(740, 74))
         assertEquals(8, maxAnimatedHomeRows(200, 74))
         assertEquals(24, maxAnimatedHomeRows(2000, 74))
+
+        var time = 0L
+        repeat(40) {
+            time += 16_000_000L
+            clock.sendFrame(time)
+            runCurrent()
+        }
+        assertNull(motion.reveal)
+        assertTrue(motion.placementEnabled)
     }
 }

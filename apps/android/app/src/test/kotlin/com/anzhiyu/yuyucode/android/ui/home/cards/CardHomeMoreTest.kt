@@ -42,11 +42,11 @@ import org.junit.jupiter.api.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class CardHomeMoreTest {
     @Test fun tailFitDropsStatusThenAllWordThenWrapsWithoutTruncatingPrimary() {
-        // Plenty of room -> show status and All word on one row.
+        // Plenty of room (52+110+90+8+36+24+44 = 364 <= 380) -> show status and All word on one row.
         assertEquals(
             HomeMoreTailFit(showStatus = true, showAllWord = true, wrapSecondRow = false),
             resolveHomeMoreTailFit(
-                availablePx = 360, leftLeadPx = 52, primaryPx = 110, statusPx = 90,
+                availablePx = 380, leftLeadPx = 52, primaryPx = 110, statusPx = 90,
                 allWordPx = 36, allChevronPx = 24, shortenPx = 44, gapPx = 8,
             ),
         )

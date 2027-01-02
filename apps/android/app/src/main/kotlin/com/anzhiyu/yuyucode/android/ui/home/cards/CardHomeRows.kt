@@ -245,7 +245,6 @@ internal data class CardHomeSection(
         return copy(
             rows = kept,
             dispatched = dispatched.filter { it.priority < 3 },
-            count = kept.sumOf { it.batch.size.coerceAtLeast(1) },
             filtered = true,
         )
     }

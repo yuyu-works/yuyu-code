@@ -371,7 +371,7 @@ class CardHomeReorderTest {
         try {
             val p1 = Project(path = "/a", name = "A", movable = true, sessionSort = SessionSort.ACTIVITY)
             val p2 = Project(path = "/b", name = "B", movable = true, sessionSort = SessionSort.ACTIVITY)
-            val state = host.state.value.copy(projects = listOf(p1, p2), loaded = true)
+            val state = host.state.value.copy(projects = listOf(p1, p2), loaded = true, sessionListPending = false)
             val snapshot = HomeProjectsSnapshot.build(
                 listOf(host to state), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
                 showEmpty = true, flatOrder = emptyList(),
