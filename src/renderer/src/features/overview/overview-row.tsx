@@ -61,7 +61,7 @@ import { isMarkedUnread, resumeInterruptedSession, sessionTitle } from '@rendere
 import { openTaskOn } from '@renderer/stores/task-absence'
 import { openNewSubSession, openRoutine, openSession } from '@renderer/stores/view'
 import { OverviewFlowGraph, ProgressPie, SegmentedFlowRing } from './overview-flow-graph'
-import { stopOverviewItem } from './overview-round'
+import { estimateOverviewFlowHeight, stopOverviewItem } from './overview-round'
 import { overviewRowStatusLine, type OverviewWorkItem } from './overview-model'
 
 export type OverviewRowTranslator = ReturnType<typeof useTranslation<'overview'>>['t']
@@ -848,6 +848,24 @@ export const OverviewRow = memo(function OverviewRow({
 
   const isFlow = item.kind === 'flow' && item.activityTask !== undefined
   const flowExpanded = expandedFlowMode && !paneOpen && !narrow
+  const stripMinHeight =
+    !filled && isFlow && item.activityTask
+      ? estimateOverviewFlowHeight({
+          steps: item.activityTask.task.steps,
+          edges: item.activityTask.task.edges,
+          sendBackLimit: item.activityTask.task.sendBackLimit,
+          taskStatus: item.activityTask.task.status,
+          mode: flowExpanded ? 'expanded' : 'compact',
+          availableWidth:
+            flowStripWidth && flowStripWidth > 120
+              ? flowStripWidth
+              : narrow
+                ? 560
+                : paneOpen
+                  ? 488
+                  : 850,
+        })
+      : undefined
   const isMenuOpen = filled && !pickMode && menuState === 'open'
 
   return (
@@ -921,7 +939,11 @@ export const OverviewRow = memo(function OverviewRow({
                 {item.title}
               </b>
             </div>
-            <div className="k-ov-strip" data-expanded={flowExpanded ? '' : undefined} />
+            <div
+              className="k-ov-strip"
+              data-expanded={flowExpanded ? '' : undefined}
+              style={stripMinHeight ? { minHeight: stripMinHeight } : undefined}
+            />
           </>
         ) : (
           <b className="k-ov-title" dir="auto" title={item.title}>

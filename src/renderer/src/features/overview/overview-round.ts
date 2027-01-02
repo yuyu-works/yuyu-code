@@ -1,4 +1,6 @@
 import { create } from 'zustand'
+import { estimateOverviewFlowStripHeight } from '@shared/overview-flow'
+import type { TaskStatus, TaskStepSummary, TaskSummaryEdge } from '@shared/workflow'
 import { formatInboxTime } from '@renderer/features/inbox/time-format'
 import { sameTaskRound } from '@renderer/features/tasks/same-task-round'
 import { host, taskHost } from '@renderer/lib/host'
@@ -79,4 +81,71 @@ export function formatOverviewRowTime(
     return labels.minutes(Math.max(1, Math.round(diff / MINUTE_MS)))
   }
   return labels.hours(Math.max(1, Math.round(diff / HOUR_MS)))
+}
+
+interface CachedFlowHeight {
+  edges: readonly TaskSummaryEdge[] | undefined
+  sendBackLimit: number | undefined
+  taskStatus: TaskStatus
+  mode: 'compact' | 'expanded'
+  availableWidth: number
+  height: number | undefined
+}
+
+const flowHeightCache = new WeakMap<readonly TaskStepSummary[], CachedFlowHeight[]>()
+
+/**
+ * Estimates the exact vertical height (px) of a workflow strip via `buildOverviewFlow`,
+ * cached per `steps` array so multi-branch placeholder rows reserve their real height cheaply.
+ */
+export function estimateOverviewFlowHeight(params: {
+  steps: readonly TaskStepSummary[]
+  edges: readonly TaskSummaryEdge[] | undefined
+  sendBackLimit?: number
+  taskStatus: TaskStatus
+  mode: 'compact' | 'expanded'
+  availableWidth: number
+}): number | undefined {
+  const { steps, edges, sendBackLimit, taskStatus, mode } = params
+  if (!edges || steps.length === 0) return undefined
+  // Compact height is independent of horizontal width; avoid node-shrinking passes.
+  const effectiveWidth =
+    mode === 'compact' ? 100_000 : Math.max(180, Math.floor(params.availableWidth))
+  const list = flowHeightCache.get(steps)
+  if (list) {
+    for (const hit of list) {
+      if (
+        hit.edges === edges &&
+        hit.sendBackLimit === sendBackLimit &&
+        hit.taskStatus === taskStatus &&
+        hit.mode === mode &&
+        hit.availableWidth === effectiveWidth
+      ) {
+        return hit.height
+      }
+    }
+  }
+  const height = estimateOverviewFlowStripHeight({
+    steps,
+    edges,
+    sendBackLimit,
+    taskStatus,
+    mode,
+    availableWidth: effectiveWidth,
+  })
+  const entry: CachedFlowHeight = {
+    edges,
+    sendBackLimit,
+    taskStatus,
+    mode,
+    availableWidth: effectiveWidth,
+    height,
+  }
+  if (list) {
+    if (list.length >= 4) list.shift()
+    list.push(entry)
+  } else {
+    flowHeightCache.set(steps, [entry])
+  }
+  return height
 }

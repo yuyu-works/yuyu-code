@@ -862,4 +862,105 @@ describe('Overview & Inbox near-filled rows', () => {
       else delete (window as unknown as Record<string, unknown>).innerHeight
     }
   })
+
+  it('reserves the real multi-branch strip height on empty workflow rows', async () => {
+    const fakeIo = installFakeIntersectionObserver()
+    const baseTime = Date.now()
+    const taskTime = baseTime - 500_000
+    useSessionsStore.getState().setAll(makeRunningSessions(35, { baseTime }))
+    const projectPath = useProjectsStore.getState().projects[0]!.path
+    const multiTask: TaskSummary = {
+      ...makeFlowTask('task-multi-branch', 'Three Branch Flow', projectPath, taskTime),
+      steps: [
+        {
+          id: 'plan',
+          name: 'Plan',
+          displayName: 'Plan',
+          mode: 'auto',
+          agentId: 'claude-code',
+          state: 'done',
+          rounds: 1,
+          startedAt: taskTime - 9_000,
+          endedAt: taskTime - 5_000,
+          sessionId: null,
+        },
+        {
+          id: 'b1',
+          name: 'Branch 1',
+          displayName: 'Branch 1',
+          mode: 'auto',
+          agentId: 'claude-code',
+          state: 'running',
+          rounds: 1,
+          startedAt: taskTime - 5_000,
+          endedAt: null,
+          sessionId: null,
+        },
+        {
+          id: 'b2',
+          name: 'Branch 2',
+          displayName: 'Branch 2',
+          mode: 'auto',
+          agentId: 'claude-code',
+          state: 'running',
+          rounds: 1,
+          startedAt: taskTime - 5_000,
+          endedAt: null,
+          sessionId: null,
+        },
+        {
+          id: 'b3',
+          name: 'Branch 3',
+          displayName: 'Branch 3',
+          mode: 'auto',
+          agentId: 'claude-code',
+          state: 'running',
+          rounds: 1,
+          startedAt: taskTime - 5_000,
+          endedAt: null,
+          sessionId: null,
+        },
+        {
+          id: 'join',
+          name: 'Merge',
+          displayName: 'Merge',
+          mode: 'auto',
+          agentId: 'claude-code',
+          state: 'not_reached',
+          rounds: 0,
+          startedAt: null,
+          endedAt: null,
+          sessionId: null,
+        },
+      ],
+      edges: [
+        { from: 'plan', outcome: 'next', to: ['b1', 'b2', 'b3'], back: false, taken: 1 },
+        { from: 'b1', outcome: 'ok', to: ['join'], back: false, taken: 0 },
+        { from: 'b2', outcome: 'ok', to: ['join'], back: false, taken: 0 },
+        { from: 'b3', outcome: 'ok', to: ['join'], back: false, taken: 0 },
+      ],
+    }
+    useTasksStore.setState({
+      summaries: { [multiTask.id]: multiTask },
+      views: {},
+      hosts: { [multiTask.id]: null },
+    })
+    await settle()
+
+    await mountOverview()
+    const flowRow = document.querySelector<HTMLElement>(
+      '[data-overview-row="task:task-multi-branch"]',
+    )!
+    expect(flowRow).toBeTruthy()
+    expect(isOverviewRowFilled(flowRow)).toBe(false)
+    const emptyStrip = flowRow.querySelector<HTMLElement>('.k-ov-strip')!
+    const reservedHeight = Number.parseFloat(emptyStrip.style.minHeight)
+    expect(reservedHeight).toBeGreaterThan(50)
+
+    fakeIo.active()!.trigger([flowRow], true)
+    await settle()
+    expect(isOverviewRowFilled(flowRow)).toBe(true)
+    const graphEl = flowRow.querySelector<HTMLElement>('.k-ov-graph')!
+    expect(Number.parseFloat(graphEl.style.height)).toBe(reservedHeight)
+  })
 })
