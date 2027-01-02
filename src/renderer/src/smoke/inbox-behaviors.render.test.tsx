@@ -2762,6 +2762,164 @@ describe('Inbox review fixes (items 2–13)', () => {
       }
     },
   )
+
+  it('keeps the held Bot chat mounted after losing focus or sending the message', async () => {
+    const originalAgents = window.kettu.agents
+    const sendSpy = vi.fn(() => Promise.resolve({ sessionId: 'bot-main' }))
+    Object.assign(window.kettu, {
+      agents: new Proxy(originalAgents, {
+        get: (target, key) =>
+          key === 'request'
+            ? (
+                method: Parameters<typeof originalAgents.request>[0],
+                params: Parameters<typeof originalAgents.request>[1],
+              ) => {
+                if (method === 'sessions.queue' || method === 'bots.sendChat') return sendSpy()
+                return originalAgents.request(method, params)
+              }
+            : Reflect.get(target, key),
+      }),
+    })
+
+    const bot = useBotsStore.getState().byId['release-bot']!
+    const main = botChats(bot)[0]!
+    useBotsStore.setState({
+      byId: { [bot.id]: { ...bot, unread: false, chats: [main] } },
+      chatShown: { [bot.id]: main.id },
+    })
+    const baseMain = useSessionsStore.getState().byId['bot-main']!
+    const workSession = {
+      ...useSessionsStore.getState().byId.running!,
+      id: 'bot-work-1',
+      origin: 'bot_work' as const,
+      bot: { botId: bot.id, role: 'work' as const },
+      archivedAt: null,
+    }
+    useSessionsStore.setState((state) => ({
+      byId: {
+        ...state.byId,
+        'bot-main': { ...baseMain, attention: 'none', manualUnread: undefined },
+        'bot-work-1': workSession,
+      },
+    }))
+    useThreadsStore.setState({
+      replicas: {
+        'bot-main': {
+          status: 'ready',
+          seq: 1,
+          error: null,
+          older: null,
+          loadingOlder: false,
+          olderFailure: null,
+          gap: null,
+          plan: null,
+          writingStalled: false,
+          state: {
+            order: [],
+            byId: {},
+            session: {
+              ...baseMain,
+              swarm: null,
+              config: [],
+              commands: [],
+              queue: [],
+              queuePaused: false,
+              usage: null,
+              error: null,
+              turnStartedAt: null,
+              turnStartUsed: null,
+              subagent: null,
+            },
+          },
+        },
+      },
+    })
+    const initial = makeItem({
+      id: 'bot-msg-initial',
+      sessionId: 'bot-main',
+      botId: bot.id,
+      sender: { kind: 'bot', id: bot.id },
+      unread: false,
+    })
+    useAgentInboxStore.setState({
+      byId: { [initial.id]: initial },
+      hosts: { [initial.id]: null },
+      loaded: true,
+    })
+    openInboxSender('local:bot:release-bot')
+
+    const { container } = render(
+      <TooltipProvider>
+        <InboxSenderList variant="activity" />
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    const composer = container.querySelector<HTMLElement>('.cm-content')!
+    const editor = EditorView.findFromDOM(composer)!
+
+    try {
+      // 1. Focus composer with a draft and receive a work message -> stays on Bot chat.
+      act(() => {
+        editor.focus()
+        editor.dispatch({
+          changes: { from: 0, to: editor.state.doc.length, insert: 'Reply in progress' },
+          userEvent: 'input.type',
+        })
+      })
+      expect(document.activeElement).toBe(composer)
+      expect(readDraft('bot-main')).toBe('Reply in progress')
+
+      const incoming = makeItem({
+        id: 'bot-msg-work-stay',
+        sessionId: workSession.id,
+        botId: bot.id,
+        sender: { kind: 'bot', id: bot.id },
+        title: 'Work update while typing',
+        unread: true,
+        createdAt: initial.createdAt + 10,
+        updatedAt: initial.updatedAt + 10,
+      })
+      act(() => {
+        useAgentInboxStore.setState({
+          byId: { [initial.id]: initial, [incoming.id]: incoming },
+          hosts: { [initial.id]: null, [incoming.id]: null },
+        })
+      })
+      await settle()
+      expect(container.querySelector('.k-ib-read')).toBeNull()
+      expect(container.querySelector('[data-card-session="bot-main"]')).not.toBeNull()
+
+      // 2. Blur composer (losing focus) and re-render -> still stays on Bot chat.
+      act(() => {
+        composer.blur()
+        useSessionsStore.setState((state) => ({ byId: { ...state.byId } }))
+      })
+      await settle()
+      expect(document.activeElement).not.toBe(composer)
+      expect(container.querySelector('.k-ib-read')).toBeNull()
+      expect(container.querySelector('[data-card-session="bot-main"]')).not.toBeNull()
+
+      // 3. Send the message (clearing the draft) and re-render -> still stays on Bot chat.
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await settle()
+      expect(sendSpy).toHaveBeenCalled()
+      expect(readDraft('bot-main')).toBe('')
+      act(() => {
+        composer.blur()
+        useSessionsStore.setState((state) => ({ byId: { ...state.byId } }))
+      })
+      await settle()
+      expect(document.activeElement).not.toBe(composer)
+      expect(container.querySelector('.k-ib-read')).toBeNull()
+      expect(container.querySelector('[data-card-session="bot-main"]')).not.toBeNull()
+      expect(shownBotId(useViewStore.getState())).toBe(bot.id)
+    } finally {
+      Object.assign(window.kettu, { agents: originalAgents })
+      clearDraft('bot-main')
+    }
+  })
 })
 
 describe('remote workflow step archived task hiding', () => {
