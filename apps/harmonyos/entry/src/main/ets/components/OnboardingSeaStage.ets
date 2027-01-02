@@ -5,10 +5,17 @@ import {
   chooseTileMetrics,
   computeSeaFrame,
   harborTileMetrics,
+  seaBackdropColor,
   SeaImageFrame,
   SeaScene,
 } from './OnboardingSeaLayout';
 import { YuyuIcon } from './YuyuIcon';
+
+interface SeaStageLayer {
+  id: number;
+  scene: SeaScene;
+  dark: boolean;
+}
 
 export function seaSceneMedia(scene: SeaScene): Resource {
   switch (scene) {
@@ -25,8 +32,8 @@ export function seaSceneMedia(scene: SeaScene): Resource {
 
 @Component
 export struct OnboardingSeaStage {
-  @Prop @Watch('reframe') scene: SeaScene = 'calm';
-  @Prop dark: boolean = false;
+  @Prop @Watch('onVisualChanged') scene: SeaScene = 'calm';
+  @Prop @Watch('onVisualChanged') dark: boolean = false;
   @Prop @Watch('reframe') stageHeight: number = 340;
   @Prop initialWidth: number = 0;
   @Prop alignContent: Alignment = Alignment.Center;
@@ -34,20 +41,65 @@ export struct OnboardingSeaStage {
   @State private measuredW: number = 0;
   @State private measuredH: number = 0;
   @State private frameW: number = 0;
-  @State private frameH: number = 0;
-  @State private frameX: number = 0;
-  @State private frameY: number = 0;
+  @State private layers: SeaStageLayer[] = [];
+  @State private readyLayerId: number = 0;
+  private layerSeq: number = 0;
 
   @Builder
   emptyContent() {
   }
 
   aboutToAppear(): void {
+    this.syncLayers();
     // A new step shares the previous card's width. Avoid painting a centered cover crop first.
     if (this.initialWidth > 0) {
       this.measuredW = this.initialWidth;
       this.reframe();
     }
+  }
+
+  private onVisualChanged(): void {
+    this.syncLayers();
+    this.reframe();
+  }
+
+  private syncLayers(): void {
+    const current = this.layers.length > 0 ? this.layers[this.layers.length - 1] : undefined;
+    if (current !== undefined && current.scene === this.scene && current.dark === this.dark) {
+      return;
+    }
+    const next: SeaStageLayer = {
+      id: ++this.layerSeq,
+      scene: this.scene,
+      dark: this.dark,
+    };
+    const base = this.layers.length > 0 ? this.layers[0] : undefined;
+    const keepBase = base !== undefined &&
+      base.dark === this.dark &&
+      (this.layers.length > 1 || base.id === this.readyLayerId);
+    if (keepBase && base !== undefined) {
+      this.layers = [base, next];
+    } else {
+      this.readyLayerId = 0;
+      this.layers = [next];
+    }
+  }
+
+  private markLayerDecoded(id: number): void {
+    if (this.layers.length === 0) return;
+    const target = this.layers[this.layers.length - 1];
+    if (target.id !== id) return;
+    this.readyLayerId = id;
+    if (this.layers.length > 1) {
+      this.layers = [target];
+    }
+  }
+
+  private isLayerVisible(layer: SeaStageLayer): boolean {
+    if (this.layers.length > 1 && this.layers[0].id === layer.id) {
+      return true;
+    }
+    return layer.id === this.readyLayerId;
   }
 
   private reframe(): void {
@@ -57,34 +109,55 @@ export struct OnboardingSeaStage {
     const h = this.measuredH > 0 ? this.measuredH : this.stageHeight;
     const next: SeaImageFrame = computeSeaFrame(this.scene, this.measuredW, h);
     this.frameW = next.width;
-    this.frameH = next.height;
-    this.frameX = next.x;
-    this.frameY = next.y;
+  }
+
+  private frameFor(scene: SeaScene): SeaImageFrame | undefined {
+    if (this.measuredW <= 0 || this.frameW <= 0) return undefined;
+    const h = this.measuredH > 0 ? this.measuredH : this.stageHeight;
+    return computeSeaFrame(scene, this.measuredW, h);
+  }
+
+  private layerWidth(scene: SeaScene): Length {
+    const frame = this.frameFor(scene);
+    return frame !== undefined ? frame.width : '100%';
+  }
+
+  private layerHeight(scene: SeaScene): Length {
+    const frame = this.frameFor(scene);
+    return frame !== undefined ? frame.height : '100%';
+  }
+
+  private layerPosition(scene: SeaScene): Position {
+    const frame = this.frameFor(scene);
+    return frame !== undefined ? { x: frame.x, y: frame.y } : { x: 0, y: 0 };
   }
 
   build() {
     Stack({ alignContent: this.alignContent }) {
-      if (this.measuredW > 0 && this.frameW > 0) {
-        Image(seaSceneMedia(this.scene))
-          .width(this.frameW)
-          .height(this.frameH)
-          .objectFit(ImageFit.Fill)
-          .position({ x: this.frameX, y: this.frameY })
-          .syncLoad(true)
+      ForEach(this.layers, (layer: SeaStageLayer) => {
+        Image(seaSceneMedia(layer.scene))
+          .width(this.layerWidth(layer.scene))
+          .height(this.layerHeight(layer.scene))
+          .objectFit(this.measuredW > 0 && this.frameW > 0 ? ImageFit.Fill : ImageFit.Cover)
+          .position(this.layerPosition(layer.scene))
+          .syncLoad(false)
+          .autoResize(true)
+          .interpolation(ImageInterpolation.Medium)
+          .opacity(this.isLayerVisible(layer) ? 1 : 0)
+          .onComplete((event) => {
+            // loadingStatus 0 means data loaded; 1 means decoding succeeded.
+            if (event?.loadingStatus === 1) {
+              this.markLayerDecoded(layer.id);
+            }
+          })
           .accessibilityLevel('no');
-      } else {
-        Image(seaSceneMedia(this.scene))
-          .width('100%')
-          .height('100%')
-          .objectFit(ImageFit.Cover)
-          .syncLoad(true)
-          .accessibilityLevel('no');
-      }
+      }, (layer: SeaStageLayer): string => layer.id.toString());
 
       this.content();
     }
     .width('100%')
     .height(this.stageHeight)
+    .backgroundColor(seaBackdropColor(this.dark))
     .clip(true)
     .onAreaChange((_oldArea: Area, newArea: Area): void => {
       const w = Number(newArea.width);

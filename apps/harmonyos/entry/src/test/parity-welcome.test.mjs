@@ -494,7 +494,7 @@ test('every welcome step uses the expected sea illustration, keeps boats visible
       assert.equal(stages.length, 1, `enabled=${enabled} step=${step} must render one sea stage`);
       assert.equal(stages[0].scene, scene, `enabled=${enabled} step=${step}`);
       assert.equal(seaStage.seaSceneMedia(stages[0].scene), `app.media.onboarding_sea_${scene}`);
-      const seaImages = all(page, 'Image').filter(set => set.syncLoad?.[0] === true);
+      const seaImages = all(page, 'Image').filter(set => set.syncLoad?.[0] === false && set.autoResize?.[0] === true);
       assert.equal(seaImages.length, 1, `enabled=${enabled} step=${step} must render one sea image`);
       assert.deepEqual(seaImages[0].accessibilityLevel, ['no']);
       if (step === 'welcome') {
@@ -695,4 +695,108 @@ test('entering Computers never retries another account’s unavailable list or a
     tap(s.onbContinue);
     assert.equal(page.currentStep(), 'computers');
   }
+});
+
+
+test('landscape phone keeps the sea stage visible beside the text across steps and rotation', () => {
+  const { page, seaStage } = show({ lang: 'zh-CN' });
+  const welcomeRoot = all(page, 'YuyuWelcomePage')[0];
+  assert.ok(welcomeRoot?.onAreaChange?.[0], 'WelcomeView should observe viewport size changes');
+
+  // Even if portrait hit a tight height budget that set pictureLimit to 0, rotating to landscape shows the sea stage beside the text.
+  page.pictureLimit = 0;
+  // Rotate to landscape phone (844 x 390) with a tight vertical budget that previously hid the artwork.
+  welcomeRoot.onAreaChange[0]({}, { width: 844, height: 390 });
+  textOn(page);
+  for (const [step, scene] of [['welcome', 'arrive'], ['choose', 'light'], ['computers', 'harbor'], ['signIn', 'calm']]) {
+    page.stepStack = step === 'welcome' ? ['welcome'] : ['welcome', step];
+    page.store.onboardingStep = step === 'welcome' ? 'welcome' : 'pair';
+    textOn(page);
+    const stages = mountedComponents(page, seaStage.OnboardingSeaStage);
+    assert.equal(stages.length, 1, `landscape step=${step} must keep the sea stage visible`);
+    assert.equal(stages[0].scene, scene, `landscape step=${step} scene`);
+    assert.ok(stages[0].stageHeight >= 120, `landscape step=${step} stageHeight=${stages[0].stageHeight} too small`);
+  }
+
+  // Rotate back to portrait phone (390 x 844) and then tablet (1024 x 768): artwork stays visible.
+  page.stepStack = ['welcome'];
+  page.store.onboardingStep = 'welcome';
+  for (const [w, h] of [[390, 844], [1024, 768], [640, 320]]) {
+    welcomeRoot.onAreaChange[0]({}, { width: w, height: h });
+    textOn(page);
+    const stages = mountedComponents(page, seaStage.OnboardingSeaStage);
+    assert.equal(stages.length, 1, `${w}x${h} must keep the sea stage visible`);
+    assert.ok(stages[0].stageHeight >= 120, `${w}x${h} stageHeight=${stages[0].stageHeight} too small`);
+  }
+});
+
+test('OnboardingSeaStage decodes off the UI thread with themed backdrop and swaps only after decode completes', () => {
+  const { page, seaStage } = show({ dark: false });
+  const stage = mountedComponents(page, seaStage.OnboardingSeaStage)[0];
+  assert.ok(stage, 'expected OnboardingSeaStage');
+
+  const rootStack = all(stage, 'Stack')[0];
+  assert.deepEqual(rootStack.backgroundColor, ['#EAF3FA'], 'light backdrop should match the sea sky tone');
+
+  let imgs = all(stage, 'Image');
+  assert.equal(imgs.length, 1);
+  assert.deepEqual(imgs[0].syncLoad, [false], 'sea image must not block the UI thread with syncLoad(true)');
+  assert.deepEqual(imgs[0].autoResize, [true], 'sea image should downsample to display bounds');
+  assert.deepEqual(imgs[0].interpolation, ['ImageInterpolation.Medium']);
+  assert.deepEqual(imgs[0].opacity, [0], 'sea image stays hidden over the backdrop until decoded');
+
+  // loadingStatus 0 (data ready, not decoded) must not reveal the image yet.
+  imgs[0].onComplete[0]({ loadingStatus: 0 });
+  textOn(stage);
+  assert.deepEqual(all(stage, 'Image')[0].opacity, [0]);
+
+  // loadingStatus 1 (decoded) reveals the image.
+  imgs[0].onComplete[0]({ loadingStatus: 1 });
+  textOn(stage);
+  assert.deepEqual(all(stage, 'Image')[0].opacity, [1]);
+
+  // Switching scene keeps the decoded image visible while the replacement decodes off-thread.
+  stage.scene = 'light';
+  stage.onVisualChanged();
+  textOn(stage);
+  imgs = all(stage, 'Image');
+  assert.equal(imgs.length, 2);
+  assert.deepEqual(imgs[0].opacity, [1], 'previous decoded scene stays visible during replacement decode');
+  assert.deepEqual(imgs[1].opacity, [0], 'incoming scene stays hidden until decoded');
+  const staleComplete = imgs[1].onComplete[0];
+
+  // Superseding with another scene ignores the stale decode callback.
+  stage.scene = 'harbor';
+  stage.onVisualChanged();
+  textOn(stage);
+  staleComplete({ loadingStatus: 1 });
+  textOn(stage);
+  imgs = all(stage, 'Image');
+  assert.equal(imgs.length, 2);
+  assert.deepEqual(imgs[1].opacity, [0]);
+
+  // Completing the active replacement swaps cleanly to a single visible layer.
+  imgs[1].onComplete[0]({ loadingStatus: 1 });
+  textOn(stage);
+  imgs = all(stage, 'Image');
+  assert.equal(imgs.length, 1);
+  assert.deepEqual(imgs[0].opacity, [1]);
+
+  // Switching to dark mode immediately updates the backdrop to night sea tone without flashing light artwork.
+  stage.dark = true;
+  stage.onVisualChanged();
+  textOn(stage);
+  assert.deepEqual(all(stage, 'Stack')[0].backgroundColor, ['#0E233A']);
+  imgs = all(stage, 'Image');
+  assert.equal(imgs.length, 1);
+  assert.deepEqual(imgs[0].opacity, [0]);
+  imgs[0].onComplete[0]({ loadingStatus: 1 });
+  textOn(stage);
+  assert.deepEqual(all(stage, 'Image')[0].opacity, [1]);
+});
+
+test('gitattributes protects HarmonyOS onboarding sea webps instead of the removed fox asset', () => {
+  const gitattributes = readFileSync(new URL('../../../../../.gitattributes', import.meta.url), 'utf8');
+  assert.ok(gitattributes.includes('apps/harmonyos/entry/src/main/resources/*/media/onboarding_sea_*.webp merge=ours'));
+  assert.equal(gitattributes.includes('apps/harmonyos/entry/src/main/resources/base/media/onboarding_fox.png'), false);
 });

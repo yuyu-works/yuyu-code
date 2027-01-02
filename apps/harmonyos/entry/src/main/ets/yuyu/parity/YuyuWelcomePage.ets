@@ -1,7 +1,7 @@
 import { AccountViewState, COMPACT_HEIGHT_MAX_VP, TEAM_INSTANCES } from '@yuyu/kit';
 import { BackStep } from '../../components/BackStep';
 import { GlassButton } from '../../components/GlassParts';
-import { seaSceneForStep } from '../../components/OnboardingSeaLayout';
+import { isWelcomeSideBySide, seaSceneForStep, welcomeSidePictureHeight } from '../../components/OnboardingSeaLayout';
 import { OnboardingChooseTiles, OnboardingHarborTile, OnboardingSeaStage } from '../../components/OnboardingSeaStage';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { AppStore } from '../../state/AppStore';
@@ -59,11 +59,13 @@ export struct YuyuWelcomePage {
   @Prop copied: boolean = false;
   @Prop permissionGranted: boolean = false;
   @Prop permissionRequested: boolean = false;
-  @Prop heightVp: number = 840;
+  @Prop @Watch('fitPicture') widthVp: number = 390;
+  @Prop @Watch('fitPicture') heightVp: number = 840;
   @Prop pictureLimit: number = 340;
   @State private pictureWidth: number = 0;
   private scrollHeight: number = 0;
   private headingHeight: number = 0;
+  private sideHeight: number = 0;
   onPictureLimit: (limit: number) => void = () => {};
   @BuilderParam languageButton: () => void;
   @BuilderParam welcomeArt: () => void;
@@ -169,7 +171,15 @@ export struct YuyuWelcomePage {
     }
   }
 
+  private isSideBySide(): boolean {
+    return isWelcomeSideBySide(this.widthVp, this.heightVp);
+  }
+
   private fitPicture(): void {
+    if (this.isSideBySide()) {
+      this.onPictureLimit(welcomeSidePictureHeight(this.sideHeight - 2 * PICTURE_BORDER, this.heightVp));
+      return;
+    }
     if (this.scrollHeight <= 0 || this.headingHeight <= 0) return;
     // Measure the progress row and wrapped title together. Keep one line of the lead above the actions.
     const lead = this.lead().length > 0 ? 9 + this.font(23) : 0;
@@ -178,6 +188,9 @@ export struct YuyuWelcomePage {
   }
 
   private pictureHeight(): number {
+    if (this.isSideBySide()) {
+      return Math.max(120, Math.min(340, this.pictureLimit));
+    }
     return Math.min(this.pictureLimit, this.preferredHeight());
   }
 
@@ -227,7 +240,7 @@ export struct YuyuWelcomePage {
     }
     .width('100%').borderRadius(28).clip(true).border({ width: PICTURE_BORDER, color: this.palette.line })
     .shadow({ radius: 18, color: this.isDark ? '#24000000' : '#101E325A', offsetY: 10 })
-    .margin({ bottom: PICTURE_GAP })
+    .margin({ bottom: this.isSideBySide() ? 0 : PICTURE_GAP })
     .onAreaChange((_old: Area, area: Area): void => { this.pictureWidth = Number(area.width) - 2 * PICTURE_BORDER; });
   }
 
@@ -293,45 +306,50 @@ export struct YuyuWelcomePage {
   }
 
   @Builder
+  private StepText() {
+    Column() {
+      if (this.step() !== 'welcome') {
+        this.Progress();
+      }
+      Text(this.title()).fontFamily(SERIF_FONT_FAMILY).fontSize(this.font(31))
+        .fontColor(this.palette.ink).wordBreak(WordBreak.BREAK_WORD).width('100%');
+    }
+    .width('100%').alignItems(HorizontalAlign.Start)
+    .onAreaChange((_old: Area, area: Area): void => {
+      this.headingHeight = Number(area.height);
+      this.fitPicture();
+    });
+    if (this.lead().length > 0) {
+      Text(this.lead()).fontSize(this.font(16)).lineHeight(this.font(23)).fontColor(this.palette.ink2)
+        .wordBreak(WordBreak.BREAK_WORD).width('100%').margin({ top: 9 });
+    }
+    Column({ space: 12 }) {
+      if (this.step() === 'welcome') {
+        Text(this.strings.onbAnyNetwork + ' · ' + this.strings.onbEncrypted)
+          .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
+        this.fields();
+      } else if (this.step() === 'choose') {
+        this.Choice('account');
+        this.Choice('local');
+        if (TEAM_INSTANCES) {
+          WelcomeAction({ palette: this.palette, labelSize: this.font(TypeSize.detail),
+            label: yuyuInstanceCopy(this.strings.language).welcomeCompanyServerTitle, onTap: this.onAddServer });
+          WelcomeAction({ palette: this.palette, labelSize: this.font(TypeSize.detail),
+            label: this.strings.language === 'zh-CN' ? '查看团队邀请' : 'View a team invite', onTap: this.onTeamInvite });
+        }
+      } else {
+        this.fields();
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).margin({ top: 18 });
+  }
+
+  @Builder
   private Contents() {
     Column() {
       if (this.pictureLimit > 0) {
         this.Picture();
       }
-      Column() {
-        if (this.step() !== 'welcome') {
-          this.Progress();
-        }
-        Text(this.title()).fontFamily(SERIF_FONT_FAMILY).fontSize(this.font(31))
-          .fontColor(this.palette.ink).wordBreak(WordBreak.BREAK_WORD).width('100%');
-      }
-      .width('100%').alignItems(HorizontalAlign.Start)
-      .onAreaChange((_old: Area, area: Area): void => {
-        this.headingHeight = Number(area.height);
-        this.fitPicture();
-      });
-      if (this.lead().length > 0) {
-        Text(this.lead()).fontSize(this.font(16)).lineHeight(this.font(23)).fontColor(this.palette.ink2)
-          .wordBreak(WordBreak.BREAK_WORD).width('100%').margin({ top: 9 });
-      }
-      Column({ space: 12 }) {
-        if (this.step() === 'welcome') {
-          Text(this.strings.onbAnyNetwork + ' · ' + this.strings.onbEncrypted)
-            .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
-          this.fields();
-        } else if (this.step() === 'choose') {
-          this.Choice('account');
-          this.Choice('local');
-          if (TEAM_INSTANCES) {
-            WelcomeAction({ palette: this.palette, labelSize: this.font(TypeSize.detail),
-              label: yuyuInstanceCopy(this.strings.language).welcomeCompanyServerTitle, onTap: this.onAddServer });
-            WelcomeAction({ palette: this.palette, labelSize: this.font(TypeSize.detail),
-              label: this.strings.language === 'zh-CN' ? '查看团队邀请' : 'View a team invite', onTap: this.onTeamInvite });
-          }
-        } else {
-          this.fields();
-        }
-      }.width('100%').alignItems(HorizontalAlign.Start).margin({ top: 18 });
+      this.StepText();
     }
     .width('100%').constraintSize({ maxWidth: 560 }).alignItems(HorizontalAlign.Start)
     .padding({ left: 24, right: 24, top: this.pictureLimit > 0 ? PICTURE_TOP : 4, bottom: 16 });
@@ -396,7 +414,7 @@ export struct YuyuWelcomePage {
           onTap: (): void => this.store.finishOnboarding() });
       }
     }
-    .width('100%').constraintSize({ maxWidth: 560 }).padding({ left: 20, right: 20, top: 8, bottom: 8 });
+    .width('100%').constraintSize({ maxWidth: 560 }).padding(this.isSideBySide() ? { left: 0, right: 0, top: 8, bottom: 4 } : { left: 20, right: 20, top: 8, bottom: 8 });
   }
 
   build() {
@@ -412,20 +430,52 @@ export struct YuyuWelcomePage {
           this.languageButton();
         }
       }
-      .width('100%').constraintSize({ minHeight: BarSize.top, maxWidth: 560 })
+      .width('100%').constraintSize({ minHeight: BarSize.top, maxWidth: this.isSideBySide() ? 980 : 560 })
       .padding({ left: BarSize.edge, right: BarSize.edge });
       // Each step starts at the top and owns its buttons, including their enabled state.
       ForEach([this.step()], (_step: WelcomeStageStep) => {
-        Scroll() {
-          this.Contents();
-        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
-        .onAreaChange((_old: Area, area: Area): void => {
-          this.scrollHeight = Number(area.height);
-          this.fitPicture();
-        });
-        Scroll() {
-          this.Actions();
-        }.width('100%').constraintSize({ maxHeight: '45%' }).scrollBar(BarState.Auto);
+        if (this.isSideBySide()) {
+          Row({ space: 20 }) {
+            Column() {
+              this.Picture();
+            }
+            .layoutWeight(44)
+            .justifyContent(FlexAlign.Center);
+            Column() {
+              Scroll() {
+                Column() {
+                  this.StepText();
+                }
+                .width('100%').alignItems(HorizontalAlign.Start)
+                .padding({ top: 4, bottom: 12 });
+              }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off);
+              Scroll() {
+                this.Actions();
+              }.width('100%').constraintSize({ maxHeight: '48%' }).scrollBar(BarState.Auto);
+            }
+            .layoutWeight(56).height('100%').alignItems(HorizontalAlign.Start);
+          }
+          .width('100%').layoutWeight(1).constraintSize({ maxWidth: 980 })
+          .padding({ left: 20, right: 20, top: 6, bottom: 10 })
+          .alignItems(VerticalAlign.Center)
+          .onAreaChange((_old: Area, area: Area): void => {
+            this.sideHeight = Number(area.height) - 16;
+            this.fitPicture();
+          });
+        } else {
+          Column() {
+            Scroll() {
+              this.Contents();
+            }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+            .onAreaChange((_old: Area, area: Area): void => {
+              this.scrollHeight = Number(area.height);
+              this.fitPicture();
+            });
+            Scroll() {
+              this.Actions();
+            }.width('100%').constraintSize({ maxHeight: '45%' }).scrollBar(BarState.Auto);
+          }.width('100%').layoutWeight(1);
+        }
       }, (step: WelcomeStageStep): string => step);
     }
     .width('100%').height('100%').padding({ top: this.topInset, bottom: this.bottomInset })

@@ -53,7 +53,7 @@ import {
 } from '../components/ChoiceMenu';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
-import { arriveBoatCenterX, seaSceneForStep, SeaScene } from '../components/OnboardingSeaLayout';
+import { arriveBoatCenterX, isWelcomeSideBySide, seaSceneForStep, SeaScene } from '../components/OnboardingSeaLayout';
 import { OnboardingChooseTiles, OnboardingHarborTile, OnboardingSeaStage } from '../components/OnboardingSeaStage';
 import { OwnRelayDiscoveryCard } from '../components/OwnRelayDiscoveryCard';
 import { TurnDots } from '../components/TurnDots';
@@ -93,6 +93,7 @@ export struct WelcomeView {
   onTeamInvite: () => void = () => {};
 
   @State stageWidth: number = 360;
+  @State viewportWidth: number = 390;
   @State viewportHeight: number = 840;
   @State private pictureLimit: number = 340;
   @State bubbleWidth: number = 120;
@@ -253,8 +254,13 @@ export struct WelcomeView {
     { media: $r('app.media.agent_gemini'), mediaDark: $r('app.media.agent_gemini_dark'), angle: 4 },
   ];
 
+  private isSideBySide(): boolean {
+    return IOS_PARITY_UI && isWelcomeSideBySide(this.viewportWidth, this.viewportHeight);
+  }
+
   private welcomeStageHeight(): number {
-    return Math.min(this.isCompactHeight() ? 220 : 340, this.pictureLimit);
+    const cap = this.isSideBySide() || !this.isCompactHeight() ? 340 : 220;
+    return Math.min(cap, this.pictureLimit);
   }
 
   private compactStageHeight(base: number): number {
@@ -458,10 +464,14 @@ export struct WelcomeView {
         onCopy: (): void => this.copyDownloadLink(),
         onEnable: (): void => { void this.enableNotificationsAndFinish(); },
         onAddServer: this.onOpenAddCompanyServer, onTeamInvite: this.onTeamInvite,
+        widthVp: this.viewportWidth,
         heightVp: this.viewportHeight,
         pictureLimit: this.pictureLimit,
         onPictureLimit: (limit: number): void => { this.pictureLimit = limit; },
-      }).onAreaChange((_old: Area, area: Area): void => { this.viewportHeight = Number(area.height); });
+      }).onAreaChange((_old: Area, area: Area): void => {
+        this.viewportWidth = Number(area.width);
+        this.viewportHeight = Number(area.height);
+      });
     } else {
       this.OriginalWelcome();
     }
