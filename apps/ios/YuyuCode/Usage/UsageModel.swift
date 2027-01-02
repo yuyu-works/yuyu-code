@@ -927,11 +927,14 @@ final class UsagePageModel {
         changed: behind || board.ask != ask, reading: queries.values.contains(Query(ask: ask, today: today)),
         hasCurrent: !current.isEmpty,
         sameRecords: sameRecords, previousDay: board.today, today: today, preview: board.isPreview,
-        focused: focus != nil, sameScope: board.ask.scope == ask.scope)
+        focused: focus != nil)
       {
         // Keep the display in place without letting export use the old answers.
         behind = true
         page = nil
+        if !UsagePageMerge.keepPreviousTile(previousScope: board.ask.scope, nextScope: ask.scope) {
+          tile = nil
+        }
         return
       }
     }

@@ -187,10 +187,14 @@ public enum UsagePageMerge {
   /// An exact preview counts as a match, as does the first computer to answer.
   public static func keepPrevious(
     changed: Bool, reading: Bool, hasCurrent: Bool, sameRecords: Bool,
-    previousDay: Double, today: Double, preview: Bool, focused: Bool,
-    sameScope: Bool = true
+    previousDay: Double, today: Double, preview: Bool, focused: Bool
   ) -> Bool {
-    changed && reading && !hasCurrent && sameRecords && sameScope && previousDay == today && !(preview && focused)
+    changed && reading && !hasCurrent && sameRecords && previousDay == today && !(preview && focused)
+  }
+
+  /// While switching filters, the top tile only stays on screen when the data source is unchanged.
+  public static func keepPreviousTile(previousScope: UsageScope, nextScope: UsageScope) -> Bool {
+    previousScope == nextScope
   }
 
   /// Merges per-host pages covering the same day boundaries, prioritizing online hosts and

@@ -175,15 +175,20 @@ struct UsageReadingTests {
     #expect(kettuBoth.needsProjects)
   }
 
-  @Test func switchingScopeDropsPreviousBoardInsteadOfFlashingAllSources() {
-    #expect(
-      !UsagePageMerge.keepPrevious(
-        changed: true, reading: true, hasCurrent: false, sameRecords: true,
-        previousDay: 86_400_000, today: 86_400_000, preview: false, focused: false, sameScope: false))
-    #expect(
-      UsagePageMerge.keepPrevious(
-        changed: true, reading: true, hasCurrent: false, sameRecords: true,
-        previousDay: 86_400_000, today: 86_400_000, preview: false, focused: false, sameScope: true))
+  @Test func switchingScopeKeepsPreviousBoardButDropsPreviousTile() {
+    let keepsBoard = UsagePageMerge.keepPrevious(
+      changed: true, reading: true, hasCurrent: false, sameRecords: true,
+      previousDay: 86_400_000, today: 86_400_000, preview: false, focused: false)
+    #expect(keepsBoard)
+
+    let computerToKettu = UsagePageMerge.keepPreviousTile(previousScope: .computer, nextScope: .kettu)
+    let kettuToComputer = UsagePageMerge.keepPreviousTile(previousScope: .kettu, nextScope: .computer)
+    let sameComputer = UsagePageMerge.keepPreviousTile(previousScope: .computer, nextScope: .computer)
+    let sameKettu = UsagePageMerge.keepPreviousTile(previousScope: .kettu, nextScope: .kettu)
+    #expect(!computerToKettu)
+    #expect(!kettuToComputer)
+    #expect(sameComputer)
+    #expect(sameKettu)
   }
 
   @Test func tileTodayReadsCurrentDayAndDoesNotCarryYesterdayPastMidnight() {
@@ -211,8 +216,10 @@ struct UsageReadingTests {
       calendar: usageCal, today: today, starts: starts,
       range: DayRange(from: today, to: tomorrow), summary: summary, hours: nil, clock: span)
 
-    #expect(UsagePageMerge.tileToday(page, now: today + 3_600_000) == 120)
+    let sameDay = UsagePageMerge.tileToday(page, now: today + 3_600_000)
+    #expect(sameDay == 120)
     // Past midnight, yesterday's page must not report yesterday's 120 as the new day's total.
-    #expect(UsagePageMerge.tileToday(page, now: tomorrow + 60_000) == 0)
+    let afterMidnight = UsagePageMerge.tileToday(page, now: tomorrow + 60_000)
+    #expect(afterMidnight == 0)
   }
 }
