@@ -610,7 +610,7 @@ export class SessionWorktrees {
   ): Promise<WorktreeRecord> {
     const manager = this.host.deps.worktrees
     if (!manager) throw invalidParams(t('session.worktreeNeedsRepo'))
-    const worktree = await timeCreateStep('worktree', () => manager.create(projectPath, request))
+    let naming: BranchNaming | null = null
     if (
       message &&
       !request.branch?.trim() &&
@@ -623,14 +623,24 @@ export class SessionWorktrees {
         first.provider,
         first.options,
       )
-      const naming = new BranchNaming(
+      naming = new BranchNaming(
         this.writeBranchSlug(
           first.agentId,
           this.startModel(first.agentId, first.options ?? {}),
           message,
           resolvedProvider.provider,
         ),
+        this.host.deps.now,
       )
+    }
+    let worktree: WorktreeRecord
+    try {
+      worktree = await timeCreateStep('worktree', () => manager.create(projectPath, request))
+    } catch (error) {
+      naming?.drop()
+      throw error
+    }
+    if (naming) {
       const { type, issue } = request
       this.branchNames.set(pathKey(worktree.path, this.host.deps.platform), {
         naming,
