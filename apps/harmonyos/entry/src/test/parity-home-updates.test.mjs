@@ -2324,3 +2324,29 @@ test('draggable rows also bind a direct 600ms LongPressGesture for screen reader
   assert.equal(page.menuOpen, false, 'direct long press mid-drag must stay ignored');
   rowTwoCtrl.drag.cancel();
 });
+
+
+test('downward auto-scroll zone starts above bottomInset instead of under the bottom dock', () => {
+  const h = createHomeHarness();
+  const ids = Array.from({ length: 16 }, (_, i) => 's' + (i + 1));
+  const page = openHome(h, makeInput({
+    projectsByHost: { a: [makeProject('Tall', '/tall', { sessionSort: 'custom', sessionOrder: ids })] },
+    sessions: ids.map((id, i) => makeSession('a', id, {
+      title: 'Item ' + (i + 1), projectPath: '/tall', projectName: 'Tall', updatedAt: NOW - i * 1000,
+    })),
+  }), { maxCount: 10, bottomInset: 96, onReadAll: () => true });
+  attachLiveGeometry(page, 100, 744); // list spans [100..844], visible above dock is [100..748]
+  textOn(page);
+  const s1Ctrl = findDragControl(page, c => c.label.includes('Item 1'));
+  const rect1 = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['project:a//tall', 'a/s1']));
+  s1Ctrl.drag.onAction(finger(rect1.windowOffset.y + 20));
+  s1Ctrl.drag.start(finger(rect1.windowOffset.y + 26));
+  // y=660 is above the 72vp edge zone [676..748] -> no auto-scroll
+  s1Ctrl.drag.update(finger(660));
+  assert.equal(page.autoScrollSpeed, 0);
+  // y=700 is inside [676..748] right above the 96vp dock -> downward auto-scroll activates!
+  s1Ctrl.drag.update(finger(700));
+  assert.ok(page.autoScrollSpeed > 0, 'finger above dock inside bottomInset-adjusted zone must auto-scroll down');
+  s1Ctrl.drag.cancel();
+  assert.equal(page.autoScrollTimer, -1);
+});

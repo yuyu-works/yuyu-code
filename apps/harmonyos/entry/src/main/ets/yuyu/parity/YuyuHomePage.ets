@@ -1400,12 +1400,13 @@ export struct YuyuHomePage {
       listTop = 0;
       listBottom = 0;
     }
-    const speed = computeDragAutoScrollDelta(fingerY, listTop, listBottom);
+    const viewBottom = Math.max(listTop, listBottom - Math.max(0, this.bottomInset));
+    const speed = computeDragAutoScrollDelta(fingerY, listTop, viewBottom);
     if (speed === 0) return 0;
     const slotTop = this.dragSlotWindowTop(drag, drag.currentIndex);
     const slotHeight = drag.heights[drag.currentIndex] ?? 0;
     if (shouldStopDragAutoScroll(speed, drag.currentIndex, drag.minIndex, drag.maxIndex,
-      slotTop, slotHeight, listTop, listBottom)) {
+      slotTop, slotHeight, listTop, viewBottom)) {
       return 0;
     }
     return speed;
