@@ -125,6 +125,26 @@ const same = (field: Field | undefined, cell: CsvCell | undefined): boolean => {
   return value === text
 }
 
+const isFormulaField = (value: string): boolean =>
+  value.startsWith('=') && value.length <= SHEET_LIMITS.formula
+
+const fieldToken = (field: Field | undefined): string => {
+  const value = field?.value ?? ''
+  if (value === '') return ''
+  return isFormulaField(value) ? `F${value}` : `T${value}`
+}
+
+const cellToken = (cell: CsvCell | undefined): string | null => {
+  const { text, formula } = cell ?? EMPTY
+  if (formula !== null) {
+    if (formula === '') return ''
+    return isFormulaField(formula) ? `F${formula}` : `T${formula}`
+  }
+  if (text === '') return ''
+  if (isFormulaField(text)) return null
+  return `T${text}`
+}
+
 function sameRow(row: Row, cells: readonly CsvCell[]): boolean {
   for (let i = 0; i < Math.max(row.fields.length, cells.length); i++) {
     if (!same(row.fields[i], cells[i])) return false
@@ -137,6 +157,149 @@ function filled<T>(items: readonly T[], empty: (item: T) => boolean): number {
   let n = items.length
   while (n > 0 && empty(items[n - 1]!)) n--
   return n
+}
+
+const EMPTY_ROW: Row = { fields: [], end: '' }
+const EMPTY_LINE: readonly CsvCell[] = []
+
+function oldRowKey(row: Row): string {
+  const n = filled(row.fields, (f) => f.value === '')
+  let key = ''
+  for (let col = 0; col < n; col++) {
+    const token = fieldToken(row.fields[col])
+    key += `${token.length}:${token}`
+  }
+  return key
+}
+
+function newRowKey(line: readonly CsvCell[]): string | null {
+  const n = filled(line, (cell) => cell.text === '' && cell.formula === null)
+  let key = ''
+  for (let col = 0; col < n; col++) {
+    const token = cellToken(line[col])
+    if (token === null) return null
+    key += `${token.length}:${token}`
+  }
+  return key
+}
+
+function oldColsKey(row: Row | undefined, cols: readonly number[]): string {
+  let key = ''
+  for (const col of cols) {
+    const token = fieldToken(row?.fields[col])
+    key += `${token.length}:${token}`
+  }
+  return key
+}
+
+function newColsKey(line: readonly CsvCell[], cols: readonly number[]): string | null {
+  let key = ''
+  for (const col of cols) {
+    const token = cellToken(line[col])
+    if (token === null) return null
+    key += `${token.length}:${token}`
+  }
+  return key
+}
+
+interface RowMatch {
+  rows?: Map<number, Row>
+  usedOld?: ReadonlySet<number>
+  range?: { cols: ReadonlySet<number>; source: Map<number, Row | undefined> }
+}
+
+/**
+ * Pairs rows that moved by sorting with their original CSV rows, 1-to-1, so unchanged fields keep
+ * their original bytes without letting copied, edited or formula-computed cells bypass escaping.
+ */
+function matchReordered(
+  rows: readonly Row[],
+  old: readonly Row[],
+  cells: readonly CsvCell[][],
+  head: number,
+  tail: number,
+  kept: number,
+): RowMatch {
+  const oldEnd = old.length - tail
+  const newEnd = kept - tail
+  if (head >= oldEnd) return {}
+  if (oldEnd - head <= 1 && newEnd - head <= 1 && kept === cells.length) return {}
+
+  const matchedRows = new Map<number, Row>()
+  const usedOld = new Set<number>()
+  for (let i = head; i < Math.min(oldEnd, newEnd); i++) {
+    if (sameRow(old[i]!, cells[i]!)) {
+      matchedRows.set(i, old[i]!)
+      usedOld.add(i)
+    }
+  }
+  const pool = new Map<string, number[]>()
+  for (let i = oldEnd - 1; i >= head; i--) {
+    if (usedOld.has(i)) continue
+    const key = oldRowKey(old[i]!)
+    const bucket = pool.get(key)
+    if (bucket) bucket.push(i)
+    else pool.set(key, [i])
+  }
+  let allWhole = true
+  const tryMatch = (i: number) => {
+    if (matchedRows.has(i)) return
+    const key = newRowKey(cells[i]!)
+    const bucket = key === null ? undefined : pool.get(key)
+    if (bucket && bucket.length > 0) {
+      const oi = bucket.pop()!
+      matchedRows.set(i, old[oi]!)
+      usedOld.add(oi)
+    } else allWhole = false
+  }
+  for (let i = head; i < newEnd; i++) tryMatch(i)
+  for (let i = kept; i < cells.length; i++) tryMatch(i)
+  if (allWhole) return { rows: matchedRows, usedOld }
+
+  if (cells.length <= rows.length) {
+    const limit = Math.max(old.length, cells.length)
+    const diff: number[] = []
+    let maxCols = 0
+    for (let r = head; r < limit; r++) {
+      const was = rows[r] ?? EMPTY_ROW
+      const now = cells[r] ?? EMPTY_LINE
+      if (sameRow(was, now)) continue
+      diff.push(r)
+      maxCols = Math.max(maxCols, was.fields.length, now.length)
+    }
+    if (diff.length >= 2) {
+      const changed: number[] = []
+      for (let col = 0; col < maxCols; col++) {
+        if (diff.some((r) => !same(rows[r]?.fields[col], (cells[r] ?? EMPTY_LINE)[col]))) {
+          changed.push(col)
+        }
+      }
+      if (changed.length > 0) {
+        const rangePool = new Map<string, number[]>()
+        for (let k = diff.length - 1; k >= 0; k--) {
+          const r = diff[k]!
+          const key = oldColsKey(rows[r], changed)
+          const bucket = rangePool.get(key)
+          if (bucket) bucket.push(r)
+          else rangePool.set(key, [r])
+        }
+        const source = new Map<number, Row | undefined>()
+        let bijective = true
+        for (const r of diff) {
+          const key = newColsKey(cells[r] ?? EMPTY_LINE, changed)
+          const bucket = key === null ? undefined : rangePool.get(key)
+          if (!bucket || bucket.length === 0) {
+            bijective = false
+            break
+          }
+          source.set(r, rows[bucket.pop()!])
+        }
+        if (bijective) return { range: { cols: new Set(changed), source } }
+      }
+    }
+  }
+
+  return matchedRows.size > 0 ? { rows: matchedRows, usedOld } : {}
 }
 
 /**
@@ -179,6 +342,7 @@ export function csvOver(file: string, cells: readonly CsvCell[][]): string {
   ) {
     tail++
   }
+  const matched = matchReordered(rows, old, cells, head, tail, kept)
   const widest = (counts: number[]) => counts.reduce((most, n) => Math.max(most, n), 0)
   const fileWidth = widest(old.map((row) => row.fields.length))
   const fileFilled = widest(old.map((row) => filled(row.fields, (f) => f.value === '')))
@@ -187,25 +351,35 @@ export function csvOver(file: string, cells: readonly CsvCell[][]): string {
   const wider = Math.max(0, width - fileWidth) - Math.max(0, fileFilled - width)
   const lineEnd = rows.find((row) => row.end !== '')?.end ?? '\r\n'
   const out = cells.map((line, i): Row => {
-    const past = i >= kept
-    const from = past
-      ? after[i - kept]
-      : i >= kept - tail
-        ? old[i - kept + old.length]
-        : i < old.length - tail
-          ? old[i]
-          : undefined
-    if (from && blank(from) && line.every((cell) => cell.text === '')) return from
+    const range = matched.range
+    const matchedRow = matched.rows?.get(i)
+    const past = range ? i >= old.length : !matchedRow && i >= kept
+    const from = range
+      ? rows[i]
+      : (matchedRow ??
+        (i >= kept
+          ? after[i - kept]
+          : i >= kept - tail
+            ? old[i - kept + old.length]
+            : i < old.length - tail && !matched.usedOld?.has(i)
+              ? old[i]
+              : undefined))
+    if (from && blank(from) && line.every((cell) => cell.text === '' && cell.formula === null)) {
+      return from
+    }
     const count =
       from && !past
         ? Math.max(
             from.fields.length + wider,
-            filled(line, (cell) => cell.text === ''),
+            filled(line, (cell) => cell.text === '' && cell.formula === null),
             1,
           )
         : Math.max(width, fileWidth + wider, past && from ? from.fields.length : 0)
+    const hasRangeSource = range?.source.has(i) ?? false
+    const rangeSource = hasRangeSource ? range!.source.get(i) : undefined
     const fields = Array.from({ length: count }, (_, col): Field => {
-      const was = from?.fields[col]
+      const was =
+        hasRangeSource && range!.cols.has(col) ? rangeSource?.fields[col] : from?.fields[col]
       const cell = line[col] ?? EMPTY
       if (was && same(was, cell)) return was
       const value = exportedCsvText(cell)
@@ -215,7 +389,10 @@ export function csvOver(file: string, cells: readonly CsvCell[][]): string {
     })
     return { fields, end: from?.end ?? lineEnd }
   })
-  const all = [...out, ...after.slice(cells.length - kept)]
+  const trailingAfter = matched.range
+    ? after.slice(Math.max(0, cells.length - old.length))
+    : after.slice(cells.length - kept)
+  const all = [...out, ...trailingAfter]
   const endless = rows.at(-1)?.end === ''
   return (
     bom +
