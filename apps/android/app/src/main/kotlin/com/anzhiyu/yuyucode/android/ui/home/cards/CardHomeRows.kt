@@ -230,15 +230,19 @@ internal data class CardHomeSection(
     val dispatched: List<CardHomeRow> = emptyList(),
     val count: Int = rows.sumOf { it.batch.size.coerceAtLeast(1) },
     val pinnedBot: Boolean = false,
+    val filtered: Boolean = false,
 ) {
     val running = rows.sumOf { it.running } + dispatched.sumOf { it.running }
     val waiting = rows.sumOf { it.waiting } + dispatched.sumOf { it.waiting }
     fun runningAt(nowMs: Long) = rows.sumOf { it.runningAt(nowMs) } + dispatched.sumOf { it.runningAt(nowMs) }
     fun activeOnly(): CardHomeSection? {
         if (rows.none { it.priority < 3 } && dispatched.none { it.priority < 3 }) return null
+        val kept = rows.filterIndexed { index, row -> row.priority < 3 || (bot != null && index == 0) }
         return copy(
-            rows = rows.filterIndexed { index, row -> row.priority < 3 || (bot != null && index == 0) },
+            rows = kept,
             dispatched = dispatched.filter { it.priority < 3 },
+            count = kept.sumOf { it.batch.size.coerceAtLeast(1) },
+            filtered = true,
         )
     }
 }

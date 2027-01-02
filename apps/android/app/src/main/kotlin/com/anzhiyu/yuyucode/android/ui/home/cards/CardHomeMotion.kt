@@ -31,8 +31,25 @@ private val slide = Easing { fraction ->
     if (fraction == 1f) 1f else (1 - exp(-damping * elapsed) * wave).toFloat().coerceIn(0f, 1f)
 }
 
-internal class CardReveal(val key: String, val lengthOnly: Boolean, opening: Boolean) {
+/** Bounds disclosure animation to rows visible on screen plus roughly one screen buffer. */
+internal fun maxAnimatedHomeRows(viewportHeightPx: Int, approxRowHeightPx: Int): Int {
+    if (viewportHeightPx <= 0 || approxRowHeightPx <= 0) return 16
+    return ((viewportHeightPx.toFloat() / approxRowHeightPx) * 2f).roundToInt().coerceIn(8, 24)
+}
+
+internal class CardReveal(
+    val key: String,
+    val fixedKeys: Set<String>,
+    val animatedKeys: List<String>,
+    val animateTail: Boolean,
+    val opening: Boolean,
+    val exitingRows: List<String>? = null,
+) {
     val fraction = Animatable(if (opening) 0f else 1f)
+    private val indexByKey: Map<String, Int> = animatedKeys.mapIndexed { index, id -> id to index }.toMap()
+
+    val animatedCount: Int get() = animatedKeys.size
+    fun indexOf(rowKey: String): Int? = indexByKey[rowKey]
 
     fun rowHeight(fullHeight: Int, index: Int, count: Int): Int =
         (fullHeight * (fraction.value * count - index).coerceIn(0f, 1f)).roundToInt()
@@ -51,6 +68,7 @@ internal class CardHomeMotion(
     private val scope: CoroutineScope,
     private val headingSpace: Int,
     val enabled: Boolean,
+    private val approxRowHeightPx: Int = 74,
 ) {
     var reveal by mutableStateOf<CardReveal?>(null)
         private set
@@ -61,18 +79,41 @@ internal class CardHomeMotion(
         key: String,
         opening: Boolean,
         visibleCount: Int? = null,
+        fixedKeys: Set<String> = emptySet(),
+        animatedKeys: List<String> = emptyList(),
+        animateTail: Boolean = visibleCount == null,
+        exitingRows: List<String>? = null,
         apply: () -> Unit,
     ) {
         val previous = transition
         val next = scope.launch(start = CoroutineStart.LAZY) {
-            val info = list.layoutInfo.visibleItemsInfo
+            val layoutInfo = list.layoutInfo
+            val info = layoutInfo.visibleItemsInfo
             val heading = info.firstOrNull { it.key == key }
             val tail = info.firstOrNull { it.key == "tail:$key" }
             val index = heading?.index ?: if (tail != null && visibleCount != null) tail.index - visibleCount - 1 else null
-            if (index != null && index >= 0 && (heading == null || heading.offset < headingSpace)) {
+            // Bring the section heading back into view before collapsing or shortening when scrolled away.
+            if ((!opening || animateTail) && index != null && index >= 0 && (heading == null || heading.offset < headingSpace)) {
                 list.scrollToItem(index, -headingSpace)
             }
-            val change = if (enabled) CardReveal(key, visibleCount != null, opening) else null
+            val cap = maxAnimatedHomeRows(layoutInfo.viewportSize.height, approxRowHeightPx)
+            val cappedAnimated = if (animatedKeys.size > cap) animatedKeys.take(cap) else animatedKeys
+            val cappedExiting = if (!opening && exitingRows != null && animatedKeys.size > cap) {
+                val allowed = fixedKeys + cappedAnimated
+                exitingRows.filter { it in allowed }
+            } else {
+                exitingRows
+            }
+            val change = if (enabled) {
+                CardReveal(
+                    key = key,
+                    fixedKeys = fixedKeys,
+                    animatedKeys = cappedAnimated,
+                    animateTail = animateTail,
+                    opening = opening,
+                    exitingRows = cappedExiting,
+                )
+            } else null
             reveal = change
             apply()
             if (change != null) {
@@ -98,8 +139,12 @@ internal class CardHomeMotion(
 internal fun rememberCardMotion(list: LazyListState): CardHomeMotion {
     val scope = rememberCoroutineScope()
     val enabled = isSystemAnimationEnabled(LocalContext.current)
-    val heading = with(LocalDensity.current) { 52.dp.roundToPx() }
-    return remember(list, scope, enabled, heading) { CardHomeMotion(list, scope, heading, enabled) }
+    val density = LocalDensity.current
+    val heading = with(density) { 52.dp.roundToPx() }
+    val approxRow = with(density) { 74.dp.roundToPx() }
+    return remember(list, scope, enabled, heading, approxRow) {
+        CardHomeMotion(list, scope, heading, enabled, approxRowHeightPx = approxRow)
+    }
 }
 
 internal fun LazyItemScope.cardPlacement(state: CardHomeState): Modifier {

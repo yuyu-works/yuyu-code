@@ -10,6 +10,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -94,6 +95,8 @@ internal class CardHomeState(
     val opened: MutableState<String?>,
     val motion: CardHomeMotion,
     val record: WorkflowRecordNotice,
+    val showAll: SnapshotStateMap<String, Boolean>,
+    val botPaging: HomeBotPagingController,
     val zone: ZoneId = ZoneId.systemDefault(),
     val today: LocalDate = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate(),
     val sectionOrders: Map<String, CardSectionsOrder> = emptyMap(),
@@ -176,12 +179,14 @@ internal fun CardHome(
     val lists = rememberCardLists(sections)
     val motion = rememberCardMotion(listState)
     val record = rememberWorkflowRecordNotice()
+    val showAll = app.homeShowAllKeys
+    val botPaging = rememberHomeBotPaging(app)
     val state = remember(
-        app, actions, folds, reorder, grouped, sort, nowMs, expanded, lists, opened, motion, record, zone, today, sectionOrders,
+        app, actions, folds, reorder, grouped, sort, nowMs, expanded, lists, opened, motion, record, showAll, botPaging, zone, today, sectionOrders,
     ) {
         CardHomeState(
             app, actions, folds, reorder, grouped, sort, nowMs, expanded, lists, opened,
-            motion, record, zone, today, sectionOrders,
+            motion, record, showAll, botPaging, zone, today, sectionOrders,
         )
     }
     val onToggleActiveOnly = remember { { activeOnly = !activeOnly } }

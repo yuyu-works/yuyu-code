@@ -343,61 +343,6 @@ internal fun HomeCardStatus(waiting: Int, running: Boolean, unread: Boolean) {
 }
 
 @Composable
-internal fun HomeStackCard(
-    title: String,
-    subtitle: String,
-    agents: List<String>,
-    onClick: () -> Unit,
-    shortened: Boolean = false,
-    onToggle: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-    running: Boolean = false,
-    waiting: Int = 0,
-) {
-    HomeSessionCard(
-        title, subtitle, agents.firstOrNull().orEmpty(), onClick, modifier, stacked = true,
-        running = running, waiting = waiting,
-        mark = { HomeMarkTile(agents.firstOrNull().orEmpty(), agents = agents) },
-        trailing = {
-            if (onToggle != null) {
-                val label = YuyuStrings.t(if (shortened) "Show more (Home)" else "Show fewer (Home)")
-                Box(
-                    Modifier.size(44.dp).clickable(role = Role.Button, onClick = onToggle)
-                        .semantics { contentDescription = label },
-                    contentAlignment = Alignment.Center,
-                ) { ShortenArrow(shortened) }
-            }
-        },
-    )
-}
-
-@Composable
-private fun ShortenArrow(shortened: Boolean, standalone: Boolean = false) {
-    val colors = Palette.colors
-    val surface = if (standalone) {
-        Modifier.background(colors.card, CircleShape).border(0.5.dp, colors.lineSubtle, CircleShape)
-    } else Modifier.background(colors.subtle, CircleShape)
-    Box(Modifier.size(30.dp).then(surface), contentAlignment = Alignment.Center) {
-        YuyuIconView(
-            if (shortened) YuyuIcon.ChevronDown else YuyuIcon.ChevronUp,
-            size = 15.dp, tint = Palette.colors.ink2,
-        )
-    }
-}
-
-@Composable
-internal fun HomeShortenRow(onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button, onClick = onClick).padding(end = 11.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(YuyuStrings.t("Show fewer (Home)"), color = Palette.colors.ink3, fontSize = 14.sp)
-        ShortenArrow(false, standalone = true)
-    }
-}
-
-@Composable
 private fun Disclosure(expanded: Boolean) {
     YuyuIconView(
         if (expanded) YuyuIcon.ChevronDown else YuyuIcon.ChevronRight,

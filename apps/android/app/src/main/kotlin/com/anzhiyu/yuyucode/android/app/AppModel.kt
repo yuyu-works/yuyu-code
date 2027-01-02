@@ -16,6 +16,7 @@ import android.os.SystemClock
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
@@ -424,6 +425,8 @@ class AppModel(val context: Context) {
         saveState = { key, state -> saveGenUiDraftState(key, state) },
     )
     internal val botRename = BotRenameStore()
+    /** Session-only "Show all" toggles for Home sections and dispatched batches (cleared on app restart). */
+    internal val homeShowAllKeys = mutableStateMapOf<String, Boolean>()
     private val prefs = context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
         .also(ReadingStore::bind)
     internal val newSessionWorkspaces = NewSessionWorkspaces(
@@ -1549,6 +1552,7 @@ class AppModel(val context: Context) {
                     if (transition.notifyAccountChanged) {
                         targetScope.clearRoutineDrafts()
                         botRename.clearAll()
+                        homeShowAllKeys.clear()
                     }
                     val signedIn = status is AccountStatus.SignedIn
                     val clearBotAvatars = shouldClearBotAvatarsOnAccountChange(
@@ -1939,6 +1943,7 @@ class AppModel(val context: Context) {
             previousScope.clearRoutineDrafts()
             genUiDrafts.clearAll()
             botRename.clearAll()
+            homeShowAllKeys.clear()
         }
         notifications.retainTypedAnswers(emptySet())
         previousScope.account.endVoice()
@@ -2101,6 +2106,7 @@ class AppModel(val context: Context) {
                 pendingBotShareDispatcher.removeHost(id)
                 botReplyCatchUp.forgetHost(id)
                 genUiDrafts.removeHost(id)
+                clearHomeShowAllForHost(id)
             }
             hostModels.remove(id)?.let {
                 botRename.clearHost(it)
@@ -3516,13 +3522,40 @@ class AppModel(val context: Context) {
         subscriptionAlerts?.removeHost(hostId)
         pendingBotShareDispatcher.removeHost(hostId)
         genUiDrafts.removeHost(hostId)
+        clearHomeShowAllForHost(hostId)
         hostModels[hostId]?.let(botRename::clearHost)
     }
 
     /** Clears pending shares targeting a deleted or migrated Bot. */
     fun onHostBotRemoved(hostId: String, botId: String) {
         pendingBotShareDispatcher.removeBot(hostId, botId)
+        clearHomeShowAllForBot(hostId, botId)
         hostModels[hostId]?.let { botRename.clearBot(it, botId) }
+    }
+
+    internal fun clearHomeShowAllForHost(hostId: String) {
+        val botPrefix = "card-bot:$hostId/"
+        val projectPrefix = "project:$hostId/"
+        val batchPrefix = "batch:$hostId/"
+        val iterator = homeShowAllKeys.keys.iterator()
+        while (iterator.hasNext()) {
+            val key = iterator.next()
+            if (key.startsWith(botPrefix) || key.startsWith(projectPrefix) || key.startsWith(batchPrefix)) {
+                iterator.remove()
+            }
+        }
+    }
+
+    internal fun clearHomeShowAllForBot(hostId: String, botId: String) {
+        homeShowAllKeys.remove("card-bot:$hostId/$botId")
+        val batchSuffix = "/$hostId/$botId"
+        val iterator = homeShowAllKeys.keys.iterator()
+        while (iterator.hasNext()) {
+            val key = iterator.next()
+            if (key.startsWith("batch:") && key.endsWith(batchSuffix)) {
+                iterator.remove()
+            }
+        }
     }
 
     /** Prunes pending shares for Bots no longer present after a full Bot sync. */
@@ -4589,6 +4622,7 @@ class AppModel(val context: Context) {
         activeScope.resetUsage(hostId)
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
         setBotOrderUnsent(hostId, false)
+        clearHomeShowAllForHost(hostId)
         taskScreenState.removeHost(hostId)
         val curState = _state.value
         val nextHostOrder = HomeSequenceOrder.removing(hostId, curState.hostOrder)

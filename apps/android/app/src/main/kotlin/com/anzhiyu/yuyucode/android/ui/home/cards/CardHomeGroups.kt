@@ -10,6 +10,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.TaskRef
@@ -116,12 +117,20 @@ private fun SectionHeading(
     val hostName = (bot?.hostState ?: project?.hostState)?.name?.takeUnless { state.grouped }
     var menu by remember(section.key) { mutableStateOf(false) }
     var record by rememberSaveable(section.key) { mutableStateOf(false) }
-    val toggle = remember(section, state.motion, state.app, expanded, actions) {
+    val toggle = remember(section, state.motion, state.app, state.lists, state.folds, state.showAll, expanded, actions) {
         {
-            if (section.rows.isNotEmpty()) state.motion.change(section.key, !expanded) {
-                state.app.setHomeFold(section.key, !expanded)
-            }
-            else if (project != null) actions.openProject(project)
+            if (section.rows.isNotEmpty()) {
+                val visibleKeys = state.lists[section.key]?.visibleRowKeys(section.key, state.folds, state.showAll).orEmpty()
+                state.motion.change(
+                    key = section.key,
+                    opening = !expanded,
+                    animatedKeys = visibleKeys,
+                    animateTail = true,
+                    exitingRows = if (expanded) visibleKeys else null,
+                ) {
+                    state.app.setHomeFold(section.key, !expanded)
+                }
+            } else if (project != null) actions.openProject(project)
             else if (bot != null) actions.navigate(AppRoute.BotPage(host.id, bot.bot.id))
             Unit
         }
@@ -232,8 +241,14 @@ private fun SectionHeading(
     }
 }
 
-internal fun LazyListScope.cardRow(row: CardHomeRow, state: CardHomeState, pinned: Boolean = false, reveal: Modifier = Modifier) {
+internal fun LazyListScope.cardRow(
+    row: CardHomeRow,
+    state: CardHomeState,
+    pinned: Boolean = false,
+    reveal: Modifier = Modifier,
+    bottomPadding: Dp = 8.dp,
+) {
     item(row.key, contentType = "session") {
-        CardHomeSession(row, state, pinned, cardPlacement(state).then(reveal).padding(bottom = 8.dp))
+        CardHomeSession(row, state, pinned, cardPlacement(state).then(reveal).padding(bottom = bottomPadding))
     }
 }

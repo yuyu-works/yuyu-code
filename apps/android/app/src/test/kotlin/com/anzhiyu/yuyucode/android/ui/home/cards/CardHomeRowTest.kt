@@ -25,6 +25,8 @@ import com.anzhiyu.yuyucode.kit.model.botWorkGroupKey
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.Dispatchers
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.time.LocalDate
@@ -84,16 +86,19 @@ class CardHomeRowTest {
         }
     }
 
-    @Test fun onlyCombinedStacksSayMoreRunning() {
+    @Test fun tailStatusPicksOnlyTheMostPressingHiddenState() {
         val locale = YuyuStrings.currentLocale
-        fun counts(dispatchOnly: Boolean) = homeStackCounts(3, 0, 1, dispatchOnly)
         try {
             YuyuStrings.currentLocale = "zh"
-            assertEquals("3 个运行中 · 1 个有新结果", counts(true))
-            assertEquals("另有 3 个运行中 · 1 个有新结果", counts(false))
+            assertEquals(HomeTailStatus("2 个等你", urgent = true), homeTailStatus(waiting = 2, running = 5, fresh = 3))
+            assertEquals(HomeTailStatus("5 个运行中", urgent = false), homeTailStatus(waiting = 0, running = 5, fresh = 3))
+            assertEquals(HomeTailStatus("3 个有新结果", urgent = false), homeTailStatus(waiting = 0, running = 0, fresh = 3))
+            assertNull(homeTailStatus(waiting = 0, running = 0, fresh = 0))
             YuyuStrings.currentLocale = "en"
-            assertEquals("3 running · 1 new", counts(true))
-            assertEquals("3 more running · 1 new", counts(false))
+            assertEquals(HomeTailStatus("1 needs you", urgent = true), homeTailStatus(waiting = 1, running = 4, fresh = 1))
+            assertEquals(HomeTailStatus("4 running", urgent = false), homeTailStatus(waiting = 0, running = 4, fresh = 1))
+            assertEquals(HomeTailStatus("1 new", urgent = false), homeTailStatus(waiting = 0, running = 0, fresh = 1))
+            assertNull(homeTailStatus(waiting = 0, running = 0, fresh = 0))
         } finally {
             YuyuStrings.currentLocale = locale
         }
@@ -129,6 +134,8 @@ class CardHomeRowTest {
             assertEquals(50, section.rows.size)
             val list = section.plan(HomeListLimits(max = 5, short = 1), emptyMap())
             assertEquals(5, list.plan.full.size)
+            assertEquals(86, list.plan.fullStack?.more)
+            assertEquals(91, list.totalRows)
 
             val legacy = paged.copy(chatPage = null)
             val legacyState = host.state.value.copy(bots = listOf(legacy))
@@ -183,6 +190,10 @@ class CardHomeRowTest {
                 listOf("s1", groupKey, "s2"),
                 planned.ordered.map { planned.byKey.getValue(it.id).itemId },
             )
+            // A project counts one row per Bot work batch in its inline plan, not every session inside the batch.
+            assertEquals(3, planned.totalRows)
+            assertNull(planned.plan.fullStack)
+            assertFalse(section.filtered)
         } finally {
             host.stop()
         }
