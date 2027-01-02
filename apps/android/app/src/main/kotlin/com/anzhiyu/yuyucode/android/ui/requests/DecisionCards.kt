@@ -95,6 +95,7 @@ import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.LocalRecompositionProbe
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -139,6 +140,7 @@ internal fun DecisionPreviewView(
     compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    LocalRecompositionProbe.current?.invoke("DecisionPreviewView")
     val colors = Palette.colors
     val context = LocalContext.current
     val hostState = host?.state?.collectAsState()?.value

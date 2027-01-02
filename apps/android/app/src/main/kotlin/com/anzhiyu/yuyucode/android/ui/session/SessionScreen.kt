@@ -184,6 +184,7 @@ import com.anzhiyu.yuyucode.android.app.canOpenBotOnHost
 import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
 import com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
+import com.anzhiyu.yuyucode.android.ui.common.LocalRecompositionProbe
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.PinActionRunner
@@ -336,6 +337,7 @@ fun SessionScreen(
     onOpenWorkbench: (() -> Unit)? = null,
     onOpenSwarm: (() -> Unit)? = null,
 ) {
+    LocalRecompositionProbe.current?.invoke("SessionScreen")
     val colors = Palette.colors
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current

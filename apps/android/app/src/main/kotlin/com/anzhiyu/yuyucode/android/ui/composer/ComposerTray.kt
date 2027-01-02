@@ -145,6 +145,7 @@ import com.anzhiyu.yuyucode.android.ui.common.DashedFolderMark
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.LocalRecompositionProbe
 import com.anzhiyu.yuyucode.android.ui.common.ImageViewerDialog
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
@@ -455,6 +456,7 @@ fun ComposerTray(
     applyBottomInsets: Boolean = true,
     topStrip: (@Composable () -> Unit)? = null,
 ) {
+    LocalRecompositionProbe.current?.invoke("ComposerTray")
     val colors = Palette.colors
     val context = LocalContext.current
     val haptics = rememberYuyuHaptics()

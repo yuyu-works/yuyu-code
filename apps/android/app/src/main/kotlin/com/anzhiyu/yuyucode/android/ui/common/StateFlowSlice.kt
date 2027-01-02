@@ -4,9 +4,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+
+/**
+ * Optional test-only recomposition probe. Null in production so reading it adds no allocations
+ * and no snapshot invalidation subscriptions; tests supply a counter via `CompositionLocalProvider`.
+ */
+internal val LocalRecompositionProbe = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
 /**
  * 订阅 [StateFlow] 的精确派生切片：

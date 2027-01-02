@@ -93,6 +93,7 @@ import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkMainAnswerSession
 import com.anzhiyu.yuyucode.android.ui.common.AnnounceItemByItself
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPauseScope
+import com.anzhiyu.yuyucode.android.ui.common.LocalRecompositionProbe
 import com.anzhiyu.yuyucode.android.ui.common.AnswerRow
 import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
@@ -222,6 +223,7 @@ internal fun rememberGlobalNeedItems(app: AppModel): Pair<List<NeedItem>, Map<St
 /** Collects the global live [WaitingRequestEntry] list across every paired host (ignoring hostFilter). */
 @Composable
 internal fun rememberGlobalWaitingEntries(app: AppModel): Pair<List<WaitingRequestEntry>, Map<String, HostUiState>> {
+    LocalRecompositionProbe.current?.invoke("InboxView")
     val appState by app.state.collectAsState()
     val requestSnapshot by app.requests.state.collectAsState()
     val hosts = appState.hosts
@@ -1575,7 +1577,10 @@ private fun formatRequestMeta(entry: WaitingRequestEntry, nowMs: Long): String {
     return ago
 }
 
+internal var onFormatCompactRelativeMsForTest: (() -> Unit)? = null
+
 internal fun formatCompactRelativeMs(epochMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+    onFormatCompactRelativeMsForTest?.invoke()
     if (epochMs <= 0L) return ""
     val diffSec = max(0L, (nowMs - epochMs) / 1000L)
     return when {

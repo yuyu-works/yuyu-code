@@ -137,6 +137,7 @@ import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.genui.GenUiActionRow
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketIconTile
 import com.anzhiyu.yuyucode.android.ui.bots.botWorkPermission
+import com.anzhiyu.yuyucode.android.ui.common.LocalRecompositionProbe
 import com.anzhiyu.yuyucode.android.ui.requests.CompactDiffPreview
 import com.anzhiyu.yuyucode.android.ui.requests.LocalAnswerSent
 import com.anzhiyu.yuyucode.android.ui.requests.LocalGivenAnswers
@@ -807,6 +808,7 @@ internal fun WorkGroupRow(
     projectRoots: List<String> = emptyList(),
     activeSpinnerStepId: String? = null,
 ) {
+    LocalRecompositionProbe.current?.invoke("WorkGroupRow")
     // 单步直出：对齐 iOS WorkLine，只有 1 步时不包外层“1 次工具调用”套娃壳，直接渲染干净单行
     if (group.steps.size == 1) {
         val placement = resolveWorkGroupSpinnerPlacement(
@@ -2093,6 +2095,7 @@ internal fun UserMessageBubble(
     onLinkClick: ((String) -> Unit)? = null,
     onOpenSession: ((String) -> Unit)? = null,
 ) {
+    LocalRecompositionProbe.current?.invoke("UserMessageBubble")
     // Session-ended reports are quiet left-aligned event lines rather than input bubbles.
     val reportFrom = entry.from
     val reportEnded = reportFrom?.ended
@@ -2415,6 +2418,7 @@ internal fun AgentReplyBlock(
     projectPath: String = "",
     projectRoots: List<String> = emptyList(),
 ) {
+    LocalRecompositionProbe.current?.invoke("AgentReplyBlock")
     if (entry.markdown.isBlank() && !showStreamingSpinner && entry.attachments.isEmpty()) {
         return
     }
@@ -2560,6 +2564,7 @@ internal fun TurnFooterRow(
     onCopied: () -> Unit,
     onFork: (() -> Unit)? = null,
 ) {
+    LocalRecompositionProbe.current?.invoke("TurnFooterRow")
     val colors = Palette.colors
     val clipboard = LocalClipboardManager.current
     val copyText = remember(item.reply.markdown) { ReplyCard.plain(item.reply.markdown) }
