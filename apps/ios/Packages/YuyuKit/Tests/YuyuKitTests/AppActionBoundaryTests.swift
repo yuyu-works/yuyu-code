@@ -494,8 +494,10 @@ struct AppActionBoundaryTests {
   }
 
   @Test func tableCellsHandleLinksBeforeInlineCodeMatchingProse() throws {
-    let parsed = try AttributedString(markdown: "[`src/a.ts`](src/a.ts)")
-    let run = try #require(parsed.runs.first)
+    var cell = AttributedString("src/a.ts")
+    cell.inlinePresentationIntent = .code
+    cell.link = try #require(URL(string: "src/a.ts"))
+    let run = try #require(cell.runs.first)
     #expect(run.inlinePresentationIntent?.contains(.code) == true)
     let url = try #require(run.link)
     let wrapped = try #require(LocalFileLink.wrap(url))
