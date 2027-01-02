@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.session
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 
 import android.content.Context
 import android.content.Intent
@@ -112,8 +113,7 @@ internal fun ThreadAudioPlayerCard(
     val colors = Palette.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val hostState by host.state.collectAsState()
-    val connected = hostState.linkVisual == HostLinkVisual.Online
+    val connected by host.state.collectSliceAsState(host.id) { it.linkVisual == HostLinkVisual.Online }
 
     val mediaCache = remember(context, host) { ThreadMediaCache.forContext(context) }
     val mediaKey = remember(mediaCache, host.id, sessionId, ref.blob, ref.data, ref.name, ref.mimeType) {
@@ -534,8 +534,7 @@ internal fun ThreadVideoPlayerCard(
 ) {
     val colors = Palette.colors
     val context = LocalContext.current
-    val hostState by host.state.collectAsState()
-    val connected = hostState.linkVisual == HostLinkVisual.Online
+    val connected by host.state.collectSliceAsState(host.id) { it.linkVisual == HostLinkVisual.Online }
 
     val mediaCache = remember(context, host) { ThreadMediaCache.forContext(context) }
     val mediaKey = remember(mediaCache, host.id, sessionId, ref.blob, ref.data, ref.name, ref.mimeType) {

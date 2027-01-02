@@ -30,6 +30,7 @@ import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.ui.bots.syntheticBotWorkToolEntry
 import com.anzhiyu.yuyucode.android.ui.bots.botWorkPermission
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.kit.client.sessionSwarmState
 import com.anzhiyu.yuyucode.kit.core.HostEvent
@@ -572,20 +573,46 @@ internal class SwarmSessionObserver(
  * and unified working/needs-you counts) for `(host, sessionId)` whether viewing the Coordinator
  * session or any Worker sub-session.
  */
+private data class SwarmSessionSlice(
+    val liveThreadSwarm: SwarmSnapshot?,
+    val anyThreadSwarm: SwarmSnapshot?,
+    val memberCoordId: String?,
+    val parentId: String?,
+)
+
+private data class SwarmHostSlice(
+    val sessions: List<SessionSummary>,
+    val onlineEpoch: Long?,
+    val clockOffsetMs: Long,
+)
+
+private fun hasSwarmOnAncestorChain(sessions: List<SessionSummary>, sessionId: String): Boolean {
+    var curId: String? = sessionId
+    var hops = 0
+    val seen = HashSet<String>(8)
+    while (curId != null && seen.add(curId) && hops++ < 32) {
+        val summary = sessions.firstOrNull { it.id == curId } ?: break
+        if (summary.swarm != null) return true
+        curId = summary.parentId
+    }
+    return false
+}
+
 @Composable
 fun rememberSwarmContext(
     app: AppModel,
     host: HostModel,
     sessionId: String,
 ): SwarmContextState {
-    val hostUi by host.state.collectAsState()
-    val requestStoreState by app.requests.state.collectAsState()
-    val answersBySession by host.answers.state.collectAsState()
     val sessionModel = remember(host.id, sessionId) { host.sessionModel(sessionId) }
-    val sessionUi by sessionModel.state.collectAsState()
-
-    val sessionsById = remember(hostUi.sessions) {
-        hostUi.sessions.associateBy { it.id }
+    val sessionSlice by sessionModel.state.collectSliceAsState(host.id, sessionId) { ui ->
+        val anySwarm = ui.thread?.swarm ?: ui.sessionView?.swarm
+        SwarmSessionSlice(
+            liveThreadSwarm = if (ui.isThreadLive) anySwarm else null,
+            anyThreadSwarm = anySwarm,
+            memberCoordId = ui.sessionView?.subagent?.swarmMember?.coordinatorSessionId,
+            parentId = ui.sessionView?.parentId,
+        )
     }
 
     val observer = remember(host.id, sessionId) {
@@ -593,17 +620,26 @@ fun rememberSwarmContext(
     }
     val observerState by observer.state.collectAsState()
 
-    val liveThreadSwarm = if (sessionUi.isThreadLive) {
-        sessionUi.thread?.swarm ?: sessionUi.sessionView?.swarm
-    } else {
-        null
+    val liveThreadSwarm = sessionSlice.liveThreadSwarm
+    val hintThreadSwarm = if (observerState.cleared) null else sessionSlice.anyThreadSwarm
+    val memberCoordId = sessionSlice.memberCoordId
+    val hasDirectSwarmHint = liveThreadSwarm != null ||
+        hintThreadSwarm != null ||
+        memberCoordId != null ||
+        observerState.fetchedCoordinatorId != null
+
+    val hostSlice by host.state.collectSliceAsState(host.id, sessionId, hasDirectSwarmHint) { st ->
+        val needsSessions = hasDirectSwarmHint || hasSwarmOnAncestorChain(st.sessions, sessionId)
+        SwarmHostSlice(
+            sessions = if (needsSessions) st.sessions else emptyList(),
+            onlineEpoch = st.onlineEpoch,
+            clockOffsetMs = st.clockOffsetMs,
+        )
     }
-    val hintThreadSwarm = if (observerState.cleared) {
-        null
-    } else {
-        sessionUi.thread?.swarm ?: sessionUi.sessionView?.swarm
+
+    val sessionsById = remember(hostSlice.sessions) {
+        if (hostSlice.sessions.isEmpty()) emptyMap() else hostSlice.sessions.associateBy { it.id }
     }
-    val memberCoordId = sessionUi.sessionView?.subagent?.swarmMember?.coordinatorSessionId
 
     val coordinatorSessionId = remember(
         sessionId,
@@ -612,14 +648,14 @@ fun rememberSwarmContext(
         hintThreadSwarm,
         memberCoordId,
         observerState.fetchedCoordinatorId,
-        sessionUi.sessionView?.parentId,
+        sessionSlice.parentId,
     ) {
         resolveSwarmCoordinatorId(
             sessionId = sessionId,
             sessionsById = sessionsById,
             directSwarm = liveThreadSwarm ?: hintThreadSwarm,
             directCoordId = memberCoordId ?: observerState.fetchedCoordinatorId,
-            sessionParentId = sessionUi.sessionView?.parentId,
+            sessionParentId = sessionSlice.parentId,
         )
     }
 
@@ -686,7 +722,7 @@ fun rememberSwarmContext(
     val waitingRefreshKey = remember(waitingBindings) {
         waitingBindings.joinToString("|") { "${it.sessionId}:${it.summary.permissionCount}:${it.summary.updatedAt}" }
     }
-    LaunchedEffect(host.id, waitingRefreshKey, hostUi.onlineEpoch) {
+    LaunchedEffect(host.id, waitingRefreshKey, hostSlice.onlineEpoch) {
         if (waitingBindings.isNotEmpty()) {
             app.requests.refreshSessionAsks(
                 waitingBindings.map { binding ->
@@ -697,7 +733,12 @@ fun rememberSwarmContext(
     }
 
     val fallbackTitle = YuyuStrings.t("Approval requested")
+    val requestStoreState = if (waitingBindings.isEmpty()) null else app.requests.state.collectAsState().value
+    val answersBySession = if (waitingBindings.isEmpty()) null else host.answers.state.collectAsState().value
     val approvals = remember(waitingBindings, requestStoreState, answersBySession, host.id, fallbackTitle) {
+        if (waitingBindings.isEmpty() || requestStoreState == null || answersBySession == null) {
+            return@remember emptyList()
+        }
         val out = mutableListOf<SwarmPendingApproval>()
         for (binding in waitingBindings) {
             val sessionAnswers = answersBySession[binding.sessionId] ?: SessionAnswers()
@@ -748,7 +789,7 @@ fun rememberSwarmContext(
         loading = loading,
         approvals = approvals,
         memberTurnStartedAt = memberTurnStartedAt,
-        clockOffsetMs = hostUi.clockOffsetMs,
+        clockOffsetMs = hostSlice.clockOffsetMs,
     )
 }
 

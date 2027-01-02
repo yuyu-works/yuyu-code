@@ -19,6 +19,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.resolveThreadRefRoute
 import com.anzhiyu.yuyucode.android.ui.home.displayTitle
 import com.anzhiyu.yuyucode.kit.client.sessionSummary
@@ -100,7 +101,9 @@ internal class Reach(val away: Boolean, val trying: Boolean, val retry: () -> Un
 
 @Composable
 internal fun rememberReach(host: HostModel): Reach {
-    val state by host.state.collectAsState()
+    val (online, isAway) = host.state.collectSliceAsState(host.id) {
+        (it.linkVisual == HostLinkVisual.Online) to it.isAway()
+    }.value
     var asked by remember(host.id) { mutableIntStateOf(0) }
     var trying by remember(host.id) { mutableStateOf(false) }
     LaunchedEffect(host.id, asked) {
@@ -110,8 +113,7 @@ internal fun rememberReach(host: HostModel): Reach {
         host.state.first { it.linkVisual == HostLinkVisual.Online || it.isAway() }
         trying = false
     }
-    val online = state.linkVisual == HostLinkVisual.Online
-    return Reach(away = !online && (trying || state.isAway()), trying = !online && trying) {
+    return Reach(away = !online && (trying || isAway), trying = !online && trying) {
         trying = true
         asked++
         host.remote?.retry()

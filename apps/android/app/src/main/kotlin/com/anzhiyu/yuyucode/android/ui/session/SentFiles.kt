@@ -25,6 +25,7 @@ import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.writeExportFileSafely
 import com.anzhiyu.yuyucode.android.ui.hosts.HostFileBrowserScreen
@@ -90,8 +91,7 @@ private fun DocumentPreview(app: AppModel, host: HostModel, doc: Document, close
     var type by remember { mutableStateOf<String?>(null) }
     var text by remember { mutableStateOf<String?>(null) }
     var shared by remember { mutableStateOf(false) }
-    val state by host.state.collectAsState()
-    val epoch = state.onlineEpoch
+    val epoch by host.state.collectSliceAsState(host.id) { it.onlineEpoch }
 
     if (folder != null && browsing) {
         HostFileBrowserScreen(
