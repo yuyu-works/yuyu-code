@@ -44,11 +44,13 @@ suspend fun HostClient.agentInboxListResponse(
         if (finished) put("finished", true)
     }
     val result = channel.request("agentInbox.list", params) as? JsonObject
-    val items = (result?.get("items") as? JsonArray).orEmpty()
-    AgentInboxListResponse(
-        items = items.mapNotNull { runCatching { ModelJson.decodeFromJsonElement<AgentInboxItem>(it) }.getOrNull() },
-        muted = (result?.get("muted") as? JsonArray)?.let { ModelJson.decodeFromJsonElement<List<AgentInboxSender>>(it) },
-    )
+    decodeOffMain {
+        val items = (result?.get("items") as? JsonArray).orEmpty()
+        AgentInboxListResponse(
+            items = items.mapNotNull { runCatching { ModelJson.decodeFromJsonElement<AgentInboxItem>(it) }.getOrNull() },
+            muted = (result?.get("muted") as? JsonArray)?.let { ModelJson.decodeFromJsonElement<List<AgentInboxSender>>(it) },
+        )
+    }
 } catch (e: HostRpcException) {
     when {
         finished && e.code == "invalid_params" -> agentInboxListResponse(status, limit, finished = false)
