@@ -23,7 +23,7 @@ export class ImagePaste {
   private previous?: ImagePaste
   private preceding?: Promise<void>
   private readonly placing = Promise.withResolvers<void>()
-  private placed = false
+  placed = false
   /** An outcome that came before the picture had its place among the input. */
   private ended = false
   private before?: Promise<unknown>

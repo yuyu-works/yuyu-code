@@ -186,6 +186,8 @@ export function registerPageClipboardIpc(handle: SafeIpcHandle, clipboard: TextC
 export interface HostClip {
   files?: HostClipboardFiles
   link: ClipTransfer
+  /** Whether a picture waits for the input that was sent before it. */
+  readonly placing: boolean
   aim(id: number): void
   blur(discard?: boolean): void
   start(): void
@@ -369,6 +371,9 @@ export class ClipboardShare {
     const clip: HostClip = {
       files,
       link,
+      get placing() {
+        return [...images.values()].some((image) => !image.placed)
+      },
       blur: (discard) => {
         file = undefined
         for (const image of images.values()) {
@@ -487,7 +492,7 @@ export class ClipboardShare {
     const text = this.assembler.push(part)
     if (text === null) return null
     const clip = part.paste && this.peer?.clip?.()
-    if (clip && !image?.pending && !clip.files?.finishingDrop) clip.link.cancel()
+    if (clip && !image?.pending && !clip.placing && !clip.files?.finishingDrop) clip.link.cancel()
     this.newest?.abort()
     this.newest = part.paste ? null : new AbortController()
     const stamp = !part.paste && (image || late) ? this.sequence() : undefined
