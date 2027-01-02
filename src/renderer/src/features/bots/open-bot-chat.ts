@@ -9,6 +9,7 @@ import { artifactHost, botHost, botKey, errorMessage, hostOfBotKey } from '@rend
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
+import { shownBotChat } from '@renderer/stores/bot-chat-views'
 import { ensureBotChat } from '@renderer/stores/bot-pages'
 import { openBotArtifactPreview } from '@renderer/stores/bot-panel'
 import { botMissing, useBotsStore } from '@renderer/stores/bots'
@@ -16,9 +17,11 @@ import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   guardViewChange,
+  notifySessionOpenedAgain,
   openArtifactTab,
   openBot,
   openSession,
+  shownBotId,
   useViewStore,
 } from '@renderer/stores/view'
 
@@ -237,4 +240,23 @@ export function openSessionWithArtifact(session: SessionHome, id: string): void 
     },
     { leavesMain },
   )
+}
+
+/**
+ * User-initiated selection of a Bot chat from a tab, chat menu, or sidebar row. If that chat is
+ * already shown in front (for example after an automatic fallback), notifies the open-again
+ * listener so a manual unread mark clears just like re-clicking an open session.
+ */
+export function pickBotChat(botId: string, chatId: string, options?: { open?: boolean }): void {
+  const beforeView = useViewStore.getState()
+  const beforeBots = useBotsStore.getState()
+  const alreadyInFront =
+    shownBotId(beforeView) === botId && shownBotChat(beforeBots, botId).chatId === chatId
+  const bot = beforeBots.byId[botId]
+  const chat = bot ? botChats(bot).find((item) => item.id === chatId) : undefined
+  beforeBots.showChat(botId, chatId)
+  if (options?.open) openBot(botId)
+  if (alreadyInFront && chat?.sessionId) {
+    notifySessionOpenedAgain(chat.sessionId)
+  }
 }

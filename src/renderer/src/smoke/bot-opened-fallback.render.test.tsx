@@ -1,7 +1,7 @@
 // Verifies what `bootstrap()` subscriptions actually send in `sessions.show({ opened })` when
 // switching Bot chats manually versus when a blank chat disappears and falls back automatically.
 
-import { act } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { BotChat, BotView } from '@shared/bots'
@@ -46,6 +46,10 @@ function makeBot(id: string, chats: BotChat[], mainSessionId: string | null): Bo
 
 describe('bootstrap Bot chat opened subscription', () => {
   let showCalls: ShowCall[] = []
+  let markUnreadCalls: Array<{ sessionId: string; unread: boolean }> = []
+  let ChatStrip!: typeof import('@renderer/features/bots/bot-chat-strip').ChatStrip
+  let BotSubChatRow!: typeof import('@renderer/features/sidebar/bot-chat-row').BotSubChatRow
+  let TooltipProvider!: typeof import('@renderer/components/ui/tooltip').TooltipProvider
   let useBotsStore!: typeof import('@renderer/stores/bots').useBotsStore
   let useSessionsStore!: typeof import('@renderer/stores/sessions').useSessionsStore
   let openBot!: typeof import('@renderer/stores/view').openBot
@@ -87,6 +91,10 @@ describe('bootstrap Bot chat opened subscription', () => {
             showCalls.push(params as ShowCall)
             return Promise.resolve(undefined)
           }
+          if (method === 'sessions.markUnread') {
+            markUnreadCalls.push(params as { sessionId: string; unread: boolean })
+            return Promise.resolve(undefined)
+          }
           if (method === 'sessions.list') return Promise.resolve([])
           if (method === 'projects.list') return Promise.resolve([])
           if (method === 'projects.noProject') return Promise.resolve(null)
@@ -120,7 +128,13 @@ describe('bootstrap Bot chat opened subscription', () => {
     const sessionsMod = await import('@renderer/stores/sessions')
     const viewMod = await import('@renderer/stores/view')
     const { bootstrap } = await import('@renderer/app/bootstrap')
+    const stripMod = await import('@renderer/features/bots/bot-chat-strip')
+    const rowMod = await import('@renderer/features/sidebar/bot-chat-row')
+    const tooltipMod = await import('@renderer/components/ui/tooltip')
 
+    ChatStrip = stripMod.ChatStrip
+    BotSubChatRow = rowMod.BotSubChatRow
+    TooltipProvider = tooltipMod.TooltipProvider
     useBotsStore = botsMod.useBotsStore
     useSessionsStore = sessionsMod.useSessionsStore
     openBot = viewMod.openBot
@@ -139,11 +153,13 @@ describe('bootstrap Bot chat opened subscription', () => {
   })
 
   beforeEach(async () => {
+    cleanup()
     act(() => {
       openSession('running', baseSummary.projectPath)
     })
     await settled()
     showCalls = []
+    markUnreadCalls = []
   })
 
   const openedReceived = (): string[] => showCalls.flatMap((call) => call.opened ?? [])
@@ -301,5 +317,129 @@ describe('bootstrap Bot chat opened subscription', () => {
     expect(openedReceived()).toEqual([])
     expect(useSessionsStore.getState().byId['bot-sess-old']?.manualUnread).toBe(true)
     expect(useSessionsStore.getState().byId['bot-sess-old']?.attention).toBe('unread')
+  })
+
+  it('clears manual unread when the user clicks the tab of an auto-revealed chat in ChatStrip', async () => {
+    const oldChat = makeChat('old-chat', 'bot-sess-old', 'main', 100)
+    const otherChat = makeChat('other-chat', 'bot-sess-other', 'user', 150)
+    const blankChat = makeChat('blank-chat', null, 'user', 200)
+    const withBlank = makeBot('bot-tab', [oldChat, otherChat, blankChat], oldChat.sessionId)
+    const withoutBlank = makeBot('bot-tab', [oldChat, otherChat], oldChat.sessionId)
+
+    act(() => {
+      useSessionsStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          'bot-sess-old': seedSession('bot-sess-old', 'bot-tab', true),
+          'bot-sess-other': seedSession('bot-sess-other', 'bot-tab', false),
+        },
+      }))
+      useBotsStore.setState((s) => ({
+        byId: { ...s.byId, 'bot-tab': withBlank },
+        homes: { ...s.homes, 'bot-tab': null },
+        chatShown: { ...s.chatShown, 'bot-tab': blankChat.id },
+        startingChat: {},
+        loadingChat: {},
+      }))
+      openBot('bot-tab')
+    })
+    await settled()
+    showCalls = []
+    markUnreadCalls = []
+
+    // Blank chat disappears -> auto-falls back to old-chat while preserving manual unread.
+    act(() => {
+      useBotsStore.getState().receiveBot(withoutBlank, null, { pushed: true })
+    })
+    await settled()
+    expect(useBotsStore.getState().chatShown['bot-tab']).toBe(oldChat.id)
+    expect(useSessionsStore.getState().byId['bot-sess-old']?.manualUnread).toBe(true)
+    expect(markUnreadCalls).toEqual([])
+
+    const { container } = render(
+      <TooltipProvider>
+        <ChatStrip bot={withoutBlank} chats={[oldChat, otherChat]} shown={oldChat} />
+      </TooltipProvider>,
+    )
+    await settled()
+
+    const oldTab = container.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
+    expect(oldTab).not.toBeNull()
+    fireEvent.click(oldTab!)
+    await settled()
+
+    expect(markUnreadCalls).toEqual([{ sessionId: 'bot-sess-old', unread: false }])
+    expect(useSessionsStore.getState().byId['bot-sess-old']?.manualUnread).toBeFalsy()
+    expect(useSessionsStore.getState().byId['bot-sess-old']?.attention).toBe('none')
+  })
+
+  it('clears manual unread when the user clicks the sidebar chat row of an auto-revealed chat', async () => {
+    const oldChat = makeChat('old-chat', 'bot-sess-old', 'main', 100)
+    const blankChat = makeChat('blank-chat', null, 'user', 200)
+    const withBlank = makeBot('bot-row', [oldChat, blankChat], oldChat.sessionId)
+    const withoutBlank = makeBot('bot-row', [oldChat], oldChat.sessionId)
+
+    act(() => {
+      useSessionsStore.setState((s) => ({
+        byId: { ...s.byId, 'bot-sess-old': seedSession('bot-sess-old', 'bot-row', true) },
+      }))
+      useBotsStore.setState((s) => ({
+        byId: { ...s.byId, 'bot-row': withBlank },
+        homes: { ...s.homes, 'bot-row': null },
+        chatShown: { ...s.chatShown, 'bot-row': blankChat.id },
+        startingChat: {},
+        loadingChat: {},
+      }))
+      openBot('bot-row')
+    })
+    await settled()
+    showCalls = []
+    markUnreadCalls = []
+
+    act(() => {
+      useBotsStore.getState().receiveBot(withoutBlank, null, { pushed: true })
+    })
+    await settled()
+    expect(useSessionsStore.getState().byId['bot-sess-old']?.manualUnread).toBe(true)
+    expect(markUnreadCalls).toEqual([])
+
+    const summary = useSessionsStore.getState().byId['bot-sess-old']!
+    const { container } = render(
+      <TooltipProvider>
+        <BotSubChatRow
+          botId="bot-row"
+          agentId="codex"
+          hostId={null}
+          chat={oldChat}
+          summary={summary}
+          title="Old chat"
+          isDefault={true}
+          last={true}
+          treeLeft="12px"
+          openChatCount={1}
+          away={false}
+          external={false}
+          selected={true}
+          isWaiting={false}
+          isWorking={false}
+          isUnread={true}
+          at={100}
+          onRename={() => {}}
+          onSetDefault={() => {}}
+          onArchive={() => {}}
+          onRequestDelete={() => {}}
+        />
+      </TooltipProvider>,
+    )
+    await settled()
+
+    const rowBtn = container.querySelector<HTMLButtonElement>('[data-sidebar-row]')
+    expect(rowBtn).not.toBeNull()
+    fireEvent.click(rowBtn!)
+    await settled()
+
+    expect(markUnreadCalls).toEqual([{ sessionId: 'bot-sess-old', unread: false }])
+    expect(useSessionsStore.getState().byId['bot-sess-old']?.manualUnread).toBeFalsy()
+    expect(useSessionsStore.getState().byId['bot-sess-old']?.attention).toBe('none')
   })
 })

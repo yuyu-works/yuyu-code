@@ -35,6 +35,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { loadOlderBotChats } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
+import { pickBotChat } from '../open-bot-chat'
 import { openExternalConversation, useExternalConversations } from '@renderer/stores/external-bots'
 import { closeBotManage } from '@renderer/stores/view'
 import { ChatLead, ChatMenuTitle } from '../bot-chat-parts'
@@ -63,7 +64,6 @@ export function ExternalChatsMenu({
   const { t } = useTranslation(['bots', 'sidebar'])
   const [open, setOpen] = useState(false)
   const [limit, setLimit] = useState(FIRST_SHOWN)
-  const showChat = useBotsStore((s) => s.showChat)
   const restoreChat = useBotsStore((s) => s.restoreChat)
   const now = useNow()
   const name = EXTERNAL_NAMES[provider]
@@ -122,7 +122,7 @@ export function ExternalChatsMenu({
                   className={cn(chat.id === shown.id && 'bg-(--bg-selected)')}
                   onClick={() => {
                     closeBotManage()
-                    showChat(bot.id, chat.id)
+                    pickBotChat(bot.id, chat.id)
                   }}
                 >
                   <RowLead>
