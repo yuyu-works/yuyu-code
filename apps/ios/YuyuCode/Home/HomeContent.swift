@@ -150,13 +150,31 @@ struct HomeContent: Equatable {
     )
     .map { item in
       let list = BotChatList(item.bot, on: item.host)
+      let savedOrder = app.botChatOrders.order(hostId: item.host.id, botId: item.bot.id)
+      let chats: [BotChat] =
+        if let savedOrder {
+          BotChatOrdering.order(
+            list.chats,
+            mainId: list.mainId,
+            order: savedOrder,
+            id: \.id,
+            createdAt: \.createdAt,
+            activityAt: { chat in
+              let summary = chat.sessionId.flatMap { item.host.summary($0) }
+              return chat.activityTimestamp(summary: summary)
+            }
+          )
+        } else {
+          list.chats
+        }
       let keeping: String? =
         if case .botChat(let hostId, let botId, let chatId)? = splitSelection,
           hostId == item.host.id, botId == item.bot.id
         { chatId } else { nil }
       let preview = HomePreview(
-        list.chats.map { [$0] }, kind: .bot, limits: limits, total: item.bot.openChatCount,
-        keeping: keeping, previous: oldBots[item.id] ?? []
+        chats.map { [$0] }, kind: .bot, limits: limits, manual: savedOrder != nil,
+        total: item.bot.openChatCount, keeping: keeping,
+        previous: savedOrder == nil ? (oldBots[item.id] ?? []) : []
       ) { $0.homeItem(on: item.host) }
       return HomeBotLine(
         item, running: running.bots[item.id] ?? HomeRunning.Bot(), preview: preview,

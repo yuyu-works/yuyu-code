@@ -8,6 +8,7 @@ struct HomeBotChats: View {
   let workRunning: Int
   let foldKey: String
   let loader: HomeBotChatLoader
+  let drag: HomeDragState
   let fold: (_ open: Bool, _ shortened: Bool?) -> Void
   let setEvery: (_ every: Bool) -> Void
   let collapseToNormal: () -> Void
@@ -19,12 +20,38 @@ struct HomeBotChats: View {
 
   var body: some View {
     let length = app.folds.length(for: foldKey)
-    let shown = list.shown(length)
+    let mainId = item.bot.defaultChat?.id
+    let scope = "botchat:\(item.id)"
+    let baseShown = list.shown(length)
+    let shown = drag.ordered(baseShown, scope: scope, id: \.id)
+    let movableCount = baseShown.count { $0.id != mainId }
+    let canDragScope = app.homeOnly == .all && !app.isSample && movableCount > 1
     let total = max(item.bot.openChatCount, list.total)
     ForEach(shown) { chat in
-      HomeBotChatRow(
-        item: item, chat: chat, main: chat.id == item.bot.defaultChat?.id, selected: selected(chat), actions: actions
+      let isMain = chat.id == mainId
+      let rowDrag = HomeRowDrag(
+        scope: scope,
+        id: chat.id,
+        enabled: canDragScope && !isMain,
+        previewCornerRadius: 18,
+        previewInsets: UIEdgeInsets(top: 0, left: 12, bottom: 8, right: 12),
+        onStart: {
+          drag.begin(scope: scope, id: chat.id, ids: shown.map(\.id), hostId: nil)
+        },
+        onEnd: { committed in
+          drag.end(scope: scope, id: chat.id, committed: committed) { moved, prev, next in
+            commitChatOrder(moved: moved, prev: prev, next: next)
+          }
+        },
+        onReorder: { source in
+          guard !isMain else { return }
+          drag.hover(scope: scope, source: source, over: chat.id, currentIds: baseShown.map(\.id))
+        }
       )
+      HomeBotChatRow(
+        item: item, chat: chat, main: isMain, selected: selected(chat), actions: actions, drag: rowDrag
+      )
+      .opacity(drag.isDragging(chat.id, in: scope) ? 0.55 : 1)
       .transition(.identity).zIndex(-1).homeListRow()
     }
     HomeMoreTail(
@@ -41,6 +68,39 @@ struct HomeBotChats: View {
     )
     if dispatch.count > 0 {
       HomeDispatchLine(dispatch: dispatch, workRunning: workRunning, dim: item.host.isOffline, open: showWork)
+    }
+  }
+
+  private func commitChatOrder(moved: String, prev: String?, next: String?) {
+    guard let latestBot = item.currentHomeBot(in: app) else { return }
+    let host = item.host
+    let baseList = BotChatList(latestBot, on: host)
+    let before = app.botChatOrders.order(hostId: host.id, botId: latestBot.id)
+    let listed: [BotChat] =
+      if let before {
+        BotChatOrdering.order(
+          baseList.chats,
+          mainId: baseList.mainId,
+          order: before,
+          id: \.id,
+          createdAt: \.createdAt,
+          activityAt: { chat in
+            let summary = chat.sessionId.flatMap { host.summary($0) }
+            return chat.activityTimestamp(summary: summary)
+          }
+        )
+      } else {
+        baseList.chats
+      }
+    guard
+      let target = BotChatOrdering.targetForDrop(
+        listed: listed, mainId: baseList.mainId, moved: moved, prev: prev, next: next, chatId: \.id),
+      let updated = BotChatOrdering.move(
+        listed: listed, id: moved, target: target, before: before, chatId: \.id, createdAt: \.createdAt),
+      updated != before
+    else { return }
+    withAnimation(.snappy(duration: 0.2)) {
+      app.botChatOrders.set(updated, hostId: host.id, botId: latestBot.id)
     }
   }
 
@@ -72,6 +132,7 @@ struct HomeBotChatRow: View {
   let main: Bool
   let selected: Bool
   let actions: BotChatActions
+  var drag: HomeRowDrag? = nil
   @Environment(AppModel.self) private var app
 
   var body: some View {
@@ -93,14 +154,20 @@ struct HomeBotChatRow: View {
     }
     .buttonStyle(HomeCardPressStyle())
     .accessibilityElement(children: .combine)
-    .modifier(BotChatRowActions(target: target, actions: actions))
+    .modifier(BotChatRowActions(target: target, actions: actions, externalContextMenu: drag != nil))
     .homeCardInsets()
+    .homeRowInteraction(
+      drag: drag,
+      uiMenu: { HomeContextMenus.botChatMenu(target: target, actions: actions, app: app) },
+      swiftUIMenu: { EmptyView() }
+    )
   }
 }
 
 struct BotChatRowActions: ViewModifier {
   let target: BotChatTarget
   let actions: BotChatActions
+  var externalContextMenu = false
   @Environment(AppModel.self) private var app
 
   private var canAct: Bool {
@@ -109,22 +176,28 @@ struct BotChatRowActions: ViewModifier {
   }
 
   func body(content: Content) -> some View {
-    content
-      .homeCardPreview()
-      .contextMenu { commands }
-      .accessibilityActions { commands }
-      .swipeActions(edge: .trailing) {
-        if target.canRemove && target.host.state.isConnected && canAct {
-          if !target.chat.archived { HomeSwipeButton(.archive) { actions.remove(target, permanently: false, in: app) } }
-          HomeSwipeButton(.delete) { actions.deleting = target }
-        }
+    Group {
+      if externalContextMenu {
+        content
+      } else {
+        content
+          .homeCardPreview()
+          .contextMenu { commands }
       }
-      .swipeActions(edge: .leading) {
-        if let id = target.chat.sessionId, !id.isEmpty, target.host.state.isConnected, canAct {
-          let unread = target.host.summary(id)?.attention == .unread
-          HomeSwipeButton(unread ? .read : .unread) { target.host.markUnread(id, !unread) }
-        }
+    }
+    .accessibilityActions { commands }
+    .swipeActions(edge: .trailing) {
+      if target.canRemove && target.host.state.isConnected && canAct {
+        if !target.chat.archived { HomeSwipeButton(.archive) { actions.remove(target, permanently: false, in: app) } }
+        HomeSwipeButton(.delete) { actions.deleting = target }
       }
+    }
+    .swipeActions(edge: .leading) {
+      if let id = target.chat.sessionId, !id.isEmpty, target.host.state.isConnected, canAct {
+        let unread = target.host.summary(id)?.attention == .unread
+        HomeSwipeButton(unread ? .read : .unread) { target.host.markUnread(id, !unread) }
+      }
+    }
   }
 
   @ViewBuilder private var commands: some View {

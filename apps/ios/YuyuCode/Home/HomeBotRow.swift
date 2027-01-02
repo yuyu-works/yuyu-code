@@ -98,6 +98,7 @@ struct HomeBotRow: View {
   /// In the flat list, the computer it lives on.
   var place: String?
   var selected = false
+  var drag: HomeRowDrag? = nil
   @Environment(AppModel.self) private var app
   @Environment(\.tabletWorkbench) private var tabletWorkbench
   @State private var starting = false
@@ -137,9 +138,13 @@ struct HomeBotRow: View {
       enabled: canStartChat, action: startChat
     )
     .homeTitleSurface(selected: selected, dim: host.isOffline, open: open)
-    .homeCardPreview(enabled: !open)
-    .contextMenu { HomeBotMenu(item: item, starting: starting, newChat: startChat) }
+    .homeCardPreview(enabled: !open && drag == nil)
     .homeCardInsets(bottom: open ? 0 : 8)
+    .homeRowInteraction(
+      drag: drag,
+      uiMenu: { HomeContextMenus.botMenu(item: item, starting: starting, newChat: startChat, app: app) },
+      swiftUIMenu: { HomeBotMenu(item: item, starting: starting, newChat: startChat) }
+    )
     .swipeActions(edge: .leading) {
       if host.state.isConnected && bot.unread {
         HomeSwipeButton(.read) {

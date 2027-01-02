@@ -33,6 +33,7 @@ final class HomeBoard {
     let pinnedBotOrder: String
     let botFolds: [String: Bool]
     let limits: HomeLimits
+    let botChatOrdersVersion: Int
     let splitSelection: HomeSplitSelection?
 
     init(
@@ -51,6 +52,7 @@ final class HomeBoard {
       self.pinnedBotOrder = pinnedBotOrder
       botFolds = app.folds.savedStates.filter { $0.key.hasPrefix("bot:") || $0.key.hasPrefix("host:") }
       self.limits = limits
+      botChatOrdersVersion = app.botChatOrders.version
       self.splitSelection = splitSelection
     }
   }

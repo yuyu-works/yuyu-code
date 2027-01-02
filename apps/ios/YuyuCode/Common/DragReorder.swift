@@ -41,6 +41,10 @@ struct ListDragReorder: UIViewRepresentable {
   let id: String
   let enabled: Bool
   var onDragging: (Bool) -> Void = { _ in }
+  var onStart: (() -> Void)? = nil
+  var onEnd: ((_ committed: Bool) -> Void)? = nil
+  var previewCornerRadius: CGFloat? = nil
+  var previewInsets: UIEdgeInsets = .zero
   var contextMenu: (() -> UIMenu?)? = nil
   let onReorder: (String) -> Void
 
@@ -135,16 +139,27 @@ struct ListDragReorder: UIViewRepresentable {
       return [item]
     }
 
+    func dragInteraction(
+      _ interaction: UIDragInteraction, previewForLifting item: UIDragItem, session: any UIDragSession
+    ) -> UITargetedDragPreview? {
+      guard let view = interaction.view, view.window != nil, let params = dragPreviewParams(for: view) else {
+        return nil
+      }
+      return UITargetedDragPreview(view: view, parameters: params)
+    }
+
     func dragInteraction(_ interaction: UIDragInteraction, sessionWillBegin session: any UIDragSession) {
       // Retain self on the session so `didEndWith` always runs even if the cell is recycled or
       // scrolled off-screen mid-drag.
       session.localContext = self
+      parent.onStart?()
       parent.onDragging(true)
     }
 
     func dragInteraction(
       _ interaction: UIDragInteraction, session: any UIDragSession, didEndWith operation: UIDropOperation
     ) {
+      parent.onEnd?(operation != .cancel)
       parent.onDragging(false)
     }
 
@@ -181,6 +196,39 @@ struct ListDragReorder: UIViewRepresentable {
     ) -> UIContextMenuConfiguration? {
       guard let build = parent.contextMenu, let built = build() else { return nil }
       return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in built }
+    }
+
+    func contextMenuInteraction(
+      _ interaction: UIContextMenuInteraction,
+      previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+    ) -> UITargetedPreview? {
+      guard let view = interaction.view, view.window != nil, let params = menuPreviewParams(for: view) else {
+        return nil
+      }
+      return UITargetedPreview(view: view, parameters: params)
+    }
+
+    private func previewPath(for view: UIView) -> UIBezierPath? {
+      guard let radius = parent.previewCornerRadius else { return nil }
+      let rect = view.bounds.inset(by: parent.previewInsets)
+      guard rect.width > 1, rect.height > 1 else { return nil }
+      return UIBezierPath(roundedRect: rect, cornerRadius: radius)
+    }
+
+    private func dragPreviewParams(for view: UIView) -> UIDragPreviewParameters? {
+      guard let path = previewPath(for: view) else { return nil }
+      let params = UIDragPreviewParameters()
+      params.backgroundColor = .clear
+      params.visiblePath = path
+      return params
+    }
+
+    private func menuPreviewParams(for view: UIView) -> UIPreviewParameters? {
+      guard let path = previewPath(for: view) else { return nil }
+      let params = UIPreviewParameters()
+      params.backgroundColor = .clear
+      params.visiblePath = path
+      return params
     }
   }
 }

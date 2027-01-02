@@ -210,15 +210,16 @@ struct HomeProject: Identifiable, Equatable {
     }
   }
 
-  /// Sets per-project session sort order on its host (`projects.setSessionSort`).
-  @MainActor func setSessionSort(_ sort: SessionSort) {
-    let host = host
+  /// Sets per-project session sort order on its host (`projects.setSessionSort`), optionally with
+  /// a custom row order and callbacks for toast/rollback handling.
+  @MainActor func setSessionSort(
+    _ sort: SessionSort,
+    order: [String]? = nil,
+    onSuccess: (@MainActor () -> Void)? = nil,
+    onFailure: (@MainActor () -> Void)? = nil
+  ) {
     let group: SessionSortGroup = project.map { .project($0.path) } ?? .noProject
-    Task {
-      do { try await host.client.setSessionSort(sort, for: group) } catch {
-        host.actionError = host.words(for: error)
-      }
-    }
+    host.setSessionSort(sort, for: group, order: order, onSuccess: onSuccess, onFailure: onFailure)
   }
 
   /// Archives this project and its sessions on its host (`projects.archive`).

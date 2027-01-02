@@ -85,6 +85,7 @@ final class AppModel {
       didSet { defaults.set(homePinnedProjectOrder, forKey: "homePinnedProjectOrder") }
     }
     let folds = HomeFolds()
+    let botChatOrders = BotChatOrderStore()
     var addedComputers = 0
     var sample: AppModel?
     let isSample: Bool
@@ -499,6 +500,7 @@ final class AppModel {
   }
   /// Which parents on Home are folded, as the user left them.
   var folds: HomeFolds { core.folds }
+  var botChatOrders: BotChatOrderStore { core.botChatOrders }
   /// New session while it is open as the iPad's sheet; the iPhone pushes it as a page.
   var newSession: NewSessionTarget? {
     get { navigationTarget._newSession }
@@ -1583,6 +1585,7 @@ final class AppModel {
         // Hosts of another account than this one end their connections; the others are tried again.
         if status != .signingIn && id != accountId {
           folds.clearAllEvery()
+          botChatOrders.clearAll()
           var filteredHostIds: Set<String> = []
           for host in allHosts {
             host.isolateHeldShares(for: id)
@@ -3728,6 +3731,7 @@ final class AppModel {
       homePinnedProjectOrder.removeAll { $0.hasPrefix(prefix) }
     }
     folds.clearEvery(hostId: host.id)
+    botChatOrders.removeHost(host.id)
     let beforeFocus = focusedSession
     for window in core.allModels {
       window.sessionFocusStack.removeAll { $0.ref.hostId == host.id }

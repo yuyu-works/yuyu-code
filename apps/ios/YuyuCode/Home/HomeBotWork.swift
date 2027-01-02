@@ -90,6 +90,7 @@ struct BotWorkMark: View {
 struct HomeBotWorkRow: View {
   let row: HomeRow
   var selected = false
+  var drag: HomeRowDrag? = nil
   let open: () -> Void
   @Environment(AppModel.self) private var app
   @Environment(\.homeRowFill) private var rowFill
@@ -112,7 +113,7 @@ struct HomeBotWorkRow: View {
         detail: HomeCardStatus.joined([activity, total]), compactDetail: activity ?? total,
         end: end, dim: host.isOffline, selected: selected, open: open
       )
-      .botWorkActions(row, on: host, open: nil)
+      .botWorkActions(row, on: host, open: nil, drag: drag)
       .homeCardPile(reserveSpace: false)
       .homeCardInsets(bottom: 0)
       .background(alignment: .bottom) {
@@ -132,13 +133,30 @@ struct HomeBotWorkRow: View {
 
 extension View {
   /// The long press and the swipe of a Bot's folded row, on Home and on the project's page.
-  func botWorkActions(_ row: HomeRow, on host: HostModel, open: Bool?) -> some View {
-    accessibilityElement(children: .combine)
+  func botWorkActions(_ row: HomeRow, on host: HostModel, open: Bool?, drag: HomeRowDrag? = nil) -> some View {
+    modifier(BotWorkActionsModifier(row: row, host: host, open: open, drag: drag))
+  }
+}
+
+private struct BotWorkActionsModifier: ViewModifier {
+  let row: HomeRow
+  let host: HostModel
+  let open: Bool?
+  let drag: HomeRowDrag?
+  @Environment(AppModel.self) private var app
+
+  func body(content: Content) -> some View {
+    content
+      .accessibilityElement(children: .combine)
       .accessibilityHint(
         open.map { $0 ? Text("Double-tap to collapse") : Text("Double-tap to expand") } ?? Text("All sessions")
       )
-      .homeCardPreview()
-      .contextMenu { BotWorkMenu(row: row, host: host) }
+      .homeCardPreview(enabled: drag == nil)
+      .homeRowInteraction(
+        drag: drag,
+        uiMenu: { HomeContextMenus.botWorkMenu(row: row, host: host, app: app) },
+        swiftUIMenu: { BotWorkMenu(row: row, host: host) }
+      )
       .swipeActions(edge: .leading) {
         if host.state.isConnected && !row.unread.isEmpty {
           HomeSwipeButton(.read) {

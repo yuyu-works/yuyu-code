@@ -12,6 +12,7 @@ struct HomeSessionRow<Label: View>: View {
   var hasKids = false
   var ownsButtons = false
   var holdsButtons = false
+  var drag: HomeRowDrag? = nil
   @ViewBuilder let label: () -> Label
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
@@ -22,7 +23,7 @@ struct HomeSessionRow<Label: View>: View {
   var body: some View {
     Group {
       if ownsButtons {
-        label().homeCardPreview()
+        label().homeCardPreview(enabled: drag == nil)
       } else if holdsButtons {
         label()
           .contentShape(Rectangle())
@@ -34,11 +35,19 @@ struct HomeSessionRow<Label: View>: View {
           .accessibilityElement(children: .combine)
       }
     }
-    .contextMenu {
-      HomeSessionMenu(
-        host: host, summary: summary, hasKids: hasKids, rename: { renaming = true },
-        archive: archive, delete: { deleting = true })
-    }
+    .homeRowInteraction(
+      drag: drag,
+      uiMenu: {
+        HomeContextMenus.sessionMenu(
+          host: host, summary: summary, hasKids: hasKids, splitCanDockColumns: splitCanDockColumns,
+          rename: { renaming = true }, archive: archive, delete: { deleting = true }, app: app)
+      },
+      swiftUIMenu: {
+        HomeSessionMenu(
+          host: host, summary: summary, hasKids: hasKids, rename: { renaming = true },
+          archive: archive, delete: { deleting = true })
+      }
+    )
     .deleteSessionAlert(isPresented: $deleting, host: host, summary: summary, dust: true)
     .renameSessionAlert(isPresented: $renaming, host: host, summary: summary)
     .sheet(item: $archiving) { ask in ArchiveSheet(ask: ask) }
