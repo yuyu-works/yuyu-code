@@ -162,19 +162,37 @@ internal data class NeedItem(
     fun name(hostStatesById: Map<String, HostUiState>): String =
         bot(hostStatesById)?.name ?: title
 
+    /** Whether the owning Bot can still be opened on its paired home computer. */
+    fun canOpenBot(hostStatesById: Map<String, HostUiState>): Boolean = when (kind) {
+        is Kind.BotMain -> hostStatesById[host.id].canOpenBotOnHost(kind.bot.id)
+        is Kind.Session -> {
+            val needBot = bot(hostStatesById)
+            needBot != null && hostStatesById[needBot.hostId].canOpenBotOnHost(needBot.botId)
+        }
+        is Kind.Task, is Kind.Run -> false
+    }
+
     /** Destination route for "Open session" / "Open <Bot>" / "Open run" / "Open task" / step reply session. */
     fun openRoute(
         hostStatesById: Map<String, HostUiState>,
         taskView: TaskView? = null,
     ): AppRoute = when (kind) {
-        is Kind.BotMain -> AppRoute.BotChat(
-            hostId = host.id,
-            botId = kind.bot.id,
-            chatId = kind.chatId ?: kind.bot.defaultChat?.id ?: "main",
-        )
+        is Kind.BotMain -> when {
+            canOpenBot(hostStatesById) -> AppRoute.BotChat(
+                hostId = host.id,
+                botId = kind.bot.id,
+                chatId = kind.chatId ?: kind.bot.defaultChat?.id ?: "main",
+            )
+            kind.sessionId != null -> AppRoute.Session(SessionRef(host.id, kind.sessionId))
+            else -> AppRoute.BotChat(
+                hostId = host.id,
+                botId = kind.bot.id,
+                chatId = kind.chatId ?: kind.bot.defaultChat?.id ?: "main",
+            )
+        }
         is Kind.Session -> {
             val needBot = bot(hostStatesById)
-            val canOpenHome = needBot != null && hostStatesById[needBot.hostId].canOpenBotOnHost(needBot.botId)
+            val canOpenHome = canOpenBot(hostStatesById)
             when {
                 kind.summary.isBotMain && canOpenHome -> AppRoute.BotChat(
                     hostId = needBot!!.hostId,

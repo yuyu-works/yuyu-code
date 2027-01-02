@@ -645,6 +645,7 @@ private fun RequestSheetPage(
     val hostAnswers by item.host.answers.state.collectAsState()
     val sessionAnswers = item.sessionId?.let { hostAnswers[it] } ?: SessionAnswers()
     val bot = item.bot(hostStates)
+    val canOpenBot = item.canOpenBot(hostStates)
     val connected = item.hostState.linkVisual == HostLinkVisual.Online
     val elsewhere = activeHostFilter != null && activeHostFilter != item.host.id
 
@@ -991,7 +992,7 @@ private fun RequestSheetPage(
                                     color = colors.ink2,
                                 )
                                 YuyuButton(
-                                    text = YuyuStrings.t("Open Bot chat"),
+                                    text = if (canOpenBot) YuyuStrings.t("Open Bot chat") else YuyuStrings.t("Open session"),
                                     icon = YuyuIcon.Chat,
                                     style = YuyuButtonStyle.Primary,
                                     compact = true,
@@ -1232,16 +1233,7 @@ private fun RequestSheetPage(
         }
 
         // Footer link ("Open session" / "Open <Bot>" / "Open run") -- tasks already have Open task button
-        val footerText = when (item.kind) {
-            is NeedItem.Kind.Session -> if (bot != null) {
-                YuyuStrings.tf("Open %@", bot.name)
-            } else {
-                YuyuStrings.t("Open session")
-            }
-            is NeedItem.Kind.BotMain -> YuyuStrings.tf("Open %@", item.kind.bot.name)
-            is NeedItem.Kind.Run -> YuyuStrings.t("Open run")
-            is NeedItem.Kind.Task -> null
-        }
+        val footerText = requestSheetFooterText(item, hostStates, bot, canOpenBot)
         if (footerText != null) {
             Row(
                 modifier = Modifier
@@ -1467,6 +1459,27 @@ internal fun NeedItemMark(
             }
         }
     }
+}
+
+/** Footer label for [RequestSheetPage], matching [NeedItem.openRoute] via `canOpenBotOnHost`. */
+internal fun requestSheetFooterText(
+    item: NeedItem,
+    hostStates: Map<String, HostUiState>,
+    bot: NeedBot? = item.bot(hostStates),
+    canOpenBot: Boolean = item.canOpenBot(hostStates),
+): String? = when (val kind = item.kind) {
+    is NeedItem.Kind.Session -> if (canOpenBot && bot != null) {
+        YuyuStrings.tf("Open %@", bot.name)
+    } else {
+        YuyuStrings.t("Open session")
+    }
+    is NeedItem.Kind.BotMain -> when {
+        canOpenBot -> YuyuStrings.tf("Open %@", kind.bot.name)
+        kind.sessionId != null -> YuyuStrings.t("Open session")
+        else -> null
+    }
+    is NeedItem.Kind.Run -> YuyuStrings.t("Open run")
+    is NeedItem.Kind.Task -> null
 }
 
 /** Single-line summary of what a [WaitingRequestEntry] is asking for. */
