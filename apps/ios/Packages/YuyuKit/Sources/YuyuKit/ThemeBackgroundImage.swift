@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 
 /// Result of decoding a theme background image file for display.
-public enum ThemeBackgroundDecoded: Sendable {
+public nonisolated enum ThemeBackgroundDecoded: Sendable {
   /// A static or frozen frame decoded to at most `maxPixelSize` on its longest edge, with
   /// `pointScale` calibrated so `(cgImage.width / pointScale, cgImage.height / pointScale)`
   /// preserves the original upright image's point dimensions for tiling, cropping, and alignment.
@@ -16,7 +16,7 @@ public enum ThemeBackgroundDecoded: Sendable {
 /// downsampling to screen pixel bounds is valid.
 public enum ThemeBackgroundImageDecoder {
   /// Returns the `@2x` / `@3x` filename scale convention matching `UIImage(contentsOfFile:)`.
-  public static func filenameScale(for url: URL) -> CGFloat {
+  public nonisolated static func filenameScale(for url: URL) -> CGFloat {
     let stem = url.deletingPathExtension().lastPathComponent
     if stem.hasSuffix("@3x") { return 3 }
     if stem.hasSuffix("@2x") { return 2 }
@@ -28,7 +28,7 @@ public enum ThemeBackgroundImageDecoder {
   ///
   /// The returned `pointScale` preserves the original upright image's point size so SwiftUI
   /// `.tile`, `.cover`, `.contain`, `.fill`, and alignment behave identically to the full image.
-  public static func decode(
+  public nonisolated static func decode(
     at url: URL,
     staticOnly: Bool,
     maxPixelSize: Int
