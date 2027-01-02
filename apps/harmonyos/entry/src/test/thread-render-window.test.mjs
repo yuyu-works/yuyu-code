@@ -9,7 +9,13 @@ import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 const {
   THREAD_WINDOW_INITIAL_ROWS,
   THREAD_WINDOW_STEP_ROWS,
+  FLING_MIN_VELOCITY_VP_S,
+  FLING_MAX_VELOCITY_VP_S,
+  FLING_SAMPLE_MAX_GAP_MS,
+  PREPEND_ANCHOR_POLL_MS,
+  PREPEND_ANCHOR_MAX_WAIT_MS,
   computeThreadWindow,
+  flingVelocityAfterPrepend,
   preservedOffsetAfterPrepend,
 } = kit;
 
@@ -56,6 +62,7 @@ let activeHooks = {
   onComposer: () => {},
   onRow: () => {},
   onScrollTo: () => {},
+  onFling: () => {},
   getScrollY: () => 0,
   isAtEnd: () => true,
 };
@@ -72,9 +79,15 @@ const { SessionDetailPage: SharedSessionDetailPage } = load('pages/SessionDetail
   ThreadRefDirectory: class { sync() {} find() { return null; } dispose() {} },
   PendingActionTracker,
   computeThreadWindow,
+  flingVelocityAfterPrepend,
   preservedOffsetAfterPrepend,
   THREAD_WINDOW_INITIAL_ROWS,
   THREAD_WINDOW_STEP_ROWS,
+  FLING_MIN_VELOCITY_VP_S,
+  FLING_MAX_VELOCITY_VP_S,
+  FLING_SAMPLE_MAX_GAP_MS,
+  PREPEND_ANCHOR_POLL_MS,
+  PREPEND_ANCHOR_MAX_WAIT_MS,
   mergeComposerCommands: () => [],
   resolveComposerTightestLimit: () => null,
   resolveSessionLimitNotice: () => null,
@@ -121,6 +134,7 @@ const { SessionDetailPage: SharedSessionDetailPage } = load('pages/SessionDetail
   ThreadEntryView: (props) => activeHooks.onRow(props.row.id),
   Scroller: class {
     scrollTo(arg) { activeHooks.onScrollTo(arg.yOffset); }
+    fling(v) { activeHooks.onFling(v); }
     currentOffset() { return { xOffset: 0, yOffset: activeHooks.getScrollY() }; }
     isAtEnd() { return activeHooks.isAtEnd(); }
   },
@@ -133,6 +147,7 @@ function createHarness(rowCount = 200, options = {}) {
   const { entries, rows } = makeRows(rowCount);
   const capturedRows = [];
   const scrollCalls = [];
+  const flingCalls = [];
   const loadOlderCalls = [];
   const rowHeight = options.rowHeight ?? 80;
   let scrollY = options.initialScrollY ?? 0;
@@ -145,7 +160,12 @@ function createHarness(rowCount = 200, options = {}) {
     onExport: (props) => { lastExportProps = props; },
     onComposer: (props) => { lastComposerProps = props; },
     onRow: (id) => { capturedRows.push(id); },
-    onScrollTo: (y) => { scrollY = y; scrollCalls.push(y); },
+    onScrollTo: (y) => {
+      scrollY = y;
+      scrollCalls.push(y);
+      if (options.onScrollToCallback) options.onScrollToCallback(y);
+    },
+    onFling: (v) => { flingCalls.push(v); },
     getScrollY: () => scrollY,
     isAtEnd: () => atEnd,
   };
@@ -335,6 +355,7 @@ function createHarness(rowCount = 200, options = {}) {
     render,
     layoutContent,
     scrollCalls,
+    flingCalls,
     loadOlderCalls,
     getScrollY: () => scrollY,
     setScrollY: (y, endFlag = false) => { scrollY = y; atEnd = endFlag; },
@@ -1031,11 +1052,406 @@ test('review fix 3 (100 random seeds): jumping to unrendered earlier rows never 
       assert.equal(h.page.followReplies, false);
       assert.equal(h.page.hasNewBelow, false, `seed ${seed} mode=${mode}: finishing jump must keep hasNewBelow false`);
 
+      // Secondary layout growth above viewport (e.g. prepended image/code block settling) must NOT light hasNewBelow
+      h.layoutContent(expandedHeight + 120);
+      assert.equal(h.page.hasNewBelow, false, `seed ${seed} mode=${mode}: secondary relayout after jump must NOT light hasNewBelow`);
+
       // Genuine bottom reply arrives after jump settled
-      h.layoutContent(expandedHeight + rowHeight);
+      const newEntry = { id: `e-new-${seed}`, kind: 'assistant', createdAt: 999999, text: 'Fresh reply at bottom' };
+      h.store.activeThread.entries = h.store.activeThread.entries.concat([newEntry]);
+      h.store.conversation = h.store.conversation.concat([{
+        id: newEntry.id,
+        revision: 1,
+        work: false,
+        entries: [newEntry],
+        markdown: kit.parseMarkdown(newEntry.text),
+      }]);
+      h.page.onStoreChanged();
+      h.layoutContent(expandedHeight + 120 + rowHeight);
       assert.equal(h.page.hasNewBelow, true, `seed ${seed} mode=${mode}: genuine bottom reply after jump must still light hasNewBelow`);
     } finally {
       h.cleanup();
     }
+  }
+});
+
+test('flingVelocityAfterPrepend: upward, downward, insufficient samples, long pause, and mid-burst layout stall', () => {
+  // Upward fling (didScroll deltaY < 0 -> positive Scroller.fling velocity toward top)
+  const steadyUp = [
+    { deltaYVp: -32, atMs: 1000 },
+    { deltaYVp: -32, atMs: 1016 },
+    { deltaYVp: -32, atMs: 1032 },
+    { deltaYVp: -32, atMs: 1048 },
+  ];
+  assert.equal(flingVelocityAfterPrepend(steadyUp, 1052), 2000);
+
+  // Only the trailing 4 frames are used when more than 4 samples exist
+  const fiveFrames = [
+    { deltaYVp: -200, atMs: 984 },
+    { deltaYVp: -24, atMs: 1000 },
+    { deltaYVp: -24, atMs: 1016 },
+    { deltaYVp: -24, atMs: 1032 },
+    { deltaYVp: -24, atMs: 1048 },
+  ];
+  assert.equal(flingVelocityAfterPrepend(fiveFrames, 1050), 1500);
+
+  // Downward fling (deltaY > 0) returns 0
+  assert.equal(flingVelocityAfterPrepend([
+    { deltaYVp: 32, atMs: 1000 },
+    { deltaYVp: 30, atMs: 1016 },
+    { deltaYVp: 28, atMs: 1032 },
+  ], 1035), 0);
+
+  // Direction reversal ending downward/stopped returns 0
+  assert.equal(flingVelocityAfterPrepend([
+    { deltaYVp: -32, atMs: 1000 },
+    { deltaYVp: -28, atMs: 1016 },
+    { deltaYVp: 4, atMs: 1032 },
+  ], 1035), 0);
+
+  // Insufficient samples (< 2 frames or zero duration) return 0
+  assert.equal(flingVelocityAfterPrepend([]), 0);
+  assert.equal(flingVelocityAfterPrepend([{ deltaYVp: -40, atMs: 1000 }], 1005), 0);
+  assert.equal(flingVelocityAfterPrepend([
+    { deltaYVp: -40, atMs: 1000 },
+    { deltaYVp: -40, atMs: 1000 },
+  ], 1000), 0);
+
+  // Speed below FLING_MIN_VELOCITY_VP_S (120 vp/s) returns 0
+  assert.equal(flingVelocityAfterPrepend([
+    { deltaYVp: -1, atMs: 1000 },
+    { deltaYVp: -1, atMs: 1016 },
+    { deltaYVp: -1, atMs: 1032 },
+  ], 1035), 0);
+  assert.ok(FLING_MIN_VELOCITY_VP_S > 0);
+
+  // Upper clamp protects against clock-quantization spikes
+  assert.equal(flingVelocityAfterPrepend([
+    { deltaYVp: -100, atMs: 1000 },
+    { deltaYVp: -100, atMs: 1001 },
+  ], 1002), FLING_MAX_VELOCITY_VP_S);
+
+  // After a long pause (> FLING_SAMPLE_MAX_GAP_MS) returns 0
+  assert.equal(flingVelocityAfterPrepend(steadyUp, 1048 + FLING_SAMPLE_MAX_GAP_MS + 50), 0);
+  assert.equal(flingVelocityAfterPrepend([
+    { deltaYVp: -40, atMs: 1000 },
+    { deltaYVp: -38, atMs: 1016 },
+    { deltaYVp: -36, atMs: 1400 },
+  ], 1405), 0);
+
+  // Mid-burst layout stall (e.g. a prepend paused layout for 240 ms) is excluded from duration
+  const withStall = [
+    { deltaYVp: -48, atMs: 1000 },
+    { deltaYVp: -46, atMs: 1016 },
+    { deltaYVp: -32, atMs: 1260 },
+    { deltaYVp: -32, atMs: 1276 },
+  ];
+  assert.equal(flingVelocityAfterPrepend(withStall, 1280), 2000);
+});
+
+test('page fling continuation: upward fling before prepend resumes via positive scroller.fling() across multiple batches and tolerates scrollTo onScrollStopped', () => {
+  const realNow = Date.now;
+  let fakeNow = 10000;
+  Date.now = () => fakeNow;
+  let h;
+  let stoppedDuringScrollTo = 0;
+  try {
+    h = createHarness(200, {
+      rowHeight: 80,
+      viewportHeight: 700,
+      onScrollToCallback: () => {
+        // Simulate ArkUI firing onScrollStop synchronously when scrollTo cancels the old fling
+        stoppedDuringScrollTo++;
+        h.page.onScrollStopped();
+      },
+    });
+    assert.equal(h.render().renderedIds.length, 40);
+    h.layoutContent(3200);
+
+    // Batch 1: user flings upward (ScrollState.Fling = 2) with 3 frames @ 16ms -> 2000 vp/s
+    let curY = 820;
+    for (const dy of [-32, -32, -32]) {
+      fakeNow += 16;
+      curY += dy;
+      h.setScrollY(curY, false);
+      h.page.didScroll(dy, 2);
+    }
+    // Crossed below viewportHeight (700) on the 4th frame at y=692 -> expands 160 -> 120
+    fakeNow += 16;
+    curY -= 32;
+    h.setScrollY(curY, false);
+    h.page.didScroll(-32, 2);
+    assert.equal(h.page.renderStart, 120);
+    h.render();
+
+    // Layout completes 80ms later: offset shifts by +3200, fling called ONCE with positive velocity (~2000)
+    fakeNow += 80;
+    h.layoutContent(6400);
+    assert.equal(h.getScrollY(), curY + 3200);
+    assert.equal(h.flingCalls.length, 1, 'must call scroller.fling once after scrollTo');
+    assert.ok(h.flingCalls[0] > 0, `fling velocity must be positive (toward top), got ${h.flingCalls[0]}`);
+    assert.equal(h.flingCalls[0], 2000);
+    assert.ok(stoppedDuringScrollTo >= 1);
+    assert.equal(h.page.hasNewBelow, false);
+
+    // Batch 2 & Batch 3: resumed fling glides down toward top again and crosses two more 40-row batches
+    let expectedStart = 120;
+    let totalHeight = 6400;
+    for (let batch = 2; batch <= 3; batch++) {
+      curY = 740;
+      for (const dy of [-28, -28, -28]) {
+        fakeNow += 16;
+        curY += dy;
+        h.setScrollY(curY, false);
+        h.page.didScroll(dy, 2);
+      }
+      expectedStart -= 40;
+      assert.equal(h.page.renderStart, expectedStart, `batch ${batch} must expand seamlessly during resumed fling`);
+      h.render();
+      fakeNow += 40;
+      totalHeight += 3200;
+      h.layoutContent(totalHeight);
+      assert.equal(h.getScrollY(), curY + 3200);
+      assert.equal(h.flingCalls.length, batch);
+      assert.equal(h.flingCalls[batch - 1], 1750);
+      assert.equal(h.page.hasNewBelow, false);
+    }
+  } finally {
+    Date.now = realNow;
+    h?.cleanup();
+  }
+});
+
+test('page fling suppression: touchActive, followToEnd, cancelSearch, outline jump, session switch, and older() do not call scroller.fling()', async () => {
+  const realNow = Date.now;
+  let fakeNow = 20000;
+  Date.now = () => fakeNow;
+  const h = createHarness(200, { rowHeight: 80, viewportHeight: 700, older: 50 });
+  try {
+    h.render();
+    h.layoutContent(3200);
+
+    // 1. Finger pressed down before layout finishes -> offset still compensated, fling NOT called
+    let curY = 740;
+    for (const dy of [-32, -32, -32]) {
+      fakeNow += 16;
+      curY += dy;
+      h.setScrollY(curY, false);
+      h.page.didScroll(dy, 2);
+    }
+    assert.equal(h.page.renderStart, 120);
+    h.render();
+    h.page.onTranscriptTouch({ type: 0, touches: [{ x: 180, y: 400 }] }); // TouchType.Down
+    assert.equal(h.page.touchActive, true);
+    fakeNow += 32;
+    h.layoutContent(6400);
+    assert.equal(h.getScrollY(), curY + 3200, 'touchActive must still preserve scroll anchor');
+    assert.equal(h.flingCalls.length, 0, 'touchActive must suppress scroller.fling()');
+    h.page.onTranscriptTouch({ type: 1, touches: [{ x: 180, y: 400 }] }); // TouchType.Up
+
+    // 2. Fling samples cleared by cancelSearch() before expansion -> no fling
+    for (const dy of [-32, -32, -32]) {
+      fakeNow += 16;
+      h.setScrollY(1200, false);
+      h.page.didScroll(dy, 2);
+    }
+    h.page.cancelSearch();
+    h.setScrollY(300, false);
+    h.page.didScroll(-20, 1); // ScrollState.Scroll (drag)
+    assert.equal(h.page.renderStart, 80);
+    h.render();
+    h.layoutContent(9600);
+    assert.equal(h.flingCalls.length, 0, 'cancelSearch / drag must not resume fling');
+
+    // 3. older() button click never flings
+    h.setScrollY(120, false);
+    await h.page.older();
+    assert.equal(h.page.renderStart, 40);
+    h.render();
+    h.layoutContent(12800);
+    assert.equal(h.flingCalls.length, 0, 'older() must not call scroller.fling()');
+
+    // 4. followToEnd() and outline jump clear samples and never fling
+    for (const dy of [-32, -32, -32]) {
+      fakeNow += 16;
+      h.setScrollY(1200, false);
+      h.page.didScroll(dy, 2);
+    }
+    h.page.followToEnd();
+    assert.equal(h.page.flingSamples.length, 0);
+    for (const dy of [-32, -32, -32]) {
+      fakeNow += 16;
+      h.setScrollY(1200, false);
+      h.page.didScroll(dy, 2);
+    }
+    h.page.jumpToOutlineEntry('e-5');
+    assert.equal(h.page.flingSamples.length, 0);
+    h.render();
+    h.layoutContent(16000);
+    assert.equal(h.flingCalls.length, 0);
+
+    // 5. Session switch clears fling samples
+    for (const dy of [-32, -32, -32]) {
+      fakeNow += 16;
+      h.setScrollY(1200, false);
+      h.page.didScroll(dy, 2);
+    }
+    h.store.activeSessionId = 'h1/s2';
+    h.store.activeThread.sessionId = 'h1/s2';
+    h.page.sessionId = 'h1/s2';
+    h.page.resetScroll();
+    assert.equal(h.page.flingSamples.length, 0);
+    assert.equal(h.flingCalls.length, 0);
+  } finally {
+    Date.now = realNow;
+    h.cleanup();
+  }
+});
+
+test('slow layout (200 ms) preserves prepend anchor & keeps hasNewBelow false; secondary above-viewport growth stays false; genuine bottom reply lights hasNewBelow', async () => {
+  const h = createHarness(200, { rowHeight: 80, viewportHeight: 700, older: 10 });
+  try {
+    h.render();
+    h.layoutContent(3200);
+
+    // Scroll near top to trigger upward expansion (160 -> 120)
+    h.setScrollY(280, false);
+    h.page.didScroll(-90, 1);
+    assert.equal(h.page.renderStart, 120);
+    h.render();
+
+    // Wait 200 ms (well past the old 64 ms timer that used to drop the anchor!)
+    await new Promise((r) => setTimeout(r, 200));
+    assert.ok(h.page.prependAnchor !== undefined, 'prependAnchor must remain alive while slow layout is still pending at 200 ms');
+
+    // Slow layout finally completes at 200 ms -> offset MUST still be compensated and hasNewBelow MUST stay false
+    h.layoutContent(6400);
+    assert.equal(h.getScrollY(), 280 + 3200, '200 ms slow layout must still compensate scroll offset');
+    assert.equal(h.page.hasNewBelow, false, '200 ms slow layout must NOT light hasNewBelow');
+
+    // Prepended image / code block grows a second time above the viewport (no new bottom message)
+    h.layoutContent(6640);
+    assert.equal(h.page.hasNewBelow, false, 'secondary above-viewport growth (image/code block) must NOT light hasNewBelow');
+
+    // Genuine new message arrives at the bottom -> hasNewBelow MUST light up
+    const fresh = { id: 'e-200', kind: 'assistant', createdAt: 999999, text: 'Real new reply at bottom' };
+    h.store.activeThread.entries = h.store.activeThread.entries.concat([fresh]);
+    h.store.conversation = h.store.conversation.concat([{
+      id: fresh.id,
+      revision: 1,
+      work: false,
+      entries: [fresh],
+      markdown: kit.parseMarkdown(fresh.text),
+    }]);
+    h.page.onStoreChanged();
+    h.layoutContent(6760);
+    assert.equal(h.page.hasNewBelow, true, 'genuine new bottom reply must light hasNewBelow');
+
+    // Return to bottom clears hasNewBelow, then scroll up and test streaming text update at bottom
+    h.page.followToEnd();
+    assert.equal(h.page.hasNewBelow, false);
+    h.setScrollY(1200, false);
+    h.page.didScroll(-60, 1);
+    assert.equal(h.page.followReplies, false);
+
+    const streamed = { ...fresh, text: `${fresh.text}\nMore streamed tokens` };
+    h.store.activeThread.entries = h.store.activeThread.entries.slice(0, -1).concat([streamed]);
+    h.store.conversation = h.store.conversation.slice(0, -1).concat([{
+      id: streamed.id,
+      revision: 2,
+      work: false,
+      entries: [streamed],
+      markdown: kit.parseMarkdown(streamed.text),
+    }]);
+    h.page.onStoreChanged();
+    h.layoutContent(6840);
+    assert.equal(h.page.hasNewBelow, true, 'streaming bottom reply while scrolled up must light hasNewBelow');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('slow layout safety ceiling (1000 ms) clears stale anchor without lighting hasNewBelow even if late layout arrives afterward', async () => {
+  const h = createHarness(200, { rowHeight: 80, viewportHeight: 700, older: 10 });
+  try {
+    h.render();
+    h.layoutContent(3200);
+    h.setScrollY(240, false);
+    h.page.didScroll(-80, 1);
+    assert.equal(h.page.renderStart, 120);
+    h.render();
+
+    // Wait past the 1000 ms safety ceiling without any height change
+    await new Promise((r) => setTimeout(r, PREPEND_ANCHOR_MAX_WAIT_MS + 120));
+    assert.equal(h.page.prependAnchor, undefined, 'safety ceiling must clear stale prependAnchor');
+    assert.equal(h.page.hasNewBelow, false, 'safety ceiling timeout must NOT light hasNewBelow');
+
+    // Even if a very late layout from that expansion arrives afterwards, still must NOT light hasNewBelow
+    h.layoutContent(6400);
+    assert.equal(h.page.hasNewBelow, false, 'late layout after ceiling timeout must NOT light hasNewBelow');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('simultaneous bottom streaming while top loadOlder is in flight still lights hasNewBelow and keeps top anchor exact', async () => {
+  let releaseLoad = null;
+  const h = createHarness(25, { rowHeight: 80, viewportHeight: 700, older: 100 });
+  h.store.loadOlder = async (sid) => {
+    h.loadOlderCalls.push(sid);
+    await new Promise((resolve) => {
+      releaseLoad = () => {
+        const olderEntries = [];
+        const olderRows = [];
+        for (let i = 0; i < 12; i++) {
+          const id = `old-sim-${i}`;
+          const entry = { id, kind: 'assistant', createdAt: 100 + i, text: `Older ${i}` };
+          olderEntries.push(entry);
+          olderRows.push({ id, work: false, revision: 1, entries: [entry], markdown: kit.parseMarkdown(entry.text) });
+        }
+        h.store.activeThread.entries = olderEntries.concat(h.store.activeThread.entries);
+        h.store.conversation = olderRows.concat(h.store.conversation);
+        h.store.activeThread.older = undefined;
+        resolve();
+      };
+    });
+  };
+  try {
+    h.render();
+    let curH = 25 * 80;
+    h.layoutContent(curH);
+    h.setScrollY(60, false);
+    h.page.didScroll(-20, 1);
+    assert.equal(h.page.followReplies, false);
+    assert.equal(h.page.hasNewBelow, false);
+
+    // Trigger loadOlder at the top while assistant streams at the bottom
+    const p = h.page.older();
+    const tail = h.store.activeThread.entries.at(-1);
+    const updatedTail = { ...tail, text: `${tail.text}\nLive streaming line`, streaming: true };
+    h.store.activeThread.entries = h.store.activeThread.entries.slice(0, -1).concat([updatedTail]);
+    h.store.conversation = h.store.conversation.slice(0, -1).concat([{
+      ...h.store.conversation.at(-1),
+      revision: (h.store.conversation.at(-1).revision ?? 1) + 1,
+      entries: [updatedTail],
+      markdown: kit.parseMarkdown(updatedTail.text),
+    }]);
+    h.page.onStoreChanged();
+    curH += 120;
+    h.layoutContent(curH);
+    assert.equal(h.getScrollY(), 60, 'in-flight bottom streaming must not shift top scroll offset');
+    assert.equal(h.page.hasNewBelow, true, 'in-flight bottom streaming must still light hasNewBelow');
+
+    // Now loadOlder resolves and prepends 12 older rows at top
+    releaseLoad();
+    h.page.onStoreChanged();
+    await p;
+    h.render();
+    curH += 12 * 80;
+    h.layoutContent(curH);
+    assert.equal(h.getScrollY(), 60 + 12 * 80, 'top prepend after bottom streaming must preserve exact offset');
+    assert.equal(h.flingCalls.length, 0, 'older() must not trigger scroller.fling()');
+  } finally {
+    h.cleanup();
   }
 });

@@ -19,6 +19,7 @@ import type {
   ConversationRow,
   DecisionEntry,
   EditFromFacts,
+  FlingScrollSample,
   GitPanelStatus,
   HostModelProvider,
   HostSignal,
@@ -124,6 +125,9 @@ import {
   askedRequestOf,
   computeThreadWindow,
   DockPlace,
+  flingVelocityAfterPrepend,
+  PREPEND_ANCHOR_MAX_WAIT_MS,
+  PREPEND_ANCHOR_POLL_MS,
   preservedOffsetAfterPrepend,
   waitingOpenRequests,
   waitingPermission,
@@ -305,6 +309,8 @@ interface PrependScrollAnchor {
   sessionId: string;
   firstRowId: string;
   anchorHeight: number;
+  resumeFlingVelocity: number;
+  waitStartedAtMs: number;
 }
 
 export interface ThreadVisit {
@@ -386,6 +392,13 @@ export struct SessionDetailPage {
   private prependAnchor?: PrependScrollAnchor;
   private prependFallbackTimer: number = -1;
   private pendingWindowExpandGrowth: boolean = false;
+  private flingSamples: FlingScrollSample[] = [];
+  private resumingPrependFling: boolean = false;
+  private bottomStateTracked: boolean = false;
+  private lastBottomStateKey: string = '';
+  private lastSecondRowId: string = '';
+  private lastSecondRowRev: number = 0;
+  private pendingBottomGrowth: boolean = false;
   private closed: boolean = false;
   private linkVisit: number = 0;
   private editor: TextAreaController = new TextAreaController();
@@ -727,6 +740,13 @@ export struct SessionDetailPage {
   private resetRenderWindowState(reading: ThreadReading | undefined): void {
     this.clearPrependAnchor();
     this.pendingWindowExpandGrowth = false;
+    this.flingSamples = [];
+    this.resumingPrependFling = false;
+    this.bottomStateTracked = false;
+    this.lastBottomStateKey = '';
+    this.lastSecondRowId = '';
+    this.lastSecondRowRev = 0;
+    this.pendingBottomGrowth = false;
     this.windowSessionId = this.sessionId;
     this.windowInitialized = false;
     this.windowAnchorRowId = '';
@@ -861,11 +881,13 @@ export struct SessionDetailPage {
     this.prependAnchor = undefined;
   }
 
-  private capturePrependAnchor(): PrependScrollAnchor {
+  private capturePrependAnchor(resumeFlingVelocity: number = 0): PrependScrollAnchor {
     const anchor: PrependScrollAnchor = {
       sessionId: this.sessionId,
       firstRowId: this.firstRenderedRowId(),
       anchorHeight: this.contentHeight,
+      resumeFlingVelocity,
+      waitStartedAtMs: 0,
     };
     this.prependAnchor = anchor;
     clearTimeout(this.prependFallbackTimer);
@@ -894,18 +916,46 @@ export struct SessionDetailPage {
       anchor.anchorHeight,
       nextHeight,
     );
-    this.scroller.scrollTo({ xOffset: 0, yOffset: nextOffset });
+    const resumeVelocity = (!this.touchActive && !this.followReplies && !this.searching && !this.closed)
+      ? anchor.resumeFlingVelocity
+      : 0;
+    this.resumingPrependFling = true;
+    try {
+      this.scroller.scrollTo({ xOffset: 0, yOffset: nextOffset });
+      if (resumeVelocity > 0 && nextOffset > 0) {
+        this.scroller.fling(resumeVelocity);
+      }
+    } catch (_) {
+      // Scroller may be detached during teardown or unsupported in minimal runtimes.
+    } finally {
+      this.resumingPrependFling = false;
+    }
     return true;
   }
 
   private schedulePrependAnchorFallback(anchor: PrependScrollAnchor): void {
     clearTimeout(this.prependFallbackTimer);
+    if (anchor.waitStartedAtMs === 0) anchor.waitStartedAtMs = Date.now();
     this.prependFallbackTimer = setTimeout((): void => {
       if (this.prependAnchor !== anchor) return;
-      if (!this.applyPrependAnchor(this.contentHeight)) {
-        this.clearPrependAnchor();
+      if (this.applyPrependAnchor(this.contentHeight)) return;
+      const currentFirst = this.firstRenderedRowId();
+      const rowsPrepended = currentFirst.length > 0 && currentFirst !== anchor.firstRowId;
+      const elapsed = Date.now() - anchor.waitStartedAtMs;
+      if (rowsPrepended && elapsed < PREPEND_ANCHOR_MAX_WAIT_MS) {
+        // Rows are already prepended in the rendered slice, but layout has not reported the taller
+        // content height yet. Keep the anchor alive until contentLaidOut arrives (up to the 1s ceiling).
+        const remaining = Math.max(16, PREPEND_ANCHOR_MAX_WAIT_MS - elapsed);
+        this.prependFallbackTimer = setTimeout((): void => {
+          if (this.prependAnchor !== anchor) return;
+          if (!this.applyPrependAnchor(this.contentHeight)) {
+            this.clearPrependAnchor();
+          }
+        }, remaining);
+        return;
       }
-    }, 64);
+      this.clearPrependAnchor();
+    }, PREPEND_ANCHOR_POLL_MS);
   }
 
   private expandRenderedWindow(expandStep: boolean): boolean {
@@ -925,7 +975,11 @@ export struct SessionDetailPage {
     });
     if (next.start >= currentStart) return false;
     const preserve = !this.followReplies && this.contentHeight > 0;
-    const anchor = preserve ? this.capturePrependAnchor() : undefined;
+    const resumeVelocity = (preserve && !expandStep && !this.touchActive)
+      ? flingVelocityAfterPrepend(this.flingSamples, Date.now())
+      : 0;
+    this.flingSamples = [];
+    const anchor = preserve ? this.capturePrependAnchor(resumeVelocity) : undefined;
     this.windowSessionId = this.sessionId;
     this.windowInitialized = true;
     this.renderStart = next.start;
@@ -934,6 +988,60 @@ export struct SessionDetailPage {
       this.schedulePrependAnchorFallback(anchor);
     }
     return true;
+  }
+
+  private computeBottomStateKey(): string {
+    const thread = this.store?.activeThread;
+    const rows = this.store?.conversation;
+    const lastRow = rows !== undefined && rows.length > 0 ? rows[rows.length - 1] : undefined;
+    const entries = thread?.entries;
+    const lastEntry = entries !== undefined && entries.length > 0 ? entries[entries.length - 1] : undefined;
+    let swarmCount: number = 0;
+    try {
+      swarmCount = this.swarmThreadMemberApprovals().length;
+    } catch (_) {
+      swarmCount = 0;
+    }
+    return [
+      lastRow?.id ?? '',
+      String(lastRow?.revision ?? 0),
+      String(lastRow?.entries.length ?? 0),
+      lastEntry?.id ?? '',
+      String(lastEntry?.text?.length ?? 0),
+      lastEntry?.streaming === true ? '1' : '0',
+      lastEntry?.tool?.status ?? '',
+      String(lastEntry?.tool?.output?.length ?? 0),
+      thread?.status ?? '',
+      thread?.error ?? '',
+      String(swarmCount),
+    ].join('|');
+  }
+
+  private trackBottomStateChange(): void {
+    const rows = this.store?.conversation;
+    if (rows === undefined || this.store?.activeThread?.sessionId !== this.sessionId) return;
+    const nextKey = this.computeBottomStateKey();
+    const secondRow = rows.length >= 2 ? rows[rows.length - 2] : undefined;
+    const nextSecondId = secondRow?.id ?? '';
+    const nextSecondRev = secondRow?.revision ?? 0;
+    if (!this.bottomStateTracked) {
+      this.bottomStateTracked = true;
+      this.lastBottomStateKey = nextKey;
+      this.lastSecondRowId = nextSecondId;
+      this.lastSecondRowRev = nextSecondRev;
+      this.pendingBottomGrowth = false;
+      return;
+    }
+    const tailChanged = nextKey !== this.lastBottomStateKey ||
+      (nextSecondId.length > 0 && nextSecondId === this.lastSecondRowId && nextSecondRev !== this.lastSecondRowRev);
+    this.lastBottomStateKey = nextKey;
+    this.lastSecondRowId = nextSecondId;
+    this.lastSecondRowRev = nextSecondRev;
+    if (this.followReplies) {
+      this.pendingBottomGrowth = false;
+    } else if (tailChanged) {
+      this.pendingBottomGrowth = true;
+    }
   }
 
   private visibleConversationRows(): ConversationRow[] {
@@ -954,6 +1062,7 @@ export struct SessionDetailPage {
     this.syncHostMetaBox(true);
     if (this.store.activeThread?.sessionId === this.sessionId) {
       this.syncRenderWindow();
+      this.trackBottomStateChange();
     }
     if (this.stepStopGuard && !this.stepStopGuard()) {
       this.stepStopGuard = undefined;
@@ -1168,6 +1277,8 @@ export struct SessionDetailPage {
     this.stopRevealing();
     clearTimeout(this.prependFallbackTimer);
     this.prependAnchor = undefined;
+    this.flingSamples = [];
+    this.resumingPrependFling = false;
     clearTimeout(this.fieldRevealTimer);
     clearTimeout(this.findTimer);
     clearTimeout(this.toastTimer);
@@ -1290,7 +1401,7 @@ export struct SessionDetailPage {
     this.watchedGitFolder = '';
   }
 
-  private cancelSearch(consume: boolean = true): void {
+  private cancelSearch(consume: boolean = true, preserveFling: boolean = false): void {
     if (consume && this.searching && !this.findTargetEntryId) this.threadVisit?.consume(this.searchEntryId, '');
     clearTimeout(this.searchTimer);
     clearTimeout(this.scrollTimer);
@@ -1302,6 +1413,10 @@ export struct SessionDetailPage {
     this.searchText = undefined;
     this.currentSearch = undefined;
     this.searchPausedAt = undefined;
+    if (!preserveFling) {
+      if (this.flingSamples !== undefined && this.flingSamples.length > 0) this.flingSamples = [];
+      if (this.prependAnchor !== undefined) this.prependAnchor.resumeFlingVelocity = 0;
+    }
   }
 
   onSearchHitChanged(): void {
@@ -1574,6 +1689,10 @@ export struct SessionDetailPage {
     this.contentHeight = height;
     if (this.prependAnchor !== undefined) {
       if (this.applyPrependAnchor(height)) {
+        if (this.pendingBottomGrowth === true && !this.followReplies) {
+          this.hasNewBelow = true;
+          this.pendingBottomGrowth = false;
+        }
         if (this.renderStart > 0 && this.viewportHeight > 0 && height > 0 && height < this.viewportHeight * 2) {
           this.expandRenderedWindow(false);
         }
@@ -1582,11 +1701,18 @@ export struct SessionDetailPage {
     }
     const fromWindowExpand = this.pendingWindowExpandGrowth === true;
     if (grew && fromWindowExpand) this.pendingWindowExpandGrowth = false;
+    const allowNewBelow = this.bottomStateTracked === true
+      ? this.pendingBottomGrowth === true
+      : !fromWindowExpand;
     const back = this.place.laidOut(width, this.scroller.currentOffset().yOffset);
     if (this.focusedFieldId) {
-      if (grew && !fromWindowExpand) this.hasNewBelow = true;
+      if (grew && allowNewBelow) {
+        this.hasNewBelow = true;
+        this.pendingBottomGrowth = false;
+      }
       if (this.keyboardUp && !this.fieldScrolledAway) this.scheduleKeepFocusedFieldVisible();
     } else if (this.followReplies) {
+      this.pendingBottomGrowth = false;
       this.toBottom();
     } else if (this.restoreOffset !== undefined) {
       if (height > 0 && this.store.activeThread.sessionId === this.sessionId && this.store.conversation.length > 0) {
@@ -1595,8 +1721,9 @@ export struct SessionDetailPage {
       }
     } else if (back !== undefined) {
       this.toPlace(back);
-    } else if (grew && !fromWindowExpand) {
+    } else if (grew && allowNewBelow) {
       this.hasNewBelow = true;
+      this.pendingBottomGrowth = false;
     }
     if (this.renderStart > 0 && this.viewportHeight > 0 && height > 0 && height < this.viewportHeight * 2) {
       this.expandRenderedWindow(false);
@@ -1610,6 +1737,8 @@ export struct SessionDetailPage {
     clearTimeout(this.prependFallbackTimer);
     this.prependAnchor = undefined;
     this.pendingWindowExpandGrowth = false;
+    this.pendingBottomGrowth = false;
+    this.flingSamples = [];
     this.focusedFieldId = '';
     this.fieldScrolledAway = false;
     this.userScrollGesture = false;
@@ -1654,10 +1783,15 @@ export struct SessionDetailPage {
   }
 
   private onScrollStopped(): void {
+    if (this.resumingPrependFling === true) return;
+    if (this.flingSamples !== undefined && this.flingSamples.length > 0) this.flingSamples = [];
     if (!this.touchActive) this.userScrollGesture = false;
     if (this.focusedFieldId && this.focusedFieldId.length > 0 &&
       !this.fieldScrolledAway && this.keyboardUp && !this.revealingFocusedField) {
       this.keepFocusedFieldVisible();
+    }
+    if (!this.followReplies && !this.searching && this.renderStart > 0 && this.prependAnchor === undefined) {
+      this.expandRenderedWindow(false);
     }
   }
 
@@ -1673,6 +1807,9 @@ export struct SessionDetailPage {
     const atEnd = this.scroller.isAtEnd();
     this.place.scrolled(y, state !== ScrollState.Idle && (!this.focusedFieldId || this.userScrollGesture), atEnd);
     if (this.searching || state === ScrollState.Idle) {
+      if (state === ScrollState.Idle && this.flingSamples !== undefined && this.flingSamples.length > 0) {
+        this.flingSamples = [];
+      }
       if (state === ScrollState.Idle && !this.touchActive) this.userScrollGesture = false;
       if (state === ScrollState.Idle && this.focusedFieldId && this.focusedFieldId.length > 0 &&
         !this.fieldScrolledAway && this.keyboardUp && !this.revealingFocusedField) {
@@ -1690,19 +1827,34 @@ export struct SessionDetailPage {
         }
         return;
       }
-      this.cancelSearch();
+      this.cancelSearch(true, state === ScrollState.Fling);
       this.fieldScrolledAway = true;
       clearTimeout(this.fieldRevealTimer);
     } else {
-      this.cancelSearch();
+      this.cancelSearch(true, state === ScrollState.Fling);
     }
     clearTimeout(this.revealTimer);
+    if (state === ScrollState.Fling) {
+      if (this.prependAnchor === undefined) {
+        if (this.flingSamples === undefined) this.flingSamples = [];
+        this.flingSamples.push({ deltaYVp: y, atMs: Date.now() });
+        if (this.flingSamples.length > 4) this.flingSamples.shift();
+      }
+    } else if (this.flingSamples !== undefined && this.flingSamples.length > 0) {
+      this.flingSamples = [];
+    }
     if (atEnd) {
       this.followReplies = true;
       this.hasNewBelow = false;
+      this.pendingBottomGrowth = false;
     } else if (y < 0) {
       this.followReplies = false;
-      if (this.renderStart > 0) this.expandRenderedWindow(false);
+      if (this.renderStart > 0) {
+        const waitForSecondFlingFrame = state === ScrollState.Fling &&
+          this.flingSamples !== undefined && this.flingSamples.length < 2 &&
+          this.viewportHeight > 0 && this.scroller.currentOffset().yOffset > this.viewportHeight * 0.25;
+        if (!waitForSecondFlingFrame) this.expandRenderedWindow(false);
+      }
     } else if (this.followReplies && (!this.focusedFieldId || this.focusedFieldId.length === 0)) {
       this.toBottom();
     }
