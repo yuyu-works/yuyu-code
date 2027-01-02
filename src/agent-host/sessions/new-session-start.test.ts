@@ -42,8 +42,9 @@ afterEach(async () => {
 
 async function makeHarness(options?: {
   ensureReady?: () => Promise<void>
-  newSession?: () => Promise<void>
+  newSession?: (cwd: string) => Promise<void>
   projectsAdd?: () => Promise<void>
+  syncExternalConfig?: () => Promise<boolean>
   createWorktree?: () => Promise<WorktreeRecord>
   prepareWorktree?: (
     projectPath: string,
@@ -61,7 +62,9 @@ async function makeHarness(options?: {
   tempDirs.push(dir)
   const repoDir = path.join(dir, 'repo')
   const wtDir = path.join(dir, 'wt-1')
+  const scratchRoot = path.join(dir, 'scratch')
   await mkdir(repoDir, { recursive: true })
+  await mkdir(scratchRoot, { recursive: true })
 
   const eventsLog: string[] = []
   const note = (name: string): void => {
@@ -70,6 +73,8 @@ async function makeHarness(options?: {
   }
 
   let acpSeq = 0
+  let scratchSeq = 0
+  const acpCwds = new Map<string, string>()
   let modeVal = 'ask'
   const makeConfig = (): ConfigOption[] => [
     {
@@ -85,17 +90,20 @@ async function makeHarness(options?: {
     },
   ]
 
-  const newSession = vi.fn(async () => {
+  const newSession = vi.fn(async (cwd: string) => {
     note('newSession')
-    if (options?.newSession) await options.newSession()
-    return { sessionId: `acp-${++acpSeq}`, config: makeConfig() }
+    if (options?.newSession) await options.newSession(cwd)
+    const sessionId = `acp-${++acpSeq}`
+    acpCwds.set(sessionId, cwd)
+    return { sessionId, config: makeConfig() }
   })
   const setConfigOption = vi.fn(async (_sid: string, _id: string, value: string | boolean) => {
     note('setConfigOption')
     if (typeof value === 'string') modeVal = value
     return makeConfig()
   })
-  const prompt = vi.fn(async (): Promise<PromptResult> => {
+  const prompt = vi.fn(async (sessionId: string): Promise<PromptResult> => {
+    void sessionId
     note('prompt')
     return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
   })
@@ -214,8 +222,12 @@ async function makeHarness(options?: {
   }
 
   const scratch: Partial<ScratchFolders> = {
-    contains: () => false,
-    create: async () => path.join(dir, 'scratch'),
+    contains: (p: string) => p === scratchRoot || p.startsWith(`${scratchRoot}${path.sep}`),
+    create: async () => {
+      const folder = path.join(scratchRoot, `s-${++scratchSeq}`)
+      await mkdir(folder, { recursive: true })
+      return folder
+    },
   }
 
   const agents: Partial<AgentManager> = {
@@ -239,7 +251,7 @@ async function makeHarness(options?: {
     signedIn: () => {},
     sessionsChanged: () => {},
     runningConfig: () => null,
-    syncExternalConfig: async () => false,
+    syncExternalConfig: options?.syncExternalConfig ?? (async () => false),
     hasStaleConfigOptions: async () => false,
   }
 
@@ -275,8 +287,11 @@ async function makeHarness(options?: {
 
   return {
     manager,
+    dir,
     repoDir,
     wtDir,
+    acpCwds,
+    agents: agents as AgentManager,
     eventsLog,
     newSession,
     setConfigOption,
@@ -357,6 +372,256 @@ describe('prepared session adoption with requestId', () => {
     expect(recreated.id).not.toBe(prep1.id)
     expect(h.newSession).toHaveBeenCalledTimes(3)
   })
+
+  it('refuses a stale preparedId from project A when creating a session in project B', async () => {
+    const h = await makeHarness()
+    const repoB = path.join(h.dir, 'repo-b')
+    await mkdir(repoB, { recursive: true })
+
+    const prepA = await h.manager.prepare(
+      { agentId: 'claude-code', projectPath: h.repoDir },
+      'win-1',
+    )
+    const created = await h.manager.create(
+      {
+        agentId: 'claude-code',
+        projectPath: repoB,
+        preparedId: prepA.id,
+        requestId: 'req-project-b',
+        prompt: [{ type: 'text', text: 'Work in B only' }],
+      },
+      'win-1',
+    )
+
+    expect(created.id).not.toBe(prepA.id)
+    expect(created.projectPath).toBe(repoB)
+    await vi.waitFor(() => expect(h.prompt).toHaveBeenCalledTimes(1))
+    const promptedAcpId = h.prompt.mock.calls[0]![0]
+    expect(h.acpCwds.get(promptedAcpId)).toBe(repoB)
+    expect(promptedAcpId).not.toBe(prepA.acpSessionId)
+
+    // Another create in project B still cannot adopt prepA either.
+    const secondB = await h.manager.create(
+      {
+        agentId: 'claude-code',
+        projectPath: repoB,
+        preparedId: prepA.id,
+        requestId: 'req-project-b-2',
+        prompt: [{ type: 'text', text: 'Second turn in B' }],
+      },
+      'win-1',
+    )
+    expect(secondB.id).not.toBe(prepA.id)
+    expect(secondB.projectPath).toBe(repoB)
+  })
+
+  it('refuses prepared adoption across no-project and project targets in both directions', async () => {
+    const h = await makeHarness()
+
+    // 1. No-project prepared session must not be adopted by a real project create.
+    const prepScratch = await h.manager.prepare(
+      { agentId: 'claude-code', projectPath: null },
+      'win-1',
+    )
+    const forProject = await h.manager.create(
+      {
+        agentId: 'claude-code',
+        projectPath: h.repoDir,
+        preparedId: prepScratch.id,
+        requestId: 'req-scratch-to-project',
+        prompt: [{ type: 'text', text: 'In project' }],
+      },
+      'win-1',
+    )
+    expect(forProject.id).not.toBe(prepScratch.id)
+    expect(forProject.scratch).toBe(false)
+    expect(forProject.projectPath).toBe(h.repoDir)
+    await vi.waitFor(() => expect(h.prompt).toHaveBeenCalledTimes(1))
+    expect(h.acpCwds.get(h.prompt.mock.calls[0]![0])).toBe(h.repoDir)
+
+    // 2. Real-project prepared session must not be adopted by a no-project create.
+    const prepProject = await h.manager.prepare(
+      { agentId: 'claude-code', projectPath: h.repoDir },
+      'win-2',
+    )
+    const forScratch = await h.manager.create(
+      {
+        agentId: 'claude-code',
+        projectPath: null,
+        preparedId: prepProject.id,
+        requestId: 'req-project-to-scratch',
+        prompt: [{ type: 'text', text: 'In scratch' }],
+      },
+      'win-2',
+    )
+    expect(forScratch.id).not.toBe(prepProject.id)
+    expect(forScratch.scratch).toBe(true)
+    expect(forScratch.projectPath).not.toBe(h.repoDir)
+    await vi.waitFor(() => expect(h.prompt).toHaveBeenCalledTimes(2))
+    expect(h.acpCwds.get(h.prompt.mock.calls[1]![0])).toBe(forScratch.projectPath)
+  })
+
+  it('refuses prepared adoption when the target working directory (worktree) differs', async () => {
+    const h = await makeHarness()
+    const wt2 = path.join(h.dir, 'wt-2')
+    await mkdir(wt2, { recursive: true })
+
+    // Create a parent session in wt-1 and prepare a child session in wt-1.
+    const parent = await h.manager.create(
+      {
+        agentId: 'claude-code',
+        projectPath: h.repoDir,
+        worktree: { base: 'main', branch: 'feat/wt-1' },
+      },
+      'win-1',
+    )
+    const prepChild = await h.manager.prepare(
+      { agentId: 'claude-code', projectPath: h.repoDir, parentId: parent.id },
+      'win-1',
+    )
+    // Simulate parent moving to a different worktree while the old preparedId is still sent.
+    const parentLive = (
+      h.manager as unknown as { live: Map<string, { record: { worktree?: WorktreeRecord } }> }
+    ).live.get(parent.id)!
+    parentLive.record.worktree = {
+      path: wt2,
+      branch: 'feat/wt-2',
+      base: 'main',
+      baseOid: BASE_OID,
+    }
+
+    const child = await h.manager.create(
+      {
+        agentId: 'claude-code',
+        projectPath: h.repoDir,
+        parentId: parent.id,
+        preparedId: prepChild.id,
+        requestId: 'req-different-worktree',
+        prompt: [{ type: 'text', text: 'Run in wt-2' }],
+      },
+      'win-1',
+    )
+    expect(child.id).not.toBe(prepChild.id)
+    expect(child.worktree?.path).toBe(wt2)
+    await vi.waitFor(() => expect(h.prompt).toHaveBeenCalledTimes(1))
+    expect(h.acpCwds.get(h.prompt.mock.calls[0]![0])).toBe(wt2)
+  })
+
+  it('refuses prepared adoption across different windows (portId)', async () => {
+    const h = await makeHarness()
+
+    const prepWin1 = await h.manager.prepare(
+      { agentId: 'claude-code', projectPath: h.repoDir },
+      'win-1',
+    )
+    const createdWin2 = await h.manager.create(
+      {
+        agentId: 'claude-code',
+        projectPath: h.repoDir,
+        preparedId: prepWin1.id,
+        requestId: 'req-other-window',
+        prompt: [{ type: 'text', text: 'From window 2' }],
+      },
+      'win-2',
+    )
+
+    expect(createdWin2.id).not.toBe(prepWin1.id)
+    await vi.waitFor(() => expect(h.prompt).toHaveBeenCalledTimes(1))
+    expect(h.prompt.mock.calls[0]![0]).not.toBe(prepWin1.acpSessionId)
+
+    // Window 1's prepared session was not consumed by window 2.
+    expect(h.manager.summary(prepWin1.id).prepared).toBeDefined()
+  })
+
+  it('refuses adopting a prepared session once its slot is marked stale', async () => {
+    let externalChanged = false
+    let blockNextPrepare: ReturnType<typeof deferred<void>> | null = null
+    const h = await makeHarness({
+      syncExternalConfig: async () => externalChanged,
+      newSession: async () => {
+        if (blockNextPrepare) await blockNextPrepare.promise
+      },
+    })
+
+    const prepStale = await h.manager.prepare(
+      { agentId: 'claude-code', projectPath: h.repoDir },
+      'win-1',
+    )
+
+    // Trigger external config change so win-1's slot is marked stale while replacement fails.
+    externalChanged = true
+    blockNextPrepare = deferred<void>()
+    const failingRefresh = h.manager.prepare(
+      { agentId: 'claude-code', projectPath: h.repoDir },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.newSession).toHaveBeenCalledTimes(2))
+    blockNextPrepare.reject(new HostError('agent_unavailable', 'refresh failed'))
+    await expect(failingRefresh).rejects.toMatchObject({ code: 'agent_unavailable' })
+    externalChanged = false
+    blockNextPrepare = null
+
+    const created = await h.manager.create(
+      {
+        agentId: 'claude-code',
+        projectPath: h.repoDir,
+        preparedId: prepStale.id,
+        requestId: 'req-stale-prepared',
+        prompt: [{ type: 'text', text: 'Fresh after stale' }],
+      },
+      'win-1',
+    )
+
+    expect(created.id).not.toBe(prepStale.id)
+    await vi.waitFor(() => expect(h.prompt).toHaveBeenCalledTimes(1))
+    expect(h.prompt.mock.calls[0]![0]).not.toBe(prepStale.acpSessionId)
+  })
+
+  it.each(['ensureReady', 'newSession'] as const)(
+    'deduplicates cross-window requestId retries while waiting for sign-in (%s) so the first prompt runs once after sign-in',
+    async (stage) => {
+      let needAuth = true
+      const h = await makeHarness({
+        ensureReady:
+          stage === 'ensureReady'
+            ? async () => {
+                if (needAuth) throw new HostError('auth_required', 'Please sign in')
+              }
+            : undefined,
+        newSession:
+          stage === 'newSession'
+            ? async () => {
+                if (needAuth) throw new HostError('auth_required', 'Please sign in')
+              }
+            : undefined,
+      })
+
+      const params = {
+        agentId: 'claude-code' as const,
+        projectPath: h.repoDir,
+        requestId: `req-auth-${stage}`,
+        prompt: [{ type: 'text' as const, text: 'Run once after sign-in' }],
+      }
+      const first = await h.manager.create(params, 'win-1')
+      expect(first.status).toBe('auth_required')
+
+      // Retrying the same requestId from another window must return the same live auth_required session.
+      const retried = await h.manager.create(params, 'win-2')
+      expect(retried.id).toBe(first.id)
+      expect(retried.status).toBe('auth_required')
+      expect(h.prompt).not.toHaveBeenCalled()
+
+      // Sign-in completes: only one session should retry and run the first prompt once.
+      needAuth = false
+      h.agents.hooks!.signedIn('claude-code')
+      await vi.waitFor(() => expect(h.prompt).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(h.manager.summary(first.id).status).toBe('ready'))
+
+      expect(h.manager.list()).toHaveLength(1)
+      expect(h.manager.list()[0]!.id).toBe(first.id)
+      expect(h.prompt).toHaveBeenCalledTimes(1)
+    },
+  )
 })
 
 describe('parallel ensureReady and worktree creation', () => {

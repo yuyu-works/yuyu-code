@@ -25928,6 +25928,120 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(fitsPreparedSession({ ...createCalls[4]!, source: 'user' })).toBe(false)
     })
 
+    it('ignores late prepared summaries whose folder or scratch target disagrees with the current New session selection', async () => {
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+      const optionsMod = await import('./agent-options')
+
+      let resolvePrepareB!: (summary: SessionSummary) => void
+      const prepareB = new Promise<SessionSummary>((resolve) => {
+        resolvePrepareB = resolve
+      })
+      const makeSummary = (
+        id: string,
+        projectPath: string,
+        overrides: Partial<SessionSummary> = {},
+      ): SessionSummary =>
+        ({
+          id,
+          agentId: 'codex',
+          projectPath,
+          scratch: false,
+          title: null,
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 1,
+          updatedAt: 1,
+          parentId: null,
+          origin: 'user',
+          routine: null,
+          bot: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: `acp-${id}`,
+          prepared: { config: [], commands: [], notices: [], openedAt: 10 },
+          ...overrides,
+        }) as SessionSummary
+
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.prepare') {
+          const p = params as { projectPath?: string | null }
+          if (p.projectPath === '/repo/b') return prepareB
+          return Promise.resolve(makeSummary('prep-other', p.projectPath ?? '/scratch/s1'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Switch New session to project B; sessions.prepare for B is still in flight.
+      const openingB = preparedMod.prepare({
+        hostId: null,
+        agentId: 'codex',
+        projectPath: '/repo/b',
+        parentId: null,
+      })
+
+      // Late summary from project A (same host and agent, newer openedAt) must be rejected.
+      preparedMod.receivePrepared(
+        makeSummary('prep-a-late', '/repo/a', {
+          prepared: { config: [], commands: [], notices: [], openedAt: 99 },
+        }),
+        null,
+      )
+      expect(optionsMod.useAgentOptionsStore.getState().prepared?.summary).toBeNull()
+
+      // Late scratch summary while targeting real project B must also be rejected.
+      preparedMod.receivePrepared(
+        makeSummary('prep-scratch-late', '/scratch/s1', {
+          scratch: true,
+          prepared: { config: [], commands: [], notices: [], openedAt: 100 },
+        }),
+        null,
+      )
+      expect(optionsMod.useAgentOptionsStore.getState().prepared?.summary).toBeNull()
+
+      // Matching summary for project B is accepted.
+      const summaryB = makeSummary('prep-b', '/repo/b', {
+        prepared: { config: [], commands: [], notices: [], openedAt: 20 },
+      })
+      preparedMod.receivePrepared(summaryB, null)
+      expect(optionsMod.useAgentOptionsStore.getState().prepared?.summary?.id).toBe('prep-b')
+
+      // Even after B is ready, a late summary from project A with a newer openedAt must not replace B.
+      preparedMod.receivePrepared(
+        makeSummary('prep-a-newer', '/repo/a', {
+          prepared: { config: [], commands: [], notices: [], openedAt: 200 },
+        }),
+        null,
+      )
+      expect(optionsMod.useAgentOptionsStore.getState().prepared?.summary?.id).toBe('prep-b')
+
+      resolvePrepareB(summaryB)
+      await openingB
+
+      // Switching to No project rejects late project B summaries and accepts scratch summaries.
+      const openingScratch = preparedMod.prepare({
+        hostId: null,
+        agentId: 'codex',
+        projectPath: null,
+        parentId: null,
+      })
+      preparedMod.receivePrepared(
+        makeSummary('prep-b-late', '/repo/b', {
+          scratch: false,
+          prepared: { config: [], commands: [], notices: [], openedAt: 300 },
+        }),
+        null,
+      )
+      expect(optionsMod.useAgentOptionsStore.getState().prepared?.summary).toBeNull()
+      await openingScratch
+    })
+
     it('preserves worktree across consecutive retries when a retry also fails', async () => {
       const actionsMod = await import('@renderer/app/actions')
       const pendingMod = await import('./pending-sessions')

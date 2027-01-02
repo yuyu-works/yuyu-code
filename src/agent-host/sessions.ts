@@ -21,6 +21,7 @@ import {
   resolveRuntime,
   type PrefetchedRuntime,
 } from './sessions/prefetch-runtime'
+import { matchesPreparedSession, type PreparedMatchParams } from './sessions/prepared-match'
 import { evaluateExistingWorktreeAccess } from './sessions/external-worktree-policy'
 import { shouldPreservePendingRewind } from './sessions/rewind-failure'
 import { isExistingWorktreeRequest } from '@shared/existing-worktree'
@@ -16269,7 +16270,11 @@ export class SessionManager {
         runCreate,
         (made) => this.summary(made!),
         ({ id }) => id,
-        (made) => this.records.has(made!),
+        (made) => {
+          if (this.records.has(made!)) return true
+          const live = this.live.get(made!)
+          return live !== undefined && !live.closing && !live.prepared
+        },
       )
     }
     const botCreateKey =
@@ -16351,7 +16356,7 @@ export class SessionManager {
     // has answered the window, adopt the matching in-flight prepared session for this port instead
     // of launching a duplicate cold session concurrently.
     const preparedCandidate =
-      !commandTools && !role ? this.preparedCandidateForCreate(params, portId) : null
+      !commandTools && !role ? await this.preparedCandidateForCreate(params, portId) : null
     if (preparedCandidate) {
       const adopted = await this.adopt({
         agentId: params.agentId,
@@ -18633,33 +18638,43 @@ export class SessionManager {
     }
   }
 
+  private matchesPrepared(
+    live: Live | undefined,
+    params: PreparedMatchParams,
+    projectPath: string | null,
+    portId?: string,
+    resolved?: ReturnType<SessionManager['resolveInitialProvider']>,
+  ): live is Live {
+    return matchesPreparedSession(live, params, {
+      projectPath,
+      portId,
+      platform: this.deps.platform,
+      slot: live?.prepared ? this.preparedSlots.get(live.prepared.portId) : undefined,
+      parent:
+        params.parentId !== undefined
+          ? (this.live.get(params.parentId)?.record ?? this.records.get(params.parentId))
+          : undefined,
+      resolved,
+    })
+  }
+
   private matchingReadyPrepared(
     params: {
       agentId: AgentId
       projectPath: string | null
+      projectOwner?: string
       parentId?: string
       preparedId?: string
     },
     projectPath: string,
     portId?: string,
   ): Live | null {
-    if (params.preparedId === undefined) return null
-    const asked = this.live.get(params.preparedId)
-    if (!asked?.prepared || asked.prepared.bot || asked.record.agentId !== params.agentId) {
-      return null
-    }
-    if (portId !== undefined && asked.prepared.portId !== portId) return null
-    if (asked.record.parentId !== (params.parentId ?? null)) return null
-    if (asked.thread.session.status !== 'ready') return null
-    if (this.preparedSlots.get(asked.prepared.portId)?.stale) return null
-    if (
-      params.projectPath === null
-        ? !asked.prepared.scratch
-        : !samePath(asked.record.projectPath, projectPath, this.deps.platform)
-    ) {
-      return null
-    }
-    return asked
+    const asked = params.preparedId !== undefined ? this.live.get(params.preparedId) : undefined
+    return asked &&
+      asked.thread.session.status === 'ready' &&
+      this.matchesPrepared(asked, params, projectPath, portId)
+      ? asked
+      : null
   }
 
   /**
@@ -18713,50 +18728,26 @@ export class SessionManager {
    * supplied, or the window's matching in-flight/ready prepared session for the same agent, folder
    * and parent when the first send races ahead of `sessions.prepare`'s response.
    */
-  private preparedCandidateForCreate(
+  private async preparedCandidateForCreate(
     params: CreateParams,
     portId?: string,
-  ): { preparedId: string; options?: Record<string, string | boolean> } | null {
+  ): Promise<{ preparedId: string; options?: Record<string, string | boolean> } | null> {
     if (!fitsPreparedSession(params)) return null
+    const targetPath =
+      params.projectPath === null
+        ? null
+        : await this.deps.projects.resolveDirectory(params.projectPath).catch(() => null)
     const resolved = this.resolveInitialProvider(params.agentId, params.provider, params.options)
+    let candidate: Live | undefined
     if (params.preparedId !== undefined) {
-      const held = this.live.get(params.preparedId)
-      if (held?.prepared?.bot) return null
-      // Its folders are those of the project it was opened for.
-      if (held?.prepared && held.prepared.params?.projectOwner !== params.projectOwner) return null
-      const heldPid = held?.record.provider?.providerId ?? null
-      const wantedPid = resolved.provider?.providerId ?? null
-      const heldModel = held?.record.provider?.model?.trim() || null
-      const wantedModel = resolved.provider?.model?.trim() || null
-      const heldExplicit = held?.record.explicitOfficial === true
-      if (
-        held &&
-        (heldPid !== wantedPid ||
-          (wantedModel !== null && heldModel !== wantedModel) ||
-          heldExplicit !== resolved.explicitOfficial)
-      ) {
-        return null
-      }
-      return {
-        preparedId: params.preparedId,
-        ...(params.options ? { options: resolved.options } : {}),
-      }
+      candidate = this.live.get(params.preparedId)
+    } else if (portId !== undefined) {
+      const slot = this.preparedSlots.get(portId)
+      const held = slot ? (slot.next ?? (slot.stale ? null : slot.current)) : null
+      candidate = held ?? undefined
     }
-    if (portId === undefined) return null
-    const slot = this.preparedSlots.get(portId)
-    if (!slot) return null
-    const key = preparedKey({
-      agentId: params.agentId,
-      projectPath: params.projectPath,
-      ...(params.projectOwner !== undefined ? { projectOwner: params.projectOwner } : {}),
-      ...(params.parentId !== undefined ? { parentId: params.parentId } : {}),
-      provider: resolved.provider,
-      explicitOfficial: resolved.explicitOfficial,
-    })
-    const candidate = slot.next ?? (slot.stale ? null : slot.current)
-    if (!candidate?.prepared || candidate.prepared.adopting || candidate.prepared.key !== key) {
-      return null
-    }
+    if (!this.matchesPrepared(candidate, params, targetPath, portId, resolved)) return null
+    if (candidate.prepared!.adopting) return null
     return {
       preparedId: candidate.id,
       ...(params.options ? { options: resolved.options } : {}),
@@ -18791,7 +18782,9 @@ export class SessionManager {
     const { portId, key } = asked.prepared
     const slot = this.preparedSlots.get(portId)
     const live = slot?.stale && slot.next?.prepared?.key === key ? slot.next : asked
-    if (!live.prepared || live.prepared.adopting) return null
+    if (!live.prepared || live.prepared.adopting || (slot?.stale && slot.next !== live)) {
+      return null
+    }
     let finishAdopting!: () => void
     const adopting = new Promise<void>((resolve) => {
       finishAdopting = resolve
