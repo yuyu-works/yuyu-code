@@ -65,7 +65,6 @@ import { countDraftedRows, draftedIdsKeyForRows, prioritizeDraftRows } from '@sh
 import { resetSidebarScrollForHostFilter } from '@shared/sidebar-glide'
 import { filterSidebarRowsByStatus, shouldBypassSidebarRowLimit } from '@shared/sidebar-view'
 import { computeManualProjectMove } from '@shared/sidebar-sortable'
-import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
 import { newSession } from '@renderer/app/actions'
 import { opens } from '@renderer/features/theme-components/active'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
@@ -248,7 +247,7 @@ import { RemoveProjectDialog } from './remove-project'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
 import { collapsedFolderStatus, folderStatusText, type FolderStatus } from './folder-status'
-import { MIN_HIDDEN_ROWS, resolveGroupRows, ROWS_SHOWN } from './row-limit'
+import { MIN_HIDDEN_ROWS, resolveGroupRows, rowInSight, ROWS_SHOWN } from './row-limit'
 import { RowEnd, SessionIndicator } from './session-indicator'
 import { ProjectSessionRow } from './project-session-row'
 import {
@@ -1982,6 +1981,30 @@ export function HostPinnedSortMenuItems() {
 }
 
 /**
+ * Returns the active session/task id only when it belongs to a row past ROWS_SHOWN that would
+ * actually be folded behind "Show N more" (not already kept visible by `rowInSight`).
+ */
+function tailFoldedShownId(
+  main: ReturnType<typeof useViewStore.getState>['main'],
+  rows: readonly SidebarRow[],
+  draftedIds: ReadonlySet<string>,
+): string | null {
+  if (rows.length < ROWS_SHOWN + MIN_HIDDEN_ROWS) return null
+  const id = main.kind === 'session' ? main.sessionId : main.kind === 'task' ? main.taskId : null
+  if (!id) return null
+  let matched = false
+  let hidden = 0
+  for (let i = ROWS_SHOWN; i < rows.length; i++) {
+    const r = rows[i]!
+    if (rowInSight(r, null, draftedIds)) continue
+    hidden++
+    if (!matched && rowInSight(r, id, draftedIds)) matched = true
+    if (matched && hidden >= MIN_HIDDEN_ROWS) return id
+  }
+  return null
+}
+
+/**
  * A project's folder and its sessions and tasks, the latest first, or with a null project the
  * sessions started with No project on `hostId`, if any. An offline host's offer nothing to start.
  */
@@ -2109,40 +2132,17 @@ export const ProjectGroup = memo(function ProjectGroup({
         : activeOrderedRows,
     [activeOrderedRows, hasStatusFilters, sessionStatusFilters, away],
   )
-  // Only re-render when the active session/task falls into the truncated tail past ROWS_SHOWN.
+  // Only re-render when the active session/task would actually be folded past ROWS_SHOWN.
   const shownRowIdInTail = useViewStore((s) => {
-    if (hasStatusFilters || !open || rows.length < ROWS_SHOWN + MIN_HIDDEN_ROWS) {
+    if (
+      hasStatusFilters ||
+      s.collapsedProjects[key] ||
+      s.allRowsShown[key] ||
+      rows.length < ROWS_SHOWN + MIN_HIDDEN_ROWS
+    ) {
       return null
     }
-    const id =
-      s.main.kind === 'session' ? s.main.sessionId : s.main.kind === 'task' ? s.main.taskId : null
-    if (!id) return null
-    for (let i = ROWS_SHOWN; i < rows.length; i++) {
-      const r = rows[i]!
-      if (r.kind === 'session') {
-        if (r.node.summary.id === id || r.node.children.some((c) => c.summary.id === id)) {
-          return id
-        }
-      } else if (r.kind === 'bot-work') {
-        if (
-          r.nodes.some(
-            (node) => node.summary.id === id || node.children.some((c) => c.summary.id === id),
-          )
-        ) {
-          return id
-        }
-      } else {
-        if (
-          r.task.id === id ||
-          (r.origin &&
-            (r.origin.summary.id === id || r.origin.children.some((c) => c.summary.id === id))) ||
-          allTaskStepSessionIds(r.task).includes(id)
-        ) {
-          return id
-        }
-      }
-    }
-    return null
+    return tailFoldedShownId(s.main, rows, projectDraftedIds)
   })
   const hasBotWork = useMemo(() => tree.some((node) => node.summary.origin === 'bot_work'), [tree])
   const activeBotWorkIds = useBotsStore(
@@ -2308,7 +2308,10 @@ export const ProjectGroup = memo(function ProjectGroup({
     }
   }, [hasStatusFilters, rows, allShown, activeShownId, projectDraftedIds])
   const toggleShowAll = (nextShown: boolean) => {
-    setCollapsedOverShownId(nextShown ? null : shownRowIdInTail)
+    const currentTailId = nextShown
+      ? null
+      : tailFoldedShownId(useViewStore.getState().main, rows, projectDraftedIds)
+    setCollapsedOverShownId(currentTailId)
     showAllRows(key, nextShown)
   }
   const showingAllRows = open && allShown && collapsible
@@ -2479,7 +2482,8 @@ function ProjectGroupHeader({
         folderRow.toggleAttribute('data-stuck', nextStuck)
       }
     }
-    syncStuck()
+    // Let ResizeObserver perform the initial post-layout check before paint instead of forcing a
+    // synchronous reflow immediately after mounting hundreds of rows.
     nav.addEventListener('scroll', syncStuck, { passive: true, capture: true })
     const observer = new ResizeObserver(syncStuck)
     observer.observe(nav)

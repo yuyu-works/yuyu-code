@@ -469,4 +469,159 @@ describe('sidebar page switch row re-renders', () => {
 
     guard.restore()
   })
+
+  it('skips ProjectGroup re-renders when switching to tail rows already in sight or when all rows are shown', async () => {
+    setSessions(15, running)
+    act(() => {
+      useViewStore.setState({
+        main: { kind: 'session', sessionId: 'S1' } as never,
+        activeSessionsFirst: false,
+      })
+    })
+    const guard = mountGuard()
+    const { container, unmount } = render(
+      <TooltipProvider>
+        <SidebarList />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    guard.expectNoCrash('Tail running switch')
+
+    // Case A: tail row is running (already kept in sight by rowInSight).
+    foldCounts.reset()
+    rowCounts.reset()
+    act(() => {
+      useViewStore.setState({ main: { kind: 'session', sessionId: 'S11' } as never })
+    })
+    await settle()
+    expect(foldCounts.total).toBe(0)
+    expect(rowCounts.total).toBeLessThanOrEqual(4)
+    expect(container.querySelector('[data-session-id="S11"]')).not.toBeNull()
+    unmount()
+
+    // Case B: idle list with allRowsShown enabled.
+    setSessions(15)
+    act(() => {
+      useViewStore.setState({
+        main: { kind: 'session', sessionId: 'S1' } as never,
+        allRowsShown: { [SITE]: true },
+        activeSessionsFirst: false,
+      })
+    })
+    const rendered = render(
+      <TooltipProvider>
+        <SidebarList />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    foldCounts.reset()
+    rowCounts.reset()
+    act(() => {
+      useViewStore.setState({ main: { kind: 'session', sessionId: 'S11' } as never })
+    })
+    await settle()
+    expect(foldCounts.total).toBe(0)
+    expect(rowCounts.total).toBeLessThanOrEqual(4)
+
+    // Case C: manual "Show less" collapses the active tail row, and switching to another folded
+    // tail row reveals it again (collapsedOverShownId preserved).
+    const more = () => rendered.container.querySelector<HTMLElement>('.kettu-side-more')!
+    fireEvent.click(more())
+    await settle()
+    expect(rendered.container.querySelector('[data-session-id="S11"]')).toBeNull()
+
+    act(() => {
+      useViewStore.setState({ main: { kind: 'session', sessionId: 'S10' } as never })
+    })
+    await settle()
+    expect(rendered.container.querySelector('[data-session-id="S10"]')).not.toBeNull()
+    guard.restore()
+  })
+
+  it('defers syncStuck layout reads to ResizeObserver when showing all rows', async () => {
+    const origRO = globalThis.ResizeObserver
+    const callbacks: ResizeObserverCallback[] = []
+    class DeferredRO {
+      private cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb
+        callbacks.push(cb)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+      trigger() {
+        this.cb([], this as unknown as ResizeObserver)
+      }
+    }
+    vi.stubGlobal('ResizeObserver', DeferredRO)
+    try {
+      setSessions(10)
+      act(() => {
+        useViewStore.setState({
+          main: { kind: 'session', sessionId: 'S1' } as never,
+          activeSessionsFirst: false,
+        })
+      })
+      const guard = mountGuard()
+      const { container } = render(
+        <TooltipProvider>
+          <div className="ui-as-side__nav">
+            <SidebarList />
+          </div>
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      await settle()
+      guard.expectNoCrash('Deferred syncStuck')
+
+      const folderRow = container.querySelector<HTMLDivElement>(`[data-project-row="${SITE}"]`)!
+      const rectSpy = vi.spyOn(folderRow, 'getBoundingClientRect').mockReturnValue({
+        top: 40,
+        bottom: 70,
+        left: 0,
+        right: 200,
+        width: 200,
+        height: 30,
+        x: 0,
+        y: 40,
+        toJSON: () => ({}),
+      })
+      const parentSpy = vi
+        .spyOn(folderRow.parentElement!, 'getBoundingClientRect')
+        .mockReturnValue({
+          top: 0,
+          bottom: 400,
+          left: 0,
+          right: 200,
+          width: 200,
+          height: 400,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        })
+      callbacks.length = 0
+      rectSpy.mockClear()
+
+      const more = container.querySelector<HTMLElement>('.kettu-side-more')!
+      fireEvent.click(more)
+      await settle()
+
+      // Must not read layout synchronously right after mounting all rows.
+      expect(rectSpy).not.toHaveBeenCalled()
+      expect(callbacks.length).toBeGreaterThan(0)
+
+      // Once ResizeObserver fires after layout (before paint), data-stuck is applied.
+      for (const cb of callbacks) cb([], {} as ResizeObserver)
+      expect(folderRow.hasAttribute('data-stuck')).toBe(true)
+      rectSpy.mockRestore()
+      parentSpy.mockRestore()
+      guard.restore()
+    } finally {
+      vi.stubGlobal('ResizeObserver', origRO)
+    }
+  })
 })
