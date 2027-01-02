@@ -911,6 +911,33 @@ describe('input following an image paste', () => {
     expect(h.inputs()).toEqual([paste, { kind: 'text', text: 'after' }])
   })
 
+  it('does not paste a picture that came after its time was up', async () => {
+    const h = await ready()
+    const info = new TextEncoder().encode(JSON.stringify(imageInfo(h.png)))
+    h.clip.push(clipFrame(1, 1, h.png.length, info, true))
+    await advance()
+    h.send({ type: 'clipboard.target', id: 1 })
+    await advance(8_100)
+    h.clip.push(clipFrame(3, 1, 0, h.png))
+    await advance(250)
+    expect(h.images).toEqual([h.png])
+    expect(h.inputs()).toEqual([])
+  })
+
+  it('goes on with a picture when a text is pasted behind a replaced one', async () => {
+    const h = await ready()
+    const info = new TextEncoder().encode(JSON.stringify(imageInfo(h.png)))
+    h.clip.push(clipFrame(1, 1, h.png.length, info, true))
+    await advance()
+    for (const id of [1, 3]) h.send({ type: 'clipboard.target', id })
+    h.clip.push(clipFrame(4, 3))
+    h.send(pasteOf('after'))
+    h.clip.push(clipFrame(3, 1, 0, h.png))
+    await advance(250)
+    expect(h.images).toEqual([h.png])
+    expect(h.inputs()[0]).toEqual(paste)
+  })
+
   it('pastes a picture whose place came while it was being written', async () => {
     const h = await ready()
     const writing = Promise.withResolvers<void>()

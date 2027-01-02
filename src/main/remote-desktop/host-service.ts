@@ -2381,11 +2381,11 @@ export class RemoteDesktopHostService {
     if (parsed.type === 'clipboard.cancel') return viewer.clip?.link.cancel()
     if (parsed.type === 'input' && this.sleepInput(viewer, parsed.event)) return
     if ((parsed.type === 'input' || parsed.type === 'clipboard') && !this.canInput(viewer)) return
-    if (target.paste && (parsed.type === 'input' || parsed.type === 'input.releaseAll')) {
+    const { image, paste } = target
+    if ((image || paste) && (parsed.type === 'input' || parsed.type === 'input.releaseAll')) {
       if (!current()) return
-      const image = target.image
       const event = parsed.type === 'input' ? parsed.event : undefined
-      const pending = image ? image.wait(event) : target.paste
+      const pending = image ? image.wait(event) : paste
       if (pending) {
         await pending
         if (!current() || (image && !image.allows(event))) return

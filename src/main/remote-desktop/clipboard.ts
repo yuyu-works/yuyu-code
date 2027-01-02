@@ -364,8 +364,10 @@ export class ClipboardShare {
       write: (bytes) => sink.write(bytes),
       failed: () => clip.close(),
       large: () => this.peer?.send({ type: 'clipboard.image', status: 'large' }),
-      image: (bytes, offer) =>
-        deliver(
+      image: (bytes, offer) => {
+        // From here on only a picture that still waits for its contents is pasted.
+        if (file?.id === offer.id) file = undefined
+        return deliver(
           offer,
           (committed, expected) =>
             this.clipboard.writeImage!(bytes, offer.signal, expected, committed),
@@ -375,13 +377,14 @@ export class ClipboardShare {
               id: offer.id,
               status: pasted ? 'pasted' : 'stored',
             }),
-        ),
+        )
+      },
     })
     const clip: HostClip = {
       files,
       link,
       get placing() {
-        return [...images.values()].some((image) => !image.placed)
+        return [...images.values()].some((image) => !image.placed || image.pending)
       },
       blur: (discard) => {
         file = undefined
