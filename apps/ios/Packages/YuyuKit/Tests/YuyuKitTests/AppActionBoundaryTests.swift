@@ -492,4 +492,20 @@ struct AppActionBoundaryTests {
     #expect(refs.contains("app.openArtifact(link, on: host)"))
     #expect(refs.components(separatedBy: "app.dismissSheetsInWindow()").count - 1 == 3)
   }
+
+  @Test func tableCellsHandleLinksBeforeInlineCodeMatchingProse() throws {
+    let parsed = try AttributedString(markdown: "[`src/a.ts`](src/a.ts)")
+    let run = try #require(parsed.runs.first)
+    #expect(run.inlinePresentationIntent?.contains(.code) == true)
+    let url = try #require(run.link)
+    let wrapped = try #require(LocalFileLink.wrap(url))
+    #expect(!LocalFileLink.isUnopenableFileLink(wrapped, hasOpener: true))
+    #expect(LocalFileLink.isUnopenableFileLink(wrapped, hasOpener: false))
+
+    let table = try source(
+      "Artifacts/DocumentViewer", from: "private func lightweightCellText(", to: "private static func cellFormulas(")
+    let linkBranch = try #require(table.range(of: "} else if let url = run.link {"))
+    let codeBranch = try #require(table.range(of: "} else if run.inlinePresentationIntent?.contains(.code) == true {"))
+    #expect(linkBranch.lowerBound < codeBranch.lowerBound)
+  }
 }
