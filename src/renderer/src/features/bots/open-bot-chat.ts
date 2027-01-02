@@ -9,7 +9,7 @@ import { ensureBotChat } from '@renderer/stores/bot-pages'
 import { botMissing, useBotsStore } from '@renderer/stores/bots'
 import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openBot, openSession, useViewStore } from '@renderer/stores/view'
+import { guardViewChange, openBot, openSession, useViewStore } from '@renderer/stores/view'
 
 /**
  * Selects the unarchived chat owning `sessionId` inside `botId` when present. A chat the Bot's view
@@ -62,28 +62,47 @@ export function openBotChat(
   entryId: string | null = null,
   options?: { replace?: boolean },
 ): void {
-  const state = useBotsStore.getState()
-  const owner = state.byId[ownerId]
-  const bot = owner && !botChatOfSession(owner, sessionId) ? (botOfChat(sessionId) ?? owner) : owner
-  const botId = bot?.id ?? ownerId
-  const chat = bot ? botChatOfSession(bot, sessionId) : null
-  const shown = chat && !chat.archived ? chat : null
-  if (botMissing(state, botId)) {
-    // Some entry points open a chat directly, including the shell promoting a session to a Bot.
-    const main = useViewStore.getState().main
-    if (sessionId && (main.kind !== 'session' || main.sessionId !== sessionId)) {
-      openSession(sessionId, useSessionsStore.getState().byId[sessionId]?.projectPath ?? '')
-    }
-  } else {
-    selectBotChatSession(botId, sessionId)
-    openBot(botId, options)
+  const resolve = () => {
+    const state = useBotsStore.getState()
+    const owner = state.byId[ownerId]
+    const bot =
+      owner && !botChatOfSession(owner, sessionId) ? (botOfChat(sessionId) ?? owner) : owner
+    const botId = bot?.id ?? ownerId
+    return { state, bot, botId }
   }
-  const loading = !chat && bot && botHasMoreChats(bot) ? sessionId : null
-  const target = shown?.sessionId ?? loading ?? bot?.mainSessionId ?? sessionId ?? null
-  if (target && entryId) {
-    revealMessage({ sessionId: target, entryId, pos: null })
-    requestAnimationFrame(() => emitAppEvent({ kind: 'reveal-entry', sessionId: target, entryId }))
-  }
+  const initial = resolve()
+  const before = useViewStore.getState()
+  const missing = botMissing(initial.state, initial.botId)
+  const leavesMain = missing
+    ? Boolean(sessionId && (before.main.kind !== 'session' || before.main.sessionId !== sessionId))
+    : before.main.kind !== 'bot' || before.main.botId !== initial.botId || before.botManage !== null
+
+  guardViewChange(
+    () => {
+      const { state, bot, botId } = resolve()
+      const chat = bot ? botChatOfSession(bot, sessionId) : null
+      const shown = chat && !chat.archived ? chat : null
+      if (botMissing(state, botId)) {
+        // Some entry points open a chat directly, including the shell promoting a session to a Bot.
+        const main = useViewStore.getState().main
+        if (sessionId && (main.kind !== 'session' || main.sessionId !== sessionId)) {
+          openSession(sessionId, useSessionsStore.getState().byId[sessionId]?.projectPath ?? '')
+        }
+      } else {
+        selectBotChatSession(botId, sessionId)
+        openBot(botId, options)
+      }
+      const loading = !chat && bot && botHasMoreChats(bot) ? sessionId : null
+      const target = shown?.sessionId ?? loading ?? bot?.mainSessionId ?? sessionId ?? null
+      if (target && entryId) {
+        revealMessage({ sessionId: target, entryId, pos: null })
+        requestAnimationFrame(() =>
+          emitAppEvent({ kind: 'reveal-entry', sessionId: target, entryId }),
+        )
+      }
+    },
+    { leavesMain },
+  )
 }
 
 type SessionHome = Pick<SessionSummary, 'id' | 'projectPath' | 'origin' | 'archivedAt' | 'bot'>
@@ -117,7 +136,15 @@ export function backToSession(session: SessionHome): void {
     backTo({ kind: 'session', sessionId: session.id }, () => openSessionHome(session))
     return
   }
-  backTo({ kind: 'bot', botId }, () => openSessionHome(session))
-  // The step back shows the Bot on whichever chat it showed last.
-  selectBotChatSession(botId, session.id)
+  const before = useViewStore.getState()
+  const leavesMain =
+    before.main.kind !== 'bot' || before.main.botId !== botId || before.botManage !== null
+  guardViewChange(
+    () => {
+      backTo({ kind: 'bot', botId }, () => openSessionHome(session))
+      // The step back shows the Bot on whichever chat it showed last.
+      selectBotChatSession(botId, session.id)
+    },
+    { leavesMain },
+  )
 }

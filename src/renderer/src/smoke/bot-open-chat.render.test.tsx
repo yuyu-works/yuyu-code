@@ -8,7 +8,8 @@ import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openSession, shownBotId, useViewStore } from '@renderer/stores/view'
+import { answerUnsavedGuard, unsavedGuardController } from '@renderer/stores/unsaved-guard'
+import { openBot, openSession, openSettings, shownBotId, useViewStore } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 interface Deferred<T> {
@@ -276,5 +277,139 @@ describe('openBotChat older chat paging', () => {
     expect(shownBotChatSession(bot.id)).toBe('second-sess')
     expect(container.querySelector('[data-card-session="second-sess"]')).not.toBeNull()
     guard.expectNoCrash('late rejection after manual pick')
+  })
+})
+
+describe('openBotChat unsaved guard ordering', () => {
+  const originalAgents = window.kettu.agents
+  const requestSpy = vi.fn<(method: string, params: unknown) => Promise<unknown>>()
+
+  beforeEach(async () => {
+    applyLanguage('en')
+    seedStores()
+    await settle()
+    requestSpy.mockReset()
+    Object.assign(window.kettu, {
+      agents: {
+        ...originalAgents,
+        request: (method: string, params: unknown) => {
+          if (method === 'bots.chats') return requestSpy(method, params)
+          return originalAgents.request(method, params)
+        },
+      },
+    })
+  })
+
+  afterEach(async () => {
+    await answerUnsavedGuard('cancel')
+    Object.assign(window.kettu, { agents: originalAgents })
+    vi.restoreAllMocks()
+    cleanup()
+  })
+
+  it.each(['main', 'settings'] as const)(
+    'keeps the Bot on its previous chat when the user chooses to stay (%s guard)',
+    async (scope) => {
+      const baseBot = useBotsStore.getState().byId['release-bot']!
+      const main = botChats(baseBot)[0]!
+      const second = makeBotChat('second-chat', 'second-sess', 'Second chat', 200)
+      useBotsStore.setState((s) => ({
+        byId: { ...s.byId, [baseBot.id]: { ...baseBot, chats: [main, second] } },
+        chatShown: { [baseBot.id]: main.id },
+        loadingChat: {},
+        startingChat: {},
+      }))
+      openSession('running', useSessionsStore.getState().byId.running!.projectPath)
+      if (scope === 'settings') openSettings('general')
+
+      let dirty = true
+      const unregister = unsavedGuardController.register({
+        id: `test-${scope}-guard`,
+        scope,
+        isDirty: () => dirty,
+        getName: () => 'Unsaved work',
+        save: () => false,
+      })
+
+      try {
+        openBotChat(baseBot.id, second.sessionId)
+        expect(unsavedGuardController.getSnapshot().pending).not.toBeNull()
+        // Before the user decides, the Bot must stay on its previous chat.
+        expect(useBotsStore.getState().chatShown[baseBot.id]).toBe(main.id)
+
+        // User chooses "Stay" (cancel).
+        await answerUnsavedGuard('cancel')
+        expect(useBotsStore.getState().chatShown[baseBot.id]).toBe(main.id)
+        expect(useViewStore.getState().main).toEqual({ kind: 'session', sessionId: 'running' })
+
+        // Re-opening the Bot later lands on the original chat, not the cancelled target.
+        dirty = false
+        unsavedGuardController.notifyDirtyChange()
+        openBot(baseBot.id)
+        expect(useBotsStore.getState().chatShown[baseBot.id]).toBe(main.id)
+        expect(shownBotChatSession(baseBot.id)).toBe(main.sessionId)
+
+        // When dirty again and the user agrees to leave (discard), the Bot opens on the target chat.
+        openSession('running', useSessionsStore.getState().byId.running!.projectPath)
+        if (scope === 'settings') openSettings('general')
+        dirty = true
+        unsavedGuardController.notifyDirtyChange()
+
+        openBotChat(baseBot.id, second.sessionId)
+        expect(unsavedGuardController.getSnapshot().pending).not.toBeNull()
+        expect(useBotsStore.getState().chatShown[baseBot.id]).toBe(main.id)
+
+        await answerUnsavedGuard('discard')
+        expect(useViewStore.getState().main).toEqual({ kind: 'bot', botId: baseBot.id })
+        expect(useBotsStore.getState().chatShown[baseBot.id]).toBe(second.id)
+      } finally {
+        unregister()
+      }
+    },
+  )
+
+  it('does not start paging an older chat before the unsaved guard allows leaving', async () => {
+    const baseBot = useBotsStore.getState().byId['release-bot']!
+    const main = botChats(baseBot)[0]!
+    useBotsStore.setState((s) => ({
+      byId: {
+        ...s.byId,
+        [baseBot.id]: {
+          ...baseBot,
+          chats: [main],
+          chatPage: {
+            open: { total: 20, before: { at: 50, id: 'c050' } },
+            archived: { total: 0, before: null },
+          },
+        },
+      },
+      listSeq: { ...s.listSeq, '': (s.listSeq[''] ?? 0) + 1 },
+      chatShown: { [baseBot.id]: main.id },
+      loadingChat: {},
+      startingChat: {},
+    }))
+    openSession('running', useSessionsStore.getState().byId.running!.projectPath)
+
+    const unregister = unsavedGuardController.register({
+      id: 'test-paging-guard',
+      scope: 'main',
+      isDirty: () => true,
+      getName: () => 'Unsaved work',
+      save: () => false,
+    })
+
+    try {
+      openBotChat(baseBot.id, 'older-unloaded-sess')
+      expect(unsavedGuardController.getSnapshot().pending).not.toBeNull()
+      expect(useBotsStore.getState().loadingChat[baseBot.id]).toBeUndefined()
+      expect(requestSpy).not.toHaveBeenCalled()
+
+      await answerUnsavedGuard('cancel')
+      expect(useBotsStore.getState().loadingChat[baseBot.id]).toBeUndefined()
+      expect(useBotsStore.getState().chatShown[baseBot.id]).toBe(main.id)
+      expect(requestSpy).not.toHaveBeenCalled()
+    } finally {
+      unregister()
+    }
   })
 })
