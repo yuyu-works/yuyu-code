@@ -52,6 +52,7 @@ final class HostModel {
   private(set) var cachedHomeTree: [HomeNode] = []
   private(set) var homeGroups = HomeGroups()
   private(set) var cachedNeedsYou: [HomeNode] = []
+  private(set) var acpSessionIdGeneration = 0
   private(set) var homeIndex = HomeTreeIndex()
   private(set) var waitingBotMainSessions: [SessionSummary] = []
   @ObservationIgnored var workflowSnapshots: [String: TaskView] = [:]

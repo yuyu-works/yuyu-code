@@ -141,6 +141,8 @@ final class HostModel: Identifiable {
   /// Home's Needs you parents, updated only when they change so request reads and the request bar
   /// ignore updates to unrelated sessions.
   private(set) var cachedNeedsYou: [HomeNode] = []
+  /// Incremented only when any session's `acpSessionId` is added, removed, or changed.
+  private(set) var acpSessionIdGeneration = 0
   private(set) var homeIndex = HomeTreeIndex()
   @ObservationIgnored var workflowSnapshots: [String: TaskView] = [:]
   @ObservationIgnored private var workflowNotes: [String: WorkflowNote] = [:]
@@ -484,12 +486,14 @@ final class HostModel: Identifiable {
       let before = summaries
       summaries = cache.summaries
       var waitingBotMainTouched = false
+      var acpSessionIdTouched = false
       for id in changed ?? Set(before.keys).union(summaries.keys) where before[id] != summaries[id] {
         summaryById[id] = summaries[id]
         touched.insert(id)
         if WaitingBotMainSessions.matches(before[id]) || WaitingBotMainSessions.matches(summaries[id]) {
           waitingBotMainTouched = true
         }
+        if before[id]?.acpSessionId != summaries[id]?.acpSessionId { acpSessionIdTouched = true }
         if HomeTreeIndex.moves(before[id], summaries[id]) { moved = true }
         if let old = before[id], let new = summaries[id] { readAhead?.changed(from: old, to: new) }
       }
@@ -497,6 +501,7 @@ final class HostModel: Identifiable {
         let nextWaiting = WaitingBotMainSessions.list(in: summaries)
         if waitingBotMainSessions != nextWaiting { waitingBotMainSessions = nextWaiting }
       }
+      if acpSessionIdTouched { acpSessionIdGeneration += 1 }
       if changed == nil {
         summaryMutationSeq += 1
         summaryBaselineSeq = summaryMutationSeq
@@ -695,6 +700,19 @@ final class HostModel: Identifiable {
   /// One session's summary, which a view that reads it here is drawn again for only when that
   /// summary changes, where reading `summaries` draws it again on any session's change.
   func summary(_ id: String) -> SessionSummary? { summaryById[id] }
+
+  /// Maps requested `acpSessionId` values to matching session IDs without observing the whole
+  /// `summaries` dictionary; callers subscribe to `acpSessionIdGeneration` instead.
+  func sessionIds(matchingAcpSessionIds conversationIds: Set<String>) -> [String: String] {
+    guard !conversationIds.isEmpty else { return [:] }
+    var out: [String: String] = [:]
+    for summary in cache.summaries.values {
+      guard let acp = summary.acpSessionId, conversationIds.contains(acp), out[acp] == nil else { continue }
+      out[acp] = summary.id
+      if out.count == conversationIds.count { break }
+    }
+    return out
+  }
 
   /// An agent by the name the host gives it, or "the agent" when the host lists none by its id.
   func agentName(_ agentId: String?) -> String {

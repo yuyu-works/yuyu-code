@@ -87,6 +87,7 @@ final class SwarmSessionModel {
 
   @ObservationIgnored private var followers = 0
   @ObservationIgnored private var followTask: Task<Void, Never>?
+  @ObservationIgnored private var conversationResolution = SwarmConversationResolutionCache()
   private static var cache = HostSessionModelCache<HostModel, SwarmSessionModel>(maxEntries: 24)
 
   static func of(_ session: SessionModel) -> SwarmSessionModel {
@@ -134,6 +135,7 @@ final class SwarmSessionModel {
     followTask?.cancel()
     followTask = nil
     requestState.reset()
+    conversationResolution.reset()
   }
 
   /// Root Coordinator session id resolved from metadata, snapshot, or parent chain.
@@ -447,7 +449,7 @@ final class SwarmSessionModel {
 
     if let snap = effectiveSnapshot {
       for member in snap.members {
-        if let sid = resolveMemberSessionId(member, coordinatorSessionId: coordId) {
+        if let sid = resolveMemberSessionId(member, members: snap.members, coordinatorSessionId: coordId) {
           addBinding(memberName: member.name, sid: sid)
         }
       }
@@ -462,13 +464,21 @@ final class SwarmSessionModel {
     return out
   }
 
-  private func resolveMemberSessionId(_ member: SwarmMember, coordinatorSessionId: String) -> String? {
+  private func resolveMemberSessionId(
+    _ member: SwarmMember, members: [SwarmMember], coordinatorSessionId: String
+  ) -> String? {
     if member.role == .coordinator { return coordinatorSessionId }
     guard let host else { return nil }
     if let sid = member.sessionId, host.summary(sid) != nil { return sid }
     if !member.conversationId.isEmpty {
-      for summary in host.summaries.values where summary.acpSessionId == member.conversationId {
-        return summary.id
+      let acpGeneration = host.acpSessionIdGeneration
+      if let sid = conversationResolution.resolve(
+        conversationId: member.conversationId,
+        members: members,
+        acpGeneration: acpGeneration,
+        scan: { host.sessionIds(matchingAcpSessionIds: $0) }
+      ) {
+        return sid
       }
     }
     let normalized = member.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
