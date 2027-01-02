@@ -1962,7 +1962,8 @@ test('input-dropped paste notice uses localized copy in English and Chinese', ()
   f.stage.language = 'zh-CN';
   f.output.clipboardNotice('inputDropped');
   const { desktopControlsStrings } = load('yuyu/RemoteDesktopStrings.ets');
-  assert.equal(desktopControlsStrings('zh-CN').pasteInputDropped, '刚才的按键没发出去');
+  assert.equal(desktopControlsStrings('zh-CN').pasteInputDropped, '刚才的操作没发出去');
+  assert.equal(desktopControlsStrings('en').pasteInputDropped, 'Some recent input wasn’t sent.');
   assert.deepEqual(notices, [
     desktopControlsStrings('en').pasteInputDropped,
     desktopControlsStrings('zh-CN').pasteInputDropped,

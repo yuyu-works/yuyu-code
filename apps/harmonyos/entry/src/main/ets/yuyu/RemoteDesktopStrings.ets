@@ -514,7 +514,7 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   pasteButtonHint: '请点远程桌面面板里的“粘贴”，发送手机上新复制的内容。',
   pasteUnavailable: '读不到剪贴板，请重新复制后再试。',
   pasteLocalOnly: '这段内容只能在手机上用，没粘过去',
-  pasteInputDropped: '刚才的按键没发出去',
+  pasteInputDropped: '刚才的操作没发出去',
   pasteDenied: '没有获得剪贴板授权，请再点一次“粘贴”。',
   clipboardTooLong: '文字太长，最多可传送 100 万个字符。',
   clipboardWriteFailed: '无法将电脑上的文字写入本机剪贴板。',
