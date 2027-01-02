@@ -47,6 +47,8 @@ const DEFAULT_SIZE = { width: 1280, height: 800 }
 const MIN_SIZE = { width: 480, height: 320 }
 /** How far the next window sits from the one opened before it. */
 const STEP = 28
+/** How long a closing window waits for another one to take its control over. */
+const HAND_OVER_MS = 1_000
 
 type ViewerPreferences = Pick<AppState, 'desktopSound' | 'desktopQuality'>
 
@@ -56,6 +58,8 @@ interface Entry {
   displayId?: number
   returning?: boolean
   closing?: boolean
+  /** It closes once another window has the control, or cannot have it. */
+  handing?: { from: string; next: () => void; stop: () => void }
   order: number
   qualityKey: string | null
   window: BrowserWindow
@@ -75,6 +79,8 @@ interface Entry {
 export class ScreenWindows {
   private readonly byDisplay = new Map<string, Entry>()
   private nextOrder = 0
+  /** Nothing waits for a hand-over once the app goes. */
+  quitting = (): boolean => false
   private accountId?: string
   private cloudEnabled?: boolean
 
@@ -280,6 +286,14 @@ export class ScreenWindows {
       return
     }
     if (!screenHostId(message.viewerId)) return
+    if (message.type === 'relieved') {
+      const entry = this.forHost(message.hostId).find((e) => e.handing?.from === message.from)
+      if (!entry || this.displays.around(message.hostId, sender)?.viewerId !== message.viewerId)
+        return
+      if (message.done === true) entry.handing!.stop()
+      else entry.handing!.next()
+      return
+    }
     if (message.type === 'state') {
       if (message.index !== null && (!Number.isSafeInteger(message.index) || message.index < 0))
         return
@@ -481,6 +495,9 @@ export class ScreenWindows {
     entry.window = window
     const contents = window.webContents
     this.byDisplay.set(entry.key, entry)
+    window.on('close', (event) => {
+      if (this.handControlOver(entry, () => window.close())) event.preventDefault()
+    })
     window.once('closed', () => {
       entry.pendingMark?.done()
       entry.closed.resolve()
@@ -532,6 +549,32 @@ export class ScreenWindows {
       this.changed()
     }
     if (!entry.window.isDestroyed()) entry.window.close()
+  }
+
+  /**
+   * Has another window that shows the same computer take the control over while this one still
+   * holds it. True when `close` is called later. A second try to close goes ahead at once.
+   */
+  private handControlOver(entry: Entry, close: () => void): boolean {
+    const { hostId } = entry.target
+    const own = liveContents(entry.window)
+    const around = own && this.displays.around(hostId, own)
+    if (entry.closing || entry.handing || !around?.others.length || this.quitting()) return false
+    const { viewerId: from, others } = around
+    const stop = () => {
+      clearTimeout(timer)
+      if (!entry.window.isDestroyed()) close()
+    }
+    const next = () => {
+      const peer = others.shift()
+      if (!peer) stop()
+      else if (!this.displays.tellClosing(hostId, peer, from)) next()
+    }
+    const timer = setTimeout(stop, HAND_OVER_MS)
+    entry.handing = { from, next, stop }
+    this.displays.tellClosing(hostId, own, from)
+    next()
+    return true
   }
 
   closeAll(): void {
@@ -663,7 +706,9 @@ export class ScreenWindows {
 
   closeOf(contents: WebContents): void {
     const entry = this.entryOf(contents)
-    if (entry) this.closeEntry(entry)
+    if (!entry) return
+    const close = () => this.closeEntry(entry)
+    if (!this.handControlOver(entry, close)) close()
   }
 
   private entryOf(contents: WebContents): Entry | null {

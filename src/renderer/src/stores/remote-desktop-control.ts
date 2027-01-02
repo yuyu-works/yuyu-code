@@ -745,7 +745,7 @@ export function createViewerControl(
 
   function switchDisplayControl(hostId: string | null, source: 'peer' | 'picture' | 'explicit') {
     const entry = hostId && managed.get(hostId)
-    if (!entry || !entry.binary || !entry.access.display) return
+    if (!entry || !entry.binary || !entry.access.display || entry.access.display.leaving) return
     const { snapshot, access } = entry
     const from = displayController(snapshot)
     if (
@@ -775,6 +775,16 @@ export function createViewerControl(
     entry.binary.send({ type: 'session.setMode', mode: 'control', from })
   }
 
+  /** Tells the window that is about to close when nothing is left to wait for. */
+  function answerClosing({ hostId, snapshot, access: { display } }: ManagedSession) {
+    const from = display?.closing
+    if (!hostId || !from || snapshot.controlAsked === from) return
+    display.closing = undefined
+    const done = snapshot.activeController?.viewerId !== from
+    const { viewerId } = display
+    window.kettu?.displayWindows?.send({ type: 'relieved', hostId, viewerId, from, done })
+  }
+
   async function toggleRemoteDesktopReadOnly(hostId: string | null): Promise<void> {
     const entry = managed.get(remoteDesktopSessionKey(hostId))
     if (!entry || entry.snapshot.phase !== 'live') return
@@ -792,6 +802,7 @@ export function createViewerControl(
     probe,
     syncDisplay(entry: ManagedSession, patch: Partial<Snapshot>) {
       const { snapshot, access, hostId } = entry
+      if (patch.mode) answerClosing(entry)
       if (!hostId || typeof window === 'undefined') return
       if (
         snapshot.viewerId &&
@@ -825,7 +836,7 @@ export function createViewerControl(
       const api = window.kettu?.displayWindows
       if (!api) return
       snapshot.displayPeers = null
-      const display = {
+      const display: NonNullable<ViewerAccess['display']> = {
         viewerId,
         index,
         shared: false,
@@ -841,6 +852,12 @@ export function createViewerControl(
         // The last window can still request control after its sibling closes.
         if (update.peers.length) display.shared = true
         commitSnapshot(entry, { displayPeers: update.peers })
+        if (update.closing === viewerId) display.leaving = true
+        else if (update.closing) {
+          display.closing = update.closing
+          switchDisplayControl(hostId, 'peer')
+          answerClosing(entry)
+        }
       })
       api.send({ type: 'state', hostId, viewerId, index, displays })
     },

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import type { IpcMainEvent } from 'electron'
 import type { AppState } from '../app-state'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { SIGNED_OUT, type AccountStatus } from '@shared/account'
 import type { RemoteDesktopViewerInbound } from '@shared/remote-desktop'
 import type { ScreenWindowApi } from '@shared/screen-window'
@@ -576,6 +576,13 @@ it('opens a second display without moving the first and closes only the requeste
   expect(windows.targetOf(peer)).toMatchObject({ watchOnly: 'owner', choiceAt: 5 })
   fake.event.mockClear()
   windows.closeOf(sender)
+  handlers.get('screen-window:display')?.({ sender: peer } as IpcMainEvent, {
+    type: 'relieved',
+    hostId: 'a',
+    viewerId: 'second',
+    from: 'new',
+    done: true,
+  })
   peers([])
   expect(extra.close).not.toHaveBeenCalled()
   expect(windows.list()).toHaveLength(1)

@@ -259,6 +259,7 @@ function commitSnapshot(
   if ('locked' in patch) patch.lockAfterSeq = patch.locked ? entry.afterSeq : undefined
   entry.snapshot = { ...entry.snapshot, ...patch }
   if (
+    patch.mode ||
     patch.phase ||
     patch.viewerId ||
     patch.displays ||

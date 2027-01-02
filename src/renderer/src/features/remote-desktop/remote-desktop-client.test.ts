@@ -74,9 +74,12 @@ import {
   type RemoteDesktopCanvasSink,
   type RemoteDesktopTransportAdapter,
 } from '@renderer/stores/remote-desktop-sessions'
+import { displaySwitchBlocked } from '@renderer/stores/remote-desktop-control'
 import { RemoteDesktopMousePresses, type RemoteDesktopPress } from './mouse-presses'
 import { watchSystemKeys } from './use-system-keys'
 import type {
+  DisplayAction,
+  DisplayUpdate,
   ScreenHandover,
   ScreenWindowError,
   ScreenWindowFailure,
@@ -5916,6 +5919,108 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot().cursor.x).toBe(0.75)
     t.control({ ...t.state, shape: 'ibeam' })
     expect(t.snapshot().cursor.shape).toBe('ibeam')
+  })
+
+  async function besideWindow() {
+    const sent: DisplayAction[] = []
+    let update: (value: DisplayUpdate) => void = () => {}
+    vi.stubGlobal('window', {
+      kettu: {
+        displayWindows: {
+          send: (action: DisplayAction) => sent.push(action),
+          subscribe: (listener: typeof update) => {
+            update = listener
+            return () => {}
+          },
+        },
+      },
+    })
+    const t = cursorSession('view')
+    t.ready(['session.controlFrom'])
+    t.frame(1)
+    await flushMicrotasks()
+    const holder = (viewerId: string) =>
+      ({ viewerId, deviceId: 'd', deviceName: 'Here', via: 'direct' }) as const
+    const mode = (value: 'control' | 'view', viewerId: string) =>
+      t.control({
+        type: 'mode.changed',
+        viewerId: 'v',
+        mode: value,
+        activeController: holder(viewerId),
+      })
+    const around = (closing?: string) =>
+      update({ hostId: 'pointer', viewerId: 'v', peers: ['near'], ...(closing ? { closing } : {}) })
+    mode('view', 'near')
+    around()
+    return {
+      ...t,
+      mode,
+      around,
+      asked: () => t.fake.sent.filter((m) => m.type === 'session.setMode'),
+      answers: () => sent.filter((m) => m.type === 'relieved'),
+    }
+  }
+
+  it.each(['granted', 'refused', 'read-only', 'locked', 'no picture', 'not holding', 'leaving'])(
+    'takes the control over from a window that is about to close: %s',
+    async (how) => {
+      const t = await besideWindow()
+      if (how === 'read-only') await setRemoteDesktopMode('pointer', 'view')
+      if (how === 'locked') t.control({ type: 'notice', code: 'screen_locked', message: '' })
+      if (how === 'no picture') {
+        await selectRemoteDesktopDisplay('pointer', 1)
+        t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+        t.around()
+      }
+      if (how === 'not holding') t.mode('view', 'far')
+      t.fake.sent.length = 0
+      t.around(how === 'leaving' ? 'v' : 'near')
+      const relieved = (done: boolean) => [
+        { type: 'relieved', hostId: 'pointer', viewerId: 'v', from: 'near', done },
+      ]
+      if (how === 'leaving') {
+        await toggleRemoteDesktopReadOnly('pointer')
+        expect(t.asked()).toEqual([])
+        return expect(t.answers()).toEqual([])
+      }
+      if (how !== 'granted' && how !== 'refused') {
+        expect(t.asked()).toEqual([])
+        return expect(t.answers()).toEqual(relieved(how === 'not holding'))
+      }
+      expect(t.asked()).toEqual([{ type: 'session.setMode', mode: 'control', from: 'near' }])
+      expect(t.answers()).toEqual([])
+      if (how === 'granted') t.mode('control', 'v')
+      else t.mode('view', 'near')
+      expect(t.answers()).toEqual(relieved(how === 'granted'))
+      t.mode('view', 'near')
+      expect(t.answers()).toHaveLength(1)
+    },
+  )
+
+  it('blocks the button exactly while a click could not bring the control over', async () => {
+    const t = await besideWindow()
+    const blocked = () => displaySwitchBlocked(t.snapshot())
+    const click = async () => {
+      t.fake.sent.length = 0
+      await toggleRemoteDesktopReadOnly('pointer')
+      return t.asked().length
+    }
+    expect(blocked()).toBe(false)
+    expect(await click()).toBe(1)
+    expect(blocked()).toBe(true)
+    expect(await click()).toBe(0)
+    t.mode('view', 'near')
+    t.around()
+    expect(blocked()).toBe(false)
+    t.control({ type: 'notice', code: 'screen_locked', message: '' })
+    expect([blocked(), await click()]).toEqual([true, 0])
+    t.control({ type: 'notice', code: 'screen_unlocked', message: '' })
+    t.frame(2)
+    await flushMicrotasks()
+    t.control({ type: 'notice', code: 'permission_lost', message: '' })
+    expect([blocked(), await click()]).toEqual([true, 0])
+    disconnectRemoteDesktopSession('pointer')
+    expect(blocked()).toBe(false)
   })
 
   it('focuses an occupied display without changing this viewer or losing its picture', async () => {
