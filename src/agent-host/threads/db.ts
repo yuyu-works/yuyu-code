@@ -863,9 +863,13 @@ function prepareAll(db: DatabaseSync) {
       'SELECT pos, turn FROM entries WHERE session_id = ? AND pos >= ? AND pos < ? ORDER BY pos ASC LIMIT ?',
     ),
     tailTurns: sql('SELECT turn FROM entries WHERE session_id = ? ORDER BY pos DESC'),
-    lightBefore: sql(
-      "SELECT pos, json, json_zstd FROM entries WHERE session_id = ? AND pos < ? AND kind NOT IN ('agent', 'thought', 'tool') ORDER BY pos",
-    ),
+    // Filter using only the covering index. Fetch payloads in position order so
+    // the sorter never has to hold their JSON or touch skipped tool output.
+    lightBefore: sql(`
+      SELECT pos, json, json_zstd FROM entries WHERE session_id = ? AND pos IN (
+        SELECT pos FROM entries INDEXED BY entries_by_kind
+        WHERE session_id = ? AND pos < ? AND kind NOT IN ('agent', 'thought', 'tool')
+      ) ORDER BY pos`),
     idsBefore: sql(WINDOW_IDS),
     reverseKinds: sql(
       'SELECT pos, kind, json, json_zstd FROM entries WHERE session_id = ? ORDER BY pos DESC',
@@ -2255,7 +2259,7 @@ export class ThreadDb {
       const light: number[] = []
       const rows = function* (): Generator<Row> {
         if (from > 0) {
-          for (const row of sql.lightBefore.iterate(sessionId, from)) {
+          for (const row of sql.lightBefore.iterate(sessionId, sessionId, from)) {
             light.push(Number(row.pos))
             yield row
           }

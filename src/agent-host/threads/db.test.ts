@@ -4704,6 +4704,13 @@ describe('window', () => {
     db.close()
   })
 
+  it('filters earlier positions in covering indexes before reading payloads', () => {
+    const db = open()
+    expect(db.explainQueryPlan('lightBefore').join(' ')).toContain('COVERING INDEX entries_by_kind')
+    expect(db.explainQueryPlan('idsBefore').join(' ')).toContain('COVERING INDEX entries_by_id')
+    db.close()
+  })
+
   it('reads the recent turns whole and only the small entries before them', async () => {
     const db = open()
     // 200 turns of five entries: the PAGE_LIMIT-th entry back opens turn 100.
