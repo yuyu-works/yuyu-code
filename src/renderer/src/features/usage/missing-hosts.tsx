@@ -23,7 +23,7 @@ export function MissingHosts({ missing, unread, retry: target = 'body' }: Props)
   const canRetry = useHostsStore(() => missing.some(reachable))
   const loading = useUsageStore((s) => s.loading)
   const tileReading = useUsageStore((s) => missing.some((host) => s.tileReading.includes(host)))
-  const busy = target === 'body' ? loading : tileReading
+  const busy = (target !== 'body' && tileReading) || (target !== 'tile' && loading)
   const names = useMemo(
     () => new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(missing.map(hostName)),
     [i18n.language, missing, hostName],
@@ -36,7 +36,7 @@ export function MissingHosts({ missing, unread, retry: target = 'body' }: Props)
       disabled={busy}
       onClick={() => {
         if (target !== 'body') retryUsageTile(missing)
-        if (target !== 'tile' && !loading) retryUsageBody(missing)
+        if (target !== 'tile') retryUsageBody(missing)
       }}
     >
       {t(busy ? 'limits.readingShort' : 'error.retry')}

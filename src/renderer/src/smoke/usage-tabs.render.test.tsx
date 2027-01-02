@@ -283,6 +283,12 @@ it.each(['offline', 'mixed', 'tile', 'both', 'body'])(
         return
       }
       expect(retry.disabled).toBe(false)
+      act(() => useUsageStore.setState({ loading: true }))
+      expect(retry.disabled).toBe(scenario === 'both')
+      expect(retry.textContent).toBe(
+        i18n.t(scenario === 'both' ? 'usage:limits.readingShort' : 'usage:error.retry'),
+      )
+      act(() => useUsageStore.setState({ loading: false }))
       fireEvent.click(retry)
       expect(retry.disabled).toBe(true)
       expect(retry.textContent).toBe(i18n.t('usage:limits.readingShort'))
