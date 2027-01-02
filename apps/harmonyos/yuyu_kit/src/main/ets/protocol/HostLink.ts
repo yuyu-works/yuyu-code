@@ -25,6 +25,8 @@ import {
 } from './HostConnection';
 import type { ArchiveWriter, ResponseFailure } from './HostDownloads';
 import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions, UploadGate } from './HostConnection';
+import { ListAnswers, parseListRawBytes } from './ListAnswers';
+import type { ListRead } from './ListAnswers';
 import { AWAY_COMPARE_MS, CompareTimer, PathPings, PathTimes, PROBE_TIMEOUT_MS, rankPaths,
   shouldCarry, shouldMove, UNTRIED_MS } from './PathTimes';
 import { RELAY_STABLE_MS } from './RelayRest';
@@ -166,11 +168,19 @@ interface LinkRequest {
   wire: number;
   unread?: boolean;
   sentOn: HostConnection | null;
+  list?: ListRead;
+  unconditional?: boolean;
   resolve(): void;
   reject(error: Error): void;
 }
 
 export class HostLink {
+  private static readonly activeLinks: Set<HostLink> = new Set();
+  readonly lists: ListAnswers = new ListAnswers();
+
+  static trimAllListCaches(): void {
+    HostLink.activeLinks.forEach((link: HostLink): void => link.trimListCache());
+  }
   private readonly dialer: TransportDialer;
   private readonly options: LiveHostOptions;
   private readonly callbacks: HostLinkCallbacks;
@@ -192,6 +202,7 @@ export class HostLink {
   private connection: HostConnection | null = null;
   private sending: HostConnection | null = null;
   private uploadReady = false;
+  private flushAgain = false;
   private resume: ResumeRequest | undefined;
   private requests: Map<number, LinkRequest> = new Map();
   private inFlight: Map<number, number> = new Map();
@@ -264,10 +275,16 @@ export class HostLink {
   }
 
   start(host: PairedHost, key: X25519KeyPair): void {
+    HostLink.activeLinks.add(this);
     this.host = host;
     this.key = key;
     this.callbacks.onState(this.signal);
     this.dial();
+  }
+
+  /** Releases cached conditional list bytes under memory pressure without disturbing in-flight reads. */
+  trimListCache(): void {
+    this.lists.trimMemory();
   }
 
   /**
@@ -881,6 +898,7 @@ export class HostLink {
   }
 
   accountChanged(): void {
+    this.lists.clear();
     this.trial?.abort();
     this.desktopEpoch++;
     if (this.stopped) return;
@@ -1217,6 +1235,8 @@ export class HostLink {
   }
 
   close(): void {
+    HostLink.activeLinks.delete(this);
+    this.lists.clear();
     this.desktopEpoch++;
     this.stopped = true;
     this.welcomed = false;
@@ -1346,6 +1366,9 @@ export class HostLink {
       expectsResponse: (id: number): boolean => this.connection === link &&
         (this.inFlight.has(id) || this.desktop?.calls.has(id) === true || this.legacyOpens.has(id)),
       onResponseFailure: (wire: number, cause: ResponseFailure): void => this.responseFailed(link, wire, cause),
+      onStreamResponse: (wire: number, result: unknown, rawBytes: Uint8Array, etag?: string): void => {
+        if (this.connection === link) this.receiveStreamResponse(wire, result, rawBytes, etag);
+      },
       onReceive: (raw: string): void => {
         if (this.connection === link) this.receive(raw);
       },
@@ -1418,6 +1441,7 @@ export class HostLink {
       this.failures = 0;
       this.welcomed = true;
       this.host = next;
+      this.lists.welcome(next.id, link.deviceId, next.account, link.helloAccount, link.welcomeFeatures, link.listEpoch);
       this.advertisesRelay = link.advertisesRelay;
       this.lastMoveAt = this.currentNow();
       clearTimeout(this.failbackTimer);
@@ -2215,14 +2239,98 @@ export class HostLink {
       const request = this.requests.get(id);
       this.inFlight.delete(wireId);
       this.requests.delete(id);
+      if (request === undefined) {
+        this.connection?.setWaiting(this.requests.size > 0);
+        return;
+      }
+      const list = request.list;
+      if (message.type === 'response' && message.notModified === true) {
+        if (request.onRawResponse !== undefined) {
+          const restored = list !== undefined ? this.lists.restoreBytes(list, message.etag) : undefined;
+          if (restored === undefined) {
+            if (list !== undefined && !request.unconditional && this.lists.current(list) &&
+              this.connection !== null && this.welcomed && !this.moving) {
+              this.retryUnconditional(id, request);
+              return;
+            }
+            request.reject(new HostResponseError('invalid_message'));
+            this.connection?.setWaiting(this.requests.size > 0);
+            return;
+          }
+          const onRaw = request.onRawResponse;
+          this.connection?.setWaiting(this.requests.size > 0);
+          try {
+            onRaw(restored);
+          } catch (error) {
+            request.reject(error instanceof Error ? error : new HostResponseError('invalid_message'));
+            return;
+          }
+          request.resolve();
+          return;
+        }
+        const restored = list !== undefined ? this.lists.restore(list, message.etag) : undefined;
+        if (restored === undefined) {
+          if (list !== undefined && !request.unconditional && this.lists.current(list) &&
+            this.connection !== null && this.welcomed && !this.moving) {
+            this.retryUnconditional(id, request);
+            return;
+          }
+          request.reject(new HostResponseError('invalid_message'));
+          this.connection?.setWaiting(this.requests.size > 0);
+          return;
+        }
+        this.callbacks.onReceive(JSON.stringify({ type: 'response', id, result: restored }));
+        request.resolve();
+        this.connection?.setWaiting(this.requests.size > 0);
+        return;
+      }
+      if (message.type === 'response' && list !== undefined && message.result !== undefined) {
+        this.lists.saveJson(list, message.etag, message.result);
+      }
+      if ('etag' in message) delete message.etag;
       message.id = id;
       this.callbacks.onReceive(JSON.stringify(message));
-      request?.resolve();
+      request.resolve();
       this.connection?.setWaiting(this.requests.size > 0);
     } else {
       this.remember(message);
       this.callbacks.onReceive(raw);
     }
+  }
+
+  private retryUnconditional(id: number, request: LinkRequest): void {
+    request.unconditional = true;
+    request.list = undefined;
+    request.sentOn = null;
+    request.unread = false;
+    this.requests.set(id, request);
+    if (this.sending === this.connection) {
+      this.flushAgain = true;
+    } else {
+      void this.flush();
+    }
+  }
+
+  private receiveStreamResponse(wireId: number, result: unknown, rawBytes: Uint8Array, etag?: string): void {
+    if (this.legacyOpens.has(wireId) || this.desktop?.calls.has(wireId)) {
+      this.receive(JSON.stringify({ type: 'response', id: wireId, result }));
+      return;
+    }
+    const id = this.inFlight.get(wireId);
+    if (id === undefined) return;
+    const request = this.requests.get(id);
+    this.inFlight.delete(wireId);
+    this.requests.delete(id);
+    if (request === undefined) {
+      this.connection?.setWaiting(this.requests.size > 0);
+      return;
+    }
+    if (request.list !== undefined && result !== undefined) {
+      this.lists.save(request.list, etag, rawBytes);
+    }
+    this.callbacks.onReceive(JSON.stringify({ type: 'response', id, result }));
+    request.resolve();
+    this.connection?.setWaiting(this.requests.size > 0);
   }
 
   private remember(message: Record<string, unknown>): void {
@@ -2329,10 +2437,36 @@ export class HostLink {
     const onRaw = request.onRawResponse;
     if (onRaw === undefined) return;
     const wireId = request.wire;
-    link.expectRawResponse(wireId, (bytes: Uint8Array): void => {
+    link.expectRawResponse(wireId, (bytes: Uint8Array, etag?: string): void => {
       if (this.connection !== link || this.inFlight.get(wireId) !== id) return;
+      const current = this.requests.get(id);
       this.inFlight.delete(wireId);
       this.requests.delete(id);
+      if (current !== request) {
+        this.connection?.setWaiting(this.requests.size > 0);
+        return;
+      }
+      const list = request.list;
+      if (list !== undefined) {
+        const parsed = parseListRawBytes(bytes);
+        if (!parsed.ok) {
+          request.reject(new HostResponseError('invalid_message'));
+          this.connection?.setWaiting(this.requests.size > 0);
+          return;
+        }
+        const cached = bytes.slice();
+        try {
+          onRaw(bytes);
+        } catch (error) {
+          request.reject(error instanceof Error ? error : new HostResponseError('invalid_message'));
+          this.connection?.setWaiting(this.requests.size > 0);
+          return;
+        }
+        this.lists.save(list, etag, cached);
+        request.resolve();
+        this.connection?.setWaiting(this.requests.size > 0);
+        return;
+      }
       request.resolve();
       this.connection?.setWaiting(this.requests.size > 0);
       onRaw(bytes);
@@ -2374,8 +2508,17 @@ export class HostLink {
         request.wire = this.nextWire++;
         request.sentOn = link;
         this.inFlight.set(request.wire, id);
+        const list = request.unconditional || request.upload !== undefined
+          ? undefined
+          : this.lists.begin(request.message.method, request.message.params);
+        request.list = list;
         this.bindRawResponse(link, id, request);
         const message: Record<string, unknown> = { ...request.message, id: request.wire };
+        if (list !== undefined) {
+          message.ifNoneMatch = list.tag;
+        } else if ('ifNoneMatch' in message) {
+          delete message.ifNoneMatch;
+        }
         // A ping can still be writing. Keep the original request and its confirmation through the first frame.
         const canSend = guarded ? (writing: boolean): boolean => {
           // Once the request starts, finish its remaining frames even if the app locks.
@@ -2427,7 +2570,10 @@ export class HostLink {
     } finally {
       if (this.sending === link) {
         this.sending = null;
-        if (this.uploadReady) void this.flush();
+        if (this.uploadReady || this.flushAgain) {
+          this.flushAgain = false;
+          void this.flush();
+        }
       }
       if (this.comparePending) this.compareSoon();
     }
@@ -2463,6 +2609,9 @@ export class HostLink {
     this.controlGeneration++;
     if (!wasOnline && this.resumeExpiresAt > 0 && Date.now() >= this.resumeExpiresAt) this.endSession(desktopEnd);
     if (reason !== undefined && reason !== 'offline') {
+      if (reason === 'other_account' || reason === 'removed' || !reconnectsAfter(reason)) {
+        this.lists.clear();
+      }
       this.endSession(desktopEnd);
       if (reason === 'other_account' && this.sentAccount !== undefined) {
         this.refusedAccount = this.sentAccount;
