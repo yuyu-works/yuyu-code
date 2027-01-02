@@ -72,6 +72,7 @@ function onceAList(
   botId: string,
   key: string,
   load: (isCurrent: () => boolean) => Promise<void>,
+  options?: { force?: boolean },
 ): Promise<void> {
   const hostKey = hostKeyOf(botId)
   const seq = useBotsStore.getState().listSeq[hostKey] ?? 0
@@ -86,7 +87,7 @@ function onceAList(
     askedByHost.delete(hostKey)
     hostEntry = undefined
   }
-  if (hostEntry?.byBot.get(botId)?.has(key)) return Promise.resolve()
+  if (!options?.force && hostEntry?.byBot.get(botId)?.has(key)) return Promise.resolve()
 
   return once(`${key}\n${hostKey}\n${seq}`, async () => {
     await load(isCurrent)
@@ -143,7 +144,11 @@ export async function loadAllBotChats(botId: string, list: ChatList): Promise<vo
  * Loads one chat the Bot's view may have left out. One named by its id is asked for even when it
  * is here, and dropped when the Bot has it no more.
  */
-export function ensureBotChat(botId: string, name: ChatName): Promise<void> {
+export function ensureBotChat(
+  botId: string,
+  name: ChatName,
+  options?: { force?: boolean },
+): Promise<void> {
   const known = useBotsStore.getState().byId[botId]
   if (!known || !botHasMoreChats(known)) return Promise.resolve()
   if ('sessionId' in name && botChatOfSession(known, name.sessionId)) return Promise.resolve()
@@ -151,15 +156,20 @@ export function ensureBotChat(botId: string, name: ChatName): Promise<void> {
     'chatId' in name
       ? `chat\n${botId}\nid\n${name.chatId}`
       : `chat\n${botId}\nsession\n${name.sessionId}`
-  return onceAList(botId, key, async (isCurrent) => {
-    const result = await hostAt(homeOf(botId), 'bots.chats', { botId, ...name })
-    if (!isCurrent()) return
-    changeBot(botId, (bot) => {
-      if (result.chats.length > 0) return addBotChats(bot, result)
-      if (!('chatId' in name) || !bot.chats?.some((chat) => chat.id === name.chatId)) return bot
-      return { ...bot, chats: bot.chats.filter((chat) => chat.id !== name.chatId) }
-    })
-  })
+  return onceAList(
+    botId,
+    key,
+    async (isCurrent) => {
+      const result = await hostAt(homeOf(botId), 'bots.chats', { botId, ...name })
+      if (!isCurrent()) return
+      changeBot(botId, (bot) => {
+        if (result.chats.length > 0) return addBotChats(bot, result)
+        if (!('chatId' in name) || !bot.chats?.some((chat) => chat.id === name.chatId)) return bot
+        return { ...bot, chats: bot.chats.filter((chat) => chat.id !== name.chatId) }
+      })
+    },
+    options,
+  )
 }
 
 /** The chat a session is, loaded first when the Bot's view left it out; null until then. */

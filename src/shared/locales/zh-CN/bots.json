@@ -1549,7 +1549,9 @@
       "review_first": "「先问你」的人问的，回复先给你看",
       "auto": "答完就发回去",
       "kettu_only": "回复只留在鱼鱼 Code"
-    }
+    },
+    "loadFailedTitle": "没能读出这段对话",
+    "loadFailedBody": "可以重试，或从上方切到别的对话。"
   },
   "panel": {
     "tasks": "任务",

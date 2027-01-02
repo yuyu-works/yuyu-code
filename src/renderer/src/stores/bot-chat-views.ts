@@ -3,6 +3,14 @@
 import { isBotChatLeftOut } from '@shared/bot-paging'
 import { botChats, type BotView } from '@shared/bots'
 
+/** Older chat currently being paged in for a Bot before switching its page onto it. */
+export interface BotChatLoadState {
+  sessionId: string
+  status: 'loading' | 'failed'
+  error?: string
+  seq: number
+}
+
 /**
  * A view from a fresh list, which starts a Bot's chats over, with the chat its page shows kept
  * when the view only leaves it out for its age.
@@ -31,4 +39,42 @@ export function botChatsBefore(prev: BotView, next: BotView): BotView['chats'] {
   return botChats(prev).filter(
     (chat) => chat.sessionId !== null || sent.has(chat.id) || !isBotChatLeftOut(chat, next),
   )
+}
+
+let loadingChatSeq = 0
+
+export function nextBotChatLoadSeq(): number {
+  return ++loadingChatSeq
+}
+
+export function dropBotKeys<T>(map: Record<string, T>, ids: Iterable<string>): Record<string, T> {
+  let next = map
+  for (const id of ids) {
+    if (id in next) {
+      if (next === map) next = { ...map }
+      delete next[id]
+    }
+  }
+  return next
+}
+
+export function failBotChatLoad(
+  map: Record<string, BotChatLoadState>,
+  botId: string,
+  seq: number,
+  error?: string,
+): Record<string, BotChatLoadState> {
+  const cur = map[botId]
+  if (!cur || cur.seq !== seq) return map
+  return { ...map, [botId]: { ...cur, status: 'failed', error } }
+}
+
+export function clearBotChatLoad(
+  map: Record<string, BotChatLoadState>,
+  botId: string,
+  seq?: number,
+): Record<string, BotChatLoadState> {
+  const cur = map[botId]
+  if (!cur || (seq !== undefined && cur.seq !== seq)) return map
+  return dropBotKeys(map, [botId])
 }

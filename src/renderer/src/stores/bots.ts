@@ -111,7 +111,16 @@ import { i18n } from '@renderer/lib/i18n'
 import { avatarPackHostKey, useAvatarPacksStore } from './avatar-packs'
 import { loadBotGroups } from './bot-groups'
 import { forgetBotChatLists } from './bot-chat-list'
-import { botChatsBefore, keepShownBotChat, shownBotChatAfter } from './bot-chat-views'
+import {
+  botChatsBefore,
+  clearBotChatLoad,
+  dropBotKeys,
+  failBotChatLoad,
+  keepShownBotChat,
+  nextBotChatLoadSeq,
+  shownBotChatAfter,
+  type BotChatLoadState,
+} from './bot-chat-views'
 import {
   INITIAL_BOT_TARGETS_STATE,
   NO_BOT_TARGETS,
@@ -400,6 +409,8 @@ interface BotsStore {
   chatShown: Record<string, string>
   /** Bots whose page waits for a new chat, until it comes or the user picks another one. */
   startingChat: Record<string, true>
+  /** Bots paging in an older target chat before switching onto it. */
+  loadingChat: Record<string, BotChatLoadState>
   /** Configured default Personal Agent Bot ID per host (`''` for this computer), or null when unset. */
   personalBotByHost: Record<string, string | null>
   /** Configured Personal Agent routing mode per host (`''` for this computer). */
@@ -443,6 +454,9 @@ interface BotsStore {
   showChat(botId: string, chatId: string): void
   /** Has a Bot's page wait for a new chat in place of the one it shows, or ends the wait. */
   waitForChat(botId: string, waits: boolean): void
+  beginLoadingChat(botId: string, sessionId: string): number
+  failLoadingChat(botId: string, seq: number, error?: string): void
+  clearLoadingChat(botId: string, seq?: number): void
   /** 持久化空对话的手动起始模型/权限模式覆写。 */
   setEmptyStart(chatKey: string, start: BotEmptyComposerStart): void
   /** 清理单个空对话的手动起始配置覆写。 */
@@ -898,12 +912,13 @@ export function botMissing(state: Pick<BotsStore, 'byId' | 'loadedHosts'>, botId
   return !state.byId[botId] && state.loadedHosts[hostOfBotKey(botId) ?? ''] === true
 }
 
-export { resolveShownBotChatSession }
+export { resolveShownBotChatSession, type BotChatLoadState }
 
 /** The session of the chat a Bot's page shows: the picked one while open, else the first open chat. */
 export function shownBotChatSession(botId: string | null): string | null {
   if (botId === null) return null
   const state = useBotsStore.getState()
+  if (state.loadingChat?.[botId]) return null
   return resolveShownBotChatSession(state.byId[botId], state.chatShown, state.startingChat)
 }
 
@@ -1160,6 +1175,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   emptyStart: {},
   chatShown: {},
   startingChat: {},
+  loadingChat: {},
   personalBotByHost: {},
   routingModeByHost: {},
   loaded: false,
@@ -1278,17 +1294,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
           emptyStartChanged = true
         }
       }
-      let chatShown = state.chatShown
-      let chatShownChanged = false
-      for (const id of droppedIds) {
-        if (id in chatShown) {
-          if (!chatShownChanged) {
-            chatShown = { ...chatShown }
-            chatShownChanged = true
-          }
-          delete chatShown[id]
-        }
-      }
+      let chatShown = dropBotKeys(state.chatShown, droppedIds)
+      let chatShownChanged = chatShown !== state.chatShown
+      const loadingChat = dropBotKeys(state.loadingChat, droppedIds)
       for (const bot of bots) {
         const prevShownId = chatShown[bot.id]
         if (prevShownId === undefined) continue
@@ -1341,6 +1349,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
           routingModeByHost,
           ...(emptyStartChanged ? { emptyStart } : {}),
           ...(chatShownChanged ? { chatShown } : {}),
+          ...(loadingChat !== state.loadingChat ? { loadingChat } : {}),
           loaded: true,
           error: null,
         }
@@ -1361,6 +1370,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         ...(hasRemoteError ? { remoteErrors } : {}),
         ...(emptyStartChanged ? { emptyStart } : {}),
         ...(chatShownChanged ? { chatShown } : {}),
+        ...(loadingChat !== state.loadingChat ? { loadingChat } : {}),
       }
     })
     for (const id of droppedIds) {
@@ -1510,21 +1520,54 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   },
 
   showChat(botId, chatId) {
-    set((state) =>
-      state.chatShown[botId] === chatId
-        ? state
-        : { chatShown: { ...state.chatShown, [botId]: chatId } },
-    )
-    get().waitForChat(botId, false)
+    set((state) => {
+      const sameShown = state.chatShown[botId] === chatId
+      const loadingChat = clearBotChatLoad(state.loadingChat, botId)
+      const startingChat = dropBotKeys(state.startingChat, [botId])
+      if (sameShown && loadingChat === state.loadingChat && startingChat === state.startingChat)
+        return state
+      return {
+        ...(sameShown ? {} : { chatShown: { ...state.chatShown, [botId]: chatId } }),
+        ...(loadingChat !== state.loadingChat ? { loadingChat } : {}),
+        ...(startingChat !== state.startingChat ? { startingChat } : {}),
+      }
+    })
   },
 
   waitForChat(botId, waits) {
     set((state) => {
-      if (botId in state.startingChat === waits) return state
-      const startingChat = { ...state.startingChat }
-      if (waits) startingChat[botId] = true
-      else delete startingChat[botId]
-      return { startingChat }
+      const loadingChat = waits ? clearBotChatLoad(state.loadingChat, botId) : state.loadingChat
+      if (botId in state.startingChat === waits && loadingChat === state.loadingChat) return state
+      const startingChat = waits
+        ? { ...state.startingChat, [botId]: true as const }
+        : dropBotKeys(state.startingChat, [botId])
+      return { startingChat, ...(loadingChat !== state.loadingChat ? { loadingChat } : {}) }
+    })
+  },
+
+  beginLoadingChat(botId, sessionId) {
+    const seq = nextBotChatLoadSeq()
+    set((state) => {
+      const startingChat = dropBotKeys(state.startingChat, [botId])
+      return {
+        loadingChat: { ...state.loadingChat, [botId]: { sessionId, status: 'loading', seq } },
+        ...(startingChat !== state.startingChat ? { startingChat } : {}),
+      }
+    })
+    return seq
+  },
+
+  failLoadingChat(botId, seq, error) {
+    set((state) => {
+      const loadingChat = failBotChatLoad(state.loadingChat, botId, seq, error)
+      return loadingChat === state.loadingChat ? state : { loadingChat }
+    })
+  },
+
+  clearLoadingChat(botId, seq) {
+    set((state) => {
+      const loadingChat = clearBotChatLoad(state.loadingChat, botId, seq)
+      return loadingChat === state.loadingChat ? state : { loadingChat }
     })
   },
 
@@ -2235,9 +2278,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         scopedId in state.memoryProposals ? { ...state.memoryProposals } : state.memoryProposals
       if (scopedId in state.memoryProposals) delete memoryProposals[scopedId]
       const dropped = dropBotEmptyStarts(state.emptyStart, scopedId)
-      const hasShown = scopedId in state.chatShown
-      const chatShown = hasShown ? { ...state.chatShown } : state.chatShown
-      if (hasShown) delete chatShown[scopedId]
+      const chatShown = dropBotKeys(state.chatShown, [scopedId])
+      const loadingChat = dropBotKeys(state.loadingChat, [scopedId])
       const requestsById = Object.fromEntries(
         Object.entries(state.requestsById).filter(([, req]) => req.botId !== scopedId),
       )
@@ -2254,7 +2296,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         ...(clearsPersonal ? { personalBotByHost } : {}),
         ...(memoryProposals !== state.memoryProposals ? { memoryProposals } : {}),
         ...(dropped.changed ? { emptyStart: dropped.emptyStart } : {}),
-        ...(hasShown ? { chatShown } : {}),
+        ...(chatShown !== state.chatShown ? { chatShown } : {}),
+        ...(loadingChat !== state.loadingChat ? { loadingChat } : {}),
       }
     })
     cleanupDeletedBotPromptStash(scopedId, removedBot)

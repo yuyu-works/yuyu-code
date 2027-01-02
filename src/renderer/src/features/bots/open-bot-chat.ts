@@ -3,7 +3,7 @@ import { botHasMoreChats } from '@shared/bot-paging'
 import { botChatOfSession, botChats, type BotView } from '@shared/bots'
 import { emitAppEvent } from '@renderer/app/events'
 import { backTo } from '@renderer/app/history'
-import { botKey, hostOfBotKey } from '@renderer/lib/host'
+import { botKey, errorMessage, hostOfBotKey } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { ensureBotChat } from '@renderer/stores/bot-pages'
 import { botMissing, useBotsStore } from '@renderer/stores/bots'
@@ -15,19 +15,31 @@ import { openBot, openSession, useViewStore } from '@renderer/stores/view'
  * Selects the unarchived chat owning `sessionId` inside `botId` when present. A chat the Bot's view
  * leaves out is selected once it is loaded, unless another one was picked meanwhile.
  */
-export function selectBotChatSession(botId: string, sessionId: string | null): void {
+export function selectBotChatSession(
+  botId: string,
+  sessionId: string | null,
+  options?: { force?: boolean },
+): void {
   const state = useBotsStore.getState()
   const bot = state.byId[botId]
   if (!bot) return
   const chat = botChatOfSession(bot, sessionId)
   if (!chat && sessionId && botHasMoreChats(bot)) {
-    const picked = state.chatShown[botId]
-    const select = () => {
+    const seq = state.beginLoadingChat(botId, sessionId)
+    const finish = () => {
       const now = useBotsStore.getState()
+      if (now.loadingChat[botId]?.seq !== seq) return
       const found = now.byId[botId] && botChatOfSession(now.byId[botId], sessionId)
-      if (found && !found.archived && now.chatShown[botId] === picked) now.showChat(botId, found.id)
+      if (found && !found.archived) {
+        now.showChat(botId, found.id)
+        return
+      }
+      now.failLoadingChat(botId, seq)
     }
-    void ensureBotChat(botId, { sessionId }).then(select, () => {})
+    const fail = (error: unknown) => {
+      useBotsStore.getState().failLoadingChat(botId, seq, errorMessage(error))
+    }
+    void ensureBotChat(botId, { sessionId }, options).then(finish, fail)
     return
   }
   const shown = chat && !chat.archived ? chat : null

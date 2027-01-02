@@ -1394,6 +1394,7 @@ export function bootstrap(): Promise<unknown> {
       nextBot?.chats !== prevBot?.chats ||
       state.chatShown?.[activeBotId] !== prev.chatShown?.[activeBotId] ||
       state.startingChat?.[activeBotId] !== prev.startingChat?.[activeBotId] ||
+      state.loadingChat?.[activeBotId] !== prev.loadingChat?.[activeBotId] ||
       state.homes?.[activeBotId] !== prev.homes?.[activeBotId] ||
       (nextBot?.unread === true && prevBot?.unread !== true)
     ) {

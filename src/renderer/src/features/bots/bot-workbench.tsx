@@ -11,10 +11,12 @@ import {
 } from 'react'
 import {
   Add01Icon,
+  AlertCircleIcon,
   Clock01Icon,
   Folder01Icon,
   Globe02Icon,
   Note01Icon,
+  RefreshIcon,
   Settings02Icon,
   Shield01Icon,
   SidebarRightIcon,
@@ -55,6 +57,14 @@ import { GlideList } from '@renderer/components/glide-list'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { Button } from '@renderer/components/ui/button'
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@renderer/components/ui/empty'
 import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import { toast, useToastArea } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -209,6 +219,7 @@ import { BotWorkRecord } from './bot-work-record'
 import { useBotOpenWork } from './use-bot-open-work'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import { partitionAutoRoutePeers, useIsPersonalBot } from './personal-agent'
+import { selectBotChatSession } from './open-bot-chat'
 import { startNewBotChat } from './start-bot-chat'
 import type { Scene } from './yuyu/cues'
 import { EXTERNAL_BOTS } from './external/settings-pages'
@@ -274,7 +285,9 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const chats = useMemo(() => (bot ? botChats(bot) : []), [bot])
   const openChats = useMemo(() => chats.filter((chat) => !chat.archived), [chats])
   const chat = openChats.find((item) => item.id === shownChatId) ?? openChats[0] ?? null
-  useShownBotChatLoaded(botId, shownChatId)
+  const loadingChat = useBotsStore((s) => s.loadingChat?.[botId] ?? null)
+  const waitingChat = loadingChat !== null
+  useShownBotChatLoaded(botId, waitingChat ? null : shownChatId)
   const chatId = chat?.id ?? null
   const mappedHome = useBotsStore((s) =>
     s.homes && Object.hasOwn(s.homes, botId) ? (s.homes[botId] ?? null) : undefined,
@@ -289,7 +302,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const offline = Boolean(home && isAway(home.connection)) || Boolean(!liveBot && backupBot)
   // A computer that went offline answers no more until it is back, so the chats show again.
   const starting = useBotsStore((s) => waitsForNewChat(s, botId)) && !offline
-  const chatSessionId = starting ? null : (chat?.sessionId ?? null)
+  const chatSessionId = starting || waitingChat ? null : (chat?.sessionId ?? null)
   const mainSessionId = bot?.mainSessionId ?? null
   const hasChatSummary = useSessionsStore((s) =>
     chatSessionId ? Boolean(s.byId[chatSessionId]) : false,
@@ -701,6 +714,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     !external &&
     openChats.length < 2 &&
     !starting &&
+    !waitingChat &&
     botChatCount(bot, 'archived') > 0 &&
     settingsPage === null &&
     memoryDoc === null &&
@@ -752,7 +766,9 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       }
     />
   )
-  const strip = <ChatStrip bot={bot} chats={openChats} shown={starting ? null : chat} />
+  const strip = (
+    <ChatStrip bot={bot} chats={openChats} shown={starting || waitingChat ? null : chat} />
+  )
   const outOfReach = external && !offline && !bot.paused ? externalTrouble(bot) : null
   const banner =
     external && outOfReach ? (
@@ -821,6 +837,49 @@ export default function BotWorkbench({ botId }: { botId: string }) {
           <NewChatDock>
             <WaitingComposer hostId={homeHostId} />
           </NewChatDock>
+        </div>
+      </div>
+    )
+  } else if (loadingChat?.status === 'loading') {
+    content = (
+      <div className="ks-session relative flex h-full min-h-0 flex-col" data-bot-chat-loading="">
+        {topBar}
+        {strip}
+        {banner}
+        <ColumnScroller className="ks-thread">
+          <ThreadSkeleton />
+        </ColumnScroller>
+      </div>
+    )
+  } else if (loadingChat?.status === 'failed') {
+    content = (
+      <div
+        className="ks-session relative flex h-full min-h-0 flex-col"
+        data-bot-chat-load-failed=""
+      >
+        {topBar}
+        {strip}
+        {banner}
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+          <Empty className="max-w-sm">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Glyph icon={AlertCircleIcon} size={20} />
+              </EmptyMedia>
+              <EmptyTitle>{t('chats.loadFailedTitle')}</EmptyTitle>
+              <EmptyDescription>{t('chats.loadFailedBody')}</EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent className="flex-row flex-wrap justify-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => selectBotChatSession(bot.id, loadingChat.sessionId, { force: true })}
+              >
+                <Glyph icon={RefreshIcon} size={14} data-icon="inline-start" />
+                {t('unavailable.retry')}
+              </Button>
+            </EmptyContent>
+          </Empty>
         </div>
       </div>
     )
