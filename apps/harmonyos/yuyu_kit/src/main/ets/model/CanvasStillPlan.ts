@@ -309,6 +309,36 @@ export function computeCanvasSnapshotRequestSize(
   };
 }
 
+export const CANVAS_UNIFORM_RETRY_DELAYS_MS: readonly number[] = [300, 800];
+
+export function isCanvasStillUniformPixels(pixels: Uint8Array, bytesPerPixel: number = 4): boolean {
+  const bpp = Math.max(1, Math.floor(bytesPerPixel));
+  if (pixels.length < bpp * 2) return true;
+  let allSame = true;
+  let allTransparent = bpp >= 4;
+  for (let i = 0; i + bpp <= pixels.length; i += bpp) {
+    if (allTransparent && pixels[i + 3] !== 0) allTransparent = false;
+    if (allSame && i > 0) {
+      for (let c = 0; c < bpp; c++) {
+        if (pixels[i + c] !== pixels[c]) {
+          allSame = false;
+          break;
+        }
+      }
+    }
+    if (!allSame && !allTransparent) return false;
+  }
+  return allSame || allTransparent;
+}
+
+export function shouldRetryUniformCanvasStill(attemptIndex: number, isUniform: boolean): number | null {
+  if (!isUniform) return null;
+  if (attemptIndex >= 0 && attemptIndex < CANVAS_UNIFORM_RETRY_DELAYS_MS.length) {
+    return CANVAS_UNIFORM_RETRY_DELAYS_MS[attemptIndex];
+  }
+  return null;
+}
+
 export function planCanvasReconnectRetries(
   failedIndices: Set<number>,
   autoRetriedIndices: Set<number>,

@@ -9,11 +9,13 @@ import {
   clampCanvasPageIndex,
   computeCanvasStillSize,
   isCanvasLowMemoryPaused,
+  isCanvasStillUniformPixels,
   planCanvasReconnectRetries,
   planCanvasStillTrim,
   resolveInFlightCanvasCapture,
   selectLiveCanvasFrames,
   selectNextCanvasCapture,
+  shouldRetryUniformCanvasStill,
 } from '../main/ets/model/CanvasStillPlan.ts';
 
 function rowFrames(count, w = 400, h = 800, gap = 40) {
@@ -251,4 +253,34 @@ test('shrinking entries are protected from double-shrink and eviction and retry 
   assert.equal(clampCanvasPageIndex(6, 2), 1);
   assert.equal(clampCanvasPageIndex(3, 0), 0);
   assert.equal(clampCanvasPageIndex(-2, 5), 0);
+});
+
+test('uniform still retries after 300ms then 800ms and accepts solid color on 3rd capture', () => {
+  const solidWhite = new Uint8Array(192 * 4).fill(255);
+  assert.equal(isCanvasStillUniformPixels(solidWhite), true);
+  assert.equal(shouldRetryUniformCanvasStill(0, true), 300);
+  assert.equal(shouldRetryUniformCanvasStill(1, true), 800);
+  assert.equal(shouldRetryUniformCanvasStill(2, true), null);
+
+  const allTransparent = new Uint8Array(192 * 4).fill(0);
+  allTransparent[0] = 10;
+  allTransparent[1] = 20;
+  allTransparent[4] = 200;
+  allTransparent[5] = 100;
+  assert.equal(isCanvasStillUniformPixels(allTransparent), true);
+  assert.equal(shouldRetryUniformCanvasStill(0, true), 300);
+
+  const solidBlue = new Uint8Array(192 * 4);
+  for (let i = 0; i < solidBlue.length; i += 4) {
+    solidBlue[i] = 20;
+    solidBlue[i + 1] = 80;
+    solidBlue[i + 2] = 220;
+    solidBlue[i + 3] = 255;
+  }
+  assert.equal(isCanvasStillUniformPixels(solidBlue), true);
+
+  const varied = new Uint8Array(solidWhite);
+  varied[40] = 20;
+  assert.equal(isCanvasStillUniformPixels(varied), false);
+  assert.equal(shouldRetryUniformCanvasStill(0, false), null);
 });

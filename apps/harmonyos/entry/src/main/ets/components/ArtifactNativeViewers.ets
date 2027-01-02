@@ -21,6 +21,7 @@ import {
   DEFAULT_SHEET_ROW_HEIGHT,
   formatSheetCellValue,
   isCanvasGenerationCurrent,
+  isCanvasStillUniformPixels,
   isHostOfflineErrorCode,
   isTextArtifactMime,
   normalizeArtifactMimeType,
@@ -41,6 +42,7 @@ import {
   resolveSlideInitialIndex,
   selectLiveCanvasFrames,
   selectNextCanvasCapture,
+  shouldRetryUniformCanvasStill,
   sheetColumnName,
   SLIDE_DARK_PALETTE,
   SLIDE_LIGHT_PALETTE,
@@ -1182,6 +1184,40 @@ function readScreenDensity(): number {
   }
 }
 
+async function isPixelMapUniform(pm: image.PixelMap, width: number, height: number): Promise<boolean> {
+  if (width <= 0 || height <= 0) return true;
+  const rows = Math.min(8, height);
+  const cols = Math.min(24, width);
+  const sampled = new Uint8Array(rows * cols * 4);
+  const rowBuf = new ArrayBuffer(width * 4);
+  const rowBytes = new Uint8Array(rowBuf);
+  let outOffset = 0;
+  try {
+    for (let r = 0; r < rows; r++) {
+      const y = Math.min(height - 1, Math.floor(((r + 0.5) * height) / rows));
+      const area: image.PositionArea = {
+        pixels: rowBuf,
+        offset: 0,
+        stride: width * 4,
+        region: { x: 0, y: y, size: { width: width, height: 1 } },
+      };
+      await pm.readPixels(area);
+      for (let c = 0; c < cols; c++) {
+        const x = Math.min(width - 1, Math.floor(((c + 0.5) * width) / cols));
+        const src = x * 4;
+        sampled[outOffset] = rowBytes[src];
+        sampled[outOffset + 1] = rowBytes[src + 1];
+        sampled[outOffset + 2] = rowBytes[src + 2];
+        sampled[outOffset + 3] = rowBytes[src + 3];
+        outOffset += 4;
+      }
+    }
+    return isCanvasStillUniformPixels(sampled);
+  } catch {
+    return false;
+  }
+}
+
 @Component
 struct CanvasFrameWebView {
   @ObjectLink store: AppStore;
@@ -1211,11 +1247,6 @@ struct CanvasFrameWebView {
   private capturedOnce: boolean = false;
 
   aboutToAppear(): void {
-    try {
-      webview.WebviewController.enableWholeWebPageDrawing();
-    } catch {
-      /* ignore if ArkWeb already initialized */
-    }
     void this.loadFrameHtml();
   }
 
@@ -1310,8 +1341,8 @@ struct CanvasFrameWebView {
     }
   }
 
-  private async captureStill(): Promise<boolean> {
-    if (this.disposed) return false;
+  private async captureStill(acceptUniform: boolean): Promise<'captured' | 'uniform' | 'failed'> {
+    if (this.disposed) return 'failed';
     const reqSize = computeCanvasSnapshotRequestSize(this.frame.width, this.frame.height, this.targetStillSize);
     let pm = await new Promise<image.PixelMap | undefined>((resolve: (v: image.PixelMap | undefined) => void): void => {
       let settled = false;
@@ -1344,43 +1375,51 @@ struct CanvasFrameWebView {
     if (pm === undefined && !this.disposed) {
       pm = await this.captureViaComponentSnapshot(reqSize);
     }
-    if (pm === undefined) return false;
+    if (pm === undefined) return 'failed';
+    let outPm: image.PixelMap = pm;
     try {
       if (this.disposed || this.onStillCaptured === undefined) {
-        releasePixelMapNow(pm);
-        return false;
+        releasePixelMapNow(outPm);
+        return 'failed';
       }
-      const imgSize = pm.getImageInfoSync().size;
+      const imgSize = outPm.getImageInfoSync().size;
       if (imgSize.width <= 0 || imgSize.height <= 0) {
-        releasePixelMapNow(pm);
-        return false;
+        releasePixelMapNow(outPm);
+        return 'failed';
       }
-      let outPm: image.PixelMap = pm;
       if (imgSize.width > reqSize.widthPx || imgSize.height > reqSize.heightPx) {
         const factor = Math.min(reqSize.widthPx / imgSize.width, reqSize.heightPx / imgSize.height);
         const scaledW = Math.max(1, Math.round(imgSize.width * factor));
         const scaledH = Math.max(1, Math.round(imgSize.height * factor));
-        const copied = await scalePixelMapToCopy(pm, scaledW, scaledH);
+        const copied = await scalePixelMapToCopy(outPm, scaledW, scaledH);
         if (copied !== undefined) {
-          releasePixelMapNow(pm);
+          releasePixelMapNow(outPm);
           outPm = copied;
         }
       }
       if (this.disposed || this.onStillCaptured === undefined) {
         releasePixelMapNow(outPm);
-        return false;
+        return 'failed';
       }
       const finalSize = outPm.getImageInfoSync().size;
       const bytes = outPm.getPixelBytesNumber();
       if (finalSize.width <= 0 || finalSize.height <= 0 || bytes <= 0) {
         releasePixelMapNow(outPm);
-        return false;
+        return 'failed';
+      }
+      if (!acceptUniform && await isPixelMapUniform(outPm, finalSize.width, finalSize.height)) {
+        releasePixelMapNow(outPm);
+        return 'uniform';
+      }
+      if (this.disposed || this.onStillCaptured === undefined) {
+        releasePixelMapNow(outPm);
+        return 'failed';
       }
       this.onStillCaptured(outPm, finalSize.width, finalSize.height, bytes);
-      return true;
+      return 'captured';
     } catch {
-      releasePixelMapNow(pm);
-      return false;
+      releasePixelMapNow(outPm);
+      return 'failed';
     }
   }
 
@@ -1389,15 +1428,25 @@ struct CanvasFrameWebView {
     this.capturedOnce = true;
     const task = async (): Promise<void> => {
       await this.delayMs(140);
-      if (this.disposed || gen !== this.loadGen) return;
-      let ok = await this.captureStill();
-      if (!ok && !this.disposed && gen === this.loadGen) {
-        await this.delayMs(160);
-        if (!this.disposed && gen === this.loadGen) ok = await this.captureStill();
-      }
-      if (!ok && !this.disposed && gen === this.loadGen) {
+      for (let uniformAttempt = 0; ; uniformAttempt++) {
+        if (this.disposed || gen !== this.loadGen) return;
+        const acceptUniform = shouldRetryUniformCanvasStill(uniformAttempt, true) === null;
+        let outcome = await this.captureStill(acceptUniform);
+        if (outcome === 'failed' && !this.disposed && gen === this.loadGen) {
+          await this.delayMs(160);
+          if (this.disposed || gen !== this.loadGen) return;
+          outcome = await this.captureStill(acceptUniform);
+        }
+        if (outcome === 'captured' || this.disposed || gen !== this.loadGen) return;
+        if (outcome === 'uniform') {
+          const retryDelay = shouldRetryUniformCanvasStill(uniformAttempt, true);
+          if (retryDelay === null) return;
+          await this.delayMs(retryDelay);
+          continue;
+        }
         this.capturedOnce = false;
         if (this.onFetchFailed !== undefined) this.onFetchFailed();
+        return;
       }
     };
     if (this.enqueueSnapshot !== undefined) this.enqueueSnapshot(task);
