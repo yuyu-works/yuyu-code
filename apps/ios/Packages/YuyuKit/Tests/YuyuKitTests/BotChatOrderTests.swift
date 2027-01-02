@@ -133,13 +133,31 @@ import YuyuKit
     #expect(updated.ids == ["main", "A", "D", "B", "C"])
   }
 
-  @Test func accountChangeOnlyClearsWhenLeavingSignedInAccount() {
-    // Cold start or signing in from signed-out must keep saved orders.
-    #expect(!BotChatOrdering.shouldClearForAccountChange(previous: nil, next: "acc-1"))
-    #expect(!BotChatOrdering.shouldClearForAccountChange(previous: nil, next: nil))
-    #expect(!BotChatOrdering.shouldClearForAccountChange(previous: "acc-1", next: "acc-1"))
-    // Switching accounts or signing out clears them.
-    #expect(BotChatOrdering.shouldClearForAccountChange(previous: "acc-1", next: "acc-2"))
-    #expect(BotChatOrdering.shouldClearForAccountChange(previous: "acc-1", next: nil))
+  @Test func accountChangeOnlyClearsWhenSwitchingToAnotherAccount() {
+    // Cold start or first sign-in keeps saved orders.
+    #expect(!BotChatOrdering.shouldClearForAccountChange(lastSignedIn: nil, next: "acc-1"))
+    #expect(!BotChatOrdering.shouldClearForAccountChange(lastSignedIn: nil, next: nil))
+    var remembered = BotChatOrdering.rememberedAccountId(previous: nil, next: "acc-1")
+    #expect(remembered == "acc-1")
+
+    // Signing out or session expiry keeps orders AND remembers the previous account.
+    #expect(!BotChatOrdering.shouldClearForAccountChange(lastSignedIn: remembered, next: nil))
+    remembered = BotChatOrdering.rememberedAccountId(previous: remembered, next: nil)
+    #expect(remembered == "acc-1")
+
+    // Signing back into the same account preserves orders.
+    #expect(!BotChatOrdering.shouldClearForAccountChange(lastSignedIn: remembered, next: "acc-1"))
+    remembered = BotChatOrdering.rememberedAccountId(previous: remembered, next: "acc-1")
+    #expect(remembered == "acc-1")
+
+    // Signing out and then signing into a DIFFERENT account clears orders and updates memory.
+    #expect(!BotChatOrdering.shouldClearForAccountChange(lastSignedIn: remembered, next: nil))
+    remembered = BotChatOrdering.rememberedAccountId(previous: remembered, next: nil)
+    #expect(BotChatOrdering.shouldClearForAccountChange(lastSignedIn: remembered, next: "acc-2"))
+    remembered = BotChatOrdering.rememberedAccountId(previous: remembered, next: "acc-2")
+    #expect(remembered == "acc-2")
+
+    // Direct switch from acc-2 to acc-3 clears orders.
+    #expect(BotChatOrdering.shouldClearForAccountChange(lastSignedIn: remembered, next: "acc-3"))
   }
 }

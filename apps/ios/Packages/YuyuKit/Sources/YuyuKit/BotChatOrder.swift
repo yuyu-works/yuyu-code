@@ -175,10 +175,18 @@ public enum BotChatOrdering {
     return lead + others
   }
 
-  /// Only switching away from an already signed-in account clears per-device Bot chat orders.
-  /// Cold start or signing in from a signed-out state (`previous == nil`) keeps them.
-  public static func shouldClearForAccountChange(previous: String?, next: String?) -> Bool {
-    previous != nil && previous != next
+  /// Only signing into a different account clears per-device Bot chat orders.
+  /// Cold start, signing out, token expiry (`next == nil`), or signing back into the same account
+  /// keeps saved orders until a different non-nil account signs in.
+  public static func shouldClearForAccountChange(lastSignedIn: String?, next: String?) -> Bool {
+    guard let lastSignedIn, let next else { return false }
+    return lastSignedIn != next
+  }
+
+  /// Keeps the last signed-in account ID remembered across sign-out so signing back into the same
+  /// account preserves per-device Bot chat orders while signing into another clears them.
+  public static func rememberedAccountId(previous: String?, next: String?) -> String? {
+    next ?? previous
   }
 
   /// Drops entries whose keys satisfy `gone`, keeping the rest untouched.

@@ -7,13 +7,16 @@ import YuyuKit
 @Observable
 final class BotChatOrderStore {
   private static let key = "homeBotChatOrders"
+  private static let accountKey = "homeBotChatOrderAccountId"
 
   private(set) var version = 0
   @ObservationIgnored private var orders: [String: BotChatOrder]
+  @ObservationIgnored private var lastAccountId: String?
 
   init() {
     let saved = UserDefaults.standard.data(forKey: Self.key)
     orders = saved.flatMap { try? JSONDecoder().decode([String: BotChatOrder].self, from: $0) } ?? [:]
+    lastAccountId = UserDefaults.standard.string(forKey: Self.accountKey)
   }
 
   private func storageKey(hostId: String, botId: String) -> String {
@@ -50,6 +53,27 @@ final class BotChatOrderStore {
     guard next != orders else { return }
     orders = next
     persist()
+  }
+
+  /// Handles an account state update. Keeps saved orders on sign-out and when signing back into
+  /// the same account; clears them and returns true only when signing into a different account.
+  @discardableResult
+  func handleAccountChange(_ nextAccountId: String?) -> Bool {
+    let shouldClear = BotChatOrdering.shouldClearForAccountChange(
+      lastSignedIn: lastAccountId, next: nextAccountId)
+    if shouldClear {
+      clearAll()
+    }
+    let updated = BotChatOrdering.rememberedAccountId(previous: lastAccountId, next: nextAccountId)
+    if updated != lastAccountId {
+      lastAccountId = updated
+      if let updated {
+        UserDefaults.standard.set(updated, forKey: Self.accountKey)
+      } else {
+        UserDefaults.standard.removeObject(forKey: Self.accountKey)
+      }
+    }
+    return shouldClear
   }
 
   func clearAll() {
