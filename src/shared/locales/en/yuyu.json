@@ -123,6 +123,8 @@
     "billed": "Pay as you go, with no plan or reset time. Refresh at the top right to check balances with providers.",
     "readBalance": "Refresh balances",
     "attention": "{{n}} need attention",
+    "separate": "Some balances are shown separately",
+    "unreadCount": "{{n}} couldn’t be read",
     "noRead": "Balances will appear here when a provider reports them."
   },
   "macControl": "Click and type in apps. In that Mac’s System Settings: {{names}}.",

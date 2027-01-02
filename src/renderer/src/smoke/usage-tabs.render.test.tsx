@@ -124,6 +124,23 @@ it('enables export only when every selected computer has answered for the range'
     expect(disabled()).toBe(true)
     act(() => useUsageStore.setState({ page }))
     expect(disabled()).toBe(false)
+    const account = (hostId: string | null) =>
+      act(() =>
+        useUsageStore.setState({
+          accountChip: {
+            card: 'A',
+            name: 'A',
+            tier: null,
+            hostId,
+            agentId: 'codex',
+            places: [{ hostId, agentId: 'codex' }],
+          },
+        }),
+      )
+    account('gone')
+    expect(disabled()).toBe(true)
+    account(null)
+    expect(disabled()).toBe(false)
     unmount()
   } finally {
     cleanup()
@@ -265,7 +282,16 @@ it.each(['offline', 'mixed', 'tile', 'both', 'body'])(
         expect(missing()).toHaveLength(0)
         return
       }
+      expect(retry.disabled).toBe(false)
+      act(() => useUsageStore.setState({ loading: true }))
+      expect(retry.disabled).toBe(scenario === 'both')
+      expect(retry.textContent).toBe(
+        i18n.t(scenario === 'both' ? 'usage:limits.readingShort' : 'usage:error.retry'),
+      )
+      act(() => useUsageStore.setState({ loading: false }))
       fireEvent.click(retry)
+      expect(retry.disabled).toBe(true)
+      expect(retry.textContent).toBe(i18n.t('usage:limits.readingShort'))
       if (scenario === 'tile') fireEvent.click(retry)
       await settle()
       expect(calls.sort()).toEqual(
@@ -309,7 +335,11 @@ it('shows a dash and offers retry when the filtered page has no tile replies', (
     expect(container.querySelector('.k-u-tile__num > span')?.textContent).toBe('—')
     const notice = container.querySelector('.k-u-missing')
     expect(notice?.textContent).toContain('Studio')
-    expect(notice?.querySelector('button')?.textContent).toBe(i18n.t('usage:error.retry'))
+    // Opening the page reads the total by itself; the button offers a retry once that is over.
+    const label = () => notice?.querySelector('button')?.textContent
+    expect(label()).toBe(i18n.t('usage:limits.readingShort'))
+    act(() => useUsageStore.setState({ tileReading: [] }))
+    expect(label()).toBe(i18n.t('usage:error.retry'))
   } finally {
     cleanup()
     useUsageStore.setState(saved, true)

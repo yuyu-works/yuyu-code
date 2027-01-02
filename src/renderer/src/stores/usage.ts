@@ -200,6 +200,8 @@ interface UsageStore {
   tile: UsageTileSnapshot | null
   /** Computers whose tile reading is still waiting for a fresh answer. */
   tileMissing: (string | null)[]
+  /** Computers whose tile is being read now, once for each read. */
+  tileReading: (string | null)[]
   filters: UsageFilters
   /** 用量页独立的本地设备筛选状态（null 表示全部电脑，THIS_COMPUTER 表示本机，或远程主机 ID）。 */
   hostFilter: string | null
@@ -234,6 +236,7 @@ export const useUsageStore = create<UsageStore>()(() => ({
   awaitedWindow: null,
   tile: null,
   tileMissing: [],
+  tileReading: [],
   filters: DEFAULT_FILTERS,
   hostFilter: null,
   ui: DEFAULT_USAGE_UI,
@@ -659,12 +662,17 @@ function confirmTile(entry: TileReading, version: number, starts: number[], answ
     .map((row) => ({ ...row, day: row.day - offset }))
 }
 
-function startTileRead(entry: TileReading, version: number, starts: number[]) {
+function startTileRead(host: string | null, entry: TileReading, version: number, starts: number[]) {
   const order = ++tileOrder
   entry.pending++
+  useUsageStore.setState((s) => ({ tileReading: [...s.tileReading, host] }))
   if (entry.firstReadAt === undefined) entry.firstReadAt = Date.now()
   return (answer?: UsageSummary) => {
     entry.pending--
+    useUsageStore.setState(({ tileReading }) => {
+      const done = tileReading.indexOf(host)
+      return { tileReading: tileReading.filter((_, i) => i !== done) }
+    })
     entry.firstReadAt = null
     if (version < entry.read || (version === entry.read && order < entry.order)) return
     if (!answer) {
@@ -687,7 +695,7 @@ async function readComputer(
   const { scope, model, project } = filters
   const entry = model === null && project === null ? tileReading(host, scope, today) : null
   const version = entry?.change ?? 0
-  const finish = entry && startTileRead(entry, version, periods.starts)
+  const finish = entry && startTileRead(host, entry, version, periods.starts)
   let summary: UsageSummary | undefined
   try {
     const result = await readPeriods(periods, (span, bounds, clock) =>
@@ -887,7 +895,7 @@ export function retryUsageTile(hosts = usageHosts()): void {
     if (!reachable(host) || entry.pending || current) continue
     const done = tileReads.start(host, 'auto')
     const version = entry.change
-    const finish = startTileRead(entry, version, starts)
+    const finish = startTileRead(host, entry, version, starts)
     void hostAt(host, 'usage.summary', summaryParams(range, scope, starts, null, null, null))
       .then(
         (answer) => finish(reachable(host) ? answer : undefined),

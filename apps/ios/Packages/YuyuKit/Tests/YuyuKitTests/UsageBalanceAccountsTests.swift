@@ -252,7 +252,7 @@ import YuyuKit
     let result = UsageBalanceAccounts([
       source("a", 10, agents: ["codex", "claude-code"]),
       source("b", 20, at: 3, agents: ["claude-code", "gemini"]),
-      source("c", 30, at: 4, error: "timeout", agents: ["codex"]),
+      source("c", 30, at: 3, error: "timeout", agents: ["codex"]),
     ])
     #expect(result.cards.count == 1)
     let card = try #require(result.cards.first)
@@ -263,6 +263,34 @@ import YuyuKit
     #expect(!card.showHost)
     #expect(result.page.title.sums?.first?.amount == 20)
     #expect(result.accountCount == 1)
+  }
+
+  @Test func failedCopiesCompareByTheirLastSuccess() throws {
+    let ready = source("a", 10, at: 2, online: false)
+    let stale = source("b", 30, at: 3, error: "timeout")
+    for sources in [[ready, stale], [stale, ready]] {
+      let result = UsageBalanceAccounts(sources)
+      let card = try #require(result.cards.first)
+      #expect(result.cards.count == 1)
+      #expect(card.reading.kind == "failed")
+      #expect(card.reading.old == 30)
+      #expect(card.reading.at == 3)
+      #expect(result.page.title.kind == "failed")
+      #expect(result.page.title.sums?.isEmpty != false)
+    }
+    var provider = source("c", 0, at: 9, error: "timeout").provider
+    provider.balance?.total = nil
+    let never = Source(hostId: "c", provider: provider, online: true, agents: [])
+    provider = ready.provider
+    provider.balance = nil
+    provider.currency = "USD"
+    let unread = Source(hostId: "a", provider: provider, online: true, agents: [])
+    for sources in [[ready, never], [never, ready]] {
+      #expect(UsageBalanceAccounts(sources).cards.map(\.reading.amount) == [10])
+    }
+    for sources in [[unread, never], [never, unread]] {
+      #expect(UsageBalanceAccounts(sources).cards.map(\.reading.kind) == ["failed"])
+    }
   }
 
   @Test func offlineReadingAndOnlineActionStaySeparate() throws {
@@ -296,7 +324,7 @@ import YuyuKit
   @Test func aliasesKeepSeparateCardsAndOneTotal() {
     let result = UsageBalanceAccounts([
       source("a", 9, at: 2, name: "Home"), source("b", 11, at: 3, name: "Work"),
-      source("c", 15, at: 4, name: "Work", error: "timeout"),
+      source("c", 15, at: 3, name: "Work", error: "timeout"),
     ])
     #expect(result.cards.map(\.reading.amount) == [9, 11])
     #expect(result.page.order.cards.count == 2)

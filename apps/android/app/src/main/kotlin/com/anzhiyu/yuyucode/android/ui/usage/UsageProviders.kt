@@ -114,7 +114,7 @@ internal suspend fun refreshUsageBalances(
         async {
             val failures = mutableListOf<String>()
             for (provider in state.providers) {
-                if (provider.isLocal || provider.balanceSpec == null) continue
+                if (provider.isLocal || provider.disabled || provider.balanceSpec == null) continue
                 val reading = read(state, provider)
                 if (reading == null || !reading.error.isNullOrEmpty()) failures.add(provider.name)
             }
