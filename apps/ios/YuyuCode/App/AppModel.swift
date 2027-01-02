@@ -1582,10 +1582,17 @@ final class AppModel {
         if signedIn == false && now { allHosts.forEach { host in Task { await host.remote?.retry() } } }
         // Hosts of another account than this one end their connections; the others are tried again.
         if status != .signingIn && id != accountId {
+          var filteredHostIds: Set<String> = []
           for host in allHosts {
             host.isolateHeldShares(for: id)
             agentInbox.clearPendingReads(hostId: host.id)
-            if host.belongsElsewhere(signedIn: id) { agentInbox.removeHost(host.id) }
+            if host.belongsElsewhere(signedIn: id) {
+              agentInbox.removeHost(host.id)
+              filteredHostIds.insert(host.id)
+            }
+          }
+          if !filteredHostIds.isEmpty {
+            pruneFilteredHostNavigation(for: filteredHostIds)
           }
           // What was queued while signed out waits for a computer this iPhone keeps after signing in.
           if accountId != nil { prunePendingSharesForAccountChange(activeAccountId: id) }
@@ -1600,6 +1607,59 @@ final class AppModel {
         if foreground, status != .signingIn, signedIn != now { receiveShares() }
         signedIn = now
       }
+    }
+  }
+
+  /// Clears local navigation state (split selection, pushed stacks, host filter, and host-scoped
+  /// modals/focus) pointing at computers filtered out for another account, without touching drafts
+  /// or account data.
+  func pruneFilteredHostNavigation(for filteredHostIds: Set<String>) {
+    guard !filteredHostIds.isEmpty else { return }
+    var nextHostFilter = hostFilter
+    let beforeFocus = focusedSession
+    for window in core.allModels {
+      let result = FilteredHostNavigation.prune(
+        selection: window._selection,
+        paths: window._paths,
+        section: window._section,
+        homeSection: .home,
+        hostFilter: nextHostFilter,
+        filteredHostIds: filteredHostIds,
+        selectionHostId: { $0.hostId },
+        routeHostId: { $0.filteredHostId }
+      )
+      nextHostFilter = result.hostFilter
+      if result.selection != window._selection {
+        window._selection = result.selection
+      }
+      if result.paths != window._paths {
+        window._paths = result.paths
+      }
+      if result.section != window._section {
+        window._section = result.section
+      }
+      if let target = window._remoteDesktop, filteredHostIds.contains(target.hostId) {
+        window._remoteDesktop = nil
+      }
+      if let target = window._addingProject, filteredHostIds.contains(target.hostId) {
+        window._addingProject = nil
+      }
+      if let target = window._pinning, filteredHostIds.contains(target.host.id) {
+        window._pinning = nil
+      }
+      if let asked = window._botChatAsked, filteredHostIds.contains(asked.chat.hostId) {
+        window._botChatAsked = nil
+      }
+      if let backfill = window._pendingExternalBackfill, filteredHostIds.contains(backfill.hostId) {
+        window._pendingExternalBackfill = nil
+      }
+      window.sessionFocusStack.removeAll { filteredHostIds.contains($0.ref.hostId) }
+    }
+    if nextHostFilter != hostFilter {
+      hostFilter = nextHostFilter
+    }
+    if focusedSession != beforeFocus, foreground {
+      NotificationsModel.shared.syncLiveActivitiesNow(force: true)
     }
   }
 
@@ -1829,11 +1889,15 @@ final class AppModel {
       model.remember(host)
       return model
     }
-    // The computer chosen last time, while this device still knows it.
+    // The computer chosen last time, while this device still shows it for the signed-in account.
     if let id = defaults.string(forKey: activeInstance.storageScope.hostFilterDefaultsKey),
-      allHosts.contains(where: { $0.id == id })
+      hosts.contains(where: { $0.id == id })
     {
       hostFilter = id
+    }
+    let filteredHostIds = Set(otherAccountHosts.map(\.id))
+    if !filteredHostIds.isEmpty {
+      pruneFilteredHostNavigation(for: filteredHostIds)
     }
     syncOwnRelays()
     phase = .main
