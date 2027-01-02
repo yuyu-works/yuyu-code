@@ -70,18 +70,17 @@ public struct HomeListPlan: Equatable, Sendable {
     opensByItself = kind != .bot || all <= limit || active
 
     func take(_ count: Int) -> [Item] {
-      var rows = Array(items.prefix(Swift.max(1, count)))
-      if !rows.contains(where: { $0.state == .wait }),
-        let waiting = items.first(where: { $0.state == .wait })
+      let prefixCount = Swift.min(items.count, Swift.max(1, count))
+      var picked = Set(0..<prefixCount)
+      if !items.prefix(prefixCount).contains(where: { $0.state == .wait }),
+        let waitingIndex = items.firstIndex(where: { $0.state == .wait })
       {
-        rows.append(waiting)
+        picked.insert(waitingIndex)
       }
-      if let keeping, !rows.contains(where: { $0.id == keeping }),
-        let kept = items.first(where: { $0.id == keeping })
-      {
-        rows.append(kept)
+      if let keeping, let keptIndex = items.firstIndex(where: { $0.id == keeping }) {
+        picked.insert(keptIndex)
       }
-      return rows
+      return items.enumerated().compactMap { picked.contains($0.offset) ? $0.element : nil }
     }
 
     var expanded = take(limit)

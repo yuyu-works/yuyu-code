@@ -531,8 +531,12 @@ struct HomeView: View {
             hostId: item.host.state.isConnected ? item.host.id : nil, collapse: .bots)
         },
         onEnd: { committed in
-          drag.end(scope: botScope, id: item.id, committed: committed) { moved, prev, next in
-            commitBotOrder(moved: moved, prev: prev, next: next, latest: shown, pinned: pinned)
+          drag.end(scope: botScope, id: item.id, committed: committed) { moved, finalOrder in
+            guard
+              let anchors = HomeReorder.resolveDropAnchors(
+                finalOrder: finalOrder, moved: moved, latestIds: shown.map(\.id))
+            else { return }
+            commitBotOrder(moved: moved, prev: anchors.prev, next: anchors.next, latest: shown, pinned: pinned)
           }
         },
         onReorder: { source in
@@ -640,9 +644,17 @@ struct HomeView: View {
             scope: projScope, id: item.id, ids: items.map(\.id), hostId: item.host.id, collapse: .projects)
         },
         onEnd: { committed in
-          drag.end(scope: projScope, id: item.id, committed: committed) { moved, prev, next in
+          drag.end(scope: projScope, id: item.id, committed: committed) { moved, finalOrder in
+            let latestPeerIds = items.filter {
+              $0.project != nil && $0.project?.archivedAt == nil && $0.host.id == item.host.id
+                && $0.effectivePinScope == item.effectivePinScope
+            }.map(\.id)
+            guard
+              let anchors = HomeReorder.resolveDropAnchors(
+                finalOrder: finalOrder, moved: moved, latestIds: latestPeerIds)
+            else { return }
             commitProjectOrder(
-              moved: moved, prev: prev, next: next, latest: items, across: across, inPinned: inPinned)
+              moved: moved, prev: anchors.prev, next: anchors.next, latest: items, across: across, inPinned: inPinned)
           }
         },
         onReorder: { source in
@@ -679,25 +691,24 @@ struct HomeView: View {
           movableCount: movableCount
         )
         let movableRows = baseShown.filter { $0.nodes.first?.effectivePinScope == nil }
+        let movableRowIds = movableRows.map(\.wireId)
+        let rowFollows = projectFollows(for: item)
         ForEach(shown) { row in
           let rowPinned = row.nodes.first?.effectivePinScope != nil
-          let rowMovableIdx = rowPinned ? nil : movableRows.firstIndex(where: { $0.wireId == row.wireId })
-          let rowMoveUp: (() -> Void)? =
-            if canDragRows, let idx = rowMovableIdx, idx > 0 {
-              {
-                let prev = idx >= 2 ? movableRows[idx - 2].wireId : nil
-                let next = movableRows[idx - 1].wireId
-                commitProjectRowOrder(item: item, moved: row.wireId, prev: prev, next: next)
-              }
-            } else { nil }
-          let rowMoveDown: (() -> Void)? =
-            if canDragRows, let idx = rowMovableIdx, idx + 1 < movableRows.count {
-              {
-                let prev = movableRows[idx + 1].wireId
-                let next = idx + 2 < movableRows.count ? movableRows[idx + 2].wireId : nil
-                commitProjectRowOrder(item: item, moved: row.wireId, prev: prev, next: next)
-              }
-            } else { nil }
+          let upAnchors =
+            canDragRows && !rowPinned
+            ? HomeReorder.accessibilityMoveAnchors(
+              rows: movableRowIds, follows: rowFollows, moved: row.wireId, delta: -1) : nil
+          let downAnchors =
+            canDragRows && !rowPinned
+            ? HomeReorder.accessibilityMoveAnchors(
+              rows: movableRowIds, follows: rowFollows, moved: row.wireId, delta: 1) : nil
+          let rowMoveUp: (() -> Void)? = upAnchors.map { anchors in
+            { commitProjectRowOrder(item: item, moved: row.wireId, prev: anchors.prev, next: anchors.next) }
+          }
+          let rowMoveDown: (() -> Void)? = downAnchors.map { anchors in
+            { commitProjectRowOrder(item: item, moved: row.wireId, prev: anchors.prev, next: anchors.next) }
+          }
           let rowDrag = HomeRowDrag(
             scope: rowScope,
             id: row.wireId,
@@ -710,8 +721,8 @@ struct HomeView: View {
               drag.begin(scope: rowScope, id: row.wireId, ids: baseShown.map(\.wireId), hostId: item.host.id)
             },
             onEnd: { committed in
-              drag.end(scope: rowScope, id: row.wireId, committed: committed) { moved, prev, next in
-                commitProjectRowOrder(item: item, moved: moved, prev: prev, next: next)
+              drag.end(scope: rowScope, id: row.wireId, committed: committed) { moved, finalOrder in
+                commitProjectRowOrder(item: item, moved: moved, finalOrder: finalOrder)
               }
             },
             onReorder: { source in
@@ -948,8 +959,26 @@ struct HomeView: View {
     }
   }
 
+  private func projectFollows(for item: HomeProject) -> [String: String] {
+    guard item.currentSessionSort != .custom else { return [:] }
+    var follows: [String: String] = [:]
+    for block in item.blocks where block.count > 1 {
+      let leadId = block[0].wireId
+      for follower in block.dropFirst() {
+        follows[follower.wireId] = leadId
+      }
+    }
+    return follows
+  }
+
+  private func commitProjectRowOrder(item: HomeProject, moved: String, finalOrder: [String]) {
+    commitProjectRowOrder(item: item, moved: moved, prev: nil, next: nil, finalOrder: finalOrder)
+  }
+
   /// Commits a session/workflow/Bot-work reorder inside a project once on drop using `HomeReorder`.
-  private func commitProjectRowOrder(item: HomeProject, moved: String, prev: String?, next: String?) {
+  private func commitProjectRowOrder(
+    item: HomeProject, moved: String, prev: String?, next: String?, finalOrder: [String]? = nil
+  ) {
     let allMovable = (item.preview?.every ?? []).filter { $0.nodes.first?.effectivePinScope == nil }
     let shownIds = allMovable.map(\.wireId)
     let movableSet = Set(shownIds)
@@ -959,20 +988,22 @@ struct HomeView: View {
     let previousSort =
       (currentProject == nil ? item.host.noProject?.sessionSort : currentProject?.sessionSort) ?? .activity
     let previousOrder = currentProject == nil ? item.host.noProject?.sessionOrder : currentProject?.sessionOrder
-
-    var follows: [String: String] = [:]
-    if previousSort != .custom {
-      for block in item.blocks where block.count > 1 {
-        let leadId = block[0].wireId
-        for follower in block.dropFirst() {
-          follows[follower.wireId] = leadId
-        }
-      }
-    }
-
+    let follows = previousSort != .custom ? projectFollows(for: item) : [:]
     let saved = previousSort == .custom ? previousOrder : nil
-    let effectivePrev = prev.flatMap { movableSet.contains($0) ? $0 : nil }
-    var effectiveNext = next.flatMap { movableSet.contains($0) ? $0 : nil }
+
+    let effectivePrev: String?
+    var effectiveNext: String?
+    if let finalOrder {
+      guard
+        let anchors = HomeReorder.resolveDropAnchors(
+          finalOrder: finalOrder, moved: moved, latestIds: shownIds)
+      else { return }
+      effectivePrev = anchors.prev
+      effectiveNext = anchors.next
+    } else {
+      effectivePrev = prev.flatMap { movableSet.contains($0) ? $0 : nil }
+      effectiveNext = next.flatMap { movableSet.contains($0) ? $0 : nil }
+    }
     if effectivePrev == nil && effectiveNext == nil {
       effectiveNext = shownIds.first { $0 != moved }
     }

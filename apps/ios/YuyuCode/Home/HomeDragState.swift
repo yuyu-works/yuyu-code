@@ -100,16 +100,14 @@ final class HomeDragState {
     scope: String,
     id: String,
     committed: Bool,
-    onCommit: (_ movedId: String, _ prevId: String?, _ nextId: String?) -> Void
+    onCommit: (_ movedId: String, _ finalOrder: [String]) -> Void
   ) {
     guard activeScope == scope, activeId == id else { return }
     let finalOrder = liveOrder
     let didMove = finalOrder != initialOrder
     clear()
-    guard committed, didMove, let index = finalOrder.firstIndex(of: id) else { return }
-    let prev = index > 0 ? finalOrder[index - 1] : nil
-    let next = index + 1 < finalOrder.count ? finalOrder[index + 1] : nil
-    onCommit(id, prev, next)
+    guard committed, didMove, finalOrder.contains(id) else { return }
+    onCommit(id, finalOrder)
   }
 
   func cancel() {
@@ -188,20 +186,12 @@ private struct HomeMoveAccessibility: ViewModifier {
   let moveDown: (() -> Void)?
 
   func body(content: Content) -> some View {
-    content
-      .modifier(OptionalMoveAction(title: Text("Move up"), action: moveUp))
-      .modifier(OptionalMoveAction(title: Text("Move down"), action: moveDown))
-  }
-
-  private struct OptionalMoveAction: ViewModifier {
-    let title: Text
-    let action: (() -> Void)?
-
-    func body(content: Content) -> some View {
-      if let action {
-        content.accessibilityAction(named: title, action)
-      } else {
-        content
+    content.accessibilityActions {
+      if let moveUp {
+        Button("Move up", action: moveUp)
+      }
+      if let moveDown {
+        Button("Move down", action: moveDown)
       }
     }
   }

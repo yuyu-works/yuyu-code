@@ -59,8 +59,8 @@ struct HomeBotChats: View {
           drag.begin(scope: scope, id: chat.id, ids: shown.map(\.id), hostId: nil)
         },
         onEnd: { committed in
-          drag.end(scope: scope, id: chat.id, committed: committed) { moved, prev, next in
-            commitChatOrder(moved: moved, prev: prev, next: next)
+          drag.end(scope: scope, id: chat.id, committed: committed) { moved, finalOrder in
+            commitChatOrder(moved: moved, finalOrder: finalOrder)
           }
         },
         onReorder: { source in
@@ -91,7 +91,11 @@ struct HomeBotChats: View {
     }
   }
 
-  private func commitChatOrder(moved: String, prev: String?, next: String?) {
+  private func commitChatOrder(moved: String, finalOrder: [String]) {
+    commitChatOrder(moved: moved, prev: nil, next: nil, finalOrder: finalOrder)
+  }
+
+  private func commitChatOrder(moved: String, prev: String?, next: String?, finalOrder: [String]? = nil) {
     guard let latestBot = item.currentHomeBot(in: app) else { return }
     let host = item.host
     let baseList = BotChatList(latestBot, on: host)
@@ -108,9 +112,19 @@ struct HomeBotChats: View {
         return chat.activityTimestamp(summary: summary)
       }
     )
+    let anchors: (prev: String?, next: String?)
+    if let finalOrder {
+      guard
+        let resolved = HomeReorder.resolveDropAnchors(
+          finalOrder: finalOrder, moved: moved, latestIds: listed.map(\.id))
+      else { return }
+      anchors = resolved
+    } else {
+      anchors = (prev: prev, next: next)
+    }
     guard
       let target = BotChatOrdering.targetForDrop(
-        listed: listed, mainId: baseList.mainId, moved: moved, prev: prev, next: next, chatId: \.id),
+        listed: listed, mainId: baseList.mainId, moved: moved, prev: anchors.prev, next: anchors.next, chatId: \.id),
       let updated = BotChatOrdering.move(
         listed: listed, id: moved, target: target, before: before, chatId: \.id, createdAt: \.createdAt),
       updated != before

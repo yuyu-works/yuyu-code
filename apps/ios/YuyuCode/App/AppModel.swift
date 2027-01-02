@@ -1584,8 +1584,10 @@ final class AppModel {
         if signedIn == false && now { allHosts.forEach { host in Task { await host.remote?.retry() } } }
         // Hosts of another account than this one end their connections; the others are tried again.
         if status != .signingIn && id != accountId {
-          folds.clearAllEvery()
-          botChatOrders.clearAll()
+          if BotChatOrdering.shouldClearForAccountChange(previous: accountId, next: id) {
+            folds.clearAllEvery()
+            botChatOrders.clearAll()
+          }
           var filteredHostIds: Set<String> = []
           for host in allHosts {
             host.isolateHeldShares(for: id)

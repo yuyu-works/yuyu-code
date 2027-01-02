@@ -175,6 +175,12 @@ public enum BotChatOrdering {
     return lead + others
   }
 
+  /// Only switching away from an already signed-in account clears per-device Bot chat orders.
+  /// Cold start or signing in from a signed-out state (`previous == nil`) keeps them.
+  public static func shouldClearForAccountChange(previous: String?, next: String?) -> Bool {
+    previous != nil && previous != next
+  }
+
   /// Drops entries whose keys satisfy `gone`, keeping the rest untouched.
   public static func prune(
     _ orders: [String: BotChatOrder],
