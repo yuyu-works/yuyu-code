@@ -4566,6 +4566,56 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(t.sent()).toEqual(['KeyC down', 'KeyC up'])
     })
 
+    it.each([{ isComposing: true }, { keyCode: 229 }])(
+      'releases a key that is down there while an input method composes (%o)',
+      async (ime) => {
+        const t = await typing(true)
+        t.key('down', 'ShiftLeft')
+        t.key('down', 'KeyA')
+        const none = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }
+        for (const code of ['KeyB', 'KeyA', 'ShiftLeft', 'KeyA'])
+          for (const action of ['down', 'up'] as const)
+            if (code === 'KeyB' || action === 'up')
+              sendRemoteDesktopKeyEvent('pointer', action, { ...none, ...ime, code })
+        expect(t.sent()).toEqual(['ShiftLeft down', 'KeyA down', 'KeyA up', 'ShiftLeft up'])
+      },
+    )
+
+    it.each([
+      [true, true, 'leaving'],
+      [true, false, 'leaving'],
+      [false, false, 'leaving'],
+      [true, true, 'unlocking'],
+      [false, false, 'its release'],
+    ])(
+      'takes a held paste only with its first press (images %s, captured %s, %s)',
+      async (images, capture, end) => {
+        const t = await typing(capture)
+        if (images) t.control(imageSharing)
+        const v = (action: 'down' | 'up', repeat = false) =>
+          sendRemoteDesktopKeyEvent(
+            'pointer',
+            action,
+            { code: 'KeyV', repeat, metaKey: true, ctrlKey: false, altKey: false, shiftKey: false },
+            { captureShortcuts: capture },
+          )
+        expect(v('down', true)).toBe(true)
+        expect(v('down')).toBe(false)
+        expect(v('down', true)).toBe(false)
+        if (end === 'leaving') releaseRemoteDesktopInputs('pointer')
+        else if (end === 'its release') v('up')
+        else {
+          t.control({ type: 'notice', code: 'screen_locked', afterSeq: 1, message: '' })
+          t.frame(2)
+          await flushMicrotasks()
+          expect(v('down')).toBe(false)
+          t.control({ type: 'notice', code: 'screen_unlocked', message: '' })
+        }
+        expect(v('down', true)).toBe(true)
+        expect(v('down')).toBe(false)
+      },
+    )
+
     it('waits for the release itself where browsers report it', async () => {
       const t = await typing(true, 'win32')
       t.key('down', meta)

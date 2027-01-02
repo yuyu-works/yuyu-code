@@ -70,8 +70,9 @@ import {
 import { createShortcutSender, forgetShortcutFrame } from './remote-desktop-shortcut-input'
 import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
 import { clipboardOf } from './remote-desktop-clipboard'
+import { createEntryInput } from './remote-desktop-entry-input'
 import { isClipboardImage } from '@shared/remote-desktop-clipboard'
-import { PointerMoves, roundedPosition } from '@shared/remote-desktop-moves'
+import { PointerMoves } from '@shared/remote-desktop-moves'
 import {
   attachRemoteWheel,
   type WheelPlatforms,
@@ -164,7 +165,12 @@ const { applyHandoff, probe, controlled, syncDisplay, ...viewerControl } = creat
   getOrCreateEntry,
   (...args) => transport.request(...args),
   commitSnapshot,
-  releaseEntryInputs,
+  (entry) => releaseEntryInputs(entry),
+)
+const { sendInputNow, sendInputToEntry, releaseEntryInputs, releaseEntryKeys } = createEntryInput(
+  controlled,
+  (...args) => transport.request(...args),
+  () => transport.monotonicMs(),
 )
 export const {
   switchDisplayControl,
@@ -405,64 +411,6 @@ function sendPause(entry: ManagedSession, paused: boolean): void {
     .catch(() => {})
 }
 
-/** Sends input in the order it was given, a paste that is not on its way yet included. */
-function sendInputToEntry(entry: ManagedSession, event: RemoteDesktopInputEvent): void {
-  const epoch = entry.connectEpoch
-  entry.clipboard.noteInput(event)
-  const generation = entry.clipboard.generation
-  const send = () => {
-    if (
-      entry.connectEpoch === epoch &&
-      generation === entry.clipboard.generation &&
-      controlled(entry.hostId, event) === entry &&
-      (entry.snapshot.notice?.code !== 'display_asleep' ||
-        entry.sleep.takeWake(event, transport.monotonicMs()))
-    )
-      return sendInputNow(entry, roundedPosition(event))
-  }
-  const write = () => entry.clipboard.afterPaste(event, send)
-  if (event.kind === 'mouseMove') return entry.moves.move(write)
-  entry.moves.flush()
-  void write()
-}
-
-function sendInputNow(
-  entry: ManagedSession,
-  event: RemoteDesktopInputEvent,
-): void | Promise<unknown> {
-  if (entry.binary) {
-    entry.binary.send({ type: 'input', event })
-    return
-  }
-  const id = entry.snapshot.viewerId
-  if (!id) return
-  void transport
-    .request(entry.hostId, 'remoteDesktop.input', { viewerId: id, event })
-    .catch(() => {})
-}
-
-function sendReleaseAllToEntry(entry: ManagedSession): void {
-  if (entry.binary) {
-    entry.binary.send({ type: 'input.releaseAll' })
-    return
-  }
-  const id = entry.snapshot.viewerId
-  if (!id) return
-  void transport.request(entry.hostId, 'remoteDesktop.releaseAll', { viewerId: id }).catch(() => {})
-}
-
-function releaseEntryInputs(entry: ManagedSession, all = false): void {
-  entry.clipboard.cancelInput(all)
-  entry.moves.clear()
-  entry.wheel?.stop()
-  if (entry.snapshot.phase !== 'live' || entry.snapshot.mode !== 'control') {
-    entry.keyTracker.clear()
-    return
-  }
-  for (const event of entry.keyTracker.releaseAll()) sendInputNow(entry, event)
-  sendReleaseAllToEntry(entry)
-}
-
 function scheduleConnectTimeout(entry: ManagedSession, epoch: number): void {
   clearConnectTimer(entry)
   const timeoutMs = transport.connectTimeoutMs ?? CONNECT_TIMEOUT_MS
@@ -516,7 +464,7 @@ function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): 
     return
   }
   if (code === 'screen_unlocked') {
-    if (entry.snapshot.locked && entry.keyTracker.size) releaseEntryInputs(entry)
+    if (entry.snapshot.locked) releaseEntryKeys(entry)
     if (!asleep && entry.snapshot.hasFirstFrame) {
       commitSnapshot(entry, { locked: null })
       mirror.resumeMirror(entry, requestFreshKeyframe)

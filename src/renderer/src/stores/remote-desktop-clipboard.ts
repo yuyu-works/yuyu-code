@@ -189,6 +189,11 @@ export class DesktopClipboard extends ViewerClipboard {
     const up = tracker.plan('up', v, { mode: 'control', captureShortcuts: true })
     return [...down, ...up.events]
   }
+  /** Releases the keys alone. A paste on its way goes on. */
+  releaseKeys(tracker: RemoteDesktopKeyTracker) {
+    this.pasteHeld = false
+    return tracker.releaseAll()
+  }
   override cancelInput(all = false): void {
     this.captured = undefined
     this.pasteHeld = false
