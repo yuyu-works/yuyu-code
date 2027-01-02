@@ -3259,7 +3259,8 @@ class AppModel(val context: Context) {
         }
         val context = buildExternalSessionContext(hostId, sessionId, routineIdHint = routineIdHint)
         val projectStyle = _state.value.homeProjectStyle
-        val currentTab = _state.value.section.toExternalTab()
+        val currentSection = _state.value.section
+        val currentTab = currentSection.toExternalTab()
         val hostStatesById = hostModels.mapValues { it.value.state.value }
         val currentStacks = activeTabStacks.entries.associate { (sec, list) ->
             sec.toExternalTab() to list.map { it.toExternalRoute(hostStatesById) }
@@ -3277,6 +3278,14 @@ class AppModel(val context: Context) {
         ) {
             ExternalNavigationAction.KeepCurrent -> {
                 ensureTreeProjectExpandedForExternal(context)
+                val currentRoutes = activeTabStacks[currentSection].orEmpty()
+                if (currentRoutes.lastOrNull() is AppRoute.BotChat) {
+                    _externalNavQueue.value = ExternalNavCommand(
+                        section = currentSection,
+                        stack = currentRoutes,
+                        needsBackfill = false,
+                    )
+                }
             }
             is ExternalNavigationAction.Replace -> {
                 ensureTreeProjectExpandedForExternal(context)

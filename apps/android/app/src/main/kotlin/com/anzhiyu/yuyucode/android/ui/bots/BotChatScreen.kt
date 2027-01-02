@@ -445,7 +445,18 @@ fun BotChatScreen(
     // Active conversation ID (supports in-place switching via the title chat switcher).
     // Stored at root by (hostId, botId) when available so foldable/wide slot swaps preserve it.
     val rootSelectionStore = LocalBotChatSelectionStore.current
-    var localSelectedChatId by rememberSaveable(host.id, botId, chatId, chatSelectionEpoch) { mutableStateOf(chatId) }
+    var localSelectedChatId by rememberSaveable(host.id, botId, chatId) { mutableStateOf(chatId) }
+    val appliedSelectionEpoch = rememberSaveable(host.id, botId, chatId) { intArrayOf(chatSelectionEpoch) }
+    if (appliedSelectionEpoch[0] != chatSelectionEpoch) {
+        appliedSelectionEpoch[0] = chatSelectionEpoch
+        val currentId = rootSelectionStore?.resolve(host.id, botId, chatId, chatSelectionEpoch) ?: localSelectedChatId
+        val currentResolvedId = bot.shownChat(currentId)?.id ?: currentId
+        val targetResolvedId = bot.shownChat(chatId)?.id ?: chatId
+        if (currentResolvedId != targetResolvedId) {
+            localSelectedChatId = chatId
+            rootSelectionStore?.reset(host.id, botId)
+        }
+    }
     val selectedChatId = rootSelectionStore?.resolve(host.id, botId, chatId, chatSelectionEpoch) ?: localSelectedChatId
     fun updateSelectedChatId(nextId: String) {
         localSelectedChatId = nextId
