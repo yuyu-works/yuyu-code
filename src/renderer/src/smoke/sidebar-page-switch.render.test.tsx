@@ -1,10 +1,16 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { memo, type ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ProjectGroup, SidebarList } from '@renderer/features/sidebar/app-sidebar'
+import { NO_SECTION_DRAG } from '@renderer/features/sidebar/group-drag'
+import { GroupSection } from '@renderer/features/sidebar/group-section'
+import { HostHeading } from '@renderer/features/sidebar/host-groups'
+import { useOpenWorkMark } from '@renderer/features/sidebar/open-work-mark'
+import { PinnedSection } from '@renderer/features/sidebar/pinned-section'
+import { setSidebarTabStopKey } from '@renderer/features/sidebar/tab-stop-store'
 import {
   clearSidebarReorderState,
   useSidebarReorderStore,
@@ -25,6 +31,20 @@ const rowCounts = vi.hoisted(() => ({
   },
 }))
 
+const foldCounts = vi.hoisted(() => ({
+  total: 0,
+  reset() {
+    this.total = 0
+  },
+}))
+
+const hostHeadingCounts = vi.hoisted(() => ({
+  total: 0,
+  reset() {
+    this.total = 0
+  },
+}))
+
 vi.mock('@renderer/features/sidebar/session-row', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@renderer/features/sidebar/session-row')>()
   const inner = (actual.SessionRow as unknown as { type: typeof actual.SessionRow }).type
@@ -38,6 +58,31 @@ vi.mock('@renderer/features/sidebar/session-row', async (importOriginal) => {
     )
   })
   return { ...actual, SessionRow: CountedSessionRow }
+})
+
+vi.mock('@renderer/features/sidebar/sidebar-fold', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@renderer/features/sidebar/sidebar-fold')>()
+  return {
+    ...actual,
+    SidebarFold(props: ComponentProps<typeof actual.SidebarFold>) {
+      foldCounts.total++
+      return actual.SidebarFold(props)
+    },
+  }
+})
+
+vi.mock('@renderer/features/sidebar/host-groups', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@renderer/features/sidebar/host-groups')>()
+  const inner = (actual.HostHeading as unknown as { type: typeof actual.HostHeading }).type
+  const CountedHostHeading = memo(function CountedHostHeading(
+    props: ComponentProps<typeof actual.HostHeading>,
+  ) {
+    hostHeadingCounts.total++
+    return (inner as (p: ComponentProps<typeof actual.HostHeading>) => ReturnType<typeof inner>)(
+      props,
+    )
+  })
+  return { ...actual, HostHeading: CountedHostHeading }
 })
 
 const SITE = '/Users/me/code/site'
@@ -73,6 +118,10 @@ beforeEach(async () => {
   const finished = useSessionsStore.getState().byId['finished']!
   template = { ...finished, attention: 'none', status: 'ready', projectPath: SITE }
   rowCounts.reset()
+  foldCounts.reset()
+  hostHeadingCounts.reset()
+  useOpenWorkMark.setState({ groupKey: null, botId: null })
+  setSidebarTabStopKey('')
 })
 
 afterEach(() => {
@@ -80,6 +129,10 @@ afterEach(() => {
   clearSidebarReorderState()
   useViewStore.setState(initialView, true)
   rowCounts.reset()
+  foldCounts.reset()
+  hostHeadingCounts.reset()
+  useOpenWorkMark.setState({ groupKey: null, botId: null })
+  setSidebarTabStopKey('')
 })
 
 describe('sidebar page switch row re-renders', () => {
@@ -248,5 +301,172 @@ describe('sidebar page switch row re-renders', () => {
     } finally {
       vi.stubGlobal('IntersectionObserver', origIO)
     }
+  })
+
+  it('isolates group head focus subscriptions in ProjectGroup while preserving keyboard and aria-current', async () => {
+    setSessions(15, running)
+    act(() => {
+      useViewStore.setState({
+        main: { kind: 'session', sessionId: 'S1' } as never,
+        activeSessionsFirst: false,
+      })
+    })
+    const guard = mountGuard()
+    const { container } = render(
+      <TooltipProvider>
+        <SidebarList />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    guard.expectNoCrash('ProjectGroup head focus')
+
+    const header = () =>
+      container.querySelector<HTMLButtonElement>(`[data-sidebar-group="${SITE}"]`)!
+    const s1 = () => container.querySelector<HTMLButtonElement>('[data-session-id="S1"]')!
+    expect(s1().tabIndex).toBe(0)
+    expect(header().tabIndex).toBe(-1)
+
+    foldCounts.reset()
+    act(() => {
+      useViewStore.setState({ main: { kind: 'overview' } as never })
+    })
+    await settle()
+    expect(header().tabIndex).toBe(0)
+    expect(s1().tabIndex).toBe(-1)
+    expect(foldCounts.total).toBe(0)
+
+    foldCounts.reset()
+    act(() => {
+      useViewStore.setState({ main: { kind: 'session', sessionId: 'S1' } as never })
+    })
+    await settle()
+    expect(s1().tabIndex).toBe(0)
+    expect(header().tabIndex).toBe(-1)
+    expect(foldCounts.total).toBe(0)
+
+    // ArrowLeft folds the project and marks the folded header with aria-current for an open bot work session.
+    act(() => {
+      useSessionsStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          S1: {
+            ...s.byId['S1']!,
+            origin: 'bot_work' as const,
+            bot: {
+              botId: 'bot-1',
+              role: 'work' as const,
+              botName: 'Helper',
+              visibility: 'project' as const,
+            },
+          },
+        },
+      }))
+    })
+    await settle()
+    fireEvent.keyDown(header(), { key: 'ArrowLeft' })
+    await settle()
+    expect(header().getAttribute('aria-expanded')).toBe('false')
+    expect(header().getAttribute('aria-current')).toBe('page')
+
+    // Leaving the open work session clears aria-current without re-rendering the group body.
+    foldCounts.reset()
+    act(() => {
+      useViewStore.setState({ main: { kind: 'overview' } as never })
+    })
+    await settle()
+    expect(header().getAttribute('aria-current')).toBeNull()
+    expect(foldCounts.total).toBe(0)
+
+    // ArrowRight expands it again.
+    fireEvent.keyDown(header(), { key: 'ArrowRight' })
+    await settle()
+    expect(header().getAttribute('aria-expanded')).toBe('true')
+    guard.restore()
+  })
+
+  it('isolates group head focus subscriptions in GroupSection, PinnedSection, and HostHeading', async () => {
+    const project = useProjectsStore.getState().projects[0]!
+    setSessions(2)
+    act(() => {
+      useSessionsStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          S1: { ...s.byId['S1']!, pinnedAt: 100, pinScope: 'sidebar' },
+        },
+      }))
+    })
+
+    const guard = mountGuard()
+    const { container } = render(
+      <TooltipProvider>
+        <GroupSection
+          group={{ id: 'g1', name: 'Tools' }}
+          items={[{ path: SITE, name: 'site', groupId: 'g1' }]}
+          collapseKey="pg:g1"
+          open
+          away={false}
+          drag={NO_SECTION_DRAG}
+          what={null}
+          status={null}
+          addItem={null}
+          addButton={null}
+          renameLabel="Rename group"
+          emptyText={() => 'Empty'}
+          onToggle={() => {}}
+          onRename={() => {}}
+          onDissolve={() => {}}
+          onCreateGroup={() => {}}
+          renderItem={(item) => <div key={item.path}>{item.name}</div>}
+        />
+        <PinnedSection
+          hosts={[null]}
+          away={[]}
+          projects={[project]}
+          allProjects={[project]}
+          hasHostLayer={false}
+          renderProject={() => null}
+        />
+        <HostHeading hostId={null} open onToggle={() => {}} menu={() => null} />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    guard.expectNoCrash('Group headers focus isolation')
+
+    const groupBtn = container.querySelector<HTMLButtonElement>('[data-sidebar-group="pg:g1"]')!
+    const pinnedBtn = container.querySelector<HTMLButtonElement>('[data-sidebar-group="pinned"]')!
+    const hostBtn = container.querySelector<HTMLButtonElement>(
+      '[data-sidebar-group="host:this-computer"]',
+    )!
+    expect(groupBtn.tabIndex).toBe(-1)
+    expect(pinnedBtn.tabIndex).toBe(-1)
+    expect(hostBtn.tabIndex).toBe(-1)
+
+    foldCounts.reset()
+    act(() => setSidebarTabStopKey('group:pg:g1'))
+    await settle()
+    expect(groupBtn.tabIndex).toBe(0)
+    expect(foldCounts.total).toBe(0)
+
+    foldCounts.reset()
+    act(() => useOpenWorkMark.setState({ groupKey: 'pg:g1', botId: null }))
+    await settle()
+    expect(groupBtn.getAttribute('aria-current')).toBe('page')
+    expect(foldCounts.total).toBe(0)
+
+    foldCounts.reset()
+    act(() => setSidebarTabStopKey('group:pinned'))
+    await settle()
+    expect(pinnedBtn.tabIndex).toBe(0)
+    expect(foldCounts.total).toBe(0)
+
+    hostHeadingCounts.reset()
+    act(() => setSidebarTabStopKey('group:host:this-computer'))
+    await settle()
+    expect(hostBtn.tabIndex).toBe(0)
+    expect(hostHeadingCounts.total).toBe(0)
+
+    guard.restore()
   })
 })

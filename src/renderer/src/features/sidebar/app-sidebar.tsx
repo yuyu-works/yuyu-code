@@ -37,6 +37,7 @@ import { needsTeamDevice } from '@renderer/features/team/team-ui-model'
 import { useShallow } from 'zustand/react/shallow'
 import type {
   AgentStatus,
+  NoProject,
   Project,
   ProjectGroup as ProjectGroupModel,
   SessionSortMode,
@@ -246,7 +247,7 @@ import { recheckMissingProjects } from '@renderer/app/missing-projects'
 import { RemoveProjectDialog } from './remove-project'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
-import { collapsedFolderStatus, folderStatusText } from './folder-status'
+import { collapsedFolderStatus, folderStatusText, type FolderStatus } from './folder-status'
 import { MIN_HIDDEN_ROWS, resolveGroupRows, ROWS_SHOWN } from './row-limit'
 import { RowEnd, SessionIndicator } from './session-indicator'
 import { ProjectSessionRow } from './project-session-row'
@@ -2021,7 +2022,6 @@ export const ProjectGroup = memo(function ProjectGroup({
   const hover = useContext(HostHoverContext)
   const dupHost =
     hover && (hover.flat || hover.inPins || inPins) ? hover.dupHosts.get(key) : undefined
-  const unpinDropHot = usePinDragStore((s) => s.overOwnProjectKey === key)
   const allProjects = useProjectsStore((s) => s.projects)
   const remoteHost = useOtherHost(hostId)
   // 多机置顶项目与置顶会话保持一致：本机免标，仅远端展示 OS 图标轻胶囊。
@@ -2036,13 +2036,6 @@ export const ProjectGroup = memo(function ProjectGroup({
   const activeSessionsFirst = useViewStore((s) => s.activeSessionsFirst)
   const sessionStatusFilters = useViewStore((s) => s.sessionStatusFilters)
   const hasStatusFilters = shouldBypassSidebarRowLimit(sessionStatusFilters)
-  const head = useGroupHead(key)
-  const [moreOpen, setMoreOpen] = useState(false)
-  const [moreMounted, setMoreMounted] = useState(false)
-  if (moreOpen && !moreMounted) setMoreMounted(true)
-  const [menuOpen, setMenuOpen] = useState(false)
-  const [menuMounted, setMenuMounted] = useState(false)
-  if (menuOpen && !menuMounted) setMenuMounted(true)
   const noProject = useProjectsStore((s) =>
     project ? undefined : s.noProjects[noProjectKey(hostId)],
   )
@@ -2319,10 +2312,153 @@ export const ProjectGroup = memo(function ProjectGroup({
     showAllRows(key, nextShown)
   }
   const showingAllRows = open && allShown && collapsible
-  const themed = useThemeComponent('sidebar.project')
   const customRow = useThemeComponent('sidebar.session')
+  if (hasStatusFilters ? rows.length === 0 : !project && tree.length === 0 && !hasNewSessionDraft) {
+    return null
+  }
+
+  return (
+    <>
+      <ProjectGroupHeader
+        groupKey={key}
+        project={project}
+        noProject={noProject}
+        name={name}
+        hint={hint}
+        dupHost={dupHost}
+        hostId={hostId}
+        away={away}
+        open={open}
+        showingAllRows={showingAllRows}
+        rowCount={rows.length}
+        remoteHostPill={remoteHostPill}
+        record={record}
+        folderSummary={folderSummary}
+        folderLabel={folderLabel}
+        showDraftPill={showDraftPill}
+        hasNewSessionDraft={hasNewSessionDraft}
+        draftProjectPath={draftProjectPath}
+        finishedCount={finishedIds.length}
+        handleRef={handleRef}
+        onImport={onImport}
+        onArchive={onArchive}
+        onRemove={onRemove}
+        onCreateGroup={onCreateGroup}
+        onArchiveFinished={handleArchiveFinished}
+      />
+      {project && <ProjectFolderState project={project} away={away} />}
+      <SidebarFold open={open}>
+        <ul ref={listRef} className="ui-as-chat-folder__chats">
+          <RenameScope value={key}>
+            <AnimatePresence initial={false} presenceAffectsLayout={sortLayoutActive}>
+              {limited.rows.map((row, index) => (
+                <GroupRow
+                  defer={!isWeb && !customRow && limited.rows.length > 100 && index >= 32}
+                  key={row.id}
+                  row={row}
+                  indent
+                  sortGroupKey={sortGroupKey}
+                  pastLimit={limited.hidden > 0 && index >= ROWS_SHOWN}
+                />
+              ))}
+            </AnimatePresence>
+          </RenameScope>
+          {collapsible && (
+            <li className="flex">
+              <button
+                type="button"
+                data-kettu-slot="sidebar-item"
+                data-sidebar-row=""
+                tabIndex={-1}
+                onClick={() => toggleShowAll(!allShown)}
+                className="ui-as-side__item kettu-side-more"
+              >
+                <span className="ui-as-side__text">
+                  {allShown
+                    ? t('rowMenu.showLess')
+                    : t('rowMenu.showMore', { count: limited.hidden })}
+                </span>
+              </button>
+            </li>
+          )}
+          <GroupRenameHints scope={key} />
+        </ul>
+      </SidebarFold>
+    </>
+  )
+})
+
+/**
+ * A project folder's header button, menus, and sticky state. Keeps `useGroupHead` and menu state
+ * local so focus moves between pages never re-render the group's row list.
+ */
+function ProjectGroupHeader({
+  groupKey,
+  project,
+  noProject,
+  name,
+  hint,
+  dupHost,
+  hostId,
+  away,
+  open,
+  showingAllRows,
+  rowCount,
+  remoteHostPill,
+  record,
+  folderSummary,
+  folderLabel,
+  showDraftPill,
+  hasNewSessionDraft,
+  draftProjectPath,
+  finishedCount,
+  handleRef,
+  onImport,
+  onArchive,
+  onRemove,
+  onCreateGroup,
+  onArchiveFinished,
+}: {
+  groupKey: string
+  project: Project | null
+  noProject: NoProject | undefined
+  name: string
+  hint: string | undefined
+  dupHost: string | undefined
+  hostId: string | null
+  away: boolean
+  open: boolean
+  showingAllRows: boolean
+  rowCount: number
+  remoteHostPill: ReturnType<typeof resolveRemoteHostPill>
+  record: ReturnType<typeof useProjectWorkflows>['record']
+  folderSummary: FolderStatus | null
+  folderLabel: string | undefined
+  showDraftPill: boolean
+  hasNewSessionDraft: boolean
+  draftProjectPath: string | null
+  finishedCount: number
+  handleRef?: (element: Element | null) => void
+  onImport: (project: Project) => void
+  onArchive: (project: Project) => void
+  onRemove: (project: Project) => void
+  onCreateGroup: (hostId: string | null, assignProject?: Project) => void
+  onArchiveFinished: () => void
+}) {
+  const { t } = useTranslation('sidebar')
+  const head = useGroupHead(groupKey)
+  const unpinDropHot = usePinDragStore((s) => s.overOwnProjectKey === groupKey)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [moreMounted, setMoreMounted] = useState(false)
+  if (moreOpen && !moreMounted) setMoreMounted(true)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [menuMounted, setMenuMounted] = useState(false)
+  if (menuOpen && !menuMounted) setMenuMounted(true)
+  const themed = useThemeComponent('sidebar.project')
   const moreRef = useRef<HTMLElement>(null)
   const folderRowRef = useRef<HTMLDivElement>(null)
+  const projectPath = project?.path ?? null
+
   useEffect(() => {
     const folderRow = folderRowRef.current
     if (!folderRow) return
@@ -2354,11 +2490,9 @@ export const ProjectGroup = memo(function ProjectGroup({
       folderRow.removeAttribute('data-stuck')
     }
   }, [showingAllRows])
-  if (hasStatusFilters ? rows.length === 0 : !project && tree.length === 0 && !hasNewSessionDraft) {
-    return null
-  }
+
   const toggle = () => {
-    toggleGroup(key)
+    toggleGroup(groupKey)
     if (project?.missing) void recheckMissingProjects(project.path)
   }
   const newLabel = project ? t('project.newSessionIn', { name }) : t('project.newSessionNoProject')
@@ -2380,7 +2514,7 @@ export const ProjectGroup = memo(function ProjectGroup({
       ref={handleRef}
       type="button"
       data-sidebar-row=""
-      data-sidebar-group={key}
+      data-sidebar-group={groupKey}
       {...head}
       aria-expanded={open}
       onClick={(event) => {
@@ -2474,12 +2608,12 @@ export const ProjectGroup = memo(function ProjectGroup({
         <ProjectMenuItems
           project={project}
           away={away}
-          finishedCount={finishedIds.length}
+          finishedCount={finishedCount}
           onSettings={() => openProjectSettings(project)}
           onAssignGroup={assignGroup}
           onNewGroupForProject={() => onCreateGroup(hostId, project)}
           onImport={() => onImport(project)}
-          onArchiveFinished={handleArchiveFinished}
+          onArchiveFinished={onArchiveFinished}
           onArchive={() => onArchive(project)}
           onRemove={() => onRemove(project)}
         />
@@ -2487,9 +2621,9 @@ export const ProjectGroup = memo(function ProjectGroup({
         <NoProjectMenuItems
           hostId={hostId}
           pinned={noProject ? noProject.pinnedAt !== null : undefined}
-          finishedCount={finishedIds.length}
+          finishedCount={finishedCount}
           away={away}
-          onArchiveFinished={handleArchiveFinished}
+          onArchiveFinished={onArchiveFinished}
         />
       )
     ) : null
@@ -2510,7 +2644,7 @@ export const ProjectGroup = memo(function ProjectGroup({
         away,
         host: remoteHostPill?.name,
         open,
-        sessions: rows.length,
+        sessions: rowCount,
         draft: showDraftPill,
         canStart,
         labels: {
@@ -2540,118 +2674,78 @@ export const ProjectGroup = memo(function ProjectGroup({
   )
 
   return (
-    <>
-      <div
-        ref={folderRowRef}
-        className="ui-as-chat-folder-row"
-        data-project-row={key}
-        data-has-tools=""
-        data-sticky={showingAllRows ? '' : undefined}
-        data-drop={unpinDropHot ? 'into' : undefined}
-        data-menu={moreOpen || menuOpen || undefined}
-        data-record={record.length === 0 ? undefined : drawn ? 'beside' : ''}
-        style={{ '--k-rec-digits': String(record.length).length } as CSSProperties}
+    <div
+      ref={folderRowRef}
+      className="ui-as-chat-folder-row"
+      data-project-row={groupKey}
+      data-has-tools=""
+      data-sticky={showingAllRows ? '' : undefined}
+      data-drop={unpinDropHot ? 'into' : undefined}
+      data-menu={moreOpen || menuOpen || undefined}
+      data-record={record.length === 0 ? undefined : drawn ? 'beside' : ''}
+      style={{ '--k-rec-digits': String(record.length).length } as CSSProperties}
+    >
+      <ContextMenu
+        onOpenChange={setMenuOpen}
+        onOpenChangeComplete={(next) => {
+          if (!next) setMenuMounted(false)
+        }}
       >
-        <ContextMenu
-          onOpenChange={setMenuOpen}
-          onOpenChangeComplete={(next) => {
-            if (!next) setMenuMounted(false)
-          }}
+        <ContextMenuTrigger render={drawn ?? row} />
+        {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
+      </ContextMenu>
+      {record.length > 0 && <WorkflowRecord tasks={record} />}
+      {drawn ? (
+        <ThemedRowMenu
+          open={moreOpen}
+          onOpenChange={setMoreOpen}
+          onClosed={() => setMoreMounted(false)}
+          at={moreRef}
+          row={folderRowRef}
         >
-          <ContextMenuTrigger render={drawn ?? row} />
-          {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
-        </ContextMenu>
-        {record.length > 0 && <WorkflowRecord tasks={record} />}
-        {drawn ? (
-          <ThemedRowMenu
+          {moreMounted && menuItems}
+        </ThemedRowMenu>
+      ) : (
+        <span className="ui-as-chat-row__tools">
+          <DropdownMenu
             open={moreOpen}
             onOpenChange={setMoreOpen}
-            onClosed={() => setMoreMounted(false)}
-            at={moreRef}
-            row={folderRowRef}
+            onOpenChangeComplete={(next) => {
+              if (!next) setMoreMounted(false)
+            }}
           >
-            {moreMounted && menuItems}
-          </ThemedRowMenu>
-        ) : (
-          <span className="ui-as-chat-row__tools">
-            <DropdownMenu
-              open={moreOpen}
-              onOpenChange={setMoreOpen}
-              onOpenChangeComplete={(next) => {
-                if (!next) setMoreMounted(false)
-              }}
-            >
-              <DropdownMenuTrigger
-                render={
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-label={t('row.moreFor', { title: name })}
-                    title={t('row.more')}
-                    className="ui-as-chat-row__tool"
-                  />
-                }
-              >
-                <Glyph icon={MoreHorizontalIcon} size={15} />
-              </DropdownMenuTrigger>
-              {moreMounted && <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>}
-            </DropdownMenu>
-            {canStart && (
-              <button
-                type="button"
-                tabIndex={-1}
-                aria-label={newLabel}
-                title={newLabel}
-                onClick={() => newSession(draftProjectPath ?? projectPath, !project, hostId)}
-                className="ui-as-chat-row__tool"
-              >
-                <Glyph icon={Add01Icon} size={14} />
-              </button>
-            )}
-          </span>
-        )}
-      </div>
-      {project && <ProjectFolderState project={project} away={away} />}
-      <SidebarFold open={open}>
-        <ul ref={listRef} className="ui-as-chat-folder__chats">
-          <RenameScope value={key}>
-            <AnimatePresence initial={false} presenceAffectsLayout={sortLayoutActive}>
-              {limited.rows.map((row, index) => (
-                <GroupRow
-                  defer={!isWeb && !customRow && limited.rows.length > 100 && index >= 32}
-                  key={row.id}
-                  row={row}
-                  indent
-                  sortGroupKey={sortGroupKey}
-                  pastLimit={limited.hidden > 0 && index >= ROWS_SHOWN}
+            <DropdownMenuTrigger
+              render={
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={t('row.moreFor', { title: name })}
+                  title={t('row.more')}
+                  className="ui-as-chat-row__tool"
                 />
-              ))}
-            </AnimatePresence>
-          </RenameScope>
-          {collapsible && (
-            <li className="flex">
-              <button
-                type="button"
-                data-kettu-slot="sidebar-item"
-                data-sidebar-row=""
-                tabIndex={-1}
-                onClick={() => toggleShowAll(!allShown)}
-                className="ui-as-side__item kettu-side-more"
-              >
-                <span className="ui-as-side__text">
-                  {allShown
-                    ? t('rowMenu.showLess')
-                    : t('rowMenu.showMore', { count: limited.hidden })}
-                </span>
-              </button>
-            </li>
+              }
+            >
+              <Glyph icon={MoreHorizontalIcon} size={15} />
+            </DropdownMenuTrigger>
+            {moreMounted && <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>}
+          </DropdownMenu>
+          {canStart && (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={newLabel}
+              title={newLabel}
+              onClick={() => newSession(draftProjectPath ?? projectPath, !project, hostId)}
+              className="ui-as-chat-row__tool"
+            >
+              <Glyph icon={Add01Icon} size={14} />
+            </button>
           )}
-          <GroupRenameHints scope={key} />
-        </ul>
-      </SidebarFold>
-    </>
+        </span>
+      )}
+    </div>
   )
-})
+}
 
 /** A session's row or a task's, as a group lists it. */
 const GroupRow = memo(function GroupRow({

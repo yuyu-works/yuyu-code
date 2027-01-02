@@ -661,40 +661,25 @@ function PinnedProjectGroupSection({
 }
 
 /**
- * Top-of-sidebar `Pinned` section for the Classic sidebar (both By computer and Flat/single-host).
+ * Pinned section heading row, keeping `useIsGroupTabStop` and menu state local so focus moves do
+ * not re-render the pinned fold and its rows.
  */
-export const PinnedSection = memo(function PinnedSection({
-  hosts,
-  away,
-  projects,
-  allProjects,
-  statusMatches,
+function PinnedSectionHeader({
+  open,
+  count,
+  foldedState,
   hasHostLayer,
-  renderProject,
+  label,
+  onToggle,
 }: {
-  hosts: readonly (string | null)[]
-  away: readonly string[]
-  projects: readonly Project[]
-  allProjects: readonly Project[]
-  statusMatches?: SidebarStatusMatches | null
+  open: boolean
+  count: number
+  foldedState: BotFoldState | null
   hasHostLayer: boolean
-  renderProject: (
-    project: Project | null,
-    hostId: string | null,
-    away: boolean,
-    handleRef?: (element: Element | null) => void,
-  ) => ReactNode
+  label: string
+  onToggle: () => void
 }) {
   const { t } = useTranslation('sidebar')
-  const model = usePinnedSectionModel({
-    hosts,
-    away,
-    projects,
-    allProjects,
-    statusMatches,
-    hasHostLayer,
-  })
-  const open = useViewStore((s) => !s.collapsedProjects[PINNED_GROUP])
   const tabStop = useIsGroupTabStop(PINNED_GROUP)
   const [moreOpen, setMoreOpen] = useState(false)
   const [moreMounted, setMoreMounted] = useState(false)
@@ -702,11 +687,6 @@ export const PinnedSection = memo(function PinnedSection({
   const [ctxOpen, setCtxOpen] = useState(false)
   const [ctxMounted, setCtxMounted] = useState(false)
   if (ctxOpen && !ctxMounted) setCtxMounted(true)
-
-  const onToggle = useCallback(() => toggleGroup(PINNED_GROUP), [])
-  const label = t('pinned.label')
-
-  if (model.count === 0 && !model.showDropSlot) return null
 
   const menuItems =
     moreMounted || ctxMounted ? <PinnedSectionMenuItems open={open} onToggle={onToggle} /> : null
@@ -739,8 +719,8 @@ export const PinnedSection = memo(function PinnedSection({
     </DropdownMenu>
   )
 
-  const header =
-    model.count === 0 ? null : hasHostLayer ? (
+  if (hasHostLayer) {
+    return (
       <div
         className="ui-as-chat-folder-row kettu-host-row"
         data-has-tools=""
@@ -779,14 +759,14 @@ export const PinnedSection = memo(function PinnedSection({
                 </span>
                 <span className="ui-as-side__text">
                   {label}
-                  <span className="kettu-pins-count">{model.count}</span>
+                  <span className="kettu-pins-count">{count}</span>
                 </span>
                 <span className="ui-as-chat-folder__arrow" aria-hidden>
                   <Glyph icon={ArrowRight01Icon} size={13} />
                 </span>
-                <RowEnd empty={open || model.foldedState === null}>
+                <RowEnd empty={open || foldedState === null}>
                   <span className="kettu-host-row__end">
-                    {!open && <FoldedPinIndicator state={model.foldedState} />}
+                    {!open && <FoldedPinIndicator state={foldedState} />}
                   </span>
                 </RowEnd>
               </button>
@@ -796,57 +776,102 @@ export const PinnedSection = memo(function PinnedSection({
         </ContextMenu>
         <span className="ui-as-chat-row__tools">{moreButton}</span>
       </div>
-    ) : (
-      <div
-        className="kettu-host-head kettu-bots-head kettu-pins-label"
-        data-folded={!open || undefined}
-        data-menu={moreOpen || ctxOpen || undefined}
-      >
-        <ContextMenu
-          onOpenChange={(next) => {
-            setCtxOpen(next)
-            if (next) setCtxMounted(true)
-          }}
-          onOpenChangeComplete={(next) => {
-            if (!next) setCtxMounted(false)
-          }}
-        >
-          <ContextMenuTrigger
-            render={
-              <button
-                type="button"
-                data-sidebar-row=""
-                data-sidebar-group={PINNED_GROUP}
-                tabIndex={tabStop ? 0 : -1}
-                aria-expanded={open}
-                onClick={onToggle}
-                onKeyDown={(event) => {
-                  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-                    event.preventDefault()
-                    setMoreOpen(true)
-                  } else if (event.key === 'ArrowRight' && !open) onToggle()
-                  else if (event.key === 'ArrowLeft' && open) onToggle()
-                }}
-                className="ui-as-side__label kettu-host-label kettu-side-label"
-              >
-                <span className="kettu-host-label__name">{label}</span>
-                <span className="kettu-bots-head__count">{model.count}</span>
-                <span className="kettu-side-label__arrow" aria-hidden>
-                  <Glyph icon={ArrowRight01Icon} size={12} />
-                </span>
-              </button>
-            }
-          />
-          {ctxMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
-        </ContextMenu>
-        {!open && model.foldedState && (
-          <span className="kettu-pins-label__end">
-            <FoldedPinIndicator state={model.foldedState} />
-          </span>
-        )}
-        <span className="kettu-bots-head__tools">{moreButton}</span>
-      </div>
     )
+  }
+
+  return (
+    <div
+      className="kettu-host-head kettu-bots-head kettu-pins-label"
+      data-folded={!open || undefined}
+      data-menu={moreOpen || ctxOpen || undefined}
+    >
+      <ContextMenu
+        onOpenChange={(next) => {
+          setCtxOpen(next)
+          if (next) setCtxMounted(true)
+        }}
+        onOpenChangeComplete={(next) => {
+          if (!next) setCtxMounted(false)
+        }}
+      >
+        <ContextMenuTrigger
+          render={
+            <button
+              type="button"
+              data-sidebar-row=""
+              data-sidebar-group={PINNED_GROUP}
+              tabIndex={tabStop ? 0 : -1}
+              aria-expanded={open}
+              onClick={onToggle}
+              onKeyDown={(event) => {
+                if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                  event.preventDefault()
+                  setMoreOpen(true)
+                } else if (event.key === 'ArrowRight' && !open) onToggle()
+                else if (event.key === 'ArrowLeft' && open) onToggle()
+              }}
+              className="ui-as-side__label kettu-host-label kettu-side-label"
+            >
+              <span className="kettu-host-label__name">{label}</span>
+              <span className="kettu-bots-head__count">{count}</span>
+              <span className="kettu-side-label__arrow" aria-hidden>
+                <Glyph icon={ArrowRight01Icon} size={12} />
+              </span>
+            </button>
+          }
+        />
+        {ctxMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
+      </ContextMenu>
+      {!open && foldedState && (
+        <span className="kettu-pins-label__end">
+          <FoldedPinIndicator state={foldedState} />
+        </span>
+      )}
+      <span className="kettu-bots-head__tools">{moreButton}</span>
+    </div>
+  )
+}
+
+/**
+ * Top-of-sidebar `Pinned` section for the Classic sidebar (both By computer and Flat/single-host).
+ */
+export const PinnedSection = memo(function PinnedSection({
+  hosts,
+  away,
+  projects,
+  allProjects,
+  statusMatches,
+  hasHostLayer,
+  renderProject,
+}: {
+  hosts: readonly (string | null)[]
+  away: readonly string[]
+  projects: readonly Project[]
+  allProjects: readonly Project[]
+  statusMatches?: SidebarStatusMatches | null
+  hasHostLayer: boolean
+  renderProject: (
+    project: Project | null,
+    hostId: string | null,
+    away: boolean,
+    handleRef?: (element: Element | null) => void,
+  ) => ReactNode
+}) {
+  const { t } = useTranslation('sidebar')
+  const model = usePinnedSectionModel({
+    hosts,
+    away,
+    projects,
+    allProjects,
+    statusMatches,
+    hasHostLayer,
+  })
+  const open = useViewStore((s) => !s.collapsedProjects[PINNED_GROUP])
+
+  const onToggle = useCallback(() => toggleGroup(PINNED_GROUP), [])
+  const label = t('pinned.label')
+
+  if (model.count === 0 && !model.showDropSlot) return null
 
   return (
     <section
@@ -856,7 +881,16 @@ export const PinnedSection = memo(function PinnedSection({
       data-pins=""
       data-drop-hot={model.count > 0 && model.dropHot ? '' : undefined}
     >
-      {header}
+      {model.count > 0 && (
+        <PinnedSectionHeader
+          open={open}
+          count={model.count}
+          foldedState={model.foldedState}
+          hasHostLayer={hasHostLayer}
+          label={label}
+          onToggle={onToggle}
+        />
+      )}
       {model.showDropSlot && <PinnedDropSlot hot={model.dropHot} />}
       {model.count > 0 && (
         <SidebarFold open={open}>
