@@ -37,6 +37,7 @@ import { archivePickedWithUndo } from '@renderer/features/sidebar/archive-with-u
 import { DeleteSessionDialog } from '@renderer/features/sidebar/session-menu'
 import { DeleteTasksDialog } from '@renderer/features/tasks/delete-task-dialog'
 import { errorMessage } from '@renderer/lib/host'
+import { eagerRowCount } from '@renderer/lib/near'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { useHostName } from '@renderer/stores/window-host'
@@ -68,10 +69,11 @@ const OVERVIEW_ROWS_GLIDE = rowGlide(
 )
 
 const FILTER_ORDER: readonly OverviewFilterKind[] = ['all', 'flow', 'chat', 'bot', 'time']
-const EAGER_ROWS = 30
+const MIN_OVERVIEW_ROW_HEIGHT = 40
 
 export default function OverviewPage() {
   const { t, i18n } = useTranslation('overview')
+  const eagerRows = eagerRowCount(MIN_OVERVIEW_ROW_HEIGHT)
   const narrow = useNarrowWindow()
   const now = useNow()
   const hostName = useHostName()
@@ -658,7 +660,7 @@ export default function OverviewPage() {
                                     !selfHasOpenSubs &&
                                     idx + 1 < group.items.length &&
                                     pickedSet.has(group.items[idx + 1]!.key)
-                                  const eager = visibleIndex < EAGER_ROWS
+                                  const eager = visibleIndex < eagerRows
                                   visibleIndex += 1
                                   return (
                                     <OverviewRow
@@ -741,7 +743,7 @@ export default function OverviewPage() {
                                   !selfHasOpenSubs &&
                                   idx + 1 < model.idleSessions.length &&
                                   pickedSet.has(model.idleSessions[idx + 1]!.key)
-                                const eager = visibleIndex < EAGER_ROWS
+                                const eager = visibleIndex < eagerRows
                                 visibleIndex += 1
                                 return (
                                   <OverviewRow

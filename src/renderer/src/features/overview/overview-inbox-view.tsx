@@ -78,7 +78,7 @@ import { NeedCards } from '@renderer/features/tasks/needs'
 import { openWaitingTeamTask } from '@renderer/features/team/tasks/tasks-nav'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { host } from '@renderer/lib/host'
-import { hasNearObserver, observeNear } from '@renderer/lib/near'
+import { eagerRowCount, hasNearObserver, observeNear } from '@renderer/lib/near'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
@@ -103,7 +103,7 @@ const INBOX_LIST_GLIDE = rowGlide(
 )
 const THIS_WORK_GLIDE = rowGlide('.k-ib-att')
 const REQUEST_UNDO_MS = 4_000
-const EAGER_ROWS = 30
+const MIN_INBOX_ROW_HEIGHT = 56
 
 function InboxItemMark({
   item,
@@ -266,6 +266,7 @@ export function OverviewInboxView({
   narrow: boolean
 }) {
   const { t, i18n } = useTranslation('overview')
+  const eagerRows = eagerRowCount(MIN_INBOX_ROW_HEIGHT)
   const formatLaterBadge = useCallback((when: string) => t('inbox.later.badge', { when }), [t])
   const inForeground = useOverviewForeground()
 
@@ -770,7 +771,7 @@ export function OverviewInboxView({
 
   const renderRow = (item: OverviewInboxItem, displayIndex: number) => {
     const isCurrent = selectedItem?.key === item.key
-    const eager = displayIndex < EAGER_ROWS || isCurrent
+    const eager = displayIndex < eagerRows || isCurrent
     return (
       <InboxListRow
         key={item.key}

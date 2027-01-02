@@ -21,6 +21,20 @@ export function hasNearObserver(): boolean {
   return typeof IntersectionObserver === 'function'
 }
 
+const MIN_EAGER_ROWS = 30
+
+/** Computes how many leading rows to fill up front for the current viewport height. */
+export function eagerRowCount(minRowHeight: number): number {
+  if (
+    typeof window === 'undefined' ||
+    !Number.isFinite(window.innerHeight) ||
+    window.innerHeight <= 0
+  ) {
+    return MIN_EAGER_ROWS
+  }
+  return Math.max(MIN_EAGER_ROWS, Math.ceil(window.innerHeight / minRowHeight) + 2)
+}
+
 function findScrollRoot(element: Element): Element | null {
   const parent = element.parentElement
   if (!parent || typeof getComputedStyle !== 'function') return null

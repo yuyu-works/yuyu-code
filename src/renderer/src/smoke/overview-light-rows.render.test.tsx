@@ -826,4 +826,40 @@ describe('Overview & Inbox near-filled rows', () => {
       offsetSpy.mockRestore()
     }
   })
+
+  it('scales eager filled rows to tall viewports and recalculates when the window grows', async () => {
+    installFakeIntersectionObserver()
+    const origHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    const setHeight = (h: number) => {
+      Object.defineProperty(window, 'innerHeight', { value: h, configurable: true, writable: true })
+    }
+    try {
+      setHeight(800)
+      useSessionsStore.getState().setAll(makeRunningSessions(200))
+      const rendered = await mountOverview()
+      expect(overviewRows().filter(isOverviewRowFilled)).toHaveLength(30)
+
+      // Growing the window height recalculates eagerRows on the next render without remounting.
+      setHeight(2100)
+      rendered.rerender(
+        <TooltipProvider>
+          <OverviewPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(overviewRows().filter(isOverviewRowFilled)).toHaveLength(55)
+      rendered.unmount()
+
+      // Inbox uses its 56px minimum row height: ceil(2100 / 56) + 2 = 40.
+      useSessionsStore.getState().setAll([])
+      const { byId, hosts } = makeInboxReports(200, 100)
+      useAgentInboxStore.setState({ byId, hosts, loadedHosts: { local: true }, loaded: true })
+      useOverviewUiStore.getState().setTab('inbox')
+      await mountOverview()
+      expect(inboxRows().filter(isInboxRowFilled)).toHaveLength(40)
+    } finally {
+      if (origHeight) Object.defineProperty(window, 'innerHeight', origHeight)
+      else delete (window as unknown as Record<string, unknown>).innerHeight
+    }
+  })
 })
