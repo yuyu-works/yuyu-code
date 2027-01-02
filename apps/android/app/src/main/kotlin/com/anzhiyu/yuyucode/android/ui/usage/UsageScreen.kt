@@ -490,21 +490,34 @@ fun UsageTabScreen(
         if (behind || days.isEmpty()) null else days.filter { it.day >= activeDayRange.from && it.day < activeDayRange.to }
     }
     val export = usageExport(app, exportDays)
-    // Only a current-day reading can fill the tile before the first summary arrives.
-    val cachedToday = remember(targetHosts, pageState.todayByHost, todayMs, pinnedAgent) {
-        targetHosts.mapNotNull { host ->
-            pageState.todayByHost[host.id]?.takeIf { it.dayMs == todayMs }?.total
-        }.takeIf { it.isNotEmpty() }?.sumOf {
-            if (pinnedAgent == null) it.total else it.byAgent[pinnedAgent] ?: 0L
-        }
+    val targetHostIds = remember(targetHosts) { targetHosts.map { it.id } }
+    // Only a current-day reading for the active data source can fill the top summary tile.
+    val topSummary = remember(
+        targetHostIds,
+        selectedScope,
+        todayMs,
+        pinnedAgent,
+        selectedAgentFilter,
+        pageState.todayByHost,
+        pageState.todayScope,
+        pageState.snapshotKey,
+        activeSnapshot,
+        days,
+        cal,
+    ) {
+        resolveUsageTopSummary(
+            targetHostIds = targetHostIds,
+            selectedScope = selectedScope,
+            todayMs = todayMs,
+            pinnedAgent = pinnedAgent,
+            selectedAgentFilter = selectedAgentFilter,
+            pageState = pageState,
+            activeSnapshot = activeSnapshot,
+            days = days,
+            cal = cal,
+        )
     }
-    val recentDays = remember(activeSnapshot, pinnedAgent, cal, todayMs) {
-        activeSnapshot?.let { page ->
-            val start = cal.addDays(-29, todayMs)
-            val source = if (pinnedAgent == selectedAgentFilter) days else page.dayTotals(pinnedAgent)
-            source.filter { it.day in start..todayMs }
-        }.orEmpty()
-    }
+    val recentDays = topSummary.recentDays
     val plans = remember(prefs) { QuotaListState(prefs) }
     val accounts = accountRows(planCards, nowMs, targetHosts.any { it.isOnline && !it.hasAuthoritativeAgents } || syncing)
     val rows = orderedAccounts(accounts, plans, nowMs)
@@ -686,7 +699,7 @@ fun UsageTabScreen(
                 item(key = "usage_overview") {
                     UsageSummaryCards(
                         days = recentDays,
-                        today = recentDays.lastOrNull()?.takeIf { it.day == todayMs }?.total ?: cachedToday,
+                        today = topSummary.today,
                         loading = loading,
                         title = quotaTitle,
                         preview = preview,
@@ -1871,4 +1884,44 @@ private fun formatDayRangeLabel(range: DayRange, isZh: Boolean): String {
 internal class HeatSelection(selected: DayTotal?) {
     private val day = selected?.day
     fun resolve(days: List<DayTotal>) = day?.let { date -> days.firstOrNull { it.day == date } }
+}
+
+internal data class UsageTopSummary(
+    val recentDays: List<DayTotal>,
+    val today: Long?,
+)
+
+internal fun resolveUsageTopSummary(
+    targetHostIds: List<String>,
+    selectedScope: UsageScope,
+    todayMs: Double,
+    pinnedAgent: String?,
+    selectedAgentFilter: String?,
+    pageState: UsagePageUiState,
+    activeSnapshot: UsagePageSnapshot?,
+    days: List<DayTotal>,
+    cal: UsageCalendar,
+): UsageTopSummary {
+    val scopedSnapshot = activeSnapshot?.takeIf { pageState.snapshotKey?.scope == selectedScope }
+    val recentDays = scopedSnapshot?.let { page ->
+        val start = cal.addDays(-29, todayMs)
+        val source = if (pinnedAgent == selectedAgentFilter) days else page.dayTotals(pinnedAgent)
+        source.filter { it.day in start..todayMs }
+    }.orEmpty()
+    val cachedToday = if (pageState.todayScope == selectedScope) {
+        targetHostIds.mapNotNull { hostId ->
+            pageState.todayByHost[hostId]?.takeIf { it.dayMs == todayMs }?.total
+        }.takeIf { it.isNotEmpty() }?.sumOf {
+            if (pinnedAgent == null) it.total else it.byAgent[pinnedAgent] ?: 0L
+        }
+    } else {
+        null
+    }
+    val todayFromSnapshot = recentDays.lastOrNull()
+        ?.takeIf { it.day == todayMs && scopedSnapshot?.todayMs == todayMs }
+        ?.total
+    return UsageTopSummary(
+        recentDays = recentDays,
+        today = todayFromSnapshot ?: cachedToday,
+    )
 }
