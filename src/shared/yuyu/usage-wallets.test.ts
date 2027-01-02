@@ -106,14 +106,31 @@ it('matches custom providers by hostname instead of path, port or case', () => {
   expect(result.visible).toHaveLength(4)
   expect(result.title.sums).toEqual([{ currency: 'USD', amount: 36 }])
 })
-it('prefers a success over a later failure and the most recent error if all failed', () => {
+it('takes the newest success, even from a copy whose refresh failed since', () => {
   const failed = wallet('err', 'studio', 30, 18, 'read failed')
-  const success = usageWallets([failed, local], online)
-  expect(success.visible[0]).toMatchObject({
-    hostId: null,
-    provider: { id: 'a' },
-    balance: { total: 9, error: null },
+  const stale = usageWallets([failed, local], online)
+  expect(stale.visible[0]).toMatchObject({
+    hostId: 'studio',
+    provider: { id: 'err' },
+    balance: { total: 18, fetchedAt: 30, error: 'read failed' },
   })
+  expect(stale.title).toEqual({ kind: 'failed', failed: 1 })
+  for (const at of [5, 10]) {
+    const older = { ...failed, balance: { ...failed.balance, fetchedAt: at } }
+    for (const copies of [
+      [older, local],
+      [local, older],
+    ])
+      expect(usageWallets(copies, online).title.sums).toEqual([{ currency: 'USD', amount: 9 }])
+  }
+  const never = { ...failed, balance: { ...failed.balance, total: null } }
+  expect(usageWallets([never, local], online).visible[0]!.balance).toMatchObject({ total: 9 })
+  const unread = { ...local, balance: null }
+  for (const copies of [
+    [never, unread],
+    [unread, never],
+  ])
+    expect(usageWallets(copies, online).title.kind).toBe('failed')
   const both = usageWallets([failed, wallet('a', null, 10, 11, 'offline')], online)
   expect(both.visible[0]).toMatchObject({
     hostId: 'studio',

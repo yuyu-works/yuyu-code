@@ -8316,6 +8316,144 @@
     "failed": 0,
     "separate": false
    }
+  },
+  {
+   "name": "在线那台这次没读到，离线那台的更旧：留最新的数和日期，不进合计",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 30,
+       "currency": "CNY",
+       "fetchedAt": 1804653300000,
+       "error": "unavailable",
+       "scope": "account"
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": false,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 10,
+       "currency": "CNY",
+       "fetchedAt": 1804566900000,
+       "error": null,
+       "scope": "account"
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "failed",
+      "old": 30,
+      "currency": "CNY",
+      "at": 1804653300000
+     }
+    ],
+    "kind": "failed",
+    "sums": [],
+    "failed": 1,
+    "separate": false
+   }
+  },
+  {
+   "name": "在线那台这次没读到，离线那台的更新：用离线那份，照常进合计",
+   "sources": [
+    {
+     "host": "a",
+     "online": true,
+     "provider": {
+      "id": "p-a",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 10,
+       "currency": "CNY",
+       "fetchedAt": 1804566900000,
+       "error": "unavailable",
+       "scope": "account"
+      }
+     }
+    },
+    {
+     "host": "b",
+     "online": false,
+     "provider": {
+      "id": "p-b",
+      "name": "Demo",
+      "presetId": "demo",
+      "endpoints": {},
+      "key": {
+       "set": true,
+       "last4": "1234"
+      },
+      "balanceSpec": {
+       "reader": "auto"
+      },
+      "balance": {
+       "total": 30,
+       "currency": "CNY",
+       "fetchedAt": 1804653300000,
+       "error": null,
+       "scope": "account"
+      }
+     }
+    }
+   ],
+   "want": {
+    "cards": [
+     {
+      "kind": "amount",
+      "amount": 30,
+      "currency": "CNY"
+     }
+    ],
+    "kind": "sum",
+    "sums": [
+     {
+      "currency": "CNY",
+      "amount": 30
+     }
+    ],
+    "failed": 0,
+    "separate": false
+   }
   }
  ],
  "secondTab": [

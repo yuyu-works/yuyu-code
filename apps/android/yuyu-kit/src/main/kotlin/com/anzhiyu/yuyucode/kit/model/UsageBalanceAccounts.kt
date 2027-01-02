@@ -91,9 +91,13 @@ private class Copies(sources: List<BalanceSource>) {
     }
 }
 
-private val readingOrder = compareBy<BalanceSource> { it.provider.balance != null }
-    .thenBy { it.provider.balance?.error.isNullOrEmpty() }
+// A failed refresh keeps the last amount and its time; without one nothing was ever read.
+private val HostProviderBalance.everRead
+    get() = error.isNullOrEmpty() || total != null || unlimited == true
+
+private val readingOrder = compareBy<BalanceSource> { it.provider.balance?.everRead == true }
     .thenBy { it.provider.balance?.fetchedAt ?: Double.NEGATIVE_INFINITY }
+    .thenBy { it.provider.balance?.error.isNullOrEmpty() }
 
 fun usageBalances(sources: List<BalanceSource>): UsageBalances {
     val remote = billed(sources.filterNot { it.provider.isLocal || it.provider.disabled })

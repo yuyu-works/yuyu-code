@@ -24,7 +24,7 @@ function board(copies, language = 'en', failed = []) {
 }
 
 test('synced balances use the latest success, union agents and target the right computer', () => {
-  const copies = { a: {}, b: { at: 2, total: 24 }, c: { at: 3, error: 'offline' } };
+  const copies = { a: {}, b: { at: 2, total: 24 }, c: { error: 'offline' } };
   const data = board(copies);
   assert.equal(data.cards.length, 1);
   const [row] = data.cards;
@@ -176,13 +176,28 @@ test('the balance tile dates an old amount by its last success', () => {
 });
 
 test('the newest valid copy can be offline when its online refresh target times out', () => {
-  const copies = { a: { at: 1 }, b: { at: 2, total: 30, online: false }, c: { at: 3, total: 50, error: 'bad', online: false } };
+  const copies = { a: { at: 1 }, b: { at: 2, total: 30, online: false }, c: { at: 2, total: 50, error: 'bad', online: false } };
   const data = board(copies, 'en', [JSON.stringify(['a', 'provider-a', 1])]);
   assert.equal(data.total, '$30.00');
   assert.equal(data.page.title.failed, 0);
   assert.equal(data.cards[0].host, 'a');
   assert.deepEqual(data.cards[0].read, { kind: 'amount', amount: 30, currency: 'USD' });
   assert.equal(board(copies).cards[0].read.amount, 30);
+  copies.c.at = 3;
+  const stale = board(copies);
+  assert.equal(stale.total, '');
+  assert.deepEqual(stale.cards[0].read, { kind: 'failed', old: 50, currency: 'USD', at: 3 });
+});
+
+test('a copy never read gives way to any success, and to a failure when nothing was read', () => {
+  const never = { total: null, error: 'timeout', at: 9 };
+  const unread = { unread: true };
+  for (const copies of [{ a: never, b: {} }, { b: {}, a: never }]) assert.equal(board(copies).total, '$10.00');
+  for (const copies of [{ a: unread, b: unread }, { b: unread, a: unread }]) {
+    assert.equal(board(copies).cards[0].read.kind, 'unread');
+    const failed = [JSON.stringify(['b', 'provider-b', undefined])];
+    assert.equal(board(copies, 'en', failed).cards[0].read.kind, 'failed');
+  }
 });
 
 test('a refresh that times out on the only computer stays a failed reading', () => {

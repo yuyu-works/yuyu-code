@@ -76,17 +76,26 @@ function serviceOrigins(provider: HostModelProvider): string[] {
   return origins;
 }
 
+function failed(copy: Copy): boolean {
+  return copy.refreshFailed || !!copy.provider.balance?.error;
+}
+
+// A failed refresh keeps the last amount and its time; without one nothing was ever read.
+function everRead(copy: Copy): boolean {
+  const b = copy.provider.balance;
+  return !!b && (!failed(copy) || (b.total ?? b.remaining) != null || b.unlimited === true);
+}
+
 function newer(a: Copy, b: Copy): Copy {
+  const read = everRead(a);
+  if (read !== everRead(b)) return read ? a : b;
   const left = a.provider.balance;
   const right = b.provider.balance;
-  // A refresh that failed says more of a balance than never having been read.
-  const known = !!left || a.refreshFailed;
-  if (known !== (!!right || b.refreshFailed)) return known ? a : b;
-  const stale = a.refreshFailed || !!left?.error;
-  if (stale !== (b.refreshFailed || !!right?.error)) return stale ? b : a;
   const at = left?.fetchedAt ?? left?.updatedAt ?? 0;
   const bt = right?.fetchedAt ?? right?.updatedAt ?? 0;
-  return at >= bt ? a : b;
+  if (at !== bt) return at > bt ? a : b;
+  // With nothing ever read, a failure says more than a copy still waiting.
+  return failed(a) === failed(b) || failed(a) !== read ? a : b;
 }
 
 function reading(copy: Copy, id: string): UsageProvider {

@@ -61,13 +61,20 @@ public struct UsageBalanceAccounts: Sendable {
       return source.copy
     }
 
-    /// A failed refresh may still carry a stale amount. Prefer any successful reading.
+    private var failed: Bool { !(provider.balance?.error?.isEmpty ?? true) }
+
+    /// A failed refresh keeps the last amount and its time; without one nothing was ever read.
+    private var everRead: Bool {
+      guard let balance = provider.balance else { return false }
+      return !failed || balance.total != nil || balance.unlimited == true
+    }
+
     fileprivate func isNewer(than other: Source) -> Bool {
+      if everRead != other.everRead { return everRead }
       guard let next = provider.balance else { return false }
       guard let previous = other.provider.balance else { return true }
-      let success = next.error?.isEmpty ?? true
-      if success != (previous.error?.isEmpty ?? true) { return success }
-      return next.fetchedAt > previous.fetchedAt
+      if next.fetchedAt != previous.fetchedAt { return next.fetchedAt > previous.fetchedAt }
+      return !failed && other.failed
     }
   }
 

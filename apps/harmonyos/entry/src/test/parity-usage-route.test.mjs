@@ -1788,17 +1788,21 @@ test('another quota notice from the original host replaces an in-page selection'
   assert.equal(f.board().today, 32);
 });
 
-for (const offline of [false, true]) {
+for (const copy of ['none', 'newer', 'older']) {
+  const offline = copy === 'newer';
   test(offline ? 'balance timeout uses a newer valid amount of an offline computer' :
+    copy === 'older' ? 'balance timeout keeps its own amount and time over an older one of an offline computer' :
     'balance timeout keeps the latest valid amount on the retry row, outside the total', async t => {
     const at = Date.now() - 60000;
     const provider = (total, fetchedAt) => ({
       id: 'p', name: 'Studio', enabled: true, presetId: 'demo', balanceReader: 'custom', last4: '4321',
       balance: { total, currency: 'CNY', scope: 'account', fetchedAt },
     });
-    const hostProvidersByHost = offline ? { a: [provider(10, at - 86400000)], c: [provider(30, at)] } : { a: [provider(30, at)] };
+    const old = provider(10, at - 86400000);
+    const hostProvidersByHost = { a: [offline ? old : provider(30, at)] };
+    if (copy !== 'none') hostProvidersByHost.c = [offline ? provider(30, at) : old];
     const f = route(t, '', new Map(), {
-      hosts: [{ id: 'a', name: 'Online' }, ...(offline ? [{ id: 'c', name: 'Offline' }] : [])],
+      hosts: [{ id: 'a', name: 'Online' }, ...(copy === 'none' ? [] : [{ id: 'c', name: 'Offline' }])],
       hostProvidersByHost, providersForHost: id => hostProvidersByHost[id],
       agentProvidersByHost: {}, refreshHostProviders: async () => true,
     });

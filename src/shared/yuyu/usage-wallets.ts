@@ -43,11 +43,17 @@ function keyOf(w: WalletSource): string {
   return JSON.stringify(suffix && service ? [service, suffix] : ['single', w.id])
 }
 
+// A failed refresh keeps the last amount and its time; without one nothing was ever read.
+const everRead = ({ balance: b }: WalletSource) =>
+  !!b && (!b.error || b.total !== null || !!b.unlimited)
+
 function latest<T extends WalletSource>(a: T, b: T): T {
+  if (everRead(a) !== everRead(b)) return everRead(a) ? a : b
   if (!a.balance) return b.balance ? b : a
   if (!b.balance) return a
-  if (!!a.balance.error !== !!b.balance.error) return a.balance.error ? b : a
-  return a.balance.fetchedAt >= b.balance.fetchedAt ? a : b
+  const { fetchedAt, error } = a.balance
+  if (fetchedAt !== b.balance.fetchedAt) return fetchedAt > b.balance.fetchedAt ? a : b
+  return error && !b.balance.error ? b : a
 }
 
 // An account contributes once to the sum. Its separately named configurations
