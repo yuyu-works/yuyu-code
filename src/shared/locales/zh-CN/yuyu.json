@@ -449,7 +449,7 @@
       "sync_skill_save_failed": "这个技能没能写到这台电脑，冲突还留着。检查磁盘和文件夹权限后再选一次。",
       "sync_rollback_partial": "备份只还原了一部分。请检查磁盘空间和数据文件夹的权限。归插件或另一台电脑管的内容不会还原。",
       "sync_rollback_failed": "备份未能还原。请检查磁盘空间和数据文件夹的权限。",
-      "keyring_unavailable": "系统钥匙串现在打不开，已经停下。解锁后再试一次。",
+      "keyring_unavailable": "系统安全存储现在用不了，已经停下。请解锁或启用它，再试一次。",
       "sync_snapshot_save_failed": "无法保存当前内容的快照，已停止还原。请检查磁盘空间和数据文件夹的写入权限。",
       "sync_snapshot_unreadable": "这份快照读不出来，没有改动任何内容。请换一份快照。",
       "sync_retry_changed": "待还原的内容刚在这台电脑上改过，已停止，没有改动任何内容。确认后可再点「只重试失败项」。",

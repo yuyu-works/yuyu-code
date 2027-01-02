@@ -459,7 +459,7 @@
       "sync_skill_save_failed": "This computer couldn’t save the skill. The conflict is still open. Check disk space and folder permissions, then choose a version again.",
       "sync_rollback_partial": "Only part of the backup was restored. Check the free disk space and the data folder's permissions. Content managed by a plugin or another computer is not restored.",
       "sync_rollback_failed": "The backup could not be restored. Check the free disk space and the data folder's permissions.",
-      "keyring_unavailable": "The system keychain can’t be opened right now, so this has stopped. Unlock it, then try again.",
+      "keyring_unavailable": "The system’s secure storage can’t be used right now, so this has stopped. Unlock it or turn it on, then try again.",
       "sync_snapshot_save_failed": "Nothing was restored because a snapshot of your current content could not be saved. Check disk space and write permissions for the data folder.",
       "sync_snapshot_unreadable": "This snapshot could not be read, so nothing was changed. Choose another snapshot.",
       "sync_retry_changed": "Nothing was restored because an item to retry was just changed on this computer. Check it, then retry the failed items again.",
