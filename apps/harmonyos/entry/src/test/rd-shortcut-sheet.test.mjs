@@ -869,3 +869,57 @@ test('save and delete wait for host confirmation, stay with error on failure, sk
   assert.ok(!statuses.includes('reading'), 'local old host must not flash reading spinner: ' + JSON.stringify(statuses));
   assert.ok(f.sheet.items.some(i => i.name === '本地构建'));
 });
+
+test('saving a shortcut deleted elsewhere warns while keeping draft, then follows Add path with duplicate and 50-item checks', () => {
+  const original = { id: 'u-1234abcd', name: '构建', key: { code: 'KeyB', modifiers: ['meta'] }, hand: true };
+  const f = fixture({ language: 'zh-CN', os: 'mac', items: [original] });
+  const deletedNotice = '这个快捷键已经删掉了。再点「保存」，会当新的加上。';
+
+  // 1. Deleted elsewhere -> first Save warns and keeps draft, second Save adds as new.
+  f.tagged('Row', '快捷键，构建').onClick[0]();
+  all(f.sheet, 'TextInput')[0].onChange[0]('构建应用');
+  f.sheet.items = [];
+  assert.equal(f.disabled('存好'), false);
+  f.press('存好');
+  assert.equal(f.sheet.editing, true);
+  assert.equal(f.editor().label, '构建应用');
+  assert.equal(f.editor().code, 'KeyB');
+  assert.ok(textOn(f.sheet).includes(deletedNotice));
+  assert.equal(f.edits.length, 0);
+  assert.equal(f.disabled('存好'), false);
+
+  f.press('存好');
+  assert.equal(f.sheet.editing, false);
+  assert.equal(f.edits.length, 1);
+  assert.ok(f.sheet.items.some(i => i.name === '构建应用' && i.key.code === 'KeyB' && i.hand === true));
+
+  // 2. Deleted elsewhere + another shortcut uses the same combo -> second Save shows duplicate copy.
+  f.tagged('Row', '快捷键，构建应用').onClick[0]();
+  f.sheet.items = [{ id: 'u-9999aaaa', name: '别的', key: { code: 'KeyB', modifiers: ['meta'] }, hand: true }];
+  f.press('存好');
+  assert.ok(textOn(f.sheet).includes(deletedNotice));
+  f.press('存好');
+  assert.equal(f.sheet.editing, true);
+  assert.ok(textOn(f.sheet).includes('已经有这一个了'));
+  assert.equal(f.editor().label, '构建应用');
+  f.press('取消');
+
+  // 3. Deleted elsewhere + list filled to 50 -> second Save shows 50-item limit copy (English checked too).
+  const target = { id: 'u-8888bbbb', name: 'Target', key: { code: 'KeyG', modifiers: ['meta'] }, hand: true };
+  const en = fixture({ language: 'en', os: 'mac', items: [target] });
+  en.tagged('Row', 'Shortcut, Target').onClick[0]();
+  const needed = kit.MAX_SHORTCUTS - kit.presetIdsFor('mac').length;
+  en.sheet.items = Array.from({ length: needed }, (_, i) => ({
+    id: 'u-' + String(i).padStart(8, '0'),
+    name: 'Key' + i,
+    key: { code: 'F' + ((i % 24) + 1), modifiers: i < 24 ? ['ctrl'] : ['alt', 'ctrl'] },
+    hand: false,
+  }));
+  en.press('Save');
+  assert.ok(textOn(en.sheet).includes('This shortcut was deleted. Save again to add it as a new one.'));
+  assert.equal(en.edits.length, 0);
+  en.press('Save');
+  assert.equal(en.sheet.editing, true);
+  assert.ok(textOn(en.sheet).includes('50 at most'));
+  assert.equal(en.editor().label, 'Target');
+});

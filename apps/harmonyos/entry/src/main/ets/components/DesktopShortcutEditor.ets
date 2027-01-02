@@ -2,7 +2,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import {
   MAX_SHORTCUT_NAME, canonicalModifiers, cleanShortcutName, harmonyKeyCodeToW3C,
   hasDuplicateShortcutKey, isPresetFor, isShortcutCode, isValidCustomKey, newShortcutId,
-  sameShortcutKey, shortcutKey,
+  sameShortcutKey, shortcutGroups, shortcutKey,
 } from '@yuyu/kit';
 import type { RemoteDesktopModifier, RemoteDesktopShortcut, ShortcutDraft, ShortcutKey, ShortcutOS } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
@@ -91,6 +91,8 @@ export struct DesktopShortcutEditor {
   @Prop palette: ThemePalette;
   @Prop status: string = 'ready';
   @Prop submitError: string = '';
+  @Prop deletedElsewhere: boolean = false;
+  @Prop showDeletedNotice: boolean = false;
   onClearError: () => void = () => {};
   onRetry: () => void = () => {};
   onCancel: () => void = () => {};
@@ -231,19 +233,27 @@ export struct DesktopShortcutEditor {
     this.syncAutoName();
   }
 
+  private targetMissingBeforeNotice(): boolean {
+    if (!this.targetId || this.deletedElsewhere) return false;
+    const groups = shortcutGroups(this.stored, this.os);
+    return !groups.hand.some((row: RemoteDesktopShortcut): boolean => row.id === this.targetId) &&
+      !groups.others.some((row: RemoteDesktopShortcut): boolean => row.id === this.targetId);
+  }
+
   private unchangedPresetKey(): boolean {
     const current = this.currentKey();
-    if (!this.targetId || !isPresetFor(this.targetId, this.os) || !current) return false;
+    if (!this.targetId || this.deletedElsewhere || !isPresetFor(this.targetId, this.os) || !current) return false;
     return sameShortcutKey(shortcutKey({ id: this.targetId }, this.os), current);
   }
 
   private isDuplicate(): boolean {
     const current = this.currentKey();
-    if (!current) return false;
+    if (!current || this.targetMissingBeforeNotice() || this.showDeletedNotice) return false;
     if (this.unchangedPresetKey()) return false;
-    const allowRestore = !this.isEditing() && !this.nameEdited && this.atHand;
+    const adding = !this.isEditing() || this.deletedElsewhere;
+    const allowRestore = adding && !this.nameEdited && this.atHand;
     return hasDuplicateShortcutKey(
-      this.stored, this.os, current, this.targetId || undefined, allowRestore,
+      this.stored, this.os, current, adding ? undefined : this.targetId, allowRestore,
     );
   }
 
@@ -251,6 +261,7 @@ export struct DesktopShortcutEditor {
     const current = this.currentKey();
     if (this.isBusy() || !current) return false;
     if (!cleanShortcutName(this.label).ok) return false;
+    if (this.targetMissingBeforeNotice() || this.showDeletedNotice) return isValidCustomKey(current, this.os);
     if (this.isDuplicate()) return false;
     if (this.unchangedPresetKey() && !this.nameEdited) return true;
     return isValidCustomKey(current, this.os);
@@ -546,7 +557,7 @@ export struct DesktopShortcutEditor {
             this.onClearError();
             this.atHand = !this.atHand;
           });
-          if (this.isEditing()) {
+          if (this.isEditing() && !this.deletedElsewhere) {
             Text(this.words().remove)
               .width('100%').constraintSize({ minHeight: 52 }).margin({ top: 14 })
               .fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette.danger)

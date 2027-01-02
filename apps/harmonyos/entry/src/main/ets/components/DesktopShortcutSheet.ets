@@ -1,6 +1,6 @@
 import {
   MAX_SHORTCUTS, addShortcut, deleteShortcut, editShortcut, isPresetFor, moveHandShortcut,
-  pinShortcut, shortcutGroups, shortcutKey, unpinShortcut,
+  newShortcutId, pinShortcut, shortcutGroups, shortcutKey, unpinShortcut,
 } from '@yuyu/kit';
 import type {
   RemoteDesktopModifier, RemoteDesktopShortcut, ShortcutDraft, ShortcutGroups, ShortcutOS,
@@ -56,6 +56,8 @@ export struct DesktopShortcutSheet {
   @State private draftHand: boolean = true;
   @State private draftNameEdited: boolean = false;
   @State private editError: string = '';
+  @State private deletedElsewhere: boolean = false;
+  @State private showDeletedNotice: boolean = false;
   @State private sheetWidth: number = 390;
   private editToken: number = 0;
   private submitting: boolean = false;
@@ -75,6 +77,8 @@ export struct DesktopShortcutSheet {
     this.editToken++;
     this.submitting = false;
     this.editError = '';
+    this.deletedElsewhere = false;
+    this.showDeletedNotice = false;
     this.editing = editing;
     this.onEditingChange(editing);
   }
@@ -181,12 +185,28 @@ export struct DesktopShortcutSheet {
     });
   }
 
+  private targetExists(): boolean {
+    if (!this.targetId) return false;
+    const groups = this.groups();
+    return groups.hand.some((item: RemoteDesktopShortcut): boolean => item.id === this.targetId) ||
+      groups.others.some((item: RemoteDesktopShortcut): boolean => item.id === this.targetId);
+  }
+
   private saveDraft(draft: ShortcutDraft): void {
     if (this.status !== 'ready' || this.submitting) return;
     this.editError = '';
-    const result = this.targetId
+    if (this.targetId && !this.deletedElsewhere && !this.targetExists()) {
+      this.deletedElsewhere = true;
+      this.showDeletedNotice = true;
+      this.editError = this.words().deletedElsewhere;
+      return;
+    }
+    this.showDeletedNotice = false;
+    const result = this.targetId && !this.deletedElsewhere
       ? editShortcut(this.items, this.os, this.targetId, draft)
-      : addShortcut(this.items, this.os, draft);
+      : addShortcut(this.items, this.os, this.deletedElsewhere
+        ? { id: newShortcutId(), key: draft.key, name: draft.name, hand: draft.hand, nameEdited: draft.nameEdited }
+        : draft);
     if (!result.ok) {
       if (result.error === 'duplicate') this.editError = this.words().duplicate;
       else if (result.error === 'limit') this.editError = this.words().limitReached;
@@ -196,12 +216,9 @@ export struct DesktopShortcutSheet {
   }
 
   private deleteEditing(): void {
-    if (this.status !== 'ready' || this.submitting || !this.targetId) return;
+    if (this.status !== 'ready' || this.submitting || !this.targetId || this.deletedElsewhere) return;
     this.editError = '';
-    const groups = this.groups();
-    const exists = groups.hand.some((item: RemoteDesktopShortcut): boolean => item.id === this.targetId) ||
-      groups.others.some((item: RemoteDesktopShortcut): boolean => item.id === this.targetId);
-    if (!exists) {
+    if (!this.targetExists()) {
       this.setEditing(false);
       return;
     }
@@ -382,7 +399,12 @@ export struct DesktopShortcutSheet {
           initialName: this.draftName, initialHand: this.draftHand, initialNameEdited: this.draftNameEdited,
           bottom: this.bottom, palette: this.palette, status: this.status,
           submitError: this.editError,
-          onClearError: (): void => { this.editError = ''; },
+          deletedElsewhere: this.deletedElsewhere,
+          showDeletedNotice: this.showDeletedNotice,
+          onClearError: (): void => {
+            this.editError = '';
+            this.showDeletedNotice = false;
+          },
           onRetry: (): void => this.onRetry(),
           onCancel: (): void => this.setEditing(false),
           onSave: (draft: ShortcutDraft): void => this.saveDraft(draft),
