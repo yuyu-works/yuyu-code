@@ -1032,10 +1032,12 @@ fun SecondaryRouteHost(
         is AppRoute.BotChat -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
+                val selectionStore = LocalBotChatSelectionStore.current
                 var localSelectionEpoch by rememberSaveable(route.hostId, route.botId, route.chatId) { mutableIntStateOf(0) }
-                val effectiveNavigate: (AppRoute) -> Unit = remember(route, onNavigate) {
+                val effectiveNavigate: (AppRoute) -> Unit = remember(route, onNavigate, selectionStore) {
                     { next ->
                         if (shouldResetBotChatSelection(route, next)) {
+                            selectionStore?.reset(route.hostId, route.botId)
                             localSelectionEpoch += 1
                         } else {
                             onNavigate(next)
@@ -1048,7 +1050,11 @@ fun SecondaryRouteHost(
                         host = host,
                         botId = route.botId,
                         chatId = route.chatId,
-                        chatSelectionEpoch = LocalBotChatSelectionEpoch.current + localSelectionEpoch,
+                        chatSelectionEpoch = if (selectionStore != null) {
+                            LocalBotChatSelectionEpoch.current
+                        } else {
+                            LocalBotChatSelectionEpoch.current + localSelectionEpoch
+                        },
                         draftQuote = route.draftQuote,
                         focusRequestId = route.focusRequestId,
                         onBack = onBack,

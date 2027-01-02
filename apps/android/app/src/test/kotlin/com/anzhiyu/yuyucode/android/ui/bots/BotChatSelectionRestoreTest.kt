@@ -3,10 +3,13 @@ package com.anzhiyu.yuyucode.android.ui.bots
 import android.app.Application
 import android.content.res.Resources
 import android.view.ViewGroup
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -14,6 +17,9 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.core.view.descendants
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.ui.main.BotChatSelectionStore
+import com.anzhiyu.yuyucode.android.ui.main.LocalBotChatSelectionEpoch
+import com.anzhiyu.yuyucode.android.ui.main.LocalBotChatSelectionStore
 import com.anzhiyu.yuyucode.android.ui.main.shouldResetBotChatSelection
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
@@ -213,6 +219,114 @@ class BotChatSelectionRestoreTest {
                 assertFalse(hasText("Morning triage"))
 
                 // Re-tapping the same Bot's main chat entry bumps chatSelectionEpoch while chatId stays "main".
+                selectionEpoch.intValue += 1
+                settle { hasText("Morning triage") }
+                assertTrue(hasText("Morning triage"))
+                assertFalse(hasText("Release checklist"))
+            }
+        } finally {
+            app.state.value.hosts.forEach { it.stop() }
+            Thread.setDefaultUncaughtExceptionHandler(handler)
+        }
+    }
+
+    @Test
+    fun switchingChatAndUnsentDraftSurviveCompactToWideSlotSwapAndStillResetOnReselect() {
+        val handler = Thread.getDefaultUncaughtExceptionHandler()
+        val app = AppModel(RuntimeEnvironment.getApplication())
+        try {
+            app.loadDemoHostIfEmpty(bench = true)
+            val host = app.state.value.hosts.single()
+            val channel = host.channel as FixtureChannel
+            val bot = BotView(
+                id = "bot-ops",
+                name = "Ops",
+                handle = "ops",
+                agentId = "claude-code",
+                defaultChatId = "main",
+                chats = listOf(
+                    BotChat(id = "main", kind = BotChatKind.MAIN, title = "Morning triage", updatedAt = 300.0),
+                    BotChat(id = "chat-2", kind = BotChatKind.USER, title = "Release checklist", updatedAt = 200.0),
+                ),
+            )
+            channel.respond("bots.list", YuyuJson.encodeToJsonElement(BotList(bots = listOf(bot))))
+            host.scheduleRefresh()
+
+            val wideLayout = mutableStateOf(false)
+            val selectionStore = BotChatSelectionStore()
+            val selectionEpoch = mutableIntStateOf(0)
+
+            LargeTextAndNarrowLayoutTest().withScene(411, 891, 1f, content = {
+                CompositionLocalProvider(
+                    LocalBotChatSelectionStore provides selectionStore,
+                    LocalBotChatSelectionEpoch provides selectionEpoch.intValue,
+                ) {
+                    // Distinct branches mirror PhoneMainShell vs TabletMainShell slot replacement on unfold.
+                    if (wideLayout.value) {
+                        Box {
+                            BotChatScreen(
+                                app = app,
+                                host = host,
+                                botId = bot.id,
+                                chatId = "main",
+                                chatSelectionEpoch = selectionEpoch.intValue,
+                                onBack = {},
+                                onNavigate = {},
+                            )
+                        }
+                    } else {
+                        BotChatScreen(
+                            app = app,
+                            host = host,
+                            botId = bot.id,
+                            chatId = "main",
+                            chatSelectionEpoch = selectionEpoch.intValue,
+                            onBack = {},
+                            onNavigate = {},
+                        )
+                    }
+                }
+            }) {
+                settle { hasText("Morning triage") }
+
+                val switcherTrigger = clickableAncestor(findTextNode("Morning triage").first)
+                assertTrue(switcherTrigger.config[SemanticsActions.OnClick].action!!.invoke())
+
+                fun openSheet(): LargeTextAndNarrowLayoutTest.Scene? {
+                    val window = ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.window?.decorView as? ViewGroup
+                        ?: return null
+                    if (window.descendants.count { it is RootForTest } != 1) return null
+                    return LargeTextAndNarrowLayoutTest.Scene(window, 411, 891, BroadcastFrameClock())
+                }
+                settle {
+                    val sheet = openSheet() ?: return@settle false
+                    sheet.draw()
+                    sheet.allNodes().any { node ->
+                        node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Release checklist" } == true
+                    }
+                }
+
+                val sheet = requireNotNull(openSheet())
+                val secondChat = sheet.allNodes().single { node ->
+                    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Release checklist" } == true
+                }
+                assertTrue(sheet.clickableAncestor(secondChat).config[SemanticsActions.OnClick].action!!.invoke())
+                settle { hasText("Release checklist") }
+                assertFalse(hasText("Morning triage"))
+
+                // Enter an unsent draft in the switched chat before unfolding to wide layout.
+                assertTrue(editor().config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Keep unsent text")))
+                settle { host.botComposer(bot.id, "chat-2").state.value.draft == "Keep unsent text" }
+
+                // Switch to the wide slot (replaces composition slot just like unfolding a foldable).
+                wideLayout.value = true
+                settle { hasText("Release checklist") && hasText("Keep unsent text") }
+                assertTrue(hasText("Release checklist"))
+                assertFalse(hasText("Morning triage"))
+                assertTrue(hasText("Keep unsent text"))
+
+                // Re-tapping the same Bot's main entry still resets back to the main chat.
+                selectionStore.reset(host.id, bot.id)
                 selectionEpoch.intValue += 1
                 settle { hasText("Morning triage") }
                 assertTrue(hasText("Morning triage"))

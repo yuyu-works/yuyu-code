@@ -65,6 +65,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -250,6 +251,7 @@ fun YuyuAppRoot(
     TrackOverviewAbsence(app)
     val backStacks = rememberSaveable(saver = BackStacksSaver) { emptyBackStacks() }
     var botChatSelectionEpoch by rememberSaveable { mutableIntStateOf(0) }
+    val botChatSelectionStore = rememberSaveable(saver = BotChatSelectionStore.Saver) { BotChatSelectionStore() }
 
     // Clear host-scoped routes whenever the active server instance switches so no screen from the
     // previous server remains mounted against a new isolated scope.
@@ -258,6 +260,7 @@ fun YuyuAppRoot(
         if (lastActiveInstanceKey != ui.activeInstance.key) {
             lastActiveInstanceKey = ui.activeInstance.key
             AppSection.entries.forEach { sec -> backStacks[sec] = emptyList() }
+            botChatSelectionStore.clearAll()
         }
     }
 
@@ -317,6 +320,9 @@ fun YuyuAppRoot(
                 app.setSection(AppSection.Overview)
                 app.updateActiveNavigationSnapshot(backStacks.toMap())
             } else {
+                if (route is AppRoute.BotChat) {
+                    botChatSelectionStore.reset(route.hostId, route.botId)
+                }
                 if (shouldResetBotChatSelection(stack.lastOrNull(), route)) {
                     botChatSelectionEpoch += 1
                 }
@@ -373,6 +379,9 @@ fun YuyuAppRoot(
         { targetSection: AppSection, stack: List<AppRoute> ->
             app.setComputerMenuOpen(false)
             val previousTop = backStacks[app.state.value.section].orEmpty().lastOrNull()
+            (stack.lastOrNull() as? AppRoute.BotChat)?.let {
+                botChatSelectionStore.reset(it.hostId, it.botId)
+            }
             if (shouldResetBotChatSelection(previousTop, stack.lastOrNull())) {
                 botChatSelectionEpoch += 1
             }
@@ -415,6 +424,9 @@ fun YuyuAppRoot(
             app.finishWelcome()
         }
         val previousTop = backStacks[app.state.value.section].orEmpty().lastOrNull()
+        (cmd.stack.lastOrNull() as? AppRoute.BotChat)?.let {
+            botChatSelectionStore.reset(it.hostId, it.botId)
+        }
         if (shouldResetBotChatSelection(previousTop, cmd.stack.lastOrNull())) {
             botChatSelectionEpoch += 1
         }
@@ -525,6 +537,7 @@ fun YuyuAppRoot(
         LocalArtifactHosts provides ui.hosts,
         LocalReturnToOriginSession provides returnToOriginSession,
         LocalBotChatSelectionEpoch provides botChatSelectionEpoch,
+        LocalBotChatSelectionStore provides botChatSelectionStore,
     ) {
     Box(
         modifier = Modifier
@@ -2833,6 +2846,76 @@ private fun CrashReportBanner(
         }
     }
 }
+
+internal data class BotChatSelectionKey(val hostId: String, val botId: String)
+
+private data class BotChatSelectionEntry(
+    val routeChatId: String,
+    val selectionEpoch: Int,
+    val selectedChatId: String,
+)
+
+/**
+ * Root-level store of each Bot's in-place selected chat, keyed by (hostId, botId), so switching
+ * between compact and wide/foldable layout slots keeps both the active chat and its unsent draft.
+ */
+@Stable
+internal class BotChatSelectionStore(initial: Map<BotChatSelectionKey, String> = emptyMap()) {
+    private val entries = mutableStateMapOf<BotChatSelectionKey, BotChatSelectionEntry>().apply {
+        for ((key, encoded) in initial) {
+            val parts = encoded.split(' ')
+            if (parts.size == 3) {
+                put(key, BotChatSelectionEntry(parts[0], parts[1].toIntOrNull() ?: 0, parts[2]))
+            }
+        }
+    }
+
+    fun resolve(hostId: String, botId: String, routeChatId: String, selectionEpoch: Int): String {
+        val saved = entries[BotChatSelectionKey(hostId, botId)]
+        return if (saved != null && saved.routeChatId == routeChatId && saved.selectionEpoch == selectionEpoch) {
+            saved.selectedChatId
+        } else {
+            routeChatId
+        }
+    }
+
+    fun select(hostId: String, botId: String, routeChatId: String, selectionEpoch: Int, selectedChatId: String) {
+        entries[BotChatSelectionKey(hostId, botId)] = BotChatSelectionEntry(
+            routeChatId = routeChatId,
+            selectionEpoch = selectionEpoch,
+            selectedChatId = selectedChatId,
+        )
+    }
+
+    fun reset(hostId: String, botId: String) {
+        entries.remove(BotChatSelectionKey(hostId, botId))
+    }
+
+    fun clearAll() {
+        entries.clear()
+    }
+
+    fun saveEntries(): List<String> = entries.entries.flatMap { (k, v) ->
+        listOf(k.hostId, k.botId, "${v.routeChatId} ${v.selectionEpoch} ${v.selectedChatId}")
+    }
+
+    companion object {
+        val Saver: Saver<BotChatSelectionStore, List<String>> = Saver(
+            save = { it.saveEntries() },
+            restore = { saved ->
+                val map = LinkedHashMap<BotChatSelectionKey, String>()
+                var i = 0
+                while (i + 2 < saved.size) {
+                    map[BotChatSelectionKey(saved[i], saved[i + 1])] = saved[i + 2]
+                    i += 3
+                }
+                BotChatSelectionStore(map)
+            },
+        )
+    }
+}
+
+internal val LocalBotChatSelectionStore = compositionLocalOf<BotChatSelectionStore?> { null }
 
 internal val LocalBotChatSelectionEpoch = compositionLocalOf { 0 }
 
