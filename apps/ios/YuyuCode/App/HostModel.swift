@@ -138,6 +138,9 @@ final class HostModel: Identifiable {
   private(set) var cachedHomeTree: [HomeNode] = []
   /// The same parents by Home's groups, in the order each shows.
   private(set) var homeGroups = HomeGroups()
+  /// Home's Needs you parents, updated only when they change so request reads and the request bar
+  /// ignore updates to unrelated sessions.
+  private(set) var cachedNeedsYou: [HomeNode] = []
   private(set) var homeIndex = HomeTreeIndex()
   @ObservationIgnored var workflowSnapshots: [String: TaskView] = [:]
   @ObservationIgnored private var workflowNotes: [String: WorkflowNote] = [:]
@@ -611,7 +614,9 @@ final class HostModel: Identifiable {
     let (nodes, index) = buildHomeTree()
     if homeIndex != index { homeIndex = index }
     cachedHomeTree = nodes
-    homeGroups = HomeGroups(nodes)
+    let groups = HomeGroups(nodes)
+    homeGroups = groups
+    if cachedNeedsYou != groups.needsYou { cachedNeedsYou = groups.needsYou }
     setHomeTotals(HomeTotals(nodes))
   }
 
@@ -636,6 +641,7 @@ final class HostModel: Identifiable {
     guard changed else { return }
     cachedHomeTree = nodes
     homeGroups = groups
+    if cachedNeedsYou != groups.needsYou { cachedNeedsYou = groups.needsYou }
     setHomeTotals(totals)
   }
 

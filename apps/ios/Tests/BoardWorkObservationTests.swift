@@ -10,7 +10,10 @@ import YuyuKit
 
 enum HostSignal: Hashable { case online, offline }
 struct HomeNode: Equatable {}
-struct HomeGroups: Equatable { init(_ nodes: [HomeNode] = []) {} }
+struct HomeGroups: Equatable {
+  var needsYou: [HomeNode] = []
+  init(_ nodes: [HomeNode] = []) {}
+}
 struct HomeTotals { init(_ nodes: [HomeNode] = []) {} }
 final class ReadAheadStub {
   func changed(from: SessionSummary, to: SessionSummary) {}
@@ -47,6 +50,7 @@ final class HostModel {
   private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   private(set) var cachedHomeTree: [HomeNode] = []
   private(set) var homeGroups = HomeGroups()
+  private(set) var cachedNeedsYou: [HomeNode] = []
   private(set) var homeIndex = HomeTreeIndex()
   private(set) var waitingBotMainSessions: [SessionSummary] = []
   @ObservationIgnored var workflowSnapshots: [String: TaskView] = [:]
