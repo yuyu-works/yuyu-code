@@ -855,7 +855,8 @@ export function createViewerControl(
         if (update.closing === viewerId) display.leaving = true
         else if (update.closing) {
           display.closing = update.closing
-          switchDisplayControl(hostId, 'peer')
+          const holds = displayController(entry.snapshot) === update.closing
+          if (holds && access.intent !== 'pane-watch') switchDisplayControl(hostId, 'peer')
           answerClosing(entry)
         }
       })

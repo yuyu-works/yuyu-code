@@ -12881,6 +12881,21 @@ describe('controller-state change notifications across transports', () => {
     expect(service.getStatus().activeController).toBeNull()
   })
 
+  it('declines a handoff from a display that has passed the control on', async () => {
+    const { b, move, service, connectDataLane } = await displays()
+    const c = await connectDataLane('rd_c', 'mac', 'Mac', 'view')
+    move(c)
+    await vi.waitFor(() => expect(b.modeChanges()).toHaveLength(1))
+    move()
+    await vi.waitFor(() => expect(b.modeChanges()).toHaveLength(2))
+    expect(b.modeChanges()[1]).toMatchObject({
+      mode: 'view',
+      activeController: { viewerId: 'rd_c' },
+    })
+    expect(c.modeChanges()).toHaveLength(1)
+    expect(service.getStatus().activeController?.viewerId).toBe('rd_c')
+  })
+
   it('declines a late handoff after the source disconnects', async () => {
     const { a, b, move, service } = await displays()
     a.dropAbnormally()

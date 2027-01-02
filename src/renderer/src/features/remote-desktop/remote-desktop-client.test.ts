@@ -5922,7 +5922,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot().cursor.shape).toBe('ibeam')
   })
 
-  async function besideWindow() {
+  async function besideWindow(handover = true) {
     const sent: DisplayAction[] = []
     let update: (value: DisplayUpdate) => void = () => {}
     vi.stubGlobal('window', {
@@ -5940,6 +5940,11 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     t.ready(['session.controlFrom'])
     t.frame(1)
     await flushMicrotasks()
+    if (handover)
+      attachRemoteDesktopViewer('pointer', 'Mac', noopCanvasSink, {
+        handover,
+        initialMode: 'view',
+      })
     const holder = (viewerId: string) =>
       ({ viewerId, deviceId: 'd', deviceName: 'Here', via: 'direct' }) as const
     const mode = (value: 'control' | 'view', viewerId: string) =>
@@ -5950,7 +5955,12 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         activeController: holder(viewerId),
       })
     const around = (closing?: string) =>
-      update({ hostId: 'pointer', viewerId: 'v', peers: ['near'], ...(closing ? { closing } : {}) })
+      update({
+        hostId: 'pointer',
+        viewerId: 'v',
+        peers: ['near', 'third'],
+        ...(closing ? { closing } : {}),
+      })
     mode('view', 'near')
     around()
     return {
@@ -5962,44 +5972,55 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     }
   }
 
-  it.each(['granted', 'refused', 'read-only', 'locked', 'no picture', 'not holding', 'leaving'])(
-    'takes the control over from a window that is about to close: %s',
-    async (how) => {
-      const t = await besideWindow()
-      if (how === 'read-only') {
-        mergeWindowChoice('pointer', { watchOnly: 'user', choiceAt: Date.now() + 1_000 })
-        expect(t.snapshot().watchOnly).toBe('user')
-      }
-      if (how === 'locked') t.control({ type: 'notice', code: 'screen_locked', message: '' })
-      if (how === 'no picture') {
-        await selectRemoteDesktopDisplay('pointer', 1)
-        t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
-        t.around()
-      }
-      if (how === 'not holding') t.mode('view', 'far')
-      t.fake.sent.length = 0
-      t.around(how === 'leaving' ? 'v' : 'near')
-      const relieved = (done: boolean) => [
-        { type: 'relieved', hostId: 'pointer', viewerId: 'v', from: 'near', done },
-      ]
-      if (how === 'leaving') {
-        await toggleRemoteDesktopReadOnly('pointer')
-        expect(t.asked()).toEqual([])
-        return expect(t.answers()).toEqual([])
-      }
-      if (how !== 'granted' && how !== 'refused') {
-        expect(t.asked()).toEqual([])
-        return expect(t.answers()).toEqual(relieved(how === 'not holding'))
-      }
-      expect(t.asked()).toEqual([{ type: 'session.setMode', mode: 'control', from: 'near' }])
-      expect(t.answers()).toEqual([])
-      if (how === 'granted') t.mode('control', 'v')
-      else t.mode('view', 'near')
-      expect(t.answers()).toEqual(relieved(how === 'granted'))
-      t.mode('view', 'near')
-      expect(t.answers()).toHaveLength(1)
-    },
-  )
+  it.each([
+    'granted',
+    'refused',
+    'held by a third by then',
+    'read-only',
+    'locked',
+    'no picture',
+    'not holding',
+    'held by a third',
+    'watched in a pane',
+    'leaving',
+  ])('takes the control over from a window that is about to close: %s', async (how) => {
+    const t = await besideWindow(how !== 'watched in a pane')
+    if (how === 'read-only') {
+      mergeWindowChoice('pointer', { watchOnly: 'user', choiceAt: Date.now() + 1_000 })
+      expect(t.snapshot().watchOnly).toBe('user')
+    }
+    if (how === 'locked') t.control({ type: 'notice', code: 'screen_locked', message: '' })
+    if (how === 'no picture') {
+      await selectRemoteDesktopDisplay('pointer', 1)
+      t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+      t.around()
+    }
+    if (how === 'not holding') t.mode('view', 'far')
+    if (how === 'held by a third') t.mode('view', 'third')
+    t.fake.sent.length = 0
+    t.around(how === 'leaving' ? 'v' : 'near')
+    const relieved = (done: boolean) => [
+      { type: 'relieved', hostId: 'pointer', viewerId: 'v', from: 'near', done },
+    ]
+    if (how === 'leaving') {
+      await toggleRemoteDesktopReadOnly('pointer')
+      expect(t.asked()).toEqual([])
+      return expect(t.answers()).toEqual([])
+    }
+    if (!['granted', 'refused', 'held by a third by then'].includes(how)) {
+      expect(t.asked()).toEqual([])
+      const free = how === 'not holding' || how === 'held by a third'
+      return expect(t.answers()).toEqual(relieved(free))
+    }
+    expect(t.asked()).toEqual([{ type: 'session.setMode', mode: 'control', from: 'near' }])
+    expect(t.answers()).toEqual([])
+    if (how === 'granted') t.mode('control', 'v')
+    else t.mode('view', how === 'refused' ? 'near' : 'third')
+    expect(t.answers()).toEqual(relieved(how !== 'refused'))
+    t.mode('view', 'near')
+    expect(t.answers()).toHaveLength(1)
+    expect(t.asked()).toHaveLength(1)
+  })
 
   it('blocks the button exactly while a click could not bring the control over', async () => {
     const t = await besideWindow()
