@@ -46,6 +46,89 @@ function makeRows(count) {
   return { entries, rows };
 }
 
+const sharedPaletteMod = load('theme/Palette.ets', kit);
+const sharedStringsMod = load('theme/Strings.ets', kit);
+const sharedSessionStringsMod = load('theme/SessionStrings.ets', kit);
+const sharedMetricsMod = load('theme/Metrics.ets', { LengthMetrics: { vp: (n) => n } });
+
+let activeHooks = {
+  onExport: () => {},
+  onComposer: () => {},
+  onRow: () => {},
+  onScrollTo: () => {},
+  getScrollY: () => 0,
+  isAtEnd: () => true,
+};
+
+const noopComp = () => {};
+const { SessionDetailPage: SharedSessionDetailPage } = load('pages/SessionDetailPage.ets', {
+  ...kit,
+  ...sharedStringsMod,
+  ...sharedSessionStringsMod,
+  ...sharedMetricsMod,
+  ownAnswers: new kit.OwnAnswers(),
+  ATTACHMENT_COUNT: 10,
+  ThreadPlace,
+  ThreadRefDirectory: class { sync() {} find() { return null; } dispose() {} },
+  PendingActionTracker,
+  computeThreadWindow,
+  preservedOffsetAfterPrepend,
+  THREAD_WINDOW_INITIAL_ROWS,
+  THREAD_WINDOW_STEP_ROWS,
+  mergeComposerCommands: () => [],
+  resolveComposerTightestLimit: () => null,
+  resolveSessionLimitNotice: () => null,
+  resolveLimitBackupAccount: () => null,
+  planStripVisible: () => false,
+  botWorkStartFailedTitleText: () => '',
+  sessionCouldNotContinueText: () => '',
+  sessionStoppedTitleText: () => '',
+  legacyPausedQueueRetryBlockedText: () => '',
+  noticeContinuePromptText: () => '',
+  noticeRetryWithBackupText: () => '',
+  noticeSwitchAgentText: () => '',
+  connectionDroppedUnansweredText: () => '',
+  denyBlockedText: () => '',
+  hostAppIssueText: () => '',
+  sideAnswerReadyText: () => '',
+  scaledFont: (n) => n,
+  PanelCover: noopComp,
+  ThemeBackgroundLayer: noopComp,
+  YuyuSessionHeader: noopComp,
+  SessionHeader: noopComp,
+  SessionFindBar: noopComp,
+  RunStatusLine: noopComp,
+  WorktreeSetupCard: noopComp,
+  SwarmThreadApprovalRows: noopComp,
+  NoticeCard: noopComp,
+  RateLimitCard: noopComp,
+  WorktreeGoneBar: noopComp,
+  WorktreeGoneNote: noopComp,
+  BotWorkReadOnlyBar: noopComp,
+  ReadOnlyBar: noopComp,
+  ArchivedBar: noopComp,
+  RequestDock: noopComp,
+  PlanStrip: noopComp,
+  TurnDots: noopComp,
+  EmptyReplyNotice: noopComp,
+  ThreadCarriedRefsView: noopComp,
+  OutlineScrubber: noopComp,
+  SessionOutlineSheet: noopComp,
+  SessionExportSheet: (props) => activeHooks.onExport(props),
+  ComposerBar: (props) => activeHooks.onComposer(props),
+  WorkLine: (props) => activeHooks.onRow(props.keyId),
+  StoreThreadEntryView: (props) => activeHooks.onRow(props.row.id),
+  ThreadEntryView: (props) => activeHooks.onRow(props.row.id),
+  Scroller: class {
+    scrollTo(arg) { activeHooks.onScrollTo(arg.yOffset); }
+    currentOffset() { return { xOffset: 0, yOffset: activeHooks.getScrollY() }; }
+    isAtEnd() { return activeHooks.isAtEnd(); }
+  },
+  ScrollState: { Idle: 0, Scroll: 1, Fling: 2 },
+  ScrollSource: { DRAG: 0, FLING: 1, OTHER_USER_INPUT: 3, SCROLL_BAR: 4, SCROLL_BAR_FLING: 5 },
+  TouchType: { Down: 0, Up: 1, Move: 2, Cancel: 3 },
+});
+
 function createHarness(rowCount = 200, options = {}) {
   const { entries, rows } = makeRows(rowCount);
   const capturedRows = [];
@@ -58,82 +141,17 @@ function createHarness(rowCount = 200, options = {}) {
   let lastExportProps = null;
   let lastComposerProps = null;
 
-  const paletteMod = load('theme/Palette.ets', kit);
-  const stringsMod = load('theme/Strings.ets', kit);
-  const sessionStringsMod = load('theme/SessionStrings.ets', kit);
-  const noop = () => {};
-
-  const scope = {
-    ...kit,
-    ...stringsMod,
-    ...sessionStringsMod,
-    ...load('theme/Metrics.ets', { LengthMetrics: { vp: (n) => n } }),
-    ownAnswers: new kit.OwnAnswers(),
-    ATTACHMENT_COUNT: 10,
-    ThreadPlace,
-    ThreadRefDirectory: class { sync() {} find() { return null; } dispose() {} },
-    PendingActionTracker,
-    computeThreadWindow,
-    preservedOffsetAfterPrepend,
-    THREAD_WINDOW_INITIAL_ROWS,
-    THREAD_WINDOW_STEP_ROWS,
-    mergeComposerCommands: () => [],
-    resolveComposerTightestLimit: () => null,
-    resolveSessionLimitNotice: () => null,
-    resolveLimitBackupAccount: () => null,
-    planStripVisible: () => false,
-    botWorkStartFailedTitleText: () => '',
-    sessionCouldNotContinueText: () => '',
-    sessionStoppedTitleText: () => '',
-    legacyPausedQueueRetryBlockedText: () => '',
-    noticeContinuePromptText: () => '',
-    noticeRetryWithBackupText: () => '',
-    noticeSwitchAgentText: () => '',
-    connectionDroppedUnansweredText: () => '',
-    denyBlockedText: () => '',
-    hostAppIssueText: () => '',
-    sideAnswerReadyText: () => '',
-    scaledFont: (n) => n,
-    PanelCover: noop,
-    ThemeBackgroundLayer: noop,
-    YuyuSessionHeader: noop,
-    SessionHeader: noop,
-    SessionFindBar: noop,
-    RunStatusLine: noop,
-    WorktreeSetupCard: noop,
-    SwarmThreadApprovalRows: noop,
-    NoticeCard: noop,
-    RateLimitCard: noop,
-    WorktreeGoneBar: noop,
-    WorktreeGoneNote: noop,
-    BotWorkReadOnlyBar: noop,
-    ReadOnlyBar: noop,
-    ArchivedBar: noop,
-    RequestDock: noop,
-    PlanStrip: noop,
-    TurnDots: noop,
-    EmptyReplyNotice: noop,
-    ThreadCarriedRefsView: noop,
-    OutlineScrubber: noop,
-    SessionOutlineSheet: noop,
-    SessionExportSheet: (props) => { lastExportProps = props; },
-    ComposerBar: (props) => { lastComposerProps = props; },
-    WorkLine: (props) => { capturedRows.push(props.keyId); },
-    StoreThreadEntryView: (props) => { capturedRows.push(props.row.id); },
-    ThreadEntryView: (props) => { capturedRows.push(props.row.id); },
-    Scroller: class {
-      scrollTo(arg) {
-        scrollY = arg.yOffset;
-        scrollCalls.push(arg.yOffset);
-      }
-      currentOffset() { return { xOffset: 0, yOffset: scrollY }; }
-      isAtEnd() { return atEnd; }
-    },
-    ScrollState: { Idle: 0, Scroll: 1, Fling: 2 },
-    ScrollSource: { DRAG: 0, FLING: 1, OTHER_USER_INPUT: 3, SCROLL_BAR: 4, SCROLL_BAR_FLING: 5 },
-    TouchType: { Down: 0, Up: 1, Move: 2, Cancel: 3 },
+  activeHooks = {
+    onExport: (props) => { lastExportProps = props; },
+    onComposer: (props) => { lastComposerProps = props; },
+    onRow: (id) => { capturedRows.push(id); },
+    onScrollTo: (y) => { scrollY = y; scrollCalls.push(y); },
+    getScrollY: () => scrollY,
+    isAtEnd: () => atEnd,
   };
-  const { SessionDetailPage } = load('pages/SessionDetailPage.ets', scope);
+  const paletteMod = sharedPaletteMod;
+  const stringsMod = sharedStringsMod;
+  const SessionDetailPage = SharedSessionDetailPage;
 
   const store = {
     providersRevision: 1,
@@ -792,5 +810,232 @@ test('readingPlace() still captures top visible row when renderStart > 0 and win
     assert.equal(h.page.renderStart, 160, 'switching sessions must reset window to last 40 rows');
   } finally {
     h.cleanup();
+  }
+});
+
+test('review fix 1 (100 random seeds): continued scrolling or touch while upward expansion is pending preserves visible row and avoids false hasNewBelow', () => {
+  for (let seed = 1; seed <= 100; seed++) {
+    const rng = mulberry32(seed * 1664525 + 1013904223);
+    const totalRows = 80 + Math.floor(rng() * 180);
+    const rowHeight = 40 + Math.floor(rng() * 80);
+    const viewportHeight = 500 + Math.floor(rng() * 400);
+    const h = createHarness(totalRows, { rowHeight, viewportHeight, older: 10 });
+    try {
+      const initialIds = h.render().renderedIds;
+      const start0 = totalRows - initialIds.length;
+      const height0 = initialIds.length * rowHeight;
+      h.layoutContent(height0);
+
+      // Scroll near the top (within 1 viewport) to trigger upward expansion
+      let curOffset = Math.floor(rng() * Math.min(viewportHeight - 40, Math.max(80, height0 - viewportHeight)));
+      curOffset = Math.max(40, curOffset);
+      h.setScrollY(curOffset, false);
+      h.page.didScroll(-80, 1);
+
+      const expandedIds = h.render().renderedIds;
+      const start1 = totalRows - expandedIds.length;
+      const addedRows = start0 - start1;
+      assert.ok(addedRows > 0, `seed ${seed}: expected upward expansion`);
+
+      // Before layout completes, simulate continued scrolling and/or fresh touch down
+      const extraMoves = 1 + Math.floor(rng() * 3);
+      for (let m = 0; m < extraMoves; m++) {
+        if (rng() < 0.45) {
+          h.page.onTranscriptTouch({ type: 0, touches: [{ x: 120, y: 300 }] }); // TouchType.Down -> cancelSearch()
+        }
+        const delta = Math.floor(rng() * 40) - 25; // can move further up or slightly down
+        curOffset = Math.max(0, curOffset + delta);
+        h.setScrollY(curOffset, false);
+        h.page.didScroll(delta === 0 ? -10 : delta, 1);
+      }
+
+      // Window must NOT cascade into a second expansion before the first layout settles
+      assert.equal(h.page.renderStart, start1, `seed ${seed}: must not cascade-expand before layout`);
+
+      // Top visible absolute position (in vp from row 0) right before layout completes
+      const expectedAbsY = start0 * rowHeight + curOffset;
+      const height1 = expandedIds.length * rowHeight;
+      h.layoutContent(height1);
+
+      const actualAbsY = start1 * rowHeight + h.getScrollY();
+      assert.equal(
+        actualAbsY,
+        expectedAbsY,
+        `seed ${seed}: visible anchor jumped (expected absY=${expectedAbsY}, got ${actualAbsY}, offset=${h.getScrollY()})`,
+      );
+      assert.equal(h.page.hasNewBelow, false, `seed ${seed}: upward expansion must not light hasNewBelow`);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('review fix 2 (100 random seeds): bottom growth while loadOlder is in flight keeps prepend anchor intact for short (<40) and long threads', async () => {
+  for (let seed = 1; seed <= 100; seed++) {
+    const rng = mulberry32(seed * 22695477 + 1);
+    // Mix short threads (<40 rows) and long threads (>=40 rows)
+    const isShort = seed % 2 === 1;
+    const initialRows = isShort ? (8 + Math.floor(rng() * 31)) : (45 + Math.floor(rng() * 60));
+    const rowHeight = 50 + Math.floor(rng() * 70);
+    const prependCount = 5 + Math.floor(rng() * 30);
+    let releaseLoad = null;
+
+    const h = createHarness(initialRows, {
+      rowHeight,
+      viewportHeight: 700,
+      older: 100,
+      onLoadOlder: (store) => new Promise((resolve) => {
+        releaseLoad = () => {
+          const olderEntries = [];
+          const olderRows = [];
+          for (let i = 0; i < prependCount; i++) {
+            const id = `old-${seed}-${i}`;
+            const entry = { id, kind: 'assistant', createdAt: 100 + i, text: `Older ${i}` };
+            olderEntries.push(entry);
+            olderRows.push({
+              id,
+              work: false,
+              revision: 1,
+              entries: [entry],
+              markdown: [{ kind: 'paragraph', text: entry.text }],
+            });
+          }
+          store.activeThread.entries = olderEntries.concat(store.activeThread.entries);
+          store.conversation = olderRows.concat(store.conversation);
+          store.activeThread.older = undefined;
+          resolve();
+        };
+      }),
+    });
+    // Override loadOlder so it actually awaits our deferred promise
+    h.store.loadOlder = async (sid) => {
+      h.loadOlderCalls.push(sid);
+      await new Promise((resolve) => {
+        releaseLoad = () => {
+          const olderEntries = [];
+          const olderRows = [];
+          for (let i = 0; i < prependCount; i++) {
+            const id = `old-${seed}-${i}`;
+            const entry = { id, kind: 'assistant', createdAt: 100 + i, text: `Older ${i}` };
+            olderEntries.push(entry);
+            olderRows.push({
+              id,
+              work: false,
+              revision: 1,
+              entries: [entry],
+              markdown: [{ kind: 'paragraph', text: entry.text }],
+            });
+          }
+          h.store.activeThread.entries = olderEntries.concat(h.store.activeThread.entries);
+          h.store.conversation = olderRows.concat(h.store.conversation);
+          h.store.activeThread.older = undefined;
+          resolve();
+        };
+      });
+    };
+
+    try {
+      // Ensure local rows are fully revealed so older() exercises the network loadOlder path
+      h.render();
+      if (!isShort) {
+        h.page.ensureRowIndexRendered(0);
+        h.render();
+      }
+      let curHeight = initialRows * rowHeight;
+      h.layoutContent(curHeight);
+      const startOffset = Math.floor(rng() * 180);
+      h.setScrollY(startOffset, false);
+
+      // Click "Load earlier" while assistant is streaming at the bottom
+      const loadPromise = h.page.older();
+      assert.equal(h.loadOlderCalls.length, 1, `seed ${seed}: should invoke store.loadOlder`);
+
+      // Simulate 1..3 bottom height updates while network request is still in flight
+      const growthSteps = 1 + Math.floor(rng() * 3);
+      for (let g = 0; g < growthSteps; g++) {
+        const bottomDelta = 15 + Math.floor(rng() * 90);
+        curHeight += bottomDelta;
+        h.layoutContent(curHeight);
+        assert.equal(
+          h.getScrollY(),
+          startOffset,
+          `seed ${seed}: bottom growth while waiting for loadOlder must not scroll viewport (step ${g})`,
+        );
+      }
+
+      // Now the network page arrives and prepends prependCount rows at index 0
+      releaseLoad();
+      h.page.onStoreChanged();
+      await loadPromise;
+      const afterIds = h.render().renderedIds;
+      assert.equal(afterIds[0], `old-${seed}-0`);
+      const prependedHeight = prependCount * rowHeight;
+      curHeight += prependedHeight;
+      h.layoutContent(curHeight);
+
+      assert.equal(
+        h.getScrollY(),
+        startOffset + prependedHeight,
+        `seed ${seed}: after prepending ${prependCount} rows (short=${isShort}), offset must shift by exact prepended height`,
+      );
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('review fix 3 (100 random seeds): jumping to unrendered earlier rows never falsely lights hasNewBelow while later bottom replies still do', async () => {
+  for (let seed = 1; seed <= 100; seed++) {
+    const rng = mulberry32(seed * 1103515245 + 12345);
+    const totalRows = 90 + Math.floor(rng() * 150);
+    const rowHeight = 60 + Math.floor(rng() * 40);
+    const targetIdx = Math.floor(rng() * (totalRows - 50)); // guaranteed unrendered initially
+    const targetId = `e-${targetIdx}`;
+    const mode = seed % 4; // 0: outline, 1: revealEntry, 2: in-session find, 3: revealJob
+
+    const botRequests = mode === 3 ? [{ id: `req-${seed}`, source: {} }] : [];
+    const h = createHarness(totalRows, {
+      rowHeight,
+      viewportHeight: 700,
+      findMatches: mode === 2 ? [targetId] : undefined,
+      botRequests,
+    });
+    try {
+      assert.equal(h.render().renderedIds.length, 40);
+      h.layoutContent(40 * rowHeight);
+      assert.equal(h.page.hasNewBelow, false);
+
+      if (mode === 0) {
+        h.page.jumpToOutlineEntry(targetId);
+      } else if (mode === 1) {
+        h.page.revealEntry(targetId);
+      } else if (mode === 2) {
+        h.page.findQuery = `keyword-${targetIdx}`;
+        await h.page.runSessionFind('h1/s1', `keyword-${targetIdx}`);
+      } else {
+        h.store.activeThread.entries[targetIdx].botDelivery = { requestId: `req-${seed}` };
+        h.page.revealRequestId = `req-${seed}`;
+        h.page.revealJob();
+      }
+
+      const expandedIds = h.render().renderedIds;
+      assert.ok(expandedIds.includes(targetId), `seed ${seed} mode=${mode}: target ${targetId} must be rendered`);
+      const expandedHeight = expandedIds.length * rowHeight;
+      h.layoutContent(expandedHeight);
+      assert.equal(h.page.hasNewBelow, false, `seed ${seed} mode=${mode}: expanding window for jump must NOT light hasNewBelow`);
+
+      // Finish jumping and verify a genuine subsequent bottom reply STILL lights hasNewBelow
+      h.page.seekSearchEntry(h.page.scrollGeneration);
+      h.render();
+      h.page.seekSearchEntry(h.page.scrollGeneration);
+      assert.equal(h.page.followReplies, false);
+      assert.equal(h.page.hasNewBelow, false, `seed ${seed} mode=${mode}: finishing jump must keep hasNewBelow false`);
+
+      // Genuine bottom reply arrives after jump settled
+      h.layoutContent(expandedHeight + rowHeight);
+      assert.equal(h.page.hasNewBelow, true, `seed ${seed} mode=${mode}: genuine bottom reply after jump must still light hasNewBelow`);
+    } finally {
+      h.cleanup();
+    }
   }
 });

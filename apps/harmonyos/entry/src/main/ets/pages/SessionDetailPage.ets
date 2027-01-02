@@ -302,9 +302,9 @@ export interface ThreadReading {
 }
 
 interface PrependScrollAnchor {
-  generation: number;
+  sessionId: string;
+  firstRowId: string;
   anchorHeight: number;
-  anchorOffset: number;
 }
 
 export interface ThreadVisit {
@@ -385,6 +385,7 @@ export struct SessionDetailPage {
   private restoreNeedsFullHistory: boolean = false;
   private prependAnchor?: PrependScrollAnchor;
   private prependFallbackTimer: number = -1;
+  private pendingWindowExpandGrowth: boolean = false;
   private closed: boolean = false;
   private linkVisit: number = 0;
   private editor: TextAreaController = new TextAreaController();
@@ -724,8 +725,8 @@ export struct SessionDetailPage {
   }
 
   private resetRenderWindowState(reading: ThreadReading | undefined): void {
-    clearTimeout(this.prependFallbackTimer);
-    this.prependAnchor = undefined;
+    this.clearPrependAnchor();
+    this.pendingWindowExpandGrowth = false;
     this.windowSessionId = this.sessionId;
     this.windowInitialized = false;
     this.windowAnchorRowId = '';
@@ -833,7 +834,12 @@ export struct SessionDetailPage {
     if (rows === undefined || rowIndex < 0 || rowIndex >= rows.length) return false;
     const prevStart = this.currentWindowStart(rows);
     this.syncRenderWindow(rowIndex);
-    return this.renderStart < prevStart;
+    if (this.renderStart < prevStart) {
+      this.clearPrependAnchor();
+      this.pendingWindowExpandGrowth = true;
+      return true;
+    }
+    return false;
   }
 
   private ensureEntryRendered(entryId: string): boolean {
@@ -844,11 +850,22 @@ export struct SessionDetailPage {
     return this.ensureRowIndexRendered(idx);
   }
 
+  private firstRenderedRowId(): string {
+    const rows = this.store?.conversation;
+    if (rows === undefined || rows.length === 0) return '';
+    return rows[this.currentWindowStart(rows)]?.id ?? '';
+  }
+
+  private clearPrependAnchor(): void {
+    clearTimeout(this.prependFallbackTimer);
+    this.prependAnchor = undefined;
+  }
+
   private capturePrependAnchor(): PrependScrollAnchor {
     const anchor: PrependScrollAnchor = {
-      generation: this.scrollGeneration,
+      sessionId: this.sessionId,
+      firstRowId: this.firstRenderedRowId(),
       anchorHeight: this.contentHeight,
-      anchorOffset: this.scroller.currentOffset().yOffset,
     };
     this.prependAnchor = anchor;
     clearTimeout(this.prependFallbackTimer);
@@ -858,16 +875,25 @@ export struct SessionDetailPage {
   private applyPrependAnchor(nextHeight: number): boolean {
     const anchor = this.prependAnchor;
     if (anchor === undefined) return false;
-    if (anchor.generation !== this.scrollGeneration) {
-      this.prependAnchor = undefined;
-      clearTimeout(this.prependFallbackTimer);
+    if (anchor.sessionId !== this.sessionId) {
+      this.clearPrependAnchor();
+      return false;
+    }
+    const currentFirst = this.firstRenderedRowId();
+    // Wait until earlier rows actually prepend above the previous first rendered row.
+    // Height changes while firstRowId is unchanged come from the bottom (e.g. streaming).
+    if (currentFirst.length === 0 || currentFirst === anchor.firstRowId) {
+      if (nextHeight > 0) anchor.anchorHeight = nextHeight;
       return false;
     }
     if (nextHeight <= anchor.anchorHeight) return false;
-    this.prependAnchor = undefined;
-    clearTimeout(this.prependFallbackTimer);
+    this.clearPrependAnchor();
     clearTimeout(this.scrollTimer);
-    const nextOffset = preservedOffsetAfterPrepend(anchor.anchorOffset, anchor.anchorHeight, nextHeight);
+    const nextOffset = preservedOffsetAfterPrepend(
+      this.scroller.currentOffset().yOffset,
+      anchor.anchorHeight,
+      nextHeight,
+    );
     this.scroller.scrollTo({ xOffset: 0, yOffset: nextOffset });
     return true;
   }
@@ -876,10 +902,8 @@ export struct SessionDetailPage {
     clearTimeout(this.prependFallbackTimer);
     this.prependFallbackTimer = setTimeout((): void => {
       if (this.prependAnchor !== anchor) return;
-      if (anchor.generation === this.scrollGeneration && this.contentHeight > anchor.anchorHeight) {
-        this.applyPrependAnchor(this.contentHeight);
-      } else {
-        this.prependAnchor = undefined;
+      if (!this.applyPrependAnchor(this.contentHeight)) {
+        this.clearPrependAnchor();
       }
     }, 64);
   }
@@ -906,10 +930,8 @@ export struct SessionDetailPage {
     this.windowInitialized = true;
     this.renderStart = next.start;
     this.windowAnchorRowId = rows[next.start]?.id ?? '';
-    if (anchor !== undefined) {
-      if (this.prependAnchor === anchor) {
+    if (anchor !== undefined && this.prependAnchor === anchor) {
       this.schedulePrependAnchorFallback(anchor);
-    }
     }
     return true;
   }
@@ -1341,6 +1363,7 @@ export struct SessionDetailPage {
     this.searchPages = 0;
     this.searchBefore = Number.POSITIVE_INFINITY;
     this.searchDeadline = Date.now() + 30000;
+    if (this.prependAnchor !== undefined) this.clearPrependAnchor();
     if (this.renderStart > 0) this.ensureEntryRendered(this.resolvedJumpEntryId());
     if (!this.holdSearch()) this.scheduleSearch();
   }
@@ -1557,9 +1580,11 @@ export struct SessionDetailPage {
         return;
       }
     }
+    const fromWindowExpand = this.pendingWindowExpandGrowth === true;
+    if (grew && fromWindowExpand) this.pendingWindowExpandGrowth = false;
     const back = this.place.laidOut(width, this.scroller.currentOffset().yOffset);
     if (this.focusedFieldId) {
-      if (grew) this.hasNewBelow = true;
+      if (grew && !fromWindowExpand) this.hasNewBelow = true;
       if (this.keyboardUp && !this.fieldScrolledAway) this.scheduleKeepFocusedFieldVisible();
     } else if (this.followReplies) {
       this.toBottom();
@@ -1570,7 +1595,7 @@ export struct SessionDetailPage {
       }
     } else if (back !== undefined) {
       this.toPlace(back);
-    } else if (grew) {
+    } else if (grew && !fromWindowExpand) {
       this.hasNewBelow = true;
     }
     if (this.renderStart > 0 && this.viewportHeight > 0 && height > 0 && height < this.viewportHeight * 2) {
@@ -1584,6 +1609,7 @@ export struct SessionDetailPage {
     clearTimeout(this.revealTimer);
     clearTimeout(this.prependFallbackTimer);
     this.prependAnchor = undefined;
+    this.pendingWindowExpandGrowth = false;
     this.focusedFieldId = '';
     this.fieldScrolledAway = false;
     this.userScrollGesture = false;
@@ -3632,14 +3658,13 @@ export struct SessionDetailPage {
     }
     if (this.store.pageLoading || !this.store.isLive(this.sessionId)) return;
     this.cancelSearch();
-    const generation = this.scrollGeneration;
     const sessionId = this.sessionId;
     const first = this.store.activeThread.entries[0]?.id;
     this.followReplies = false;
     const anchor = this.capturePrependAnchor();
     await this.store.loadOlder(this.sessionId);
-    if (generation !== this.scrollGeneration || sessionId !== this.sessionId || first === this.store.activeThread.entries[0]?.id) {
-      if (this.prependAnchor === anchor) this.prependAnchor = undefined;
+    if (this.prependAnchor !== anchor || sessionId !== this.sessionId || first === this.store.activeThread.entries[0]?.id) {
+      if (this.prependAnchor === anchor) this.clearPrependAnchor();
       return;
     }
     if (this.prependAnchor === anchor) {
