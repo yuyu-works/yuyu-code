@@ -11,6 +11,7 @@ import { SubagentBar } from '@renderer/features/session/subagent-bar'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { openOverview, openSession, useViewStore } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -174,5 +175,109 @@ describe('Bot top bar', () => {
     await settle()
     expect(trigger()).toBeNull()
     guard.expectNoCrash('Bot top bar')
+  })
+})
+
+describe('Remote workflow step header', () => {
+  it('shows the workflow crumb and recognized round badge without summary.task', async () => {
+    const hostId = 'a'.repeat(32)
+    const remoteStepId = `kettu-host:${hostId}:remote-step-r2`
+    const unknownRoundStepId = `kettu-host:${hostId}:remote-step-plain`
+    const base = summary('running')
+    const remoteStep: SessionSummary = {
+      ...base,
+      id: remoteStepId,
+      title: 'Run tests on build host',
+      projectPath: `kettu-host:${hostId}:/repo`,
+      task: undefined,
+    }
+    const plainStep: SessionSummary = {
+      ...remoteStep,
+      id: unknownRoundStepId,
+    }
+    useSessionsStore.setState((st) => ({
+      byId: { ...st.byId, [remoteStepId]: remoteStep, [unknownRoundStepId]: plainStep },
+    }))
+    useTasksStore.setState((st) => ({
+      summaries: {
+        ...st.summaries,
+        'wf-remote': {
+          id: 'wf-remote',
+          projectPath: '/repo',
+          title: 'Cross-host release',
+          workflowId: 'wf-1',
+          workflowName: 'Release',
+          status: 'done',
+          end: null,
+          steps: [
+            {
+              id: 'build',
+              name: 'Build',
+              state: 'done',
+              rounds: 2,
+              agentId: 'codex',
+              hostId,
+              sessionId: remoteStepId,
+              roundSessions: [
+                {
+                  roundId: 'r1',
+                  n: 1,
+                  sessionId: `kettu-host:${hostId}:remote-step-r1`,
+                  agentId: 'codex',
+                  hostId,
+                },
+                {
+                  roundId: 'r2',
+                  n: 2,
+                  sessionId: remoteStepId,
+                  agentId: 'codex',
+                  hostId,
+                },
+              ],
+              startedAt: 1000,
+              endedAt: 2000,
+            },
+            {
+              id: 'verify',
+              name: 'Verify',
+              state: 'done',
+              rounds: 2,
+              agentId: 'codex',
+              hostId,
+              sessionId: unknownRoundStepId,
+              startedAt: 2000,
+              endedAt: 3000,
+            },
+          ],
+          at: 2,
+          needsYou: false,
+          needKinds: [],
+          error: false,
+          running: false,
+          branch: null,
+          worktreePath: null,
+          agents: ['codex'],
+          pinnedAt: null,
+          archivedAt: null,
+          unread: false,
+          createdAt: 900,
+          updatedAt: 3000,
+          endedAt: 3000,
+          from: null,
+        },
+      },
+    }))
+
+    const header = await show(<SessionHeader summary={remoteStep} session={undefined} />)
+    expect(header.querySelector('button.ks-crumb')?.textContent).toContain('Cross-host release')
+    expect(header.querySelector('.ks-round-badge')?.textContent).toContain('R2')
+    cleanup()
+
+    const plainHeader = await show(<SessionHeader summary={plainStep} session={undefined} />)
+    expect(plainHeader.querySelector('button.ks-crumb')?.textContent).toContain(
+      'Cross-host release',
+    )
+    expect(plainHeader.querySelector('.ks-round-badge')).toBeNull()
+    guard.expectNoCrash('Remote workflow step header')
   })
 })
