@@ -170,7 +170,7 @@ export interface EncodedThreadLoad {
   entryCount: number
   setAside: PositionedEntry[]
   /** For a window read: where it starts, and the entries before that left out. */
-  window?: { from: number; left: [string, number][] }
+  window?: { from: number; idChunks: Uint8Array[] }
 }
 
 export type ThreadReply =

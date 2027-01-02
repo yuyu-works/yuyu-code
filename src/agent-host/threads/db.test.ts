@@ -4681,6 +4681,29 @@ describe('window', () => {
   const held = (entries: PositionedEntry[], from: number): PositionedEntry[] =>
     entries.filter(({ pos, entry }) => pos >= from || !LEFT_KINDS.includes(entry.kind))
 
+  it('keeps earlier ids out of the worker object graph and restores every position', async () => {
+    const db = open()
+    const entries = turns(1200, 3)
+    for (const item of entries) {
+      if (item.pos > 2000) item.pos += 337
+      if (item.entry.kind === 'tool') item.entry.id += '\\"\n\u2603'
+    }
+    db.write('many', { head, entries })
+    const encoded = db.windowEncoded('many', true)
+    if (encoded?.kind !== 'raw') throw new Error('Expected a chunked window')
+    expect(Object.keys(encoded.payload.window ?? {})).not.toContain('left')
+    const from = entries.at(-Math.ceil(PAGE_LIMIT / 6) * 6)!.pos
+    expect(await decodeThreadLoad(encoded.payload, () => {})).toStrictEqual({
+      head,
+      session: EMPTY_SESSION,
+      entries: held(entries, from),
+      setAside: [],
+      from,
+      left: left(entries, from),
+    })
+    db.close()
+  })
+
   it('reads the recent turns whole and only the small entries before them', async () => {
     const db = open()
     // 200 turns of five entries: the PAGE_LIMIT-th entry back opens turn 100.

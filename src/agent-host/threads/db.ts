@@ -141,6 +141,7 @@ import {
   type EncodedEntryColumns,
   type EntryStorageFormat,
 } from './entry-codec'
+import { appendWindowIds, WINDOW_IDS } from './window-ids'
 import { TRANSFER_THRESHOLD_BYTES } from './transfer'
 import {
   declarationAt,
@@ -865,9 +866,7 @@ function prepareAll(db: DatabaseSync) {
     lightBefore: sql(
       "SELECT pos, json, json_zstd FROM entries WHERE session_id = ? AND pos < ? AND kind NOT IN ('agent', 'thought', 'tool') ORDER BY pos",
     ),
-    idsBefore: sql(
-      'SELECT entry_id, pos FROM entries INDEXED BY entries_by_id WHERE session_id = ?',
-    ),
+    idsBefore: sql(WINDOW_IDS),
     reverseKinds: sql(
       'SELECT pos, kind, json, json_zstd FROM entries WHERE session_id = ? ORDER BY pos DESC',
     ),
@@ -2253,11 +2252,11 @@ export class ThreadDb {
       const { updatedAt, ...head } = marked
       const from =
         linkless || updatedAt >= LINKS_BEFORE ? windowStart(sql.tailTurns.iterate(sessionId)) : 0
-      const light = new Set<number>()
+      const light: number[] = []
       const rows = function* (): Generator<Row> {
         if (from > 0) {
           for (const row of sql.lightBefore.iterate(sessionId, from)) {
-            light.add(Number(row.pos))
+            light.push(Number(row.pos))
             yield row
           }
         }
@@ -2265,18 +2264,18 @@ export class ThreadDb {
       }
       const encoded = this.encodeRows(sql, sessionId, head, rows(), chunkTargetBytes)
       if (!encoded) return null
-      const left: [string, number][] = []
+      const idChunks: Uint8Array[] = []
       if (from > 0) {
-        for (const row of sql.idsBefore.iterate(sessionId)) {
-          const pos = Number(row.pos)
-          if (pos < from && !light.has(pos)) left.push([String(row.entry_id), pos])
+        for (const row of sql.idsBefore.iterate(sessionId, from, JSON.stringify(light))) {
+          idChunks.push(row.pairs as Uint8Array)
         }
-        left.sort((a, b) => a[1] - b[1])
       }
-      const window = { from, left }
-      return encoded.kind === 'parsed'
-        ? { kind: 'parsed', thread: { ...encoded.thread, ...window } }
-        : { kind: 'raw', payload: { ...encoded.payload, window } }
+      if (encoded.kind === 'raw') {
+        return { kind: 'raw', payload: { ...encoded.payload, window: { from, idChunks } } }
+      }
+      const left: [string, number][] = []
+      for (const chunk of idChunks) appendWindowIds(left, chunk)
+      return { kind: 'parsed', thread: { ...encoded.thread, from, left } }
     }, null)
   }
 

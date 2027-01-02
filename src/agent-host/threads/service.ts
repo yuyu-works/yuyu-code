@@ -256,16 +256,22 @@ function encodedResult(loaded: ReturnType<ThreadDb['loadEncoded']>): RunResult {
   if (loaded.kind === 'parsed') return { value: loaded.thread }
   const transfers: ArrayBuffer[] = []
   const seen = new Set<ArrayBuffer>()
-  const entryChunks = loaded.payload.entryChunks.map((chunk) => {
+  const prepare = (chunk: Uint8Array): Uint8Array => {
     const { view, transfer } = prepareTransferable(chunk)
     if (transfer && !seen.has(transfer)) {
       seen.add(transfer)
       transfers.push(transfer)
     }
     return view
-  })
+  }
+  const entryChunks = loaded.payload.entryChunks.map(prepare)
+  const window = loaded.payload.window
   return {
-    value: { ...loaded.payload, entryChunks },
+    value: {
+      ...loaded.payload,
+      entryChunks,
+      ...(window ? { window: { from: window.from, idChunks: window.idChunks.map(prepare) } } : {}),
+    },
     encoding: 'thread-load',
     ...(transfers.length > 0 ? { transfer: transfers } : {}),
   }

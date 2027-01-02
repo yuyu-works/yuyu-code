@@ -13,6 +13,7 @@ import type { ArtifactState } from '@shared/artifacts'
 import type { ArtifactCall, ArtifactCallName, ArtifactCalls } from '../artifacts/model'
 import type { RuntimeCall, RuntimeCallName, RuntimeCalls } from '../artifacts/runtime/calls'
 import { translate, type HostMessage } from '../i18n'
+import { appendWindowIds } from './window-ids'
 import { recordHostDbTiming } from '../perf'
 import type { RoutineCall, RoutineCallName, RoutineCalls } from '../routines/calls'
 import type { TaskCall, TaskCallName, TaskCalls } from '../workflow/model'
@@ -172,8 +173,17 @@ export async function decodeThreadLoad(
     log('error', `Thread database: Entries of session ${payload.sessionId} do not parse`)
     return null
   }
+  const left: [string, number][] = []
+  if (payload.window) {
+    const ids = payload.window.idChunks
+    for (let i = 0; i < ids.length; i++) {
+      await yieldToLoop()
+      appendWindowIds(left, ids[i]!)
+      ids[i] = EMPTY_CHUNK
+    }
+  }
   return {
-    ...payload.window,
+    ...(payload.window ? { from: payload.window.from, left } : {}),
     head: payload.head,
     session: payload.session,
     entries,
