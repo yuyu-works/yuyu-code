@@ -1606,7 +1606,9 @@
       "kettu_only": "answers kept in Yuyu Code"
     },
     "loadFailedTitle": "Couldn’t load this chat",
-    "loadFailedBody": "Try again, or pick another chat above."
+    "loadFailedBody": "Try again, or pick another chat above.",
+    "chatMissing": "This chat no longer exists",
+    "chatArchived": "This chat is archived"
   },
   "panel": {
     "tasks": "Tasks",

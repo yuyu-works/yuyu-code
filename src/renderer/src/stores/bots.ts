@@ -118,7 +118,7 @@ import {
   failBotChatLoad,
   keepShownBotChat,
   nextBotChatLoadSeq,
-  shownBotChatAfter,
+  reconcileBotChatState,
   type BotChatLoadState,
 } from './bot-chat-views'
 import {
@@ -1295,21 +1295,11 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         }
       }
       let chatShown = dropBotKeys(state.chatShown, droppedIds)
-      let chatShownChanged = chatShown !== state.chatShown
-      const loadingChat = dropBotKeys(state.loadingChat, droppedIds)
+      let loadingChat = dropBotKeys(state.loadingChat, droppedIds)
       for (const bot of bots) {
-        const prevShownId = chatShown[bot.id]
-        if (prevShownId === undefined) continue
-        const fallbackId = shownBotChatAfter(bot, prevShownId)
-        if (fallbackId !== prevShownId) {
-          if (!chatShownChanged) {
-            chatShown = { ...chatShown }
-            chatShownChanged = true
-          }
-          if (fallbackId !== undefined) chatShown[bot.id] = fallbackId
-          else delete chatShown[bot.id]
-        }
+        ;({ chatShown, loadingChat } = reconcileBotChatState(bot, chatShown, loadingChat))
       }
+      const chatShownChanged = chatShown !== state.chatShown
       const hostKey = hostId ?? ''
       const hasPersonalFields =
         typeof list === 'object' &&
@@ -2238,11 +2228,15 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       const sameHome = state.homes[bot.id] === hostId
       const clearPending = bot.mainSessionId !== null && bot.id in state.pendingMain
       const pruned = pruneBotEmptyStarts(state.emptyStart, bot)
-      const prevShownId = state.chatShown[bot.id]
-      const nextShownId =
-        prevShownId === undefined ? undefined : shownBotChatAfter(bot, prevShownId)
-      const updateShown = nextShownId !== undefined && nextShownId !== prevShownId
-      if (sameBot && sameHome && !clearPending && !pruned.changed && !updateShown) return state
+      const { chatShown, loadingChat } = reconcileBotChatState(
+        bot,
+        state.chatShown,
+        state.loadingChat,
+      )
+      const updateShown = chatShown !== state.chatShown
+      const updateLoad = loadingChat !== state.loadingChat
+      if (sameBot && sameHome && !clearPending && !pruned.changed && !updateShown && !updateLoad)
+        return state
       const pendingMain = clearPending ? { ...state.pendingMain } : state.pendingMain
       if (clearPending) delete pendingMain[bot.id]
       return {
@@ -2250,9 +2244,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         ...(sameHome ? {} : { homes: { ...state.homes, [bot.id]: hostId } }),
         ...(clearPending ? { pendingMain } : {}),
         ...(pruned.changed ? { emptyStart: pruned.emptyStart } : {}),
-        ...(nextShownId !== undefined && nextShownId !== prevShownId
-          ? { chatShown: { ...state.chatShown, [bot.id]: nextShownId } }
-          : {}),
+        ...(updateShown ? { chatShown } : {}),
+        ...(updateLoad ? { loadingChat } : {}),
       }
     })
     reconcileBotPromptStash(previous, bot, pushed ? received : undefined)
@@ -2604,6 +2597,7 @@ export function botsHostClosed(hostId: string): void {
       delete personalBotByHost[hostId]
       delete routingModeByHost[hostId]
     }
+    const loadingChat = dropBotKeys(state.loadingChat, gone)
     return {
       byId,
       homes,
@@ -2616,6 +2610,7 @@ export function botsHostClosed(hostId: string): void {
       ...(hasRemoteError ? { remoteErrors } : {}),
       ...(hasPersonal ? { personalBotByHost, routingModeByHost } : {}),
       ...(emptyStartChanged ? { emptyStart } : {}),
+      ...(loadingChat !== state.loadingChat ? { loadingChat } : {}),
       ...(hasTargets
         ? { targets: NO_BOT_TARGETS, targetsHome: null, targetsState: INITIAL_BOT_TARGETS_STATE }
         : {}),

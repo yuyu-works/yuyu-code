@@ -2,14 +2,31 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotChat, BotView } from '@shared/bots'
 import { botChats } from '@shared/bots'
+import { OpenedSessionsTracker } from '@shared/front-sessions'
+import { isAutomaticNavigation } from '@renderer/app/navigation-context'
+import * as toastMod from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotWorkbench from '@renderer/features/bots/bot-workbench'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { botKey } from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
-import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
+import { shownBotChat } from '@renderer/stores/bot-chat-views'
+import {
+  botsHostClosed,
+  botsHostOpened,
+  shownBotChatSession,
+  useBotsStore,
+} from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { answerUnsavedGuard, unsavedGuardController } from '@renderer/stores/unsaved-guard'
-import { openBot, openSession, openSettings, shownBotId, useViewStore } from '@renderer/stores/view'
+import {
+  openBot,
+  openOverview,
+  openSession,
+  openSettings,
+  shownBotId,
+  useViewStore,
+} from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 interface Deferred<T> {
@@ -65,12 +82,59 @@ describe('openBotChat older chat paging', () => {
     guard = mountGuard()
   })
 
+  const originalHosts = window.kettu.hosts
+  const hostRequestSpy =
+    vi.fn<(hostId: string, method: string, params: unknown) => Promise<unknown>>()
+
   afterEach(() => {
-    Object.assign(window.kettu, { agents: originalAgents })
+    Object.assign(window.kettu, { agents: originalAgents, hosts: originalHosts })
+    hostRequestSpy.mockReset()
     vi.restoreAllMocks()
     cleanup()
     guard.restore()
   })
+
+  function trackOpened() {
+    const tracker = new OpenedSessionsTracker()
+    const opened: string[] = []
+    const note = () => {
+      const view = useViewStore.getState()
+      const botId = shownBotId(view)
+      const botsState = useBotsStore.getState()
+      const { chatId, sessionId: chat, read } = shownBotChat(botsState, botId)
+      opened.push(
+        ...tracker.note({
+          shown: chat ? [chat] : [],
+          held: [],
+          focused: null,
+          automatic: isAutomaticNavigation(),
+          bot: {
+            botId,
+            chat,
+            chatId,
+            read,
+            hasOpenChat: (id, openChatId) => {
+              const current = useBotsStore.getState().byId[id]
+              return Boolean(
+                current &&
+                botChats(current).some((item) => !item.archived && item.id === openChatId),
+              )
+            },
+          },
+        }),
+      )
+    }
+    note()
+    const unsubView = useViewStore.subscribe(note)
+    const unsubBots = useBotsStore.subscribe(note)
+    return {
+      opened,
+      stop: () => {
+        unsubView()
+        unsubBots()
+      },
+    }
+  }
 
   function seedPagedBot(extraOpen: BotChat[] = []) {
     const baseBot = useBotsStore.getState().byId['release-bot']!
@@ -281,6 +345,288 @@ describe('openBotChat older chat paging', () => {
     expect(shownBotChatSession(bot.id)).toBe('second-sess')
     expect(container.querySelector('[data-card-session="second-sess"]')).not.toBeNull()
     guard.expectNoCrash('late rejection after manual pick')
+  })
+
+  it('falls back to the previous chat with a missing-chat toast when bots.chats returns empty, without marking it opened', async () => {
+    const s2 = makeBotChat('s2-chat', 's2-sess', 'Second previous chat', 150)
+    const { bot } = seedPagedBot([s2])
+    useBotsStore.setState((state) => ({ chatShown: { ...state.chatShown, [bot.id]: s2.id } }))
+    const toastSpy = vi.spyOn(toastMod, 'toast')
+    const reply = deferred<{ chats: BotChat[]; before: null }>()
+    requestSpy.mockImplementationOnce(() => reply.promise)
+
+    const { container } = renderBotPage()
+    await settle()
+    const tracker = trackOpened()
+
+    act(() => openBotChat(bot.id, 'deleted-sess'))
+    await settle()
+    expect(container.querySelector('[data-bot-chat-loading]')).not.toBeNull()
+    expect(shownBotChatSession(bot.id)).toBeNull()
+
+    await act(async () => {
+      reply.resolve({ chats: [], before: null })
+      await reply.promise
+    })
+    await settle()
+    tracker.stop()
+
+    expect(container.querySelector('[data-bot-chat-loading]')).toBeNull()
+    expect(container.querySelector('[data-bot-chat-load-failed]')).toBeNull()
+    expect(container.querySelector('[data-card-session="s2-sess"]')).not.toBeNull()
+    expect(useBotsStore.getState().chatShown[bot.id]).toBe(s2.id)
+    expect(toastSpy).toHaveBeenCalledWith('This chat no longer exists', undefined, { tone: 'info' })
+    expect(tracker.opened).not.toContain('s2-sess')
+    expect(tracker.opened).not.toContain('bot-main')
+    guard.expectNoCrash('empty bots.chats response')
+  })
+
+  it('falls back to the previous chat with an archived toast when bots.chats returns an archived chat, without jumping to main or marking opened', async () => {
+    const s2 = makeBotChat('s2-chat', 's2-sess', 'Second previous chat', 150)
+    const { bot } = seedPagedBot([s2])
+    useBotsStore.setState((state) => ({ chatShown: { ...state.chatShown, [bot.id]: s2.id } }))
+    const toastSpy = vi.spyOn(toastMod, 'toast')
+    const archivedChat: BotChat = {
+      ...makeBotChat('arch-chat', 'arch-sess', 'Archived chat', 10),
+      archived: true,
+    }
+    const reply = deferred<{ chats: BotChat[]; before: null }>()
+    requestSpy.mockImplementationOnce(() => reply.promise)
+
+    const { container } = renderBotPage()
+    await settle()
+    const tracker = trackOpened()
+
+    act(() => openBotChat(bot.id, archivedChat.sessionId))
+    await settle()
+    expect(container.querySelector('[data-bot-chat-loading]')).not.toBeNull()
+
+    await act(async () => {
+      reply.resolve({ chats: [archivedChat], before: null })
+      await reply.promise
+    })
+    await settle()
+
+    expect(container.querySelector('[data-bot-chat-loading]')).toBeNull()
+    expect(container.querySelector('[data-bot-chat-load-failed]')).toBeNull()
+    expect(container.querySelector('[data-card-session="s2-sess"]')).not.toBeNull()
+    expect(useBotsStore.getState().chatShown[bot.id]).toBe(s2.id)
+    expect(toastSpy).toHaveBeenCalledWith('This chat is archived', undefined, { tone: 'info' })
+    expect(tracker.opened).not.toContain('s2-sess')
+    expect(tracker.opened).not.toContain('bot-main')
+
+    // Opening the now-cached archived chat a second time still stays on s2 (never jumps to main).
+    toastSpy.mockClear()
+    act(() => openBotChat(bot.id, archivedChat.sessionId))
+    await settle()
+    tracker.stop()
+
+    expect(container.querySelector('[data-bot-chat-load-failed]')).toBeNull()
+    expect(container.querySelector('[data-card-session="s2-sess"]')).not.toBeNull()
+    expect(useBotsStore.getState().chatShown[bot.id]).toBe(s2.id)
+    expect(toastSpy).toHaveBeenCalledWith('This chat is archived', undefined, { tone: 'info' })
+    expect(tracker.opened).not.toContain('s2-sess')
+    expect(tracker.opened).not.toContain('bot-main')
+    guard.expectNoCrash('archived bots.chats response')
+  })
+
+  it('clears failure when leaving to Overview or reopening the Bot without a target chat, without marking previous chat read while failed', async () => {
+    const s2 = makeBotChat('s2-chat', 's2-sess', 'Second previous chat', 150)
+    const { bot } = seedPagedBot([s2])
+    useBotsStore.setState((state) => ({ chatShown: { ...state.chatShown, [bot.id]: s2.id } }))
+    requestSpy.mockRejectedValueOnce(new Error('host offline'))
+
+    const { container } = renderBotPage()
+    await settle()
+    const tracker = trackOpened()
+
+    act(() => openBotChat(bot.id, 'older-sess'))
+    await settle()
+    expect(container.querySelector('[data-bot-chat-load-failed]')).not.toBeNull()
+    expect(shownBotChatSession(bot.id)).toBeNull()
+    expect(tracker.opened).not.toContain('s2-sess')
+    expect(tracker.opened).not.toContain('bot-main')
+
+    // Leaving to Overview clears the failure without ever exposing s2 as opened.
+    act(() => openOverview())
+    await settle()
+    expect(useBotsStore.getState().loadingChat[bot.id]).toBeUndefined()
+    expect(tracker.opened).not.toContain('s2-sess')
+    expect(tracker.opened).not.toContain('bot-main')
+
+    // Reopening the Bot from the sidebar lands cleanly on the normal previous chat.
+    act(() => openBot(bot.id))
+    await settle()
+    expect(container.querySelector('[data-bot-chat-load-failed]')).toBeNull()
+    expect(container.querySelector('[data-card-session="s2-sess"]')).not.toBeNull()
+
+    // Failing again and re-clicking the Bot in the sidebar while still on the failed page also clears failure.
+    requestSpy.mockRejectedValueOnce(new Error('still offline'))
+    act(() => openBotChat(bot.id, 'older-sess'))
+    await settle()
+    expect(container.querySelector('[data-bot-chat-load-failed]')).not.toBeNull()
+
+    act(() => openBot(bot.id))
+    await settle()
+    tracker.stop()
+
+    expect(container.querySelector('[data-bot-chat-load-failed]')).toBeNull()
+    expect(container.querySelector('[data-card-session="s2-sess"]')).not.toBeNull()
+    guard.expectNoCrash('clear failure on leave and reopen')
+  })
+
+  it('auto-selects the target chat when a fresh Bot list arrives containing it after failure, without marking previous chat opened', async () => {
+    const s2 = makeBotChat('s2-chat', 's2-sess', 'Second previous chat', 150)
+    const { bot, main } = seedPagedBot([s2])
+    useBotsStore.setState((state) => ({ chatShown: { ...state.chatShown, [bot.id]: s2.id } }))
+    const olderChat = makeBotChat('older-chat', 'older-sess', 'Older chat', 10)
+    requestSpy.mockRejectedValueOnce(new Error('temporary error'))
+
+    const { container } = renderBotPage()
+    await settle()
+    const tracker = trackOpened()
+
+    act(() => openBotChat(bot.id, olderChat.sessionId))
+    await settle()
+    expect(container.querySelector('[data-bot-chat-load-failed]')).not.toBeNull()
+    expect(tracker.opened).not.toContain('s2-sess')
+    expect(tracker.opened).not.toContain('bot-main')
+
+    // A fresh Bot list arrives with the target chat included and unarchived.
+    act(() => {
+      useBotsStore.getState().receiveBotList(
+        {
+          bots: [{ ...bot, chats: [main, s2, olderChat] }],
+          requests: [],
+          channels: [],
+        },
+        null,
+      )
+    })
+    await settle()
+    tracker.stop()
+
+    expect(container.querySelector('[data-bot-chat-load-failed]')).toBeNull()
+    expect(shownBotChatSession(bot.id)).toBe('older-sess')
+    expect(container.querySelector('[data-card-session="older-sess"]')).not.toBeNull()
+    expect(tracker.opened).not.toContain('s2-sess')
+    expect(tracker.opened).not.toContain('bot-main')
+    guard.expectNoCrash('list update resolves failed load')
+  })
+
+  it('auto-selects the target chat on host disconnect and reconnect without requiring Retry or marking previous chat opened', async () => {
+    const remoteHost = 'c'.repeat(32)
+    const remoteBotId = botKey(remoteHost, 'release-bot')
+    const baseBot = useBotsStore.getState().byId['release-bot']!
+    const baseMain = useSessionsStore.getState().byId['bot-main']!
+    const mainRaw = { ...botChats(baseBot)[0]!, sessionId: 'bot-main', title: 'Main chat' }
+    const s2Raw = makeBotChat('s2-chat', 's2-sess', 'Previous remote chat', 150)
+    const olderRaw = makeBotChat('older-chat', 'older-sess', 'Recovered older chat', 10)
+    const mainScoped = `kettu-host:${remoteHost}:bot-main`
+    const s2Scoped = `kettu-host:${remoteHost}:s2-sess`
+    const olderScoped = `kettu-host:${remoteHost}:older-sess`
+
+    const remoteBot: BotView = {
+      ...baseBot,
+      id: remoteBotId,
+      mainSessionId: mainScoped,
+      chats: [
+        { ...mainRaw, sessionId: mainScoped },
+        { ...s2Raw, sessionId: s2Scoped },
+      ],
+      chatPage: {
+        open: { total: 20, before: { at: 50, id: 'c050' } },
+        archived: { total: 0, before: null },
+        removed: [],
+      },
+    }
+    useSessionsStore.setState((state) => ({
+      byId: {
+        ...state.byId,
+        [mainScoped]: { ...baseMain, id: mainScoped, attention: 'unread', manualUnread: true },
+        [s2Scoped]: { ...baseMain, id: s2Scoped, attention: 'unread', manualUnread: true },
+        [olderScoped]: {
+          ...baseMain,
+          id: olderScoped,
+          attention: 'unread',
+          manualUnread: undefined,
+        },
+      },
+    }))
+    useBotsStore.setState((state) => ({
+      byId: { ...state.byId, [remoteBotId]: remoteBot },
+      homes: { ...state.homes, [remoteBotId]: remoteHost },
+      listSeq: { ...state.listSeq, [remoteHost]: (state.listSeq[remoteHost] ?? 0) + 1 },
+      chatShown: { ...state.chatShown, [remoteBotId]: s2Raw.id },
+      startingChat: {},
+    }))
+    openSession('running', useSessionsStore.getState().byId.running!.projectPath)
+
+    Object.assign(window.kettu, {
+      hosts: {
+        ...originalHosts,
+        request: (
+          hostId: string,
+          method: Parameters<typeof originalHosts.request>[1],
+          params: Parameters<typeof originalHosts.request>[2],
+        ) => {
+          if (hostId === remoteHost && (method === 'bots.chats' || method === 'bots.list')) {
+            return hostRequestSpy(hostId, method, params)
+          }
+          return originalHosts.request(hostId, method, params)
+        },
+      },
+    })
+
+    const reconnectList = deferred<{ bots: BotView[]; requests: []; channels: [] }>()
+    hostRequestSpy.mockImplementation((_hostId, method) => {
+      if (method === 'bots.chats') return Promise.reject(new Error('host disconnected'))
+      if (method === 'bots.list') return reconnectList.promise
+      return Promise.reject(new Error(`unexpected ${method}`))
+    })
+
+    const { container } = renderBotPage()
+    await settle()
+    const tracker = trackOpened()
+
+    // While disconnected, opening the older chat fails cleanly without showing s2.
+    act(() => openBotChat(remoteBotId, olderScoped))
+    await settle()
+    expect(container.querySelector('[data-bot-chat-load-failed]')).not.toBeNull()
+    expect(shownBotChatSession(remoteBotId)).toBeNull()
+    expect(tracker.opened).not.toContain(s2Scoped)
+    expect(tracker.opened).not.toContain(mainScoped)
+
+    // Host drops and reconnects, delivering a fresh bots.list containing the target chat.
+    act(() => {
+      botsHostClosed(remoteHost)
+      botsHostOpened(remoteHost)
+    })
+    await act(async () => {
+      reconnectList.resolve({
+        bots: [
+          {
+            ...baseBot,
+            id: 'release-bot',
+            mainSessionId: 'bot-main',
+            chats: [mainRaw, s2Raw, olderRaw],
+            chatPage: remoteBot.chatPage,
+          },
+        ],
+        requests: [],
+        channels: [],
+      })
+      await reconnectList.promise
+    })
+    await settle()
+    tracker.stop()
+
+    expect(container.querySelector('[data-bot-chat-load-failed]')).toBeNull()
+    expect(shownBotChatSession(remoteBotId)).toBe(olderScoped)
+    expect(container.querySelector(`[data-card-session="${olderScoped}"]`)).not.toBeNull()
+    expect(tracker.opened).not.toContain(s2Scoped)
+    expect(tracker.opened).not.toContain(mainScoped)
+    guard.expectNoCrash('disconnect and reconnect resolves failed load')
   })
 })
 

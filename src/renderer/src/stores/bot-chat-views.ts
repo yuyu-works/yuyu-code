@@ -1,7 +1,7 @@
 // How a Bot's chats in this window follow the views its host sends, which carry only some of them.
 
 import { isBotChatLeftOut } from '@shared/bot-paging'
-import { botChats, type BotView } from '@shared/bots'
+import { botChatOfSession, botChats, type BotView } from '@shared/bots'
 
 /** Older chat currently being paged in for a Bot before switching its page onto it. */
 export interface BotChatLoadState {
@@ -104,4 +104,39 @@ export function shownBotChat(
     sessionId: active ? active.sessionId : (bot.mainSessionId ?? null),
     read: true,
   }
+}
+
+/**
+ * Updates `chatShown` and `loadingChat` for `bot` after a fresh Bot view or list arrives:
+ * falls back if the shown chat left/archived, and resolves any pending or failed older-chat load
+ * whose target chat is now present and unarchived.
+ */
+export function reconcileBotChatState(
+  bot: BotView,
+  chatShown: Record<string, string>,
+  loadingChat: Record<string, BotChatLoadState>,
+): { chatShown: Record<string, string>; loadingChat: Record<string, BotChatLoadState> } {
+  let nextShown = chatShown
+  let nextLoad = loadingChat
+  const prevShownId = chatShown[bot.id]
+  if (prevShownId !== undefined) {
+    const fallbackId = shownBotChatAfter(bot, prevShownId)
+    if (fallbackId !== prevShownId) {
+      nextShown = { ...chatShown }
+      if (fallbackId !== undefined) nextShown[bot.id] = fallbackId
+      else delete nextShown[bot.id]
+    }
+  }
+  const load = loadingChat[bot.id]
+  if (load) {
+    const found = botChatOfSession(bot, load.sessionId)
+    if (found && !found.archived) {
+      if (nextShown[bot.id] !== found.id) {
+        if (nextShown === chatShown) nextShown = { ...nextShown }
+        nextShown[bot.id] = found.id
+      }
+      nextLoad = dropBotKeys(loadingChat, [bot.id])
+    }
+  }
+  return { chatShown: nextShown, loadingChat: nextLoad }
 }

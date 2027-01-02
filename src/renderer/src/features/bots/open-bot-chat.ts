@@ -3,8 +3,11 @@ import { botHasMoreChats } from '@shared/bot-paging'
 import { botChatOfSession, botChats, type BotView } from '@shared/bots'
 import { emitAppEvent } from '@renderer/app/events'
 import { backTo } from '@renderer/app/history'
+import { withAutomaticNavigation } from '@renderer/app/navigation-context'
+import { toast } from '@renderer/components/ui/toast'
 import { artifactHost, botHost, botKey, errorMessage, hostOfBotKey } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { i18n } from '@renderer/lib/i18n'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { ensureBotChat } from '@renderer/stores/bot-pages'
 import { openBotArtifactPreview } from '@renderer/stores/bot-panel'
@@ -19,9 +22,29 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 
+// Clear failed older-chat loads when leaving a Bot's page or reopening it without a target chat.
+// In-flight loads remain active and settle when their request finishes or times out.
+useViewStore.subscribe((state, prev) => {
+  if (state.main === prev.main) return
+  const clearFailed = (botId: string) => {
+    const cur = useBotsStore.getState().loadingChat[botId]
+    if (cur?.status === 'failed') useBotsStore.getState().clearLoadingChat(botId, cur.seq)
+  }
+  if (prev.main.kind === 'bot') clearFailed(prev.main.botId)
+  if (state.main.kind === 'bot') clearFailed(state.main.botId)
+})
+
+function notifyUnavailableBotChat(archived: boolean): void {
+  toast(i18n.t(archived ? 'bots:chats.chatArchived' : 'bots:chats.chatMissing'), undefined, {
+    tone: 'info',
+  })
+}
+
 /**
  * Selects the unarchived chat owning `sessionId` inside `botId` when present. A chat the Bot's view
- * leaves out is selected once it is loaded, unless another one was picked meanwhile.
+ * leaves out is selected once it is loaded, unless another one was picked meanwhile. If the host
+ * answers that the chat is gone or archived, clears the wait, stays on the previous chat (or
+ * default if none) without marking it newly opened, and shows a short notice.
  */
 export function selectBotChatSession(
   botId: string,
@@ -34,15 +57,25 @@ export function selectBotChatSession(
   const chat = botChatOfSession(bot, sessionId)
   if (!chat && sessionId && botHasMoreChats(bot)) {
     const seq = state.beginLoadingChat(botId, sessionId)
-    const finish = () => {
+    const finish = (outcome: 'loaded' | 'stale') => {
       const now = useBotsStore.getState()
       if (now.loadingChat[botId]?.seq !== seq) return
-      const found = now.byId[botId] && botChatOfSession(now.byId[botId], sessionId)
+      const botNow = now.byId[botId]
+      if (!botNow) {
+        now.clearLoadingChat(botId, seq)
+        return
+      }
+      const found = botChatOfSession(botNow, sessionId)
       if (found && !found.archived) {
         now.showChat(botId, found.id)
         return
       }
-      now.failLoadingChat(botId, seq)
+      if (outcome === 'stale') {
+        now.failLoadingChat(botId, seq)
+        return
+      }
+      withAutomaticNavigation(() => now.clearLoadingChat(botId, seq))
+      notifyUnavailableBotChat(Boolean(found?.archived))
     }
     const fail = (error: unknown) => {
       useBotsStore.getState().failLoadingChat(botId, seq, errorMessage(error))
@@ -50,8 +83,17 @@ export function selectBotChatSession(
     void ensureBotChat(botId, { sessionId }, options).then(finish, fail)
     return
   }
-  const shown = chat && !chat.archived ? chat : null
-  state.showChat(botId, (shown ?? botChats(bot)[0]!).id)
+  if (chat && !chat.archived) {
+    state.showChat(botId, chat.id)
+    return
+  }
+  if (sessionId) {
+    const load = state.loadingChat[botId]
+    if (load) withAutomaticNavigation(() => state.clearLoadingChat(botId, load.seq))
+    notifyUnavailableBotChat(Boolean(chat?.archived))
+    return
+  }
+  state.showChat(botId, botChats(bot)[0]!.id)
 }
 
 /** The Bot whose chat `sessionId` is; a job the assistant handed out asks in the assistant's. */
@@ -97,8 +139,12 @@ export function openBotChat(
           openSession(sessionId, useSessionsStore.getState().byId[sessionId]?.projectPath ?? '')
         }
       } else {
+        const unavailable = Boolean(
+          sessionId && bot && (chat?.archived || (!chat && !botHasMoreChats(bot))),
+        )
         selectBotChatSession(botId, sessionId)
-        openBot(botId, options)
+        if (unavailable) withAutomaticNavigation(() => openBot(botId, options))
+        else openBot(botId, options)
       }
       const loading = !chat && bot && botHasMoreChats(bot) ? sessionId : null
       const target = shown?.sessionId ?? loading ?? bot?.mainSessionId ?? sessionId ?? null

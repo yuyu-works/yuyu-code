@@ -31,16 +31,16 @@ const homeOf = (botId: string): string | null =>
 
 const hostKeyOf = (botId: string): string => homeOf(botId) ?? ''
 
-const running = new Map<string, Promise<void>>()
+const running = new Map<string, Promise<unknown>>()
 
 /** The Bot a session of this window belongs to. */
 export const botIdOfSession = (sessionId: string): string | undefined =>
   useSessionsStore.getState().byId[sessionId]?.bot?.botId
 
 /** Runs `load` unless the same is on its way already. */
-function once(key: string, load: () => Promise<void>): Promise<void> {
+function once<T>(key: string, load: () => Promise<T>): Promise<T> {
   const known = running.get(key)
-  if (known) return known
+  if (known) return known as Promise<T>
   const task = load().finally(() => {
     if (running.get(key) === task) running.delete(key)
   })
@@ -73,7 +73,7 @@ function onceAList(
   key: string,
   load: (isCurrent: () => boolean) => Promise<void>,
   options?: { force?: boolean },
-): Promise<void> {
+): Promise<boolean> {
   const hostKey = hostKeyOf(botId)
   const seq = useBotsStore.getState().listSeq[hostKey] ?? 0
   const isCurrent = (): boolean => {
@@ -87,11 +87,11 @@ function onceAList(
     askedByHost.delete(hostKey)
     hostEntry = undefined
   }
-  if (!options?.force && hostEntry?.byBot.get(botId)?.has(key)) return Promise.resolve()
+  if (!options?.force && hostEntry?.byBot.get(botId)?.has(key)) return Promise.resolve(true)
 
   return once(`${key}\n${hostKey}\n${seq}`, async () => {
     await load(isCurrent)
-    if (!isCurrent()) return
+    if (!isCurrent()) return false
     let bucket = askedByHost.get(hostKey)
     if (!bucket || bucket.seq !== seq) {
       bucket = { seq, byBot: new Map() }
@@ -103,6 +103,7 @@ function onceAList(
       bucket.byBot.set(botId, botKeys)
     }
     botKeys.add(key)
+    return true
   })
 }
 
@@ -144,19 +145,21 @@ export async function loadAllBotChats(botId: string, list: ChatList): Promise<vo
  * Loads one chat the Bot's view may have left out. One named by its id is asked for even when it
  * is here, and dropped when the Bot has it no more.
  */
-export function ensureBotChat(
+export type EnsureBotChatOutcome = 'loaded' | 'stale'
+
+export async function ensureBotChat(
   botId: string,
   name: ChatName,
   options?: { force?: boolean },
-): Promise<void> {
+): Promise<EnsureBotChatOutcome> {
   const known = useBotsStore.getState().byId[botId]
-  if (!known || !botHasMoreChats(known)) return Promise.resolve()
-  if ('sessionId' in name && botChatOfSession(known, name.sessionId)) return Promise.resolve()
+  if (!known || !botHasMoreChats(known)) return 'loaded'
+  if ('sessionId' in name && botChatOfSession(known, name.sessionId)) return 'loaded'
   const key =
     'chatId' in name
       ? `chat\n${botId}\nid\n${name.chatId}`
       : `chat\n${botId}\nsession\n${name.sessionId}`
-  return onceAList(
+  const applied = await onceAList(
     botId,
     key,
     async (isCurrent) => {
@@ -170,6 +173,7 @@ export function ensureBotChat(
     },
     options,
   )
+  return applied ? 'loaded' : 'stale'
 }
 
 /** The chat a session is, loaded first when the Bot's view left it out; null until then. */
@@ -224,13 +228,13 @@ export function loadOlderBotRequests(botId: string): Promise<void> {
 }
 
 /** Loads the requests of an id or a work session, when this window may not have them. */
-export function ensureBotRequest(botId: string, name: RequestName): Promise<void> {
-  if (!useBotsStore.getState().olderRequests[botId]) return Promise.resolve()
+export async function ensureBotRequest(botId: string, name: RequestName): Promise<void> {
+  if (!useBotsStore.getState().olderRequests[botId]) return
   const key =
     'requestId' in name
       ? `request\n${botId}\nid\n${name.requestId}`
       : `request\n${botId}\nsession\n${name.sessionId}`
-  return onceAList(botId, key, async (isCurrent) => {
+  await onceAList(botId, key, async (isCurrent) => {
     const { requests } = await hostAt(homeOf(botId), 'bots.requests', { botId, ...name })
     if (!isCurrent()) return
     if (requests.length > 0) useBotsStore.getState().receiveOlderRequests(botId, requests)

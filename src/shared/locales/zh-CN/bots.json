@@ -1551,7 +1551,9 @@
       "kettu_only": "回复只留在鱼鱼 Code"
     },
     "loadFailedTitle": "没能读出这段对话",
-    "loadFailedBody": "可以重试，或从上方切到别的对话。"
+    "loadFailedBody": "可以重试，或从上方切到别的对话。",
+    "chatMissing": "这段对话已经不在了",
+    "chatArchived": "这段对话已归档"
   },
   "panel": {
     "tasks": "任务",
