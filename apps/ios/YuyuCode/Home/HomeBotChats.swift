@@ -27,14 +27,34 @@ struct HomeBotChats: View {
     let movableCount = baseShown.count { $0.id != mainId }
     let canDragScope = app.homeOnly == .all && !app.isSample && movableCount > 1
     let total = max(item.bot.openChatCount, list.total)
+    let movableChats = baseShown.filter { $0.id != mainId }
     ForEach(shown) { chat in
       let isMain = chat.id == mainId
+      let movableIdx = isMain ? nil : movableChats.firstIndex(where: { $0.id == chat.id })
+      let upAction: (() -> Void)? =
+        if canDragScope, let idx = movableIdx, idx > 0 {
+          {
+            let prev = idx >= 2 ? movableChats[idx - 2].id : mainId
+            let next = movableChats[idx - 1].id
+            commitChatOrder(moved: chat.id, prev: prev, next: next)
+          }
+        } else { nil }
+      let downAction: (() -> Void)? =
+        if canDragScope, let idx = movableIdx, idx + 1 < movableChats.count {
+          {
+            let prev = movableChats[idx + 1].id
+            let next = idx + 2 < movableChats.count ? movableChats[idx + 2].id : nil
+            commitChatOrder(moved: chat.id, prev: prev, next: next)
+          }
+        } else { nil }
       let rowDrag = HomeRowDrag(
         scope: scope,
         id: chat.id,
         enabled: canDragScope && !isMain,
         previewCornerRadius: 18,
         previewInsets: UIEdgeInsets(top: 0, left: 12, bottom: 8, right: 12),
+        moveUp: upAction,
+        moveDown: downAction,
         onStart: {
           drag.begin(scope: scope, id: chat.id, ids: shown.map(\.id), hostId: nil)
         },

@@ -146,24 +146,30 @@ private struct BotWorkActionsModifier: ViewModifier {
   @Environment(AppModel.self) private var app
 
   func body(content: Content) -> some View {
-    content
-      .accessibilityElement(children: .combine)
-      .accessibilityHint(
-        open.map { $0 ? Text("Double-tap to collapse") : Text("Double-tap to expand") } ?? Text("All sessions")
-      )
-      .homeCardPreview(enabled: drag == nil)
-      .homeRowInteraction(
-        drag: drag,
-        uiMenu: { HomeContextMenus.botWorkMenu(row: row, host: host, app: app) },
-        swiftUIMenu: { BotWorkMenu(row: row, host: host) }
-      )
-      .swipeActions(edge: .leading) {
-        if host.state.isConnected && !row.unread.isEmpty {
-          HomeSwipeButton(.read) {
-            for summary in row.unread { host.markUnread(summary.id, false) }
-          }
+    Group {
+      if open == true {
+        content
+      } else {
+        content
+          .accessibilityElement(children: .combine)
+          .accessibilityHint(
+            open.map { $0 ? Text("Double-tap to collapse") : Text("Double-tap to expand") } ?? Text("All sessions")
+          )
+      }
+    }
+    .homeCardPreview(enabled: drag == nil)
+    .homeRowInteraction(
+      drag: drag,
+      uiMenu: { HomeContextMenus.botWorkMenu(row: row, host: host, app: app) },
+      swiftUIMenu: { BotWorkMenu(row: row, host: host) }
+    )
+    .swipeActions(edge: .leading) {
+      if host.state.isConnected && !row.unread.isEmpty {
+        HomeSwipeButton(.read) {
+          for summary in row.unread { host.markUnread(summary.id, false) }
         }
       }
+    }
   }
 }
 

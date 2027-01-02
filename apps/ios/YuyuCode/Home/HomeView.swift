@@ -502,12 +502,33 @@ struct HomeView: View {
         && (!line.preview.rows.isEmpty || line.dispatch.count > 0)
         && app.folds.isOpen(
           key: key, defaultOpen: line.preview.plan.opensByItself)
+      let botPeerIndex = peers.firstIndex(where: { $0.id == item.id })
+      let botMoveUp: (() -> Void)? =
+        if canDragBot, let idx = botPeerIndex, idx > 0 {
+          {
+            let target = peers[idx - 1].id
+            let targetPos = shown.firstIndex(where: { $0.id == target })
+            let prev = targetPos.flatMap { $0 > 0 ? shown[$0 - 1].id : nil }
+            commitBotOrder(moved: item.id, prev: prev, next: target, latest: shown, pinned: pinned)
+          }
+        } else { nil }
+      let botMoveDown: (() -> Void)? =
+        if canDragBot, let idx = botPeerIndex, idx + 1 < peers.count {
+          {
+            let target = peers[idx + 1].id
+            let targetPos = shown.firstIndex(where: { $0.id == target })
+            let next = targetPos.flatMap { $0 + 1 < shown.count ? shown[$0 + 1].id : nil }
+            commitBotOrder(moved: item.id, prev: target, next: next, latest: shown, pinned: pinned)
+          }
+        } else { nil }
       let botDrag = HomeRowDrag(
         scope: botScope,
         id: item.id,
         enabled: canDragBot,
         previewCornerRadius: 18,
         previewInsets: UIEdgeInsets(top: 0, left: 12, bottom: open ? 0 : 8, right: 12),
+        moveUp: botMoveUp,
+        moveDown: botMoveDown,
         onStart: {
           drag.begin(
             scope: botScope, id: item.id, ids: shown.map(\.id),
@@ -586,12 +607,37 @@ struct HomeView: View {
       let joinedBelow =
         !unfolded && index + 1 < displayed.count
         && (drag.collapsesOtherProjects(for: displayed[index + 1].id) || open[displayed[index + 1].foldKey] != true)
+      let projectPeers = items.filter {
+        $0.project != nil && $0.project?.archivedAt == nil && $0.host.id == item.host.id
+          && $0.effectivePinScope == item.effectivePinScope
+      }
+      let projPeerIndex = projectPeers.firstIndex(where: { $0.id == item.id })
+      let projectMoveUp: (() -> Void)? =
+        if canDragProject, let idx = projPeerIndex, idx > 0 {
+          {
+            let prev = idx >= 2 ? projectPeers[idx - 2].id : nil
+            let next = projectPeers[idx - 1].id
+            commitProjectOrder(
+              moved: item.id, prev: prev, next: next, latest: items, across: across, inPinned: inPinned)
+          }
+        } else { nil }
+      let projectMoveDown: (() -> Void)? =
+        if canDragProject, let idx = projPeerIndex, idx + 1 < projectPeers.count {
+          {
+            let prev = projectPeers[idx + 1].id
+            let next = idx + 2 < projectPeers.count ? projectPeers[idx + 2].id : nil
+            commitProjectOrder(
+              moved: item.id, prev: prev, next: next, latest: items, across: across, inPinned: inPinned)
+          }
+        } else { nil }
       let projectDrag = HomeRowDrag(
         scope: projScope,
         id: item.id,
         enabled: canDragProject,
         previewCornerRadius: 18,
         previewInsets: UIEdgeInsets(top: 0, left: 12, bottom: (unfolded || joinedBelow) ? 0 : 8, right: 12),
+        moveUp: projectMoveUp,
+        moveDown: projectMoveDown,
         onStart: {
           drag.begin(
             scope: projScope, id: item.id, ids: items.map(\.id), hostId: item.host.id, collapse: .projects)
@@ -635,14 +681,34 @@ struct HomeView: View {
           hasSessionSort: hasSessionSort,
           movableCount: movableCount
         )
+        let movableRows = baseShown.filter { $0.nodes.first?.effectivePinScope == nil }
         ForEach(shown) { row in
           let rowPinned = row.nodes.first?.effectivePinScope != nil
+          let rowMovableIdx = rowPinned ? nil : movableRows.firstIndex(where: { $0.wireId == row.wireId })
+          let rowMoveUp: (() -> Void)? =
+            if canDragRows, let idx = rowMovableIdx, idx > 0 {
+              {
+                let prev = idx >= 2 ? movableRows[idx - 2].wireId : nil
+                let next = movableRows[idx - 1].wireId
+                commitProjectRowOrder(item: item, moved: row.wireId, prev: prev, next: next)
+              }
+            } else { nil }
+          let rowMoveDown: (() -> Void)? =
+            if canDragRows, let idx = rowMovableIdx, idx + 1 < movableRows.count {
+              {
+                let prev = movableRows[idx + 1].wireId
+                let next = idx + 2 < movableRows.count ? movableRows[idx + 2].wireId : nil
+                commitProjectRowOrder(item: item, moved: row.wireId, prev: prev, next: next)
+              }
+            } else { nil }
           let rowDrag = HomeRowDrag(
             scope: rowScope,
             id: row.wireId,
             enabled: canDragRows && !rowPinned,
             previewCornerRadius: 18,
             previewInsets: UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12),
+            moveUp: rowMoveUp,
+            moveDown: rowMoveDown,
             onStart: {
               drag.begin(scope: rowScope, id: row.wireId, ids: baseShown.map(\.wireId), hostId: item.host.id)
             },
@@ -666,7 +732,12 @@ struct HomeView: View {
               .transition(.identity).zIndex(-1)
             }
           } else {
-            HomeBotWorkRow(row: row, selected: row.nodes.contains(where: isOpen), drag: rowDrag) {
+            HomeBotWorkCard(
+              row: row,
+              selected: row.nodes.contains(where: isOpen),
+              drag: rowDrag,
+              isNodeSelected: isOpen
+            ) {
               sessionList = .work(host: item.host.id, project: item.id, row: row.id)
             }
             .opacity(drag.isDragging(row.wireId, in: rowScope) ? 0.55 : 1)

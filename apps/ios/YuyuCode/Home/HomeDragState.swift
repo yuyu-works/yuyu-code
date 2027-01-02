@@ -9,6 +9,8 @@ struct HomeRowDrag {
   let enabled: Bool
   var previewCornerRadius: CGFloat? = 18
   var previewInsets: UIEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+  var moveUp: (() -> Void)? = nil
+  var moveDown: (() -> Void)? = nil
   let onStart: () -> Void
   let onEnd: (_ committed: Bool) -> Void
   let onReorder: (_ sourceId: String) -> Void
@@ -158,21 +160,47 @@ extension View {
     @ViewBuilder swiftUIMenu: () -> MenuContent
   ) -> some View {
     if let drag {
-      self.background {
-        ListDragReorder(
-          scope: drag.scope,
-          id: drag.id,
-          enabled: drag.enabled,
-          onStart: drag.onStart,
-          onEnd: drag.onEnd,
-          previewCornerRadius: drag.previewCornerRadius,
-          previewInsets: drag.previewInsets,
-          contextMenu: uiMenu,
-          onReorder: drag.onReorder
-        )
-      }
+      self
+        .background {
+          ListDragReorder(
+            scope: drag.scope,
+            id: drag.id,
+            enabled: drag.enabled,
+            onStart: drag.onStart,
+            onEnd: drag.onEnd,
+            previewCornerRadius: drag.previewCornerRadius,
+            previewInsets: drag.previewInsets,
+            contextMenu: uiMenu,
+            onReorder: drag.onReorder
+          )
+        }
+        .modifier(HomeMoveAccessibility(moveUp: drag.moveUp, moveDown: drag.moveDown))
     } else {
       self.contextMenu { swiftUIMenu() }
+    }
+  }
+}
+
+private struct HomeMoveAccessibility: ViewModifier {
+  let moveUp: (() -> Void)?
+  let moveDown: (() -> Void)?
+
+  func body(content: Content) -> some View {
+    content
+      .modifier(OptionalMoveAction(title: Text("Move up"), action: moveUp))
+      .modifier(OptionalMoveAction(title: Text("Move down"), action: moveDown))
+  }
+
+  private struct OptionalMoveAction: ViewModifier {
+    let title: Text
+    let action: (() -> Void)?
+
+    func body(content: Content) -> some View {
+      if let action {
+        content.accessibilityAction(named: title, action)
+      } else {
+        content
+      }
     }
   }
 }
