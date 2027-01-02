@@ -952,3 +952,68 @@ test('name input defers 24-char clipping during IME previewText and clips on com
   f.press('存好');
   assert.equal(f.edits[0][0].name, '字'.repeat(23) + 'p');
 });
+
+test('clipped text writes back to TextInput when already at 24 chars on typing and paste, while leaving IME preview intact', () => {
+  const f = fixture({ language: 'zh-CN', os: 'mac', items: [] });
+  f.press('加一个');
+  f.tagged('Column', 'Command').onClick[0]();
+  f.tagged('Text', 'B').onClick[0]();
+  const ed = f.editor();
+  const [nameInput] = all(f.sheet, 'TextInput');
+
+  // Model ArkUI TextInput + @State: native field updates from state only when @State label changes value.
+  let stateLabel = ed.label;
+  let fieldText = ed.label;
+  Object.defineProperty(ed, 'label', {
+    configurable: true,
+    get: () => stateLabel,
+    set: value => {
+      if (value === stateLabel) return;
+      stateLabel = value;
+      if (fieldText !== value) {
+        fieldText = value;
+        nameInput.onChange[0](fieldText);
+      }
+    },
+  });
+  const nativeEdit = (raw, previewText) => {
+    fieldText = raw;
+    nameInput.onChange[0](raw, previewText);
+  };
+
+  // Fill to 24 chars.
+  const base24 = '汉'.repeat(24);
+  nativeEdit(base24);
+  assert.equal(fieldText, base24);
+  assert.equal(ed.label, base24);
+
+  // Typing a 25th char at the end must write the clipped 24 chars back to the field.
+  nativeEdit(base24 + '多');
+  assert.equal(fieldText, base24, 'TextInput must write back the clipped 24-char name after typing a 25th char');
+  assert.equal(ed.label, base24);
+
+  // Pasting 30 chars starting with the same 24 chars must also write back the first 24 chars.
+  nativeEdit(base24 + '粘贴六个字啊');
+  assert.equal(fieldText, base24, 'TextInput must write back the clipped 24-char name after pasting 30 chars');
+  assert.equal(ed.label, base24);
+
+  // Pasting a different 30-char string clips both the field and state to its first 24 chars.
+  const next24 = '新'.repeat(24);
+  nativeEdit('新'.repeat(30));
+  assert.equal(fieldText, next24);
+  assert.equal(ed.label, next24);
+
+  // Uncommitted IME preview text past 24 chars is left untouched until commit.
+  const composing = next24 + 'pinyin';
+  nativeEdit(composing, { offset: 24, value: 'pinyin' });
+  assert.equal(fieldText, composing);
+  assert.equal(ed.label, composing);
+
+  // Once IME commits, field and state clip back to 24 chars, and Save persists the first 24 chars.
+  nativeEdit(next24 + '拼音', { offset: 0, value: '' });
+  assert.equal(fieldText, next24);
+  assert.equal(ed.label, next24);
+
+  f.press('存好');
+  assert.equal(f.edits[0][0].name, next24);
+});

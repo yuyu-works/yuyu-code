@@ -560,8 +560,12 @@ export struct DesktopShortcutEditor {
                 const next = clipShortcutNameInput(text, composing);
                 if (next !== this.label) {
                   this.onClearError();
-                  this.label = next;
+                  this.setLabelQuietly(next);
                   this.nameEdited = true;
+                } else if (!composing && next !== text) {
+                  // Only a change of state writes the clipped value back to TextInput.
+                  this.setLabelQuietly(text);
+                  this.setLabelQuietly(next);
                 }
               });
           }
