@@ -2350,3 +2350,74 @@ test('downward auto-scroll zone starts above bottomInset instead of under the bo
   s1Ctrl.drag.cancel();
   assert.equal(page.autoScrollTimer, -1);
 });
+
+
+test('dragging a row clears suppressedTapKey so immediate press without touchDown opens once', () => {
+  const h = createHomeHarness();
+  const opened = [];
+  const saved = [];
+  const page = openHome(h, makeInput({
+    projectsByHost: { a: [makeProject('Code', '/code', { sessionSort: 'custom', sessionOrder: ['s1', 's2', 's3'] })] },
+    sessions: [
+      makeSession('a', 's1', { title: 'TaskOne', updatedAt: NOW }),
+      makeSession('a', 's2', { title: 'TaskTwo', updatedAt: NOW - 1000 }),
+      makeSession('a', 's3', { title: 'TaskThree', updatedAt: NOW - 2000 }),
+    ],
+  }), {
+    onOpenSession: (...a) => opened.push(a),
+    onReorderSessions: (...a) => saved.push(a),
+  });
+  attachLiveGeometry(page);
+  textOn(page);
+
+  const s1Ctrl = findDragControl(page, c => c.label.includes('TaskOne'));
+  const rect1 = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['project:a//code', 'a/s1']));
+  const rect2 = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['project:a//code', 'a/s2']));
+  s1Ctrl.drag.onAction(finger(rect1.windowOffset.y + 20));
+  s1Ctrl.drag.start(finger(rect1.windowOffset.y + 28));
+  s1Ctrl.drag.update(finger(rect2.windowOffset.y + 40));
+  s1Ctrl.drag.end(finger(rect2.windowOffset.y + 40));
+  assert.equal(saved.length, 1);
+
+  // Immediately invoke press() without touchDown() (e.g. screen reader activate or keyboard Enter)
+  const afterCtrl = findDragControl(page, c => c.label.includes('TaskOne'));
+  afterCtrl.press();
+  assert.equal(opened.length, 1, 'press right after drag without touchDown must open the session on first try');
+
+  // Guard check: hold-without-drag release must still suppress an immediate stray click
+  afterCtrl.drag.onAction(finger(rect2.windowOffset.y + 20));
+  afterCtrl.drag.groupCancel();
+  afterCtrl.press();
+  assert.equal(opened.length, 1, 'hold release without drag must still swallow stray click');
+});
+
+
+test('resizing home-stage while menu is open clears suppressedTapKey so immediate press opens once', () => {
+  const h = createHomeHarness();
+  const opened = [];
+  const page = openHome(h, makeInput({
+    projectsByHost: { a: [makeProject('Code', '/code', { sessionSort: 'custom', sessionOrder: ['s1', 's2'] })] },
+    sessions: [
+      makeSession('a', 's1', { title: 'ResizeTask', updatedAt: NOW }),
+      makeSession('a', 's2', { title: 'OtherTask', updatedAt: NOW - 1000 }),
+    ],
+  }), {
+    onOpenSession: (...a) => opened.push(a),
+  });
+  attachLiveGeometry(page);
+  textOn(page);
+
+  const s1Ctrl = findDragControl(page, c => c.label.includes('ResizeTask'));
+  s1Ctrl.drag.onAction(finger(200));
+  s1Ctrl.drag.groupCancel();
+  assert.equal(page.menuOpen, true);
+
+  const stage = all(page, 'Stack').find(s => s.id?.[0] === 'home-stage');
+  assert.ok(stage && typeof stage.onSizeChange?.[0] === 'function', 'home-stage must bind onSizeChange');
+  stage.onSizeChange[0]({ width: 390, height: 844 }, { width: 844, height: 390 });
+  assert.equal(page.menuOpen, false);
+
+  // Immediately invoke press() without touchDown()
+  s1Ctrl.press();
+  assert.equal(opened.length, 1, 'press right after window resize closes menu must open session on first try');
+});

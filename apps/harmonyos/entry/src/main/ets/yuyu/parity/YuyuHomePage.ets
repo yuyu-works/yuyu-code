@@ -1288,6 +1288,7 @@ export struct YuyuHomePage {
   private onRowDragStart(row: HomeRow, event: GestureEvent): void {
     this.menuOpen = false;
     this.liftingKey = '';
+    this.suppressedTapKey = '';
     this.stopAutoScroll();
     if (this.isDragBlocked()) {
       this.pendingGrab = null;
@@ -2104,7 +2105,7 @@ export struct YuyuHomePage {
       PopMenu({ bottomInset: this.bottomInset, anchor: this.anchor, entries: (): PopEntry[] => this.commands, palette: this.palette,
         isDark: this.isDark, textSizeIndex: this.textSizeIndex, closeLabel: partsWords(this.language).closeMenu,
         reduceMotion: this.reduced(), open: this.menuOpen, onClose: (): void => { this.menuOpen = false; this.liftingKey = ''; this.suppressedTapKey = ''; } });
-    }.id('home-stage').width('100%').height('100%').onSizeChange((): void => { this.menuOpen = false; })
+    }.id('home-stage').width('100%').height('100%').onSizeChange((): void => { this.menuOpen = false; this.suppressedTapKey = ''; })
       .bindSheet($$this.recordShown, this.RecordSheet, {
         height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         onWillAppear: (): void => backSteps.notifyCover(),
