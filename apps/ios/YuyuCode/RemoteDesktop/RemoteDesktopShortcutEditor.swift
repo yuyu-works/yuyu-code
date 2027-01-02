@@ -8,12 +8,10 @@ struct RemoteDesktopShortcutEditor: View {
   private typealias Shortcut = RemoteDesktopShortcut
   let stream: RemoteDesktopStream
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Bindable var editor: RemoteDesktopShortcutStore.Editor
-  @FocusState private var focus: Field?
-  @State private var autoFilledName: String?
+  @State private var nameFocused = false
   @State private var keyGridWidth: CGFloat = 0
-
-  private enum Field { case name }
 
   private var store: RemoteDesktopShortcutStore { stream.shortcuts }
   private var mac: Bool { stream.hostIsMacOS }
@@ -107,7 +105,7 @@ struct RemoteDesktopShortcutEditor: View {
     HStack(spacing: 8) {
       if editor.isComposing {
         Button {
-          focus = nil
+          nameFocused = false
           store.cancelEditing()
         } label: {
           Text("Cancel")
@@ -143,7 +141,8 @@ struct RemoteDesktopShortcutEditor: View {
 
       if editor.isComposing {
         Button {
-          focus = nil
+          nameFocused = false
+          editor.name = Shortcut.clipNameInput(editor.name, isComposing: false)
           _ = store.saveDraft(presetTitle: Shortcut.localizedTitle(for:))
         } label: {
           Text("Save (shortcut)", tableName: "Yuyu")
@@ -155,7 +154,6 @@ struct RemoteDesktopShortcutEditor: View {
         .disabled(!canSaveDraft)
       } else {
         Button {
-          autoFilledName = nil
           store.startAdding()
         } label: {
           Text("Add one (shortcut)", tableName: "Yuyu")
@@ -258,7 +256,6 @@ struct RemoteDesktopShortcutEditor: View {
       .accessibilityValue(Text(verbatim: spoken))
 
       Button {
-        autoFilledName = nil
         store.startEditing(item, title: spoken)
       } label: {
         HStack(spacing: 8) {
@@ -333,7 +330,7 @@ struct RemoteDesktopShortcutEditor: View {
             .init(value: .functionKeys, name: Text("Function keys", tableName: "Yuyu")),
             .init(value: .other, name: Text("Other")),
           ])
-        .onChange(of: editor.tab) { _, _ in focus = nil }
+        .onChange(of: editor.tab) { _, _ in nameFocused = false }
 
         keyPicker
 
@@ -343,7 +340,7 @@ struct RemoteDesktopShortcutEditor: View {
         if case .edit = editor.mode, !editor.deletedElsewhere {
           Button {
             guard stream.canManageShortcuts else { return }
-            focus = nil
+            nameFocused = false
             _ = store.deleteEditing()
           } label: {
             Text("Delete (shortcut)", tableName: "Yuyu")
@@ -368,14 +365,20 @@ struct RemoteDesktopShortcutEditor: View {
     }
     .scrollDismissesKeyboard(.interactively)
     .background {
-      HardwareShortcutCaptureView(active: editor.isComposing && focus != .name && !store.isSaving) { usage, modifiers in
-        guard editor.draft.recordHardwareKey(hidUsage: usage, modifiers: modifiers, isMac: mac) else { return false }
-        if let code = editor.draft.code {
-          editor.tab = RemoteDesktopShortcutDraft.tab(for: code)
+      HardwareShortcutCaptureView(
+        active: editor.isComposing && !nameFocused && !store.isSaving,
+        onKey: { usage, modifiers in
+          guard editor.draft.recordHardwareKey(hidUsage: usage, modifiers: modifiers, isMac: mac) else { return false }
+          if let code = editor.draft.code {
+            editor.tab = RemoteDesktopShortcutDraft.tab(for: code)
+          }
+          afterDraftKeyChanged()
+          return true
+        },
+        onRelease: { released in
+          stream.releaseKeyboardKeys(cancelled: Set(released))
         }
-        afterDraftKeyChanged()
-        return true
-      }
+      )
       .frame(width: 0, height: 0)
       .accessibilityHidden(true)
     }
@@ -398,7 +401,7 @@ struct RemoteDesktopShortcutEditor: View {
     .padding(.vertical, 16)
     .frame(maxWidth: .infinity, minHeight: 104)
     .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    .onTapGesture { focus = nil }
+    .onTapGesture { nameFocused = false }
   }
 
   @ViewBuilder private func previewCaps(modifiers: [RemoteDesktopModifier]) -> some View {
@@ -446,7 +449,7 @@ struct RemoteDesktopShortcutEditor: View {
       case .shift: "Shift"
       }
     return Button {
-      focus = nil
+      nameFocused = false
       editor.draft.toggle(mod)
       afterDraftKeyChanged()
     } label: {
@@ -500,7 +503,7 @@ struct RemoteDesktopShortcutEditor: View {
           ForEach(row, id: \.code) { key in
             let on = editor.draft.code == key.code
             Button {
-              focus = nil
+              nameFocused = false
               editor.draft.select(key.code)
               afterDraftKeyChanged()
             } label: {
@@ -535,7 +538,7 @@ struct RemoteDesktopShortcutEditor: View {
         let code = "F\(n)"
         let on = editor.draft.code == code
         Button {
-          focus = nil
+          nameFocused = false
           editor.draft.select(code)
           afterDraftKeyChanged()
         } label: {
@@ -568,7 +571,7 @@ struct RemoteDesktopShortcutEditor: View {
       ForEach(Self.otherKeys, id: \.self) { code in
         let on = editor.draft.code == code
         Button {
-          focus = nil
+          nameFocused = false
           editor.draft.select(code)
           afterDraftKeyChanged()
         } label: {
@@ -608,32 +611,25 @@ struct RemoteDesktopShortcutEditor: View {
       Text("Name (shortcut)", tableName: "Yuyu")
         .font(.desktop(15))
         .foregroundStyle(.white.opacity(0.6))
-      TextField("", text: $editor.name)
-        .font(.desktop(16))
-        .foregroundStyle(.white)
-        .frame(minWidth: 44, minHeight: 44)
-        .accessibilityLabel(Text("Name (shortcut)", tableName: "Yuyu"))
-        .focused($focus, equals: .name)
-        .submitLabel(.done)
-        .onChange(of: editor.name) { _, text in
-          let clean = text.unicodeScalars.filter { $0.properties.generalCategory != .control }
-          let limited = String(String.UnicodeScalarView(clean.prefix(Shortcut.nameLimit)))
-          if limited != text {
-            editor.name = limited
-            return
-          }
-          if let auto = autoFilledName, text == auto {
-            autoFilledName = nil
-          } else {
-            autoFilledName = nil
-            editor.nameEdited = true
-            editor.saveError = false
-            editor.showDeletedNotice = false
-          }
+      ShortcutNameField(
+        text: $editor.name,
+        isFocused: $nameFocused,
+        disabled: store.isSaving,
+        dynamicTypeSize: dynamicTypeSize,
+        accessibilityLabel: RemoteDesktopText.string("Name (shortcut)"),
+        onUserEdit: { _ in
+          editor.nameEdited = true
+          editor.saveError = false
+          editor.showDeletedNotice = false
         }
+      )
+      .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
     }
     .contentShape(Rectangle())
-    .onTapGesture { focus = .name }
+    .onTapGesture {
+      guard !store.isSaving else { return }
+      nameFocused = true
+    }
     .padding(.horizontal, 14)
     .frame(minHeight: 52)
     .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -642,7 +638,7 @@ struct RemoteDesktopShortcutEditor: View {
 
   private var keepAtHandRow: some View {
     Button {
-      focus = nil
+      nameFocused = false
       editor.atHand.toggle()
       editor.saveError = false
       editor.showDeletedNotice = false
@@ -675,8 +671,129 @@ struct RemoteDesktopShortcutEditor: View {
     guard editor.mode == .add, !editor.nameEdited else { return }
     let recognized = selectedKey.flatMap { Shortcut.recognizedTitle(for: $0, mac: mac) } ?? ""
     if editor.name != recognized {
-      autoFilledName = recognized
       editor.name = recognized
+    }
+  }
+}
+
+/// UIKit-backed shortcut name field that defers 24-character clipping while IME marked text is active.
+private struct ShortcutNameField: UIViewRepresentable {
+  @Binding var text: String
+  @Binding var isFocused: Bool
+  let disabled: Bool
+  let dynamicTypeSize: DynamicTypeSize
+  let accessibilityLabel: String
+  let onUserEdit: (String) -> Void
+
+  func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+  func makeUIView(context: Context) -> UITextField {
+    let field = UITextField(frame: .zero)
+    field.delegate = context.coordinator
+    field.addTarget(context.coordinator, action: #selector(Coordinator.editingChanged(_:)), for: .editingChanged)
+    field.textColor = .white
+    field.tintColor = UIColor(red: 0.498, green: 0.690, blue: 1, alpha: 1)
+    field.keyboardAppearance = .dark
+    field.returnKeyType = .done
+    field.borderStyle = .none
+    field.backgroundColor = .clear
+    field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    field.font = Typography.system(16, .regular, like: .caption1, largest: 1.3, at: dynamicTypeSize)
+    field.accessibilityLabel = accessibilityLabel
+    field.isEnabled = !disabled
+    field.text = text
+    return field
+  }
+
+  func updateUIView(_ field: UITextField, context: Context) {
+    context.coordinator.parent = self
+    field.font = Typography.system(16, .regular, like: .caption1, largest: 1.3, at: dynamicTypeSize)
+    field.accessibilityLabel = accessibilityLabel
+    field.isEnabled = !disabled
+    if field.markedTextRange == nil, field.text != text {
+      context.coordinator.isProgrammatic = true
+      field.text = text
+      context.coordinator.isProgrammatic = false
+    }
+    if isFocused && !disabled {
+      if field.window != nil && !field.isFirstResponder {
+        DispatchQueue.main.async { [weak field] in
+          guard let field, field.window != nil, field.isEnabled, !field.isFirstResponder else { return }
+          _ = field.becomeFirstResponder()
+        }
+      }
+    } else if field.isFirstResponder {
+      field.resignFirstResponder()
+    }
+  }
+
+  @MainActor final class Coordinator: NSObject, UITextFieldDelegate {
+    var parent: ShortcutNameField
+    var isProgrammatic = false
+
+    init(parent: ShortcutNameField) {
+      self.parent = parent
+    }
+
+    @objc func editingChanged(_ field: UITextField) {
+      guard !isProgrammatic else { return }
+      let raw = field.text ?? ""
+      let isComposing = field.markedTextRange != nil
+      let clipped = RemoteDesktopShortcut.clipNameInput(raw, isComposing: isComposing)
+      if !isComposing, clipped != raw {
+        let caret = field.selectedTextRange.map { field.offset(from: field.beginningOfDocument, to: $0.end) }
+        isProgrammatic = true
+        field.text = clipped
+        isProgrammatic = false
+        if let caret,
+          let position = field.position(
+            from: field.beginningOfDocument, offset: min(caret, clipped.utf16.count))
+        {
+          field.selectedTextRange = field.textRange(from: position, to: position)
+        }
+      }
+      parent.text = clipped
+      parent.onUserEdit(clipped)
+    }
+
+    func textFieldDidBeginEditing(_ textField: UITextField) {
+      if !parent.isFocused {
+        DispatchQueue.main.async { [weak self] in
+          guard let self else { return }
+          self.parent.isFocused = true
+        }
+      }
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) {
+      let raw = textField.text ?? ""
+      let clipped = RemoteDesktopShortcut.clipNameInput(raw, isComposing: false)
+      if clipped != raw {
+        isProgrammatic = true
+        textField.text = clipped
+        isProgrammatic = false
+      }
+      let needsTextSync = parent.text != clipped
+      let needsFocusSync = parent.isFocused
+      if needsTextSync || needsFocusSync {
+        DispatchQueue.main.async { [weak self] in
+          guard let self else { return }
+          if needsTextSync, self.parent.text != clipped {
+            self.parent.text = clipped
+            self.parent.onUserEdit(clipped)
+          }
+          if needsFocusSync, self.parent.isFocused {
+            self.parent.isFocused = false
+          }
+        }
+      }
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+      guard textField.markedTextRange == nil else { return true }
+      textField.resignFirstResponder()
+      return false
     }
   }
 }
@@ -685,35 +802,70 @@ struct RemoteDesktopShortcutEditor: View {
 private struct HardwareShortcutCaptureView: UIViewRepresentable {
   let active: Bool
   let onKey: (Int, [RemoteDesktopModifier]) -> Bool
+  let onRelease: ([Int]) -> Void
 
   func makeUIView(context: Context) -> CaptureView {
-    CaptureView(onKey: onKey)
+    CaptureView(onKey: onKey, onRelease: onRelease)
   }
 
   func updateUIView(_ view: CaptureView, context: Context) {
     view.onKey = onKey
+    view.onRelease = onRelease
     view.active = active
     view.syncResponder()
+  }
+
+  static func dismantleUIView(_ view: CaptureView, coordinator: ()) {
+    view.teardown()
   }
 
   final class CaptureView: UIView {
     var active = false
     var onKey: (Int, [RemoteDesktopModifier]) -> Bool
+    var onRelease: ([Int]) -> Void
+    private var capture = RemoteDesktopShortcutKeyCapture()
+    private var resignObserver: NSObjectProtocol?
 
-    init(onKey: @escaping (Int, [RemoteDesktopModifier]) -> Bool) {
+    init(onKey: @escaping (Int, [RemoteDesktopModifier]) -> Bool, onRelease: @escaping ([Int]) -> Void) {
       self.onKey = onKey
+      self.onRelease = onRelease
       super.init(frame: .zero)
       isUserInteractionEnabled = false
+      resignObserver = NotificationCenter.default.addObserver(
+        forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+      ) { [weak self] _ in
+        MainActor.assumeIsolated { self?.releaseHeldKeys() }
+      }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    func teardown() {
+      if let resignObserver {
+        NotificationCenter.default.removeObserver(resignObserver)
+        self.resignObserver = nil
+      }
+      releaseHeldKeys()
+    }
+
     override var canBecomeFirstResponder: Bool { active }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+      super.willMove(toWindow: newWindow)
+      if newWindow == nil { releaseHeldKeys() }
+    }
 
     override func didMoveToWindow() {
       super.didMoveToWindow()
       syncResponder()
+    }
+
+    @discardableResult
+    override func resignFirstResponder() -> Bool {
+      let resigned = super.resignFirstResponder()
+      releaseHeldKeys()
+      return resigned
     }
 
     func syncResponder() {
@@ -727,29 +879,57 @@ private struct HardwareShortcutCaptureView: UIViewRepresentable {
       }
     }
 
+    private func releaseHeldKeys() {
+      let released = capture.loseFocus()
+      if !released.isEmpty { onRelease(released) }
+    }
+
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-      guard active else {
-        super.pressesBegan(presses, with: event)
-        return
-      }
       var unhandled = Set<UIPress>()
       for press in presses {
         guard let key = press.key else {
           unhandled.insert(press)
           continue
         }
+        let usage = Int(key.keyCode.rawValue)
         let flags = key.modifierFlags
         var modifiers: [RemoteDesktopModifier] = []
         if flags.contains(.control) { modifiers.append(.ctrl) }
         if flags.contains(.alternate) { modifiers.append(.alt) }
         if flags.contains(.shift) { modifiers.append(.shift) }
         if flags.contains(.command) { modifiers.append(.meta) }
-        if !onKey(Int(key.keyCode.rawValue), modifiers) {
+        if !capture.begin(usage: usage, active: active, record: { onKey(usage, modifiers) }) {
           unhandled.insert(press)
         }
       }
       if !unhandled.isEmpty {
         super.pressesBegan(unhandled, with: event)
+      }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+      var unhandled = Set<UIPress>()
+      for press in presses {
+        guard let key = press.key, capture.end(usage: Int(key.keyCode.rawValue)) else {
+          unhandled.insert(press)
+          continue
+        }
+      }
+      if !unhandled.isEmpty {
+        super.pressesEnded(unhandled, with: event)
+      }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+      var unhandled = Set<UIPress>()
+      for press in presses {
+        guard let key = press.key, capture.end(usage: Int(key.keyCode.rawValue)) else {
+          unhandled.insert(press)
+          continue
+        }
+      }
+      if !unhandled.isEmpty {
+        super.pressesCancelled(unhandled, with: event)
       }
     }
   }

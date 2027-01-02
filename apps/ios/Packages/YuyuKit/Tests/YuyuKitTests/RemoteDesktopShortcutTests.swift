@@ -475,4 +475,47 @@ import Testing
     #expect(!unnamedWin.showsTrailingKeys)
     #expect(unnamedWin.accessibilityText == "Ctrl+Shift+K")
   }
+
+  @Test func hardwareKeyCapturePairsKeyUpAndReleasesHeldKeysOnFocusLoss() {
+    var capture = RemoteDesktopShortcutKeyCapture()
+    var recorded = 0
+
+    // Inactive capture passes presses through without recording.
+    #expect(!capture.begin(usage: 0x0E, active: false) { recorded += 1; return true })
+    #expect(recorded == 0 && capture.activeUsages.isEmpty)
+
+    // Accepted key-down swallows repeat presses and its matching key-up, while leaving other keys alone.
+    #expect(capture.begin(usage: 0x0E, active: true) { recorded += 1; return true })
+    #expect(capture.begin(usage: 0x0E, active: true) { recorded += 1; return true })
+    #expect(recorded == 1 && capture.activeUsages == [0x0E])
+    #expect(!capture.end(usage: 0x04))
+    #expect(capture.end(usage: 0x0E))
+    #expect(!capture.end(usage: 0x0E) && capture.activeUsages.isEmpty)
+
+    // Unaccepted key-down (e.g. pure modifier on Mac) is not tracked, so key-up passes through too.
+    #expect(!capture.begin(usage: 0xE3, active: true) { false })
+    #expect(!capture.end(usage: 0xE3))
+
+    // Losing focus mid-press synthesizes releases for all held keys and clears state for later recording.
+    #expect(capture.begin(usage: 0x0F, active: true) { recorded += 1; return true })
+    #expect(capture.begin(usage: 0x04, active: true) { recorded += 1; return true })
+    #expect(capture.loseFocus() == [0x04, 0x0F])
+    #expect(capture.activeUsages.isEmpty && capture.loseFocus().isEmpty)
+    #expect(capture.begin(usage: 0x0F, active: true) { recorded += 1; return true })
+    #expect(recorded == 4)
+  }
+
+  @Test func clipNameInputPreservesMarkedTextDuringCompositionAndClipsAfterCommit() {
+    let twentyTwo = String(repeating: "汉", count: 22)
+    let composing = twentyTwo + "zhongwen"
+    // While IME marked text is active, text exceeding 24 scalars is never cut.
+    #expect(Shortcut.clipNameInput(composing, isComposing: true) == composing)
+    // Once committed, text is clipped to 24 Unicode scalars and control characters are stripped.
+    let committed = String(repeating: "汉", count: 25)
+    #expect(Shortcut.clipNameInput(committed, isComposing: false) == String(repeating: "汉", count: 24))
+    #expect(Shortcut.clipNameInput("ab\nc\u{0007}d", isComposing: false) == "abcd")
+    // Surrogate-pair emojis count by Unicode scalar without splitting.
+    let emoji25 = String(repeating: "🎨", count: 25)
+    #expect(Shortcut.clipNameInput(emoji25, isComposing: false) == String(repeating: "🎨", count: 24))
+  }
 }
