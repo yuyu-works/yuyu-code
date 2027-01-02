@@ -27,7 +27,8 @@ public final class LibDataChannelPeerSystem: PeerSystem {
   private let stunProvider: @Sendable () async -> [String]
 
   public init(stunServers: @escaping @Sendable () async -> [String]) {
-    _ = LibDataChannelRegistry.initialized
+    // Defer `rtcInitLogger` and `rtcPreload` until the first peer connection is actually created
+    // so cold launch does not spin up libdatachannel/OpenSSL state on the main thread.
     self.stunProvider = stunServers
   }
 
@@ -62,6 +63,7 @@ final class LibDataChannelPeerConnection: PeerConnection {
   private let state = Mutex(State())
 
   init(iceServers: [String], manualOffer: Bool = false) throws {
+    _ = LibDataChannelRegistry.initialized
     let filteredStun = P2PValidation.selectStunServers(iceServers)
     let cStrings: [UnsafeMutablePointer<CChar>?] = filteredStun.map { strdup($0) }
     defer {

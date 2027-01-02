@@ -61,6 +61,36 @@ final class ThemeSoundManager {
     }
   }
 
+  /// Removes any leftover staged theme sound files off the main thread during deferred startup
+  /// when the built-in default theme is active, skipping disk writes if already clean.
+  func clearStaleFilesInBackground() {
+    guard activeThemeId == YuyuThemeConstants.builtinId else { return }
+    let appSoundsDir = Self.appSoundsDirectory()
+    Task.detached(priority: .utility) {
+      let groupContainer = AppGroup.container
+      let groupSoundsDir = groupContainer?.appendingPathComponent("Library/Sounds", isDirectory: true)
+      let targetDirs = [groupSoundsDir, appSoundsDir].compactMap { $0 }
+      var staleFiles: [URL] = []
+      for dir in targetDirs {
+        if let existing = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+          for item in existing where item.lastPathComponent.hasPrefix("kettu-theme-") {
+            staleFiles.append(item)
+          }
+        }
+      }
+      let existingSnapshot = groupContainer.flatMap { AppGroupFile.themeNotificationSounds(in: $0).read() }
+      guard ThemeBootPolicy.needsSoundCleanupOnDisk(
+        existingSnapshot: existingSnapshot, hasStagedThemeFiles: !staleFiles.isEmpty)
+      else { return }
+      for item in staleFiles {
+        try? FileManager.default.removeItem(at: item)
+      }
+      if let groupContainer {
+        try? AppGroupFile.themeNotificationSounds(in: groupContainer).write(ThemeNotificationSoundsSnapshot())
+      }
+    }
+  }
+
   /// True when the currently active theme defines a playable audio file for `scenario`.
   func hasActiveThemeSound(for scenario: YuyuNotificationSoundScenario) -> Bool {
     activeSounds[scenario] != nil

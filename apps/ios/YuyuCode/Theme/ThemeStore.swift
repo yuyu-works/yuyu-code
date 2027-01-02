@@ -44,14 +44,28 @@ final class ThemeStore {
   private(set) var optionValuesByTheme: [String: [String: YuyuThemeOptionValue]] = [:]
 
   @ObservationIgnored private var assetSyncTask: Task<Void, Never>?
+  @ObservationIgnored private var deferredBootPending = false
 
   private init(cache: YuyuThemeCache = YuyuThemeCache(rootDirectory: YuyuThemeCache.defaultDirectory())) {
     self.cache = cache
+    let selection = cache.loadSelection()
+    let legacyId = UserDefaults.standard.string(forKey: Self.legacySelectedIdKey)
+
+    if !ThemeBootPolicy.needsFullCatalogBeforeFirstFrame(
+      selectedId: selection.selectedId, legacySelectedId: legacyId)
+    {
+      selectedId = selection.selectedId
+      sourceHostId = selection.sourceHostId
+      sourceHostName = selection.sourceHostName
+      deferredBootPending = true
+      return
+    }
+
     var state = cache.load()
 
     // Migrate one-time from v1 UserDefaults storage when the file-based cache is empty.
     if state.selection.selectedId == YuyuThemeConstants.builtinId,
-      let legacyId = UserDefaults.standard.string(forKey: Self.legacySelectedIdKey),
+      let legacyId,
       legacyId != YuyuThemeConstants.builtinId
     {
       state.selection.selectedId = legacyId
@@ -88,6 +102,30 @@ final class ThemeStore {
     }
 
     applyCurrentSelection(crossFade: false)
+  }
+
+  /// Completes cached theme catalog hydration and stale theme-sound cleanup off the main thread
+  /// after the first frame commits when cold launch took the built-in default fast path.
+  func finishDeferredBoot() {
+    guard deferredBootPending else { return }
+    deferredBootPending = false
+    let cache = self.cache
+    Task.detached(priority: .utility) { [weak self] in
+      let hostThemes = cache.loadHostThemes()
+      let options = cache.loadOptionValues()
+      await MainActor.run {
+        guard let self else { return }
+        if self.installed.isEmpty && !hostThemes.installed.isEmpty {
+          self.installed = hostThemes.installed
+          self.failed = hostThemes.failed
+          self.failedPlugins = hostThemes.failedPlugins
+        }
+        if self.optionValuesByTheme.isEmpty && !options.isEmpty {
+          self.optionValuesByTheme = options
+        }
+      }
+    }
+    ThemeSoundManager.shared.clearStaleFilesInBackground()
   }
 
   /// Display name of the currently active theme (`"Kettu"` when built-in or broken).

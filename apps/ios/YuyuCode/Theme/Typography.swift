@@ -16,13 +16,13 @@ nonisolated enum TextSizeRole: Hashable, Sendable {
 /// falls back to the system font in every role. Every size follows Dynamic Type.
 enum Typography {
   private nonisolated(unsafe) static var contentSizeObserver: NSObjectProtocol?
+  private nonisolated static let registeredExtraFonts = Mutex(false)
 
-  /// The bundled faces carry only their Latin subset; other scripts fall back to the system font.
-  static func registerFonts() {
-    let urls = Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: nil) ?? []
-    for url in urls {
-      CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
-    }
+  /// Registers the Dynamic Type observer immediately and skips fonts already declared in
+  /// `Info.plist` (`UIAppFonts`, including the 2.5 MB terminal Nerd Font). When `deferRegistration`
+  /// is true (returning launches to Home, which uses system fonts), the remaining bundled Latin
+  /// fonts are registered off the main thread after the first frame via `registerDeferredFonts()`.
+  static func registerFonts(deferRegistration: Bool = false) {
     if contentSizeObserver == nil {
       contentSizeObserver = NotificationCenter.default.addObserver(
         forName: UIContentSizeCategory.didChangeNotification, object: nil, queue: nil
@@ -30,6 +30,52 @@ enum Typography {
         clearScaledFonts()
       }
     }
+    if !deferRegistration {
+      registerExtraBundledFontsNow()
+    }
+  }
+
+  /// Registers bundled fonts not already listed in `Info.plist` (`UIAppFonts`) off the main thread.
+  static func registerDeferredFonts() {
+    let urls = extraBundledFontURLs()
+    guard !urls.isEmpty else { return }
+    let shouldRegister = registeredExtraFonts.withLock { done -> Bool in
+      guard !done else { return false }
+      done = true
+      return true
+    }
+    guard shouldRegister else { return }
+    Task.detached(priority: .utility) {
+      for url in urls {
+        CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+      }
+    }
+  }
+
+  private static func registerExtraBundledFontsNow() {
+    let urls = extraBundledFontURLs()
+    guard !urls.isEmpty else { return }
+    let shouldRegister = registeredExtraFonts.withLock { done -> Bool in
+      guard !done else { return false }
+      done = true
+      return true
+    }
+    guard shouldRegister else { return }
+    for url in urls {
+      CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+    }
+  }
+
+  private static func extraBundledFontURLs() -> [URL] {
+    let urls = Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: nil) ?? []
+    let infoPlistFonts = Bundle.main.object(forInfoDictionaryKey: "UIAppFonts") as? [String] ?? []
+    let needed = Set(
+      LaunchFontFilter.fontsToRegister(
+        bundleFontNames: urls.map(\.lastPathComponent),
+        infoPlistFonts: infoPlistFonts
+      ).map { $0.lowercased() }
+    )
+    return urls.filter { needed.contains($0.lastPathComponent.lowercased()) }
   }
 
   /// Empties the scaled font cache, e.g. after any text size setting or system category changes.

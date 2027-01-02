@@ -159,6 +159,7 @@ final class AppModel {
     var networkCost: ThreadReadAhead.Network?
     @ObservationIgnored var foreground = false
     @ObservationIgnored var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    @ObservationIgnored let launchDeferral = LaunchDeferral()
 
     init(sample: Bool = false) {
       isSample = sample
@@ -924,6 +925,41 @@ final class AppModel {
     }
   }
 
+  /// Defers non-first-frame services until after the first frame commits (with a bounded fallback
+  /// timer for background push wakes where no window renders).
+  private func scheduleDeferredLaunchWork() {
+    let deferral = core.launchDeferral
+    deferral.enqueue { [weak self] in
+      guard let self else { return }
+      Typography.registerDeferredFonts()
+      ThemeStore.shared.finishDeferredBoot()
+      self.loadOwnRelayDiscoveriesAsync()
+      NotificationsModel.shared.startDeferredServices()
+      CrashReports.shared.start()
+      MetricReports.shared.start()
+      Task { [weak self] in await self?.syncAppGroup() }
+    }
+    LaunchSignposts.shared.afterFirstFrame { [weak self] in
+      self?.core.launchDeferral.markFirstFrameRendered()
+    }
+    deferral.armFallback()
+  }
+
+  /// Loads saved self-hosted relay discovery summaries off the main thread so Keychain XPC never
+  /// blocks the first frame; discards stale results if the store changed or the server switched.
+  private func loadOwnRelayDiscoveriesAsync() {
+    let store = ownRelayDiscoveryStore
+    let instanceId = activeInstance.id
+    let revision = ownRelayDiscoveryRevision
+    Task.detached(priority: .utility) { [weak self] in
+      let loaded = (try? store.list()) ?? []
+      await MainActor.run {
+        guard let self, self.activeInstance.id == instanceId, self.ownRelayDiscoveryRevision == revision else { return }
+        self.ownRelayDiscoveries = loaded
+      }
+    }
+  }
+
   /// What this device says it is in each hello.
   private var client: ClientInfo {
     ClientInfo(
@@ -949,7 +985,6 @@ final class AppModel {
     LegacyDefaults.remove(from: defaults)
     ShownLanguage.show(language.localization)
     language.storeShared()
-    ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     if defaults.bool(forKey: "welcomeFinished") { phase = .main }
     readOwnComputers()
     teams.serverChanged()
@@ -963,12 +998,10 @@ final class AppModel {
     }
     followAccount()
     followNetwork()
-    Task { await syncAppGroup() }
     NotificationsModel.shared.attach(self)
     applyInstancePolicy()
     followPolicyExpiry()
-    CrashReports.shared.start()
-    MetricReports.shared.start()
+    scheduleDeferredLaunchWork()
     NotificationCenter.default.addObserver(
       forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
     ) { [weak self] _ in

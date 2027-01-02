@@ -31,7 +31,12 @@ struct YuyuCodeApp: App {
     // The boot screen's three seconds count from here.
     _ = BootClock.start
     _ = LaunchSignposts.shared
-    Typography.registerFonts()
+    #if DEBUG
+      let deferFonts = UserDefaults.standard.bool(forKey: "welcomeFinished") || SessionBench.isOn
+    #else
+      let deferFonts = UserDefaults.standard.bool(forKey: "welcomeFinished")
+    #endif
+    Typography.registerFonts(deferRegistration: deferFonts)
     BotFigures.prewarm()
     ProjectIconImageCache.registerSvgRasterizer { svg in
       await BlockRenderer.shared.renderSvg(svg)?.image
@@ -125,7 +130,7 @@ struct YuyuCodeApp: App {
       #endif
     }
     .onChange(of: reportActivity, initial: true) { _, activity in
-      CrashReports.shared.store.record(activity)
+      CrashReports.shared.recordActivity(activity)
     }
   }
 
