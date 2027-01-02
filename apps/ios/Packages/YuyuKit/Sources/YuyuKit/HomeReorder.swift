@@ -76,6 +76,8 @@ public enum HomeReorder {
 
   /// Resolves `(prev, next)` anchors for Move up (`delta = -1`) or Move down (`delta = +1`),
   /// stepping over a session together with its attached running workflows as one block.
+  /// When a workflow moves up among multiple workflows under the same session, it steps above its
+  /// own session block so `reorder` always produces a real move.
   public static func accessibilityMoveAnchors(
     rows: [String],
     follows: [String: String],
@@ -83,22 +85,36 @@ public enum HomeReorder {
     delta: Int
   ) -> (prev: String?, next: String?)? {
     guard delta == -1 || delta == 1, rows.contains(moved) else { return nil }
-    if follows[moved] != nil {
-      guard let index = rows.firstIndex(of: moved) else { return nil }
-      if delta < 0 {
-        guard index > 0 else { return nil }
-        return (prev: index >= 2 ? rows[index - 2] : nil, next: rows[index - 1])
-      } else {
-        guard index + 1 < rows.count else { return nil }
-        return (prev: rows[index + 1], next: index + 2 < rows.count ? rows[index + 2] : nil)
-      }
-    }
     var blocks: [[String]] = []
     for id in rows {
       if let leader = follows[id], let blockIndex = blocks.lastIndex(where: { $0.first == leader }) {
         blocks[blockIndex].append(id)
       } else {
         blocks.append([id])
+      }
+    }
+    if follows[moved] != nil {
+      guard let blockIndex = blocks.firstIndex(where: { $0.contains(moved) }),
+        let index = rows.firstIndex(of: moved)
+      else { return nil }
+      if delta < 0 {
+        if blocks[blockIndex].first != moved {
+          let beforeBlock = blockIndex > 0 ? blocks[blockIndex - 1] : nil
+          return (prev: beforeBlock?.last, next: blocks[blockIndex].first)
+        }
+        guard blockIndex > 0 else { return nil }
+        let beforeTarget = blockIndex >= 2 ? blocks[blockIndex - 2] : nil
+        return (prev: beforeTarget?.last, next: blocks[blockIndex - 1].first)
+      } else {
+        guard index + 1 < rows.count else { return nil }
+        if blocks[blockIndex].last != moved {
+          let nextBlock = blockIndex + 1 < blocks.count ? blocks[blockIndex + 1] : nil
+          return (prev: blocks[blockIndex].last, next: nextBlock?.first)
+        }
+        guard blockIndex + 1 < blocks.count else { return nil }
+        let target = blocks[blockIndex + 1]
+        let afterTarget = blockIndex + 2 < blocks.count ? blocks[blockIndex + 2] : nil
+        return (prev: target.last, next: afterTarget?.first)
       }
     }
     guard let blockIndex = blocks.firstIndex(where: { $0.first == moved }) else { return nil }

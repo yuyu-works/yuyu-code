@@ -296,6 +296,41 @@ import Testing
     #expect(HomeReorder.accessibilityMoveAnchors(rows: rows, follows: follows, moved: "s2", delta: 1) == nil)
   }
 
+  @Test func accessibilityMoveUpStepsLaterWorkflowAboveItsOwnSessionBlock() throws {
+    // First block has two workflows attached to s1.
+    let rows1 = ["s1", "w1", "w2", "s2"]
+    let follows1 = ["w1": "s1", "w2": "s1"]
+    let w2Up1 = try #require(
+      HomeReorder.accessibilityMoveAnchors(rows: rows1, follows: follows1, moved: "w2", delta: -1))
+    #expect(
+      HomeReorder.reorder(shown: rows1, follows: follows1, moved: "w2", prev: w2Up1.prev, next: w2Up1.next)
+        == ["w2", "s1", "w1", "s2"])
+
+    // Middle block with three workflows attached to s1, preceded by [s0, w0].
+    let rows2 = ["s0", "w0", "s1", "w1", "w2", "w3", "s2"]
+    let follows2 = ["w0": "s0", "w1": "s1", "w2": "s1", "w3": "s1"]
+    let w2Up2 = try #require(
+      HomeReorder.accessibilityMoveAnchors(rows: rows2, follows: follows2, moved: "w2", delta: -1))
+    #expect(
+      HomeReorder.reorder(shown: rows2, follows: follows2, moved: "w2", prev: w2Up2.prev, next: w2Up2.next)
+        == ["s0", "w0", "w2", "s1", "w1", "w3", "s2"])
+    let w3Up2 = try #require(
+      HomeReorder.accessibilityMoveAnchors(rows: rows2, follows: follows2, moved: "w3", delta: -1))
+    #expect(
+      HomeReorder.reorder(shown: rows2, follows: follows2, moved: "w3", prev: w3Up2.prev, next: w3Up2.next)
+        == ["s0", "w0", "w3", "s1", "w1", "w2", "s2"])
+    let w1Down2 = try #require(
+      HomeReorder.accessibilityMoveAnchors(rows: rows2, follows: follows2, moved: "w1", delta: 1))
+    #expect(
+      HomeReorder.reorder(shown: rows2, follows: follows2, moved: "w1", prev: w1Down2.prev, next: w1Down2.next)
+        == ["s0", "w0", "s1", "w2", "w3", "w1", "s2"])
+    let w3Down2 = try #require(
+      HomeReorder.accessibilityMoveAnchors(rows: rows2, follows: follows2, moved: "w3", delta: 1))
+    #expect(
+      HomeReorder.reorder(shown: rows2, follows: follows2, moved: "w3", prev: w3Down2.prev, next: w3Down2.next)
+        == ["s0", "w0", "s1", "w1", "w2", "s2", "w3"])
+  }
+
   @Test func dropWalksUpwardWhenRowAboveWasArchivedMidDrag() throws {
     // Dragged D below B -> finalOrder [a, b, d, c], then B was archived mid-drag -> latest [a, c, d].
     let anchors = try #require(
