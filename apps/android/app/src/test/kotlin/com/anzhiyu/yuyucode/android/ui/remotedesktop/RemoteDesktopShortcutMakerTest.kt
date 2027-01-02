@@ -1419,4 +1419,92 @@ class RemoteDesktopShortcutMakerTest {
             host.stop()
         }
     }
+
+    @Test
+    fun unnamedManageRowsShowAndAnnounceKeysOnlyOnce() {
+        val unnamedWin = RemoteShortcutEntry.Custom(
+            id = "u-1111aaaa",
+            name = null,
+            key = RemoteShortcutKey("KeyK", listOf(CTRL, SHIFT)),
+            hand = true,
+        )
+        val namedWin = RemoteShortcutEntry.Custom(
+            id = "u-2222bbbb",
+            name = "Build",
+            key = RemoteShortcutKey("KeyB", listOf(CTRL, SHIFT)),
+            hand = true,
+        )
+        val unnamedMac = RemoteShortcutEntry.Custom(
+            id = "u-3333cccc",
+            name = null,
+            key = RemoteShortcutKey("KeyP", listOf(SHIFT, META)),
+            hand = true,
+        )
+
+        fun runCase(mac: Boolean, entries: List<RemoteShortcutEntry>, check: LargeTextAndNarrowLayoutTest.Scene.() -> Unit) {
+            val confirmed = buildJsonObject {
+                put("remoteDesktop", buildJsonObject {
+                    put("enabled", true)
+                    put("shortcuts", buildJsonObject {
+                        put("mac", if (mac) RemoteShortcut.encode(entries) else JsonArray(emptyList()))
+                        put("windows", if (mac) JsonArray(emptyList()) else RemoteShortcut.encode(entries))
+                    })
+                })
+            }
+            val channel = FakeHostChannel().handle("settings.get") { _, _ -> confirmed }
+            val host = HostModel(KnownHost(name = "Studio", publicKey = ByteArray(32) { 1 }), channel, deviceCache = null)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            val list = DesktopShortcutList(
+                host = host,
+                prefs = RemoteDesktopPrefs(settings(hashMapOf()), tablet = false),
+                server = "one",
+                mac = mac,
+                account = AccountStatus.PlainSignedOut,
+                scope = scope,
+            ) { true }
+            try {
+                scope.launch { list.watch() }
+                list.open()
+                LargeTextAndNarrowLayoutTest().withScene(402, 874, 1f, locale = "en", content = {
+                    Column(Modifier.fillMaxSize()) {
+                        RemoteDesktopShortcutSheetContent(
+                            mac = mac,
+                            shortcuts = list,
+                            draft = null,
+                            draftError = null,
+                            onDraftChange = {},
+                            onDraftErrorChange = {},
+                            onClose = {},
+                        )
+                    }
+                }, check)
+            } finally {
+                scope.cancel()
+                host.stop()
+            }
+        }
+
+        runCase(mac = false, entries = listOf(unnamedWin, namedWin)) {
+            // Unnamed Windows row exposes its combo once via semantics without rendering a second label/key copy.
+            val unnamedNodes = allNodes().filter {
+                it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Ctrl+Shift+K")
+            }
+            assertEquals(1, unnamedNodes.size)
+            assertEquals(0, textNodes().values.count { it.layoutInput.text.text == "Ctrl+Shift+K" })
+            assertNull(unnamedNodes.single().config.getOrNull(SemanticsProperties.Text))
+            // Named row keeps name on leading side and key combo on trailing side.
+            assertEquals(1, textNodes().values.count { it.layoutInput.text.text == "Build" })
+            assertEquals(1, textNodes().values.count { it.layoutInput.text.text == "Ctrl+Shift+B" })
+        }
+
+        runCase(mac = true, entries = listOf(unnamedMac)) {
+            // Unnamed Mac row shows keycaps once on the leading side and speaks the symbol once.
+            assertEquals(0, textNodes().values.count { it.layoutInput.text.text == "⇧⌘P" })
+            val macNodes = allNodes().filter {
+                it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("⇧⌘P")
+            }
+            assertEquals(1, macNodes.size)
+            assertNull(macNodes.single().config.getOrNull(SemanticsProperties.Text))
+        }
+    }
 }

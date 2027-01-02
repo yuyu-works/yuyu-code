@@ -45,6 +45,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -499,22 +501,40 @@ private fun ShortcutListRow(
                 },
             )
         }
-        Text(
-            text = label,
-            style = YuyuType.body.copy(fontSize = 16.sp),
-            color = HudInk,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(vertical = 8.dp, horizontal = 2.dp),
-        )
-        ShortcutKeyFace(
-            key = item.key,
-            mac = mac,
-            style = YuyuType.body.copy(fontSize = 14.sp),
-            color = Color.White.copy(alpha = 0.55f),
-            iconSize = 15.dp,
-            modifier = Modifier.padding(start = 8.dp),
-        )
+        if (item.hasDisplayName) {
+            Text(
+                text = label,
+                style = YuyuType.body.copy(fontSize = 16.sp),
+                color = HudInk,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(vertical = 8.dp, horizontal = 2.dp),
+            )
+            ShortcutKeyFace(
+                key = item.key,
+                mac = mac,
+                style = YuyuType.body.copy(fontSize = 14.sp),
+                color = Color.White.copy(alpha = 0.55f),
+                iconSize = 15.dp,
+                modifier = Modifier.padding(start = 8.dp),
+            )
+        } else {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .padding(vertical = 8.dp, horizontal = 2.dp)
+                    .clearAndSetSemantics { contentDescription = item.symbol(mac) },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                ShortcutKeyFace(
+                    key = item.key,
+                    mac = mac,
+                    style = YuyuType.body.copy(fontSize = 16.sp),
+                    color = HudInk,
+                    iconSize = 18.dp,
+                )
+            }
+        }
         if (showDrag) {
             fun move(to: Int): Boolean {
                 val currentIds = latestIds
