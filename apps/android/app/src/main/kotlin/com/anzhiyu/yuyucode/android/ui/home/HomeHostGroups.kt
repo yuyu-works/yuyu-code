@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.home
 
+import android.view.ViewConfiguration
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
@@ -42,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -82,6 +84,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
@@ -2002,6 +2007,8 @@ internal fun Modifier.inPlaceHoldDragProject(
     applyLiftVisuals: Boolean = true,
     liftScale: Float = 1.03f,
     holdTimeoutMs: Long = 400L,
+    interactionSource: MutableInteractionSource? = null,
+    applyIndication: Boolean = true,
 ): Modifier = composed {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -2051,7 +2058,21 @@ internal fun Modifier.inPlaceHoldDragProject(
     } else {
         emptyList()
     }
-    val interactionSource = remember(itemKey) { MutableInteractionSource() }
+    val resolvedInteractionSource = interactionSource ?: remember(itemKey) { MutableInteractionSource() }
+    val pressScope = rememberCoroutineScope()
+    val tapTimeoutMs = remember { ViewConfiguration.getTapTimeout().toLong().coerceAtLeast(0L) }
+    val activePressJob = remember(resolvedInteractionSource) { arrayOfNulls<Job>(1) }
+    val activePress = remember(resolvedInteractionSource) { arrayOfNulls<PressInteraction.Press>(1) }
+    DisposableEffect(resolvedInteractionSource) {
+        onDispose {
+            activePressJob[0]?.cancel()
+            activePressJob[0] = null
+            activePress[0]?.let { stale ->
+                activePress[0] = null
+                resolvedInteractionSource.tryEmit(PressInteraction.Cancel(stale))
+            }
+        }
+    }
     val mergedActions = mergeSwipeAccessibilityActions(swipeActions, reorderActions)
     val a11yModifier = Modifier.semantics(mergeDescendants = true) {
         role = Role.Button
@@ -2085,23 +2106,52 @@ internal fun Modifier.inPlaceHoldDragProject(
 
     this
         .then(visuals)
-        .indication(interactionSource, LocalIndication.current)
-        .pointerInput(itemKey) {
+        .then(
+            if (applyIndication) Modifier.indication(resolvedInteractionSource, LocalIndication.current)
+            else Modifier,
+        )
+        .pointerInput(itemKey, resolvedInteractionSource) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 // If an ancestor (such as a flinging LazyColumn stopping scroll) already consumed
                 // the press, ignore this gesture completely so tapping to stop scroll never opens.
                 if (down.isConsumed) return@awaitEachGesture
 
+                activePressJob[0]?.cancel()
+                activePressJob[0] = null
+                activePress[0]?.let { stale ->
+                    activePress[0] = null
+                    resolvedInteractionSource.tryEmit(PressInteraction.Cancel(stale))
+                }
+
                 val press = PressInteraction.Press(down.position)
-                var pressEnded = false
-                interactionSource.tryEmit(press)
+                var pressSettled = false
+                var pressEmitted = false
+                // Match Compose's combinedClickable inside scrollable containers: wait tapTimeout
+                // before showing the press highlight so scrolling the list never flashes.
+                val delayJob = pressScope.launch {
+                    delay(tapTimeoutMs)
+                    if (!pressSettled) {
+                        pressEmitted = true
+                        activePress[0] = press
+                        resolvedInteractionSource.tryEmit(press)
+                    }
+                }
+                activePressJob[0] = delayJob
                 fun endPress(released: Boolean) {
-                    if (pressEnded) return
-                    pressEnded = true
-                    interactionSource.tryEmit(
-                        if (released) PressInteraction.Release(press) else PressInteraction.Cancel(press),
-                    )
+                    if (pressSettled) return
+                    pressSettled = true
+                    delayJob.cancel()
+                    if (activePressJob[0] === delayJob) activePressJob[0] = null
+                    if (pressEmitted) {
+                        if (activePress[0] === press) activePress[0] = null
+                        resolvedInteractionSource.tryEmit(
+                            if (released) PressInteraction.Release(press) else PressInteraction.Cancel(press),
+                        )
+                    } else if (released) {
+                        resolvedInteractionSource.tryEmit(press)
+                        resolvedInteractionSource.tryEmit(PressInteraction.Release(press))
+                    }
                 }
 
                 try {

@@ -9,6 +9,9 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.interaction.Interaction
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +26,7 @@ import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
@@ -425,6 +429,122 @@ class CardHomeGestureUiTest {
 
             touch(MotionEvent.ACTION_CANCEL, Offset(s5Before.center.x, s5Before.center.y - 30f), delay = 32)
             assertNull(reorderRef?.draggingItemKey)
+        }
+    }
+
+    @Test
+    fun pressRippleDelaysForScrollEmitsOnTapAndHoldAndClearsOnDragAndDispose() {
+        val sources = LinkedHashMap<String, MutableInteractionSource>()
+        val interactionsByRow = LinkedHashMap<String, MutableList<Interaction>>()
+        var rowsState by mutableStateOf((1..16).map { "s$it" })
+        var tapCount = 0
+        var listStateRef: LazyListState? = null
+        var reorderRef: VerticalDragReorderState? = null
+
+        withRealCompose(widthPx = 360, heightPx = 640) {
+            setContent {
+                val listState = remember { LazyListState() }
+                listStateRef = listState
+                val reorder = rememberVerticalDragReorderState(listState)
+                reorderRef = reorder
+                val collectScope = rememberCoroutineScope()
+                LazyColumn(
+                    state = listState,
+                    userScrollEnabled = reorder.draggingItemKey == null && reorder.holdingItemKey == null,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(rowsState, key = { it }) { id ->
+                        val source = remember(id) {
+                            sources.getOrPut(id) {
+                                MutableInteractionSource().also { created ->
+                                    val log = interactionsByRow.getOrPut(id) { mutableListOf() }
+                                    collectScope.launch { created.interactions.collect { log.add(it) } }
+                                }
+                            }
+                        }
+                        val gesture = Modifier.inPlaceHoldDragProject(
+                            itemKey = id,
+                            groupKey = "rows:ripple",
+                            groupItemKeys = rowsState,
+                            dragEnabled = true,
+                            reorderState = reorder,
+                            onTap = { tapCount++ },
+                            onLongPressMenu = {},
+                            onCommit = { _, _, _, _ -> },
+                            applyLiftVisuals = false,
+                            interactionSource = source,
+                        )
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
+                            HomeSessionCard(
+                                title = "Ripple $id",
+                                subtitle = "Ready",
+                                agentId = "claude",
+                                onClick = { tapCount++ },
+                                gesture = gesture,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 1. Scroll within 50ms of touch down -> 0 Press interactions (no scroll flash).
+            val listState = checkNotNull(listStateRef)
+            val s2 = checkNotNull(findNodeWithText("Ripple s2")).boundsInRoot
+            val s2Log = interactionsByRow.getValue("s2")
+            touch(MotionEvent.ACTION_DOWN, s2.center, delay = 20)
+            touch(MotionEvent.ACTION_MOVE, Offset(s2.center.x, s2.center.y - 48f), delay = 16)
+            touch(MotionEvent.ACTION_MOVE, Offset(s2.center.x, s2.center.y - 110f), delay = 16)
+            touch(MotionEvent.ACTION_UP, Offset(s2.center.x, s2.center.y - 140f), delay = 140)
+            repeat(60) {
+                if (!listState.isScrollInProgress) return@repeat
+                advance(16)
+            }
+            assertEquals(
+                "Scrolling within tap timeout must emit 0 Press interactions",
+                0,
+                s2Log.count { it is PressInteraction.Press },
+            )
+            assertEquals(0, tapCount)
+
+            // 2. Quick tap (< tapTimeout) -> emits Press + Release and fires onTap.
+            val s4 = checkNotNull(findNodeWithText("Ripple s4")).boundsInRoot
+            val s4Log = interactionsByRow.getValue("s4")
+            s4Log.clear()
+            touch(MotionEvent.ACTION_DOWN, s4.center, delay = 24)
+            touch(MotionEvent.ACTION_UP, s4.center, delay = 120)
+            assertEquals(2, s4Log.size)
+            assertTrue(s4Log[0] is PressInteraction.Press)
+            assertTrue(s4Log[1] is PressInteraction.Release)
+            assertEquals(1, tapCount)
+
+            // 3. Hold stationary for 150ms (> tapTimeout) -> emits Press;
+            // 4. Continue into hold-drag -> ripple cancels cleanly before drag starts.
+            val s5 = checkNotNull(findNodeWithText("Ripple s5")).boundsInRoot
+            val s5Log = interactionsByRow.getValue("s5")
+            s5Log.clear()
+            touch(MotionEvent.ACTION_DOWN, s5.center, delay = 150)
+            assertEquals(1, s5Log.size)
+            assertTrue(s5Log[0] is PressInteraction.Press)
+
+            advance(300)
+            touch(MotionEvent.ACTION_MOVE, Offset(s5.center.x, s5.center.y - 32f), delay = 24)
+            assertEquals("s5", reorderRef?.draggingItemKey)
+            assertEquals(2, s5Log.size)
+            assertTrue("Press highlight must be cancelled once drag begins", s5Log[1] is PressInteraction.Cancel)
+            touch(MotionEvent.ACTION_CANCEL, Offset(s5.center.x, s5.center.y - 32f), delay = 32)
+
+            // 5. Removing/recycling a row while Press is active cancels the lingering Press.
+            val s6 = checkNotNull(findNodeWithText("Ripple s6")).boundsInRoot
+            val s6Log = interactionsByRow.getValue("s6")
+            s6Log.clear()
+            touch(MotionEvent.ACTION_DOWN, s6.center, delay = 150)
+            assertEquals(1, s6Log.size)
+            assertTrue(s6Log[0] is PressInteraction.Press)
+            rowsState = rowsState.filterNot { it == "s6" }
+            advance(32)
+            assertEquals(2, s6Log.size)
+            assertTrue("Disposing a pressed row must emit Cancel", s6Log[1] is PressInteraction.Cancel)
+            touch(MotionEvent.ACTION_CANCEL, s6.center, delay = 16)
         }
     }
 
