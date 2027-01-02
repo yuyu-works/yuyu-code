@@ -4708,6 +4708,11 @@ class AppModel(val context: Context) {
         AppIconSwitcher.onLeftScreen(context)
     }
 
+    /** Releases non-essential in-memory host caches when Android asks to trim memory. */
+    fun trimMemory() {
+        hostModels.values.toList().forEach { it.remote?.trimListCache() }
+    }
+
     /** Invoked when the user taps Stop on the background keep-alive notification. */
     internal fun onKeepAliveStoppedByUser() {
         keepAliveManuallyStoppedInBackground = true
