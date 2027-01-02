@@ -780,8 +780,8 @@ internal fun WelcomeBackButton(
             .clip(CircleShape)
             .background(colors.card.copy(alpha = 0.86f))
             .border(0.5.dp, colors.line, CircleShape)
-            .semantics { contentDescription = backLabel }
-            .clickable(role = Role.Button, onClick = onClick),
+            .semantics(mergeDescendants = true) { contentDescription = backLabel }
+            .clickable(onClickLabel = backLabel, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         YuyuIconView(icon = YuyuIcon.Back, size = 18.dp, tint = colors.ink)

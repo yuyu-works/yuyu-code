@@ -1019,22 +1019,23 @@ private fun RequestSheetPage(
                             } else {
                                 connected
                             }
+                            val trackingSid = item.sessionId!!
                             val reloadStatus = sessionAnswers.conflictReloadStatus(explicitRequest)
                             SheetThreadRequestBody(
                                 request = explicitRequest,
                                 host = item.host,
                                 failure = effectiveFailure,
                                 hostState = item.hostState,
-                                sessionId = item.sessionId,
+                                sessionId = trackingSid,
                                 connected = targetConnected,
                                 reloadStatus = reloadStatus,
                                 onReload = {
                                     scope.launch {
                                         item.host.answers.reloadAfterConflict(
-                                            sessionId = item.sessionId,
+                                            sessionId = trackingSid,
                                             request = explicitRequest,
                                         ) {
-                                            app.requests.rereadSessionForConflict(item.host, item.sessionId)
+                                            app.requests.rereadSessionForConflict(item.host, trackingSid)
                                         }
                                     }
                                 },
