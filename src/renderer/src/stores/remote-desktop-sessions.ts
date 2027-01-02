@@ -1,6 +1,6 @@
 // Viewer transports and decoders outlive the canvas. Detached sessions pause until idle expiry.
 
-import { inputCanvas, setCanvasInteractive, syncNativeCursor } from './remote-desktop-canvas'
+import { setCanvasInteractive, syncNativeCursor } from './remote-desktop-canvas'
 import * as mirror from './remote-desktop-mirror'
 import { isPageHidden } from '@renderer/lib/page-hidden'
 import { createViewerControl, ViewerAccess, latestChoice } from './remote-desktop-control'
