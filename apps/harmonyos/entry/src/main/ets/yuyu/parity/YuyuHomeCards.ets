@@ -309,6 +309,7 @@ export struct YuyuHomeCard {
   onTag: () => void = () => {};
   onToggle: () => void = () => {};
   onLongPress: () => void = () => {};
+  onReorderTouchDown: () => void = () => {};
   onReorderHold: (event: GestureEvent) => void = () => {};
   onReorderHoldEnd: () => void = () => {};
   onReorderStart: (event: GestureEvent) => void = () => {};
@@ -478,8 +479,11 @@ export struct YuyuHomeCard {
           }.width('100%').constraintSize({ minHeight: 66 })
             .padding({ left: 13, right: this.data.toggleLabel ? 4 : 16, top: 8, bottom: 8 })
             .accessibilityText(this.spokenLabel()).accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onTouch((event: TouchEvent): void => {
+              if (event.type === TouchType.Down) this.onReorderTouchDown();
+            })
             .onClick((): void => this.onTap())
-            .gesture(
+            .priorityGesture(
               GestureGroup(GestureMode.Sequence,
                 LongPressGesture({ repeat: false, duration: 400 })
                   .onAction((event: GestureEvent): void => this.onReorderHold(event))
@@ -535,6 +539,7 @@ export struct YuyuHomeHeading {
   onRecord: () => void = () => {};
   onReadMoved: () => void = () => {};
   onLongPress: () => void = () => {};
+  onReorderTouchDown: () => void = () => {};
   onReorderHold: (event: GestureEvent) => void = () => {};
   onReorderHoldEnd: () => void = () => {};
   onReorderStart: (event: GestureEvent) => void = () => {};
@@ -682,8 +687,11 @@ export struct YuyuHomeHeading {
             .padding({ top: 5, bottom: 5 })
             .accessibilityText(this.data.accessibilityLabel ?? this.data.title)
             .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onTouch((event: TouchEvent): void => {
+              if (event.type === TouchType.Down) this.onReorderTouchDown();
+            })
             .onClick((): void => this.onTap())
-            .gesture(
+            .priorityGesture(
               GestureGroup(GestureMode.Sequence,
                 LongPressGesture({ repeat: false, duration: 400 })
                   .onAction((event: GestureEvent): void => this.onReorderHold(event))

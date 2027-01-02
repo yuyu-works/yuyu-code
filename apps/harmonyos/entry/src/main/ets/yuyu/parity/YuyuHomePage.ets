@@ -277,11 +277,13 @@ export struct YuyuHomePage {
   private tailLeads: Map<string, number> = new Map();
   private activeDrag: ActiveHomeDrag | null = null;
   private pendingGrab: PendingDragGrab | null = null;
+  private suppressedTapKey: string = '';
   private pendingUpdate: boolean = false;
   private autoScrollTimer: number = -1;
   private autoScrollSpeed: number = 0;
 
   resetModes(): void {
+    this.suppressedTapKey = '';
     this.modes.clear();
     this.expandedAll.clear();
     this.batchExpandedAll.clear();
@@ -436,6 +438,7 @@ export struct YuyuHomePage {
   }
 
   aboutToDisappear(): void {
+    this.suppressedTapKey = '';
     this.cancelActiveDrag();
   }
 
@@ -1242,6 +1245,18 @@ export struct YuyuHomePage {
     return true;
   }
 
+  private onRowTouchDown(): void {
+    this.suppressedTapKey = '';
+  }
+
+  private consumeSuppressedTap(rowKey: string): boolean {
+    if (this.suppressedTapKey === rowKey) {
+      this.suppressedTapKey = '';
+      return true;
+    }
+    return false;
+  }
+
   private onRowDragLongPress(row: HomeRow, event: GestureEvent): void {
     if (this.isDragBlocked()) return;
     this.list.closeAllSwipeActions();
@@ -1250,6 +1265,7 @@ export struct YuyuHomePage {
       this.rowMenu(live);
       return;
     }
+    this.suppressedTapKey = live.key;
     const fingerY = this.fingerGlobalY(event);
     const rectTop = this.rowWindowTopVp(live.key);
     const localY = this.fingerLocalY(event);
@@ -1810,9 +1826,11 @@ export struct YuyuHomePage {
         onReadMoved: (): void => { this.recordSince = 0; },
         onTap: (): void => {
           const live = this.currentRow($$.row);
+          if (this.consumeSuppressedTap(live.key)) return;
           this.headingTap(live.block, live.mode ?? 'closed');
         },
         onLongPress: (): void => this.rowMenu($$.row),
+        onReorderTouchDown: (): void => this.onRowTouchDown(),
         onReorderHold: (event: GestureEvent): void => this.onRowDragLongPress($$.row, event),
         onReorderHoldEnd: (): void => this.onRowDragLongPressEnd($$.row),
         onReorderStart: (event: GestureEvent): void => this.onRowDragStart($$.row, event),
@@ -1834,6 +1852,7 @@ export struct YuyuHomePage {
         language: this.language, isDark: this.isDark, reduceMotion: this.reduced(),
         dragEnabled: $$.row.draggable === true,
         onLongPress: (): void => this.rowMenu($$.row),
+        onReorderTouchDown: (): void => this.onRowTouchDown(),
         onReorderHold: (event: GestureEvent): void => this.onRowDragLongPress($$.row, event),
         onReorderHoldEnd: (): void => this.onRowDragLongPressEnd($$.row),
         onReorderStart: (event: GestureEvent): void => this.onRowDragStart($$.row, event),
@@ -1844,6 +1863,7 @@ export struct YuyuHomePage {
         childrenContent: (): void => { this.Children({ row: $$.row }); },
         onTap: (): void => {
           const live = this.currentRow($$.row);
+          if (this.consumeSuppressedTap(live.key)) return;
           if (live.line) this.openLine(live.block, live.line, live.key);
         } });
     }
@@ -2042,7 +2062,7 @@ export struct YuyuHomePage {
       }.padding({ top: this.topInset }).width('100%').height('100%').backgroundColor(this.rowBackground());
       PopMenu({ bottomInset: this.bottomInset, anchor: this.anchor, entries: (): PopEntry[] => this.commands, palette: this.palette,
         isDark: this.isDark, textSizeIndex: this.textSizeIndex, closeLabel: partsWords(this.language).closeMenu,
-        reduceMotion: this.reduced(), open: this.menuOpen, onClose: (): void => { this.menuOpen = false; this.liftingKey = ''; } });
+        reduceMotion: this.reduced(), open: this.menuOpen, onClose: (): void => { this.menuOpen = false; this.liftingKey = ''; this.suppressedTapKey = ''; } });
     }.id('home-stage').width('100%').height('100%').onSizeChange((): void => { this.menuOpen = false; })
       .bindSheet($$this.recordShown, this.RecordSheet, {
         height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: this.palette.desk,

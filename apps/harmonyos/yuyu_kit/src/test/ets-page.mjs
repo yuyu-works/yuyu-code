@@ -178,7 +178,7 @@ function prepare(source) {
 export function load(path, parts = {}, stored = {}) {
   const { code, declared, names } = prepare(readFileSync(new URL(path, ets), 'utf8'));
   const missing = names.filter((name) => !(name in parts) && !(name in globalThis));
-  const scope = { minTouchRegion, ...parts, component: component(stored), builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
+  const scope = { minTouchRegion, ...parts, component: component(stored), builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])), TouchType: parts.TouchType ?? { Down: 0, Up: 1, Move: 2, Cancel: 3 } };
   if (/\/(UsageLimits(AccountPage|ResetSheet|Section)|YuyuUsage(Actions|Page))\.ets$/.test(path)) Object.assign(scope, usageNames);
   if (code.includes('usageNumberFont(') && !declared.includes('usageNumberFont')) {
     const numbers = load('theme/UsageNumbers.ets');
@@ -271,20 +271,26 @@ function menu(page, build) {
 export function controls(page) {
   const found = [];
   const visit = (node) => {
-    const { enabled, onClick, onChange, onSubmit, bindMenu, gesture } = node.set ?? {};
+    const { enabled, onClick, onChange, onSubmit, bindMenu, gesture, priorityGesture, onTouch } = node.set ?? {};
     if (enabled?.[0] === false) return;
     if (onClick) {
+      const priNode = priorityGesture?.[0]?.node;
       const gNode = gesture?.[0]?.node;
-      let hold = gesture?.[0]?.set?.onAction?.[0];
-      let letGo = gesture?.[0]?.set?.onActionEnd?.[0];
+      const groupNode = priNode?.name === 'GestureGroup' ? priNode : (gNode?.name === 'GestureGroup' ? gNode : undefined);
+      const directHoldNode = gNode?.name === 'LongPressGesture' ? gNode : (priNode?.name === 'LongPressGesture' ? priNode : undefined);
+      const directHold = directHoldNode?.set?.onAction?.[0];
+      const directHoldArgs = directHoldNode?.args?.[0];
+      let hold = directHold;
+      let letGo = directHoldNode?.set?.onActionEnd?.[0];
       let drag;
-      if (gNode?.name === 'GestureGroup') {
-        const lpNode = gNode.args?.[1]?.node;
-        const panNode = gNode.args?.[2]?.node;
+      if (groupNode) {
+        const lpNode = groupNode.args?.[1]?.node;
+        const panNode = groupNode.args?.[2]?.node;
         hold = lpNode?.set?.onAction?.[0];
         letGo = lpNode?.set?.onActionEnd?.[0];
         drag = {
-          mode: gNode.args?.[0],
+          priority: priNode === groupNode,
+          mode: groupNode.args?.[0],
           longPressArgs: lpNode?.args?.[0],
           panArgs: panNode?.args?.[0],
           onAction: hold,
@@ -293,10 +299,11 @@ export function controls(page) {
           update: panNode?.set?.onActionUpdate?.[0],
           end: panNode?.set?.onActionEnd?.[0],
           cancel: panNode?.set?.onActionCancel?.[0],
-          groupCancel: gNode.set?.onCancel?.[0],
+          groupCancel: groupNode.set?.onCancel?.[0],
         };
       }
-      found.push({ label: words(node), press: onClick[0], hold, letGo, drag });
+      const touchDown = onTouch?.[0] ? () => onTouch[0]({ type: 0 }) : undefined;
+      found.push({ label: words(node), press: onClick[0], hold, letGo, drag, directHold, directHoldArgs, touchDown });
     }
     if (onSubmit) {
       found.push({ label: node.name, press: () => {

@@ -1209,6 +1209,7 @@ function captureStateAndActions(page, events) {
       });
       page.menuOpen = false;
       page.commands = [];
+      if ('suppressedTapKey' in page) page.suppressedTapKey = '';
     }
     const beforeModes = new Map(page.modes);
     const beforeAll = new Map(page.expandedAll);
@@ -2133,4 +2134,87 @@ test('dragging to tail, top bar, or bottom tab bar saves clamped order and stops
   assert.equal(page.autoScrollTimer, -1);
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[1][2], ['s3', 's1', 's2', 's4', 's5', 's6', 's7']);
+});
+
+
+test('holding draggable rows without moving suppresses the immediate click and uses priorityGesture', () => {
+  const h = createHomeHarness();
+  const opened = [];
+  const writtenModes = [];
+  const work = (id) => makeSession('a', id, {
+    origin: 'bot_work',
+    bot: { botId: 'alpha', role: 'work' },
+    phase: 'running',
+    updatedAt: NOW - 1000,
+  });
+  const page = openHome(h, makeInput({
+    sort: 'custom',
+    bots: [makeBot('a', 'alpha', { name: 'Alpha' }), makeBot('a', 'beta', { name: 'Beta' })],
+    shownBotIds: ['a/alpha'],
+    projectsByHost: {
+      a: [
+        makeProject('Code', '/code', { sessionSort: 'activity', movable: true }),
+        makeProject('Docs', '/docs', { sessionSort: 'activity', movable: true }),
+      ],
+    },
+    sessions: [
+      makeSession('a', 's1', { title: 'FirstTask', updatedAt: NOW }),
+      makeSession('a', 's2', { title: 'SecondTask', updatedAt: NOW - 1000 }),
+    ],
+    botSessions: [work('w1'), work('w2')],
+  }), {
+    onOpenSession: (...a) => opened.push(a),
+    onWriteMode: (...a) => writtenModes.push(a),
+  });
+  attachLiveGeometry(page);
+  textOn(page);
+
+  // 1) Session card: priorityGesture + hold -> release -> stray press opens 0 sessions; next normal tap opens!
+  const s1Ctrl = findDragControl(page, c => c.label.includes('FirstTask'));
+  assert.equal(s1Ctrl.drag.priority, true, 'draggable card must use priorityGesture');
+  s1Ctrl.drag.onAction(finger(200));
+  s1Ctrl.drag.groupCancel();
+  assert.equal(page.menuOpen, true);
+  s1Ctrl.press();
+  assert.equal(opened.length, 0, 'stray click right after hold release must not open session');
+  s1Ctrl.press();
+  assert.equal(opened.length, 1, 'subsequent normal tap must open session');
+
+  // 2) Bot heading: priorityGesture + hold -> release -> stray press does not collapse; next tap collapses!
+  const betaCtrl = findDragControl(page, c => c.label.includes('Beta'));
+  assert.equal(betaCtrl.drag.priority, true, 'draggable Bot heading must use priorityGesture');
+  betaCtrl.drag.onAction(finger(150));
+  betaCtrl.drag.groupCancel();
+  betaCtrl.press();
+  assert.equal(writtenModes.length, 0, 'stray click after holding Bot heading must not toggle collapse');
+  betaCtrl.press();
+  assert.equal(writtenModes.length, 1, 'subsequent normal tap on Bot heading must toggle collapse');
+  betaCtrl.press();
+  writtenModes.length = 0;
+
+  // 3) Project heading: hold -> release -> stray press does not collapse; touchDown clears flag for immediate normal tap
+  const codeCtrl = findDragControl(page, c => c.label.includes('Code'));
+  assert.equal(codeCtrl.drag.priority, true, 'draggable project heading must use priorityGesture');
+  codeCtrl.drag.onAction(finger(300));
+  codeCtrl.drag.groupCancel();
+  codeCtrl.press();
+  assert.equal(writtenModes.length, 0, 'stray click after holding project heading must not toggle collapse');
+  codeCtrl.drag.onAction(finger(300));
+  codeCtrl.drag.groupCancel();
+  assert.equal(typeof codeCtrl.touchDown, 'function');
+  codeCtrl.touchDown();
+  codeCtrl.press();
+  assert.equal(writtenModes.length, 1, 'touchDown before next tap clears suppressedTapKey');
+  // Re-open Code so its Bot work batch row is visible again
+  codeCtrl.press();
+
+  // 4) Bot work batch card: hold -> release -> stray press does not expand batch; next tap expands!
+  const batchCtrl = findDragControl(page, c => c.label.includes('Alpha') && c.label.includes('2 running'));
+  assert.equal(batchCtrl.drag.priority, true, 'draggable batch card must use priorityGesture');
+  batchCtrl.drag.onAction(finger(380));
+  batchCtrl.drag.groupCancel();
+  batchCtrl.press();
+  assert.equal(page.expanded.size, 0, 'stray click after holding batch card must not expand batch');
+  batchCtrl.press();
+  assert.equal(page.expanded.size, 1, 'subsequent normal tap must expand batch');
 });
