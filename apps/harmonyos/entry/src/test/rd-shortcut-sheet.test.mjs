@@ -104,7 +104,7 @@ test('add sub-page covers all three tabs, Mac/Windows modifiers, auto-fill recog
   tagged('Text', 'T').onClick[0]();
   assert.ok(!disabled('存好'));
   const [nameInput] = all(sheet, 'TextInput');
-  assert.equal(nameInput.maxLength[0], 24);
+  assert.equal(nameInput.maxLength, undefined);
   // Picking Cmd+C with Keep at hand OFF (already in Others) triggers duplicate warning
   tagged('Column', 'Shift').onClick[0]();
   tagged('Text', 'C').onClick[0]();
@@ -370,7 +370,8 @@ test('add sub-page accepts 24-char names including long English names and still 
   assert.ok(!disabled('Save'));
   const [nameInput] = all(sheet, 'TextInput');
   nameInput.onChange[0]('x'.repeat(25));
-  assert.ok(disabled('Save'));
+  assert.equal(editor().label, 'x'.repeat(24));
+  assert.ok(!disabled('Save'));
   nameInput.onChange[0]('Switch input source');
   assert.ok(!disabled('Save'));
   press('Save');
@@ -922,4 +923,32 @@ test('saving a shortcut deleted elsewhere warns while keeping draft, then follow
   assert.equal(en.sheet.editing, true);
   assert.ok(textOn(en.sheet).includes('50 at most'));
   assert.equal(en.editor().label, 'Target');
+});
+
+test('name input defers 24-char clipping during IME previewText and clips on commit', () => {
+  const f = fixture({ language: 'zh-CN', os: 'mac', items: [] });
+  f.press('加一个');
+  f.tagged('Column', 'Command').onClick[0]();
+  f.tagged('Text', 'B').onClick[0]();
+  const [nameInput] = all(f.sheet, 'TextInput');
+  assert.equal(nameInput.maxLength, undefined, 'hard maxLength must not truncate uncommitted IME preview text');
+
+  // While IME previewText is active past 24 chars, keep full text intact.
+  const composing = '汉'.repeat(22) + 'zhongwen';
+  nameInput.onChange[0](composing, { offset: 22, value: 'zhongwen' });
+  assert.equal(f.editor().label, composing);
+
+  // Once committed (no previewText), clip to 24 Unicode code points and keep emojis whole.
+  nameInput.onChange[0]('汉'.repeat(25), { offset: 0, value: '' });
+  assert.equal(f.editor().label, '汉'.repeat(24));
+  nameInput.onChange[0]('🎨'.repeat(25));
+  assert.equal(f.editor().label, '🎨'.repeat(24));
+  nameInput.onChange[0]('ab\nc\u0007d');
+  assert.equal(f.editor().label, 'abcd');
+
+  // Saving directly from an uncommitted >24-char state still clips cleanly to 24 chars.
+  nameInput.onChange[0]('字'.repeat(23) + 'pinyin', { offset: 23, value: 'pinyin' });
+  assert.equal(f.disabled('存好'), false);
+  f.press('存好');
+  assert.equal(f.edits[0][0].name, '字'.repeat(23) + 'p');
 });

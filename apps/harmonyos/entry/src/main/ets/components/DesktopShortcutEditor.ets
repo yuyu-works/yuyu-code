@@ -76,6 +76,25 @@ function physicalModifier(event: KeyEvent, name: string): boolean {
   }
 }
 
+export function clipShortcutNameInput(text: string, composing: boolean): string {
+  if (composing) return text;
+  let out = '';
+  let count = 0;
+  let i = 0;
+  while (i < text.length && count < MAX_SHORTCUT_NAME) {
+    const code = text.codePointAt(i);
+    if (code === undefined) break;
+    const step = code > 0xffff ? 2 : 1;
+    const control = (code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f);
+    if (!control) {
+      out += text.slice(i, i + step);
+      count += 1;
+    }
+    i += step;
+  }
+  return out;
+}
+
 @Component
 export struct DesktopShortcutEditor {
   @Prop language: string;
@@ -260,7 +279,7 @@ export struct DesktopShortcutEditor {
   private canSave(): boolean {
     const current = this.currentKey();
     if (this.isBusy() || !current) return false;
-    if (!cleanShortcutName(this.label).ok) return false;
+    if (!cleanShortcutName(clipShortcutNameInput(this.label, false)).ok) return false;
     if (this.targetMissingBeforeNotice() || this.showDeletedNotice) return isValidCustomKey(current, this.os);
     if (this.isDuplicate()) return false;
     if (this.unchangedPresetKey() && !this.nameEdited) return true;
@@ -273,7 +292,7 @@ export struct DesktopShortcutEditor {
     this.onSave({
       id: this.draftId,
       key: current,
-      name: this.label,
+      name: clipShortcutNameInput(this.label, false),
       hand: this.atHand,
       nameEdited: this.nameEdited,
     });
@@ -524,20 +543,24 @@ export struct DesktopShortcutEditor {
               .constraintSize({ minWidth: 44, maxWidth: '35%' });
             TextInput({ text: this.label })
               .layoutWeight(1).constraintSize({ minHeight: 44, minWidth: 44 }).padding(0)
-              .enableAutoFill(false).enterKeyType(EnterKeyType.Done).maxLength(MAX_SHORTCUT_NAME)
+              .enableAutoFill(false).enterKeyType(EnterKeyType.Done)
               .fontSize(16).fontColor(this.palette.ink).backgroundColor(Color.Transparent)
               .accessibilityText(this.words().name)
               .onFocus((): void => { this.nameFocused = true; })
               .onBlur((): void => {
                 this.nameFocused = false;
+                const clipped = clipShortcutNameInput(this.label, false);
+                if (clipped !== this.label) this.setLabelQuietly(clipped);
                 this.focusEditor();
               })
               .onSubmit((): void => this.focusEditor())
-              .onChange((text: string): void => {
+              .onChange((text: string, previewText?: PreviewText): void => {
                 if (this.settingLabel || this.isSaving()) return;
-                if (text !== this.label) {
+                const composing = previewText !== undefined && previewText.value.length > 0;
+                const next = clipShortcutNameInput(text, composing);
+                if (next !== this.label) {
                   this.onClearError();
-                  this.label = text;
+                  this.label = next;
                   this.nameEdited = true;
                 }
               });
