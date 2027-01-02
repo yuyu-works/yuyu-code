@@ -2185,7 +2185,7 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       }),
       saveKey: saveKeySpy,
       deleteKey: vi.fn(async () => {}),
-      snapshotKeys: new InMemorySyncKeyStore(),
+      snapshotKeys: new InMemorySyncKeyStore().snapshotKeys,
     }
     const serviceLocked = new ConfigSyncService({
       userDataPath: dirB,

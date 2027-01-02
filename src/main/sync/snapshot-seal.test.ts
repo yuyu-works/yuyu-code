@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_SYNC_OPTIONAL_DOMAINS, type ConfigSyncDomain } from '@shared/config-sync'
 import type { MarketServer, McpSpec } from '@shared/marketplace'
 import type { IdentityCipher } from '../remote-identity'
@@ -26,17 +26,21 @@ async function textIn(dir: string): Promise<string> {
   return (await Promise.all(texts)).join('\n')
 }
 
-/** A system keychain that can be locked. */
+/** A system keychain that can be locked, missing, or another one than before. */
 function keychain() {
-  const state = { locked: false }
+  const state = { locked: false, missing: false, name: 'A' }
   const turned = (bytes: Buffer): Buffer => Buffer.from(bytes.map((byte) => byte ^ 0x5a))
   const cipher: IdentityCipher = {
-    available: async () => true,
+    available: async () => !state.missing,
     plainText: () => false,
-    encrypt: async (text) => turned(Buffer.from(text)),
+    encrypt: async (text) => {
+      if (state.locked || state.missing) throw new Error('The keychain is locked')
+      return turned(Buffer.from(state.name + text))
+    },
     decrypt: async (bytes) => {
-      if (state.locked) throw new Error('The keychain is locked')
-      return { result: turned(bytes).toString(), shouldReEncrypt: false }
+      const text = turned(bytes).toString()
+      if (state.locked || state.missing || text[0] !== state.name) throw new Error('Refused')
+      return { result: text.slice(1), shouldReEncrypt: false }
     },
   }
   return { state, cipher }
@@ -235,17 +239,15 @@ async function edited(keychainOf = keychain()) {
     await writeFile(join(dir, `${id}.json`), text)
     return { id, text }
   }
-  const keyFile = async () => {
+  /** The files with a key, the one in use last. */
+  const keyFiles = async () => {
     const names = await readdir(join(local.dir, 'sync'))
-    return join(
-      local.dir,
-      'sync',
-      names.find((name) => name.startsWith('snapshot-key-'))!,
-    )
+    return names.filter((name) => name.startsWith('snapshot-key-')).sort()
   }
+  const keyFile = async () => join(local.dir, 'sync', (await keyFiles()).at(-1)!)
   await local.write('ship', 'edited')
   const gateway = new FakeSyncGateway()
-  return { local, gateway, keyStore, dir, backups, take, takeAsBefore, keyFile }
+  return { local, gateway, keyStore, dir, backups, take, takeAsBefore, keyFile, keyFiles }
 }
 
 /** Every file of a computer by its path, apart from what starting the service writes. */
@@ -308,11 +310,12 @@ describe('an encrypted snapshot', () => {
     }
   })
 
-  it.each(['missing', 'locked', 'not readable', 'damaged snapshot'])(
+  it.each(['missing', 'locked', 'no keychain', 'not readable', 'damaged snapshot'])(
     'changes nothing when it cannot be opened (%s)',
     async (state) => {
       const chain = keychain()
-      const { local, gateway, keyStore, dir, backups, take, keyFile } = await edited(chain)
+      const { local, gateway, keyStore, dir, backups, take, keyFile, keyFiles } =
+        await edited(chain)
       const { id } = await take()
       const key = await keyFile()
       const host = service(local, gateway, { id: 'acc' }, { keyStore })
@@ -320,6 +323,8 @@ describe('an encrypted snapshot', () => {
         await host.getState()
         if (state === 'missing') await rm(key)
         if (state === 'locked') chain.state.locked = true
+        if (state === 'no keychain') chain.state.missing = true
+        const isLocked = state === 'locked' || state === 'no keychain'
         if (state === 'not readable') {
           await rm(key)
           await mkdir(key)
@@ -332,18 +337,26 @@ describe('an encrypted snapshot', () => {
           await writeFile(path, JSON.stringify(file))
         }
         const before = await filesOf(local)
-        await expect(host.restoreSnapshot(id)).rejects.toThrow(/\[sync_snapshot_unreadable\]$/)
+        await expect(host.restoreSnapshot(id)).rejects.toThrow(
+          isLocked ? /\[keyring_unavailable\]$/ : /\[sync_snapshot_unreadable\]$/,
+        )
         expect(await filesOf(local)).toEqual(before)
         expect((await backups.listBackups()).map((item) => item.id)).toEqual([id])
 
-        if (state === 'locked' || state === 'not readable') {
-          // A key that is there is never replaced, so no snapshot can be taken until it opens.
-          await expect(take()).rejects.toMatchObject({ code: 'write_failed' })
+        if (isLocked || state === 'not readable') {
+          // This says nothing about the key, so it stays and no snapshot can be taken until then.
+          const code = isLocked ? 'keyring_unavailable' : 'write_failed'
+          await expect(take()).rejects.toMatchObject({ code })
           expect(await filesOf(local)).toEqual(before)
         }
         if (state === 'not readable') expect((await stat(key)).isDirectory()).toBe(true)
-        if (state === 'locked') {
-          chain.state.locked = false
+        if (isLocked) {
+          Object.assign(chain.state, { locked: false, missing: false })
+          const before = await readFile(key)
+          const next = await take()
+          expect((await backups.readBackup(next.id))?.snapshot).toEqual(next)
+          expect(await readFile(key)).toEqual(before)
+          expect(await keyFiles()).toHaveLength(1)
           await host.restoreSnapshot(id)
           expect(await local.read('ship')).toBe('original')
         }
@@ -358,6 +371,63 @@ describe('an encrypted snapshot', () => {
       }
     },
   )
+
+  it('goes on with a new key under another keychain, and opens again under its own', async () => {
+    const chain = keychain()
+    const { local, gateway, keyStore, backups, take, takeAsBefore, keyFiles } = await edited(chain)
+    const before = await takeAsBefore(1000)
+    const under: { name: string; id: string }[] = []
+    const use = async (name: string, now: number) => {
+      chain.state.name = name
+      under.push({ name, id: (await take(now)).id })
+    }
+    const sync = manager(local, gateway, 'a', { keyStore })
+    /** What opens under each keychain; the rest is refused and changes nothing. */
+    const check = async (name: string) => {
+      chain.state.name = name
+      for (const snapshot of under) {
+        await local.write('ship', 'edited')
+        const files = await filesOf(local)
+        if (snapshot.name === name) {
+          expect((await backups.readBackup(snapshot.id))?.snapshot.id).toBe(snapshot.id)
+        } else {
+          const restore = sync.rollback(snapshot.id)
+          await expect(restore).rejects.toThrow(/\[sync_snapshot_unreadable\]$/)
+        }
+        expect(await filesOf(local)).toEqual(files)
+      }
+    }
+    await use('A', 2000)
+    const [first] = await keyFiles()
+    const text = await readFile(join(local.dir, 'sync', first!))
+    for (const [at, name] of ['B', 'C', 'D'].entries()) {
+      await use(name, 3000 + at)
+      expect(await keyFiles()).toHaveLength(at + 2)
+      await check(name)
+    }
+    const kept = (await keyFiles()).map((name) => readFile(join(local.dir, 'sync', name)))
+    expect(await Promise.all(kept)).toContainEqual(text)
+    for (const name of ['A', 'B', 'C', 'D']) await check(name)
+
+    await sync.rollback(before.id)
+    expect(await local.read('ship')).toBe('original')
+    await use('A', 5000)
+    await check('A')
+    for (const { id } of under.filter(({ name }) => name === 'A')) {
+      await local.write('ship', 'edited')
+      await sync.rollback(id)
+      expect(await local.read('ship')).toBe('original')
+    }
+  })
+
+  it('sets a damaged key file aside', async () => {
+    const { backups, take, keyFile, keyFiles } = await edited()
+    await take()
+    await writeFile(await keyFile(), '{')
+    const { id } = await take()
+    expect(await keyFiles()).toHaveLength(2)
+    expect((await backups.readBackup(id))?.snapshot.id).toBe(id)
+  })
 
   it('opens as it was or not at all, whichever byte changes', async () => {
     const dir = (await device()).dir
@@ -417,21 +487,40 @@ describe('an encrypted snapshot', () => {
   })
 })
 
-it('stops a sync before it changes anything while the key cannot be read', async () => {
+it.each(['locked', 'another keychain'])('syncs as far as the keychain allows (%s)', async (now) => {
   const gateway = new FakeSyncGateway()
   const a = await device()
-  const b = await device()
   const syncA = manager(a, gateway, 'dev-a')
   const { recoveryCode } = await syncA.initializeNewKey()
-  await a.write('ship', 'from A')
+  await a.write('ship', 'v1')
   await syncA.sync()
-  const keyStore = new InMemorySyncKeyStore()
+  const chain = keychain()
+  const { local: b, backups, take, keyFiles } = await edited(chain)
+  await b.remove('ship')
+  const earlier = await take()
+  const keys = new InMemorySyncKeyStore()
+  const { snapshotKeys } = new SafeStorageSyncKeyStore(join(b.dir, 'sync'), chain.cipher)
+  const keyStore = Object.assign(keys, { snapshotKeys })
   const syncB = manager(b, gateway, 'dev-b', { keyStore })
   await syncB.importRecoveryCode(recoveryCode)
-  const load = vi.spyOn(keyStore.snapshotKeys, 'loadKey').mockRejectedValue(new Error('locked'))
-  expect(await syncB.sync()).toMatchObject({ status: 'error' })
+  const before = await keyFiles()
+  if (now === 'locked') {
+    chain.state.locked = true
+    expect(await syncB.sync()).toMatchObject({ status: 'error' })
+    expect((await syncB.getStatus()).errorCode).toBe('keyring_unavailable')
+    expect(await b.read('ship')).toBeNull()
+    expect(await keyFiles()).toEqual(before)
+    chain.state.locked = false
+  } else {
+    chain.state.name = 'B'
+  }
+  const { status, backupCreated } = await syncB.sync()
+  expect([status, await b.read('ship')]).toEqual(['ok', 'v1'])
+  expect((await backups.readBackup(backupCreated!.id))?.snapshot).toEqual(backupCreated)
+  expect(await keyFiles()).toHaveLength(now === 'locked' ? 1 : 2)
+  const old = backups.readBackup(earlier.id)
+  if (now === 'locked') expect((await old)?.snapshot).toEqual(earlier)
+  else await expect(old).rejects.toThrow(/sync_snapshot_unreadable/)
+  await syncB.rollback(backupCreated!.id)
   expect(await b.read('ship')).toBeNull()
-  load.mockRestore()
-  expect(await syncB.sync()).toMatchObject({ status: 'ok' })
-  expect(await b.read('ship')).toBe('from A')
 })

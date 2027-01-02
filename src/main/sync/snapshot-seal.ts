@@ -1,15 +1,12 @@
 // Snapshots are kept encrypted on this computer. Their key is one of its own: it is never synced,
-// and a new recovery code or a cloud reset leaves it alone, so older snapshots still open.
+// and a new recovery code or a cloud reset leaves it alone, so older snapshots still open. One set
+// aside is tried too, see `snapshot-keys.ts`.
 
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { syncErrorText, type SyncBackupSnapshot } from '@shared/config-sync'
 import { SyncBackendError, syncErrorKind } from './cloud-backend'
-import {
-  generateMasterKey,
-  SYNC_AUTH_TAG_BYTES,
-  SYNC_IV_BYTES,
-  type AccountKeyStore,
-} from './crypto'
+import { SYNC_AUTH_TAG_BYTES, SYNC_IV_BYTES } from './crypto'
+import type { SnapshotKeys } from './snapshot-keys'
 
 const SEAL_VERSION = 1
 const CIPHER = 'aes-256-gcm'
@@ -26,12 +23,19 @@ export interface SealedState {
 export class SnapshotUnreadableError extends Error {
   constructor(cause?: unknown) {
     const message = 'This snapshot cannot be read, and nothing was changed'
-    super(syncErrorText('sync_snapshot_unreadable', message), { cause })
+    const isLocked = cause instanceof SyncBackendError && cause.code === 'keyring_unavailable'
+    super(syncErrorText(isLocked ? cause.code : 'sync_snapshot_unreadable', message), { cause })
     this.name = 'SnapshotUnreadableError'
   }
 }
 
-function parseSealed(value: unknown): { iv: Buffer; tag: Buffer; data: Buffer } | null {
+interface SealedParts {
+  iv: Buffer
+  tag: Buffer
+  data: Buffer
+}
+
+function parseSealed(value: unknown): SealedParts | null {
   const { version, iv, tag, data } = (value ?? {}) as Partial<Record<keyof SealedState, unknown>>
   if (version !== SEAL_VERSION) return null
   if (typeof iv !== 'string' || typeof tag !== 'string' || typeof data !== 'string') return null
@@ -50,28 +54,32 @@ function boundTo(snapshot: SyncBackupSnapshot): Buffer {
   return Buffer.from(JSON.stringify(['yuyu-sync-snapshot', SEAL_VERSION, snapshot]), 'utf8')
 }
 
+/** What was sealed, or null when this is another key or anything was changed since. */
+function openWith(key: Uint8Array, { iv, tag, data }: SealedParts, bound: Buffer): string | null {
+  const decipher = createDecipheriv(CIPHER, key, iv, { authTagLength: SYNC_AUTH_TAG_BYTES })
+  decipher.setAAD(bound)
+  decipher.setAuthTag(tag)
+  try {
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8')
+  } catch {
+    return null
+  }
+}
+
 export class SnapshotSeal {
   constructor(
-    private readonly keys: AccountKeyStore,
+    private readonly keys: SnapshotKeys,
     private readonly accountId: string,
   ) {}
 
-  /** The key for a new snapshot, made when there is none. One that cannot be read stays as it is. */
   async keyForWriting(): Promise<Uint8Array> {
     try {
-      const known = await this.keys.loadKey(this.accountId)
-      if (known) return known.masterKey
-      await this.keys.saveKey(this.accountId, generateMasterKey())
-      // Read back, since a snapshot sealed with a key that was not kept would be lost.
-      const saved = await this.keys.loadKey(this.accountId)
-      if (saved) return saved.masterKey
+      return await this.keys.forWriting(this.accountId)
     } catch (error) {
-      throw new SyncBackendError(
-        'write_failed',
-        `The key of the snapshots could not be used: ${syncErrorKind(error)}`,
-      )
+      if (error instanceof SyncBackendError) throw error
+      const message = `The key of the snapshots could not be used: ${syncErrorKind(error)}`
+      throw new SyncBackendError('write_failed', message)
     }
-    throw new SyncBackendError('write_failed', 'The key of the snapshots was not kept')
   }
 
   seal(key: Uint8Array, snapshot: SyncBackupSnapshot, state: string): SealedState {
@@ -91,16 +99,13 @@ export class SnapshotSeal {
     const parts = parseSealed(sealed)
     if (!parts) throw new SnapshotUnreadableError()
     try {
-      const key = await this.keys.loadKey(this.accountId)
-      if (!key) throw new Error('The key of the snapshots is missing')
-      const decipher = createDecipheriv(CIPHER, key.masterKey, parts.iv, {
-        authTagLength: SYNC_AUTH_TAG_BYTES,
-      })
-      decipher.setAAD(boundTo(snapshot))
-      decipher.setAuthTag(parts.tag)
-      return Buffer.concat([decipher.update(parts.data), decipher.final()]).toString('utf8')
+      for await (const key of this.keys.forReading(this.accountId)) {
+        const state = openWith(key, parts, boundTo(snapshot))
+        if (state !== null) return state
+      }
     } catch (error) {
       throw new SnapshotUnreadableError(error)
     }
+    throw new SnapshotUnreadableError()
   }
 }

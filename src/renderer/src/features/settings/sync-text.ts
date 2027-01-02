@@ -27,6 +27,7 @@ const ERROR_KEYS = [
   'reset_record_failed',
   'reset_leave_failed',
   'write_failed',
+  'keyring_unavailable',
   'sync_skill_save_failed',
   'sync_rollback_failed',
   'sync_rollback_partial',
