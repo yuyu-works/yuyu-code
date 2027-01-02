@@ -1507,4 +1507,69 @@ class RemoteDesktopShortcutMakerTest {
             assertNull(macNodes.single().config.getOrNull(SemanticsProperties.Text))
         }
     }
+
+    @Test
+    fun verticalShortcutCaptionMatchesHarmonyWrappingAcrossLengthsScriptsAndLargeText() {
+        // Pure breakpoint checks across 2..9 CJK, English, mixed scripts, and large text (fitsFour=false).
+        assertEquals("保存", verticalShortcutCaption("保存"))
+        assertEquals("全屏化", verticalShortcutCaption("全屏化"))
+        assertEquals("切换应用", verticalShortcutCaption("切换应用"))
+        assertEquals("锁定屏幕", verticalShortcutCaption("锁定屏幕"))
+        assertEquals("任务\n管理器", verticalShortcutCaption("任务管理器"))
+        assertEquals("截取选定\n区域", verticalShortcutCaption("截取选定区域"))
+        assertEquals("截取整个\n大屏幕", verticalShortcutCaption("截取整个大屏幕"))
+        assertEquals("重开关掉\n的标签页", verticalShortcutCaption("重开关掉的标签页"))
+        assertEquals("一二三四五六七八九", verticalShortcutCaption("一二三四五六七八九"))
+        assertEquals("任务管理器", verticalShortcutCaption("任务管理器", fitsFour = false))
+        assertEquals("截取选定区域", verticalShortcutCaption("截取选定区域", fitsFour = false))
+        assertEquals("切换应用", verticalShortcutCaption("切换应用", fitsFour = false))
+        assertEquals("Switch app", verticalShortcutCaption("Switch app"))
+        assertEquals("Capture a selection", verticalShortcutCaption("Capture a selection"))
+        assertEquals("AI助手", verticalShortcutCaption("AI助手"))
+        assertEquals("打开Safari", verticalShortcutCaption("打开Safari"))
+        assertEquals("任务管理器2", verticalShortcutCaption("任务管理器2"))
+
+        // Rendered SidewaysShortcutLabel at 1.0x vs large text (1.3x).
+        val samples = listOf("全屏化", "切换应用", "任务管理器", "截取选定区域", "Switch app", "AI助手")
+        LargeTextAndNarrowLayoutTest().withScene(402, 874, 1f, locale = "zh-Hans", content = {
+            val style = YuyuType.button.copy(
+                fontSize = 12.5.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+            )
+            Column {
+                for (name in samples) {
+                    Box(Modifier.width(58.dp)) {
+                        SidewaysShortcutLabel(label = name, style = style, color = HudInk, maxWidth = 58.dp)
+                    }
+                }
+            }
+        }) {
+            val texts = textNodes().values.map { it.layoutInput.text.text }
+            assertTrue("Expected 5-char CJK split 2+3 in $texts", "任务\n管理器" in texts)
+            assertTrue("Expected 4-char CJK unbroken in $texts", "切换应用" in texts)
+            assertTrue("Expected 6-char CJK split 4+2 in $texts", "截取选定\n区域" in texts)
+            assertTrue("Expected 3-char CJK unbroken in $texts", "全屏化" in texts)
+            assertTrue("Expected English unbroken in $texts", "Switch app" in texts)
+            assertTrue("Expected mixed script unbroken in $texts", "AI助手" in texts)
+        }
+
+        LargeTextAndNarrowLayoutTest().withScene(402, 874, RemoteDesktopMetrics.MAX_FONT_SCALE, locale = "zh-Hans", content = {
+            val style = YuyuType.button.copy(
+                fontSize = 12.5.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+            )
+            Column {
+                Box(Modifier.width(58.dp)) {
+                    SidewaysShortcutLabel(label = "任务管理器", style = style, color = HudInk, maxWidth = 58.dp)
+                }
+            }
+        }) {
+            val texts = textNodes().values.map { it.layoutInput.text.text }
+            assertTrue("Large text must not insert forced newline in $texts", "任务管理器" in texts)
+        }
+    }
 }
