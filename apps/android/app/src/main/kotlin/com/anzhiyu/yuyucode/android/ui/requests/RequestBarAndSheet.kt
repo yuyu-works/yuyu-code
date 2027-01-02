@@ -75,7 +75,9 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.isUnpairedTaskQuestionReply
 import com.anzhiyu.yuyucode.android.app.NeedBot
 import com.anzhiyu.yuyucode.android.app.NeedItem
+import com.anzhiyu.yuyucode.android.app.ConflictReloadStatus
 import com.anzhiyu.yuyucode.android.app.RequestStore
+import com.anzhiyu.yuyucode.android.app.answerAllows
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -111,7 +113,9 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuPressScale
 import com.anzhiyu.yuyucode.android.ui.common.view
 import com.anzhiyu.yuyucode.android.ui.home.toSegmentStates
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
+import com.anzhiyu.yuyucode.android.ui.tasks.StaleTaskAnswer
 import com.anzhiyu.yuyucode.android.ui.tasks.checkTaskAnswer
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.android.ui.tasks.taskNeedKey
 import com.anzhiyu.yuyucode.kit.client.retryStep
 import com.anzhiyu.yuyucode.kit.client.reviewRound
@@ -1015,6 +1019,7 @@ private fun RequestSheetPage(
                             } else {
                                 connected
                             }
+                            val reloadStatus = sessionAnswers.conflictReloadStatus(explicitRequest)
                             SheetThreadRequestBody(
                                 request = explicitRequest,
                                 host = item.host,
@@ -1022,6 +1027,17 @@ private fun RequestSheetPage(
                                 hostState = item.hostState,
                                 sessionId = item.sessionId,
                                 connected = targetConnected,
+                                reloadStatus = reloadStatus,
+                                onReload = {
+                                    scope.launch {
+                                        item.host.answers.reloadAfterConflict(
+                                            sessionId = item.sessionId,
+                                            request = explicitRequest,
+                                        ) {
+                                            app.requests.rereadSessionForConflict(item.host, item.sessionId)
+                                        }
+                                    }
+                                },
                                 onAnswer = { decision, payload ->
                                     if (!targetConnected) return@SheetThreadRequestBody
                                     item.host.answers.answerWithFallback(
@@ -1061,8 +1077,10 @@ private fun RequestSheetPage(
                         val view = snapshot.taskViewFor(item.host.id, kind.task.id)
                         val need = item.taskNeed(view)
                         val epoch = item.hostState.onlineEpoch
-                        var busy by remember(item.host, kind.task.id, epoch, need) { mutableStateOf(false) }
-                        var taskError by remember(item.host, kind.task.id, epoch, need) { mutableStateOf<String?>(null) }
+                        var busy by remember(item.host, kind.task.id, epoch, view, need) { mutableStateOf(false) }
+                        var taskError by remember(item.host, kind.task.id, epoch, view, need) { mutableStateOf<String?>(null) }
+                        var taskNeedsReload by remember(item.host, kind.task.id, epoch, view, need) { mutableStateOf(false) }
+                        var taskReloading by remember(item.host, kind.task.id, epoch, view, need) { mutableStateOf(false) }
                         val askingQuestion = (need as? TaskNeed.Asking)?.question?.takeIf { it.isNotBlank() }
                             ?: if (need == null) kind.task.askingQuestionStep?.question?.takeIf { it.isNotBlank() } else null
                         val askingStepName = when {
@@ -1123,7 +1141,7 @@ private fun RequestSheetPage(
                                         YuyuButton(
                                             text = YuyuStrings.t("Approve"),
                                             style = YuyuButtonStyle.Primary,
-                                            enabled = connected && !busy,
+                                            enabled = connected && !busy && !taskNeedsReload && !taskReloading,
                                             onClick = {
                                                 busy = true
                                                 taskError = null
@@ -1143,8 +1161,14 @@ private fun RequestSheetPage(
                                                             item.host.state.value.onlineEpoch != epoch) return@onSuccess
                                                         item.host.scheduleRefresh()
                                                         onAnswered()
-                                                    }?.onFailure {
-                                                        taskError = it.message ?: YuyuStrings.t("Could not approve step")
+                                                    }?.onFailure { err ->
+                                                        taskError = err.message ?: YuyuStrings.t("Could not approve step")
+                                                        if (err is StaleTaskAnswer || (err as? HostRpcException)?.code == "conflict") {
+                                                            taskReloading = true
+                                                            val refreshed = app.requests.readTask(item.host, kind.task.id)
+                                                            taskReloading = false
+                                                            taskNeedsReload = !refreshed
+                                                        }
                                                     }
                                                     busy = false
                                                 }
@@ -1164,7 +1188,7 @@ private fun RequestSheetPage(
                                         YuyuButton(
                                             text = YuyuStrings.t("Retry step"),
                                             style = YuyuButtonStyle.Primary,
-                                            enabled = connected && !busy,
+                                            enabled = connected && !busy && !taskNeedsReload && !taskReloading,
                                             onClick = {
                                                 busy = true
                                                 taskError = null
@@ -1183,8 +1207,14 @@ private fun RequestSheetPage(
                                                             item.host.state.value.onlineEpoch != epoch) return@onSuccess
                                                         item.host.scheduleRefresh()
                                                         onAnswered()
-                                                    }.onFailure {
-                                                        taskError = it.message ?: YuyuStrings.t("Could not retry step")
+                                                    }.onFailure { err ->
+                                                        taskError = err.message ?: YuyuStrings.t("Could not retry step")
+                                                        if (err is StaleTaskAnswer || (err as? HostRpcException)?.code == "conflict") {
+                                                            taskReloading = true
+                                                            val refreshed = app.requests.readTask(item.host, kind.task.id)
+                                                            taskReloading = false
+                                                            taskNeedsReload = !refreshed
+                                                        }
                                                     }
                                                     busy = false
                                                 }
@@ -1213,6 +1243,28 @@ private fun RequestSheetPage(
 
                         if (taskError != null) {
                             HostBanner(text = taskError!!)
+                        }
+                        if (taskNeedsReload || taskReloading) {
+                            YuyuButton(
+                                text = YuyuStrings.t("Read again"),
+                                icon = YuyuIcon.Refresh,
+                                style = YuyuButtonStyle.Primary,
+                                compact = true,
+                                loading = taskReloading,
+                                enabled = connected && !taskReloading,
+                                onClick = {
+                                    taskReloading = true
+                                    scope.launch {
+                                        val ok = app.requests.readTask(item.host, kind.task.id)
+                                        taskReloading = false
+                                        if (ok) {
+                                            taskNeedsReload = false
+                                            taskError = null
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
                     else -> {
@@ -1336,7 +1388,7 @@ private fun LastAgentContextBlock(
 }
 
 @Composable
-private fun SheetThreadRequestBody(
+internal fun SheetThreadRequestBody(
     request: ThreadRequest,
     host: HostModel,
     failure: String?,
@@ -1346,6 +1398,8 @@ private fun SheetThreadRequestBody(
     onAnswer: (decision: String, payload: Map<String, Any?>) -> Unit,
     onOpenSession: () -> Unit,
     onOpenRoutine: (String) -> Unit,
+    reloadStatus: ConflictReloadStatus? = null,
+    onReload: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val sessionAgentName = resolveSessionAgentName(hostState, sessionId)
@@ -1374,12 +1428,16 @@ private fun SheetThreadRequestBody(
         )
     }
 
+    val needsReload = reloadStatus != null
     RequestInteractiveContent(
         request = request,
         host = host,
         compact = false,
+        confirmEnabled = !needsReload,
         onAnswer = { decision, payload ->
-            if (connected) onAnswer(decision, payload)
+            if (connected && (!needsReload || !answerAllows(request, decision, payload))) {
+                onAnswer(decision, payload)
+            }
         },
         onOpenSession = onOpenSession,
         hostState = hostState,
@@ -1389,6 +1447,18 @@ private fun SheetThreadRequestBody(
 
     if (failure != null) {
         HostBanner(text = failure)
+    }
+    if (reloadStatus != null && onReload != null) {
+        YuyuButton(
+            text = YuyuStrings.t("Read again"),
+            icon = YuyuIcon.Refresh,
+            style = YuyuButtonStyle.Primary,
+            compact = true,
+            loading = reloadStatus == ConflictReloadStatus.REFRESHING,
+            enabled = connected && reloadStatus != ConflictReloadStatus.REFRESHING,
+            onClick = onReload,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

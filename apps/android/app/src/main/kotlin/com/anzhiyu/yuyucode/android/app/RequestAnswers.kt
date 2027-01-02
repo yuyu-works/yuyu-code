@@ -107,21 +107,45 @@ import java.util.concurrent.ConcurrentHashMap
 /** How long the computer may take to drop what [RequestAnswerer.givenHere] answered. */
 private const val GIVEN_HERE_MS = 10_000L
 
+/** Auto-refresh state for a request that hit a concurrent conflict on submission. */
+enum class ConflictReloadStatus { REFRESHING, FAILED }
+
 /** What one session's requests look like after the answers given on this device. */
 data class SessionAnswers(
     /** The requests whose answer went or is on its way, by [answerKey]. */
     val hidden: Set<String> = emptySet(),
     /** Why the last answer to a request failed, by [answerKey]. */
     val failures: Map<String, String> = emptyMap(),
+    /**
+     * Requests whose last submit hit a conflict and are awaiting a fresh read, paired with the
+     * stale request snapshot so confirmation stays blocked until new data replaces or refreshes it.
+     */
+    val conflictReloads: Map<String, ConflictReload> = emptyMap(),
 ) {
+    data class ConflictReload(
+        val status: ConflictReloadStatus,
+        val staleRequest: ThreadRequest,
+    )
+
     fun hides(request: ThreadRequest): Boolean = request.answerKey in hidden
 
     fun failure(request: ThreadRequest): String? = failures[request.answerKey]
+
+    fun conflictReloadStatus(request: ThreadRequest): ConflictReloadStatus? =
+        conflictReloads[request.answerKey]?.takeIf { it.staleRequest == request }?.status
+
+    fun blocksConfirmUntilReload(request: ThreadRequest): Boolean =
+        conflictReloadStatus(request) != null
 
     /** The requests still to show, leaving out those answered here. */
     fun showing(waiting: List<ThreadRequest>): List<ThreadRequest> =
         if (hidden.isEmpty()) waiting else waiting.filterNot { hides(it) }
 }
+
+internal fun shouldRefreshOnConflict(request: ThreadRequest): Boolean =
+    request is ThreadRequest.BotTargetAccess &&
+        request.entry.handoff == null &&
+        !request.entry.unregisterProjectOnly
 
 /** Keep the action, its evidence and the offered choices independent of live progress. */
 private fun List<ToolContent>.approvalDetails() = filter {
@@ -174,6 +198,7 @@ class RequestAnswerer(
     private val openLink: (String) -> Unit = {},
     private val linkOrigin: (String) -> (() -> Boolean) = { { true } },
     private val refreshRequests: (String) -> Unit = {},
+    private val refreshRequestsResult: (suspend (String) -> Boolean)? = null,
     private val genUiDrafts: () -> GenUiStateDraftStore? = { null },
 ) {
     constructor(
@@ -271,6 +296,71 @@ class RequestAnswerer(
     internal fun reopenWorkflow(sessionId: String, proposal: ThreadRequest.WorkflowProposal) {
         val key = proposal.answerKey
         edit(sessionId) { it.copy(hidden = it.hidden - key, failures = it.failures - key) }
+    }
+
+    /** Re-runs the configured conflict refresh callback for [request] in [sessionId]. */
+    suspend fun retryConflictReload(
+        sessionId: String,
+        request: ThreadRequest,
+    ): Boolean {
+        val reloadFn = refreshRequestsResult ?: return false
+        return reloadAfterConflict(sessionId, request) { reloadFn(sessionId) }
+    }
+
+    /** Manually re-reads a conflicted request and clears its reload gate once fresh data arrives. */
+    suspend fun reloadAfterConflict(
+        sessionId: String,
+        request: ThreadRequest,
+        reload: suspend () -> Boolean,
+    ): Boolean {
+        val key = request.answerKey
+        edit(sessionId) {
+            it.copy(
+                conflictReloads = it.conflictReloads + (
+                    key to SessionAnswers.ConflictReload(ConflictReloadStatus.REFRESHING, request)
+                ),
+            )
+        }
+        val ok = try {
+            reload()
+        } catch (e: CancellationException) {
+            edit(sessionId) {
+                it.copy(
+                    conflictReloads = it.conflictReloads + (
+                        key to SessionAnswers.ConflictReload(ConflictReloadStatus.FAILED, request)
+                    ),
+                )
+            }
+            throw e
+        } catch (e: Throwable) {
+            val words = failureWords(e, computerName())
+            edit(sessionId) {
+                it.copy(
+                    failures = it.failures + (key to words),
+                    conflictReloads = it.conflictReloads + (
+                        key to SessionAnswers.ConflictReload(ConflictReloadStatus.FAILED, request)
+                    ),
+                )
+            }
+            return false
+        }
+        if (ok) {
+            edit(sessionId) {
+                it.copy(
+                    failures = it.failures - key,
+                    conflictReloads = it.conflictReloads - key,
+                )
+            }
+        } else {
+            edit(sessionId) {
+                it.copy(
+                    conflictReloads = it.conflictReloads + (
+                        key to SessionAnswers.ConflictReload(ConflictReloadStatus.FAILED, request)
+                    ),
+                )
+            }
+        }
+        return ok
     }
 
     fun of(sessionId: String): SessionAnswers = _state.value[sessionId] ?: SessionAnswers()
@@ -508,6 +598,9 @@ class RequestAnswerer(
         if (skipVerification && allows && request is ThreadRequest.BotTargetAccess && request.entry.handoff != null) {
             return false
         }
+        if (allows && request != null && of(sessionId).blocksConfirmUntilReload(request)) {
+            return false
+        }
         val key = sessionId to requestId
         val checkAllow = allows && !skipVerification
         val batchAllow = skipVerification && request is ThreadRequest.Permission
@@ -682,10 +775,44 @@ class RequestAnswerer(
                         else -> failureWords(e, computerName())
                     }
                     edit(sessionId) { it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words)) }
-                    if (e is HostRpcException && e.code == "conflict" && request is ThreadRequest.BotTargetAccess &&
-                        request.entry.handoff == null && !request.entry.unregisterProjectOnly
-                    ) {
-                        refreshRequests(sessionId)
+                    if (e is HostRpcException && e.code == "conflict" && request != null && shouldRefreshOnConflict(request)) {
+                        val reloadFn = refreshRequestsResult
+                        if (reloadFn != null) {
+                            edit(sessionId) {
+                                it.copy(
+                                    conflictReloads = it.conflictReloads + (
+                                        requestId to SessionAnswers.ConflictReload(ConflictReloadStatus.REFRESHING, request)
+                                    ),
+                                )
+                            }
+                            val refreshed = try {
+                                reloadFn(sessionId)
+                            } catch (ce: CancellationException) {
+                                edit(sessionId) {
+                                    it.copy(
+                                        conflictReloads = it.conflictReloads + (
+                                            requestId to SessionAnswers.ConflictReload(ConflictReloadStatus.FAILED, request)
+                                        ),
+                                    )
+                                }
+                                throw ce
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            edit(sessionId) {
+                                if (refreshed) {
+                                    it.copy(conflictReloads = it.conflictReloads - requestId)
+                                } else {
+                                    it.copy(
+                                        conflictReloads = it.conflictReloads + (
+                                            requestId to SessionAnswers.ConflictReload(ConflictReloadStatus.FAILED, request)
+                                        ),
+                                    )
+                                }
+                            }
+                        } else {
+                            refreshRequests(sessionId)
+                        }
                     }
                     onFailed(words)
                     return@launch
@@ -729,7 +856,11 @@ class RequestAnswerer(
         val after = change(before)
         if (after == before) return
         _state.update { all ->
-            if (after.hidden.isEmpty() && after.failures.isEmpty()) all - sessionId else all + (sessionId to after)
+            if (after.hidden.isEmpty() && after.failures.isEmpty() && after.conflictReloads.isEmpty()) {
+                all - sessionId
+            } else {
+                all + (sessionId to after)
+            }
         }
         changed(sessionId, after)
     }

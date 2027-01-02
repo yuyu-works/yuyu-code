@@ -831,6 +831,42 @@ class RequestStore(
         onAsksRead(host.id, sessionId)
     }
 
+    /** Re-reads [sessionId] after a conflict, returning true only when the fresh read succeeded. */
+    suspend fun rereadSessionForConflict(host: HostModel, sessionId: String): Boolean {
+        if (!host.isOnline || hostById(host.id) !== host) return false
+        return try {
+            val key = "${host.id}/$sessionId"
+            val before = _state.value.asksByKey[key]
+            val open = host.client.requests(sessionId)
+            if (!host.isOnline || hostById(host.id) !== host) return false
+            _state.update { cur ->
+                if (cur.asksByKey[key] !== before) cur else cur.copy(asksByKey = cur.asksByKey + (key to open))
+            }
+            onAsksRead(host.id, sessionId)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** Re-reads [taskId] after a stale-task conflict, returning true only when the fresh read succeeded. */
+    suspend fun readTask(host: HostModel, taskId: String): Boolean {
+        if (!host.isOnline || hostById(host.id) !== host) return false
+        return try {
+            val view = host.client.task(taskId)
+            if (!host.isOnline || hostById(host.id) !== host) return false
+            val key = "${host.id}/$taskId"
+            _state.update { cur -> cur.copy(taskViewsByKey = cur.taskViewsByKey + (key to view)) }
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     /**
      * Follows each `session.summary` event, before events that come together become one state: a
      * request replaced by another takes the count to none and back, and leaves `updatedAt` alone.
