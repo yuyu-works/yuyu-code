@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.welcome
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
+import com.anzhiyu.yuyucode.android.ui.common.rememberTopSafeInsetDp
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.Manifest
@@ -80,6 +81,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -150,7 +153,7 @@ private fun downloadClip(url: String): ClipData {
  * Existing persisted names (`Welcome`, `Computers`, `Notifications`, `PairOrDone`) are preserved
  * so in-progress onboarding restores cleanly across app upgrades.
  */
-private enum class WelcomeStep {
+internal enum class WelcomeStep {
     /** Brand paper-snow welcome stage with language selector and Get started CTA. */
     Welcome,
 
@@ -404,17 +407,16 @@ fun WelcomeScreen(
             .background(colors.app),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top paper-snow stage sized per step to keep body + footer thumb-reachable.
-            val stageHeight = when (step) {
-                WelcomeStep.Welcome -> 340.dp
-                WelcomeStep.Choose -> 200.dp
-                WelcomeStep.SignIn -> 236.dp
-                WelcomeStep.Computers -> if (accountComputers != null && accountComputers.isNullOrEmpty()) 220.dp else 186.dp
-                WelcomeStep.Install -> 220.dp
-                WelcomeStep.Notifications -> 200.dp
-                WelcomeStep.LocalNetwork -> 236.dp
-                WelcomeStep.PairOrDone -> 244.dp
-            }
+            // Top paper-snow stage sized per step to keep body + footer thumb-reachable
+            // while reserving top clearance below the floating back button on narrow screens.
+            val topSafeInset = rememberTopSafeInsetDp()
+            val hasAccountComputers = accountComputers == null || accountComputers!!.isNotEmpty()
+            val stageHeight = welcomeStageHeightDp(
+                step = step,
+                topSafeInset = topSafeInset,
+                hasAccountComputers = hasAccountComputers,
+                hasPairedHosts = ui.hosts.isNotEmpty(),
+            )
             AnimatedContent(
                 targetState = step,
                 transitionSpec = {
@@ -422,12 +424,15 @@ fun WelcomeScreen(
                 },
                 label = "onboardingStage",
             ) { currentStep ->
+                val reserveBackClearance = currentStep != WelcomeStep.Welcome &&
+                    !(currentStep == WelcomeStep.PairOrDone && ui.hosts.isNotEmpty())
                 OnboardingSnowStage(
                     height = stageHeight,
                     showNearHill = currentStep == WelcomeStep.Welcome ||
                         currentStep == WelcomeStep.Choose ||
                         currentStep == WelcomeStep.Computers ||
                         (currentStep == WelcomeStep.PairOrDone && ui.hosts.isNotEmpty()),
+                    reserveBackButtonClearance = reserveBackClearance,
                 ) {
                     when (currentStep) {
                         WelcomeStep.Welcome -> WelcomeStageArt()
@@ -628,20 +633,13 @@ fun WelcomeScreen(
 
         // Top-left back button on steps after Welcome (hidden while full-screen scanner is open)
         if (backStack.size > 1 && !scannerVisible && !(step == WelcomeStep.PairOrDone && ui.hosts.isNotEmpty())) {
-            Box(
+            WelcomeBackButton(
+                onClick = ::pop,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .topSafeInsetPadding()
-                    .padding(start = 16.dp, top = 8.dp)
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(colors.card.copy(alpha = 0.86f))
-                    .border(0.5.dp, colors.line, CircleShape)
-                    .clickable(onClick = ::pop),
-                contentAlignment = Alignment.Center,
-            ) {
-                YuyuIconView(icon = YuyuIcon.Back, size = 18.dp, tint = colors.ink)
-            }
+                    .padding(start = 16.dp, top = 8.dp),
+            )
         }
 
         // Top-right language selector pill on the landing step
@@ -742,11 +740,60 @@ private fun OpenedInvitation(app: AppModel, activity: AppCompatActivity) {
     }
 }
 
+internal val WELCOME_BACK_BUTTON_CLEARANCE_DP = 56.dp
+
+internal fun welcomeStageHeightDp(
+    step: WelcomeStep,
+    topSafeInset: Dp,
+    hasAccountComputers: Boolean,
+    hasPairedHosts: Boolean,
+): Dp {
+    if (step == WelcomeStep.Welcome) return 340.dp
+    val showBackClearance = !(step == WelcomeStep.PairOrDone && hasPairedHosts)
+    val baseArtHeight = when (step) {
+        WelcomeStep.Welcome -> 340.dp
+        WelcomeStep.Choose -> 150.dp
+        WelcomeStep.SignIn -> 168.dp
+        WelcomeStep.Computers -> if (hasAccountComputers) 148.dp else 172.dp
+        WelcomeStep.Install -> 172.dp
+        WelcomeStep.Notifications -> 174.dp
+        WelcomeStep.LocalNetwork -> 160.dp
+        WelcomeStep.PairOrDone -> if (hasPairedHosts) 190.dp else 172.dp
+    }
+    return if (showBackClearance) {
+        topSafeInset + WELCOME_BACK_BUTTON_CLEARANCE_DP + baseArtHeight
+    } else {
+        topSafeInset + baseArtHeight
+    }
+}
+
+@Composable
+internal fun WelcomeBackButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val backLabel = YuyuStrings.t("Back")
+    Box(
+        modifier = modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(colors.card.copy(alpha = 0.86f))
+            .border(0.5.dp, colors.line, CircleShape)
+            .semantics { contentDescription = backLabel }
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        YuyuIconView(icon = YuyuIcon.Back, size = 18.dp, tint = colors.ink)
+    }
+}
+
 /** Paper-snow stage backdrop: sky gradient + three snow dot grids + far/near hills. */
 @Composable
-private fun OnboardingSnowStage(
+internal fun OnboardingSnowStage(
     height: Dp,
     showNearHill: Boolean,
+    reserveBackButtonClearance: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = Palette.colors
@@ -810,7 +857,20 @@ private fun OnboardingSnowStage(
             }
         }
 
-        content()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (reserveBackButtonClearance) {
+                        Modifier
+                            .topSafeInsetPadding()
+                            .padding(top = WELCOME_BACK_BUTTON_CLEARANCE_DP)
+                    } else {
+                        Modifier
+                    },
+                ),
+            content = content,
+        )
 
         if (!showNearHill) {
             Box(
@@ -885,7 +945,7 @@ private fun BoxScope.ChooseStageArt() {
 
 /** Sign-in / devices-full stage art: tilted `kettu.sh` browser sheet (`signin.html` & `devices-full.html`). */
 @Composable
-private fun BoxScope.SignInStageArt(deviceLimitHit: Boolean) {
+internal fun BoxScope.SignInStageArt(deviceLimitHit: Boolean) {
     val colors = Palette.colors
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -893,9 +953,10 @@ private fun BoxScope.SignInStageArt(deviceLimitHit: Boolean) {
         shadowElevation = 10.dp,
         modifier = Modifier
             .align(Alignment.BottomCenter)
+            .padding(horizontal = 24.dp)
             .padding(bottom = 6.dp)
-            .topSafeInsetPadding()
-            .width(216.dp)
+            .widthIn(max = 216.dp)
+            .fillMaxWidth()
             .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
     ) {
         Column(
@@ -1076,13 +1137,11 @@ private fun FloatingAgentTile(
 
 /** Computers / Install stage art: connected computer icons or tilted `kettu.sh/download` card. */
 @Composable
-private fun BoxScope.ComputersStageArt(hasComputers: Boolean) {
+internal fun BoxScope.ComputersStageArt(hasComputers: Boolean) {
     val colors = Palette.colors
     if (hasComputers) {
         Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .topSafeInsetPadding(),
+            modifier = Modifier.align(Alignment.Center),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -1104,9 +1163,10 @@ private fun BoxScope.ComputersStageArt(hasComputers: Boolean) {
             shadowElevation = 10.dp,
             modifier = Modifier
                 .align(Alignment.Center)
-                .topSafeInsetPadding()
+                .padding(horizontal = 24.dp)
                 .rotate(-3f)
-                .width(220.dp)
+                .widthIn(max = 220.dp)
+                .fillMaxWidth()
                 .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
         ) {
             Column(
@@ -1285,7 +1345,7 @@ private fun BoxScope.NotificationsStageArt() {
 
 /** Pairing stage art: desktop QR window with `Settings › Remote access › Add device`, or paired fox. */
 @Composable
-private fun BoxScope.PairStageArt(paired: Boolean) {
+internal fun BoxScope.PairStageArt(paired: Boolean) {
     val colors = Palette.colors
     if (paired) {
         Row(
@@ -1334,9 +1394,10 @@ private fun BoxScope.PairStageArt(paired: Boolean) {
             shadowElevation = 10.dp,
             modifier = Modifier
                 .align(Alignment.Center)
-                .topSafeInsetPadding()
+                .padding(horizontal = 24.dp)
                 .rotate(-2.5f)
-                .width(248.dp)
+                .widthIn(max = 248.dp)
+                .fillMaxWidth()
                 .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
         ) {
             Column(
