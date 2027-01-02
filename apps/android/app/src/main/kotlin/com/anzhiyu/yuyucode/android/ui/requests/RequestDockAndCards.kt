@@ -534,7 +534,7 @@ internal fun ReloadableRequestInteractiveBody(
     request: ThreadRequest,
     host: HostModel,
     hostState: HostUiState,
-    sessionId: String,
+    sessionId: String?,
     connected: Boolean,
     failure: String?,
     reloadStatus: ConflictReloadStatus?,
