@@ -8,13 +8,19 @@ import {
   DeviceCache,
   loadNotesFromFiles,
   removeSessionsFromFiles,
+  writeFileToFiles,
+  writeOpenedThreadToFiles,
   writeReadAheadToFiles,
 } from './DeviceCache';
 import type {
+  BackgroundFileWriteInput,
+  BackgroundFileWriteResult,
   CacheBackgroundOps,
   CacheFileOps,
   NoteEntry,
   NotesLoadResult,
+  OpenedThreadWriteInput,
+  OpenedThreadWriteResult,
   ReadAheadWriteInput,
   ReadAheadWriteResult,
 } from './DeviceCache';
@@ -421,7 +427,143 @@ function runRemoveSessionsTask(
   return removeSessionsFromFiles(ops, threadsFolder, notesFile, hostId, keys, knownNotes);
 }
 
-/** Runs read-ahead JSON trimming, serialization, and fsync disk I/O on ArkTS TaskPool threads. */
+@Concurrent
+function runWriteOpenedThreadTask(input: OpenedThreadWriteInput): OpenedThreadWriteResult {
+  const pathExists = (p: string): boolean => {
+    try { return fileIo.accessSync(p); } catch { return false; }
+  };
+  const mkdirs = (folder: string): void => {
+    const segments: string[] = [];
+    let current = folder;
+    while (current.length > 1 && !pathExists(current)) {
+      segments.unshift(current);
+      const slash = current.lastIndexOf('/');
+      if (slash <= 0) break;
+      current = current.substring(0, slash);
+    }
+    for (let i = 0; i < segments.length; i++) {
+      try {
+        fileIo.mkdirSync(segments[i]);
+      } catch (err) {
+        if (!pathExists(segments[i])) throw err as Error;
+      }
+    }
+  };
+  const listDir = (dir: string): string[] => {
+    if (!pathExists(dir)) return [];
+    try {
+      const names = fileIo.listFileSync(dir) as string[];
+      const paths: string[] = [];
+      for (let i = 0; i < names.length; i++) {
+        paths.push(dir.endsWith('/') ? dir + names[i] : dir + '/' + names[i]);
+      }
+      return paths;
+    } catch {
+      return [];
+    }
+  };
+  const ops: CacheFileOps = {
+    exists: pathExists,
+    read: (p: string): string | undefined => {
+      try {
+        if (!pathExists(p)) return undefined;
+        return fileIo.readTextSync(p);
+      } catch {
+        return undefined;
+      }
+    },
+    write: (p: string, text: string): void => {
+      const slash = p.lastIndexOf('/');
+      if (slash > 0) mkdirs(p.substring(0, slash));
+      const tmp = p + '.tmp';
+      const file = fileIo.openSync(tmp, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE);
+      try {
+        fileIo.writeSync(file.fd, text);
+        fileIo.fsyncSync(file.fd);
+      } finally {
+        fileIo.closeSync(file);
+      }
+      fileIo.renameSync(tmp, p);
+    },
+    remove: (p: string, _recursive: boolean): void => {
+      if (!pathExists(p)) return;
+      try { fileIo.unlinkSync(p); } catch { /* Best-effort cleanup. */ }
+    },
+    list: listDir,
+    size: (_p: string): number => 0,
+  };
+  return writeOpenedThreadToFiles(ops, input);
+}
+
+@Concurrent
+function runWriteFileTask(input: BackgroundFileWriteInput): BackgroundFileWriteResult {
+  const pathExists = (p: string): boolean => {
+    try { return fileIo.accessSync(p); } catch { return false; }
+  };
+  const mkdirs = (folder: string): void => {
+    const segments: string[] = [];
+    let current = folder;
+    while (current.length > 1 && !pathExists(current)) {
+      segments.unshift(current);
+      const slash = current.lastIndexOf('/');
+      if (slash <= 0) break;
+      current = current.substring(0, slash);
+    }
+    for (let i = 0; i < segments.length; i++) {
+      try {
+        fileIo.mkdirSync(segments[i]);
+      } catch (err) {
+        if (!pathExists(segments[i])) throw err as Error;
+      }
+    }
+  };
+  const listDir = (dir: string): string[] => {
+    if (!pathExists(dir)) return [];
+    try {
+      const names = fileIo.listFileSync(dir) as string[];
+      const paths: string[] = [];
+      for (let i = 0; i < names.length; i++) {
+        paths.push(dir.endsWith('/') ? dir + names[i] : dir + '/' + names[i]);
+      }
+      return paths;
+    } catch {
+      return [];
+    }
+  };
+  const ops: CacheFileOps = {
+    exists: pathExists,
+    read: (p: string): string | undefined => {
+      try {
+        if (!pathExists(p)) return undefined;
+        return fileIo.readTextSync(p);
+      } catch {
+        return undefined;
+      }
+    },
+    write: (p: string, text: string): void => {
+      const slash = p.lastIndexOf('/');
+      if (slash > 0) mkdirs(p.substring(0, slash));
+      const tmp = p + '.tmp';
+      const file = fileIo.openSync(tmp, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE);
+      try {
+        fileIo.writeSync(file.fd, text);
+        fileIo.fsyncSync(file.fd);
+      } finally {
+        fileIo.closeSync(file);
+      }
+      fileIo.renameSync(tmp, p);
+    },
+    remove: (p: string, _recursive: boolean): void => {
+      if (!pathExists(p)) return;
+      try { fileIo.unlinkSync(p); } catch { /* Best-effort cleanup. */ }
+    },
+    list: listDir,
+    size: (_p: string): number => 0,
+  };
+  return writeFileToFiles(ops, input);
+}
+
+/** Runs cache disk I/O and fsync work on ArkTS TaskPool threads. */
 class HarmonyCacheBackgroundOps implements CacheBackgroundOps {
   async loadNotes(
     _hostFolder: string,
@@ -452,6 +594,14 @@ class HarmonyCacheBackgroundOps implements CacheBackgroundOps {
       keys,
       knownNotes,
     ) as NotesLoadResult;
+  }
+
+  async writeOpenedThread(input: OpenedThreadWriteInput): Promise<OpenedThreadWriteResult> {
+    return await taskpool.execute(runWriteOpenedThreadTask, input) as OpenedThreadWriteResult;
+  }
+
+  async writeFile(input: BackgroundFileWriteInput): Promise<BackgroundFileWriteResult> {
+    return await taskpool.execute(runWriteFileTask, input) as BackgroundFileWriteResult;
   }
 }
 

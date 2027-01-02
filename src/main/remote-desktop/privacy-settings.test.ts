@@ -170,7 +170,11 @@ it.each([
       })
       const ready = expect.objectContaining({
         type: 'session.ready',
-        capabilities: offered ? ['privacy.screen'] : [],
+        capabilities: [
+          ...(offered ? ['privacy.screen'] : []),
+          ...(platform === 'darwin' ? ['input.literal'] : []),
+          'session.controlFrom',
+        ],
       })
       const on = { type: 'privacy.changed', state: 'on', removable: true }
       expect(messages).toEqual(offered ? [ready, on, ready, on] : [ready, ready])

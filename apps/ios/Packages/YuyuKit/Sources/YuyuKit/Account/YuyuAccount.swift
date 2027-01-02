@@ -366,7 +366,8 @@ public actor YuyuAccount {
   /// The company sign-in this follows, while there is one that is renewed.
   private var renewing: UUID?
   /// The Keychain did not say at launch whether there is a sign-in, which is not the same as none.
-  private var isUnread = false
+  public private(set) var isUnread = false
+  public nonisolated let unreadAtLaunch: Bool
   private let holding: @Sendable () async -> (@Sendable () async -> Void)
   private let pause: @Sendable (Duration) async throws -> Void
   private let log: @Sendable (String) -> Void
@@ -436,6 +437,7 @@ public actor YuyuAccount {
     }
     status = stored.map { .signedIn($0.account) } ?? .signedOut
     launchStatus = status
+    unreadAtLaunch = isUnread
     pairing = Mutex(
       store.owner(stored, instance: service.instance, generation: storedGeneration, policy: effectivePolicy))
     session?.observe(observer) { [weak self] in Task { await self?.follow() } }

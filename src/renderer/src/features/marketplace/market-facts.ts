@@ -2,7 +2,7 @@
 
 import { linkText } from '@shared/listing-links'
 import type { TFunction } from 'i18next'
-import { calendarDate, monthDay } from '@renderer/lib/format'
+import { calendarDate, clockTime, daysBefore, monthDay, monthDayTime } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { repoLabel } from './item-page-facts'
 import type { MarketFact } from './market-ui'
@@ -11,6 +11,11 @@ import { classifyMcpSignIn } from '@shared/marketplace-item'
 import { isHere } from './service-site'
 
 type T = TFunction<'marketplace'>
+
+/** "Today 09:13", or the day and the time. */
+export function marketWhen(t: T, at: number): string {
+  return daysBefore(at) === 0 ? t('market.item.today', { time: clockTime(at) }) : monthDayTime(at)
+}
 
 export function installsFact(t: T, value: number | null | undefined): MarketFact | null {
   return value

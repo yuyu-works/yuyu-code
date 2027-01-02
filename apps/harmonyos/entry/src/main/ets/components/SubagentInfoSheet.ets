@@ -7,7 +7,7 @@
 // - Output speed + 12-request sparkline (omitted when unreported)
 // No Compact, MCP, plan limits, or edit controls.
 
-import { rawSessionIdOf } from '@yuyu/kit';
+import { effectiveContextSize, rawSessionIdOf } from '@yuyu/kit';
 import type {
   OutputSpeed,
   OutputSpeedReading,
@@ -181,8 +181,12 @@ export struct SubagentInfoSheet {
 
   private usage(): SessionUsage | undefined {
     const u = this.thread.usage;
-    if (u !== undefined && u.size > 0 && u.used > 0 && u.pending !== true) return u;
+    if (u !== undefined && effectiveContextSize(u) > 0 && u.used > 0 && u.pending !== true) return u;
     return undefined;
+  }
+
+  private usageCapacity(): number {
+    return effectiveContextSize(this.usage());
   }
 
   private cacheSnapshot(): PromptCacheSnapshot | null {
@@ -464,7 +468,7 @@ export struct SubagentInfoSheet {
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink);
                 Blank();
-                Text(`${UsageFormat.count(this.usage()!.used, this.strings.language)} / ${UsageFormat.count(this.usage()!.size, this.strings.language)}`)
+                Text(`${UsageFormat.count(this.usage()!.used, this.strings.language)} / ${UsageFormat.count(this.usageCapacity(), this.strings.language)}`)
                   .fontSize(this.font(13))
                   .fontFamily(MONO_FONT_FAMILY)
                   .fontColor(this.palette.ink3)
@@ -478,7 +482,7 @@ export struct SubagentInfoSheet {
                 hasBreakdown: false,
                 buffer: 0,
                 used: this.usage()!.used,
-                capacity: Math.max(1, this.usage()!.size),
+                capacity: Math.max(1, this.usageCapacity()),
                 palette: this.palette,
                 isDark: this.isDark,
               })
@@ -487,13 +491,13 @@ export struct SubagentInfoSheet {
               this.ContextBreakdownRow(
                 sessionStrings(this.strings.language).infoUsed,
                 this.usage()!.used,
-                this.usage()!.used / Math.max(1, this.usage()!.size),
-                contextPieTint(this.usage()!.used / Math.max(1, this.usage()!.size), this.palette),
+                Math.min(1, this.usage()!.used / Math.max(1, this.usageCapacity())),
+                contextPieTint(Math.min(1, this.usage()!.used / Math.max(1, this.usageCapacity())), this.palette),
               );
               this.ContextBreakdownRow(
                 sessionStrings(this.strings.language).infoRemaining,
-                Math.max(0, this.usage()!.size - this.usage()!.used),
-                1 - Math.min(1, this.usage()!.used / Math.max(1, this.usage()!.size)),
+                Math.max(0, this.usageCapacity() - this.usage()!.used),
+                1 - Math.min(1, this.usage()!.used / Math.max(1, this.usageCapacity())),
                 this.palette.selected,
               );
             }

@@ -1,6 +1,6 @@
 // Regression tests for reply-cards prompts, readers, files, answers, and steps.
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseReplyCard } from '@shared/reply-cards'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
@@ -17,6 +17,7 @@ import { readFiles, readQuestions } from '@renderer/features/session/reply-cards
 import ReplyCardView from '@renderer/features/session/reply-cards/reply-card'
 import { seriesOf } from '@renderer/features/session/reply-cards/series'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useFilesStore, type ProjectFiles } from '@renderer/stores/files'
 import { useReplyCardsStore } from '@renderer/stores/reply-cards'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -139,6 +140,73 @@ afterEach(() => {
   useReplyCardsStore.setState({ byKey: {} })
   useThreadsStore.setState({ replicas: {} })
   guard.restore()
+})
+
+describe('check totals', () => {
+  it('keeps counts and the colored bar for mixed results', async () => {
+    const source = [
+      '| Name | State | Count |',
+      '| --- | --- | --- |',
+      '| A | ok | 46 |',
+      '| B | failed | 2 |',
+    ].join('\n')
+    const { container } = render(
+      <TooltipProvider>
+        <ReplyCardView name="checks" source={source} done sessionId={SESSION} />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    expect(container.querySelector('.rc-sum [data-state="ok"] b')?.textContent).toBe('46')
+    expect(container.querySelector('.rc-sum [data-state="bad"] b')?.textContent).toBe('2')
+    expect(container.querySelectorAll('.rc-cells i')).toHaveLength(2)
+  })
+
+  it.each([
+    { width: 280, title: 'CI', beside: false },
+    { width: 760, title: 'CI', beside: true },
+    { width: 760, title: '', beside: false },
+  ])(
+    'sums passing counts once at $width px with title "$title"',
+    async ({ width, title, beside }) => {
+      const size = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width)
+      try {
+        const source = [
+          ...(title ? ['title: ' + title] : []),
+          '| Name | State | Count |',
+          '| --- | --- | --- |',
+          '| A | ok | 46 |',
+          '| B | ok | 18 |',
+        ].join('\n')
+        const { container } = render(
+          <TooltipProvider>
+            <ReplyCardView name="checks" source={source} done sessionId={SESSION} />
+          </TooltipProvider>,
+          guard.rootOptions,
+        )
+        await settle()
+        expect(container.querySelector('[data-card="checks"]')?.hasAttribute('data-narrow')).toBe(
+          width === 280,
+        )
+        expect(container.querySelectorAll('.rc-sum')).toHaveLength(1)
+        const total = container.querySelector('.rc-sum [data-state="ok"] b')!
+        expect(total.textContent).toBe('64')
+        expect(!!total.closest('.rc-head-aside')).toBe(beside)
+        expect(container.querySelector('.rc-cells')).toBeNull()
+        if (beside) {
+          fireEvent.click(screen.getByLabelText('Enlarge'))
+          await settle()
+          const enlarged = [document.body, ...getProtectedOverlayRoots()]
+            .map((root) => root.querySelector('.rc-large [data-card="checks"]'))
+            .find(Boolean)
+          expect(enlarged).toBeTruthy()
+          expect(enlarged?.querySelector('.rc-sum b')?.textContent).toBe('64')
+        }
+      } finally {
+        size.mockRestore()
+      }
+    },
+  )
 })
 
 // yuyu: keep the original prompts and matching assertions, but distinguish requesting

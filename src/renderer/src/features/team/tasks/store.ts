@@ -124,6 +124,7 @@ interface TaskStore {
   /** The runs of this computer; null until read. */
   runs: TeamTaskRun[] | null
   inbox: TeamTaskInboxItem[]
+  pausedInboxes: string[]
   /** The projects' folders on this computer as they were last looked at. */
   folders: Record<string, LocalRepoBindingRecord>
   /** The project last looked at, by team. */
@@ -142,6 +143,7 @@ const NOTHING: TaskStore = {
   presence: {},
   runs: null,
   inbox: [],
+  pausedInboxes: [],
   folders: {},
   project: {},
   filter: 'all',
@@ -440,7 +442,10 @@ async function readInbox(teamId: string): Promise<void> {
   const result = await ask((client) => client.inbox())
   if (!result.ok || !isLatest()) return
   const { items, servers } = result.data
-  useTaskStore.setState({ inbox: items })
+  useTaskStore.setState({
+    inbox: items,
+    pausedInboxes: servers.filter((s) => s.updateRequired).map((s) => s.instanceId),
+  })
   // An alert does not tell a task that somebody declined from one that nobody has claimed yet.
   const { open } = useTaskStore.getState()
   const alerts = items.filter(
@@ -863,10 +868,17 @@ export function useSending() {
     async <T>(name: string, call: () => Promise<TeamTaskResult<T>>): Promise<TeamTaskResult<T>> => {
       setSending(name)
       setFailure(null)
-      const result = await call()
-      setSending(null)
-      if (!result.ok) setFailure(result)
-      return result
+      try {
+        const result = await call()
+        if (!result.ok) setFailure(result)
+        return result
+      } catch {
+        const interrupted = { ok: false, code: 'service' } as const
+        setFailure(interrupted)
+        return interrupted
+      } finally {
+        setSending(null)
+      }
     },
     [],
   )

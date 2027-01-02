@@ -617,6 +617,10 @@ export class UsageFeed {
         return;
       }
       const total = parseUsageTotal(await this.call(hostId, 'usage.total', { from: day, to: calendar.add(1, day) }));
+      if (total.total === 0 && this.epochs.get(hostId) === epoch) {
+        const status = parseUsageStatus(await this.call(hostId, 'usage.status', null));
+        if (status.unavailable !== false) throw new Error('Could not confirm empty usage');
+      }
       if (this.epochs.get(hostId) === epoch && this.availableHosts.some((host: UsageHost): boolean => host.id === hostId)) {
         this.totals.set(hostId, { day, offset, total, file });
       }

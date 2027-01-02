@@ -65,6 +65,8 @@ data class MediaFile(
     val size: Int,
     val width: Int? = null,
     val height: Int? = null,
+    /** 磁盘上的修改时间（毫秒，可带小数）；旧主机不提供。 */
+    val mtimeMs: Double? = null,
 )
 
 /** `media.read` 分片读取响应。 */

@@ -416,6 +416,7 @@ const MainAreaContent = memo(function MainAreaContent({
       <PageSheet>
         <PartBoundary>
           <RoutinePage
+            view={main}
             key={`new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}:${main.projectPath ?? ''}`}
             example={main.example ?? null}
             duplicate={main.duplicate ?? null}

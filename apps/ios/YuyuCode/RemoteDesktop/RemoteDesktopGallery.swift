@@ -27,6 +27,129 @@
       return CGSize(width: sides[0], height: sides[1])
     }
 
+    /// Sample stored shortcuts for staging gallery screenshots (`-KettuRemoteState shortcuts`).
+    static func shortcuts(isMac: Bool) -> [RemoteDesktopShortcut] {
+      guard
+        has("shortcuts") || has("shortcuts12") || has("landscape-long") || has("add-duplicate") || has("edit")
+      else { return [] }
+      if has("landscape-long") {
+        if isMac {
+          return [
+            RemoteDesktopShortcut.custom(
+              id: "u-00000001", name: nil, key: .init(code: "Space", modifiers: [.shift, .meta]), hand: true),
+            RemoteDesktopShortcut.custom(
+              id: "u-00000002", name: nil, key: .init(code: "Escape", modifiers: [.alt, .meta]), hand: true),
+            RemoteDesktopShortcut.custom(
+              id: "u-00000003", name: nil, key: .init(code: "KeyK", modifiers: [.ctrl, .alt, .shift, .meta]),
+              hand: true),
+            RemoteDesktopShortcut.custom(
+              id: "u-00000004", name: nil, key: .init(code: "PageDown", modifiers: [.meta]), hand: true),
+          ].compactMap { $0 }
+        }
+        return [
+          RemoteDesktopShortcut.custom(
+            id: "u-00000001", name: nil, key: .init(code: "Backspace", modifiers: [.ctrl, .shift]), hand: true,
+            isMac: false),
+          RemoteDesktopShortcut.custom(
+            id: "u-00000002", name: nil, key: .init(code: "F12", modifiers: [.meta, .ctrl, .alt, .shift]),
+            hand: true, isMac: false),
+        ].compactMap { $0 }
+      }
+      if has("shortcuts12") {
+        let presets = RemoteDesktopShortcut.presets(isMac: isMac).prefix(10).compactMap {
+          RemoteDesktopShortcut.preset($0.id, isMac: isMac, hand: true)
+        }
+        let reopen = RemoteDesktopShortcut.custom(
+          id: "u-00000001", name: nil,
+          key: .init(code: "KeyT", modifiers: isMac ? [.shift, .meta] : [.ctrl, .shift]), hand: true, isMac: isMac)
+        let build = RemoteDesktopShortcut.custom(
+          id: "u-00000002", name: "Build",
+          key: .init(code: "KeyB", modifiers: isMac ? [.meta] : [.ctrl]), hand: true, isMac: isMac)
+        return presets + [reopen, build].compactMap { $0 }
+      }
+      let keepScreenshotAtHand = !has("add") || has("add-duplicate")
+      if isMac {
+        return [
+          RemoteDesktopShortcut.preset("switchApp", isMac: true, hand: true),
+          keepScreenshotAtHand ? RemoteDesktopShortcut.preset("screenshot", isMac: true, hand: true) : nil,
+          RemoteDesktopShortcut.custom(
+            id: "u-00000001", name: nil, key: .init(code: "KeyT", modifiers: [.shift, .meta]), hand: true),
+          RemoteDesktopShortcut.preset("lockScreen", isMac: true, hand: true),
+          RemoteDesktopShortcut.preset("search", isMac: true, hand: true),
+          RemoteDesktopShortcut.custom(
+            id: "u-00000002", name: "Build", key: .init(code: "KeyB", modifiers: [.meta]), hand: false),
+        ].compactMap { $0 }
+      }
+      return [
+        RemoteDesktopShortcut.preset("switchApp", isMac: false, hand: true),
+        keepScreenshotAtHand ? RemoteDesktopShortcut.preset("screenshot", isMac: false, hand: true) : nil,
+        RemoteDesktopShortcut.custom(
+          id: "u-00000001", name: nil, key: .init(code: "KeyT", modifiers: [.ctrl, .shift]), hand: true, isMac: false),
+        RemoteDesktopShortcut.preset("startMenu", isMac: false, hand: true),
+        RemoteDesktopShortcut.preset("taskView", isMac: false, hand: true),
+        RemoteDesktopShortcut.custom(
+          id: "u-00000002", name: "Build", key: .init(code: "KeyB", modifiers: [.ctrl]), hand: false, isMac: false),
+      ].compactMap { $0 }
+    }
+
+    static var hasEditorState: Bool {
+      has("manage") || has("add") || has("add-other") || has("add-duplicate") || has("edit")
+    }
+
+    /// Opens the Manage, Add, or Edit sheet directly to a reproducible state for gallery screenshots.
+    @MainActor static func stageEditor(for stream: RemoteDesktopStream) {
+      let store = stream.shortcuts
+      let mac = stream.hostIsMacOS
+      store.openEditor()
+      guard let editor = store.editor else { return }
+      if has("add-duplicate") {
+        store.startAdding()
+        if mac {
+          editor.draft.toggle(.shift)
+          editor.draft.toggle(.meta)
+          editor.draft.select("Digit4")
+        } else {
+          editor.draft.toggle(.meta)
+          editor.draft.toggle(.shift)
+          editor.draft.select("KeyS")
+        }
+        editor.tab = .lettersAndNumbers
+        if let key = editor.draft.key(isMac: mac) {
+          editor.name = RemoteDesktopShortcut.recognizedTitle(for: key, mac: mac) ?? ""
+        }
+        editor.nameEdited = false
+        editor.atHand = true
+      } else if has("add-other") {
+        store.startAdding()
+        editor.draft.toggle(mac ? .ctrl : .meta)
+        editor.draft.select("Space")
+        editor.tab = .other
+        if let key = editor.draft.key(isMac: mac) {
+          editor.name = RemoteDesktopShortcut.recognizedTitle(for: key, mac: mac) ?? ""
+        }
+        editor.nameEdited = false
+        editor.atHand = true
+      } else if has("add") {
+        store.startAdding()
+        editor.draft.toggle(.shift)
+        editor.draft.toggle(.meta)
+        editor.draft.select("Digit4")
+        editor.tab = .lettersAndNumbers
+        if let key = editor.draft.key(isMac: mac) {
+          editor.name = RemoteDesktopShortcut.recognizedTitle(for: key, mac: mac) ?? ""
+        }
+        editor.nameEdited = false
+        editor.atHand = true
+      } else if has("edit") {
+        let custom =
+          store.groups.all.first(where: { $0.isCustom && $0.name != nil })
+          ?? store.groups.all.first(where: \.isCustom)
+        if let custom {
+          store.startEditing(custom, title: custom.spokenTitle(mac: mac))
+        }
+      }
+    }
+
     /// "privacy" adds the tile, "covered" selects it and "uncovered" shows the warning.
     static var privacy: RemoteDesktopPrivacy {
       var privacy = RemoteDesktopPrivacy()
@@ -44,6 +167,159 @@
       return RemoteDesktopCursorState(
         x: 0.46, y: 0.42, visible: name != "hidden",
         shape: RemoteDesktopCursorState.Shape(rawValue: name) ?? .arrow)
+    }
+
+    static var targetLandscapeMask: UIInterfaceOrientationMask {
+      has("cutout-right") ? .landscapeLeft : .landscapeRight
+    }
+
+    static var initialLandscapeMask: UIInterfaceOrientationMask? {
+      (has("start-landscape") || has("turns")) ? targetLandscapeMask : nil
+    }
+
+    static var hasTurnSequence: Bool {
+      has("turn-after-2s") || has("start-landscape") || has("turns") || has("turn-back")
+    }
+
+    private static func matches(_ orientation: UIInterfaceOrientation, _ mask: UIInterfaceOrientationMask) -> Bool {
+      switch mask {
+      case .portrait: orientation == .portrait
+      case .landscapeLeft: orientation == .landscapeLeft
+      case .landscapeRight: orientation == .landscapeRight
+      default: orientation.isLandscape
+      }
+    }
+
+    private static func orientationName(_ orientation: UIInterfaceOrientation) -> String {
+      switch orientation {
+      case .portrait: "portrait"
+      case .portraitUpsideDown: "portraitUpsideDown"
+      case .landscapeLeft: "landscapeLeft"
+      case .landscapeRight: "landscapeRight"
+      default: "unknown"
+      }
+    }
+
+    @MainActor static func ensureOrientation(_ mask: UIInterfaceOrientationMask, settleMs: Int = 800) async {
+      OrientationLock.requestGalleryOrientation(mask)
+      for _ in 0..<20 {
+        if matches(OrientationLock.galleryOrientation, mask) { break }
+        try? await Task.sleep(for: .milliseconds(100))
+        if Task.isCancelled { return }
+        OrientationLock.requestGalleryOrientation(mask)
+      }
+      try? await Task.sleep(for: .milliseconds(settleMs))
+    }
+
+    @MainActor static func stageTurns() async {
+      if has("turn-after-2s") {
+        try? await Task.sleep(for: .seconds(2))
+        guard !Task.isCancelled else { return }
+        logScrollState(stage: "before-turn")
+        await ensureOrientation(targetLandscapeMask, settleMs: 800)
+        guard !Task.isCancelled else { return }
+        logScrollState(stage: "ready")
+      } else if has("start-landscape") {
+        await ensureOrientation(targetLandscapeMask, settleMs: 800)
+        guard !Task.isCancelled else { return }
+        logScrollState(stage: "ready")
+      } else if has("turns") {
+        await ensureOrientation(targetLandscapeMask, settleMs: 500)
+        guard !Task.isCancelled else { return }
+        logScrollState(stage: "start-landscape")
+        for round in 1...3 {
+          await ensureOrientation(.portrait, settleMs: 700)
+          guard !Task.isCancelled else { return }
+          logScrollState(stage: "round-\(round)-portrait")
+          await ensureOrientation(targetLandscapeMask, settleMs: 800)
+          guard !Task.isCancelled else { return }
+          logScrollState(stage: "round-\(round)-landscape")
+        }
+        logScrollState(stage: "ready")
+      } else if has("turn-back") {
+        try? await Task.sleep(for: .milliseconds(900))
+        guard !Task.isCancelled else { return }
+        scrollShortcutBarHorizontally(to: 140)
+        try? await Task.sleep(for: .milliseconds(350))
+        guard !Task.isCancelled else { return }
+        logScrollState(stage: "scrolled-portrait")
+        await ensureOrientation(targetLandscapeMask, settleMs: 800)
+        guard !Task.isCancelled else { return }
+        logScrollState(stage: "turned-landscape")
+        await ensureOrientation(.portrait, settleMs: 800)
+        guard !Task.isCancelled else { return }
+        logScrollState(stage: "ready")
+      }
+    }
+
+    @MainActor private static func allScrollViews() -> [UIScrollView] {
+      var found: [UIScrollView] = []
+      func walk(_ view: UIView) {
+        if let scroll = view as? UIScrollView { found.append(scroll) }
+        for child in view.subviews { walk(child) }
+      }
+      for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+        for window in scene.windows where !window.isHidden { walk(window) }
+      }
+      return found
+    }
+
+    @MainActor static func scrollShortcutBarHorizontally(to offsetX: CGFloat) {
+      for sv in allScrollViews() where sv.contentSize.width > sv.bounds.width + 1 && sv.bounds.height <= 90 {
+        let clamped = min(offsetX, max(0, sv.contentSize.width - sv.bounds.width))
+        sv.setContentOffset(CGPoint(x: clamped, y: sv.contentOffset.y), animated: false)
+      }
+    }
+
+    @MainActor static func logScrollState(stage: String) {
+      guard let path = UserDefaults.standard.string(forKey: "KettuRemoteLog") else { return }
+      let rectDict: (CGRect) -> [String: Double] = { r in
+        ["x": Double(r.origin.x), "y": Double(r.origin.y), "w": Double(r.size.width), "h": Double(r.size.height)]
+      }
+      let insetsDict: (UIEdgeInsets) -> [String: Double] = { i in
+        ["t": Double(i.top), "l": Double(i.left), "b": Double(i.bottom), "r": Double(i.right)]
+      }
+      let windowSafe: [String: Double] =
+        UIApplication.shared.connectedScenes
+        .compactMap { $0 as? UIWindowScene }
+        .first?.windows.first(where: { !$0.isHidden })
+        .map { insetsDict($0.safeAreaInsets) } ?? [:]
+      let scrolls: [[String: Any]] = allScrollViews().map { sv in
+        let winFrame = sv.convert(sv.bounds, to: nil)
+        let firstChild = sv.subviews.first.map { rectDict($0.convert($0.bounds, to: nil)) } ?? [:]
+        return [
+          "id": String(describing: Unmanaged.passUnretained(sv).toOpaque()),
+          "frame": rectDict(sv.frame),
+          "winFrame": rectDict(winFrame),
+          "bounds": rectDict(sv.bounds),
+          "contentOffset": ["x": Double(sv.contentOffset.x), "y": Double(sv.contentOffset.y)],
+          "contentSize": ["w": Double(sv.contentSize.width), "h": Double(sv.contentSize.height)],
+          "contentInset": insetsDict(sv.contentInset),
+          "adjustedContentInset": insetsDict(sv.adjustedContentInset),
+          "safeAreaInsets": insetsDict(sv.safeAreaInsets),
+          "adjustBehavior": sv.contentInsetAdjustmentBehavior.rawValue,
+          "alwaysBounceH": sv.alwaysBounceHorizontal,
+          "alwaysBounceV": sv.alwaysBounceVertical,
+          "clipsToBounds": sv.clipsToBounds,
+          "firstChildWin": firstChild,
+        ]
+      }
+      let payload: [String: Any] = [
+        "stage": stage,
+        "orientation": orientationName(OrientationLock.galleryOrientation),
+        "windowSafeArea": windowSafe,
+        "scrollViews": scrolls,
+      ]
+      guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else { return }
+      appendLogLine(data, to: path)
+    }
+
+    private static func appendLogLine(_ line: Data, to path: String) {
+      if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+      guard let file = FileHandle(forWritingAtPath: path) else { return }
+      defer { try? file.close() }
+      _ = try? file.seekToEnd()
+      try? file.write(contentsOf: line + Data("\n".utf8))
     }
 
     /// Adds a line with what a computer would have been sent.

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { costText } from '@renderer/features/sidebar/usage-row'
+import { useTodayCachedText } from '@renderer/features/sidebar/usage-tooltip'
 import { dayOf } from '@renderer/features/usage/model'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { tokens } from '@renderer/lib/format'
@@ -25,12 +26,14 @@ export function UsageButton({
   const tokenUnit = useTokenUnit()
   const today = useUsageStore((s) => s.today)
   const cost = costText(useUsageStore((s) => s.todayCosts))
+  const cached = useTodayCachedText()
   const day = dayOf(useNow())
   // A new day starts from nothing, whether or not a turn ends to say so.
   useEffect(() => void loadToday(), [day])
   const lines = [
     ...(today === null ? [] : [t('nav.today', { tokens: tokens(today, tokenUnit) })]),
     ...(cost ? [t('nav.todayCost', { cost })] : []),
+    ...(cached ? [cached] : []),
   ]
   return (
     <Tooltip>

@@ -68,12 +68,83 @@ class RemoteDesktopInputPolicyTest {
             picture: Boolean = true,
         ) = drawsPointer(picture, mode, control, keys, hostShowsPointer = host, pointerInPicture = inPicture)
         assertTrue(drawn(TRACKPAD, keys = false, host = false, inPicture = true))
+        assertFalse(drawn(TRACKPAD, keys = false, host = true, inPicture = true), "the picture already shows a visible pointer")
+        assertFalse(drawn(TRACKPAD, keys = true, host = true, inPicture = true), "mouse keys do not overlay a visible host pointer")
+        assertTrue(drawn(TRACKPAD, keys = false, host = true, inPicture = false))
         assertTrue(drawn(DIRECT, host = false))
         assertFalse(drawn(DIRECT, keys = false))
         assertFalse(drawn(DIRECT, inPicture = true), "the picture shows it already")
         assertTrue(drawn(DIRECT, control = false, keys = false))
         assertFalse(drawn(TRACKPAD, control = false, host = false))
         assertFalse(drawn(TRACKPAD, picture = false))
+    }
+
+    @Test
+    fun `hidden host cursor still draws for trackpad and external mouse while staying hidden for view-only and touch`() {
+        for (inPicture in listOf(false, true)) {
+            assertTrue(
+                drawsPointer(
+                    hasPicture = true,
+                    mode = TRACKPAD,
+                    canControl = true,
+                    mouseKeysShown = false,
+                    hostShowsPointer = false,
+                    pointerInPicture = inPicture,
+                ),
+            )
+            for (mode in RemoteDesktopTouchMode.entries) {
+                assertTrue(
+                    drawsPointer(
+                        hasPicture = true,
+                        mode = mode,
+                        canControl = true,
+                        mouseKeysShown = false,
+                        hostShowsPointer = false,
+                        pointerInPicture = inPicture,
+                        mouseOver = true,
+                    ),
+                )
+            }
+            assertFalse(
+                drawsPointer(
+                    hasPicture = true,
+                    mode = DIRECT,
+                    canControl = true,
+                    mouseKeysShown = false,
+                    hostShowsPointer = false,
+                    pointerInPicture = inPicture,
+                ),
+            )
+            for (mode in RemoteDesktopTouchMode.entries) {
+                assertFalse(
+                    drawsPointer(
+                        hasPicture = true,
+                        mode = mode,
+                        canControl = false,
+                        mouseKeysShown = false,
+                        hostShowsPointer = false,
+                        pointerInPicture = inPicture,
+                    ),
+                )
+            }
+        }
+        for (mode in RemoteDesktopTouchMode.entries) {
+            for (control in listOf(true, false)) {
+                for (mouseOver in listOf(false, true)) {
+                    assertFalse(
+                        drawsPointer(
+                            hasPicture = true,
+                            mode = mode,
+                            canControl = control,
+                            mouseKeysShown = true,
+                            hostShowsPointer = true,
+                            pointerInPicture = true,
+                            mouseOver = mouseOver,
+                        ),
+                    )
+                }
+            }
+        }
     }
 
     @Test

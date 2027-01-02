@@ -12,10 +12,11 @@ import { teamIdText } from './TeamKeys';
 /**
  * - `offline`: nobody answered, something else did, or the server cannot for now. It says nothing about the team.
  * - `signed-out`: the server wants a new sign-in.
+ * - `update-required`: keep verified content until a newer client can reopen it.
  * - `refused`: the server itself said no, for the reason in `code`.
  * - `later`: it was asked enough for now, so this has to wait.
  */
-export type TeamRequestTrouble = 'offline' | 'signed-out' | 'refused' | 'later';
+export type TeamRequestTrouble = 'offline' | 'signed-out' | 'update-required' | 'refused' | 'later';
 
 /** A record as JSON has it. */
 export type TeamJson = Record<string, unknown>;
@@ -312,7 +313,15 @@ function notTheServer(): TeamRequestError {
   return new TeamRequestError('offline', 'network');
 }
 
+/** A proxy can issue a 426 of its own. Only the team's explicit response stops requests. */
+export function teamUpdateRequired(response: AccountResponse): boolean {
+  return response.status === 426 && readServiceFailure(response)?.error === 'client_upgrade_required';
+}
+
 function readRefusal(response: AccountResponse): TeamRequestError {
+  if (teamUpdateRequired(response)) {
+    return new TeamRequestError('update-required', 'client_upgrade_required', {}, 426);
+  }
   const failure = readServiceFailure(response);
   const code = failure !== null && failure.error !== undefined ? failure.error : '';
   if (!SERVER_CODE_RE.test(code)) {
@@ -338,6 +347,7 @@ function readRefusal(response: AccountResponse): TeamRequestError {
 // Keep the status even when an older server or a proxy sends HTML. Never retain a reflected request body.
 function leaveRefusal(response: AccountResponse): TeamRequestError {
   const failure = readRefusal(response);
+  if (failure.trouble === 'update-required') return failure;
   const status = response.status;
   if (status === 401) {
     return new TeamRequestError('signed-out', 'invalid_token', {}, status);
@@ -1002,7 +1012,7 @@ export class TeamApi {
       response = await this.sender(request);
     } catch (error) {
       // A locally delayed operation sent nothing. It cannot use the budget or trip the offline cutoff.
-      if (error instanceof TeamRequestError && error.status === 429) {
+      if (error instanceof TeamRequestError && (error.status === 429 || error.trouble === 'update-required')) {
         this.asked = Math.max(0, this.asked - 1);
         throw error;
       }

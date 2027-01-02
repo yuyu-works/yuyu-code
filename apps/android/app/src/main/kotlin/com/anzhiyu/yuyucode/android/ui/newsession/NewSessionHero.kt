@@ -408,6 +408,9 @@ internal fun NewSessionLatestArtifactsRow(
     }
 }
 
+internal val HostUiState.canRetryNewSession: Boolean
+    get() = canRetry && !needsYuyuUpdate
+
 /**
  * Shown in New Session when no computer is paired or no paired computer is currently connected
  * (explicitly surfaces `"Update Kettu on this computer to connect"` instead of generic Offline).
@@ -512,12 +515,13 @@ internal fun NewSessionNoHostCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (!needsUpdate) {
+                    val remote = host.remote
+                    if (st?.canRetryNewSession == true && remote != null) {
                         YuyuButton(
                             text = YuyuStrings.t("Retry"),
                             style = YuyuButtonStyle.Subtle,
                             compact = true,
-                            onClick = { host.remote?.retry() },
+                            onClick = { remote.retry() },
                         )
                     }
                 }

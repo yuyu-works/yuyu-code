@@ -41,7 +41,7 @@ import { useStepBack } from './use-step-back'
 /** One grid holds this many of all kinds; more than that is told apart by kind. */
 const FEW = 6
 
-const isPicture = (kind: SortableMarketCategory): boolean =>
+const isPicture = (kind: SortableMarketCategory | null): boolean =>
   kind === 'workflow' || kind === 'themes'
 
 export function AuthorPage({
@@ -357,4 +357,6 @@ const KIND = {
   workflow: 'workflow',
   plugin: 'plugins',
   card: 'cards',
+  botTemplate: 'templates',
+  role: 'templates',
 } as const

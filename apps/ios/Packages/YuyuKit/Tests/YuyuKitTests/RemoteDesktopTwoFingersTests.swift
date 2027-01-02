@@ -437,10 +437,16 @@ import Testing
       apply(engine.touchesCancelled(cancelled, at: time, in: context))
     }
 
+    mutating func setControl(_ allowed: Bool) {
+      let changed = RemoteDesktopCanvasTouch.controlChanged(from: context.canControl, to: allowed)
+      context.canControl = allowed
+      if changed { environmentChange(controlChanged: true) }
+    }
+
     mutating func environmentChange(
       modeChanged: Bool = false,
       countsChanged: Bool = false,
-      controlLost: Bool = false,
+      controlChanged: Bool = false,
       displayChanged: Bool = false
     ) {
       active.removeAll()
@@ -448,7 +454,7 @@ import Testing
         engine.handleEnvironmentChange(
           modeChanged: modeChanged,
           countsChanged: countsChanged,
-          controlLost: controlLost,
+          controlChanged: controlChanged,
           displayChanged: displayChanged,
           countsClicks: context.countsClicks
         )
@@ -558,6 +564,119 @@ import Testing
       #expect(!h.wheels.isEmpty)
       #expect(h.wheels.allSatisfy { $0.dy.rounded() == $0.dy && $0.dy > 0 })
       #expect(abs(h.scrolledY - 20.0 * scale) <= 1.0, "mac=\(isMac) scrolled=\(h.scrolledY)")
+    }
+  }
+
+  @Test(arguments: [true, false], [true, false])
+  func shortcutRowKeepsThePinchAnchor(isTrackpad: Bool, enabled: Bool) throws {
+    for portrait in [false, true] {
+      var h = Harness(isTrackpad: isTrackpad)
+      let video = portrait ? CGSize(width: 1080, height: 1920) : CGSize(width: 1920, height: 1080)
+      h.context.videoSize = .init(width: video.width, height: video.height)
+      h.context.containerSize = .init(width: 375, height: 667)
+      let center = Point(x: 187.5, y: 333.5)
+      func target() throws -> Point {
+        try #require(
+          h.context.viewport.normalizedPoint(
+            for: center, videoSize: h.context.videoSize, containerSize: h.context.containerSize, clampToBounds: false))
+      }
+      func relayout() -> Bool {
+        let layout = RemoteDesktopControlLayout(
+          size: CGSize(width: 375, height: 667), safe: .init(), video: video, cutoutOnRight: false,
+          showsLatency: true, hasShortcuts: enabled)
+        h.context.viewport.covers = layout.covers
+        return layout.shortcuts != nil
+      }
+      #expect(relayout() == enabled)
+      var last = try target()
+      h.down(Harness.pair(x: center.x, y: center.y, span: 100))
+      let steps = Array(101...210)
+      for percent in steps + Array((99...209).reversed()) {
+        h.wait(0.01)
+        h.move(Harness.pair(x: center.x, y: center.y, span: 110 * Double(percent) / 100))
+        let before = try target()
+        #expect(relayout() == enabled)
+        let after = try target()
+        #expect(abs(before.y - after.y) < 0.000001)
+        #expect(abs(last.y - after.y) < 0.01)
+        #expect(abs(after.x - 0.5) < 0.000001)
+        if !portrait { #expect(abs(after.y - 0.5) < 0.000001) }
+        last = after
+      }
+      h.up()
+      #expect(relayout() == enabled && h.wheels.isEmpty)
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func pinchStartingWhileTypingKeepsTheUnreservedPicture(isTrackpad: Bool) throws {
+    var h = Harness(isTrackpad: isTrackpad)
+    h.context.containerSize = .init(width: 375, height: 667)
+    let center = Point(x: 187.5, y: 333.5)
+    func layout(typing: Bool) -> RemoteDesktopControlLayout {
+      RemoteDesktopControlLayout(
+        size: CGSize(width: 375, height: 667), safe: .init(), video: CGSize(width: 1920, height: 1080),
+        cutoutOnRight: false, showsLatency: true, hasShortcuts: true, eligible: !typing)
+    }
+    func target() throws -> Point {
+      try #require(
+        h.context.viewport.normalizedPoint(
+          for: center, videoSize: h.context.videoSize, containerSize: h.context.containerSize, clampToBounds: false))
+    }
+    let fit = layout(typing: false)
+    h.context.viewport.covers = fit.covers
+    let typing = layout(typing: true)
+    #expect(typing.shortcuts == nil && typing.free.maxY == 603 && typing.covers == fit.covers)
+    h.context.viewport.covers = typing.covers
+    let original = try target()
+    h.down(Harness.pair(x: center.x, y: center.y, span: 100))
+    h.wait(0.02)
+    h.move(Harness.pair(x: center.x, y: center.y, span: 121))
+    #expect(abs(h.context.viewport.scale - 1.1) < 0.000001)
+    for active in [true, false, true, false] {
+      let current = layout(typing: active)
+      #expect(current.covers == typing.covers)
+      #expect((current.shortcuts == nil) == active)
+      h.context.viewport.covers = current.covers
+      let now = try target()
+      #expect(abs(now.x - original.x) < 0.000001 && abs(now.y - original.y) < 0.000001)
+    }
+    h.wait(0.02)
+    h.move(Harness.pair(x: center.x, y: center.y, span: 231))
+    let larger = layout(typing: false)
+    #expect(larger.covers == typing.covers && larger.shortcuts != nil)
+    #expect(larger.shortcutsCoversPicture(in: h.context.viewport))
+    h.up()
+    h.context.viewport.reset()
+    let reset = layout(typing: false)
+    #expect(reset.covers == fit.covers && reset.shortcuts != nil)
+  }
+
+  @Test(arguments: [true, false])
+  func pinchContinuesWhenTheShortcutStripOverlaysZoomedPicture(isTrackpad: Bool) {
+    for landscape in [false, true] {
+      var h = Harness(isTrackpad: isTrackpad)
+      let size = landscape ? CGSize(width: 844, height: 390) : CGSize(width: 390, height: 844)
+      h.context.containerSize = .init(width: size.width, height: size.height)
+      let y = landscape ? 195.0 : 360.0
+      func pair(_ span: Double) -> [Finger] { Harness.pair(x: size.width / 2, y: y, span: span) }
+      func relayout() -> Bool {
+        let layout = RemoteDesktopControlLayout(
+          size: size, safe: .init(bottom: 28), video: CGSize(width: 1920, height: 1080),
+          cutoutOnRight: false, showsLatency: true, hasShortcuts: true)
+        h.context.viewport.covers = layout.covers
+        return layout.shortcutsCoversPicture(in: h.context.viewport)
+      }
+      _ = relayout()
+      h.down(pair(100))
+      var covered = false
+      for span in [121.0, 220, 300, 330, 220, 100] {
+        h.slide(to: pair(span), duration: 0.12)
+        if relayout() { covered = true }
+        #expect(abs(h.context.viewport.scale - max(1, span / 110)) < 0.0001)
+      }
+      h.up()
+      #expect(covered && h.wheels.isEmpty)
     }
   }
 
@@ -764,7 +883,7 @@ import Testing
         {
           $0.context.canControl = false
           _ = $0.engine.handleEnvironmentChange(
-            modeChanged: false, countsChanged: false, controlLost: true, displayChanged: false,
+            modeChanged: false, countsChanged: false, controlChanged: true, displayChanged: false,
             countsClicks: $0.context.countsClicks
           )
         }
@@ -774,7 +893,7 @@ import Testing
         {
           $0.context.isTrackpad.toggle()
           _ = $0.engine.handleEnvironmentChange(
-            modeChanged: true, countsChanged: false, controlLost: false, displayChanged: false,
+            modeChanged: true, countsChanged: false, controlChanged: false, displayChanged: false,
             countsClicks: $0.context.countsClicks
           )
         }
@@ -783,7 +902,7 @@ import Testing
         "switchedDisplay",
         {
           _ = $0.engine.handleEnvironmentChange(
-            modeChanged: false, countsChanged: false, controlLost: false, displayChanged: true,
+            modeChanged: false, countsChanged: false, controlChanged: false, displayChanged: true,
             countsClicks: $0.context.countsClicks
           )
         }
@@ -855,6 +974,7 @@ import Testing
     let startPanX = h.context.viewport.panX
 
     h.down(Harness.pair(x: 200, y: 200))
+    h.setControl(false)
     h.slide(to: Harness.pair(x: 140, y: 200), duration: 0.2)
     h.up()
     h.wait(1.0)
@@ -1245,6 +1365,34 @@ import Testing
     #expect(!activeDrag && !activeSteer)
     #expect(!h.engine.hasActiveFingers)
   }
+  @Test(arguments: [false, true], ["tap", "drag", "scroll", "twoFingerTap"])
+  func restoringControlRequiresANewTouch(isTrackpad: Bool, gesture: String) {
+    var h = Harness(isTrackpad: isTrackpad, canControl: false)
+    let center = Point(x: 200, y: 200)
+    let pair = gesture == "scroll" || gesture == "twoFingerTap"
+    h.down(pair ? Harness.pair() : [Finger(id: 1, point: center)])
+    h.wait(0.03)
+    h.setControl(false)
+    #expect(h.engine.hasActiveFingers)
+    h.setControl(true)
+    #expect(!h.engine.hasActiveFingers)
+    if gesture == "scroll" {
+      h.slide(to: Harness.pair(y: 265), duration: 0.12)
+    } else if gesture == "drag" {
+      h.slide(to: [Finger(id: 1, point: Point(x: 260, y: 200))], duration: 0.12)
+    }
+    h.up()
+    h.settleTap()
+    #expect(h.actions.isEmpty && !h.engine.isGliding)
+
+    h.down([Finger(id: 3, point: center)])
+    h.wait(0.04)
+    h.up()
+    h.settleTap()
+    let expected: Action = isTrackpad ? .trackpad([.click]) : .directClick(point: center, order: .first)
+    #expect(h.actions == [expected])
+  }
+
   @Test func displayChangeDuringSingleFingerTouchClearsFingersAndReleasesDrag() {
     // 1. Direct touch mid-drag when display switches: releases left button and leaves no ghost finger.
     var direct = Harness(isTrackpad: false)

@@ -11,6 +11,36 @@ import java.time.ZoneId
 
 class UsageTypesTest {
     @Test
+    fun agentTurnsExcludeHeatmapDaysOutsideTheSelection() {
+        val yesterday = TokenParts(input = 4, turns = 4)
+        val today = TokenParts(input = 1, turns = 1)
+        val summary = UsageSummary(days = listOf(
+            DayUsage(0, "a", yesterday), DayUsage(0, "b", yesterday), DayUsage(1, "a", today),
+        ))
+        val days = UsageCalendar().dayTotals(summary, listOf(0.0, 100.0, 200.0), null)
+        val rows = UsageCalendar.agentRows(summary, null, UsageMetric.REQUESTS, UsageScope.KETTU,
+            days, DayRange(100.0, 200.0))
+        assertEquals("a", rows.single().key)
+        assertEquals(1.0, rows.single().value)
+        assertEquals(2, days.first().agentParts.size)
+    }
+
+    @Test
+    fun oneTurnAcrossTwoModelsCountsOnceForItsAgent() {
+        val parts = TokenParts(input = 1, turns = 1, requests = 1)
+        val summary = UsageSummary(
+            days = listOf(DayUsage(0, "a", parts.copy(input = 2, requests = 2)), DayUsage(0, "b", parts)),
+            models = listOf(ModelUsage("a", "x", parts), ModelUsage("a", "y", parts)),
+        )
+        val days = UsageCalendar().dayTotals(summary, listOf(0.0, 100.0), "a")
+        val range = DayRange(0.0, 100.0)
+        val metric = UsageMetric.REQUESTS
+        assertEquals(1.0, UsageCalendar.agentRows(summary, "a", metric, UsageScope.KETTU, days, range).single().value)
+        assertEquals(listOf(1.0, 1.0), UsageCalendar.modelRows(summary, "a", metric, UsageScope.KETTU).map { it.value })
+        assertEquals(2.0, UsageCalendar.agentRows(summary, "a", metric, UsageScope.COMPUTER, days, range).single().value)
+    }
+
+    @Test
     fun subscriptionSourcesUseDifferentClocksForWindowsAndDates() {
         val user = AgentStatus.Subscription.Day("2026-12-31", "user", 300.0)
         val exact = user.copy(day = "2027-01-01", source = "exact", checkedAt = 20.0)
@@ -404,7 +434,7 @@ class UsageTypesTest {
         assertTrue(figures.cacheShare!! in 0.0..1.0)
 
         // Breakdown rows preserve 64-bit totals and compute shares summing to 1.0.
-        val agents = UsageCalendar.agentRows(summary, agent = null, UsageMetric.TOKENS, UsageScope.COMPUTER)
+        val agents = UsageCalendar.agentRows(summary, null, UsageMetric.TOKENS, UsageScope.COMPUTER, dayTotals, range)
         assertEquals(2, agents.size)
         assertEquals(8_150_000_000L, agents[0].total)
         assertEquals(3_403_113_900L, agents[1].total)
@@ -551,6 +581,41 @@ class UsageTypesTest {
         assertTrue(slicedToday.summary.models.isEmpty())
         assertTrue(slicedToday.summary.projects.isEmpty())
         assertEquals(1, slicedToday.summary.clock.size)
+    }
+
+    @Test
+    fun hourlyMergeChecksTheWholeLocalDayAndIgnoresUnrelatedRows() {
+        val local = UsageCalendar(zoneId = ZoneId.of("America/New_York"))
+        val today = LocalDate.of(2026, 11, 1).atStartOfDay(local.zoneId).toInstant().toEpochMilli().toDouble()
+        val range = local.range(UsageRange.Days(1), today, null)
+        val starts = local.hourStarts(range)
+        assertEquals(26, starts.size)
+        val yesterday = local.addDays(-1, today)
+        fun snapshot(tokens: Long, hour: Int, boundaries: List<Double>): UsagePageSnapshot {
+            val row = DayUsage(1, "codex", TokenParts(input = tokens))
+            return UsagePageSnapshot(
+                local, today, listOf(yesterday, today, range.to), range, UsageSummary(days = listOf(row)),
+                HourlyUsageSnapshot(boundaries, UsageSummary(days = listOf(row.copy(day = hour)))),
+            )
+        }
+        val a = snapshot(500, 1, starts)
+        val b = snapshot(200, 2, starts)
+        fun merge(vararg pages: UsagePageSnapshot) =
+            requireNotNull(mergeUsagePageSnapshots(pages.toList(), local, targetRange = range))
+        val hours = requireNotNull(merge(a, b).hourTotals(null))
+        assertEquals(500L, hours[1].total)
+        assertEquals(200L, hours[2].total)
+
+        val shifted = starts.toMutableList().apply { this[2] += 900_000.0 }
+        val wrong = snapshot(200, 2, shifted)
+        assertNull(merge(a, wrong).hourly)
+        assertNull(merge(wrong, wrong).hourly)
+        assertNull(merge(wrong).hourly)
+        assertEquals(700L, merge(a, wrong).dayTotals(null).last().total)
+
+        // The heatmap covers today but this host has usage only on the previous day.
+        val idle = b.copy(summary = UsageSummary(days = listOf(b.summary.days.single().copy(day = 0))), hourly = null)
+        assertEquals(500L, requireNotNull(merge(idle, a).hourTotals(null))[1].total)
     }
 
     @Test

@@ -6,6 +6,7 @@ const REASONS = {
   memory_secret: 'secret',
   memory_full: 'full',
   memory_changed: 'changed',
+  memory_stale: 'stale',
   memory_gone: 'gone',
   memory_off: 'off',
   memory_not_found: 'notFound',

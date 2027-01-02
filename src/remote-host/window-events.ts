@@ -31,6 +31,7 @@ const MAIN_ONLY_EVENTS = new Set([
   'browser.turnEnded',
   'browser.askAnswered',
   'artifacts.runtime',
+  'bot.handoffSettled',
 ])
 
 /** Lightweight metadata events main also consumes (delivered to both main and windows). */
@@ -46,6 +47,9 @@ const MAIN_METADATA_EVENTS = new Set([
   'task.removed',
   'artifacts.changed',
   'artifacts.version',
+  'projects.changed',
+  'bot.changed',
+  'bot.removed',
 ])
 
 /**

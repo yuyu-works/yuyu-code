@@ -7,8 +7,7 @@ struct BotChatHeaderContext {
   let bot: BotView
   let host: HostModel
   let head: BotHeaderState
-  var chatCeiling: BotGrantLevel = .full
-  var isOutsideGroup = false
+  let chatId: String
   var hasNewElsewhere = false
   let creatingChat: Bool
   let newChat: () -> Void
@@ -18,6 +17,65 @@ struct BotChatHeaderContext {
   let onQuickDispatch: () -> Void
   let onOpenProjects: () -> Void
   let onOpenEntries: () -> Void
+
+  /// Read the same chat on each menu redraw and after any device verification.
+  @MainActor
+  func modeItems(
+    sessionId: String?, running: Bool = false, selection: @escaping (BotView) -> (String, ConfigOption)?,
+    pick: @escaping (BotView, String, String) -> Void
+  ) -> [PopItem] {
+    func target() -> (BotView, BotGrantLevel)? {
+      guard host.state.isConnected, let live = host.bot(bot.id), live.createdAt == bot.createdAt,
+        let chat = live.chat(id: chatId), !chat.isOutsideGroup || host.botsLoadedLive, !chat.archived,
+        (chat.sessionId ?? "") == (sessionId ?? "")
+      else { return nil }
+      return (live, live.chatCeiling(for: chat))
+    }
+    guard let (live, ceiling) = target(), let (agentId, mode) = selection(live) else { return [] }
+    func allowed(_ value: String, _ limit: BotGrantLevel) -> Bool {
+      BotPermissionMode.isAllowed(
+        agentId: agentId, mode: value, ceiling: limit, hostVersion: host.admin.details?.version ?? host.info.version)
+    }
+    return ModeMenu.items(
+      mode, agentId: agentId, running: running, isDisabled: { !allowed($0, ceiling) },
+      limits: ceiling == .full
+        ? (String(localized: "Settings › Access"), onOpenProjects)
+        : (String(localized: "Settings › Triggers"), onOpenEntries)
+    ) { value in
+      guard let (current, limit) = target(), let (agent, option) = selection(current),
+        agent == agentId, option.id == mode.id, option.takes(.string(value)), allowed(value, limit)
+      else { return }
+      pick(current, option.id, value)
+    }
+  }
+}
+
+struct BotPermissionSyncNotice: View {
+  let host: HostModel
+  @State private var retrying = false
+
+  var body: some View {
+    Group {
+      if host.botListFailed && !retrying {
+        Button {
+          retrying = true
+          Task {
+            await host.refreshBots()
+            retrying = false
+          }
+        } label: {
+          Text("Couldn’t sync Bot permissions. Tap to retry.", tableName: "Yuyu")
+        }
+      } else {
+        Text("Wait for Bot permissions to sync before sending.", tableName: "Yuyu")
+          .foregroundStyle(Palette.faint)
+      }
+    }
+    .font(Typography.facts)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.horizontal, 10)
+    .padding(.bottom, 7)
+  }
 }
 
 /// Whether the header over a Bot's chat is drawn in: once a finger moves the thread up, until one

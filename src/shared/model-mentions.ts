@@ -20,6 +20,7 @@ import {
 import { isHostPlatform } from './host-mentions'
 import {
   effectiveModeOf,
+  isPlanMode,
   isRankedHarness,
   permissionModeRank,
   resolveInheritedParentMode,
@@ -132,11 +133,15 @@ export function resolveTargetAgentModes(input: {
   parentConfig: readonly ConfigOption[] | null
 }): TargetAgentModes {
   const { targetAgentId, targetConfig, delegateRow, parentAgentId, parentConfig } = input
+  const targetHarness = harnessOf(targetAgentId)
   const modeOpt = targetConfig?.find(
     (o): o is ConfigOption & { type: 'select'; choices: NonNullable<ConfigOption['choices']> } =>
       o.category === 'mode' && o.type === 'select' && Array.isArray(o.choices),
   )
-  const allFromOptions = (modeOpt?.choices ?? []).map((c) => modeChoice(c.value, c))
+  // Match the modes that a child session can actually start in.
+  const allFromOptions = (modeOpt?.choices ?? [])
+    .filter((c) => !(isRankedHarness(targetHarness) && isPlanMode(targetHarness, c.value)))
+    .map((c) => modeChoice(c.value, c))
 
   if (delegateRow && delegateRow.modes.length > 0) {
     const allowedModes = delegateRow.modes.map((m) => modeChoice(m.id, m))
@@ -151,7 +156,6 @@ export function resolveTargetAgentModes(input: {
     return { allModes: [], allowedModes: [], inheritedMode: null }
   }
 
-  const targetHarness = harnessOf(targetAgentId)
   let ceilingRank: ModeRank | null = null
   const parentMode =
     parentAgentId && parentConfig && parentConfig.length > 0

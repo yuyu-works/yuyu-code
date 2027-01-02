@@ -50,13 +50,15 @@ export function resolveBotSessionTargetId(input: ResolveBotSessionTargetInput): 
   return bot.botId
 }
 
-export type BotUnavailableKind = 'loading' | 'offline' | 'unavailable'
+export type BotUnavailableKind = 'loading' | 'offline' | 'unpaired' | 'unavailable'
 
 export interface BotUnavailableStateInput {
   /** Home host ID of the target Bot (`null` for local / unknown bare ID). */
   hostId: string | null
   /** Whether that remote host is currently offline / away. */
   hostOffline: boolean
+  /** Null while this window is still reading the paired computers. */
+  hostPaired?: boolean | null
   /** Whether the target host's Bot list is still loading. */
   hostLoading: boolean
   /** Whether the local Bot list has completed its initial load. */
@@ -68,6 +70,8 @@ export interface BotUnavailableStateInput {
  * a calm loading / offline / temporarily-unavailable state instead of the "New Bot" onboarding page.
  */
 export function resolveBotUnavailableKind(input: BotUnavailableStateInput): BotUnavailableKind {
+  if (input.hostId !== null && input.hostPaired === null) return 'loading'
+  if (input.hostId !== null && input.hostPaired === false) return 'unpaired'
   if (input.hostId !== null && input.hostOffline) return 'offline'
   if (input.hostId !== null ? input.hostLoading : !input.botsLoaded) return 'loading'
   return 'unavailable'

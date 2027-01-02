@@ -32,7 +32,7 @@ import { maskCommand } from '@shared/command-preview'
 import { displayActivityText } from '@shared/yuyu/tool-labels'
 import { currentLocale, translate, type HostMessage } from './i18n'
 import { limitActivityOwner, type ActivitySession } from './sessions/limit-windows'
-import { WORKING } from './workflow/views'
+import { needsTold, WORKING } from './workflow/views'
 
 /** 失败状态在实时活动中的展示窗口（15 分钟）。 */
 export const HOST_ACTIVITY_ERROR_WINDOW_MS = 15 * 60_000
@@ -299,6 +299,7 @@ function isRoundActivelyWorking(round: RoundView, limitedStepIds: ReadonlySet<st
   return (
     WORKING.has(round.state) &&
     !round.awaitingUser &&
+    !round.heldByUser &&
     !round.pausedByCircuitBreaker &&
     !limitedStepIds.has(round.stepId)
   )
@@ -632,7 +633,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       (w) => w.blocked !== null && w.blocked.kind !== 'picking',
     )
     const askingRounds = task.rounds.filter((r) => {
-      if (!WORKING.has(r.state)) return false
+      if (!WORKING.has(r.state) || r.heldByUser) return false
       if (r.asking) return true
       const localSid = usableLocalSessionId(r)
       if (!localSid || !stepSessionSummary) return false
@@ -659,6 +660,9 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       blockedWaitings.length > 0
     const errNeed = taskErrorNeed(task)
 
+    // A task held by the user with no active work, pending wait, or error stays out of live activity.
+    if (!hasActiveWork && !hasHumanOrBlockedWait && !errNeed) continue
+
     // 2c. 纯失败卡死态（无任何活跃运行或人工审核/交互步骤，仅有 stuck / end_merge 错误）：
     // 按与普通会话一致的 15 分钟窗口纳入 `error`，避免卡死任务永久伪装为运行中。
     if (errNeed && !hasActiveWork && !hasHumanOrBlockedWait) {
@@ -674,6 +678,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         ...(taskProjectPath ? { projectPath: taskProjectPath } : {}),
         status: 'running',
         error: true,
+        ...(needsTold(task.needs) ? { told: true as const } : {}),
         ...(steps ? { steps } : {}),
         ...(errPlan ? { done: errPlan.done, total: errPlan.total } : {}),
         ...(errBody.body ? { line: cutText(errBody.body, MAX_FOLLOW_LINE_CHARS) } : {}),
@@ -780,6 +785,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       ...(taskProjectPath ? { projectPath: taskProjectPath } : {}),
       status: 'running',
       ...(hasHumanOrBlockedWait ? { needsYou: true as const } : {}),
+      ...(needsTold(task.needs) ? { told: true as const } : {}),
       ...(steps ? { steps } : {}),
       ...(plan ? { done: plan.done, total: plan.total } : {}),
       ...(taskLine ? { line: cutText(taskLine, MAX_FOLLOW_LINE_CHARS) } : {}),
@@ -959,6 +965,11 @@ export class LiveActivityReport {
   private waiting = new Map<string, number>()
   /** By session whose tasks are over, that turn's end and when they ended. */
   private over = new Map<string, { turnEndedAt: number; at: number }>()
+
+  /** A task can resume before the debounced snapshot, leaving no visible change to withdraw it. */
+  taskNeedsYou(): void {
+    this.lastJson = ''
+  }
 
   /** The snapshot now, or null when it says what the last one did. */
   next(input: Omit<HostActivitySnapshotInput, 'backgroundEndedAt'>): HostActivitySnapshot | null {

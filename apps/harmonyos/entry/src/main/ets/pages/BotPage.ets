@@ -7,6 +7,7 @@
 // - Bottom Liquid Glass bar (New chat with <Bot> + model pill, or Paused/Offline state bar).
 
 import { prioritizeBotChats } from '../state/BotHelpers';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { showAppAlert } from '../state/AppAlert';
 import { accountSession } from '../state/AccountState';
 import { securityLock } from '../state/SecurityLockStore';
@@ -17,16 +18,21 @@ import {
   botTotalChatCount,
   botChatCeiling,
   botMemoryScope,
+  BotSpendPoller,
   buildPinMenuModel,
   defaultBotChat,
   emptyBotSpaceList,
+  hostOffersBotSpend,
   isBotChatOutsideGroup,
   isBotDefaultChat,
   isMemoryLayerDegraded,
   isMemoryLayerExternal,
   modelNameOnly,
   openChatCount,
+  resolveBotSpendHostName,
   resolveMemoryLayerStatus,
+  subscribeBotSpendConnection,
+  subscribeBotSpendForeground,
   waitingOnBackgroundText,
 } from '@yuyu/kit';
 import type {
@@ -35,6 +41,9 @@ import type {
   BotMemoryProposal,
   BotRequest,
   BotSpaceList,
+  BotSpend,
+  BotSpendDaySpan,
+  BotSpendPollHost,
   BotView,
   MemoryEntry,
   MemoryOverview,
@@ -43,6 +52,7 @@ import type {
   SessionSummary,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { formatBotSpendLine, formatBotSpendMissingLine, todayBotSpendRange } from '../state/BotSpendFormat';
 import { botPauseActionKey } from '../state/BotActionFeedback';
 import { formatBotCount } from '../state/BotCountText';
 import type { ThemePalette } from '../theme/Palette';
@@ -85,7 +95,7 @@ let botHubScreenSeq: number = 0;
 export struct BotPage {
   private closed: boolean = false;
   @ObjectLink store: AppStore;
-  @Prop @Watch('closeInitialPanel') hostId: string;
+  @Prop @Watch('onHostChanged') hostId: string;
   @Prop @Watch('onInitialActionChanged') initialAction: '' | 'dispatch' | 'pausedCalls' | 'pause' | 'resume' = '';
   takeAction?: (hostId: string, botId: string, action: string) => boolean;
   private initialPanel: boolean = false;
@@ -121,8 +131,12 @@ export struct BotPage {
   @State renamingChat: BotChat | null = null;
   @State renameDraft: string = '';
   @State pinTarget: PinTarget | null = null;
+  @State private botSpend: BotSpend | undefined = undefined;
   private screenId: string = '';
   private scroller: ListScroller = new ListScroller();
+  private spendPoller: BotSpendPoller | undefined = undefined;
+  private stopSpendConnection: () => void = (): void => {};
+  private stopSpendForeground: () => void = (): void => {};
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
@@ -130,6 +144,16 @@ export struct BotPage {
   aboutToAppear(): void {
     botHubScreenSeq += 1;
     this.screenId = `bot-hub-${botHubScreenSeq}`;
+    this.stopSpendConnection = subscribeBotSpendConnection(this.store, (id: string): void => {
+      if (!this.closed && (id.length === 0 || id === this.hostId)) {
+        this.spendPoller?.onConnectionChange();
+      }
+    });
+    this.stopSpendForeground = subscribeBotSpendForeground(this.store, (foreground: boolean): void => {
+      if (!this.closed) {
+        this.spendPoller?.onForegroundChange(foreground);
+      }
+    });
     this.registerAndRefresh();
     this.openInitialAction();
   }
@@ -188,6 +212,11 @@ export struct BotPage {
     }, current, (): void => {});
   }
 
+  private onHostChanged(): void {
+    this.closeInitialPanel();
+    this.syncSpendPolling();
+  }
+
   closeInitialPanel(): void {
     if (!this.initialPanel) return;
     this.initialPanel = false;
@@ -198,6 +227,12 @@ export struct BotPage {
   aboutToDisappear(): void {
     this.closed = true;
     this.closeInitialPanel();
+    this.stopSpendConnection();
+    this.stopSpendConnection = (): void => {};
+    this.stopSpendForeground();
+    this.stopSpendForeground = (): void => {};
+    this.spendPoller?.stop();
+    this.spendPoller = undefined;
     this.pendingActions.dispose();
     if (this.screenId.length > 0) {
       this.store.botDisappear(this.hostId, this.screenId);
@@ -258,6 +293,46 @@ export struct BotPage {
     this.store.botAppear(this.hostId, this.screenId, this.botId);
     void this.store.refreshAgentOptions(this.hostId);
     void this.loadPreviewData();
+    this.syncSpendPolling();
+  }
+
+  private syncSpendPolling(): void {
+    if (this.closed) return;
+    if (this.spendPoller === undefined) {
+      const host: BotSpendPollHost = {
+        isConnected: (id: string): boolean => this.store.isHostConnected(id),
+        supportsSpend: (id: string): boolean => hostOffersBotSpend(this.store, id),
+        inForeground: (): boolean => !this.closed && this.store.inForeground !== false,
+        scopeKey: (_id: string): string => String(accountSession.sessionGeneration),
+        daySpan: (nowMs: number): BotSpendDaySpan => todayBotSpendRange(nowMs),
+        fetchSpend: (
+          hostId: string,
+          botId: string,
+          from: number,
+          to: number,
+          onCancel: (cancel: () => void) => void,
+          valid: () => boolean,
+        ): Promise<BotSpend | undefined> =>
+          this.store.fetchBotSpend(hostId, botId, from, to, onCancel, valid),
+        onSpendChange: (spend: BotSpend | undefined): void => {
+          if (!this.closed) this.botSpend = spend;
+        },
+      };
+      this.spendPoller = new BotSpendPoller(host);
+    }
+    this.spendPoller.start(this.hostId, this.botId);
+  }
+
+  private spendLine(): string {
+    return this.botSpend !== undefined ? formatBotSpendLine(this.botSpend, this.lang()) : '';
+  }
+
+  private spendMissingLine(): string {
+    if (this.botSpend === undefined) return '';
+    const targets = this.store.botTargetsByHost !== undefined ? this.store.botTargetsByHost[this.hostId] : undefined;
+    const authorized = this.liveBot()?.authorizedHosts;
+    return formatBotSpendMissingLine(this.botSpend, this.lang(), (raw: string): string | undefined =>
+      resolveBotSpendHostName(raw, this.store.hosts, this.store.hostDetailsByHost, targets, authorized));
   }
 
   private async loadPreviewData(): Promise<void> {
@@ -389,6 +464,22 @@ export struct BotPage {
     const sess = this.sessionForChat(chat);
     if (sess !== undefined && sess.updatedAt > 0) return sess.updatedAt;
     return chat.updatedAt > 0 ? chat.updatedAt : chat.createdAt;
+  }
+
+  private groupSyncFailed(): boolean {
+    if (!this.hostOnline() || this.store.hasCurrentBotList(this.hostId)) return false;
+    const status = this.store.homeListReads[this.hostId + '/bots'];
+    return status === 'failed' || status === 'unsupported';
+  }
+
+  private groupPermissionLabel(chat: BotChat): string {
+    if (this.hostOnline() && !this.store.hasCurrentBotList(this.hostId)) {
+      return yuyuUiCopy(this.lang()).botPermissionSync;
+    }
+    const bot = this.liveBot();
+    const current = bot?.chats?.find((item: BotChat): boolean => item.id === chat.id);
+    if (!bot || !current || !isBotChatOutsideGroup(current)) return '';
+    return grantLevelShort(botChatCeiling(bot, current), this.lang());
   }
 
   private chatSubtitle(bot: BotView, chat: BotChat): string {
@@ -802,7 +893,7 @@ export struct BotPage {
             });
             if (isBotChatOutsideGroup(chat)) {
               BotMiniTag({
-                text: grantLevelShort(botChatCeiling(bot, chat), this.lang()),
+                text: this.groupPermissionLabel(chat),
                 palette: this.palette,
                 textSizeIndex: this.store.textSizeIndex,
               });
@@ -1116,6 +1207,8 @@ export struct BotPage {
         palette: this.palette,
         lang: this.lang(),
         isDark: this.isDark,
+        spendText: this.spendLine(),
+        spendMissingText: this.spendMissingLine(),
       });
     }
   }
@@ -1525,6 +1618,16 @@ export struct BotPage {
             if (this.channelChats(this.liveBot()).length > 0) {
               ListItem() {
                 this.SectionTitle(botV2Strings(this.lang()).channelsSection);
+              }
+              if (this.groupSyncFailed() && this.channelChats(this.liveBot()).some(isBotChatOutsideGroup)) {
+                ListItem() {
+                  Text(yuyuUiCopy(this.lang()).botPermissionRetry)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontColor(this.palette.warning)
+                    .padding({ top: 7, bottom: 7 })
+                    .accessibilityRole(AccessibilityRoleType.BUTTON)
+                    .onClick((): void => { void this.store.refreshBots(this.hostId); });
+                }
               }
               ForEach(this.channelChats(this.liveBot()), (chat: BotChat) => {
                 ListItem() {

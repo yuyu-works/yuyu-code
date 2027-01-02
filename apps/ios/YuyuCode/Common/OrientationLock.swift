@@ -89,6 +89,27 @@ enum OrientationLock {
     }
   }
 
+  #if DEBUG
+    private static var galleryToken: UUID?
+
+    /// Unlocks landscape and requests a specific interface orientation for gallery verification.
+    static func requestGalleryOrientation(_ mask: UIInterfaceOrientationMask) {
+      guard !supportsFreeRotation() else { return }
+      if galleryToken == nil {
+        let token = UUID()
+        galleryToken = token
+        turn.open(token)
+      }
+      notifyOrientationUpdate()
+      request(mask)
+    }
+
+    /// Current interface orientation of the active window scene, for gallery verification.
+    static var galleryOrientation: UIInterfaceOrientation {
+      activeScene?.effectiveGeometry.interfaceOrientation ?? .unknown
+    }
+  #endif
+
   private static var activeScene: UIWindowScene? {
     UIApplication.shared.connectedScenes
       .compactMap { $0 as? UIWindowScene }

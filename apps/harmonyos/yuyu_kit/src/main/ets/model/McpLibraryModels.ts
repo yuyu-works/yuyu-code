@@ -245,6 +245,7 @@ export interface McpLibraryServer {
   terminal?: boolean;
   /** Read-only version from the same settings response as this server. */
   keyTargetVersion?: string;
+  serverRevision?: string;
   /** Preserved raw server JSON object for lossless round-trip writes via `settings.update` `mcpEdit`. */
   raw?: Object;
 }

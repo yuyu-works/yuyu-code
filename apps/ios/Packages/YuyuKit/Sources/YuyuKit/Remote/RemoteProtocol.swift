@@ -233,6 +233,7 @@ struct Welcome: Sendable, Hashable {
   var hostVersion: String
   /// What the host offers beyond the base protocol.
   var features: Set<String>
+  var listEpoch: String?
   var terminal: Bool
   var addresses: [DirectAddress]
   /// The host's id on the Kettu relay and the relays it signs in to, while it uses the relay; a
@@ -262,6 +263,7 @@ struct Welcome: Sendable, Hashable {
     self.name = name
     self.platform = platform
     self.hostVersion = hostVersion
+    listEpoch = json["listEpoch"]?.stringValue.flatMap { (1...64).contains($0.utf8.count) ? $0 : nil }
     if case .array(let features) = json["features"] {
       self.features = Set(features.compactMap(\.stringValue))
     } else {
@@ -351,6 +353,9 @@ public let syncApprovalsFeature = "sync-approvals"
 /// Welcome feature of a host that keeps the chats of a Bot it moves to another computer, in its
 /// archive. Without it they are deleted, which the phone says before the move.
 public let botMoveKeepsChatsFeature = "bot-move-keeps-chats"
+
+/// Welcome feature of a host that accepts `Bot.work` and serves `bots.spend`.
+public let botWorkSpendFeature = "bot-work-spend"
 
 /// Feature declared in `hello.features` when the client opts into explicit `devices.watchList` /
 /// `devices.unwatchList` polling while the device list is on screen.

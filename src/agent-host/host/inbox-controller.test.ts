@@ -41,6 +41,27 @@ function makeController(overrides: Partial<HostInboxSessions> = {}, fixedClock =
   return { store, controller, deliverInboxAnswer, broadcast }
 }
 
+it('scopes a session read to the current inbox item only during a single read', () => {
+  const seen: (string | undefined)[] = []
+  const { store, controller } = makeController({
+    markUnread: () => {
+      seen.push(controller.readingItemId)
+      throw new Error('Archived')
+    },
+  })
+  const item = store.add({
+    sessionId: 's1',
+    kind: 'hand_off',
+    title: 'Confirm',
+    taskTitle: 'Build',
+  })
+  controller.markRead(item.id)
+  expect(controller.readingItemId).toBeUndefined()
+  controller.markRead(item.id, true)
+  controller.markAllRead()
+  expect(seen).toEqual([item.id, undefined, undefined])
+})
+
 it('keeps unpaged legacy Inbox responses free of sender metadata without changing the store', () => {
   const { store, controller } = makeController()
   const sender = { kind: 'session' as const, id: 'sess-1' }

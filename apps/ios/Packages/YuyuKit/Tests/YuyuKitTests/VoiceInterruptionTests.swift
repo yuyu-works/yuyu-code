@@ -137,7 +137,7 @@ import Testing
     let receipt = try #require(draft.keep("photo"))
     #expect(await receipt.value)
     current.withLock { $0 = "account-b" }
-    #expect(store.newSessionDraft(opening: true)?.draft.isEmpty == true)
+    #expect(store.newSessionDraft(opening: true) == nil)
     store.saveNewSession(SessionDraft(text: "other"), on: "host-b")
     #expect(await store.flushAndWait())
     #expect(try Data(contentsOf: url) == Data([42]))
@@ -261,8 +261,11 @@ import Testing
     let account = await AccountSetup().signedIn()
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let file = folder.appending(path: "new-session.json")
+    let seed = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-a" })
+    seed.saveNewSession(SessionDraft(text: "draft"), on: "host")
+    try #require(await seed.flushAndWait())
+    let directories = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+    let file = try #require(directories.first).appending(path: "new-session.json")
     let bytes = Data("incomplete".utf8)
     try bytes.write(to: file)
     let store = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-a" })
@@ -329,7 +332,7 @@ import Testing
     let receipt = try #require(address.keep("partial"))
     #expect(await receipt.value)
     current.withLock { $0 = "account-b" }
-    #expect(store.newSessionDraft(opening: true)?.draft.text == "")
+    #expect(store.newSessionDraft(opening: true) == nil)
     current.withLock { $0 = "account-a" }
     #expect(store.newSessionDraft(opening: true)?.draft.text == "partial")
   }

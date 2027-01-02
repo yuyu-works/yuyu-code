@@ -142,6 +142,7 @@ struct HomeRowEndView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Running")
+        .accessibilityValue(Text(verbatim: step ?? ""))
       case .counts(let waiting, let running, let live):
         HStack(spacing: 5) {
           if waiting { WaitDot(size: 9, still: true).frame(width: 18).accessibilityLabel("Needs you") }
@@ -435,6 +436,7 @@ struct AddProjectTarget: Identifiable, Hashable {
 struct HomeNotice: View {
   let icon: ImageResource
   let text: Text
+  var subtitle: Text?
   var note: Text?
   var button: (title: Text, action: () -> Void)?
   /// What the button asked for is under way.
@@ -442,19 +444,34 @@ struct HomeNotice: View {
   var lines: Int? = 1
 
   var body: some View {
-    HStack(spacing: 10) {
+    HStack(alignment: subtitle == nil ? .center : .top, spacing: 10) {
       Image(icon: icon).font(Typography.icon(18)).frame(width: HomeSize.mark)
-      text.font(Typography.scaled(15, .medium, relativeTo: .subheadline)).lineLimit(lines)
+        .padding(.top, subtitle == nil ? 0 : 2)
+      if let subtitle {
+        VStack(alignment: .leading, spacing: 3) {
+          text.font(Typography.scaled(15, .medium, relativeTo: .subheadline))
+            .lineLimit(lines)
+            .fixedSize(horizontal: false, vertical: true)
+          subtitle.font(Typography.scaled(13, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      } else {
+        text.font(Typography.scaled(15, .medium, relativeTo: .subheadline)).lineLimit(lines)
+      }
       Spacer(minLength: 8)
-      if let note { note.font(Typography.facts).foregroundStyle(Palette.ink3) }
+      if let note { note.font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(1) }
       if let button {
         Button(action: button.action) { button.title }.buttonStyle(.secondary(.small))
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
           .opacity(busy ? 0 : 1)
           .disabled(busy)
           .overlay { if busy { ProgressView().controlSize(.small).accessibilityHidden(true) } }
       }
     }
-    .lineLimit(1)
+    .padding(.vertical, subtitle == nil ? 0 : 8)
     .foregroundStyle(Palette.ink2)
     .homeRow()
   }
@@ -471,7 +488,9 @@ struct HomeMissedComputer: View {
       .homeListRow()
     HomeNotice(
       icon: .wifiOff, text: Text("Can't connect to this computer", tableName: "Yuyu"),
-      note: Text(verbatim: host.pickerConnection()), button: (Text("Retry"), { host.retry() }),
+      subtitle: host.directOnlyUnreachableShortHint.map { Text(verbatim: $0) },
+      note: host.isDirectOnlyUnreachable ? nil : Text(verbatim: host.pickerConnection()),
+      button: (Text("Retry"), { host.retry() }),
       lines: 4
     )
     .homeCardSurface().homeCardInsets()

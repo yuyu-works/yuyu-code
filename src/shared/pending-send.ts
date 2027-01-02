@@ -6,6 +6,7 @@ import { portErrorCode } from './port-rpc'
 
 /** The scopes of sends that make what they are to, which has no id before. */
 export const SESSION_CREATE_SCOPE = 'sessions.create'
+export const ROUTINE_CREATE_SCOPE = 'routines.create'
 export const TASK_START_SCOPE = 'tasks.start'
 
 export interface PendingSend {

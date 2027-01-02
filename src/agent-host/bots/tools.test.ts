@@ -134,6 +134,7 @@ function createHarness(initialBot?: BotView) {
       agentId: draft.agentId,
       model: draft.model ?? null,
       effort: draft.effort ?? null,
+      work: draft.work,
       grants: draft.grants ?? [],
       limits: { ...DEFAULT_BOT_LIMITS, ...draft.limits },
       roleMarkdown: draft.roleMarkdown ?? '',
@@ -151,6 +152,7 @@ function createHarness(initialBot?: BotView) {
       ...(changes.agentId !== undefined ? { agentId: changes.agentId } : {}),
       ...(changes.model !== undefined ? { model: changes.model } : {}),
       ...(changes.effort !== undefined ? { effort: changes.effort } : {}),
+      ...(changes.work !== undefined ? { work: changes.work ?? undefined } : {}),
       ...(changes.grants !== undefined ? { grants: changes.grants } : {}),
       ...(changes.limits !== undefined ? { limits: { ...current.limits, ...changes.limits } } : {}),
       ...(changes.roleMarkdown !== undefined ? { roleMarkdown: changes.roleMarkdown } : {}),
@@ -451,10 +453,12 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
       { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'commands' },
       { kind: 'ssh', serverId: 'prod-1', level: 'read' },
     ]
+    const work = { agentId: 'codex', model: 'fast', effort: 'low' }
     // Valid flat update_bot (including an unchanged name alongside real grant/limit changes).
     const updatePromise = h.tools.call(h.caller, UPDATE_BOT, {
       bot: '@dev',
       name: 'Dev Bot',
+      work,
       grants,
       maxConcurrent: 5,
       maxDaily: 120,
@@ -463,6 +467,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     await new Promise((r) => setTimeout(r, 0))
     expect(h.asks).toHaveLength(1)
     expect(h.asks[0]?.action).toBe('update')
+    expect(h.asks[0]?.bot.work).toEqual(work)
     expect(h.asks[0]?.bot.grants).toEqual(expectedGrants)
     expect(h.asks[0]?.bot.limits).toEqual({
       maxConcurrent: 5,
@@ -478,6 +483,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     expect(h.updateSpy).toHaveBeenCalledTimes(1)
     // Unchanged name was stripped from the change payload.
     expect(h.updateSpy.mock.calls[0]?.[1]).toEqual({
+      work,
       grants: expectedGrants,
       limits: {
         maxConcurrent: 5,
@@ -507,6 +513,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     const createPromise = h.tools.call(h.caller, CREATE_BOT, {
       name: 'CI Watcher',
       handle: 'ci',
+      work,
       agent: 'codex',
       grants: [{ kind: 'computer', hostId: null, level: 'write' }],
       maxConcurrent: 2,
@@ -526,6 +533,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     expect(h.createSpy.mock.calls[0]?.[0]).toMatchObject({
       name: 'CI Watcher',
       handle: 'ci',
+      work,
       agentId: 'codex',
       grants: [{ kind: 'computer', hostId: null, level: 'write' }],
       limits: { maxConcurrent: 2, maxDaily: 40, timeLimitMinutes: 30 },
@@ -535,12 +543,15 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     // update_bot 支持传 null 将限额清空为无限制。
     const clearPromise = h.tools.call(h.caller, UPDATE_BOT, {
       bot: '@ci',
+      work: null,
       maxConcurrent: null,
       maxDaily: null,
       timeLimitMinutes: null,
     })
     await new Promise((r) => setTimeout(r, 0))
     expect(h.asks).toHaveLength(4)
+    expect(h.asks[3]?.before?.work).toEqual(work)
+    expect(h.asks[3]?.bot.work).toBeUndefined()
     expect(h.asks[3]?.bot.limits).toEqual({
       maxConcurrent: null,
       maxDaily: null,
@@ -550,6 +561,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     h.resolveCard({ decision: 'confirm' })
     const clearRes = await clearPromise
     expect(clearRes.isError).toBeUndefined()
+    expect(h.getBot().work).toBeUndefined()
     expect(h.getBot().limits).toEqual({
       maxConcurrent: null,
       maxDaily: null,
@@ -4333,5 +4345,31 @@ describe('update_bot partial updates, get_bot grant round-trip, and unified gran
     const selfElevateRes = await selfElevatePromise
     expect((selfElevateRes.structuredContent as { outcome?: string }).outcome).toBe('decline')
     expect(h.getBot().grants).toHaveLength(3)
+  })
+})
+
+describe('bot avatar tool docs and get_bot summary', () => {
+  it('documents UI upload/pack selection and summarizes pack and image avatars', async () => {
+    for (const name of [CREATE_BOT, UPDATE_BOT]) {
+      const tool = BOT_TOOLS.find((t) => t.name === name)!
+      expect(tool.description).toMatch(/custom image.*avatar pack.*Yuyu Code UI/i)
+      const props = tool.inputSchema.properties as Record<string, { description?: string }>
+      expect(props.avatarPreset?.description).toMatch(/custom image.*avatar pack/i)
+      expect(props.avatarPalette?.description).toMatch(/custom image.*avatar pack/i)
+    }
+    const base = { kind: 'pack' as const, packId: 'p', avatarId: 'a', file: 'avatar-idle.webp' }
+    const cases: Array<[BotView['avatar'], string]> = [
+      [{ ...base, mode: 'tinted', palette: 'amber' }, 'Avatar: pack(p/a)/amber'],
+      [{ ...base, mode: 'fullBleed' }, 'Avatar: pack(p/a)'],
+      [{ kind: 'image', file: 'avatar.webp' }, 'Avatar: image(avatar.webp)'],
+    ]
+    for (const [avatar, expected] of cases) {
+      const h = createHarness(makeBotView({ id: 'bot-av', handle: 'av', avatar }))
+      const res = await new BotTools(h.deps).call(h.caller, GET_BOT, { bot: '@av' })
+      expect(res.isError).toBeUndefined()
+      const text = resultText(res)
+      expect(text.split('\n')).toContain(expected)
+      if (avatar.kind === 'pack') expect(text).not.toContain('image(avatar-idle.webp)')
+    }
   })
 })

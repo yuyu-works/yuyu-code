@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { AsideConnection } from './standby'
+import { limited } from './request-limit'
 import { RelayPace } from './relay-pace'
 import { BYTES_PER_FRAME, Channel } from './channel'
 import { makeFakeOpened, makeWelcome } from './testing-link'
@@ -460,6 +461,22 @@ describe('HostLink stop settles pending work and cleans up (#11852)', () => {
     expect(events).toEqual([])
   })
 
+  it('marks requests made after the link stopped as unsent', async () => {
+    const key = await generateKeyPair()
+    const link = new HostLink({
+      dial: vi.fn(),
+      hostKey: key.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1', platform: 'linux' }),
+    })
+    link.stop()
+    await expect(link.request('routines.create', {})).rejects.toMatchObject({
+      code: 'host_restarted',
+      message: 'This browser no longer connects to the host',
+      data: 'not_sent',
+    })
+  })
+
   it('rejects queued requests and held terminal input on stop() while connecting', async () => {
     const hostKey = await generateKeyPair()
     const key = await generateKeyPair()
@@ -538,12 +555,10 @@ describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)
     const key = await generateKeyPair()
     let readCount = 0
     let drop = (): void => {}
-    let gate: Promise<void> = Promise.resolve()
     let wireRequests: { id: number; method: string }[] = []
     let activeChannel: Channel | null = null
 
     const dial = async (): Promise<Transport> => {
-      await gate
       const handshake = await Handshake.create({
         role: 'responder',
         pattern: 'IK',
@@ -603,22 +618,30 @@ describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)
       hostKey: hostKey.publicKey,
       key,
       hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
-      retryDelay: () => 0,
+      retryDelay: () => 30_000,
     })
     link.start()
     await expect.poll(() => link.state.kind).toBe('connected')
 
-    const r1 = link.request('first.read', { n: 1 })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    onTestFinished(() => {
+      link.stop()
+      vi.useRealTimers()
+    })
+    const r1 = limited(
+      'sessions.list',
+      (progress) => link.request('sessions.list', {}, undefined, progress),
+      link,
+    )
+    const done = vi.fn()
+    void r1.then(done, done)
     const r2 = link.request('second.unread', { n: 2 })
     await expect.poll(() => wireRequests.length).toBe(2)
 
-    // Drop after the host read id=1 only.
+    // Drop after the host read id=1 only. Its original reply comes after the 30 s limit.
+    await vi.advanceTimersByTimeAsync(5_000)
     readCount = 1
     wireRequests = []
-    let releaseReconnect!: () => void
-    gate = new Promise<void>((resolve) => {
-      releaseReconnect = resolve
-    })
     drop()
     await expect.poll(() => link.state.kind).toBe('reconnecting')
 
@@ -630,7 +653,8 @@ describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)
       }
     })
 
-    releaseReconnect()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(done).not.toHaveBeenCalled()
     await expect.poll(() => link.state.kind).toBe('connected')
     await expect.poll(() => wireRequests.length).toBe(3)
 
@@ -650,7 +674,6 @@ describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)
     await expect(r2).resolves.toBe('r2')
     await expect(r3).resolves.toBe('r3')
     await expect(fromConnected!).resolves.toBe('r4')
-    link.stop()
   })
 
   it('preserves unsent backlogged requests for the next connection if the link drops mid-replay', async () => {
@@ -1761,6 +1784,39 @@ describe('main connection uploads', () => {
     for (let id = 2; id <= 7; id++) next.deliver({ type: 'response', id, result: id })
     await expect(Promise.all(results)).resolves.toEqual([1, 2, 3, 4, 5, 6, 7])
     old.link.stop()
+  })
+
+  it('marks only the unsent request when stopping during replay', async () => {
+    const old = await connect('p2p')
+    const sent = old.link.request('files.write', new Uint8Array(90_000))
+    await tick()
+    expect(old.sent).toContainEqual(expect.objectContaining({ method: 'files.write' }))
+
+    const next = makeFakeOpened()
+    const moved = old.link['move'](next.opened, {
+      key: 'relay',
+      relay: true,
+      routeKind: 'community-relay',
+      dial: async () => next.opened.transport,
+    })
+    const queued = old.link.request('files.write', new Uint8Array(90_000))
+    next.deliver({ ...makeWelcome(), protocol: 3, resumed: { request: 0 } })
+    await moved
+    await tick()
+    // Both requests now lack a current id, but only the second has never been sent.
+    expect(next.sentBytes).toHaveLength(1)
+    expect(next.sent).not.toContainEqual(expect.objectContaining({ method: 'files.write' }))
+    const results = Promise.allSettled([sent, queued])
+    old.link.stop()
+    const error = {
+      name: 'PortRequestError',
+      code: 'host_restarted',
+      message: 'The connection to the host was closed',
+    }
+    expect(await results).toEqual([
+      { status: 'rejected', reason: error },
+      { status: 'rejected', reason: { ...error, data: 'not_sent' } },
+    ])
   })
 
   it('replays the whole upload once when P2P takes over during a wait', async () => {

@@ -40,7 +40,8 @@ import {
   type DiscoverEntry,
   type DiscoverSources,
 } from './discover-model'
-import { MARKET_REPLY_CARDS, LISTED_AS } from './market-kinds'
+import { isPublishableKind } from '@shared/market-publish'
+import { LISTED_AS } from './market-kinds'
 import { tileArt } from './tile-art'
 import { workflowGroup } from './workflow-model'
 import { entryMaker, type Maker } from './makers'
@@ -66,7 +67,9 @@ export function kindScope(
 ): CommunityScope {
   if (kind === 'plugins' && pluginFilter === 'sync') return pluginsCommunityScope(pluginFilter)
   const order = communitySortFor(sort)
-  return order ? { kind: LISTED_AS[kind], sort: order } : { kind: LISTED_AS[kind] }
+  const listingKind = LISTED_AS[kind]
+  if (!listingKind) return {}
+  return order ? { kind: listingKind, sort: order } : { kind: listingKind }
 }
 
 export const PACKS_SCOPE: CommunityScope = { kind: 'avatar-pack' }
@@ -240,7 +243,7 @@ export function buildKindModel(
   const listedItems = listedWorkflows(src, [
     ...(pages?.yours ?? []),
     ...(pages?.items ?? []),
-  ]).filter((item) => MARKET_REPLY_CARDS || item.kind !== 'card')
+  ]).filter((item) => item.kind === 'plugin' || isPublishableKind(item.kind))
   const items = sync
     ? filterPluginsForPage({
         filter: 'sync',
@@ -379,7 +382,7 @@ const SHOWN_FIRST = {
   workflow: ['safe-refactor'],
   dark: ['rose-pine'],
   light: ['paper'],
-  pack: ['origami'],
+  pack: ['kawaii-buddies', 'linecraft', 'pixel-bots'],
 } as const
 
 /**
@@ -407,6 +410,15 @@ function ahead<T>(
   return [...fresh, ...picked.filter((item) => !fresh.includes(item))].slice(0, count)
 }
 
+const homeFaces = (pack: CommunityItem | null) =>
+  pack?.avatarPack?.sample.filter(({ id }) => id !== 'fox') ?? []
+
+/** The pack's first face with a still picture to show. */
+const drawnFace = (pack: CommunityItem | null) =>
+  homeFaces(pack).find(({ id, states }) => pack?.avatarPackPreviews?.[id]?.idle || states.idle)
+
+export const homeFace = (pack: CommunityItem | null) => drawnFace(pack) ?? homeFaces(pack)[0]
+
 export function buildHomeModel(
   src: DiscoverSources,
   counts: MarketCounts | null,
@@ -425,7 +437,7 @@ export function buildHomeModel(
   if (!src.catalogOff) {
     for (const list of lists)
       for (const item of list?.items ?? []) {
-        if (MARKET_REPLY_CARDS || item.kind !== 'card') items.set(item.id, item)
+        if (item.kind === 'plugin' || isPublishableKind(item.kind)) items.set(item.id, item)
       }
   }
   const listed = listedWorkflows(src, [...items.values()])
@@ -462,6 +474,9 @@ export function buildHomeModel(
     1,
   )[0]
 
+  const packs = of('avatar-pack').filter(homeFace)
+  const drawn = packs.filter(drawnFace)
+
   const free = [
     ...listed.map((item) => communityEntry(item, locale)),
     ...servers,
@@ -496,7 +511,7 @@ export function buildHomeModel(
       themes: {
         dark: dark ?? null,
         light: light ?? null,
-        pack: ahead(of('avatar-pack'), SHOWN_FIRST.pack, slug, 1)[0] ?? null,
+        pack: ahead(drawn.length > 0 ? drawn : packs, SHOWN_FIRST.pack, slug, 1)[0] ?? null,
       },
     },
     popular,

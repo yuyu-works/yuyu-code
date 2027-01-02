@@ -1,8 +1,8 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
-  useLayoutEffect,
   useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
@@ -31,8 +31,17 @@ export function PetRow({ text }: { text: ReactNode }) {
   const { t } = useTranslation('settings')
   const { useSettingsStore } = useHostScope()
   const showPet = useSettingsStore((s) => s.settings.appearance.showPet)
-  const pet = useSettingsStore((s) => s.settings.appearance.pet)
+  const saved = useSettingsStore((s) => s.settings.appearance.pet)
   const [apply, error] = useApply()
+  // The last one clicked on this computer, until its save is over.
+  const [picked, setPicked] = useState<{ store: unknown; pet: PetChoice } | null>(null)
+  const pet = picked?.store === useSettingsStore ? picked.pet : saved
+  const pick = async (next: PetChoice) => {
+    const mine = { store: useSettingsStore, pet: next }
+    setPicked(mine)
+    await apply({ appearance: { pet: next } })
+    setPicked((now) => (now === mine ? null : now))
+  }
   return (
     <>
       <BlockLine text={text}>
@@ -47,7 +56,7 @@ export function PetRow({ text }: { text: ReactNode }) {
           aria-label={t('appearance.pet.name')}
           value={[pet]}
           onValueChange={([next]) => {
-            if (next && next !== pet) void apply({ appearance: { pet: next as PetChoice } })
+            if (next && next !== pet) void pick(next as PetChoice)
           }}
           className="k-pets"
         >

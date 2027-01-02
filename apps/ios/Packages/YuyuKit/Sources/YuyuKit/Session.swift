@@ -469,11 +469,30 @@ public struct FromSession: Codable, Hashable, Sendable {
 public struct SessionUsage: Codable, Hashable, Sendable {
   public var used: Int
   public var size: Int
+  /// Auto-compact threshold in tokens when configured strictly below `size`.
+  public var autoCompactWindow: Int?
   public var cost: Cost?
   public var tokens: TokenTotals?
   public var cache: PromptCache?
   /// True right after compaction while waiting for the next model request's fresh count.
   public var pending: Bool?
+
+  /// The effective context window used for display and percentage: `autoCompactWindow` when
+  /// strictly narrower than `size`, otherwise `size`.
+  public var effectiveSize: Int {
+    if let compact = autoCompactWindow, compact > 0, size == 0 || compact < size {
+      return compact
+    }
+    return size
+  }
+
+  /// The model's full context window when `autoCompactWindow` narrows `effectiveSize` below it.
+  public var modelSize: Int? {
+    if let compact = autoCompactWindow, compact > 0, size > 0, compact < size {
+      return size
+    }
+    return nil
+  }
 
   public struct Cost: Codable, Hashable, Sendable {
     public var amount: Double
@@ -518,6 +537,7 @@ public struct SessionUsage: Codable, Hashable, Sendable {
   public init(
     used: Int,
     size: Int,
+    autoCompactWindow: Int? = nil,
     cost: Cost? = nil,
     tokens: TokenTotals? = nil,
     cache: PromptCache? = nil,
@@ -525,6 +545,7 @@ public struct SessionUsage: Codable, Hashable, Sendable {
   ) {
     self.used = used
     self.size = size
+    self.autoCompactWindow = autoCompactWindow
     self.cost = cost
     self.tokens = tokens
     self.cache = cache

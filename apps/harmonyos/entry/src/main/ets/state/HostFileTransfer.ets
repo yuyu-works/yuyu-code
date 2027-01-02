@@ -132,7 +132,9 @@ export class HostFileExport {
       this.files.add(sink);
       try {
         if (action === 'save') {
-          await saveLocalDeliverables(context, [sink.file], current);
+          if (!await saveLocalDeliverables(context, [sink.file], current)) {
+            return !this.closed && !task.cancelled && !allowed() ? 'hostChanged' : '';
+          }
         } else {
           if (action === 'preview') await openLocalDeliverable(context, sink.file, current);
           else if (!await shareLocalDeliverables(context, [sink.file])) return 'shareFailed';

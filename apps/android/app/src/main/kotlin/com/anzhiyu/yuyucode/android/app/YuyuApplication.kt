@@ -37,6 +37,7 @@ class YuyuApplication : Application() {
             BotAvatarRegistry.trimMemory()
             AccountAvatarRegistry.trimMemory()
             BotFigures.trimMemory()
+            if (::appModel.isInitialized) appModel.trimMemory()
         }
     }
 }

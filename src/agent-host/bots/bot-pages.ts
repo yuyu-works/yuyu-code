@@ -122,6 +122,7 @@ export class BotPages {
       if (req.botId !== botId || !req.sessionId) continue
       out.push({
         hostId: req.targetHostId,
+        hostName: req.targetHostName,
         sessionId: req.sessionId,
         workspace: req.workspace === true,
         projectName: req.projectName,

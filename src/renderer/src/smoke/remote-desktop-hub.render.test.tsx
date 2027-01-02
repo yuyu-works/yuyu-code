@@ -15,13 +15,21 @@ import { useHostsStore } from '@renderer/stores/hosts'
 import {
   attachRemoteDesktopViewer,
   detachRemoteDesktopViewer,
+  disconnectRemoteDesktopSession,
   resetRemoteDesktopSessionsForTest,
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
 import { createEmptySnapshot } from '@renderer/stores/remote-desktop-snapshot'
 import { useScreenWindowsStore } from '@renderer/stores/screen-window-list'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useViewStore } from '@renderer/stores/view'
+import { initScreenWindows } from '@renderer/stores/screen-windows-init'
+import {
+  moveScreenOut,
+  openScreenInOwnWindow,
+  receiveScreenWindows,
+  resetScreenWindowsForTest,
+} from '@renderer/stores/screen-windows'
+import { openRemoteDesktop, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 const { kettu } = window
@@ -742,3 +750,100 @@ it('passes the control route and platform to the viewer while its video takes an
   })
   expect(screen.getByRole('button', { name: /Back .*5 min/ })).toBeTruthy()
 })
+
+function pairedScreen() {
+  const focus = vi.fn()
+  const open = vi.fn()
+  const send = vi.fn()
+  const onDisconnect = vi.fn()
+  Object.defineProperties(window.kettu, {
+    screenWindows: {
+      value: {
+        open,
+        focus,
+        onDisconnect,
+        list: async () => [],
+        onChanged: vi.fn(),
+        onLastFrame: vi.fn(),
+        onOpenFailed: vi.fn(),
+        close: vi.fn(),
+      },
+    },
+    displayWindows: { value: { send, subscribe: () => () => {} } },
+  })
+  const lane = transport()
+  attachRemoteDesktopViewer('studio', 'Studio', { drawFrame: () => {}, resizeCanvas: () => {} })
+  lane.emit(live)
+  return { ...lane, focus, openWindow: open, display: send, onDisconnect }
+}
+
+it.each(['live', 'paused', 'reconnecting'])(
+  'disconnects a %s main viewer through the startup subscriber',
+  async (phase) => {
+    const t = pairedScreen()
+    initScreenWindows()
+    if (phase === 'paused') detachRemoteDesktopViewer('studio')
+    if (phase === 'reconnecting') t.emit({ type: 'closed', transportDropped: true })
+    const current = () => useRemoteDesktopSessionsStore.getState().byKey.studio!
+    expect(current().phase).toBe(phase)
+    expect(t.onDisconnect).toHaveBeenCalledOnce()
+    t.onDisconnect.mock.calls[0]![0]('studio')
+    await vi.dynamicImportSettled()
+    expect(current()).toMatchObject({ phase: 'closed', closedReason: 'user_disconnected' })
+  },
+)
+
+it('disconnects every display from the paused hub card', async () => {
+  const t = pairedScreen()
+  detachRemoteDesktopViewer('studio')
+  render(<Page open />)
+  await settle()
+  fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+  expect(t.display).toHaveBeenCalledWith({ type: 'disconnect', hostId: 'studio' })
+  expect(t.close).toHaveBeenCalledOnce()
+})
+
+it('retires main ownership only after the last route ends', () => {
+  const t = pairedScreen()
+  const ended = { type: 'ended', hostId: 'studio' }
+  t.emit({ ...live, viewerId: 'another', routeKind: 'p2p' })
+  t.emit({ type: 'closed', transportDropped: true })
+  expect(useRemoteDesktopSessionsStore.getState().byKey.studio?.phase).toBe('reconnecting')
+  expect(t.display).not.toHaveBeenCalledWith(ended)
+  disconnectRemoteDesktopSession('studio', 'idle_timeout')
+  expect(t.display).toHaveBeenCalledWith(ended)
+})
+
+it.each(['hub', 'openRemoteDesktop', 'openScreenInOwnWindow', 'page'])(
+  'reuses the promoted window from %s',
+  async (entry) => {
+    const t = pairedScreen()
+    try {
+      moveScreenOut('studio')
+      const requestId = t.openWindow.mock.calls[0]![0].requestId
+      const first = { hostId: 'studio', hostName: 'Studio', requestId, taken: true }
+      const second = { ...first, requestId: 'extra' }
+      receiveScreenWindows([first, { ...second, additional: true }])
+      receiveScreenWindows([{ ...first, additional: true }, second])
+      receiveScreenWindows([{ ...first, additional: true }])
+      receiveScreenWindows([first])
+      if (entry === 'openRemoteDesktop') openRemoteDesktop('studio')
+      else if (entry === 'openScreenInOwnWindow') openScreenInOwnWindow('studio', 'Studio')
+      else {
+        if (entry === 'page')
+          useViewStore.setState({
+            main: { kind: 'remote-desktop', hostId: 'studio', hostName: 'Studio' },
+          })
+        render(<Main mountViewer />)
+        await settle()
+        fireEvent.click(screen.getByRole('button', { name: 'Show window' }))
+      }
+      expect(t.focus).toHaveBeenCalledExactlyOnceWith('studio')
+      expect(t.open).toHaveBeenCalledOnce()
+      expect(t.openWindow).toHaveBeenCalledOnce()
+    } finally {
+      cleanup()
+      resetScreenWindowsForTest()
+    }
+  },
+)

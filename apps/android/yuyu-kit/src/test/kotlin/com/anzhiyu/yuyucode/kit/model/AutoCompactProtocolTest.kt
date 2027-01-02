@@ -37,6 +37,7 @@ class AutoCompactProtocolTest {
         assertEquals(30, legacyIdle.inView)
         assertEquals(3, legacyIdle.limit)
         assertNull(legacyIdle.compact)
+        assertNull(legacyIdle.compactBotMain)
         assertNull(legacyIdle.compactMinPercent)
         assertNull(legacyIdle.compactLeadMinutes)
         assertNull(legacyIdle.compactShortCache)
@@ -51,6 +52,7 @@ class AutoCompactProtocolTest {
                     "inView": 15,
                     "limit": null,
                     "compact": true,
+                    "compactBotMain": true,
                     "compactMinPercent": 60,
                     "compactLeadMinutes": 10,
                     "compactShortCache": true
@@ -62,9 +64,46 @@ class AutoCompactProtocolTest {
         val modernIdle = modern.idleSessions
         assertNotNull(modernIdle)
         assertEquals(true, modernIdle!!.compact)
+        assertEquals(true, modernIdle.compactBotMain)
         assertEquals(60, modernIdle.compactMinPercent)
         assertEquals(10, modernIdle.compactLeadMinutes)
         assertEquals(true, modernIdle.compactShortCache)
+
+        // Explicit false stays false (switch visible and off); non-boolean values decode as null (never defaulted).
+        val botMainFalse = ModelJson.decodeFromJsonElement<HostSettings>(
+            YuyuJson.parseToJsonElement(
+                """
+                {
+                  "idleSessions": {
+                    "release": "auto",
+                    "outOfView": 15,
+                    "inView": 30,
+                    "compact": false,
+                    "compactBotMain": false
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(false, botMainFalse.idleSessions?.compactBotMain)
+
+        for (bad in listOf("null", """"true"""", "1", "{}")) {
+            val decoded = ModelJson.decodeFromJsonElement<HostSettings>(
+                YuyuJson.parseToJsonElement(
+                    """
+                    {
+                      "idleSessions": {
+                        "release": "auto",
+                        "outOfView": 15,
+                        "inView": 30,
+                        "compactBotMain": $bad
+                      }
+                    }
+                    """.trimIndent(),
+                ),
+            )
+            assertNull(decoded.idleSessions?.compactBotMain, bad)
+        }
 
         assertEquals(listOf(30, 40, 50, 60, 70, 80, 90), HostSettings.IdleSessions.compactMinPercents)
         assertEquals(listOf(2, 5, 10, 15), HostSettings.IdleSessions.compactLeadMinutesOptions)
@@ -82,18 +121,21 @@ class AutoCompactProtocolTest {
         assertEquals(JsonPrimitive("auto"), legacyPatchObj["release"])
         assertEquals(JsonNull, legacyPatchObj["limit"])
         assertFalse("compact" in legacyPatchObj)
+        assertFalse("compactBotMain" in legacyPatchObj)
         assertFalse("compactMinPercent" in legacyPatchObj)
         assertFalse("compactLeadMinutes" in legacyPatchObj)
         assertFalse("compactShortCache" in legacyPatchObj)
 
         val modernIdle = legacyIdle.copy(
             compact = true,
+            compactBotMain = false,
             compactMinPercent = 70,
             compactLeadMinutes = 5,
             compactShortCache = false,
         )
         val modernPatchObj = HostSettingsPatch().idleSessions(modernIdle).json["idleSessions"] as JsonObject
         assertEquals(JsonPrimitive(true), modernPatchObj["compact"])
+        assertEquals(JsonPrimitive(false), modernPatchObj["compactBotMain"])
         assertEquals(JsonPrimitive(70), modernPatchObj["compactMinPercent"])
         assertEquals(JsonPrimitive(5), modernPatchObj["compactLeadMinutes"])
         assertEquals(JsonPrimitive(false), modernPatchObj["compactShortCache"])
@@ -102,6 +144,18 @@ class AutoCompactProtocolTest {
         val compactObj = compactOnly.json["idleSessions"] as JsonObject
         assertEquals(setOf("compact"), compactObj.keys)
         assertEquals(JsonPrimitive(true), compactObj["compact"])
+
+        val botMainOnly = HostSettingsPatch().idleCompactBotMain(false)
+        assertEquals(setOf("idleSessions"), botMainOnly.json.keys)
+        val botMainObj = botMainOnly.json["idleSessions"] as JsonObject
+        assertEquals(setOf("compactBotMain"), botMainObj.keys)
+        assertEquals(JsonPrimitive(false), botMainObj["compactBotMain"])
+        assertTrue(RemoteAccessPolicy.isRemoteSettingsPatchAllowedForAndroid(botMainOnly))
+
+        val botMainOnOnly = HostSettingsPatch().idleCompactBotMain(true)
+        val botMainOnObj = botMainOnOnly.json["idleSessions"] as JsonObject
+        assertEquals(setOf("compactBotMain"), botMainOnObj.keys)
+        assertEquals(JsonPrimitive(true), botMainOnObj["compactBotMain"])
 
         val chained = HostSettingsPatch()
             .idleCompact(true)
@@ -356,5 +410,40 @@ class AutoCompactProtocolTest {
             assertNull(decoded.agents["pi"]?.permissionModes, bad)
             assertTrue(decoded.startModeChoices(entry("pi")).isEmpty(), bad)
         }
+    }
+
+    @Test
+    fun `SessionUsage and ContextBreakdown decode autoCompactWindow and compute effectiveSize and share`() {
+        val capped = ModelJson.decodeFromJsonElement<SessionUsage>(
+            YuyuJson.parseToJsonElement("""{"used":467000,"size":1000000,"autoCompactWindow":500000}"""),
+        )
+        assertEquals(500_000, capped.autoCompactWindow)
+        assertEquals(500_000, capped.effectiveSize)
+        assertEquals(1_000_000, capped.modelSize)
+        assertEquals(0.934, capped.share, 0.0001)
+
+        val uncapped = ModelJson.decodeFromJsonElement<SessionUsage>(
+            YuyuJson.parseToJsonElement("""{"used":467000,"size":1000000}"""),
+        )
+        assertNull(uncapped.autoCompactWindow)
+        assertEquals(1_000_000, uncapped.effectiveSize)
+        assertNull(uncapped.modelSize)
+        assertEquals(0.467, uncapped.share, 0.0001)
+
+        val wider = SessionUsage(used = 100_000, size = 200_000, autoCompactWindow = 500_000)
+        assertEquals(200_000, wider.effectiveSize)
+        assertNull(wider.modelSize)
+        assertEquals(0.5, wider.share, 0.0001)
+
+        val overCap = SessionUsage(used = 550_000, size = 1_000_000, autoCompactWindow = 500_000)
+        assertEquals(1.0, overCap.share, 0.0001)
+
+        val breakdown = ModelJson.decodeFromJsonElement<ContextBreakdown>(
+            YuyuJson.parseToJsonElement(
+                """{"used":467000,"size":1000000,"autoCompactWindow":500000,"categories":[],"lists":[],"observedAt":1}""",
+            ),
+        )
+        assertEquals(500_000, breakdown.autoCompactWindow)
+        assertEquals(500_000, breakdown.effectiveSize)
     }
 }

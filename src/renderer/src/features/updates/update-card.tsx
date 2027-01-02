@@ -370,11 +370,12 @@ function CardFrame({
 }
 
 /** The button under the card's content that runs its action from anywhere on it. */
-function hitButton(label: string, onClick?: () => void): ReactNode {
+function hitButton(label: string, onClick?: () => void, title?: string): ReactNode {
   return (
     <button
       type="button"
       aria-label={label}
+      title={title}
       tabIndex={-1}
       onClick={onClick}
       className="absolute inset-0 rounded-xl outline-none"
@@ -519,7 +520,7 @@ function AppCard({
           </div>
         )
       }
-      hit={hitButton(text.actionLabel, hit)}
+      hit={hitButton(text.actionLabel, hit, [text.title, text.note].filter(Boolean).join('\n'))}
       onClose={() => closeItems([{ kind: 'app', notice }])}
     />
   )

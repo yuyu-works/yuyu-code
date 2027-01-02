@@ -60,6 +60,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -104,6 +105,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
+import com.anzhiyu.yuyucode.android.theme.ProviderMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.agentColorValue
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -200,6 +202,7 @@ import com.anzhiyu.yuyucode.kit.client.setAgentColor
 import com.anzhiyu.yuyucode.kit.client.setApiKey
 import com.anzhiyu.yuyucode.kit.client.setAutoCompact
 import com.anzhiyu.yuyucode.kit.client.setAutoPublish
+import com.anzhiyu.yuyucode.kit.client.setBotMemoryEnabled
 import com.anzhiyu.yuyucode.kit.client.setClaudeSetting
 import com.anzhiyu.yuyucode.kit.client.setMemoryEnabled
 import com.anzhiyu.yuyucode.kit.client.setMemoryProviders
@@ -374,7 +377,6 @@ private fun HostAgentsManagePage(
     val scope = rememberCoroutineScope()
 
     var agents by remember(host) { mutableStateOf<List<AgentStatus>>(hostUi.agents) }
-    var settings by remember { mutableStateOf<HostSettings?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var showAddSheet by remember { mutableStateOf(false) }
@@ -384,9 +386,8 @@ private fun HostAgentsManagePage(
         error = null
         runCatching {
             val fetched = if (checkUpdates) host.client.checkAgentUpdates() else host.client.agents()
-            val cfg = runCatching { host.client.hostSettings() }.getOrNull()
+            host.refreshHostSettings()
             agents = fetched
-            if (cfg != null) settings = cfg
             host.refreshAll()
         }.onFailure { error = it.message ?: YuyuStrings.t("Could not load agents") }
         loading = false
@@ -493,6 +494,10 @@ private fun HostAgentsManagePage(
                             }
                         }
                     }
+                }
+
+                hostUi.limitPolicy?.takeIf { it.defaultWait != null }?.let { policy ->
+                    item { AgentLimitSettings(app, host, policy, agents) }
                 }
 
                 // 引导进入 Harnesses 安装或更新
@@ -4861,6 +4866,9 @@ private fun HostMemoryPage(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
+    val botSwitchController = remember { HostMemoryBotSwitchController(host.id) }
+    remember(host.id) { botSwitchController.selectHost(host.id) }
+
     var overview by remember(host.id) { mutableStateOf<MemoryOverview?>(null) }
     var currentScope by remember(host.id) { mutableStateOf<MemoryScope>(MemoryScope.Global) }
     var entries by remember(host.id) { mutableStateOf<List<MemoryEntry>>(emptyList()) }
@@ -4924,15 +4932,30 @@ private fun HostMemoryPage(
     }
 
     suspend fun reloadOverviewAndScope(target: MemoryScope = currentScope, queryText: String = search) {
+        val requestHostId = host.id
         loading = true
         error = null
         runCatchingActive {
             val ov = host.client.memoryOverview()
+            if (botSwitchController.activeHostId != requestHostId) return@runCatchingActive
             overview = ov
             fetchScopeEntries(ov, target, queryText)
-        }.onFailure { error = memoryErrorText(it) }
-        loading = false
+        }.onFailure {
+            if (botSwitchController.activeHostId == requestHostId) {
+                error = memoryErrorText(it)
+            }
+        }
+        if (botSwitchController.activeHostId == requestHostId) {
+            loading = false
+        }
     }
+
+    val reloadOverviewAction: suspend () -> Unit = { reloadOverviewAndScope() }
+    val clearMemoryErrorAction: () -> Unit = { error = null }
+    val reportMemoryErrorAction: (Throwable) -> Unit = { error = memoryErrorText(it) }
+    val latestReloadOverview = rememberUpdatedState(reloadOverviewAction)
+    val latestClearMemoryError = rememberUpdatedState(clearMemoryErrorAction)
+    val latestReportMemoryError = rememberUpdatedState(reportMemoryErrorAction)
 
     suspend fun loadMoreExternal() {
         val ov = overview ?: return
@@ -5076,6 +5099,32 @@ private fun HostMemoryPage(
                                 }
                             },
                         )
+
+                        val botRow = botSwitchController.rowState(host.id, ov)
+                        if (botRow != null) {
+                            Spacer(Modifier.height(12.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(12.dp))
+                            HostSwitchRow(
+                                title = YuyuStrings.t("Bot memory"),
+                                subtitle = YuyuStrings.t("Applies to all Bots on this computer."),
+                                checked = botRow.checked,
+                                enabled = !botRow.busy,
+                                onCheckedChange = { on ->
+                                    val targetHost = host
+                                    botSwitchController.toggle(
+                                        scope = scope,
+                                        hostId = targetHost.id,
+                                        overview = ov,
+                                        enabled = on,
+                                        setBotEnabled = { next -> targetHost.client.setBotMemoryEnabled(next) },
+                                        reload = { latestReloadOverview.value.invoke() },
+                                        onClearError = { latestClearMemoryError.value.invoke() },
+                                        onError = { err -> latestReportMemoryError.value.invoke(err) },
+                                    )
+                                },
+                            )
+                        }
 
                         if (ov.enabled) {
                             Spacer(Modifier.height(12.dp))
@@ -8454,6 +8503,8 @@ fun AgentDetailScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
+                                        ProviderMark(name = provider.name, presetId = provider.id)
+                                        Spacer(Modifier.width(10.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(text = provider.name, style = YuyuType.rowTitle, color = colors.ink)
                                             provider.activeAccount?.let { active ->
@@ -8528,6 +8579,9 @@ fun AgentDetailScreen(
 
                 // New sessions: default start mode & Kettu tools (1:1 parity with iOS AgentPage)
                 val currentSettings = settings
+                hostUi.limitPolicy?.takeIf { it.rules != null }?.let { policy ->
+                    item { AgentLimitSettings(app, host, policy, listOf(a), detail = true) }
+                }
                 val modeHostVersion = hostUi.effectiveVersion?.takeIf { it.isNotBlank() } ?: fallbackHostVersion
                 val modeEntry = hostUi.agentOptions.firstOrNull { it.agentId == a.id }
                 val modeChoices: List<ConfigOption.Choice> =
@@ -10062,6 +10116,30 @@ private fun HostSettingsHostContent(
                                         )
                                     }
                                 }
+                            }
+
+                            // Independent Bot main chat idle compaction (shown only when host sends a boolean).
+                            idle.compactBotMain?.let { compactBotMainOn ->
+                                Spacer(Modifier.height(12.dp))
+                                HostCardDivider(startIndent = 0.dp)
+                                Spacer(Modifier.height(12.dp))
+                                HostSwitchRow(
+                                    title = YuyuStrings.t("Compact Bot main chat while idle"),
+                                    subtitle = YuyuStrings.t(
+                                        "Compacts once before the prompt cache expires so the next message uses less quota. Claude Code only.",
+                                    ),
+                                    checked = compactBotMainOn,
+                                    enabled = isOnline,
+                                    onCheckedChange = { on ->
+                                        savePatch(
+                                            key = "idleSessions.compactBotMain",
+                                            patch = HostSettingsPatch().idleCompactBotMain(on),
+                                            optimistic = { cur ->
+                                                cur.copy(idleSessions = cur.idleSessions?.copy(compactBotMain = on))
+                                            },
+                                        )
+                                    },
+                                )
                             }
                         }
 

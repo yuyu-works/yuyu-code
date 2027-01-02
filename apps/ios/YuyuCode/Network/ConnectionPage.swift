@@ -42,6 +42,13 @@ struct ConnectionPage: View {
       } label: {
         Text("Now")
       }
+      if let hint = host.directOnlyUnreachableLongHint {
+        Text(verbatim: hint)
+          .font(Typography.scaled(14, relativeTo: .footnote))
+          .lineSpacing(3)
+          .foregroundStyle(Palette.ink3)
+          .fixedSize(horizontal: false, vertical: true)
+      }
       if let time = host.reachRoundTrip(app) {
         LabeledContent {
           Text(verbatim: time).monospacedDigit()
@@ -198,7 +205,7 @@ struct ConnectionPage: View {
   /// "All on" when every kind the host sends is on, else how many.
   private var notifications: Text? {
     NotificationsModel.shared.states[host.id].map { state in
-      let kinds = NotificationKind.offered(state.choices)
+      let kinds = NotificationKind.offered(state)
       let on = kinds.count { $0.isOn(in: state.choices) }
       return on == kinds.count ? Text("All on") : on == 0 ? Text("Off") : Text("\(on) of \(kinds.count)")
     }

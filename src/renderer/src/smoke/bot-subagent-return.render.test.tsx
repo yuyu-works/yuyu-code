@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotTopBar } from '@renderer/features/bots/bot-workbench'
-import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
+import { openBotChat, openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { revealSubagent } from '@renderer/features/session/reveal-subagent'
 import { ParentLink, SessionHeader } from '@renderer/features/session/session-header'
 import { SubagentBar } from '@renderer/features/session/subagent-bar'
@@ -86,6 +86,37 @@ async function pickRoot(from: string): Promise<unknown[]> {
 }
 
 describe('Going back from a sub-agent', () => {
+  it('opens a left-behind chat itself only after its own Bot list arrives', async () => {
+    const botId = 'kettu-host:studio:release-bot'
+    const id = 'kettu-host:studio:chat'
+    const chat = { ...summary('bot-main'), id, bot: { ...summary('bot-main').bot!, botId } }
+    useSessionsStore.setState((s) => ({ byId: { ...s.byId, [id]: chat } }))
+    useBotsStore.setState({ loadedHosts: { '': true } })
+    expect(await viewsAfter('running', () => openSessionHome(chat))).toEqual([
+      { kind: 'bot', botId },
+    ])
+    useBotsStore.setState({ loadedHosts: { '': true, studio: true } })
+    const expected = [{ kind: 'session', sessionId: id }]
+    expect(await viewsAfter('running', () => openSessionHome(chat))).toEqual(expected)
+    expect(await viewsAfter('running', () => openBotChat(botId, id))).toEqual(expected)
+  })
+
+  it('keeps the work breadcrumb name but disables a missing Bot after its list loads', async () => {
+    const botId = 'kettu-host:studio:release-bot'
+    const work: SessionSummary = {
+      ...summary('running'),
+      origin: 'bot_work',
+      bot: { role: 'work', botId, botName: 'Ops' },
+    }
+    useBotsStore.setState({ loadedHosts: { '': true } })
+    const header = await show(<SessionHeader summary={work} session={undefined} />)
+    const crumb = () => header.querySelector<HTMLButtonElement>('button.ks-crumb')!
+    expect(crumb().disabled).toBe(false)
+    act(() => useBotsStore.setState({ loadedHosts: { '': true, studio: true } }))
+    expect(crumb().textContent).toContain('Ops')
+    expect(crumb().disabled).toBe(true)
+  })
+
   it('returns to the workbench from the header menu', async () => {
     expect(await pickRoot('bot-child')).toEqual([BOT_VIEW])
     cleanup()

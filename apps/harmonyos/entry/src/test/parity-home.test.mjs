@@ -142,11 +142,18 @@ function makePage(extra = {}) {
     },
   };
   const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', scope);
+  const { input: initialInput, ...rest } = extra;
+  const inputBox = new model.HomeInputBox(initialInput ?? input({ projectsByHost: {} }));
   return open(YuyuHomePage, {
-    palette, input: input({ projectsByHost: {} }), nowMs: now, reduceMotion: true,
+    palette, inputBox, inputVersion: 1, nowMs: now, reduceMotion: true,
     getUIContext: () => ({ getComponentUtils: () => ({ getRectangleById: () => ({ size: { height: 0 } }) }) }),
-    ...extra,
+    ...rest,
   });
+}
+
+function setHomeInput(page, next) {
+  page.inputBox.current = next;
+  page.inputVersion++;
 }
 
 test('empty and populated Home in both languages and text extremes, on the same instance', () => {
@@ -155,13 +162,13 @@ test('empty and populated Home in both languages and text extremes, on the same 
       const chosen = [];
       const page = makePage({ language, textSizeIndex, onOpenSession: (...args) => chosen.push(args) });
       assert.match(textOn(page), /No sessions yet|还没有会话/);
-      page.input = input({ sessions: [session('a', 'First')], bots: [bot] });
+      setHomeInput(page, input({ sessions: [session('a', 'First')], bots: [bot] }));
       assert.match(textOn(page), /First/);
-      page.input = input({ sessions: [session('a', 'Second session')], bots: [bot] });
+      setHomeInput(page, input({ sessions: [session('a', 'Second session')], bots: [bot] }));
       assert.doesNotMatch(textOn(page), /First/);
       controls(page).find(c => c.label.includes('Second session')).press();
       assert.deepEqual(chosen, [['a', 'a/Second session']]);
-      page.input = input({ layout: 'flat', bots: [bot], sessions: [session('a', 'Focus')] });
+      setHomeInput(page, input({ layout: 'flat', bots: [bot], sessions: [session('a', 'Focus')] }));
       assert.match(textOn(page), /Bots.*Helper.*(Projects|项目).*Focus/);
       page.language = language === 'en' ? 'zh-CN' : 'en';
       assert.match(textOn(page), language === 'en' ? /项目/ : /Projects/);
@@ -285,8 +292,8 @@ test('flat Home only names each computer in headings and pins, and omits it on o
   const page = makePage({ input: source, language: 'zh-CN' });
   assert.doesNotMatch(textOn(page), /Computer a|web/);
   assert.match(textOn(page), /Pinned 官网/);
-  page.input = { ...source, hosts: [host('a'), host('b')],
-    readings: ['a', 'b'].map(hostId => ({ hostId, phase: 'ready' })) };
+  setHomeInput(page, { ...source, hosts: [host('a'), host('b')],
+    readings: ['a', 'b'].map(hostId => ({ hostId, phase: 'ready' })) });
   const text = textOn(page);
   assert.equal(text.match(/Computer a/g)?.length, 3);
   assert.match(text, /Pinned 官网 · Computer a.*Helper.*Computer a.*官网 2 Computer a/);
@@ -485,7 +492,7 @@ test('a project with only Bot work still opens, counting running sessions inside
   const page = makePage({ input: source, onOpenBotWork: (...args) => opened.push(args) });
   controls(page).find(c => c.label.includes('3 sessions')).press();
   assert.deepEqual(opened, [['a', 'helper', '/code']]);
-  page.input = input({ bots: [bot], shownBotIds: [bot.id], botSessions: work.slice(0, 1) });
+  setHomeInput(page, input({ bots: [bot], shownBotIds: [bot.id], botSessions: work.slice(0, 1) }));
   assert.match(textOn(page), /w1/);
   assert.equal(all(page, 'BotAvatarView').length, 2);
 });
@@ -543,9 +550,9 @@ test('nested sessions, swarm members and subagents stay inside their parent', ()
   controls(page).find(c => c.label.startsWith('3 sub-sessions')).press();
   assert.match(textOn(page), /child.*deep.*delegate/);
   controls(page).find(c => c.label.includes('deep')).press();
-  page.input = input({ sessions: [session('a', 'lead')], swarmBySession: {
+  setHomeInput(page, input({ sessions: [session('a', 'lead')], swarmBySession: {
     'a/lead': [{ name: 'Analyst', colorKey: 'purple', sessionId: null, summary: null, working: true, needsYou: false }],
-  } });
+  } }));
   controls(page).find(c => c.label.startsWith('1 member')).press();
   controls(page).find(c => c.label.includes('Analyst')).press();
   assert.deepEqual(chosen, [['a', 'a/deep'], ['a/lead', 'Analyst']]);
@@ -562,7 +569,9 @@ test('workflow steps include future and human steps without a session target', (
     ] };
   const picked = [];
   const page = makePage({ input: input({ tasks: [task] }), onOpenSession: (...args) => picked.push(args) });
-  assert.ok(all(page, 'Row').some(row => row.accessibilityText?.[0] === 'Step 1 of 2'));
+  const step = all(page, 'Row').find(row => row.accessibilityText?.[0] === 'Step 1 of 2');
+  assert.equal(step.flexShrink[0], 0);
+  assert.equal(textNodes(page).find(node => node.text === ' · 1/2').set.maxLines[0], 1);
   unfoldSteps(page);
   assert.match(textOn(page), /Compile.*Round 2.*Human Not reached/);
   assert.equal(controls(page).some(c => c.label.includes('Human')), false);
@@ -717,6 +726,50 @@ test('progress shows the clamped current step and disappears when the plan finis
   assert.equal(model.homeProgress({ done: 7, total: 6 }), '');
 });
 
+test('Home removes only complete leading directory changes from a command preview', () => {
+  for (const [raw, preview] of [
+    ['', ''], [' \n\t ', ''], ['cd a', 'cd a'], ['cd a &&', 'cd a &&'],
+    ['cd a && cd b && x', 'x'], ['cd a && cd b', 'cd b'],
+    ["cd 'a && b' && cd c; echo 你好 👋", 'echo 你好 👋'],
+    ['cd -- "a ; b" && echo\t  done', 'echo done'],
+    ['cd a\\ b;cat <<EOF\n  first\nsecond\nEOF', 'cat <<EOF first second EOF'],
+    ["cd a &&\ncat <<'END'\r\n  你好\t 👋\nEND\n", "cat <<'END' 你好 👋 END"],
+    ['cd "a && b"', 'cd "a && b"'], ['cd a\nother && x', 'cd a other && x'],
+    ['cd a | cat && x', 'cd a | cat && x'], ['echo "cd a && x"', 'echo "cd a && x"'],
+  ]) assert.equal(model.homeCommandPreview(raw), preview, raw);
+});
+
+test('a long running activity keeps its own progress and a separate subagent action', () => {
+  const command = "cd 'a && b' && cd c; echo 你好 👋\n  " + 'detail '.repeat(30) + 'end';
+  const plan = { done: 1, total: 6, current: { index: 1, text: 'Step name' } };
+  const source = detail => input({
+    sessions: [session('a', 'Busy', { phase: 'running', plan, activity: { title: 'Shell', toolKind: 'execute', detail } })],
+    subSessions: [1, 2, 3, 4].map(n => session('a', 'child' + n, { parentId: 'Busy', origin: 'subagent', phase: 'running' })),
+  });
+  const page = makePage({ input: source(command), language: 'zh-CN' });
+  for (const [size, lines] of [[2, 1], [4, 2], [6, 3]]) {
+    page.textSizeIndex = size;
+    setHomeInput(page, source(command));
+    assert.match(textOn(page), /正在运行.*echo 你好 👋 detail .*end · 2\/6 4 个子智能体/);
+    assert.doesNotMatch(textOn(page), /cd |Step name/);
+    const rows = all(page, 'Row');
+    const spoken = rows.find(row => row.accessibilityText?.[0].startsWith('Busy')).accessibilityText[0];
+    assert.ok(spoken.includes(command + ' · 2/6'));
+    const tag = rows.find(row => row.accessibilityText?.[0] === '4 个子智能体');
+    assert.equal(tag.constraintSize[0].maxWidth, '100%');
+    const progress = textNodes(page).find(node => node.text === '· 2/6');
+    assert.equal(progress.set.flexShrink[0], 0);
+    const activity = () => textNodes(page).find(node => !node.text && node.set.flexShrink && node.set.constraintSize)?.set;
+    assert.equal(activity().maxLines[0], lines);
+    assert.equal(activity().textOverflow[0].overflow, 'TextOverflow.Ellipsis');
+    const height = activity().constraintSize[0].minHeight;
+    setHomeInput(page, source('pwd'));
+    assert.equal(activity().constraintSize[0].minHeight, height);
+  }
+  controls(page).find(c => c.label.startsWith('4 个子智能体')).press();
+  assert.match(textOn(page), /child1/);
+});
+
 test('a card describes the activity without exposing the wire attention code', () => {
   const source = input({ sessions: [
     session('a', 'Allow', { phase: 'needs_you', attention: 'permission' }),
@@ -727,7 +780,7 @@ test('a card describes the activity without exposing the wire attention code', (
   assert.doesNotMatch(textOn(page), /permission|none/);
   assert.match(textOn(page), /等你批准.*运行命令/);
   assert.match(textOn(page), /正在运行.*写测试 · 4\/6/);
-  page.input = { ...source, detailBySession: undefined };
+  setHomeInput(page, { ...source, detailBySession: undefined });
   assert.doesNotMatch(textOn(page), /permission|none|运行命令|写测试/);
   assert.match(textOn(page), /正在运行.*4\/6/);
 });

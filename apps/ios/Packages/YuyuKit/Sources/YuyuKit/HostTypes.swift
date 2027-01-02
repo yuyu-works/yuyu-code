@@ -264,6 +264,8 @@ public struct LastTurn: Codable, Hashable, Sendable {
   }
 
   public var reason: Reason
+  /// Older hosts omit the source of a cancellation.
+  public var cancelledByUser: Bool?
   /// Failure sub-reason when `reason == .failed` (e.g. `"usage_limit"`).
   public var failureReason: String?
   /// In ms.
@@ -301,7 +303,7 @@ public struct LastTurn: Codable, Hashable, Sendable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case reason, failureReason, endedAt, workedMs, changedFiles, summary, exitCode, error, limit
+    case reason, cancelledByUser, failureReason, endedAt, workedMs, changedFiles, summary, exitCode, error, limit
     case errorTemplate, switchAgentNoticeId, retryAt, continuesAt, continuesBy
   }
 
@@ -336,6 +338,7 @@ public struct LastTurn: Codable, Hashable, Sendable {
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     reason = try c.decode(Reason.self, forKey: .reason)
+    cancelledByUser = try c.decodeIfPresent(Bool.self, forKey: .cancelledByUser)
     failureReason = try? c.decodeIfPresent(String.self, forKey: .failureReason)
     endedAt = try c.decode(Double.self, forKey: .endedAt)
     workedMs = try c.decodeIfPresent(Double.self, forKey: .workedMs)
@@ -364,6 +367,7 @@ public struct LastTurn: Codable, Hashable, Sendable {
   public func encode(to encoder: any Encoder) throws {
     var c = encoder.container(keyedBy: CodingKeys.self)
     try c.encode(reason, forKey: .reason)
+    try c.encodeIfPresent(cancelledByUser, forKey: .cancelledByUser)
     try c.encodeIfPresent(failureReason, forKey: .failureReason)
     try c.encode(endedAt, forKey: .endedAt)
     try c.encodeIfPresent(workedMs, forKey: .workedMs)

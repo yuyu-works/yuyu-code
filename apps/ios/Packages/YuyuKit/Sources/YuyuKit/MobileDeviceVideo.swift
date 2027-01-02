@@ -1,5 +1,40 @@
 import CoreMedia
 import Foundation
+import Synchronization
+
+/// Configuration and resets run on the same serial queue as the frames they affect.
+public final class MobileDeviceDecodeQueue: Sendable {
+  private let queue = DispatchQueue(label: "device-decoder", qos: .userInteractive)
+  private let pending = Mutex(0)
+
+  public init() {}
+
+  public var pendingDecodeCount: Int { pending.withLock { $0 } }
+
+  public func async(_ work: @escaping @Sendable () -> Void) {
+    queue.async(execute: work)
+  }
+
+  /// Serialize the renderer's asynchronous flush with both earlier and later decodes.
+  public func flush(_ work: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void) {
+    queue.async { [queue] in
+      queue.suspend()
+      work { queue.resume() }
+    }
+  }
+
+  public func decode<Outcome: Sendable>(
+    dropStaleDisplay: Bool, work: @escaping @Sendable (_ skipDisplay: Bool) -> Outcome,
+    done: @escaping @MainActor (Outcome) -> Void
+  ) {
+    pending.withLock { $0 += 1 }
+    queue.async { [self] in
+      let outcome = work(dropStaleDisplay && pendingDecodeCount > 1)
+      pending.withLock { $0 -= 1 }
+      DispatchQueue.main.async { done(outcome) }
+    }
+  }
+}
 
 /// The codecs a device streams in.
 public enum MobileDeviceCodec: Hashable, Sendable {

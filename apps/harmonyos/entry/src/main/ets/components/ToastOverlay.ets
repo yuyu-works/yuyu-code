@@ -26,6 +26,14 @@ const EMPTY_TOAST: AppToastPayload = {
   seconds: 4,
 };
 
+interface OngoingToast {
+  payload: AppToastPayload;
+  action?: () => void;
+}
+
+// A page can own one ongoing activity below the ordinary, timed messages.
+// Its owner dismisses it on completion or departure, even while hidden.
+let ongoing: OngoingToast | undefined;
 let toastSeq: number = 1;
 let activeToastAction: (() => void) | undefined = undefined;
 let activeToastTimer: number = -1;
@@ -53,10 +61,9 @@ export function showAppToast(
   onAction?: () => void,
   icon: string = '',
   seconds: number = 4,
+  persistent: boolean = false,
 ): number {
-  clearTimeout(activeToastTimer);
   const id = ++toastSeq;
-  activeToastAction = onAction;
   const formatted = message.trim().length > 0 ? friendlyToastErrorWords(message, activeToastLanguage) : '';
   const payload: AppToastPayload = {
     id,
@@ -65,8 +72,15 @@ export function showAppToast(
     actionLabel,
     seconds: Math.max(1.5, seconds),
   };
+  if (persistent) {
+    ongoing = { payload, action: onAction };
+    if (activeToastTimer !== -1) return id;
+  } else {
+    clearTimeout(activeToastTimer);
+    activeToastTimer = setTimeout((): void => dismissAppToast(id), Math.round(payload.seconds * 1000));
+  }
+  activeToastAction = onAction;
   AppStorage.setOrCreate<AppToastPayload>(APP_TOAST_KEY, payload);
-  activeToastTimer = setTimeout((): void => dismissAppToast(id), Math.round(payload.seconds * 1000));
   return id;
 }
 
@@ -85,11 +99,13 @@ export function runAppToastAction(): void {
 
 /** Takes the toast away, or only the one numbered `id`: another may have taken its place. */
 export function dismissAppToast(id?: number): void {
-  if (id !== undefined && AppStorage.get<AppToastPayload>(APP_TOAST_KEY)?.id !== id) return;
+  const visible = AppStorage.get<AppToastPayload>(APP_TOAST_KEY)?.id;
+  if (ongoing && ongoing.payload.id === (id ?? visible)) ongoing = undefined;
+  if (id !== undefined && visible !== id) return;
   clearTimeout(activeToastTimer);
   activeToastTimer = -1;
-  activeToastAction = undefined;
-  AppStorage.setOrCreate<AppToastPayload>(APP_TOAST_KEY, EMPTY_TOAST);
+  activeToastAction = ongoing?.action;
+  AppStorage.setOrCreate<AppToastPayload>(APP_TOAST_KEY, ongoing?.payload ?? EMPTY_TOAST);
 }
 
 @Component

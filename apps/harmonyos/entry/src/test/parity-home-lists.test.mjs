@@ -690,7 +690,8 @@ test('collapsed Home and project batches count a child approval once per dispatc
     assert.deepEqual([view.total, group.count, group.rows[0].running], [2, 2, 0]);
 
     const page = open(YuyuHomePage, {
-      input: data, palette: LIGHT_PALETTE, nowMs: now, onReadMode: id => id === key ? 'closed' : undefined,
+      inputBox: new home.HomeInputBox(data), inputVersion: 1, palette: LIGHT_PALETTE, nowMs: now,
+      onReadMode: id => id === key ? 'closed' : undefined,
     });
     const { rows } = page.lanes.find(lane => lane.section.host?.id === 'a');
     const row = Array.from({ length: rows.totalCount() }, (_, i) => rows.getData(i))
@@ -756,7 +757,7 @@ test('unresolved project work shows a missing owner without a local Bot badge', 
     { visibilityBySession: { 'a/Job': 'project' } });
   const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', scope);
   for (const display of displays) {
-    const page = open(YuyuHomePage, { ...display, input, nowMs: now });
+    const page = open(YuyuHomePage, { ...display, inputBox: new home.HomeInputBox(input), inputVersion: 1, nowMs: now });
     const block = page.view.sections.flatMap(section => section.blocks).find(b => b.kind === 'project');
     const view = project.projectListView(projectInput({ home: input }), '', now);
     const list = open(scope.YuyuSessionList, { ...display, view, nowMs: now });
@@ -774,7 +775,8 @@ test('two extra running jobs stay in the list while the heading, stack and proje
   for (const total of [8, 10]) {
     input.home.shownBotIds = total === 8 ? [] : ['a/bot'];
     const page = open(YuyuHomePage, {
-      input: input.home, palette: LIGHT_PALETTE, language: 'zh-CN', nowMs: now, maxCount: 1, reduceMotion: true,
+      inputBox: new home.HomeInputBox(input.home), inputVersion: 1, palette: LIGHT_PALETTE, language: 'zh-CN',
+      nowMs: now, maxCount: 1, reduceMotion: true,
     });
     const { rows } = page.lanes.find(lane => lane.section.host?.id === input.hostId);
     const projectRows = Array.from({ length: rows.totalCount() }, (_, i) => rows.getData(i))
@@ -820,11 +822,14 @@ test('running cards show the current plan step and hide completed progress', () 
   const view = project.projectListView(input, '', now);
   const list = open(scope.YuyuSessionList, { view, nowMs: now, palette: LIGHT_PALETTE });
   const row = rowsOf(view)[0];
-  assert.equal(list.data(row).detail, 'Publishing · 4/6');
+  assert.equal(list.data(row).run.preview, 'Publishing');
+  assert.equal(list.data(row).run.progress, '4/6');
+  assert.match(list.data(row).accessibilityLabel, /Publishing · 4\/6/);
   delete plan.current;
-  assert.equal(list.data(row).detail, '6/6');
+  assert.equal(list.data(row).run.preview, '');
+  assert.equal(list.data(row).run.progress, '6/6');
   plan.done = 6;
-  assert.equal(list.data(row).detail, '');
+  assert.equal(list.data(row).run.progress, '');
 });
 
 test('project drill-down keeps both rows together and counts only the request', () => {

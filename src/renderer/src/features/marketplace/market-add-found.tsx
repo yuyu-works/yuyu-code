@@ -1,5 +1,6 @@
 // What was found in a repository or a folder: one line for each thing, to tick what to install.
 
+import { isPublishableKind } from '@shared/market-publish'
 import { useTranslation } from 'react-i18next'
 import type { MarketInspectItem } from '@shared/market-inspect'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -21,6 +22,8 @@ const KINDS = {
   'mcp-server': 'market.one.mcp',
   'avatar-pack': 'market.one.avatarPack',
   card: 'market.one.card',
+  'bot-template': 'market.one.botTemplate',
+  role: 'market.one.role',
 } as const
 
 /** What a thing is and what is worth knowing before it comes in, each in a few words. */
@@ -83,7 +86,7 @@ function useFoundWords(): (item: MarketInspectItem, developed: boolean) => strin
 }
 
 export function FoundItems({
-  items,
+  items: found,
   at,
   chosen,
   developed = false,
@@ -99,6 +102,7 @@ export function FoundItems({
 }) {
   const { t } = useTranslation('marketplace')
   const words = useFoundWords()
+  const items = found.filter((item) => isPublishableKind(item.kind))
   const fine = items.filter((item) => item.valid)
   const all = fine.length > 0 && fine.every((item) => chosen.has(item.key))
   return (

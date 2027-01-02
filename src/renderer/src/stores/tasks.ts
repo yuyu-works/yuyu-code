@@ -34,7 +34,7 @@ import {
   type TaskStepDraftMap,
   type TaskStepDraftVersionMap,
 } from '@shared/task-workbench'
-import type { TaskSummary, TaskView } from '@shared/workflow'
+import type { TaskSummary, TaskView, TaskWorktreeRemoved } from '@shared/workflow'
 import type { StepAttachmentDraft as SharedStepAttachmentDraft } from '@shared/workflow-step-attachments'
 import {
   buildWorkflowStepRows,
@@ -46,7 +46,7 @@ import { sendOnce } from '@renderer/lib/send-once'
 import { TASK_START_SCOPE } from '@shared/pending-send'
 import { i18n } from '@renderer/lib/i18n'
 import { tooOldForTask } from '@renderer/lib/older-host'
-import { useSessionsStore, type ListedRow, type SessionNode } from './sessions'
+import { useSessionsStore } from './sessions'
 
 export type TaskStepAttachmentDraft = SharedStepAttachmentDraft<File>
 
@@ -139,6 +139,15 @@ interface TasksStore {
   clearNeedDraft(taskId: string, needKey: string): void
 }
 
+// Older hosts can send a final running snapshot after the stop, even with the same timestamp.
+function staleRunningTask(current: TaskSummary | undefined, next: TaskSummary): boolean {
+  return (
+    current?.status === 'cancelled' &&
+    next.status === 'running' &&
+    next.updatedAt <= current.updatedAt
+  )
+}
+
 /** 轻量比对侧栏依赖的 TaskSummary 字段，摘要未变化时不换引用，避免侧栏整树无意义重绘。 */
 function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
   if (!a) return false
@@ -173,6 +182,7 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
       s1.id !== s2.id ||
       s1.displayName !== s2.displayName ||
       s1.state !== s2.state ||
+      s1.heldByUser !== s2.heldByUser ||
       s1.rounds !== s2.rounds ||
       s1.agentId !== s2.agentId ||
       s1.sessionId !== s2.sessionId ||
@@ -272,6 +282,46 @@ function arrivedSince(
   return current !== pending.before[taskId] ? current : undefined
 }
 
+function receiveResponse(pending: PendingRequest, view: TaskView): TaskView {
+  if (pending.closed || pending.removed.has(view.id)) return view
+  const state = useTasksStore.getState()
+  const arrived = arrivedSince(state, pending, view.id)
+  // Archiving can keep updatedAt, so the view that arrived during a tie wins.
+  if (arrived && arrived.updatedAt >= view.updatedAt) return arrived
+  const summary = state.summaries[view.id]
+  if (summary && staleRunningTask(summary, view)) {
+    const current = state.views[view.id]
+    if (current?.status === 'cancelled') return current
+    // A list can report the stop first. Keep the history readable without reviving its needs.
+    const history: TaskView = { ...view, ...summary, needs: [], waiting: [] }
+    state.receive(history, pending.hostId)
+    return history
+  }
+  state.receive(view, pending.hostId)
+  return view
+}
+
+/** Keep the removal receipt even if a newer event invalidated its task snapshot. */
+export async function requestWorktreeRemoval(
+  hostId: string | null,
+  send: () => Promise<TaskWorktreeRemoved>,
+): Promise<TaskWorktreeRemoved> {
+  const pending = trackRequest(hostId)
+  try {
+    const result = await send()
+    if (
+      result.taskRemoved ||
+      pending.removed.has(result.task.id) ||
+      pending.closed ||
+      taskHost(result.task.id) !== hostId
+    )
+      return { ...result, taskRemoved: true }
+    return { ...result, task: receiveResponse(pending, result.task) }
+  } finally {
+    pendingRequests.delete(pending)
+  }
+}
+
 // Ordinary empty drafts are pruned by the shared helpers. A retry the user
 // explicitly emptied must stay empty until the need is submitted or dismissed.
 function editedNeedDrafts(
@@ -335,7 +385,9 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
           needDrafts = clearTaskNeedDrafts(needDrafts, id)
         }
         for (const summary of list) {
-          if (pending.removed.has(summary.id)) continue
+          if (pending.removed.has(summary.id) || staleRunningTask(summaries[summary.id], summary)) {
+            continue
+          }
           const arrived = arrivedSince(state, pending, summary.id)
           if (arrived && arrived.updatedAt >= summary.updatedAt) continue
           if (views[summary.id] && !sameTaskSummary(views[summary.id]!, summary))
@@ -405,13 +457,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
     const pending = trackRequest(hostId)
     try {
       const view = await send()
-      if (pending.closed || pending.removed.has(view.id)) return view
-      const arrived = arrivedSince(get(), pending, view.id)
-      // Some host changes, such as archiving, keep updatedAt, so on a tie the view that arrived
-      // while this request was pending wins.
-      if (arrived && arrived.updatedAt >= view.updatedAt) return arrived
-      get().receive(view, hostId)
-      return view
+      return receiveResponse(pending, view)
     } catch (error) {
       throw tooOldForTask(error)
     } finally {
@@ -419,6 +465,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
     }
   },
   receive(view, hostId) {
+    if (staleRunningTask(get().summaries[view.id], view)) return
     learnTaskHost(view.id, hostId)
     set((state) => {
       const summaryUnchanged = sameTaskSummary(state.summaries[view.id], view)
@@ -646,20 +693,7 @@ export function stepTask(taskId: string | undefined | null): TaskSummary | undef
   return taskId ? useTasksStore.getState().summaries[taskId] : undefined
 }
 
-export function buildSidebarRows(
-  nodes: readonly SessionNode[],
-  tasks: readonly TaskSummary[],
-): ListedRow[] {
-  const byId = new Map(nodes.map((node) => [node.summary.id, node.summary]))
-  return [
-    ...nodes.map((node): ListedRow => ({ kind: 'session', id: node.summary.id, node })),
-    ...tasks
-      .filter(
-        (task) => !workflowInHistory(task, task.from ? byId.get(task.from.sessionId) : undefined),
-      )
-      .map((task): ListedRow => ({ kind: 'task', id: task.id, task })),
-  ]
-}
+export { buildSidebarRows } from '@shared/sidebar-rows'
 
 /** The tasks a project's group lists: neither globally/host pinned nor archived, the latest first. */
 export function listedTasks(

@@ -11,7 +11,6 @@ import {
 import { workflowParts } from '../../../entry/src/test/workflow-parts.mjs';
 import { all, controls, load, open, textOn } from './ets-page.mjs';
 
-const workflowStrings = load('theme/WorkflowStrings.ets', { ...kit });
 const pageParts = workflowParts({ resolveProtectedPalette: () => ({}) });
 const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', pageParts);
 const { TaskFlowchart } = load('components/TaskFlowchart.ets', pageParts);
@@ -607,7 +606,10 @@ test('the library and step review explain limits and localized endings before ap
   assert.equal(workflow.maxRounds, 12);
   assert.equal(workflow.maxDurationMinutes, 45);
   const copy = await import('../../../entry/src/main/ets/yuyu/YuyuWorkflowText.ts');
-  const parts = { ...kit, ...workflowStrings, ...copy, ownAnswers: new kit.OwnAnswers(), ANSWER_WAIT_OPACITY: 0.5, marketplaceStrings: () => ({}), stringsFor: () => ({ back: 'Back', nsClose: 'Close' }) };
+  const parts = {
+    ...pageParts, ownAnswers: new kit.OwnAnswers(),
+    marketplaceStrings: () => ({}), stringsFor: () => ({ back: 'Back', nsClose: 'Close' }),
+  };
   const { WorkflowLibraryPage } = load('pages/WorkflowLibraryPage.ets', parts);
   const { WorkflowDetailPage } = load('pages/WorkflowDetailPage.ets', parts);
   const entry = { hostId: 'h', id: 'id', name: 'Workflow', source: 'user', workflow, problems: [],

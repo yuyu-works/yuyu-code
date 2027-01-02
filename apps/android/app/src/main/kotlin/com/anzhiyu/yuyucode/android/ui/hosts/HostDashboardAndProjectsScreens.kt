@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,6 +64,9 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostManagePage
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.directOnlyHostPageHint
+import com.anzhiyu.yuyucode.android.ui.live.HostTerminalScreen
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.shouldApplyDeferredNavigation
 import java.util.concurrent.atomic.AtomicBoolean
@@ -112,6 +116,7 @@ import com.anzhiyu.yuyucode.android.ui.remotedesktop.rememberRemoteDesktopStatus
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.remoteDesktopPathText
 import com.anzhiyu.yuyucode.kit.client.addProject
 import com.anzhiyu.yuyucode.kit.client.completePath
+import com.anzhiyu.yuyucode.kit.client.dashboardUsageTotal
 import com.anzhiyu.yuyucode.kit.client.diagnosticsStatus
 import com.anzhiyu.yuyucode.kit.client.gitStatus
 import com.anzhiyu.yuyucode.kit.client.remoteStatus
@@ -119,7 +124,6 @@ import com.anzhiyu.yuyucode.kit.client.removeProject
 import com.anzhiyu.yuyucode.kit.client.routines
 import com.anzhiyu.yuyucode.kit.client.setWorktreeSettings
 import com.anzhiyu.yuyucode.kit.client.syncStatus
-import com.anzhiyu.yuyucode.kit.client.usageTotal
 import com.anzhiyu.yuyucode.kit.client.worktreeSettings
 import com.anzhiyu.yuyucode.kit.model.BranchName
 import com.anzhiyu.yuyucode.kit.model.HostBattery
@@ -136,6 +140,7 @@ import com.anzhiyu.yuyucode.kit.model.ProjectWorktreeSettings
 import com.anzhiyu.yuyucode.kit.model.RemoteAccessStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWork
+import com.anzhiyu.yuyucode.kit.model.UsageCalendar
 import com.anzhiyu.yuyucode.kit.model.UsageTotal
 import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.model.work
@@ -148,6 +153,10 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+
+internal fun Pair<Double, UsageTotal>.dashboardTotalAt(
+    now: Double = System.currentTimeMillis().toDouble(),
+) = second.takeIf { first == UsageCalendar().day(now) }
 
 // ============================================================================
 // 4. HostDashboardScreen：单台电脑主机仪表盘（实时负载 4 格卡 + 完整管理入口）
@@ -164,6 +173,7 @@ fun HostDashboardScreen(
 ) {
     val langVersion = LocalLanguageVersion.current
     val _recomposeGuard = langVersion
+    val isTablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
     val hostUi by host.state.collectAsState()
     val regionSnapshot by app.regionSnapshot.collectAsState()
     val colors = Palette.colors
@@ -175,7 +185,12 @@ fun HostDashboardScreen(
 
     var remote by remember(host.id) { mutableStateOf<RemoteAccessStatus?>(null) }
     var syncState by remember(host.id) { mutableStateOf<HostConfigSyncState?>(null) }
-    var todayUsage by remember(host.id) { mutableStateOf<UsageTotal?>(null) }
+    var todayUsage by remember(host.id) { mutableStateOf<Pair<Double, UsageTotal>?>(null) }
+    LaunchedEffect(todayUsage) {
+        val day = todayUsage?.first ?: return@LaunchedEffect
+        delay(UsageCalendar().addDays(1, day).toLong() - System.currentTimeMillis())
+        if (todayUsage?.first == day) todayUsage = null
+    }
     var activeRoutinesCount by remember(host.id) { mutableStateOf<Int?>(null) }
     val remoteDesktopStatus = rememberRemoteDesktopStatus(host = host, online = online)
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -185,6 +200,19 @@ fun HostDashboardScreen(
     // Local overlay sub-navigation for Model Providers & SSH Servers until Integration wires routes.
     var localSubScreen by remember(host.id) { mutableStateOf<String?>(null) }
 
+    if (localSubScreen == "terminal") {
+        BackHandler { localSubScreen = null }
+        HostTerminalScreen(
+            app = app,
+            host = host,
+            onBack = { localSubScreen = null },
+            onRemoteAccess = {
+                localSubScreen = null
+                onNavigate(AppRoute.HostManage(host.id, HostManagePage.RemoteAccess))
+            },
+        )
+        return
+    }
     if (localSubScreen == "providers") {
         BackHandler { localSubScreen = null }
         ModelProvidersScreen(
@@ -218,15 +246,16 @@ fun HostDashboardScreen(
         if (YuyuBrand.CLOUD_SYNC) {
             runCatching { host.client.syncStatus() }.onSuccess { syncState = it }
         }
-        runCatching {
+        runCatchingActive {
             val cal = Calendar.getInstance().apply {
                 set(Calendar.HOUR_OF_DAY, 0)
                 set(Calendar.MINUTE, 0)
                 set(Calendar.SECOND, 0)
                 set(Calendar.MILLISECOND, 0)
             }
-            host.client.usageTotal(from = cal.timeInMillis.toDouble(), to = System.currentTimeMillis().toDouble())
-        }.onSuccess { todayUsage = it }
+            host.client.dashboardUsageTotal(from = cal.timeInMillis.toDouble(), to = System.currentTimeMillis().toDouble())
+                ?.let { cal.timeInMillis.toDouble() to it }
+        }.getOrNull()?.let { todayUsage = it }
         runCatching { host.client.routines() }.onSuccess { list ->
             activeRoutinesCount = list.routines.count { it.state.rawValue == "on" }
         }
@@ -533,14 +562,8 @@ fun HostDashboardScreen(
                 // 离线提示横幅（非更新重启期展示）
                 if (!online) {
                     item {
-                        val notice = hostUi.displayNotice()
-                        val bannerText = if (!notice.isNullOrBlank()) {
-                            "$notice\n${YuyuStrings.tf("You can still read saved sessions. Management actions wait until %@ is back.", hostUi.name)}"
-                        } else {
-                            YuyuStrings.tf("You can still read saved sessions. Management actions wait until %@ is back.", hostUi.name)
-                        }
                         HostBanner(
-                            text = bannerText,
+                            text = hostDashboardOfflineBannerText(hostUi, isTablet = isTablet),
                             icon = YuyuIcon.WifiOff,
                             tone = "warn",
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -922,7 +945,7 @@ fun HostDashboardScreen(
                     HostNavRow(
                         title = YuyuStrings.t("Usage"),
                         icon = YuyuIcon.Usage,
-                        value = todayUsage?.let { formatCompactTokens(it.total) + " " + YuyuStrings.t("today") },
+                        value = todayUsage?.dashboardTotalAt()?.let { formatCompactTokens(it.total) + " " + YuyuStrings.t("today") },
                         enabled = online,
                         onClick = { onNavigate(AppRoute.Usage(host.id)) },
                     )
@@ -1010,6 +1033,13 @@ fun HostDashboardScreen(
                         icon = YuyuIcon.FolderOpen,
                         enabled = online,
                         onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.HostFiles)) },
+                    )
+                    HostCardDivider()
+                    HostNavRow(
+                        title = YuyuStrings.t("Terminal"),
+                        icon = YuyuIcon.Terminal,
+                        enabled = online,
+                        onClick = { localSubScreen = "terminal" },
                     )
                     HostCardDivider()
                     HostNavRow(
@@ -3157,4 +3187,18 @@ fun ArchivedSessionsScreen(
             },
         )
     }
+}
+
+internal fun hostDashboardOfflineBannerText(
+    hostUi: HostUiState,
+    isTablet: Boolean,
+    nowMs: Long = System.currentTimeMillis(),
+): String {
+    val notice = directOnlyHostPageHint(hostUi, isTablet = isTablet, nowMs = nowMs)
+        ?: hostUi.displayNotice()
+    val savedNote = YuyuStrings.tf(
+        "You can still read saved sessions. Management actions wait until %@ is back.",
+        hostUi.name,
+    )
+    return if (!notice.isNullOrBlank()) "$notice\n$savedNote" else savedNote
 }

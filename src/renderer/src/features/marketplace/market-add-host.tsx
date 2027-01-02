@@ -1,7 +1,7 @@
 // Shared controller and dialogs for the rail's + (the Add dialog) and the agent import flow so
 // they work from any Marketplace page.
 
-import { MARKET_REPLY_CARDS } from './market-kinds'
+import { isPublishableKind } from '@shared/market-publish'
 import { useCallback, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { BundlePlan } from '@shared/market-community'
@@ -93,7 +93,7 @@ export function useMarketAddController(): MarketAddController {
         const single = items.length === 1
         const mcpConfigs: string[] = []
         for (const item of items) {
-          if (!MARKET_REPLY_CARDS && item.kind === 'card') continue
+          if (!isPublishableKind(item.kind)) continue
           const url = item.githubUrl ?? canonicalUrl
           if (item.kind === 'agent-plugin') {
             await pluginInstall.start(
@@ -167,7 +167,7 @@ export function useMarketAddController(): MarketAddController {
         const skills = items.filter((item) => item.kind === 'skill' && item.localPath)
         const mcpConfigs: string[] = []
         for (const item of items) {
-          if (!MARKET_REPLY_CARDS && item.kind === 'card') continue
+          if (!isPublishableKind(item.kind)) continue
           const target = item.localPath
           if (!target || item.kind === 'skill') continue
           if (item.kind === 'agent-plugin') {
@@ -246,7 +246,7 @@ export function useMarketAddController(): MarketAddController {
                 })
               } else {
                 readyToast(t('get.ready.installed', { name: item.name }), t('cards.where'))
-                if (single) setMarketplaceTab('installed', 'cards')
+                if (single) setMarketplaceTab('installed', 'themes')
               }
             } catch (error) {
               toast(

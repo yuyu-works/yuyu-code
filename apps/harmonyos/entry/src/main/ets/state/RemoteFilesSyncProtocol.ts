@@ -134,12 +134,17 @@ export function parseHostFsListDir(raw: unknown): HostFsListDirResult {
       writable: bool(e.writable),
     });
   }
-  return {
+  const listing: HostFsListDirResult = {
     path: str(o.path),
     parent: optStr(o.parent) ?? null,
     entries,
     truncated: bool(o.truncated, false),
   };
+  const total = optNum(o.total);
+  if (listing.truncated && total !== undefined && Number.isInteger(total) && total > entries.length) {
+    listing.total = total;
+  }
+  return listing;
 }
 
 export function parseHostFsWrite(raw: unknown): HostFsWriteResult | undefined {

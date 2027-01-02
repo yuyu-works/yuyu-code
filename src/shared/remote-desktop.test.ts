@@ -92,6 +92,11 @@ describe('remote-desktop protocol codecs & validators', () => {
     expect(isRemoteDesktopNoticeCode(ready.code)).toBe(true)
     expect(REMOTE_DESKTOP_PICTURELESS_NOTICES.has(waiting.code)).toBe(false)
     expect(REMOTE_DESKTOP_PICTURELESS_NOTICES.has('display_asleep')).toBe(true)
+    const failed: Notice = { code: 'capture_failed', message: '' }
+    expect(REMOTE_DESKTOP_PICTURELESS_NOTICES.has(failed.code)).toBe(true)
+    expect(remoteDesktopNoticeAfter(null, failed, true)).toBe(failed)
+    expect(remoteDesktopNoticeAfter(failed, waiting)).toBe(failed)
+    expect(remoteDesktopNoticeAfter(failed, { code: 'display_ready', message: '' })).toBeNull()
     expect(remoteDesktopNoticeAfter(null, waiting)).toBe(waiting)
     expect(remoteDesktopNoticeAfter(waiting, ready)).toBeNull()
     expect(remoteDesktopNoticeAfter(null, ready)).toBeNull()
@@ -915,6 +920,20 @@ describe('remote-desktop protocol codecs & validators', () => {
 
     // Cmd+W / Cmd+Q / Cmd+V bypass forwarding when captureShortcuts is off, but forward when on.
     const cmdV = { ...plainKey, code: 'KeyV', metaKey: true, keyCode: 86 }
+    expect(
+      planRemoteDesktopKeyEvent('down', cmdV, {
+        mode: 'control',
+        captureShortcuts: true,
+        pasteModifier: 'meta',
+      }),
+    ).toEqual({ event: null, intercept: false })
+    expect(
+      planRemoteDesktopKeyEvent('down', cmdV, {
+        mode: 'control',
+        captureShortcuts: true,
+        pasteModifier: 'ctrl',
+      }).intercept,
+    ).toBe(true)
     expect(
       planRemoteDesktopKeyEvent('down', cmdV, { mode: 'control', captureShortcuts: false }),
     ).toEqual({ event: null, intercept: false })

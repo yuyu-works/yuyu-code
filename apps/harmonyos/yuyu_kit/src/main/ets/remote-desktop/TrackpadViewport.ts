@@ -183,6 +183,8 @@ export type StickyModifierMode = 'off' | 'one-shot' | 'locked';
 
 export class RemoteDesktopStickyModifiers {
   private readonly taps = new Map<RemoteDesktopModifier, number | 'locked'>();
+  // What each key that is down went down with.
+  private readonly held = new Map<string, RemoteDesktopModifier[]>();
 
   modeOf(modifier: RemoteDesktopModifier): StickyModifierMode {
     const value = this.taps.get(modifier);
@@ -212,21 +214,29 @@ export class RemoteDesktopStickyModifiers {
     }
   }
 
-  // Adds what is held to a press or a key. Returns whether that used up what was tapped once.
+  // Adds what is held to a press or a key. Returns whether that used up what was tapped once. A key that
+  // repeats keeps what it went down with, and takes nothing tapped since.
   attach(event: RemoteDesktopInputEvent): boolean {
-    if ((event.kind !== 'mouseButton' && event.kind !== 'key') || event.action === 'up') return false;
-    const modifiers = this.activeModifiers();
+    if (event.kind !== 'mouseButton' && event.kind !== 'key') return false;
+    if (event.action === 'up') {
+      if (event.kind === 'key') this.held.delete(event.code);
+      return false;
+    }
+    const before = event.kind === 'key' && event.action === 'down' ? this.held.get(event.code) : undefined;
+    const modifiers = before ? before.slice() : this.activeModifiers();
+    if (event.kind === 'key' && event.action === 'down' && !before) this.held.set(event.code, modifiers.slice());
     if (modifiers.length === 0) return false;
     for (const modifier of event.modifiers ?? []) {
       if (!modifiers.includes(modifier)) modifiers.push(modifier);
     }
     event.modifiers = modifiers;
-    if (event.kind === 'key' && MODIFIER_CODE.test(event.code)) return false;
+    if (before || (event.kind === 'key' && MODIFIER_CODE.test(event.code))) return false;
     this.consumeOneShot();
     return true;
   }
 
   clearAll(): void {
     this.taps.clear();
+    this.held.clear();
   }
 }

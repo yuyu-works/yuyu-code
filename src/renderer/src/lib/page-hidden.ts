@@ -19,7 +19,9 @@ function notifyVisibility(): void {
   const hidden = isPageHidden()
   if (lastNotifiedHidden === hidden) return
   lastNotifiedHidden = hidden
-  for (const listener of listeners) listener(hidden)
+  for (const listener of [...listeners]) {
+    if (listeners.has(listener)) listener(hidden)
+  }
 }
 
 function handleVisibilityChange(): void {

@@ -1,10 +1,21 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import kotlinx.serialization.decodeFromString
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
 /** A Bot's chats while older states of it come late over a slow connection (#1152). */
 class BotChatsOrderTest {
+
+    @Test
+    fun copiesOnlyTheCurrentChatsOwnAgentId() {
+        val summary = SessionSummary(side.sessionId!!, "codex", "/project", status = SessionStatus.READY, acpSessionId = "agent-session")
+        assertEquals("agent-session", side.copyableSessionId(summary))
+        assertEquals(side.sessionId, side.copyableSessionId(summary.copy(acpSessionId = " ")))
+        assertEquals(side.sessionId, side.copyableSessionId(null))
+        assertEquals(main.sessionId, main.copyableSessionId(summary))
+        assertEquals(null, blank.copyableSessionId(summary))
+    }
 
     private val main = chat("main", 1_000.0).copy(kind = BotChatKind.MAIN)
     private val side = chat("side", 2_000.0)
@@ -35,6 +46,28 @@ class BotChatsOrderTest {
     private val HostCache.openIds get() = bot.chats.orEmpty().filterNot { it.archived }.map { it.id }
 
     private fun HostCache.shownFor(chatId: String) = bot.shownChat(chatId)?.id
+
+    @Test
+    fun manualUnreadCanBeClearedWhileAnApprovalHasPriority() {
+        fun summary(attention: String, extra: String = "") = ModelJson.decodeFromString<SessionSummary>(
+            """{"id":"s","agentId":"a","projectPath":"/p","status":"ready","attention":"$attention"$extra}""",
+        )
+        val marked = summary("permission", ""","manualUnread":true""")
+        assertEquals(SessionAttention.PERMISSION, marked.attention)
+        assertEquals(true, marked.hasUnreadMark)
+        assertEquals(false, summary("permission").hasUnreadMark)
+        assertEquals(true, summary("unread").hasUnreadMark)
+        assertEquals(true, summary("unread", ""","manualUnread":false""").hasUnreadMark)
+    }
+
+    @Test
+    fun `read actions never target the default session after a chat changes`() {
+        val bot = botAt(3_000.0, main, side.copy(archived = true), blank)
+        assertEquals(side.sessionId, bot.chat(side.id)?.readTarget(side.sessionId))
+        assertEquals(null, bot.chat(side.id)?.readTarget(main.sessionId))
+        assertEquals(null, bot.chat(blank.id)?.readTarget(null))
+        assertEquals(null, bot.chat("removed")?.readTarget(side.sessionId))
+    }
 
     @Test
     fun `a new chat stays while a hundred states from before it come in`() {
@@ -110,6 +143,10 @@ class BotChatsOrderTest {
             "archive" to Pair(botAt(3_000.0, main, side), botAt(6_000.0, main, archived.copy(updatedAt = 6_000.0))),
             "restore" to Pair(botAt(3_000.0, main, archived), botAt(6_000.0, main, side.copy(updatedAt = 6_000.0))),
             "rename" to Pair(botAt(3_000.0, main, side), botAt(6_000.0, main, renamed)),
+            "rename archived" to Pair(
+                botAt(3_000.0, main, archived),
+                botAt(6_000.0, main, renamed.copy(archived = true)),
+            ),
             "delete" to Pair(botAt(3_000.0, main, side), botAt(6_000.0, main)),
             "set default" to Pair(
                 botAt(3_000.0, main, side),

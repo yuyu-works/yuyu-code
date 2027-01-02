@@ -21,7 +21,8 @@ import { modelValues } from '../git'
 import { validateGatewayUpdate } from '../../agent-gateway/validate'
 import { REPORT_ORIGINS, REPORT_ERROR_MAX, type ReportOrigin } from '@shared/report'
 import { optionalUsageFilterValue } from '../sessions'
-import { dayStarts, range, clock } from '../usage'
+import { SPEND_BATCH } from '@shared/bot-spend'
+import { dayStarts, range, clock, spendRange } from '../usage'
 import {
   validateProviderId,
   validateProviderCreate,
@@ -356,6 +357,17 @@ export function agentsValidators(
         ...(model === undefined ? {} : { model }),
         ...(project === undefined ? {} : { project }),
       }
+    },
+    'usage.sessions': (params) => {
+      const o = fields(params)
+      const ids = o.sessionIds
+      if (!Array.isArray(ids) || !ids.length || ids.length > SPEND_BATCH) {
+        throw invalidParams('Expected a bounded list of session IDs')
+      }
+      if (Object.keys(o).some((key) => !['sessionIds', 'from', 'to'].includes(key))) {
+        throw invalidParams('Unknown session spend option')
+      }
+      return { ...spendRange(o), sessionIds: ids.map((id) => sessionId({ sessionId: id })) }
     },
     'usage.total': (params) => range(fields(params)),
     'usage.status': none,

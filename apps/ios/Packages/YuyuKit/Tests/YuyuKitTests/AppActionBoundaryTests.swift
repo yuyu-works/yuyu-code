@@ -18,9 +18,13 @@ struct AppActionBoundaryTests {
 
   @Test func selectingAnAgentDoesNotWaitForBackgroundDelivery() throws {
     let composer = try source("Session/Composer", from: "AgentPanel(", to: "pickProvider:")
-    let modes = try source("Session/Composer", from: "return ModeMenu.items(", to: "isDisabled:")
+    let botModes = try source("Session/Composer", from: "return context.modeItems(", to: "selection:")
+    let modes = try source("Bots/BotChatHeader", from: "return ModeMenu.items(", to: "isDisabled:")
+    let ordinary = try source("Session/Composer", from: "return ModeMenu.items(", to: "setOption(mode.id")
     let provider = try source("App/SessionModel", from: "func selectProvider(", to: "let nextView:")
     #expect(composer.contains("running: running"))
+    #expect(botModes.contains("running: running"))
+    #expect(ordinary.contains("running: running"))
     #expect(modes.contains("running: running"))
     #expect(provider.contains("let running = session?.isActivelyRunning == true"))
     #expect(
@@ -97,7 +101,8 @@ struct AppActionBoundaryTests {
 
   @Test func newSessionDoesNotWaitForAnUnfinishedPreparation() throws {
     let start = try source(
-      "NewSession/NewSessionView", from: "private func start() {", to: "let summary = try await SendOnce.shared.startSession(")
+      "NewSession/NewSessionView", from: "private func start() {",
+      to: "let summary = try await SendOnce.shared.startSession(")
     #expect(!start.contains("await preparation"))
     #expect(!start.contains("orderedOptionPicks("))
     #expect(start.contains("host.welcomeGeneration == connection ? preparedSession?.id : nil"))
@@ -140,5 +145,274 @@ struct AppActionBoundaryTests {
   @Test func reorderingTheSameComputersPreservesUsageFilters() throws {
     let scope = try source("Usage/UsageModel", from: "let scopeChanged =", to: "if (switched || scopeChanged)")
     #expect(scope.contains(#"Set(self.hosts.map(\.id)) != Set(hosts.map(\.id))"#))
+  }
+
+  @Test func newSubSessionPersistsTextPerParentAndClearsOnlyWhenUnchanged() throws {
+    let header = try source("Session/NewSubSessionPage", from: "struct NewSubSessionPage:", to: "var body: some View")
+    #expect(!header.contains("@State private var prompt"))
+    #expect(header.contains(#"host.workflowNote("sub-session/\(parentId)")"#))
+    let composer = try source("Session/NewSubSessionPage", from: "private var composer:", to: "controls")
+    #expect(composer.contains("Binding(get: { note.text }, set: { note.text = $0 })"))
+    let start = try source("Session/NewSubSessionPage", from: "private func start()", to: "catch {")
+    #expect(start.contains("let sentRaw = note.text"))
+    #expect(start.contains(#"if note.text == sentRaw { note.text = "" }"#))
+    let discard = try source("App/HostModel", from: "private func discardDrafts(", to: "/// The file's unsaved edits")
+    #expect(discard.contains(#"discardWorkflowNote("sub-session/\(sessionId)")"#))
+  }
+
+  @Test func inboxResolvesRemoteBotAndDrawsAvatarFromBotHomeHost() throws {
+    let resolve = try source("Overview/InboxView", from: "struct InboxSenderInfo {", to: "struct InboxView:")
+    #expect(resolve.contains("let botHost: HostModel?"))
+    #expect(resolve.contains("app.resolveBot(for: ref, fallbackHost: host)"))
+    #expect(resolve.contains("summary?.bot?.botName"))
+    let mark = try source("Overview/InboxView", from: "private func senderMark(", to: "private func previewText(")
+    #expect(mark.contains("info.botHost"))
+    let detailHeader = try source(
+      "Overview/InboxDetailPage", from: "if let bot = info.bot", to: "TimelineView(.periodic(")
+    #expect(detailHeader.contains("info.botHost"))
+    #expect(detailHeader.contains("host: botHost"))
+    let store = try source("Overview/OverviewStore", from: "func allItems(in app: AppModel)", to: "// 3. Routines")
+    #expect(store.components(separatedBy: "app.resolveBot(for: b, fallbackHost: host)").count == 3)
+  }
+
+  @Test func inboxContextSplitsTallParagraphsAtScaledBodySize() throws {
+    let props = try source("Overview/InboxDetailPage", from: "struct InboxDetailPage:", to: "init(initialRoute:")
+    #expect(props.contains("@ScaledMetric(relativeTo: .body) private var contextBodySize: CGFloat = 17"))
+    let body = try source("Overview/InboxDetailPage", from: "if let context = item.context", to: "if !isSummary,")
+    #expect(body.contains("tallAt: contextBodySize"))
+    #expect(!body.contains("tallAt: 17"))
+  }
+
+  @Test func markdownHeadingsUseTallAtSizeAndHeaderTrait() throws {
+    let heading = try source("Session/MarkdownText", from: "case .heading(let level):", to: "case .listItem(")
+    #expect(heading.contains("TallText.headingSize(level: level, bodySize: $0)"))
+    #expect(heading.contains(".accessibilityAddTraits(.isHeader)"))
+  }
+
+  @Test func markdownSplitsLongListItemsAndQuotesAtTallAt() throws {
+    let listItem = try source("Session/MarkdownText", from: "case .listItem(", to: "case .code(")
+    #expect(listItem.components(separatedBy: "splitBlock(").count == 3)
+    #expect(listItem.contains("strike: task"))
+    let quote = try source("Session/MarkdownText", from: "case .quote(let alert):", to: "case .rule:")
+    #expect(quote.components(separatedBy: "splitBlock(").count == 3)
+    #expect(quote.components(separatedBy: "spaced: false").count == 3)
+    let helper = try source("Session/MarkdownText", from: "private func splitBlock(", to: "private struct Drawn")
+    #expect(helper.contains("TallText.parts(text, size: tallAt)"))
+    #expect(helper.contains("VStack(alignment: .leading, spacing: spaced ? spacing : 0)"))
+    #expect(helper.contains(".lineSpacing(spaced ? spacing : 0)"))
+    #expect(helper.contains(".strikethrough(strike)"))
+  }
+
+  @Test func unopenableLocalFileLinksRenderAsPlainMonospaceWithoutFileOpener() throws {
+    let inline = try source("Session/MarkdownText", from: "} else if let url = run.link {", to: "if let reference =")
+    #expect(inline.contains("LocalFileLink.isUnopenableFileLink(url, hasOpener: openFileLink != nil)"))
+    #expect(inline.contains("piece.link = nil"))
+    #expect(inline.contains("piece.font = inlineCodeFont"))
+    let table = try source(
+      "Artifacts/DocumentViewer", from: "private func lightweightCellText(", to: "private static func cellFormulas(")
+    #expect(table.contains("LocalFileLink.isUnopenableFileLink(url, hasOpener: openFileLink != nil)"))
+    #expect(table.contains("piece.link = nil"))
+  }
+
+  @Test func inboxFullSessionAndThreadRefsShareBotChatRouteWithoutDefaultFallback() throws {
+    let helper = try source("App/AppModel", from: "func botChatRoute(for session:", to: "func inboxBotTarget(")
+    #expect(helper.contains("session.isBotMain"))
+    #expect(helper.contains("resolveBot(for: owner, fallbackHost: host)"))
+    #expect(helper.contains("found.bot.chats?.first(where: { $0.sessionId == session.id })"))
+    #expect(!helper.contains("defaultChat"))
+    let threadRef = try source(
+      "Session/ThreadReferences", from: "if let session = record.session", to: "if let request = record.request")
+    #expect(threadRef.contains("app.botChatRoute(for: session, on: computer)"))
+    #expect(threadRef.contains("app.open(.botChat(route))"))
+    let detail = try source(
+      "Overview/InboxDetailPage", from: "private func openFullSession(", to: "if item.autoArchiveSummary == true")
+    #expect(detail.contains("app.botChatRoute(for:"))
+    #expect(detail.contains("app.open(.botChat(route))"))
+  }
+
+  @Test func inboxBotRowsAndFullSessionOpenMatchedBotChatBeforeDefaultBot() throws {
+    let inboxOpen = try source(
+      "Overview/InboxView", from: "switch app.inboxBotTarget(for: thread)",
+      to: "case .session(let hostId, let sessionId):")
+    #expect(inboxOpen.contains("app.botChatRoute(for: host.summary(thread.latest.sessionId), on: host)"))
+    #expect(inboxOpen.contains(".botChat(chat)"))
+    #expect(inboxOpen.contains(".bot(BotRef(hostId: hostId, botId: botId))"))
+    #expect(inboxOpen.contains("app.openInPlace(route)"))
+    #expect(inboxOpen.contains("app.open(route)"))
+
+    let detailBot = try source(
+      "Overview/InboxDetailPage", from: "} else if thread.sender.kind == .bot {", to: "// MARK: - Visual Preview")
+    #expect(detailBot.contains("app.inboxBotTarget(for: thread)"))
+    #expect(detailBot.contains("app.botChatRoute(for: info.summary ?? host.summary(item.sessionId), on: host)"))
+    #expect(detailBot.contains("app.open(.botChat(chat))"))
+    #expect(detailBot.contains("app.open(BotRef(hostId: hostId, botId: botId))"))
+  }
+
+  @Test func sessionActorLabelPrefersResolvedBotNameThenRecordedThenAgent() {
+    #expect(
+      SessionActorLabel.resolve(resolvedBotName: "Scout", recordedBotName: "Old Scout", agentName: "Codex")
+        == "Scout")
+    #expect(
+      SessionActorLabel.resolve(resolvedBotName: nil, recordedBotName: "Old Scout", agentName: "Codex")
+        == "Old Scout")
+    #expect(
+      SessionActorLabel.resolve(resolvedBotName: "", recordedBotName: "Old Scout", agentName: "Codex")
+        == "Old Scout")
+    #expect(
+      SessionActorLabel.resolve(resolvedBotName: nil, recordedBotName: "", agentName: "Codex")
+        == "Codex")
+    #expect(
+      SessionActorLabel.resolve(resolvedBotName: nil, recordedBotName: nil, agentName: "Codex")
+        == "Codex")
+  }
+
+  @Test func overviewUsesResolvedBotHostNameAndSharedBotChatSessionOpener() throws {
+    let helper = try source("App/AppModel", from: "func openSessionOrBotChat(", to: "func inboxBotTarget(")
+    #expect(helper.contains("botChatRoute(for: summary ?? host.summary(sessionId), on: host)"))
+    #expect(helper.contains("open(.botChat(route))"))
+    #expect(helper.contains("open(SessionRef(hostId: host.id, sessionId: sessionId), regular: regular)"))
+
+    let payload = try source("Overview/OverviewStore", from: "enum Payload {", to: "var canDelete:")
+    #expect(payload.contains("botHost: HostModel?"))
+    #expect(payload.contains("var botHost: HostModel?"))
+    let store = try source("Overview/OverviewStore", from: "func allItems(in app: AppModel)", to: "// 3. Routines")
+    #expect(store.components(separatedBy: "botHost: resolvedBotHost").count - 1 == 2)
+
+    let row = try source("Overview/OverviewView", from: "if let bot = item.bot {", to: "if let task = item.task")
+    #expect(row.contains("host: item.botHost ?? item.host"))
+
+    let openDirect = try source("Overview/OverviewView", from: "private func openDirect(", to: "// MARK: - Top Bar")
+    #expect(
+      openDirect.contains("app.openSessionOrBotChat(summary.id, on: item.host, summary: summary, regular: inSplitList)")
+    )
+
+    let detailSession = try source(
+      "Overview/OverviewDetailPage", from: "OverviewRequestBody(item: need, openBelow: true)",
+      to: "private func sessionFooter(")
+    #expect(detailSession.components(separatedBy: "app.openSessionOrBotChat(").count - 1 == 3)
+    #expect(detailSession.contains("SessionActorLabel.resolve("))
+    #expect(detailSession.contains("app.resolveBot(for: $0, fallbackHost: host)?.bot.name"))
+  }
+
+  @Test func triggerCardNotifiesWhenTargetComputerIsUnpaired() throws {
+    let opener = try source("App/AppModel", from: "func openBotWorkSession(", to: "func inboxBotTarget(")
+    #expect(opener.contains("BotWorkSessionTarget.resolve("))
+    #expect(opener.contains("case .computerNotPaired:"))
+    #expect(opener.contains("showComputerNotPaired()"))
+
+    let card = try source(
+      "Bots/BotThreadCardsV2", from: "if let asked = display.asked {", to: "if status == .running {")
+    #expect(card.contains("app.openBotWorkSession("))
+    #expect(card.contains("live?.sessionId ?? entry.job.sessionId"))
+    #expect(card.contains("targetHostId: live?.targetHostId ?? entry.job.targetHostId"))
+  }
+
+  @Test func missingBotDisablesHeaderPillAndOpensNeedSessionDirectly() throws {
+    let pill = try source(
+      "Session/SessionScreen", from: "private var botWorkHeaderPillView:", to: "private var alsoOpenPillView:")
+    #expect(pill.contains("if let bot, let homeHost {"))
+    #expect(!pill.contains("if let ref = botRef, let homeHost {"))
+
+    let needOpen = try source(
+      "Requests/NeedItem", from: "func open(in app: AppModel, regular: Bool)", to: "extension NeedItem: Equatable")
+    #expect(
+      needOpen.contains("if let bot = bot(in: app), bot.bot != nil, app.pairedBotHomeHost(bot.ref.hostId) != nil"))
+  }
+
+  @Test func waitingWorkRowsCheckPairingBeforeOpeningRemoteSession() throws {
+    let waitingWork = try source(
+      "Bots/BotTasksView", from: "ForEach(board.waitingWork)", to: "if working > 0 {")
+    #expect(waitingWork.contains("app.openBotWorkSession("))
+    #expect(waitingWork.contains("targetHostId: request.targetHostId"))
+    #expect(!waitingWork.contains("app.open(SessionRef(hostId: request.targetHostId ?? host.id"))
+  }
+
+  @Test func botWorkCardsRequireLiveBotAndRouteDeliverySessionThroughPairingCheck() throws {
+    let delivery = try source(
+      "Bots/BotThreadCardsV2", from: "struct BotDeliveryCard: View {", to: "BotDeliveryDetailBlock(")
+    #expect(delivery.contains("if let sid = entry.sessionId, !sid.isEmpty {"))
+    #expect(delivery.contains("app.openBotWorkSession("))
+    #expect(delivery.contains("targetHostId: entry.targetHostId"))
+    #expect(!delivery.contains("app.open(SessionRef(hostId: targetHost.id, sessionId: sid)"))
+
+    let permissionCard = try source(
+      "Bots/BotThreadCardsV2", from: "struct BotWorkReadOnlyPermissionCard: View {",
+      to: "struct BotWorkReadOnlyBar: View {")
+    #expect(permissionCard.contains("if escalated, let homeHost, let bot {"))
+    #expect(
+      permissionCard.contains("BotWorkApprovalTarget.resolve(bot: bot, request: workRequest, bots: homeHost.bots)"))
+    #expect(permissionCard.contains("botId: target.botId, chatId: target.chatId"))
+    #expect(!permissionCard.contains("if escalated, let homeHost, let botId = botRef?.botId"))
+
+    let readOnlyBar = try source(
+      "Bots/BotThreadCardsV2", from: "struct BotWorkReadOnlyBar: View {",
+      to: "private func resolveSourceChatId(")
+    #expect(readOnlyBar.components(separatedBy: "actions(homeHost, bot: bot, botName: botName").count - 1 == 2)
+    #expect(readOnlyBar.contains("if let bot, let homeHost {"))
+    #expect(readOnlyBar.contains("resolveSourceChatId(botId: bot.id, on: homeHost)"))
+    #expect(readOnlyBar.contains("botId: bot.id, chatId: chatId"))
+    #expect(!readOnlyBar.contains("if let homeHost, let botId = botRef?.botId"))
+  }
+
+  @Test func homeUnreachableNoticeShowsDirectOnlyShortHintWithoutSqueezingRetry() throws {
+    let notice = try source(
+      "Home/HomeRowParts", from: "struct HomeNotice: View {", to: "struct HomeMissedComputer: View {")
+    #expect(notice.contains("var subtitle: Text?"))
+    #expect(notice.contains(".lineLimit(nil)"))
+    #expect(notice.contains(".fixedSize(horizontal: false, vertical: true)"))
+    #expect(notice.contains(".fixedSize(horizontal: true, vertical: false)"))
+
+    let missed = try source(
+      "Home/HomeRowParts", from: "struct HomeMissedComputer: View {", to: "struct ListGapNotice: View {")
+    #expect(missed.contains("subtitle: host.directOnlyUnreachableShortHint.map { Text(verbatim: $0) }"))
+
+    let homeFailed = try source("Home/HomeView", from: "if group.host.signal == .failed {", to: "if unfolded {")
+    #expect(homeFailed.contains("subtitle: group.host.directOnlyUnreachableShortHint.map { Text(verbatim: $0) }"))
+
+    let homeFiltered = try source(
+      "Home/HomeView", from: "} else if let filtered, filtered.isOffline, opening != .missed {",
+      to: "let queuedOfflineShares")
+    #expect(homeFiltered.contains("subtitle: filtered.directOnlyUnreachableShortHint.map { Text(verbatim: $0) }"))
+  }
+
+  @Test func computerAndRelayPagesUseDirectOnlyLongHintWhileNoticeStaysShort() throws {
+    let model = try source(
+      "App/HostModel", from: "var isDirectOnlyUnreachable: Bool {", to: "var ownRelayName: String? {")
+    #expect(model.contains("HostRelay.isDirectOnlyUnreachable("))
+    #expect(model.contains("hasKnownRecord: hasKnownHostRecord"))
+    #expect(model.contains("UIDevice.current.userInterfaceIdiom == .pad"))
+    #expect(model.contains("directOnlyUnreachableShortHint ?? String(localized: \"Can't reach this computer\")"))
+
+    let awayCard = try source(
+      "Hosts/ComputerPage", from: "private struct ComputerAwayCard: View {", to: "var offlineWords: String {")
+    #expect(awayCard.contains("host.directOnlyUnreachableLongHint"))
+
+    let connectionPage = try source(
+      "Network/ConnectionPage", from: "private var route: some View {", to: "private func fact(")
+    #expect(connectionPage.contains("if let hint = host.directOnlyUnreachableLongHint {"))
+
+    let relaySummary = try source(
+      "Settings/RelayView", from: "private func hostRouteSummary(", to: "private func sees(")
+    #expect(
+      relaySummary.contains(
+        "return (host.directOnlyUnreachableLongHint ?? host.notice, Text(\"Offline\"), .neutral)"))
+
+    let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let catalogData = try Data(contentsOf: root.appendingPathComponent("YuyuCode/Resources/Yuyu.xcstrings"))
+    let catalog = try #require(try JSONSerialization.jsonObject(with: catalogData) as? [String: Any])
+    let strings = try #require(catalog["strings"] as? [String: Any])
+    for key in [
+      "Its relay is off, so your phone needs to be on the same Wi-Fi.",
+      "Its relay is off, so this device needs to be on the same Wi-Fi.",
+      "Its relay is off, so your phone needs to be on the same Wi-Fi. If it already is, check that the computer’s firewall allows Yuyu Code.",
+      "Its relay is off, so this device needs to be on the same Wi-Fi. If it already is, check that the computer’s firewall allows Yuyu Code.",
+    ] {
+      let entry = try #require(strings[key] as? [String: Any], "Missing key \(key)")
+      let locs = try #require(entry["localizations"] as? [String: Any])
+      let zh = try #require((locs["zh-Hans"] as? [String: Any])?["stringUnit"] as? [String: Any])
+      #expect((zh["value"] as? String)?.isEmpty == false)
+    }
   }
 }

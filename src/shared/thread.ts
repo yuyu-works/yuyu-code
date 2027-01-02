@@ -19,6 +19,7 @@ export {
 }
 import { isValidUserRefAndQuickReply, type UserQuickReply } from './quick-reply'
 import { isBotToolReceipt, type BotToolReceipt } from './bot-tools'
+import { isTemplateExtensionRestore, isTemplateSuggestedTools } from './template-guards'
 import { isAgentId, type AgentId } from './agents'
 import type { CommentBatchMessage } from './artifact-comments'
 import type { PublishThemeCheckSummary } from './market-inspect'
@@ -1309,6 +1310,13 @@ export interface SlashCommand {
    * together with others at the start of one message. Any other command stands alone.
    */
   stackable?: boolean
+  /** Alternate invocation names that share this menu row and highlight like `name`. */
+  aliases?: readonly string[]
+  /**
+   * Set when the command is known to be built into the agent itself rather than defined by the
+   * user, project, or a plugin. Omitted when unknown so user-defined commands win on ambiguity.
+   */
+  agentBuiltin?: boolean
   /** Set on Kettu's own commands; an agent's carry none. */
   source?: CommandSource
 }
@@ -1324,15 +1332,19 @@ export function isStackableCommand(command: Pick<SlashCommand, 'kind' | 'stackab
 }
 
 /**
- * Where a command Kettu keeps in a file comes from: a plugin, whose `name` qualifies its commands
- * as `name:command`, or the user's own folder.
+ * Where a command or role Kettu keeps in a file comes from: a plugin, whose `name` qualifies its
+ * entries as `name:item`, a Marketplace role listing, or the user's own folder.
  */
 export type CommandOrigin =
-  { kind: 'plugin'; id: string; name: string; title: string } | { kind: 'user' }
+  | { kind: 'plugin'; id: string; name: string; title: string }
+  | { kind: 'marketplace'; listingId: string; handle: string; slug: string; version: string }
+  | { kind: 'user' }
 
-/** What qualifies a command's name where two share it: `name:command`. */
+/** What qualifies a command's or role's name where two share it: `name:command`. */
 export function commandQualifier(origin: CommandOrigin): string {
-  return origin.kind === 'plugin' ? origin.name : 'user'
+  if (origin.kind === 'plugin') return origin.name
+  if (origin.kind === 'marketplace') return origin.handle || 'market'
+  return 'user'
 }
 
 /**
@@ -1498,7 +1510,7 @@ export type ThreadEntry =
       dismissed?: boolean
       /** The user restarted the session here: a small line, its description how the tools differ. */
       restarted?: true
-      /** Background work ended here and set off the round below: a small line that opens it. */
+      /** Legacy persisted marker from a background-resumed round: hidden from display, kept for round boundaries. */
       backgroundEnded?: true
       /** The session's model provider changed here, null for the agent's own sign-in: a small line. */
       runsOn?: { providerId: string | null }
@@ -1527,6 +1539,12 @@ export type ThreadEntry =
       after?: string | null // the agent's entry before it, to put it back after a replay
       used?: number // the context in tokens as the turn ended, which an edit after it goes back to
       usage?: TurnUsage // per-model token and cost breakdown for this turn
+      /** Model id that answered this turn, when known. */
+      model?: string
+      /** Third-party provider id that answered this turn, when applicable. */
+      providerId?: string
+      /** Agent id that answered this turn, when recorded. */
+      agentId?: AgentId
     }
   | TakeoverEntry // Kettu's own record of another agent taking the session over
   | GitEntry // Kettu's own observation of the repository, see the git design
@@ -2446,7 +2464,7 @@ export interface McpChangeEntry {
 }
 
 /** Extension kinds manageable by built-in Marketplace extension tools. */
-export type ExtensionKind = 'plugin' | 'skill' | 'theme'
+export type ExtensionKind = 'plugin' | 'skill' | 'theme' | 'bot-template' | 'role'
 export type ExtensionTrust = 'official' | 'verified' | 'community' | 'private' | 'external'
 export type ExtensionRiskLevel = 'low' | 'caution' | 'high'
 
@@ -2489,6 +2507,10 @@ export interface ExtensionInstallPreview {
   hasHooks?: boolean
   /** What a skill's `allowed-tools`, or a plugin's skills and commands, allow without asking. */
   allowedTools?: string[]
+  /** Short plain-text preview of a Bot template or role template's instructions. */
+  rolePreview?: string
+  /** Recommended skills and MCP servers declared by a Bot template or role template. */
+  suggestedTools?: { skills?: string[]; mcp?: string[] }
 }
 
 /** One atomic change item inside `switch_extension`. */
@@ -2506,6 +2528,9 @@ export type ExtensionRestore =
   | { kind: 'uninstall_plugin'; pluginId: string; installedAt: number }
   | { kind: 'uninstall_skill'; skillId: string; skillName: string; agents: 'all' | AgentId[] }
   | { kind: 'uninstall_theme'; themeId: string; previousThemeId: string | null }
+  | { kind: 'remove_bot_template'; templateId: string }
+  | { kind: 'uninstall_role'; roleId: string }
+  | { kind: 'role_enabled'; roleId: string; from: boolean; to: boolean }
   | { kind: 'plugin_enabled'; pluginId: string; from: boolean; to: boolean }
   | { kind: 'plugin_agents'; pluginId: string; from: 'all' | AgentId[]; to: 'all' | AgentId[] }
   | { kind: 'skill_enabled'; skillId: string; from: boolean; to: boolean }
@@ -3082,9 +3107,9 @@ export type ToolKind =
 
 /**
  * Why a question ended before the user answered: the user stopped it, the agent or Kettu stopped or
- * restarted, or a new message took its place.
+ * restarted, a new message took its place, or interactive cards were unavailable in this turn.
  */
-export type QuestionEnd = 'cancelled' | 'interrupted' | 'replaced'
+export type QuestionEnd = 'cancelled' | 'interrupted' | 'replaced' | 'unavailable'
 
 export interface ToolEntry {
   kind: 'tool'
@@ -4108,7 +4133,7 @@ export function applyPatches(
           if (partial) break
           throw new UnknownEntryError(patch.id)
         }
-        const merged = { ...entry, ...patch.changes } as ThreadEntry & {
+        const merged = updatedEntry(entry, patch.changes) as ThreadEntry & {
           rawInputDigest?: ToolInputDigest
         }
         if (
@@ -4118,14 +4143,6 @@ export function applyPatches(
         ) {
           delete merged.rawInputDigest
         }
-        if (
-          merged.kind === 'notice' &&
-          ('title' in patch.changes || 'description' in patch.changes) &&
-          !('noticeCopy' in patch.changes)
-        ) {
-          delete merged.noticeCopy
-        }
-        preserveUnchangedTextLineage(entry, merged, patch.changes)
         writableById()[patch.id] = merged
         break
       }
@@ -4187,16 +4204,7 @@ export function applyPatchInPlace(state: ThreadState, patch: Patch): ThreadState
       if (!isValidEntryId(patch.id)) return state
       const entry = state.byId[patch.id]
       if (!entry) throw new UnknownEntryError(patch.id)
-      const merged = { ...entry, ...patch.changes } as ThreadEntry
-      if (
-        merged.kind === 'notice' &&
-        ('title' in patch.changes || 'description' in patch.changes) &&
-        !('noticeCopy' in patch.changes)
-      ) {
-        delete merged.noticeCopy
-      }
-      preserveUnchangedTextLineage(entry, merged, patch.changes)
-      state.byId[patch.id] = merged
+      state.byId[patch.id] = updatedEntry(entry, patch.changes)
       return state
     }
     case 'session.update':
@@ -4312,11 +4320,25 @@ export function entryTextLineage(entry: ThreadEntry): symbol {
   return token
 }
 
-function preserveUnchangedTextLineage(
-  prev: ThreadEntry,
-  next: ThreadEntry,
-  changes: EntryChanges,
-): void {
+function updatedEntry(prev: ThreadEntry, changes: EntryChanges): ThreadEntry {
+  const next = { ...prev, ...changes } as ThreadEntry
+  if (
+    next.kind === 'notice' &&
+    ('title' in changes || 'description' in changes) &&
+    !('noticeCopy' in changes)
+  ) {
+    delete next.noticeCopy
+  }
+  // JSON drops undefined fields, so both appliers clear the failed answer on rollback.
+  if (
+    prev.kind === 'genui' &&
+    prev.status === 'submitted' &&
+    next.kind === 'genui' &&
+    next.status === 'active'
+  ) {
+    delete next.submission
+    delete next.device
+  }
   if (
     (prev.kind === 'agent' || prev.kind === 'thought') &&
     (!('markdown' in changes) || changes.markdown === prev.markdown)
@@ -4328,6 +4350,7 @@ function preserveUnchangedTextLineage(
   ) {
     textLineages.set(next, entryTextLineage(prev))
   }
+  return next
 }
 
 function appendText(entry: ThreadEntry, text: string): ThreadEntry {
@@ -4795,7 +4818,10 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.durationMs === 'number' &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
         (value.used === undefined || typeof value.used === 'number') &&
-        (value.usage === undefined || isTurnUsage(value.usage))
+        (value.usage === undefined || isTurnUsage(value.usage)) &&
+        (value.model === undefined || typeof value.model === 'string') &&
+        (value.providerId === undefined || typeof value.providerId === 'string') &&
+        (value.agentId === undefined || isAgentId(value.agentId))
       )
     case 'takeover':
       return (
@@ -5526,9 +5552,9 @@ function isMcpChangeOutcome(value: unknown): value is McpChangeOutcome {
   }
 }
 
-function isExtensionKind(value: unknown): value is ExtensionKind {
-  return value === 'plugin' || value === 'skill' || value === 'theme'
-}
+const EXTENSION_KINDS = new Set<string>(['plugin', 'skill', 'theme', 'bot-template', 'role'])
+const isExtensionKind = (value: unknown): value is ExtensionKind =>
+  typeof value === 'string' && EXTENSION_KINDS.has(value)
 
 function isExtensionAgents(value: unknown): value is 'all' | AgentId[] {
   return value === 'all' || (Array.isArray(value) && value.every(isAgentId))
@@ -5615,6 +5641,9 @@ function isExtensionInstallPreview(value: unknown): value is ExtensionInstallPre
   ) {
     return false
   }
+  if (value.rolePreview !== undefined && typeof value.rolePreview !== 'string') return false
+  if (value.suggestedTools !== undefined && !isTemplateSuggestedTools(value.suggestedTools))
+    return false
   return true
 }
 
@@ -5646,6 +5675,10 @@ function isExtensionRestore(value: unknown): value is ExtensionRestore {
         typeof value.themeId === 'string' &&
         (value.previousThemeId === null || typeof value.previousThemeId === 'string')
       )
+    case 'remove_bot_template':
+    case 'uninstall_role':
+    case 'role_enabled':
+      return isTemplateExtensionRestore(value)
     case 'plugin_enabled':
       return (
         typeof value.pluginId === 'string' &&
@@ -5879,6 +5912,12 @@ export function coalescePatches(patches: readonly Patch[]): Patch[] {
         }
         break
       case 'entry.update': {
+        // A GenUI rollback must clear the failed answer even if a retry follows in this batch.
+        if ('status' in patch.changes && patch.changes.status === 'active') {
+          open.delete(patch.id)
+          out.push(patch)
+          break
+        }
         const at = open.get(patch.id)
         const earlier = at === undefined ? undefined : out[at]
         if (at !== undefined && earlier?.op === 'entry.update') {

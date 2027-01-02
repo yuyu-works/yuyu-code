@@ -10,6 +10,7 @@ import {
 import type { ArchiveWriter, ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEnd, DesktopEvent, HostSendCheck, HostSendMode, UploadGate } from '@yuyu/kit';
 import { LibDataChannelPeerSystem } from './LibDataChannelPeerSystem';
 import { removeCompanyAliases } from './CompanyAssets';
+import { forgetDesktopSound } from './AppearancePrefs';
 import { relayRegions } from './RelayRegionStore';
 import { HostSessions } from './HostSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
@@ -90,6 +91,7 @@ export interface StoredHosts {
 
 export interface NativeHostCallbacks extends LiveHostCallbacks {
   onState: (signal: HostSignal, reason?: string) => void;
+  onRoundMissed?: () => void;
   onConnected: (host: PairedHost, resumed: boolean, deviceId: string) => void;
   onComputerLiveReady?: () => void;
 }
@@ -333,6 +335,7 @@ export class LiveHost {
   }
 
   static async forgetHost(id: string, samePairing?: () => boolean): Promise<boolean> {
+    const scope = activeHostScopeKey;
     const key = LiveHost.pairingKey(id);
     let removed = false;
     await serializeHostWrite(async (): Promise<void> => {
@@ -343,6 +346,7 @@ export class LiveHost {
       } catch (error) {
         if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
       }
+      forgetDesktopSound(scope, id);
       removed = true;
     });
     return removed;
@@ -357,6 +361,7 @@ export class LiveHost {
     await serializeHostWrite(async (): Promise<void> => {
       try {
         await removeHostAssets(assetQuery(undefined, scopeKey));
+        forgetDesktopSound(scopeKey);
       } finally {
         await removeCompanyAliases(scopeKey, 'damaged-host');
       }
@@ -512,6 +517,7 @@ export class LiveHost {
         onReceive: (raw: string): void => this.callbacks.onReceive(raw),
         onAnswering: (requestId: number): void => this.callbacks.onAnswering?.(requestId),
         onState: (signal: HostSignal, reason?: string): void => this.callbacks.onState(signal, reason),
+        onRoundMissed: (): void => this.callbacks.onRoundMissed?.(),
         onConnected: (next: PairedHost, resumed: boolean, deviceId: string): void => {
           this.callbacks.onConnected(next, resumed, deviceId);
           const encoded = JSON.stringify(next);

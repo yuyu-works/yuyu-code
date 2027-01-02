@@ -161,6 +161,8 @@ test('HostAdminProtocol & RemoteFilesSyncProtocol parse and encode unlocked remo
   const fsRoots = parseHostFsRoots({ home: 'C:\\Users\\a', sep: '\\', roots: [{ label: 'Home', path: 'C:\\Users\\a', kind: 'home' }] });
   assert.equal(fsRoots.roots.length, 1);
   assert.equal(fsRoots.sep, '\\');
+  assert.equal(parseHostFsListDir({ path: '/', entries: [], truncated: true, total: 2100 }).total, 2100);
+  assert.equal(parseHostFsListDir({ path: '/', entries: [] }).total, undefined);
   assert.equal(parseHostFsListDir({ path: '/Users/a', parent: '/Users', entries: [{ name: 'doc.pdf', path: '/Users/a/doc.pdf', kind: 'file', size: 12, mtimeMs: 1, hidden: false }], truncated: false }).entries.length, 1);
   const fsWrite = parseHostFsWrite({ version: 'v2', size: 42 });
   assert.equal(fsWrite?.version, 'v2');

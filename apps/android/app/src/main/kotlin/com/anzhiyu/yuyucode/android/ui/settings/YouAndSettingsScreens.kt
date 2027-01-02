@@ -142,6 +142,8 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.TextSizeStep
+import com.anzhiyu.yuyucode.android.theme.codeSize
+import com.anzhiyu.yuyucode.android.theme.replySize
 import com.anzhiyu.yuyucode.android.theme.displayedTextSizePercent
 import com.anzhiyu.yuyucode.android.theme.ThemeFontPreference
 import com.anzhiyu.yuyucode.android.theme.ThemePreviewColors
@@ -4754,9 +4756,9 @@ private fun AppearanceSettingsSubScreen(
                         }
                     },
                     footer = if (YuyuStrings.isChinese()) {
-                        "拖动滑块即可立即按 7 档缩放回复、列表和菜单字号，也可随时恢复跟随系统默认。"
+                        "拖动滑块调整界面字号。回复和代码默认跟随界面，也可单独调整。"
                     } else {
-                        "Follows your system text size until you move the slider. Replies, lists and menus scale together."
+                        "Replies and code follow the interface size unless you choose a size for them below."
                     },
                     contentPadding = PaddingValues(12.dp),
                 ) {
@@ -4818,6 +4820,9 @@ private fun AppearanceSettingsSubScreen(
                     }
                 }
             }
+
+            item(key = "reading_sizes") { ReadingSizes() }
+            item(key = "token_unit") { TokenUnitSettings() }
 
             if (showHomeLists) {
                 item(key = "app_home_sessions") { HomeListSettings() }
@@ -5027,6 +5032,7 @@ private fun TextSizePreviewBubble(step: TextSizeStep) {
                     .padding(horizontal = 12.dp, vertical = 7.dp),
             )
         }
+        val replyCodeSize = codeSize(sampleCodeSize)
         Text(
             text = buildAnnotatedString {
                 if (YuyuStrings.isChinese()) {
@@ -5034,7 +5040,7 @@ private fun TextSizePreviewBubble(step: TextSizeStep) {
                     withStyle(
                         SpanStyle(
                             fontFamily = YuyuMonoFont,
-                            fontSize = sampleCodeSize,
+                            fontSize = replyCodeSize,
                             color = colors.codeInline,
                             background = colors.codeInlineBg,
                         ),
@@ -5045,7 +5051,7 @@ private fun TextSizePreviewBubble(step: TextSizeStep) {
                     withStyle(
                         SpanStyle(
                             fontFamily = YuyuMonoFont,
-                            fontSize = sampleCodeSize,
+                            fontSize = replyCodeSize,
                             color = colors.codeInline,
                             background = colors.codeInlineBg,
                         ),
@@ -5053,7 +5059,7 @@ private fun TextSizePreviewBubble(step: TextSizeStep) {
                     append(". It prints the same rows the table shows.")
                 }
             },
-            style = YuyuType.body.copy(fontSize = sampleBodySize),
+            style = YuyuType.body.copy(fontSize = replySize(sampleBodySize), lineHeight = replySize(YuyuType.body.lineHeight)),
             color = colors.prose,
         )
     }

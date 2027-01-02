@@ -15,6 +15,7 @@ import { BotTargetCards, type BotTargetCardsHost } from './sessions/bot-target-c
 import type { BotTargetWait, Live } from './sessions/live'
 import { sessionsValidators } from './validate/methods/sessions'
 import {
+  DEVICE_INTERACTIVE_RUNNING,
   DEVICE_LIVE_RUNNING,
   DEVICE_REFRESH_RUNNING,
   DEVICE_RUNNING,
@@ -362,15 +363,17 @@ describe("a paired device's requests", () => {
       const { hub: h, calls, release } = hub()
       const port = new FakePort()
       h.add(port, DEVICE)
-      for (let id = 1; id <= DEVICE_RUNNING; id++) port.request(id, 'usage.summary', { id })
+      for (let id = 1; id <= DEVICE_LIVE_RUNNING; id++) {
+        port.request(id, 'sessions.watch', { sessionId: String(id) })
+      }
       port.request(100, 'sessions.snapshot', { sessionId: 'a' })
       await vi.advanceTimersByTimeAsync(30_000)
       expect(port.answer(100)?.error?.code).toBe('unavailable')
       port.request(101, 'sessions.snapshot', { sessionId: 'a' })
       release()
       await vi.advanceTimersByTimeAsync(0)
-      expect(calls).toHaveLength(DEVICE_RUNNING + 1)
-      release(DEVICE_RUNNING - 1)
+      expect(calls).toHaveLength(DEVICE_LIVE_RUNNING + 1)
+      release(DEVICE_LIVE_RUNNING - 1)
       await vi.advanceTimersByTimeAsync(0)
       expect(port.answer(101)?.type).toBe('response')
     } finally {
@@ -384,17 +387,17 @@ describe("a paired device's requests", () => {
       const { hub: h, calls } = hub()
       const port = new FakePort()
       h.add(port, DEVICE)
-      for (let id = 1; id <= DEVICE_RUNNING; id++) {
+      for (let id = 1; id <= DEVICE_INTERACTIVE_RUNNING; id++) {
         port.request(id, 'sessions.open', { sessionId: String(id) })
       }
-      port.request(100, 'usage.summary', SUMMARY)
+      port.request(100, 'sessions.prompt', { sessionId: 'next', content: [] })
       await vi.advanceTimersByTimeAsync(119_999)
-      expect(calls).toHaveLength(DEVICE_RUNNING)
+      expect(calls).toHaveLength(DEVICE_INTERACTIVE_RUNNING)
       expect(port.sent).toEqual([])
       await vi.advanceTimersByTimeAsync(1)
-      expect(calls.at(-1)?.method).toBe('usage.summary')
+      expect(calls.at(-1)?.method).toBe('sessions.prompt')
       expect(port.sent.filter((answer) => answer.error?.code === 'unavailable')).toHaveLength(
-        DEVICE_RUNNING,
+        DEVICE_INTERACTIVE_RUNNING,
       )
     } finally {
       vi.useRealTimers()
@@ -588,6 +591,21 @@ describe("a paired device's requests", () => {
     ).toEqual(Array.from({ length: 12 }, (_, index) => `a${index + 1}`))
   })
 
+  it('keeps Bot spend off the device request slots while another host answers', async () => {
+    const { hub: h, calls, release } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    port.request(1, 'bots.spend', { botId: 'a', from: 0, to: 1 })
+    port.request(2, 'usage.sessions', { sessionIds: ['b'], from: 0, to: 1 })
+    for (let id = 3; id < DEVICE_RUNNING + 3; id++) {
+      port.request(id, 'bots.get', { botId: String(id) })
+    }
+    await settle()
+    expect(calls).toHaveLength(DEVICE_RUNNING + 2)
+    for (let i = 0; i < calls.length; i++) release(0)
+    await settle()
+  })
+
   it('keep every vendor refresh method in the refresh lane without holding back normal requests', async () => {
     const { hub: h, calls, release } = hub()
     const port = new FakePort()
@@ -651,6 +669,48 @@ describe("a paired device's requests", () => {
       await settle()
     }
     expect(calls).toHaveLength(DEVICE_REFRESH_RUNNING)
+  })
+
+  it('run session reads and interactive prompts while slow normal reads hold every place', async () => {
+    const { hub: h, calls } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= DEVICE_RUNNING + 2; id++) {
+      port.request(id, 'files.list', { projectPath: `/p/${id}` })
+    }
+    await settle()
+    expect(calls).toHaveLength(DEVICE_RUNNING)
+    port.request(100, 'sessions.snapshot', { sessionId: 's1' })
+    port.request(101, 'sessions.page', { sessionId: 's1' })
+    port.request(102, 'sessions.list', {})
+    port.request(103, 'sessions.open', { sessionId: 's1' })
+    port.request(104, 'sessions.prompt', { sessionId: 's1', content: [] })
+    await settle()
+    expect(calls.slice(DEVICE_RUNNING).map((call) => call.method)).toEqual([
+      'sessions.snapshot',
+      'sessions.page',
+      'sessions.list',
+      'sessions.open',
+      'sessions.prompt',
+    ])
+  })
+
+  it('keep slow interactive session opens from blocking live cancellations or approvals', async () => {
+    const { hub: h, calls } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= DEVICE_INTERACTIVE_RUNNING + 2; id++) {
+      port.request(id, 'sessions.open', { sessionId: `s${id}` })
+    }
+    await settle()
+    expect(calls).toHaveLength(DEVICE_INTERACTIVE_RUNNING)
+    port.request(200, 'sessions.cancel', { sessionId: 's1' })
+    port.request(201, 'permissions.respond', { sessionId: 's1', requestId: 'r', optionId: 'o' })
+    await settle()
+    expect(calls.slice(DEVICE_INTERACTIVE_RUNNING).map((call) => call.method)).toEqual([
+      'sessions.cancel',
+      'permissions.respond',
+    ])
   })
 })
 

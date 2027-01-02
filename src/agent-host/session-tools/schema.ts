@@ -1077,6 +1077,10 @@ const START_FOR_BOTS: Tool = (() => {
       ([key]) => !USER_ONLY_START_ARGS.has(key),
     ),
   )
+  const hint = "Omit for the user's Bot work choice."
+  properties.agent = { ...AGENT, description: `list_agents id. ${hint}` }
+  properties.model = { ...MODEL, description: `list_agents model id. ${hint}` }
+  properties.effort = { ...EFFORT, description: `list_agents effort. ${hint}` }
   return { ...tool, inputSchema: { ...tool.inputSchema, properties } }
 })()
 

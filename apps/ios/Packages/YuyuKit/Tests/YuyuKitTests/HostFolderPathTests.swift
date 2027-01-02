@@ -33,6 +33,65 @@ private final class DrivesStubChannel: HostChannel, Sendable {
 }
 
 @Suite struct HostFolderPathTests {
+  @Test func singleFolderNames() {
+    for name in ["", "   ", ".", "..", " . . ", "a/b", "a\\b", "a\0b"] {
+      #expect(!HostFolderPath.isValidNewFolderName(name))
+    }
+    for name in [".notes 2", "a..b", "v1.0..v1.1", "2026-01..2026-03"] {
+      #expect(HostFolderPath.isValidNewFolderName(name))
+    }
+  }
+
+  private static let windowsRejectedNames: [(String, HostFolderPath.WindowsNameProblem)] = [
+    ("draft.", .ending),
+    ("draft ", .ending),
+    ("a:b", .characters),
+    ("what?", .characters),
+    ("<new>", .characters),
+    ("a\\b", .characters),
+    ("a/b", .characters),
+    (#"a"b"#, .characters),
+    ("a|b", .characters),
+    ("a*b", .characters),
+    ("CON", .reserved),
+    ("nul.txt", .reserved),
+    ("Com1", .reserved),
+    ("LPT9.log", .reserved),
+    ("CONIN$", .reserved),
+    ("CLOCK$.txt", .reserved),
+    ("AUX .txt", .reserved),
+    ("COM\u{00B9}", .reserved),
+  ]
+
+  @Test func windowsComputersRefuseInvalidFolderNames() {
+    let platform = HostFolderPlatform.detect(system: "Windows 11")
+    for (name, problem) in Self.windowsRejectedNames {
+      #expect(HostFolderPath.windowsNameProblem(name, platform: platform) == problem, "\(name)")
+    }
+    for name in ["config", "com10", "a.b", "nul-old", "新建"] {
+      #expect(HostFolderPath.windowsNameProblem(name, platform: platform) == nil, "\(name)")
+    }
+  }
+
+  @Test func macComputersKeepFolderNamesWindowsRefuses() {
+    let platform = HostFolderPlatform.detect(system: "macOS 26.1 (arm64)")
+    for (name, _) in Self.windowsRejectedNames {
+      #expect(HostFolderPath.windowsNameProblem(name, platform: platform) == nil, "\(name)")
+    }
+  }
+
+  @Test func linuxAndUnknownComputersKeepFolderNamesWindowsRefuses() {
+    let platforms = [
+      HostFolderPlatform.detect(system: "Ubuntu 24.04.1 LTS"),
+      HostFolderPlatform.detect(system: nil),
+    ]
+    for platform in platforms {
+      for (name, _) in Self.windowsRejectedNames {
+        #expect(HostFolderPath.windowsNameProblem(name, platform: platform) == nil, "\(name)")
+      }
+    }
+  }
+
   @Test func detectsPlatformFromSystemAndFallbackPath() {
     #expect(HostFolderPlatform.detect(system: "macOS 26.1 (arm64)") == .macOS)
     #expect(HostFolderPlatform.detect(system: "darwin") == .macOS)

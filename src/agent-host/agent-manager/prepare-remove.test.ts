@@ -11,6 +11,7 @@ function fakeSlot(): Slot {
     optionsRun: null,
     firstOptionsRun: null,
     providersRun: null,
+    providerActionRun: null,
     balanceRun: null,
     claudeAuthStatusRun: null,
     grokIdentityRun: null,
@@ -28,7 +29,12 @@ describe('prepareSlotForRemoval (#12892)', () => {
     const stopped = Promise.withResolvers<void>()
     const stopProcess = vi.fn(() => stopped.promise)
     const preparing = prepareSlotForRemoval(
-      { cancelAgyLogin: vi.fn(), stopProcess, cancelAntigravityUsage: async () => {} },
+      {
+        cancelAgyLogin: vi.fn(),
+        stopProcess,
+        stopAccountServers: async () => {},
+        cancelAntigravityUsage: async () => {},
+      },
       slot,
     )
     releaseSlotRemoval(slot)
@@ -68,13 +74,25 @@ describe('prepareSlotForRemoval (#12892)', () => {
       order.push('cancelAntigravityUsage')
     })
 
-    await prepareSlotForRemoval({ cancelAgyLogin, stopProcess, cancelAntigravityUsage }, slot)
+    const action = Promise.withResolvers<void>()
+    slot.providerActionRun = action.promise
+    const stopAccountServers = vi.fn(async () => {})
+    const finished = vi.fn()
+    const removal = prepareSlotForRemoval(
+      { cancelAgyLogin, stopProcess, stopAccountServers, cancelAntigravityUsage },
+      slot,
+    ).then(finished)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(finished).not.toHaveBeenCalled()
+    action.resolve()
+    await removal
     await tracked
 
     expect(slot.removing).toBe(true)
     expect(slot.accountRefreshRuns.size).toBe(0)
     expect(cancelAgyLogin).toHaveBeenCalledWith('codebuddy~agent')
     expect(stopProcess).toHaveBeenCalledTimes(1)
+    expect(stopAccountServers).toHaveBeenCalledWith(slot)
     expect(cancelAntigravityUsage).toHaveBeenCalledWith(slot)
     expect(order[0]).toBe('cancelAgyLogin')
 
