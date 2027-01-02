@@ -554,4 +554,50 @@ import Testing
     )
     #expect(missing == HomeDragIterativeOutcome(passes: 0, finalOffsetY: nil, keepTravelGate: true))
   }
+
+  @Test func sectionSlotCountsIncludeCardGapCellsForProjectsAndBotChats() {
+    // Open Bot with 5 visible chats (2 cells each: card + 8pt gap) + tail + dispatch = 1 + 10 + 1 + 1 = 13.
+    #expect(HomeDragAnchor.botCellCount(open: true, shownChats: 5, hasTail: true, hasDispatch: true) == 13)
+    #expect(HomeDragAnchor.botCellCount(open: true, shownChats: 3, hasTail: false, hasDispatch: false) == 7)
+    #expect(HomeDragAnchor.botCellCount(open: false, shownChats: 5, hasTail: true, hasDispatch: true) == 1)
+
+    // Collapsed project joined below has 1 cell (no gap); standalone / last before an expanded project has 2 cells.
+    #expect(
+      HomeDragAnchor.projectCellCount(
+        unfolded: false, joinedBelow: true, noticeRows: 0, visibleChildCells: 0, hasTail: false) == 1)
+    #expect(
+      HomeDragAnchor.projectCellCount(
+        unfolded: false, joinedBelow: false, noticeRows: 0, visibleChildCells: 0, hasTail: false) == 2)
+    // Expanded project has header + notice + child cells + tail (no trailing gap cell on header).
+    #expect(
+      HomeDragAnchor.projectCellCount(
+        unfolded: true, joinedBelow: false, noticeRows: 1, visibleChildCells: 10, hasTail: true) == 13)
+
+    // Combined section: expanded Bot (3 chats + tail = 8 cells), collapsed p1 joined to p2 (1 cell),
+    // collapsed p2 followed by expanded dragged p3 (not joined -> 2 cells), expanded p3 (7 cells),
+    // trailing collapsed p4 (2 cells).
+    let slots: [HomeSectionSlot] = [
+      HomeSectionSlot(
+        id: "b1", cellCount: HomeDragAnchor.botCellCount(open: true, shownChats: 3, hasTail: true, hasDispatch: false)),
+      HomeSectionSlot(
+        id: "p1",
+        cellCount: HomeDragAnchor.projectCellCount(
+          unfolded: false, joinedBelow: true, noticeRows: 0, visibleChildCells: 0, hasTail: false)),
+      HomeSectionSlot(
+        id: "p2",
+        cellCount: HomeDragAnchor.projectCellCount(
+          unfolded: false, joinedBelow: false, noticeRows: 0, visibleChildCells: 0, hasTail: false)),
+      HomeSectionSlot(
+        id: "p3",
+        cellCount: HomeDragAnchor.projectCellCount(
+          unfolded: true, joinedBelow: false, noticeRows: 0, visibleChildCells: 6, hasTail: false)),
+      HomeSectionSlot(
+        id: "p4",
+        cellCount: HomeDragAnchor.projectCellCount(
+          unfolded: false, joinedBelow: false, noticeRows: 0, visibleChildCells: 0, hasTail: false)),
+    ]
+    #expect(HomeDragAnchor.itemIndex(in: slots, targetId: "p3") == 11)
+    #expect(HomeDragAnchor.itemIndex(in: slots, targetId: "p4") == 18)
+    #expect(HomeDragAnchor.totalItems(in: slots) == 20)
+  }
 }

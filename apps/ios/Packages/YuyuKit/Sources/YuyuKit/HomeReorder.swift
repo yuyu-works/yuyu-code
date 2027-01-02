@@ -214,6 +214,29 @@ public enum HomeDragAnchor {
     }
     return nil
   }
+
+  /// Number of `UICollectionView` cells occupied by one Bot group on Home:
+  /// 1 header row, plus (when open) 2 cells per visible chat (card + 8pt spacing row) and any
+  /// tail / dispatched-sessions rows.
+  public static func botCellCount(
+    open: Bool, shownChats: Int, hasTail: Bool, hasDispatch: Bool
+  ) -> Int {
+    guard open else { return 1 }
+    return 1 + max(0, shownChats) * 2 + (hasTail ? 1 : 0) + (hasDispatch ? 1 : 0)
+  }
+
+  /// Number of `UICollectionView` cells occupied by one project group on Home:
+  /// - Expanded: 1 header + optional workflow notice + visible child cells + optional tail.
+  /// - Collapsed and joined below to another collapsed project: 1 header (no gap cell).
+  /// - Collapsed and standalone or last before a gap: 2 (header + 8pt spacing cell).
+  public static func projectCellCount(
+    unfolded: Bool, joinedBelow: Bool, noticeRows: Int, visibleChildCells: Int, hasTail: Bool
+  ) -> Int {
+    if unfolded {
+      return 1 + max(0, noticeRows) + max(0, visibleChildCells) + (hasTail ? 1 : 0)
+    }
+    return joinedBelow ? 1 : 2
+  }
 }
 
 /// Current scroll-view geometry snapshot read before and after each compensation pass.

@@ -39,5 +39,11 @@ struct HomeFoldRevealTests {
     let content = try source("Home/HomeContent")
     #expect(content.contains("project.workflowMovedNoticeRows = WorkflowMovedNotice.rowCount(for: project)"))
     #expect(home.contains("item.workflowMovedNoticeRows"))
+
+    let botChats = try source("Home/HomeBotChats")
+    #expect(botChats.contains("visibleCells: shown.count * 2"))
+    #expect(botChats.contains(".homeCardInsets(bottom: 0)"))
+    let listRows = try source("Home/HomeListRows")
+    #expect(!listRows.contains(".homeCardInsets(bottom: open || joinedBelow ? 0 : 8)"))
   }
 }

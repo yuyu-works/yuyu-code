@@ -647,7 +647,7 @@ struct HomeView: View {
         anchorLookup: { drag.anchorSnapshot(forSection: sectionKey) },
         isDraggingNow: { drag.isDragging },
         previewCornerRadius: 18,
-        previewInsets: UIEdgeInsets(top: 0, left: 12, bottom: (unfolded || joinedBelow) ? 0 : 8, right: 12),
+        previewInsets: UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12),
         moveUp: projectMoveUp,
         moveDown: projectMoveDown,
         onStart: {
@@ -685,6 +685,12 @@ struct HomeView: View {
       }
       .trackHomeAnchor(item.foldKey, in: app)
       .homeListRow()
+      if !unfolded && !joinedBelow {
+        // Reserve the card gap outside the swipe cell so iOS centers swipe actions on collapsed project rows.
+        Color.clear.frame(height: 8)
+          .allowsHitTesting(false).selectionDisabled().accessibilityHidden(true)
+          .homeListRow()
+      }
       if unfolded {
         WorkflowMovedNotice(item: item).transition(.identity).zIndex(-1)
         let length = app.folds.length(for: item.foldKey)
@@ -968,12 +974,19 @@ struct HomeView: View {
         !collapsedByDrag
         && (!line.preview.rows.isEmpty || line.dispatch.count > 0)
         && app.folds.isOpen(key: key, defaultOpen: line.preview.plan.opensByItself)
-      guard open else { return HomeSectionSlot(id: item.id, cellCount: 1) }
+      guard open else {
+        return HomeSectionSlot(
+          id: item.id,
+          cellCount: HomeDragAnchor.botCellCount(open: false, shownChats: 0, hasTail: false, hasDispatch: false))
+      }
       let length = app.folds.length(for: key)
       let shownCount = line.preview.shown(length).count
-      let tail = line.preview.showsMoreTail(length: length, loading: botLoader.isLoading(item.id)) ? 1 : 0
-      let dispatch = line.dispatch.count > 0 ? 1 : 0
-      return HomeSectionSlot(id: item.id, cellCount: 1 + shownCount + tail + dispatch)
+      let hasTail = line.preview.showsMoreTail(length: length, loading: botLoader.isLoading(item.id))
+      let hasDispatch = line.dispatch.count > 0
+      return HomeSectionSlot(
+        id: item.id,
+        cellCount: HomeDragAnchor.botCellCount(
+          open: true, shownChats: shownCount, hasTail: hasTail, hasDispatch: hasDispatch))
     }
   }
 
@@ -981,17 +994,26 @@ struct HomeView: View {
     let tier = inPinned ? "pinned" : "free"
     let scopePrefix = "project:\(tier):"
     let displayed = drag.ordered(items, scopePrefix: scopePrefix, id: \.id)
-    return displayed.map { item in
+    return displayed.enumerated().map { index, item in
       let collapsedByDrag = drag.collapsesOtherProjects(for: item.id)
       let unfolded = !collapsedByDrag && (open[item.foldKey] ?? false)
-      guard unfolded else { return HomeSectionSlot(id: item.id, cellCount: 1) }
+      let joinedBelow =
+        !unfolded && index + 1 < displayed.count
+        && (drag.collapsesOtherProjects(for: displayed[index + 1].id) || open[displayed[index + 1].foldKey] != true)
+      if !unfolded {
+        return HomeSectionSlot(
+          id: item.id,
+          cellCount: HomeDragAnchor.projectCellCount(
+            unfolded: false, joinedBelow: joinedBelow, noticeRows: 0, visibleChildCells: 0, hasTail: false))
+      }
       let notice = WorkflowMovedNotice.isDismissed ? 0 : item.workflowMovedNoticeRows
       let rows = item.visibleRows(app.folds).reduce(0) { $0 + $1.homeCellCount }
-      let tail: Int =
-        if let preview = item.preview {
-          preview.showsMoreTail(length: app.folds.length(for: item.foldKey)) ? 1 : 0
-        } else { 0 }
-      return HomeSectionSlot(id: item.id, cellCount: 1 + notice + rows + tail)
+      let hasTail =
+        item.preview.map { $0.showsMoreTail(length: app.folds.length(for: item.foldKey)) } ?? false
+      return HomeSectionSlot(
+        id: item.id,
+        cellCount: HomeDragAnchor.projectCellCount(
+          unfolded: true, joinedBelow: false, noticeRows: notice, visibleChildCells: rows, hasTail: hasTail))
     }
   }
 

@@ -52,7 +52,7 @@ struct HomeProjectRow: View {
       (open || drag != nil) ? [] : .contextMenuPreview,
       homeCardOutline(joinedAbove: joinedAbove, joinedBelow: joinedBelow)
     )
-    .homeCardInsets(bottom: open || joinedBelow ? 0 : 8)
+    .homeCardInsets(bottom: 0)
     .homeRowInteraction(
       drag: drag,
       uiMenu: {

@@ -52,7 +52,7 @@ struct HomeBotChats: View {
         id: chat.id,
         enabled: canDragScope && !isMain,
         previewCornerRadius: 18,
-        previewInsets: UIEdgeInsets(top: 0, left: 12, bottom: 8, right: 12),
+        previewInsets: UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12),
         moveUp: upAction,
         moveDown: downAction,
         onStart: {
@@ -73,13 +73,19 @@ struct HomeBotChats: View {
       )
       .opacity(drag.isDragging(chat.id, in: scope) ? 0.55 : 1)
       .transition(.identity).zIndex(-1).homeListRow()
+
+      // Reserve the card gap outside the swipe cell so iOS centers swipe actions and their hit areas on the card.
+      Color.clear.frame(height: 8)
+        .allowsHitTesting(false).selectionDisabled().accessibilityHidden(true)
+        .transition(.identity).zIndex(-1)
+        .homeListRow()
     }
     HomeMoreTail(
       preview: list,
       length: length,
       allLabel: Text("All \(total) chats", tableName: "Yuyu"),
       dim: item.host.isOffline,
-      visibleCells: shown.count,
+      visibleCells: shown.count * 2,
       loading: loader.isLoading(item.id),
       expand: { expandChats(length: length, shownCount: shown.count) },
       collapse: collapseToNormal,
@@ -187,7 +193,7 @@ struct HomeBotChatRow: View {
     .buttonStyle(HomeCardPressStyle())
     .accessibilityElement(children: .combine)
     .modifier(BotChatRowActions(target: target, actions: actions, externalContextMenu: drag != nil))
-    .homeCardInsets()
+    .homeCardInsets(bottom: 0)
     .homeRowInteraction(
       drag: drag,
       uiMenu: { HomeContextMenus.botChatMenu(target: target, actions: actions, app: app) },
