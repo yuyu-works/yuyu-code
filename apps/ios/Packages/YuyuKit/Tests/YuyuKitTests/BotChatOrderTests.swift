@@ -160,4 +160,22 @@ import YuyuKit
     // Direct switch from acc-2 to acc-3 clears orders.
     #expect(BotChatOrdering.shouldClearForAccountChange(lastSignedIn: remembered, next: "acc-3"))
   }
+
+  @Test func seededInitialAccountOnUpgradeAllowsFirstSwitchAfterSignOutToClear() {
+    // Upgrading while already signed into acc-1 starts with no saved lastAccountId.
+    // Seeding with initialAccountId ("acc-1") at followAccount launch must keep existing orders
+    // while recording "acc-1" so a later sign-out + sign-in as "acc-2" clears them.
+    var remembered: String? = nil
+    #expect(!BotChatOrdering.shouldClearForAccountChange(lastSignedIn: remembered, next: "acc-1"))
+    remembered = BotChatOrdering.rememberedAccountId(previous: remembered, next: "acc-1")
+    #expect(remembered == "acc-1")
+
+    // Sign out preserves orders and keeps "acc-1" remembered.
+    #expect(!BotChatOrdering.shouldClearForAccountChange(lastSignedIn: remembered, next: nil))
+    remembered = BotChatOrdering.rememberedAccountId(previous: remembered, next: nil)
+    #expect(remembered == "acc-1")
+
+    // Signing in as "acc-2" now clears.
+    #expect(BotChatOrdering.shouldClearForAccountChange(lastSignedIn: remembered, next: "acc-2"))
+  }
 }

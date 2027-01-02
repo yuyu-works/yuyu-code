@@ -1546,6 +1546,9 @@ final class AppModel {
     followAccountTask?.cancel()
     let statuses = account.statuses()
     let initialAccountId = account.signedInId.value
+    if botChatOrders.handleAccountChange(initialAccountId) {
+      folds.clearAllEvery()
+    }
     core.newSessionOwner = DraftStore.NewSessionOwner(initialAccountId)
     claimNewSessionDrafts()
     followAccountTask = Task { [weak self] in
