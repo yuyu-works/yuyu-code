@@ -665,7 +665,7 @@ struct TabletSplitLayoutTests {
     // Split window showing deleted session + panel clears both.
     let splitWindow = DeletedSessionNavigation.prune(
       selection: target,
-      paths: [.home: [.sessionPanel(target, "files")]],
+      paths: [Tab.home: [Route.sessionPanel(target, "files")]],
       deletedSessions: deleted,
       routeSession: { $0.sessionRef }
     )
@@ -677,8 +677,8 @@ struct TabletSplitLayoutTests {
     let pushedWindow = DeletedSessionNavigation.prune(
       selection: other,
       paths: [
-        .library: [.project("/repo"), .session(child), .sessionPanel(child, "changes")],
-        .inbox: [.overviewSession(target)],
+        Tab.library: [Route.project("/repo"), .session(child), .sessionPanel(child, "changes")],
+        Tab.inbox: [Route.overviewSession(target)],
       ],
       deletedSessions: deleted,
       routeSession: { $0.sessionRef }
@@ -691,7 +691,7 @@ struct TabletSplitLayoutTests {
     // Window showing another session or same sessionId on another host stays untouched.
     let untouched = DeletedSessionNavigation.prune(
       selection: otherHostSameId,
-      paths: [.home: [.session(other), .sessionPanel(other, "files")]],
+      paths: [Tab.home: [Route.session(other), .sessionPanel(other, "files")]],
       deletedSessions: deleted,
       routeSession: { $0.sessionRef }
     )

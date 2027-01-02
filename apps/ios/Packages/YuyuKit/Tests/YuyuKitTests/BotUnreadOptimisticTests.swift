@@ -108,14 +108,14 @@ import Testing
     let s1AfterFirst = cache.summaries["s1"]?.attention
     let s2AfterFirst = cache.summaries["s2"]?.attention
     let botUnreadAfterFirst = cache.bots["b1"]?.unread
-    #expect(s1AfterFirst == .none)
+    #expect(s1AfterFirst == SessionAttention.none)
     #expect(s2AfterFirst == .unread)
     #expect(botUnreadAfterFirst == true)
 
     // Stale summary for the viewed chat before bots.show settles must not flash back.
     cache.apply(.sessionSummary(try botMainSummary("s1", botId: "b1", attention: "unread"), rev: nil))
     let s1WhilePending = cache.summaries["s1"]?.attention
-    #expect(s1WhilePending == .none)
+    #expect(s1WhilePending == SessionAttention.none)
 
     cache.settleBotUnreadClear(token: 1, succeeded: true)
     let botUnreadAfterSettle = cache.bots["b1"]?.unread
@@ -128,7 +128,7 @@ import Testing
     #expect(changedSecond)
     let s2AfterSecond = cache.summaries["s2"]?.attention
     let botUnreadAfterSecond = cache.bots["b1"]?.unread
-    #expect(s2AfterSecond == .none)
+    #expect(s2AfterSecond == SessionAttention.none)
     #expect(botUnreadAfterSecond == false)
   }
 
@@ -375,7 +375,7 @@ import Testing
       if failingMarkUnreadIds.contains(sessionId) {
         throw HostRequestError(code: "internal", message: "markUnread failed")
       }
-      sessionAttentions[sessionId] = .none
+      sessionAttentions[sessionId] = SessionAttention.none
       emitSession(sessionId)
       emitBot()
       return .object([:])
@@ -412,7 +412,7 @@ import Testing
           let targetSessionId =
             requestedChatSessionId ?? chats.first(where: { !$0.archived && $0.sessionId != nil })?.sessionId
           if let targetSessionId, sessionAttentions[targetSessionId] == .unread {
-            sessionAttentions[targetSessionId] = .none
+            sessionAttentions[targetSessionId] = SessionAttention.none
             emitSession(targetSessionId)
           }
           emitBot()
@@ -441,7 +441,7 @@ import Testing
     let channel = FakeBotUnreadHostChannel(
       botId: "b1",
       chats: [c1, c2],
-      sessionAttentions: ["s1": .none, "s2": .unread]
+      sessionAttentions: ["s1": SessionAttention.none, "s2": .unread]
     )
     channel.holdMarkUnread = true
     let client = HostClient(channel: channel)
@@ -474,7 +474,7 @@ import Testing
     // Immediately clears both sibling chat and Bot badge.
     let s2Immediate = state.cache.summaries["s2"]?.attention
     let botImmediate = state.cache.bots["b1"]?.unread
-    #expect(s2Immediate == .none)
+    #expect(s2Immediate == SessionAttention.none)
     #expect(botImmediate == false)
 
     // Wait for bots.show to settle (host pushes bot.changed(unread: true) because s2 is still unread on host)
@@ -483,7 +483,7 @@ import Testing
     let botWhileMarkUnreadInFlight = state.cache.bots["b1"]?.unread
     let s2WhileMarkUnreadInFlight = state.cache.summaries["s2"]?.attention
     #expect(botWhileMarkUnreadInFlight == false)
-    #expect(s2WhileMarkUnreadInFlight == .none)
+    #expect(s2WhileMarkUnreadInFlight == SessionAttention.none)
 
     // Host finishes sessions.markUnread("s2", unread: false) and replies.
     channel.releaseHeldMarkUnreads()
@@ -492,7 +492,7 @@ import Testing
     let s2Final = state.cache.summaries["s2"]?.attention
     let botFinal = state.cache.bots["b1"]?.unread
     let markReadIds = channel.markUnreadCalls.map(\.sessionId)
-    #expect(s2Final == .none)
+    #expect(s2Final == SessionAttention.none)
     #expect(botFinal == false)
     #expect(markReadIds == ["s2"])
   }
@@ -535,8 +535,8 @@ import Testing
     let s1Immediate = state.cache.summaries["s1"]?.attention
     let s2Immediate = state.cache.summaries["s2"]?.attention
     let botImmediate = state.cache.bots["b1"]?.unread
-    #expect(s1Immediate == .none)
-    #expect(s2Immediate == .none)
+    #expect(s1Immediate == SessionAttention.none)
+    #expect(s2Immediate == SessionAttention.none)
     #expect(botImmediate == false)
 
     await screens.flush()
@@ -545,8 +545,8 @@ import Testing
     let s2Final = state.cache.summaries["s2"]?.attention
     let botFinal = state.cache.bots["b1"]?.unread
     let markedSet = Set(channel.markUnreadCalls.map(\.sessionId))
-    #expect(s1Final == .none)
-    #expect(s2Final == .none)
+    #expect(s1Final == SessionAttention.none)
+    #expect(s2Final == SessionAttention.none)
     #expect(botFinal == false)
     #expect(markedSet == Set(["s1", "s2"]))
   }
@@ -596,7 +596,7 @@ import Testing
     let s1Final = state.cache.summaries["s1"]?.attention
     let s2Final = state.cache.summaries["s2"]?.attention
     let botFinal = state.cache.bots["b1"]?.unread
-    #expect(s1Final == .none)
+    #expect(s1Final == SessionAttention.none)
     #expect(s2Final == .unread)
     #expect(botFinal == true)
   }

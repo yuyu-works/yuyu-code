@@ -93,7 +93,7 @@ extension ConnectionState {
     if failingMarkUnreadIds.contains(sessionId) {
       throw HostRequestError(code: "internal", message: "markUnread failed")
     }
-    sessionAttentions[sessionId] = .none
+    sessionAttentions[sessionId] = SessionAttention.none
     emitSession(sessionId)
     emitBot()
     return .object([:])
@@ -130,7 +130,7 @@ extension ConnectionState {
         let targetSessionId =
           requestedChatSessionId ?? chats.first(where: { !$0.archived && $0.sessionId != nil })?.sessionId
         if let targetSessionId, sessionAttentions[targetSessionId] == .unread {
-          sessionAttentions[targetSessionId] = .none
+          sessionAttentions[targetSessionId] = SessionAttention.none
           emitSession(targetSessionId)
         }
         emitBot()
@@ -202,7 +202,7 @@ private func makeBotMainSummary(_ id: String, botId: String, attention: String) 
   @Test func markBotSeenWithMainReadAndSiblingUnreadClearsImmediatelyAndAfterHostReplies() async throws {
     let c1 = BotChat(id: "c1", kind: .main, sessionId: "s1", updatedAt: 10)
     let c2 = BotChat(id: "c2", kind: .user, sessionId: "s2", updatedAt: 20)
-    let channel = FakeBotUnreadHost(botId: "b1", chats: [c1, c2], sessionAttentions: ["s1": .none, "s2": .unread])
+    let channel = FakeBotUnreadHost(botId: "b1", chats: [c1, c2], sessionAttentions: ["s1": SessionAttention.none, "s2": .unread])
     channel.holdMarkUnread = true
     let host = HostModel(channel: channel)
     channel.onEvent = { [weak host] event in host?.cache.apply(event) }
@@ -221,7 +221,7 @@ private func makeBotMainSummary(_ id: String, botId: String, attention: String) 
     let immediateBotUnread = host.cache.bots["b1"]?.unread
     let immediateS2 = host.cache.summaries["s2"]?.attention
     #expect(immediateBotUnread == false)
-    #expect(immediateS2 == .none)
+    #expect(immediateS2 == SessionAttention.none)
 
     await channel.waitForHeldMarkUnreadCount(1)
     let whileInFlightBotUnread = host.cache.bots["b1"]?.unread
@@ -235,7 +235,7 @@ private func makeBotMainSummary(_ id: String, botId: String, attention: String) 
     let sentShowBotIds = channel.showCalls.compactMap(\.botId)
     let sentMarkUnreadIds = channel.markUnreadCalls.map(\.sessionId)
     #expect(finalBotUnread == false)
-    #expect(finalS2 == .none)
+    #expect(finalS2 == SessionAttention.none)
     #expect(sentShowBotIds == ["b1"])
     #expect(sentMarkUnreadIds == ["s2"])
   }
@@ -262,8 +262,8 @@ private func makeBotMainSummary(_ id: String, botId: String, attention: String) 
     let immediateS1 = host.cache.summaries["s1"]?.attention
     let immediateS2 = host.cache.summaries["s2"]?.attention
     #expect(immediateBotUnread == false)
-    #expect(immediateS1 == .none)
-    #expect(immediateS2 == .none)
+    #expect(immediateS1 == SessionAttention.none)
+    #expect(immediateS2 == SessionAttention.none)
 
     await host.botScreens.flush()
 
@@ -271,8 +271,8 @@ private func makeBotMainSummary(_ id: String, botId: String, attention: String) 
     let finalS1 = host.cache.summaries["s1"]?.attention
     let finalS2 = host.cache.summaries["s2"]?.attention
     #expect(finalBotUnread == false)
-    #expect(finalS1 == .none)
-    #expect(finalS2 == .none)
+    #expect(finalS1 == SessionAttention.none)
+    #expect(finalS2 == SessionAttention.none)
   }
 
   @Test func markBotSeenRestoresOnlyFailedChatAndBadgeOnHostModel() async throws {
@@ -301,7 +301,7 @@ private func makeBotMainSummary(_ id: String, botId: String, attention: String) 
     let finalS1 = host.cache.summaries["s1"]?.attention
     let finalS2 = host.cache.summaries["s2"]?.attention
     let finalBotUnread = host.cache.bots["b1"]?.unread
-    #expect(finalS1 == .none)
+    #expect(finalS1 == SessionAttention.none)
     #expect(finalS2 == .unread)
     #expect(finalBotUnread == true)
   }

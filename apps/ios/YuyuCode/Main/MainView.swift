@@ -199,6 +199,21 @@ enum AppRoute: Hashable {
     }
   }
 
+  /// The session this route displays, used to pop open pages across windows after deletion.
+  var deletedSessionRef: SessionRef? {
+    switch self {
+    case .session(let ref), .sessionPanel(let ref, _), .workbenchPanel(let ref, _),
+      .botTerminals(let ref), .newSubSession(let ref):
+      return ref
+    case .routineRun(let ref):
+      return SessionRef(hostId: ref.hostId, sessionId: ref.sessionId)
+    case .overviewDetail(.session(let hostId, let sessionId)):
+      return SessionRef(hostId: hostId, sessionId: sessionId)
+    default:
+      return nil
+    }
+  }
+
   /// The computer this route depends on when visible only in `app.hosts`, or `nil` for app-wide
   /// pages and `.host(_)` (which renders `HostOtherAccountView` for other-account computers).
   var filteredHostId: String? {
@@ -252,21 +267,6 @@ enum AppRoute: Hashable {
     case .search, .overview, .newSession, .phoneReport, .hosts, .addComputer, .ownRelayDiscovery,
       .host, .otherAccountHosts, .team, .network, .updates, .artifacts, .workflowTasks,
       .settings, .you, .addServer, .language:
-      return nil
-    }
-  }
-
-  /// The session this route displays, used to pop open pages across windows after deletion.
-  var deletedSessionRef: SessionRef? {
-    switch self {
-    case .session(let ref), .sessionPanel(let ref, _), .workbenchPanel(let ref, _),
-      .botTerminals(let ref), .newSubSession(let ref):
-      return ref
-    case .routineRun(let ref):
-      return SessionRef(hostId: ref.hostId, sessionId: ref.sessionId)
-    case .overviewDetail(.session(let hostId, let sessionId)):
-      return SessionRef(hostId: hostId, sessionId: sessionId)
-    default:
       return nil
     }
   }
