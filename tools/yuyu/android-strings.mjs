@@ -1626,7 +1626,6 @@ function brandTable(source) {
     ['Show more (Home)', 'Show more', '展开'],
     ['Show %lld more (Home)', 'Show %lld more', '再显示 %lld 个'],
     ['Switched to manual order', 'Switched to manual order', '已改成手动排序'],
-    ['Projects now use manual order', 'Projects now use manual order', '项目已改成手动排序'],
     [
       'How many each Bot or project lists on Home. Tap Show more for the rest. If none of the listed ones needs you, one that does is added.',
       'How many each Bot or project lists on Home. Tap Show more for the rest. If none of the listed ones needs you, one that does is added.',

@@ -57,3 +57,73 @@ fun reorderHome(
     }
     return order
 }
+
+/**
+ * Computes the next visible order when moving [moved] one step up (`delta = -1`) or down
+ * (`delta = 1`) via accessibility actions, treating each conversation together with any active
+ * workflow rows trailing it (per [follows]) as one block so moving a conversation or skipping past
+ * a neighbor with trailing workflows never turns into a no-op.
+ *
+ * Returns null when [moved] cannot move further in [delta]'s direction.
+ */
+fun stepHomeRowOrder(
+    visible: List<String>,
+    follows: Map<String, String>,
+    moved: String,
+    delta: Int,
+): List<String>? {
+    if (delta != -1 && delta != 1) return null
+    val from = visible.indexOf(moved)
+    if (from < 0) return null
+    fun lead(id: String): String = follows[id] ?: id
+
+    // A trailing workflow row itself moves individually, jumping past whole neighbor blocks so
+    // reorderHome does not snap it back to its original position.
+    if (moved in follows) {
+        val to = from + delta
+        if (to !in visible.indices) return null
+        val targetLead = lead(visible[to])
+        return if (delta == 1) {
+            var end = to
+            while (end + 1 < visible.size && lead(visible[end + 1]) == targetLead) end++
+            val next = visible.toMutableList()
+            next.removeAt(from)
+            next.add(end, moved)
+            if (next == visible) null else next
+        } else {
+            val dest = if (targetLead == follows[moved]) {
+                visible.indexOf(targetLead).takeIf { it >= 0 } ?: to
+            } else {
+                var start = to
+                while (start - 1 >= 0 && lead(visible[start - 1]) == targetLead) start--
+                start
+            }
+            val next = visible.toMutableList()
+            next.removeAt(from)
+            next.add(dest, moved)
+            if (next == visible) null else next
+        }
+    }
+
+    val blocks = ArrayList<List<String>>()
+    val handled = HashSet<String>(visible.size * 2)
+    for (id in visible) {
+        if (id in handled) continue
+        val blockLead = lead(id)
+        if (blockLead == id) {
+            val members = visible.filter { it == id || lead(it) == id }
+            blocks.add(members)
+            handled.addAll(members)
+        } else {
+            blocks.add(listOf(id))
+            handled.add(id)
+        }
+    }
+    val blockIdx = blocks.indexOfFirst { it.first() == moved }
+    val targetBlockIdx = blockIdx + delta
+    if (blockIdx < 0 || targetBlockIdx !in blocks.indices) return null
+    val movedBlock = blocks.removeAt(blockIdx)
+    blocks.add(targetBlockIdx, movedBlock)
+    val next = blocks.flatten()
+    return if (next == visible) null else next
+}

@@ -103,7 +103,7 @@ internal fun LazyListScope.cardSections(sections: List<CardHomeSection>, state: 
                 MovedToRecordCard(section.project, moved, onDismiss = state.record.dismiss)
             }
         }
-        val reveal = state.motion.reveal?.takeIf { it.key == section.key }
+        val reveal = if (draggingHeadingKey != null) null else state.motion.reveal?.takeIf { it.key == section.key }
         if (expanded || reveal != null) cardList(section, state, reveal)
     }
 }
@@ -148,14 +148,20 @@ private fun SectionHeading(
     val showMenu = remember(section.key) { { menu = true } }
     val dismissMenu = remember(section.key) { { menu = false } }
     val onHoldChanged = remember(section.key) { { active: Boolean -> holding = active } }
-    val drag = keys.size > 1 && when {
-        bot != null -> when {
+    val drag = when {
+        bot != null -> keys.size > 1 && when {
             bot.hostState.isPersonalBot(bot.bot.id) -> false
             section.pinnedBot -> state.grouped && online && bot.hostState.supportsSidebarPins
             else -> true
         }
-        project?.project != null -> (!project.isPinned || (actions.showComputerPlace && project.isPinnedOnComputer)) &&
-            (!state.grouped || (online && project.project.canMove))
+        project?.project != null -> canDragProjectHeading(
+            section = section,
+            sort = state.sort,
+            grouped = state.grouped,
+            online = online,
+            showComputerPlace = actions.showComputerPlace,
+            bucketSize = keys.size,
+        )
         else -> false
     }
     val onCommit = remember(bot, section.pinnedBot, actions, host, state.grouped, project) {
@@ -191,6 +197,7 @@ private fun SectionHeading(
         itemKey = section.key, groupKey = bucket, groupItemKeys = keys, dragEnabled = drag,
         reorderState = state.reorder, onTap = toggle, onLongPressMenu = showMenu, onCommit = onCommit,
         onAccessibilityStep = onAccessibilityStep, onDismissMenu = dismissMenu, onHoldChanged = onHoldChanged,
+        collapsesSectionsOnDrag = true,
         applyLiftVisuals = false,
     ).semantics(mergeDescendants = true) {
         role = Role.Button

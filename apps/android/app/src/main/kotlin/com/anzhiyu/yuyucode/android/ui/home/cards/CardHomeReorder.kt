@@ -15,6 +15,7 @@ import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
 import com.anzhiyu.yuyucode.kit.model.BotChatOrder
+import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
 import com.anzhiyu.yuyucode.kit.model.PinMenuSpec
 import com.anzhiyu.yuyucode.kit.model.PinPlace
 import com.anzhiyu.yuyucode.kit.model.SessionSort
@@ -37,9 +38,32 @@ internal class CardRowDragSpec(
     val groupKey: String,
     val groupItemKeys: List<String>,
     val dragEnabled: Boolean,
+    val canMoveUp: Boolean = false,
+    val canMoveDown: Boolean = false,
     val onCommit: (fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit,
     val onAccessibilityStep: (delta: Int) -> Unit,
 )
+
+/**
+ * Project headings can only be dragged in manual ([HomeProjectSort.CUSTOM]) order. In Recent or
+ * Name sort, long-pressing a project heading opens its menu without dragging.
+ */
+internal fun canDragProjectHeading(
+    section: CardHomeSection,
+    sort: HomeProjectSort,
+    grouped: Boolean,
+    online: Boolean,
+    showComputerPlace: Boolean,
+    bucketSize: Int,
+): Boolean {
+    if (bucketSize <= 1) return false
+    val project = section.project ?: return false
+    val folder = project.project ?: return false
+    if (sort != HomeProjectSort.CUSTOM) return false
+    if (project.isPinned && !(showComputerPlace && project.isPinnedOnComputer)) return false
+    if (grouped && (!online || !folder.canMove)) return false
+    return true
+}
 
 /**
  * Sessions/workflows/batches in a project can be dragged only when the host is online, finished
@@ -61,6 +85,22 @@ internal fun canDragProjectSessions(section: CardHomeSection): Boolean {
 internal fun canDragBotChats(section: CardHomeSection): Boolean =
     section.bot != null && !section.filtered
 
+/** Map from active trailing workflow row key to its source session row key (empty in custom sort). */
+internal fun projectFollowsByKey(section: CardHomeSection): Map<String, String> {
+    val item = section.project ?: return emptyMap()
+    val rawSort = if (item.project == null) item.hostState.noProject?.sessionSort else item.project.sessionSort
+    if (rawSort == SessionSort.CUSTOM) return emptyMap()
+    val sources = section.rows.filter { it.node.session != null }.associate { it.node.parentId to it.key }
+    if (sources.isEmpty()) return emptyMap()
+    return buildMap {
+        for (row in section.rows) {
+            val run = row.node.task?.takeIf { it.isActiveWorkflowTask && !it.isPinned } ?: continue
+            val sourceKey = run.from?.sessionId?.let(sources::get) ?: continue
+            put(row.key, sourceKey)
+        }
+    }
+}
+
 /** Pure calculation of the new custom session order after dropping a project row. */
 internal fun computeProjectSessionDropOrder(
     section: CardHomeSection,
@@ -75,17 +115,9 @@ internal fun computeProjectSessionDropOrder(
         ?: return null
     val movedKey = initialKeys.getOrNull(fromIndex) ?: return null
     val movedRow = list.byKey[movedKey] ?: return null
+    val dropIndex = if (finalKeys.getOrNull(toIndex) == movedKey) toIndex else finalKeys.indexOf(movedKey)
+    if (dropIndex < 0) return null
 
-    val prevKey = finalKeys.getOrNull(toIndex - 1)
-    val nextKey = finalKeys.getOrNull(toIndex + 1)
-    val prevId = if (prevKey != null) {
-        list.byKey[prevKey]?.itemId ?: return null
-    } else null
-    val nextId = if (prevKey == null) {
-        (nextKey?.let { list.byKey[it]?.itemId }) ?: return null
-    } else nextKey?.let { list.byKey[it]?.itemId }
-
-    val shown = list.allKeys.mapNotNull { list.byKey[it]?.itemId }
     val follows = if (rawSort == SessionSort.CUSTOM) emptyMap() else {
         val sources = section.rows.filter { it.node.session != null }.mapTo(hashSetOf()) { it.node.parentId }
         buildMap {
@@ -96,6 +128,34 @@ internal fun computeProjectSessionDropOrder(
             }
         }
     }
+    val movedBlockIds = buildSet {
+        add(movedRow.itemId)
+        for ((child, lead) in follows) {
+            if (lead == movedRow.itemId) add(child)
+        }
+    }
+
+    // If the row right above the drop slot was archived mid-drag, walk upward to the nearest
+    // surviving row outside moved's own block rather than aborting the drop.
+    var prevId: String? = null
+    for (i in (dropIndex - 1) downTo 0) {
+        val candidate = list.byKey[finalKeys[i]]?.itemId ?: continue
+        if (candidate !in movedBlockIds) {
+            prevId = candidate
+            break
+        }
+    }
+    var nextId: String? = null
+    for (i in (dropIndex + 1) until finalKeys.size) {
+        val candidate = list.byKey[finalKeys[i]]?.itemId ?: continue
+        if (candidate !in movedBlockIds) {
+            nextId = candidate
+            break
+        }
+    }
+    if (prevId == null && nextId == null) return null
+
+    val shown = list.allKeys.mapNotNull { list.byKey[it]?.itemId }
     val saved = if (rawSort == SessionSort.CUSTOM) {
         if (item.project == null) item.hostState.noProject?.sessionOrder else item.project.sessionOrder
     } else null
@@ -177,7 +237,8 @@ internal suspend fun commitProjectSessionReorder(
 
 /**
  * Computes and persists the device-local Bot chat order after dropping a non-main Bot chat.
- * Sends zero host RPCs; ignores drops targeting or moving the main chat or missing items.
+ * Uses the full on-screen order (`list.allKeys`) as the base on first drag, walks upward when a
+ * neighbor above was archived mid-drag, and sends zero host RPCs.
  */
 internal fun commitBotChatReorder(
     section: CardHomeSection,
@@ -193,16 +254,37 @@ internal fun commitBotChatReorder(
     val botItem = section.bot ?: return false
     val mainId = botItem.bot.defaultChat?.id
     val movedKey = initialKeys.getOrNull(fromIndex) ?: return false
-    val targetKey = initialKeys.getOrNull(toIndex) ?: return false
     val movedChat = list.byKey[movedKey]?.chat ?: return false
-    val targetChat = list.byKey[targetKey]?.chat ?: return false
-    if (movedChat.id == mainId || targetChat.id == mainId) return false
+    if (movedChat.id == mainId) return false
+    val dropIndex = if (finalKeys.getOrNull(toIndex) == movedKey) toIndex else finalKeys.indexOf(movedKey)
+    if (dropIndex < 0) return false
     if (finalKeys.indexOf(movedKey) == fromIndex) return false
+
     val listed = list.allKeys.mapNotNull { list.byKey[it]?.chat }
+    val listedIds = listed.map { it.id }
+    val rest = listedIds.filter { it != movedChat.id }
+
+    // Walk upward from the drop slot to find the nearest surviving non-main chat above moved.
+    var prevSurvivingId: String? = null
+    for (i in (dropIndex - 1) downTo 0) {
+        val candidate = list.byKey[finalKeys[i]]?.chat?.id ?: continue
+        if (candidate != movedChat.id && candidate != mainId && candidate in rest) {
+            prevSurvivingId = candidate
+            break
+        }
+    }
+    val destIndexInRest = if (prevSurvivingId != null) {
+        rest.indexOf(prevSurvivingId) + 1
+    } else {
+        if (mainId != null && rest.firstOrNull() == mainId) 1 else 0
+    }
+    val targetId = listedIds.getOrNull(destIndexInRest) ?: return false
+    if (targetId == mainId || targetId == movedChat.id) return false
+
     val next = moveBotChat(
         listed = listed,
         id = movedChat.id,
-        target = targetChat.id,
+        target = targetId,
         before = currentOrder,
         idOf = { it.id },
         createdAtOf = { it.createdAt },

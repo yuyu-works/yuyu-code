@@ -1,6 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.home
 
+import androidx.compose.ui.input.pointer.PointerEventType
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -453,5 +455,103 @@ class VerticalDragReorderStateTest {
         assertNull(beforePath)
         assertTrue(cache.moveProject(movedPath, before = beforePath))
         assertEquals(listOf("/a", "/c", "/b"), cache.projects.map { it.path })
+    }
+
+    @Test
+    fun `normal release over gap tail header or blank space commits while non-release cancels`() {
+        assertFalse(shouldCancelDragOnPointerEnd(PointerEventType.Release, stillPressed = false))
+        assertTrue(shouldCancelDragOnPointerEnd(PointerEventType.Unknown, stillPressed = false))
+        assertTrue(shouldCancelDragOnPointerEnd(PointerEventType.Move, stillPressed = true))
+
+        val initial = listOf("s1", "s2", "s3")
+        // Tail row and header sit outside the draggable group keys; dropping over them must still commit.
+        var snapshot = buildLayout(
+            keys = initial,
+            startOffset = 100,
+            viewportStart = 0,
+            viewportEnd = 900,
+            prefixSlots = listOf(VerticalDragItemSlot(key = "heading:p1", index = 0, offset = 0, size = 100)),
+            suffixSlots = listOf(VerticalDragItemSlot(key = "tail:p1", index = 4, offset = 400, size = 44)),
+            startIndex = 1,
+        )
+        var commit: CommitRecord? = null
+        val state = VerticalDragReorderState(
+            layoutSnapshot = { snapshot },
+            pinViewport = {},
+            onStartHaptic = {},
+            onSwapHaptic = {},
+        )
+        state.startDrag("rows:p1", "s1", initial) { from, to, start, end ->
+            commit = CommitRecord(from, to, start, end)
+        }
+        // Drag past s2, sync layout, then drag far past s3 onto the tail row & blank space below.
+        state.onDragDelta(110f, 68f)
+        assertEquals(listOf("s2", "s1", "s3"), state.workingOrder)
+        snapshot = buildLayout(
+            keys = listOf("s2", "s1", "s3"),
+            startOffset = 100,
+            viewportStart = 0,
+            viewportEnd = 900,
+            prefixSlots = listOf(VerticalDragItemSlot(key = "heading:p1", index = 0, offset = 0, size = 100)),
+            suffixSlots = listOf(VerticalDragItemSlot(key = "tail:p1", index = 4, offset = 400, size = 44)),
+            startIndex = 1,
+        )
+        state.onFrame(68f)
+        state.onDragDelta(350f, 68f) // lands far down on "tail:p1" / blank space
+        assertEquals(listOf("s2", "s3", "s1"), state.workingOrder)
+        state.endDrag(cancelled = shouldCancelDragOnPointerEnd(PointerEventType.Release, stillPressed = false))
+        assertEquals(CommitRecord(0, 2, initial, listOf("s2", "s3", "s1")), commit)
+    }
+
+    @Test
+    fun `heading collapse compensation anchors finger and guards short list before swapping`() {
+        // Case 1: collapsed list has room above to return heading to its exact pre-collapse Y offset.
+        val initial = listOf("p1", "p2", "p3")
+        var snapshot = buildLayout(initial, startOffset = 500, viewportStart = 0, viewportEnd = 1000)
+        // p2 is at offset 600 before collapsing expanded sections above.
+        var scrolledTo: Int? = null
+        val state = VerticalDragReorderState(
+            layoutSnapshot = { snapshot },
+            pinViewport = {},
+            onStartHaptic = {},
+            onSwapHaptic = {},
+            requestScrollToIndex = { scrolledTo = it },
+        )
+        state.setHeadingCollapsedIndexLookup { key -> initial.indexOf(key) }
+        state.startDrag("projects", "p2", initial, collapseOtherSections = true) { _, _, _, _ -> }
+        assertTrue(state.awaitingCollapseCompensation)
+        assertEquals(600, state.headingAnchorOffset)
+        assertNull(scrolledTo)
+
+        // Deltas arriving before the collapsed frame settles must not trigger premature swaps.
+        state.onDragDelta(-200f, 68f)
+        assertEquals(initial, state.workingOrder)
+
+        // After sections collapse, p2 moves to offset 180; scrolling by -420 returns it to 600.
+        assertEquals(-420f, computeHeadingCollapseScrollDelta(beforeOffset = 600, afterOffset = 180))
+        val exact = state.completeCollapseCompensation(settledOffset = 600, minDragAfterShortfallPx = 72f)
+        assertEquals(0f, exact.shortfallPx)
+        assertEquals(0f, exact.swapGuardPx)
+        assertFalse(state.awaitingCollapseCompensation)
+        // With zero shortfall, dragging past p1's midpoint swaps immediately.
+        state.onDragDelta(-105f, 68f)
+        assertEquals(listOf("p2", "p1", "p3"), state.workingOrder)
+        state.endDrag(cancelled = true)
+
+        // Case 2: list is too short to scroll back (settled at 280 instead of 600 -> shortfall 320px).
+        snapshot = buildLayout(initial, startOffset = 500, viewportStart = 0, viewportEnd = 1000)
+        state.startDrag("projects", "p2", initial, collapseOtherSections = true) { _, _, _, _ -> }
+        val shortComp = state.completeCollapseCompensation(settledOffset = 280, minDragAfterShortfallPx = 80f)
+        assertEquals(320f, shortComp.shortfallPx)
+        assertEquals(80f, shortComp.swapGuardPx)
+        // Relayout at collapsed offsets [180, 280, 380].
+        snapshot = buildLayout(initial, startOffset = 180, viewportStart = 0, viewportEnd = 1000)
+        // Small accidental movement (< 80px guard) must NOT swap.
+        state.onDragDelta(-60f, 68f)
+        assertEquals(initial, state.workingOrder)
+        // Deliberate extra drag clears the guard and crosses p1's midpoint -> swaps cleanly.
+        state.onDragDelta(-45f, 68f)
+        assertEquals(listOf("p2", "p1", "p3"), state.workingOrder)
+        state.endDrag(cancelled = true)
     }
 }

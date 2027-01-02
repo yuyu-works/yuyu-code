@@ -165,15 +165,15 @@ class CardHomeRowTest {
                 sessionOrder = listOf("s1", groupKey, "s2"),
             )
             val sessions = listOf(
-                SessionSummary(id = "s1", agentId = "a", projectPath = "/p", updatedAt = 10.0),
-                SessionSummary(id = "s2", agentId = "a", projectPath = "/p", updatedAt = 20.0),
+                SessionSummary(id = "s1", agentId = "a", projectPath = "/p", status = SessionStatus.READY, updatedAt = 10.0),
+                SessionSummary(id = "s2", agentId = "a", projectPath = "/p", status = SessionStatus.READY, updatedAt = 20.0),
                 SessionSummary(
-                    id = "w1", agentId = "a", projectPath = "/p", updatedAt = 30.0,
+                    id = "w1", agentId = "a", projectPath = "/p", status = SessionStatus.READY, updatedAt = 30.0,
                     origin = SessionOrigin.BOT_WORK,
                     bot = BotSessionRef(bot.id, visibility = BotWorkVisibility.PROJECT),
                 ),
                 SessionSummary(
-                    id = "w2", agentId = "a", projectPath = "/p", updatedAt = 40.0,
+                    id = "w2", agentId = "a", projectPath = "/p", status = SessionStatus.READY, updatedAt = 40.0,
                     origin = SessionOrigin.BOT_WORK,
                     bot = BotSessionRef(bot.id, visibility = BotWorkVisibility.PROJECT),
                 ),

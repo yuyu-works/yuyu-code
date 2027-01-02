@@ -1,12 +1,20 @@
 package com.anzhiyu.yuyucode.android.ui.home.cards
 
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.NeedItem
+import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
+import com.anzhiyu.yuyucode.android.app.evaluateBotChatOrderAccountChange
+import com.anzhiyu.yuyucode.android.app.pruneBotChatOrdersForHostMap
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.android.ui.home.VerticalDragItemSlot
 import com.anzhiyu.yuyucode.android.ui.home.VerticalDragLayoutSnapshot
 import com.anzhiyu.yuyucode.android.ui.home.VerticalDragReorderState
+import com.anzhiyu.yuyucode.kit.account.AccountProfile
+import com.anzhiyu.yuyucode.kit.account.AccountStatus
+import com.anzhiyu.yuyucode.kit.account.SignedInAccount
+import com.anzhiyu.yuyucode.kit.account.SignedOutReason
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.BotChat
@@ -16,7 +24,12 @@ import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
 import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.SessionSort
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.TaskFrom
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
+import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.stepHomeRowOrder
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -30,14 +43,20 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CardHomeReorderTest {
-    private fun session(id: String, updatedAt: Double, projectPath: String = "/p") = SessionSummary(
+    private fun session(
+        id: String,
+        updatedAt: Double,
+        projectPath: String = "/p",
+        status: SessionStatus = SessionStatus.READY,
+    ) = SessionSummary(
         id = id, agentId = "claude", projectPath = projectPath, title = "Session $id",
-        createdAt = updatedAt, updatedAt = updatedAt,
+        status = status, createdAt = updatedAt, updatedAt = updatedAt,
     )
 
     private fun buildProjectSection(host: HostModel): Pair<CardHomeSection, CardList> {
@@ -343,4 +362,343 @@ class CardHomeReorderTest {
         val initial: List<String>,
         val final: List<String>,
     )
+
+    @Test fun projectHeadingIsOnlyDraggableInCustomSort() {
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 27 }),
+            channel = FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val p1 = Project(path = "/a", name = "A", movable = true, sessionSort = SessionSort.ACTIVITY)
+            val p2 = Project(path = "/b", name = "B", movable = true, sessionSort = SessionSort.ACTIVITY)
+            val state = host.state.value.copy(projects = listOf(p1, p2), loaded = true)
+            val snapshot = HomeProjectsSnapshot.build(
+                listOf(host to state), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
+                showEmpty = true, flatOrder = emptyList(),
+            )
+            val section = cardHomeRows(snapshot, emptyList(), emptyList()).projects.first { it.project?.project?.path == "/a" }
+
+            assertTrue(canDragProjectHeading(section, HomeProjectSort.CUSTOM, grouped = true, online = true, showComputerPlace = false, bucketSize = 2))
+            assertTrue(canDragProjectHeading(section, HomeProjectSort.CUSTOM, grouped = false, online = false, showComputerPlace = false, bucketSize = 2))
+            assertFalse(canDragProjectHeading(section, HomeProjectSort.RECENT, grouped = true, online = true, showComputerPlace = false, bucketSize = 2))
+            assertFalse(canDragProjectHeading(section, HomeProjectSort.RECENT, grouped = false, online = true, showComputerPlace = false, bucketSize = 2))
+            assertFalse(canDragProjectHeading(section, HomeProjectSort.NAME, grouped = true, online = true, showComputerPlace = false, bucketSize = 2))
+            assertFalse(canDragProjectHeading(section, HomeProjectSort.NAME, grouped = false, online = true, showComputerPlace = false, bucketSize = 2))
+            // Sessions inside that project remain draggable even in non-custom sessionSort.
+            assertTrue(canDragProjectSessions(section))
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test fun firstBotChatDragUsesExactOnScreenOrderWithoutResortingOthers() {
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 28 }),
+            channel = FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val bot = BotView(
+                id = "b1",
+                name = "Helper",
+                defaultChatId = "main",
+                chats = listOf(
+                    BotChat(id = "main", sessionId = "s-main", createdAt = 1.0, updatedAt = 1.0),
+                    BotChat(id = "wait-old", sessionId = "s-wait", createdAt = 2.0, updatedAt = 10.0),
+                    BotChat(id = "run-old", sessionId = "s-run", createdAt = 3.0, updatedAt = 20.0),
+                    BotChat(id = "fresh-mid", sessionId = "s-fresh", createdAt = 4.0, updatedAt = 30.0, unread = true),
+                    BotChat(id = "read-new", sessionId = "s-read-new", createdAt = 5.0, updatedAt = 100.0),
+                    BotChat(id = "read-old", sessionId = "s-read-old", createdAt = 6.0, updatedAt = 5.0),
+                ),
+            )
+            val sessions = listOf(
+                session("s-main", 1.0),
+                session("s-wait", 10.0, status = SessionStatus.AWAITING_PERMISSION).copy(permissionCount = 1),
+                session("s-run", 20.0, status = SessionStatus.RUNNING),
+                session("s-fresh", 30.0),
+                session("s-read-new", 100.0),
+                session("s-read-old", 5.0),
+            )
+            val state = host.state.value.copy(bots = listOf(bot), sessions = sessions)
+            val snapshot = HomeProjectsSnapshot.build(
+                listOf(host to state), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
+                showEmpty = true, flatOrder = emptyList(),
+            )
+            val waitSession = sessions[1]
+            val waitEntry = WaitingRequestEntry(
+                id = "req-wait",
+                needItem = NeedItem(host, state, null, NeedItem.Kind.Session(waitSession), null, 10.0),
+                askedAt = 10.0,
+            )
+            val botItem = HomeBotItem(host, state, bot)
+            val section = cardHomeRows(snapshot, listOf(botItem), listOf(waitEntry)).bots.single()
+            val list = section.plan(HomeListLimits(max = 5, short = 1), emptyMap())
+
+            // Full on-screen order puts WAIT > RUN > NEW > READ (NOT pure updatedAt order!).
+            val beforeScreenIds = list.allKeys.map { list.byKey.getValue(it).chat!!.id }
+            assertEquals(listOf("main", "wait-old", "run-old", "fresh-mid", "read-new", "read-old"), beforeScreenIds)
+
+            // Drag read-new (nonMain index 3) up to run-old's slot (nonMain index 1):
+            // only read-new moves; every other chat keeps its exact prior on-screen position.
+            val nonMain = list.plan.full.drop(1) // [wait-old, run-old, fresh-mid, read-new]
+            val afterKeys = listOf(nonMain[0], nonMain[3], nonMain[1], nonMain[2])
+            var saved: BotChatOrder? = null
+            assertTrue(
+                commitBotChatReorder(
+                    section = section, list = list,
+                    fromIndex = 3, toIndex = 1,
+                    initialKeys = nonMain, finalKeys = afterKeys,
+                    currentOrder = null, onSaveOrder = { saved = it },
+                ),
+            )
+            assertEquals(
+                listOf("main", "wait-old", "read-new", "run-old", "fresh-mid", "read-old"),
+                saved?.ids,
+            )
+
+            // Feeding the saved order back renders the exact same order without re-sorting others.
+            val afterSection = cardHomeRows(
+                snapshot, listOf(botItem), listOf(waitEntry),
+                botChatOrders = mapOf(botItem.key to saved!!),
+            ).bots.single()
+            val afterList = afterSection.plan(HomeListLimits(max = 5, short = 1), emptyMap())
+            assertEquals(
+                listOf("main", "wait-old", "read-new", "run-old", "fresh-mid", "read-old"),
+                afterList.allKeys.map { afterList.byKey.getValue(it).chat!!.id },
+            )
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test fun accessibilityStepMovesSessionAndTrailingWorkflowsAsOneBlock() {
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 29 }),
+            channel = FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val project = Project(path = "/p", name = "Project", sessionSort = SessionSort.ACTIVITY)
+            val sessions = listOf(
+                session("a", 300.0),
+                session("b", 200.0),
+                session("c", 100.0),
+            )
+            val tasks = listOf(
+                TaskSummary(
+                    id = "run-a", projectPath = "/p", title = "Run A",
+                    workflowId = "wf", workflowName = "WF",
+                    status = TaskStatus.RUNNING, running = true,
+                    updatedAt = 250.0, from = TaskFrom("a"),
+                ),
+                TaskSummary(
+                    id = "run-b", projectPath = "/p", title = "Run B",
+                    workflowId = "wf", workflowName = "WF",
+                    status = TaskStatus.RUNNING, running = true,
+                    updatedAt = 150.0, from = TaskFrom("b"),
+                ),
+            )
+            val state = host.state.value.copy(projects = listOf(project), sessions = sessions, tasks = tasks, loaded = true)
+            val snapshot = HomeProjectsSnapshot.build(
+                listOf(host to state), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
+                showEmpty = true, flatOrder = emptyList(),
+            )
+            val section = cardHomeRows(snapshot, emptyList(), emptyList()).projects.single()
+            val list = section.plan(HomeListLimits(max = 5, short = 1), emptyMap())
+            val visible = list.plan.full
+            val followsByKey = projectFollowsByKey(section)
+            assertEquals(listOf("a", "run-a", "b", "run-b", "c"), visible.map { list.byKey.getValue(it).itemId })
+
+            // Move session 'a' down -> skips its own workflow and 'b'+'run-b' block.
+            val keyA = visible[0]
+            val afterDown = checkNotNull(stepHomeRowOrder(visible, followsByKey, keyA, 1))
+            val dropDown = computeProjectSessionDropOrder(
+                section, list, fromIndex = 0, toIndex = afterDown.indexOf(keyA),
+                initialKeys = visible, finalKeys = afterDown,
+            )
+            assertEquals(listOf("b", "run-b", "a", "run-a", "c"), dropDown)
+
+            // Move session 'b' up -> jumps past 'a'+'run-a' block to index 0 without turning into a no-op.
+            val keyB = visible[2]
+            val afterUp = checkNotNull(stepHomeRowOrder(visible, followsByKey, keyB, -1))
+            val dropUp = computeProjectSessionDropOrder(
+                section, list, fromIndex = 2, toIndex = afterUp.indexOf(keyB),
+                initialKeys = visible, finalKeys = afterUp,
+            )
+            assertEquals(listOf("b", "run-b", "a", "run-a", "c"), dropUp)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test fun midDragArchivedNeighborAboveWalksUpwardForProjectSessionsAndBotChats() {
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 30 }),
+            channel = FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            // 1. Project sessions: user drags s4 between s2 and s3 -> finalKeys=[s1, s2, s4, s3],
+            //    while s2 is archived mid-drag so live list only contains [s1, s3, s4].
+            val project = Project(
+                path = "/p", name = "Project",
+                sessionSort = SessionSort.CUSTOM,
+                sessionOrder = listOf("s1", "s2", "s3", "s4"),
+            )
+            val beforeSessions = listOf(session("s1", 40.0), session("s2", 30.0), session("s3", 20.0), session("s4", 10.0))
+            val beforeState = host.state.value.copy(projects = listOf(project), sessions = beforeSessions, loaded = true)
+            val beforeSnap = HomeProjectsSnapshot.build(
+                listOf(host to beforeState), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
+                showEmpty = true, flatOrder = emptyList(),
+            )
+            val beforeList = cardHomeRows(beforeSnap, emptyList(), emptyList()).projects.single()
+                .plan(HomeListLimits(max = 5, short = 1), emptyMap())
+            val initialKeys = beforeList.plan.full // [s1, s2, s3, s4]
+            val finalKeys = listOf(initialKeys[0], initialKeys[1], initialKeys[3], initialKeys[2]) // [s1, s2, s4, s3]
+
+            // Now s2 is archived mid-drag -> live section/list only has [s1, s3, s4].
+            val liveState = host.state.value.copy(
+                projects = listOf(project.copy(sessionOrder = listOf("s1", "s3", "s4"))),
+                sessions = listOf(session("s1", 40.0), session("s3", 20.0), session("s4", 10.0)),
+                loaded = true,
+            )
+            val liveSnap = HomeProjectsSnapshot.build(
+                listOf(host to liveState), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
+                showEmpty = true, flatOrder = emptyList(),
+            )
+            val liveSection = cardHomeRows(liveSnap, emptyList(), emptyList()).projects.single()
+            val liveList = liveSection.plan(HomeListLimits(max = 5, short = 1), emptyMap())
+            val nextOrder = computeProjectSessionDropOrder(
+                section = liveSection, list = liveList,
+                fromIndex = 3, toIndex = 2,
+                initialKeys = initialKeys, finalKeys = finalKeys,
+            )
+            assertEquals(listOf("s1", "s4", "s3"), nextOrder)
+
+            // 2. Bot chats: user drags d between b and c -> finalKeys=[a, b, d, c], while b is archived mid-drag.
+            val botBefore = BotView(
+                id = "b1", name = "Helper", defaultChatId = "main",
+                chats = listOf(
+                    BotChat(id = "main", sessionId = "s0", createdAt = 1.0, updatedAt = 1.0),
+                    BotChat(id = "a", sessionId = "sa", createdAt = 2.0, updatedAt = 40.0),
+                    BotChat(id = "b", sessionId = "sb", createdAt = 3.0, updatedAt = 30.0),
+                    BotChat(id = "c", sessionId = "sc", createdAt = 4.0, updatedAt = 20.0),
+                    BotChat(id = "d", sessionId = "sd", createdAt = 5.0, updatedAt = 10.0),
+                ),
+            )
+            val botStateBefore = host.state.value.copy(bots = listOf(botBefore))
+            val botSnapBefore = HomeProjectsSnapshot.build(
+                listOf(host to botStateBefore), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
+                showEmpty = true, flatOrder = emptyList(),
+            )
+            val botInitNonMain = cardHomeRows(botSnapBefore, listOf(HomeBotItem(host, botStateBefore, botBefore)), emptyList())
+                .bots.single().plan(HomeListLimits(max = 5, short = 1), emptyMap()).plan.full.drop(1)
+            // Drag d (idx 3) to idx 2 -> [a, b, d, c]
+            val botFinalNonMain = listOf(botInitNonMain[0], botInitNonMain[1], botInitNonMain[3], botInitNonMain[2])
+
+            val botLive = botBefore.copy(chats = botBefore.chats.filterNot { it.id == "b" })
+            val botStateLive = host.state.value.copy(bots = listOf(botLive))
+            val botSnapLive = HomeProjectsSnapshot.build(
+                listOf(host to botStateLive), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
+                showEmpty = true, flatOrder = emptyList(),
+            )
+            val botLiveSection = cardHomeRows(botSnapLive, listOf(HomeBotItem(host, botStateLive, botLive)), emptyList()).bots.single()
+            val botLiveList = botLiveSection.plan(HomeListLimits(max = 5, short = 1), emptyMap())
+            var savedBotOrder: BotChatOrder? = null
+            assertTrue(
+                commitBotChatReorder(
+                    section = botLiveSection, list = botLiveList,
+                    fromIndex = 3, toIndex = 2,
+                    initialKeys = botInitNonMain, finalKeys = botFinalNonMain,
+                    currentOrder = null, onSaveOrder = { savedBotOrder = it },
+                ),
+            )
+            assertEquals(listOf("main", "a", "d", "c"), savedBotOrder?.ids)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test fun pruneBotChatOrdersForHostMapRunsOnSyncAndPreservesInstanceWhenUnchanged() {
+        val orders = mapOf(
+            "h1/b1" to BotChatOrder(listOf("main", "c1"), 10.0),
+            "h1/b2" to BotChatOrder(listOf("main", "c2"), 20.0),
+            "h2/b1" to BotChatOrder(listOf("main", "c3"), 30.0),
+        )
+        // When all bots on h1 are still valid, returns the exact same map instance (no state churn).
+        assertSame(orders, pruneBotChatOrdersForHostMap(orders, "h1", setOf("b1", "b2", "b3")))
+        // When b2 disappeared from h1's synced Bot list, only h1/b2 is removed; h2/b1 stays intact.
+        val pruned = pruneBotChatOrdersForHostMap(orders, "h1", setOf("b1"))
+        assertEquals(setOf("h1/b1", "h2/b1"), pruned.keys)
+    }
+
+    @Test fun botChatOrderAccountPolicyKeepsOrdersOnSignInAndColdStartAndClearsOnlyOnAccountSwitch() {
+        val alice = AccountStatus.SignedIn(
+            SignedInAccount(AccountProfile(id = "alice", email = "a@test", name = "Alice"), subscription = "none"),
+        )
+        val bob = AccountStatus.SignedIn(
+            SignedInAccount(AccountProfile(id = "bob", email = "b@test", name = "Bob"), subscription = "none"),
+        )
+
+        // Anonymous -> signed in as Alice: keeps orders and adopts Alice as owner.
+        val firstSignIn = evaluateBotChatOrderAccountChange(ownerAccountId = null, nextStatus = alice)
+        assertFalse(firstSignIn.clearOrders)
+        assertEquals("alice", firstSignIn.nextOwnerAccountId)
+
+        // Cold start while login info is not read yet (SignedOut / SigningIn): keeps orders & owner.
+        val coldUnread = evaluateBotChatOrderAccountChange(ownerAccountId = "alice", nextStatus = AccountStatus.PlainSignedOut)
+        assertFalse(coldUnread.clearOrders)
+        assertEquals("alice", coldUnread.nextOwnerAccountId)
+        val midSignIn = evaluateBotChatOrderAccountChange(ownerAccountId = "alice", nextStatus = AccountStatus.SigningIn)
+        assertFalse(midSignIn.clearOrders)
+        assertEquals("alice", midSignIn.nextOwnerAccountId)
+
+        // Re-reading / re-signing-in as the same account Alice: keeps orders.
+        val sameAccount = evaluateBotChatOrderAccountChange(ownerAccountId = "alice", nextStatus = alice)
+        assertFalse(sameAccount.clearOrders)
+        assertEquals("alice", sameAccount.nextOwnerAccountId)
+
+        // Explicit sign-out then signing in as a DIFFERENT account Bob: clears orders and switches owner.
+        val signedOut = evaluateBotChatOrderAccountChange(
+            ownerAccountId = "alice",
+            nextStatus = AccountStatus.SignedOut(reason = SignedOutReason.ACCOUNT_PAGE),
+        )
+        assertFalse(signedOut.clearOrders)
+        assertEquals("alice", signedOut.nextOwnerAccountId)
+        val switchToBob = evaluateBotChatOrderAccountChange(ownerAccountId = signedOut.nextOwnerAccountId, nextStatus = bob)
+        assertTrue(switchToBob.clearOrders)
+        assertEquals("bob", switchToBob.nextOwnerAccountId)
+    }
+
+    @Test fun collapsedHeadingIndicesMatchLazyColumnLayoutForScrollCompensation() {
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 31 }),
+            channel = FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val state = host.state.value.copy(
+                projects = listOf(Project(path = "/a", name = "A"), Project(path = "/b", name = "B")),
+                loaded = true,
+            )
+            val snapshot = HomeProjectsSnapshot.build(
+                listOf(host to state), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
+                showEmpty = true, flatOrder = emptyList(),
+            )
+            val sections = cardHomeRows(snapshot, emptyList(), emptyList()).projects
+            val groupKey = "host:${host.id}"
+            val orders = mapOf(groupKey to CardSectionsOrder(sections, mapOf("projects" to sections.map { it.key })))
+            val indices = computeCollapsedHeadingIndices(
+                grouped = true,
+                groups = snapshot.groups,
+                sectionOrders = orders,
+                folds = emptyMap(),
+                pinnedCount = 0,
+                sharesCount = 0,
+                showBots = false,
+                nowMs = 1_000L,
+            )
+            // Index 0 = home-notices, Index 1 = host stickyHeader, Index 2 = /a, Index 3 = /b.
+            assertEquals(2, indices[sections[0].key])
+            assertEquals(3, indices[sections[1].key])
+        } finally {
+            host.stop()
+        }
+    }
 }

@@ -49,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -1206,6 +1207,50 @@ private fun LazyListLayoutInfo.toVerticalDragLayoutSnapshot(): VerticalDragLayou
     )
 
 /**
+ * Outcome of compensating scroll position after collapsing other sections at the start of a
+ * Bot or Project heading drag.
+ */
+internal data class HeadingCollapseCompensation(
+    val scrollDeltaPx: Float,
+    val shortfallPx: Float,
+    val swapGuardPx: Float,
+)
+
+/** Signed scroll delta for `LazyListState.scrollBy` to return a collapsed heading to [beforeOffset]. */
+internal fun computeHeadingCollapseScrollDelta(beforeOffset: Int, afterOffset: Int): Float =
+    (afterOffset - beforeOffset).toFloat()
+
+/**
+ * Evaluates whether the collapsed list had enough room to return the dragged heading to
+ * [beforeOffset]. When the list hit the top and fell short ([shortfallPx] > [tolerancePx]),
+ * swaps wait until the finger moves at least [minDragAfterShortfallPx] further.
+ */
+internal fun computeHeadingCollapseCompensation(
+    beforeOffset: Int,
+    settledOffset: Int,
+    minDragAfterShortfallPx: Float,
+    tolerancePx: Float = 2f,
+): HeadingCollapseCompensation {
+    val shortfall = (beforeOffset - settledOffset).toFloat().coerceAtLeast(0f)
+    val guard = if (shortfall > tolerancePx) minDragAfterShortfallPx.coerceAtLeast(0f) else 0f
+    return HeadingCollapseCompensation(
+        scrollDeltaPx = (settledOffset - beforeOffset).toFloat(),
+        shortfallPx = shortfall,
+        swapGuardPx = guard,
+    )
+}
+
+/**
+ * Normal finger releases (`PointerEventType.Release` with `!stillPressed`) commit the latest
+ * reordered slot regardless of where on screen the finger landed (gaps, tail rows, headings, or
+ * blank space). Only non-release cancellations cancel an active drag.
+ */
+internal fun shouldCancelDragOnPointerEnd(
+    eventType: PointerEventType,
+    stillPressed: Boolean,
+): Boolean = stillPressed || eventType != PointerEventType.Release
+
+/**
  * Group-isolated vertical drag-to-reorder state machine for [LazyColumn]:
  * - Supports live in-place reordering within isolated groups (per-host pinned/unpinned buckets or
  *   flat cross-host project lists) inside a single [LazyColumn].
@@ -1221,6 +1266,7 @@ internal class VerticalDragReorderState internal constructor(
     private val pinViewport: () -> Unit,
     private val onStartHaptic: () -> Unit,
     private val onSwapHaptic: () -> Unit,
+    private val requestScrollToIndex: ((Int) -> Unit)? = null,
 ) {
     constructor(
         listState: LazyListState,
@@ -1235,6 +1281,7 @@ internal class VerticalDragReorderState internal constructor(
         },
         onStartHaptic = { haptics.threshold() },
         onSwapHaptic = { haptics.segmentTick() },
+        requestScrollToIndex = { index -> listState.requestScrollToItem(index, 0) },
     )
 
     /** Currently dragged group identifier (restricts swaps strictly within the group). */
@@ -1261,10 +1308,30 @@ internal class VerticalDragReorderState internal constructor(
     var overscrollVelocity by mutableFloatStateOf(0f)
         private set
 
+    /** True while waiting for sections above a dragged Bot/Project heading to collapse and re-anchor. */
+    internal var awaitingCollapseCompensation: Boolean = false
+        private set
+
+    /** Viewport Y offset captured when a heading drag began so scroll can keep it under the finger. */
+    internal var headingAnchorOffset: Int? = null
+        private set
+
+    /** Extra finger travel required before swapping when a collapsed list is too short to re-anchor. */
+    internal var swapGuardRemainingPx: Float = 0f
+        private set
+
+    private var headingCollapsedIndexLookup: ((String) -> Int?)? = null
     private var initialOrder: List<String> = emptyList()
     private var commitCallback: ((fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit)? = null
     private var awaitingLayoutSync: Boolean = false
     private var pendingLayoutOffsetShift: Float = 0f
+
+    internal fun setHeadingCollapsedIndexLookup(lookup: ((String) -> Int?)?) {
+        headingCollapsedIndexLookup = lookup
+    }
+
+    internal fun lookupCollapsedHeadingIndex(itemKey: String): Int? =
+        headingCollapsedIndexLookup?.invoke(itemKey)
 
     /** Reorders [items] according to [workingOrder] when [groupKey] is active; returns [items] otherwise. */
     fun <T> orderedForGroup(
@@ -1309,9 +1376,12 @@ internal class VerticalDragReorderState internal constructor(
         groupKey: String,
         itemKey: String,
         groupItemKeys: List<String>,
+        collapseOtherSections: Boolean = false,
         onCommit: (fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit,
     ) {
         if (groupItemKeys.size <= 1 || itemKey !in groupItemKeys) return
+        val preSnapshot = if (collapseOtherSections) layoutSnapshot() else null
+        val beforeOffset = preSnapshot?.visibleItems?.firstOrNull { it.key == itemKey }?.offset
         holdingItemKey = null
         activeGroupKey = groupKey
         draggingItemKey = itemKey
@@ -1321,27 +1391,64 @@ internal class VerticalDragReorderState internal constructor(
         overscrollVelocity = 0f
         awaitingLayoutSync = false
         pendingLayoutOffsetShift = 0f
+        headingAnchorOffset = beforeOffset
+        awaitingCollapseCompensation = collapseOtherSections && beforeOffset != null
+        swapGuardRemainingPx = 0f
         commitCallback = onCommit
+        if (collapseOtherSections && preSnapshot != null) {
+            val collapsedIndex = headingCollapsedIndexLookup?.invoke(itemKey)
+            val firstVisible = preSnapshot.visibleItems.minOfOrNull { it.index } ?: 0
+            if (collapsedIndex != null && collapsedIndex < firstVisible) {
+                requestScrollToIndex?.invoke(collapsedIndex)
+            }
+        }
         onStartHaptic()
+    }
+
+    /**
+     * Finishes heading-collapse scroll compensation after the collapsed frame settled at
+     * [settledOffset] and installs a swap guard when the list was too short to return to the
+     * finger's original Y position.
+     */
+    internal fun completeCollapseCompensation(
+        settledOffset: Int,
+        minDragAfterShortfallPx: Float,
+    ): HeadingCollapseCompensation {
+        val before = headingAnchorOffset ?: settledOffset
+        val result = computeHeadingCollapseCompensation(
+            beforeOffset = before,
+            settledOffset = settledOffset,
+            minDragAfterShortfallPx = minDragAfterShortfallPx,
+        )
+        awaitingCollapseCompensation = false
+        headingAnchorOffset = null
+        dragOffsetY = 0f
+        swapGuardRemainingPx = result.swapGuardPx
+        return result
     }
 
     /** Applies a pointer vertical drag delta and checks for neighbor midpoint crossing. */
     fun onDragDelta(deltaY: Float, edgeThresholdPx: Float) {
-        if (draggingItemKey == null) return
+        if (draggingItemKey == null || awaitingCollapseCompensation) return
         dragOffsetY += deltaY
+        if (swapGuardRemainingPx > 0f) {
+            swapGuardRemainingPx = (swapGuardRemainingPx - abs(deltaY)).coerceAtLeast(0f)
+            if (swapGuardRemainingPx > 0f) return
+        }
         checkSwapAndOverscroll(edgeThresholdPx)
     }
 
     /** Compensates visual offset after edge auto-scroll consumes [consumedY] px and re-checks swaps. */
     fun onAutoScrolled(consumedY: Float, edgeThresholdPx: Float) {
-        if (draggingItemKey == null || consumedY == 0f) return
+        if (draggingItemKey == null || awaitingCollapseCompensation || consumedY == 0f) return
         dragOffsetY += consumedY
+        if (swapGuardRemainingPx > 0f) return
         checkSwapAndOverscroll(edgeThresholdPx)
     }
 
     /** Re-evaluates pending swaps after Compose finishes laying out a prior swap. */
     fun onFrame(edgeThresholdPx: Float) {
-        if (draggingItemKey == null || !awaitingLayoutSync) return
+        if (draggingItemKey == null || awaitingCollapseCompensation || !awaitingLayoutSync) return
         checkSwapAndOverscroll(edgeThresholdPx)
     }
 
@@ -1360,6 +1467,9 @@ internal class VerticalDragReorderState internal constructor(
         overscrollVelocity = 0f
         awaitingLayoutSync = false
         pendingLayoutOffsetShift = 0f
+        awaitingCollapseCompensation = false
+        headingAnchorOffset = null
+        swapGuardRemainingPx = 0f
         initialOrder = emptyList()
         commitCallback = null
 
@@ -1450,6 +1560,8 @@ internal class VerticalDragReorderState internal constructor(
             viewportStart = snapshot.viewportStartOffset.toFloat(),
             viewportEnd = snapshot.viewportEndOffset.toFloat(),
             edgeThresholdPx = edgeThresholdPx,
+            allowUp = !(currentIdx == 0 && currentInfo.bottom >= snapshot.viewportEndOffset),
+            allowDown = !(currentIdx == order.lastIndex && currentInfo.offset <= snapshot.viewportStartOffset),
         )
     }
 
@@ -1482,17 +1594,19 @@ internal class VerticalDragReorderState internal constructor(
         viewportStart: Float,
         viewportEnd: Float,
         edgeThresholdPx: Float,
+        allowUp: Boolean = true,
+        allowDown: Boolean = true,
     ) {
         if (edgeThresholdPx <= 0f) {
             overscrollVelocity = 0f
             return
         }
         overscrollVelocity = when {
-            draggedTop < viewportStart + edgeThresholdPx -> {
+            allowUp && draggedTop < viewportStart + edgeThresholdPx -> {
                 val ratio = ((viewportStart + edgeThresholdPx - draggedTop) / edgeThresholdPx).coerceIn(0f, 1f)
                 -ratio * 18f
             }
-            draggedBottom > viewportEnd - edgeThresholdPx -> {
+            allowDown && draggedBottom > viewportEnd - edgeThresholdPx -> {
                 val ratio = ((draggedBottom - (viewportEnd - edgeThresholdPx)) / edgeThresholdPx).coerceIn(0f, 1f)
                 ratio * 18f
             }
@@ -1524,6 +1638,7 @@ internal fun rememberVerticalDragReorderState(
     val haptics = rememberYuyuHaptics()
     val density = LocalDensity.current
     val edgeThresholdPx = remember(density) { with(density) { 68.dp.toPx() } }
+    val collapseGuardPx = remember(density) { with(density) { 24.dp.toPx() } }
     val state = remember(listState, haptics) { VerticalDragReorderState(listState, haptics) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, state) {
@@ -1540,7 +1655,35 @@ internal fun rememberVerticalDragReorderState(
     }
 
     LaunchedEffect(state.draggingItemKey) {
-        if (state.draggingItemKey == null) return@LaunchedEffect
+        val draggedKey = state.draggingItemKey ?: return@LaunchedEffect
+        if (state.awaitingCollapseCompensation) {
+            val anchorOffset = state.headingAnchorOffset
+            withFrameNanos { }
+            if (state.draggingItemKey != draggedKey) return@LaunchedEffect
+            if (anchorOffset != null) {
+                var slot = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == draggedKey }
+                if (slot == null) {
+                    val targetIdx = state.lookupCollapsedHeadingIndex(draggedKey)
+                    if (targetIdx != null) {
+                        listState.scrollToItem(targetIdx, 0)
+                        slot = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == draggedKey }
+                    }
+                }
+                if (slot != null) {
+                    val delta = computeHeadingCollapseScrollDelta(anchorOffset, slot.offset)
+                    if (delta != 0f) {
+                        listState.scrollBy(delta)
+                    }
+                    val settled = listState.layoutInfo.visibleItemsInfo
+                        .firstOrNull { it.key == draggedKey }?.offset ?: slot.offset
+                    state.completeCollapseCompensation(settled, collapseGuardPx)
+                } else {
+                    state.completeCollapseCompensation(anchorOffset, collapseGuardPx)
+                }
+            } else {
+                state.completeCollapseCompensation(0, 0f)
+            }
+        }
         while (state.draggingItemKey != null) {
             withFrameNanos { }
             state.onFrame(edgeThresholdPx)
@@ -1609,9 +1752,12 @@ internal fun Modifier.inPlaceHoldDragProject(
     onLongPressMenu: () -> Unit,
     onCommit: (fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit,
     onAccessibilityStep: ((delta: Int) -> Unit)? = null,
+    canMoveUp: Boolean? = null,
+    canMoveDown: Boolean? = null,
     accessibilityStateDescription: String? = null,
     onDismissMenu: (() -> Unit)? = null,
     onHoldChanged: ((Boolean) -> Unit)? = null,
+    collapsesSectionsOnDrag: Boolean = false,
     applyLiftVisuals: Boolean = true,
     liftScale: Float = 1.03f,
     holdTimeoutMs: Long = 400L,
@@ -1622,6 +1768,7 @@ internal fun Modifier.inPlaceHoldDragProject(
     val latestGroupKey by rememberUpdatedState(groupKey)
     val latestGroupKeys by rememberUpdatedState(groupItemKeys)
     val latestDragEnabled by rememberUpdatedState(dragEnabled)
+    val latestCollapsesSections by rememberUpdatedState(collapsesSectionsOnDrag)
     val latestOnTap by rememberUpdatedState(onTap)
     val latestOnLongPressMenu by rememberUpdatedState(onLongPressMenu)
     val latestOnDismissMenu by rememberUpdatedState(onDismissMenu)
@@ -1640,8 +1787,10 @@ internal fun Modifier.inPlaceHoldDragProject(
     val swipeActions = LocalSwipeRevealActions.current
     val reorderActions = if (dragEnabled && onAccessibilityStep != null && groupItemKeys.size > 1) {
         val currentIdx = groupItemKeys.indexOf(itemKey)
+        val allowUp = canMoveUp ?: (currentIdx > 0)
+        val allowDown = canMoveDown ?: (currentIdx in 0 until groupItemKeys.lastIndex)
         buildList {
-            if (currentIdx > 0) {
+            if (allowUp) {
                 add(
                     CustomAccessibilityAction(YuyuStrings.t("Move up")) {
                         latestOnAccessibilityStep?.invoke(-1)
@@ -1649,7 +1798,7 @@ internal fun Modifier.inPlaceHoldDragProject(
                     },
                 )
             }
-            if (currentIdx in 0 until groupItemKeys.lastIndex) {
+            if (allowDown) {
                 add(
                     CustomAccessibilityAction(YuyuStrings.t("Move down")) {
                         latestOnAccessibilityStep?.invoke(1)
@@ -1753,10 +1902,11 @@ internal fun Modifier.inPlaceHoldDragProject(
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
-                            val cancelled = change.isConsumed
                             if (dragStarted) {
+                                val cancelled = shouldCancelDragOnPointerEnd(event.type, change.pressed)
+                                change.consume()
                                 reorderState.endDrag(cancelled = cancelled)
-                            } else if (!cancelled && liveDismissMenu == null) {
+                            } else if (!change.isConsumed && liveDismissMenu == null) {
                                 latestOnLongPressMenu()
                             }
                             break
@@ -1775,6 +1925,7 @@ internal fun Modifier.inPlaceHoldDragProject(
                                     groupKey = latestGroupKey,
                                     itemKey = itemKey,
                                     groupItemKeys = latestGroupKeys,
+                                    collapseOtherSections = latestCollapsesSections,
                                     onCommit = { from, to, init, fin -> latestOnCommit(from, to, init, fin) },
                                 )
                                 reorderState.onDragDelta(accumDy, edgeThresholdPx)

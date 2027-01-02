@@ -882,49 +882,19 @@ fun HomeScreen(
         initialIds: List<String>,
         finalIds: List<String>,
     ) {
-        val previousSort = appState.homeProjectSort
-        val switchedToManual = previousSort != HomeProjectSort.CUSTOM
         if (isFlatMulti) {
-            val previousFlatOrder = appState.homeFlatProjectOrder
-            if (switchedToManual) app.setHomeProjectSort(HomeProjectSort.CUSTOM)
             app.moveFlatProject(initialIds, fromIdx, toIdx)
-            if (switchedToManual) {
-                app.showAsyncToast(
-                    YuyuStrings.t("Projects now use manual order"),
-                    YuyuStrings.t("Undo"),
-                ) {
-                    app.setHomeFlatProjectOrder(previousFlatOrder)
-                    app.setHomeProjectSort(previousSort)
-                }
-            }
             return
         }
         val targetHost = host ?: return
         val prefix = "${targetHost.id}/"
         if (isPinnedBucket) {
-            val previousPinned = targetHost.state.value.noProject?.pinnedProjectOrder.orEmpty()
             val nextPaths = finalIds.map { it.removePrefix(prefix) }
                 .filter { it.isNotEmpty() && it != "__none__" }
             if (nextPaths.isNotEmpty()) {
-                if (switchedToManual) app.setHomeProjectSort(HomeProjectSort.CUSTOM)
                 app.launchPersistentAction {
                     ProjectRpcActions.setPinnedProjectOrder(targetHost, nextPaths)
-                        .onSuccess {
-                            if (switchedToManual) {
-                                app.showAsyncToast(
-                                    YuyuStrings.t("Projects now use manual order"),
-                                    YuyuStrings.t("Undo"),
-                                ) {
-                                    ProjectRpcActions.setPinnedProjectOrder(targetHost, previousPinned)
-                                        .onFailure { targetHost.reportActionError(it.message) }
-                                    app.setHomeProjectSort(previousSort)
-                                }
-                            }
-                        }
-                        .onFailure {
-                            if (switchedToManual) app.setHomeProjectSort(previousSort)
-                            targetHost.reportActionError(it.message)
-                        }
+                        .onFailure { targetHost.reportActionError(it.message) }
                 }
             }
         } else {
@@ -935,20 +905,7 @@ fun HomeScreen(
             val beforePath = finalIds.getOrNull(toIdx + 1)
                 ?.removePrefix(prefix)
                 ?.takeIf { it.isNotEmpty() && it != "__none__" }
-            val priorProjects = targetHost.state.value.projects.filter { it.archivedAt == null }
-            val priorIndex = priorProjects.indexOfFirst { it.path == movedPath }
-            val previousBeforePath = if (priorIndex >= 0) priorProjects.getOrNull(priorIndex + 1)?.path else null
-            if (switchedToManual) app.setHomeProjectSort(HomeProjectSort.CUSTOM)
             targetHost.moveProject(movedPath, before = beforePath)
-            if (switchedToManual) {
-                app.showAsyncToast(
-                    YuyuStrings.t("Projects now use manual order"),
-                    YuyuStrings.t("Undo"),
-                ) {
-                    targetHost.moveProject(movedPath, before = previousBeforePath)
-                    app.setHomeProjectSort(previousSort)
-                }
-            }
         }
     }
 

@@ -17,6 +17,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.chatCursor
 import com.anzhiyu.yuyucode.kit.model.homeListPlan
 import com.anzhiyu.yuyucode.kit.model.orderHomeCards
+import com.anzhiyu.yuyucode.kit.model.stepHomeRowOrder
 
 internal data class CardList(
     val ordered: List<HomeListItem>,
@@ -180,6 +181,7 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
         }
     }
 
+    val followsByKey = if (groupDragEnabled && projectItem != null) projectFollowsByKey(section) else emptyMap()
     val lastRowIndex = rows.lastIndex
     rows.forEachIndexed { idx, key ->
         val animIdx = reveal?.indexOf(key)
@@ -189,17 +191,21 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
         // Lift the tail line 5dp closer to the last card (3dp instead of 8dp gap).
         val bottom = if (hasAnyTail && idx == lastRowIndex) 3.dp else 8.dp
         val rowDraggable = groupDragEnabled && key in draggableKeys && draggableKeys.size > 1
+        val stepUp = if (rowDraggable) stepHomeRowOrder(draggableKeys, followsByKey, key, -1) else null
+        val stepDown = if (rowDraggable) stepHomeRowOrder(draggableKeys, followsByKey, key, 1) else null
         val dragSpec = CardRowDragSpec(
             groupKey = rowGroupKey,
             groupItemKeys = draggableKeys,
             dragEnabled = rowDraggable,
+            canMoveUp = stepUp != null,
+            canMoveDown = stepDown != null,
             onCommit = onRowCommit,
             onAccessibilityStep = { delta ->
                 val cur = draggableKeys.indexOf(key)
-                val target = cur + delta
-                if (cur in draggableKeys.indices && target in draggableKeys.indices) {
-                    val next = draggableKeys.toMutableList().apply { add(target, removeAt(cur)) }
-                    onRowCommit(cur, target, draggableKeys, next)
+                val next = stepHomeRowOrder(draggableKeys, followsByKey, key, delta)
+                if (cur in draggableKeys.indices && next != null) {
+                    val target = next.indexOf(key)
+                    if (target in next.indices) onRowCommit(cur, target, draggableKeys, next)
                 }
             },
         )
@@ -241,24 +247,26 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
                         state.showAll[section.key] = true
                         if (short) state.app.setHomeFold(shortKey, false)
                     }
-                    if (hasUnloaded && botItem != null) {
+                    if (hasUnloaded) {
+                        val targetBot = botItem!!
                         state.botPaging.loadRemaining(
                             sectionKey = section.key,
-                            host = botItem.host,
-                            bot = botItem.bot,
-                            connectionEpoch = botItem.hostState.connectionEpoch,
+                            host = targetBot.host,
+                            bot = targetBot.bot,
+                            connectionEpoch = targetBot.hostState.connectionEpoch,
                         )
                     }
-                } else if (hasUnloaded && botItem != null) {
-                    if (botItem.host.isOnline) {
+                } else if (hasUnloaded) {
+                    val targetBot = botItem!!
+                    if (targetBot.host.isOnline) {
                         state.showAll[section.key] = true
                         if (short) state.app.setHomeFold(shortKey, false)
                     }
                     state.botPaging.loadRemaining(
                         sectionKey = section.key,
-                        host = botItem.host,
-                        bot = botItem.bot,
-                        connectionEpoch = botItem.hostState.connectionEpoch,
+                        host = targetBot.host,
+                        bot = targetBot.bot,
+                        connectionEpoch = targetBot.hostState.connectionEpoch,
                     )
                 } else {
                     state.showAll[section.key] = true
@@ -315,7 +323,8 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
         }
     }
 
-    if (hasDispatched && botItem != null) {
+    if (hasDispatched) {
+        val targetBot = botItem!!
         val dispatchedStatus = homeTailStatus(
             waiting = section.dispatched.sumOf { it.waiting },
             running = section.dispatched.sumOf { it.running },
@@ -325,7 +334,7 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
             HomeDispatchedTailRow(
                 count = section.dispatched.size,
                 status = dispatchedStatus,
-                onClick = { state.actions.navigate(AppRoute.BotWorkRecord(botItem.host.id, botItem.bot.id)) },
+                onClick = { state.actions.navigate(AppRoute.BotWorkRecord(targetBot.host.id, targetBot.bot.id)) },
                 modifier = cardPlacement(state).then(tailClip).padding(bottom = 4.dp),
             )
         }

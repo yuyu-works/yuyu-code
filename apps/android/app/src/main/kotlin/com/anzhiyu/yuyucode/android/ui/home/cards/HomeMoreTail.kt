@@ -418,14 +418,15 @@ internal fun HomeDispatchedTailRow(
         val showStatus = status != null && leadPx + primaryPx + statusPx + chevronPx <= constraints.maxWidth
         val label = buildAnnotatedString {
             append(primaryText)
-            if (showStatus && status != null) {
+            if (showStatus) {
+                val tailStatus = status!!
                 val sepStart = length
                 append(" · ")
                 addStyle(SpanStyle(color = colors.ink3), sepStart, length)
                 val statusStart = length
-                append(status.text)
+                append(tailStatus.text)
                 addStyle(
-                    SpanStyle(color = if (status.urgent) colors.att else colors.ink3),
+                    SpanStyle(color = if (tailStatus.urgent) colors.att else colors.ink3),
                     statusStart,
                     length,
                 )

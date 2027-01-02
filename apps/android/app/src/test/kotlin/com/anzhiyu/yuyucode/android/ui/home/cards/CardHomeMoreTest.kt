@@ -14,11 +14,15 @@ import com.anzhiyu.yuyucode.kit.model.BotChatPage
 import com.anzhiyu.yuyucode.kit.model.BotChatsResult
 import com.anzhiyu.yuyucode.kit.model.BotList
 import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.HomeListItem
+import com.anzhiyu.yuyucode.kit.model.HomeListKind
+import com.anzhiyu.yuyucode.kit.model.HomeListState
 import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
 import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.chatCursor
+import com.anzhiyu.yuyucode.kit.model.homeListPlan
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -310,7 +314,6 @@ class CardHomeMoreTest {
             assertEquals("收短", YuyuStrings.t("Show fewer (Home)"))
             assertEquals("展开", YuyuStrings.t("Show more (Home)"))
             assertEquals("已改成手动排序", YuyuStrings.t("Switched to manual order"))
-            assertEquals("项目已改成手动排序", YuyuStrings.t("Projects now use manual order"))
             assertEquals("撤销", YuyuStrings.t("Undo"))
             assertEquals("上移", YuyuStrings.t("Move up"))
             assertEquals("下移", YuyuStrings.t("Move down"))
@@ -326,12 +329,44 @@ class CardHomeMoreTest {
             assertEquals("Show fewer", YuyuStrings.t("Show fewer (Home)"))
             assertEquals("Show more", YuyuStrings.t("Show more (Home)"))
             assertEquals("Switched to manual order", YuyuStrings.t("Switched to manual order"))
-            assertEquals("Projects now use manual order", YuyuStrings.t("Projects now use manual order"))
             assertEquals("Undo", YuyuStrings.t("Undo"))
             assertEquals("Move up", YuyuStrings.t("Move up"))
             assertEquals("Move down", YuyuStrings.t("Move down"))
         } finally {
             YuyuStrings.currentLocale = locale
         }
+    }
+
+    @Test fun homeListPlanPreservesOriginalOrderWhenPullingInWaitingAndSelected() {
+        val items = listOf(
+            HomeListItem("1", HomeListState.READ),
+            HomeListItem("2", HomeListState.READ),
+            HomeListItem("3", HomeListState.READ),
+            HomeListItem("4", HomeListState.READ),
+            HomeListItem("5", HomeListState.READ),
+            HomeListItem("6", HomeListState.WAIT),
+            HomeListItem("7", HomeListState.READ),
+        )
+        // Selected row sits BEFORE the pulled-in waiting row: must preserve [1, 2, 4, 6], never [1, 2, 6, 4].
+        val planBefore = homeListPlan(
+            kind = HomeListKind.PROJECT,
+            items = items,
+            max = 2,
+            short = 1,
+            selectedId = "4",
+        )
+        assertEquals(listOf("1", "2", "4", "6"), planBefore.full)
+        assertEquals(listOf("1", "4", "6"), planBefore.short)
+
+        // Selected row sits AFTER the pulled-in waiting row: must preserve [1, 2, 6, 7].
+        val planAfter = homeListPlan(
+            kind = HomeListKind.PROJECT,
+            items = items,
+            max = 2,
+            short = 1,
+            selectedId = "7",
+        )
+        assertEquals(listOf("1", "2", "6", "7"), planAfter.full)
+        assertEquals(listOf("1", "6", "7"), planAfter.short)
     }
 }

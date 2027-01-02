@@ -143,6 +143,8 @@ internal fun CardHomeControls(
             },
             onCommit = dragSpec.onCommit,
             onAccessibilityStep = dragSpec.onAccessibilityStep,
+            canMoveUp = dragSpec.canMoveUp,
+            canMoveDown = dragSpec.canMoveDown,
             onDismissMenu = { menu = false },
             onHoldChanged = { holding = it },
             applyLiftVisuals = false,

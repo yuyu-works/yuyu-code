@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.DynamicTest
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
 
 class HomeListPlanTest {
@@ -67,5 +68,26 @@ class HomeListPlanTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun selectedAndWaitingRowsPreserveOriginalOrder() {
+        val items = listOf(
+            HomeListItem("1", HomeListState.READ),
+            HomeListItem("2", HomeListState.READ),
+            HomeListItem("3", HomeListState.READ),
+            HomeListItem("4", HomeListState.READ),
+            HomeListItem("5", HomeListState.WAIT),
+            HomeListItem("6", HomeListState.READ),
+        )
+        val plan = homeListPlan(
+            kind = HomeListKind.PROJECT,
+            items = items,
+            max = 2,
+            short = 1,
+            selectedId = "3",
+        )
+        assertEquals(listOf("1", "2", "3", "5"), plan.full)
+        assertEquals(listOf("1", "3", "5"), plan.short)
     }
 }

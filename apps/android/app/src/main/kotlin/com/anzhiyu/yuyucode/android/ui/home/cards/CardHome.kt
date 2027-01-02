@@ -188,10 +188,26 @@ internal fun CardHome(
     val botPaging = rememberHomeBotPaging(app)
     val live = remember { CardHomeLiveSnapshot() }
     val sectionsByKey = remember(sections) { sections.associateBy { it.key } }
+    val collapsedHeadingIndices = remember(grouped, groups, sectionOrders, folds, pinned.size, shares.size, showBots, nowMs) {
+        computeCollapsedHeadingIndices(
+            grouped = grouped,
+            groups = groups,
+            sectionOrders = sectionOrders,
+            folds = folds,
+            pinnedCount = pinned.size,
+            sharesCount = shares.size,
+            showBots = showBots,
+            nowMs = nowMs,
+        )
+    }
+    DisposableEffect(reorder) {
+        onDispose { reorder.setHeadingCollapsedIndexLookup(null) }
+    }
     SideEffect {
         live.sections = sectionsByKey
         live.lists = lists
         live.botChatOrders = botChatOrders
+        reorder.setHeadingCollapsedIndexLookup { key -> collapsedHeadingIndices[key] }
     }
     val state = remember(
         app, actions, folds, reorder, grouped, sort, nowMs, expanded, lists, opened, motion, record, showAll, botPaging, live, zone, today, sectionOrders,
@@ -415,3 +431,54 @@ internal fun cardHomeOfflineCopy(
     ).joinToString(" · "),
     detail = directOnlyHomeHint(host, isTablet = isTablet, nowMs = nowMs),
 )
+
+/**
+ * Maps each Bot or Project heading key to its LazyColumn item index while all sections are
+ * collapsed during a heading drag, so scroll compensation can keep the dragged heading anchored
+ * under the user's finger even when many expanded sections above it collapse.
+ */
+internal fun computeCollapsedHeadingIndices(
+    grouped: Boolean,
+    groups: List<HomeHostProjectGroup>,
+    sectionOrders: Map<String, CardSectionsOrder>,
+    folds: Map<String, Boolean>,
+    pinnedCount: Int,
+    sharesCount: Int,
+    showBots: Boolean,
+    nowMs: Long,
+): Map<String, Int> {
+    val indices = HashMap<String, Int>()
+    var idx = 1 + sharesCount
+    if (pinnedCount > 0) idx += 1 + pinnedCount
+
+    fun hasConnectionBanner(group: HomeHostProjectGroup): Boolean {
+        val host = group.hostState
+        val linkVisual = host.effectiveLinkVisual(nowMs)
+        return (host.linkVisual != HostLinkVisual.Online && host.isActivelyRestartingForUpdate(nowMs)) ||
+            linkVisual == HostLinkVisual.Failed || linkVisual == HostLinkVisual.Offline
+    }
+
+    fun emitSection(key: String, group: HomeHostProjectGroup?, botList: Boolean) {
+        idx += 1
+        if (group != null && hasConnectionBanner(group)) idx += 1
+        if (folds[key] == false) return
+        val ordered = sectionOrders[key]?.ordered.orEmpty()
+        for (sec in ordered) {
+            indices[sec.key] = idx
+            idx += 1
+        }
+        if (ordered.isEmpty() && !botList) idx += 1
+    }
+
+    if (grouped) {
+        groups.forEachIndexed { i, group ->
+            if (i > 0) idx += 1
+            emitSection(homeHostFoldKey(group.id), group, botList = false)
+        }
+    } else {
+        groups.forEach { if (hasConnectionBanner(it)) idx += 1 }
+        if (showBots) emitSection(HOME_BOTS_FOLD_KEY, null, botList = true)
+        emitSection("card-projects", null, botList = false)
+    }
+    return indices
+}

@@ -39,14 +39,18 @@ fun homeListPlan(
     max: Int = 5,
     short: Int = 1,
     total: Int = items.size,
+    selectedId: String? = null,
 ): HomeListPlan {
     val limit = max.coerceAtLeast(1)
     val all = maxOf(total, items.size)
     val hasActivity = items.any { it.state != HomeListState.READ || it.running > 0 }
     val firstWaiting = items.firstOrNull { it.state == HomeListState.WAIT }
-    fun takeRows(count: Int): List<String> = buildList {
-        items.take(count).mapTo(this) { it.id }
-        if (firstWaiting != null && firstWaiting.id !in this) add(firstWaiting.id)
+    fun takeRows(count: Int): List<String> {
+        val picked = HashSet<String>(count + 2)
+        for (i in 0 until minOf(count, items.size)) picked.add(items[i].id)
+        if (firstWaiting != null) picked.add(firstWaiting.id)
+        if (selectedId != null && items.any { it.id == selectedId }) picked.add(selectedId)
+        return items.mapNotNull { item -> item.id.takeIf { it in picked } }
     }
 
     val full = takeRows(limit).let { ids ->
