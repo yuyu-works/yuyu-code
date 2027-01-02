@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { LoginItemStatus } from '@shared/ipc'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
@@ -21,13 +21,15 @@ export function useLoginItemStatus(
   const [status, setStatus] = useState<LoginItemStatus | null>(null)
   const [phase, setPhase] = useState<LoginItemState['phase']>('checking')
   const seq = useRef(0)
+  const activeRef = useRef(false)
 
   const read = useCallback(() => {
+    if (!activeRef.current) return Promise.resolve(null)
     const id = ++seq.current
     // General keeps the last known value while the summary reports this read's failure.
     const pending = window.kettu.loginItem.getStatus().catch(() => null)
     return pending.then((next) => {
-      if (seq.current !== id) return next
+      if (!activeRef.current || seq.current !== id) return next
       const unreadable = next?.available && next.enabled === null
       if (next) {
         // Keep the last OS value and approval state, but show the latest write error.
@@ -43,15 +45,18 @@ export function useLoginItemStatus(
   }, [])
 
   const refresh = useCallback(() => {
+    if (!activeRef.current) return Promise.resolve(null)
     setPhase('checking')
     return read()
   }, [read])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active) return
+    activeRef.current = true
     void read()
     window.addEventListener('focus', refresh)
     return () => {
+      activeRef.current = false
       seq.current += 1
       window.removeEventListener('focus', refresh)
       setPhase('checking')
