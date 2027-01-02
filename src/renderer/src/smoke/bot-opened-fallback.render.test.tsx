@@ -418,12 +418,12 @@ describe('bootstrap Bot chat opened subscription', () => {
           treeLeft="12px"
           openChatCount={1}
           away={false}
-          external={false}
           selected={true}
           isWaiting={false}
           isWorking={false}
           isUnread={true}
           at={100}
+          channelView={undefined}
           onRename={() => {}}
           onSetDefault={() => {}}
           onArchive={() => {}}
