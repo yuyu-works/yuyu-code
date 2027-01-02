@@ -1632,6 +1632,8 @@
       "membersPick": "Choose a person",
       "membersRoleLabel": "Project role",
       "invitePending": "{{name}} accepted the invitation but still needs access to the project content.",
+      "invitePendingUnread": "Couldn’t check who is waiting to join this project.",
+      "invitePendingPartly": "This list may be incomplete. The latest one couldn’t be read.",
       "membersAddBtn": "Add to project",
       "makeLead": "Make lead",
       "makeProjectMember": "Set as member",

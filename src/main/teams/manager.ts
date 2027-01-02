@@ -2754,8 +2754,8 @@ export class TeamManager {
     }
 
     const people = this.peopleOf(pass, memberRows, projects)
-    if (pass.secrets && memberRows && projectsRes.ok && !pass.restoring && !isLocked(localState))
-      await notePendingInvitees(http, pass.secrets, projects, people.members)
+    if (!isLocked(localState))
+      await notePendingInvitees(pass, projects, people.members, !!memberRows && projectsRes.ok)
     const projectNames = new Map(projects.map((p) => [p.projectId, p.name]))
     if (
       secrets &&

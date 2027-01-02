@@ -86,13 +86,27 @@ export function inviteOf(
   return { open, projectId: open?.projectId ?? null }
 }
 
-/** A saved invitation alone does not prove acceptance. Check the roster only for a possible gap. */
+/**
+ * A saved invitation alone does not prove acceptance. Check the roster only for a possible gap.
+ * `listed`: whether the members and projects of this pass came. Without them no roster is asked for.
+ */
 export async function notePendingInvitees(
-  http: TeamHttpClient,
-  secrets: StoredTeamSecrets,
+  {
+    http,
+    secrets,
+    last,
+    restoring,
+  }: {
+    http: TeamHttpClient
+    secrets: StoredTeamSecrets | null
+    last: TeamDetailSnapshot | null
+    restoring: boolean
+  },
   projects: TeamProjectSummary[],
   members: TeamMemberRecord[],
+  listed: boolean,
 ) {
+  if (!secrets || restoring) return
   for (const project of projects) {
     if (project.myRole !== 'lead' || project.writesPaused || project.lockState.level !== 'none')
       continue
@@ -106,8 +120,14 @@ export async function notePendingInvitees(
         !m.projectIds.includes(project.projectId),
     )
     if (!missing.length) continue
-    const roster = await http.listProjectMembers(project.teamId, project.projectId)
-    if (!roster.ok) continue
+    const roster = listed && (await http.listProjectMembers(project.teamId, project.projectId))
+    if (!roster || !roster.ok) {
+      const known = last?.projects.find((p) => p.projectId === project.projectId)?.pendingInvitees
+      const pending = known?.filter((id) => missing.some((m) => m.accountId === id))
+      if (pending?.length) project.pendingInvitees = pending
+      project.pendingInviteesUnread = true
+      continue
+    }
     const pending = missing.filter((m) =>
       roster.data.members.some((p) => p.accountId === m.accountId),
     )

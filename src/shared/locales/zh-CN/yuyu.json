@@ -1594,6 +1594,8 @@
       "membersPick": "选一位成员",
       "membersRoleLabel": "项目角色",
       "invitePending": "{{name}}已接受邀请，还没拿到项目内容。",
+      "invitePendingUnread": "暂时看不到有谁要加入这个项目。",
+      "invitePendingPartly": "这份名单可能不全，最新的暂时没读到。",
       "membersAddBtn": "加入项目",
       "makeLead": "设为负责人",
       "makeProjectMember": "设为成员",

@@ -152,7 +152,7 @@ it.each(['saved as unread', 'not known to main'])(
     await settle()
     expect(screen.queryByText('Loading…')).toBeNull()
     expect(screen.getByText('Lotus')).toBeTruthy()
-    expect(screen.getByRole('alert').textContent).toMatch(/limiting requests/)
+    expect(screen.getByRole('alert').textContent).toMatch(/Too many requests/)
 
     api.syncTeam.mockResolvedValueOnce({ ok: true, data: snapshot('Lotus').byTeamId.Lotus })
     api.setActiveTeam.mockImplementation(async (id) => snapshot(id))
