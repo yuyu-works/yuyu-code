@@ -131,6 +131,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxPrimaryNudge
 import com.anzhiyu.yuyucode.kit.model.AgentInboxSentFeedback
 import com.anzhiyu.yuyucode.kit.model.AgentInboxViewMode
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryAction
+import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
@@ -529,6 +530,7 @@ internal fun OverviewDecisionStage(
                 row = row,
                 onOpenLink = ::openLink,
                 allHostStates = allHostStates,
+                botHomeSnapshots = botHomeSnapshots,
                 nowMs = nowMs,
             )
 
@@ -1173,6 +1175,7 @@ private fun StageItemHeader(
     row: OverviewReviewRowPresentation,
     onOpenLink: (String) -> Unit,
     allHostStates: Map<String, HostUiState>,
+    botHomeSnapshots: List<BotHomeHostSnapshot>,
     nowMs: Long,
 ) {
     val colors = Palette.colors
@@ -1199,7 +1202,7 @@ private fun StageItemHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ReviewItemLeadMark(item = item, allHostStates = allHostStates)
+                ReviewItemLeadMark(item = item, allHostStates = allHostStates, botHomeSnapshots = botHomeSnapshots)
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
