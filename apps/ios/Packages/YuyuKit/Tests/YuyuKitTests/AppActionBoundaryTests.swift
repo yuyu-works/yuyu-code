@@ -565,4 +565,29 @@ struct AppActionBoundaryTests {
         "let botHomeHostId = app.resolveBotHomeHost(for: ref, on: host.id, snapshotsProvider: snapshots)"))
     #expect(workCount.contains("botHomeHostId: botHomeHostId"))
   }
+
+  @Test func projectFilesPageOffersTryAgainOnRefreshAndSearchFailures() throws {
+    let content = try source(
+      "Files/FilesPage", from: "@ViewBuilder private var content: some View {", to: "@ViewBuilder private func results("
+    )
+    #expect(content.contains("if let failure = model.failure, !model.offline {"))
+    #expect(content.contains("retryNote(message: Text(failure)) { Task { await model.load() } }"))
+    #expect(content.contains("Button(\"Try again\") { Task { await model.load() } }"))
+
+    let retry = try source("Files/FilesPage", from: "private func retryNote(", to: "private func note(")
+    #expect(retry.contains("if !model.offline {"))
+    #expect(retry.contains("Button(\"Try again\", action: retry)"))
+    #expect(retry.contains(".buttonStyle(.secondary(.small))"))
+
+    let search = try source(
+      "Files/FilesPage", from: "@ViewBuilder private var searchResults: some View {", to: "private static func groups(")
+    #expect(
+      search.contains(
+        "retryNote(message: Text(message)) { Task { await model.update(for: model.query, immediate: true) } }"))
+
+    let modelLoad = try source(
+      "Files/FilesModel", from: "private func loadList() async {", to: "private func showChanges(")
+    #expect(modelLoad.contains("failure = nil"))
+    #expect(modelLoad.contains("catch is CancellationError"))
+  }
 }
