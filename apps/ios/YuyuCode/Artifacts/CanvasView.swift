@@ -161,11 +161,11 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
   private static let titleAbove: CGFloat = 40
   private static let glideSeconds = 0.35
   private static let paintScript =
-    "await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))"
+    "await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
   private static let legacyStyleScript =
-    "let s=window.__kettuStillStyle;if(!s||!s.isConnected){s=document.createElement('style');"
-    + "(document.head||document.documentElement).appendChild(s);window.__kettuStillStyle=s}"
-    + "s.textContent=css;window.scrollTo(0,0);" + paintScript
+    "let s = window.__stillStyle || document.createElement('style');"
+    + "if (!s.isConnected) { (document.head || document.documentElement).appendChild(s); window.__stillStyle = s; }"
+    + "s.textContent = css; window.scrollTo(0, 0);" + paintScript
 
   private let controls: CanvasControls
   private var layout = CanvasLayout(pages: [], titles: [], width: 0, height: 0)
@@ -185,13 +185,17 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
   private var titles: [UILabel] = []
   /// The selected page's size, at the end of its name's line.
   private let sizeLabel = UILabel()
-  private var live: [Int: CanvasFrame] = [:], stills: [Int: (image: UIImage, bytes: Int)] = [:]
-  private var stopped: Set<Int> = [], failed: Set<Int> = [], autoRetried: Set<Int> = [], loadedPages: Set<Int> = []
-  /// Evicted scripts may have side effects. Run them again only on explicit selection.
-  private var opened: Set<Int> = []
-  private var snapshotTasks: [Int: Task<Void, Never>] = [:], capturing: Int?
+  private var live: [Int: CanvasFrame] = [:]
+  private var stills: [Int: (image: UIImage, info: CanvasStillPlan.StillInfo)] = [:]
+  private var stopped: Set<Int> = []
+  private var failed: Set<Int> = [], autoRetried: Set<Int> = [], loadedPages: Set<Int> = []
+  private var autoAttempts: [Int: Int] = [:]
+  private var snapshotTasks: [Int: Task<Void, Never>] = [:]
+  private var capturing: Int?
   private var generation = 0, lastReconnects = 0
-  private var legacyLoaded = false, inBackground = false, memoryPressure = false, lastConnected = true
+  private var legacyLoaded = false, inBackground = false, lastConnected = true
+  private var memoryWarningAt: TimeInterval?
+  private var memoryRecoveryTask: Task<Void, Never>?
   private var camera = Camera(x: 0, y: 0, z: 1)
   private var fitted = false
   private var atFit = false
@@ -256,17 +260,17 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
       view.draw()
     }
     inBackground = UIApplication.shared.applicationState == .background
-    for (name, action) in [
-      (UIApplication.didEnterBackgroundNotification, #selector(appBackground)),
-      (UIApplication.willEnterForegroundNotification, #selector(appForeground)),
-      (UIApplication.didReceiveMemoryWarningNotification, #selector(memoryWarning)),
-    ] { NotificationCenter.default.addObserver(self, selector: action, name: name, object: nil) }
+    for name in [
+      UIApplication.didEnterBackgroundNotification, UIApplication.willEnterForegroundNotification,
+      UIApplication.didReceiveMemoryWarningNotification,
+    ] { NotificationCenter.default.addObserver(self, selector: #selector(appNotice), name: name, object: nil) }
   }
 
   required init?(coder: NSCoder) { nil }
 
   isolated deinit {
     link?.invalidate()
+    memoryRecoveryTask?.cancel()
     NotificationCenter.default.removeObserver(self)
   }
 
@@ -282,52 +286,96 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
 
   func dismantle() {
     makeFrame = nil
+    clearMemoryCooldown()
     releasePages()
-    stills.removeAll(); pageViews.forEach { $0.setStill(nil) }
+    stills.removeAll()
+    pageViews.forEach { $0.setStill(nil) }
     NotificationCenter.default.removeObserver(self)
     if controls.view === self { controls.view = nil }
   }
 
-  private var isLegacyCanvas: Bool { CanvasStillPlan.isLegacy(layout.pages) }
-  private var capturePaused: Bool {
-    interacting || glide != nil || controls.focused != nil || focusView != nil || inBackground || memoryPressure
+  private var softPaused: Bool { interacting || glide != nil }
+  private var hardPaused: Bool {
+    controls.focused != nil || focusView != nil || inBackground
+      || CanvasStillPlan.isMemoryPaused(warningAt: memoryWarningAt, now: CACurrentMediaTime())
   }
+  private var capturePaused: Bool { softPaused || hardPaused }
+  private var isLegacyCanvas: Bool { CanvasStillPlan.isLegacy(layout.pages) }
+  private func needsStill(_ i: Int) -> Bool { stills[i] == nil || stills[i]?.info.shrunk == true }
+
   private var viewport: CanvasStillPlan.Viewport {
-    CanvasStillPlan.Viewport(
-      camera: camera, width: bounds.width, height: bounds.height,
-      fitZoom: Camera.fit(layout.box, width: bounds.width, height: bounds.height, top: top, bottom: bottom, left: left, right: right).z,
+    let fitZ = Camera.fit(
+      layout.box, width: bounds.width, height: bounds.height, top: top, bottom: bottom, left: left, right: right
+    ).z
+    return .init(
+      camera: camera, width: bounds.width, height: bounds.height, fitZoom: fitZ,
       scale: Double(max(1, traitCollection.displayScale)))
   }
 
   private func releasePages() {
-    stopGlide(); legacyLoaded = false; capturing = nil; loadedPages.removeAll()
+    stopGlide()
+    (legacyLoaded, capturing) = (false, nil)
+    loadedPages.removeAll()
     focusView?.removeFromSuperview()
     focusView = nil
-    for index in Array(live.keys) { release(index) }
+    Array(live.keys).forEach(release)
   }
 
   private func release(_ index: Int) {
-    snapshotTasks.removeValue(forKey: index)?.cancel(); loadedPages.remove(index)
+    snapshotTasks.removeValue(forKey: index)?.cancel()
+    loadedPages.remove(index)
     if capturing == index { capturing = nil }
     live.removeValue(forKey: index)?.retire()
-    if pageViews.indices.contains(index) { pageViews[index].showName(stopped: stopped.contains(index), failed: failed.contains(index)) }
+    if pageViews.indices.contains(index) {
+      pageViews[index].showName(stopped: stopped.contains(index), failed: failed.contains(index))
+    }
   }
 
   private func pauseCapture() {
     if isLegacyCanvas { snapshotTasks.removeValue(forKey: selected)?.cancel() }
-    if let index = capturing { capturing = nil; if index != selected { release(index) } }
+    if let i = capturing, i != selected { release(i) }
+    capturing = nil
   }
 
-  @objc private func appBackground() { inBackground = true; pauseCapture() }
-  @objc private func appForeground() { inBackground = false; memoryPressure = false; scheduleSync() }
-  @objc private func memoryWarning() { memoryPressure = true; pauseCapture(); trimStills(memoryWarning: true) }
+  private func clearMemoryCooldown() {
+    memoryWarningAt = nil
+    memoryRecoveryTask?.cancel()
+    memoryRecoveryTask = nil
+  }
+
+  @objc private func appNotice(_ note: Notification) {
+    if note.name == UIApplication.didEnterBackgroundNotification {
+      inBackground = true
+      pauseCapture()
+    } else if note.name == UIApplication.willEnterForegroundNotification {
+      inBackground = false
+      clearMemoryCooldown()
+      scheduleSync()
+    } else if note.name == UIApplication.didReceiveMemoryWarningNotification {
+      memoryWarningAt = CACurrentMediaTime()
+      pauseCapture()
+      trimStills(memoryWarning: true)
+      memoryRecoveryTask?.cancel()
+      memoryRecoveryTask = Task { [weak self] in
+        try? await Task.sleep(for: .seconds(CanvasStillPlan.memoryWarningCooldown))
+        guard let self, !Task.isCancelled else { return }
+        clearMemoryCooldown()
+        scheduleSync()
+      }
+    }
+  }
 
   func setConnection(_ connected: Bool, reconnects: Int, retry: Bool) {
-    let reconnected = retry && ((!lastConnected && connected) || (connected && reconnects != lastReconnects))
-    lastConnected = connected; lastReconnects = reconnects
-    let retryable = reconnected ? failed.subtracting(autoRetried) : []
+    let up = retry && ((!lastConnected && connected) || (connected && reconnects != lastReconnects))
+    (lastConnected, lastReconnects) = (connected, reconnects)
+    let retryable = up ? failed.subtracting(autoRetried) : []
     guard !retryable.isEmpty else { return }
-    for i in retryable { autoRetried.insert(i); failed.remove(i); opened.remove(i); if pageViews.indices.contains(i) { pageViews[i].showName() } }
+    autoRetried.formUnion(retryable)
+    failed.subtract(retryable)
+    for i in retryable {
+      autoAttempts[i] = min(autoAttempts[i] ?? 0, CanvasStillPlan.maxAutoAttempts - 1)
+      if pageViews.indices.contains(i) { pageViews[i].showName() }
+    }
     scheduleSync()
   }
 
@@ -347,10 +395,12 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
     guard layout != self.layout || version != self.version else { return }
     let reshaped = layout != self.layout
-    generation += 1; memoryPressure = false
-    stopped.removeAll(); failed.removeAll(); autoRetried.removeAll(); opened.removeAll()
+    generation += 1
+    clearMemoryCooldown()
+    (stopped, failed, autoRetried, autoAttempts) = ([], [], [], [:])
     releasePages()
-    stills.removeAll(); pageViews.forEach { $0.setStill(nil) }
+    stills.removeAll()
+    pageViews.forEach { $0.setStill(nil) }
     self.layout = layout
     self.version = version
     if reshaped { build() } else { pageViews.forEach { $0.showName() } }
@@ -609,126 +659,176 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
   }
 
   private func plannedLive(_ vp: CanvasStillPlan.Viewport, capturing: Int? = nil) -> [Int] {
-    CanvasStillPlan.livePages(pages: layout.pages, viewport: vp, selected: selected, focused: controls.focused, stopped: stopped, failed: failed, capturing: capturing)
+    CanvasStillPlan.livePages(
+      pages: layout.pages, viewport: vp, selected: selected, focused: controls.focused, stopped: stopped,
+      failed: failed, stillWidths: stills.mapValues(\.info.pixelWidth), capturing: capturing)
   }
+
   private func nextCapture(_ vp: CanvasStillPlan.Viewport, live: Set<Int>) -> Int? {
-    CanvasStillPlan.nextCapture(pages: layout.pages, viewport: vp, selected: selected, live: live, stills: Set(stills.keys), opened: opened, stopped: stopped, failed: failed, paused: capturePaused)
+    CanvasStillPlan.nextCapture(
+      pages: layout.pages, viewport: vp, selected: selected, live: live, stills: Set(stills.keys),
+      attempts: autoAttempts, stopped: stopped, failed: failed, paused: capturePaused)
   }
 
   private func syncLive() {
     guard window != nil, controls.view === self, makeFrame != nil, bounds.width > 0 else { return }
-    if let focused = controls.focused { if focusView == nil { showFocus(focused) }; return }
+    if let focused = controls.focused {
+      if focusView == nil { showFocus(focused) }
+      return
+    }
     let vp = viewport
     if isLegacyCanvas {
-      guard layout.pages.indices.contains(selected) else { return }
-      let p = layout.pages[selected].page
-      if p.blank || stopped.contains(selected) || failed.contains(selected) { Array(live.keys).forEach(release); return }
-      if live[selected] == nil {
-        if let frame = moveLegacyFrame(to: selected) ?? mount(selected) {
-          showOnCanvas(frame, at: selected, ready: false)
-          if legacyLoaded { startReadyFlow(index: selected, frame: frame) }
-        }
-      } else if legacyLoaded, !capturePaused, snapshotTasks[selected] == nil, let frame = live[selected],
-        stills[selected] == nil || nextCapture(vp, live: [selected]) != nil { startReadyFlow(index: selected, frame: frame) }
+      guard layout.pages.indices.contains(selected), !layout.pages[selected].page.blank,
+        !stopped.contains(selected), !failed.contains(selected)
+      else { return Array(live.keys).forEach(release) }
+      guard let frame = live[selected] ?? moveLegacyFrame(to: selected) ?? mount(selected, automatic: false),
+        snapshotTasks[selected] == nil
+      else { return }
+      if !pageViews[selected].webReady { showOnCanvas(frame, at: selected, ready: false) }
+      if legacyLoaded,
+        !pageViews[selected].webReady
+          || (!capturePaused && (needsStill(selected) || nextCapture(vp, live: [selected]) != nil))
+      { startReadyFlow(index: selected, frame: frame) }
       return
     }
     let steady = plannedLive(vp)
-    if let c = capturing, capturePaused || stills[c] != nil || stopped.contains(c) || failed.contains(c) || live[c] == nil || steady.contains(c) { capturing = nil }
-    let nextCap = capturing ?? nextCapture(vp, live: Set(steady)), wanted = plannedLive(vp, capturing: nextCap)
-    for index in Array(live.keys) where !wanted.contains(index) { release(index) }
-    if !capturePaused {
-      for (i, frame) in live where loadedPages.contains(i) && stills[i] == nil && snapshotTasks[i] == nil { startReadyFlow(index: i, frame: frame) }
+    if let c = capturing, hardPaused || stills[c] != nil || stopped.contains(c) || failed.contains(c)
+      || live[c] == nil || steady.contains(c)
+    { capturing = nil }
+    let nextCap = capturing ?? nextCapture(vp, live: Set(steady))
+    let wanted = plannedLive(vp, capturing: nextCap)
+    for i in Array(live.keys) where !wanted.contains(i) { release(i) }
+    for (i, frame) in live where loadedPages.contains(i) && snapshotTasks[i] == nil {
+      if steady.contains(i) && !pageViews[i].webReady { pageViews[i].show(frame.view, ready: true) }
+      if !capturePaused && needsStill(i) { startReadyFlow(index: i, frame: frame) }
     }
-    for index in wanted where live[index] == nil {
-      let isCap = index == nextCap && !steady.contains(index)
+    for i in wanted where live[i] == nil {
+      let isCap = i == nextCap && !steady.contains(i)
       guard !isCap || !capturePaused else { continue }
-      if isCap { capturing = index }
-      guard let frame = mount(index) else { if isCap { capturing = nil }; continue }
-      showOnCanvas(frame, at: index, ready: false); scheduleSync(); break
+      if let frame = mount(i, automatic: isCap) {
+        if isCap { capturing = i }
+        showOnCanvas(frame, at: i, ready: false)
+        scheduleSync()
+        break
+      }
     }
   }
 
   private func moveLegacyFrame(to index: Int) -> CanvasFrame? {
     guard isLegacyCanvas, live[index] == nil, let (old, frame) = live.first else { return nil }
-    snapshotTasks.removeValue(forKey: old)?.cancel(); live.removeValue(forKey: old); live[index] = frame
-    if pageViews.indices.contains(old) { pageViews[old].showName(stopped: stopped.contains(old), failed: failed.contains(old)) }
+    snapshotTasks.removeValue(forKey: old)?.cancel()
+    (live[old], live[index]) = (nil, frame)
+    if pageViews.indices.contains(old) {
+      pageViews[old].showName(stopped: stopped.contains(old), failed: failed.contains(old))
+    }
     if legacyLoaded { loadedPages.insert(index) }
     return frame
   }
 
   private func showOnCanvas(_ frame: CanvasFrame, at index: Int, ready: Bool) {
-    frame.view.isUserInteractionEnabled = false; pageViews[index].show(frame.view, ready: ready)
+    guard focusView == nil, pageViews.indices.contains(index) else { return }
+    frame.view.isUserInteractionEnabled = false
+    pageViews[index].show(frame.view, ready: ready)
   }
 
-  private func mount(_ index: Int) -> CanvasFrame? {
+  private func isCurrent(_ index: Int, _ guardian: ArtifactWebGuard, _ gen: Int) -> Bool {
+    controls.view === self && generation == gen && live[index]?.guardian === guardian
+      && !guardian.requests.invalidated
+  }
+
+  private func mount(_ index: Int, automatic: Bool) -> CanvasFrame? {
     guard let frame = makeFrame?(layout.pages[index].page), let url = frame.guardian.home else { return nil }
-    let g = frame.guardian, gen = generation
-    let current = { [weak self, weak g] () -> (Int, CanvasFrame)? in
-      guard let self, let g, controls.view === self, generation == gen else { return nil }
+    let (guardian, gen) = (frame.guardian, generation)
+    let current = { [weak self, weak guardian] () -> (Int, CanvasFrame)? in
+      guard let self, let guardian else { return nil }
       let at = isLegacyCanvas ? (controls.focused ?? selected) : index
-      guard let cur = live[at], cur.guardian === g, !g.requests.invalidated else { return nil }
-      return (at, cur)
+      return isCurrent(at, guardian, gen) ? live[at].map { (at, $0) } : nil
     }
-    g.onStopped = { [weak self] in
+    guardian.onStopped = { [weak self] in
       guard let self, let (at, cur) = current(), stopped.insert(at).inserted else { return }
       let visible = (controls.focused ?? selected) == at && cur.view.visibleInArtifactViewer
       if isLegacyCanvas { legacyLoaded = false }
-      release(at); if controls.focused == at { focus(nil) }
-      if selected == at { controls.pageStopped = true; if visible { cur.onVisibleStop() } }
+      release(at)
+      if controls.focused == at { focus(nil) }
+      if selected == at {
+        controls.pageStopped = true
+        if visible { cur.onVisibleStop() }
+      }
       scheduleSync()
     }
-    g.onFailed = { [weak self] in
+    guardian.onFailed = { [weak self] in
       guard let self, let (at, _) = current() else { return }
       if isLegacyCanvas { legacyLoaded = false }
-      failed.insert(at); opened.remove(at); release(at); scheduleSync()
+      failed.insert(at)
+      release(at)
+      scheduleSync()
     }
-    g.onLoaded = { [weak self] in
+    guardian.onLoaded = { [weak self] in
       guard let self, let (at, cur) = current() else { return }
-      loadedPages.insert(at); autoRetried.remove(at); if isLegacyCanvas { legacyLoaded = true }
+      loadedPages.insert(at)
+      autoRetried.remove(at)
+      if isLegacyCanvas { legacyLoaded = true }
       startReadyFlow(index: at, frame: cur)
     }
-    opened.insert(index); live[index] = frame; frame.view.load(URLRequest(url: url))
+    if automatic { autoAttempts[index, default: 0] += 1 }
+    live[index] = frame
+    frame.view.load(URLRequest(url: url))
     return live[index]
   }
 
   private func startReadyFlow(index: Int, frame: CanvasFrame, sweep: Bool = true) {
     snapshotTasks.removeValue(forKey: index)?.cancel()
-    let g = frame.guardian, gen = generation, legacy = isLegacyCanvas
-    snapshotTasks[index] = Task { [weak self, weak g] in
-      guard let self, let g else { return }
-      let ok = { !Task.isCancelled && self.controls.view === self && self.generation == gen && self.live[index]?.guardian === g && !g.requests.invalidated }
+    let (guardian, gen, legacy) = (frame.guardian, generation, isLegacyCanvas)
+    snapshotTasks[index] = Task { [weak self, weak guardian] in
+      guard let self, let guardian else { return }
+      let ok = { !Task.isCancelled && self.isCurrent(index, guardian, gen) }
       var borrowed = false
       defer {
         if !Task.isCancelled { snapshotTasks.removeValue(forKey: index) }
-        if borrowed, controls.view === self, generation == gen, live[index]?.guardian === g, !g.requests.invalidated,
-          controls.focused == nil, focusView == nil, pageViews.indices.contains(index)
-        { showOnCanvas(frame, at: index, ready: false); startReadyFlow(index: index, frame: frame, sweep: false) }
+        if borrowed, isCurrent(index, guardian, gen), snapshotTasks[index] == nil, controls.focused == nil {
+          showOnCanvas(frame, at: index, ready: false)
+          if !inBackground { startReadyFlow(index: index, frame: frame, sweep: false) }
+        }
       }
       await readyPage(frame.view, page: layout.pages[index].page, legacy: legacy)
       guard ok() else { return }
-      if !(capturing == index && controls.focused != index), focusView == nil, pageViews.indices.contains(index) { pageViews[index].show(frame.view, ready: true) }
-      if stills[index] == nil {
-        try? await Task.sleep(for: .milliseconds(400))
-        guard ok(), window != nil, !inBackground, !interacting else { return }
-        if let image = await takeStill(frame.view, page: layout.pages[index].page), ok() { storeStill(image, at: index) }
-      }
-      guard ok() else { return }
+      if capturing != index { showOnCanvas(frame, at: index, ready: true) }
+      if needsStill(index),
+        !(await captureStill(frame.view, at: index, canTake: { ok() && !self.inBackground && !self.softPaused }))
+      { return }
       if legacy && sweep {
-        var attempted: Set<Int> = [index]
-        while ok(), !capturePaused, window != nil, stills[index] != nil, let next = nextCapture(viewport, live: attempted), pageViews.indices.contains(next) {
-          attempted.insert(next); borrowed = true; showOnCanvas(frame, at: next, ready: false)
+        var tried: Set<Int> = [index]
+        while ok(), !capturePaused, window != nil, stills[index] != nil,
+          let next = nextCapture(viewport, live: tried), pageViews.indices.contains(next)
+        {
+          tried.insert(next)
+          borrowed = true
+          showOnCanvas(frame, at: next, ready: false)
           await readyPage(frame.view, page: layout.pages[next].page, legacy: true)
-          try? await Task.sleep(for: .milliseconds(400))
-          guard ok(), !capturePaused, window != nil, let image = await takeStill(frame.view, page: layout.pages[next].page) else { break }
-          storeStill(image, at: next)
+          if !(await captureStill(frame.view, at: next, canTake: { ok() && !self.capturePaused })) { break }
         }
-      } else if capturing == index && controls.focused != index {
+      } else if capturing == index {
         capturing = nil
-        if plannedLive(viewport).contains(index), focusView == nil, pageViews.indices.contains(index) { pageViews[index].show(frame.view, ready: true) }
-        else { release(index) }
+        if plannedLive(viewport).contains(index) { showOnCanvas(frame, at: index, ready: true) } else { release(index) }
         scheduleSync()
-      }
+      } else { showOnCanvas(frame, at: index, ready: true) }
     }
+  }
+
+  private func captureStill(_ view: WKWebView, at index: Int, canTake: () -> Bool) async -> Bool {
+    try? await Task.sleep(for: .milliseconds(400))
+    guard canTake(), window != nil, layout.pages.indices.contains(index) else { return false }
+    let (page, vp) = (layout.pages[index].page, viewport)
+    let config = WKSnapshotConfiguration()
+    config.rect = CGRect(origin: .zero, size: CGSize(width: page.width, height: page.height))
+    config.snapshotWidth = NSNumber(
+      value: CanvasStillPlan.stillPointWidth(pageWidth: page.width, fitZoom: vp.fitZoom, scale: vp.scale))
+    config.afterScreenUpdates = false
+    if let image = try? await view.takeSnapshot(configuration: config), canTake() {
+      saveStill(image, at: index, shrunk: false)
+      trimStills(memoryWarning: false)
+    }
+    return true
   }
 
   private func readyPage(_ view: WKWebView, page: CanvasPage, legacy: Bool) async {
@@ -736,28 +836,45 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     let args: [String: Any] = legacy ? ["css": Artifacts.pageStyle(group: page.group, index: page.index)] : [:]
     await withCheckedContinuation { continuation in
       let once = CanvasWaitOnce(continuation)
-      view.callAsyncJavaScript(legacy ? Self.legacyStyleScript : Self.paintScript, arguments: args, in: nil, in: .defaultClient) { _ in once.resume() }
-      Task { try? await Task.sleep(for: .seconds(2)); once.resume() }
+      view.callAsyncJavaScript(
+        legacy ? Self.legacyStyleScript : Self.paintScript, arguments: args, in: nil, in: .defaultClient
+      ) { _ in once.resume() }
+      Task {
+        try? await Task.sleep(for: .seconds(2))
+        once.resume()
+      }
     }
   }
 
-  private func takeStill(_ view: WKWebView, page: CanvasPage) async -> UIImage? {
-    let vp = viewport, config = WKSnapshotConfiguration()
-    config.rect = CGRect(origin: .zero, size: CGSize(width: page.width, height: page.height))
-    config.snapshotWidth = NSNumber(value: CanvasStillPlan.stillPointWidth(pageWidth: page.width, fitZoom: vp.fitZoom, scale: vp.scale))
-    config.afterScreenUpdates = false
-    return try? await view.takeSnapshot(configuration: config)
+  private static func downscale(_ image: UIImage, toPixelWidth target: Int) -> UIImage {
+    guard let cg = image.cgImage, cg.width > target, target > 0 else { return image }
+    let h = max(1, Int((Double(cg.height) * Double(target) / Double(cg.width)).rounded()))
+    let format = UIGraphicsImageRendererFormat()
+    (format.scale, format.opaque) = (1, true)
+    let rect = CGRect(origin: .zero, size: CGSize(width: target, height: h))
+    return UIGraphicsImageRenderer(size: rect.size, format: format).image { _ in image.draw(in: rect) }
   }
 
-  private func storeStill(_ image: UIImage, at index: Int) {
+  private func saveStill(_ image: UIImage, at index: Int, shrunk: Bool) {
     guard pageViews.indices.contains(index) else { return }
-    let bytes = image.cgImage.map { $0.bytesPerRow * $0.height } ?? Int((image.size.width * image.scale).rounded()) * Int((image.size.height * image.scale).rounded()) * 4
-    stills[index] = (image, bytes); pageViews[index].setStill(image); trimStills(memoryWarning: false)
+    let w = image.cgImage?.width ?? max(1, Int((image.size.width * image.scale).rounded()))
+    let bytes = image.cgImage.map { $0.bytesPerRow * $0.height }
+      ?? w * max(1, Int((image.size.height * image.scale).rounded())) * 4
+    stills[index] = (image, .init(bytes: bytes, pixelWidth: w, shrunk: shrunk))
+    pageViews[index].setStill(image)
   }
 
   private func trimStills(memoryWarning: Bool) {
-    for i in CanvasStillPlan.stillsToDrop(stills: stills.mapValues(\.bytes), pages: layout.pages, viewport: viewport, selected: selected, memoryWarning: memoryWarning) {
-      stills.removeValue(forKey: i); if pageViews.indices.contains(i) { pageViews[i].setStill(nil) }
+    for action in CanvasStillPlan.trimActions(
+      stills: stills.mapValues(\.info), pages: layout.pages, viewport: viewport,
+      selected: selected, memoryWarning: memoryWarning)
+    {
+      if case .shrink(let i, let w) = action, let cur = stills[i] {
+        saveStill(Self.downscale(cur.image, toPixelWidth: w), at: i, shrunk: true)
+      } else if case .drop(let i) = action {
+        stills.removeValue(forKey: i)
+        if pageViews.indices.contains(i) { pageViews[i].setStill(nil) }
+      }
     }
   }
 
@@ -793,7 +910,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
     if controls.focused == index, focusView != nil { return }
     stopped.remove(index)
-    if failed.remove(index) != nil { opened.remove(index); pageViews[index].showName() }
+    if failed.remove(index) != nil { pageViews[index].showName() }
     selected = index
     controls.selected = index
     controls.focused = index
@@ -812,13 +929,12 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     focusView?.removeFromSuperview()
     focusView = nil
     if let reused = moveLegacyFrame(to: index), legacyLoaded { startReadyFlow(index: index, frame: reused) }
-    if capturing == index { capturing = nil }
     for other in Array(live.keys) where other != index { release(other) }
     controls.chromeHidden = false
     let page = layout.pages[index].page
-    let frame = page.blank ? nil : (live[index] ?? mount(index))
+    let frame = page.blank ? nil : (live[index] ?? mount(index, automatic: false))
     guard page.blank || frame != nil else { return }
-    if let frame, loadedPages.contains(index), stills[index] == nil, snapshotTasks[index] == nil {
+    if let frame, loadedPages.contains(index), needsStill(index), snapshotTasks[index] == nil {
       startReadyFlow(index: index, frame: frame)
     }
     frame?.view.isUserInteractionEnabled = true
@@ -866,8 +982,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
       recognizer.setTranslation(.zero, in: self)
       place(Camera(x: camera.x + move.x, y: camera.y + move.y, z: camera.z))
     case .ended, .cancelled, .failed:
-      interacting = pinch.state == .began || pinch.state == .changed
-      if !interacting { scheduleSync() }
+      finishGesture(other: pinch)
     default: break
     }
   }
@@ -885,17 +1000,23 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
       let z = Camera.clampZoom(pinchZoom * recognizer.scale)
       place(Camera(x: point.x - pinchAnchor.x * z, y: point.y - pinchAnchor.y * z, z: z))
     case .ended, .cancelled, .failed:
-      interacting = pan.state == .began || pan.state == .changed
-      if !interacting { scheduleSync() }
+      finishGesture(other: pan)
     default: break
     }
+  }
+
+  private func finishGesture(other: UIGestureRecognizer) {
+    interacting = other.state == .began || other.state == .changed
+    guard !interacting else { return }
+    clearMemoryCooldown()
+    scheduleSync()
   }
 
   @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
     let point = recognizer.location(in: self)
     if let index = camera.page(at: point.x, point.y, in: layout.pages) {
       selectionFeedback.selectionChanged()
-      if failed.remove(index) != nil { opened.remove(index); pageViews[index].showName() }
+      if failed.remove(index) != nil { pageViews[index].showName() }
       select(index, reveal: false)
     }
   }
@@ -909,13 +1030,17 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
 private final class CanvasWaitOnce {
   private var continuation: CheckedContinuation<Void, Never>?
   init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
-  func resume() { continuation?.resume(); continuation = nil }
+  func resume() {
+    continuation?.resume()
+    continuation = nil
+  }
 }
 
-/// One page lying on the desk: its live web view, or its name while it is far from the view. Its
-/// edge and ring keep their screen width at any zoom.
+/// One page lying on the desk: its live web view, its still underneath, or its name while loading.
 final class CanvasPageView: UIView {
-  private let content = UIView(), stillView = UIImageView(), cover = UIView()
+  private let content = UIView()
+  private let stillView = UIImageView()
+  private let cover = UIView()
   private let placeholder = UILabel()
   private let dash = CAShapeLayer()
   /// The selected page's ring in dark mode, standing off the page by a gap of the desk, since a
@@ -927,7 +1052,8 @@ final class CanvasPageView: UIView {
 
   private let name: String
   private weak var webView: UIView?
-  private var webReady = false, isStopped = false, isFailed = false
+  private(set) var webReady = false
+  private var isStopped = false, isFailed = false
 
   init(name: String, blank: Bool, open: @escaping () -> Void) {
     self.name = name
@@ -939,15 +1065,17 @@ final class CanvasPageView: UIView {
     content.backgroundColor = .white
     content.clipsToBounds = true
     content.layer.cornerCurve = .continuous
-    stillView.contentMode = .scaleToFill; stillView.isUserInteractionEnabled = false; stillView.isHidden = true
-    cover.isUserInteractionEnabled = false; cover.backgroundColor = UIColor(blank ? Palette.desk : Palette.subtle)
+    stillView.isHidden = true
+    cover.isUserInteractionEnabled = false
+    cover.backgroundColor = UIColor(blank ? Palette.desk : Palette.subtle)
     placeholder.numberOfLines = blank ? 0 : 1
     placeholder.textAlignment = .center
     placeholder.textColor = UIColor(Palette.ink3)
     cover.addSubview(placeholder)
     dash.fillColor = nil
     cover.layer.addSublayer(dash)
-    content.addSubview(stillView); content.addSubview(cover)
+    content.addSubview(stillView)
+    content.addSubview(cover)
     addSubview(content)
     offsetRing.fillColor = nil
     offsetRing.isHidden = true
@@ -961,10 +1089,8 @@ final class CanvasPageView: UIView {
   /// Updates placeholder copy and VoiceOver hint when the shown language changes.
   func refreshLocalizedText() {
     let retry = String(localized: "Couldn\u{2019}t load, tap to retry", table: "Yuyu")
-    placeholder.text =
-      isStopped ? String(localized: "The page stopped")
-      : isFailed ? retry
-      : blank ? "\(name)\n\(String(localized: "Empty until an agent draws it"))" : name
+    let empty = blank ? "\(name)\n\(String(localized: "Empty until an agent draws it"))" : name
+    placeholder.text = isStopped ? String(localized: "The page stopped") : isFailed ? retry : empty
     accessibilityHint = isFailed ? retry : String(localized: "Focuses the page")
   }
 
@@ -972,7 +1098,8 @@ final class CanvasPageView: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    content.frame = bounds; stillView.frame = content.bounds; cover.frame = content.bounds
+    content.frame = bounds
+    (stillView.frame, cover.frame) = (content.bounds, content.bounds)
     placeholder.frame = cover.bounds.insetBy(dx: 12, dy: 0)
     if let webView, webView.superview === content { webView.frame = content.bounds }
   }
@@ -984,24 +1111,31 @@ final class CanvasPageView: UIView {
 
   func show(_ web: UIView, ready: Bool = true) {
     if content.frame != bounds { layoutSubviews() }
-    webView = web; webReady = ready; web.frame = content.bounds
+    (webView, webReady, web.frame) = (web, ready, content.bounds)
     if web.superview !== content { content.insertSubview(web, at: 0) }
     syncLayers()
   }
 
   func showName(stopped: Bool = false, failed: Bool = false) {
-    webView = nil; webReady = false
-    if isStopped != stopped || isFailed != failed { isStopped = stopped; isFailed = failed; refreshLocalizedText() }
+    (webView, webReady) = (nil, false)
+    if isStopped != stopped || isFailed != failed {
+      (isStopped, isFailed) = (stopped, failed)
+      refreshLocalizedText()
+    }
     syncLayers()
   }
 
-  func setStill(_ image: UIImage?) { stillView.image = image; syncLayers() }
+  func setStill(_ image: UIImage?) {
+    stillView.image = image
+    syncLayers()
+  }
 
   private func syncLayers() {
     placeholder.numberOfLines = (blank || isFailed) ? 0 : 1
-    let hasStill = stillView.image != nil, showWeb = webView != nil && webReady && !isStopped && !isFailed
-    stillView.isHidden = !(hasStill && !isStopped)
-    cover.isHidden = !(isStopped || (isFailed && !hasStill) || (!showWeb && !hasStill))
+    let hasStill = stillView.image != nil
+    let showWeb = webView != nil && webReady && !isStopped && !isFailed
+    stillView.isHidden = !hasStill || isStopped
+    cover.isHidden = !isStopped && (hasStill || showWeb)
     if let webView, webView.superview === content {
       if showWeb { content.bringSubviewToFront(webView) } else { content.sendSubviewToBack(webView) }
     }

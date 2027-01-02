@@ -23,7 +23,6 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
 
 @Suite struct CanvasStillPlanTests {
   @Test func stillWidthCapsAt1200PixelsAndScalesPoints() {
-    // 7 mobile pages (390x844) on iPhone 3x: fit-all width * 3 * 2 < 1200.
     let seven = makePages(count: 7)
     let vp = fittedViewport(seven)
     let px = CanvasStillPlan.stillPixelWidth(pageWidth: 390, fitZoom: vp.fitZoom, scale: 3)
@@ -31,13 +30,11 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
     #expect(px > 100 && px < 1200)
     #expect(abs(CanvasStillPlan.stillPointWidth(pageWidth: 390, fitZoom: vp.fitZoom, scale: 3) * 3 - px) < 0.01)
 
-    // Large desktop pages on iPad 2x hit the 1200 px cap.
     let capped = CanvasStillPlan.stillPixelWidth(pageWidth: 1280, fitZoom: 0.4, scale: 2)
     #expect(capped == 1200)
     #expect(CanvasStillPlan.stillPointWidth(pageWidth: 1280, fitZoom: 0.4, scale: 2) == 600)
     #expect(CanvasStillPlan.stillPointWidth(pageWidth: 1280, fitZoom: 0.4, scale: 3) == 400)
 
-    // Guard invalid inputs.
     #expect(CanvasStillPlan.stillPixelWidth(pageWidth: 0, fitZoom: 1, scale: 3) == 1)
     #expect(CanvasStillPlan.stillPixelWidth(pageWidth: .nan, fitZoom: 1, scale: 3) == 1)
   }
@@ -46,27 +43,67 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
     let layout = makePages(count: 7)
     let vp = fittedViewport(layout)
     var stills: Set<Int> = [0]
-    var opened: Set<Int> = [0]
+    var attempts: [Int: Int] = [:]
     var order: [Int] = []
 
     while let next = CanvasStillPlan.nextCapture(
-      pages: layout.pages, viewport: vp, selected: 0, live: [0], stills: stills, opened: opened)
+      pages: layout.pages, viewport: vp, selected: 0, live: [0], stills: stills, attempts: attempts)
     {
       let live = CanvasStillPlan.livePages(
         pages: layout.pages, viewport: vp, selected: 0, capturing: next)
       #expect(live.count <= CanvasStillPlan.previewLimit)
       #expect(live == [0, next])
       order.append(next)
+      attempts[next, default: 0] += 1
       stills.insert(next)
-      opened.insert(next)
     }
 
     #expect(Set(order) == Set(1..<7))
     #expect(order.count == 6)
-    // Already-opened pages never auto-reopen even if their stills are evicted later.
+    // Once pictured, pages do not automatically reopen.
     #expect(
       CanvasStillPlan.nextCapture(
-        pages: layout.pages, viewport: vp, selected: 0, live: [0], stills: [], opened: opened) == nil)
+        pages: layout.pages, viewport: vp, selected: 0, live: [0], stills: stills, attempts: attempts) == nil)
+  }
+
+  @Test func interruptedCaptureRetriesStopsOncePicturedAndCapsAtMaxAttempts() {
+    let layout = makePages(count: 7)
+    let vp = fittedViewport(layout)
+    var stills: Set<Int> = [0]
+    var attempts: [Int: Int] = [:]
+
+    let first = CanvasStillPlan.nextCapture(
+      pages: layout.pages, viewport: vp, selected: 0, live: [0], stills: stills, attempts: attempts)
+    #expect(first != nil)
+    let target = first!
+
+    // Interrupted (e.g. Focus / background / window detach) after attempt 1 with no still saved: retries on return.
+    attempts[target, default: 0] += 1
+    let retry1 = CanvasStillPlan.nextCapture(
+      pages: layout.pages, viewport: vp, selected: 0, live: [0], stills: stills, attempts: attempts)
+    #expect(retry1 == target)
+
+    // Interrupted again on attempt 2: still allowed one more automatic try.
+    attempts[target, default: 0] += 1
+    let retry2 = CanvasStillPlan.nextCapture(
+      pages: layout.pages, viewport: vp, selected: 0, live: [0], stills: stills, attempts: attempts)
+    #expect(retry2 == target)
+
+    // Reaches maxAutoAttempts (3) without getting a still: skipped so it never loops.
+    attempts[target, default: 0] += 1
+    #expect(attempts[target] == CanvasStillPlan.maxAutoAttempts)
+    let afterCap = CanvasStillPlan.nextCapture(
+      pages: layout.pages, viewport: vp, selected: 0, live: [0], stills: stills, attempts: attempts)
+    #expect(afterCap != target)
+
+    // A page that gets its still on attempt 1 is never automatically opened again.
+    if let other = afterCap {
+      attempts[other, default: 0] += 1
+      stills.insert(other)
+      let next = CanvasStillPlan.nextCapture(
+        pages: layout.pages, viewport: vp, selected: 0, live: [0], stills: stills, attempts: attempts)
+      #expect(next != other)
+    }
   }
 
   @Test func selectedAtLastPageCapturesOthersAndKeepsLastLive() {
@@ -74,7 +111,7 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
     let vp = fittedViewport(layout)
     let last = 6
     let next = CanvasStillPlan.nextCapture(
-      pages: layout.pages, viewport: vp, selected: last, live: [last], opened: [last])
+      pages: layout.pages, viewport: vp, selected: last, live: [last])
     #expect(next != nil && next != last)
     let live = CanvasStillPlan.livePages(
       pages: layout.pages, viewport: vp, selected: last, capturing: next)
@@ -85,28 +122,25 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
   @Test func thirtyPagesSkipBeyondOneAndHalfScreensUntilPanned() {
     let layout = makePages(count: 30, width: 1280, height: 800)
     let fit = fittedViewport(layout)
-    // Zoom in onto page 0 (top-left) so far rows/columns lie beyond 1.5 screens.
     let zoomedLeft = CanvasStillPlan.Viewport(
       camera: Camera(x: 0, y: 0, z: 0.3), width: 393, height: 852, fitZoom: fit.fitZoom, scale: 3)
     var captured: Set<Int> = []
-    var opened: Set<Int> = [0]
+    var attempts: [Int: Int] = [:]
     while let next = CanvasStillPlan.nextCapture(
-      pages: layout.pages, viewport: zoomedLeft, selected: 0, live: [0], stills: captured, opened: opened)
+      pages: layout.pages, viewport: zoomedLeft, selected: 0, live: [0], stills: captured, attempts: attempts)
     {
       captured.insert(next)
-      opened.insert(next)
+      attempts[next, default: 0] += 1
     }
-    // Far bottom-right page 29 is well past 1.5 screens when zoomed at page 0.
     #expect(!captured.contains(29))
     #expect(captured.contains(1))
 
-    // Pan to page 29: it enters range and becomes the next capture target.
     let p29 = layout.pages[29]
     let panToLast = CanvasStillPlan.Viewport(
       camera: Camera(x: -p29.x * 0.3 + 10, y: -p29.y * 0.3 + 100, z: 0.3),
       width: 393, height: 852, fitZoom: fit.fitZoom, scale: 3)
     let nextNear29 = CanvasStillPlan.nextCapture(
-      pages: layout.pages, viewport: panToLast, selected: 0, live: [0], stills: captured, opened: opened)
+      pages: layout.pages, viewport: panToLast, selected: 0, live: [0], stills: captured, attempts: attempts)
     #expect(nextNear29 == 29)
   }
 
@@ -114,7 +148,6 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
     let layout = makePages(count: 7, blank: [5])
     let vp = fittedViewport(layout)
 
-    // Focused pauses capture and keeps only the focused page live.
     #expect(CanvasStillPlan.nextCapture(pages: layout.pages, viewport: vp, selected: 0, focused: 2) == nil)
     #expect(
       CanvasStillPlan.livePages(
@@ -123,24 +156,21 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
       CanvasStillPlan.livePages(
         pages: layout.pages, viewport: vp, selected: 0, focused: 2, stopped: [2]) == [])
 
-    // Paused (dragging, pinching, background, memory pressure) halts capture.
     #expect(CanvasStillPlan.nextCapture(pages: layout.pages, viewport: vp, selected: 0, paused: true) == nil)
 
-    // Stopped, failed, and blank pages are skipped by capture and live scheduling.
     let stopped: Set<Int> = [2]
     let failed: Set<Int> = [3]
-    var opened: Set<Int> = [0]
+    var attempts: [Int: Int] = [:]
     var picked: [Int] = []
     while let next = CanvasStillPlan.nextCapture(
       pages: layout.pages, viewport: vp, selected: 0, live: [0], stills: Set(picked),
-      opened: opened, stopped: stopped, failed: failed)
+      attempts: attempts, stopped: stopped, failed: failed)
     {
       picked.append(next)
-      opened.insert(next)
+      attempts[next, default: 0] += 1
     }
     #expect(Set(picked) == Set([1, 4, 6]))
 
-    // Stopped or failed selected page does not re-open automatically or block other pages.
     #expect(
       CanvasStillPlan.livePages(
         pages: layout.pages, viewport: vp, selected: 0, stopped: [0], capturing: 1) == [1])
@@ -149,56 +179,121 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
         pages: layout.pages, viewport: vp, selected: 0, failed: [0], capturing: 1) == [1])
   }
 
-  @Test func zoomedInWakesNearbyPagesWithinLimitOfThree() {
+  @Test func zoomedInWakesNearbyPagesWithinLimitOfThreeAndRespectsShrunkStills() {
     let layout = makePages(count: 7, width: 1280, height: 800)
     let fit = fittedViewport(layout)
-    // Zoom in to 100% centered on page 3.
     let p3 = layout.pages[3]
     let zoomed = CanvasStillPlan.Viewport(
       camera: Camera(x: 196 - (p3.x + 640), y: 426 - (p3.y + 400), z: 1.0),
       width: 393, height: 852, fitZoom: fit.fitZoom, scale: 3)
 
-    // Idle: selected + 2 nearest pages = 3.
     let idle = CanvasStillPlan.livePages(pages: layout.pages, viewport: zoomed, selected: 0)
     #expect(idle.count == 3)
     #expect(idle.first == 0)
     #expect(idle.contains(3))
 
-    // While capturing a 4th page: steady shrinks to 2 so total stays <= 3.
     let withCap = CanvasStillPlan.livePages(
       pages: layout.pages, viewport: zoomed, selected: 0, capturing: 6)
     #expect(withCap.count == 3)
     #expect(withCap.contains(0) && withCap.contains(3) && withCap.contains(6))
 
-    // Stopped/failed nearby pages stay excluded even when zoomed in.
     let withStopped = CanvasStillPlan.livePages(
       pages: layout.pages, viewport: zoomed, selected: 0, stopped: [3], failed: [2])
     #expect(!withStopped.contains(3) && !withStopped.contains(2))
     #expect(withStopped.count <= 3)
+
+    // Mild zoom does not wake full-res 1200 px stills, but does wake a 320 px shrunk still.
+    let mildZoom = fit.fitZoom * 1.25
+    let mild = CanvasStillPlan.Viewport(
+      camera: Camera(x: 196 - (p3.x + 640) * mildZoom, y: 426 - (p3.y + 400) * mildZoom, z: mildZoom),
+      width: 393, height: 852, fitZoom: fit.fitZoom, scale: 3)
+    #expect(
+      !CanvasStillPlan.isZoomedPastStill(
+        pageWidth: 1280, zoom: mildZoom, fitZoom: fit.fitZoom, scale: 3, stillPixels: 1200))
+    #expect(
+      CanvasStillPlan.isZoomedPastStill(
+        pageWidth: 1280, zoom: mildZoom, fitZoom: fit.fitZoom, scale: 3, stillPixels: 320))
+    let mildFull = CanvasStillPlan.livePages(
+      pages: layout.pages, viewport: mild, selected: 0, stillWidths: [3: 1200])
+    let mildShrunk = CanvasStillPlan.livePages(
+      pages: layout.pages, viewport: mild, selected: 0, stillWidths: [3: 320])
+    #expect(!mildFull.contains(3))
+    #expect(mildShrunk.contains(3))
   }
 
-  @Test func evictionDropsFarthestByBudgetAndKeepsVisibleOnMemoryWarning() {
-    let layout = makePages(count: 30, width: 1280, height: 800)
-    let fit = fittedViewport(layout)
-    // View centered on page 0 at zoom 0.3: page 0 is visible; far pages (e.g. 29) are off-screen.
+  @Test func trimShrinksBeforeDroppingShrinksOffscreenOnMemoryWarningAndAllowsRecapture() {
+    let layout = makePages(count: 10, width: 1280, height: 800)
+    let fit = fittedViewport(layout, width: 768, height: 1024, scale: 2)
     let vp = CanvasStillPlan.Viewport(
-      camera: Camera(x: 10, y: 80, z: 0.3), width: 393, height: 852, fitZoom: fit.fitZoom, scale: 3)
-    let sizes = Dictionary(uniqueKeysWithValues: (0..<30).map { ($0, 1_000_000) })
+      camera: Camera(x: 10, y: 80, z: 0.45), width: 768, height: 1024, fitZoom: fit.fitZoom, scale: 2)
+    // 10 pages * 4 MB = 40 MB (> 32 MB): shrinking farthest pages to half width brings total under budget with 0 drops.
+    let fullStills = Dictionary(
+      uniqueKeysWithValues: (0..<10).map { ($0, CanvasStillPlan.StillInfo(bytes: 4_000_000, pixelWidth: 1200)) })
 
-    // Byte budget of 5 MB drops the 25 farthest stills and keeps page 0 (selected + visible).
-    let byBudget = CanvasStillPlan.stillsToDrop(
-      stills: sizes, pages: layout.pages, viewport: vp, selected: 0, maxBytes: 5_000_000)
-    #expect(byBudget.count == 25)
-    #expect(!byBudget.contains(0))
-    #expect(byBudget.first == 29)
+    let shrinkOnly = CanvasStillPlan.trimActions(
+      stills: fullStills, pages: layout.pages, viewport: vp, selected: 0, maxBytes: 32_000_000)
+    #expect(!shrinkOnly.isEmpty)
+    #expect(shrinkOnly.allSatisfy { if case .shrink(_, 600) = $0 { true } else { false } })
+    #expect(shrinkOnly.first == .shrink(9, targetPixelWidth: 600))
 
-    // Memory warning drops every off-screen still and keeps only visible pages.
-    let onWarn = Set(
-      CanvasStillPlan.stillsToDrop(
-        stills: sizes, pages: layout.pages, viewport: vp, selected: 29, memoryWarning: true))
-    #expect(!onWarn.contains(0))
-    #expect(onWarn.contains(29))
-    #expect(onWarn.count > 20)
+    // Memory warning shrinks off-screen stills to <= 320 px and leaves visible page 0 untouched.
+    let warnActions = CanvasStillPlan.trimActions(
+      stills: fullStills, pages: layout.pages, viewport: vp, selected: 0,
+      maxBytes: 32_000_000, memoryWarning: true)
+    #expect(warnActions.contains(.shrink(9, targetPixelWidth: CanvasStillPlan.memoryWarningMaxPixels)))
+    #expect(!warnActions.contains { if case .shrink(0, _) = $0 { true } else { false } })
+    #expect(!warnActions.contains { if case .drop = $0 { true } else { false } })
+
+    // Only when total bytes STILL exceed budget after shrinking all stills does trimActions drop farthest pages.
+    let tight = CanvasStillPlan.trimActions(
+      stills: fullStills, pages: layout.pages, viewport: vp, selected: 0, maxBytes: 5_000_000)
+    let firstDrop = tight.firstIndex { if case .drop = $0 { true } else { false } }
+    let lastShrink = tight.lastIndex { if case .shrink = $0 { true } else { false } }
+    #expect(firstDrop != nil && lastShrink != nil && lastShrink! < firstDrop!)
+    let dropped: Set<Int> = Set(
+      tight.compactMap { if case .drop(let i) = $0 { i } else { nil } })
+    #expect(dropped.contains(9))
+    #expect(!dropped.contains(0))
+
+    // A dropped page can be recaptured when brought back into view (attempts still below maxAutoAttempts).
+    let remaining = Set(0..<10).subtracting(dropped)
+    let p9 = layout.pages[9]
+    let panTo9 = CanvasStillPlan.Viewport(
+      camera: Camera(x: -p9.x * 0.45 + 10, y: -p9.y * 0.45 + 80, z: 0.45),
+      width: 768, height: 1024, fitZoom: fit.fitZoom, scale: 2)
+    let recapture = CanvasStillPlan.nextCapture(
+      pages: layout.pages, viewport: panTo9, selected: 0, live: [0], stills: remaining, attempts: [9: 1])
+    #expect(recapture == 9)
+  }
+
+  @Test func memoryWarningCooldownPausesThenResumesOneByOne() {
+    let layout = makePages(count: 7)
+    let vp = fittedViewport(layout)
+    let warnedAt: TimeInterval = 100
+
+    #expect(CanvasStillPlan.isMemoryPaused(warningAt: warnedAt, now: 100))
+    #expect(CanvasStillPlan.isMemoryPaused(warningAt: warnedAt, now: 109.9))
+    #expect(
+      CanvasStillPlan.nextCapture(
+        pages: layout.pages, viewport: vp, selected: 0, live: [0], stills: [0],
+        paused: CanvasStillPlan.isMemoryPaused(warningAt: warnedAt, now: 105)) == nil)
+
+    // Resumes automatically after 10 seconds, capturing one page at a time.
+    #expect(!CanvasStillPlan.isMemoryPaused(warningAt: warnedAt, now: 110))
+    let resumedByTimer = CanvasStillPlan.nextCapture(
+      pages: layout.pages, viewport: vp, selected: 0, live: [0], stills: [0],
+      paused: CanvasStillPlan.isMemoryPaused(warningAt: warnedAt, now: 110))
+    #expect(resumedByTimer != nil)
+    let liveAfterTimer = CanvasStillPlan.livePages(
+      pages: layout.pages, viewport: vp, selected: 0, capturing: resumedByTimer)
+    #expect(liveAfterTimer == [0, resumedByTimer!])
+
+    // Also resumes immediately when cleared after a gesture ends (warningAt == nil).
+    #expect(!CanvasStillPlan.isMemoryPaused(warningAt: nil, now: 101))
+    let resumedByGesture = CanvasStillPlan.nextCapture(
+      pages: layout.pages, viewport: vp, selected: 0, live: [0], stills: [0],
+      paused: CanvasStillPlan.isMemoryPaused(warningAt: nil, now: 101))
+    #expect(resumedByGesture == resumedByTimer)
   }
 
   @Test func legacySingleHtmlKeepsOneLiveViewAndStillWalksPages() {
@@ -206,16 +301,15 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
     let vp = fittedViewport(layout)
     #expect(CanvasStillPlan.isLegacy(layout.pages))
 
-    // Even when zoomed in with a capturing hint, legacy keeps only 1 live web view.
     let zoomed = CanvasStillPlan.Viewport(
       camera: Camera(x: 0, y: 0, z: 1.0), width: 393, height: 852, fitZoom: vp.fitZoom, scale: 3)
     #expect(
       CanvasStillPlan.livePages(
         pages: layout.pages, viewport: zoomed, selected: 0, capturing: 2) == [0])
 
-    // nextCapture walks all non-selected pages even if opened contains them (CSS swap, no reload).
     let next = CanvasStillPlan.nextCapture(
-      pages: layout.pages, viewport: vp, selected: 0, live: [0], stills: [0], opened: Set(0..<7))
+      pages: layout.pages, viewport: vp, selected: 0, live: [0], stills: [0],
+      attempts: Dictionary(uniqueKeysWithValues: (0..<7).map { ($0, 5) }))
     #expect(next != nil && next != 0)
   }
 }
@@ -304,7 +398,7 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
       (160, 70, 210), (40, 190, 200), (235, 120, 45),
     ]
 
-    @Test func sevenFilePagesCaptureAllStillsKeepThemAcrossFocusAndDetachWithinLimit() async throws {
+    @Test func sevenFilePagesCaptureAllStillsKeepThemAcrossInterruptFocusAndDetachWithinLimit() async throws {
       let layout = makePages(count: 7, width: 320, height: 240)
       let vp = fittedViewport(layout, width: 400, height: 600, scale: 2)
       var htmlByFile: [String: String] = [:]
@@ -329,17 +423,18 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
 
       var live: [Int: (view: WKWebView, waiter: LoadWaiter)] = [:]
       var stills: [Int: NSImage] = [:]
-      var opened: Set<Int> = []
+      var attempts: [Int: Int] = [:]
       var selected = 0
       var peakLive = 0
+      var interruptedFourth: Int?
 
-      func mount(_ index: Int) -> (view: WKWebView, waiter: LoadWaiter) {
+      func mount(_ index: Int, automatic: Bool) -> (view: WKWebView, waiter: LoadWaiter) {
         let waiter = LoadWaiter()
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), configuration: config)
         view.navigationDelegate = waiter
         live[index] = (view, waiter)
         peakLive = max(peakLive, live.count)
-        opened.insert(index)
+        if automatic { attempts[index, default: 0] += 1 }
         view.load(URLRequest(url: URL(string: "test-canvas://board/page-\(index + 1).html")!))
         return (view, waiter)
       }
@@ -360,30 +455,41 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
       }
 
       // 1. Open canvas: selected page 0 mounts live and captures its still.
-      let sel = mount(selected)
+      let sel = mount(selected, automatic: false)
       try await sel.waiter.wait()
       stills[selected] = try await snap(sel.view)
 
-      // 2. Capture remaining pages one by one via CanvasStillPlan, never exceeding 3 live views.
+      // 2. Capture remaining pages one by one, interrupting the 4th page mid-capture to verify recovery.
       while let next = CanvasStillPlan.nextCapture(
         pages: layout.pages, viewport: vp, selected: selected, live: Set(live.keys),
-        stills: Set(stills.keys), opened: opened)
+        stills: Set(stills.keys), attempts: attempts)
       {
         let wanted = CanvasStillPlan.livePages(
           pages: layout.pages, viewport: vp, selected: selected, capturing: next)
         #expect(wanted.count <= CanvasStillPlan.previewLimit)
         for k in Array(live.keys) where !wanted.contains(k) { retire(k) }
-        let cap = mount(next)
+        let cap = mount(next, automatic: true)
         #expect(live.count <= CanvasStillPlan.previewLimit)
         try await cap.waiter.wait()
+        if stills.count == 3, interruptedFourth == nil {
+          // Simulate forced release (e.g. entering Focus or background) mid-capture before snapshotting.
+          interruptedFourth = next
+          retire(next)
+          #expect(stills[next] == nil)
+          #expect(attempts[next] == 1)
+          continue
+        }
         stills[next] = try await snap(cap.view)
         retire(next)
       }
 
+      let interrupted = try #require(interruptedFourth)
+      #expect(attempts[interrupted] == 2)
       #expect(stills.count == 7)
       #expect(peakLive <= CanvasStillPlan.previewLimit)
       for i in 0..<7 {
-        #expect(runs.counts[i] == 1, "Page \(i) should run once during initial fill")
+        let expectedRuns = i == interrupted ? 2 : 1
+        #expect(runs.counts[i] == expectedRuns, "Page \(i) run count mismatch")
         let rgb = try centerRGB(try #require(stills[i]))
         #expect(abs(Int(rgb.r) - Int(Self.palette[i].r)) < 30)
         #expect(abs(Int(rgb.g) - Int(Self.palette[i].g)) < 30)
@@ -393,29 +499,31 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
       // 3. Focus page 3 (index 2), releasing others, then exit focus: all 7 stills remain and others do not re-run.
       selected = 2
       for k in Array(live.keys) where k != selected { retire(k) }
-      let focused = live[selected] ?? mount(selected)
+      let focused = live[selected] ?? mount(selected, automatic: false)
       try await focused.waiter.wait()
-      #expect(CanvasStillPlan.nextCapture(
-        pages: layout.pages, viewport: vp, selected: selected, focused: selected,
-        live: Set(live.keys), stills: Set(stills.keys), opened: opened) == nil)
-      // Exit focus back to canvas overview.
-      #expect(CanvasStillPlan.nextCapture(
-        pages: layout.pages, viewport: vp, selected: selected, live: Set(live.keys),
-        stills: Set(stills.keys), opened: opened) == nil)
+      #expect(
+        CanvasStillPlan.nextCapture(
+          pages: layout.pages, viewport: vp, selected: selected, focused: selected,
+          live: Set(live.keys), stills: Set(stills.keys), attempts: attempts) == nil)
+      #expect(
+        CanvasStillPlan.nextCapture(
+          pages: layout.pages, viewport: vp, selected: selected, live: Set(live.keys),
+          stills: Set(stills.keys), attempts: attempts) == nil)
       #expect(stills.count == 7)
 
       // 4. Detach from window (release all live views) and re-attach: all 7 stills remain, only selected remounts.
+      let runsBeforeDetach = runs.counts
       for k in Array(live.keys) { retire(k) }
       #expect(live.isEmpty)
       #expect(stills.count == 7)
       let wantedAfterReturn = CanvasStillPlan.livePages(pages: layout.pages, viewport: vp, selected: selected)
       #expect(wantedAfterReturn == [selected])
-      let returned = mount(selected)
+      let returned = mount(selected, automatic: false)
       try await returned.waiter.wait()
       #expect(stills.count == 7)
       #expect(peakLive <= CanvasStillPlan.previewLimit)
       for i in 0..<7 where i != selected {
-        #expect(runs.counts[i] == 1, "Non-selected page \(i) must not re-run after focus or detach")
+        #expect(runs.counts[i] == runsBeforeDetach[i], "Pictured page \(i) must not re-run after focus or detach")
       }
       for k in Array(live.keys) { retire(k) }
     }
@@ -423,7 +531,8 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
     @Test func legacySingleHtmlDocumentCapturesAllSevenPagesWithOneScriptRun() async throws {
       let sections = (0..<7).map { i in
         let c = Self.palette[i]
-        return "<section data-page data-page-size=\"320x240\" style=\"width:320px;height:240px;background:rgb(\(c.r),\(c.g),\(c.b))\"></section>"
+        return "<section data-page data-page-size=\"320x240\" "
+          + "style=\"width:320px;height:240px;background:rgb(\(c.r),\(c.g),\(c.b))\"></section>"
       }.joined()
       let html = """
         <!doctype html><html><body style="margin:0">\(sections)
@@ -454,11 +563,10 @@ private func fittedViewport(_ layout: CanvasLayout, width: Double = 393, height:
       view.load(URLRequest(url: URL(string: "test-canvas://board/index.html")!))
       try await waiter.wait()
 
-      let swapStyle = """
-        let s=window.__kettuStillStyle;
-        if(!s||!s.isConnected){s=document.createElement('style');(document.head||document.documentElement).appendChild(s);window.__kettuStillStyle=s;}
-        s.textContent=css;window.scrollTo(0,0);await document.fonts.ready;
-        """
+      let swapStyle =
+        "let s = window.__stillStyle || document.createElement('style');"
+        + "if (!s.isConnected) { (document.head || document.documentElement).appendChild(s); window.__stillStyle = s; }"
+        + "s.textContent = css; window.scrollTo(0, 0); await document.fonts.ready;"
       var stills: [Int: NSImage] = [:]
 
       func capturePage(_ index: Int) async throws {
