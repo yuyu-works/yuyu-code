@@ -611,7 +611,19 @@ final class RemoteDesktopStream {
         position = RemoteDesktopPosition(RemoteDesktopViewport(scale: 2.5), video: box, container: box)
       }
       privacy = RemoteDesktopGallery.privacy
-      phase = RemoteDesktopGallery.has("reconnecting") ? .reconnecting : .live
+      if RemoteDesktopGallery.has("restricted") {
+        phase = .restricted(
+          RestrictionInfo(
+            stages: [.dialingDirect, .punchingP2p, .dialingRelay],
+            failure: nil,
+            p2pReason: .timeout
+          )
+        )
+      } else if RemoteDesktopGallery.has("reconnecting") {
+        phase = .reconnecting
+      } else {
+        phase = .live
+      }
       handleHostCursorState(RemoteDesktopGallery.cursor)
     }
   #endif

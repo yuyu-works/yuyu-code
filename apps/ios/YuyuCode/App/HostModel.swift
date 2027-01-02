@@ -441,13 +441,19 @@ final class HostModel: Identifiable {
     let generation = welcomeGeneration
     do {
       let status = try await RemoteDesktopClient(channel: client.channel).status()
-      guard generation == welcomeGeneration else { return }
-      desktopStatusGeneration = generation
-      remoteDesktopStatus = status
-      remoteDesktopUnsupported = !status.supported
+      var next = RemoteDesktopStatusState(
+        status: remoteDesktopStatus, unsupported: remoteDesktopUnsupported, generation: desktopStatusGeneration)
+      guard next.apply(status: status, forGeneration: generation, currentGeneration: welcomeGeneration) else { return }
+      desktopStatusGeneration = next.generation
+      remoteDesktopStatus = next.status
+      remoteDesktopUnsupported = next.unsupported
     } catch let error as HostRequestError where error.isUnsupportedMethod || error.code == "forbidden" {
-      remoteDesktopStatus = nil
-      remoteDesktopUnsupported = true
+      var next = RemoteDesktopStatusState(
+        status: remoteDesktopStatus, unsupported: remoteDesktopUnsupported, generation: desktopStatusGeneration)
+      guard next.markUnsupported(forGeneration: generation, currentGeneration: welcomeGeneration) else { return }
+      desktopStatusGeneration = next.generation
+      remoteDesktopStatus = next.status
+      remoteDesktopUnsupported = next.unsupported
     } catch {
       // Preserve last known status on transient network errors.
     }
@@ -775,6 +781,12 @@ final class HostModel: Identifiable {
     screens.onUnwatch = { [weak self] sessionId in
       self?.sessionModels[sessionId]?.unwatched()
       self?.scheduleReleaseThreads()
+    }
+    botScreens.onShowSettled = { [weak self] token, succeeded in
+      self?.cache.settleBotUnreadClear(token: token, succeeded: succeeded)
+    }
+    botScreens.onChatMarkReadSettled = { [weak self] token, sessionId, succeeded in
+      self?.cache.settleBotUnreadChat(token: token, sessionId: sessionId, succeeded: succeeded)
     }
     asking.onSlow { [weak self] in self?.answersSlowly = $0 }
     readAhead = threadReadAhead(over: channel)
@@ -1989,6 +2001,7 @@ final class HostModel: Identifiable {
       deleteSavedThreads(of: sessionIds)
       discardDrafts(of: sessionIds)
       client.pictures.forget(sessions: sessionIds)
+      app?.pruneDeletedSessionNavigation(hostId: self.id, sessionIds: sessionIds)
     }
   }
 
@@ -2256,46 +2269,74 @@ final class HostModel: Identifiable {
     agents.menuAgents.filter { $0.capabilities?.mcpHttp != false }
   }
 
-  /// 登记或更新某个页面正在查看的 Bot 与对话会话；已连接时同步本地乐观清除未读并有序上报 `bots.show`。
+  /// Registers a screen viewing a Bot chat and optimistically clears unread state for that chat alone.
   func botAppear(_ screen: UUID, botId: String, chatSessionId: String? = nil) {
-    if state.isConnected {
-      clearBotUnreadOptimistically(botId)
+    if let token = botScreens.appear(screen, botId: botId, chatSessionId: chatSessionId) {
+      clearBotUnreadOptimistically(botId, chatSessionId: chatSessionId, pendingToken: token)
     }
-    botScreens.appear(screen, botId: botId, chatSessionId: chatSessionId)
   }
 
-  /// 撤销某个页面的 Bot 可见性声明；仅当不再有任何页面查看该 Bot 时才向主机上报切换或 `nil`。
+  /// Releases a screen's Bot visibility claim and updates optimistic unread state if another screen surfaces.
   func botDisappear(_ screen: UUID) {
-    botScreens.disappear(screen)
-  }
-
-  /// 对当前位于前台的全部 Bot 乐观清除本地未读态（避免在 `bots.show` 回推前或 `bots.list` 旧快照覆盖时闪烁）。
-  private func clearUnreadForVisibleBots() {
-    guard state.isConnected else { return }
-    for botId in botScreens.shownBotIds {
-      clearBotUnreadOptimistically(botId)
+    if let token = botScreens.disappear(screen), let active = botScreens.active {
+      clearBotUnreadOptimistically(active.botId, chatSessionId: active.chatSessionId, pendingToken: token)
     }
   }
 
-  /// 仅当本地缓存中指定 Bot 确实处于未读态时才写入清除，避免触发多余的列表发布。
-  private func clearBotUnreadOptimistically(_ botId: String) {
-    guard cache.bots[botId]?.unread == true else { return }
-    cache.clearBotUnread(botId)
+  /// Optimistically clears unread state for the active visible Bot chat after reconnect or resume.
+  private func clearUnreadForVisibleBots(pendingToken: Int?) {
+    guard state.isConnected, let active = botScreens.active else { return }
+    clearBotUnreadOptimistically(active.botId, chatSessionId: active.chatSessionId, pendingToken: pendingToken)
   }
 
-  /// Takes a Bot's unread mark off without opening it: it shows for an instant, as its chat would.
+  /// Clears unread state for the viewed chat only and updates the Bot badge from remaining unread chats.
+  private func clearBotUnreadOptimistically(_ botId: String, chatSessionId: String?, pendingToken: Int?) {
+    clearBotUnreadOptimistically(
+      botId,
+      chatSessionIds: chatSessionId.map { [$0] } ?? [],
+      pendingToken: pendingToken
+    )
+  }
+
+  /// Clears unread state for a set of Bot chats and updates the Bot badge from remaining unread chats.
+  private func clearBotUnreadOptimistically(
+    _ botId: String,
+    chatSessionIds: [String],
+    pendingToken: Int?,
+    waitingForShow: Bool = true,
+    tracksIndividualSessions: Bool = false
+  ) {
+    let hasUnreadChat = chatSessionIds.contains { cache.summaries[$0]?.attention == .unread }
+    guard cache.bots[botId]?.unread == true || hasUnreadChat || pendingToken != nil else { return }
+    cache.clearBotUnread(
+      botId,
+      chatSessionIds: chatSessionIds,
+      pendingToken: pendingToken,
+      waitingForShow: waitingForShow,
+      tracksIndividualSessions: tracksIndividualSessions
+    )
+  }
+
+  /// Marks a Bot and all of its unread open chats as read: keeps `bots.show` for the Bot's own
+  /// unread/failure flags, clears each unread open chat via `sessions.markUnread`, and rolls back
+  /// any individual chat that fails.
   func markBotSeen(_ botId: String) {
-    let screen = UUID()
-    clearBotUnreadOptimistically(botId)
-    botScreens.appear(screen, botId: botId)
-    botScreens.disappear(screen)
+    guard state.isConnected else { return }
+    let unreadSessionIds = cache.unreadOpenChatSessionIds(for: botId)
+    guard let pending = botScreens.markSeen(botId, chatSessionIds: unreadSessionIds) else { return }
+    clearBotUnreadOptimistically(
+      botId,
+      chatSessionIds: unreadSessionIds,
+      pendingToken: pending.token,
+      waitingForShow: pending.waitingForShow,
+      tracksIndividualSessions: !unreadSessionIds.isEmpty
+    )
   }
 
   /// 刷新单个 Bot 最新视图。
   func refreshBot(_ botId: String) async {
     let askedAt = cache.botChatsTaken
-    guard state.isConnected, var fresh = try? await client.bot(botId) else { return }
-    if botScreens.isShowing(botId), fresh.unread { fresh.unread = false }
+    guard state.isConnected, let fresh = try? await client.bot(botId) else { return }
     cache.applyBotSnapshot(fresh, askedAt: askedAt)
     saveLists()
   }
@@ -3045,18 +3086,18 @@ final class HostModel: Identifiable {
           client.invalidateArtifactLists()
           MediaLoading.invalidateHost(hostId: id)
           sessionModels.values.forEach { $0.bumpMediaGeneration() }
-          botScreens.reconnected()
+          let showToken = botScreens.reconnected()
           deviceListWatcher.reconnected()
-          clearUnreadForVisibleBots()
+          clearUnreadForVisibleBots(pendingToken: showToken)
         } else {
           screens.resumed()
           sessionModels.values.forEach { $0.retryPendingResync() }
           if MediaLoading.invalidateHost(hostId: id, minInterval: .seconds(5)) {
             sessionModels.values.forEach { $0.bumpMediaGeneration() }
           }
-          botScreens.resumed()
+          let showToken = botScreens.resumed()
           deviceListWatcher.resumed()
-          clearUnreadForVisibleBots()
+          clearUnreadForVisibleBots(pendingToken: showToken)
           let visible = screens.sessionIds
           if !visible.isEmpty {
             Task { [weak self] in
@@ -3253,16 +3294,8 @@ final class HostModel: Identifiable {
         listeners.values.forEach { $0.yield(json) }
         followers.values.forEach { $0.yield(.event(json)) }
       default:
-        let normalizedEvent: HostEvent
-        if case .botChanged(var bot) = event, state.isConnected, botScreens.isShowing(bot.id), bot.unread {
-          // 当前前台正在查看该 Bot 时，过滤在 `bots.show` 落盘前到达的过期 `unread == true` 事件，避免蓝点闪烁。
-          bot.unread = false
-          normalizedEvent = .botChanged(bot)
-        } else {
-          normalizedEvent = event
-        }
         let beforeEvent = cache.summaries
-        cache.apply(normalizedEvent)
+        cache.apply(event)
         saveLists()
         // A task's page reads its whole view from the event, of which the list keeps the summary.
         switch event {
@@ -3283,6 +3316,7 @@ final class HostModel: Identifiable {
           MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
           discardDrafts(of: [sessionId])
           client.pictures.forget(sessions: [sessionId])
+          app?.pruneDeletedSessionNavigation(hostId: id, sessionIds: [sessionId])
         case .botRemoved(let botId):
           app?.botChatOrders.set(nil, hostId: id, botId: botId)
           AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
@@ -3994,7 +4028,6 @@ final class HostModel: Identifiable {
     var sessionsRead = false
     var deletedSessions: Set<String> = []
     var sessionsFailedWhole = false
-    var botsSnapshotApplied = false
 
     // Apply all Phase 1 list updates in one batched publish so HomeTree builds once per connect.
     batchCache {
@@ -4043,7 +4076,6 @@ final class HostModel: Identifiable {
         }
         if case .success(let bots) = work.bots, bots.hasSnapshot, cache.isPendingList(.bots, epoch: botsAskEpoch) {
           botsAnswered = true
-          botsSnapshotApplied = true
           cache.load(bots: bots, askedAt: botsAskedAt)
           hasLiveBotsSync = true
         } else {
@@ -4058,9 +4090,6 @@ final class HostModel: Identifiable {
     // Read again once the connection is back.
     guard !lists.isInterrupted else { return }
     note(lists.gaps, of: [.projects, .agents, .agentOptions])
-    if botsSnapshotApplied {
-      clearUnreadForVisibleBots()
-    }
     guard !work.isInterrupted else { return }
     note(work.gaps, of: [.tasks, .bots])
     if botsAnswered {
