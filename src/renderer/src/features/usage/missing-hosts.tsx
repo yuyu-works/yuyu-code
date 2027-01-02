@@ -22,6 +22,8 @@ export function MissingHosts({ missing, unread, retry: target = 'body' }: Props)
   const hostName = useHostName()
   const canRetry = useHostsStore(() => missing.some(reachable))
   const loading = useUsageStore((s) => s.loading)
+  const tileReading = useUsageStore((s) => missing.some((host) => s.tileReading.includes(host)))
+  const busy = target === 'body' ? loading : tileReading
   const names = useMemo(
     () => new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(missing.map(hostName)),
     [i18n.language, missing, hostName],
@@ -31,13 +33,13 @@ export function MissingHosts({ missing, unread, retry: target = 'body' }: Props)
     <Button
       size={unread ? 'md' : 'sm'}
       variant="secondary"
-      disabled={target === 'body' && loading}
+      disabled={busy}
       onClick={() => {
         if (target !== 'body') retryUsageTile(missing)
         if (target !== 'tile' && !loading) retryUsageBody(missing)
       }}
     >
-      {t('error.retry')}
+      {t(busy ? 'limits.readingShort' : 'error.retry')}
     </Button>
   )
   if (unread) {

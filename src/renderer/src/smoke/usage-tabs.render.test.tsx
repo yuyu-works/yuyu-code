@@ -265,7 +265,10 @@ it.each(['offline', 'mixed', 'tile', 'both', 'body'])(
         expect(missing()).toHaveLength(0)
         return
       }
+      expect(retry.disabled).toBe(false)
       fireEvent.click(retry)
+      expect(retry.disabled).toBe(true)
+      expect(retry.textContent).toBe(i18n.t('usage:limits.readingShort'))
       if (scenario === 'tile') fireEvent.click(retry)
       await settle()
       expect(calls.sort()).toEqual(
