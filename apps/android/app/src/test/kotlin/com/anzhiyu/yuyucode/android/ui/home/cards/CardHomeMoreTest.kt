@@ -1,8 +1,10 @@
 package com.anzhiyu.yuyucode.android.ui.home.cards
 
+import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
+import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
@@ -14,6 +16,8 @@ import com.anzhiyu.yuyucode.kit.model.BotList
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
 import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.chatCursor
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.CancellationException
@@ -251,6 +255,83 @@ class CardHomeMoreTest {
         } finally {
             controller.cancelAll()
             host.stop()
+        }
+    }
+
+    @Test fun batchRowsPutRunningFirstAndSliceInitialFiveWithShowAllToggle() {
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 11 }),
+            channel = FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val state = host.state.value
+            fun row(id: String, updatedAt: Double, running: Int = 0, waiting: Int = 0): CardHomeRow {
+                val status = if (running > 0) SessionStatus.RUNNING else SessionStatus.READY
+                val session = SessionSummary(id = id, agentId = "claude", projectPath = "/p", status = status, updatedAt = updatedAt)
+                val node = HomeNode(host, state, session = session)
+                return CardHomeRow(
+                    key = node.stableListKey, title = id, agent = "claude", route = AppRoute.Bots,
+                    node = node, waiting = waiting, running = running,
+                )
+            }
+            val rows = buildList {
+                add(row("quiet-new", updatedAt = 500.0))
+                add(row("run-old", updatedAt = 100.0, running = 1))
+                add(row("wait-mid", updatedAt = 200.0, waiting = 1))
+                add(row("run-new", updatedAt = 300.0, running = 1))
+                for (i in 1..21) add(row("q$i", updatedAt = i.toDouble()))
+            }
+            val ordered = orderBatchRows(rows)
+            assertEquals(listOf("run-new", "run-old", "wait-mid", "quiet-new"), ordered.take(4).map { it.title })
+
+            val (initial, hidden) = visibleBatchRows(ordered, showAll = false)
+            assertEquals(5, initial.size)
+            assertEquals(20, hidden)
+
+            val (expanded, expandedHidden) = visibleBatchRows(ordered, showAll = true)
+            assertEquals(25, expanded.size)
+            assertEquals(0, expandedHidden)
+
+            val (small, smallHidden) = visibleBatchRows(ordered.take(4), showAll = false)
+            assertEquals(4, small.size)
+            assertEquals(0, smallHidden)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test fun homeMoreCopyMatchesLocalizedWordingInZhAndEn() {
+        val locale = YuyuStrings.currentLocale
+        try {
+            YuyuStrings.currentLocale = "zh"
+            assertEquals("再显示 41 个", YuyuStrings.tf("Show %lld more (Home)", 41))
+            assertEquals("收起", YuyuStrings.t("Show less"))
+            assertEquals("全部", YuyuStrings.t("All"))
+            assertEquals("收短", YuyuStrings.t("Show fewer (Home)"))
+            assertEquals("展开", YuyuStrings.t("Show more (Home)"))
+            assertEquals("已改成手动排序", YuyuStrings.t("Switched to manual order"))
+            assertEquals("项目已改成手动排序", YuyuStrings.t("Projects now use manual order"))
+            assertEquals("撤销", YuyuStrings.t("Undo"))
+            assertEquals("上移", YuyuStrings.t("Move up"))
+            assertEquals("下移", YuyuStrings.t("Move down"))
+            assertEquals(
+                "一个 Bot、一个项目在首页列几个，其余的点「再显示」在原地列出来。等你处理的没列进来时，会多列一个。",
+                YuyuStrings.t("How many each Bot or project lists on Home. Tap Show more for the rest. If none of the listed ones needs you, one that does is added."),
+            )
+
+            YuyuStrings.currentLocale = "en"
+            assertEquals("Show 41 more", YuyuStrings.tf("Show %lld more (Home)", 41))
+            assertEquals("Show less", YuyuStrings.t("Show less"))
+            assertEquals("All", YuyuStrings.t("All"))
+            assertEquals("Show fewer", YuyuStrings.t("Show fewer (Home)"))
+            assertEquals("Show more", YuyuStrings.t("Show more (Home)"))
+            assertEquals("Switched to manual order", YuyuStrings.t("Switched to manual order"))
+            assertEquals("Projects now use manual order", YuyuStrings.t("Projects now use manual order"))
+            assertEquals("Undo", YuyuStrings.t("Undo"))
+            assertEquals("Move up", YuyuStrings.t("Move up"))
+            assertEquals("Move down", YuyuStrings.t("Move down"))
+        } finally {
+            YuyuStrings.currentLocale = locale
         }
     }
 }

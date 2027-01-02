@@ -77,14 +77,32 @@ internal fun CardHomeSession(
             }
         }
     }
-    CardHomeControls(row, state, modifier, dragSpec = dragSpec) { onOpen, onLongClick, gesture ->
+    var batchExpanded by rememberSaveable(row.key) { mutableStateOf(false) }
+    val isBatch = row.batch.isNotEmpty()
+    val batchShowAll = isBatch && state.showAll[row.key] == true
+    val onBatchTap: (() -> Unit)? = if (isBatch) ({ batchExpanded = !batchExpanded }) else null
+    val onToggleBatchShowAll = remember(row.key, state.showAll) {
+        {
+            if (state.showAll[row.key] == true) state.showAll.remove(row.key)
+            else state.showAll[row.key] = true
+            Unit
+        }
+    }
+    val onOpenBatchAll = remember(state.actions, row.route) { { state.actions.navigate(row.route) } }
+    CardHomeControls(row, state, modifier, dragSpec = dragSpec, onPrimaryTap = onBatchTap) { onOpen, onLongClick, gesture ->
         CardSessionTree(
             node, row.title, subtitle, row.agent, row.waiting, row.running > 0, row.fresh,
             onOpen = onOpen, onLongClick = onLongClick, gesture = gesture,
             onSession = onSession,
             onStep = onStep,
             channel = row.channel, channelIcon = row.channelIcon, dispatchedBy = row.bot?.bot?.takeIf { row.chat == null },
-            batch = row.batch.isNotEmpty(), nowMs = state.nowMs,
+            batch = isBatch,
+            batchRows = row.batch,
+            batchExpanded = batchExpanded,
+            batchShowAll = batchShowAll,
+            onToggleBatchShowAll = onToggleBatchShowAll,
+            onOpenBatchAll = onOpenBatchAll,
+            nowMs = state.nowMs,
             zone = state.zone, today = state.today,
         )
     }
@@ -107,6 +125,11 @@ internal fun CardSessionTree(
     channel: String? = null,
     dispatchedBy: BotView? = null,
     batch: Boolean = false,
+    batchRows: List<CardHomeRow> = emptyList(),
+    batchExpanded: Boolean = false,
+    batchShowAll: Boolean = false,
+    onToggleBatchShowAll: () -> Unit = {},
+    onOpenBatchAll: () -> Unit = {},
     nowMs: Long = System.currentTimeMillis(),
     channelIcon: String? = null,
     onStep: (HomeChild, String) -> Unit = { _, id -> onSession(id) },
@@ -154,6 +177,7 @@ internal fun CardSessionTree(
     var expanded by rememberSaveable(node.stableListKey) { mutableStateOf(false) }
     val unfolds = tagTitle != null || (!batch && steps.isNotEmpty() && !unseen && run?.status == TaskStatus.RUNNING)
     val open = expanded && unfolds
+    val batchOpen = batch && batchRows.isNotEmpty() && batchExpanded
     EnsureExpandedTaskSessionsLoaded(node, expanded = open, online = node.host.isOnline)
     val hasAgents = !batch && agents.isNotEmpty()
     HomeSessionCard(
@@ -162,7 +186,10 @@ internal fun CardSessionTree(
         inlineStep = run != null && unfolds && tagTitle == null,
         onClick = onOpen, onLongClick = onLongClick, gesture = gesture,
         waiting = if (unseen) 0 else waiting, running = running && !unseen,
-        unread = if (open) node.ownUnread else unread, stacked = batch, tone = tone, dimmed = offline,
+        unread = if (open || batchOpen) node.ownUnread else unread,
+        stacked = batch && !batchOpen,
+        batchExpanded = if (batch && batchRows.isNotEmpty()) batchOpen else null,
+        tone = tone, dimmed = offline,
         mark = {
             if (batch && dispatchedBy != null) {
                 BotAvatarView(dispatchedBy.avatar, dispatchedBy.name, 40.dp)
@@ -177,7 +204,20 @@ internal fun CardSessionTree(
                 if (hasAgents) AgentListTag(agents, onSession)
             }
         }),
-        children = if (!open) null else ({
+        children = when {
+            batchOpen -> ({
+                HomeBatchChildren(
+                    rows = batchRows,
+                    showAll = batchShowAll,
+                    nowMs = nowMs,
+                    zone = zone,
+                    today = today,
+                    onSession = onSession,
+                    onToggleShowAll = onToggleBatchShowAll,
+                    onOpenAll = onOpenBatchAll,
+                )
+            })
+            open -> ({
             fun child(item: HomeChild, step: TaskStepSummary? = item.step): String =
                 step?.name ?: item.session?.displayTitle.orEmpty()
 
@@ -249,12 +289,14 @@ internal fun CardSessionTree(
                     },
                 ) { SwarmMemberMark(member.name, member.colorKey, size = 20.dp) }
             }
-        }),
+            })
+            else -> null
+        },
     )
 }
 
 @Composable
-private fun ChildLine(
+internal fun ChildLine(
     title: String,
     last: Boolean,
     status: StepState?,

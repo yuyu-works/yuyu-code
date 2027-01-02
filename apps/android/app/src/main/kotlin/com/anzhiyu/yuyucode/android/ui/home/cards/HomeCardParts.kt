@@ -83,6 +83,7 @@ internal fun HomeSessionCard(
     waiting: Int = 0,
     running: Boolean = false,
     stacked: Boolean = false,
+    batchExpanded: Boolean? = null,
     progress: String? = null,
     spokenSubtitle: String = subtitle,
     inlineStep: Boolean = false,
@@ -126,10 +127,12 @@ internal fun HomeSessionCard(
                         fontWeight = if (stacked || unread) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                    val isBatchCard = stacked || batchExpanded != null
                     HomeCardSubtitle(
-                        subtitle, tone, tag, if (stacked) homeCountLine(subtitle, running, waiting > 0) else null,
-                        running = running && !stacked && !inlineStep, inlineStep = inlineStep,
+                        subtitle, tone, tag, if (isBatchCard) homeCountLine(subtitle, running, waiting > 0) else null,
+                        running = running && !isBatchCard && !inlineStep, inlineStep = inlineStep,
                         progress = progress, spoken = spokenSubtitle,
+                        batchExpanded = batchExpanded,
                     )
                 }
                 Box(Modifier.widthIn(min = 44.dp), contentAlignment = Alignment.Center) {
@@ -237,6 +240,7 @@ private fun HomeCardSubtitle(
     inlineStep: Boolean,
     progress: String?,
     spoken: String,
+    batchExpanded: Boolean? = null,
 ) {
     val colors = Palette.colors
     val stacked = counts != null
@@ -275,7 +279,8 @@ private fun HomeCardSubtitle(
                 color = colors.ink3, maxLines = 1, softWrap = false,
             )
         }
-        if (stacked) YuyuIconView(YuyuIcon.ChevronRight, size = 13.dp, tint = colors.ink3)
+        if (batchExpanded != null) Disclosure(batchExpanded)
+        else if (stacked) YuyuIconView(YuyuIcon.ChevronRight, size = 13.dp, tint = colors.ink3)
         if (!wrapTag) tag?.invoke()
     }
     if (wrapTag) tag?.invoke()
