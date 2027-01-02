@@ -124,6 +124,23 @@ it('enables export only when every selected computer has answered for the range'
     expect(disabled()).toBe(true)
     act(() => useUsageStore.setState({ page }))
     expect(disabled()).toBe(false)
+    const account = (hostId: string | null) =>
+      act(() =>
+        useUsageStore.setState({
+          accountChip: {
+            card: 'A',
+            name: 'A',
+            tier: null,
+            hostId,
+            agentId: 'codex',
+            places: [{ hostId, agentId: 'codex' }],
+          },
+        }),
+      )
+    account('gone')
+    expect(disabled()).toBe(true)
+    account(null)
+    expect(disabled()).toBe(false)
     unmount()
   } finally {
     cleanup()
