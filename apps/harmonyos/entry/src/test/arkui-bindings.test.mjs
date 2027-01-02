@@ -104,6 +104,173 @@ test('ArkUI structs use methods and menu and popup bindings use supported builde
   assert.deepEqual(found, []);
 });
 
+// These two arrows only check whether YuyuShellTabs received an optional
+// @BuilderParam prop; that prop reference never changes after construction.
+const ALLOWED_BUILDER_PARAM_ARROWS = new Map([
+  ['entry/src/main/ets/yuyu/parity/YuyuShellTabs.ets YuyuWideLayout.detailContent',
+    'if (this.detail) { this.detail(); }'],
+  ['entry/src/main/ets/yuyu/parity/YuyuShellTabs.ets YuyuWideLayout.workbenchContent',
+    'if (this.workbench) { this.workbench(); }'],
+]);
+
+function arrowBuilderControlKind(body) {
+  let i = 0;
+  while (i < body.length) {
+    const ch = body[i];
+    if (/[A-Za-z_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < body.length && /[\w$]/.test(body[end])) end++;
+      const word = body.slice(i, end);
+      let after = end;
+      while (after < body.length && /\s/.test(body[after])) after++;
+      if (word === 'if' && body[after] === '(') return 'if';
+      if (word === 'ForEach' && body[after] === '(') return 'ForEach';
+      if (body[after] === '(') {
+        // Skip arguments inside a component or builder call (e.g. props or nested callbacks).
+        i = closing(body, after) + 1;
+        continue;
+      }
+      i = end;
+      continue;
+    }
+    if (ch === '?') {
+      const next = body[i + 1];
+      if (next === '.' || next === '?') {
+        i += 2;
+        continue;
+      }
+      if (next !== ':') return 'ternary';
+    }
+    i++;
+  }
+  return '';
+}
+
+function builderParamArrowIssues(files, allowlist = ALLOWED_BUILDER_PARAM_ARROWS) {
+  const paramsByStruct = new Map();
+  const parsed = files.map(({ name, source }) => ({ name, code: codeOnly(source) }));
+  for (const { code } of parsed) {
+    for (const match of code.matchAll(/\bstruct\s+([\w$]+)\s*\{/g)) {
+      const start = match.index + match[0].length;
+      const body = code.slice(start, closing(code, start - 1));
+      for (const param of body.matchAll(/@BuilderParam\s+(?:private\s+)?([\w$]+)/g)) {
+        if (!paramsByStruct.has(match[1])) paramsByStruct.set(match[1], new Set());
+        paramsByStruct.get(match[1]).add(param[1]);
+      }
+    }
+  }
+
+  const found = [];
+  const arrowHead = /^(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*(?::\s*[\w.<>[\]| ?]+\s*)?=>\s*/;
+  for (const { name, code } of parsed) {
+    const lineOf = index => code.slice(0, index).split('\n').length;
+    for (const [comp, params] of paramsByStruct) {
+      const callRe = new RegExp(`\\b${comp}\\s*\\(`, 'g');
+      for (const match of code.matchAll(callRe)) {
+        if (match.index > 0 && /[\w$.]/.test(code[match.index - 1])) continue;
+        const paren = match.index + match[0].length - 1;
+        const end = closing(code, paren);
+        const rawArgs = code.slice(paren + 1, end);
+        const braceOffset = rawArgs.search(/\S/);
+        if (braceOffset < 0 || rawArgs[braceOffset] !== '{') continue;
+        const objStart = paren + 1 + braceOffset;
+        const objEnd = closing(code, objStart);
+        const props = code.slice(objStart + 1, objEnd);
+        let pos = 0;
+        while (pos < props.length) {
+          while (pos < props.length && /[\s,]/.test(props[pos])) pos++;
+          if (pos >= props.length) break;
+          const propMatch = /^([\w$]+)\s*:\s*/.exec(props.slice(pos));
+          if (!propMatch) {
+            let depth = 0;
+            while (pos < props.length && (depth > 0 || props[pos] !== ',')) {
+              const c = props[pos++];
+              if ('({['.includes(c)) depth++;
+              else if (')}]'.includes(c)) depth--;
+            }
+            continue;
+          }
+          const propName = propMatch[1];
+          const valStart = pos + propMatch[0].length;
+          let p = valStart;
+          let depth = 0;
+          while (p < props.length && (depth > 0 || props[p] !== ',')) {
+            const c = props[p++];
+            if ('({['.includes(c)) depth++;
+            else if (')}]'.includes(c)) depth--;
+          }
+          const val = props.slice(valStart, p).trim();
+          if (params.has(propName)) {
+            const head = arrowHead.exec(val);
+            if (head) {
+              let body = val.slice(head[0].length).trim();
+              if (body.startsWith('{') && closing(body, 0) === body.length - 1) {
+                body = body.slice(1, -1).trim();
+              }
+              const kind = arrowBuilderControlKind(body);
+              if (kind) {
+                const key = `${name} ${comp}.${propName}`;
+                const normalized = body.replace(/\s+/g, ' ');
+                if (allowlist.get(key) !== normalized) {
+                  const line = lineOf(objStart + 1 + valStart);
+                  found.push(`${name}:${line} ${comp}.${propName} uses ${kind} inside a @BuilderParam arrow`);
+                }
+              }
+            }
+          }
+          pos = p + 1;
+        }
+      }
+    }
+  }
+  return found;
+}
+
+test('BuilderParam arrows do not branch or loop inline instead of calling a @Builder method', () => {
+  const sample = `
+    struct Shell {
+      @BuilderParam detail?: () => void;
+      @BuilderParam list?: () => void;
+      @BuilderParam pick?: () => void;
+      @BuilderParam safe?: () => void;
+    }
+    struct Host {
+      @Builder private Slot() {}
+      build() {
+        Shell({
+          detail: (): void => { if (this.top()?.kind === 'a') { this.Slot(); } },
+          list: (): void => { ForEach(this.items, (x: string) => { this.Slot(); }); },
+          pick: (): void => this.flag ? this.Slot() : this.Slot(),
+          safe: (): void => { this.Slot(); },
+        });
+        Shell({
+          detail: (): void => { Child({ onTap: () => { if (this.ok) this.go(); }, label: this.a ? 'x' : 'y' }); },
+          pick: (): void => { (this.flag ? this.Slot() : this.Slot()); },
+        });
+      }
+    }`;
+  assert.deepEqual(builderParamArrowIssues([{ name: 'sample.ets', source: sample }], new Map()), [
+    'sample.ets:12 Shell.detail uses if inside a @BuilderParam arrow',
+    'sample.ets:13 Shell.list uses ForEach inside a @BuilderParam arrow',
+    'sample.ets:14 Shell.pick uses ternary inside a @BuilderParam arrow',
+    'sample.ets:19 Shell.pick uses ternary inside a @BuilderParam arrow',
+  ]);
+
+  const root = new URL('../../../', import.meta.url);
+  const files = [];
+  for (const name of readdirSync(root, { recursive: true }).sort()) {
+    if (!name.endsWith('.ets')) continue;
+    if (name.includes('oh_modules/') || name.includes('/build/') || name.includes('/.preview/')) continue;
+    files.push({ name, source: readFileSync(new URL(name, root), 'utf8') });
+  }
+  const found = builderParamArrowIssues(files);
+  assert.deepEqual(
+    found,
+    [],
+    'Arrow functions passed to @BuilderParam are left untransformed by ArkTS, so inline if, ForEach, or ternary builder selection only runs once when the slot first mounts and goes stale or blank on state changes. Move the conditional or loop into a @Builder method on the parent struct and pass `(): void => { this.YourSlot(); }` instead.',
+  );
+});
+
 test('an artifact card only binds a long press when its actions are available', () => {
   const { ArtifactsTabView } = load('pages/ArtifactsTabView.ets', {
     PersistentStorage: { persistProp() {} }, scaledFont: size => size, agentMarkMedia: () => undefined,

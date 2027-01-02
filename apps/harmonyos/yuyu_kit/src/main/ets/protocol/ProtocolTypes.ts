@@ -10,6 +10,7 @@ export const TOOL_DIGESTS_FEATURE = 'tool-digests';
 export const TOOL_OUTPUT_APPEND_FEATURE = 'tool-output-append';
 export const SESSION_LIST_DELTA_FEATURE = 'session-list-delta';
 export const RESPONSE_STREAM_FEATURE = 'response-stream';
+export const LIST_ETAG_FEATURE = 'list-etag';
 export const DEVICE_LIST_WATCH_FEATURE = 'device-list-watch';
 export const STANDBY_FEATURE = 'standby';
 export const PUSH_FEATURE = 'push';
@@ -241,6 +242,7 @@ export interface WelcomeMessage {
   protocol: number;
   host: WelcomeHostInfo;
   features: string[];
+  listEpoch?: string;
   role: 'owner';
   device: WelcomeDeviceInfo;
   terminal: boolean;

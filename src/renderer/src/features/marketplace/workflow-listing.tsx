@@ -39,7 +39,8 @@ import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { usePluginNames } from '@renderer/stores/plugin-names'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openSession, openWorkflowEditor, type MarketplaceTab } from '@renderer/stores/view'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
+import { openWorkflowEditor, type MarketplaceTab } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
 import { checkCommunityListingUpdate } from './detail-update-check'
 import { ItemAlert, ItemBones, ItemFrame, ItemGone, ItemNotice, ItemUnread } from './item-frame'
@@ -400,7 +401,7 @@ function useWorkflowFacts(entry: WireWorkflowEntry): (MarketFact | null | false)
       value: session
         ? session.title || t('workflow.approval.untitled')
         : (pluginName(origin.sessionId) ?? t('workflow.side.sessionGone')),
-      onClick: session ? () => openSession(session.id, session.projectPath) : undefined,
+      onClick: session ? () => openSessionHome(session) : undefined,
     },
     backs && {
       label: t('workflow.facts.sendBack'),

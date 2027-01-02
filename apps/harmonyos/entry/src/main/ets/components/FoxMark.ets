@@ -1,6 +1,21 @@
-// Yuyu Code brand badge & status indicator primitives.
+// Yuyu Code brand badge, flat fish mark & status indicator primitives.
 
 import type { ThemePalette } from '../theme/Palette';
+
+@Component
+export struct YuyuFish {
+  @Prop fishSize: number = 30;
+  @Prop syncLoadImage: boolean = false;
+
+  build() {
+    Image($r('app.media.start_window_icon'))
+      .width(this.fishSize)
+      .height(this.fishSize)
+      .objectFit(ImageFit.Contain)
+      .syncLoad(this.syncLoadImage)
+      .accessibilityLevel('no');
+  }
+}
 
 @Component
 export struct FoxBadge {

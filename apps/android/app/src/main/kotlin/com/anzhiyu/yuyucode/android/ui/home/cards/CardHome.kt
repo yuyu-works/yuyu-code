@@ -13,6 +13,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -197,7 +198,7 @@ internal fun CardHome(
     LazyColumn(
         state = listState,
         userScrollEnabled = reorder.draggingItemKey == null,
-        modifier = Modifier.fillMaxSize().then(
+        modifier = Modifier.fillMaxSize().testTag("home_list").then(
             if (transparentBackground && !sidebar) Modifier else Modifier.background(Palette.colors.desk),
         ).padding(top = top),
         contentPadding = PaddingValues(top = if (sidebar) 0.dp else 6.dp, bottom = bottom),

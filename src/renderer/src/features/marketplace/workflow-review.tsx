@@ -11,7 +11,7 @@ import { errorCode, errorMessage } from '@renderer/lib/host'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openSession } from '@renderer/stores/view'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import {
   DialogPart,
   MarketDialog,
@@ -145,11 +145,7 @@ function ApprovalForm({
             {t('workflow.approval.agentInBefore', {
               agent: agentName(origin.agentId, scope.hostId),
             })}
-            <button
-              type="button"
-              className="k-mkt-link"
-              onClick={() => openSession(session.id, session.projectPath)}
-            >
+            <button type="button" className="k-mkt-link" onClick={() => openSessionHome(session)}>
               {session.title || t('workflow.approval.untitled')}
             </button>
             {t('workflow.approval.agentInAfter')}

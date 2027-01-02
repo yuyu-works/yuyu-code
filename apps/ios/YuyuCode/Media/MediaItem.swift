@@ -320,7 +320,6 @@ enum MediaLoading {
     let cacheKey = item.cacheKey(hostId: host.id)
     let variant = MediaThumbnailVariant(width: Double(size.width), height: Double(size.height), scale: Double(scale))
     let label = item.label
-    let pixels = CGSize(width: size.width * scale, height: size.height * scale)
     let decode: @Sendable (Data, MediaFile?) async throws -> (thumbnail: UIImage, cost: Int) = { data, media in
       if let svg = svgSource(data, media: media, label: label) {
         guard let rendered = await BlockRenderer.shared.renderSvg(svg) else { throw MediaFailure.unreadable }
@@ -328,7 +327,7 @@ enum MediaLoading {
         return (rendered.image, cost)
       }
       let image = await Task.detached(priority: .userInitiated) {
-        downsampled(data, filling: pixels, scale: scale)
+        downsampled(data, filling: size, scale: scale)
       }.value
       guard let image, let picture = image.cgImage else { throw MediaFailure.unreadable }
       return (image, picture.bytesPerRow * picture.height)
@@ -675,10 +674,19 @@ enum MediaLoading {
     return text
   }
 
-  /// The picture scaled down to cover `pixels`, turned upright, without decoding it whole; nil for
-  /// bytes that are no picture.
-  private nonisolated static func downsampled(_ data: Data, filling pixels: CGSize, scale: CGFloat) -> UIImage? {
-    let picture = decoded(data) { size in min(1, max(pixels.width / size.width, pixels.height / size.height)) }
+  /// The picture scaled down to fit within `size` points at `scale`, turned upright, without
+  /// decoding it whole; nil for bytes that are no picture.
+  nonisolated static func downsampled(_ data: Data, fitting size: CGSize, scale: CGFloat) -> UIImage? {
+    let pixels = CGSize(width: max(1, size.width * scale), height: max(1, size.height * scale))
+    let fit = { (orig: CGSize) in min(1, pixels.width / orig.width, pixels.height / orig.height) }
+    return decoded(data, scaling: fit).map { UIImage(cgImage: $0.image, scale: scale, orientation: .up) }
+  }
+
+  /// The picture scaled down to cover `size` points at `scale`, turned upright, without decoding it
+  /// whole; nil for bytes that are no picture.
+  nonisolated static func downsampled(_ data: Data, filling size: CGSize, scale: CGFloat) -> UIImage? {
+    let pixels = CGSize(width: max(1, size.width * scale), height: max(1, size.height * scale))
+    let picture = decoded(data) { orig in min(1, max(pixels.width / orig.width, pixels.height / orig.height)) }
     return picture.map { UIImage(cgImage: $0.image, scale: scale, orientation: .up) }
   }
 

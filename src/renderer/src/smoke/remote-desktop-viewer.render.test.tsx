@@ -1925,6 +1925,74 @@ it.each(['locked', 'watch', 'disconnected', 'new host'])(
   },
 )
 
+it('keeps the shortcut editor open while locked, disables saving, and still closes on disconnect or host/account switch', async () => {
+  account('one')
+  const request = mockShortcutHost({})
+  const keyboard = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
+  const viewer = mount({}, { hostPlatform: 'darwin' })
+  drawCurrentCanvas()
+  await click((await shortcutMenu()).getByText('Add…'))
+  const dialog = within(screen.getByRole('dialog'))
+  const record = button('Record shortcut')
+  fireEvent.keyDown(record, { code: 'KeyK', key: 'K', shiftKey: true, metaKey: true })
+  fireEvent.change(dialog.getByRole('textbox'), { target: { value: 'Commit' } })
+
+  patch({ locked: 'pictured' })
+  await settle()
+
+  expect(screen.getByRole('dialog')).toBeTruthy()
+  expect((dialog.getByRole('textbox') as HTMLInputElement).value).toBe('Commit')
+  expect(record.textContent).toBe('⇧⌘K')
+  expect((button('Save') as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.click(button('Save'))
+  expect(writes(request)).toEqual([])
+  const stage = document.querySelector('.k-rd-stage')!
+  fireEvent.keyDown(stage, { key: 'a', code: 'KeyA' })
+  fireEvent.keyUp(stage, { key: 'a', code: 'KeyA' })
+  expect(keyboard).not.toHaveBeenCalled()
+
+  patch({ locked: null })
+  await settle()
+  expect((button('Save') as HTMLButtonElement).disabled).toBe(false)
+  expect((dialog.getByRole('textbox') as HTMLInputElement).value).toBe('Commit')
+  await click('Save')
+  expect(writes(request)).toHaveLength(1)
+
+  await click((await shortcutMenu()).getByText('Manage shortcuts…'))
+  patch({ locked: 'dark' })
+  await settle()
+  expect(screen.getByRole('dialog')).toBeTruthy()
+  expect((button('Add') as HTMLButtonElement).disabled).toBe(true)
+  expect((button('Copy') as HTMLButtonElement).disabled).toBe(true)
+
+  // Account switch still closes the editor.
+  account('two')
+  await settle()
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  // Disconnect and host switch still close the editor.
+  account('one')
+  patch({ locked: null })
+  await settle()
+  await click((await shortcutMenu()).getByText('Manage shortcuts…'))
+  expect(screen.getByRole('dialog')).toBeTruthy()
+  patch({ phase: 'reconnecting', viewerId: null })
+  await settle()
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  patch({ phase: 'live', viewerId: 'viewer-2' })
+  await settle()
+  await click((await shortcutMenu()).getByText('Manage shortcuts…'))
+  expect(screen.getByRole('dialog')).toBeTruthy()
+  viewer.rerender(
+    <TooltipProvider>
+      <RemoteDesktopViewer hostId="next" name="Next" routeKind="relay" />
+    </TooltipProvider>,
+  )
+  await settle()
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
 it('rejects duplicate keys and restores a deleted preset with its original name', async () => {
   const request = mockShortcutHost({
     mac: [

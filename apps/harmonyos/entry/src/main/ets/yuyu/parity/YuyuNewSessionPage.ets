@@ -5,6 +5,7 @@ import type { ArtifactSummary, PendingSystemShare, SessionSummary, StepPick, Wor
 import { AgentGuide } from '../../components/AgentGuide';
 import { AgentBubble } from '../../components/AgentMark';
 import { BackStep } from '../../components/BackStep';
+import { YuyuFish } from '../../components/FoxMark';
 import { GlassButton } from '../../components/GlassParts';
 import { TurnDots } from '../../components/TurnDots';
 import { TaskStepsCard } from '../../components/WorkflowSheet';
@@ -529,7 +530,7 @@ export struct YuyuNewSessionPage {
   private Opening() {
     if (this.empty) {
       Row({ space: 10 }) {
-        Image($r('app.media.onboarding_fox')).width(this.font(30)).height(this.font(30)).accessibilityLevel('no');
+        YuyuFish({ fishSize: this.font(30) });
         Text(this.greeting).fontFamily(SERIF_FONT_FAMILY).fontSize(this.font(26))
           .letterSpacing(-0.4).fontColor(this.palette.ink).wordBreak(WordBreak.BREAK_WORD).layoutWeight(1);
       }

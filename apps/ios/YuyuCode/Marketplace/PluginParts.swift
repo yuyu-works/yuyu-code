@@ -331,10 +331,27 @@ final class MarketRemoteIconStore {
     return !url.pathExtension.lowercased().hasPrefix("svg")
   }
 
+  nonisolated enum ContentMode: String, Sendable {
+    case fit
+    case fill
+  }
+
+  private static func cacheKey(
+    for urlString: String, fitting size: CGSize, scale: CGFloat, contentMode: ContentMode
+  ) -> String {
+    let w = max(1, Int((size.width * scale).rounded(.up)))
+    let h = max(1, Int((size.height * scale).rounded(.up)))
+    return "\(urlString)#\(contentMode.rawValue)-\(w)x\(h)"
+  }
+
   /// 同步读取内存缓存中的已解码位图，命中后可直接无闪烁绘制。
-  func cached(for urlString: String) -> UIImage? {
+  func cached(
+    for urlString: String, fitting size: CGSize, scale: CGFloat, contentMode: ContentMode = .fit
+  ) -> UIImage? {
     guard remoteFetchAllowed else { return nil }
-    return cache.object(forKey: urlString as NSString)
+    let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+    let key = Self.cacheKey(for: trimmed, fitting: size, scale: scale, contentMode: contentMode)
+    return cache.object(forKey: key as NSString)
   }
 
   /// Clears in-memory and URL cache entries when switching server instances.
@@ -346,35 +363,47 @@ final class MarketRemoteIconStore {
     session.configuration.urlCache?.removeAllCachedResponses()
   }
 
-  /// 异步拉取并解码远程图标；同一地址的并发请求自动合并，失败地址记录防抖。
-  func load(_ urlString: String) async -> UIImage? {
+  /// 异步拉取并解码远程图标；同一地址与尺寸的并发请求自动合并，失败地址记录防抖。
+  func load(
+    _ urlString: String, fitting size: CGSize, scale: CGFloat, contentMode: ContentMode = .fit
+  ) async -> UIImage? {
     guard remoteFetchAllowed else { return nil }
     let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-    if let hit = cache.object(forKey: trimmed as NSString) { return hit }
+    let key = Self.cacheKey(for: trimmed, fitting: size, scale: scale, contentMode: contentMode)
+    if let hit = cache.object(forKey: key as NSString) { return hit }
     if failed.contains(trimmed) { return nil }
     guard Self.isRemoteURL(trimmed), let url = URL(string: trimmed) else { return nil }
 
-    if let running = inFlight[trimmed] {
-      return await running.value
+    if let running = inFlight[key] {
+      let image = await running.value
+      guard !running.isCancelled else { return nil }
+      return image
     }
 
     let urlSession = session
-    let task = Task<UIImage?, Never> {
+    let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
       var request = URLRequest(url: url)
       request.setValue("image/png,image/webp,image/jpeg,image/*;q=0.8", forHTTPHeaderField: "Accept")
       guard let (data, response) = try? await urlSession.data(for: request) else { return nil }
       if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) { return nil }
       if let mime = response.mimeType?.lowercased(), mime.contains("svg") || mime.hasPrefix("text/") { return nil }
       guard !data.isEmpty, data.count <= 2 * 1024 * 1024 else { return nil }
-      return UIImage(data: data)
+      switch contentMode {
+      case .fit:
+        return MediaLoading.downsampled(data, fitting: size, scale: scale)
+      case .fill:
+        return MediaLoading.downsampled(data, filling: size, scale: scale)
+      }
     }
-    inFlight[trimmed] = task
+    inFlight[key] = task
     let image = await task.value
-    inFlight[trimmed] = nil
+    if inFlight[key] == task { inFlight[key] = nil }
+    guard !task.isCancelled else { return nil }
 
     if let image {
-      let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
-      cache.setObject(image, forKey: trimmed as NSString, cost: max(1, cost))
+      let cost = image.cgImage.map { $0.bytesPerRow * $0.height }
+        ?? Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+      cache.setObject(image, forKey: key as NSString, cost: max(1, cost))
     } else {
       failed.insert(trimmed)
     }

@@ -47,6 +47,22 @@ extension HostClient {
     try await call("bots.get", ["botId": .string(botId)])
   }
 
+  /// Reads today's spend for a Bot (`bots.spend`) over `[from, to)` in epoch milliseconds.
+  /// Returns `nil` without sending a request when `features` omits `bot-work-spend`.
+  public func botSpend(
+    _ botId: String, from: Double, to: Double, features: Set<String>
+  ) async throws -> BotSpend? {
+    guard features.contains(botWorkSpendFeature) else { return nil }
+    return try await call(
+      "bots.spend",
+      [
+        "botId": .string(botId),
+        "from": .double(from),
+        "to": .double(to),
+      ]
+    )
+  }
+
   public func botChats(_ botId: String, archived: Bool, before: BotChatPage.Cursor) async throws -> BotChatsResult {
     try await call(
       "bots.chats",

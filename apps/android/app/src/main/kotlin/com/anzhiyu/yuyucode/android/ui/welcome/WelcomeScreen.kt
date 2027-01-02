@@ -21,14 +21,16 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -70,19 +72,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,7 +91,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.BuildConfig
-import com.anzhiyu.yuyucode.android.R
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
@@ -154,7 +151,7 @@ private fun downloadClip(url: String): ClipData {
  * so in-progress onboarding restores cleanly across app upgrades.
  */
 internal enum class WelcomeStep {
-    /** Brand paper-snow welcome stage with language selector and Get started CTA. */
+    /** Sea-and-paper-boat welcome stage with language selector and Get started CTA. */
     Welcome,
 
     /** Step 1: Choose between "With a Kettu account" and "Local". */
@@ -201,7 +198,7 @@ private val EaseOutQuint = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 /**
  * Kettu Android onboarding flow aligned 1:1 with `g13-system` hi-fi screens and iOS PR #222.
- * Features the paper-snow stage, Source Serif 4 titles, localized step pager, Kettu blue toggles,
+ * Features the sea illustrations, Source Serif 4 titles, localized step pager, Kettu blue toggles,
  * 3x3 DotMatrix loading indicators, and thumb-reachable footer actions.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -407,16 +404,10 @@ fun WelcomeScreen(
             .background(colors.app),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top paper-snow stage sized per step to keep body + footer thumb-reachable
-            // while reserving top clearance below the floating back button on narrow screens.
-            val topSafeInset = rememberTopSafeInsetDp()
-            val hasAccountComputers = accountComputers == null || accountComputers!!.isNotEmpty()
-            val stageHeight = welcomeStageHeightDp(
-                step = step,
-                topSafeInset = topSafeInset,
-                hasAccountComputers = hasAccountComputers,
-                hasPairedHosts = ui.hosts.isNotEmpty(),
-            )
+            // Top sea-and-boat stage sized per step to keep body + footer thumb-reachable.
+            val screenHeightDp = LocalConfiguration.current.screenHeightDp
+            val hasComputers = !accountComputers.isNullOrEmpty() || ui.hosts.isNotEmpty()
+            val paired = ui.hosts.isNotEmpty()
             AnimatedContent(
                 targetState = step,
                 transitionSpec = {
@@ -424,30 +415,25 @@ fun WelcomeScreen(
                 },
                 label = "onboardingStage",
             ) { currentStep ->
-                val reserveBackClearance = currentStep != WelcomeStep.Welcome &&
-                    !(currentStep == WelcomeStep.PairOrDone && ui.hosts.isNotEmpty())
-                OnboardingSnowStage(
-                    height = stageHeight,
-                    showNearHill = currentStep == WelcomeStep.Welcome ||
-                        currentStep == WelcomeStep.Choose ||
-                        currentStep == WelcomeStep.Computers ||
-                        (currentStep == WelcomeStep.PairOrDone && ui.hosts.isNotEmpty()),
-                    reserveBackButtonClearance = reserveBackClearance,
+                OnboardingSeaStage(
+                    scene = welcomeSeaScene(currentStep, paired = paired),
+                    // The outgoing painting keeps its own crop until it finishes fading out.
+                    height = welcomeStageHeight(currentStep, hasComputers, paired, screenHeightDp),
                 ) {
                     when (currentStep) {
                         WelcomeStep.Welcome -> WelcomeStageArt()
                         WelcomeStep.Choose -> ChooseStageArt()
                         WelcomeStep.SignIn -> SignInStageArt(deviceLimitHit = deviceLimitHit)
-                        WelcomeStep.Computers -> ComputersStageArt(
-                            hasComputers = !accountComputers.isNullOrEmpty() || ui.hosts.isNotEmpty(),
-                        )
+                        WelcomeStep.Computers -> ComputersStageArt(hasComputers = hasComputers)
                         WelcomeStep.Install -> ComputersStageArt(hasComputers = false)
                         WelcomeStep.Notifications -> NotificationsStageArt()
                         WelcomeStep.LocalNetwork -> LocalNetworkStageArt()
-                        WelcomeStep.PairOrDone -> PairStageArt(paired = ui.hosts.isNotEmpty())
+                        WelcomeStep.PairOrDone -> PairStageArt(paired = paired)
                     }
                 }
             }
+
+            Spacer(Modifier.height(16.dp))
 
             // Body & footer content with smooth upward rise
             AnimatedContent(
@@ -633,13 +619,20 @@ fun WelcomeScreen(
 
         // Top-left back button on steps after Welcome (hidden while full-screen scanner is open)
         if (backStack.size > 1 && !scannerVisible && !(step == WelcomeStep.PairOrDone && ui.hosts.isNotEmpty())) {
-            WelcomeBackButton(
-                onClick = ::pop,
+            Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .topSafeInsetPadding()
-                    .padding(start = 16.dp, top = 8.dp),
-            )
+                    .padding(start = 16.dp, top = 8.dp)
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(colors.card.copy(alpha = 0.86f))
+                    .border(0.5.dp, colors.line, CircleShape)
+                    .clickable(onClick = ::pop),
+                contentAlignment = Alignment.Center,
+            ) {
+                YuyuIconView(icon = YuyuIcon.Back, size = 18.dp, tint = colors.ink)
+            }
         }
 
         // Top-right language selector pill on the landing step
@@ -740,212 +733,144 @@ private fun OpenedInvitation(app: AppModel, activity: AppCompatActivity) {
     }
 }
 
-internal val WELCOME_BACK_BUTTON_CLEARANCE_DP = 56.dp
-
-internal fun welcomeStageHeightDp(
-    step: WelcomeStep,
-    topSafeInset: Dp,
-    hasAccountComputers: Boolean,
-    hasPairedHosts: Boolean,
-): Dp {
-    if (step == WelcomeStep.Welcome) return 340.dp
-    val showBackClearance = !(step == WelcomeStep.PairOrDone && hasPairedHosts)
-    val baseArtHeight = when (step) {
-        WelcomeStep.Welcome -> 340.dp
-        WelcomeStep.Choose -> 150.dp
-        WelcomeStep.SignIn -> 168.dp
-        WelcomeStep.Computers -> if (hasAccountComputers) 148.dp else 172.dp
-        WelcomeStep.Install -> 172.dp
-        WelcomeStep.Notifications -> 174.dp
-        WelcomeStep.LocalNetwork -> 160.dp
-        WelcomeStep.PairOrDone -> if (hasPairedHosts) 190.dp else 172.dp
-    }
-    return if (showBackClearance) {
-        topSafeInset + WELCOME_BACK_BUTTON_CLEARANCE_DP + baseArtHeight
-    } else {
-        topSafeInset + baseArtHeight
-    }
-}
-
-@Composable
-internal fun WelcomeBackButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    val backLabel = YuyuStrings.t("Back")
-    Box(
-        modifier = modifier
-            .size(38.dp)
-            .clip(CircleShape)
-            .background(colors.card.copy(alpha = 0.86f))
-            .border(0.5.dp, colors.line, CircleShape)
-            .semantics(mergeDescendants = true) { contentDescription = backLabel }
-            .clickable(onClickLabel = backLabel, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        YuyuIconView(icon = YuyuIcon.Back, size = 18.dp, tint = colors.ink)
-    }
-}
-
-/** Paper-snow stage backdrop: sky gradient + three snow dot grids + far/near hills. */
-@Composable
-internal fun OnboardingSnowStage(
-    height: Dp,
-    showNearHill: Boolean,
-    reserveBackButtonClearance: Boolean = false,
-    content: @Composable BoxScope.() -> Unit,
-) {
-    val colors = Palette.colors
-    val sky = if (colors.isDark) Color(0xFF1F2A3D) else Color(0xFFE8F0FC)
-    val midSky = if (colors.isDark) Color(0xFF1A2230) else Color(0xFFF0F5FD)
-    val page = colors.app
-    val farHillA = if (colors.isDark) Color(0xFF1B2332) else Color(0xFFF2F6FD)
-    val farHillB = if (colors.isDark) Color(0xFF171D28) else Color(0xFFF6F9FE)
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(height)
-            .background(
-                Brush.verticalGradient(
-                    0f to sky,
-                    0.7f to midSky,
-                    1f to page,
-                ),
-            ),
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val grids = listOf(
-                Triple(61.dp.toPx() to 67.dp.toPx(), 7.dp.toPx() to 12.dp.toPx(), 1.6.dp.toPx() to 0.85f),
-                Triple(37.dp.toPx() to 41.dp.toPx(), 23.dp.toPx() to 5.dp.toPx(), 1.2.dp.toPx() to 0.65f),
-                Triple(113.dp.toPx() to 97.dp.toPx(), 50.dp.toPx() to 40.dp.toPx(), 2.2.dp.toPx() to 0.78f),
-            )
-            for ((stepPair, originPair, stylePair) in grids) {
-                var y = originPair.second + stepPair.second / 2f
-                while (y < h) {
-                    var x = originPair.first + stepPair.first / 2f
-                    while (x < w) {
-                        drawCircle(
-                            color = Color.White.copy(alpha = stylePair.second),
-                            radius = stylePair.first,
-                            center = Offset(x, y),
-                        )
-                        x += stepPair.first
-                    }
-                    y += stepPair.second
-                }
-            }
-            drawOval(
-                color = farHillA,
-                topLeft = Offset(-w * 0.45f, h - 84.dp.toPx()),
-                size = Size(w * 1.15f, 160.dp.toPx()),
-            )
-            drawOval(
-                color = farHillB,
-                topLeft = Offset(w * 0.25f, h - 98.dp.toPx()),
-                size = Size(w * 1.15f, 180.dp.toPx()),
-            )
-            if (showNearHill) {
-                drawOval(
-                    color = page,
-                    topLeft = Offset(-w * 0.22f, h - 68.dp.toPx()),
-                    size = Size(w * 1.44f, 170.dp.toPx()),
-                )
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (reserveBackButtonClearance) {
-                        Modifier
-                            .topSafeInsetPadding()
-                            .padding(top = WELCOME_BACK_BUTTON_CLEARANCE_DP)
-                    } else {
-                        Modifier
-                    },
-                ),
-            content = content,
-        )
-
-        if (!showNearHill) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(42.dp)
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, page))),
-            )
-        }
-    }
-}
-
-/** Welcome landing illustration: fox mascot + greeting bubble + 6 floating agent tiles. */
+/** Welcome landing overlay: four agent tiles in the sky and greeting bubble above-left of the orange sail. */
 @Composable
 private fun BoxScope.WelcomeStageArt() {
     val colors = Palette.colors
-    FloatingAgentTile("claude-code", -6f, Modifier.align(Alignment.TopStart).padding(start = 26.dp, top = 88.dp))
-    FloatingAgentTile("codex", 5f, Modifier.align(Alignment.TopEnd).padding(end = 26.dp, top = 112.dp))
-    FloatingAgentTile("opencode", 4f, Modifier.align(Alignment.CenterStart).padding(start = 18.dp, top = 40.dp))
-    FloatingAgentTile("copilot", -5f, Modifier.align(Alignment.CenterEnd).padding(end = 20.dp, top = 56.dp))
-    FloatingAgentTile("gemini", -3f, Modifier.align(Alignment.BottomStart).padding(start = 34.dp, bottom = 32.dp))
-    FloatingAgentTile("pi", 6f, Modifier.align(Alignment.BottomEnd).padding(end = 34.dp, bottom = 32.dp))
+    val bubbleShape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 4.dp)
 
-    Image(
-        painter = painterResource(id = R.drawable.onboarding_fox),
-        contentDescription = null,
-        contentScale = ContentScale.Fit,
+    BoxWithConstraints(
         modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .padding(bottom = 14.dp)
-            .size(196.dp),
-    )
-
-    Surface(
-        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 4.dp),
-        color = colors.card,
-        shadowElevation = 6.dp,
-        modifier = Modifier
-            .align(Alignment.Center)
-            .offset(x = 76.dp, y = (-30).dp)
-            .border(
-                0.5.dp,
-                colors.line,
-                RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 4.dp),
-            ),
+            .fillMaxSize()
+            .topSafeInsetPadding(),
     ) {
-        Text(
-            text = YuyuStrings.t("Hi, I'm Kettu"),
-            style = YuyuType.buttonSmall,
-            color = colors.ink,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-        )
+        val compactHeight = maxHeight < 185.dp
+        if (compactHeight) {
+            val tileSize = 38.dp
+            FloatingAgentTile(
+                agentId = "claude-code",
+                angle = -7f,
+                size = tileSize,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 18.dp, top = 10.dp),
+            )
+            Surface(
+                shape = bubbleShape,
+                color = colors.card,
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 18.dp + tileSize + 10.dp, top = 14.dp, end = 128.dp)
+                    .border(0.5.dp, colors.line, bubbleShape),
+            ) {
+                Text(
+                    text = YuyuStrings.t("Hi, I'm Kettu"),
+                    style = YuyuType.buttonSmall,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        } else {
+            val tileSize = when {
+                maxHeight < 216.dp -> 32.dp
+                maxWidth < 350.dp || maxHeight < 248.dp -> 40.dp
+                else -> 48.dp
+            }
+            val topEdge = (maxHeight * 0.04f).coerceIn(8.dp, 16.dp)
+            val secondTileStart = (maxWidth * 0.34f - tileSize / 2).coerceAtLeast(20.dp + tileSize + 12.dp)
+            // The boat is positioned in the full painting, but the tiles start below the status bar.
+            val aboveSail = (maxHeight - rememberTopSafeInsetDp()) / 2 - 36.dp
+            val bubbleTop = minOf(maxHeight * 0.30f, aboveSail, 108.dp).coerceAtLeast(topEdge + tileSize + 4.dp)
+
+            FloatingAgentTile(
+                agentId = "claude-code",
+                angle = -7f,
+                size = tileSize,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 20.dp, top = topEdge + 4.dp),
+            )
+            FloatingAgentTile(
+                agentId = "opencode",
+                angle = 5f,
+                size = tileSize,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = secondTileStart, top = topEdge),
+            )
+            // Sit below the top-right language pill so it stays in open sky without colliding.
+            FloatingAgentTile(
+                agentId = "codex",
+                angle = 6f,
+                size = tileSize,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = if (maxWidth < 350.dp) 14.dp else 20.dp, top = 52.dp),
+            )
+            FloatingAgentTile(
+                agentId = "gemini",
+                angle = 4f,
+                size = tileSize,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 20.dp, top = (bubbleTop - 4.dp).coerceAtLeast(topEdge + tileSize + 12.dp)),
+            )
+            Surface(
+                shape = bubbleShape,
+                color = colors.card,
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 20.dp + tileSize + 10.dp, top = bubbleTop, end = tileSize + 28.dp)
+                    .border(0.5.dp, colors.line, bubbleShape),
+            ) {
+                Text(
+                    text = YuyuStrings.t("Hi, I'm Kettu"),
+                    style = YuyuType.buttonSmall,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
     }
 }
 
-/** Choose-mode stage art: compact fox flanked by laptop and server tiles (`g13-system/choose.html`). */
+/** Choose-mode overlay: laptop and server tiles floating in the left and right sky over the lighthouse scene. */
 @Composable
 private fun BoxScope.ChooseStageArt() {
-    FloatingIconTile(YuyuIcon.Laptop, -6f, Modifier.align(Alignment.BottomStart).padding(start = 38.dp, bottom = 26.dp))
-    FloatingIconTile(YuyuIcon.Server, 5f, Modifier.align(Alignment.BottomEnd).padding(end = 38.dp, bottom = 34.dp))
-    Image(
-        painter = painterResource(id = R.drawable.onboarding_fox),
-        contentDescription = null,
-        contentScale = ContentScale.Fit,
+    BoxWithConstraints(
         modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .padding(bottom = 8.dp)
-            .size(124.dp),
-    )
+            .fillMaxSize()
+            .topSafeInsetPadding(),
+    ) {
+        val tileSize = if (maxHeight < 185.dp) 40.dp else 46.dp
+        FloatingIconTile(
+            icon = YuyuIcon.Laptop,
+            angle = -6f,
+            size = tileSize,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = (maxWidth * 0.28f).coerceAtLeast(66.dp), top = 8.dp),
+        )
+        FloatingIconTile(
+            icon = YuyuIcon.Server,
+            angle = 5f,
+            size = tileSize,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = 24.dp, top = 12.dp),
+        )
+    }
 }
 
 /** Sign-in / devices-full stage art: tilted `kettu.sh` browser sheet (`signin.html` & `devices-full.html`). */
 @Composable
-internal fun BoxScope.SignInStageArt(deviceLimitHit: Boolean) {
+private fun BoxScope.SignInStageArt(deviceLimitHit: Boolean) {
     val colors = Palette.colors
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -953,10 +878,9 @@ internal fun BoxScope.SignInStageArt(deviceLimitHit: Boolean) {
         shadowElevation = 10.dp,
         modifier = Modifier
             .align(Alignment.BottomCenter)
-            .padding(horizontal = 24.dp)
-            .padding(bottom = 6.dp)
-            .widthIn(max = 216.dp)
-            .fillMaxWidth()
+            .padding(bottom = 12.dp)
+            .topSafeInsetPadding()
+            .width(216.dp)
             .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
     ) {
         Column(
@@ -1046,8 +970,9 @@ private fun BoxScope.LocalNetworkStageArt() {
         val cx = size.width / 2f
         val topY = size.height * 0.44f
         val bottomY = size.height * 0.68f
+        val lineColor = if (colors.isDark) Color.White.copy(alpha = 0.65f) else colors.control
         drawLine(
-            color = colors.control,
+            color = lineColor,
             start = Offset(cx - 10.dp.toPx(), topY),
             end = Offset(cx - 58.dp.toPx(), bottomY),
             strokeWidth = 1.6.dp.toPx(),
@@ -1055,7 +980,7 @@ private fun BoxScope.LocalNetworkStageArt() {
             pathEffect = dash,
         )
         drawLine(
-            color = colors.control,
+            color = lineColor,
             start = Offset(cx + 10.dp.toPx(), topY),
             end = Offset(cx + 58.dp.toPx(), bottomY),
             strokeWidth = 1.6.dp.toPx(),
@@ -1096,20 +1021,21 @@ private fun FloatingIconTile(
     icon: YuyuIcon,
     angle: Float,
     modifier: Modifier = Modifier,
+    size: Dp = 48.dp,
 ) {
     val colors = Palette.colors
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(size * 0.28f)
     Box(
         modifier = modifier
             .rotate(angle)
             .shadow(8.dp, shape, ambientColor = Color(0x331E325A), spotColor = Color(0x331E325A))
-            .size(48.dp)
+            .size(size)
             .clip(shape)
             .background(colors.card)
             .border(0.5.dp, colors.line, shape),
         contentAlignment = Alignment.Center,
     ) {
-        YuyuIconView(icon = icon, size = 22.dp, tint = colors.ink)
+        YuyuIconView(icon = icon, size = size * 0.46f, tint = colors.ink)
     }
 }
 
@@ -1118,30 +1044,33 @@ private fun FloatingAgentTile(
     agentId: String,
     angle: Float,
     modifier: Modifier = Modifier,
+    size: Dp = 46.dp,
 ) {
     val colors = Palette.colors
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(size * 0.28f)
     Box(
         modifier = modifier
             .rotate(angle)
             .shadow(8.dp, shape, ambientColor = Color(0x331E325A), spotColor = Color(0x331E325A))
-            .size(46.dp)
+            .size(size)
             .clip(shape)
             .background(colors.card)
             .border(0.5.dp, colors.line, shape),
         contentAlignment = Alignment.Center,
     ) {
-        AgentMark(agentId = agentId, size = 24.dp)
+        AgentMark(agentId = agentId, size = size * 0.52f)
     }
 }
 
 /** Computers / Install stage art: connected computer icons or tilted `kettu.sh/download` card. */
 @Composable
-internal fun BoxScope.ComputersStageArt(hasComputers: Boolean) {
+private fun BoxScope.ComputersStageArt(hasComputers: Boolean) {
     val colors = Palette.colors
     if (hasComputers) {
         Column(
-            modifier = Modifier.align(Alignment.Center),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .topSafeInsetPadding(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -1163,10 +1092,9 @@ internal fun BoxScope.ComputersStageArt(hasComputers: Boolean) {
             shadowElevation = 10.dp,
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(horizontal = 24.dp)
+                .topSafeInsetPadding()
                 .rotate(-3f)
-                .widthIn(max = 220.dp)
-                .fillMaxWidth()
+                .width(220.dp)
                 .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
         ) {
             Column(
@@ -1181,11 +1109,7 @@ internal fun BoxScope.ComputersStageArt(hasComputers: Boolean) {
                     Text(text = YuyuBrand.sitePage("/download", YuyuStrings.isChinese()), style = YuyuType.tag, color = colors.ink3)
                 }
                 Spacer(Modifier.height(10.dp))
-                Image(
-                    painter = painterResource(id = R.drawable.onboarding_site_fox),
-                    contentDescription = null,
-                    modifier = Modifier.size(28.dp),
-                )
+                YuyuBrandIcon(size = 28.dp, appIcon = YuyuAppIcon.Default, elevated = false)
                 Spacer(Modifier.height(10.dp))
                 Box(
                     modifier = Modifier
@@ -1343,47 +1267,46 @@ private fun BoxScope.NotificationsStageArt() {
     }
 }
 
-/** Pairing stage art: desktop QR window with `Settings › Remote access › Add device`, or paired fox. */
+/** Pairing stage art: desktop QR window, or upper-right computer tile over the harbor fleet once paired. */
 @Composable
-internal fun BoxScope.PairStageArt(paired: Boolean) {
+private fun BoxScope.PairStageArt(paired: Boolean) {
     val colors = Palette.colors
     if (paired) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                .fillMaxSize()
+                .topSafeInsetPadding(),
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.onboarding_fox_looking_up),
-                contentDescription = null,
-                modifier = Modifier.size(144.dp),
-            )
-            Box {
-                val shape = RoundedCornerShape(18.dp)
+            val tileSize = if (maxHeight < 140.dp) 52.dp else 64.dp
+            val badgeSize = if (maxHeight < 140.dp) 20.dp else 24.dp
+            val shape = RoundedCornerShape(tileSize * 0.28f)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 24.dp, top = 16.dp),
+            ) {
                 Box(
                     modifier = Modifier
                         .rotate(6f)
                         .shadow(8.dp, shape)
-                        .size(64.dp)
+                        .size(tileSize)
                         .clip(shape)
                         .background(colors.card)
                         .border(0.5.dp, colors.line, shape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    YuyuIconView(icon = YuyuIcon.Computer, size = 28.dp, tint = colors.ink)
+                    YuyuIconView(icon = YuyuIcon.Computer, size = tileSize * 0.44f, tint = colors.ink)
                 }
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .size(24.dp)
+                        .size(badgeSize)
                         .clip(CircleShape)
                         .background(colors.ok)
                         .border(2.dp, colors.card, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    YuyuIconView(icon = YuyuIcon.Check, size = 13.dp, tint = Color.White)
+                    YuyuIconView(icon = YuyuIcon.Check, size = badgeSize * 0.54f, tint = Color.White)
                 }
             }
         }
@@ -1394,10 +1317,10 @@ internal fun BoxScope.PairStageArt(paired: Boolean) {
             shadowElevation = 10.dp,
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(horizontal = 24.dp)
+                .topSafeInsetPadding()
+                .padding(horizontal = 60.dp)
                 .rotate(-2.5f)
-                .widthIn(max = 248.dp)
-                .fillMaxWidth()
+                .width(248.dp)
                 .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
         ) {
             Column(
@@ -1746,6 +1669,7 @@ private fun WelcomeStepChooseMode(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OnboardingModeCard(
     selected: Boolean,
@@ -1780,17 +1704,12 @@ private fun OnboardingModeCard(
         ) {
             leading()
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
+                    itemVerticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(
-                        text = title,
-                        style = YuyuType.rowTitle,
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Text(text = title, style = YuyuType.rowTitle, color = colors.ink)
                     if (!badgeText.isNullOrBlank()) {
                         YuyuTag(text = badgeText)
                     }

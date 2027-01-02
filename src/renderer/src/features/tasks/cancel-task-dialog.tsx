@@ -17,7 +17,7 @@ import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openSession } from '@renderer/stores/view'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { currentStep } from './current-step'
 import { stepTitle } from './model'
 import { useWorkflowSource } from './use-workflow-source'
@@ -79,7 +79,7 @@ export function CancelTaskDialog({
         .getState()
         .request(taskHost(target.id), () => host('tasks.cancel', { taskId: target.id }))
       onCancelled?.(target)
-      if (source) openSession(source.id, source.projectPath)
+      if (source) openSessionHome(source)
     } catch (error) {
       toast(errorMessage(error))
     } finally {
@@ -108,7 +108,7 @@ export function CancelTaskDialog({
               variant="ghost"
               size="sm"
               className={cn(BUTTON, 'text-secondary sm:mr-auto sm:-ml-2.75')}
-              onClick={() => openSession(source.id, source.projectPath)}
+              onClick={() => openSessionHome(source)}
             >
               {t('return.justBack')}
             </AlertDialogCancel>

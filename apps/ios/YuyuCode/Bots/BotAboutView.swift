@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import YuyuKit
 
 /// What a Bot is and can do, opened from its picture: its tasks, memory, files and the chat's
@@ -77,7 +78,11 @@ struct BotAboutView: View {
         offline: !online, host: host, botId: bot.id, fallbackName: bot.name, ground: Palette.desk,
         showStatusDot: false, surface: .hero, interactive: true, pokeTrigger: pokeToken)
     }
-    .refreshable { await read() }
+    .refreshable {
+      async let base: Void = read()
+      async let spendRefresh: Void = host.botSpends.refreshNow(botId: botId)
+      _ = await (base, spendRefresh)
+    }
     .toolbar {
       if let close {
         ToolbarItem(placement: .topBarLeading) {
@@ -132,6 +137,7 @@ struct BotAboutView: View {
           .multilineTextAlignment(.center)
           .padding(.top, 6)
       }
+      BotSpendHeaderRow(host: host, botId: bot.id)
       if let calls = bot.pausedCalls?.count, calls > 0 {
         Button("\(calls) calls turned away") { turnedAway = true }
           .buttonStyle(.secondary(.small))
@@ -191,7 +197,8 @@ struct BotAboutView: View {
         : working > 0
           ? String(localized: "\(working) working")
           : bot.map {
-            let today = BotTaskSections.build(from: host.requests(forBot: $0.id)).todayCount()
+            let today =
+              BotTaskSections.build(from: host.requests(forBot: $0.id)).todayCount()
               + host.handedOut(by: $0).todayCount()
             return String(localized: "\(today) today")
           },
@@ -290,7 +297,8 @@ struct BotAboutView: View {
   private func channelsValue(_ bot: BotView) -> String? {
     let active = BotDisplay.activeChannels(for: bot, allChannels: host.botChannels)
     if bot.isPrivate {
-      let names = active
+      let names =
+        active
         .filter { $0.takesPrivateChats(for: bot.id) }
         .map { $0.shownTitle(locale: WorkflowLocale.code) }
       guard !names.isEmpty else { return String(localized: "Off, private") }
@@ -356,5 +364,101 @@ struct BotAboutView: View {
       routinesOn = routines.routines.count { $0.botId == botId && $0.enabled }
     }
     _ = await (proposals, targets, servers)
+  }
+}
+
+/// Isolated spend subscriber so periodic refreshes update only this header row without
+/// re-evaluating `BotAboutView.body`, and multiple views share one poller on `host.botSpends`.
+private struct BotSpendHeaderRow: View {
+  let host: HostModel
+  let botId: String
+  @Environment(\.scenePhase) private var scenePhase
+
+  private struct WatchKey: Equatable {
+    let host: ObjectIdentifier
+    let botId: String
+    let active: Bool
+  }
+
+  private var watchActive: Bool {
+    scenePhase == .active && host.supportsBotWorkSpend && !host.wasRemoved
+  }
+
+  var body: some View {
+    let spend = host.botSpends.displayedSpend(for: botId)
+    ZStack {
+      Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+      if let spend, let display = BotDisplay.spendDisplay(for: spend) {
+        BotSpendBlock(display: display)
+          .padding(.top, 6)
+      }
+    }
+    .task(id: WatchKey(host: ObjectIdentifier(host), botId: botId, active: watchActive)) {
+      guard watchActive else { return }
+      await host.botSpends.watch(botId: botId)
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+      guard watchActive else { return }
+      host.botSpends.significantTimeChanged(botId: botId)
+    }
+  }
+}
+
+/// Today's spend beneath the Bot's profile summary, with any missing-hosts notice on its own
+/// smaller secondary line underneath (or shown alone when there is no spend).
+private struct BotSpendBlock: View {
+  let display: BotDisplay.SpendDisplay
+
+  private var singleLine: String {
+    display.spendSegments.joined(separator: " · ")
+  }
+
+  private var splitLines: (String, String)? {
+    guard display.spendSegments.count >= 2 else { return nil }
+    return (display.spendSegments[0], display.spendSegments.dropFirst().joined(separator: " · "))
+  }
+
+  var body: some View {
+    VStack(spacing: 3) {
+      if !display.spendSegments.isEmpty {
+        Group {
+          if let (first, second) = splitLines {
+            ViewThatFits(in: .horizontal) {
+              Text(verbatim: singleLine)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: true)
+              VStack(spacing: 2) {
+                Text(verbatim: first)
+                  .lineLimit(nil)
+                  .fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: second)
+                  .lineLimit(nil)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+            }
+          } else {
+            Text(verbatim: singleLine)
+              .lineLimit(nil)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        .font(Typography.facts)
+        .foregroundStyle(Palette.ink3)
+        .monospacedDigit()
+        .lineSpacing(2)
+        .multilineTextAlignment(.center)
+        .accessibilityElement(children: .combine)
+      }
+
+      if let note = display.missingHostsNote {
+        Text(verbatim: note)
+          .font(Typography.scaled(12, relativeTo: .caption))
+          .foregroundStyle(Palette.ink3)
+          .lineSpacing(2)
+          .lineLimit(nil)
+          .fixedSize(horizontal: false, vertical: true)
+          .multilineTextAlignment(.center)
+      }
+    }
   }
 }

@@ -3850,3 +3850,180 @@ test('Index opens Home sessions for computers in the list with other_account, re
     assert.deepEqual(toasts.splice(0), [expected], reason);
   }
 });
+
+test('opening remote desktop over existing pages renders FullScreenSlot reactively and survives layout, lock and background changes', () => {
+  // Model ArkUI's @BuilderParam behavior: when YuyuWideLayout enters its detail branch while
+  // hasDetail stays true, the inline arrow runs only once and mounts whatever @Builder it called.
+  // ets-page.mjs re-runs arrows on every draw, so capture the first mounted @Builder method and
+  // re-render only that builder across route changes (static regression guard also lives in
+  // arkui-bindings.test.mjs).
+  {
+    const { PanelCover: RemoteDesktopStub } = load('components/BackStep.ets', {
+      backSteps: { registerPanel: () => () => {}, notifyCover() {} },
+    });
+    const { page } = phone(true, { RemoteDesktopPage: RemoteDesktopStub });
+    const firstBuilderFor = setup => {
+      page.clearRoutes();
+      setup();
+      page.build = () => page.ShellLayout();
+      textOn(page);
+      const tabs = mountedComponent(page, YuyuShellTabs);
+      let mountedBuilder = '';
+      const proto = Object.getPrototypeOf(page);
+      const restore = [];
+      for (const name of Object.getOwnPropertyNames(proto)) {
+        if (!/^[A-Z]/.test(name) || typeof proto[name] !== 'function') continue;
+        const orig = page[name];
+        page[name] = function (...args) {
+          if (!mountedBuilder) mountedBuilder = name;
+          return orig.apply(this, args);
+        };
+        restore.push(() => { delete page[name]; });
+      }
+      try {
+        page.build = () => tabs.detail();
+        textOn(page);
+      } finally {
+        restore.forEach(fn => fn());
+      }
+      return mountedBuilder;
+    };
+
+    // Computer detail -> remote desktop while hasDetail stays true.
+    const detailBuilder = firstBuilderFor(() => page.openHostView('a'));
+    page.openHostManage('a', 'remoteDesktop');
+    page.build = () => page[detailBuilder]();
+    textOn(page);
+    assert.ok(mountedComponent(page, RemoteDesktopStub),
+      `${detailBuilder} must render RemoteDesktopPage when host_desktop is pushed over computer detail`);
+
+    // Reverse: remote desktop opened directly -> another page pushed over it.
+    const desktopBuilder = firstBuilderFor(() => page.openHostManage('a', 'remoteDesktop'));
+    page.pushShell({ kind: 'search' });
+    page.build = () => page[desktopBuilder]();
+    textOn(page);
+    assert.equal(mountedComponent(page, RemoteDesktopStub), undefined);
+    assert.equal(mountedComponent(page, YuyuShellPage)?.route?.kind, 'search',
+      `${desktopBuilder} must render a page pushed over host_desktop instead of going blank`);
+  }
+
+  // Full shell walk through YuyuShellTabs -> YuyuWideLayout -> ShellDetailSlot.
+  let mounts = 0;
+  let unmounts = 0;
+  const { PanelCover: RemoteDesktopStub } = load('components/BackStep.ets', {
+    backSteps: {
+      registerPanel: () => {
+        mounts++;
+        return () => { unmounts++; };
+      },
+      notifyCover() {},
+    },
+  });
+  const { page, store } = phone(true, { RemoteDesktopPage: RemoteDesktopStub });
+  page.build = () => page.ShellLayout();
+  textOn(page);
+  const slot = id => all(page, 'Column').find(node => node.id?.[0] === 'shell-' + id);
+
+  // 1. Computer detail -> remote desktop -> back returns one step to computer detail.
+  page.openHostView('a');
+  textOn(page);
+  const computerDetail = page.topRoute();
+  assert.deepEqual(computerDetail.parity, { kind: 'computers', hostId: 'a' });
+  assert.equal(mountedComponent(page, RemoteDesktopStub), undefined);
+
+  page.openHostManage('a', 'remoteDesktop');
+  textOn(page);
+  const desktop = mountedComponent(page, RemoteDesktopStub);
+  assert.ok(desktop);
+  assert.equal(desktop.hostId, 'a');
+  assert.equal(desktop.setupOnly, false);
+  assert.equal(page.wideWindow().fullScreen, true);
+  assert.equal(page.statusBarBackground(), LIGHT_PALETTE.app);
+
+  // Rotation, foldable unfold, tablet two-column split, app lock and background never rebuild it.
+  for (const [width, height] of [[390, 844], [844, 390], [832, 741], [1280, 800], [390, 844]]) {
+    page.viewportWidth = width;
+    page.viewportHeight = height;
+    textOn(page);
+    assert.equal(mountedComponent(page, RemoteDesktopStub), desktop, `${width}x${height}`);
+    if (width === 1280) {
+      assert.equal(slot('detail').width[0], 1280);
+      assert.equal(slot('root').visibility[0], 'Visibility.None');
+    }
+  }
+  page.security.locked = true;
+  textOn(page);
+  assert.equal(mountedComponent(page, RemoteDesktopStub), desktop);
+  page.security.locked = false;
+  textOn(page);
+  assert.equal(mountedComponent(page, RemoteDesktopStub), desktop);
+  page.hostForeground = false;
+  textOn(page);
+  assert.equal(mountedComponent(page, RemoteDesktopStub), desktop);
+  page.hostForeground = true;
+  textOn(page);
+  assert.equal(mountedComponent(page, RemoteDesktopStub), desktop);
+  assert.equal(mounts, 1);
+  assert.equal(unmounts, 0);
+
+  // Back pops only host_desktop and restores computer detail.
+  assert.equal(page.onBackPress(), true);
+  textOn(page);
+  assert.equal(page.topRoute(), computerDetail);
+  assert.equal(mountedComponent(page, RemoteDesktopStub), undefined);
+  assert.equal(mountedComponent(page, YuyuShellPage)?.route?.kind, 'computers');
+  assert.equal(unmounts, 1);
+
+  // 2. Permission guide (setupOnly: true) over computer detail -> back returns one step.
+  page.shellNav(computerDetail.id).openComputer('a', 'screenSetup');
+  textOn(page);
+  const guide = mountedComponent(page, RemoteDesktopStub);
+  assert.ok(guide);
+  assert.equal(guide.setupOnly, true);
+  assert.equal(page.onBackPress(), true);
+  textOn(page);
+  assert.equal(page.topRoute(), computerDetail);
+  assert.equal(mountedComponent(page, RemoteDesktopStub), undefined);
+
+  // 3. Session -> remote desktop -> back returns one step without closing activeSessionId.
+  page.clearRoutes();
+  page.openSessionInStack('a/s');
+  textOn(page);
+  const sessionRoute = page.topRoute();
+  page.openHostManage('a', 'remoteDesktop');
+  textOn(page);
+  assert.ok(mountedComponent(page, RemoteDesktopStub));
+  assert.equal(page.onBackPress(), true);
+  textOn(page);
+  assert.equal(page.topRoute(), sessionRoute);
+  assert.equal(store.activeSessionId, 'a/s');
+  assert.equal(mountedComponent(page, RemoteDesktopStub), undefined);
+
+  // 4. Direct from Computers tab -> remote desktop -> back preserves the root tab instance.
+  page.selectShellTab(3);
+  textOn(page);
+  const rootTab = mountedComponent(page, TabRoot);
+  page.openHostManage('a', 'remoteDesktop');
+  textOn(page);
+  assert.ok(mountedComponent(page, RemoteDesktopStub));
+  assert.equal(page.onBackPress(), true);
+  textOn(page);
+  assert.equal(page.topRoute(), undefined);
+  assert.equal(page.currentTab, 3);
+  assert.equal(mountedComponent(page, TabRoot), rootTab);
+
+  // 5. Tablet split view restores sidebar when leaving remote desktop.
+  page.viewportWidth = 1280;
+  page.viewportHeight = 800;
+  page.openHostView('a');
+  textOn(page);
+  assert.equal(slot('root').visibility[0], 'Visibility.Visible');
+  page.openHostManage('a', 'remoteDesktop');
+  textOn(page);
+  assert.equal(slot('root').visibility[0], 'Visibility.None');
+  assert.equal(slot('detail').width[0], 1280);
+  assert.equal(page.onBackPress(), true);
+  textOn(page);
+  assert.equal(slot('root').visibility[0], 'Visibility.Visible');
+  assert.equal(mountedComponent(page, YuyuShellPage)?.route?.kind, 'computers');
+});

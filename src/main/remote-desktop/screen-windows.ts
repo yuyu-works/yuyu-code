@@ -813,10 +813,13 @@ export function registerScreenWindowIpc(
     if (items !== undefined && !mayEdit(target.hostId)) throw new Error('Not the owner')
     if (items !== undefined && !Array.isArray(items)) throw new Error('Invalid shortcuts')
     const os = shortcutOS(target.platform)
-    const settings = (await (items === undefined
+    const clean = items && readRemoteDesktopShortcuts({ [os]: items })
+    // Only an empty list clears them. One with nothing usable in it is a mistake.
+    if (items?.length && !clean?.[os]?.length) throw new Error('Invalid shortcuts')
+    const settings = (await (clean === undefined
       ? hosts.call(target.hostId, 'settings.get', undefined)
       : hosts.call(target.hostId, 'settings.update', {
-          patch: { remoteDesktop: { shortcuts: readRemoteDesktopShortcuts({ [os]: items }) } },
+          patch: { remoteDesktop: { shortcuts: clean } },
         }))) as HostSettingsPart
     const shortcuts = settings.remoteDesktop?.shortcuts
     return shortcuts === undefined ? undefined : readRemoteDesktopShortcuts(shortcuts)

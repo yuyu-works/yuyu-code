@@ -318,6 +318,107 @@ public enum TabletSplitLayout {
   }
 }
 
+/// Pure navigation pruning rules when computers are filtered out for another account (such as
+/// switching accounts on the same server). Clears only local navigation state pointing at filtered
+/// computers without touching drafts, caches, or account data.
+public enum FilteredHostNavigation {
+  public struct Result<Selection: Equatable, Route: Equatable, Section: Hashable>: Equatable {
+    public var selection: Selection?
+    public var paths: [Section: [Route]]
+    public var section: Section
+    public var hostFilter: String?
+    public var changed: Bool
+
+    public init(
+      selection: Selection?,
+      paths: [Section: [Route]],
+      section: Section,
+      hostFilter: String?,
+      changed: Bool
+    ) {
+      self.selection = selection
+      self.paths = paths
+      self.section = section
+      self.hostFilter = hostFilter
+      self.changed = changed
+    }
+  }
+
+  /// Drops split selections, navigation stack suffixes, and host filters targeting any host in
+  /// `filteredHostIds`, falling back `section` to `homeSection` when the active selection or
+  /// navigation stack was cleared to empty.
+  public static func prune<Selection: Equatable, Route: Equatable, Section: Hashable>(
+    selection: Selection?,
+    paths: [Section: [Route]],
+    section: Section,
+    homeSection: Section,
+    hostFilter: String?,
+    filteredHostIds: Set<String>,
+    selectionHostId: (Selection) -> String,
+    routeHostId: (Route) -> String?
+  ) -> Result<Selection, Route, Section> {
+    guard !filteredHostIds.isEmpty else {
+      return Result(
+        selection: selection,
+        paths: paths,
+        section: section,
+        hostFilter: hostFilter,
+        changed: false
+      )
+    }
+
+    var nextSelection = selection
+    var clearedSelection = false
+    if let selected = selection, filteredHostIds.contains(selectionHostId(selected)) {
+      nextSelection = nil
+      clearedSelection = true
+    }
+
+    var nextPaths = paths
+    var clearedPathToEmpty = false
+    var changed = clearedSelection
+    for (tab, stack) in paths {
+      guard !stack.isEmpty else { continue }
+      let trimmed = Array(
+        stack.prefix { route in
+          guard let hostId = routeHostId(route) else { return true }
+          return !filteredHostIds.contains(hostId)
+        }
+      )
+      if trimmed.count != stack.count {
+        nextPaths[tab] = trimmed
+        changed = true
+        if trimmed.isEmpty, tab == section || tab == homeSection {
+          clearedPathToEmpty = true
+        }
+      }
+    }
+
+    var nextHostFilter = hostFilter
+    if let current = hostFilter, filteredHostIds.contains(current) {
+      nextHostFilter = nil
+      changed = true
+    }
+
+    var nextSection = section
+    if clearedSelection || clearedPathToEmpty, nextSection != homeSection {
+      nextSection = homeSection
+      changed = true
+    }
+
+    return Result(
+      selection: nextSelection,
+      paths: nextPaths,
+      section: nextSection,
+      hostFilter: nextHostFilter,
+      changed: changed
+    )
+  }
+}
+
+extension FilteredHostNavigation.Result: Sendable
+where Selection: Sendable, Route: Sendable, Section: Sendable {}
+
 /// Pure, idempotent state machine governing Column 3 (Workbench / Artifacts / Bot / Inbox detail)
 /// panel transitions and single-source animation policy.
 public enum TabletWorkbenchPanelMachine {

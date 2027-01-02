@@ -203,6 +203,7 @@ import { WorktreeRemovalHost } from '../components/WorktreeRemovalSheet';
 import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import { AppLockOverlay, PrivacyBlurVeil } from '../components/AppLockOverlay';
 import { YuyuPartsGallery } from '../yuyu/parity/YuyuPartsGallery';
+import { YuyuFish } from '../components/FoxMark';
 import { LaunchSplash } from '../components/LaunchSplash';
 import { PairingRequestSheet } from '../components/PairingRequestSheet';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../state/SecurityLockStore';
@@ -5731,7 +5732,7 @@ struct Index {
           wordmark: yuyuShownName(this.strings().language === 'zh-CN'),
           tagline: this.strings().welcomeTagline,
           dark: this.isDark(),
-          landsInSnow: this.store.showsOnboarding,
+          landsInSnow: false,
           reduceMotion: this.store.reduceMotion,
           onDone: () => {
             this.splashActive = false;
@@ -6011,10 +6012,7 @@ struct Index {
   @Builder
   private SplitEmptyDetailState() {
     Column({ space: 14 }) {
-      Image($r('app.media.onboarding_fox'))
-        .width(52)
-        .height(52)
-        .objectFit(ImageFit.Contain)
+      YuyuFish({ fishSize: 52 })
         .margin({ bottom: 2 });
 
       Column({ space: 6 }) {
@@ -6624,6 +6622,15 @@ struct Index {
   }
 
   @Builder
+  private ShellDetailSlot() {
+    if (this.topRoute()?.kind === 'host_desktop') {
+      this.FullScreenSlot();
+    } else {
+      this.SplitDetailSlot();
+    }
+  }
+
+  @Builder
   private MainTabs() {
     ForEach([this.shellOwner], (owner: string) => {
       WithTheme({ colorMode: this.isDark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
@@ -6635,13 +6642,7 @@ struct Index {
           wide: this.wideWindow(),
           hasDetail: this.topRoute() !== undefined || (this.currentTab === 0 &&
             (this.activeBotId.length > 0 || this.store.activeSessionId !== null)),
-          detail: (): void => {
-            if (this.topRoute()?.kind === 'host_desktop') {
-              this.FullScreenSlot();
-            } else {
-              this.SplitDetailSlot();
-            }
-          },
+          detail: (): void => { this.ShellDetailSlot(); },
           workbench: (): void => { this.SplitWorkbenchSlot(); },
           onToggleSidebar: (): void => this.toggleShellSidebar(),
           onToggleWorkbench: (): void => {

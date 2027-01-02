@@ -2361,12 +2361,18 @@ class AppModel(val context: Context) {
     }
 
     /** Loads offline demo host(s) in debug/benchmark builds without touching real paired hosts. */
-    fun loadDemoHostIfEmpty(bench: Boolean = false) {
+    fun loadDemoHostIfEmpty(
+        bench: Boolean = false,
+        benchLists: Boolean = false,
+        benchBots: Boolean = false,
+    ) {
         if (hostModels.isNotEmpty()) return
         val nowMs = System.currentTimeMillis().toDouble()
         val demoChannel = FixtureChannel.demo(
             nowMs = nowMs,
             bench = bench,
+            benchLists = bench && benchLists,
+            benchBots = bench && benchBots,
             includeInboxSamples = !bench,
             chinese = YuyuStrings.isChinese(),
         )
@@ -4715,6 +4721,11 @@ class AppModel(val context: Context) {
         // ProcessLifecycleOwner.onStop 约延迟 700ms 才回调，此时已处深后台：仅维持/更新已启动的保活，不再新起服务
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
         AppIconSwitcher.onLeftScreen(context)
+    }
+
+    /** Releases non-essential in-memory host caches when Android asks to trim memory. */
+    fun trimMemory() {
+        hostModels.values.toList().forEach { it.remote?.trimListCache() }
     }
 
     /** Invoked when the user taps Stop on the background keep-alive notification. */

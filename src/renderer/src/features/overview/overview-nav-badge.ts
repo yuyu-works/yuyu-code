@@ -143,8 +143,10 @@ function isOwnBotHostSender(
 ): boolean {
   if (sender.sender.kind !== 'bot' || !sender.bot) return false
   if (botHost(sender.bot.id) !== sender.hostId) return false
-  const session = sender.session ?? (sender.sessionId ? sessionsById[sender.sessionId] : undefined)
-  return session?.origin !== 'bot_work' && session?.bot?.role !== 'work'
+  if (!sender.sessionId) return sender.pendingDeliveries.length > 0
+  const session = sender.session ?? sessionsById[sender.sessionId]
+  if (!session) return false
+  return session.origin !== 'bot_work' && session.bot?.role !== 'work'
 }
 
 /**

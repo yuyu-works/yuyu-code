@@ -31,7 +31,9 @@ import { HostAwayAction } from '@renderer/features/shell/host-away-action'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
-import { openNewSession, openSession } from '@renderer/stores/view'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { openNewSession } from '@renderer/stores/view'
 import type { SourceState } from './use-workflow-source'
 import './source-notice.css'
 
@@ -131,7 +133,11 @@ function useLack(
         setBusy(true)
         try {
           await unarchiveSession(session)
-          openSession(session.id, session.projectPath)
+          const restored = useSessionsStore.getState().byId[session.id] ?? {
+            ...session,
+            archivedAt: null,
+          }
+          openSessionHome(restored)
         } catch (error) {
           toast(errorMessage(error))
         } finally {

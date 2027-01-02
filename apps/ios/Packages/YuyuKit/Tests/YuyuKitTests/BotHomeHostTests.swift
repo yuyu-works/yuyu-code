@@ -316,4 +316,38 @@ struct BotHomeHostTests {
       })
     #expect(snapshotBuilds == 0)
   }
+
+  @Test func archivedSessionsFilterSeparatesSameBotIdByResolvedHomeHost() throws {
+    func makeArchived(_ id: String, homeHostId: String?) throws -> SessionSummary {
+      var botObj: [String: JSONValue] = ["botId": .string(botId), "role": "work"]
+      if let homeHostId { botObj["homeHostId"] = .string(homeHostId) }
+      let json: JSONValue = [
+        "id": .string(id), "agentId": "claude-code", "projectPath": "/code/app", "scratch": false,
+        "title": "Archived", "status": "ready", "attention": "none", "permissionCount": 0,
+        "createdAt": 1, "updatedAt": 1, "origin": "bot_work", "missing": false, "archivedAt": 2,
+        "bot": .object(botObj),
+      ]
+      return try json.decode(as: SessionSummary.self)
+    }
+
+    let hosts = [
+      BotHomeHostSnapshot(hostId: hostA, botIds: [botId]),
+      BotHomeHostSnapshot(hostId: hostB, pairedDeviceHostIds: [deviceA: hostA], botIds: [botId]),
+    ]
+    let fromA = try makeArchived("arch-a", homeHostId: deviceA)
+    let fromB = try makeArchived("arch-b", homeHostId: nil)
+    let fromUnknown = try makeArchived("arch-u", homeHostId: deviceUnknown)
+    let all = [fromA, fromB, fromUnknown]
+    let resolve: (BotSessionRef) -> String = { ref in
+      BotHomeHost.resolve(sessionHostId: hostB, bot: ref, hosts: hosts)
+    }
+
+    let filteredA = ArchivedSessionsModel.filter(
+      all, project: .project("/code/app"), botId: botId, botHomeHostId: hostA, resolveBotHomeHost: resolve)
+    #expect(filteredA.map(\.id) == ["arch-a"])
+
+    let filteredB = ArchivedSessionsModel.filter(
+      all, project: .project("/code/app"), botId: botId, botHomeHostId: hostB, resolveBotHomeHost: resolve)
+    #expect(filteredB.map(\.id) == ["arch-b"])
+  }
 }

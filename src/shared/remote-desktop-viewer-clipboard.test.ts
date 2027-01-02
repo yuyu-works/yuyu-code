@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { RemoteDesktopInputEvent } from './remote-desktop'
+import { clipFrame } from './remote-desktop-clip'
 import {
   clipboardParts,
   REMOTE_DESKTOP_CLIPBOARD_CHARS,
@@ -81,6 +82,91 @@ describe('ViewerClipboard', () => {
     clipboard.reset()
     await clipboard.offer()
     expect(sent).toHaveLength(2)
+  })
+
+  it('goes back to what was shared before a text that never left', async () => {
+    const { state, clipboard, sent } = setUp()
+    const copy = async (text: string) => {
+      state.held = { kind: 'text', text }
+      await clipboard.offer()
+      return sent.length
+    }
+    const lost = (unsent: number) =>
+      clipboard.lane({ type: 'clip', viewerId: 'one', unsent }, async () => {})
+    for (const text of ['a', 'b', 'c']) await copy(text)
+    lost(1)
+    expect(await copy('c')).toBe(3)
+    lost(2)
+    expect(await copy('a')).toBe(3)
+    expect(await copy('c')).toBe(4)
+    lost(2)
+    expect(await copy('c')).toBe(4)
+    for (const part of clipboardParts(0, 'c')) await clipboard.receive(part)
+    lost(3)
+    expect(await copy('c')).toBe(4)
+  })
+
+  const png = Uint8Array.from(
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    ),
+  )
+  const enter = { kind: 'key', code: 'Enter', action: 'press' } as const
+  const click = { kind: 'mouseButton', button: 'left', action: 'down' } as const
+
+  it.each([
+    ['cancelled', true, true],
+    ['stored', true, true],
+    ['clicked away', true, true],
+    ['pasted', true, false],
+    ['cancelled', false, false],
+  ])('knows a text left out after a picture (%s, Enter: %s)', async (end, cut, again) => {
+    const { state, clipboard, sent } = setUp()
+    const lane = (data?: Uint8Array) =>
+      clipboard.lane(
+        { type: 'clip', viewerId: 'one', ...(data ? { data } : { open: true }) },
+        async () => {},
+      )
+    lane()
+    onTestFinished(() => clipboard.reset())
+    await clipboard.pasteImage(new Blob([png]))
+    if (cut) void clipboard.afterPaste(enter, () => {})
+    await clipboard.paste('caption', true)
+    if (end === 'cancelled') lane(clipFrame(4, 1))
+    else if (end === 'clicked away') void clipboard.afterPaste(click, () => {})
+    else clipboard.imageStatus(end as 'stored' | 'pasted', 1)
+    // A receipt clears the mark as the computer then holds the picture.
+    if (end === 'pasted') {
+      expect(sent).toHaveLength(1)
+      return
+    }
+    state.held = { kind: 'text', text: 'caption' }
+    await clipboard.offer()
+    expect(sent).toHaveLength(again ? 2 : 1)
+  })
+
+  it('goes on after a paste that failed', async () => {
+    const setup = setUp()
+    const clipboard = new ViewerClipboard({
+      own: { read: async () => ({ kind: 'none' }), write: setup.write },
+      send: () => {
+        throw new Error('closed')
+      },
+      type: () => {},
+      say: () => {},
+    })
+    onTestFinished(() => clipboard.reset())
+    clipboard.lane({ type: 'clip', viewerId: 'one', open: true }, async () => {})
+    const key = vi.fn()
+    const failed = clipboard.paste('hello', true)
+    const settled = expect(failed).rejects.toThrow('closed')
+    void clipboard.afterPaste({ ...enter, action: 'up' }, key)
+    const picture = clipboard.pasteImage(new Blob([png]))
+    await expect(clipboard.offer()).resolves.toBeUndefined()
+    await settled
+    await picture
+    expect(key).toHaveBeenCalledOnce()
   })
 
   /** A clipboard whose writes end when the test says so. */

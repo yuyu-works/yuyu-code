@@ -179,6 +179,7 @@ function scheduleRowReveal(
 /** What to open for the row of `sessionId` to show, or why the sidebar lists no such row. */
 function revealPlan(sessionId: string): SidebarRevealResult {
   const projectsState = useProjectsStore.getState()
+  const viewState = useViewStore.getState()
   return computeSessionRevealPlan({
     sessionId,
     sessionsById: useSessionsStore.getState().byId,
@@ -188,7 +189,8 @@ function revealPlan(sessionId: string): SidebarRevealResult {
     projectGroups: projectsState.projectGroups,
     hosts: sidebarHosts(),
     away: awayHosts(),
-    sessionStatusFilters: useViewStore.getState().sessionStatusFilters,
+    activeSessionsFirst: viewState.activeSessionsFirst,
+    sessionStatusFilters: viewState.sessionStatusFilters,
     flat: useSettingsStore.getState().settings.appearance.sidebarArrangement === 'flat',
     draftedIds: draftedIds(),
     shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
