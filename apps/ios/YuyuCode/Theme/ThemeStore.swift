@@ -558,6 +558,7 @@ final class ThemeStore {
         let assetPaths = active.theme.applicableAssetPaths
         let localAssets = self.cache.cachedAssets(themeId: active.id, paths: assetPaths)
         self.cachedAssets = localAssets
+        self.prewarmBackgrounds(light: lightResolved, dark: darkResolved, assets: localAssets)
         self.fontRegistrar.apply(lightResolved.fonts, assetURLs: localAssets)
         ThemeSoundManager.shared.apply(
           themeId: active.id,
@@ -577,6 +578,28 @@ final class ThemeStore {
     } else {
       apply()
     }
+  }
+
+  private func prewarmBackgrounds(
+    light: YuyuResolvedTheme,
+    dark: YuyuResolvedTheme,
+    assets: [String: URL]
+  ) {
+    guard !UIAccessibility.isReduceTransparencyEnabled else { return }
+    let preferred: YuyuThemeMode
+    if let pinned = pinnedMode {
+      preferred = pinned
+    } else {
+      let style =
+        UIApplication.shared.connectedScenes
+        .lazy.compactMap { ($0 as? UIWindowScene)?.traitCollection.userInterfaceStyle }
+        .first ?? UITraitCollection.current.userInterfaceStyle
+      preferred = style == .dark ? .dark : .light
+    }
+    let urls = ThemeBackgroundImageDecoder.prewarmURLs(
+      light: light, dark: dark, preferredMode: preferred, assets: assets)
+    guard !urls.isEmpty else { return }
+    ThemeBackgroundImageCache.shared.prewarm(urls, staticOnly: UIAccessibility.isReduceMotionEnabled)
   }
 
   private static func paletteMap(from resolved: [String: ThemeColorRGBA]) -> [String: PaletteThemeOverrides.RGBA] {
