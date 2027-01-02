@@ -23,6 +23,13 @@ const shortcutLists: Check = (value, path) => {
   return null
 }
 
+export const REMOTE_DESKTOP_SHORTCUTS_BACKUP = 'settings.remote-desktop-shortcuts.backup.json'
+
+/** Whether an on-disk remoteDesktop.shortcuts value is malformed and would be dropped on save. */
+export function isCorruptRemoteDesktopShortcuts(value: unknown): boolean {
+  return value !== undefined && shortcutLists(value, 'remoteDesktop.shortcuts') !== null
+}
+
 export function remoteDesktopFields(
   isBoolean: Check,
   oneOf: (...values: readonly unknown[]) => Check,
