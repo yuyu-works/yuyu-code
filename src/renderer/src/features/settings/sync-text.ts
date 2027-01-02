@@ -32,6 +32,7 @@ const ERROR_KEYS = [
   'sync_rollback_partial',
   'sync_rollback_deferred',
   'sync_snapshot_save_failed',
+  'sync_retry_changed',
   'sync_retry_unavailable',
   'sync_retry_save_failed',
 ] as const

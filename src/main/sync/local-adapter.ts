@@ -2831,7 +2831,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       settings[key] = { ...modes, ...Object.fromEntries(since.map((id) => [id, null])) }
     }
     const batch: SyncApplyBatch = { settings, upserts: [], deletes: [] }
-    const unread = retries ? [] : skippedDeletes(gapsNow, snapshotState, restoreDomains)
+    const unread =
+      retries || snapshotState.partial ? [] : skippedDeletes(gapsNow, snapshotState, restoreDomains)
     const blocked: SyncApplyItemOutcome[] = []
 
     for (const domain of CONFIG_SYNC_COLLECTION_DOMAINS) {
@@ -2866,7 +2867,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           unread.push({ domain, itemId, status: 'failed', reason: 'not_readable' })
         }
       }
-      for (const [itemId, currentVal] of Object.entries(currentMap)) {
+      for (const [itemId, currentVal] of Object.entries(snapshotState.partial ? {} : currentMap)) {
         if (commands && itemId.startsWith('command:')) continue
         if (asked && !asked.has(refOf('delete', domain, itemId))) continue
         if (domain === 'mcp' && itemId === '_kettu-builtin') continue
@@ -2897,7 +2898,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
         if (asked && !asked.has(refOf('upsert', domain, itemId))) continue
         if (!asked && !leavesOut && isAsNow(currentMap, itemId, value)) continue
-        if (gapsNow.blocksRestore(domain, itemId)) {
+        // A retry has no copy of what it cannot read, so that stays until it can.
+        if (asked ? gapsNow.has(domain, itemId) : gapsNow.blocksRestore(domain, itemId)) {
           blocked.push({ domain, itemId, status: 'failed', reason: 'not_readable' })
           continue
         }
