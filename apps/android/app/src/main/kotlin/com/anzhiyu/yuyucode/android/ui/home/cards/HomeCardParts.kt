@@ -2,10 +2,13 @@ package com.anzhiyu.yuyucode.android.ui.home.cards
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -79,6 +82,7 @@ internal fun HomeSessionCard(
     waiting: Int = 0,
     running: Boolean = false,
     stacked: Boolean = false,
+    batchExpanded: Boolean? = null,
     progress: String? = null,
     spokenSubtitle: String = subtitle,
     inlineStep: Boolean = false,
@@ -91,6 +95,7 @@ internal fun HomeSessionCard(
     mark: (@Composable () -> Unit)? = null,
     tag: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    gesture: Modifier? = null,
     children: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -107,7 +112,7 @@ internal fun HomeSessionCard(
         }
         Column(Modifier.padding(bottom = if (stacked) 12.dp else 0.dp).fillMaxWidth().cardSurface()) {
             Row(
-                Modifier.fillMaxWidth().openRow(onClick, onLongClick)
+                Modifier.fillMaxWidth().then(gesture ?: Modifier.openRow(onClick, onLongClick))
                     .heightIn(min = 66.dp).padding(start = 13.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -121,10 +126,12 @@ internal fun HomeSessionCard(
                         fontWeight = if (stacked || unread) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                    val isBatchCard = stacked || batchExpanded != null
                     HomeCardSubtitle(
-                        subtitle, tone, tag, if (stacked) homeCountLine(subtitle, running, waiting > 0) else null,
-                        running = running && !stacked && !inlineStep, inlineStep = inlineStep,
+                        subtitle, tone, tag, if (isBatchCard) homeCountLine(subtitle, running, waiting > 0) else null,
+                        running = running && !isBatchCard && !inlineStep, inlineStep = inlineStep,
                         progress = progress, spoken = spokenSubtitle,
+                        batchExpanded = batchExpanded,
                     )
                 }
                 Box(Modifier.widthIn(min = 44.dp), contentAlignment = Alignment.Center) {
@@ -232,6 +239,7 @@ private fun HomeCardSubtitle(
     inlineStep: Boolean,
     progress: String?,
     spoken: String,
+    batchExpanded: Boolean? = null,
 ) {
     val colors = Palette.colors
     val stacked = counts != null
@@ -270,7 +278,8 @@ private fun HomeCardSubtitle(
                 color = colors.ink3, maxLines = 1, softWrap = false,
             )
         }
-        if (stacked) YuyuIconView(YuyuIcon.ChevronRight, size = 13.dp, tint = colors.ink3)
+        if (batchExpanded != null) Disclosure(batchExpanded)
+        else if (stacked) YuyuIconView(YuyuIcon.ChevronRight, size = 13.dp, tint = colors.ink3)
         if (!wrapTag) tag?.invoke()
     }
     if (wrapTag) tag?.invoke()
@@ -335,61 +344,6 @@ internal fun HomeCardStatus(waiting: Int, running: Boolean, unread: Boolean) {
         unread -> Box(Modifier.size(9.dp).background(colors.control, CircleShape).semantics {
             contentDescription = YuyuStrings.t("Unread")
         })
-    }
-}
-
-@Composable
-internal fun HomeStackCard(
-    title: String,
-    subtitle: String,
-    agents: List<String>,
-    onClick: () -> Unit,
-    shortened: Boolean = false,
-    onToggle: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-    running: Boolean = false,
-    waiting: Int = 0,
-) {
-    HomeSessionCard(
-        title, subtitle, agents.firstOrNull().orEmpty(), onClick, modifier, stacked = true,
-        running = running, waiting = waiting,
-        mark = { HomeMarkTile(agents.firstOrNull().orEmpty(), agents = agents) },
-        trailing = {
-            if (onToggle != null) {
-                val label = YuyuStrings.t(if (shortened) "Show more (Home)" else "Show fewer (Home)")
-                Box(
-                    Modifier.size(44.dp).clickable(role = Role.Button, onClick = onToggle)
-                        .semantics { contentDescription = label },
-                    contentAlignment = Alignment.Center,
-                ) { ShortenArrow(shortened) }
-            }
-        },
-    )
-}
-
-@Composable
-private fun ShortenArrow(shortened: Boolean, standalone: Boolean = false) {
-    val colors = Palette.colors
-    val surface = if (standalone) {
-        Modifier.background(colors.card, CircleShape).border(0.5.dp, colors.lineSubtle, CircleShape)
-    } else Modifier.background(colors.subtle, CircleShape)
-    Box(Modifier.size(30.dp).then(surface), contentAlignment = Alignment.Center) {
-        YuyuIconView(
-            if (shortened) YuyuIcon.ChevronDown else YuyuIcon.ChevronUp,
-            size = 15.dp, tint = Palette.colors.ink2,
-        )
-    }
-}
-
-@Composable
-internal fun HomeShortenRow(onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button, onClick = onClick).padding(end = 11.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(YuyuStrings.t("Show fewer (Home)"), color = Palette.colors.ink3, fontSize = 14.sp)
-        ShortenArrow(false, standalone = true)
     }
 }
 
@@ -568,14 +522,29 @@ internal fun HomeBotHeader(
     onLongClick: (() -> Unit)? = null,
     hostName: String? = null,
     gesture: Modifier? = null,
+    pressInteractionSource: InteractionSource? = null,
 ) {
     val colors = Palette.colors
+    val surface = when {
+        expanded -> if (pressInteractionSource != null) Modifier.clip(cardShape) else Modifier
+        else -> Modifier.cardSurface(cardShape)
+    }
+    val pressIndication = if (pressInteractionSource != null) {
+        Modifier.indication(pressInteractionSource, LocalIndication.current)
+    } else {
+        Modifier
+    }
     Row(
-        modifier.fillMaxWidth().then(if (expanded) Modifier else Modifier.cardSurface())
-            .heightIn(min = if (expanded) 62.dp else 66.dp).padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+        modifier.fillMaxWidth().then(surface).then(pressIndication)
+            .heightIn(min = if (expanded) 62.dp else 66.dp).padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.weight(1f).then(gesture ?: Modifier.openRow(onClick, onLongClick)).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).then(gesture ?: Modifier.openRow(onClick, onLongClick))
+                .heightIn(min = if (expanded) 62.dp else 66.dp)
+                .padding(start = 12.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { avatar() }
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -613,6 +582,7 @@ internal fun HomeFolderHeader(
     joinBottom: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     gesture: Modifier? = null,
+    pressInteractionSource: InteractionSource? = null,
     record: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -620,7 +590,7 @@ internal fun HomeFolderHeader(
     val bottom = if (joinBottom) 0.dp else 18.dp
     val shape = RoundedCornerShape(top, top, bottom, bottom)
     val surface = when {
-        expanded -> Modifier
+        expanded -> if (pressInteractionSource != null) Modifier.clip(shape) else Modifier
         !joinTop && !joinBottom -> Modifier.cardSurface(shape)
         else -> Modifier.clip(shape).background(colors.card).drawBehind {
             // Move shared edges beyond the clip so only the outer outline and the inset divider remain.
@@ -636,16 +606,25 @@ internal fun HomeFolderHeader(
             )
         }
     }
-    Box(modifier.fillMaxWidth().then(surface)) {
+    val pressIndication = if (pressInteractionSource != null) {
+        Modifier.indication(pressInteractionSource, LocalIndication.current)
+    } else {
+        Modifier
+    }
+    Box(modifier.fillMaxWidth().then(surface).then(pressIndication)) {
         if (!expanded && joinTop) {
             HorizontalDivider(Modifier.padding(start = 65.dp), thickness = 0.5.dp, color = colors.line)
         }
         Row(
             Modifier.fillMaxWidth()
-                .heightIn(min = if (expanded) 52.dp else 54.dp).padding(start = 12.dp, end = 4.dp),
+                .heightIn(min = if (expanded) 52.dp else 54.dp).padding(end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(Modifier.weight(1f).then(gesture ?: Modifier.openRow(onClick, onLongClick)).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.weight(1f).then(gesture ?: Modifier.openRow(onClick, onLongClick))
+                    .heightIn(min = if (expanded) 52.dp else 54.dp).padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { icon() }
                 Spacer(Modifier.width(11.dp))
                 Row(

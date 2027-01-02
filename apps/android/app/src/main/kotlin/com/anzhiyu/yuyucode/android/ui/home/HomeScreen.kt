@@ -192,6 +192,7 @@ import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.buildPinMenuSpec
 import com.anzhiyu.yuyucode.kit.model.homeProjectFoldKey
+import com.anzhiyu.yuyucode.kit.model.BotChatOrder
 import com.anzhiyu.yuyucode.kit.model.resolveHomeShowBots
 import com.anzhiyu.yuyucode.kit.model.resolveHomeTreeExpanded
 import com.anzhiyu.yuyucode.kit.model.shouldShowHomeBotsSection
@@ -211,6 +212,7 @@ private data class HomeAppSlice(
     val homeFolds: Map<String, Boolean>,
     val foldedParents: Set<String>,
     val pinnedBots: Set<String>,
+    val botChatOrders: Map<String, BotChatOrder>,
 ) {
     fun isHomeFoldOpen(key: String, defaultOpen: Boolean = true): Boolean = homeFolds[key] ?: defaultOpen
 
@@ -228,6 +230,7 @@ private data class HomeAppSlice(
             homeFolds = state.homeFolds,
             foldedParents = state.foldedParents,
             pinnedBots = state.pinnedBots,
+            botChatOrders = state.botChatOrders,
         )
     }
 }
@@ -889,7 +892,7 @@ fun HomeScreen(
             val nextPaths = finalIds.map { it.removePrefix(prefix) }
                 .filter { it.isNotEmpty() && it != "__none__" }
             if (nextPaths.isNotEmpty()) {
-                scope.launch {
+                app.launchPersistentAction {
                     ProjectRpcActions.setPinnedProjectOrder(targetHost, nextPaths)
                         .onFailure { targetHost.reportActionError(it.message) }
                 }
@@ -930,12 +933,15 @@ fun HomeScreen(
                 idleBots = idleBots,
                 grouped = !several || isGrouped, sort = appState.homeProjectSort,
                 showEmpty = appState.homeShowEmptyProjects, folds = appState.homeFolds,
+                botChatOrders = appState.botChatOrders,
                 region = regionSnapshot, shares = pendingShares, sidebar = hideGreeting,
                 transparentBackground = transparentBackground,
                 listState = listState, reorder = reorderState, top = topBarOverlayPad, bottom = bottomPad,
                 actions = com.anzhiyu.yuyucode.android.ui.home.cards.CardHomeActions(
                     navigate = onNavigate, openProject = onOpenProjectItem, newSession = onNewSessionForProject,
-                    moveBot = ::moveBot, moveProject = ::commitProjectReorder, peek = { peekingBot = it },
+                    moveBot = ::moveBot,
+                    movePinnedBots = { host, order -> app.launchPersistentAction { host.savePinnedBotOrder(order) } },
+                    moveProject = ::commitProjectReorder, peek = { peekingBot = it },
                     showComputerPlace = showComputerPlace, pinSession = onPinSession,
                     openPinSession = openPinSessionSheet, openPinTask = openPinTaskSheet,
                     cleanup = { idleCleanupOpen = true },
@@ -952,7 +958,7 @@ fun HomeScreen(
                     },
                     delete = { host, session -> pendingDeleteSession = host to session },
                     deleteTask = { host, task -> pendingDeleteTask = host to task },
-                    projectMenu = { item, online, dismiss ->
+                    projectMenu = { item, online, focusable, dismiss ->
                         HomeProjectContextMenu(
                             item, expanded = true, showOpenProject = true, online = online,
                             showComputerPlace = showComputerPlace, onDismiss = dismiss,
@@ -963,6 +969,43 @@ fun HomeScreen(
                             onImportSessions = { onImportSessionsItem(item) }, onShowArchived = { onShowArchivedItem(item) },
                             onOpenPanel = { onOpenProjectPanel(item, it) }, onOpenTerminal = { onOpenTerminalItem(item) },
                             onArchiveProject = { onArchiveProjectItem(item) }, onRemoveProject = { onRemoveProjectItem(item) },
+                            focusable = focusable,
+                        )
+                    },
+                    botMenu = { item, online, focusable, dismiss ->
+                        val liveHostState = allHostStates[item.host.id] ?: item.hostState
+                        val hostPin = liveHostState.botPins[item.bot.id]
+                        val localPin = isBotPinned(appState.pinnedBots, item.host.id, item.bot.id)
+                        val pinSpec = buildPinMenuSpec(
+                            kind = PinTargetKind.BOT,
+                            isPinned = hostPin != null || localPin,
+                            rawScope = hostPin?.pinScope,
+                            showComputerPlace = showComputerPlace,
+                            hostSupportsSidebarPins = liveHostState.supportsSidebarPins,
+                        )
+                        com.anzhiyu.yuyucode.android.ui.home.cards.CardBotContextMenu(
+                            item = item.copy(hostState = liveHostState),
+                            expanded = true,
+                            online = online,
+                            pinSpec = pinSpec,
+                            focusable = focusable,
+                            onDismiss = dismiss,
+                            onOpenBot = { onNavigate(AppRoute.BotPage(item.host.id, item.bot.id)) },
+                            onNewChat = {
+                                scope.launch {
+                                    val result = item.host.newBotChat(item.bot.id).getOrNull()
+                                    if (result != null) {
+                                        onNavigate(AppRoute.BotChat(item.host.id, item.bot.id, chatId = result.chatId))
+                                    } else {
+                                        onNavigate(AppRoute.BotPage(item.host.id, item.bot.id))
+                                    }
+                                }
+                            },
+                            onOpenPinPlaces = { openPinBotSheet(item.copy(hostState = liveHostState)) },
+                            onPinDirect = { place -> onPinBot(item.copy(hostState = liveHostState), place) },
+                            onOpenTasks = { onNavigate(AppRoute.BotPanel(item.host.id, item.bot.id, BotPanelSection.Tasks)) },
+                            onTogglePause = { item.host.setBotPaused(item.bot.id, !item.bot.paused) },
+                            onOpenSettings = { onNavigate(AppRoute.BotSettings(item.host.id, item.bot.id, BotSettingsTab.Brain)) },
                         )
                     },
                 ),

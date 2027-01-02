@@ -8,6 +8,7 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.HomeProject
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.kit.model.BotSessionChildren
+import com.anzhiyu.yuyucode.kit.model.botWorkGroupKey
 import com.anzhiyu.yuyucode.kit.model.isBotWorkListedInProject
 import com.anzhiyu.yuyucode.kit.model.resolveBotHomeHost
 
@@ -88,6 +89,7 @@ internal class CardHomeDispatch(
                     route = AppRoute.BotWorkRecord(owner.host.id, owner.bot.id, project.id), batch = batch,
                     waiting = batch.sumOf { it.waiting }, running = batch.sumOf { it.running },
                     fresh = batch.any { it.fresh },
+                    orderItemId = botWorkGroupKey(owner.bot.id, project.project?.path.orEmpty()),
                 ),
             )
         }

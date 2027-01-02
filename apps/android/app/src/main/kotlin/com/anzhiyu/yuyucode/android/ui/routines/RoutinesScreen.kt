@@ -2814,11 +2814,10 @@ fun NewRoutineScreen(
     val colors = Palette.colors
     val appState by app.state.collectAsState()
 
-    // A template or a copy fills the form, else what an earlier page sent and has no routine for yet.
+    // A template or a copy fills the form, resuming any matching in-flight or unanswered send.
     val (stagedDraft, stagedHostId, resumed) = remember {
         val (draft, hostId) = RoutineDraftTransfer.consume()
-        val sent = app.routineDrafts.creation.takeIf { draft == null }
-        if (sent == null) Triple(draft, hostId, null) else Triple(sent.draft, sent.host.id, sent)
+        RoutineCreation.resumeFor(draft, hostId, app.routineDrafts.creation)
     }
     val hosts = appState.hosts
     val defaultHost = remember(hosts, initialHostId, stagedHostId) {
@@ -2990,6 +2989,7 @@ fun NewRoutineScreen(
                     style = YuyuButtonStyle.InkFill,
                     compact = true,
                     enabled = canSubmit,
+                    loading = creating,
                     onClick = { createAndOpen() },
                 )
             }

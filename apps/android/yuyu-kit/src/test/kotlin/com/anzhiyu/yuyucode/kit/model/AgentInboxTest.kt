@@ -422,4 +422,128 @@ class AgentInboxTest {
         )
         assertEquals(listOf("t1", "t3", "t2", "y1", "older", "oldest"), sections.flatMap { it.items }.map { it.first })
     }
+
+    private class CountingStepsList(
+        private val delegate: List<TaskStepSummary>,
+    ) : List<TaskStepSummary> by delegate {
+        var iterations = 0
+            private set
+
+        override fun iterator(): Iterator<TaskStepSummary> {
+            iterations += 1
+            return delegate.iterator()
+        }
+    }
+
+    @Test
+    fun taskArchiveIndexMatchesLinearScanOnLargeDatasetAndIteratesEachTaskStepsOnce() {
+        val hosts = listOf("host-a", "host-b", "host-c")
+        val counters = mutableListOf<CountingStepsList>()
+        val indexedTasksByHost = linkedMapOf<String, List<TaskSummary>>()
+        val oracleTasksByHost = linkedMapOf<String, List<TaskSummary>>()
+
+        for ((hostIdx, hostId) in hosts.withIndex()) {
+            val remoteHost = hosts[(hostIdx + 1) % hosts.size]
+            val altRemoteHost = hosts[(hostIdx + 2) % hosts.size]
+            val countedList = mutableListOf<TaskSummary>()
+            val plainList = mutableListOf<TaskSummary>()
+            for (t in 0 until 200) {
+                val archived = t % 3 == 0
+                val steps = (0 until 8).map { s ->
+                    val targetHost = if (s % 2 == 0) remoteHost else altRemoteHost
+                    val rounds = (1..3).map { r ->
+                        StepRoundSessionRef(
+                            roundId = "r$r",
+                            n = r,
+                            sessionId = "s-$hostIdx-$t-$s-r$r",
+                            hostId = if (r == 1) null else targetHost,
+                        )
+                    }
+                    TaskStepSummary(
+                        id = "step-$s",
+                        name = "Step $s",
+                        state = StepState.DONE,
+                        hostId = targetHost,
+                        sessionId = "s-$hostIdx-$t-$s-r3",
+                        roundSessions = rounds,
+                    )
+                }
+                val withShared = if (hostIdx == 0 && t == 0) {
+                    // Archived task on host-a shares session "shared-collision" with an unarchived task on host-c.
+                    steps + TaskStepSummary(
+                        id = "shared",
+                        name = "Shared",
+                        state = StepState.DONE,
+                        hostId = "host-b",
+                        sessionId = "shared-collision",
+                    )
+                } else if (hostIdx == 2 && t == 1) {
+                    steps + TaskStepSummary(
+                        id = "shared",
+                        name = "Shared",
+                        state = StepState.DONE,
+                        hostId = "host-b",
+                        sessionId = "shared-collision",
+                    )
+                } else {
+                    steps
+                }
+                val counted = CountingStepsList(withShared)
+                counters.add(counted)
+                val baseTask = TaskSummary(
+                    id = "task-$hostIdx-$t",
+                    projectPath = "/work/p",
+                    title = "Task $t",
+                    workflowId = "wf",
+                    workflowName = "Ship",
+                    status = TaskStatus.DONE,
+                    steps = counted,
+                    archivedAt = if (archived) 1_000.0 + t else null,
+                )
+                countedList.add(baseTask)
+                plainList.add(baseTask.copy(steps = withShared))
+            }
+            indexedTasksByHost[hostId] = countedList
+            oracleTasksByHost[hostId] = plainList
+        }
+
+        val index = InboxTaskArchiveIndex.build(indexedTasksByHost)
+
+        // Exercise 1,000 queries spanning direct steps, earlier rounds, collisions, explicit IDs, and unrelated sessions.
+        for (i in 0 until 1_000) {
+            val queryHost = hosts[i % hosts.size]
+            val (sessionId, explicitTaskId) = when (i % 10) {
+                0 -> "s-${(i + 1) % 3}-${(i / 3) % 200}-${i % 8}-r3" to null
+                1 -> "s-${(i + 2) % 3}-${(i / 5) % 200}-${i % 8}-r1" to null
+                2 -> "s-${(i + 1) % 3}-${(i / 7) % 200}-${i % 8}-r2" to "task-${(i + 1) % 3}-${(i / 7) % 200}"
+                3 -> "s-${(i + 1) % 3}-${(i / 7) % 200}-${i % 8}-r2" to "task-other-999"
+                4 -> "local-s-$i" to "task-${i % 3}-${(i / 3) % 200}"
+                5 -> "shared-collision" to null
+                6 -> "shared-collision" to "task-0-0"
+                7 -> "shared-collision" to "task-2-1"
+                8 -> "shared-collision" to "task-missing"
+                else -> "unrelated-$i" to null
+            }
+            val expectedRef = InboxArchiveState.resolveTaskRef(oracleTasksByHost, queryHost, sessionId, explicitTaskId)
+            val actualRef = index.resolveTaskRef(queryHost, sessionId, explicitTaskId)
+            assertEquals(expectedRef, actualRef, "Mismatch at query $i ($queryHost, $sessionId, $explicitTaskId)")
+            if (expectedRef != null) {
+                val expectedArchived = oracleTasksByHost[expectedRef.hostId]?.any {
+                    it.id == expectedRef.taskId && it.archivedAt != null
+                } == true
+                assertEquals(expectedArchived, index.isTaskArchived(expectedRef.hostId, expectedRef.taskId))
+            }
+        }
+
+        // Unarchived collision task wins when explicitTaskId is absent, while explicit archived task ID resolves to it.
+        assertEquals(InboxTaskRef("host-c", "task-2-1"), index.resolveTaskRef("host-b", "shared-collision", null))
+        assertEquals(InboxTaskRef("host-a", "task-0-0"), index.resolveTaskRef("host-b", "shared-collision", "task-0-0"))
+        assertTrue(index.isTaskArchived("host-a", "task-0-0"))
+        assertFalse(index.isTaskArchived("host-c", "task-2-1"))
+
+        assertEquals(600, counters.size)
+        for ((idx, counter) in counters.withIndex()) {
+            assertEquals(1, counter.iterations, "Task #$idx steps should be iterated exactly once")
+        }
+    }
 }

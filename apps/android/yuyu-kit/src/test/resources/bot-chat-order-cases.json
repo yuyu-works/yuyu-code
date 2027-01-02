@@ -1,0 +1,67 @@
+{ "order": [
+  { "name": "没排过：主对话在前，其余按动静", "chats": [
+    { "id": "main", "createdAt": 1, "at": 1 },
+    { "id": "a", "createdAt": 2, "at": 50 },
+    { "id": "b", "createdAt": 3, "at": 90 },
+    { "id": "c", "createdAt": 4, "at": 70 } ], "main": "main", "order": null, "want": [ "main", "b", "c", "a" ] },
+  { "name": "排过以后，来了新消息也不动", "chats": [
+    { "id": "main", "createdAt": 1, "at": 1 },
+    { "id": "a", "createdAt": 2, "at": 50 },
+    { "id": "b", "createdAt": 3, "at": 999 },
+    { "id": "c", "createdAt": 4, "at": 5000 } ], "main": "main", "order": { "ids": [ "main", "a", "b", "c" ], "newest": 4 }, "want": [ "main", "a", "b", "c" ] },
+  { "name": "往下拖过的", "chats": [
+    { "id": "main", "createdAt": 1, "at": 1 },
+    { "id": "a", "createdAt": 2, "at": 50 },
+    { "id": "b", "createdAt": 3, "at": 90 },
+    { "id": "c", "createdAt": 4, "at": 70 } ], "main": "main", "order": { "ids": [ "main", "c", "a", "b" ], "newest": 4 }, "want": [ "main", "c", "a", "b" ] },
+  { "name": "排过以后新开的对话跟在主对话后面，新的在前", "chats": [
+    { "id": "main", "createdAt": 1, "at": 1 },
+    { "id": "a", "createdAt": 2, "at": 50 },
+    { "id": "b", "createdAt": 3, "at": 90 },
+    { "id": "c", "createdAt": 4, "at": 70 },
+    { "id": "new", "createdAt": 10, "at": 99999 },
+    { "id": "newer", "createdAt": 11, "at": 11 } ], "main": "main", "order": { "ids": [ "main", "a", "b", "c" ], "newest": 4 }, "want": [ "main", "newer", "new", "a", "b", "c" ] },
+  { "name": "后来才读进来的老对话排在最后，按动静", "chats": [
+    { "id": "main", "createdAt": 1, "at": 1 },
+    { "id": "a", "createdAt": 2, "at": 50 },
+    { "id": "b", "createdAt": 3, "at": 90 },
+    { "id": "c", "createdAt": 4, "at": 70 },
+    { "id": "old", "createdAt": 1, "at": 5 },
+    { "id": "older", "createdAt": 1, "at": 9 } ], "main": "main", "order": { "ids": [ "main", "a", "b", "c" ], "newest": 4 }, "want": [ "main", "a", "b", "c", "older", "old" ] },
+  { "name": "归档了一条，不留空位", "chats": [
+    { "id": "main", "createdAt": 1, "at": 1 },
+    { "id": "a", "createdAt": 2, "at": 50 },
+    { "id": "c", "createdAt": 4, "at": 70 } ], "main": "main", "order": { "ids": [ "main", "a", "b", "c" ], "newest": 4 }, "want": [ "main", "a", "c" ] },
+  { "name": "它恢复以后回到原位", "chats": [
+    { "id": "main", "createdAt": 1, "at": 1 },
+    { "id": "a", "createdAt": 2, "at": 50 },
+    { "id": "b", "createdAt": 3, "at": 90 },
+    { "id": "c", "createdAt": 4, "at": 70 } ], "main": "main", "order": { "ids": [ "main", "c", "a", "b" ], "newest": 4 }, "want": [ "main", "c", "a", "b" ] },
+  { "name": "主对话换成了另一条", "chats": [
+    { "id": "main", "createdAt": 1, "at": 1 },
+    { "id": "a", "createdAt": 2, "at": 50 },
+    { "id": "b", "createdAt": 3, "at": 90 },
+    { "id": "c", "createdAt": 4, "at": 70 } ], "main": "c", "order": { "ids": [ "main", "a", "b", "c" ], "newest": 4 }, "want": [ "c", "main", "a", "b" ] } ], "move": [
+  { "name": "往上拖到第一条的位置", "listed": [
+    { "id": "main", "createdAt": 1, "at": 1 },
+    { "id": "b", "createdAt": 3, "at": 90 },
+    { "id": "c", "createdAt": 4, "at": 70 },
+    { "id": "a", "createdAt": 2, "at": 50 } ], "id": "a", "target": "b", "before": null, "want": { "ids": [ "main", "a", "b", "c" ], "newest": 4 } },
+  { "name": "往下拖到最后一条的位置", "listed": [
+    { "id": "main", "createdAt": 1, "at": 1 },
+    { "id": "b", "createdAt": 3, "at": 90 },
+    { "id": "c", "createdAt": 4, "at": 70 },
+    { "id": "a", "createdAt": 2, "at": 50 } ], "id": "b", "target": "a", "before": null, "want": { "ids": [ "main", "c", "a", "b" ], "newest": 4 } },
+  { "name": "归档的那条不在列表里，再拖一次：它留在原来跟着的那条后面", "listed": [
+    { "id": "main", "createdAt": 1, "at": 1 },
+    { "id": "a", "createdAt": 2, "at": 50 },
+    { "id": "c", "createdAt": 4, "at": 70 } ], "id": "c", "target": "a", "before": { "ids": [ "main", "a", "b", "c" ], "newest": 4 }, "want": { "ids": [ "main", "c", "a", "b" ], "newest": 4 } },
+  { "name": "目标不在了：不变", "listed": [
+    { "id": "main", "createdAt": 1, "at": 1 },
+    { "id": "b", "createdAt": 3, "at": 90 } ], "id": "b", "target": "gone", "before": { "ids": [ "main", "a", "b", "c" ], "newest": 4 }, "want": { "ids": [ "main", "a", "b", "c" ], "newest": 4 } },
+  { "name": "原地放手：不变", "listed": [
+    { "id": "main", "createdAt": 1, "at": 1 },
+    { "id": "b", "createdAt": 3, "at": 90 },
+    { "id": "c", "createdAt": 4, "at": 70 },
+    { "id": "a", "createdAt": 2, "at": 50 } ], "id": "b", "target": "b", "before": { "ids": [ "main", "a", "b", "c" ], "newest": 4 }, "want": { "ids": [ "main", "a", "b", "c" ], "newest": 4 } } ]
+}

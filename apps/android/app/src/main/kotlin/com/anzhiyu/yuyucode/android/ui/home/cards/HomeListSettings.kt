@@ -66,7 +66,7 @@ internal fun HomeListSettings() {
     SettingsGroupSection(
         header = YuyuStrings.t("Sessions on Home"),
         footer = YuyuStrings.t(
-            "How many each Bot or project lists on Home. The rest go into the last stack. If none of the listed ones needs you, one that does is added.",
+            "How many each Bot or project lists on Home. Tap Show more for the rest. If none of the listed ones needs you, one that does is added.",
         ),
     ) {
         LimitRow(YuyuStrings.t("Show at most"), limits.max, shownChoices) {

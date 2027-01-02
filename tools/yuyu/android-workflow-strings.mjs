@@ -262,6 +262,7 @@ const TEXT = [
   ['Waiting for limit', '等待套餐额度'],
   ['Waiting for last run', '等待上次运行结束'],
   ['Waiting for its Bot', '等待 Bot 名额'],
+  ['Waiting for daily limit', '等待 Bot 每日额度重置'],
   ['Waiting for the Bot’s daily limit to reset', '等待 Bot 每日额度重置'],
   ['Runs once after %@.', '%@ 额度恢复后补跑一次。'],
   ['Runs once when the plan has room again.', '额度恢复后补跑一次。'],

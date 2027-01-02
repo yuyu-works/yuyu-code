@@ -162,19 +162,37 @@ internal data class NeedItem(
     fun name(hostStatesById: Map<String, HostUiState>): String =
         bot(hostStatesById)?.name ?: title
 
+    /** Whether the owning Bot can still be opened on its paired home computer. */
+    fun canOpenBot(hostStatesById: Map<String, HostUiState>): Boolean = when (kind) {
+        is Kind.BotMain -> hostStatesById[host.id].canOpenBotOnHost(kind.bot.id)
+        is Kind.Session -> {
+            val needBot = bot(hostStatesById)
+            needBot != null && hostStatesById[needBot.hostId].canOpenBotOnHost(needBot.botId)
+        }
+        is Kind.Task, is Kind.Run -> false
+    }
+
     /** Destination route for "Open session" / "Open <Bot>" / "Open run" / "Open task" / step reply session. */
     fun openRoute(
         hostStatesById: Map<String, HostUiState>,
         taskView: TaskView? = null,
     ): AppRoute = when (kind) {
-        is Kind.BotMain -> AppRoute.BotChat(
-            hostId = host.id,
-            botId = kind.bot.id,
-            chatId = kind.chatId ?: kind.bot.defaultChat?.id ?: "main",
-        )
+        is Kind.BotMain -> when {
+            canOpenBot(hostStatesById) -> AppRoute.BotChat(
+                hostId = host.id,
+                botId = kind.bot.id,
+                chatId = kind.chatId ?: kind.bot.defaultChat?.id ?: "main",
+            )
+            kind.sessionId != null -> AppRoute.Session(SessionRef(host.id, kind.sessionId))
+            else -> AppRoute.BotChat(
+                hostId = host.id,
+                botId = kind.bot.id,
+                chatId = kind.chatId ?: kind.bot.defaultChat?.id ?: "main",
+            )
+        }
         is Kind.Session -> {
             val needBot = bot(hostStatesById)
-            val canOpenHome = needBot != null && hostStatesById[needBot.hostId].canOpenBotOnHost(needBot.botId)
+            val canOpenHome = canOpenBot(hostStatesById)
             when {
                 kind.summary.isBotMain && canOpenHome -> AppRoute.BotChat(
                     hostId = needBot!!.hostId,
@@ -813,6 +831,57 @@ class RequestStore(
         onAsksRead(host.id, sessionId)
     }
 
+    /** Re-reads [sessionId] after a conflict, returning true only when the fresh read succeeded. */
+    suspend fun rereadSessionForConflict(host: HostModel, sessionId: String): Boolean {
+        val epoch = host.state.value.connectionEpoch
+        if (!host.isOnline || hostById(host.id) !== host) return false
+        return try {
+            val key = "${host.id}/$sessionId"
+            val before = _state.value.asksByKey[key]
+            val open = host.client.requests(sessionId)
+            if (!host.isOnline || hostById(host.id) !== host || host.state.value.connectionEpoch != epoch) return false
+            var applied = false
+            _state.update { cur ->
+                if (cur.asksByKey[key] !== before) {
+                    applied = false
+                    cur
+                } else {
+                    applied = true
+                    cur.copy(asksByKey = cur.asksByKey + (key to open))
+                }
+            }
+            if (applied) {
+                val summary = host.sessionSummary(sessionId)
+                askReads.recordFreshRead(
+                    key,
+                    WaitingReads.Mark(summary?.updatedAt ?: 0.0, epoch, summary?.permissionCount ?: 0),
+                )
+            }
+            onAsksRead(host.id, sessionId)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** Re-reads [taskId] after a stale-task conflict, returning true only when the fresh read succeeded. */
+    suspend fun readTask(host: HostModel, taskId: String): Boolean {
+        if (!host.isOnline || hostById(host.id) !== host) return false
+        return try {
+            val view = host.client.task(taskId)
+            if (!host.isOnline || hostById(host.id) !== host) return false
+            val key = "${host.id}/$taskId"
+            _state.update { cur -> cur.copy(taskViewsByKey = cur.taskViewsByKey + (key to view)) }
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     /**
      * Follows each `session.summary` event, before events that come together become one state: a
      * request replaced by another takes the count to none and back, and leaves `updatedAt` alone.
@@ -1345,6 +1414,14 @@ internal class WaitingReads(private val answerSessions: MutableStateFlow<Set<Str
         outdated.remove(key)
         if (answerSessions != null) done.remove(key)
         settle(key, false)
+    }
+
+    /** Records a direct fresh read when no queued reader is running for [key]. */
+    @Synchronized
+    fun recordFreshRead(key: String, mark: Mark) {
+        if (key in running) return
+        done[key] = mark
+        settle(key, true)
     }
 
     /** Has the next [begin] read [key] whatever its mark, and a read on its way go again. */
