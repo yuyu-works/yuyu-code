@@ -1594,10 +1594,10 @@
       }
     },
     "pet": {
-      "next": "Next pet",
-      "hide": "Hide pet",
-      "choose": "Choose pet…",
-      "hidden": "Pet hidden",
+      "next": "Next companion",
+      "hide": "Hide companion",
+      "choose": "Choose companion…",
+      "hidden": "Companion hidden",
       "greetings": {
         "newyear": "Happy New Year!",
         "eve": "Happy Lunar New Year’s Eve",
