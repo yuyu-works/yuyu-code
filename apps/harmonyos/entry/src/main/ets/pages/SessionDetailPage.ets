@@ -231,6 +231,7 @@ import { SubagentInfoSheet } from '../components/SubagentInfoSheet';
 import { SwarmThreadApprovalRows } from '../components/SwarmMarks';
 import type { SwarmSidebarMember } from '../state/SwarmProtocol';
 import { StoreThreadEntryView, ThreadEntryView } from '../components/ThreadEntryView';
+import type { ThreadHostMetaBox, ThreadPaletteBox, ThreadStringsBox } from '../components/ThreadRowBoxes';
 import { ThreadRefDetailsSheet } from '../components/ThreadRefViews';
 import { ThreadCarriedRefsView } from '../components/ThreadRichCards';
 import {
@@ -359,6 +360,13 @@ export struct SessionDetailPage {
   private editableCache?: EditableEntryIdsCache;
   private switchChoicesCache?: SwitchAgentChoicesCache;
   private carriedRefsCache?: WeakMap<ThreadEntry, CachedCarriedRefs>;
+  private paletteBox: ThreadPaletteBox | undefined = undefined;
+  private stringsBox: ThreadStringsBox | undefined = undefined;
+  private hostMetaBox: ThreadHostMetaBox | undefined = undefined;
+  private readBlobUrl: (key: string) => string | undefined = (key: string): string | undefined =>
+    this.store?.sessionBlobsByKey !== undefined ? this.store.sessionBlobsByKey[key] : undefined;
+  @State private paletteVersion: number = 0;
+  @State private hostMetaVersion: number = 0;
   private closed: boolean = false;
   private linkVisit: number = 0;
   private editor: TextAreaController = new TextAreaController();
@@ -369,8 +377,8 @@ export struct SessionDetailPage {
   @Prop @Watch('onSearchHitChanged') fromParitySearch: boolean = false;
   /** The finished request whose result the chat was opened for, as from its notification. */
   @Prop @Watch('revealJob') revealRequestId: string = '';
-  @Prop palette: ThemePalette;
-  @Prop @Watch('syncThreadRefs') strings: YuyuStrings;
+  @Prop @Watch('onPaletteChanged') palette: ThemePalette;
+  @Prop @Watch('onStringsChanged') strings: YuyuStrings;
   @Prop splitDetail: boolean = false;
   @Prop showBackButton: boolean = true;
   @Prop showPanelButton: boolean = true;
@@ -601,6 +609,9 @@ export struct SessionDetailPage {
 
   aboutToAppear(): void {
     this.closed = false;
+    this.syncedPaletteBox();
+    this.syncedStringsBox();
+    this.syncHostMetaBox(false);
     this.releaseInputEscape = this.bindInputEscape?.((): boolean => {
       if (this.keyboardUp) {
         this.getUIContext().getFocusController().clearFocus();
@@ -633,9 +644,71 @@ export struct SessionDetailPage {
     this.cardsPause.setActive(this.hostForeground);
   }
 
+  private syncedPaletteBox(): ThreadPaletteBox {
+    if (this.paletteBox === undefined) {
+      this.paletteBox = { current: this.palette };
+    } else if (this.palette !== undefined && this.paletteBox.current !== this.palette) {
+      this.paletteBox.current = this.palette;
+    }
+    return this.paletteBox;
+  }
+
+  private syncedStringsBox(): ThreadStringsBox {
+    if (this.stringsBox === undefined) {
+      this.stringsBox = { current: this.strings };
+    } else if (this.strings !== undefined && this.stringsBox.current !== this.strings) {
+      this.stringsBox.current = this.strings;
+    }
+    return this.stringsBox;
+  }
+
+  private syncHostMetaBox(notify: boolean): ThreadHostMetaBox {
+    const hId = this.resolvedHostId();
+    const nextOpts = this.store?.agentOptionsByHost?.[hId] ?? EMPTY_AGENT_OPTIONS;
+    const nextProvs = this.store?.providersForHost !== undefined ? this.providersOrEmpty(hId) : EMPTY_PROVIDERS;
+    const nextAgents = this.store?.hostAgentsByHost?.[hId] ?? EMPTY_HOST_AGENTS;
+    const provRev = this.store?.providersRevision ?? 0;
+    if (this.hostMetaBox === undefined) {
+      this.hostMetaBox = {
+        agentOptions: nextOpts,
+        providers: nextProvs,
+        hostAgents: nextAgents,
+        providersRevision: provRev,
+      };
+      return this.hostMetaBox;
+    }
+    if (this.hostMetaBox.agentOptions !== nextOpts ||
+      this.hostMetaBox.providers !== nextProvs ||
+      this.hostMetaBox.hostAgents !== nextAgents ||
+      this.hostMetaBox.providersRevision !== provRev) {
+      this.hostMetaBox.agentOptions = nextOpts;
+      this.hostMetaBox.providers = nextProvs;
+      this.hostMetaBox.hostAgents = nextAgents;
+      this.hostMetaBox.providersRevision = provRev;
+      if (notify) this.hostMetaVersion++;
+    }
+    return this.hostMetaBox;
+  }
+
+  onPaletteChanged(): void {
+    if (this.paletteBox === undefined) {
+      this.paletteBox = { current: this.palette };
+      this.paletteVersion++;
+    } else if (this.paletteBox.current !== this.palette) {
+      this.paletteBox.current = this.palette;
+      this.paletteVersion++;
+    }
+  }
+
+  onStringsChanged(): void {
+    this.syncedStringsBox();
+    this.syncThreadRefs();
+  }
+
   onStoreChanged(): void {
     this.syncThreadRefs();
     this.syncDockPlace();
+    this.syncHostMetaBox(true);
     if (this.stepStopGuard && !this.stepStopGuard()) {
       this.stepStopGuard = undefined;
       this.stopTaskId = '';
@@ -3631,9 +3704,11 @@ export struct SessionDetailPage {
   }
 
   /** Who the picks of a step check name, by the agents and the models of the session's computer. */
-  private stepPickNames(entry: ThreadEntry | undefined): StepPickName[] {
+  private stepPickNames(entry: ThreadEntry | undefined): StepPickName[] | undefined {
+    const picks = stepCheckDataOf(entry)?.picks;
+    if (picks === undefined || picks.length === 0) return undefined;
     const hostId = this.resolvedHostId();
-    return (stepCheckDataOf(entry)?.picks ?? []).map((pick: StepCheckPickItem): StepPickName => ({
+    return picks.map((pick: StepCheckPickItem): StepPickName => ({
       agent: this.store.agentDisplayName(hostId, pick.agentId),
       model: pick.model !== undefined && pick.model.length > 0
         ? this.store.modelWordsFor(hostId, pick.agentId, pick.model) : undefined,
@@ -3913,12 +3988,13 @@ export struct SessionDetailPage {
                     expandedKeys: this.expandedKeys,
                     online: this.store.readySession === this.sessionId &&
                       this.store.activeHost?.connection !== 'offline',
-                    palette: this.palette, language: this.strings.language,
+                    paletteBox: this.syncedPaletteBox(),
+                    paletteVersion: this.paletteVersion,
+                    language: this.strings.language,
                     textSizeIndex: this.store.textSizeIndex,
                     hostId: this.resolvedHostId(),
                     folder: this.resolvedFolder(),
                     sessionId: this.sessionId,
-                    blobUrls: this.store.sessionBlobsByKey,
                     blobsRevision: this.store.sessionBlobsRevision,
                     onToggle: (id: string): void => this.toggle(id),
                     onUndoMemory: (entryId: string): Promise<void> => this.store.undoMemory(this.sessionId, entryId),
@@ -3942,7 +4018,12 @@ export struct SessionDetailPage {
                     running: this.store.activeThread.status === 'running' || this.store.activeThread.status === 'awaiting_permission',
                     answersInDock: this.shouldShowRequestDock(),
                     answersWait: this.cardsWait,
-                    row, palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex,
+                    row,
+                    paletteBox: this.syncedPaletteBox(),
+                    paletteVersion: this.paletteVersion,
+                    stringsBox: this.syncedStringsBox(),
+                    language: this.strings.language,
+                    textSizeIndex: this.store.textSizeIndex,
                     anchorId: `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`,
                     online: this.store.readySession === this.sessionId &&
                       this.store.activeHost?.connection !== 'offline',
@@ -3995,7 +4076,12 @@ export struct SessionDetailPage {
                     });
                   }
                   ThreadEntryView({
-                    row, palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex,
+                    row,
+                    paletteBox: this.syncedPaletteBox(),
+                    paletteVersion: this.paletteVersion,
+                    stringsBox: this.syncedStringsBox(),
+                    language: this.strings.language,
+                    textSizeIndex: this.store.textSizeIndex,
                     isDark: this.isDark,
                     sessionId: this.sessionId,
                     hostId: this.resolvedHostId(),
@@ -4005,7 +4091,7 @@ export struct SessionDetailPage {
                       this.store.activeHost?.connection !== 'offline',
                     canFork: this.canForkSession(),
                     pickNames: this.stepPickNames(row.entries[0]),
-                    blobUrls: this.store.sessionBlobsByKey,
+                    readBlobUrl: this.readBlobUrl,
                     blobsRevision: this.store.sessionBlobsRevision,
                     noticeActions: row.entries[0]?.kind === 'notice'
                       ? this.noticeActionsFor(row.entries[0].id)
@@ -4017,6 +4103,12 @@ export struct SessionDetailPage {
                     noticeBackupName: row.entries[0]?.kind === 'notice'
                       ? (this.switchAgentChoices().backup?.name ?? '')
                       : '',
+                    hostMetaBox: this.needsAgentMetadata(row.entries[0])
+                      ? this.syncHostMetaBox(false)
+                      : undefined,
+                    hostMetaVersion: this.needsAgentMetadata(row.entries[0])
+                      ? this.hostMetaVersion
+                      : 0,
                     agentOptions: this.needsAgentMetadata(row.entries[0])
                       ? (this.store.agentOptionsByHost[this.resolvedHostId()] ?? EMPTY_AGENT_OPTIONS)
                       : EMPTY_AGENT_OPTIONS,

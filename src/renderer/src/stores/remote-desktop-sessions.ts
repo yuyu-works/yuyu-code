@@ -1403,7 +1403,7 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     moves: new PointerMoves(() => transport.monotonicMs()),
     pointer: new DesktopCursor(),
     keyTracker: new RemoteDesktopKeyTracker(),
-    clipboard: clipboardOf(() => entry, hostId, sendInputNow, commitSnapshot),
+    clipboard: clipboardOf(() => entry, hostId, sendInputNow, commitSnapshot, sendInputToEntry),
     snapshot: { ...initial, phase: 'closed', lastConnection: null },
   }
   managed.set(key, entry)
@@ -1819,6 +1819,9 @@ export function sendRemoteDesktopInput(
   const entry = controlled(hostId, event)
   if (!entry || !supportsRemoteDesktopInput(entry.snapshot.capabilities, event)) return
   if (event.kind === 'mouseButton' || event.kind === 'text') entry.wheel?.finish()
+  // A click or a wheel must not meet a key of a shortcut that is over.
+  if (event.kind !== 'mouseMove' && event.kind !== 'mouseMoveRel')
+    for (const key of entry.clipboard.letGo(entry.keyTracker)) sendInputToEntry(entry, key)
   if (event.kind === 'mouseButton' && event.action === 'down')
     for (const key of entry.clipboard.finishV(entry.keyTracker)) sendInputToEntry(entry, key)
   entry.keyTracker.recordEvent(event)

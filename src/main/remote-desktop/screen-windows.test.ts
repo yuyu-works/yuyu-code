@@ -667,10 +667,16 @@ it('only reads and edits shortcuts for the computer bound to the calling screen'
   })
   await expect(ipc({ event: { sender: {} } }, [])).rejects.toThrow()
   await expect(ipc({ event: { sender } }, { enabled: true, hostId: 'elsewhere' })).rejects.toThrow()
+  await expect(ipc({ event: { sender } }, [null, { id: 'unknown' }])).rejects.toThrow()
+  expect(call).toHaveBeenCalledTimes(2)
+  await ipc({ event: { sender } }, [])
+  expect(call).toHaveBeenLastCalledWith('studio', 'settings.update', {
+    patch: { remoteDesktop: { shortcuts: { mac: [] } } },
+  })
   mayEdit.mockReturnValue(false)
   await expect(api.screen.shortcuts([])).rejects.toThrow()
   expect(mayEdit).toHaveBeenCalledWith('studio')
-  expect(call).toHaveBeenCalledTimes(2)
+  expect(call).toHaveBeenCalledTimes(3)
   call.mockResolvedValueOnce({ remoteDesktop: { enabled: true } })
   await expect(api.screen.shortcuts()).resolves.toBeUndefined()
 })
