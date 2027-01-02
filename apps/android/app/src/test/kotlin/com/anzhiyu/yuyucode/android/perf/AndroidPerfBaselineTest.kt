@@ -97,10 +97,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
@@ -108,8 +108,11 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.FixMethodOrder
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.junit.runners.MethodSorters
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -132,7 +135,12 @@ import java.util.zip.DeflaterOutputStream
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w411dp-h891dp-mdpi", application = Application::class, manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class AndroidPerfBaselineTest {
+
+    companion object {
+        private val collectedAfterMetrics = CopyOnWriteArrayList<String>()
+    }
 
     private class RecompositionCounters {
         private val counts = ConcurrentHashMap<String, AtomicInteger>()
@@ -231,6 +239,7 @@ class AndroidPerfBaselineTest {
             controller.close()
             recomposer.cancel()
             job.cancel()
+            shadowOf(Looper.getMainLooper()).idle()
             YuyuStrings.currentLocale = prevLocale
             Thread.setDefaultUncaughtExceptionHandler(handler)
         }
@@ -419,6 +428,9 @@ class AndroidPerfBaselineTest {
                     }
                 }
                 val otherPatchesNs = System.nanoTime() - otherPatchesStart
+                val otherPatchesScreen = counters.get("SessionScreen")
+                val otherPatchesRows = counters.rowsTotal()
+                val otherPatchesComposer = counters.get("ComposerTray")
                 val otherPatchesReport = counters.summary()
 
                 // Phase 1B: 3 other sessions emit 12 session.summary updates each (36 total).
@@ -501,6 +513,7 @@ class AndroidPerfBaselineTest {
                     pumpFrame(0L)
                 }
                 val openStreamNs = System.nanoTime() - openStreamStart
+                val openStreamComposer = counters.get("ComposerTray")
                 val openStreamReport = counters.summary()
 
                 val metrics = buildString {
@@ -510,12 +523,18 @@ class AndroidPerfBaselineTest {
                     appendLine("  other_summary_36: total=${fmtMs(otherSummaryNs)}ms (${fmtMs(otherSummaryNs / 36)}ms/ev) | $otherSummaryReport")
                     appendLine("  open_stream_36:   total=${fmtMs(openStreamNs)}ms (${fmtMs(openStreamNs / 36)}ms/ev) | $openStreamReport")
                 }
+                collectedAfterMetrics += metrics
+                assertEquals("Other-session patches must not recompose SessionScreen\n$metrics", 0, otherPatchesScreen)
+                assertEquals("Other-session patches must not recompose message rows\n$metrics", 0, otherPatchesRows)
+                assertEquals("Other-session patches must not recompose ComposerTray\n$metrics", 0, otherPatchesComposer)
                 assertEquals("Other-session summaries must not recompose SessionScreen\n$metrics", 0, otherSummaryScreen)
                 assertEquals("Other-session summaries must not recompose message rows\n$metrics", 0, otherSummaryRows)
                 assertEquals("Other-session summaries must not recompose ComposerTray\n$metrics", 0, otherSummaryComposer)
+                assertEquals("Streaming text chunks on open session must not recompose ComposerTray\n$metrics", 0, openStreamComposer)
             }
         } finally {
             app.state.value.hosts.forEach { it.stop() }
+            shadowOf(Looper.getMainLooper()).idle()
         }
     }
 
@@ -596,6 +615,7 @@ class AndroidPerfBaselineTest {
                     appendLine("  typing_idle_10chars: total=${fmtMs(idleNs)}ms (${fmtMs(idleNs / 10)}ms/char) | $idleReport")
                     appendLine("  typing_busy_10chars: total=${fmtMs(busyNs)}ms (${fmtMs(busyNs / 10)}ms/char) | $busyReport")
                 }
+                collectedAfterMetrics += metrics
                 assertEquals("Typing must not recompose SessionScreen\n$metrics", 0, idleScreen)
                 assertEquals("Typing must not recompose message rows\n$metrics", 0, idleRows)
                 assertEquals("Typing while busy must not recompose SessionScreen\n$metrics", 0, busyScreen)
@@ -604,6 +624,7 @@ class AndroidPerfBaselineTest {
             }
         } finally {
             app.state.value.hosts.forEach { it.stop() }
+            shadowOf(Looper.getMainLooper()).idle()
         }
     }
 
@@ -683,7 +704,9 @@ class AndroidPerfBaselineTest {
                 }
                 val inboxDecodedSyncOnMain = decodeJob.isCompleted
                 val inboxDecodeMainBlockNs = System.nanoTime() - decodeCheckStart
-                if (!decodeJob.isCompleted) runBlocking { decodeJob.join() }
+                if (!decodeJob.isCompleted) {
+                    assertTrue("agentInboxListResponse did not finish", pumpUntil { decodeJob.isCompleted })
+                }
 
                 // Measure pure applyAgentInboxList reference reuse & timing when unchanged.
                 val stateBefore = app.agentInbox.state.value
@@ -707,8 +730,9 @@ class AndroidPerfBaselineTest {
                     app.agentInbox.load(host)
                 }
                 val loadUnchangedSyncOnMain = loadUnchangedJob.isCompleted
+                val loadUnchangedMainBlockNs = System.nanoTime() - unchangedStart
                 if (!loadUnchangedJob.isCompleted) {
-                    pumpUntil { loadUnchangedJob.isCompleted }
+                    assertTrue("Unchanged inbox load did not finish", pumpUntil { loadUnchangedJob.isCompleted })
                 }
                 pumpFrame(0L)
                 val unchangedNs = System.nanoTime() - unchangedStart
@@ -728,8 +752,9 @@ class AndroidPerfBaselineTest {
                 val loadOneJob = CoroutineScope(Dispatchers.Main.immediate).launch {
                     app.agentInbox.load(host)
                 }
+                val loadOneMainBlockNs = System.nanoTime() - oneChangedStart
                 if (!loadOneJob.isCompleted) {
-                    pumpUntil { loadOneJob.isCompleted }
+                    assertTrue("Mutated inbox load did not finish", pumpUntil { loadOneJob.isCompleted })
                 }
                 pumpFrame(0L)
                 val oneChangedNs = System.nanoTime() - oneChangedStart
@@ -742,15 +767,19 @@ class AndroidPerfBaselineTest {
                     appendLine("  agentInboxListResponse(200): syncOnMain=$inboxDecodedSyncOnMain, mainBlock=${fmtMs(inboxDecodeMainBlockNs)}ms")
                     appendLine("  applyAgentInboxList(unchanged): sameRef=$unchangedSameRef, time=${fmtMs(applyUnchangedNs)}ms")
                     appendLine("  visibleInboxThreads(200): time=${fmtMs(threadsNs)}ms")
-                    appendLine("  refresh_unchanged: syncOnMain=$loadUnchangedSyncOnMain, newStateRef=$unchangedEmittedNewRef, total=${fmtMs(unchangedNs)}ms, rowFormats=$unchangedRowFormats | $unchangedReport")
-                    appendLine("  refresh_1_changed: total=${fmtMs(oneChangedNs)}ms, rowFormats=$oneChangedRowFormats | $oneChangedReport")
+                    appendLine("  refresh_unchanged: syncOnMain=$loadUnchangedSyncOnMain, mainBlock=${fmtMs(loadUnchangedMainBlockNs)}ms, newStateRef=$unchangedEmittedNewRef, total=${fmtMs(unchangedNs)}ms, rowFormats=$unchangedRowFormats | $unchangedReport")
+                    appendLine("  refresh_1_changed: mainBlock=${fmtMs(loadOneMainBlockNs)}ms, total=${fmtMs(oneChangedNs)}ms, rowFormats=$oneChangedRowFormats | $oneChangedReport")
                 }
+                collectedAfterMetrics += metrics
                 assertFalse("agentInboxListResponse(200) must decode JSON off Main thread\n$metrics", inboxDecodedSyncOnMain)
                 assertTrue("applyAgentInboxList must return identical state when unchanged\n$metrics", unchangedSameRef)
+                assertFalse("Unchanged inbox refresh must not emit a new state ref\n$metrics", unchangedEmittedNewRef)
+                assertEquals("Unchanged inbox refresh must not reformat rows\n$metrics", 0, unchangedRowFormats)
             }
         } finally {
             onFormatCompactRelativeMsForTest = null
             app.state.value.hosts.forEach { it.stop() }
+            shadowOf(Looper.getMainLooper()).idle()
         }
     }
 
@@ -850,10 +879,10 @@ class AndroidPerfBaselineTest {
             }
             host.scheduleRefresh()
             val main = shadowOf(Looper.getMainLooper())
-            repeat(30) {
+            repeat(60) {
                 main.idleFor(Duration.ofMillis(16))
                 if (host.isOnline) return@repeat
-                Thread.sleep(5)
+                Thread.sleep(10)
             }
 
             fun measureSite(label: String, expectedCount: Int = 1, content: @Composable () -> Unit) {
@@ -1028,28 +1057,34 @@ class AndroidPerfBaselineTest {
             val compareAfterCompact = records.firstOrNull { it.label == "decision_compare_260dp_after_34x26dp" }
             val compactRec = records.firstOrNull { it.label == "decision_option_row_34x26dp" }
 
-            val metrics = buildString {
-                appendLine("PERF_METRIC[4_LARGE_IMAGE_3000x4000_AT_3X]")
-                appendLine("  source_png: 3000x4000, encoded=${largePng.size / 1024}KB, unsampled_BitmapFactory=$fullBmpInfo")
-                appendLine("  createImageThumbnailDataUrl: ${thumbBounds.outWidth}x${thumbBounds.outHeight}")
-                appendLine("  decision_inline_base64_compose_time: ${fmtMs(inlineBase64ComposeNs)}ms (largeDataUrl=${largeDataUrl.length} chars)")
-                for (r in records) {
-                    val mb = String.format(Locale.US, "%.2f", r.allocBytes / (1024.0 * 1024.0))
-                    appendLine("  ${r.label}: decoded=${r.decodedW}x${r.decodedH} (${mb} MB), optionsSize=${r.optionsSize}, source=${r.dataSource}, key=${r.cacheKey}, mainThread=${r.decodedOnMain}")
+                val metrics = buildString {
+                    appendLine("PERF_METRIC[4_LARGE_IMAGE_3000x4000_AT_3X]")
+                    appendLine("  source_png: 3000x4000, encoded=${largePng.size / 1024}KB, unsampled_BitmapFactory=$fullBmpInfo")
+                    appendLine("  createImageThumbnailDataUrl: ${thumbBounds.outWidth}x${thumbBounds.outHeight}")
+                    appendLine("  decision_inline_base64_compose_time: ${fmtMs(inlineBase64ComposeNs)}ms (largeDataUrl=${largeDataUrl.length} chars)")
+                    for (r in records) {
+                        val mb = String.format(Locale.US, "%.2f", r.allocBytes / (1024.0 * 1024.0))
+                        appendLine("  ${r.label}: decoded=${r.decodedW}x${r.decodedH} (${mb} MB), optionsSize=${r.optionsSize}, source=${r.dataSource}, key=${r.cacheKey}, mainThread=${r.decodedOnMain}")
+                    }
                 }
-            }
+                collectedAfterMetrics += metrics
 
-            // DecisionPreviewView must scope memoryCacheKey by display size so 34x26dp never collides with 260dp compare stage!
-            assertTrue(
-                "DecisionPreviewView must not collide memoryCacheKey across 34x26dp and 260dp stages\n$metrics",
-                compareAfterCompact != null && compactRec != null &&
-                    compareAfterCompact.cacheKey != compactRec.cacheKey &&
-                    compareAfterCompact.decodedW > compactRec.decodedW * 2,
-            )
+                // DecisionPreviewView must scope memoryCacheKey by display size so 34x26dp never collides with 260dp compare stage!
+                assertTrue(
+                    "DecisionPreviewView must not collide memoryCacheKey across 34x26dp and 260dp stages\n$metrics",
+                    compareAfterCompact != null && compactRec != null &&
+                        compareAfterCompact.cacheKey != compactRec.cacheKey &&
+                        compareAfterCompact.decodedW > compactRec.decodedW * 2,
+                )
+                assertTrue(
+                    "All decoded bitmaps must stay downsampled well below full 3000x4000\n$metrics",
+                    records.isNotEmpty() && records.all { it.decodedW in 1..1500 && it.decodedH in 1..1500 && !it.decodedOnMain },
+                )
         } finally {
             Coil.reset()
             sessionBlobCache.clear()
             app.state.value.hosts.forEach { it.stop() }
+            shadowOf(Looper.getMainLooper()).idle()
         }
     }
 
@@ -1119,13 +1154,23 @@ class AndroidPerfBaselineTest {
             }
             val sessionsDeltaSyncOnMain = deltaJob.isCompleted
             val sessionsDeltaMainNs = System.nanoTime() - deltaStart
-            if (!deltaJob.isCompleted) runBlocking { deltaJob.join() }
+            val main = shadowOf(Looper.getMainLooper())
+            if (!deltaJob.isCompleted) {
+                repeat(80) {
+                    main.idleFor(Duration.ofMillis(16))
+                    if (deltaJob.isCompleted) return@repeat
+                    Thread.sleep(10)
+                }
+            }
+            assertTrue("sessionsDelta(1000) did not finish", deltaJob.isCompleted)
 
             // 5C. SessionModel.loadOlderPage(100 entries) JSON decoding thread check
             app.loadDemoHostIfEmpty(bench = true)
             val host = app.state.value.hosts.single()
             val hostChannel = host.channel as FixtureChannel
-            val page100Entries = BenchThread.entries(nowMs - 3_600_000.0).take(100)
+            val page100Entries = BenchThread.entries(nowMs - 3_600_000.0).take(100).mapIndexed { idx, obj ->
+                JsonObject(obj + ("id" to JsonPrimitive("older-$idx")))
+            }
             val openSnapWithOlder = buildOpenSessionSnapshot("sess-older", nowMs, entries300, older = 100)
             hostChannel.respond("sessions.list", YuyuJson.encodeToJsonElement(summaries1000.take(300)))
             hostChannel.handle("sessions.open") { openSnapWithOlder }
@@ -1137,11 +1182,10 @@ class AndroidPerfBaselineTest {
                 }
             }
             host.scheduleRefresh()
-            val main = shadowOf(Looper.getMainLooper())
-            repeat(20) {
+            repeat(60) {
                 main.idleFor(Duration.ofMillis(16))
                 if (host.isOnline) return@repeat
-                Thread.sleep(5)
+                Thread.sleep(10)
             }
             val olderSession = host.sessionModel("sess-older")
             olderSession.open()
@@ -1233,17 +1277,25 @@ class AndroidPerfBaselineTest {
                 appendLine("  DeviceCache.save(lists) x100 (incl hashId): total=${fmtMs(hash100Ns)}ms")
                 appendLine("  ThreadMediaCacheStore.buildInlineKey(512KB): total=${fmtMs(mediaKeyNs)}ms")
             }
+            collectedAfterMetrics += metrics
 
             assertFalse("DeviceCache.save(lists) must not write to disk on main thread\n$metrics", listsWrittenSyncOnMain)
             assertFalse("DeviceCache.save(thread) must not write to disk on main thread\n$metrics", threadWrittenSyncOnMain)
             assertFalse("HostClient.sessionsDelta(1000) must decode JSON off main thread\n$metrics", sessionsDeltaSyncOnMain)
             assertFalse("SessionModel.loadOlderPage(100) must decode older page off main thread\n$metrics", loadOlderSyncOnMain)
+            assertEquals("loadOlderPage(100) must prepend all 100 entries\n$metrics", 400, olderSession.state.value.entries.size)
         } finally {
             deviceCache.stopWriting()
             draftStore.stopWriting()
             app.state.value.hosts.forEach { it.stop() }
+            shadowOf(Looper.getMainLooper()).idle()
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun zReportAfterMetricsForStep2() {
+        fail("AFTER_METRICS_REPORT\n" + collectedAfterMetrics.joinToString("\n"))
     }
 
     /** Generates a genuine uncompressed-RGB-source PNG of [width]x[height] without allocating a full Bitmap. */

@@ -77,9 +77,12 @@ import com.anzhiyu.yuyucode.android.ui.common.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Scale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -96,6 +99,7 @@ import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.LocalRecompositionProbe
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -143,8 +147,10 @@ internal fun DecisionPreviewView(
     LocalRecompositionProbe.current?.invoke("DecisionPreviewView")
     val colors = Palette.colors
     val context = LocalContext.current
-    val hostState = host?.state?.collectAsState()?.value
-    val connected = hostState?.linkVisual == HostLinkVisual.Online
+    val density = LocalDensity.current
+    val connected = host?.state?.collectSliceAsState(host.id) {
+        it.linkVisual == HostLinkVisual.Online
+    }?.value == true
 
     val blobId = option.preview?.effectivePngBlob ?: fallbackImage?.effectiveBlobId
     val inlineImageData = if (blobId.isNullOrBlank()) fallbackImage?.effectiveInlineData else null
@@ -157,15 +163,21 @@ internal fun DecisionPreviewView(
         if (host != null && !blobId.isNullOrBlank()) imageBlobCacheKey(host.id, sessionId, blobId) else null
     }
     var imageBytes by remember(cacheKey, inlineImageData) {
-        val initial = cacheKey?.let { sessionBlobCache.get(it) }
-            ?: inlineImageData?.let { raw -> runCatching { Base64.decode(raw, Base64.DEFAULT) }.getOrNull() }
-        mutableStateOf(initial)
+        mutableStateOf(cacheKey?.let { sessionBlobCache.get(it) })
     }
     var fetchedHtml by remember(host?.id, sessionId, htmlBlobId) { mutableStateOf<String?>(null) }
     var artifact by remember(host?.id, artifactId) { mutableStateOf<ArtifactSummary?>(null) }
-    var loading by remember(cacheKey, artifactId, htmlBlobId) { mutableStateOf(false) }
+    var loading by remember(cacheKey, inlineImageData, artifactId, htmlBlobId) { mutableStateOf(false) }
 
-    LaunchedEffect(host?.id, sessionId, blobId, htmlBlobId, artifactId, connected) {
+    LaunchedEffect(host?.id, sessionId, blobId, inlineImageData, htmlBlobId, artifactId, connected) {
+        if (!inlineImageData.isNullOrBlank() && imageBytes == null) {
+            loading = true
+            imageBytes = withContext(Dispatchers.Default) {
+                runCatching { Base64.decode(inlineImageData, Base64.DEFAULT) }.getOrNull()
+            }
+            loading = false
+            return@LaunchedEffect
+        }
         if (host == null || !connected) return@LaunchedEffect
         if (!blobId.isNullOrBlank() && imageBytes == null) {
             loading = true
@@ -193,7 +205,7 @@ internal fun DecisionPreviewView(
     }
     val effectiveHtml = inlineHtml ?: fetchedHtml
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .background(colors.subtle)
             .clipToBounds(),
@@ -201,10 +213,16 @@ internal fun DecisionPreviewView(
     ) {
         when {
             imageBytes != null -> {
-                val request = remember(context, imageBytes, cacheKey) {
+                val fallbackPx = with(density) { (if (compact) 48.dp else 400.dp).roundToPx().coerceAtLeast(1) }
+                val targetWidthPx = if (constraints.hasBoundedWidth) constraints.maxWidth.coerceAtLeast(1) else fallbackPx
+                val targetHeightPx = if (constraints.hasBoundedHeight) constraints.maxHeight.coerceAtLeast(1) else fallbackPx
+                val sizedCacheKey = cacheKey?.let { "$it:${targetWidthPx}x${targetHeightPx}" }
+                val request = remember(context, imageBytes, sizedCacheKey, targetWidthPx, targetHeightPx) {
                     ImageRequest.Builder(context)
                         .data(imageBytes)
-                        .memoryCacheKey(cacheKey)
+                        .memoryCacheKey(sizedCacheKey)
+                        .size(targetWidthPx, targetHeightPx)
+                        .scale(Scale.FIT)
                         .crossfade(false)
                         .build()
                 }
@@ -618,11 +636,12 @@ internal fun DecisionDoneLine(
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
-    val hostState by host.state.collectAsState()
-    val connected = hostState.linkVisual == HostLinkVisual.Online
+    val (connected, clockOffsetMs, hostDeviceName) by host.state.collectSliceAsState(host.id) {
+        Triple(it.linkVisual == HostLinkVisual.Online, it.clockOffsetMs, it.deviceName)
+    }
 
     var nowMs by remember(entry.id) { mutableLongStateOf(System.currentTimeMillis()) }
-    val undoUntilMs = entry.answer?.undoUntil?.let(hostState::phoneTime)
+    val undoUntilMs = entry.answer?.undoUntil?.let { if (it > 0.0) it + clockOffsetMs else it }
     LaunchedEffect(entry.id, undoUntilMs) {
         val until = undoUntilMs ?: return@LaunchedEffect
         while (isActive && System.currentTimeMillis().toDouble() < until) {
@@ -671,8 +690,8 @@ internal fun DecisionDoneLine(
         entry.title.isNotBlank() -> entry.title
         else -> null
     }
-    val deviceName = entry.answer?.device?.name?.takeIf { it.isNotBlank() && it != hostState.deviceName }
-    val canUndo = entry.canUndo(nowMs = hostState.hostNow(nowMs))
+    val deviceName = entry.answer?.device?.name?.takeIf { it.isNotBlank() && it != hostDeviceName }
+    val canUndo = entry.canUndo(nowMs = (nowMs - clockOffsetMs).toDouble())
 
     YuyuCard(
         modifier = modifier

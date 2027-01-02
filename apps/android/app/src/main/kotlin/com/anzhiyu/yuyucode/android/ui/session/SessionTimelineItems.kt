@@ -138,7 +138,11 @@ import com.anzhiyu.yuyucode.android.ui.genui.GenUiActionRow
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketIconTile
 import com.anzhiyu.yuyucode.android.ui.bots.botWorkPermission
 import com.anzhiyu.yuyucode.android.ui.common.LocalRecompositionProbe
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
+import com.anzhiyu.yuyucode.android.ui.common.forSession
 import com.anzhiyu.yuyucode.android.ui.requests.CompactDiffPreview
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.ui.requests.LocalAnswerSent
 import com.anzhiyu.yuyucode.android.ui.requests.LocalGivenAnswers
 import com.anzhiyu.yuyucode.android.ui.requests.heading
@@ -1391,7 +1395,7 @@ internal fun ToolCallCard(
 ) {
     // Render workflow step-check tools (`report_step`, `pick_step_agents`) as clean step check cards (no colored left bar).
     if (ToolNames.isStepCheckTool(tool)) {
-        val hostState by host.state.collectAsState()
+        val hostState by host.state.collectSliceAsState(host.id) { it.forSession("", includeDescendants = false) }
         StepCheckCard(
             tool = tool,
             showSpinner = showSpinner,
@@ -1930,9 +1934,8 @@ private fun QuotedInputHeader(
     val colors = Palette.colors
     val from = entry.from
     val channel = entry.channel
-    val hostState by host.state.collectAsState()
-    val sender = remember(hostState.sessions, from?.sessionId) {
-        from?.let { hostState.session(it.sessionId) }
+    val sender by host.state.collectSliceAsState(host.id, from?.sessionId) { st ->
+        from?.let { st.session(it.sessionId) }
     }
     val baseTitle = when {
         botTitle != null -> botTitle
@@ -2000,9 +2003,8 @@ private fun SessionReportLine(
     onOpenSession: ((String) -> Unit)?,
 ) {
     val colors = Palette.colors
-    val hostState by host.state.collectAsState()
-    val sender = remember(hostState.sessions, from.sessionId) {
-        hostState.session(from.sessionId)
+    val sender by host.state.collectSliceAsState(host.id, from.sessionId) { st ->
+        st.session(from.sessionId)
     }
     val title = sender?.title?.takeIf { it.isNotBlank() } ?: from.title?.takeIf { it.isNotBlank() }
     val remoteHost = from.hostName?.takeIf { it.isNotBlank() }
@@ -2434,10 +2436,11 @@ internal fun AgentReplyBlock(
         )
     }
 
-    val hostState by host.state.collectAsState()
-    val hostOnline = hostState.linkVisual == HostLinkVisual.Online
-    LaunchedEffect(host.id, host.isOnline, hostState.pluginRefSources.isEmpty()) {
-        if (host.isOnline && hostState.pluginRefSources.isEmpty()) {
+    val (hostOnline, pluginRefSources) by host.state.collectSliceAsState(host.id) {
+        (it.linkVisual == HostLinkVisual.Online) to it.pluginRefSources
+    }
+    LaunchedEffect(host.id, hostOnline, pluginRefSources.isEmpty()) {
+        if (hostOnline && pluginRefSources.isEmpty()) {
             host.refreshPluginRefs()
         }
     }
@@ -2456,10 +2459,10 @@ internal fun AgentReplyBlock(
     // Link previews contact the host. Keep hidden app source out even before its fence closes.
     val visibleMarkdown = remember(entry.markdown) { ReplyCard.plain(entry.markdown) }
     val githubRefs = remember(visibleMarkdown) { extractGitHubReferences(visibleMarkdown) }
-    val pluginLinkMatches = remember(visibleMarkdown, hostState.pluginRefSources, githubRefs) {
+    val pluginLinkMatches = remember(visibleMarkdown, pluginRefSources, githubRefs) {
         extractPluginLinkMatches(
             markdown = visibleMarkdown,
-            sources = hostState.pluginRefSources,
+            sources = pluginRefSources,
             excludedUrls = githubRefs.mapTo(HashSet()) { it.url },
         )
     }
@@ -3076,7 +3079,9 @@ internal fun SubagentCard(
     val waiting = (child?.permissionCount ?: 0) > 0
 
     if (child != null && child.origin == SessionOrigin.SUBAGENT) {
-        val hostState by host.state.collectAsState()
+        val hostState by host.state.collectSliceAsState(host.id, entry.sessionId) {
+            it.forSession(entry.sessionId, includeDescendants = true)
+        }
         YuyuCard(
             modifier = Modifier
                 .fillMaxWidth()
@@ -3928,8 +3933,7 @@ internal fun ArtifactRow(
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
-    val hostState by host.state.collectAsState()
-    val connected = hostState.linkVisual == HostLinkVisual.Online
+    val connected by host.state.collectSliceAsState(host.id) { it.linkVisual == HostLinkVisual.Online }
 
     var artifact by remember(entry.artifactId) { mutableStateOf<ArtifactSummary?>(null) }
     var gonePermanently by remember(entry.artifactId) { mutableStateOf(false) }
@@ -5193,14 +5197,13 @@ private fun InlineImageTile(
     host: HostModel,
     onOpenImage: (ConversationImage, ByteArray?) -> Unit,
 ) {
-    val hostState by host.state.collectAsState()
-    val connected = hostState.linkVisual == HostLinkVisual.Online
+    val connected by host.state.collectSliceAsState(host.id) { it.linkVisual == HostLinkVisual.Online }
     val item = remember(ref) { ConversationImage.Inline(ref) }
     val cacheKey = remember(host.id, sessionId, ref.blob) {
         ref.blob?.takeIf { it.isNotBlank() }?.let { imageBlobCacheKey(host.id, sessionId, it) }
     }
     var fullBytes by remember(item.stableKey, cacheKey) {
-        mutableStateOf(item.previewBytes() ?: cacheKey?.let { sessionBlobCache.get(it) })
+        mutableStateOf(cacheKey?.let { sessionBlobCache.get(it) })
     }
     var loading by remember(item.stableKey) { mutableStateOf(false) }
     var failed by remember(item.stableKey) { mutableStateOf(false) }
@@ -5208,9 +5211,19 @@ private fun InlineImageTile(
 
     LaunchedEffect(item.stableKey, connected, retryNonce) {
         if (fullBytes != null) return@LaunchedEffect
+        val inlineDecoded = if (!ref.data.isNullOrBlank()) {
+            withContext(Dispatchers.Default) { item.previewBytes() }
+        } else {
+            null
+        }
+        if (inlineDecoded != null) {
+            fullBytes = inlineDecoded
+            failed = false
+            return@LaunchedEffect
+        }
         val needsRemote = !ref.blob.isNullOrBlank()
         if (!needsRemote) {
-            failed = item.previewBytes() == null
+            failed = true
             return@LaunchedEffect
         }
         if (!connected) {
@@ -5229,7 +5242,7 @@ private fun InlineImageTile(
             }
         loading = false
     }
-    val canOpen = fullBytes != null || !ref.blob.isNullOrBlank()
+    val canOpen = fullBytes != null || !ref.blob.isNullOrBlank() || (!ref.data.isNullOrBlank() && !failed)
     if (canOpen) {
         ThreadImageThumbnail(
             previewBytes = fullBytes,
@@ -5257,8 +5270,7 @@ private fun AttachmentImageTile(
     onOpenImage: (ConversationImage, ByteArray?) -> Unit,
     onLongClick: (() -> Unit)? = null,
 ) {
-    val hostState by host.state.collectAsState()
-    val connected = hostState.linkVisual == HostLinkVisual.Online
+    val connected by host.state.collectSliceAsState(host.id) { it.linkVisual == HostLinkVisual.Online }
     val item = remember(attachment) { ConversationImage.Attached(attachment) }
     val thumbBytes = remember(attachment.id, attachment.thumb) { decodeImageDataUrl(attachment.thumb) }
     val blobCacheKey = remember(host.id, sessionId, attachment.blob, attachment.id) {

@@ -425,6 +425,38 @@ class ThreadState private constructor(
         }
     }
 
+    /** Pre-decoded older page produced off the main thread for fast splice onto [ThreadState]. */
+    class DecodedOlderPage internal constructor(
+        internal val entries: List<DecodedEntry>,
+        val older: Int?,
+    )
+
+    internal class DecodedEntry(
+        val id: String,
+        val raw: JsonObject,
+        val parsed: ThreadEntry,
+    )
+
+    /** Applies a pre-decoded [DecodedOlderPage] without re-running JSON deserialization on the main thread. */
+    fun applyDecodedPage(page: DecodedOlderPage) {
+        val beforeRev = _revision
+        val added = ArrayList<String>(page.entries.size)
+        for (item in page.entries) {
+            if (item.id in _raw) continue
+            added.add(item.id)
+            _raw[item.id] = item.raw
+            _byId[item.id] = item.parsed
+        }
+        if (added.isNotEmpty()) {
+            _order.addAll(0, added)
+            markMutated()
+        }
+        if (_older != page.older) {
+            _older = page.older
+            if (_revision == beforeRev) _revision += 1L
+        }
+    }
+
     /**
      * Preserves already-loaded older history entries from [previous] when a fresh single-page
      * snapshot overlaps with it. Returns true when at least one older entry is prepended.
@@ -763,6 +795,18 @@ class ThreadState private constructor(
     }
 
     companion object {
+        /** Decodes an [OlderPage] into [DecodedOlderPage] so callers can run deserialization off the main thread. */
+        fun decodePage(page: OlderPage): DecodedOlderPage {
+            val decoded = ArrayList<DecodedEntry>(page.entries.size)
+            val seen = HashSet<String>(page.entries.size)
+            for (entry in page.entries) {
+                val id = entry.str("id") ?: continue
+                if (!seen.add(id)) continue
+                decoded.add(DecodedEntry(id = id, raw = entry, parsed = ThreadEntry.fromJson(entry)))
+            }
+            return DecodedOlderPage(entries = decoded, older = page.older)
+        }
+
         /** 从主机返回的 [SessionSnapshot] 构建线程状态。 */
         fun fromSnapshot(snapshot: SessionSnapshot): ThreadState {
             val session = ModelJson.decodeFromJsonElement<SessionView>(snapshot.session)

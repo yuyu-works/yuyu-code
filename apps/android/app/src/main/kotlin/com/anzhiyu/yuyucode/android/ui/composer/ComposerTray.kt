@@ -146,6 +146,9 @@ import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.LocalRecompositionProbe
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
+import com.anzhiyu.yuyucode.android.ui.common.forSession
+import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.android.ui.common.ImageViewerDialog
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
@@ -462,18 +465,39 @@ fun ComposerTray(
     val haptics = rememberYuyuHaptics()
     val scope = rememberCoroutineScope()
 
-    val sessionState by sessionModel.state.collectAsState()
-    val hostState by host.state.collectAsState()
-    val appState = host.app?.state?.collectAsState()?.value
-    val planDisplayMode = appState?.planLimitDisplayMode ?: PlanLimitDisplayMode.USED
-    val returnToSend = appState?.returnToSend ?: false
-    val runningSendMode = appState?.runningSendMode ?: RunningSendMode.QUEUE
+    val sessionState by sessionModel.state.collectSliceAsState(host.id, sessionModel.ref.sessionId) { state ->
+        state.copy(
+            thread = null,
+            threadRevision = 0L,
+            entries = state.entries.filterIsInstance<ThreadEntry.User>(),
+            olderCursor = null,
+            snapshotPlanEntry = null,
+        )
+    }
+    val hostState by host.state.collectSliceAsState(host.id, sessionModel.ref.sessionId) { state ->
+        state.forSession(sessionModel.ref.sessionId, includeDescendants = false)
+    }
+    val appPrefs = host.app?.state?.collectSliceAsState(host.id) {
+        Triple(it.planLimitDisplayMode, it.returnToSend, it.runningSendMode)
+    }?.value
+    val planDisplayMode = appPrefs?.first ?: PlanLimitDisplayMode.USED
+    val returnToSend = appPrefs?.second ?: false
+    val runningSendMode = appPrefs?.third ?: RunningSendMode.QUEUE
 
     val view = sessionState.sessionView
     val summary = sessionState.summary
     val agentId = view?.agentId ?: summary?.agentId ?: "claude-code"
     val projectFolder = summary?.folder ?: view?.projectPath ?: ""
-    val options = remember(sessionState, hostState.providers, hostState.agentOptions) {
+    val options = remember(
+        sessionState.configOptions,
+        sessionState.effectiveProvider,
+        sessionState.baseProvider,
+        sessionState.pendingConfigPicks,
+        sessionState.pendingSwitchAgentId,
+        agentId,
+        hostState.providers,
+        hostState.agentOptions,
+    ) {
         sessionState.resolvedConfigOptions(hostState.providers, hostState.agentOptions)
     }
     val isRunning = sessionState.isRunning
