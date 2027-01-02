@@ -9,6 +9,38 @@ export interface HarmonyReleaseNote {
 
 export const HARMONY_RELEASE_NOTES: HarmonyReleaseNote[] = [
   {
+    version: "0.2.21",
+    date: "2027-01-03",
+    en: [
+      "When you view a canvas artifact, every page keeps its picture instead of showing only the selected one",
+      "Keep the Remote Desktop shortcuts you use most at hand and send them with one tap, or add, name and order your own",
+      "Open, read and send notes to a workflow step running on another paired computer, and keep it going or stop it from its session",
+      "Under Dispatched work in a Bot’s settings, choose a separate model for the work it sends out, such as a cheaper one (the computer needs 0.2.21)",
+      "A Bot’s page shows what it spent today, split into Chat and Work, and names any computer that isn’t included (the computer needs 0.2.21)",
+      "Home, a full Inbox and long sessions stay smoother while replies stream in, and large pictures in chats take less memory",
+      "Reconnecting to a computer uses less data because lists that haven’t changed aren’t sent again (the computer needs 0.2.21)",
+      "The welcome pages now show the sea and the orange sail from the website, in light and dark",
+      "The two cards at the top of Usage are now the same height and show small bars for the last 30 days and small rings for your first accounts",
+      "Opening Remote Desktop from a computer’s page or a session no longer shows a blank screen",
+      "The Remote Desktop pointer follows special shapes such as brushes and magnifiers",
+      "Opening a Bot’s message, delivered work or a link in the Inbox goes straight to that chat or session, even on another computer",
+    ],
+    zh: [
+      "看画布产物时，每一张都会留着画面，不再只有选中的那张看得见",
+      "在远程桌面里，把常用的快捷键放在手边，点一下就能发给电脑，也能自己加、起名字、排先后",
+      "跑在另一台已配对电脑上的工作流步骤，可以直接打开查看、留言，也能在它的会话里继续或停下",
+      "在 Bot 设置的「派出去的活」里，可以为它派出的任务单独选模型，想省一点就换个便宜的（电脑要 0.2.21）",
+      "Bot 页会写出今天花了多少，分成「对话」和「派出去的活」，没算进来的电脑也会写明（电脑要 0.2.21）",
+      "会话很多、很长或收件箱很满时，边出字边翻看更顺，聊天里的大图少占内存",
+      "重新连上电脑时更省流量，没变的清单不再重发（电脑要 0.2.21）",
+      "欢迎页换成了官网的海和橙帆小船，浅色深色各一套",
+      "用量页顶上的两张卡片一样高了，并多了近 30 天的小柱图和前几个账号的小圆环",
+      "从电脑详情或会话里打开远程桌面，不再出现空白画面",
+      "看远程桌面时，鼠标指针会跟着变成画笔、放大镜这类特殊形状",
+      "点开 Bot 发来的消息、交回来的活或收件箱里的链接，会直接打开对应的对话或会话，在另一台电脑上也一样",
+    ],
+  },
+  {
     version: "0.2.20",
     date: "2027-01-02",
     en: [
