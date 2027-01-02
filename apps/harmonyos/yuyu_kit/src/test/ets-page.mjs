@@ -30,7 +30,7 @@ function add(name, args) {
   const node = { name, args, fresh, set: {}, children: [] };
   holder.children.push(node);
   const chain = new Proxy({}, {
-    get: (_, key) => key === 'set' ? node.set : (...values) => {
+    get: (_, key) => key === 'set' ? node.set : key === 'node' ? node : (...values) => {
       if (key === '$') fill(node, values[0]);
       else {
         node.set[key] = values;
@@ -274,8 +274,29 @@ export function controls(page) {
     const { enabled, onClick, onChange, onSubmit, bindMenu, gesture } = node.set ?? {};
     if (enabled?.[0] === false) return;
     if (onClick) {
-      const held = gesture?.[0].set;
-      found.push({ label: words(node), press: onClick[0], hold: held?.onAction?.[0], letGo: held?.onActionEnd?.[0] });
+      const gNode = gesture?.[0]?.node;
+      let hold = gesture?.[0]?.set?.onAction?.[0];
+      let letGo = gesture?.[0]?.set?.onActionEnd?.[0];
+      let drag;
+      if (gNode?.name === 'GestureGroup') {
+        const lpNode = gNode.args?.[1]?.node;
+        const panNode = gNode.args?.[2]?.node;
+        hold = lpNode?.set?.onAction?.[0];
+        letGo = lpNode?.set?.onActionEnd?.[0];
+        drag = {
+          mode: gNode.args?.[0],
+          longPressArgs: lpNode?.args?.[0],
+          panArgs: panNode?.args?.[0],
+          onAction: hold,
+          onActionEnd: letGo,
+          start: panNode?.set?.onActionStart?.[0],
+          update: panNode?.set?.onActionUpdate?.[0],
+          end: panNode?.set?.onActionEnd?.[0],
+          cancel: panNode?.set?.onActionCancel?.[0],
+          groupCancel: gNode.set?.onCancel?.[0],
+        };
+      }
+      found.push({ label: words(node), press: onClick[0], hold, letGo, drag });
     }
     if (onSubmit) {
       found.push({ label: node.name, press: () => {

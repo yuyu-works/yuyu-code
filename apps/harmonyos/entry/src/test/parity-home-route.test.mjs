@@ -1297,3 +1297,36 @@ test('signing out keeps Bot chat orders even when account hosts vanish; only sig
   store.hosts = [host('a')];
   assert.deepEqual(render().inputBox.current.botChatOrders, {});
 });
+
+
+test('tapping Show more while bots.list is still reading automatically loads older chats once bots.list finishes', async () => {
+  const bot = helper('a');
+  bot.chatPage = { open: { total: 12, before: { at: 50, id: 'second' } }, archived: { total: 0, before: null }, removed: [] };
+  const { scope, store, page, render } = fixture('Home', { bots: [bot] });
+  scope.ready = false; // bots.list still in flight
+  const loaded = [];
+  store.loadBotChats = async (hostId, botId) => {
+    loaded.push([hostId, botId]);
+    bot.chatPage.open.before = null;
+    return 'done';
+  };
+  render().onExpandMore('bot:a/bot', 'a', 'bot', false);
+  // Immediately shows loading state, does not issue loadBotChats before bots.list is ready
+  assert.deepEqual(render().loadingBotKeys, ['bot:a/bot']);
+  assert.deepEqual(loaded, []);
+  // bots.list finishes reading (even with identical bot array) -> sync() resumes loadBotChats automatically!
+  scope.ready = true;
+  page.sync();
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(loaded, [['a', 'bot']]);
+  assert.deepEqual(render().loadingBotKeys, []);
+});
+
+test('APP_INACTIVE_PRIVACY_KEY (losing focus / incoming call / control center) sets dragBlocked on Home', () => {
+  const { page, render } = fixture('Home', {});
+  assert.equal(render().dragBlocked, false);
+  page.inactive = true;
+  assert.equal(render().dragBlocked, true);
+  page.inactive = false;
+  assert.equal(render().dragBlocked, false);
+});

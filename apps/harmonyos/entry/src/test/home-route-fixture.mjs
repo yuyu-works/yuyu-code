@@ -55,7 +55,7 @@ export function fixture(route = 'Home', extra = {}) {
     ...extra,
   });
   Object.defineProperty(store, 'sessionCardHostsReady', { get: () => !store.hostsUnread });
-  const parts = { ...kit, scaledFont: n => n, ...home, ...homeText, ...listText, ...lists, ...chats, ...botFeedback, ...actionFeedback, withSessionChanges, IOS_PARITY_UI: true,
+  const parts = { ...kit, HOST_FOREGROUND_KEY: 'kettu_host_foreground', APP_INACTIVE_PRIVACY_KEY: 'kettu_app_inactive_privacy', scaledFont: n => n, ...home, ...homeText, ...listText, ...lists, ...chats, ...botFeedback, ...actionFeedback, withSessionChanges, IOS_PARITY_UI: true,
     asksToStart, targetComputerNotPairedText, openRequestHeadline: request => request.title ?? '',
     securityLock, emptySecuritySnapshot: () => scope,
     accountScopeKey: () => scope.server, accountSession,

@@ -1,7 +1,7 @@
 import { curves } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { vibrator } from '@kit.SensorServiceKit';
-import { SYSTEM_REDUCE_MOTION_KEY } from '../../entryability/EntryAbility';
+import { APP_INACTIVE_PRIVACY_KEY, SYSTEM_REDUCE_MOTION_KEY } from '../../entryability/EntryAbility';
 import { PopEntry, PopMenu } from '../../components/PopMenu';
 import type { PopAnchor } from '../../theme/PopPlace';
 import { homeNewSessionStrings } from '../../theme/HomeNewSessionStrings';
@@ -14,7 +14,7 @@ import { WorkflowRecordList } from '../../components/WorkflowRecord';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { backSteps } from '../../state/BackSteps';
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
-import { baseBotChatScreenOrder, computeHeadingDragCompensation, computeHeadingDropRestoreScroll, computeHomeProjectReorder, homeBotOrderId, moveBotChat, nudgeTargetIndex, reorderHome, resolveLiveDropNeighbors } from '@yuyu/kit';
+import { baseBotChatScreenOrder, computeCustomDragStep, computeDragAutoScrollDelta, computeHomeProjectReorder, homeBotOrderId, moveBotChat, nudgeTargetIndex, reorderHome, resolveLiveDropNeighbors } from '@yuyu/kit';
 import type { BotChatOrder, BotView, HomeProjectReorderAction, HomeProjectRowModel, HostSummary, OrderedBotChat, SessionSort } from '@yuyu/kit';
 import { relativeTimeText } from '../../theme/BotV2Strings';
 import type { ThemePalette } from '../../theme/Palette';
@@ -47,12 +47,16 @@ interface HomeRow {
   children?: HomeNested[];
   actions?: HomeAction[];
   draggable?: boolean;
-  canMoveUp?: boolean;
-  canMoveDown?: boolean;
   batchAll?: boolean;
   batchRemaining?: number;
   lead?: number;
   arrive?: number;
+}
+
+interface PendingDragGrab {
+  rowKey: string;
+  grabOffsetY: number;
+  fingerY: number;
 }
 
 interface ActiveHomeDrag {
@@ -60,23 +64,22 @@ interface ActiveHomeDrag {
   rowKey: string;
   hostId: string;
   hostBacked: boolean;
+  originalRows: HomeRow[];
+  originIndex: number;
+  currentIndex: number;
+  heights: number[];
+  minIndex: number;
+  maxIndex: number;
+  laneOriginWindowY: number;
+  grabOffsetY: number;
+  lastFingerY: number;
+  collapsedOwnBlock: boolean;
   cancelled: boolean;
-  isHeading: boolean;
-  collapsedForDrag: boolean;
-  startIndex: number;
-  guardSwaps: number;
-  swapCount: number;
-  lastMoveTo: number | null;
 }
 
-interface PendingHeadingDropRestore {
-  rowKey: string;
-  screenY: number;
-}
-
-interface HeadingDragCollapseResult {
-  collapsed: boolean;
-  shortfall: number;
+interface RowMoveAvailability {
+  up: boolean;
+  down: boolean;
 }
 
 interface HomeItemArg {
@@ -114,6 +117,21 @@ class HomeRows implements IDataSource {
       this.keys.splice(idx, 1);
       if (removed.length > 0) this.byRowKey.delete(removed[0].key);
       this.listeners.forEach((listener: DataChangeListener): void => listener.onDataDelete(idx));
+    }
+  }
+
+  moveVisual(from: number, to: number): void {
+    if (from < 0 || from >= this.rows.length || to < 0 || to >= this.rows.length || from === to) return;
+    const step = from < to ? 1 : -1;
+    for (let i = from; i !== to; i += step) {
+      const next = i + step;
+      const row = this.rows[i];
+      this.rows[i] = this.rows[next];
+      this.rows[next] = row;
+      const key = this.keys[i];
+      this.keys[i] = this.keys[next];
+      this.keys[next] = key;
+      this.listeners.forEach((listener: DataChangeListener): void => listener.onDataMove(i, next));
     }
   }
 
@@ -173,7 +191,6 @@ interface HomeLane {
   section: HomeSection;
   heading?: HomeHeadingData;
   rows: HomeRows;
-  hasDraggable: boolean;
 }
 
 function homeFace(bot: BotView): HomeFace {
@@ -202,6 +219,7 @@ export struct YuyuHomePage {
   @Prop @Watch('resetModes') modesVersion: number = 0;
   @Prop @Watch('update') loadingBotKeys: string[] = [];
   @Prop @Watch('onDragBlockedChange') dragBlocked: boolean = false;
+  @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('onDragBlockedChange') appInactive: boolean = false;
   @BuilderParam companyHome?: () => void;
   @BuilderParam pendingShares?: () => void;
   @BuilderParam topBar?: () => void;
@@ -243,6 +261,7 @@ export struct YuyuHomePage {
   @State private recordOf: string = '';
   @State private liftingKey: string = '';
   @State private draggingKey: string = '';
+  @State private dragTranslateY: number = 0;
   private commands: PopEntry[] = [];
   @State private input: HomeInput = { hosts: [], readings: [], sessions: [], projectsByHost: {}, bots: [] };
   @State private view: HomeView = { sections: [], empty: false, pair: false, failedPairing: false };
@@ -257,9 +276,10 @@ export struct YuyuHomePage {
   private rowsBySection: Map<string, HomeRows> = new Map();
   private tailLeads: Map<string, number> = new Map();
   private activeDrag: ActiveHomeDrag | null = null;
+  private pendingGrab: PendingDragGrab | null = null;
   private pendingUpdate: boolean = false;
-  private suppressNextDrop: boolean = false;
-  private pendingDropRestore: PendingHeadingDropRestore | null = null;
+  private autoScrollTimer: number = -1;
+  private autoScrollSpeed: number = 0;
 
   resetModes(): void {
     this.modes.clear();
@@ -354,25 +374,44 @@ export struct YuyuHomePage {
     }
   }
 
+  private isDragBlocked(): boolean {
+    return this.dragBlocked || this.appInactive;
+  }
+
+  private stopAutoScroll(): void {
+    if (this.autoScrollTimer >= 0) {
+      clearInterval(this.autoScrollTimer);
+      this.autoScrollTimer = -1;
+    }
+    this.autoScrollSpeed = 0;
+  }
+
   private onDragBlockedChange(): void {
-    if (this.dragBlocked) this.cancelActiveDrag();
+    if (this.isDragBlocked()) {
+      this.pendingGrab = null;
+      this.liftingKey = '';
+      this.cancelActiveDrag();
+    }
   }
 
   private cancelActiveDrag(): void {
+    this.stopAutoScroll();
+    this.pendingGrab = null;
     const drag = this.activeDrag;
     this.activeDrag = null;
     this.liftingKey = '';
     this.draggingKey = '';
+    this.dragTranslateY = 0;
     if (drag !== null) {
-      this.suppressNextDrop = true;
-      if (drag.collapsedForDrag) {
-        for (const l of this.lanes) l.rows.markMoved();
-      } else {
-        const lane = this.laneFor(drag.sectionKey);
-        if (lane) lane.rows.markMoved();
+      drag.cancelled = true;
+      this.menuOpen = false;
+      const lane = this.laneFor(drag.sectionKey);
+      if (lane && (drag.currentIndex !== drag.originIndex || drag.collapsedOwnBlock)) {
+        lane.rows.markMoved();
       }
+      const needsRefresh = this.pendingUpdate || drag.currentIndex !== drag.originIndex || drag.collapsedOwnBlock;
       this.pendingUpdate = false;
-      this.update();
+      if (needsRefresh) this.update();
     }
   }
 
@@ -688,8 +727,6 @@ export struct YuyuHomePage {
 
     for (const row of rows) {
       row.draggable = false;
-      row.canMoveUp = false;
-      row.canMoveDown = false;
       if (row.block.kind === 'pinned') continue;
       if (row.line) {
         if (row.block.kind === 'project') {
@@ -723,27 +760,10 @@ export struct YuyuHomePage {
       }
     }
 
-    groups.forEach((group: HomeRow[], groupKey: string): void => {
+    groups.forEach((group: HomeRow[]): void => {
       if (group.length < 2) return;
-      const isProjectLines = groupKey.startsWith('pl:');
-      const follows: Record<string, string> = isProjectLines ? this.projectFollows(group[0].block) : {};
-      const peerIds = isProjectLines
-        ? group.map((r: HomeRow): string => r.line!.orderId ?? r.line!.key) : [];
       for (let i = 0; i < group.length; i++) {
-        const row = group[i];
-        row.draggable = true;
-        if (isProjectLines) {
-          const id = peerIds[i];
-          row.canMoveUp = nudgeTargetIndex(peerIds, follows, id, -1) >= 0;
-          row.canMoveDown = nudgeTargetIndex(peerIds, follows, id, 1) >= 0;
-        } else {
-          row.canMoveUp = i > 0;
-          row.canMoveDown = i + 1 < group.length;
-        }
-        const nextActions = (row.actions ?? []).slice();
-        if (row.canMoveUp) nextActions.push('moveUp');
-        if (row.canMoveDown) nextActions.push('moveDown');
-        row.actions = nextActions;
+        group[i].draggable = true;
       }
     });
   }
@@ -836,9 +856,8 @@ export struct YuyuHomePage {
         this.rowsBySection.set(section.key, rows);
       }
       const nextRows = this.rows(section);
-      const hasDraggable = nextRows.some((row: HomeRow): boolean => row.draggable === true);
       // Keep group identity stable across count, status, and connection updates so rows are not torn down.
-      const key = JSON.stringify([section.key, heading !== undefined, heading?.kind ?? '', hasDraggable, this.language]);
+      const key = JSON.stringify([section.key, heading !== undefined, heading?.kind ?? '', this.language]);
       const nextKeys = nextRows.map((row: HomeRow): string => {
         if (row.more || row.sent) this.tailLeads.set(row.key, row.lead ?? 0);
         const rowKey = this.computeRowKey(row, readingCache);
@@ -846,26 +865,13 @@ export struct YuyuHomePage {
         return rowKey;
       });
       rows.replace(nextRows, nextKeys);
-      lanes.push({ key, section, heading, rows, hasDraggable });
+      lanes.push({ key, section, heading, rows });
     }
     this.rowsBySection.forEach((rows: HomeRows, sectionKey: string): void => {
       if (!activeSections.has(sectionKey) && rows.totalCount() > 0) rows.replace([], []);
     });
     this.lastOrder = next;
     this.lanes = lanes;
-    if (this.pendingDropRestore !== null) {
-      const pending = this.pendingDropRestore;
-      this.pendingDropRestore = null;
-      const expandedAbove = this.contentHeightAbove(pending.rowKey);
-      if (expandedAbove >= 0) {
-        const nextScrollY = Math.max(0, expandedAbove - pending.screenY);
-        try {
-          this.list.scrollTo({ xOffset: 0, yOffset: nextScrollY });
-        } catch {
-          // Test scrollers without scrollTo stay no-op.
-        }
-      }
-    }
   }
 
   private headerTap(sectionKey: string): void {
@@ -1076,8 +1082,41 @@ export struct YuyuHomePage {
     return [];
   }
 
+  private rowMoveAvailability(row: HomeRow): RowMoveAvailability {
+    if (!row.draggable) return { up: false, down: false };
+    for (const lane of this.lanes) {
+      const rows = lane.rows.snapshot();
+      const found = rows.find((r: HomeRow): boolean => r.key === row.key);
+      if (!found) continue;
+      const peers = this.draggablePeers(rows, found);
+      const pos = peers.indexOf(found);
+      if (pos < 0) return { up: false, down: false };
+      if (found.line && found.block.kind === 'project') {
+        const peerIds = peers.map((r: HomeRow): string => r.line!.orderId ?? r.line!.key);
+        const follows = this.projectFollows(found.block);
+        const id = peerIds[pos];
+        return {
+          up: nudgeTargetIndex(peerIds, follows, id, -1) >= 0,
+          down: nudgeTargetIndex(peerIds, follows, id, 1) >= 0,
+        };
+      }
+      return { up: pos > 0, down: pos + 1 < peers.length };
+    }
+    return { up: false, down: false };
+  }
+
+  private menuActionsFor(live: HomeRow): HomeAction[] {
+    const actions = (live.actions ?? []).slice();
+    if (live.draggable) {
+      const move = this.rowMoveAvailability(live);
+      if (move.up) actions.push('moveUp');
+      if (move.down) actions.push('moveDown');
+    }
+    return actions;
+  }
+
   private nudgeRow(rowKey: string, delta: number): boolean {
-    if (this.dragBlocked) return false;
+    if (this.isDragBlocked()) return false;
     for (const lane of this.lanes) {
       const beforeRows = lane.rows.snapshot();
       const row = beforeRows.find((r: HomeRow): boolean => r.key === rowKey);
@@ -1114,10 +1153,12 @@ export struct YuyuHomePage {
     }
     if (!alt) return false;
     const live = this.currentRow(row);
-    if (event.keyCode === KeyCode.KEYCODE_DPAD_UP && live.canMoveUp) {
+    if (!live.draggable) return false;
+    const move = this.rowMoveAvailability(live);
+    if (event.keyCode === KeyCode.KEYCODE_DPAD_UP && move.up) {
       return this.nudgeRow(live.key, -1);
     }
-    if (event.keyCode === KeyCode.KEYCODE_DPAD_DOWN && live.canMoveDown) {
+    if (event.keyCode === KeyCode.KEYCODE_DPAD_DOWN && move.down) {
       return this.nudgeRow(live.key, 1);
     }
     return false;
@@ -1133,24 +1174,14 @@ export struct YuyuHomePage {
     return undefined;
   }
 
-  private handleDragLongPress(sectionKey: string, index: number): void {
-    this.list.closeAllSwipeActions();
-    const lane = this.laneFor(sectionKey);
-    if (!lane || index < 0 || index >= lane.rows.totalCount()) return;
-    const row = lane.rows.getData(index);
-    if (!row.draggable) {
-      if (!this.menuOpen && row.actions && row.actions.length > 0) this.rowMenu(row);
-      return;
-    }
-    this.liftingKey = row.key;
-    this.triggerHaptic('haptic.effect.sharp');
-    if (row.actions && row.actions.length > 0) this.rowMenu(row);
-  }
-
   private rowHeightEstimate(row: HomeRow): number {
-    if (row.heading) return row.heading.kind === 'bot' ? 44 : 40;
-    if (row.more || row.sent) return 52;
-    return (this.heights.get(row.key) ?? (row.card?.stacked ? 78 : 66)) + 8;
+    const gap = row.heading && (!row.heading.collapsed || row.heading.joinBelow) ? 0 : 8;
+    const measured = this.heights.get(row.key);
+    if (measured !== undefined && measured > 0) return measured + gap;
+    if (row.heading) return (row.heading.kind === 'bot' ? 44 : 40) + gap;
+    if (row.more) return 44 - 5 + gap;
+    if (row.sent) return 44 + gap;
+    return (row.card?.stacked ? 78 : 66) + gap;
   }
 
   private currentScrollY(): number {
@@ -1162,184 +1193,281 @@ export struct YuyuHomePage {
     }
   }
 
-  // Collapse body rows to 1-line headings via exact onDataDelete (no onDataReloaded) and compensate
-  // scroll in the same frame so the dragged heading stays stationary under the finger.
-  private collapseForHeadingDrag(sectionKey: string, draggedRowKey: string): HeadingDragCollapseResult {
-    const beforeScrollY = this.currentScrollY();
-    let seenDragged = false;
-    let removedAbove = 0;
-    const deletions = new Map<HomeLane, number[]>();
-    for (const lane of this.lanes) {
-      const rows = lane.rows.snapshot();
-      const desc: number[] = [];
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        if (lane.section.key === sectionKey && row.key === draggedRowKey) {
-          seenDragged = true;
-          continue;
-        }
-        if (!row.heading) {
-          desc.unshift(i);
-          if (!seenDragged) removedAbove += this.rowHeightEstimate(row);
-        }
-      }
-      if (desc.length > 0) deletions.set(lane, desc);
+  private fingerGlobalY(event: GestureEvent): number | undefined {
+    const finger = event.fingerList && event.fingerList.length > 0 ? event.fingerList[0] : undefined;
+    if (finger !== undefined && typeof finger.globalY === 'number' && Number.isFinite(finger.globalY)) {
+      return finger.globalY;
     }
-    if (deletions.size === 0) return { collapsed: false, shortfall: 0 };
-    deletions.forEach((desc: number[], lane: HomeLane): void => {
-      lane.rows.removeIndices(desc);
-    });
-    const comp = computeHeadingDragCompensation(beforeScrollY, removedAbove);
-    if (removedAbove > 0) {
-      try {
-        this.list.scrollTo({ xOffset: 0, yOffset: comp.scrollY });
-      } catch {
-        // Test scrollers without scrollTo stay no-op.
-      }
-    }
-    return { collapsed: true, shortfall: comp.shortfall };
+    return undefined;
   }
 
-  // Cumulative height of all rows strictly above `targetKey` across lanes, purely by order and
-  // estimated/measured row heights (never reading geometry of possibly recycled components).
-  private contentHeightAbove(targetKey: string, overrideSectionKey?: string, overrideRows?: HomeRow[]): number {
-    let height = 0;
-    for (const lane of this.lanes) {
-      const rows = overrideSectionKey !== undefined && lane.section.key === overrideSectionKey && overrideRows !== undefined
-        ? overrideRows : lane.rows.snapshot();
-      for (let i = 0; i < rows.length; i++) {
-        if (rows[i].key === targetKey) return height;
-        height += this.rowHeightEstimate(rows[i]);
-      }
+  private fingerLocalY(event: GestureEvent): number | undefined {
+    const finger = event.fingerList && event.fingerList.length > 0 ? event.fingerList[0] : undefined;
+    if (finger !== undefined && typeof finger.localY === 'number' && Number.isFinite(finger.localY)) {
+      return finger.localY;
     }
-    return -1;
+    return undefined;
   }
 
-  private handleDragStart(sectionKey: string, index: number): void {
+  private rowWindowTopVp(rowKey: string): number | undefined {
+    try {
+      const ui = this.getUIContext();
+      const rect = ui.getComponentUtils().getRectangleById('row-' + rowKey);
+      if (rect && rect.size && rect.size.height > 0 && rect.windowOffset) {
+        return ui.px2vp(rect.windowOffset.y);
+      }
+    } catch {
+      // Geometry may be unavailable in headless tests.
+    }
+    return undefined;
+  }
+
+  private findLaneForRow(rowKey: string): HomeLane | undefined {
+    for (const lane of this.lanes) {
+      if (lane.rows.indexOf(rowKey) >= 0) return lane;
+    }
+    return undefined;
+  }
+
+  // When dragging a heading, collapse only its own expanded body rows directly below it
+  // (never collapsing other blocks above it, so the dragged heading never shifts).
+  private collapseOwnBlockForDrag(lane: HomeLane, headingRow: HomeRow): boolean {
+    const rows = lane.rows.snapshot();
+    const desc: number[] = [];
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (rows[i].block.key === headingRow.block.key && !rows[i].heading) desc.push(i);
+    }
+    if (desc.length === 0) return false;
+    lane.rows.removeIndices(desc);
+    return true;
+  }
+
+  private onRowDragLongPress(row: HomeRow, event: GestureEvent): void {
+    if (this.isDragBlocked()) return;
+    this.list.closeAllSwipeActions();
+    const live = this.currentRow(row);
+    if (!live.draggable) {
+      this.rowMenu(live);
+      return;
+    }
+    const fingerY = this.fingerGlobalY(event);
+    const rectTop = this.rowWindowTopVp(live.key);
+    const localY = this.fingerLocalY(event);
+    const grabOffsetY = fingerY !== undefined && rectTop !== undefined
+      ? fingerY - rectTop
+      : (localY !== undefined ? localY : this.rowHeightEstimate(live) / 2);
+    this.pendingGrab = { rowKey: live.key, grabOffsetY, fingerY: fingerY ?? 0 };
+    this.liftingKey = live.key;
+    this.triggerHaptic('haptic.effect.sharp');
+    this.rowMenu(live);
+  }
+
+  private onRowDragLongPressEnd(row: HomeRow): void {
+    if (this.activeDrag === null && this.liftingKey === this.currentRow(row).key) {
+      this.liftingKey = '';
+    }
+  }
+
+  private onRowDragStart(row: HomeRow, event: GestureEvent): void {
     this.menuOpen = false;
     this.liftingKey = '';
-    this.suppressNextDrop = false;
-    this.pendingDropRestore = null;
-    const lane = this.laneFor(sectionKey);
-    if (!lane || index < 0 || index >= lane.rows.totalCount() || this.dragBlocked) {
-      this.activeDrag = {
-        sectionKey, rowKey: '', hostId: '', hostBacked: false, cancelled: true,
-        isHeading: false, collapsedForDrag: false, startIndex: index, guardSwaps: 0, swapCount: 0, lastMoveTo: null,
-      };
+    this.stopAutoScroll();
+    if (this.isDragBlocked()) {
+      this.pendingGrab = null;
       return;
     }
-    const row = lane.rows.getData(index);
-    if (!row.draggable) {
-      this.activeDrag = {
-        sectionKey, rowKey: row.key, hostId: row.block.host.id, hostBacked: false, cancelled: true,
-        isHeading: false, collapsedForDrag: false, startIndex: index, guardSwaps: 0, swapCount: 0, lastMoveTo: null,
-      };
+    const live = this.currentRow(row);
+    if (!live.draggable) {
+      this.pendingGrab = null;
       return;
     }
-    const hostBacked = !(row.line && row.block.kind === 'bot');
-    const isHeading = row.heading !== undefined;
-    let collapsedForDrag = false;
-    let guardSwaps = 0;
-    if (isHeading) {
-      const result = this.collapseForHeadingDrag(sectionKey, row.key);
-      collapsedForDrag = result.collapsed;
-      guardSwaps = result.shortfall > 0.5 ? 1 : 0;
+    const lane = this.findLaneForRow(live.key);
+    if (!lane) {
+      this.pendingGrab = null;
+      return;
     }
-    const liveStart = lane.rows.indexOf(row.key);
-    this.draggingKey = row.key;
+    const rectTop = this.rowWindowTopVp(live.key);
+    const collapsedOwnBlock = live.heading !== undefined ? this.collapseOwnBlockForDrag(lane, live) : false;
+    const originalRows = lane.rows.snapshot();
+    const originIndex = originalRows.findIndex((r: HomeRow): boolean => r.key === live.key);
+    if (originIndex < 0) {
+      this.pendingGrab = null;
+      if (collapsedOwnBlock) this.update();
+      return;
+    }
+    const peers = this.draggablePeers(originalRows, originalRows[originIndex]);
+    if (peers.length < 2) {
+      this.pendingGrab = null;
+      if (collapsedOwnBlock) this.update();
+      return;
+    }
+    const minIndex = originalRows.indexOf(peers[0]);
+    const maxIndex = originalRows.indexOf(peers[peers.length - 1]);
+    const heights = originalRows.map((r: HomeRow): number => this.rowHeightEstimate(r));
+    const grab = this.pendingGrab !== null && this.pendingGrab.rowKey === live.key ? this.pendingGrab : null;
+    this.pendingGrab = null;
+    const fingerY = this.fingerGlobalY(event) ?? grab?.fingerY ?? 0;
+    const localY = this.fingerLocalY(event);
+    const grabOffsetY = grab !== null
+      ? grab.grabOffsetY
+      : (rectTop !== undefined ? fingerY - rectTop : (localY !== undefined ? localY : heights[originIndex] / 2));
+    const originRectTop = rectTop !== undefined ? rectTop : (grab !== null ? grab.fingerY : fingerY) - grabOffsetY;
+    let originContentTop = 0;
+    for (let i = 0; i < originIndex; i++) originContentTop += heights[i];
+    const laneOriginWindowY = originRectTop - originContentTop + this.currentScrollY();
+    const hostBacked = !(live.line && live.block.kind === 'bot');
+    this.draggingKey = live.key;
+    this.dragTranslateY = 0;
     this.activeDrag = {
-      sectionKey, rowKey: row.key, hostId: row.block.host.id, hostBacked, cancelled: false,
-      isHeading, collapsedForDrag, startIndex: liveStart >= 0 ? liveStart : index,
-      guardSwaps, swapCount: 0, lastMoveTo: null,
+      sectionKey: lane.section.key,
+      rowKey: live.key,
+      hostId: live.block.host.id,
+      hostBacked,
+      originalRows,
+      originIndex,
+      currentIndex: originIndex,
+      heights,
+      minIndex,
+      maxIndex,
+      laneOriginWindowY,
+      grabOffsetY,
+      lastFingerY: fingerY,
+      collapsedOwnBlock,
+      cancelled: false,
     };
     this.triggerHaptic('haptic.effect.sharp');
+    this.updateCustomDragPosition(fingerY);
   }
 
-  private handleDragMoveThrough(sectionKey: string, _from: number, to: number): void {
-    // Visual order is tracked by ArkUI during drag; never issue RPCs mid-drag.
-    if (this.activeDrag !== null && !this.activeDrag.cancelled && this.activeDrag.sectionKey === sectionKey) {
-      this.activeDrag.swapCount++;
-      this.activeDrag.lastMoveTo = to;
-    }
-  }
-
-  private handleDragDrop(sectionKey: string, index: number): void {
-    const wasDragging = this.draggingKey.length > 0;
-    const pending = this.activeDrag;
-    if (pending !== null && !pending.cancelled && pending.sectionKey === sectionKey) {
-      if (index >= 0 && pending.lastMoveTo === null) pending.lastMoveTo = index;
-      // If releasing over top bar or bottom tab bar fires onDrop without onMove, commit at the last slot.
-      Promise.resolve().then((): void => {
-        if (this.activeDrag === pending && !pending.cancelled && !this.dragBlocked) {
-          const target = pending.lastMoveTo !== null ? pending.lastMoveTo : (index >= 0 ? index : pending.startIndex);
-          this.handleMove(sectionKey, pending.startIndex, target);
-        }
-      });
-    }
-    this.liftingKey = '';
-    this.draggingKey = '';
-    if (wasDragging) this.triggerHaptic('haptic.effect.soft');
-  }
-
-  private handleMove(sectionKey: string, from: number, to: number): void {
-    const lane = this.laneFor(sectionKey);
+  private updateCustomDragPosition(fingerY: number): void {
     const drag = this.activeDrag;
+    if (drag === null || drag.cancelled) return;
+    const lane = this.laneFor(drag.sectionKey);
+    if (!lane) return;
+    const step = computeCustomDragStep(
+      drag.heights,
+      drag.currentIndex,
+      drag.laneOriginWindowY,
+      this.currentScrollY(),
+      fingerY,
+      drag.grabOffsetY,
+      drag.minIndex,
+      drag.maxIndex,
+    );
+    if (step.index !== drag.currentIndex) {
+      lane.rows.moveVisual(drag.currentIndex, step.index);
+      drag.currentIndex = step.index;
+      drag.heights = step.heights;
+      this.triggerHaptic('haptic.effect.soft');
+    }
+    this.dragTranslateY = step.translateY;
+  }
+
+  private updateAutoScroll(fingerY: number): void {
+    let listTop = 0;
+    let listBottom = 0;
+    try {
+      const ui = this.getUIContext();
+      const rect = ui.getComponentUtils().getRectangleById('home-list');
+      if (rect && rect.size && rect.size.height > 0 && rect.windowOffset) {
+        listTop = ui.px2vp(rect.windowOffset.y);
+        listBottom = listTop + ui.px2vp(rect.size.height);
+      }
+    } catch {
+      listTop = 0;
+      listBottom = 0;
+    }
+    const speed = computeDragAutoScrollDelta(fingerY, listTop, listBottom);
+    this.autoScrollSpeed = speed;
+    if (speed === 0) {
+      this.stopAutoScroll();
+      return;
+    }
+    if (this.autoScrollTimer < 0) {
+      this.autoScrollTimer = setInterval((): void => {
+        const drag = this.activeDrag;
+        if (drag === null || drag.cancelled || this.isDragBlocked() || this.autoScrollSpeed === 0) {
+          this.stopAutoScroll();
+          return;
+        }
+        try {
+          this.list.scrollBy(0, this.autoScrollSpeed);
+        } catch {
+          try {
+            this.list.scrollTo({ xOffset: 0, yOffset: Math.max(0, this.currentScrollY() + this.autoScrollSpeed) });
+          } catch {
+            // Headless scroller without scrollBy/scrollTo.
+          }
+        }
+        this.updateCustomDragPosition(drag.lastFingerY);
+      }, 16);
+    }
+  }
+
+  private onRowDragUpdate(event: GestureEvent): void {
+    const drag = this.activeDrag;
+    if (drag === null || drag.cancelled) return;
+    if (this.isDragBlocked()) {
+      this.cancelActiveDrag();
+      return;
+    }
+    const fingerY = this.fingerGlobalY(event);
+    if (fingerY === undefined) return;
+    drag.lastFingerY = fingerY;
+    this.updateCustomDragPosition(fingerY);
+    this.updateAutoScroll(fingerY);
+  }
+
+  private onRowDragEnd(event: GestureEvent): void {
+    this.stopAutoScroll();
+    this.pendingGrab = null;
+    const drag = this.activeDrag;
+    if (drag === null) {
+      this.liftingKey = '';
+      return;
+    }
+    if (drag.cancelled || this.isDragBlocked()) {
+      this.cancelActiveDrag();
+      return;
+    }
+    const fingerY = this.fingerGlobalY(event);
+    if (fingerY !== undefined) {
+      drag.lastFingerY = fingerY;
+      this.updateCustomDragPosition(fingerY);
+    }
+    const sectionKey = drag.sectionKey;
+    const originalRows = drag.originalRows;
+    const from = drag.originIndex;
+    const to = drag.currentIndex;
+    const collapsedOwnBlock = drag.collapsedOwnBlock;
     this.activeDrag = null;
     this.liftingKey = '';
     this.draggingKey = '';
-    const guarded = drag !== null && drag.guardSwaps > 0 && drag.swapCount <= drag.guardSwaps;
-    const suppressed = this.suppressNextDrop || (drag !== null && drag.cancelled) || this.dragBlocked || guarded;
-    this.suppressNextDrop = false;
-    if (!lane) return;
-    const beforeRows = lane.rows.snapshot();
-    let actualFrom = from;
-    if (drag !== null && drag.rowKey.length > 0) {
-      const byKey = beforeRows.findIndex((r: HomeRow): boolean => r.key === drag.rowKey);
-      if (byKey >= 0) actualFrom = byKey;
-    }
-    const effectiveTo = drag !== null && to === actualFrom && drag.lastMoveTo !== null && drag.lastMoveTo !== actualFrom
-      ? drag.lastMoveTo : to;
-
-    let dropScrollY = 0;
-    let collapsedAbove = -1;
-    if (drag !== null && drag.collapsedForDrag && drag.rowKey.length > 0) {
-      dropScrollY = this.currentScrollY();
-      const postDropRows = beforeRows.slice();
-      if (!suppressed && actualFrom >= 0 && actualFrom < postDropRows.length && actualFrom !== effectiveTo) {
-        const picked = postDropRows.splice(actualFrom, 1);
-        const clamped = Math.max(0, Math.min(effectiveTo, postDropRows.length));
-        postDropRows.splice(clamped, 0, picked[0]);
-      }
-      collapsedAbove = this.contentHeightAbove(drag.rowKey, sectionKey, postDropRows);
-      for (const l of this.lanes) l.rows.markMoved();
-    } else {
-      lane.rows.markMoved();
-    }
-    if (this.pendingUpdate || (drag !== null && drag.collapsedForDrag)) {
+    this.dragTranslateY = 0;
+    this.triggerHaptic('haptic.effect.soft');
+    const lane = this.laneFor(sectionKey);
+    if (lane && (from !== to || collapsedOwnBlock || this.pendingUpdate)) lane.rows.markMoved();
+    if (this.pendingUpdate || collapsedOwnBlock) {
       this.pendingUpdate = false;
       this.update();
     }
-    const dispatched = !suppressed && this.moveRowsList(beforeRows, actualFrom, effectiveTo);
-    if (drag !== null && drag.collapsedForDrag && drag.rowKey.length > 0 && collapsedAbove >= 0) {
-      const expandedAbove = this.contentHeightAbove(drag.rowKey);
-      if (expandedAbove >= 0) {
-        const restoreScrollY = computeHeadingDropRestoreScroll(dropScrollY, collapsedAbove, expandedAbove);
-        try {
-          this.list.scrollTo({ xOffset: 0, yOffset: restoreScrollY });
-        } catch {
-          // Test scrollers without scrollTo stay no-op.
-        }
-      }
-      if (dispatched) {
-        // Keep the freshly dropped heading at the same screen Y once the reordered snapshot lands.
-        this.pendingDropRestore = { rowKey: drag.rowKey, screenY: Math.max(0, collapsedAbove - dropScrollY) };
-      }
-    }
-    if (!dispatched) {
-      // Snap visual order back immediately when dropped in place, clamped to noop, or rejected.
+    const dispatched = from !== to && this.moveRowsList(originalRows, from, to);
+    if (!dispatched && from !== to) {
+      // Snap visual order back cleanly when dropped without a valid move or rejected.
       const current = this.laneFor(sectionKey);
-      if (current) current.rows.reload();
+      if (current) current.rows.markMoved();
+      this.update();
     }
+  }
+
+  private onRowDragCancel(): void {
+    this.pendingGrab = null;
+    if (this.activeDrag === null) {
+      // Long-press released before Pan started: keep the opened menu visible.
+      this.liftingKey = '';
+      return;
+    }
+    this.cancelActiveDrag();
   }
 
   private move(lane: HomeLane, from: number, to: number): boolean {
@@ -1515,7 +1643,7 @@ export struct YuyuHomePage {
 
   private rowMenu(row: HomeRow): void {
     const live = this.currentRow(row);
-    this.showMenu('row-' + live.key, homeTarget(live.block, live.line), live.actions ?? [], live.key);
+    this.showMenu('row-' + live.key, homeTarget(live.block, live.line), this.menuActionsFor(live), live.key);
   }
 
   private swipeActions(row: HomeRow, start: boolean): HomeAction[] {
@@ -1685,6 +1813,12 @@ export struct YuyuHomePage {
           this.headingTap(live.block, live.mode ?? 'closed');
         },
         onLongPress: (): void => this.rowMenu($$.row),
+        onReorderHold: (event: GestureEvent): void => this.onRowDragLongPress($$.row, event),
+        onReorderHoldEnd: (): void => this.onRowDragLongPressEnd($$.row),
+        onReorderStart: (event: GestureEvent): void => this.onRowDragStart($$.row, event),
+        onReorderMove: (event: GestureEvent): void => this.onRowDragUpdate(event),
+        onReorderEnd: (event: GestureEvent): void => this.onRowDragEnd(event),
+        onReorderCancel: (): void => this.onRowDragCancel(),
         onAdd: (): void => this.add(this.currentRow($$.row).block) });
     } else if ($$.row.more) {
       YuyuHomeMoreTail({ data: $$.row.more, palette: this.palette, textSizeIndex: this.textSizeIndex,
@@ -1699,7 +1833,14 @@ export struct YuyuHomePage {
       YuyuHomeCard({ data: $$.row.card, palette: this.palette, textSizeIndex: this.textSizeIndex,
         language: this.language, isDark: this.isDark, reduceMotion: this.reduced(),
         dragEnabled: $$.row.draggable === true,
-        onLongPress: (): void => this.rowMenu($$.row), onTag: (): void => this.showChildren(this.currentRow($$.row)),
+        onLongPress: (): void => this.rowMenu($$.row),
+        onReorderHold: (event: GestureEvent): void => this.onRowDragLongPress($$.row, event),
+        onReorderHoldEnd: (): void => this.onRowDragLongPressEnd($$.row),
+        onReorderStart: (event: GestureEvent): void => this.onRowDragStart($$.row, event),
+        onReorderMove: (event: GestureEvent): void => this.onRowDragUpdate(event),
+        onReorderEnd: (event: GestureEvent): void => this.onRowDragEnd(event),
+        onReorderCancel: (): void => this.onRowDragCancel(),
+        onTag: (): void => this.showChildren(this.currentRow($$.row)),
         childrenContent: (): void => { this.Children({ row: $$.row }); },
         onTap: (): void => {
           const live = this.currentRow($$.row);
@@ -1869,13 +2010,14 @@ export struct YuyuHomePage {
                   Column() {
                     this.Item({ row: row });
                   }.width('100%').padding({ left: 12, right: 12 })
+                    .translate({ y: this.draggingKey === row.key ? this.dragTranslateY : 0 })
                     .scale(!this.reduced() && (this.draggingKey === row.key || this.liftingKey === row.key)
                       ? { x: 1.03, y: 1.03 } : { x: 1, y: 1 })
                     .shadow(!this.reduced() && (this.draggingKey === row.key || this.liftingKey === row.key)
                       ? { radius: 16, color: this.isDark ? '#55000000' : '#26000000', offsetX: 0, offsetY: 6 }
                       : { radius: 0, color: Color.Transparent })
                     .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
-                      if (row.line && Number(next.height) > 0) this.heights.set(row.key, Number(next.height));
+                      if (Number(next.height) > 0) this.heights.set(row.key, Number(next.height));
                     });
                 }.id('row-' + row.key).width('100%')
                   .zIndex(this.draggingKey === row.key || this.liftingKey === row.key ? 1 : 0)
@@ -1885,16 +2027,6 @@ export struct YuyuHomePage {
                   .onKeyEvent((event: KeyEvent): boolean => this.handleRowKey(row, event))
                   .swipeAction({ start: this.swipe(row, true), end: this.swipe(row, false) });
               }, (row: HomeRow): string => this.rowKey(row))
-                .onMove(lane.hasDraggable ?
-                  (from: number, to: number): void => {
-                    this.handleMove(lane.section.key, from, to);
-                  } : undefined,
-                  lane.hasDraggable ? {
-                    onLongPress: (index: number): void => { this.handleDragLongPress(lane.section.key, index); },
-                    onDragStart: (index: number): void => { this.handleDragStart(lane.section.key, index); },
-                    onMoveThrough: (from: number, to: number): void => { this.handleDragMoveThrough(lane.section.key, from, to); },
-                    onDrop: (index: number): void => { this.handleDragDrop(lane.section.key, index); },
-                  } : undefined)
             }
           }, (lane: HomeLane): string => lane.key)
         }.id('home-list').sticky(StickyStyle.Header).cachedCount(4).layoutWeight(1).width('100%')

@@ -1077,13 +1077,18 @@ test('accessibility Move up / Move down menu and Alt+Up / Alt+Down share the dra
   const lane = page.lanes.find(l => l.section.key === 'host:a');
   const rowOf = pred => Array.from({ length: lane.rows.totalCount() }, (_, i) => lane.rows.getData(i)).find(pred);
 
-  // Project sessions: s1 down only, s2 up+down, s3 up only
+  // Project sessions: move actions are computed lazily when opening menu (never precomputed on refresh)
   const s1Row = rowOf(r => r.line?.key === 'a/s1');
   const s2Row = rowOf(r => r.line?.key === 'a/s2');
   const s3Row = rowOf(r => r.line?.key === 'a/s3');
-  assert.deepEqual([s1Row.canMoveUp, s1Row.canMoveDown], [false, true]);
-  assert.deepEqual([s2Row.canMoveUp, s2Row.canMoveDown], [true, true]);
-  assert.deepEqual([s3Row.canMoveUp, s3Row.canMoveDown], [true, false]);
+  assert.equal((s2Row.actions ?? []).includes('moveUp'), false);
+  assert.equal((s2Row.actions ?? []).includes('moveDown'), false);
+  page.rowMenu(s1Row);
+  assert.equal(page.commands.some(c => c.name === 'Move up'), false);
+  assert.equal(page.commands.some(c => c.name === 'Move down'), true);
+  page.rowMenu(s3Row);
+  assert.equal(page.commands.some(c => c.name === 'Move up'), true);
+  assert.equal(page.commands.some(c => c.name === 'Move down'), false);
   page.rowMenu(s2Row);
   const moveUpCmd = page.commands.find(c => c.name === 'Move up');
   assert.ok(moveUpCmd);
@@ -1110,8 +1115,9 @@ test('accessibility Move up / Move down menu and Alt+Up / Alt+Down share the dra
   assert.equal(mainRow.draggable, false);
   assert.ok(!(mainRow.actions ?? []).includes('moveUp'));
   assert.ok(!(mainRow.actions ?? []).includes('moveDown'));
-  assert.deepEqual([c2Row.canMoveUp, c2Row.canMoveDown], [false, true]);
-  assert.deepEqual([c3Row.canMoveUp, c3Row.canMoveDown], [true, false]);
+  page.rowMenu(c2Row);
+  assert.equal(page.commands.some(c => c.name === 'Move up'), false);
+  assert.equal(page.commands.some(c => c.name === 'Move down'), true);
   page.rowMenu(c3Row);
   page.commands.find(c => c.name === 'Move up').action();
   assert.deepEqual(reorderedChats, [['a', 'b1', { ids: ['m1', 'c3', 'c2'], newest: now }]]);
@@ -1126,7 +1132,7 @@ test('accessibility Move up / Move down menu and Alt+Up / Alt+Down share the dra
   const personalRow = rowOf(r => r.heading && r.block.bot?.id === 'personal');
   const b2Row = rowOf(r => r.heading && r.block.bot?.id === 'b2');
   assert.equal(personalRow.draggable, false);
-  assert.equal(b2Row.canMoveUp, true);
+  assert.equal(b2Row.draggable, true);
   page.rowMenu(b2Row);
   page.commands.find(c => c.name === 'Move up').action();
   assert.deepEqual(reorderedBots, [['a', 'a/b2', 'a/b1', ['a/b1', 'a/b2']]]);
@@ -1161,6 +1167,7 @@ test('project headings are only draggable in custom sort; recent and name sorts 
     const page = makePage({
       input: input({ sort, showEmpty: true, projectsByHost: { a: [alpha, beta] } }),
       onReorder: change => reorders.push(change),
+      getUIContext: () => ({ px2vp: n => n, getComponentUtils: () => ({ getRectangleById: () => ({ size: { width: 360, height: 48 }, windowOffset: { x: 0, y: 0 } }) }) }),
     });
     textOn(page);
     const lane = page.lanes.find(l => l.section.key === 'host:a');
@@ -1169,7 +1176,8 @@ test('project headings are only draggable in custom sort; recent and name sorts 
     assert.equal(headings.length, 2);
     const expectDrag = sort === 'custom';
     assert.deepEqual(headings.map(h => h.draggable), [expectDrag, expectDrag]);
-    assert.equal((headings[0].actions ?? []).includes('moveDown'), expectDrag);
+    page.rowMenu(headings[0]);
+    assert.equal(page.commands.some(c => c.name === 'Move down'), expectDrag);
     assert.equal(page.move(lane, 0, 1), expectDrag);
     assert.equal(reorders.length, expectDrag ? 1 : 0);
   }
@@ -1199,9 +1207,10 @@ test('Move up / Move down moves across a whole session+workflow block in one tap
   const rows = Array.from({ length: lane.rows.totalCount() }, (_, i) => lane.rows.getData(i));
   const s1Row = rows.find(r => r.line?.key === 'a/s1');
   const s2Row = rows.find(r => r.line?.key === 'a/s2');
-  // s1 can move down past [s2, w2]; s2 is already the last block so canMoveDown must be false
-  assert.deepEqual([s1Row.canMoveUp, s1Row.canMoveDown], [false, true]);
-  assert.deepEqual([s2Row.canMoveUp, s2Row.canMoveDown], [true, false]);
+  // s1 can move down past [s2, w2]; s2 is already the last block so Move down is absent when menu opens
+  page.rowMenu(s1Row);
+  assert.equal(page.commands.some(c => c.name === 'Move up'), false);
+  assert.equal(page.commands.some(c => c.name === 'Move down'), true);
   page.rowMenu(s1Row);
   page.commands.find(c => c.name === 'Move down').action();
   assert.equal(reorders.length, 1);
@@ -1239,7 +1248,9 @@ test('every workflow under a session with 2+ workflows has working Move up and M
   const rows = Array.from({ length: lane.rows.totalCount() }, (_, i) => lane.rows.getData(i));
   for (const wf of ['w1', 'w2', 'w3']) {
     const row = rows.find(r => r.line?.orderId === wf);
-    assert.ok(row && row.canMoveUp && row.canMoveDown, wf + ' must allow Move up and Move down');
+    assert.ok(row && row.draggable, wf + ' must be draggable');
+    page.rowMenu(row);
+    assert.ok(page.commands.some(c => c.name === 'Move up') && page.commands.some(c => c.name === 'Move down'), wf + ' must offer Move up and Move down');
     const beforeCount = reorders.length;
     page.rowMenu(row);
     page.commands.find(c => c.name === 'Move up').action();

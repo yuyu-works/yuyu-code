@@ -56,6 +56,8 @@ function createHomeHarness({ freshRows = false } = {}) {
     reloaded: 0,
     itemChanges: [],
     deleted: [],
+    moved: [],
+    onMoveCalls: 0,
     rowCreates: 0,
     rowReuses: 0,
   };
@@ -86,7 +88,7 @@ function createHomeHarness({ freshRows = false } = {}) {
         },
         onDataAdd() { state.dirtyAll = true; },
         onDataDelete(index) { stats.deleted.push(index); state.dirtyAll = true; },
-        onDataMove() { state.dirtyAll = true; },
+        onDataMove(from, to) { stats.moved.push([from, to]); state.dirtyAll = true; },
         onDatasetChange() { state.dirtyAll = true; },
       };
       listeners.set(rows, listener);
@@ -144,6 +146,7 @@ function createHomeHarness({ freshRows = false } = {}) {
     }
     return {
       onMove(handler, events) {
+        stats.onMoveCalls++;
         moveHandlers.set(rows, handler);
         if (events) moveEvents.set(rows, events);
       },
@@ -154,6 +157,14 @@ function createHomeHarness({ freshRows = false } = {}) {
     ...baseParts, ...cards, ...model, ...words, ...listWords, ...botV2, personalAgentCopy, vibrator: { startVibration: async () => {} },
     YuyuHomeCard: (props) => cards.YuyuHomeCard({
       onTap: () => {}, onTag: () => {}, onToggle: () => {}, onLongPress: () => {}, childrenContent: undefined,
+      onReorderHold: () => {}, onReorderHoldEnd: () => {}, onReorderStart: () => {},
+      onReorderMove: () => {}, onReorderEnd: () => {}, onReorderCancel: () => {},
+      ...props,
+    }),
+    YuyuHomeHeading: (props) => cards.YuyuHomeHeading({
+      onTap: () => {}, onAdd: () => {}, onRecord: () => {}, onReadMoved: () => {}, onLongPress: () => {},
+      onReorderHold: () => {}, onReorderHoldEnd: () => {}, onReorderStart: () => {},
+      onReorderMove: () => {}, onReorderEnd: () => {}, onReorderCancel: () => {},
       ...props,
     }),
     PopEntry: {
@@ -163,10 +174,11 @@ function createHomeHarness({ freshRows = false } = {}) {
       },
     },
     ListScroller: class {
-      constructor() { this.yOffset = 0; this.scrollTos = []; }
+      constructor() { this.yOffset = 0; this.scrollTos = []; this.scrollBys = []; }
       currentOffset() { return { yOffset: this.yOffset }; }
       closeAllSwipeActions() {}
       scrollToItemInGroup() {}
+      scrollBy(_dx, dy) { this.yOffset = Math.max(0, this.yOffset + dy); this.scrollBys.push(dy); }
       scrollTo(opts) { if (opts && typeof opts.yOffset === 'number') { this.yOffset = opts.yOffset; this.scrollTos.push(opts.yOffset); } }
     },
     curves: { springMotion: (response, damping) => ({ response, damping }) },
@@ -185,6 +197,7 @@ function createHomeHarness({ freshRows = false } = {}) {
     stats.reloaded = 0;
     stats.itemChanges = [];
     stats.deleted = [];
+    stats.moved = [];
     stats.rowCreates = 0;
     stats.rowReuses = 0;
   }
@@ -204,6 +217,7 @@ function createOldReferencePage(scope, props) {
       this.listeners = new Set();
     }
     indexOf(key) { return this.rows.findIndex(row => row.key === key); }
+    snapshot() { return this.rows.slice(); }
     replace(rows) {
       const leads = new Map();
       for (const old of this.rows) {
@@ -1187,7 +1201,7 @@ function captureStateAndActions(page, events) {
     if (c.hold) {
       page.commands = [];
       page.menuOpen = false;
-      c.hold();
+      c.hold({ fingerList: [{ globalY: 120, localY: 20 }] });
       menus.push({
         label: c.label,
         open: page.menuOpen,
@@ -1392,169 +1406,151 @@ test('YuyuHomeRoute reuses one HomeInputBox instance and bumps inputVersion with
 });
 
 
-test('drag reorder that is not kept (noop, host unsupported, save failure tick++) reloads once on next unchanged update, then zero', () => {
-  const makeDrillInput = ({ missing = [], betaTitle = 'Beta' } = {}) => makeInput({
-    style: 'drilldown',
-    sort: 'custom',
-    showEmpty: true,
-    readings: [{ hostId: 'a', phase: 'ready', missing, mutedSessions: [], noForkAgents: [] }],
-    projectsByHost: {
-      a: [
-        makeProject('Alpha', '/alpha', { movable: true, order: 0 }),
-        makeProject(betaTitle, '/beta', { movable: true, order: 1 }),
-      ],
-    },
+function attachLiveGeometry(page, listTop = 100, listHeight = 600) {
+  const layout = () => {
+    const map = new Map();
+    let y = listTop - (page.list?.yOffset ?? 0);
+    for (const lane of page.lanes) {
+      for (let i = 0; i < lane.rows.totalCount(); i++) {
+        const row = lane.rows.getData(i);
+        const h = page.rowHeightEstimate(row);
+        map.set('row-' + row.key, { size: { width: 360, height: h }, windowOffset: { x: 0, y } });
+        y += h;
+      }
+    }
+    return map;
+  };
+  page.getUIContext = () => ({
+    px2vp: n => n,
+    animateTo: (_opts, fn) => fn(),
+    getComponentUtils: () => ({
+      getRectangleById: (id) => {
+        if (id === 'home-stage') return { size: { width: 360, height: 800 }, windowOffset: { x: 0, y: 0 } };
+        if (id === 'home-list') return { size: { width: 360, height: listHeight }, windowOffset: { x: 0, y: listTop } };
+        return layout().get(id) ?? { size: { width: 360, height: 66 }, windowOffset: { x: 0, y: listTop } };
+      },
+    }),
   });
+  return layout;
+}
 
-  // 1a) noop drag (dragged back to original slot: from === to)
+const finger = (globalY, localY = 20) => ({ fingerList: [{ globalY, localY }] });
+
+function findDragControl(page, predicate) {
+  const ctrl = controls(page).find(predicate);
+  assert.ok(ctrl, 'expected control to exist');
+  assert.ok(ctrl.drag, 'expected draggable row to bind GestureGroup(Sequence, LongPress, Pan)');
+  assert.equal(ctrl.drag.mode, 'GestureMode.Sequence');
+  assert.deepEqual(ctrl.drag.longPressArgs, { repeat: false, duration: 400 });
+  assert.deepEqual(ctrl.drag.panArgs, { fingers: 1, distance: 5 });
+  return ctrl;
+}
+
+test('Home never binds LazyForEach.onMove inside ListItemGroup; custom GestureGroup drives drilldown drag and recovery', () => {
+  const makeDrillInput = ({ missing = [], betaTitle = 'Beta', swapped = false } = {}) => {
+    const alpha = makeProject('Alpha', '/alpha', { movable: true, order: swapped ? 1 : 0 });
+    const beta = makeProject(betaTitle, '/beta', { movable: true, order: swapped ? 0 : 1 });
+    return makeInput({
+      style: 'drilldown',
+      sort: 'custom',
+      showEmpty: true,
+      readings: [{ hostId: 'a', phase: 'ready', missing, mutedSessions: [], noForkAgents: [] }],
+      projectsByHost: { a: swapped ? [beta, alpha] : [alpha, beta] },
+    });
+  };
+
+  // 1a) slight wiggle without crossing neighbor midpoint -> 0 saves, 0 reloads
   {
     const harness = createHomeHarness();
     const reorders = [];
     const page = openHome(harness, makeDrillInput(), { onReorder: change => reorders.push(change) });
+    attachLiveGeometry(page);
     textOn(page);
-    const lane = page.lanes.find(l => l.section.key === 'host:a');
-    assert.ok(lane);
-    const onMove = harness.moveHandlers.get(lane.rows);
-    assert.equal(typeof onMove, 'function');
-
+    assert.equal(harness.stats.onMoveCalls, 0, 'LazyForEach.onMove must not be used inside ListItemGroup');
+    const alphaCtrl = findDragControl(page, c => c.label.includes('Alpha'));
+    const startY = page.getUIContext().getComponentUtils().getRectangleById('row-project:a//alpha').windowOffset.y + 20;
     harness.resetStats();
-    onMove(0, 0);
+    alphaCtrl.drag.onAction(finger(startY));
+    assert.equal(page.menuOpen, true);
+    alphaCtrl.drag.start(finger(startY + 5));
+    assert.equal(page.menuOpen, false);
+    alphaCtrl.drag.update(finger(startY + 4)); // gentle wiggle
+    alphaCtrl.drag.end(finger(startY + 4));
     assert.deepEqual(reorders, []);
-    // Next update with identical keys must reload once to snap visual order back
-    setPageInput(page, makeDrillInput());
-    assert.equal(harness.stats.reloaded, 1);
-    assert.deepEqual(harness.stats.itemChanges, []);
-    // Following unchanged update must emit zero notifications
-    harness.resetStats();
     setPageInput(page, makeDrillInput());
     assert.equal(harness.stats.reloaded, 0);
-    assert.deepEqual(harness.stats.itemChanges, []);
   }
 
-  // 1b) host does not allow projects.move: unsupported-only lane omits onMove so rows cannot lift;
-  // in a mixed lane where another row enables onMove, dropping an unsupported project rejects & reloads once.
+  // 1b) host missing projects.move -> project heading is NOT draggable (no GestureGroup), long-press menu still opens
   {
     const harness = createHomeHarness();
     const reorders = [];
     const page = openHome(harness, makeDrillInput({ missing: ['projects.move'] }), {
       onReorder: change => reorders.push(change),
     });
+    attachLiveGeometry(page);
     textOn(page);
-    const lane = page.lanes.find(l => l.section.key === 'host:a');
-    assert.equal(harness.moveHandlers.get(lane.rows), undefined);
-    // Add a 3-chat Bot so the lane has draggable chats alongside the unsupported projects.
-    const mixedInput = () => ({
-      ...makeDrillInput({ missing: ['projects.move'] }),
-      bots: [makeBot('a', 'helper', {
-        chats: [
-          { id: 'main', title: 'Main', kind: 'main', archived: false, updatedAt: NOW },
-          { id: 'c2', title: 'C2', kind: 'user', archived: false, updatedAt: NOW - 1000 },
-          { id: 'c3', title: 'C3', kind: 'user', archived: false, updatedAt: NOW - 2000 },
-        ],
-      })],
-    });
-    setPageInput(page, mixedInput());
-    const onMove = harness.moveHandlers.get(lane.rows);
-    assert.equal(typeof onMove, 'function');
-    const alphaIdx = lane.rows.indexOf('project:a//alpha');
-    const betaIdx = lane.rows.indexOf('project:a//beta');
-    harness.resetStats();
-    onMove(alphaIdx, betaIdx);
+    const alphaCtrl = controls(page).find(c => c.label.includes('Alpha'));
+    assert.equal(alphaCtrl.drag, undefined);
+    assert.equal(typeof alphaCtrl.hold, 'function');
+    alphaCtrl.hold();
+    assert.equal(page.menuOpen, true);
+    assert.equal(page.liftingKey, '');
     assert.deepEqual(reorders, []);
-    setPageInput(page, mixedInput());
-    assert.equal(harness.stats.reloaded, 1);
-    assert.deepEqual(harness.stats.itemChanges, []);
-    harness.resetStats();
-    setPageInput(page, mixedInput());
-    assert.equal(harness.stats.reloaded, 0);
-    assert.deepEqual(harness.stats.itemChanges, []);
   }
 
-  // 1c) save failure (applyReorder fails and only bumps tick / re-renders unchanged input)
+  // 1c) drag Alpha past Beta via real GestureGroup -> succeeds, and save failure recovery reloads once then zero
   {
     const harness = createHomeHarness();
     const reorders = [];
-    const page = openHome(harness, makeDrillInput(), {
-      onReorder: change => reorders.push(change),
-    });
+    const page = openHome(harness, makeDrillInput(), { onReorder: change => reorders.push(change) });
+    attachLiveGeometry(page);
     textOn(page);
     const lane = page.lanes.find(l => l.section.key === 'host:a');
-    const onMove = harness.moveHandlers.get(lane.rows);
-    assert.equal(typeof onMove, 'function');
+    const alphaCtrl = findDragControl(page, c => c.label.includes('Alpha'));
+    const rectA = page.getUIContext().getComponentUtils().getRectangleById('row-project:a//alpha');
+    const rectB = page.getUIContext().getComponentUtils().getRectangleById('row-project:a//beta');
+    const startY = rectA.windowOffset.y + 20;
+    const dropY = rectB.windowOffset.y + rectB.size.height;
 
     harness.resetStats();
-    onMove(0, 1);
+    alphaCtrl.drag.onAction(finger(startY));
+    alphaCtrl.drag.start(finger(startY + 6));
+    alphaCtrl.drag.update(finger(dropY));
+    assert.ok(harness.stats.moved.length >= 1, 'visual swap must emit onDataMove');
+    assert.equal(reorders.length, 0, 'zero requests during drag');
+    alphaCtrl.drag.end(finger(dropY));
     assert.equal(reorders.length, 1);
     assert.equal(reorders[0].kind, 'host_move');
-    // Unchanged update after tick++ must reload once
+
+    // Save failure (unchanged input tick++) reloads once to snap back, then zero
+    harness.resetStats();
     setPageInput(page, makeDrillInput());
     assert.equal(harness.stats.reloaded, 1);
-    assert.deepEqual(harness.stats.itemChanges, []);
-    // Even if one row key changes on the recovery tick, moved must bypass partial onDataChange
     harness.resetStats();
-    onMove(0, 1);
-    setPageInput(page, makeDrillInput({ betaTitle: 'Beta Renamed' }));
-    assert.equal(harness.stats.reloaded, 1);
-    assert.deepEqual(harness.stats.itemChanges, []);
-    // Subsequent unchanged update emits zero notifications
-    harness.resetStats();
-    setPageInput(page, makeDrillInput({ betaTitle: 'Beta Renamed' }));
+    setPageInput(page, makeDrillInput());
     assert.equal(harness.stats.reloaded, 0);
-    assert.deepEqual(harness.stats.itemChanges, []);
+
+    // Drag succeeds and swapped snapshot arrives -> reloads once for new order, then zero
+    const alphaCtrl2 = findDragControl(page, c => c.label.includes('Alpha'));
+    harness.resetStats();
+    alphaCtrl2.drag.onAction(finger(startY));
+    alphaCtrl2.drag.start(finger(startY + 6));
+    alphaCtrl2.drag.update(finger(dropY));
+    alphaCtrl2.drag.end(finger(dropY));
+    assert.equal(reorders.length, 2);
+    harness.resetStats();
+    setPageInput(page, makeDrillInput({ swapped: true }));
+    assert.equal(harness.stats.reloaded, 1);
+    assert.deepEqual(
+      Array.from({ length: lane.rows.totalCount() }, (_, i) => lane.rows.getData(i).heading?.title),
+      ['Beta', 'Alpha'],
+    );
+    harness.resetStats();
+    setPageInput(page, makeDrillInput({ swapped: true }));
+    assert.equal(harness.stats.reloaded, 0);
   }
 });
-
-test('drag reorder that succeeds reloads the group once for the new order, and undragged unchanged updates emit zero', () => {
-  const alpha = makeProject('Alpha', '/alpha', { movable: true, order: 0 });
-  const beta = makeProject('Beta', '/beta', { movable: true, order: 1 });
-  const makeOrdered = (swapped) => makeInput({
-    style: 'drilldown',
-    sort: 'custom',
-    showEmpty: true,
-    projectsByHost: {
-      a: swapped
-        ? [{ ...beta, order: 0 }, { ...alpha, order: 1 }]
-        : [alpha, beta],
-    },
-  });
-
-  // 2) drag succeeds and new order arrives -> one full group reload, then zero
-  const harness = createHomeHarness();
-  const reorders = [];
-  const page = openHome(harness, makeOrdered(false), {
-    onReorder: change => reorders.push(change),
-  });
-  textOn(page);
-  const lane = page.lanes.find(l => l.section.key === 'host:a');
-  const onMove = harness.moveHandlers.get(lane.rows);
-  assert.equal(typeof onMove, 'function');
-
-  // 3) without any drag, an unchanged update still emits zero reloads and zero item changes
-  harness.resetStats();
-  setPageInput(page, makeOrdered(false));
-  assert.equal(harness.stats.reloaded, 0);
-  assert.deepEqual(harness.stats.itemChanges, []);
-
-  // Now drag Alpha past Beta and apply the new persisted order
-  harness.resetStats();
-  onMove(0, 1);
-  assert.equal(reorders.length, 1);
-  assert.equal(reorders[0].kind, 'host_move');
-  setPageInput(page, makeOrdered(true));
-  assert.equal(harness.stats.reloaded, 1);
-  assert.deepEqual(harness.stats.itemChanges, []);
-  assert.deepEqual(
-    Array.from({ length: lane.rows.totalCount() }, (_, i) => lane.rows.getData(i).heading?.title),
-    ['Beta', 'Alpha'],
-  );
-
-  // Follow-up unchanged update after a kept drag emits zero notifications (moved flag was cleared)
-  harness.resetStats();
-  setPageInput(page, makeOrdered(true));
-  assert.equal(harness.stats.reloaded, 0);
-  assert.deepEqual(harness.stats.itemChanges, []);
-});
-
 
 test('tail fold transition follows live lead when a large Bot grows from 2 to 5 visible chats and collapses', () => {
   const harness = createHomeHarness();
@@ -1766,7 +1762,7 @@ test('46-chat Bot expands from 5 to 46 and collapses back within frame budget wi
   assert.ok(collapseMs < 200, 'collapse took ' + collapseMs.toFixed(1) + 'ms');
 });
 
-test('project session drag sends one reorder matching home-reorder, zero during moveThrough, defers mid-drag updates, and clamps across groups', () => {
+test('real gesture on project sessions: hold opens menu, pan drags and commits once, deferring mid-drag updates and clamping to group', () => {
   const harness = createHomeHarness();
   const sessionReorders = [];
   const makeSessionsInput = (extra = {}) => makeInput({
@@ -1782,27 +1778,38 @@ test('project session drag sends one reorder matching home-reorder, zero during 
   const page = openHome(harness, makeSessionsInput(), {
     onReorderSessions: (...args) => sessionReorders.push(args),
   });
+  attachLiveGeometry(page);
   textOn(page);
-  const lane = page.lanes.find(l => l.section.key === 'host:a');
-  const onMove = harness.moveHandlers.get(lane.rows);
-  const events = harness.moveEvents.get(lane.rows);
-  assert.equal(typeof onMove, 'function');
-  assert.ok(events);
+  assert.equal(harness.stats.onMoveCalls, 0);
 
-  // Long press opens PopMenu; drag start dismisses PopMenu and starts activeDrag.
-  const idx3 = lane.rows.indexOf(JSON.stringify(['project:a//code', 'a/s3']));
-  const idx1 = lane.rows.indexOf(JSON.stringify(['project:a//code', 'a/s1']));
-  events.onLongPress(idx3);
+  // 1) Long-press 400ms and release WITHOUT moving (including Sequence onCancel): menu stays open, 0 requests
+  const s3Ctrl = findDragControl(page, c => c.label.includes('Three'));
+  const rect3 = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['project:a//code', 'a/s3']));
+  const startY = rect3.windowOffset.y + 20;
+  s3Ctrl.drag.onAction(finger(startY));
   assert.equal(page.menuOpen, true);
-  assert.ok(page.commands.length > 0);
-  events.onDragStart(idx3);
-  assert.equal(page.menuOpen, false);
-
-  // Mid-drag onMoveThrough sends ZERO requests.
-  events.onMoveThrough(idx3, idx1);
+  assert.equal(page.liftingKey, JSON.stringify(['project:a//code', 'a/s3']));
+  assert.ok(page.commands.some(c => c.name === 'Move up'));
+  assert.ok(page.commands.some(c => c.name === 'Move down'));
+  s3Ctrl.drag.onActionEnd();
+  s3Ctrl.drag.groupCancel(); // ArkUI Sequence fires onCancel when Pan never started
+  assert.equal(page.menuOpen, true, 'menu must stay open after hold-without-pan');
+  assert.equal(page.liftingKey, '');
   assert.equal(sessionReorders.length, 0);
 
-  // Mid-drag live update is deferred and does NOT reload the list until drop.
+  // 2) Long-press + pan up past project heading (clamped to top) + mid-drag update deferred + lift commits once
+  s3Ctrl.drag.onAction(finger(startY));
+  assert.equal(page.menuOpen, true);
+  s3Ctrl.drag.start(finger(startY - 6));
+  assert.equal(page.menuOpen, false, 'pan start must dismiss menu');
+  assert.equal(page.draggingKey, JSON.stringify(['project:a//code', 'a/s3']));
+
+  // Drag straight above top bar / heading (y=10) -> multi-slot jump to top of project, 0 requests yet
+  s3Ctrl.drag.update(finger(10));
+  assert.equal(sessionReorders.length, 0);
+  assert.ok(page.dragTranslateY < 0);
+
+  // Mid-drag live update is deferred and does NOT reload list until drop
   harness.resetStats();
   setPageInput(page, makeSessionsInput({
     sessions: [
@@ -1816,82 +1823,183 @@ test('project session drag sends one reorder matching home-reorder, zero during 
   assert.equal(harness.stats.reloaded, 0);
   assert.equal(sessionReorders.length, 0);
 
-  // Drop s3 above s1 (index 0, even past project heading -> clamped to top of project).
-  events.onDrop(0);
-  onMove(idx3, 0);
+  // Normal lift commits once with clamped top position and includes deferred s5
+  s3Ctrl.drag.end(finger(10));
   assert.equal(sessionReorders.length, 1);
   assert.deepEqual(sessionReorders[0], ['a', '/code', ['s3', 's1', 's2', 's4', 's5'], 'activity', []]);
-
-  // Dropping back in place sends zero requests and reloads once to snap back.
-  harness.resetStats();
-  events.onDragStart(idx1);
-  events.onDrop(idx1);
-  onMove(idx1, idx1);
-  assert.equal(sessionReorders.length, 1);
-  assert.equal(harness.stats.reloaded, 1);
-
-  // Interruption (lock / background / disconnect) mid-drag cancels and sends zero requests.
-  events.onDragStart(idx3);
-  page.dragBlocked = true;
-  textOn(page);
-  events.onDrop(idx1);
-  onMove(idx3, idx1);
-  assert.equal(sessionReorders.length, 1);
+  assert.equal(page.draggingKey, '');
+  assert.equal(page.dragTranslateY, 0);
 });
 
-test('offline, old computer without sessionSort, and Bot main chat cannot drag; long press opens menu only', () => {
+test('mid-drag cancel, focus loss (APP_INACTIVE_PRIVACY_KEY), lock, disconnect, and leaving page abort with zero requests', () => {
+  const makeSessionsInput = (conn = 'direct') => makeInput({
+    hosts: [makeHost('a', { connection: conn, signal: conn === 'offline' ? 'offline' : 'connected' })],
+    projectsByHost: { a: [makeProject('Code', '/code', { sessionSort: 'custom', sessionOrder: ['s1', 's2', 's3'] })] },
+    sessions: [
+      makeSession('a', 's1', { title: 'One', updatedAt: NOW }),
+      makeSession('a', 's2', { title: 'Two', updatedAt: NOW - 1000 }),
+      makeSession('a', 's3', { title: 'Three', updatedAt: NOW - 2000 }),
+    ],
+  });
+  for (const kind of ['panCancel', 'groupCancel', 'inactive', 'locked', 'disconnect', 'disappear']) {
+    const h = createHomeHarness();
+    const calls = [];
+    const page = openHome(h, makeSessionsInput(), { onReorderSessions: (...a) => calls.push(a) });
+    attachLiveGeometry(page);
+    textOn(page);
+    const ctrl = findDragControl(page, c => c.label.includes('Three'));
+    const rect3 = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['project:a//code', 'a/s3']));
+    const startY = rect3.windowOffset.y + 20;
+    ctrl.drag.onAction(finger(startY));
+    ctrl.drag.start(finger(startY - 6));
+    ctrl.drag.update(finger(10)); // visually swapped to top
+    if (kind === 'panCancel') ctrl.drag.cancel();
+    else if (kind === 'groupCancel') ctrl.drag.groupCancel();
+    else if (kind === 'inactive') { page.appInactive = true; page.onDragBlockedChange(); }
+    else if (kind === 'locked') { page.dragBlocked = true; page.onDragBlockedChange(); }
+    else if (kind === 'disconnect') setPageInput(page, makeSessionsInput('offline'));
+    else if (kind === 'disappear') page.aboutToDisappear();
+    // Even if a stale onActionEnd arrives afterwards, nothing is saved
+    ctrl.drag.end(finger(10));
+    assert.equal(calls.length, 0, kind + ' must send zero requests');
+    assert.equal(page.draggingKey, '', kind + ' must clear draggingKey');
+    assert.equal(page.dragTranslateY, 0, kind + ' must reset translateY');
+    assert.equal(page.autoScrollTimer, -1, kind + ' must stop auto-scroll');
+  }
+});
+
+test('at scroll 0 with first Bot expanded, dragging second Bot above first saves once and gentle wiggle saves zero', () => {
+  const botA = makeBot('a', 'alpha', { name: 'Alpha' });
+  const botB = makeBot('a', 'beta', { name: 'Beta' });
+  const h = createHomeHarness();
+  const reordered = [];
+  const page = openHome(h, makeInput({ bots: [botA, botB], projectsByHost: { a: [] } }), {
+    onReorderBot: (...a) => reordered.push(a),
+  });
+  attachLiveGeometry(page);
+  textOn(page);
+  page.list.yOffset = 0;
+  const lane = page.lanes.find(l => l.section.key === 'host:a');
+  assert.equal(lane.rows.totalCount(), 6); // [headA, A1, A2, headB, B1, B2]
+
+  // 1) Gentle wiggle on Beta (+4vp) and release -> 0 requests, Beta chats restored
+  const betaCtrl = findDragControl(page, c => c.label.includes('Beta'));
+  const rectB = page.getUIContext().getComponentUtils().getRectangleById('row-bot:a/beta');
+  const startY = rectB.windowOffset.y + 20;
+  betaCtrl.drag.onAction(finger(startY));
+  betaCtrl.drag.start(finger(startY - 4));
+  // Only Beta's own 2 chats collapsed below it; Alpha's 2 chats STAY expanded above it!
+  assert.equal(lane.rows.totalCount(), 4); // [headA, A1, A2, headB]
+  assert.equal(lane.rows.indexOf('bot:a/beta'), 3, 'Beta must stay at index 3 without shifting');
+  betaCtrl.drag.end(finger(startY - 4));
+  assert.equal(reordered.length, 0);
+  assert.equal(lane.rows.totalCount(), 6, 'Beta chats restored after wiggle');
+
+  // 2) Scroll still at 0: drag Beta up above Alpha heading -> saves ONCE
+  const betaCtrl2 = findDragControl(page, c => c.label.includes('Beta'));
+  const rectA = page.getUIContext().getComponentUtils().getRectangleById('row-bot:a/alpha');
+  betaCtrl2.drag.onAction(finger(startY));
+  betaCtrl2.drag.start(finger(startY - 6));
+  betaCtrl2.drag.update(finger(rectA.windowOffset.y + 5));
+  assert.equal(lane.rows.indexOf('bot:a/beta'), 0, 'Beta visually moved above Alpha');
+  betaCtrl2.drag.end(finger(rectA.windowOffset.y + 5));
+  assert.equal(reordered.length, 1);
+  assert.deepEqual(reordered[0], ['a', 'a/beta', 'a/alpha', ['a/alpha', 'a/beta']]);
+  assert.equal(lane.rows.totalCount(), 6, 'Beta chats restored after drop');
+});
+
+test('non-draggable rows (main chat, personal Bot, recent project heading, tail, offline, old host) never lift and still open menu', () => {
   const harness = createHomeHarness();
   const reorders = [];
   const chatReorders = [];
-  const makeTestInput = (hostExtra, projExtra) => makeInput({
-    hosts: [makeHost('a', hostExtra)],
-    projectsByHost: { a: [makeProject('Code', '/code', projExtra)] },
-    sessions: [
-      makeSession('a', 's1', { updatedAt: NOW }),
-      makeSession('a', 's2', { updatedAt: NOW - 1000 }),
-    ],
-    bots: [makeBot('a', 'helper', {
-      chats: [
-        { id: 'main', title: 'Main', kind: 'main', createdAt: 1, updatedAt: NOW, archived: false },
-        { id: 'c2', title: 'C2', kind: 'user', createdAt: 2, updatedAt: NOW - 1000, archived: false },
-        { id: 'c3', title: 'C3', kind: 'user', createdAt: 3, updatedAt: NOW - 2000, archived: false },
+  const makeTestInput = (hostExtra, projExtra, sort = 'recent') => makeInput({
+    hosts: [makeHost('a', { personalAgentSupported: true, ...hostExtra })],
+    readings: [{ hostId: 'a', phase: 'ready', personalBotId: 'personal', mutedSessions: [], noForkAgents: [] }],
+    sort,
+    projectsByHost: {
+      a: [
+        makeProject('Code', '/code', { movable: true, ...projExtra }),
+        makeProject('Docs', '/docs', { movable: true, ...projExtra }),
       ],
-    })],
+    },
+    sessions: [1, 2, 3, 4, 5, 6, 7].map(i => makeSession('a', 's' + i, { updatedAt: NOW - i * 1000 })),
+    bots: [
+      makeBot('a', 'personal', { name: 'Personal' }),
+      makeBot('a', 'helper', {
+        name: 'Helper',
+        chats: [
+          { id: 'main', title: 'Main', kind: 'main', createdAt: 1, updatedAt: NOW, archived: false },
+          { id: 'c2', title: 'C2', kind: 'user', createdAt: 2, updatedAt: NOW - 1000, archived: false },
+          { id: 'c3', title: 'C3', kind: 'user', createdAt: 3, updatedAt: NOW - 2000, archived: false },
+        ],
+      }),
+    ],
   });
 
-  // Old computer without sessionSort: sessions not draggable (still have LongPressGesture for menu), Bot non-main chats draggable, main chat not draggable.
+  // Old computer (no sessionSort) + recent project sort: sessions, project headings, main chat, personal Bot, tail are non-draggable
   const page = openHome(harness, makeTestInput({}, {}), {
     onReorderSessions: (...a) => reorders.push(a),
     onReorderBotChats: (...a) => chatReorders.push(a),
   });
+  attachLiveGeometry(page);
   textOn(page);
-  const lane = page.lanes.find(l => l.section.key === 'host:a');
-  const s1Row = lane.rows.byKey(JSON.stringify(['project:a//code', 'a/s1']));
-  const mainRow = lane.rows.byKey(JSON.stringify(['bot:a/helper', 'main']));
-  const c2Row = lane.rows.byKey(JSON.stringify(['bot:a/helper', 'c2']));
-  const c3Row = lane.rows.byKey(JSON.stringify(['bot:a/helper', 'c3']));
-  assert.equal(s1Row.draggable, false);
-  assert.equal(mainRow.draggable, false);
-  assert.equal(c2Row.draggable, true);
-  assert.equal(c3Row.draggable, true);
+  const ctrls = controls(page);
+  const s1Ctrl = ctrls.find(c => c.label.includes('s1'));
+  const codeHeadingCtrl = ctrls.find(c => c.label.includes('Code'));
+  const mainCtrl = ctrls.find(c => c.label.includes('Main') && !c.label.includes('Personal'));
+  const personalCtrl = ctrls.find(c => c.label.includes('Personal'));
+  const tailCtrl = ctrls.find(c => c.label.includes('Show 2 more'));
+  assert.equal(s1Ctrl.drag, undefined);
+  assert.equal(codeHeadingCtrl.drag, undefined);
+  assert.equal(mainCtrl.drag, undefined);
+  assert.equal(personalCtrl.drag, undefined);
+  assert.equal(tailCtrl.drag, undefined);
+  // Menu still opens on non-draggable cards/headings without lifting
+  s1Ctrl.hold();
+  assert.equal(page.menuOpen, true);
+  assert.equal(page.liftingKey, '');
+  page.menuOpen = false;
+  codeHeadingCtrl.hold();
+  assert.equal(page.menuOpen, true);
+  assert.equal(page.liftingKey, '');
 
-  // Attempting to drag main chat or drop c3 above main chat: main stays first.
-  const onMove = harness.moveHandlers.get(lane.rows);
-  const mainIdx = lane.rows.indexOf(mainRow.key);
-  const c3Idx = lane.rows.indexOf(c3Row.key);
-  onMove(mainIdx, c3Idx);
-  assert.equal(chatReorders.length, 0);
-  // Drag c3 above main -> clamps to first slot after main (target c2).
-  onMove(c3Idx, mainIdx);
+  // Draggable Bot non-main chat (c3) dragged up above main chat clamps right below main
+  const c3Ctrl = findDragControl(page, c => c.label.includes('C3'));
+  const rect3 = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['bot:a/helper', 'c3']));
+  const rectMain = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['bot:a/helper', 'main']));
+  c3Ctrl.drag.onAction(finger(rect3.windowOffset.y + 20));
+  c3Ctrl.drag.start(finger(rect3.windowOffset.y + 14));
+  c3Ctrl.drag.update(finger(rectMain.windowOffset.y - 30));
+  c3Ctrl.drag.end(finger(rectMain.windowOffset.y - 30));
   assert.equal(chatReorders.length, 1);
   assert.deepEqual(chatReorders[0], ['a', 'helper', { ids: ['main', 'c3', 'c2'], newest: 3 }]);
 
-  // Offline computer with sessionSort: sessions NOT draggable, long press opens menu only.
+  // Offline computer with sessionSort: sessions NOT draggable, menu still opens
   setPageInput(page, makeTestInput({ connection: 'offline', signal: 'offline' }, { sessionSort: 'activity' }));
-  assert.equal(lane.rows.byKey(s1Row.key).draggable, false);
-  const s1Ctrl = controls(page).find(c => c.label.includes('s1'));
-  assert.equal(typeof s1Ctrl.hold, 'function');
+  const offS1 = controls(page).find(c => c.label.includes('s1'));
+  assert.equal(offS1.drag, undefined);
+  assert.equal(typeof offS1.hold, 'function');
   assert.equal(reorders.length, 0);
+});
+
+test('host disconnect and reconnect keep ListItemGroup lane.key stable without rebuilding the group', () => {
+  const h = createHomeHarness();
+  const makeOnlineInput = (online) => makeInput({
+    hosts: [makeHost('a', { connection: online ? 'direct' : 'offline', signal: online ? 'connected' : 'offline' })],
+    projectsByHost: { a: [makeProject('Code', '/code', { sessionSort: 'activity' })] },
+    sessions: [makeSession('a', 's1'), makeSession('a', 's2')],
+  });
+  const page = openHome(h, makeOnlineInput(true));
+  textOn(page);
+  const keyOnline = page.lanes.find(l => l.section.key === 'host:a').key;
+  const rowsOnline = page.lanes.find(l => l.section.key === 'host:a').rows;
+  setPageInput(page, makeOnlineInput(false));
+  const keyOffline = page.lanes.find(l => l.section.key === 'host:a').key;
+  const rowsOffline = page.lanes.find(l => l.section.key === 'host:a').rows;
+  assert.equal(keyOffline, keyOnline, 'disconnect must not change lane.key');
+  assert.equal(rowsOffline, rowsOnline);
+  setPageInput(page, makeOnlineInput(true));
+  assert.equal(page.lanes.find(l => l.section.key === 'host:a').key, keyOnline, 'reconnect must not change lane.key');
 });
 
 test('custom project order includes Bot work batches by botWorkGroupKey and does not re-sort by activity', () => {
@@ -1918,63 +2026,11 @@ test('custom project order includes Bot work batches by botWorkGroupKey and does
   }));
   const folder = view.sections[0].blocks.find(b => b.kind === 'project');
   assert.deepEqual(folder.lines.map(l => l.orderId), ['idle-1', 'bot-work:helper:/code', 'busy-1']);
-  // retainHomeOrder must not disturb manual order
   model.retainHomeOrder(folder, ['a/busy-1', 'a/idle-1']);
   assert.deepEqual(folder.lines.map(l => l.orderId), ['idle-1', 'bot-work:helper:/code', 'busy-1']);
 });
 
-
-test('dropping on tail, heading, gap, or blank space saves clamped order; only background/lock/disconnect/disappear cancels', () => {
-  const makeProjectInput = () => makeInput({
-    projectsByHost: { a: [makeProject('Code', '/code', { sessionSort: 'custom', sessionOrder: ['s1', 's2', 's3', 's4', 's5', 's6', 's7'] })] },
-    sessions: [1, 2, 3, 4, 5, 6, 7].map(i => makeSession('a', 's' + i, { updatedAt: NOW - i * 1000 })),
-  });
-  const h = createHomeHarness();
-  const calls = [];
-  const page = openHome(h, makeProjectInput(), { onReorderSessions: (...a) => calls.push(a) });
-  textOn(page);
-  const lane = page.lanes.find(l => l.section.key === 'host:a');
-  const onMove = h.moveHandlers.get(lane.rows);
-  const events = h.moveEvents.get(lane.rows);
-  const s1Idx = lane.rows.indexOf(JSON.stringify(['project:a//code', 'a/s1']));
-  const s3Idx = lane.rows.indexOf(JSON.stringify(['project:a//code', 'a/s3']));
-  const headingIdx = lane.rows.indexOf('project:a//code');
-  const tailIdx = lane.rows.indexOf('tail:project:a//code');
-  assert.ok(headingIdx >= 0 && tailIdx > s3Idx);
-
-  // Drop s1 on Show X more tail -> saves clamped to end of visible sessions
-  events.onDragStart(s1Idx);
-  events.onMoveThrough(s1Idx, tailIdx);
-  events.onDrop(tailIdx);
-  onMove(s1Idx, tailIdx);
-  assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0][2], ['s2', 's3', 's4', 's5', 's1', 's6', 's7']);
-
-  // Drop s3 on heading -> saves clamped to top
-  events.onDragStart(s3Idx);
-  events.onMoveThrough(s3Idx, headingIdx);
-  events.onDrop(headingIdx);
-  onMove(s3Idx, headingIdx);
-  assert.equal(calls.length, 2);
-  assert.deepEqual(calls[1][2], ['s3', 's1', 's2', 's4', 's5', 's6', 's7']);
-
-  // Drop s1 into blank space past end of list -> saves clamped to end
-  events.onDragStart(s1Idx);
-  events.onMoveThrough(s1Idx, 99);
-  events.onDrop(99);
-  onMove(s1Idx, 99);
-  assert.equal(calls.length, 3);
-  assert.deepEqual(calls[2][2], ['s2', 's3', 's4', 's5', 's1', 's6', 's7']);
-
-  // Drag interrupted by lock/background (dragBlocked) cancels with 0 extra requests
-  events.onDragStart(s1Idx);
-  page.dragBlocked = true;
-  page.onDragBlockedChange();
-  onMove(s1Idx, s3Idx);
-  assert.equal(calls.length, 3);
-});
-
-test('first Bot chat drag uses the full screen order as base so unrelated chats never re-sort', () => {
+test('first Bot chat drag via real gesture uses full screen order as base so unrelated chats never re-sort', () => {
   const chats = [
     { id: 'main', title: 'Main', kind: 'main', sessionId: 'bm', archived: false, updatedAt: NOW, createdAt: NOW },
     { id: 'c_wait', title: 'Wait', kind: 'user', sessionId: 'bw', archived: false, updatedAt: NOW - 500_000, createdAt: NOW - 500_000 },
@@ -1997,22 +2053,18 @@ test('first Bot chat drag uses the full screen order as base so unrelated chats 
   const h = createHomeHarness();
   const saved = [];
   const page = openHome(h, baseInput, { onReorderBotChats: (...a) => saved.push(a) });
+  attachLiveGeometry(page);
   textOn(page);
-  const lane = page.lanes.find(l => l.section.key === 'host:a');
-  // Screen order before drag: [main, c_wait, c_run, c_new, c_old]
-  const orderBefore = Array.from({ length: lane.rows.totalCount() }, (_, i) => lane.rows.getData(i))
-    .filter(r => r.line).map(r => r.line.key);
-  assert.deepEqual(orderBefore, ['main', 'c_wait', 'c_run', 'c_new', 'c_old']);
-
-  // Drag c_old to c_run's position
-  const from = lane.rows.indexOf(JSON.stringify(['bot:a/helper', 'c_old']));
-  const to = lane.rows.indexOf(JSON.stringify(['bot:a/helper', 'c_run']));
-  h.moveEvents.get(lane.rows).onDragStart(from);
-  h.moveHandlers.get(lane.rows)(from, to);
+  const oldCtrl = findDragControl(page, c => c.label.includes('Old'));
+  const rectOld = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['bot:a/helper', 'c_old']));
+  const rectRun = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['bot:a/helper', 'c_run']));
+  oldCtrl.drag.onAction(finger(rectOld.windowOffset.y + 20));
+  oldCtrl.drag.start(finger(rectOld.windowOffset.y + 14));
+  oldCtrl.drag.update(finger(rectRun.windowOffset.y + 15));
+  oldCtrl.drag.end(finger(rectRun.windowOffset.y + 15));
   assert.equal(saved.length, 1);
   assert.deepEqual(saved[0][2].ids, ['main', 'c_wait', 'c_old', 'c_run', 'c_new']);
 
-  // Apply the saved order back into homeView: c_wait, c_run, c_new stay put (never re-sorted by time)
   const afterView = model.homeView({ ...baseInput, botChatOrders: { 'a/helper': saved[0][2] } });
   assert.deepEqual(
     afterView.sections[0].blocks[0].lines.map(l => l.key),
@@ -2020,56 +2072,7 @@ test('first Bot chat drag uses the full screen order as base so unrelated chats 
   );
 });
 
-test('heading drag collapses body rows via exact onDataDelete with same-frame scroll compensation and short-list guard', () => {
-  const botA = makeBot('a', 'alpha', { name: 'Alpha' });
-  const botB = makeBot('a', 'beta', { name: 'Beta' });
-  const h = createHomeHarness();
-  const reordered = [];
-  const page = openHome(h, makeInput({ bots: [botA, botB], projectsByHost: { a: [] } }), {
-    onReorderBot: (...a) => reordered.push(a),
-  });
-  textOn(page);
-  const lane = page.lanes.find(l => l.section.key === 'host:a');
-  const events = h.moveEvents.get(lane.rows);
-  const onMove = h.moveHandlers.get(lane.rows);
-
-  // Case 1: scrolled far enough down (yOffset = 300) -> full compensation, 0 reloads, immediate commit works
-  page.list.yOffset = 300;
-  page.list.scrollTos = [];
-  const betaIdx = lane.rows.indexOf('bot:a/beta');
-  assert.equal(betaIdx, 3); // [heading A, chat A1, chat A2, heading B, chat B1, chat B2]
-  h.resetStats();
-  events.onDragStart(betaIdx);
-  assert.equal(h.stats.reloaded, 0, 'heading collapse must use exact onDataDelete, never onDataReloaded');
-  assert.equal(h.stats.deleted.length, 4);
-  assert.equal(lane.rows.totalCount(), 2); // Only the two Bot headings remain
-  assert.equal(page.list.scrollTos.length, 1);
-  assert.equal(page.list.scrollTos[0], 300 - 2 * (66 + 8));
-  onMove(1, 0);
-  assert.equal(reordered.length, 1);
-  assert.equal(lane.rows.totalCount(), 6); // Expanded rows restored without mutating modes
-
-  // Case 2: near top (yOffset = 20 < removedAbove = 148) -> clamps scroll to 0 and guards spurious 1st shift
-  page.list.yOffset = 20;
-  page.list.scrollTos = [];
-  events.onDragStart(lane.rows.indexOf('bot:a/beta'));
-  assert.deepEqual(page.list.scrollTos, [0]);
-  // Single spurious moveThrough without moving further is guarded
-  events.onMoveThrough(1, 0);
-  onMove(1, 0);
-  assert.equal(reordered.length, 1);
-  // Deliberate further movement past guard commits
-  page.list.yOffset = 20;
-  events.onDragStart(lane.rows.indexOf('bot:a/beta'));
-  events.onMoveThrough(1, 0);
-  events.onMoveThrough(0, 1);
-  events.onMoveThrough(1, 0);
-  onMove(1, 0);
-  assert.equal(reordered.length, 2);
-});
-
-test('mid-drag archival of the row above the drop slot walks upward to the next live row and still saves', () => {
-  // Project sessions: [s1, s2, s3, s4]; drag s4 below s2 while s2 gets archived mid-drag -> saves [s1, s4, s3]
+test('mid-drag archival of row above drop slot walks upward and still saves via real gesture', () => {
   const h = createHomeHarness();
   const savedSessions = [];
   const makeSessInput = (ids) => makeInput({
@@ -2079,117 +2082,55 @@ test('mid-drag archival of the row above the drop slot walks upward to the next 
   const page = openHome(h, makeSessInput(['s1', 's2', 's3', 's4']), {
     onReorderSessions: (...a) => savedSessions.push(a),
   });
+  attachLiveGeometry(page);
   textOn(page);
-  const lane = page.lanes.find(l => l.section.key === 'host:a');
-  const s4Idx = lane.rows.indexOf(JSON.stringify(['project:a//code', 'a/s4']));
-  const s3Idx = lane.rows.indexOf(JSON.stringify(['project:a//code', 'a/s3']));
-  h.moveEvents.get(lane.rows).onDragStart(s4Idx);
+  const s4Ctrl = findDragControl(page, c => c.label.includes('s4'));
+  const rect4 = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['project:a//code', 'a/s4']));
+  const rect3 = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['project:a//code', 'a/s3']));
+  s4Ctrl.drag.onAction(finger(rect4.windowOffset.y + 20));
+  s4Ctrl.drag.start(finger(rect4.windowOffset.y + 14));
+  s4Ctrl.drag.update(finger(rect3.windowOffset.y + 15)); // swapped above s3 (right below s2)
   // s2 is archived mid-drag while update is deferred
   setPageInput(page, makeSessInput(['s1', 's3', 's4']));
-  // Drop s4 into s3's slot (right below s2 in pre-drag list) -> walks up past vanished s2 to s1!
-  h.moveHandlers.get(lane.rows)(s4Idx, s3Idx);
+  s4Ctrl.drag.end(finger(rect3.windowOffset.y + 15));
   assert.equal(savedSessions.length, 1);
   assert.deepEqual(savedSessions[0][2], ['s1', 's4', 's3']);
-
-  // Bot chats: [main, c1, c2, c3, c4]; drag c4 below c2 while c2 gets archived mid-drag -> saves [main, c1, c4, c3]
-  const savedChats = [];
-  const makeChatInput = (ids) => makeInput({
-    projectsByHost: { a: [] },
-    bots: [makeBot('a', 'helper', {
-      chats: [
-        { id: 'main', title: 'Main', kind: 'main', archived: false, updatedAt: NOW, createdAt: NOW },
-        ...ids.map((id, i) => ({ id, title: id, kind: 'user', archived: false, updatedAt: NOW - (i + 1) * 1000, createdAt: NOW - (i + 1) * 1000 })),
-      ],
-    })],
-  });
-  const h2 = createHomeHarness();
-  const page2 = openHome(h2, makeChatInput(['c1', 'c2', 'c3', 'c4']), {
-    onReorderBotChats: (...a) => savedChats.push(a),
-  });
-  textOn(page2);
-  const lane2 = page2.lanes.find(l => l.section.key === 'host:a');
-  const c4Idx = lane2.rows.indexOf(JSON.stringify(['bot:a/helper', 'c4']));
-  const c3Idx = lane2.rows.indexOf(JSON.stringify(['bot:a/helper', 'c3']));
-  h2.moveEvents.get(lane2.rows).onDragStart(c4Idx);
-  setPageInput(page2, makeChatInput(['c1', 'c3', 'c4']));
-  h2.moveHandlers.get(lane2.rows)(c4Idx, c3Idx);
-  assert.equal(savedChats.length, 1);
-  assert.deepEqual(savedChats[0][2].ids, ['main', 'c1', 'c4', 'c3']);
 });
 
-
-test('releasing over top bar or bottom tab bar (onDrop without onMove) commits at lastMoveTo; cancel blocks it', async () => {
+test('dragging to tail, top bar, or bottom tab bar saves clamped order and stops edge auto-scroll on lift', () => {
   const h = createHomeHarness();
   const calls = [];
   const makeSessInput = () => makeInput({
-    projectsByHost: { a: [makeProject('Code', '/code', { sessionSort: 'custom', sessionOrder: ['s1', 's2', 's3'] })] },
-    sessions: [1, 2, 3].map(i => makeSession('a', 's' + i, { updatedAt: NOW - i * 1000 })),
+    projectsByHost: { a: [makeProject('Code', '/code', { sessionSort: 'custom', sessionOrder: ['s1', 's2', 's3', 's4', 's5', 's6', 's7'] })] },
+    sessions: [1, 2, 3, 4, 5, 6, 7].map(i => makeSession('a', 's' + i, { updatedAt: NOW - i * 1000 })),
   });
   const page = openHome(h, makeSessInput(), { onReorderSessions: (...a) => calls.push(a) });
+  attachLiveGeometry(page, 100, 600);
   textOn(page);
-  const lane = page.lanes.find(l => l.section.key === 'host:a');
-  const events = h.moveEvents.get(lane.rows);
-  const s1Idx = lane.rows.indexOf(JSON.stringify(['project:a//code', 'a/s1']));
-  const s3Idx = lane.rows.indexOf(JSON.stringify(['project:a//code', 'a/s3']));
-
-  // Finger drags to bottom (s3Idx), then lifts over bottom tab bar: only onDrop(-1) fires, no onMove
-  events.onDragStart(s1Idx);
-  events.onMoveThrough(s1Idx, s3Idx);
-  events.onDrop(-1);
-  await Promise.resolve();
+  const s1Ctrl = findDragControl(page, c => c.label.includes('s1'));
+  const rect1 = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['project:a//code', 'a/s1']));
+  // Drag s1 past Show 2 more tail into bottom tab bar (y=750 > listBottom=700)
+  s1Ctrl.drag.onAction(finger(rect1.windowOffset.y + 20));
+  s1Ctrl.drag.start(finger(rect1.windowOffset.y + 26));
+  s1Ctrl.drag.update(finger(750));
+  assert.ok(page.autoScrollSpeed > 0, 'near bottom edge must activate downward auto-scroll');
+  s1Ctrl.drag.end(finger(750));
+  assert.equal(page.autoScrollTimer, -1, 'lift must stop auto-scroll');
+  assert.equal(page.autoScrollSpeed, 0);
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0][2], ['s2', 's3', 's1']);
+  assert.deepEqual(calls[0][2], ['s2', 's3', 's4', 's5', 's1', 's6', 's7']);
 
-  // If cancelled by leaving Home (aboutToDisappear) after onDrop, fallback does not commit
-  events.onDragStart(s1Idx);
-  events.onMoveThrough(s1Idx, s3Idx);
-  events.onDrop(-1);
-  page.aboutToDisappear();
-  await Promise.resolve();
-  assert.equal(calls.length, 1);
-});
-
-test('heading drag drop restores scroll so the freshly dropped heading stays on screen when groups above re-expand', () => {
-  const mkBot = (id, name) => makeBot('a', id, {
-    name,
-    chats: [
-      { id: 'm', title: 'Main', kind: 'main', archived: false, updatedAt: NOW },
-      { id: 'c2', title: 'C2', kind: 'user', archived: false, updatedAt: NOW - 1000 },
-      { id: 'c3', title: 'C3', kind: 'user', archived: false, updatedAt: NOW - 2000 },
-      { id: 'c4', title: 'C4', kind: 'user', archived: false, updatedAt: NOW - 3000 },
-    ],
-  });
-  const botA = mkBot('a1', 'A');
-  const botB = mkBot('b1', 'B');
-  const botC = mkBot('c1', 'C');
-  const h = createHomeHarness();
-  const reordered = [];
-  const page = openHome(h, makeInput({ bots: [botA, botB, botC], projectsByHost: { a: [] } }), {
-    onReorderBot: (...a) => reordered.push(a),
-  });
-  textOn(page);
-  const lane = page.lanes.find(l => l.section.key === 'host:a');
-  const events = h.moveEvents.get(lane.rows);
-  const onMove = h.moveHandlers.get(lane.rows);
-
-  // Start dragging Bot C from below Bot A (4 chats) + Bot B (4 chats)
-  page.list.yOffset = 700;
-  page.list.scrollTos = [];
-  const cIdx = lane.rows.indexOf('bot:a/c1');
-  events.onDragStart(cIdx);
-  // 8 chats collapsed above Bot C -> scroll compensated by 8 * 74 = 592 -> 108
-  assert.equal(page.list.scrollTos[0], 700 - 8 * (66 + 8) - 2 * 52);
-
-  // Drop Bot C between Bot A and Bot B (collapsed index 2 -> 1)
-  page.list.scrollTos = [];
-  onMove(2, 1);
-  assert.equal(reordered.length, 1);
-  // Immediately after restore, scrollTo is called so Bot C stays on screen; then when reordered
-  // input [botA, botC, botB] arrives, pendingDropRestore scrolls Bot C to keep the exact screen Y!
-  assert.ok(page.list.scrollTos.length >= 1);
-  page.list.scrollTos = [];
-  setPageInput(page, makeInput({ bots: [botA, botC, botB], projectsByHost: { a: [] } }));
-  assert.equal(page.list.scrollTos.length, 1);
-  // Bot A (44 heading + 4*74 chats = 340) is above Bot C -> scrollTo keeps Bot C on screen at screenY
-  assert.ok(page.list.scrollTos[0] > 200);
+  // Sync snapshot before starting second drag (as AppStore optimistic update does in production)
+  setPageInput(page, makeSessInput());
+  // Drag s3 up over top bar (y=20 < listTop=100)
+  const s3Ctrl = findDragControl(page, c => c.label.includes('s3'));
+  const rect3 = page.getUIContext().getComponentUtils().getRectangleById('row-' + JSON.stringify(['project:a//code', 'a/s3']));
+  s3Ctrl.drag.onAction(finger(rect3.windowOffset.y + 20));
+  s3Ctrl.drag.start(finger(rect3.windowOffset.y + 14));
+  s3Ctrl.drag.update(finger(20));
+  assert.ok(page.autoScrollSpeed < 0, 'near top edge must activate upward auto-scroll');
+  s3Ctrl.drag.end(finger(20));
+  assert.equal(page.autoScrollTimer, -1);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1][2], ['s3', 's1', 's2', 's4', 's5', 's6', 's7']);
 });

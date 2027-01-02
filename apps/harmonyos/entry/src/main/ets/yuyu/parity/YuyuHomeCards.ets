@@ -309,6 +309,12 @@ export struct YuyuHomeCard {
   onTag: () => void = () => {};
   onToggle: () => void = () => {};
   onLongPress: () => void = () => {};
+  onReorderHold: (event: GestureEvent) => void = () => {};
+  onReorderHoldEnd: () => void = () => {};
+  onReorderStart: (event: GestureEvent) => void = () => {};
+  onReorderMove: (event: GestureEvent) => void = () => {};
+  onReorderEnd: (event: GestureEvent) => void = () => {};
+  onReorderCancel: () => void = () => {};
 
   private spokenLabel(): string {
     if (this.data.accessibilityLabel) return this.data.accessibilityLabel;
@@ -472,7 +478,19 @@ export struct YuyuHomeCard {
           }.width('100%').constraintSize({ minHeight: 66 })
             .padding({ left: 13, right: this.data.toggleLabel ? 4 : 16, top: 8, bottom: 8 })
             .accessibilityText(this.spokenLabel()).accessibilityRole(AccessibilityRoleType.BUTTON)
-            .onClick((): void => this.onTap());
+            .onClick((): void => this.onTap())
+            .gesture(
+              GestureGroup(GestureMode.Sequence,
+                LongPressGesture({ repeat: false, duration: 400 })
+                  .onAction((event: GestureEvent): void => this.onReorderHold(event))
+                  .onActionEnd((): void => this.onReorderHoldEnd()),
+                PanGesture({ fingers: 1, distance: 5 })
+                  .onActionStart((event: GestureEvent): void => this.onReorderStart(event))
+                  .onActionUpdate((event: GestureEvent): void => this.onReorderMove(event))
+                  .onActionEnd((event: GestureEvent): void => this.onReorderEnd(event))
+                  .onActionCancel((): void => this.onReorderCancel()),
+              ).onCancel((): void => this.onReorderCancel()),
+            );
         } else {
           Row() {
             YuyuHomeMark({ data: this.data, palette: this.palette, language: this.language,
@@ -490,7 +508,7 @@ export struct YuyuHomeCard {
             .padding({ left: 13, right: this.data.toggleLabel ? 4 : 16, top: 8, bottom: 8 })
             .accessibilityText(this.spokenLabel()).accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick((): void => this.onTap())
-            .gesture(LongPressGesture().onAction((): void => this.onLongPress()));
+            .gesture(LongPressGesture({ repeat: false, duration: 400 }).onAction((): void => this.onLongPress()));
         }
         if (this.data.expanded && this.childrenContent) {
           this.childrenContent();
@@ -517,6 +535,12 @@ export struct YuyuHomeHeading {
   onRecord: () => void = () => {};
   onReadMoved: () => void = () => {};
   onLongPress: () => void = () => {};
+  onReorderHold: (event: GestureEvent) => void = () => {};
+  onReorderHoldEnd: () => void = () => {};
+  onReorderStart: (event: GestureEvent) => void = () => {};
+  onReorderMove: (event: GestureEvent) => void = () => {};
+  onReorderEnd: (event: GestureEvent) => void = () => {};
+  onReorderCancel: () => void = () => {};
 
   private card(): boolean {
     return !!this.data.collapsed && (this.data.kind === 'bot' || this.data.kind === 'project');
@@ -658,7 +682,19 @@ export struct YuyuHomeHeading {
             .padding({ top: 5, bottom: 5 })
             .accessibilityText(this.data.accessibilityLabel ?? this.data.title)
             .accessibilityRole(AccessibilityRoleType.BUTTON)
-            .onClick((): void => this.onTap());
+            .onClick((): void => this.onTap())
+            .gesture(
+              GestureGroup(GestureMode.Sequence,
+                LongPressGesture({ repeat: false, duration: 400 })
+                  .onAction((event: GestureEvent): void => this.onReorderHold(event))
+                  .onActionEnd((): void => this.onReorderHoldEnd()),
+                PanGesture({ fingers: 1, distance: 5 })
+                  .onActionStart((event: GestureEvent): void => this.onReorderStart(event))
+                  .onActionUpdate((event: GestureEvent): void => this.onReorderMove(event))
+                  .onActionEnd((event: GestureEvent): void => this.onReorderEnd(event))
+                  .onActionCancel((): void => this.onReorderCancel()),
+              ).onCancel((): void => this.onReorderCancel()),
+            );
         } else {
           Row({ space: 8 }) {
             if (this.data.kind === 'bot') {
@@ -671,7 +707,7 @@ export struct YuyuHomeHeading {
             .accessibilityText(this.data.accessibilityLabel ?? this.data.title)
             .accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick((): void => this.onTap())
-            .gesture(LongPressGesture().onAction((): void => this.onLongPress()));
+            .gesture(LongPressGesture({ repeat: false, duration: 400 }).onAction((): void => this.onLongPress()));
         }
         if (this.data.record) {
           WorkflowRecordPill({ count: this.data.record ?? 0, palette: this.palette, language: this.language,

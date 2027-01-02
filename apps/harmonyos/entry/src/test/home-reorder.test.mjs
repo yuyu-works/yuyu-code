@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { baseBotChatScreenOrder, botWorkGroupKey, computeHeadingDragCompensation, computeHeadingDropRestoreScroll, nudgeTargetIndex, reorderHome, resolveLiveDropNeighbors, stripHostPrefix } from '../../../yuyu_kit/src/main/ets/model/HomeReorder.ts';
+import { baseBotChatScreenOrder, botWorkGroupKey, computeCustomDragStep, computeDragAutoScrollDelta, nudgeTargetIndex, reorderHome, resolveLiveDropNeighbors, stripHostPrefix } from '../../../yuyu_kit/src/main/ets/model/HomeReorder.ts';
 
 const cases = JSON.parse(readFileSync(new URL('./home-reorder-cases.json', import.meta.url), 'utf8'));
 assert.equal(cases.length, 14);
@@ -48,16 +48,31 @@ test('nudgeTargetIndex moves across whole session+workflow blocks and disables d
   assert.equal(nudgeTargetIndex(peers, follows, 'w1a', -1), 0);
 });
 
-test('computeHeadingDragCompensation keeps dragged heading stationary and guards short lists', () => {
-  assert.deepEqual(computeHeadingDragCompensation(400, 220), {
-    scrollY: 180, shortfall: 0, guardBeforeSwap: false,
-  });
-  assert.deepEqual(computeHeadingDragCompensation(80, 220), {
-    scrollY: 0, shortfall: 140, guardBeforeSwap: true,
-  });
-  assert.deepEqual(computeHeadingDragCompensation(500, 50, 300), {
-    scrollY: 300, shortfall: 150, guardBeforeSwap: true,
-  });
+test('computeCustomDragStep calculates non-cumulative translateY, swaps across midpoints, and jumps multiple slots', () => {
+  // 4 rows of height 74 starting at window y=100, scrollY=0: slots [100..174], [174..248], [248..322], [322..396]
+  const heights = [74, 74, 74, 74];
+  // Grab row 0 at offset 30 (finger=130): slight wiggle +10 -> center 147 < 211 (no swap, translateY=+10)
+  const wiggle = computeCustomDragStep(heights, 0, 100, 0, 140, 30, 0, 3);
+  assert.equal(wiggle.index, 0);
+  assert.equal(wiggle.translateY, 10);
+  // Fast drag straight to finger=340 -> draggedTop=310, center=347 -> crosses row 1 (211), row 2 (285), and row 3 (359? no, 347 < 359) -> jumps 2 slots to index 2!
+  const jump2 = computeCustomDragStep(heights, 0, 100, 0, 340, 30, 0, 3);
+  assert.equal(jump2.index, 2);
+  assert.equal(jump2.translateY, 310 - 248); // slot 2 top is 248 -> +62 (exact, non-cumulative)
+  // Dragging past maxIndex clamps to index 2 when maxIndex=2
+  const clamped = computeCustomDragStep(heights, 0, 100, 0, 500, 30, 0, 2);
+  assert.equal(clamped.index, 2);
+  // After scrolling down by 50vp, slot 2 window top shifts to 198 -> translateY updates cleanly with zero drift
+  const scrolled = computeCustomDragStep(heights, 2, 100, 50, 260, 30, 0, 3);
+  assert.equal(scrolled.index, 2);
+  assert.equal(scrolled.translateY, (260 - 30) - (100 + 148 - 50));
+});
+
+test('computeDragAutoScrollDelta scrolls near top and bottom edges and stops inside the middle band', () => {
+  assert.equal(computeDragAutoScrollDelta(350, 100, 700), 0);
+  assert.ok(computeDragAutoScrollDelta(120, 100, 700) < 0);
+  assert.ok(computeDragAutoScrollDelta(685, 100, 700) > 0);
+  assert.equal(computeDragAutoScrollDelta(300, 100, 100), 0);
 });
 
 test('baseBotChatScreenOrder preserves drag-start screen order and appends new chats', () => {
@@ -70,12 +85,6 @@ test('baseBotChatScreenOrder preserves drag-start screen order and appends new c
 });
 
 
-test('computeHeadingDropRestoreScroll keeps the dropped heading on screen after collapsed groups re-expand', () => {
-  // Dropped at collapsedAbove=88 with scrollY=40 (screenY=48); after re-expand expandedAbove=828 -> scrollY=780
-  assert.equal(computeHeadingDropRestoreScroll(40, 88, 828), 780);
-  // Clamps to 0 when expandedAbove < screenY
-  assert.equal(computeHeadingDropRestoreScroll(0, 88, 44), 0);
-});
 
 test('nudgeTargetIndex handles 2+ workflows under one session so every workflow moves strictly in the requested direction', () => {
   const peers = ['s0', 'a', 'w1', 'w2', 'w3', 'b'];

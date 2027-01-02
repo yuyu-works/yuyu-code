@@ -154,57 +154,98 @@ export function nudgeTargetIndex(
   return -1;
 }
 
-export interface HeadingDragCompensation {
-  scrollY: number;
-  shortfall: number;
-  guardBeforeSwap: boolean;
+export interface CustomDragStepResult {
+  index: number;
+  translateY: number;
+  heights: number[];
 }
 
 /**
- * Computes the same-frame scroll offset needed to keep the dragged heading stationary under
- * the finger when blocks above it collapse to one line. When the list is too short to
- * compensate fully (shortfall > 0), `guardBeforeSwap` tells the caller to wait for further
- * finger movement before committing a swap.
+ * Computes one drag-follow step without cumulative error:
+ *   draggedTop = fingerWindowY - grabOffsetY
+ *   translateY = draggedTop - slotWindowTop(nextIndex)
+ * Swaps across adjacent rows whenever the dragged row's center crosses a neighbor's
+ * midpoint, supporting multi-slot jumps within a single update while clamping to [minIndex, maxIndex].
  */
-export function computeHeadingDragCompensation(
-  currentScrollY: number,
-  removedAbove: number,
-  maxScrollAfter: number = Number.POSITIVE_INFINITY,
-): HeadingDragCompensation {
-  const safeCurrent = currentScrollY > 0 ? currentScrollY : 0;
-  const safeRemoved = removedAbove > 0 ? removedAbove : 0;
-  const safeMax = maxScrollAfter >= 0 ? maxScrollAfter : 0;
-  const desired = safeCurrent - safeRemoved;
-  const scrollY = Math.max(0, Math.min(desired, safeMax));
-  const shortfall = Math.abs(desired - scrollY);
-  return { scrollY, shortfall, guardBeforeSwap: shortfall > 0.5 };
+export function computeCustomDragStep(
+  heights: ReadonlyArray<number>,
+  currentIndex: number,
+  laneOriginWindowY: number,
+  scrollY: number,
+  fingerWindowY: number,
+  grabOffsetY: number,
+  minIndex: number,
+  maxIndex: number,
+): CustomDragStepResult {
+  const nextHeights = heights.slice();
+  if (nextHeights.length === 0 || currentIndex < 0 || currentIndex >= nextHeights.length) {
+    return { index: currentIndex, translateY: 0, heights: nextHeights };
+  }
+  const low = Math.max(0, Math.min(minIndex, nextHeights.length - 1));
+  const high = Math.max(low, Math.min(maxIndex, nextHeights.length - 1));
+  const slotWindowTop = (slot: number): number => {
+    let offset = 0;
+    for (let i = 0; i < slot; i++) offset += nextHeights[i];
+    return laneOriginWindowY + offset - scrollY;
+  };
+  let idx = currentIndex;
+  const draggedTop = fingerWindowY - grabOffsetY;
+  const draggedHeight = nextHeights[idx];
+  const draggedCenter = draggedTop + draggedHeight / 2;
+
+  while (idx > low) {
+    const prevIdx = idx - 1;
+    const prevCenter = slotWindowTop(prevIdx) + nextHeights[prevIdx] / 2;
+    if (draggedCenter < prevCenter) {
+      const tmp = nextHeights[prevIdx];
+      nextHeights[prevIdx] = nextHeights[idx];
+      nextHeights[idx] = tmp;
+      idx = prevIdx;
+    } else {
+      break;
+    }
+  }
+
+  while (idx < high) {
+    const nextIdx = idx + 1;
+    const nextCenter = slotWindowTop(nextIdx) + nextHeights[nextIdx] / 2;
+    if (draggedCenter > nextCenter) {
+      const tmp = nextHeights[nextIdx];
+      nextHeights[nextIdx] = nextHeights[idx];
+      nextHeights[idx] = tmp;
+      idx = nextIdx;
+    } else {
+      break;
+    }
+  }
+
+  const translateY = draggedTop - slotWindowTop(idx);
+  return { index: idx, translateY, heights: nextHeights };
 }
 
 /**
- * Computes the scroll offset after temporarily collapsed groups re-expand on drop,
- * using purely list order and row heights (never recycled component geometry) so the
- * freshly dropped heading stays visible at the same screen Y.
+ * Returns a gentle per-tick scroll delta (vp) when the dragging finger approaches
+ * the top or bottom edge of the list, or 0 outside the edge zones.
  */
-export function computeHeadingDropRestoreScroll(
-  dropScrollY: number,
-  collapsedAbove: number,
-  expandedAbove: number,
-  maxScrollAfter: number = Number.POSITIVE_INFINITY,
+export function computeDragAutoScrollDelta(
+  fingerWindowY: number,
+  listTop: number,
+  listBottom: number,
+  edgeZone: number = 72,
+  maxSpeed: number = 12,
 ): number {
-  const safeDrop = dropScrollY > 0 ? dropScrollY : 0;
-  const safeCollapsed = collapsedAbove > 0 ? collapsedAbove : 0;
-  const safeExpanded = expandedAbove > 0 ? expandedAbove : 0;
-  const safeMax = maxScrollAfter >= 0 ? maxScrollAfter : 0;
-  const screenY = safeCollapsed - safeDrop;
-  const desired = safeExpanded - screenY;
-  return Math.max(0, Math.min(desired, safeMax));
+  if (listBottom <= listTop || edgeZone <= 0 || maxSpeed <= 0) return 0;
+  if (fingerWindowY < listTop + edgeZone) {
+    const ratio = Math.min(1, Math.max(0, (listTop + edgeZone - fingerWindowY) / edgeZone));
+    return -Math.max(2, Math.round(maxSpeed * ratio));
+  }
+  if (fingerWindowY > listBottom - edgeZone) {
+    const ratio = Math.min(1, Math.max(0, (fingerWindowY - (listBottom - edgeZone)) / edgeZone));
+    return Math.max(2, Math.round(maxSpeed * ratio));
+  }
+  return 0;
 }
 
-/**
- * Builds the full base chat list for a Bot's first manual drag: keeps the exact screen order
- * seen when the drag began (filtered to still-live chats), appending any brand-new chats at
- * the end, so unrelated chats never re-sort by time or status on the first drag.
- */
 export interface IdentifiableItem {
   id: string;
 }

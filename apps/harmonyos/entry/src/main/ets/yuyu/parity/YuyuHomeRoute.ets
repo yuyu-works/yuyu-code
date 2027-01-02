@@ -1,5 +1,5 @@
 import { IdleBotsCleanupSheet } from '../../components/IdleBotsCleanupSheet';
-import { HOST_FOREGROUND_KEY } from '../../entryability/EntryAbility';
+import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../../entryability/EntryAbility';
 import { backSteps } from '../../state/BackSteps';
 import { projectStrings } from '../../theme/ProjectStrings';
 import { pinStrings } from '../../theme/PinStrings';
@@ -28,6 +28,11 @@ import type { HomeAction, HomeInput, HomeMode, HomeTab, HomeTarget } from './Yuy
 import { YuyuHomePage } from './YuyuHomePage';
 import { homeCount, HomeModes, homeOffset } from './YuyuHomePreferences';
 import { emptyHome, homeBots, HomeSource, listSessionExists, retryHome, workOwner } from './YuyuHomeSource';
+
+interface PendingBotChatLoad {
+  hostId: string;
+  botId: string;
+}
 
 export type OpenBotChats = (hostId: string, botId: string, tab: HomeTab, workHostId?: string, path?: string) => void;
 
@@ -66,6 +71,7 @@ export struct YuyuHomeRoute {
 
   @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('securityChanged') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @StorageProp(HOST_FOREGROUND_KEY) foreground: boolean = true;
+  @StorageProp(APP_INACTIVE_PRIVACY_KEY) inactive: boolean = false;
   @State private idleHost: string = '';
   @State private idleOpen: boolean = false;
   @State private reorder: BotView | null = null;
@@ -77,6 +83,7 @@ export struct YuyuHomeRoute {
   private source: HomeSource = new HomeSource();
   private modes: HomeModes = new HomeModes();
   private botLoadTokens: Map<string, number> = new Map();
+  private pendingBotLoads: Map<string, PendingBotChatLoad> = new Map();
   @State private loadingBotKeys: string[] = [];
   private last?: HomeInput;
   private inputBox: HomeInputBox = new HomeInputBox(emptyHome());
@@ -103,12 +110,14 @@ export struct YuyuHomeRoute {
   }
 
   private cancelBotLoad(key: string): void {
+    this.pendingBotLoads.delete(key);
     const current = this.botLoadTokens.get(key);
     if (current !== undefined) this.botLoadTokens.set(key, current + 1);
     this.setBotLoading(key, false);
   }
 
   private cancelAllBotLoads(): void {
+    this.pendingBotLoads.clear();
     this.botLoadTokens.forEach((token: number, key: string): void => {
       this.botLoadTokens.set(key, token + 1);
     });
@@ -124,7 +133,10 @@ export struct YuyuHomeRoute {
     const modesReset = this.modes.sync(this.store);
     const next = this.source.read(this.store, this.store.selectedHostId ?? '', this.language, true,
       this.modes.botChatOrders());
-    if (next === this.last && !modesReset) return;
+    if (next === this.last && !modesReset) {
+      this.flushPendingBotLoads();
+      return;
+    }
     this.last = next;
     const scope = JSON.stringify([this.store.workflowOwner(), this.store.selectedHostId]);
     if (scope !== this.scrollScope) {
@@ -151,6 +163,36 @@ export struct YuyuHomeRoute {
     this.inputBox.current = next;
     this.flatLayout = next.layout === 'flat';
     this.inputVersion++;
+    this.flushPendingBotLoads();
+  }
+
+  private flushPendingBotLoads(): void {
+    if (this.pendingBotLoads.size === 0 || this.closed || securityLock.snapshot().locked) return;
+    const ready: Array<[string, PendingBotChatLoad]> = [];
+    this.pendingBotLoads.forEach((entry: PendingBotChatLoad, blockKey: string): void => {
+      const mode = this.modes.read(blockKey);
+      if (!this.modes.isAll(blockKey) || mode === 'closed' || mode === 'closedShort' || !this.visible(entry.hostId)) {
+        this.pendingBotLoads.delete(blockKey);
+        this.setBotLoading(blockKey, false);
+        return;
+      }
+      if (!this.store.isHostConnected(entry.hostId)) {
+        this.pendingBotLoads.delete(blockKey);
+        this.setBotLoading(blockKey, false);
+        this.store.showToast(projectStrings(this.language).computerOffline, '', undefined, 'alert');
+        return;
+      }
+      if (this.store.hasCurrentBotList(entry.hostId)) {
+        ready.push([blockKey, entry]);
+      }
+    });
+    for (let i = 0; i < ready.length; i++) {
+      const blockKey = ready[i][0];
+      const entry = ready[i][1];
+      this.pendingBotLoads.delete(blockKey);
+      this.setBotLoading(blockKey, false);
+      this.startBotChatLoad(blockKey, entry.hostId, entry.botId);
+    }
   }
 
   private currentInput(): HomeInput {
@@ -208,7 +250,18 @@ export struct YuyuHomeRoute {
       }
       return;
     }
-    if (!this.store.hasCurrentBotList(hostId) || chatCursor(bot, false) === null) return;
+    if (!this.store.hasCurrentBotList(hostId)) {
+      // Queue until bots.list finishes reading so the user does not need to tap Show more a second time.
+      this.pendingBotLoads.set(blockKey, { hostId, botId });
+      this.setBotLoading(blockKey, true);
+      return;
+    }
+    this.startBotChatLoad(blockKey, hostId, botId);
+  }
+
+  private startBotChatLoad(blockKey: string, hostId: string, botId: string): void {
+    const bot = this.store.botById(hostId, botId);
+    if (!bot || chatCursor(bot, false) === null) return;
     if (this.loadingBotKeys.includes(blockKey)) return;
     const token = (this.botLoadTokens.get(blockKey) ?? 0) + 1;
     this.botLoadTokens.set(blockKey, token);
@@ -441,7 +494,7 @@ export struct YuyuHomeRoute {
         topInset: this.topInset, bottomInset: this.bottomInset, textSizeIndex: this.store.textSizeIndex,
         reduceMotion: this.store.reduceMotion, nowMs: this.nowMs, maxCount: this.maxCount, shortCount: this.shortCount,
         modesVersion: this.version, loadingBotKeys: this.loadingBotKeys,
-        dragBlocked: securityLock.snapshot().locked || !this.foreground || this.store.inForeground === false,
+        dragBlocked: securityLock.snapshot().locked || !this.foreground || this.inactive || this.store.inForeground === false,
         companyHome: this.companyHome, pendingShares: this.pendingShares,
         topBar: (): void => { this.HomeBar(); },
         onReadMode: (key: string) => this.modes.read(key),
