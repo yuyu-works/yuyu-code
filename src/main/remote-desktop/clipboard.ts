@@ -267,6 +267,8 @@ export class ClipboardShare {
     const pace = viewer.caller.via === 'relay' ? new ClipPace() : undefined
     let file: { id: number; focus: number; input: ViewerRecord['inputTarget'] } | undefined
     const images = new Map<number, ImagePaste>()
+    /** Pictures that were over before the control lane said where they go. */
+    const ended = new Set<number>()
     let started = false
     const active = () =>
       started &&
@@ -342,7 +344,11 @@ export class ClipboardShare {
       },
       ended: (id) => {
         const image = images.get(id)
-        if (!image?.pressed) image?.finish(false, viewer.capture?.awaitingHandoverAck)
+        // The two lanes may differ in speed, so the end can come before the place.
+        if (!image) {
+          if (ended.size >= 16) ended.clear()
+          ended.add(id)
+        } else if (!image.pressed) image.finish(false, viewer.capture?.awaitingHandoverAck)
       },
       sequence: async (id) => {
         // Only our own earlier write can replace the stamp sampled at the offer.
@@ -391,6 +397,7 @@ export class ClipboardShare {
         if (open.length >= 2) open.at(-1)!.finish(false)
         const image = new ImagePaste(viewer.inputTarget, () => images.delete(id))
         images.set(id, image)
+        if (ended.delete(id)) image.finish(false, viewer.capture?.awaitingHandoverAck)
         const place = (kept: boolean) => {
           if (kept) return image.attach(() => this.focus)
           if (file?.id === id) file = undefined

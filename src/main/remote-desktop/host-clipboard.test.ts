@@ -829,6 +829,27 @@ describe('input following an image paste', () => {
     expect(h.inputs()).toEqual([paste, paste, ENTER])
   })
 
+  it('does not wait for a picture whose end came before its place', async () => {
+    const h = await ready()
+    const finish = await h.image()
+    h.clip.push(clipFrame(4, 3))
+    h.send({ type: 'clipboard.target', id: 3 })
+    h.send({ type: 'clipboard.target', id: 5 })
+    finish()
+    await advance(250)
+    const last = h.png.slice()
+    last[40]++
+    const info = new TextEncoder().encode(JSON.stringify(imageInfo(last)))
+    h.clip.push(clipFrame(1, 5, last.length, info, true))
+    await advance()
+    // The next picture waits behind the one on its way.
+    h.send({ type: 'clipboard.target', id: 7 })
+    h.clip.push(clipFrame(3, 5, 0, last))
+    await advance(250)
+    expect(h.images).toEqual([h.png, last])
+    expect(h.inputs()).toEqual([paste, paste])
+  })
+
   async function switching(begin?: () => void) {
     const h = await ready()
     // A pasted text waits on node:timers/promises.
