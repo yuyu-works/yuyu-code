@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.awaitAll
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import com.anzhiyu.yuyucode.kit.account.AccountNetworkException
 import com.anzhiyu.yuyucode.kit.account.AccountNotSignedInException
@@ -106,6 +108,9 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** How long the computer may take to drop what [RequestAnswerer.givenHere] answered. */
 private const val GIVEN_HERE_MS = 10_000L
+
+/** How long a post-conflict reload may stay in flight before failing and offering manual retry. */
+internal const val CONFLICT_RELOAD_TIMEOUT_MS = 15_000L
 
 /** Auto-refresh state for a request that hit a concurrent conflict on submission. */
 enum class ConflictReloadStatus { REFRESHING, FAILED }
@@ -200,6 +205,7 @@ class RequestAnswerer(
     private val refreshRequests: (String) -> Unit = {},
     private val refreshRequestsResult: (suspend (String) -> Boolean)? = null,
     private val genUiDrafts: () -> GenUiStateDraftStore? = { null },
+    private val conflictReloadTimeoutMs: Long = CONFLICT_RELOAD_TIMEOUT_MS,
 ) {
     constructor(
         client: HostClient,
@@ -241,6 +247,7 @@ class RequestAnswerer(
 
     /** Answers on their way, a verification included, so a second tap sends nothing. */
     private val sending = mutableSetOf<Pair<String, String>>()
+    private val conflictReloadJobs = ConcurrentHashMap<Pair<String, String>, Job>()
     private val links = LinkReplies(scope)
 
     /** Returns true while an answer for [requestId] in [sessionId] is already in flight. */
@@ -298,6 +305,53 @@ class RequestAnswerer(
         edit(sessionId) { it.copy(hidden = it.hidden - key, failures = it.failures - key) }
     }
 
+    private fun clearConflictReload(sessionId: String, requestId: String) {
+        conflictReloadJobs.remove(sessionId to requestId)?.cancel()
+        edit(sessionId) { cur ->
+            if (requestId in cur.conflictReloads) cur.copy(conflictReloads = cur.conflictReloads - requestId) else cur
+        }
+    }
+
+    private suspend fun runConflictReload(reload: suspend () -> Boolean): Pair<Boolean, Throwable?> = try {
+        val ok = withTimeoutOrNull(conflictReloadTimeoutMs) { reload() } ?: false
+        ok to null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        false to e
+    }
+
+    private fun startConflictReload(sessionId: String, stale: ThreadRequest) {
+        val reloadFn = refreshRequestsResult ?: return
+        val requestId = stale.answerKey
+        val key = sessionId to requestId
+        val launched = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val (refreshed, _) = runConflictReload { reloadFn(sessionId) }
+                edit(sessionId) { cur ->
+                    if (cur.conflictReloads[requestId]?.staleRequest != stale) {
+                        cur
+                    } else if (refreshed || cur.hides(stale) ||
+                        currentRequest(sessionId, requestId).let { live -> live != null && live != stale }
+                    ) {
+                        cur.copy(conflictReloads = cur.conflictReloads - requestId)
+                    } else {
+                        cur.copy(
+                            conflictReloads = cur.conflictReloads + (
+                                requestId to SessionAnswers.ConflictReload(ConflictReloadStatus.FAILED, stale)
+                            ),
+                        )
+                    }
+                }
+            } finally {
+                val self = coroutineContext[Job]
+                if (self != null) conflictReloadJobs.remove(key, self)
+            }
+        }
+        conflictReloadJobs.put(key, launched)?.cancel()
+        launched.start()
+    }
+
     /** Re-runs the configured conflict refresh callback for [request] in [sessionId]. */
     suspend fun retryConflictReload(
         sessionId: String,
@@ -314,6 +368,7 @@ class RequestAnswerer(
         reload: suspend () -> Boolean,
     ): Boolean {
         val key = request.answerKey
+        conflictReloadJobs.remove(sessionId to key)?.cancel()
         edit(sessionId) {
             it.copy(
                 conflictReloads = it.conflictReloads + (
@@ -321,40 +376,51 @@ class RequestAnswerer(
                 ),
             )
         }
-        val ok = try {
-            reload()
+        val (ok, error) = try {
+            runConflictReload(reload)
         } catch (e: CancellationException) {
-            edit(sessionId) {
-                it.copy(
-                    conflictReloads = it.conflictReloads + (
-                        key to SessionAnswers.ConflictReload(ConflictReloadStatus.FAILED, request)
-                    ),
-                )
+            edit(sessionId) { cur ->
+                if (cur.conflictReloads[key] == SessionAnswers.ConflictReload(ConflictReloadStatus.REFRESHING, request)) {
+                    cur.copy(
+                        conflictReloads = cur.conflictReloads + (
+                            key to SessionAnswers.ConflictReload(ConflictReloadStatus.FAILED, request)
+                        ),
+                    )
+                } else {
+                    cur
+                }
             }
             throw e
-        } catch (e: Throwable) {
-            val words = failureWords(e, computerName())
-            edit(sessionId) {
-                it.copy(
-                    failures = it.failures + (key to words),
-                    conflictReloads = it.conflictReloads + (
-                        key to SessionAnswers.ConflictReload(ConflictReloadStatus.FAILED, request)
-                    ),
-                )
+        }
+        if (error != null) {
+            val words = failureWords(error, computerName())
+            edit(sessionId) { cur ->
+                if (cur.conflictReloads[key]?.staleRequest != request) {
+                    cur
+                } else {
+                    cur.copy(
+                        failures = cur.failures + (key to words),
+                        conflictReloads = cur.conflictReloads + (
+                            key to SessionAnswers.ConflictReload(ConflictReloadStatus.FAILED, request)
+                        ),
+                    )
+                }
             }
             return false
         }
-        if (ok) {
-            edit(sessionId) {
-                it.copy(
-                    failures = it.failures - key,
-                    conflictReloads = it.conflictReloads - key,
+        edit(sessionId) { cur ->
+            if (cur.conflictReloads[key]?.staleRequest != request) {
+                cur
+            } else if (ok || cur.hides(request) ||
+                currentRequest(sessionId, key).let { live -> live != null && live != request }
+            ) {
+                cur.copy(
+                    failures = cur.failures - key,
+                    conflictReloads = cur.conflictReloads - key,
                 )
-            }
-        } else {
-            edit(sessionId) {
-                it.copy(
-                    conflictReloads = it.conflictReloads + (
+            } else {
+                cur.copy(
+                    conflictReloads = cur.conflictReloads + (
                         key to SessionAnswers.ConflictReload(ConflictReloadStatus.FAILED, request)
                     ),
                 )
@@ -613,13 +679,22 @@ class RequestAnswerer(
         // A notification can decline a link without an open page. Forwarded cards still need routing.
         val link = linkRequest?.takeIf { allows || linkTarget?.bot != null }
         if ((batchAllow && !scope.isActive) || !sending.add(key)) return false
+        if (request != null && of(sessionId).conflictReloads[requestId]?.let { it.staleRequest != request } == true) {
+            clearConflictReload(sessionId, requestId)
+        }
         val subject = if (checkAllow || grantsFullAccess || batchAllow || link != null) request?.approvalSubject() else null
         val origin = if (link != null) linkOrigin(sessionId) else null
         onAccepted()
         scope.launch(if (batchAllow) BatchAnswerScope() else EmptyCoroutineContext) {
+            var conflictReloadRequest: ThreadRequest? = null
             fun completed(result: Any?) {
+                clearConflictReload(sessionId, requestId)
                 answered(sessionId, requestId)
                 onAnswered(result)
+            }
+            fun goneNow() {
+                clearConflictReload(sessionId, requestId)
+                onGone()
             }
             try {
                 var waited = false
@@ -704,7 +779,7 @@ class RequestAnswerer(
                     } else {
                         val error = (receipt as? LinkReply.Failed)?.error
                         if (error is HostRpcException && error.code == "not_found") {
-                            onGone()
+                            goneNow()
                             return@launch
                         }
                         if (error is HostRpcException && error.code == "restricted") onRestrictedFailure?.invoke()
@@ -725,7 +800,7 @@ class RequestAnswerer(
                 } catch (e: Throwable) {
                     // Answered first on another device, or ended: nothing waits for this answer any more.
                     if (e is HostRpcException && e.code == "not_found") {
-                        onGone()
+                        goneNow()
                         return@launch
                     }
                     if (e is HostRpcException && e.code == "restricted" && subject !is ThreadRequest.BotTargetAccess) {
@@ -748,7 +823,7 @@ class RequestAnswerer(
                                 throw fe
                             } catch (fe: Throwable) {
                                 if (fe is HostRpcException && fe.code == "not_found") {
-                                    onGone()
+                                    goneNow()
                                     return@launch
                                 }
                                 onRestrictedFailure?.invoke()
@@ -776,8 +851,7 @@ class RequestAnswerer(
                     }
                     edit(sessionId) { it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words)) }
                     if (e is HostRpcException && e.code == "conflict" && request != null && shouldRefreshOnConflict(request)) {
-                        val reloadFn = refreshRequestsResult
-                        if (reloadFn != null) {
+                        if (refreshRequestsResult != null) {
                             edit(sessionId) {
                                 it.copy(
                                     conflictReloads = it.conflictReloads + (
@@ -785,31 +859,7 @@ class RequestAnswerer(
                                     ),
                                 )
                             }
-                            val refreshed = try {
-                                reloadFn(sessionId)
-                            } catch (ce: CancellationException) {
-                                edit(sessionId) {
-                                    it.copy(
-                                        conflictReloads = it.conflictReloads + (
-                                            requestId to SessionAnswers.ConflictReload(ConflictReloadStatus.FAILED, request)
-                                        ),
-                                    )
-                                }
-                                throw ce
-                            } catch (_: Throwable) {
-                                false
-                            }
-                            edit(sessionId) {
-                                if (refreshed) {
-                                    it.copy(conflictReloads = it.conflictReloads - requestId)
-                                } else {
-                                    it.copy(
-                                        conflictReloads = it.conflictReloads + (
-                                            requestId to SessionAnswers.ConflictReload(ConflictReloadStatus.FAILED, request)
-                                        ),
-                                    )
-                                }
-                            }
+                            conflictReloadRequest = request
                         } else {
                             refreshRequests(sessionId)
                         }
@@ -822,6 +872,9 @@ class RequestAnswerer(
             } finally {
                 sending.remove(key)
                 onSettled()
+                conflictReloadRequest?.let { stale ->
+                    startConflictReload(sessionId, stale)
+                }
             }
         }
         return true
