@@ -1354,7 +1354,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(29234).apply {
+        HashMap<String, String>(29236).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -5459,6 +5459,7 @@ object YuyuStrings {
         m["Couldn't load this panel"] = "无法加载此面板"
         m["Couldn't load video"] = "无法加载视频"
         m["Couldn't load your computers."] = "没能读到你的电脑。"
+        m["Couldn’t load. Tap to retry."] = "没取到，点一下重试"
         m["Couldn’t load. Try again."] = "读不到，再试一次"
         m["Couldn't move Kettu to Applications"] = "无法将鱼鱼 Code 移入“应用程序”"
         m["Couldn't move Kettu to Applications."] = "无法将鱼鱼 Code 移入“应用程序”文件夹。"

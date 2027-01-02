@@ -4,20 +4,24 @@ import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -100,6 +104,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -117,6 +122,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -155,10 +161,13 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -183,6 +192,7 @@ import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.AllowLandscapeEffect
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
@@ -292,7 +302,7 @@ private data class RuntimeCapabilityPrompt(
 )
 
 /** 在画布上长按放图钉后待提交的临时位置锚点。 */
-private data class CanvasPinDraft(
+internal data class CanvasPinDraft(
     val worldX: Double,
     val worldY: Double,
     val page: CommentAnchor.Page?,
@@ -1132,6 +1142,8 @@ fun ArtifactViewerScreen(
                                 onOpenSession = { sid ->
                                     onNavigate(AppRoute.Session(SessionRef(host.id, sid)))
                                 },
+                                contentSignature = "${p.content.version}|${p.content.files.joinToString(",") { "${it.path}:${it.size}" }}|$reloadNonce",
+                                isHostOnline = hostUi.linkVisual == HostLinkVisual.Online,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -4553,7 +4565,7 @@ private fun canvasNoteColor(color: CanvasNote.NoteColor, isDark: Boolean): Color
 }
 
 @Composable
-private fun InteractiveCanvasArtifactView(
+internal fun InteractiveCanvasArtifactView(
     sandboxHostId: String,
     artifactId: String,
     document: CanvasDocument,
@@ -4574,10 +4586,15 @@ private fun InteractiveCanvasArtifactView(
     onTapPin: () -> Unit,
     onOpenSession: (String) -> Unit,
     modifier: Modifier = Modifier,
+    contentSignature: String = "",
+    isHostOnline: Boolean = true,
+    previewRenderer: (@Composable (CanvasFramePreviewSpec, Modifier) -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val appContext = LocalContext.current.applicationContext
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var zoom by remember(activeSheetId) { mutableFloatStateOf(0.4f) }
     var panX by remember(activeSheetId) { mutableFloatStateOf(0f) }
@@ -4586,6 +4603,44 @@ private fun InteractiveCanvasArtifactView(
     var pendingFrameId by remember(initialFrameId) { mutableStateOf(initialFrameId) }
     var selectedPageIndex by remember(activeSheetId) { mutableIntStateOf(0) }
     var focusedPageIndex by remember(activeSheetId) { mutableStateOf<Int?>(null) }
+
+    val stillStore = remember(sandboxHostId, artifactId, version, activeSheetId, contentSignature) { CanvasStillStore() }
+    var stillVersion by remember(stillStore) { mutableIntStateOf(0) }
+    var capturingIndex by remember(stillStore) { mutableStateOf<Int?>(null) }
+    var failedIndices by remember(stillStore) { mutableStateOf<Set<Int>>(emptySet()) }
+    var autoRetriedIndices by remember(stillStore) { mutableStateOf<Set<Int>>(emptySet()) }
+    var stoppedIndices by remember(stillStore) { mutableStateOf<Set<Int>>(emptySet()) }
+    var retryNonces by remember(stillStore) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
+    var isInteracting by remember(stillStore) { mutableStateOf(false) }
+    var inBackground by remember { mutableStateOf(false) }
+    var lowMemory by remember(stillStore) { mutableStateOf(false) }
+    var trimTick by remember(stillStore) { mutableIntStateOf(0) }
+    var wasHostOnline by remember(stillStore) { mutableStateOf(isHostOnline) }
+
+    DisposableEffect(stillStore, lifecycleOwner, appContext) {
+        val obs = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_STOP) inBackground = true
+            else if (e == Lifecycle.Event.ON_START) { inBackground = false; lowMemory = false }
+        }
+        val cb = object : ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) { if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) { lowMemory = true; trimTick++ } }
+            override fun onConfigurationChanged(newConfig: Configuration) = Unit
+            @Deprecated("Deprecated in Java") override fun onLowMemory() { lowMemory = true; trimTick++ }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        appContext.registerComponentCallbacks(cb)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs); appContext.unregisterComponentCallbacks(cb); stillStore.clearAndRecycle() }
+    }
+    LaunchedEffect(isHostOnline, stillStore) {
+        val cameOnline = !wasHostOnline && isHostOnline
+        wasHostOnline = isHostOnline
+        val toRetry = if (cameOnline) planCanvasReconnectRetries(failedIndices, autoRetriedIndices) else emptySet()
+        if (toRetry.isNotEmpty()) {
+            autoRetriedIndices = autoRetriedIndices + toRetry
+            failedIndices = failedIndices - toRetry
+            retryNonces = retryNonces + toRetry.associateWith { (retryNonces[it] ?: 0) + 1 }
+        }
+    }
 
     // 聚焦单页时按系统返回键优先退出聚焦回到画布
     BackHandler(enabled = focusedPageIndex != null) {
@@ -4607,22 +4662,29 @@ private fun InteractiveCanvasArtifactView(
         }
     }
 
-    BoxWithConstraints(
-        modifier = modifier
-            .background(if (colors.isDark) Color(0xFF121316) else Color(0xFFF6F7F9)),
-    ) {
+    val canvasBg = if (colors.isDark) Color(0xFF121316) else Color(0xFFF6F7F9)
+    BoxWithConstraints(modifier = modifier) {
         val viewportW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val viewportH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+        val fitAllZoom = remember(layout, viewportW, viewportH) {
+            min((viewportW - 96f) / layout.width.coerceAtLeast(320.0).toFloat(), (viewportH - 144f) / layout.height.coerceAtLeast(240.0).toFloat()).coerceIn(0.12f, 1.5f)
+        }
+        val frameRects = remember(layout.pages) {
+            layout.pages.mapIndexed { idx, p -> CanvasFrameRect(idx, p.x, p.y, p.page.width, p.page.height, !p.page.blank && !p.page.file.isNullOrBlank()) }
+        }
+        val canvasViewport = CanvasViewport(panX.toDouble(), panY.toDouble(), zoom.toDouble(), fitAllZoom.toDouble(), viewportW.toDouble(), viewportH.toDouble())
+        fun stillSizeFor(p: com.anzhiyu.yuyucode.kit.model.PlacedPage): CanvasStillSize {
+            val d = density.density.coerceIn(1f, 4f).toDouble()
+            return computeCanvasStillSize(p.page.width, p.page.height, (p.page.width * fitAllZoom) / d, d)
+        }
 
         fun fitAll() {
             val contentW = layout.width.coerceAtLeast(320.0).toFloat()
             val contentH = layout.height.coerceAtLeast(240.0).toFloat()
-            val pad = 48f
-            val fitZ = min((viewportW - pad * 2f) / contentW, (viewportH - pad * 3f) / contentH)
-                .coerceIn(0.12f, 1.5f)
-            zoom = fitZ
-            panX = (viewportW - contentW * fitZ) / 2f - layout.x.toFloat() * fitZ
-            panY = (viewportH - contentH * fitZ) / 2f - layout.y.toFloat() * fitZ
+            zoom = fitAllZoom
+            panX = (viewportW - contentW * fitAllZoom) / 2f - layout.x.toFloat() * fitAllZoom
+            panY = (viewportH - contentH * fitAllZoom) / 2f - layout.y.toFloat() * fitAllZoom
+            lowMemory = false
         }
 
         fun focusPage(index: Int) {
@@ -4664,11 +4726,66 @@ private fun InteractiveCanvasArtifactView(
             }
         }
 
+        val capturePaused = isInteracting || focusedPageIndex != null || inBackground || lowMemory || !initialized
+        LaunchedEffect(stillStore, stillVersion, trimTick, capturePaused, selectedPageIndex, failedIndices, stoppedIndices, panX, panY, zoom, viewportW, viewportH, capturingIndex) {
+            if (!isInteracting || lowMemory) {
+                val drop = selectCanvasStillsToEvict(frameRects, canvasViewport, stillStore.entries(), lowMemory = lowMemory)
+                if (drop.isNotEmpty() && stillStore.evict(drop)) stillVersion++
+            }
+            if (capturePaused) { capturingIndex = null; return@LaunchedEffect }
+            val captured = stillStore.snapshotKeys()
+            val cur = capturingIndex
+            val keep = cur != null && cur != selectedPageIndex && cur in frameRects.indices && frameRects[cur].eligible &&
+                cur !in captured && cur !in failedIndices && cur !in stoppedIndices && isCanvasFrameInCaptureRange(frameRects[cur], canvasViewport)
+            if (!keep) capturingIndex = selectNextCanvasCapture(frameRects, canvasViewport, selectedPageIndex, captured, failedIndices, stoppedIndices, false)
+        }
+        LaunchedEffect(stillStore, capturingIndex) {
+            val idx = capturingIndex ?: return@LaunchedEffect
+            delay(12_000L)
+            if (capturingIndex == idx && stillStore.get(idx) == null) { failedIndices = failedIndices + idx; capturingIndex = null }
+        }
+        val plannedLive = selectLiveCanvasFrames(frameRects, canvasViewport, selectedPageIndex, capturingIndex, failedIndices, stoppedIndices, focusedPageIndex != null, inBackground, lowMemory).toSet()
+        var stableLive by remember(stillStore) { mutableStateOf(emptySet<Int>()) }
+        val livePageIndices = if (isInteracting && focusedPageIndex == null) stableLive.filterTo(LinkedHashSet()) { it !in failedIndices && it !in stoppedIndices } else plannedLive.also { stableLive = it }
+        val activeCaptureIdx = capturingIndex?.takeIf { it in livePageIndices && it != selectedPageIndex }
+        val onStillReady: (Int, Bitmap) -> Unit = { idx, bmp -> stillStore.put(idx, bmp); stillVersion++; if (capturingIndex == idx) capturingIndex = null }
+        val onFrameFail: (Int) -> Unit = { idx -> failedIndices = failedIndices + idx; if (capturingIndex == idx) capturingIndex = null }
+        val onFrameStop: (Int) -> Unit = { idx -> stoppedIndices = stoppedIndices + idx; if (capturingIndex == idx) capturingIndex = null }
+        val capturePlaced = activeCaptureIdx?.let { layout.pages.getOrNull(it) }
+        val captureFile = capturePlaced?.page?.file
+        if (activeCaptureIdx != null && capturePlaced != null && !captureFile.isNullOrBlank()) {
+            val sz = stillSizeFor(capturePlaced)
+            val sc = min(1f, min(viewportW / sz.widthPx, viewportH / sz.heightPx))
+            val sw = (sz.widthPx * sc).roundToInt().coerceAtLeast(1); val sh = (sz.heightPx * sc).roundToInt().coerceAtLeast(1)
+            key("cap", stillStore, activeCaptureIdx, retryNonces[activeCaptureIdx] ?: 0) {
+                CanvasFramePreviewSlot(
+                    sandboxHostId, artifactId, version, activeCaptureIdx, capturePlaced, captureFile,
+                    sw, sh, sz, true, true, retryNonces[activeCaptureIdx] ?: 0, fetchFile, previewRenderer,
+                    Modifier.size(with(density) { sw.toDp() }, with(density) { sh.toDp() }).alpha(0.004f),
+                    {}, { onStillReady(activeCaptureIdx, it) }, { onFrameFail(activeCaptureIdx) }, { onFrameStop(activeCaptureIdx) },
+                )
+            }
+        }
+
         // 画布手势交互区（双指缩放 + 单指平移 + 长按放图钉）
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(canvasBg)
                 .clipToBounds()
+                .pointerInput(activeSheetId) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var active = false
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            val down = ev.changes.count { it.pressed }
+                            if (down >= 2 || ev.changes.any { it.positionChanged() }) { if (!active) { active = true; isInteracting = true } }
+                            if (down == 0) break
+                        }
+                        if (active) { isInteracting = false; lowMemory = false }
+                    }
+                }
                 .pointerInput(activeSheetId, layout) {
                     detectTransformGestures { centroid, pan, gestureZoom, _ ->
                         val next = computeCanvasZoomAroundAnchor(
@@ -4825,25 +4942,6 @@ private fun InteractiveCanvasArtifactView(
             }
 
             // 2) 页面画框、便签与图钉：放入无界画布世界层，彻底绕开父 Box 屏幕宽高钳制导致放大裁切
-            val livePageIndices = remember(layout.pages, selectedPageIndex, panX, panY, zoom, viewportW, viewportH) {
-                val centerWorldX = ((viewportW / 2f) - panX) / zoom
-                val centerWorldY = ((viewportH / 2f) - panY) / zoom
-                layout.pages.indices
-                    .filter { !layout.pages[it].page.blank && !layout.pages[it].page.file.isNullOrBlank() }
-                    .sortedBy { idx ->
-                        if (idx == selectedPageIndex) {
-                            -1.0
-                        } else {
-                            val p = layout.pages[idx]
-                            val dx = (p.x + p.page.width / 2.0) - centerWorldX
-                            val dy = (p.y + p.page.height / 2.0) - centerWorldY
-                            dx * dx + dy * dy
-                        }
-                    }
-                    .take(8)
-                    .toSet()
-            }
-
             val stickyBg = if (colors.isDark) Color(0xFF5A4812) else Color(0xFFFFF0B3)
             val stickyInk = if (colors.isDark) Color(0xFFFDEEB5) else Color(0xFF4D3B00)
             val coordRegex = remember { Regex("""@\((-?\d+),(-?\d+)\)""") }
@@ -4900,6 +4998,9 @@ private fun InteractiveCanvasArtifactView(
                         }
                     }
 
+                    val pageFile = placed.page.file
+                    val stillBmp = stillVersion.let { stillStore.get(idx) }
+                    val showRetry = !placed.page.blank && !pageFile.isNullOrBlank() && stillBmp == null && (idx in failedIndices || idx in stoppedIndices)
                     Box(
                         modifier = Modifier
                             .canvasWorldPlacement(
@@ -4908,6 +5009,7 @@ private fun InteractiveCanvasArtifactView(
                                 fixedWidthPx = frame.widthPx,
                                 fixedHeightPx = frame.heightPx,
                             )
+                            .testTag("canvas-frame-$idx")
                             .shadow(if (isSelected) 10.dp else 4.dp, RoundedCornerShape(8.dp))
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (placed.page.blank) colors.subtle else Color.White)
@@ -4917,29 +5019,24 @@ private fun InteractiveCanvasArtifactView(
                                 shape = RoundedCornerShape(8.dp),
                             )
                             .clickable {
-                                if (selectedPageIndex == idx && !placed.page.blank && !placed.page.file.isNullOrBlank()) {
+                                lowMemory = false
+                                if (showRetry) {
+                                    failedIndices = failedIndices - idx; stoppedIndices = stoppedIndices - idx
+                                    retryNonces = retryNonces + (idx to ((retryNonces[idx] ?: 0) + 1)); selectedPageIndex = idx
+                                } else if (selectedPageIndex == idx && !placed.page.blank && !pageFile.isNullOrBlank()) {
                                     focusedPageIndex = idx
                                 } else {
                                     selectedPageIndex = idx
                                 }
                             },
                     ) {
-                        val pageFile = placed.page.file
-                        if (!placed.page.blank && !pageFile.isNullOrBlank() && idx in livePageIndices) {
-                            key(placed.page.id ?: pageFile) {
-                                CanvasFramePreviewWebView(
-                                    hostId = sandboxHostId,
-                                    artifactId = artifactId,
-                                    version = version,
-                                    pageFile = pageFile,
-                                    pageWidthCss = placed.page.width.toInt().coerceAtLeast(64),
-                                    pageHeightCss = placed.page.height.toInt().coerceAtLeast(64),
-                                    renderedWidthPx = frame.widthPx,
-                                    renderedHeightPx = frame.heightPx,
-                                    fetchFile = fetchFile,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
+                        if (stillBmp != null) {
+                            Image(
+                                bitmap = remember(stillBmp) { stillBmp.asImageBitmap() },
+                                contentDescription = null,
+                                contentScale = ContentScale.FillBounds,
+                                modifier = Modifier.fillMaxSize().testTag("canvas-still-$idx"),
+                            )
                         } else {
                             Column(
                                 modifier = Modifier
@@ -4967,7 +5064,28 @@ private fun InteractiveCanvasArtifactView(
                                         style = YuyuType.tag,
                                         color = colors.faint,
                                     )
+                                } else if (showRetry) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = YuyuStrings.t("Couldn’t load. Tap to retry."),
+                                        style = YuyuType.tag,
+                                        color = colors.ink2,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
+                            }
+                        }
+                        if (!placed.page.blank && !pageFile.isNullOrBlank() && idx in livePageIndices && idx != activeCaptureIdx) {
+                            val nonce = retryNonces[idx] ?: 0
+                            key(stillStore, placed.page.id ?: pageFile, nonce) {
+                                var painted by remember(stillStore, idx, nonce) { mutableStateOf(false) }
+                                CanvasFramePreviewSlot(
+                                    sandboxHostId, artifactId, version, idx, placed, pageFile,
+                                    frame.widthPx, frame.heightPx, stillSizeFor(placed), false, stillBmp == null, nonce, fetchFile, previewRenderer,
+                                    Modifier.fillMaxSize().alpha(if (painted) 1f else 0.004f),
+                                    { painted = true }, { onStillReady(idx, it) }, { onFrameFail(idx) }, { onFrameStop(idx) },
+                                )
                             }
                         }
 
@@ -5236,9 +5354,30 @@ private fun InteractiveCanvasArtifactView(
                 },
                 onClose = { focusedPageIndex = null },
                 modifier = Modifier.fillMaxSize(),
+                contentRenderer = previewRenderer?.let { { _, m -> Box(m.testTag("canvas-focused-web")) } },
             )
         }
     }
+}
+
+@Composable
+private fun CanvasFramePreviewSlot(
+    hostId: String, artifactId: String, version: Int, pageIndex: Int,
+    placed: com.anzhiyu.yuyucode.kit.model.PlacedPage, pageFile: String,
+    renderedWidthPx: Int, renderedHeightPx: Int, targetStillSize: CanvasStillSize,
+    captureOnly: Boolean, needsStill: Boolean, retryNonce: Int,
+    fetchFile: suspend (Int, String) -> ByteArray,
+    previewRenderer: (@Composable (CanvasFramePreviewSpec, Modifier) -> Unit)?,
+    modifier: Modifier, onPainted: () -> Unit, onStillCaptured: (Bitmap) -> Unit,
+    onFetchFailed: () -> Unit, onProcessStopped: () -> Unit,
+) {
+    if (previewRenderer != null) previewRenderer(CanvasFramePreviewSpec(pageIndex, version, pageFile, targetStillSize, needsStill, retryNonce, fetchFile, onPainted, onStillCaptured, onFetchFailed), modifier)
+    else CanvasFramePreviewWebView(
+        hostId, artifactId, version, pageFile,
+        placed.page.width.toInt().coerceAtLeast(64), placed.page.height.toInt().coerceAtLeast(64),
+        renderedWidthPx, renderedHeightPx, fetchFile, modifier,
+        targetStillSize, captureOnly, needsStill, retryNonce, onPainted, onStillCaptured, onFetchFailed, onProcessStopped,
+    )
 }
 
 /** 画布世界元素的无界布局指令：绕开父视口最大宽高钳制，按画布变换后的真实像素尺寸测量并按左上角摆放。 */
@@ -5407,27 +5546,31 @@ private fun CanvasFramePreviewWebView(
     renderedHeightPx: Int,
     fetchFile: suspend (Int, String) -> ByteArray,
     modifier: Modifier = Modifier,
+    targetStillSize: CanvasStillSize = CanvasStillSize(480, 300),
+    captureOnly: Boolean = false,
+    needsStill: Boolean = true,
+    retryNonce: Int = 0,
+    onPainted: () -> Unit = {},
+    onStillCaptured: (Bitmap) -> Unit = {},
+    onFetchFailed: () -> Unit = {},
+    onProcessStopped: () -> Unit = {},
 ) {
     val density = LocalDensity.current
     val cleanPath = pageFile.trimStart('/').ifEmpty { ArtifactPaths.ENTRY }
     val sandboxHost = remember(hostId, artifactId) { artifactSandboxHost(hostId, artifactId) }
-    var html by remember(version, cleanPath) { mutableStateOf<String?>(null) }
+    var html by remember(version, cleanPath, retryNonce) { mutableStateOf<String?>(null) }
+    val curPainted by rememberUpdatedState(onPainted)
+    val curCaptured by rememberUpdatedState(onStillCaptured)
+    val curFailed by rememberUpdatedState(onFetchFailed)
+    val curStopped by rememberUpdatedState(onProcessStopped)
+    val needsStillRef = remember { AtomicBoolean(needsStill) }.apply { set(needsStill) }
+    val targetStillRef = remember { AtomicReference(targetStillSize) }.apply { set(targetStillSize) }
 
-    LaunchedEffect(version, cleanPath) {
-        html = runCatching {
-            withContext(Dispatchers.IO) {
-                String(fetchFile(version, cleanPath), Charsets.UTF_8)
-            }
-        }.getOrNull()
+    LaunchedEffect(version, cleanPath, retryNonce) {
+        val loaded = runCatching { withContext(Dispatchers.IO) { String(fetchFile(version, cleanPath), Charsets.UTF_8) } }.getOrNull()
+        if (loaded != null) html = loaded else curFailed()
     }
-
-    val rawHtml = html
-    if (rawHtml == null) {
-        Box(modifier.background(Palette.colors.subtle), contentAlignment = Alignment.Center) {
-            DotMatrix(size = 16.dp, color = Palette.colors.ink3, animated = true)
-        }
-        return
-    }
+    val rawHtml = html ?: return
 
     val pageUrl = remember(sandboxHost, version, cleanPath) {
         buildArtifactSandboxUrl(sandboxHost, version, cleanPath)
@@ -5435,12 +5578,9 @@ private fun CanvasFramePreviewWebView(
     val preparedHtml = remember(rawHtml, pageWidthCss) {
         prepareCanvasFramePreviewHtml(rawHtml = rawHtml, pageWidthCss = pageWidthCss)
     }
-    val surface = remember(pageWidthCss, pageHeightCss, density.density) {
-        computeCanvasPreviewSurfaceSize(
-            pageWidthCss = pageWidthCss,
-            pageHeightCss = pageHeightCss,
-            density = density.density,
-        )
+    val surface = remember(captureOnly, targetStillSize, pageWidthCss, pageHeightCss, density.density) {
+        if (captureOnly) targetStillSize.toPreviewSurface(pageWidthCss)
+        else computeCanvasPreviewSurfaceSize(pageWidthCss, pageHeightCss, density.density, max(targetStillSize.widthPx, 960).coerceAtMost(CANVAS_STILL_MAX_WIDTH_PX))
     }
 
     val currentFetchFile by rememberUpdatedState(fetchFile)
@@ -5463,13 +5603,16 @@ private fun CanvasFramePreviewWebView(
         ),
     )
 
-    var loadedKey by remember { mutableStateOf("") }
-    var renderRecoveryNonce by remember { mutableIntStateOf(0) }
+    val loadedKeyRef = remember { AtomicReference("") }
+    val capturedKeyRef = remember { AtomicReference("") }
+    val disposedRef = remember { AtomicBoolean(false) }
+    val visualSeq = remember { AtomicLong(0L) }
 
-    key(renderRecoveryNonce, surface.widthPx, surface.heightPx) {
+    key(surface.widthPx, surface.heightPx) {
         AndroidView(
             modifier = modifier,
             factory = { ctx ->
+                disposedRef.set(false)
                 // 覆写触控分发返回 false，保证画布拖拽、双指缩放与点击/双击手势 100% 穿透到外层 Compose
                 val previewWebView = object : WebView(ctx) {
                     override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean = false
@@ -5564,9 +5707,30 @@ private fun CanvasFramePreviewWebView(
                             }
                         }
 
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            if (view == null || disposedRef.get() || url.isNullOrBlank() || url == "about:blank") return
+                            val loadTag = loadedKeyRef.get()
+                            val reqId = visualSeq.incrementAndGet()
+                            view.postVisualStateCallback(reqId, object : WebView.VisualStateCallback() {
+                                override fun onComplete(requestId: Long) {
+                                    if (requestId != reqId || disposedRef.get()) return
+                                    view.postOnAnimation {
+                                        if (disposedRef.get()) return@postOnAnimation
+                                        curPainted()
+                                        if (needsStillRef.get() && capturedKeyRef.compareAndSet("", loadTag)) {
+                                            captureWebViewStill(view, targetStillRef.get())?.let(curCaptured)
+                                        }
+                                    }
+                                }
+                            })
+                        }
+
+                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                            if (request?.isForMainFrame == true && !disposedRef.get()) curFailed()
+                        }
+
                         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                            loadedKey = ""
-                            renderRecoveryNonce++
+                            if (!disposedRef.get()) curStopped()
                             return true
                         }
                     }
@@ -5586,14 +5750,15 @@ private fun CanvasFramePreviewWebView(
             },
             update = { container ->
                 container.applyPreviewScale(renderedWidthPx, renderedHeightPx)
-                val key = "$renderRecoveryNonce|$sandboxHost|$version|$cleanPath|${surface.widthPx}x${surface.heightPx}|${preparedHtml.hashCode()}"
-                if (loadedKey != key) {
-                    loadedKey = key
+                val key = "$sandboxHost|$version|$cleanPath|${surface.widthPx}x${surface.heightPx}|${preparedHtml.hashCode()}|$retryNonce"
+                if (loadedKeyRef.get() != key) {
+                    loadedKeyRef.set(key); capturedKeyRef.set("")
                     container.webView.setInitialScale(surface.initialScalePercent)
                     container.webView.loadUrl(pageUrl)
                 }
             },
             onRelease = { container ->
+                disposedRef.set(true)
                 container.webView.stopLoading()
                 container.removeView(container.webView)
                 container.webView.destroy()
@@ -5620,6 +5785,7 @@ private fun CanvasFocusedPageOverlay(
     onNext: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    contentRenderer: (@Composable (String, Modifier) -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val pageFile = placed.page.file ?: ArtifactPaths.ENTRY
@@ -5718,6 +5884,8 @@ private fun CanvasFocusedPageOverlay(
                     DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
+        } else if (contentRenderer != null) {
+            contentRenderer(contentHtml, Modifier.weight(1f).fillMaxWidth())
         } else {
             SandboxedArtifactWebView(
                 hostId = hostId,

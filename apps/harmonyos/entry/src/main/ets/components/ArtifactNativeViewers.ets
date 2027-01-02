@@ -2,16 +2,19 @@
 // and Canvas (multi-sheet switcher + dot grid + pan/pinch camera + CanvasNotes overlay + Focus mode).
 
 import { common } from '@kit.AbilityKit';
-import { window } from '@kit.ArkUI';
+import { display, window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
+import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
 import {
   buildArtifactCsp,
   buildArtifactFrameUrl,
   canvasNoteColorHex,
+  computeCanvasStillSize,
   DEFAULT_SHEET_COL_WIDTH,
   DEFAULT_SHEET_ROW_HEIGHT,
   formatSheetCellValue,
+  isCanvasFrameInCaptureRange,
   isHostOfflineErrorCode,
   isTextArtifactMime,
   normalizeArtifactMimeType,
@@ -20,6 +23,7 @@ import {
   parseMarkdown,
   parseSlidesDeck,
   parseWorkbookDocument,
+  planCanvasReconnectRetries,
   prepareCanvasFrameHtml,
   resolveArtifactServedPath,
   resolveCanvasInitialTarget,
@@ -27,7 +31,9 @@ import {
   resolveDocumentTargetBlockIndex,
   resolveSheetInitialTarget,
   resolveSlideInitialIndex,
-  selectLiveCanvasFrameIndices,
+  selectCanvasStillsToEvict,
+  selectLiveCanvasFrames,
+  selectNextCanvasCapture,
   sheetColumnName,
   SLIDE_DARK_PALETTE,
   SLIDE_LIGHT_PALETTE,
@@ -37,9 +43,13 @@ import {
 import type {
   ArtifactSummary,
   CanvasDocumentModel,
+  CanvasFrameRect,
   CanvasNote,
   CanvasPageFrame,
   CanvasSheet,
+  CanvasStillByteEntry,
+  CanvasStillSize,
+  CanvasViewport,
   MarkdownBlock,
   MarkdownSpan,
   SheetCellRange,
@@ -57,7 +67,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { HostCallError } from '../state/HostSessions';
-import { WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
+import { CANVAS_MEMORY_TRIM_KEY, HOST_FOREGROUND_KEY, WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
 import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ArtifactContent, ArtifactFile } from '../state/LiveSessions';
 import {
@@ -1103,6 +1113,13 @@ const CANVAS_NO_PEERS_SCRIPT: string =
   "'RTCSessionDescription','RTCRtpSender','RTCRtpReceiver','RTCRtpTransceiver'])" +
   "{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false});}";
 
+interface CanvasStillRecord { pixelMap: image.PixelMap; bytes: number; }
+
+function readScreenDensity(): number {
+  try { const d = display.getDefaultDisplaySync().densityPixels; if (Number.isFinite(d) && d > 0) return Math.max(1, Math.min(4, d)); } catch { /* fallback */ }
+  return 2;
+}
+
 @Component
 struct CanvasFrameWebView {
   @ObjectLink store: AppStore;
@@ -1113,20 +1130,23 @@ struct CanvasFrameWebView {
   @Prop frame: CanvasPageFrame;
   @Prop zoomScale: number = 0.28;
   @Prop palette: ThemePalette;
+  @Prop targetStillSize: CanvasStillSize = { widthPx: 480, heightPx: 300 };
+  @Prop needsStill: boolean = true;
+  @Prop captureOnly: boolean = false;
+  onStillCaptured?: (pm: image.PixelMap, bytes: number) => void;
+  onFetchFailed?: () => void;
+  onProcessStopped?: () => void;
+  enqueueSnapshot?: (task: () => Promise<void>) => void;
   @State private preparedHtml: string = '';
   @State private frameUrl: string = '';
-  @State private failed: boolean = false;
+  @State private painted: boolean = false;
   private controller: webview.WebviewController = new webview.WebviewController();
   private rootUrl: string = 'https://' + util.generateRandomUUID() + '.artifact.invalid/';
-  private loadGen: number = 0;
+  private webId: string = 'yuyu_cv_' + util.generateRandomUUID();
+  private loadGen: number = 0; private paintTimer: number = -1; private disposed: boolean = false; private capturedOnce: boolean = false;
 
-  aboutToAppear(): void {
-    void this.loadFrameHtml();
-  }
-
-  aboutToDisappear(): void {
-    this.loadGen++;
-  }
+  aboutToAppear(): void { this.disposed = false; void this.loadFrameHtml(); }
+  aboutToDisappear(): void { this.disposed = true; this.loadGen++; if (this.paintTimer >= 0) { clearTimeout(this.paintTimer); this.paintTimer = -1; } }
 
   private targetSummary(): ArtifactSummary {
     return {
@@ -1147,23 +1167,45 @@ struct CanvasFrameWebView {
 
   private async loadFrameHtml(): Promise<void> {
     const gen = ++this.loadGen;
-    this.failed = false;
     try {
-      let rawHtml: string;
-      if (this.frame.file === 'index.html' && this.fallbackIndexHtml.length > 0) {
-        rawHtml = this.fallbackIndexHtml;
-      } else {
-        const bytes = await this.store.readArtifactFile(this.targetSummary(), this.frame.file);
-        if (gen !== this.loadGen) return;
-        rawHtml = utf8Decode(bytes);
-      }
+      const rawHtml = (this.frame.file === 'index.html' && this.fallbackIndexHtml.length > 0)
+        ? this.fallbackIndexHtml
+        : utf8Decode(await this.store.readArtifactFile(this.targetSummary(), this.frame.file));
+      if (gen !== this.loadGen || this.disposed) return;
       this.frameUrl = buildArtifactFrameUrl(this.rootUrl, this.version, this.frame.file);
       this.preparedHtml = prepareCanvasFrameHtml(rawHtml, this.frame.width, true, false);
     } catch {
-      if (gen === this.loadGen) {
-        this.failed = true;
-      }
+      if (gen === this.loadGen && !this.disposed && this.onFetchFailed !== undefined) this.onFetchFailed();
     }
+  }
+
+  private captureStill(): Promise<void> {
+    return new Promise<void>((resolve: () => void): void => {
+      if (this.disposed) { resolve(); return; }
+      let settled = false;
+      const done = (): void => { if (!settled) { settled = true; resolve(); } };
+      const timer = setTimeout(done, 4000);
+      const d = readScreenDensity();
+      const capW = Math.min(4096, Math.max(64, Math.round(this.frame.width * d)));
+      const capH = Math.min(4096, Math.max(64, Math.round(this.frame.height * d)));
+      try {
+        this.controller.webPageSnapshot({ id: this.webId, size: { width: `${capW}px`, height: `${capH}px` } }, (err, res) => {
+          clearTimeout(timer);
+          const pm = !err ? res?.imagePixelMap : undefined;
+          if (pm === undefined) { done(); return; }
+          void (async (): Promise<void> => {
+            try {
+              if (this.disposed || this.onStillCaptured === undefined) { void pm.release().catch((): void => {}); return; }
+              const info = pm.getImageInfoSync();
+              if (info.size.width > this.targetStillSize.widthPx || info.size.height > this.targetStillSize.heightPx) {
+                await pm.scale(this.targetStillSize.widthPx / Math.max(1, info.size.width), this.targetStillSize.heightPx / Math.max(1, info.size.height));
+              }
+              if (this.disposed) void pm.release().catch((): void => {}); else this.onStillCaptured(pm, pm.getPixelBytesNumber());
+            } catch { void pm.release().catch((): void => {}); }
+          })().finally(done);
+        });
+      } catch { clearTimeout(timer); done(); }
+    });
   }
 
   private fileForUrl(url: string): ArtifactFile | undefined {
@@ -1237,9 +1279,11 @@ struct CanvasFrameWebView {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.preparedHtml.length > 0 && this.frameUrl.length > 0) {
         Web({ src: this.frameUrl, controller: this.controller, incognitoMode: true })
+          .id(this.webId)
           .width(this.frame.width)
           .height(this.frame.height)
           .scale({ x: this.zoomScale, y: this.zoomScale, centerX: 0, centerY: 0 })
+          .opacity(this.captureOnly ? 0.004 : (this.painted ? 1 : 0.004))
           .javaScriptAccess(true)
           .javaScriptOnDocumentStart([{ script: CANVAS_NO_PEERS_SCRIPT, scriptRules: ['*'] }])
           .domStorageAccess(true)
@@ -1257,17 +1301,23 @@ struct CanvasFrameWebView {
           })
           .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse =>
             this.interceptRequest(event.request.getRequestUrl()),
-          );
-      } else if (this.failed) {
-        Column({ space: 4 }) {
-          Text(this.frame.name).fontSize(11).fontWeight(600).fontColor(this.palette.ink).maxLines(1);
-          Text(`${this.frame.width} × ${this.frame.height}`)
-            .fontSize(10).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
-        }
-        .width('100%').height('100%').justifyContent(FlexAlign.Center).padding(8);
-      } else {
-        Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 14 }); }
-          .width('100%').height('100%').justifyContent(FlexAlign.Center);
+          )
+          .onPageEnd((event: OnPageEndEvent): void => {
+            if (this.disposed || event.url !== this.frameUrl) return;
+            if (this.paintTimer >= 0) clearTimeout(this.paintTimer);
+            this.paintTimer = setTimeout((): void => {
+              this.paintTimer = -1;
+              if (this.disposed) return;
+              this.painted = true;
+              if (this.needsStill && !this.capturedOnce) {
+                this.capturedOnce = true;
+                const task = (): Promise<void> => this.captureStill();
+                if (this.enqueueSnapshot !== undefined) this.enqueueSnapshot(task); else void task();
+              }
+            }, 60);
+          })
+          .onErrorReceive((ev: OnErrorReceiveEvent): void => { if (!this.disposed && ev.request.isMainFrame() && this.onFetchFailed !== undefined) this.onFetchFailed(); })
+          .onRenderExited((): void => { if (!this.disposed && this.onProcessStopped !== undefined) this.onProcessStopped(); });
       }
     }
     .width('100%')
@@ -1279,14 +1329,16 @@ struct CanvasFrameWebView {
 
 @Component
 export struct ArtifactCanvasViewer {
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('onStoreChanged') store: AppStore;
   @Prop art: ArtifactSummary;
   @Prop @Watch('onVersionChanged') version: number = 1;
-  @Prop content: ArtifactContent;
+  @Prop @Watch('onContentChanged') content: ArtifactContent;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   @Prop initialPlace: string = '';
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onRuntimeChanged') private hostForeground: boolean = true;
+  @StorageProp(CANVAS_MEMORY_TRIM_KEY) @Watch('onMemoryTrimChanged') private memoryTrimTick: number = 0;
   @State private loading: boolean = true;
   @State private doc: CanvasDocumentModel | null = null;
   @State private activeSheetId: string = '';
@@ -1300,6 +1352,19 @@ export struct ArtifactCanvasViewer {
   @State private stageH: number = 640;
   @State private focusedHtml: string = '';
   @State private focusUrl: string = '';
+  @State private stillRev: number = 0;
+  @State private capturingIndex: number | null = null;
+  @State private failedIndices: Set<number> = new Set();
+  @State private stoppedIndices: Set<number> = new Set();
+  @State private interacting: boolean = false;
+  private stills: Map<number, CanvasStillRecord> = new Map();
+  private autoRetried: Set<number> = new Set();
+  private retryNonces: Map<number, number> = new Map();
+  private stableLiveSet: Set<number> = new Set();
+  private snapshotChain: Promise<void> = Promise.resolve();
+  private fitAllZoom: number = 0.28; private activePan: boolean = false; private activePinch: boolean = false;
+  private lowMemory: boolean = false; private wasHostOnline: boolean = true; private lastTrimTick: number = 0;
+  private lastContentSig: string = ''; private captureTimer: number = -1;
   private pinchStartZoom: number = 0.28;
   private panStartX: number = 0;
   onSourceOffline?: () => void;
@@ -1312,17 +1377,89 @@ export struct ArtifactCanvasViewer {
   private focusWebAttached: boolean = false;
   private focusLoadGen: number = 0;
 
-  aboutToAppear(): void {
-    void this.loadCanvas();
+  private contentSig(): string { return `${this.version}|${this.content.files.map((f: ArtifactFile): string => `${f.path}:${f.size}`).join(',')}|${this.content.html.length}`; }
+  private stopCapTimer(): void { if (this.captureTimer >= 0) { clearTimeout(this.captureTimer); this.captureTimer = -1; } }
+  private dropPm(pm: image.PixelMap, immediate: boolean): void {
+    const fn = (): void => { try { void pm.release().catch((): void => {}); } catch { /* ignore */ } };
+    if (immediate) fn(); else setTimeout(fn, 0);
   }
 
-  onVersionChanged(): void {
-    void this.loadCanvas();
+  aboutToAppear(): void { this.wasHostOnline = this.store.hostOnline(this.art.hostId); this.lastTrimTick = this.memoryTrimTick; this.lastContentSig = this.contentSig(); void this.loadCanvas(); }
+  onVersionChanged(): void { this.clearStills(false); this.lastContentSig = this.contentSig(); void this.loadCanvas(); }
+  onContentChanged(): void { const sig = this.contentSig(); if (sig !== this.lastContentSig) { this.lastContentSig = sig; this.clearStills(false); void this.loadCanvas(); } }
+  aboutToDisappear(): void { this.focusLoadGen++; this.focusWebAttached = false; this.clearStills(true); }
+
+  private clearStills(immediate: boolean): void {
+    this.stopCapTimer();
+    const maps: image.PixelMap[] = [];
+    this.stills.forEach((rec: CanvasStillRecord): void => { maps.push(rec.pixelMap); });
+    this.stills.clear(); this.capturingIndex = null; this.failedIndices = new Set(); this.stoppedIndices = new Set();
+    this.autoRetried.clear(); this.retryNonces.clear(); this.stableLiveSet = new Set(); this.lowMemory = false; this.stillRev++;
+    for (let i = 0; i < maps.length; i++) this.dropPm(maps[i], immediate);
   }
 
-  aboutToDisappear(): void {
-    this.focusLoadGen++;
-    this.focusWebAttached = false;
+  private onStoreChanged(): void {
+    const online = this.store.hostOnline(this.art.hostId);
+    const cameOnline = !this.wasHostOnline && online;
+    this.wasHostOnline = online;
+    const toRetry = cameOnline ? planCanvasReconnectRetries(this.failedIndices, this.autoRetried) : [];
+    if (toRetry.length === 0) return;
+    const nextFailed = new Set<number>(this.failedIndices);
+    for (let i = 0; i < toRetry.length; i++) {
+      this.autoRetried.add(toRetry[i]); nextFailed.delete(toRetry[i]);
+      this.retryNonces.set(toRetry[i], (this.retryNonces.get(toRetry[i]) ?? 0) + 1);
+    }
+    this.failedIndices = nextFailed; this.scheduleCapture();
+  }
+
+  private onMemoryTrimChanged(): void {
+    if (this.memoryTrimTick <= this.lastTrimTick) return;
+    this.lastTrimTick = this.memoryTrimTick; this.lowMemory = true; this.capturingIndex = null; this.stopCapTimer(); this.evictStills();
+  }
+
+  private onRuntimeChanged(): void { if (this.hostForeground) this.lowMemory = false; this.scheduleCapture(); }
+  private frameRects(): CanvasFrameRect[] { return this.sheetPages().map((p: CanvasPageFrame, i: number): CanvasFrameRect => ({ index: i, x: p.x, y: p.y, width: p.width, height: p.height, eligible: !p.blank && p.file.length > 0 })); }
+  private vp(): CanvasViewport { return { panX: this.panX, panY: this.panY, zoom: this.zoomScale, fitZoom: this.fitAllZoom, width: this.stageW, height: this.stageH }; }
+
+  private evictStills(): void {
+    if (this.stills.size === 0) return;
+    const entries: CanvasStillByteEntry[] = [];
+    this.stills.forEach((rec: CanvasStillRecord, idx: number): void => { entries.push({ index: idx, bytes: rec.bytes }); });
+    const drop = selectCanvasStillsToEvict(this.frameRects(), this.vp(), entries, undefined, this.lowMemory);
+    if (drop.length === 0) return;
+    for (let i = 0; i < drop.length; i++) {
+      const rec = this.stills.get(drop[i]);
+      if (rec !== undefined) { this.stills.delete(drop[i]); this.dropPm(rec.pixelMap, false); }
+    }
+    this.stillRev++;
+  }
+
+  private markFrameOutcome(idx: number, stopped: boolean): void {
+    const src = stopped ? this.stoppedIndices : this.failedIndices;
+    if (!src.has(idx)) { const next = new Set<number>(src); next.add(idx); if (stopped) this.stoppedIndices = next; else this.failedIndices = next; }
+    if (this.capturingIndex === idx) { this.stopCapTimer(); this.capturingIndex = null; }
+    this.scheduleCapture();
+  }
+
+  private scheduleCapture(): void {
+    if (this.interacting || this.focusedMode || !this.hostForeground || this.lowMemory || this.loading || this.doc === null) {
+      this.stopCapTimer(); this.capturingIndex = null; return;
+    }
+    const frames = this.frameRects(); const vp = this.vp(); const captured = new Set<number>(this.stills.keys()); const cur = this.capturingIndex;
+    if (cur !== null && cur !== this.selectedPageIndex && cur >= 0 && cur < frames.length && frames[cur].eligible &&
+      !captured.has(cur) && !this.failedIndices.has(cur) && !this.stoppedIndices.has(cur) && isCanvasFrameInCaptureRange(frames[cur], vp)) return;
+    this.stopCapTimer();
+    const next = selectNextCanvasCapture(frames, vp, this.selectedPageIndex, captured, this.failedIndices, this.stoppedIndices, false);
+    this.capturingIndex = next;
+    if (next !== null) this.captureTimer = setTimeout((): void => { this.captureTimer = -1; if (this.capturingIndex === next && !this.stills.has(next)) this.markFrameOutcome(next, false); }, 12000);
+  }
+
+  private setGesture(pan: boolean, pinch: boolean): void {
+    this.activePan = pan; this.activePinch = pinch; const active = pan || pinch;
+    if (active === this.interacting) return;
+    this.interacting = active;
+    if (!active) { this.lowMemory = false; this.evictStills(); }
+    this.scheduleCapture();
   }
 
   private copy() {
@@ -1405,6 +1542,7 @@ export struct ArtifactCanvasViewer {
       this.doc = null;
     } finally {
       this.loading = false;
+      this.scheduleCapture();
     }
   }
 
@@ -1414,16 +1552,16 @@ export struct ArtifactCanvasViewer {
       this.fitAll();
       return;
     }
+    this.fitAll();
     const p = pages[idx];
-    const padX = 24;
-    const padY = 96;
-    const availW = Math.max(120, this.stageW - padX * 2);
-    const availH = Math.max(120, this.stageH - padY * 2);
+    const availW = Math.max(120, this.stageW - 48);
+    const availH = Math.max(120, this.stageH - 192);
     const fitZ = Math.max(0.08, Math.min(1.5, Math.min(availW / Math.max(120, p.width), availH / Math.max(120, p.height))));
     this.zoomScale = fitZ;
     this.panX = (this.stageW - p.width * fitZ) / 2 - p.x * fitZ;
     this.panY = (this.stageH - p.height * fitZ) / 2 - p.y * fitZ;
     this.fittedSheetId = this.activeSheetId;
+    this.scheduleCapture();
   }
 
   private sheetPages(): CanvasPageFrame[] {
@@ -1457,24 +1595,47 @@ export struct ArtifactCanvasViewer {
     const availW = Math.max(120, this.stageW - padX * 2);
     const availH = Math.max(120, this.stageH - padY * 2);
     const fitZ = Math.max(0.08, Math.min(1.5, Math.min(availW / contentW, availH / contentH)));
+    this.fitAllZoom = fitZ;
     this.zoomScale = fitZ;
     this.panX = (this.stageW - contentW * fitZ) / 2 - left * fitZ;
     this.panY = (this.stageH - contentH * fitZ) / 2 - top * fitZ;
     this.fittedSheetId = this.activeSheetId;
+    this.lowMemory = false;
+    this.scheduleCapture();
   }
 
   private liveFrameSet(): Set<number> {
-    const indices = selectLiveCanvasFrameIndices(
-      this.sheetPages(),
-      this.selectedPageIndex,
-      this.panX,
-      this.panY,
-      this.zoomScale,
-      this.stageW,
-      this.stageH,
-      6,
-    );
-    return new Set<number>(indices);
+    if (this.interacting && !this.focusedMode) {
+      const kept = new Set<number>();
+      this.stableLiveSet.forEach((i: number): void => { if (!this.failedIndices.has(i) && !this.stoppedIndices.has(i)) kept.add(i); });
+      return kept;
+    }
+    const next = new Set<number>(selectLiveCanvasFrames(
+      this.frameRects(), this.vp(), this.selectedPageIndex, this.capturingIndex,
+      this.failedIndices, this.stoppedIndices, this.focusedMode, !this.hostForeground, this.lowMemory,
+    ));
+    this.stableLiveSet = next;
+    return next;
+  }
+
+  @Builder
+  private FrameWebSlot(frame: CanvasPageFrame, idx: number, zoom: number, captureOnly: boolean) {
+    CanvasFrameWebView({
+      store: this.store, art: this.art, version: this.version, files: this.content.files,
+      fallbackIndexHtml: this.content.html, frame: frame, zoomScale: zoom, palette: this.palette,
+      targetStillSize: computeCanvasStillSize(frame.width, frame.height, frame.width * this.fitAllZoom, readScreenDensity()),
+      needsStill: captureOnly || !this.stills.has(idx), captureOnly: captureOnly,
+      onStillCaptured: (pm: image.PixelMap, bytes: number): void => {
+        const prev = this.stills.get(idx);
+        this.stills.set(idx, { pixelMap: pm, bytes: Math.max(1, bytes) });
+        if (prev !== undefined && prev.pixelMap !== pm) this.dropPm(prev.pixelMap, false);
+        if (this.capturingIndex === idx) { this.stopCapTimer(); this.capturingIndex = null; }
+        this.stillRev++; this.evictStills(); this.scheduleCapture();
+      },
+      onFetchFailed: (): void => { this.markFrameOutcome(idx, false); },
+      onProcessStopped: (): void => { this.markFrameOutcome(idx, true); },
+      enqueueSnapshot: (task: () => Promise<void>): void => { this.snapshotChain = this.snapshotChain.then(task, task); },
+    });
   }
 
   private focusFileForUrl(url: string): ArtifactFile | undefined {
@@ -1552,6 +1713,7 @@ export struct ArtifactCanvasViewer {
     this.focusUrl = '';
     this.focusWebAttached = false;
     this.focusWebCtrl = new webview.WebviewController();
+    this.scheduleCapture();
   }
 
   private async openFocusedFrame(idx: number): Promise<void> {
@@ -1562,6 +1724,8 @@ export struct ArtifactCanvasViewer {
     const frame = pages[idx];
     const wasFocused = this.focusedMode;
     this.focusedMode = true;
+    this.stopCapTimer();
+    this.capturingIndex = null;
     this.focusFailed = false;
     this.focusedHtml = '';
     if (!wasFocused) {
@@ -1648,6 +1812,17 @@ export struct ArtifactCanvasViewer {
             }
           }.width('100%').height('100%').backgroundColor(this.palette.app);
         } else {
+          ForEach(
+            this.capturingIndex !== null && this.capturingIndex !== this.selectedPageIndex && this.liveFrameSet().has(this.capturingIndex) ? [this.capturingIndex] : [],
+            (capIdx: number) => {
+              this.FrameWebSlot(
+                this.sheetPages()[capIdx], capIdx,
+                Math.min(1, this.stageW / Math.max(64, this.sheetPages()[capIdx].width), this.stageH / Math.max(64, this.sheetPages()[capIdx].height)),
+                true,
+              );
+            },
+            (capIdx: number): string => `cap:${this.activeSheetId}:${this.version}:${capIdx}:${this.retryNonces.get(capIdx) ?? 0}`,
+          );
           // Multi-frame interactive pan & pinch canvas stage
           Stack({ alignContent: Alignment.TopStart }) {
             ForEach(this.sheetPages(), (frame: CanvasPageFrame, idx: number) => {
@@ -1658,26 +1833,22 @@ export struct ArtifactCanvasViewer {
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width(Math.max(48, Math.round(frame.width * this.zoomScale)));
                 Stack({ alignContent: Alignment.TopStart }) {
-                  if (!frame.blank && frame.file.length > 0 && this.liveFrameSet().has(idx)) {
-                    CanvasFrameWebView({
-                      store: this.store,
-                      art: this.art,
-                      version: this.version,
-                      files: this.content.files,
-                      fallbackIndexHtml: this.content.html,
-                      frame: frame,
-                      zoomScale: this.zoomScale,
-                      palette: this.palette,
-                    });
+                  if (this.stillRev >= 0 && this.stills.has(idx)) {
+                    Image(this.stills.get(idx)!.pixelMap).width('100%').height('100%').objectFit(ImageFit.Fill);
                   } else {
                     Column({ space: 4 }) {
                       Text(frame.name).fontSize(12).fontWeight(600).fontColor(this.palette.ink).maxLines(1);
                       Text(`${frame.width} × ${frame.height}`).fontSize(10).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
                       if (frame.blank) {
                         Text(this.language === 'zh-CN' ? '待绘制' : 'Empty frame').fontSize(10).fontColor(this.palette.faint);
+                      } else if (this.failedIndices.has(idx) || this.stoppedIndices.has(idx)) {
+                        Text(yuyuUiCopy(this.language).canvasFrameRetry).fontSize(10).fontColor(this.palette.ink2).maxLines(2).textAlign(TextAlign.Center);
                       }
                     }
                     .width('100%').height('100%').justifyContent(FlexAlign.Center).padding(8);
+                  }
+                  if (!frame.blank && frame.file.length > 0 && this.liveFrameSet().has(idx) && idx !== this.capturingIndex) {
+                    this.FrameWebSlot(frame, idx, this.zoomScale, false);
                   }
                 }
                 .width(Math.max(48, Math.round(frame.width * this.zoomScale)))
@@ -1697,10 +1868,16 @@ export struct ArtifactCanvasViewer {
                 y: Math.round(this.panY + frame.y * this.zoomScale),
               })
               .onClick((): void => {
-                if (this.selectedPageIndex === idx && !frame.blank) {
+                this.lowMemory = false;
+                if (!frame.blank && frame.file.length > 0 && !this.stills.has(idx) && (this.failedIndices.has(idx) || this.stoppedIndices.has(idx))) {
+                  const nf = new Set<number>(this.failedIndices); nf.delete(idx); this.failedIndices = nf;
+                  const ns = new Set<number>(this.stoppedIndices); ns.delete(idx); this.stoppedIndices = ns;
+                  this.retryNonces.set(idx, (this.retryNonces.get(idx) ?? 0) + 1);
+                  this.selectedPageIndex = idx; this.scheduleCapture();
+                } else if (this.selectedPageIndex === idx && !frame.blank) {
                   void this.openFocusedFrame(idx);
                 } else {
-                  this.selectedPageIndex = idx;
+                  this.selectedPageIndex = idx; this.scheduleCapture();
                 }
               });
             }, (f: CanvasPageFrame, idx: number): string => `${this.activeSheetId}:${f.id}:${idx}`);
@@ -1760,19 +1937,15 @@ export struct ArtifactCanvasViewer {
             GestureGroup(
               GestureMode.Parallel,
               PanGesture({ fingers: 1 })
-                .onActionStart((): void => {
-                  this.panStartX = this.panX;
-                  this.panStartY = this.panY;
-                })
-                .onActionUpdate((ev: GestureEvent): void => {
-                  this.panX = this.panStartX + ev.offsetX;
-                  this.panY = this.panStartY + ev.offsetY;
-                }),
+                .onActionStart((): void => { this.panStartX = this.panX; this.panStartY = this.panY; this.setGesture(true, this.activePinch); })
+                .onActionUpdate((ev: GestureEvent): void => { this.panX = this.panStartX + ev.offsetX; this.panY = this.panStartY + ev.offsetY; })
+                .onActionEnd((): void => { this.setGesture(false, this.activePinch); })
+                .onActionCancel((): void => { this.setGesture(false, this.activePinch); }),
               PinchGesture({ fingers: 2 })
-                .onActionStart((): void => { this.pinchStartZoom = this.zoomScale; })
-                .onActionUpdate((ev: GestureEvent): void => {
-                  this.zoomScale = Math.max(0.08, Math.min(1.5, this.pinchStartZoom * ev.scale));
-                }),
+                .onActionStart((): void => { this.pinchStartZoom = this.zoomScale; this.setGesture(this.activePan, true); })
+                .onActionUpdate((ev: GestureEvent): void => { this.zoomScale = Math.max(0.08, Math.min(1.5, this.pinchStartZoom * ev.scale)); })
+                .onActionEnd((): void => { this.setGesture(this.activePan, false); })
+                .onActionCancel((): void => { this.setGesture(this.activePan, false); }),
             ),
           );
         }
@@ -1789,6 +1962,7 @@ export struct ArtifactCanvasViewer {
                 .borderRadius(999)
                 .backgroundColor(this.activeSheetId === sh.id ? this.palette.inkFill : this.palette.card)
                 .onClick((): void => {
+                  if (this.activeSheetId !== sh.id) this.clearStills(false);
                   this.activeSheetId = sh.id;
                   this.selectedPageIndex = 0;
                   this.pendingFrameIndex = -1;
@@ -1823,7 +1997,7 @@ export struct ArtifactCanvasViewer {
               if (this.selectedPageIndex > 0) {
                 const next = this.selectedPageIndex - 1;
                 if (this.focusedMode) void this.openFocusedFrame(next);
-                else this.selectedPageIndex = next;
+                else { this.selectedPageIndex = next; this.scheduleCapture(); }
               }
             });
           Text(`${this.selectedPageIndex + 1} / ${this.sheetPages().length}`)
@@ -1833,7 +2007,7 @@ export struct ArtifactCanvasViewer {
               if (this.selectedPageIndex < this.sheetPages().length - 1) {
                 const next = this.selectedPageIndex + 1;
                 if (this.focusedMode) void this.openFocusedFrame(next);
-                else this.selectedPageIndex = next;
+                else { this.selectedPageIndex = next; this.scheduleCapture(); }
               }
             });
 
