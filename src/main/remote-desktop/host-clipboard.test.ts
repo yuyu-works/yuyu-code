@@ -861,6 +861,18 @@ describe('input following an image paste', () => {
     expect(h.inputs()).toEqual([ENTER])
   })
 
+  it('keeps text behind a paste that follows a declined picture', async () => {
+    const h = await ready()
+    vi.useRealTimers()
+    vi.useFakeTimers({ fakeNodeBuiltins: true })
+    h.clip.push(clipFrame(4, 1))
+    h.send({ type: 'clipboard.target', id: 1 })
+    h.send(pasteOf('first'))
+    h.send({ type: 'input', event: { kind: 'text', text: 'after' } })
+    await advance(450)
+    expect(h.inputs()).toEqual([paste, { kind: 'text', text: 'after' }])
+  })
+
   it('pastes a picture whose place came while it was being written', async () => {
     const h = await ready()
     const writing = Promise.withResolvers<void>()

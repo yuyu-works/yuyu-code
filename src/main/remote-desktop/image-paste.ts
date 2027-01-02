@@ -139,7 +139,8 @@ export class ImagePaste {
       return this.waiting ? this.input.paste : this.preceding
     }
     if (event && event.kind !== 'key' && event.kind !== 'text') return
-    if (this.declined) {
+    // Once a paste or an Enter follows it, the rest has to stay behind that.
+    if (this.declined && !this.waiting) {
       if (event?.kind !== 'key' || (event.code !== 'Enter' && event.code !== 'NumpadEnter')) return
       this.finish(false)
     }
