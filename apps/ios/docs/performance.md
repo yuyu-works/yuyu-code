@@ -90,3 +90,17 @@ On 2026-12-22, before and after the conversation kept a window of rows ready abo
 | | after | 0.4 s | | | | |
 | usage, scrolled | before | 2.3 s | | 256.8 ms/s | 58 / 1 | 78 / 58 |
 | | after | 1.5 s | | 98.8 ms/s | 18 / 3 | 57 / 13 |
+
+On 2027-01-02, before and after moving cached list hydration off the main thread, deferring non-first-frame startup services, removing ICU calendar grouping from Home rows, and splitting Home-critical host reload from secondary RPCs, a dedicated iPhone 17 Pro simulator (iOS 26.2) measured `launch` (3 computers, 6 projects, 350 sessions, 200 inbox items) over 10 alternating ABBA runs each with `-O` (`SWIFT_OPTIMIZATION_LEVEL=-O GCC_OPTIMIZATION_LEVEL=s`):
+
+| Launch stage | Before median / max | After median / max | Median delta |
+| --- | --- | --- | --- |
+| Process start → app init | 477.4 / 513.7 ms | 472.5 / 508.8 ms | -4.9 ms (-1.0%) |
+| Process start → first frame | 1644.5 / 1815.1 ms | 1488.7 / 1653.1 ms | -155.8 ms (-9.5%) |
+| First frame → cached Home | 0.0 / 0.0 ms | 15.2 / 16.6 ms | +15.2 ms (moved off pre-first-frame) |
+| Process start → cached Home | 1644.5 / 1815.1 ms | 1504.9 / 1668.9 ms | -139.6 ms (-8.5%) |
+| Process start → connected | 1735.5 / 1940.8 ms | 1618.0 / 1908.7 ms | -117.5 ms (-6.8%) |
+| Connected → fresh Home | 453.2 / 636.9 ms | 380.3 / 572.8 ms | -72.9 ms (-16.1%) |
+| Process start → fresh Home | 2175.7 / 2422.8 ms | 1984.3 / 2337.9 ms | -191.4 ms (-8.8%) |
+| Main thread CPU (to cached Home) | 1607.4 / 1748.9 ms | 1465.9 / 1620.0 ms | -141.5 ms (-8.8%) |
+| Main thread CPU (to fresh Home) | 2027.9 / 2224.1 ms | 1947.9 / 2268.9 ms | -80.0 ms (-3.9%) |
