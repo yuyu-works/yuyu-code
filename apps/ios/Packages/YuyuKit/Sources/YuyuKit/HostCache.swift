@@ -115,9 +115,12 @@ public struct HostCache: Sendable {
   private struct PendingBotUnreadClear: Sendable {
     let token: Int
     let botId: String
-    let chatSessionId: String?
+    var chatSessionIds: Set<String>
+    var waitingForShow: Bool
+    let tracksIndividualSessions: Bool
+    var showFailed: Bool
     var hostBotUnread: Bool
-    var hostSessionAttention: SessionAttention?
+    var hostSessionAttentions: [String: SessionAttention]
   }
 
   /// Optimistic Bot chat unread clears waiting for their `bots.show` RPC to settle.
@@ -706,9 +709,42 @@ public struct HostCache: Sendable {
     bots[shown.id] = shown
   }
 
-  private func pendingViewedSessionIds(for botId: String, extra: String? = nil) -> Set<String> {
-    var ids = Set(pendingBotUnreadClears.filter { $0.botId == botId }.compactMap(\.chatSessionId))
-    if let extra, !extra.isEmpty { ids.insert(extra) }
+  private func pendingViewedSessionIds(for botId: String, extra: Set<String> = []) -> Set<String> {
+    var ids = extra
+    for entry in pendingBotUnreadClears where entry.botId == botId {
+      ids.formUnion(entry.chatSessionIds)
+    }
+    return ids
+  }
+
+  private func isSessionPendingUnreadClear(_ sessionId: String) -> Bool {
+    pendingBotUnreadClears.contains { $0.chatSessionIds.contains(sessionId) }
+  }
+
+  /// Returns the session IDs of all non-archived unread chats belonging to `botId`.
+  public func unreadOpenChatSessionIds(for botId: String) -> [String] {
+    var ids: [String] = []
+    var seen: Set<String> = []
+    if let bot = bots[botId] {
+      for chat in bot.allChats {
+        guard let sid = chat.sessionId, !sid.isEmpty else { continue }
+        if chat.archived {
+          seen.insert(sid)
+          continue
+        }
+        guard seen.insert(sid).inserted else { continue }
+        if let summary = summaries[sid], summary.archivedAt == nil, summary.attention == .unread {
+          ids.append(sid)
+        }
+      }
+    }
+    for summary in summaries.values
+    where summary.archivedAt == nil && summary.isBotMain && summary.bot?.botId == botId {
+      guard seen.insert(summary.id).inserted else { continue }
+      if summary.attention == .unread {
+        ids.append(summary.id)
+      }
+    }
     return ids
   }
 
@@ -716,10 +752,10 @@ public struct HostCache: Sendable {
     in bot: BotView, excludingSessionIds excluded: Set<String>
   ) -> Bool {
     var checked: Set<String> = []
-    for chat in bot.allChats where !chat.archived {
+    for chat in bot.allChats {
       guard let sid = chat.sessionId, !sid.isEmpty else { continue }
       checked.insert(sid)
-      if excluded.contains(sid) { continue }
+      if chat.archived || excluded.contains(sid) { continue }
       if let summary = summaries[sid], summary.archivedAt == nil, summary.attention == .unread {
         return true
       }
@@ -745,41 +781,71 @@ public struct HostCache: Sendable {
     }
   }
 
-  /// Optimistically clears unread attention for the viewed Bot chat only and updates the Bot badge
+  private mutating func restoreBotUnreadIfNeeded(
+    botId: String, hostBotUnread: Bool, restoreHostFlag: Bool
+  ) {
+    guard var bot = bots[botId], !bot.unread else { return }
+    let excluded = pendingViewedSessionIds(for: botId)
+    let hasUnreadRemaining = hasRemainingUnreadOpenChat(in: bot, excludingSessionIds: excluded)
+    let shouldRestoreHostFlag =
+      restoreHostFlag && hostBotUnread && !pendingBotUnreadClears.contains { $0.botId == botId }
+    if hasUnreadRemaining || shouldRestoreHostFlag {
+      bot.unread = true
+      bots[botId] = bot
+    }
+  }
+
+  /// Optimistically clears unread attention for the given Bot chats and updates the Bot badge
   /// from its remaining unread open chats. When `pendingToken` is given, stale snapshots arriving
-  /// before `bots.show` settles do not flash the cleared state back.
+  /// before the RPCs settle do not flash the cleared state back.
   @discardableResult
   public mutating func clearBotUnread(
-    _ botId: String, chatSessionId: String? = nil, pendingToken: Int? = nil
+    _ botId: String,
+    chatSessionIds: [String],
+    pendingToken: Int? = nil,
+    waitingForShow: Bool = true,
+    tracksIndividualSessions: Bool = false
   ) -> Bool {
-    let viewedSessionId = chatSessionId.flatMap { $0.isEmpty ? nil : $0 }
-    if let pendingToken {
+    let sessionIds = Set(chatSessionIds.filter { !$0.isEmpty })
+    if let pendingToken, waitingForShow || !sessionIds.isEmpty {
       let existingBotUnread = pendingBotUnreadClears.last { $0.botId == botId }?.hostBotUnread
       let hostBotUnread = existingBotUnread ?? bots[botId]?.unread ?? false
-      let existingSessionAttention = viewedSessionId.flatMap { sid in
-        pendingBotUnreadClears.last { $0.chatSessionId == sid }?.hostSessionAttention
+      var hostSessionAttentions: [String: SessionAttention] = [:]
+      for sid in sessionIds {
+        let existing = pendingBotUnreadClears.last { $0.chatSessionIds.contains(sid) }?.hostSessionAttentions[sid]
+        if let attention = existing ?? summaries[sid]?.attention {
+          hostSessionAttentions[sid] = attention
+        }
       }
-      let hostSessionAttention = existingSessionAttention ?? viewedSessionId.flatMap { summaries[$0]?.attention }
       pendingBotUnreadClears.removeAll { $0.token == pendingToken }
       pendingBotUnreadClears.append(
         PendingBotUnreadClear(
           token: pendingToken,
           botId: botId,
-          chatSessionId: viewedSessionId,
+          chatSessionIds: sessionIds,
+          waitingForShow: waitingForShow,
+          tracksIndividualSessions: tracksIndividualSessions,
+          showFailed: false,
           hostBotUnread: hostBotUnread,
-          hostSessionAttention: hostSessionAttention
+          hostSessionAttentions: hostSessionAttentions
         )
       )
     }
     var changed = false
-    if let viewedSessionId, var summary = summaries[viewedSessionId], summary.attention == .unread {
-      summary.attention = .none
-      summaries[viewedSessionId] = summary
-      touched([viewedSessionId])
-      changed = true
+    var touchedIds: Set<String> = []
+    for sid in sessionIds {
+      if var summary = summaries[sid], summary.attention == .unread {
+        summary.attention = .none
+        summaries[sid] = summary
+        touchedIds.insert(sid)
+        changed = true
+      }
+    }
+    if !touchedIds.isEmpty {
+      touched(touchedIds)
     }
     if var bot = bots[botId], bot.unread {
-      let excluded = pendingViewedSessionIds(for: botId, extra: viewedSessionId)
+      let excluded = pendingViewedSessionIds(for: botId, extra: sessionIds)
       if !hasRemainingUnreadOpenChat(in: bot, excludingSessionIds: excluded) {
         bot.unread = false
         bots[botId] = bot
@@ -789,30 +855,75 @@ public struct HostCache: Sendable {
     return changed
   }
 
+  /// Convenience overload for clearing a single viewed Bot chat.
+  @discardableResult
+  public mutating func clearBotUnread(
+    _ botId: String, chatSessionId: String? = nil, pendingToken: Int? = nil
+  ) -> Bool {
+    clearBotUnread(
+      botId,
+      chatSessionIds: chatSessionId.map { [$0] } ?? [],
+      pendingToken: pendingToken,
+      waitingForShow: true,
+      tracksIndividualSessions: false
+    )
+  }
+
   /// Releases an optimistic Bot unread clear once its `bots.show` RPC settles.
   /// Restores the host's last reported unread state if the RPC failed.
   public mutating func settleBotUnreadClear(token: Int, succeeded: Bool) {
     guard let index = pendingBotUnreadClears.firstIndex(where: { $0.token == token }) else { return }
+    if pendingBotUnreadClears[index].tracksIndividualSessions {
+      pendingBotUnreadClears[index].waitingForShow = false
+      if !succeeded { pendingBotUnreadClears[index].showFailed = true }
+      guard pendingBotUnreadClears[index].chatSessionIds.isEmpty else { return }
+      let entry = pendingBotUnreadClears.remove(at: index)
+      restoreBotUnreadIfNeeded(
+        botId: entry.botId, hostBotUnread: entry.hostBotUnread, restoreHostFlag: entry.showFailed)
+      return
+    }
     let entry = pendingBotUnreadClears.remove(at: index)
     guard !succeeded else { return }
-    if let sid = entry.chatSessionId,
-      !pendingBotUnreadClears.contains(where: { $0.chatSessionId == sid }),
-      entry.hostSessionAttention == .unread,
-      var summary = summaries[sid],
+    var restoredIds: Set<String> = []
+    for sid in entry.chatSessionIds where entry.hostSessionAttentions[sid] == .unread {
+      guard !isSessionPendingUnreadClear(sid),
+        var summary = summaries[sid],
+        summary.attention == .none
+      else { continue }
+      summary.attention = .unread
+      summaries[sid] = summary
+      restoredIds.insert(sid)
+    }
+    if !restoredIds.isEmpty { touched(restoredIds) }
+    restoreBotUnreadIfNeeded(botId: entry.botId, hostBotUnread: entry.hostBotUnread, restoreHostFlag: true)
+  }
+
+  /// Settles one per-chat `sessions.markUnread(false)` request from a multi-chat `markBotSeen`.
+  /// Restores only that chat on failure and recalculates the Bot badge from remaining unread chats.
+  public mutating func settleBotUnreadChat(token: Int, sessionId: String, succeeded: Bool) {
+    guard let index = pendingBotUnreadClears.firstIndex(where: { $0.token == token }) else { return }
+    let botId = pendingBotUnreadClears[index].botId
+    let hostAttention = pendingBotUnreadClears[index].hostSessionAttentions.removeValue(forKey: sessionId)
+    pendingBotUnreadClears[index].chatSessionIds.remove(sessionId)
+    let finished =
+      !pendingBotUnreadClears[index].waitingForShow && pendingBotUnreadClears[index].chatSessionIds.isEmpty
+    let finishedEntry: PendingBotUnreadClear? = finished ? pendingBotUnreadClears.remove(at: index) : nil
+
+    if !succeeded,
+      hostAttention == .unread,
+      !isSessionPendingUnreadClear(sessionId),
+      var summary = summaries[sessionId],
       summary.attention == .none
     {
       summary.attention = .unread
-      summaries[sid] = summary
-      touched([sid])
+      summaries[sessionId] = summary
+      touched([sessionId])
     }
-    if !pendingBotUnreadClears.contains(where: { $0.botId == entry.botId }),
-      entry.hostBotUnread,
-      var bot = bots[entry.botId],
-      !bot.unread
-    {
-      bot.unread = true
-      bots[entry.botId] = bot
-    }
+
+    let restoreHostFlag = finishedEntry?.showFailed == true
+    let hostBotUnread =
+      finishedEntry?.hostBotUnread ?? pendingBotUnreadClears.last { $0.botId == botId }?.hostBotUnread ?? false
+    restoreBotUnreadIfNeeded(botId: botId, hostBotUnread: hostBotUnread, restoreHostFlag: restoreHostFlag)
   }
 
   /// Replaces the installed plugin Bot channel snapshots with `channels`.
@@ -1221,8 +1332,9 @@ public struct HostCache: Sendable {
       shown.parentId = nil
     }
     var suppressingUnread = false
-    for index in pendingBotUnreadClears.indices where pendingBotUnreadClears[index].chatSessionId == summary.id {
-      pendingBotUnreadClears[index].hostSessionAttention = summary.attention
+    for index in pendingBotUnreadClears.indices
+    where pendingBotUnreadClears[index].chatSessionIds.contains(summary.id) {
+      pendingBotUnreadClears[index].hostSessionAttentions[summary.id] = summary.attention
       suppressingUnread = true
     }
     if suppressingUnread, shown.attention == .unread {

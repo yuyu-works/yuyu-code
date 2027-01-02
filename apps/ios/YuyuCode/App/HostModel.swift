@@ -769,6 +769,9 @@ final class HostModel: Identifiable {
     botScreens.onShowSettled = { [weak self] token, succeeded in
       self?.cache.settleBotUnreadClear(token: token, succeeded: succeeded)
     }
+    botScreens.onChatMarkReadSettled = { [weak self] token, sessionId, succeeded in
+      self?.cache.settleBotUnreadChat(token: token, sessionId: sessionId, succeeded: succeeded)
+    }
     asking.onSlow { [weak self] in self?.answersSlowly = $0 }
     readAhead = threadReadAhead(over: channel)
     asking.onWait { [weak self] in self?.app?.allHosts.forEach { $0.readAhead?.update() } }
@@ -2088,18 +2091,46 @@ final class HostModel: Identifiable {
 
   /// Clears unread state for the viewed chat only and updates the Bot badge from remaining unread chats.
   private func clearBotUnreadOptimistically(_ botId: String, chatSessionId: String?, pendingToken: Int?) {
-    let hasUnreadChat = chatSessionId.flatMap { cache.summaries[$0]?.attention == .unread } ?? false
-    guard cache.bots[botId]?.unread == true || hasUnreadChat || pendingToken != nil else { return }
-    cache.clearBotUnread(botId, chatSessionId: chatSessionId, pendingToken: pendingToken)
+    clearBotUnreadOptimistically(
+      botId,
+      chatSessionIds: chatSessionId.map { [$0] } ?? [],
+      pendingToken: pendingToken
+    )
   }
 
-  /// Takes a Bot's unread mark off without opening it: it shows for an instant, as its chat would.
+  /// Clears unread state for a set of Bot chats and updates the Bot badge from remaining unread chats.
+  private func clearBotUnreadOptimistically(
+    _ botId: String,
+    chatSessionIds: [String],
+    pendingToken: Int?,
+    waitingForShow: Bool = true,
+    tracksIndividualSessions: Bool = false
+  ) {
+    let hasUnreadChat = chatSessionIds.contains { cache.summaries[$0]?.attention == .unread }
+    guard cache.bots[botId]?.unread == true || hasUnreadChat || pendingToken != nil else { return }
+    cache.clearBotUnread(
+      botId,
+      chatSessionIds: chatSessionIds,
+      pendingToken: pendingToken,
+      waitingForShow: waitingForShow,
+      tracksIndividualSessions: tracksIndividualSessions
+    )
+  }
+
+  /// Marks a Bot and all of its unread open chats as read: keeps `bots.show` for the Bot's own
+  /// unread/failure flags, clears each unread open chat via `sessions.markUnread`, and rolls back
+  /// any individual chat that fails.
   func markBotSeen(_ botId: String) {
-    let screen = UUID()
-    if let token = botScreens.appear(screen, botId: botId) {
-      clearBotUnreadOptimistically(botId, chatSessionId: nil, pendingToken: token)
-    }
-    botScreens.disappear(screen)
+    guard state.isConnected else { return }
+    let unreadSessionIds = cache.unreadOpenChatSessionIds(for: botId)
+    guard let pending = botScreens.markSeen(botId, chatSessionIds: unreadSessionIds) else { return }
+    clearBotUnreadOptimistically(
+      botId,
+      chatSessionIds: unreadSessionIds,
+      pendingToken: pending.token,
+      waitingForShow: pending.waitingForShow,
+      tracksIndividualSessions: !unreadSessionIds.isEmpty
+    )
   }
 
   /// 刷新单个 Bot 最新视图。

@@ -70,8 +70,11 @@ public final class BotScreens {
   private var synced: Synced = .unknown
   private var generation = 0
   private var showTail: Task<Void, Never>?
+  private var markSeenTasks: [UUID: Task<Void, Never>] = [:]
   /// Called on the main actor when a queued `bots.show` RPC settles, with its generation token and success flag.
   public var onShowSettled: (@MainActor (Int, Bool) -> Void)?
+  /// Called on the main actor when a per-chat `sessions.markUnread(false)` from `markSeen` settles.
+  public var onChatMarkReadSettled: (@MainActor (_ token: Int, _ sessionId: String, _ succeeded: Bool) -> Void)?
 
   public init(client: HostClient) {
     self.client = client
@@ -127,11 +130,60 @@ public final class BotScreens {
     return syncIfNeeded()
   }
 
-  /// 等待当前排队的 `bots.show` 请求全部执行完成（供测试验证发送顺序与内容）。
-  func flush() async {
-    while let tail = showTail {
-      await tail.value
-      if showTail == tail { break }
+  /// Marks a Bot and all of its given unread open chat sessions as read:
+  /// keeps `bots.show(botId)` (then `nil`) for the Bot's own unread/failure flags, and calls
+  /// `sessions.markUnread(id, unread: false)` for each unread open chat session.
+  /// Returns the pending token and whether `bots.show` is in flight, or `nil` if disconnected.
+  @discardableResult
+  public func markSeen(
+    _ botId: String,
+    chatSessionIds: [String]
+  ) -> (token: Int, waitingForShow: Bool)? {
+    guard connected else { return nil }
+    let screen = UUID()
+    let showToken = appear(screen, botId: botId)
+    _ = disappear(screen)
+    let token: Int
+    let waitingForShow: Bool
+    if let showToken {
+      token = showToken
+      waitingForShow = true
+    } else {
+      generation += 1
+      token = generation
+      waitingForShow = false
+    }
+    var seen: Set<String> = []
+    let uniqueIds = chatSessionIds.filter { !$0.isEmpty && seen.insert($0).inserted }
+    if !uniqueIds.isEmpty {
+      let client = client
+      let taskId = UUID()
+      let task = Task { @MainActor [weak self] in
+        defer { self?.markSeenTasks[taskId] = nil }
+        for sessionId in uniqueIds {
+          do {
+            try await client.markUnread(sessionId, unread: false)
+            self?.onChatMarkReadSettled?(token, sessionId, true)
+          } catch {
+            self?.onChatMarkReadSettled?(token, sessionId, false)
+          }
+        }
+      }
+      markSeenTasks[taskId] = task
+    }
+    return (token, waitingForShow)
+  }
+
+  /// 等待当前排队的 `bots.show` 与批量已读请求全部执行完成（供测试验证发送顺序与内容）。
+  public func flush() async {
+    while true {
+      if let tail = showTail {
+        await tail.value
+        if showTail != tail { continue }
+      }
+      let pending = Array(markSeenTasks.values)
+      if pending.isEmpty { break }
+      for task in pending { await task.value }
     }
   }
 
