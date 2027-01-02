@@ -31,6 +31,7 @@ import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import {
   inboxSenderHostKey,
   inboxUndoQueue,
+  openInboxItem,
   openInboxRequest,
   openInboxSender,
   useInboxUiStore,
@@ -52,6 +53,7 @@ import { botChats } from '@shared/bots'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import * as sessions from '@renderer/stores/sessions'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -2762,4 +2764,197 @@ describe('Inbox review fixes (items 2–13)', () => {
       }
     },
   )
+})
+
+describe('remote workflow step archived task hiding', () => {
+  function makeRemoteTask(overrides: Partial<TaskSummary> = {}): TaskSummary {
+    const r1 = `kettu-host:${REMOTE_HOST}:step-r1`
+    const r2 = `kettu-host:${REMOTE_HOST}:step-r2`
+    return {
+      id: 'task-remote-1',
+      projectPath: '/repo',
+      title: 'Remote release check',
+      workflowId: 'wf-1',
+      workflowName: 'Release check',
+      status: 'done',
+      end: 'done',
+      steps: [
+        {
+          id: 'verify',
+          name: 'Verify',
+          state: 'done',
+          rounds: 2,
+          agentId: 'codex',
+          hostId: REMOTE_HOST,
+          sessionId: r2,
+          startedAt: 1000,
+          endedAt: 2000,
+          roundSessions: [
+            { roundId: 'round-1', n: 1, sessionId: r1, agentId: 'codex', hostId: REMOTE_HOST },
+            { roundId: 'round-2', n: 2, sessionId: r2, agentId: 'codex', hostId: REMOTE_HOST },
+          ],
+        },
+      ],
+      at: 1,
+      needsYou: false,
+      needKinds: [],
+      error: false,
+      running: false,
+      branch: null,
+      worktreePath: null,
+      agents: ['codex'],
+      pinnedAt: null,
+      archivedAt: null,
+      unread: false,
+      createdAt: 900,
+      updatedAt: 2000,
+      endedAt: 2000,
+      from: null,
+      ...overrides,
+    }
+  }
+
+  function Probe() {
+    const { senders, badge: listBadge } = useInboxSenders()
+    const navBadge = useInboxBadge()
+    return (
+      <div>
+        <span data-testid="remote-step-senders">{senders.map((row) => row.key).join(',')}</span>
+        <span data-testid="remote-step-list-badge">{`${listBadge.handOffs}:${listBadge.unread}`}</span>
+        <span data-testid="remote-step-nav-badge">{`${navBadge.handOffs}:${navBadge.unread}`}</span>
+      </div>
+    )
+  }
+
+  it('keeps remote step messages visible while the task list has not arrived and hides both list and badge once archived', async () => {
+    const r1 = `kettu-host:${REMOTE_HOST}:step-r1`
+    const r2 = `kettu-host:${REMOTE_HOST}:step-r2`
+    const baseSession = useSessionsStore.getState().byId['running']!
+    const msgR1 = makeItem({
+      id: 'ibx-remote-r1',
+      sessionId: r1,
+      title: 'Round 1 note',
+      unread: true,
+    })
+    const msgR2 = makeItem({
+      id: 'ibx-remote-r2',
+      sessionId: r2,
+      title: 'Round 2 note',
+      unread: true,
+    })
+
+    // Remote host's sessions have no local `session.task`, and inbox items have no `taskId`.
+    useSessionsStore.setState((state) => ({
+      byId: {
+        ...state.byId,
+        [r1]: { ...baseSession, id: r1, task: undefined, archivedAt: null },
+        [r2]: { ...baseSession, id: r2, task: undefined, archivedAt: null },
+      },
+    }))
+    useAgentInboxStore.setState({
+      byId: { [msgR1.id]: msgR1, [msgR2.id]: msgR2 },
+      hosts: { [msgR1.id]: REMOTE_HOST, [msgR2.id]: REMOTE_HOST },
+      supportsV2ByHost: { local: true, [REMOTE_HOST]: true },
+      loadedHosts: { local: true, [REMOTE_HOST]: true },
+      loaded: true,
+    })
+    useTasksStore.setState({ summaries: {} })
+
+    render(<Probe />)
+    await settle()
+
+    // Task host offline / task summary absent -> treated as not archived.
+    expect(screen.getByTestId('remote-step-senders').textContent).toContain(
+      `${REMOTE_HOST}:session:step-r2`,
+    )
+    expect(screen.getByTestId('remote-step-senders').textContent).toContain(
+      `${REMOTE_HOST}:session:step-r1`,
+    )
+    expect(screen.getByTestId('remote-step-list-badge').textContent).toBe('0:2')
+    expect(screen.getByTestId('remote-step-nav-badge').textContent).toBe('0:2')
+    expect(openInboxItem(msgR2.id, REMOTE_HOST, r2)).toBe(true)
+
+    // Task list arrives unarchived -> still visible.
+    const activeTask = makeRemoteTask({ archivedAt: null })
+    act(() => {
+      useTasksStore.setState({ summaries: { [activeTask.id]: activeTask } })
+    })
+    await settle()
+    expect(screen.getByTestId('remote-step-list-badge').textContent).toBe('0:2')
+    expect(screen.getByTestId('remote-step-nav-badge').textContent).toBe('0:2')
+
+    // Unrelated task updates must not trigger redundant badge recomputations.
+    const computesBeforeUnrelated = _getInboxBadgeComputeCountForTests()
+    act(() => {
+      useTasksStore.setState({
+        summaries: {
+          [activeTask.id]: activeTask,
+          'task-unrelated': makeRemoteTask({ id: 'task-unrelated', steps: [] }),
+        },
+      })
+    })
+    await settle()
+    expect(_getInboxBadgeComputeCountForTests()).toBe(computesBeforeUnrelated)
+
+    // Task is archived -> both current and earlier round messages disappear from list and badge.
+    act(() => {
+      useTasksStore.setState({
+        summaries: { [activeTask.id]: makeRemoteTask({ archivedAt: 1_770_000_500_000 }) },
+      })
+    })
+    await settle()
+    expect(screen.getByTestId('remote-step-senders').textContent).toBe('')
+    expect(screen.getByTestId('remote-step-list-badge').textContent).toBe('0:0')
+    expect(screen.getByTestId('remote-step-nav-badge').textContent).toBe('0:0')
+    expect(openInboxItem(msgR2.id, REMOTE_HOST, r2)).toBe(false)
+    expect(openInboxItem(msgR1.id, REMOTE_HOST, r1)).toBe(false)
+
+    // Task unarchived or host disconnects -> visible again.
+    act(() => {
+      useTasksStore.setState({ summaries: {} })
+    })
+    await settle()
+    expect(screen.getByTestId('remote-step-list-badge').textContent).toBe('0:2')
+    expect(screen.getByTestId('remote-step-nav-badge').textContent).toBe('0:2')
+  })
+
+  it('hides remote step message immediately when an offline host reconnects with the task already archived', async () => {
+    const r2 = `kettu-host:${REMOTE_HOST}:step-r2`
+    const baseSession = useSessionsStore.getState().byId['running']!
+    const msg = makeItem({
+      id: 'ibx-remote-offline-first',
+      sessionId: r2,
+      title: 'Late arrival check',
+      unread: true,
+    })
+
+    useSessionsStore.setState((state) => ({
+      byId: { ...state.byId, [r2]: { ...baseSession, id: r2, task: undefined, archivedAt: null } },
+    }))
+    useAgentInboxStore.setState({
+      byId: { [msg.id]: msg },
+      hosts: { [msg.id]: REMOTE_HOST },
+      supportsV2ByHost: { local: true, [REMOTE_HOST]: true },
+      loadedHosts: { local: true, [REMOTE_HOST]: true },
+      loaded: true,
+    })
+    useTasksStore.setState({ summaries: {} })
+
+    render(<Probe />)
+    await settle()
+    expect(screen.getByTestId('remote-step-senders').textContent).toBe(
+      `${REMOTE_HOST}:session:step-r2`,
+    )
+    expect(screen.getByTestId('remote-step-nav-badge').textContent).toBe('0:1')
+
+    // Reconnect delivers the task already archived in one snapshot.
+    const archivedTask = makeRemoteTask({ archivedAt: 1_770_000_900_000 })
+    act(() => {
+      useTasksStore.setState({ summaries: { [archivedTask.id]: archivedTask } })
+    })
+    await settle()
+    expect(screen.getByTestId('remote-step-senders').textContent).toBe('')
+    expect(screen.getByTestId('remote-step-list-badge').textContent).toBe('0:0')
+    expect(screen.getByTestId('remote-step-nav-badge').textContent).toBe('0:0')
+  })
 })
