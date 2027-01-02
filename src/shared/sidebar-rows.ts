@@ -10,6 +10,7 @@ import {
   type SortableSidebarRow,
 } from './session-pin'
 import { prioritizeDraftRows } from './sidebar-drafts'
+import { orderSidebarRowsActiveFirst } from './sidebar-view'
 import type { TaskSummary } from './workflow'
 import { placeWorkflows, workflowInHistory } from './workflow-step-rows'
 
@@ -325,13 +326,21 @@ export function orderSidebarRows(params: OrderSidebarRowsParams): SidebarRow[] {
 }
 
 /**
- * Builds the final ordered rows of a project or No-project group (with default active-first off):
- * base sort, Bot work folding, draft prioritization below project pins, and workflow placement.
+ * Builds the final ordered rows of a project or No-project group: base sort, Bot work folding,
+ * draft prioritization below project pins, optional active-first ordering, and workflow placement.
  */
 export function orderSidebarGroupRows(
-  params: OrderSidebarRowsParams & { draftedIds?: ReadonlySet<string> },
+  params: OrderSidebarRowsParams & {
+    draftedIds?: ReadonlySet<string>
+    activeSessionsFirst?: boolean
+    away?: boolean
+  },
 ): SidebarRow[] {
   const base = orderSidebarRows(params)
   const prioritized = prioritizeDraftRows(base, params.draftedIds, { sortMode: params.mode })
-  return params.mode === 'custom' ? prioritized : placeWorkflows(prioritized, params.tasks)
+  const ordered = orderSidebarRowsActiveFirst(prioritized, {
+    enabled: params.activeSessionsFirst === true,
+    away: params.away ?? false,
+  }).rows
+  return params.mode === 'custom' ? ordered : placeWorkflows(ordered, params.tasks)
 }

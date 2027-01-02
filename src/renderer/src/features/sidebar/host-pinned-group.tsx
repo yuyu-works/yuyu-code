@@ -16,7 +16,10 @@ import { seedPinnedFolderKeys, seedPinnedRowIds } from '@shared/sidebar-pin-mode
 import { filterSidebarRowsByStatus } from '@shared/sidebar-view'
 import { toast } from '@renderer/components/ui/toast'
 import { newSessionDraftId, useDraftedSelector } from '@renderer/features/session/composer/drafts'
-import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
+import {
+  registerSidebarSortGroup,
+  useSidebarGroupLayoutActive,
+} from '@renderer/features/split/sidebar-reorder'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
@@ -455,16 +458,18 @@ export const HostPinnedGroup = memo(function HostPinnedGroup({
     [customOrder, hasStatusFilters, persistPinnedSort, readGlobalPinnedRowIds, rows, sortMode, t],
   )
 
+  const sortGroupKey = canSort && !hasStatusFilters && rows.length > 1 ? groupKey : undefined
+  const sortLayoutActive = useSidebarGroupLayoutActive(sortGroupKey)
   const listRef = useRef<HTMLUListElement>(null)
   useEffect(() => {
     const element = listRef.current
-    if (!canSort || hasStatusFilters || !element || rows.length < 2) {
+    if (!sortGroupKey || !element) {
       registerSidebarSortGroup(groupKey, null)
       return
     }
     registerSidebarSortGroup(groupKey, { element, onReorder: handlePinnedReorder })
     return () => registerSidebarSortGroup(groupKey, null)
-  }, [groupKey, canSort, hasStatusFilters, rows.length, handlePinnedReorder])
+  }, [groupKey, sortGroupKey, handlePinnedReorder])
 
   const localStatusMatches = useSidebarStatusMatches({
     projects,
@@ -556,24 +561,12 @@ export const HostPinnedGroup = memo(function HostPinnedGroup({
       {rows.length > 0 && (
         <ul ref={listRef} data-pinned-rows="" className="flex flex-col">
           <RenameScope value={groupKey}>
-            <AnimatePresence initial={false}>
+            <AnimatePresence initial={false} presenceAffectsLayout={sortLayoutActive}>
               {rows.map((row) =>
                 row.kind === 'session' ? (
-                  <SessionRow
-                    key={row.id}
-                    node={row.node}
-                    sortGroupKey={
-                      canSort && !hasStatusFilters && rows.length > 1 ? groupKey : undefined
-                    }
-                  />
+                  <SessionRow key={row.id} node={row.node} sortGroupKey={sortGroupKey} />
                 ) : row.kind === 'task' ? (
-                  <TaskRow
-                    key={row.id}
-                    task={row.task}
-                    sortGroupKey={
-                      canSort && !hasStatusFilters && rows.length > 1 ? groupKey : undefined
-                    }
-                  />
+                  <TaskRow key={row.id} task={row.task} sortGroupKey={sortGroupKey} />
                 ) : null,
               )}
             </AnimatePresence>

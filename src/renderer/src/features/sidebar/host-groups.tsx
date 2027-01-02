@@ -2,7 +2,7 @@
 // says whether it is online.
 
 import { Badge } from '@renderer/components/ui/badge'
-import { memo, useRef, useState, type ReactNode } from 'react'
+import { memo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   Add01Icon,
   Alert02Icon,
@@ -82,75 +82,18 @@ export const HostHeading = memo(function HostHeading({
   const host = hostId === null ? home : other
   const name = useHostLabel(hostId)
   const groupKey = hostGroup(hostId)
-  const groupStop = useIsGroupTabStop(groupKey)
   const themed = useThemeComponent('sidebar.host')
   const rowRef = useRef<HTMLDivElement>(null)
   const moreRef = useRef<HTMLElement>(null)
   const addRef = useRef<HTMLElement>(null)
   const [ctxOpen, setCtxOpen] = useState(false)
-  const [ctxMounted, setCtxMounted] = useState(false)
-  if (ctxOpen && !ctxMounted) setCtxMounted(true)
   const [moreOpen, setMoreOpen] = useState(false)
   const [moreMounted, setMoreMounted] = useState(false)
   if (moreOpen && !moreMounted) setMoreMounted(true)
   const [addOpen, setAddOpen] = useState(false)
   const [addMounted, setAddMounted] = useState(false)
   if (addOpen && !addMounted) setAddMounted(true)
-  const state = host ? (
-    <span
-      className="kettu-host-label__state"
-      data-opens-topology=""
-      title={t('topology.open')}
-      onClick={(event) => {
-        // The connection's state opens Network topology at this computer, not the group.
-        event.preventDefault()
-        event.stopPropagation()
-        openTopology({ select: computerNodeId(hostId) })
-      }}
-    >
-      <HostStateText host={host} compact />
-    </span>
-  ) : null
   const platform = hostId === null ? hostPlatform() : (host?.platform ?? 'linux')
-  const row = (
-    <button
-      ref={handleRef}
-      type="button"
-      data-sidebar-row=""
-      data-sidebar-group={groupKey}
-      tabIndex={groupStop ? 0 : -1}
-      aria-expanded={open}
-      onClick={(event) => {
-        // A drag that ends on the heading clicks it; its list folds it then, if it was a press.
-        if (!event.defaultPrevented) onToggle()
-      }}
-      onKeyDown={(event) => {
-        if (event.defaultPrevented) return
-        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-          event.preventDefault()
-          setMoreOpen(true)
-        } else if (event.key === 'ArrowRight' && !open) onToggle()
-        else if (event.key === 'ArrowLeft' && open) onToggle()
-      }}
-      data-kettu-slot="sidebar-item"
-      className="ui-as-side__item ui-as-chat-folder kettu-host-row__item"
-    >
-      <span className="kettu-host-row__logo" aria-hidden>
-        <HostIcon platform={platform} className="size-[13.5px]" />
-      </span>
-      <HostHeadingName name={name} host={host} />
-      <span className="ui-as-chat-folder__arrow" aria-hidden>
-        <Glyph icon={ArrowRight01Icon} size={13} />
-      </span>
-      <RowEnd empty={!status && !state}>
-        <AnimatePresence initial={false}>{bots}</AnimatePresence>
-        <span className="kettu-host-row__end">
-          {status}
-          {state}
-        </span>
-      </RowEnd>
-    </button>
-  )
   const prefetchRemoteDesktop = () => {
     if (hostId !== null && host && !isAway(host.connection)) {
       void import('@renderer/features/remote-desktop/remote-desktop-client').then((m) =>
@@ -158,44 +101,6 @@ export const HostHeading = memo(function HostHeading({
       )
     }
   }
-  const drawn = themed && (
-    <ThemedControl
-      of={themed}
-      control={row}
-      holds
-      roving
-      data={{
-        name,
-        platform,
-        local: hostId === null,
-        connection: host?.connection.state ?? 'local',
-        open,
-        canStart: Boolean(addMenu),
-        labels: {
-          more: t('row.moreFor', { title: name }),
-          new: t('hosts.newOn', { name }),
-          network: t('topology.open'),
-        },
-      }}
-      actions={{
-        more: opens((trigger) => (
-          <MenuPress trigger={trigger} open={moreOpen} onPress={setMoreOpen} ref={moreRef} />
-        )),
-        new: addMenu
-          ? opens((trigger) => (
-              <MenuPress trigger={trigger} open={addOpen} onPress={setAddOpen} ref={addRef} />
-            ))
-          : null,
-        network: host ? () => openTopology({ select: computerNodeId(hostId) }) : null,
-      }}
-      parts={{
-        icon: <HostIcon platform={platform} className="size-[13.5px]" />,
-        state: host && <HostStateText host={host} />,
-        status,
-        bots,
-      }}
-    />
-  )
   return (
     <div
       ref={rowRef}
@@ -205,16 +110,29 @@ export const HostHeading = memo(function HostHeading({
       onPointerEnter={prefetchRemoteDesktop}
       onFocus={prefetchRemoteDesktop}
     >
-      <ContextMenu
-        onOpenChange={setCtxOpen}
-        onOpenChangeComplete={(next) => {
-          if (!next) setCtxMounted(false)
-        }}
-      >
-        <ContextMenuTrigger render={drawn ?? row} />
-        {ctxMounted && <ContextMenuContent>{menu()}</ContextMenuContent>}
-      </ContextMenu>
-      {drawn ? (
+      <HostHeadingTrigger
+        groupKey={groupKey}
+        hostId={hostId}
+        host={host}
+        name={name}
+        platform={platform}
+        open={open}
+        onToggle={onToggle}
+        handleRef={handleRef}
+        bots={bots}
+        status={status}
+        themed={themed}
+        moreOpen={moreOpen}
+        onMoreOpenChange={setMoreOpen}
+        moreRef={moreRef}
+        addOpen={addOpen}
+        onAddOpenChange={setAddOpen}
+        addRef={addRef}
+        hasAddMenu={Boolean(addMenu)}
+        menu={menu}
+        onCtxOpenChange={setCtxOpen}
+      />
+      {themed ? (
         <>
           <ThemedRowMenu
             open={moreOpen}
@@ -288,6 +206,163 @@ export const HostHeading = memo(function HostHeading({
     </div>
   )
 })
+
+/** Host heading button and context menu trigger, keeping `useIsGroupTabStop` local. */
+function HostHeadingTrigger({
+  groupKey,
+  hostId,
+  host,
+  name,
+  platform,
+  open,
+  onToggle,
+  handleRef,
+  bots,
+  status,
+  themed,
+  moreOpen,
+  onMoreOpenChange,
+  moreRef,
+  addOpen,
+  onAddOpenChange,
+  addRef,
+  hasAddMenu,
+  menu,
+  onCtxOpenChange,
+}: {
+  groupKey: string
+  hostId: string | null
+  host: OtherHost | null
+  name: string
+  platform: ReturnType<typeof hostPlatform>
+  open: boolean
+  onToggle: () => void
+  handleRef?: (element: Element | null) => void
+  bots?: ReactNode
+  status?: ReactNode
+  themed: ReturnType<typeof useThemeComponent<'sidebar.host'>>
+  moreOpen: boolean
+  onMoreOpenChange: (open: boolean) => void
+  moreRef: RefObject<HTMLElement | null>
+  addOpen: boolean
+  onAddOpenChange: (open: boolean) => void
+  addRef: RefObject<HTMLElement | null>
+  hasAddMenu: boolean
+  menu: () => ReactNode
+  onCtxOpenChange: (open: boolean) => void
+}) {
+  const { t } = useTranslation('sidebar')
+  const groupStop = useIsGroupTabStop(groupKey)
+  const [ctxMounted, setCtxMounted] = useState(false)
+  const state = host ? (
+    <span
+      className="kettu-host-label__state"
+      data-opens-topology=""
+      title={t('topology.open')}
+      onClick={(event) => {
+        // The connection's state opens Network topology at this computer, not the group.
+        event.preventDefault()
+        event.stopPropagation()
+        openTopology({ select: computerNodeId(hostId) })
+      }}
+    >
+      <HostStateText host={host} compact />
+    </span>
+  ) : null
+  const row = (
+    <button
+      ref={handleRef}
+      type="button"
+      data-sidebar-row=""
+      data-sidebar-group={groupKey}
+      tabIndex={groupStop ? 0 : -1}
+      aria-expanded={open}
+      onClick={(event) => {
+        // A drag that ends on the heading clicks it; its list folds it then, if it was a press.
+        if (!event.defaultPrevented) onToggle()
+      }}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented) return
+        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          event.preventDefault()
+          onMoreOpenChange(true)
+        } else if (event.key === 'ArrowRight' && !open) onToggle()
+        else if (event.key === 'ArrowLeft' && open) onToggle()
+      }}
+      data-kettu-slot="sidebar-item"
+      className="ui-as-side__item ui-as-chat-folder kettu-host-row__item"
+    >
+      <span className="kettu-host-row__logo" aria-hidden>
+        <HostIcon platform={platform} className="size-[13.5px]" />
+      </span>
+      <HostHeadingName name={name} host={host} />
+      <span className="ui-as-chat-folder__arrow" aria-hidden>
+        <Glyph icon={ArrowRight01Icon} size={13} />
+      </span>
+      <RowEnd empty={!status && !state}>
+        <AnimatePresence initial={false} presenceAffectsLayout={false}>
+          {bots}
+        </AnimatePresence>
+        <span className="kettu-host-row__end">
+          {status}
+          {state}
+        </span>
+      </RowEnd>
+    </button>
+  )
+  const drawn = themed && (
+    <ThemedControl
+      of={themed}
+      control={row}
+      holds
+      roving
+      data={{
+        name,
+        platform,
+        local: hostId === null,
+        connection: host?.connection.state ?? 'local',
+        open,
+        canStart: hasAddMenu,
+        labels: {
+          more: t('row.moreFor', { title: name }),
+          new: t('hosts.newOn', { name }),
+          network: t('topology.open'),
+        },
+      }}
+      actions={{
+        more: opens((trigger) => (
+          <MenuPress trigger={trigger} open={moreOpen} onPress={onMoreOpenChange} ref={moreRef} />
+        )),
+        new: hasAddMenu
+          ? opens((trigger) => (
+              <MenuPress trigger={trigger} open={addOpen} onPress={onAddOpenChange} ref={addRef} />
+            ))
+          : null,
+        network: host ? () => openTopology({ select: computerNodeId(hostId) }) : null,
+      }}
+      parts={{
+        icon: <HostIcon platform={platform} className="size-[13.5px]" />,
+        state: host && <HostStateText host={host} />,
+        status,
+        bots,
+      }}
+    />
+  )
+  return (
+    <ContextMenu
+      onOpenChange={(next) => {
+        onCtxOpenChange(next)
+        if (next) setCtxMounted(true)
+      }}
+      onOpenChangeComplete={(next) => {
+        if (!next) setCtxMounted(false)
+      }}
+    >
+      <ContextMenuTrigger render={drawn ?? row} />
+      {ctxMounted && <ContextMenuContent>{menu()}</ContextMenuContent>}
+    </ContextMenu>
+  )
+}
 
 /** The route of a host online, else why or since when it is not. */
 function useHostStateLabel(host: OtherHost | null): string {

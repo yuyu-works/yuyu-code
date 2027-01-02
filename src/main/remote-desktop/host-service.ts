@@ -2372,17 +2372,20 @@ export class RemoteDesktopHostService {
     // could undo a later owner decision or wake a disconnected host.
     const target = viewer.inputTarget
     const current = () =>
-      viewer.inputTarget === target && !viewer.closing && viewer.mode === 'control'
+      !viewer.capture?.expire() &&
+      viewer.inputTarget === target &&
+      !viewer.closing &&
+      viewer.mode === 'control'
     if (parsed.type === 'input.releaseAll' || parsed.type === 'clipboard.cancel')
       viewer.clip?.blur()
     if (parsed.type === 'clipboard.cancel') return viewer.clip?.link.cancel()
     if (parsed.type === 'input' && this.sleepInput(viewer, parsed.event)) return
     if ((parsed.type === 'input' || parsed.type === 'clipboard') && !this.canInput(viewer)) return
-    if (target.paste && (parsed.type === 'input' || parsed.type === 'input.releaseAll')) {
+    const { image, paste } = target
+    if ((image || paste) && (parsed.type === 'input' || parsed.type === 'input.releaseAll')) {
       if (!current()) return
-      const image = target.image
       const event = parsed.type === 'input' ? parsed.event : undefined
-      const pending = image ? image.wait(event) : target.paste
+      const pending = image ? image.wait(event) : paste
       if (pending) {
         await pending
         if (!current() || (image && !image.allows(event))) return
@@ -2411,7 +2414,7 @@ export class RemoteDesktopHostService {
         const image = target.image
         const clipboard = this.clipboard
         if (!clipboard) return
-        const came = clipboard.receive(parsed, image)
+        const came = clipboard.receive(parsed, image, target.late)
         if (!came) return
         const write = () => clipboard.enqueue(() => this.handleClipboardText(viewer, came, current))
         const queued = image?.enqueueText(came.paste, write) ?? target.late?.then(write) ?? write()
@@ -4109,6 +4112,7 @@ export class RemoteDesktopHostService {
   ): Promise<void> {
     const target = viewer.inputTarget
     const run = (): Promise<void> => {
+      if (message.type === 'input' && !releasing) viewer.capture?.expire()
       if (paste && !paste.current()) return Promise.resolve()
       if (
         message.type === 'session.setMode' &&

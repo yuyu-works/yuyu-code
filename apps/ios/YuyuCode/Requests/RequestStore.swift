@@ -68,7 +68,7 @@ final class RequestStore {
   }
 
   private func all(in app: AppModel, on hosts: [HostModel]) -> [NeedItem] {
-    let needsYou = hosts.flatMap(\.homeGroups.needsYou)
+    let needsYou = hosts.flatMap(\.cachedNeedsYou)
     // Bot work sessions are read-only; escalated requests are answered on the host's bot_main chat.
     let botWaiting = hosts.flatMap { host in host.waitingBotMainSessions.map { (host: host, summary: $0) } }
     let runs = RoutineNeeds.items(waitingRuns(on: hosts), asks: asks) { [weak app] ref in
@@ -103,7 +103,7 @@ final class RequestStore {
       sessions.append(AskSource(host: host, sessionId: summary.id, changedAt: summary.updatedAt))
     }
 
-    for node in hosts.flatMap(\.homeGroups.needsYou) {
+    for node in hosts.flatMap(\.cachedNeedsYou) {
       if case .session(let summary) = node.kind, summary.waits { add(node.host, summary) }
       for agent in node.subagents where agent.waits { add(node.host, agent) }
       for child in node.children {
@@ -122,7 +122,7 @@ final class RequestStore {
 
   /// The tasks that wait for the user, whose views say what for.
   func tasks(on hosts: [HostModel]) -> [HomeNode] {
-    hosts.flatMap(\.homeGroups.needsYou).filter { $0.isTask && $0.ownWaits }
+    hosts.flatMap(\.cachedNeedsYou).filter { $0.isTask && $0.ownWaits }
   }
 }
 

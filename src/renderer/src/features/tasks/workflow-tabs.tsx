@@ -6,6 +6,7 @@ import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { openTaskOn } from '@renderer/stores/task-absence'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { openSession } from '@renderer/stores/view'
 import { stepAt } from './current-step'
 import { TaskRing } from './task-ring'
@@ -57,7 +58,8 @@ export function WorkflowTabs({
     if (lost) return onLost?.(to === 'source')
     left = { taskId: task.id, half: selected }
     if (to === 'workflow') return openTaskOn(task.id, hostOfPath(task.projectPath))
-    if (id) openSession(id, session?.projectPath ?? task.projectPath)
+    if (session) openSessionHome(session)
+    else if (id) openSession(id, task.projectPath)
   }
   return (
     <SegmentedControl

@@ -3207,16 +3207,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
       if (task.archivedAt !== undefined) archivedTasks.add(task.hostId + '/' + task.id);
       for (const step of task.steps ?? []) {
         for (const sid of taskStepSessions(step)) {
-          if (!sid.includes('/')) bySession.set(task.hostId + '/' + sid, task.id);
+          const full = stepSessionKey(task.hostId, sid);
+          const slash = full.indexOf('/');
+          if (slash > 0 && slash + 1 < full.length) bySession.set(full, task.hostId + '/' + task.id);
         }
       }
     }
     const now = Date.now();
     return inboxSenderThreads(Object.values(state.byKey), state.mutedByHost,
       (hostId, sessionId) => this.isSessionArchived(hostId + '/' + sessionId),
-      (hostId, taskId) => archivedTasks.has(hostId + '/' + taskId),
-      (hostId, sessionId) => this.findSession(hostId + '/' + sessionId)?.task?.taskId ??
-        bySession.get(hostId + '/' + sessionId),
+      (hostId, taskId) => archivedTasks.has(taskId.includes('/') ? taskId : hostId + '/' + taskId),
+      (hostId, sessionId) => {
+        const full = stepSessionKey(hostId, sessionId);
+        return bySession.get(full) ?? this.findSession(full)?.task?.taskId;
+      },
       this.inboxOffsets(now), now);
   }
 
@@ -9035,11 +9039,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
             this.bots = sortBotsHomeOrder(this.bots.filter((b: BotView): boolean => b.hostId !== id).concat(normalizedBots));
             this.lastBotList.set(client, request);
             this.botListGeneration.set(client, generation);
-            if (owner === this.cardOwner?.()) this.onCardBots?.(id);
             this.botChatsOrder.keepOnly(this.bots);
             this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== id)
               .concat(list.requests)
               .sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
+            if (owner === this.cardOwner?.()) this.onCardBots?.(id);
             this.botChannels = this.botChannels.filter((c: BotChannelView): boolean => c.hostId !== id).concat(list.channels);
             if (list.personalBotId !== undefined) {
               this.personalBotIdByHost = recordSet(this.personalBotIdByHost, id, list.personalBotId);
@@ -15565,6 +15569,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
       this.onCardUsage?.();
       selectionDirty = true;
       listsDirty = true;
+    } else if (update.botSessions !== undefined || update.botRequest !== undefined ||
+      update.botRequests !== undefined || update.remoteChanged !== undefined) {
+      this.onSessionCardChange?.();
     }
     if (selectionDirty) this.syncSelection();
     if (listsDirty) {
@@ -18211,6 +18218,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
       const val = await this.requestHost(hostId, 'remote.status', null);
       if (val !== null) {
         this.applyRemoteStatusRaw(hostId, val);
+        this.onSessionCardChange?.();
       }
     } catch {
       // Older hosts or transient disconnects may not return remote.status; retry on next connect or remote.changed.
@@ -18231,6 +18239,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup, BotSpendFea
     const statusTask = this.requestHost(hostId, 'remote.status', null).then((val: Object | null): void => {
       if (val !== null) {
         this.applyRemoteStatusRaw(hostId, val);
+        this.onSessionCardChange?.();
         loadedAny = true;
       }
     }).catch(captureError);

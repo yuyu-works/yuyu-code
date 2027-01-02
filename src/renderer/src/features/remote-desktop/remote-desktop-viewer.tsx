@@ -950,7 +950,7 @@ export function RemoteDesktopViewer({
     setDisplayMenuOpen(false)
   if (qualityMenuOpen && folded.includes('quality')) setQualityMenuOpen(false)
   const changed = shortcuts.scope !== undefined && shortcuts.scope !== editing?.scope
-  if (editing && (!shortcuts.reload || changed || !controls || !shortcuts.editable || locked))
+  if (editing && (!shortcuts.reload || changed || !controls || !shortcuts.editable))
     setEditing(undefined)
   const anyMenuOpen = localKeys || hudOpen
   const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
@@ -1127,6 +1127,7 @@ export function RemoteDesktopViewer({
             settings={shortcuts}
             literal={literal}
             create={!!editing?.create}
+            locked={!!locked}
             close={() => setEditing(undefined)}
             finalFocus={imeRef}
           />
