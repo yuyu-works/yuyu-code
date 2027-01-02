@@ -83,10 +83,16 @@ export function ProjectSessionRow({ defer, ...props }: Props) {
       }
       data-sort-past-limit={sortGroupKey && pastLimit ? '' : undefined}
     >
-      <div data-pick-id={id} className="ui-as-chat-row" data-indent={props.indent || undefined}>
+      <div
+        data-kettu-slot="session-row"
+        data-pick-id={id}
+        className="ui-as-chat-row"
+        data-indent={props.indent || undefined}
+      >
         <button
           type="button"
           className="ui-as-side__item ui-as-chat-row__link select-none"
+          data-kettu-slot="sidebar-item"
           data-sidebar-row=""
           data-session-id={id}
           data-row-stop={props.tabStopDisabled ? undefined : id}

@@ -3,17 +3,39 @@
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
 
+type FormatKind = 'clock' | 'wk' | 'md' | 'ymd'
+
+const FORMAT_OPTIONS: Record<FormatKind, Intl.DateTimeFormatOptions> = {
+  clock: { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'UTC' },
+  wk: { weekday: 'short', timeZone: 'UTC' },
+  md: { month: 'short', day: 'numeric', timeZone: 'UTC' },
+  ymd: { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' },
+}
+
+const formatterCache = new Map<string, Intl.DateTimeFormat>()
+
+/**
+ * Formats local wall-clock parts through a timezone-free UTC formatter by shifting the timestamp
+ * by the current local offset, so cached formatters stay accurate across runtime timezone changes.
+ */
+function formatLocalPart(date: Date, locale: string, kind: FormatKind): string {
+  const key = `${kind}:${locale}`
+  let dtf = formatterCache.get(key)
+  if (!dtf) {
+    if (formatterCache.size >= 64) formatterCache.clear()
+    dtf = new Intl.DateTimeFormat(locale, FORMAT_OPTIONS[kind])
+    formatterCache.set(key, dtf)
+  }
+  return dtf.format(date.getTime() - date.getTimezoneOffset() * 60_000)
+}
+
 function startOfDay(date: Date): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
 }
 
 export function formatInboxClock(at: number, locale: string): string {
   if (!Number.isFinite(at) || at <= 0) return ''
-  return new Intl.DateTimeFormat(locale, {
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).format(new Date(at))
+  return formatLocalPart(new Date(at), locale, 'clock')
 }
 
 /**
@@ -34,20 +56,17 @@ export function formatInboxTime(at: number, locale: string, now = Date.now()): s
     return isZh ? `${mins} 分钟` : `${mins} min`
   }
   const date = new Date(at)
-  const todayStart = startOfDay(new Date(now))
+  const nowDate = new Date(now)
+  const todayStart = startOfDay(nowDate)
   const dayStart = startOfDay(date)
-  if (dayStart === todayStart) return formatInboxClock(at, locale)
+  if (dayStart === todayStart) return formatLocalPart(date, locale, 'clock')
   const diffDays = Math.round((todayStart - dayStart) / DAY_MS)
   if (diffDays === 1) return isZh ? '昨天' : 'Yesterday'
   if (diffDays > 1 && diffDays < 7) {
-    return new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(date)
+    return formatLocalPart(date, locale, 'wk')
   }
-  const sameYear = date.getFullYear() === new Date(now).getFullYear()
-  return new Intl.DateTimeFormat(locale, {
-    month: 'short',
-    day: 'numeric',
-    ...(sameYear ? {} : { year: 'numeric' }),
-  }).format(date)
+  const sameYear = date.getFullYear() === nowDate.getFullYear()
+  return formatLocalPart(date, locale, sameYear ? 'md' : 'ymd')
 }
 
 /**
@@ -67,22 +86,19 @@ export function formatInboxDetailTime(at: number, locale: string, now = Date.now
     return isZh ? `${mins} 分钟前` : `${mins} min ago`
   }
   const date = new Date(at)
-  const clock = formatInboxClock(at, locale)
-  const todayStart = startOfDay(new Date(now))
+  const nowDate = new Date(now)
+  const clock = formatLocalPart(date, locale, 'clock')
+  const todayStart = startOfDay(nowDate)
   const dayStart = startOfDay(date)
   if (dayStart === todayStart) return isZh ? `今天 ${clock}` : `Today ${clock}`
   const diffDays = Math.round((todayStart - dayStart) / DAY_MS)
   if (diffDays === 1) return isZh ? `昨天 ${clock}` : `Yesterday ${clock}`
   if (diffDays > 1 && diffDays < 7) {
-    const day = new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(date)
+    const day = formatLocalPart(date, locale, 'wk')
     return `${day} ${clock}`
   }
-  const sameYear = date.getFullYear() === new Date(now).getFullYear()
-  const md = new Intl.DateTimeFormat(locale, {
-    month: 'short',
-    day: 'numeric',
-    ...(sameYear ? {} : { year: 'numeric' }),
-  }).format(date)
+  const sameYear = date.getFullYear() === nowDate.getFullYear()
+  const md = formatLocalPart(date, locale, sameYear ? 'md' : 'ymd')
   return isZh ? `${md} ${clock}` : `${md}, ${clock}`
 }
 
@@ -90,7 +106,7 @@ export function formatInboxDetailTime(at: number, locale: string, now = Date.now
 export function formatRoutineRunTime(at: number, locale: string, now = Date.now()): string {
   if (!Number.isFinite(at) || at <= 0) return ''
   const date = new Date(at)
-  const clock = formatInboxClock(at, locale)
+  const clock = formatLocalPart(date, locale, 'clock')
   const todayStart = startOfDay(new Date(now))
   const dayStart = startOfDay(date)
   if (dayStart === todayStart) return clock
@@ -98,10 +114,10 @@ export function formatRoutineRunTime(at: number, locale: string, now = Date.now(
   const isZh = locale.toLowerCase().startsWith('zh')
   if (diffDays === 1) return isZh ? `昨天 ${clock}` : `Yesterday ${clock}`
   if (diffDays > 1 && diffDays < 7) {
-    const day = new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(date)
+    const day = formatLocalPart(date, locale, 'wk')
     return `${day} ${clock}`
   }
-  const md = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }).format(date)
+  const md = formatLocalPart(date, locale, 'md')
   return `${md} ${clock}`
 }
 
@@ -109,7 +125,7 @@ export function formatRoutineRunTime(at: number, locale: string, now = Date.now(
 export function formatLaterTime(at: number, locale: string, now = Date.now()): string {
   if (!Number.isFinite(at) || at <= 0) return ''
   const date = new Date(at)
-  const clock = formatInboxClock(at, locale)
+  const clock = formatLocalPart(date, locale, 'clock')
   const todayStart = startOfDay(new Date(now))
   const dayStart = startOfDay(date)
   const diffDays = Math.round((dayStart - todayStart) / DAY_MS)
@@ -117,10 +133,10 @@ export function formatLaterTime(at: number, locale: string, now = Date.now()): s
   if (diffDays === 0) return clock
   if (diffDays === 1) return isZh ? `明天 ${clock}` : `Tomorrow ${clock}`
   if (diffDays > 1 && diffDays < 7) {
-    const day = new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(date)
+    const day = formatLocalPart(date, locale, 'wk')
     return `${day} ${clock}`
   }
-  const md = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }).format(date)
+  const md = formatLocalPart(date, locale, 'md')
   return `${md} ${clock}`
 }
 
@@ -130,20 +146,17 @@ export function formatEarlierTime(at: number, locale: string, now = Date.now()):
   const date = new Date(at)
   const todayStart = startOfDay(new Date(now))
   const dayStart = startOfDay(date)
-  if (dayStart === todayStart) return formatInboxClock(at, locale)
+  if (dayStart === todayStart) return formatLocalPart(date, locale, 'clock')
   const diffDays = Math.round((todayStart - dayStart) / DAY_MS)
   const isZh = locale.toLowerCase().startsWith('zh')
   if (diffDays === 1) {
-    return `${isZh ? '昨天' : 'Yesterday'} ${formatInboxClock(at, locale)}`
+    return `${isZh ? '昨天' : 'Yesterday'} ${formatLocalPart(date, locale, 'clock')}`
   }
   if (diffDays > 1 && diffDays < 7) {
-    const day = new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(date)
-    return `${day} ${formatInboxClock(at, locale)}`
+    const day = formatLocalPart(date, locale, 'wk')
+    return `${day} ${formatLocalPart(date, locale, 'clock')}`
   }
-  return new Intl.DateTimeFormat(locale, {
-    month: 'short',
-    day: 'numeric',
-  }).format(date)
+  return formatLocalPart(date, locale, 'md')
 }
 
 /** Human-friendly duration for the message header: `4 s`, `6 min`, `1 h 12 min`. */

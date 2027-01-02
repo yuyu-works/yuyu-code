@@ -10,7 +10,7 @@
 
 /* Align the waiting tags in mixed lists. The action grid can grow beyond this
    minimum (label plus its padding, gap and menu) for longer translations. */
-.k-ov-list:has(.k-ov-act[data-alternate]) .k-ov-tail {
+.k-ov-list[data-has-routine] .k-ov-tail {
   min-width: calc(4em + 48px);
 }
 
@@ -32,7 +32,7 @@
   pointer-events: auto;
 }
 
-.k-ov-row:is(:hover, :focus-within, [data-menu]) .k-ov-tail:has(.k-ov-acts) .k-ov-meta {
+.k-ov-main:not([data-pick]) .k-ov-row:is(:hover, :focus-within, [data-menu]) .k-ov-meta {
   visibility: hidden;
 }
 
