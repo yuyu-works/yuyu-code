@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import type { TFunction } from 'i18next'
 import { providerModelsCleared, type ModelProvider } from '@shared/providers'
 import { useShallow } from 'zustand/react/shallow'
 import { second, type UsageProvider } from '@shared/yuyu/usage-accounts'
@@ -135,6 +136,13 @@ export function amount(n: number, currency: string) {
   )
 }
 
-export function walletTotal(totals: Wallets['totals']) {
-  return totals.sums.map((v) => amount(v.amount, v.currency)).join(' + ')
+export function walletTotal({ title }: Pick<Wallets, 'title'>) {
+  return (title.sums ?? []).map((v) => amount(v.amount, v.currency)).join(' + ')
+}
+
+/** What stands in for a total that has no amount. */
+export function walletWord({ title }: Pick<Wallets, 'title'>, t: TFunction<'yuyu'>) {
+  if (title.kind === 'unlimited') return t('usagePage.unlimited')
+  if (title.kind === 'failed') return t('usagePage.failed')
+  return title.kind === 'metered' ? t('usagePage.metered') : '—'
 }

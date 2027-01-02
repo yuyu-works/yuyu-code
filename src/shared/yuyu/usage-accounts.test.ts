@@ -24,6 +24,7 @@ import {
   type UsageAccount,
   type UsageProvider,
 } from './usage-accounts'
+import { usageWallets, type WalletSource } from './usage-wallets'
 import cases from './usage-page-cases.json'
 
 // The examples use a fixed UTC offset, independent of the computer running the tests.
@@ -94,6 +95,29 @@ it.each(cases.balancePages)('orders and summarizes balances: $name', (row) => {
   expect(moneyTitle(providers)).toEqual(row.want.title)
   expect(moneyNeeds(providers)).toBe(row.want.needs)
   expect(moneyOrder(providers)).toEqual(row.want.order)
+})
+
+it.each(cases.balanceAccounts)('adds up the balances of several computers: $name', (row) => {
+  const sources = row.sources.map(
+    ({ host, provider }) =>
+      ({
+        id: host + '/' + provider.id,
+        hostId: host,
+        name: provider.name,
+        agents: [],
+        reader: provider.balanceSpec.reader,
+        balance: provider.balance,
+        provider,
+      }) as WalletSource,
+  )
+  const { visible, title, separate } = usageWallets(sources, new Set(['a', 'b', 'c']))
+  expect({
+    cards: visible.map(money),
+    kind: title.kind,
+    sums: title.sums ?? [],
+    failed: title.failed,
+    separate,
+  }).toEqual(row.want)
 })
 
 it.each(cases.secondTab)(

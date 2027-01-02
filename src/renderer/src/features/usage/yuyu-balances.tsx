@@ -11,7 +11,7 @@ import { syncHostModelProviderBalance } from '@renderer/stores/agent-providers'
 import { useHostName } from '@renderer/stores/window-host'
 import { setUsageView, useUsageStore } from '@renderer/stores/usage'
 import type { PlanQuotaState } from './use-plan-quota'
-import { amount, walletTotal, type Wallet, type Wallets } from './yuyu-money'
+import { amount, walletTotal, walletWord, type Wallet, type Wallets } from './yuyu-money'
 import './yuyu-balances.css'
 
 function settings(w: Wallet) {
@@ -66,7 +66,7 @@ function Figure({ w }: { w: Wallet }) {
   const { t: u } = useTranslation('usage')
   const m = money(w)
   const value =
-    m.kind === 'quota'
+    m.kind === 'quota' || m.kind === 'keyQuota'
       ? amount(m.left, m.currency)
       : m.kind === 'amount' || m.kind === 'out'
         ? amount(m.amount, m.currency)
@@ -130,9 +130,11 @@ function WalletCard({ w, quota }: { w: Wallet; quota: PlanQuotaState }) {
         ? t('usagePage.out')
         : m.kind === 'unlimited'
           ? t('usagePage.uncapped')
-          : m.kind === 'amount' && !parts.length
-            ? t('usagePage.remaining')
-            : null
+          : m.kind === 'keyQuota'
+            ? t('usagePage.keys')
+            : m.kind === 'amount' && !parts.length
+              ? t('usagePage.remaining')
+              : null
   return (
     <article className="k-u-card y-wallet">
       <Brand w={w} />
@@ -239,7 +241,7 @@ function Spend({ data }: { data: Wallets }) {
   const tile = useUsageStore((s) => s.tile)
   const { t } = useTranslation('yuyu')
   const blind = !data.visible.length
-  const { sums, kind } = data.totals
+  const { sums = [] } = data.title
   const days = tile?.days ?? []
   const currencies = blind
     ? [...new Set(days.flatMap((d) => d.costs?.map((v) => v.currency) ?? []))]
@@ -249,7 +251,7 @@ function Spend({ data }: { data: Wallets }) {
     <section className="k-u-card y-spend">
       <header className="k-u-card__head">
         <h3>
-          {t(blind ? 'usagePage.lastMonth' : kind === 'keys' ? 'usagePage.keys' : 'usagePage.sum')}
+          {t(blind ? 'usagePage.lastMonth' : data.keysOnly ? 'usagePage.keys' : 'usagePage.sum')}
         </h3>
         {!blind && <small>{t('usagePage.known')}</small>}
       </header>
@@ -301,11 +303,11 @@ export function WalletStrip({ data }: { data: Wallets }) {
   return (
     <section className="y-stats">
       <header className="y-heading">
-        <h2>{t('limits.balance')}</h2>
+        <h2>{data.keysOnly ? y('usagePage.keys') : t('limits.balance')}</h2>
         <span className="y-meta">
           {data.needs
             ? y('usagePage.attention', { n: data.needs })
-            : walletTotal(data.totals) || y('usagePage.metered')}
+            : walletTotal(data) || walletWord(data, y)}
         </span>
       </header>
       <div className="k-u-card y-wallet-strip">

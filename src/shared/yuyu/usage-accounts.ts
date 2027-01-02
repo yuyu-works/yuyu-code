@@ -1,5 +1,5 @@
 import type { PlanAttention } from '../plan-subscriptions'
-import type { ProviderBalance } from '../providers'
+import type { ProviderBalance, ProviderBalanceScope } from '../providers'
 import { apiReading } from './usage-balance'
 
 export interface UsageWindow {
@@ -313,14 +313,24 @@ export interface UsageProvider {
   local?: boolean
   reader?: string | null
   balance?: ProviderBalance | null
+  /** The scope its synced copies settled on; without it, what its own reading says. */
+  scope?: ProviderBalanceScope
 }
-function readMoney({ local, reader, balance }: UsageProvider) {
+/** What a reading says of its own scope. Older computers report a cap without naming one. */
+export function knownScope(balance?: ProviderBalance | null): ProviderBalanceScope | undefined {
+  return balance?.scope ?? (balance?.unlimited || (balance?.limit ?? 0) > 0 ? 'key' : undefined)
+}
+export function balanceScope({ scope, balance, reader }: UsageProvider): ProviderBalanceScope {
+  const gateway = reader === 'new-api' || reader === 'sub2api'
+  return scope ?? knownScope(balance) ?? (gateway ? 'key' : 'account')
+}
+function readMoney(provider: UsageProvider) {
+  const { local, reader, balance } = provider
   if (local) return { kind: 'local' } as const
-  // Older readers can report a cap without indicating the scope.
   const value = apiReading({
     isLocal: false,
     balanceSpec: reader ? { reader } : null,
-    balance: balance?.limit && !balance.scope ? { ...balance, scope: 'key' } : (balance ?? null),
+    balance: balance ? { ...balance, scope: balanceScope(provider) } : null,
   })
   if (
     value.kind === 'failed' &&
@@ -352,6 +362,13 @@ export function money(provider: UsageProvider) {
       currency: value.currency,
       tone: value.left <= 0 ? 'bad' : value.usedPercent >= 80 ? 'warn' : 'ok',
     } as const
+  if (value.kind === 'amount' && value.keyQuota)
+    return {
+      kind: 'keyQuota',
+      left: value.amount,
+      currency: value.currency,
+      tone: value.amount <= 0 ? 'bad' : 'ok',
+    } as const
   if (value.kind === 'amount')
     return {
       kind: value.amount <= 0 ? 'out' : 'amount',
@@ -362,7 +379,7 @@ export function money(provider: UsageProvider) {
 }
 export type BalanceReading = ReturnType<typeof money>
 export function balanceRank(m: BalanceReading) {
-  if (m.kind === 'out' || (m.kind === 'quota' && m.tone === 'bad')) return 0
+  if (m.kind === 'out' || ('tone' in m && m.tone === 'bad')) return 0
   if (m.kind === 'key') return 1
   if (m.kind === 'failed') return 2
   if (m.kind === 'quota' && m.tone === 'warn') return 3
@@ -382,41 +399,48 @@ export function moneyOrder(list: readonly UsageProvider[]) {
     none: items.filter(blind).map((x) => x.id),
   }
 }
-export function balanceSums(providers: Iterable<UsageProvider>) {
-  const amounts = new Map<string, number>(),
-    keys = new Map<string, number>()
-  for (const provider of providers) {
-    const v = readMoney(provider)
-    if (v.kind !== 'quota' && v.kind !== 'amount' && v.kind !== 'failed') continue
-    const balance = provider.balance
-    if (!balance || balance.total === null || !Number.isFinite(balance.total) || balance.total <= 0)
-      continue
-    const group = v.keyQuota ? keys : amounts
-    group.set(balance.currency, (group.get(balance.currency) ?? 0) + balance.total)
+/** Each currency's sum over successful readings; a failed one keeps its old amount on its card. */
+function balanceSums(readings: readonly BalanceReading[], keys: boolean) {
+  const amounts = new Map<string, number>()
+  for (const m of readings) {
+    const value = keys ? ('left' in m ? m.left : -1) : 'amount' in m ? m.amount : -1
+    if (value < 0 || !('currency' in m)) continue
+    amounts.set(m.currency, (amounts.get(m.currency) ?? 0) + value)
   }
   const rank = (c: string) => (c === 'CNY' ? 0 : c === 'USD' ? 1 : 2)
-  const sums = [...(amounts.size ? amounts : keys)]
+  return [...amounts]
     .sort(([a], [b]) => rank(a) - rank(b))
     .map(([currency, n]) => ({ currency, amount: Math.round(n * 100) / 100 }))
-  return { kind: amounts.size ? 'sum' : 'keys', sums }
 }
-export function moneyTitle(list: readonly UsageProvider[]) {
-  const values = list.map(money).filter((m) => m.kind !== 'local')
+/** `cards` decide the kind and its counts; `totals` holds each account once, for the sums. */
+export function moneyTitle(
+  cards: readonly UsageProvider[],
+  totals: readonly BalanceReading[] = cards.map(money),
+  separate = false,
+) {
+  const shown = cards.filter((p) => !p.local)
+  const wallet = shown.some((p) => balanceScope(p) === 'account')
+  const values = shown.map(money)
   const out = values.filter((m) => balanceRank(m) === 0).length
   const key = values.filter((m) => m.kind === 'key').length
   const failed = values.filter((m) => m.kind === 'failed').length
-  if (out + key) return { kind: 'need', count: out + key, out, key, failed }
-  const total = balanceSums(list)
-  if (total.sums.length) return { ...total, failed }
-  const has = (kind: string) => values.some((x) => x.kind === kind)
+  const amounts = balanceSums(totals, false)
+  const limits = wallet ? [] : balanceSums(totals, true)
+  const sums = amounts.length ? amounts : limits
+  if (out + key) return { kind: 'need', count: out + key, out, key, sums, failed }
+  if (sums.length) return { kind: amounts.length ? 'sum' : 'keys', sums, failed }
+  if (separate) return { kind: 'separate', failed }
+  const kinds = new Set(
+    shown.filter((p) => !wallet || balanceScope(p) === 'account').map((p) => money(p).kind),
+  )
   return {
-    kind: has('unlimited')
+    kind: kinds.has('unlimited')
       ? 'unlimited'
       : failed
         ? 'failed'
-        : has('unread')
+        : kinds.has('unread')
           ? 'reading'
-          : values.length
+          : shown.length
             ? 'metered'
             : 'none',
     failed,
