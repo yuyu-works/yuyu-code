@@ -182,6 +182,14 @@ export struct YuyuHomeRoute {
         this.store.showToast(projectStrings(this.language).computerOffline, '', undefined, 'alert');
         return;
       }
+      const botListState = this.store.homeListReads[entry.hostId + '/bots'];
+      if (botListState === 'failed' || botListState === 'unsupported') {
+        this.pendingBotLoads.delete(blockKey);
+        this.setBotLoading(blockKey, false);
+        this.store.showToast(formatBotActionFailure(homeWords(this.language).failed, undefined, this.language),
+          '', undefined, 'alert');
+        return;
+      }
       if (this.store.hasCurrentBotList(entry.hostId)) {
         ready.push([blockKey, entry]);
       }
@@ -251,6 +259,15 @@ export struct YuyuHomeRoute {
       return;
     }
     if (!this.store.hasCurrentBotList(hostId)) {
+      const botListState = this.store.homeListReads[hostId + '/bots'];
+      if (botListState === 'unsupported') {
+        this.store.showToast(formatBotActionFailure(homeWords(this.language).failed, undefined, this.language),
+          '', undefined, 'alert');
+        return;
+      }
+      if (botListState === 'failed') {
+        void this.store.refreshBots(hostId);
+      }
       // Queue until bots.list finishes reading so the user does not need to tap Show more a second time.
       this.pendingBotLoads.set(blockKey, { hostId, botId });
       this.setBotLoading(blockKey, true);

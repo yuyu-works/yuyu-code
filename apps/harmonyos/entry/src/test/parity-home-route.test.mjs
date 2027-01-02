@@ -1330,3 +1330,49 @@ test('APP_INACTIVE_PRIVACY_KEY (losing focus / incoming call / control center) s
   page.inactive = false;
   assert.equal(render().dragBlocked, false);
 });
+
+
+test('bots.list failure while still connected stops Show more spinner, shows failure toast, and lets user retry', async () => {
+  const bot = helper('a');
+  bot.chatPage = { open: { total: 12, before: { at: 50, id: 'second' } }, archived: { total: 0, before: null }, removed: [] };
+  const { scope, store, page, render } = fixture('Home', { bots: [bot] });
+  scope.ready = false;
+  store.homeListReads = { 'a/bots': 'reading' };
+  const toasts = [];
+  const refreshed = [];
+  const loaded = [];
+  store.showToast = (msg) => toasts.push(msg);
+  store.refreshBots = async (hostId) => {
+    refreshed.push(hostId);
+    store.homeListReads = { ...store.homeListReads, [hostId + '/bots']: 'reading' };
+  };
+  store.loadBotChats = async (hostId, botId) => {
+    loaded.push([hostId, botId]);
+    bot.chatPage.open.before = null;
+    return 'done';
+  };
+
+  // Tap Show more while bots.list is reading -> spinner turns on
+  render().onExpandMore('bot:a/bot', 'a', 'bot', false);
+  assert.deepEqual(render().loadingBotKeys, ['bot:a/bot']);
+  assert.equal(toasts.length, 0);
+
+  // bots.list fails while host remains connected -> spinner stops and failure toast appears
+  store.homeListReads = { 'a/bots': 'failed' };
+  page.sync();
+  assert.deepEqual(render().loadingBotKeys, [], 'spinner must stop on bots.list failure');
+  assert.equal(toasts.length, 1, 'failure toast must be shown');
+  assert.match(toasts[0], /Couldn’t read sessions|没读到/);
+  assert.deepEqual(loaded, []);
+
+  // User taps Show more again -> retries refreshBots, shows spinner, then finishes loadBotChats once ready
+  render().onExpandMore('bot:a/bot', 'a', 'bot', false);
+  assert.deepEqual(refreshed, ['a'], 'retrying Show more after bots.list failure must trigger refreshBots');
+  assert.deepEqual(render().loadingBotKeys, ['bot:a/bot']);
+  scope.ready = true;
+  store.homeListReads = { 'a/bots': 'ready' };
+  page.sync();
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(loaded, [['a', 'bot']]);
+  assert.deepEqual(render().loadingBotKeys, []);
+});
