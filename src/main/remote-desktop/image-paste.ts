@@ -46,15 +46,16 @@ export class ImagePaste {
     this.previous = input.image
     if (this.previous?.declined) this.previous.finish(false)
     this.before = beforeImage(input)
-    this.preceding = input.paste
+    const first = input.paste
+    this.preceding = first
     const aim = () => {
-      this.preceding = undefined
+      if (this.preceding === first) this.preceding = undefined
       if (this.previous?.failed) this.failed = true
       this.previous = undefined
       this.focus = focus()
     }
-    if (this.preceding)
-      input.paste = this.preceding.then(() => {
+    if (first)
+      input.paste = first.then(() => {
         aim()
         return this.result.promise
       })
@@ -78,12 +79,18 @@ export class ImagePaste {
 
   /** The picture itself still needs the writer. Only reserve it once the picture is done. */
   enqueueText(paste: boolean, enqueue: () => Promise<void>): Promise<void> {
+    if (paste && this.declined && !this.waiting) {
+      // An Enter after this text still has the missing picture before it.
+      const run = () => (this.discarded ? undefined : enqueue())
+      const work = (this.preceding ? this.preceding.then(run) : enqueue()).finally(() => {
+        if (this.preceding === work) this.preceding = undefined
+      })
+      this.preceding = work
+      return work
+    }
     const before = this.input.paste
     if (!before) return enqueue()
-    if (paste) {
-      this.waiting = true
-      if (this.declined) this.finish(false)
-    }
+    if (paste) this.waiting = true
     return before.then(() => {
       if (this.discarded || (paste && this.failed && this.cut)) return
       return enqueue()
@@ -139,14 +146,14 @@ export class ImagePaste {
       return this.waiting ? this.input.paste : this.preceding
     }
     if (event && event.kind !== 'key' && event.kind !== 'text') return
-    // Once a paste or an Enter follows it, the rest has to stay behind that.
+    // Once an Enter follows it, the rest has to stay behind that.
     if (this.declined && !this.waiting) {
       if (event?.kind !== 'key' || (event.code !== 'Enter' && event.code !== 'NumpadEnter'))
         return this.preceding
       this.finish(false)
     }
     this.waiting = true
-    return this.input.paste
+    return this.input.paste ?? Promise.resolve()
   }
 
   allows(event?: RemoteDesktopInputEvent): boolean {

@@ -871,6 +871,32 @@ describe('input following an image paste', () => {
     h.send({ type: 'input', event: { kind: 'text', text: 'after' } })
     await advance(450)
     expect(h.inputs()).toEqual([paste, { kind: 'text', text: 'after' }])
+    // The picture before both is missing, so what was meant to go with it is not sent.
+    h.send({ type: 'input', event: ENTER })
+    await advance()
+    expect(h.inputs()).toHaveLength(2)
+    h.send({ type: 'input', event: ENTER })
+    expect(h.inputs()).toHaveLength(3)
+  })
+
+  it('leaves the picture on its way alone when the end of another is late', async () => {
+    const h = await ready()
+    const finish = await h.image()
+    for (const id of [3, 5]) h.send({ type: 'clipboard.target', id })
+    finish()
+    await advance(250)
+    // The second was replaced, and the third is next. Only then comes the fourth.
+    h.send({ type: 'clipboard.target', id: 7 })
+    h.clip.push(clipFrame(4, 3))
+    const last = h.png.slice()
+    last[40]++
+    const info = new TextEncoder().encode(JSON.stringify(imageInfo(last)))
+    h.clip.push(clipFrame(1, 5, last.length, info, true))
+    await advance()
+    h.clip.push(clipFrame(3, 5, 0, last))
+    await advance(250)
+    expect(h.images).toEqual([h.png, last])
+    expect(h.inputs()).toEqual([paste, paste])
   })
 
   it('keeps text behind a paste that precedes a declined picture', async () => {

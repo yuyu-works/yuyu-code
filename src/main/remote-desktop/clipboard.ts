@@ -39,7 +39,9 @@ const LOOKS_AFTER_MS = [100, 300, 700, 1_500]
  * How long an app that is told to paste has the clipboard to itself. On Windows only one at a time
  * can open it, and an app that is turned away pastes nothing.
  */
-export const PASTE_MS = 200
+export /** Pictures that may wait for their contents at once. */
+const MAX_PICTURES = 8
+const PASTE_MS = 200
 
 // The host and every viewer window may refer to the same native clipboard.
 const systemWrites = new WeakMap<TextClipboard, Promise<void>>()
@@ -392,10 +394,10 @@ export class ClipboardShare {
         file = { id, focus: this.focus, input: viewer.inputTarget }
         if (viewer.mode !== 'control' || viewer.paused || images.has(id)) return
         if (viewer.inputTarget.late) this.newest?.abort()
-        // One transfer and one subsequent offer can be in flight together. A third picture
-        // takes the place of the one that waits, not of the one on its way.
+        // The device says which picture a newer one replaces. That can arrive after this, and
+        // the count alone does not tell the one that waits from the one on its way.
         const open = [...images.values()].filter((other) => other.pending && !other.pressed)
-        if (open.length >= 2) open.at(-1)!.finish(false)
+        if (open.length >= MAX_PICTURES) open.at(-1)!.finish(false)
         const image = new ImagePaste(viewer.inputTarget, () => images.delete(id))
         images.set(id, image)
         // What was typed right behind it could not know, as with an offer declined before a switch.
