@@ -49,6 +49,7 @@ import {
   getReenterableRemoteDesktopSession,
   pasteIntoRemoteDesktop,
   isRemoteDesktopSessionAlive,
+  mergeWindowChoice,
   pruneRemoteDesktopSessions,
   reconcileRemoteDesktopModifiers,
   reconnectRemoteDesktopSession,
@@ -5966,9 +5967,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     async (how) => {
       const t = await besideWindow()
       if (how === 'read-only') {
-        t.mode('control', 'v')
-        await toggleRemoteDesktopReadOnly('pointer')
-        t.mode('view', 'near')
+        mergeWindowChoice('pointer', { watchOnly: 'user', choiceAt: Date.now() + 1_000 })
         expect(t.snapshot().watchOnly).toBe('user')
       }
       if (how === 'locked') t.control({ type: 'notice', code: 'screen_locked', message: '' })
