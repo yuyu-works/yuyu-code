@@ -535,6 +535,11 @@
   color: var(--thread-ink);
 }
 
+.k-ov-row > .k-ov-title:only-child,
+.k-ov-l1 > .k-ov-title:only-child {
+  margin-inline-start: 28px;
+}
+
 .k-ov-rename {
   flex: 0 1 240px;
   min-width: 120px;
