@@ -10496,6 +10496,76 @@ describe('full viewer sound', () => {
     expect(line.handle.send).toHaveBeenCalledExactlyOnceWith({ type: 'audio.mute', on: false })
     expect(localStorage.getItem('rd.mute.one')).toBe('0')
   })
+  it.each(['click', 'early click', 'unmute'])(
+    'frees the mute button after five seconds without an answer: %s',
+    (how) => {
+      const { line, viewer } = setup()
+      viewer.output(['audio.listen', 'audio.mute'])
+      viewer.toggle()
+      viewer.control(true)
+      const state = (on: boolean) =>
+        viewer.receive({ type: 'audio.mute.state', state: on ? 'on' : 'off', requested: on })
+      const sent = () => vi.mocked(line.handle.send).mock.calls.length
+      const on = how !== 'unmute'
+      if (how !== 'early click') state(!on)
+      viewer.mute(on)
+      const first = sent()
+      expect(viewer.snapshot().muteAsking).toBe(true)
+      vi.advanceTimersByTime(4_999)
+      expect(viewer.snapshot().muteAsking).toBe(true)
+      if (how !== 'early click') {
+        viewer.mute(on)
+        expect(sent()).toBe(first)
+      }
+      vi.advanceTimersByTime(1)
+      expect(viewer.snapshot().muteAsking).toBeUndefined()
+      expect(viewer.snapshot().muteNotice?.reason).toBe('unanswered')
+      if (how === 'early click') {
+        // What was clicked before the host said anything is not done long after.
+        state(false)
+        expect(sent()).toBe(0)
+        expect(viewer.snapshot()).toMatchObject({ muteAsking: undefined, muteNotice: undefined })
+        return
+      }
+      viewer.mute(on)
+      expect(sent()).toBe(first + 1)
+      expect(viewer.snapshot().muteAsking).toBe(true)
+      vi.advanceTimersByTime(5_000)
+      state(on)
+      expect(viewer.snapshot()).toMatchObject({
+        mute: { requested: on },
+        muteAsking: undefined,
+        muteNotice: undefined,
+      })
+      expect(localStorage.getItem('rd.mute.one')).toBe(on ? '1' : '0')
+      vi.advanceTimersByTime(60_000)
+      expect(viewer.snapshot().muteNotice).toBeUndefined()
+      expect(sent()).toBe(first + 1)
+    },
+  )
+  it('keeps the choice of this session when the browser stores nothing', () => {
+    const { viewer } = setup(true)
+    viewer.toggle()
+    expect(localStorage.getItem('rd.sound.one')).toBe('1')
+    const store = localStorage.setItem
+    localStorage.setItem = () => {
+      throw new Error('Not allowed')
+    }
+    const reconnect = () => {
+      const next = session()
+      viewer.attach(next.handle)
+      return next.listen.mock.calls.some(([on]) => on)
+    }
+    viewer.toggle()
+    expect(reconnect()).toBe(false)
+    viewer.toggle()
+    expect(reconnect()).toBe(true)
+    viewer.toggle()
+    localStorage.setItem = store
+    viewer.toggle()
+    localStorage.setItem('rd.sound.one', '0')
+    expect(reconnect()).toBe(false)
+  })
   it('is opt-in per computer and releases the output when the full viewer goes away', () => {
     const { line, player, viewer, make } = setup()
     expect(line.listen).not.toHaveBeenCalled()
