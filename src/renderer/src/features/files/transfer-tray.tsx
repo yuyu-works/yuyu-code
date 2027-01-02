@@ -87,7 +87,7 @@ export function TransferTray() {
   if (items.length === 0) return null
 
   const activeCount = items.filter((item) => item.state === 'running').length
-  const hasCompleted = items.some((item) => item.state === 'done')
+  const hasClearable = items.some((item) => item.state !== 'running' && item.state !== 'error')
 
   return (
     <aside
@@ -113,7 +113,7 @@ export function TransferTray() {
               : t('transfer.trayTitle')}
           </span>
         </button>
-        {hasCompleted && (
+        {hasClearable && (
           <button
             type="button"
             className="shrink-0 rounded px-1.5 py-0.5 text-xs text-tertiary transition-colors hover:bg-muted hover:text-foreground"

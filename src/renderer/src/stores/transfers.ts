@@ -79,10 +79,10 @@ function giveUp(item: RemoteTransferItem | undefined): void {
   void window.kettu.remote.cancelTransfer(item.id).catch(() => {})
 }
 
-/** Clears completed transfers only; failed rows stay retryable until dismissed individually. */
+/** Clears finished transfers while keeping active and failed rows until handled or dismissed. */
 export function clearCompletedTransfers(): void {
   useTransfersStore.setState((state) => ({
-    items: state.items.filter((item) => item.state !== 'done'),
+    items: state.items.filter((item) => item.state === 'running' || item.state === 'error'),
   }))
 }
 
