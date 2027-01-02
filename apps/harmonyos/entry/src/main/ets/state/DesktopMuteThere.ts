@@ -1,6 +1,6 @@
 import type { RemoteDesktopMuteStatus } from '../../../../../yuyu_kit/src/main/ets/index';
 
-export type DesktopMuteNotice = 'local' | 'unsupported' | 'denied';
+export type DesktopMuteNotice = 'local' | 'unsupported' | 'denied' | 'timeout';
 
 export interface DesktopMuteContext {
   listening: boolean;
@@ -58,6 +58,12 @@ export class DesktopMuteThere {
     this.pendingTarget = undefined;
   }
 
+  timeout(): DesktopMuteStep {
+    if (this.pendingTarget === undefined) return this.step();
+    this.pendingTarget = undefined;
+    return this.step(undefined, this.visible ? 'timeout' : undefined);
+  }
+
   private step(send?: boolean, notice?: DesktopMuteNotice, save?: boolean): DesktopMuteStep {
     const out: DesktopMuteStep = {
       visible: this.visible,
@@ -102,12 +108,7 @@ export class DesktopMuteThere {
     this.pendingTarget = next;
     this.autoSent = true;
     this.deniedShown = false;
-    let save: boolean | undefined;
-    if (!next && this.saved) {
-      this.saved = false;
-      save = false;
-    }
-    return this.step(next, undefined, save);
+    return this.step(next);
   }
 
   receive(status: RemoteDesktopMuteStatus): DesktopMuteStep {
@@ -146,15 +147,15 @@ export class DesktopMuteThere {
       return this.step(undefined, 'local', save);
     }
 
-    this.requested = status.requested;
+    this.requested = this.control ? status.requested : false;
 
     let save: boolean | undefined;
     if (this.pendingTarget !== undefined && status.requested === this.pendingTarget) {
       const confirmed = this.pendingTarget;
       this.pendingTarget = undefined;
-      if (confirmed && !this.saved) {
-        this.saved = true;
-        save = true;
+      if (confirmed !== this.saved) {
+        this.saved = confirmed;
+        save = confirmed;
       }
     }
     return this.step(undefined, undefined, save);

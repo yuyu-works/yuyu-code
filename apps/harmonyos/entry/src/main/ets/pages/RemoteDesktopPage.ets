@@ -469,7 +469,8 @@ struct DesktopStage {
         if (!this.visible || this.desktopOutput !== output) return;
         const copy = desktopControlsStrings(this.language);
         showAppToast(notice === 'local' ? copy.muteLocal :
-          notice === 'unsupported' ? copy.muteUnsupported : copy.muteDenied);
+          notice === 'unsupported' ? copy.muteUnsupported :
+          notice === 'timeout' ? copy.muteTimedOut : copy.muteDenied);
       },
       log: (line: string): void => { hilog.info(0x0000, 'YuyuCode', '%{public}s', line); },
       language: this.language,

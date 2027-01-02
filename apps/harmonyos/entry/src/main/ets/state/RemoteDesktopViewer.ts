@@ -102,6 +102,7 @@ export class RemoteDesktopViewer {
   private audio?: DesktopListening;
   private readonly mute = new DesktopMuteThere();
   private muteSendId = 0;
+  private muteTimer?: ReturnType<typeof setTimeout>;
   private speaking = false;
   private readonly clipboard = new RemoteDesktopClipboardShare();
   private supportsImages = false;
@@ -1416,7 +1417,14 @@ export class RemoteDesktopViewer {
     }
   }
 
+  private clearMuteTimer(): void {
+    clearTimeout(this.muteTimer);
+    this.muteTimer = undefined;
+  }
+
   private stopAudio(): void {
+    this.clearMuteTimer();
+    this.muteSendId++;
     this.audio?.close();
     this.audio = undefined;
   }
@@ -1427,12 +1435,28 @@ export class RemoteDesktopViewer {
 
   private muteStep(step: DesktopMuteStep): void {
     const host = this.binding?.link.hostId;
+    if (!this.mute.pending) this.clearMuteTimer();
     if (step.save !== undefined && host) this.output.audio?.saveMute?.(host, step.save);
-    if (step.send !== undefined && this.binary?.canMuteThere && this.state.control) {
-      const sendId = ++this.muteSendId;
-      void this.binary.muteThere(step.send).catch((): void => {
-        if (this.muteSendId === sendId) this.mute.clearPending();
-      });
+    if (step.send !== undefined) {
+      if (this.binary?.canMuteThere && this.state.control) {
+        this.clearMuteTimer();
+        const sendId = ++this.muteSendId;
+        this.muteTimer = setTimeout((): void => {
+          this.muteTimer = undefined;
+          if (this.closed || this.muteSendId !== sendId || !this.mute.pending) return;
+          this.muteStep(this.mute.timeout());
+          this.publish();
+        }, 5000);
+        void this.binary.muteThere(step.send).catch((): void => {
+          if (this.muteSendId !== sendId) return;
+          this.clearMuteTimer();
+          this.mute.clearPending();
+          if (!this.closed) this.publish();
+        });
+      } else {
+        this.clearMuteTimer();
+        this.mute.clearPending();
+      }
     }
     if (step.notice !== undefined && !this.closed) this.output.muteNotice?.(step.notice);
   }
