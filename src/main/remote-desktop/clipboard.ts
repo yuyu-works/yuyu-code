@@ -226,6 +226,8 @@ export class ClipboardShare {
   private assembler = new ClipboardAssembler()
   /** What the clipboard held when last looked at, which is not sent again. */
   private known: ClipboardText = { kind: 'none' }
+  /** The change number that goes with it. Null when there is none to tell by. */
+  private knownAt: Promise<number | null> = Promise.resolve(null)
   private looks: NodeJS.Timeout[] = []
   private nextId = 0
   private writes = 0
@@ -302,7 +304,7 @@ export class ClipboardShare {
         const writing = write(() => {
           // Record a committed write even when cancellation beats its reply.
           this.known = { kind: 'none' }
-          this.lastChange = this.own = written = this.sequence()
+          this.lastChange = this.own = this.knownAt = written = this.sequence()
         }, expected)
         this.writing = writing
         try {
@@ -534,7 +536,7 @@ export class ClipboardShare {
     const writing = this.clipboard.write(text, signal).then(
       () => {
         this.known = { kind: 'text', text }
-        this.own = this.sequence()
+        this.own = this.knownAt = this.sequence()
         this.leaveForPaste()
       },
       (error: unknown) => {
@@ -598,12 +600,34 @@ export class ClipboardShare {
     this.answered = turn
     const before = this.known
     this.known = now
+    const differs = now.kind !== before.kind || textOf(now) !== textOf(before)
+    // Only after reading, which can make an app put its text there and so count as a change.
+    if (differs || !send) this.knownAt = this.sequence()
     if (send && now.kind === 'none') return this.lookMedia(peer, writes)
-    if (send && now.kind === 'text' && textOf(before) !== now.text) peer.clip?.()?.link.cancel()
-    if (!send || (now.kind === before.kind && textOf(now) === textOf(before))) return
+    if (!send || (!differs && !(await this.copiedAgain(now, peer, writes)))) return
+    if (now.kind === 'text') peer.clip?.()?.link.cancel()
     if (now.kind === 'long') peer.send({ type: 'clipboard.long' })
     if (now.kind !== 'text') return
     for (const part of clipboardParts(this.nextId++, now.text)) peer.send(part)
+  }
+
+  /** The same text copied again is news to a device that holds something else by now. */
+  private async copiedAgain(
+    now: ClipboardText,
+    peer: ClipboardPeer,
+    writes: number,
+  ): Promise<boolean> {
+    const stamp = await this.sequence()
+    let at: Promise<number | null>
+    let last: number | null
+    do {
+      at = this.knownAt
+      last = await at
+    } while (at !== this.knownAt)
+    if (this.peer !== peer || this.writes !== writes || this.known !== now) return false
+    if (stamp === null || stamp === last) return false
+    this.knownAt = Promise.resolve(stamp)
+    return last !== null
   }
 
   private async lookMedia(peer: ClipboardPeer, writes: number): Promise<void> {
