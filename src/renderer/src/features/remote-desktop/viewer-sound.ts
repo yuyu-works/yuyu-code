@@ -99,6 +99,8 @@ export class ViewerSound {
   private muteDue: 'saved' | 'click' | undefined
   private wanted = false
   private retried = false
+  /** The speaker's last choice here, when the browser keeps nothing. */
+  private unsaved: boolean | undefined
   private readonly key: string
 
   constructor(
@@ -154,6 +156,7 @@ export class ViewerSound {
     } catch {
       /* storage is optional */
     }
+    this.wanted = this.unsaved ?? this.wanted
     this.start()
   }
   output(capabilities: string[] | undefined) {
@@ -274,8 +277,9 @@ export class ViewerSound {
     try {
       if (this.preference) void this.preference(this.id, this.wanted).catch(() => {})
       else localStorage.setItem(this.key, this.wanted ? '1' : '0')
+      this.unsaved = undefined
     } catch {
-      /* storage is optional */
+      this.unsaved = this.wanted
     }
     if (this.wanted) this.start()
     else this.stop()
