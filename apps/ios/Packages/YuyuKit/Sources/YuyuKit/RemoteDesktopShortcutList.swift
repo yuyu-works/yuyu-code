@@ -293,4 +293,26 @@ public enum RemoteDesktopShortcutList {
     guard let match else { return false }
     return match.isCustom || nameChanged || match.isAtHand || !atHand
   }
+
+  /// Display slots for a management list row: named rows show the title on the leading side and
+  /// keys on the trailing side; unnamed custom rows show keys once on the leading side only.
+  public struct RowPresentation: Equatable, Sendable {
+    public let leadingTitle: String?
+    public let showsTrailingKeys: Bool
+    public let accessibilityText: String
+
+    public init(leadingTitle: String?, showsTrailingKeys: Bool, accessibilityText: String) {
+      self.leadingTitle = leadingTitle
+      self.showsTrailingKeys = showsTrailingKeys
+      self.accessibilityText = accessibilityText
+    }
+  }
+
+  public static func rowPresentation(title: String?, symbol: String) -> RowPresentation {
+    if let title, !title.isEmpty {
+      return RowPresentation(
+        leadingTitle: title, showsTrailingKeys: true, accessibilityText: "\(title), \(symbol)")
+    }
+    return RowPresentation(leadingTitle: nil, showsTrailingKeys: false, accessibilityText: symbol)
+  }
 }

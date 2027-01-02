@@ -45,12 +45,16 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
     DesktopShortcutSettings: class {
       constructor(_store, _id, platform, changed) {
         this.os = kit.shortcutOS(platform);
-        this.update = changed;
+        this.changed = changed;
+      }
+      update(items, done) {
+        this.changed(items);
+        done?.(true);
       }
       sameConnection() { return true; }
       suspend() { this.suspended = true; }
       resume() { this.suspended = false; this.start(); }
-      start() { this.update(system.initialShortcuts ?? kit.shortcutsFor(undefined, this.os)); }
+      start() { this.changed(system.initialShortcuts ?? kit.shortcutsFor(undefined, this.os)); }
       close() {}
     },
     ...load('state/DesktopCursorPictures.ets', { ...kit }),

@@ -35,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -49,8 +50,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -109,6 +112,7 @@ internal fun ShortcutMaker(
     draft: ShortcutDraft,
     mac: Boolean,
     error: String? = null,
+    busy: Boolean = false,
     canDelete: Boolean = true,
     onChange: (ShortcutDraft) -> Unit,
     onDelete: (() -> Unit)? = null,
@@ -118,10 +122,20 @@ internal fun ShortcutMaker(
     val captureFocus = remember { FocusRequester() }
     val capturedKeys = remember { mutableSetOf<Pair<Int, Int>>() }
     var nameFocused by remember { mutableStateOf(false) }
+    var nameValue by remember(draft.sessionId) {
+        mutableStateOf(TextFieldValue(draft.name, TextRange(draft.name.length)))
+    }
+    if (nameValue.text != draft.name && (nameValue.composition == null || nameValue.composition!!.collapsed)) {
+        nameValue = TextFieldValue(draft.name, TextRange(draft.name.length))
+    }
     val focusCapture: () -> Unit = { runCatching { captureFocus.requestFocus() } }
 
     LaunchedEffect(Unit) {
         focusCapture()
+    }
+
+    LaunchedEffect(busy) {
+        if (busy && nameFocused) focusCapture()
     }
 
     Column(
@@ -129,13 +143,14 @@ internal fun ShortcutMaker(
             .fillMaxWidth()
             .imePadding()
             .sheetProtectedBody()
+            .alpha(if (busy) 0.55f else 1f)
             .onPreviewKeyEvent { event ->
                 val native = event.nativeKeyEvent
                 val token = native.deviceId to native.keyCode
                 if (event.type == KeyEventType.KeyUp) {
                     return@onPreviewKeyEvent capturedKeys.remove(token)
                 }
-                if (nameFocused || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (busy || nameFocused || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val key = shortcutCaptureKey(native, mac) ?: return@onPreviewKeyEvent false
                 capturedKeys.add(token)
                 if (native.repeatCount == 0) {
@@ -162,27 +177,27 @@ internal fun ShortcutMaker(
 
         // Hold modifiers
         PickerSectionLabel(YuyuStrings.t("Hold (shortcut)"))
-        ModifierPickerRow(draft, mac, accent, onAccent) { next ->
+        ModifierPickerRow(draft, mac, accent, onAccent, enabled = !busy) { next ->
             focusCapture()
             onChange(next)
         }
 
         // Then press: 3 tabs (Letters and numbers / Function keys / Other)
         PickerSectionLabel(YuyuStrings.t("Then press"))
-        KeyTabSelector(draft.tab) { tab ->
+        KeyTabSelector(draft.tab, enabled = !busy) { tab ->
             focusCapture()
             onChange(draft.copy(tab = tab))
         }
         when (draft.tab) {
-            ShortcutKeyTab.LETTERS_NUMBERS -> LettersAndNumbersGrid(draft.code, accent, onAccent) { code ->
+            ShortcutKeyTab.LETTERS_NUMBERS -> LettersAndNumbersGrid(draft.code, accent, onAccent, enabled = !busy) { code ->
                 focusCapture()
                 onChange(draft.selectCode(code, mac))
             }
-            ShortcutKeyTab.FUNCTION_KEYS -> FunctionKeysGrid(draft.code, accent, onAccent) { code ->
+            ShortcutKeyTab.FUNCTION_KEYS -> FunctionKeysGrid(draft.code, accent, onAccent, enabled = !busy) { code ->
                 focusCapture()
                 onChange(draft.selectCode(code, mac))
             }
-            ShortcutKeyTab.OTHER -> OtherKeysGrid(draft.code, accent, onAccent) { code ->
+            ShortcutKeyTab.OTHER -> OtherKeysGrid(draft.code, accent, onAccent, enabled = !busy) { code ->
                 focusCapture()
                 onChange(draft.selectCode(code, mac))
             }
@@ -202,15 +217,31 @@ internal fun ShortcutMaker(
             val fieldLabel = YuyuStrings.t("Name (shortcut)")
             Text(fieldLabel, color = Color.White.copy(alpha = 0.6f), style = YuyuType.body.copy(fontSize = 15.sp))
             BasicTextField(
-                value = draft.name,
-                onValueChange = { onChange(draft.editName(it)) },
+                value = nameValue,
+                onValueChange = { incoming ->
+                    if (busy) return@BasicTextField
+                    val nextValue = clipShortcutNameValue(incoming)
+                    val composing = nextValue.composition != null && !nextValue.composition!!.collapsed
+                    nameValue = nextValue
+                    val nextDraft = draft.editName(nextValue.text, composing = composing)
+                    if (nextDraft != draft) onChange(nextDraft)
+                },
+                enabled = !busy,
                 singleLine = true,
                 cursorBrush = SolidColor(accent),
                 textStyle = YuyuType.body.copy(color = HudInk, fontSize = 16.sp),
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 44.dp)
-                    .onFocusChanged { nameFocused = it.hasFocus }
+                    .onFocusChanged { state ->
+                        nameFocused = state.hasFocus
+                        if (!state.hasFocus) {
+                            val finalized = clipShortcutNameValue(nameValue.copy(composition = null))
+                            if (finalized != nameValue) nameValue = finalized
+                            val nextDraft = draft.editName(finalized.text, composing = false)
+                            if (nextDraft != draft) onChange(nextDraft)
+                        }
+                    }
                     .semantics { contentDescription = fieldLabel },
                 decorationBox = { input ->
                     Box(contentAlignment = Alignment.CenterStart) {
@@ -227,7 +258,7 @@ internal fun ShortcutMaker(
                 .heightIn(min = 52.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(SheetFill)
-                .toggleable(value = draft.hand, role = Role.Switch) { onChange(draft.copy(hand = it)) }
+                .toggleable(value = draft.hand, enabled = !busy, role = Role.Switch) { onChange(draft.copy(hand = it)) }
                 .padding(horizontal = 14.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -241,6 +272,7 @@ internal fun ShortcutMaker(
             Switch(
                 checked = draft.hand,
                 onCheckedChange = null,
+                enabled = !busy,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
                     checkedTrackColor = DarkYuyuColors.switchOn,
@@ -254,7 +286,7 @@ internal fun ShortcutMaker(
         if (onDelete != null) {
             ShortcutAction(
                 text = YuyuStrings.t("Delete (shortcut)"),
-                enabled = canDelete,
+                enabled = canDelete && !busy,
                 danger = true,
                 onClick = onDelete,
             )
@@ -431,6 +463,7 @@ private fun ModifierPickerRow(
     mac: Boolean,
     accent: Color,
     onAccent: Color,
+    enabled: Boolean = true,
     onChange: (ShortcutDraft) -> Unit,
 ) {
     val measurer = rememberTextMeasurer()
@@ -444,7 +477,7 @@ private fun ModifierPickerRow(
                     .heightIn(min = 56.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(if (selected) accent else PickerKeyBg)
-                    .toggleable(value = selected, role = Role.Switch) { onChange(draft.toggleModifier(mod, mac)) }
+                    .toggleable(value = selected, enabled = enabled, role = Role.Switch) { onChange(draft.toggleModifier(mod, mac)) }
                     .padding(horizontal = 4.dp, vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
@@ -479,7 +512,11 @@ private fun ModifierPickerRow(
 }
 
 @Composable
-private fun KeyTabSelector(selected: ShortcutKeyTab, onSelect: (ShortcutKeyTab) -> Unit) {
+private fun KeyTabSelector(
+    selected: ShortcutKeyTab,
+    enabled: Boolean = true,
+    onSelect: (ShortcutKeyTab) -> Unit,
+) {
     val options = listOf(
         ShortcutKeyTab.LETTERS_NUMBERS to YuyuStrings.t("Letters and numbers"),
         ShortcutKeyTab.FUNCTION_KEYS to YuyuStrings.t("Function keys"),
@@ -503,7 +540,7 @@ private fun KeyTabSelector(selected: ShortcutKeyTab, onSelect: (ShortcutKeyTab) 
                     .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(11.dp))
                     .background(if (on) Color.White.copy(alpha = 0.2f) else Color.Transparent)
-                    .selectable(selected = on, role = Role.Tab) { onSelect(tab) }
+                    .selectable(selected = on, enabled = enabled, role = Role.Tab) { onSelect(tab) }
                     .padding(horizontal = 6.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -527,6 +564,7 @@ private fun LettersAndNumbersGrid(
     selectedCode: String?,
     accent: Color,
     onAccent: Color,
+    enabled: Boolean = true,
     onPick: (String) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -547,7 +585,7 @@ private fun LettersAndNumbersGrid(
                             .height(44.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (on) accent else PickerKeyBg)
-                            .clickable(role = Role.Button) { onPick(code) },
+                            .clickable(enabled = enabled, role = Role.Button) { onPick(code) },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -571,6 +609,7 @@ private fun FunctionKeysGrid(
     selectedCode: String?,
     accent: Color,
     onAccent: Color,
+    enabled: Boolean = true,
     onPick: (String) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -584,7 +623,7 @@ private fun FunctionKeysGrid(
                             .height(44.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (on) accent else PickerKeyBg)
-                            .clickable(role = Role.Button) { onPick(code) },
+                            .clickable(enabled = enabled, role = Role.Button) { onPick(code) },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -609,6 +648,7 @@ private fun OtherKeysGrid(
     selectedCode: String?,
     accent: Color,
     onAccent: Color,
+    enabled: Boolean = true,
     onPick: (String) -> Unit,
 ) {
     FlowRow(
@@ -623,7 +663,7 @@ private fun OtherKeysGrid(
                     .sizeIn(minWidth = 46.dp, minHeight = 44.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (on) accent else PickerKeyBg)
-                    .clickable(role = Role.Button) { onPick(option.code) }
+                    .clickable(enabled = enabled, role = Role.Button) { onPick(option.code) }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {

@@ -815,7 +815,7 @@ struct DesktopStage {
             this.shortcutItems = [];
             this.arrange();
           }
-        } else if (this.shortcutStep && this.shortcutStatus === 'saving') {
+        } else if (this.shortcutStep && this.shortcutStatus === 'saving' && !this.shortcutEditing) {
           showAppToast(desktopShortcutStrings(this.language).notSaved);
         }
       }, (): boolean => this.hostId === hostId);
@@ -842,6 +842,7 @@ struct DesktopStage {
     if (!this.shortcutSettings) return;
     this.shortcutSettings.close();
     this.shortcutSettings = undefined;
+    this.shortcutStatus = 'reading';
     this.shortcutsLoaded = false;
     this.shortcutItems = [];
   }
@@ -1835,9 +1836,9 @@ struct DesktopStage {
         onEditingChange: (editing: boolean): void => {
           if (this.shortcutStep === step) this.shortcutEditing = editing;
         },
-        onEdit: (items: RemoteDesktopShortcut[]): void => {
+        onEdit: (items: RemoteDesktopShortcut[], done?: (saved: boolean) => void): void => {
           if (this.editorActive(step) && this.shortcutStatus === 'ready') {
-            this.shortcutSettings?.update(items);
+            this.shortcutSettings?.update(items, done);
           }
         },
         onClose: (): void => { if (this.editorActive(step)) this.closeShortcuts(); },

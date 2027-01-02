@@ -1355,7 +1355,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(29242).apply {
+        HashMap<String, String>(29244).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -14513,6 +14513,7 @@ object YuyuStrings {
         m["This session is open in a terminal. Exit it there with %@, and its conversation shows up here."] = "这个会话正在终端里打开。在那里用 %@ 退出后，对话会显示在这里。"
         m["This session is using the full screen. Only a single window can be shown here."] = "当前在操作整个屏幕，这里只能显示单个窗口。"
         m["This session's worktree and its branch were removed, so it can't continue."] = "这个会话的工作树和分支已被删除，无法继续。"
+        m["This shortcut was deleted. Save again to add it as a new one."] = "这个快捷键已经删掉了。再点「存好」，会当新的加上。"
         m["This sign-in expired. Try again."] = "本次登录已过期，请重试。"
         m["This sign-in session has expired. Close and try signing in again."] = "本次登录已过期，请关闭后重新发起登录。"
         m["This skill is no longer installed on this computer."] = "此 Skill 已不在这台电脑上。"
@@ -14571,10 +14572,10 @@ object YuyuStrings {
         m["This video can't be shown here."] = "无法在此播放该视频。"
         m["This view isn’t available on %@."] = "此视图在 %@ 上不可用。"
         m["This was taken down from the Kettu Marketplace."] = "它已从鱼鱼 Code 市场下架。"
-        m["This week"] = "本周"
     }
 
     private fun fillChunk52(m: MutableMap<String, String>) {
+        m["This week"] = "本周"
         m["This window can’t be shown right now. Try again."] = "暂时无法显示窗口，请重试。"
         m["This window is view only. Check the Remote Desktop plugin’s control permission on the computer."] = "此窗口只支持查看。请检查电脑上「远程桌面」插件的控制权限。"
         m["This workflow changed since you last approved it."] = "此工作流自上次批准以来已发生变更。"
@@ -14824,10 +14825,10 @@ object YuyuStrings {
         m["Turn on Remote Desktop in Settings › Remote access on the computer."] = "请在电脑的「设置 › 远程访问」中开启远程桌面。"
         m["Turn on the Kettu relay or your own relay to make this computer discoverable."] = "开启官方中继或自建中继后，其他设备才能发现这台电脑。"
         m["Turn on the official Kettu relay in Connection settings to find other computers on your account."] = "请在「设置 › 连接」中开启鱼鱼 Code 官方中继，以发现同账号下的其他电脑。"
-        m["Turn on the official relay on the computer. It comes with Pro."] = "在电脑上开启官方中继（Pro 包含）。"
     }
 
     private fun fillChunk53(m: MutableMap<String, String>) {
+        m["Turn on the official relay on the computer. It comes with Pro."] = "在电脑上开启官方中继（Pro 包含）。"
         m["Turn on to choose which terminal apps sync with Kettu"] = "开启后可选择要与鱼鱼 Code 同步的终端应用"
         m["Turn on to choose which terminal apps use Kettu's copy"] = "开启后可选择哪些终端应用复用鱼鱼 Code 的配置"
         m["Turn them off for one agent on its page."] = "要对某个智能体关掉，在它的页面里关。"
@@ -15077,10 +15078,10 @@ object YuyuStrings {
         m["Update Kettu to connect"] = "更新鱼鱼 Code 以连接"
         m["Update Kettu to reorder"] = "请更新电脑上的鱼鱼 Code 以调整排序"
         m["Update Kettu to view this panel"] = "更新鱼鱼 Code 以查看此面板"
-        m["Update key"] = "更新密钥"
     }
 
     private fun fillChunk54(m: MutableMap<String, String>) {
+        m["Update key"] = "更新密钥"
         m["Update link"] = "更新链接"
         m["Update memory"] = "更新记忆"
         m["Update needed"] = "需要更新"
@@ -15330,10 +15331,10 @@ object YuyuStrings {
         m["Version %@ asks for additional permissions"] = "%@ 版需要更多权限"
         m["Version %@ from @%@ on the Kettu Marketplace."] = "来自鱼鱼 Code 市场 @%2\$@ 的版本 %1\$@。"
         m["Version %@ is now live on your page."] = "%@ 版已在你的主页上线。"
-        m["Version %@ is waiting for Kettu review. Usually reviewed within a day."] = "版本 %@ 正等待鱼鱼 Code 审核，通常在一天内完成。"
     }
 
     private fun fillChunk55(m: MutableMap<String, String>) {
+        m["Version %@ is waiting for Kettu review. Usually reviewed within a day."] = "版本 %@ 正等待鱼鱼 Code 审核，通常在一天内完成。"
         m["Version %@ is waiting for your approval"] = "%@ 等你批准"
         m["version %lld"] = "版本 %lld"
         m["Version %lld"] = "版本 %lld"
@@ -15583,10 +15584,10 @@ object YuyuStrings {
         m["Webhook URL ready"] = "Webhook URL 已就绪"
         m["Webhooks"] = "Webhooks"
         m["Webhooks (%lld)"] = "Webhooks（%lld）"
-        m["Website"] = "网站"
     }
 
     private fun fillChunk56(m: MutableMap<String, String>) {
+        m["Website"] = "网站"
         m["WebView failed to load the page."] = "WebView 加载页面失败。"
         m["WebView is unavailable on this device."] = "此设备上的 WebView 不可用。"
         m["Wednesdays at %@"] = "每周三 %@"
@@ -15836,10 +15837,10 @@ object YuyuStrings {
         m["Without an account this %@ reaches your computers on your own network or VPN only, and gets no notifications."] = "没有账号时，这台 %@ 只能通过你自己的网络或 VPN 连到你的电脑，也收不到通知。"
         m["Without an account this %@ uses your computers' own relays or your own network, and gets no notifications."] = "没有账号时，这台 %@ 通过电脑自己的中继或你自己的网络连接，也收不到通知。"
         m["Without Enter, for you to check and press it"] = "不按回车，你看过再按"
-        m["Work"] = "工作"
     }
 
     private fun fillChunk57(m: MutableMap<String, String>) {
+        m["Work"] = "工作"
         m["Work %@"] = "工作 %@"
         m["Work approval"] = "工作审批"
         m["Work carried through steps, from a plan to a pull request."] = "按步骤完成的工作，从方案到拉取请求。"
@@ -16089,10 +16090,10 @@ object YuyuStrings {
         m["Your account"] = "你的账号"
         m["your agent"] = "你的智能体"
         m["your agents"] = "你的智能体"
-        m["Your agents automatically load %@ whenever your request matches what it helps with, keeping sessions fast when you don't need it."] = "当你的需求用得上 %@ 时，智能体会自动载入它；用不上时不影响会话速度。"
     }
 
     private fun fillChunk58(m: MutableMap<String, String>) {
+        m["Your agents automatically load %@ whenever your request matches what it helps with, keeping sessions fast when you don't need it."] = "当你的需求用得上 %@ 时，智能体会自动载入它；用不上时不影响会话速度。"
         m["Your agents automatically load %@ whenever your request matches what it helps with."] = "当你的需求用得上 %@ 时，智能体会自动载入它。"
         m["Your agents run on your Mac, Windows or Linux computer. Install Kettu there and it shows up here."] = "你的智能体跑在你的 Mac、Windows 或 Linux 电脑上。在那里装上鱼鱼 Code，它就会出现在这里。"
         m["Your agents run on your Mac, Windows or Linux computer. Install Kettu there, then scan the code it shows."] = "你的智能体跑在你的 Mac、Windows 或 Linux 电脑上。在那里装上鱼鱼 Code，然后扫描它出示的码。"

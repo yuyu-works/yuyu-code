@@ -395,4 +395,30 @@ import Testing
     // Empty row returns zero total width and empty arrays.
     #expect(Cap.stripRow(natural: [], room: 402) == .init(origins: [], widths: [], totalWidth: 0))
   }
+
+  @Test func verticalCaptionMatchesHarmonyWrappingAcrossLengthsScriptsAndLargeText() {
+    typealias Cap = RemoteDesktopShortcutCapLayout
+    // 2, 3, 4 CJK chars stay on one line when four fit.
+    #expect(Cap.verticalCaption("保存") == "保存")
+    #expect(Cap.verticalCaption("全屏化") == "全屏化")
+    #expect(Cap.verticalCaption("切换应用") == "切换应用")
+    #expect(Cap.verticalCaption("锁定屏幕") == "锁定屏幕")
+    // 5 CJK chars break 2+3 instead of 4+1.
+    #expect(Cap.verticalCaption("任务管理器") == "任务\n管理器")
+    // 6..8 CJK chars break 4+rest; 9+ stay untouched.
+    #expect(Cap.verticalCaption("截取选定区域") == "截取选定\n区域")
+    #expect(Cap.verticalCaption("截取整个大屏幕") == "截取整个\n大屏幕")
+    #expect(Cap.verticalCaption("重开关掉的标签页") == "重开关掉\n的标签页")
+    #expect(Cap.verticalCaption("一二三四五六七八九") == "一二三四五六七八九")
+    // Large text (four chars no longer fit on one line) leaves every length untouched.
+    #expect(Cap.verticalCaption("任务管理器", fitsFour: false) == "任务管理器")
+    #expect(Cap.verticalCaption("截取选定区域", fitsFour: false) == "截取选定区域")
+    #expect(Cap.verticalCaption("切换应用", fitsFour: false) == "切换应用")
+    // English and mixed CJK/Latin strings stay untouched.
+    #expect(Cap.verticalCaption("Switch app") == "Switch app")
+    #expect(Cap.verticalCaption("Capture a selection") == "Capture a selection")
+    #expect(Cap.verticalCaption("AI助手") == "AI助手")
+    #expect(Cap.verticalCaption("打开Safari") == "打开Safari")
+    #expect(Cap.verticalCaption("任务管理器2") == "任务管理器2")
+  }
 }

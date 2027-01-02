@@ -418,4 +418,18 @@ public enum RemoteDesktopShortcutCapLayout {
     }
     return natural
   }
+
+  /// Mirrors HarmonyOS `verticalShortcutCaption`: keeps <= 4 CJK chars on one line when four fit,
+  /// splits 5 chars as 2+3 and 6..8 chars as 4+rest, and leaves English, mixed scripts, longer
+  /// names, and large text (`fitsFour == false`) untouched for natural wrapping.
+  public static func verticalCaption(_ name: String, fitsFour: Bool = true) -> String {
+    guard fitsFour, !name.isEmpty else { return name }
+    let scalars = name.unicodeScalars
+    guard scalars.allSatisfy({ (0x3400...0x9FFF).contains($0.value) }) else { return name }
+    let count = scalars.count
+    if count <= 4 || count > 8 { return name }
+    let split = count == 5 ? 2 : 4
+    let index = name.index(name.startIndex, offsetBy: split)
+    return "\(name[..<index])\n\(name[index...])"
+  }
 }

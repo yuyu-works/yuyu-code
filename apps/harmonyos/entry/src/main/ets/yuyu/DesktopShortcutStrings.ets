@@ -21,6 +21,7 @@ export interface DesktopShortcutStrings {
   name: string;
   limitReached: string;
   duplicate: string;
+  deletedElsewhere: string;
   failed: string;
   notSaved: string;
   pin: string;
@@ -60,6 +61,7 @@ const EN_SHORTCUTS: DesktopShortcutStrings = {
   name: 'Name',
   limitReached: '50 at most',
   duplicate: 'You already have this one',
+  deletedElsewhere: 'This shortcut was deleted. Save again to add it as a new one.',
   failed: 'Couldn’t load. Try again.',
   notSaved: 'Couldn’t save. Try again.',
   pin: 'Add to hand, ',
@@ -99,6 +101,7 @@ const ZH_SHORTCUTS: DesktopShortcutStrings = {
   name: '名字',
   limitReached: '最多 50 个',
   duplicate: '已经有这一个了',
+  deletedElsewhere: '这个快捷键已经删掉了。再点「存好」，会当新的加上。',
   failed: '读不到，再试一次',
   notSaved: '没存上，再试一次',
   pin: '放到手边，',

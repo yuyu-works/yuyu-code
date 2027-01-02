@@ -75,6 +75,13 @@ private extension HostClient {
     public var atHand = true
     public var tab: RemoteDesktopShortcutDraft.KeyTab = .lettersAndNumbers
     public var validationError: RemoteDesktopShortcutList.EditError?
+    public var saveError = false
+    /// Set after saving an edit discovers the target was deleted elsewhere; subsequent saves add as new.
+    public var deletedElsewhere = false
+    /// Displays the "deleted elsewhere" notice until the user saves again or edits the draft.
+    public var showDeletedNotice = false
+    /// Monotonic token per composer session so late write replies never touch a newer edit.
+    public fileprivate(set) var token: UInt64 = 0
 
     public var isComposing: Bool { mode != .list }
     public var editingId: String? {
@@ -158,17 +165,22 @@ private extension HostClient {
 
   public func startAdding() {
     guard canManage(), let editor, !groups.isFull else { return }
+    editor.token &+= 1
     editor.draft = RemoteDesktopShortcutDraft()
     editor.name = ""
     editor.nameEdited = false
     editor.atHand = true
     editor.tab = .lettersAndNumbers
     editor.validationError = nil
+    editor.saveError = false
+    editor.deletedElsewhere = false
+    editor.showDeletedNotice = false
     editor.mode = .add
   }
 
   public func startEditing(_ item: RemoteDesktopShortcut, title: String) {
     guard canManage(), let editor else { return }
+    editor.token &+= 1
     let key = item.key(isMac: hostIsMacOS)
     editor.draft = RemoteDesktopShortcutDraft(key: key)
     editor.name = item.isPreset ? title : (item.name ?? "")
@@ -176,7 +188,20 @@ private extension HostClient {
     editor.atHand = item.isAtHand
     editor.tab = key.code == "MetaLeft" ? .lettersAndNumbers : RemoteDesktopShortcutDraft.tab(for: key.code)
     editor.validationError = nil
+    editor.saveError = false
+    editor.deletedElsewhere = false
+    editor.showDeletedNotice = false
     editor.mode = .edit(id: item.id, originalHand: item.isAtHand)
+  }
+
+  public func cancelEditing() {
+    guard let editor else { return }
+    editor.token &+= 1
+    editor.validationError = nil
+    editor.saveError = false
+    editor.deletedElsewhere = false
+    editor.showDeletedNotice = false
+    editor.mode = .list
   }
 
   @discardableResult
@@ -201,36 +226,65 @@ private extension HostClient {
   }
 
   @discardableResult
+  private func saveAsNew(
+    editor: Editor, key: RemoteDesktopShortcut.Key, existing: Set<String>, token: UInt64
+  ) -> Bool {
+    editor.showDeletedNotice = false
+    guard
+      let custom = RemoteDesktopShortcut.custom(
+        name: editor.name, key: key, hand: editor.atHand, isMac: hostIsMacOS, avoiding: existing)
+    else {
+      editor.validationError = .invalid
+      return false
+    }
+    switch RemoteDesktopShortcutList.apply(
+      .add(item: custom, nameChanged: editor.nameEdited), to: items, isMac: hostIsMacOS)
+    {
+    case .success(let next):
+      editor.validationError = nil
+      if next == items {
+        cancelEditing()
+        return true
+      }
+      replace(next) { [weak self, weak editor] succeeded in
+        guard let self, let editor, self.editor === editor, editor.token == token else { return }
+        if succeeded {
+          self.cancelEditing()
+        } else {
+          editor.saveError = true
+        }
+      }
+      return true
+    case .failure(let error):
+      editor.validationError = error
+      return false
+    }
+  }
+
+  @discardableResult
   public func saveDraft(presetTitle: ((String) -> String?)? = nil) -> Bool {
     guard canManage(), let editor, isReady, window.write == nil, let key = editor.draft.key(isMac: hostIsMacOS) else {
       return false
     }
+    editor.saveError = false
     let existing = Set(items.map(\.id))
+    let token = editor.token
     switch editor.mode {
     case .list:
       return false
     case .add:
-      guard
-        let custom = RemoteDesktopShortcut.custom(
-          name: editor.name, key: key, hand: editor.atHand, isMac: hostIsMacOS, avoiding: existing)
-      else {
-        editor.validationError = .invalid
-        return false
-      }
-      switch apply(.add(item: custom, nameChanged: editor.nameEdited)) {
-      case .success:
-        editor.validationError = nil
-        editor.mode = .list
-        return true
-      case .failure(let error):
-        editor.validationError = error
-        return false
-      }
+      return saveAsNew(editor: editor, key: key, existing: existing, token: token)
 
     case .edit(let id, let originalHand):
+      if editor.deletedElsewhere {
+        return saveAsNew(editor: editor, key: key, existing: existing, token: token)
+      }
       let rows = groups.all
       guard let old = rows.first(where: { $0.id == id }) else {
-        editor.validationError = .invalid
+        editor.deletedElsewhere = true
+        editor.showDeletedNotice = true
+        editor.validationError = nil
+        editor.saveError = false
         return false
       }
       let checkedName = RemoteDesktopShortcut.cleanName(editor.name)
@@ -268,11 +322,54 @@ private extension HostClient {
             next = updated
           }
         }
-        if next != items { replace(next) }
         editor.validationError = nil
-        editor.mode = .list
+        if next == items {
+          cancelEditing()
+          return true
+        }
+        replace(next) { [weak self, weak editor] succeeded in
+          guard let self, let editor, self.editor === editor, editor.token == token else { return }
+          if succeeded {
+            self.cancelEditing()
+          } else {
+            editor.saveError = true
+          }
+        }
         return true
       }
+    }
+  }
+
+  @discardableResult
+  public func deleteEditing() -> Bool {
+    guard canManage(), let editor, isReady, window.write == nil, case .edit(let id, _) = editor.mode else {
+      return false
+    }
+    editor.validationError = nil
+    editor.saveError = false
+    guard groups.all.contains(where: { $0.id == id }) else {
+      cancelEditing()
+      return true
+    }
+    switch RemoteDesktopShortcutList.apply(.delete(id: id), to: items, isMac: hostIsMacOS) {
+    case .failure(let error):
+      editor.validationError = error
+      return false
+    case .success(let next):
+      if next == items {
+        cancelEditing()
+        return true
+      }
+      let token = editor.token
+      replace(next) { [weak self, weak editor] succeeded in
+        guard let self, let editor, self.editor === editor, editor.token == token else { return }
+        if succeeded {
+          self.cancelEditing()
+        } else {
+          editor.saveError = true
+        }
+      }
+      return true
     }
   }
 
@@ -402,7 +499,7 @@ private extension HostClient {
 
   /// Only the last confirmed table is displayed. The editor stays disabled until the
   /// computer replies, and a failed edit has nothing to undo or resend.
-  public func replace(_ items: [RemoteDesktopShortcut]) {
+  public func replace(_ items: [RemoteDesktopShortcut], onComplete: (@MainActor (Bool) -> Void)? = nil) {
     guard canManage(), let scope, isReady, window.write == nil,
       let next = RemoteDesktopShortcut.read(.array(items.map(\.json)), isMac: scope.hostIsMacOS),
       next != self.items
@@ -415,16 +512,21 @@ private extension HostClient {
           defaults.set(data, forKey: scope.localKey)
         }
         self.items = next
+        onComplete?(true)
       } catch {
         saveFailed()
+        onComplete?(false)
       }
       return
     }
     isSaving = true
     window.write = Task {
+      var succeeded = false
+      var deliverResult = false
       defer {
         window.write = nil
         isSaving = false
+        if deliverResult { onComplete?(succeeded) }
       }
       guard !Task.isCancelled, scope.sameIdentity(as: currentScope()) else { return }
       do {
@@ -432,8 +534,13 @@ private extension HostClient {
         guard !Task.isCancelled, connected, scope.sameIdentity(as: currentScope()) else { return }
         guard let shared = try sharedList(answer) else { throw invalidReply }
         if isCurrent && !isReading { self.items = shared }
+        succeeded = true
+        deliverResult = true
       } catch {
-        if !Task.isCancelled, connected, scope.sameIdentity(as: currentScope()) { saveFailed() }
+        if !Task.isCancelled, connected, scope.sameIdentity(as: currentScope()) {
+          saveFailed()
+          deliverResult = true
+        }
       }
     }
   }
