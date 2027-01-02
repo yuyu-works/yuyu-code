@@ -961,3 +961,130 @@ test('tapping a workflow step on an unpaired computer shows a notice on Home and
     }
   }
 });
+
+test('Home show-all stays session-only, pages older Bot chats until done, and handles failure or offline', async () => {
+  const mkChats = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => ({
+    id: 'c' + (from + i),
+    sessionId: 'c' + (from + i),
+    kind: from + i === 1 ? 'main' : 'user',
+    title: 'Chat ' + (from + i),
+    createdAt: 1000 - (from + i),
+    updatedAt: 1000 - (from + i),
+    archived: false,
+  }));
+  const pagedBot = (loaded, total) => ({
+    ...helper('a'),
+    createdAt: 100,
+    chats: mkChats(1, loaded),
+    chatPage: {
+      open: { total, before: loaded < total ? { at: 1000 - loaded, id: 'c' + loaded } : null },
+      archived: { total: 0, before: null },
+      removed: [],
+    },
+  });
+
+  // 1) Multi-page load succeeds: loadingBotKeys flips on during load, then off when done; show-all does not persist to disk.
+  {
+    const { store, disk, parts, render } = fixture('Home', { bots: [pagedBot(10, 25)] });
+    const loads = [];
+    const pending = [];
+    store.loadBotChats = (hostId, botId, archived, createdAt, isActive) => {
+      const p = Promise.withResolvers();
+      loads.push({ hostId, botId, archived, createdAt, isActive });
+      pending.push(p);
+      return p.promise;
+    };
+    const props = render();
+    props.onExpandMore('bot:a/bot', 'a', 'bot', true);
+    assert.equal(render().onReadAll('bot:a/bot'), true);
+    assert.deepEqual(render().loadingBotKeys, ['bot:a/bot']);
+    assert.equal(loads.length, 1);
+    assert.equal(loads[0].isActive(), true);
+    assert.equal(disk.has('homeListModes'), false);
+    // Page 1 returns "more", loop requests page 2
+    store.bots = [pagedBot(20, 25)];
+    pending[0].resolve('more');
+    await new Promise(r => setImmediate(r));
+    assert.equal(loads.length, 2);
+    assert.deepEqual(render().loadingBotKeys, ['bot:a/bot']);
+    // Page 2 returns "done"
+    store.bots = [pagedBot(25, 25)];
+    pending[1].resolve('done');
+    await new Promise(r => setImmediate(r));
+    assert.deepEqual(render().loadingBotKeys, []);
+    // Reopening HomeModes resets show-all back to false
+    const reopened = new parts.HomeModes();
+    reopened.sync(store);
+    assert.equal(reopened.isAll('bot:a/bot'), false);
+  }
+
+  // 2) Load failure keeps already-loaded chats, clears spinner, shows failure toast, and retry resumes.
+  {
+    const { store, render } = fixture('Home', { bots: [pagedBot(10, 25)] });
+    const toasts = [];
+    store.showToast = (...args) => toasts.push(args);
+    let calls = 0;
+    store.loadBotChats = async () => {
+      calls++;
+      if (calls === 1) {
+        store.bots = [pagedBot(15, 25)];
+        return 'failed';
+      }
+      store.bots = [pagedBot(25, 25)];
+      return 'done';
+    };
+    render().onExpandMore('bot:a/bot', 'a', 'bot', true);
+    await new Promise(r => setImmediate(r));
+    assert.equal(render().onReadAll('bot:a/bot'), true);
+    assert.deepEqual(render().loadingBotKeys, []);
+    assert.equal(toasts.length, 1);
+    // Retry tapping Show 10 more resumes loading
+    render().onExpandMore('bot:a/bot', 'a', 'bot', false);
+    await new Promise(r => setImmediate(r));
+    assert.equal(calls, 2);
+    assert.deepEqual(render().loadingBotKeys, []);
+  }
+
+  // 3) Offline Bot: expanding with no local hidden chats shows offline toast and does not call loadBotChats.
+  {
+    const { store, render } = fixture('Home', {
+      hosts: [{ ...host('a'), connection: 'offline', signal: 'offline' }],
+      bots: [pagedBot(3, 40)],
+    });
+    const toasts = [];
+    let loadCalls = 0;
+    store.showToast = (...args) => toasts.push(args);
+    store.loadBotChats = async () => { loadCalls++; return 'done'; };
+    render().onExpandMore('bot:a/bot', 'a', 'bot', false);
+    assert.equal(loadCalls, 0);
+    assert.equal(toasts.length, 1);
+    assert.match(toasts[0][0], /offline|离线/i);
+  }
+
+  // 4) Collapsing, locking, or disappearing cancels in-flight paging immediately.
+  {
+    const { store, scope, page, render } = fixture('Home', { bots: [pagedBot(10, 25)] });
+    let activeCheck;
+    const p = Promise.withResolvers();
+    store.loadBotChats = (_h, _b, _a, _c, isActive) => { activeCheck = isActive; return p.promise; };
+    render().onExpandMore('bot:a/bot', 'a', 'bot', true);
+    assert.equal(activeCheck(), true);
+    render().onWriteMode('bot:a/bot', 'closed');
+    assert.equal(activeCheck(), false);
+    assert.deepEqual(render().loadingBotKeys, []);
+    p.resolve('cancelled');
+    await new Promise(r => setImmediate(r));
+    // Lock cancels too
+    const p2 = Promise.withResolvers();
+    store.loadBotChats = (_h, _b, _a, _c, isActive) => { activeCheck = isActive; return p2.promise; };
+    render().onWriteMode('bot:a/bot', 'full');
+    render().onExpandMore('bot:a/bot', 'a', 'bot', true);
+    assert.equal(activeCheck(), true);
+    scope.locked = true;
+    page.securityChanged();
+    assert.equal(activeCheck(), false);
+    assert.deepEqual(render().loadingBotKeys, []);
+    p2.resolve('cancelled');
+    await new Promise(r => setImmediate(r));
+  }
+});

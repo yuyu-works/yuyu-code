@@ -28,7 +28,7 @@ const parts = workflowParts({
     return { onMove() {} };
   },
 });
-for (const path of ['components/WorkflowRecord', 'yuyu/parity/YuyuHomeCards']) {
+for (const path of ['components/WorkflowRecord', 'yuyu/parity/YuyuHomeCards', 'yuyu/parity/YuyuHomeMoreTail']) {
   Object.assign(parts, load(path + '.ets', parts));
 }
 const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', parts);

@@ -343,37 +343,55 @@ function section(key: string, kind: HomeSectionKind, blocks: HomeBlock[], hidden
 
 export type HomeTab = 'chats' | 'sent' | 'archived';
 
-export interface HomeStack {
-  kind: 'project' | 'chats' | 'sent';
+export interface HomeMore {
+  kind: 'project' | 'chats';
+  total: number;
+  more: number;
+  all: boolean;
+  canShorten: boolean;
+  shortened: boolean;
+  running: number;
+  waiting: number;
+  fresh: number;
+}
+
+export interface HomeSentRow {
   total: number;
   running: number;
   waiting: number;
   fresh: number;
-  marks: string[];
-  names: string[];
 }
 
-export function homeStack(block: HomeBlock, choice: HomeSelection): HomeStack | undefined {
-  const rest = choice.hidden.concat(block.unplaced ?? []);
-  const more = choice.stack?.more ?? 0;
-  if ((!rest.length && more <= 0) || choice.mode === 'closed' || choice.mode === 'closedShort') return undefined;
-  const sent = block.kind === 'bot' && !choice.hidden.length && more <= 0;
-  const stack: HomeStack = {
-    kind: sent ? 'sent' : block.bot ? 'chats' : 'project',
-    total: sent ? block.sentTotal ?? rest.length : block.total,
-    marks: rest.slice(0, 4).map((line: HomeLine): string => line.agentId),
-    running: choice.stack?.running ?? 0, waiting: choice.stack?.waiting ?? 0,
-    fresh: choice.stack?.fresh ?? 0, names: [],
+export function homeMore(block: HomeBlock, choice: HomeSelection): HomeMore | undefined {
+  if (block.kind === 'pinned' || block.drilldown ||
+    choice.mode === 'closed' || choice.mode === 'closedShort') return undefined;
+  if (choice.more <= 0 && !choice.all && !choice.canShorten) return undefined;
+  return {
+    kind: block.bot ? 'chats' : 'project',
+    total: block.total,
+    more: choice.more,
+    all: choice.all,
+    canShorten: choice.canShorten,
+    shortened: choice.mode === 'short',
+    running: choice.stack?.running ?? 0,
+    waiting: choice.stack?.waiting ?? 0,
+    fresh: choice.stack?.fresh ?? 0,
   };
-  for (const line of block.unplaced ?? []) {
-    stack.running += line.running;
-    if (line.waiting) stack.waiting += waitingSessions(line);
-    else if (!line.running && line.fresh) stack.fresh++;
+}
+
+export function homeSentRow(block: HomeBlock, choice: HomeSelection): HomeSentRow | undefined {
+  const unplaced = block.unplaced ?? [];
+  if (block.kind !== 'bot' || !unplaced.length ||
+    choice.mode === 'closed' || choice.mode === 'closedShort') return undefined;
+  let running = 0;
+  let waiting = 0;
+  let fresh = 0;
+  for (const line of unplaced) {
+    running += line.running;
+    if (line.waiting) waiting += waitingSessions(line);
+    else if (!line.running && line.fresh) fresh++;
   }
-  if (!stack.running && !stack.waiting && !stack.fresh) {
-    stack.names = rest.slice(0, 3).map((line: HomeLine): string => line.title);
-  }
-  return stack;
+  return { total: block.sentTotal ?? unplaced.length, running, waiting, fresh };
 }
 
 function workLine(s: SessionSummary): HomeLine {
@@ -689,14 +707,16 @@ export interface HomeSelection {
   visible: HomeLine[];
   hidden: HomeLine[];
   canShorten: boolean;
+  all: boolean;
+  more: number;
   stack?: HomeListStack | null;
 }
 
 export function homeSelection(block: HomeBlock, saved: HomeMode | undefined,
-  max: number, short: number): HomeSelection {
+  max: number, short: number, showAll: boolean = false): HomeSelection {
   if (block.kind === 'pinned' || block.drilldown) {
     return { mode: block.drilldown ? 'closed' : 'full', visible: block.drilldown ? [] : block.lines,
-      hidden: [], canShorten: false };
+      hidden: [], canShorten: false, all: false, more: 0 };
   }
   // A conversation shows or hides together with the workflows below it.
   const pairs = workflowPairs(block.lines);
@@ -712,7 +732,13 @@ export function homeSelection(block: HomeBlock, saved: HomeMode | undefined,
     return item;
   }), max, short, block.kind === 'bot' ? block.total : undefined);
   const mode = saved ?? ((result.opensByItself ?? block.open) ? 'full' : 'closed');
-  if (mode === 'closed' || mode === 'closedShort') return { mode, visible: [], hidden: [], canShorten: false };
+  if (mode === 'closed' || mode === 'closedShort') {
+    return { mode, visible: [], hidden: [], canShorten: false, all: false, more: 0 };
+  }
+  if (showAll && mode === 'full' && result.fullStack !== null) {
+    const unloaded = block.kind === 'bot' ? Math.max(0, block.total - pairs.rest.length) : 0;
+    return { mode, visible: block.lines, hidden: [], canShorten: false, all: true, more: unloaded, stack: null };
+  }
   const shortened = mode === 'short' && result.canShorten && result.short !== null;
   const ids = shortened && result.short ? result.short : result.full;
   const listed = new Set<string>(ids);
@@ -721,8 +747,8 @@ export function homeSelection(block: HomeBlock, saved: HomeMode | undefined,
   }
   const visible = block.lines.filter((line: HomeLine): boolean => listed.has(line.key));
   const hidden = block.lines.filter((line: HomeLine): boolean => !listed.has(line.key));
-  return { mode, visible, hidden,
-    canShorten: result.canShorten, stack: shortened ? result.shortStack : result.fullStack };
+  const stack = shortened ? result.shortStack : result.fullStack;
+  return { mode, visible, hidden, canShorten: result.canShorten, all: false, more: stack?.more ?? 0, stack };
 }
 
 // Preserve ties during live updates. The first pass still follows the project's configured order.

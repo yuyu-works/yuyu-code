@@ -105,7 +105,7 @@ Object.assign(scope, project, home, homeText, {
   },
 });
 for (const path of ['theme/RequestStrings', 'components/RequestCopy', 'components/WorkflowRecord',
-  'yuyu/parity/YuyuWaitCount', 'yuyu/parity/YuyuHomeCards', 'yuyu/parity/YuyuProjectListPage']) {
+  'yuyu/parity/YuyuWaitCount', 'yuyu/parity/YuyuHomeCards', 'yuyu/parity/YuyuHomeMoreTail', 'yuyu/parity/YuyuProjectListPage']) {
   Object.assign(scope, load(path + '.ets', scope));
 }
 const displays = [
@@ -745,9 +745,9 @@ test('the dispatch tail counts the same visible jobs as its destination, includi
   const block = home.homeView(input.home).sections[0].blocks[0];
   const choice = home.homeSelection(block, 'full', 5, 1);
   assert.equal(choice.visible.length, 2);
-  const tail = home.homeStack(block, choice);
-  assert.equal(tail.kind, 'sent');
-  const sent = botView(input, tail.kind);
+  const tail = home.homeSentRow(block, choice);
+  assert.ok(tail);
+  const sent = botView(input, 'sent');
   assert.deepEqual(rowsOf(sent).map(row => row.id).sort(), ['a/listed', 'a/private']);
   assert.equal(tail.total, sent.total);
 });
@@ -782,7 +782,7 @@ test('two extra running jobs stay in the list while the heading, stack and proje
     const projectRows = Array.from({ length: rows.totalCount() }, (_, i) => rows.getData(i))
       .filter(row => row.block.project?.project?.path === input.path);
     assert.equal(projectRows.find(row => row.heading).heading.total, String(total));
-    assert.equal(projectRows.find(row => row.stack).card.title, '全部 ' + total + ' 个会话');
+    assert.equal(projectRows.find(row => row.more).more.allLabel, '全部 ' + total + ' 个会话');
     const view = project.projectListView(input, '', now);
     const running = view.groups.find(group => group.kind === 'running');
     assert.equal(running.count, 3);

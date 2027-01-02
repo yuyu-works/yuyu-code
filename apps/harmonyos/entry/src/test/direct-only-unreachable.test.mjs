@@ -7,6 +7,7 @@ import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-pag
 import { openApp } from './app-store.mjs';
 import * as homeModel from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as homeText from '../main/ets/yuyu/parity/YuyuHomeText.ts';
+import * as homeListText from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
 import * as computersModelMod from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { AgentUpdates } from '../main/ets/yuyu/parity/YuyuAgentUpdates.ts';
 import * as deviceNameModel from '../main/ets/state/DeviceNameModel.ts';
@@ -146,7 +147,7 @@ function loadUiPages(relayRegions) {
     accountSession: { state: { status: 'signedIn', error: '' }, sessionGeneration: 1 },
   });
   const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', {
-    ...kit, ...homeModel, ...homeText, ...projectStr, ...homeNewSession, ...botV2Str, ...typography,
+    ...kit, ...homeModel, ...homeText, ...homeListText, ...projectStr, ...homeNewSession, ...botV2Str, ...typography,
     partsWords, personalAgentCopy, sessionReasonText, movedNotice, RECORD_SINCE_KEY, sourceRowLine,
     SYSTEM_REDUCE_MOTION_KEY: 'reduceMotion', backSteps: { claim() { return () => {}; } },
     curves: { springMotion: () => ({}) },

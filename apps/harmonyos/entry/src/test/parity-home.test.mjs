@@ -4,13 +4,14 @@ import test from 'node:test';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuHomeText.ts';
+import * as listWords from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { workflowParts } from './workflow-parts.mjs';
 
 const parts = workflowParts({ scaledFont: (n, step) => n * (step === 6 ? 1.32 : 1) });
 Object.assign(parts, load('components/WorkflowRecord.ets', parts));
-const cards = load('yuyu/parity/YuyuHomeCards.ets', parts);
+const cards = { ...load('yuyu/parity/YuyuHomeCards.ets', parts), ...load('yuyu/parity/YuyuHomeMoreTail.ets', parts) };
 const palette = {};
 
 test('a reused card keeps the current copy, agent, stack and separate disclosure action', () => {
@@ -126,7 +127,7 @@ test('pinning, no project, Bot defaults and current computer capabilities', () =
 });
 
 function makePage(extra = {}) {
-  const scope = { ...parts, ...cards, ...model, ...words, personalAgentCopy,
+  const scope = { ...parts, ...cards, ...model, ...words, ...listWords, personalAgentCopy,
     PopEntry: { row: (name, icon, action) => ({ name, icon, action, dangerous() {} }) },
     ListScroller: class {
       closeAllSwipeActions() {}
@@ -347,7 +348,7 @@ test('live messages keep ties still, including the default chat, but attention r
   assert.deepEqual(current.lines.map(l => l.title), ['wait', 'first', 'last']);
 });
 
-test('one tail per Bot, with hidden activity and a separate target only when every chat fits', () => {
+test('Bot keeps dispatched work as a separate one-line row beside the inline show-more tail', () => {
   const calls = [];
   const source = input({ bots: [{ ...bot, chats: [...bot.chats,
     { id: 'extra', kind: 'user', title: 'Another chat', archived: false }] }], botSessions: [
@@ -355,17 +356,17 @@ test('one tail per Bot, with hidden activity and a separate target only when eve
     session('a', 'outside', { origin: 'bot_work', bot: { botId: bot.id, role: 'work' },
       scratch: true, phase: 'needs_you', pendingRequestCount: 1 }),
   ] });
-  const page = makePage({ input: source, onOpenBotChats: (...args) => calls.push(args),
-  });
+  const page = makePage({ input: source, onOpenBotChats: (...args) => calls.push(args) });
   controls(page).find(c => c.label.includes('1 dispatched session')).press();
   page.maxCount = 1;
-  assert.doesNotMatch(textOn(page), /dispatched session/);
-  assert.match(textOn(page), /All 3 chats 1 more running .*1 needs you chevron-right/);
-  controls(page).find(c => c.label.includes('All 3 chats')).press();
+  const text = textOn(page);
+  assert.match(text, /Show 2 more.*1 running.*All/);
+  assert.match(text, /1 dispatched session.*1 needs you/);
+  all(page, 'Stack').find(s => s.accessibilityText?.[0] === 'All 3 chats').onClick[0]();
   assert.deepEqual(calls, [['a', 'helper', 'sent'], ['a', 'helper', 'chats']]);
 });
 
-test('dispatched work only says more when it shares the remaining chats stack', () => {
+test('Bot dispatched row and more tail show only the single highest-priority status', () => {
   const work = { origin: 'bot_work', bot: { botId: bot.id, role: 'work' }, scratch: true };
   const source = input({ bots: [{ ...bot, chats: [...bot.chats,
     { id: 'extra', kind: 'user', title: 'Another chat', archived: false }] }], botSessions: [
@@ -373,23 +374,32 @@ test('dispatched work only says more when it shares the remaining chats stack', 
     session('a', 'result', { ...work, unread: true }),
   ] });
   const page = makePage({ input: source, language: 'zh-CN', onReadMode: () => 'full' });
-  assert.match(textOn(page), /派出去的 2 个会话 1 个运行中 .*1 个有新结果/);
+  assert.match(textOn(page), /派出去的 2 个会话.*1 个运行中/);
+  assert.doesNotMatch(textOn(page), /有新结果/);
   page.language = 'en';
-  assert.match(textOn(page), /2 dispatched sessions 1 running .*1 new/);
+  assert.match(textOn(page), /2 dispatched sessions.*1 running/);
   page.maxCount = 1;
-  assert.match(textOn(page), /All 3 chats 1 more running .*1 new/);
+  assert.match(textOn(page), /Show 2 more.*All/);
+  assert.match(textOn(page), /2 dispatched sessions.*1 running/);
   page.language = 'zh-CN';
-  assert.match(textOn(page), /全部 3 个对话 另有 1 个运行中 .*1 个有新结果/);
+  assert.match(textOn(page), /再显示 2 个.*全部/);
 });
 
-test('the project tail takes its marks, names and navigation from the omitted lines', () => {
+test('the project one-line tail expands inline, collapses back, and opens the full list via All', () => {
   const calls = [];
   const source = input({ sessions: ['aa', 'bb', 'cc', 'dd', 'ee', 'ff'].map(name =>
     session('a', name, { agentId: name })) });
   const page = makePage({ input: source, onOpenProjectList: (...args) => calls.push(args),
     maxCount: 1 });
-  assert.match(textOn(page), /B C D E All 6 sessions bb · cc · dd/);
-  controls(page).find(c => c.label.includes('All 6 sessions')).press();
+  assert.match(textOn(page), /Show 5 more.*All/);
+  assert.doesNotMatch(textOn(page), /ff now/);
+  controls(page).find(c => c.label.includes('Show 5 more')).press();
+  assert.match(textOn(page), /ff now.*Show less.*All/);
+  assert.equal(all(page, 'Stack').some(s => s.accessibilityText?.[0] === 'Show fewer'), false);
+  controls(page).find(c => c.label.includes('Show less')).press();
+  assert.match(textOn(page), /Show 5 more/);
+  assert.doesNotMatch(textOn(page), /ff now/);
+  all(page, 'Stack').find(s => s.accessibilityText?.[0] === 'All 6 sessions').onClick[0]();
   assert.deepEqual(calls, [['a', '/code']]);
 });
 
@@ -428,9 +438,12 @@ test('project heading and tail count all 31 sessions across seven cards and a se
   assert.equal(folder.lines.length, 7);
   const choice = model.homeSelection(folder, 'full', 5, 1);
   assert.equal(choice.visible.length, 5);
-  assert.equal(model.homeStack(folder, choice).total, 31);
+  const tail = model.homeMore(folder, choice);
+  assert.equal(tail.total, 31);
+  assert.equal(tail.more, 2);
   const page = makePage({ input: source, language: 'zh-CN' });
-  assert.match(textOn(page), /共 2 个对话.*Code 31 .*全部 31 个会话/);
+  assert.match(textOn(page), /共 2 个对话.*Code 31 .*再显示 2 个.*全部/);
+  assert.ok(all(page, 'Stack').some(s => s.accessibilityText?.[0] === '全部 31 个会话'));
 });
 
 test('approvals take precedence over running in sessions, chats and individual batch members', () => {
@@ -468,14 +481,14 @@ test('project tails count waiting sessions inside a hidden batch and keep the fi
   for (const [mode, max] of [['short', 5], ['full', 1]]) {
     const choice = model.homeSelection(folder, mode, max, 1);
     assert.deepEqual(choice.visible.map(line => model.homeTarget(folder, line).sessionId), [first.id]);
-    const tail = model.homeStack(folder, choice);
-    assert.deepEqual([tail.waiting, tail.running, tail.total], [3, 1, 5]);
+    const tail = model.homeMore(folder, choice);
+    assert.deepEqual([tail.waiting, tail.running, tail.total, tail.more], [3, 1, 5, 2]);
   }
   const opened = [];
   const page = makePage({ input: source, onReadMode: () => 'short',
     onOpenProjectList: (...args) => opened.push(args) });
-  assert.match(textOn(page), /First.*All 5 sessions 1 more running .*3 need you/);
-  controls(page).find(c => c.label.includes('All 5 sessions')).press();
+  assert.match(textOn(page), /First.*Show 2 more.*3 need you.*All/);
+  all(page, 'Stack').find(s => s.accessibilityText?.[0] === 'All 5 sessions').onClick[0]();
   assert.deepEqual(opened, [['a', '/code']]);
 });
 
@@ -793,11 +806,10 @@ for (const phase of ['running', 'needs_you']) {
       visibilityBySession: { [work.id]: 'bot_private' } }));
     const [chats, project] = home.sections[0].blocks;
     assert.equal(project, undefined);
-    const stack = model.homeStack(chats, model.homeSelection(chats, 'full', 5, 1));
-    assert.equal(stack.kind, 'sent');
-    assert.equal(stack.total, 1);
-    assert.equal(stack.running, phase === 'running' ? 1 : 0);
-    assert.equal(stack.waiting, phase === 'needs_you' ? 1 : 0);
+    const sent = model.homeSentRow(chats, model.homeSelection(chats, 'full', 5, 1));
+    assert.equal(sent.total, 1);
+    assert.equal(sent.running, phase === 'running' ? 1 : 0);
+    assert.equal(sent.waiting, phase === 'needs_you' ? 1 : 0);
   });
 }
 
@@ -900,4 +912,67 @@ test('a separately pinned workflow shows its progress and requests on Home', () 
     assert.match(row.accessibilityLabel, /Review.*Code.*2\/2/);
     assert.match(textOn(page), /Ship it.*Review.*2\/2/);
   }
+});
+
+test('tapping Show more from shortened mode expands directly to all rows, and heading fold remembers it', () => {
+  const modes = new Map([['project:a//code', 'short']]);
+  const allExpanded = new Map();
+  const source = input({ sessions: Array.from({ length: 8 }, (_, i) => session('a', 'item-' + i)) });
+  const page = makePage({
+    input: source,
+    onReadMode: key => modes.get(key),
+    onWriteMode: (key, mode) => modes.set(key, mode),
+    onReadAll: key => allExpanded.get(key) === true,
+    onWriteAll: (key, value) => allExpanded.set(key, value),
+  });
+  assert.match(textOn(page), /item-0.*Show 7 more/);
+  assert.doesNotMatch(textOn(page), /item-7/);
+  controls(page).find(c => c.label.includes('Show 7 more')).press();
+  assert.equal(modes.get('project:a//code'), 'full');
+  assert.equal(allExpanded.get('project:a//code'), true);
+  assert.match(textOn(page), /item-7.*Show less/);
+  // Collapse and reopen heading: returns to all 8 rows
+  controls(page).find(c => c.label.includes('Code')).press();
+  assert.equal(modes.get('project:a//code'), 'closed');
+  assert.doesNotMatch(textOn(page), /item-0/);
+  controls(page).find(c => c.label.includes('Code')).press();
+  assert.equal(modes.get('project:a//code'), 'full');
+  assert.match(textOn(page), /item-7.*Show less/);
+  // Show less returns to normal 5 rows
+  controls(page).find(c => c.label.includes('Show less')).press();
+  assert.equal(allExpanded.get('project:a//code'), false);
+  assert.match(textOn(page), /Show 3 more/);
+  assert.doesNotMatch(textOn(page), /item-7/);
+});
+
+test('one-line tail drops status before All word and never truncates Show X more', () => {
+  const source = input({
+    sessions: [
+      session('a', 's0'),
+      session('a', 's1', { phase: 'running' }),
+      session('a', 's2', { phase: 'needs_you', pendingRequestCount: 1 }),
+      session('a', 's3', { phase: 'running' }),
+      session('a', 's4'),
+      session('a', 's5'),
+      session('a', 's6'),
+    ],
+  });
+  const page = makePage({ input: source, language: 'zh-CN', maxCount: 2, shortCount: 1 });
+  textOn(page);
+  const tailTexts = textNodes(page);
+  const showMore = tailTexts.find(n => n.text.includes('再显示'));
+  const status = tailTexts.find(n => n.text.includes('个运行中') && n.text.startsWith(' · '));
+  const allWord = tailTexts.find(n => n.text === '全部');
+  assert.ok(showMore);
+  assert.equal(showMore.set.textOverflow, undefined);
+  assert.ok(status);
+  assert.equal(status.set.displayPriority[0], 1);
+  assert.ok(allWord);
+  assert.equal(allWord.set.displayPriority[0], 2);
+  const allChevron = all(page, 'Stack').find(s => s.accessibilityText?.[0] === '全部 7 个会话');
+  assert.ok(allChevron);
+  assert.equal(allChevron.displayPriority[0], 3);
+  const shortenBtn = all(page, 'Stack').find(s => s.accessibilityText?.[0] === '收短');
+  assert.ok(shortenBtn);
+  assert.equal(shortenBtn.displayPriority[0], 3);
 });

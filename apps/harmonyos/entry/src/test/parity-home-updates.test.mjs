@@ -6,6 +6,7 @@ import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/et
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuHomeText.ts';
+import * as listWords from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
 import { workflowParts } from './workflow-parts.mjs';
 
 const NOW = 1798000000000;
@@ -36,7 +37,7 @@ const baseParts = workflowParts({
   ...kit,
 });
 Object.assign(baseParts, load('components/WorkflowRecord.ets', baseParts));
-const cards = load('yuyu/parity/YuyuHomeCards.ets', baseParts);
+const cards = { ...load('yuyu/parity/YuyuHomeCards.ets', baseParts), ...load('yuyu/parity/YuyuHomeMoreTail.ets', baseParts) };
 const botV2 = load('theme/BotV2Strings.ets', baseParts);
 const { GlassGroup } = load('components/GlassParts.ets', {
   BarSize: { button: 44 },
@@ -147,7 +148,7 @@ function createHomeHarness({ freshRows = false } = {}) {
   }
 
   const scope = {
-    ...baseParts, ...cards, ...model, ...words, ...botV2, personalAgentCopy,
+    ...baseParts, ...cards, ...model, ...words, ...listWords, ...botV2, personalAgentCopy,
     YuyuHomeCard: (props) => cards.YuyuHomeCard({
       onTap: () => {}, onTag: () => {}, onToggle: () => {}, onLongPress: () => {}, childrenContent: undefined,
       ...props,
@@ -200,10 +201,10 @@ function createOldReferencePage(scope, props) {
     replace(rows) {
       const leads = new Map();
       for (const old of this.rows) {
-        if (old.stack || old.shorten) leads.set(old.block.key, old.lead ?? 0);
+        if (old.more || old.sent) leads.set(old.key, old.lead ?? 0);
       }
       for (const row of rows) {
-        if (row.stack) row.arrive = (leads.get(row.block.key) ?? 0) - (row.lead ?? 0);
+        if (row.more || row.sent) row.arrive = (leads.get(row.key) ?? 0) - (row.lead ?? 0);
       }
       this.rows = rows;
       this.listeners.forEach(listener => listener.onDataReloaded());
@@ -223,7 +224,7 @@ function createOldReferencePage(scope, props) {
   page.rowKey = function oldRowKey(row) {
     return row.key + JSON.stringify([
       row.heading, row.card, row.actions, row.card?.expanded ? row.children : undefined,
-      row.mode, row.shorten, row.block.reading, row.block.host.connection,
+      row.mode, row.more, row.sent, row.block.reading, row.block.host.connection,
       row.line?.session?.id, row.line?.node?.task?.id,
     ]);
   };
@@ -244,7 +245,11 @@ function createOldReferencePage(scope, props) {
       ]);
       const existing = this.lanes.find(lane => lane.key === key);
       const rows = existing?.rows ?? new OldHomeRows();
-      rows.replace(this.rows(section));
+      const nextRows = this.rows(section);
+      for (const row of nextRows) {
+        if (row.more || row.sent) this.tailLeads.set(row.key, row.lead ?? 0);
+      }
+      rows.replace(nextRows);
       lanes.push({ key, section, heading, rows });
     }
     this.lastOrder = next;
@@ -535,7 +540,7 @@ const fieldCases = [
           makeSession('a', 's3', { projectPath: '/v2' }),
         ],
       }));
-      controls(page).find(c => c.label.includes('All 3 sessions')).press();
+      all(page, 'Stack').find(s => s.accessibilityText?.[0] === 'All 3 sessions').onClick[0]();
       assert.deepEqual(opened, [['a', '/v2']]);
       const plus = all(page, 'Stack').find(s => s.accessibilityText?.[0]?.includes('Code'));
       plus.onClick[0]();
@@ -636,20 +641,22 @@ const fieldCases = [
     },
   ],
   [
-    'row.shorten and row.mode (standalone Show more / Show fewer row)',
+    'row.more and row.mode (only-shorten round arrow toggles short / normal)',
     () => {
       const h = createHomeHarness();
       const sessions = [1, 2, 3].map(i => makeSession('a', 's' + i, { updatedAt: NOW - i * 1000 }));
       const page = openHome(h, makeInput({ sessions }), { maxCount: 5, shortCount: 1 });
-      assert.match(textOn(page), /Show fewer/);
-      controls(page).find(c => c.label.includes('Show fewer')).press();
-      assert.match(textOn(page), /All 3 sessions/);
-      controls(page).find(c => c.label === 'chevron-down').press();
-      assert.match(textOn(page), /Show fewer/);
+      textOn(page);
+      assert.ok(all(page, 'Stack').some(s => s.accessibilityText?.[0] === 'Show fewer'));
+      all(page, 'Stack').find(s => s.accessibilityText?.[0] === 'Show fewer').onClick[0]();
+      assert.match(textOn(page), /Show 2 more/);
+      all(page, 'Stack').find(s => s.accessibilityText?.[0] === 'Show more').onClick[0]();
+      textOn(page);
+      assert.ok(all(page, 'Stack').some(s => s.accessibilityText?.[0] === 'Show fewer'));
     },
   ],
   [
-    'row.stack.kind (Bot tail switches between sent and chats and opens the right tab)',
+    'row.more and row.sent (Bot more row and dispatched row stay separate and open their own tabs)',
     () => {
       const opened = [];
       const h = createHomeHarness();
@@ -669,7 +676,7 @@ const fieldCases = [
       controls(page).find(c => c.label.includes('1 dispatched session')).press();
       page.maxCount = 1;
       textOn(page);
-      controls(page).find(c => c.label.includes('All 3 chats')).press();
+      all(page, 'Stack').find(s => s.accessibilityText?.[0] === 'All 3 chats').onClick[0]();
       assert.deepEqual(opened, [['a', 'helper', 'sent'], ['a', 'helper', 'chats']]);
     },
   ],
@@ -1147,7 +1154,7 @@ function captureStateAndActions(page, events) {
     noticeDetail: page.noticeDetail(lane.section),
     rows: Array.from({ length: lane.rows.totalCount() }, (_, i) => {
       const r = lane.rows.getData(i);
-      return { key: r.key, heading: r.heading, card: r.card, shorten: r.shorten, actions: r.actions };
+      return { key: r.key, heading: r.heading, card: r.card, more: r.more, sent: r.sent, actions: r.actions };
     }),
   }));
 
@@ -1181,13 +1188,16 @@ function captureStateAndActions(page, events) {
       page.commands = [];
     }
     const beforeModes = new Map(page.modes);
+    const beforeAll = new Map(page.expandedAll);
     const beforeExpanded = new Set(page.expanded);
     const beforeMenu = page.menuOpen;
     c.press();
     if (page.modes.size !== beforeModes.size || [...page.modes].some(([k, v]) => beforeModes.get(k) !== v) ||
+        page.expandedAll.size !== beforeAll.size || [...page.expandedAll].some(([k, v]) => beforeAll.get(k) !== v) ||
         page.expanded.size !== beforeExpanded.size || [...page.expanded].some(k => !beforeExpanded.has(k))) {
       textOn(page);
       page.modes = beforeModes;
+      page.expandedAll = beforeAll;
       page.expanded = beforeExpanded;
       page.update();
       textOn(page);
@@ -1523,7 +1533,7 @@ test('tail fold transition follows live lead when a large Bot grows from 2 to 5 
   const harness = createHomeHarness();
   const makeLargeBotInput = (moreLoaded) => {
     const count = moreLoaded ? 5 : 2;
-    const total = 9;
+    const total = count + 7;
     const chats = [];
     const botSessions = [];
     for (let i = 0; i < count; i++) {
@@ -1558,16 +1568,17 @@ test('tail fold transition follows live lead when a large Bot grows from 2 to 5 
   const lane = page.lanes.find(l => l.section.key === 'host:a');
   const tailKey = 'tail:bot:a/helper';
   const initialTail = lane.rows.byKey(tailKey);
-  assert.ok(initialTail && initialTail.stack);
+  assert.ok(initialTail && initialTail.more);
   assert.equal(initialTail.lead, 2 * (66 + 8));
 
-  // Grow visible chats from 2 to 5 without changing the tail card text/marks/count
+  // Grow visible chats from 2 to 5 while keeping remaining count (more=7) constant, so tail rowKey stays identical
+  // except for total in allLabel; check lead updates without putting lead in rowKey.
   harness.resetStats();
   setPageInput(page, makeLargeBotInput(true));
   const updatedTail = lane.rows.byKey(tailKey);
-  assert.ok(updatedTail);
+  assert.ok(updatedTail && updatedTail.more);
   assert.equal(updatedTail.lead, 5 * (66 + 8));
-  assert.equal(page.rowKey(initialTail), page.rowKey(updatedTail), 'lead must not be included in rowKey');
+  assert.equal(updatedTail.more.more, 7);
 
   const tailItem = all(page, 'ListItem').find(s => s.id?.[0] === 'row-' + tailKey);
   assert.ok(tailItem);
@@ -1616,14 +1627,14 @@ test('tail fold transition follows live lead when Bot dispatched work stays at t
   const page = openHome(harness, makeSentTailInput(3), { reduceMotion: false, onReadMode: () => 'full' });
   textOn(page);
   const lane = page.lanes.find(l => l.section.key === 'host:a');
-  const tailKey = 'tail:bot:a/helper';
+  const tailKey = 'sent:bot:a/helper';
   const initialTail = lane.rows.byKey(tailKey);
-  assert.ok(initialTail && initialTail.stack?.kind === 'sent');
+  assert.ok(initialTail && initialTail.sent);
   assert.equal(initialTail.lead, 3 * (66 + 8));
 
   setPageInput(page, makeSentTailInput(5));
   const updatedTail = lane.rows.byKey(tailKey);
-  assert.ok(updatedTail && updatedTail.stack?.kind === 'sent');
+  assert.ok(updatedTail && updatedTail.sent);
   assert.equal(updatedTail.lead, 5 * (66 + 8));
   assert.equal(page.rowKey(initialTail), page.rowKey(updatedTail), 'lead must not be included in rowKey');
 
@@ -1656,7 +1667,7 @@ test('tail fold transition follows measured large-text row heights after a statu
   const lane = page.lanes.find(l => l.section.key === 'host:a');
   const tailKey = 'tail:project:a//code';
   const initialTail = lane.rows.byKey(tailKey);
-  assert.ok(initialTail && initialTail.stack);
+  assert.ok(initialTail && initialTail.more);
   assert.equal(initialTail.lead, 5 * (66 + 8));
 
   // Large text reports actual row height = 106vp via onSizeChange for every visible session row
@@ -1680,4 +1691,50 @@ test('tail fold transition follows measured large-text row heights after a statu
   textOn(page);
   assert.equal(lane.rows.byKey(tailKey), undefined);
   assert.deepEqual(page.tailEffect(initialTail).disappear, { y: -updatedTail.lead });
+});
+
+test('46-chat Bot expands from 5 to 46 and collapses back within frame budget without mutating HomeInput', () => {
+  const harness = createHomeHarness();
+  const chats = Array.from({ length: 46 }, (_, i) => ({
+    id: i === 0 ? 'main' : 'c' + i,
+    title: i === 0 ? 'Main' : 'Chat ' + i,
+    kind: i === 0 ? 'main' : 'user',
+    sessionId: 'bc-' + i,
+    archived: false,
+    createdAt: NOW - i * 1000,
+    updatedAt: NOW - i * 1000,
+  }));
+  const botSessions = chats.map((c, i) => makeSession('a', c.sessionId, {
+    origin: 'bot_main',
+    phase: i < 10 ? 'running' : 'idle',
+    unread: i === 10 || i === 11,
+    updatedAt: c.updatedAt,
+  }));
+  const page = openHome(harness, makeInput({
+    bots: [makeBot('a', 'helper', { chats })],
+    botSessions,
+    projectsByHost: { a: [] },
+  }), { maxCount: 5, shortCount: 1 });
+  textOn(page);
+  const lane = page.lanes.find(l => l.section.key === 'host:a');
+  // Heading + 5 visible chats + more tail = 7 rows
+  assert.equal(lane.rows.totalCount(), 7);
+  assert.equal(lane.rows.byKey('tail:bot:a/helper').more.more, 41);
+
+  const t0 = performance.now();
+  controls(page).find(c => c.label.includes('Show 41 more')).press();
+  textOn(page);
+  const expandMs = performance.now() - t0;
+  // Heading + 46 chats + Show less tail = 48 rows
+  assert.equal(lane.rows.totalCount(), 48);
+  assert.equal(lane.rows.byKey('tail:bot:a/helper').more.all, true);
+  assert.equal(lane.rows.byKey('tail:bot:a/helper').more.more, 0);
+
+  const t1 = performance.now();
+  controls(page).find(c => c.label.includes('Show less')).press();
+  textOn(page);
+  const collapseMs = performance.now() - t1;
+  assert.equal(lane.rows.totalCount(), 7);
+  assert.ok(expandMs < 200, 'expand took ' + expandMs.toFixed(1) + 'ms');
+  assert.ok(collapseMs < 200, 'collapse took ' + collapseMs.toFixed(1) + 'ms');
 });

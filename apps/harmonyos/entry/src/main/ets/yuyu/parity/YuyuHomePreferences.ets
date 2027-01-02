@@ -10,6 +10,8 @@ export class HomeModes {
   private owner: string = '';
   private hosts: Set<string> = new Set();
   private modes: Record<string, HomeMode> = {};
+  // Session-only "show all" expansion per Bot/project; never persisted across launches.
+  private expandedAll: Set<string> = new Set();
   private temporary: boolean = false;
   private checkedFolds: boolean = false;
 
@@ -34,6 +36,7 @@ export class HomeModes {
     if (changed) {
       this.owner = owner;
       this.modes = temporary ? {} : readModes(owner);
+      this.expandedAll.clear();
     }
     if (store.sessionCardHostsReady) {
       if (!temporary && !this.checkedFolds) {
@@ -46,9 +49,18 @@ export class HomeModes {
         if (this.accepts(key)) kept[key] = this.modes[key];
         else removed = true;
       }
+      let allRemoved = false;
+      this.expandedAll.forEach((key: string): void => {
+        if (!this.accepts(key)) {
+          this.expandedAll.delete(key);
+          allRemoved = true;
+        }
+      });
       if (removed) {
         this.modes = kept;
         this.save();
+        reset = true;
+      } else if (allRemoved) {
         reset = true;
       }
     }
@@ -91,6 +103,16 @@ export class HomeModes {
     if (!this.accepts(key) || !validMode(mode) || mode === this.modes[key]) return;
     this.modes[key] = mode;
     this.save();
+  }
+
+  isAll(key: string): boolean {
+    return this.accepts(key) && this.expandedAll.has(key);
+  }
+
+  setAll(key: string, expanded: boolean): void {
+    if (!this.accepts(key)) return;
+    if (expanded) this.expandedAll.add(key);
+    else this.expandedAll.delete(key);
   }
 }
 

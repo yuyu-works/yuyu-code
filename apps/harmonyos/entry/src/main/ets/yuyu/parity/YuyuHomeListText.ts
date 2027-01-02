@@ -113,3 +113,30 @@ export function botChatsListedText(language: string, listed: number, total: numb
   if (language === 'zh-CN') return '已列出 ' + listed + ' 个，共 ' + total + ' 个';
   return listed + ' of ' + total + ' chats listed';
 }
+
+export interface HomeTailStatus {
+  text: string;
+  urgent: boolean;
+}
+
+export function homeShowMore(count: number, language: string): string {
+  return language === 'zh-CN' ? '再显示 ' + count + ' 个' : 'Show ' + count + ' more';
+}
+
+export function homeShowLess(language: string): string {
+  return language === 'zh-CN' ? '收起' : 'Show less';
+}
+
+export function homeAllWord(language: string): string {
+  return language === 'zh-CN' ? '全部' : 'All';
+}
+
+export function homeTailStatus(waiting: number, running: number, fresh: number,
+  language: string): HomeTailStatus | undefined {
+  if (waiting > 0) return { text: homeWaiting(waiting, language), urgent: true };
+  if (running > 0) return { text: homeRunning(running, language), urgent: false };
+  if (fresh > 0) {
+    return { text: language === 'zh-CN' ? fresh + ' 个有新结果' : fresh + ' new', urgent: false };
+  }
+  return undefined;
+}

@@ -5,6 +5,8 @@ import { HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
 import * as botFeedback from '../main/ets/state/BotActionFeedback.ts';
 import { parseBotView } from '../main/ets/state/BotProtocol.ts';
 import * as home from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
+import * as homeText from '../main/ets/yuyu/parity/YuyuHomeText.ts';
+import * as listText from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
 import * as lists from '../main/ets/yuyu/parity/YuyuProjectListModel.ts';
 import * as chats from '../main/ets/yuyu/parity/YuyuBotChatsModel.ts';
 import { asksToStart } from '../main/ets/yuyu/YuyuWorkflowSuggestion.ts';
@@ -52,7 +54,7 @@ export function fixture(route = 'Home', extra = {}) {
     ...extra,
   });
   Object.defineProperty(store, 'sessionCardHostsReady', { get: () => !store.hostsUnread });
-  const parts = { ...kit, scaledFont: n => n, ...home, ...lists, ...chats, withSessionChanges, IOS_PARITY_UI: true,
+  const parts = { ...kit, scaledFont: n => n, ...home, ...homeText, ...listText, ...lists, ...chats, ...botFeedback, withSessionChanges, IOS_PARITY_UI: true,
     asksToStart, targetComputerNotPairedText, openRequestHeadline: request => request.title ?? '',
     securityLock, emptySecuritySnapshot: () => scope,
     accountScopeKey: () => scope.server, accountSession,
@@ -69,7 +71,7 @@ export function fixture(route = 'Home', extra = {}) {
     Object.assign(parts, load('components/ToastOverlay.ets', { AppStorage: parts.AppStorage,
       friendlyToastErrorWords: message => message }));
   }
-  for (const name of ['CatalogHost', 'ArchiveUndo', 'HomeCountRows', 'HomeModeStore', 'HomePreferences', 'ListActions', 'HomeSource', 'ChatActions', 'WorkActions']) {
+  for (const name of ['CatalogHost', 'ArchiveUndo', 'HomeCountRows', 'HomeModeStore', 'HomePreferences', 'HomeMoreTail', 'ListActions', 'HomeSource', 'ChatActions', 'WorkActions']) {
     Object.assign(parts, load('yuyu/parity/Yuyu' + name + '.ets', parts));
   }
   parts['Yuyu' + route + 'Page'] = props => { view.page = props; };
