@@ -628,6 +628,114 @@ describe('openBotChat older chat paging', () => {
     expect(tracker.opened).not.toContain(mainScoped)
     guard.expectNoCrash('disconnect and reconnect resolves failed load')
   })
+
+  it('retries once automatically when a mid-flight Bot list sync discards the first bots.chats response', async () => {
+    const s2 = makeBotChat('s2-chat', 's2-sess', 'Second previous chat', 150)
+    const { bot, main } = seedPagedBot([s2])
+    useBotsStore.setState((state) => ({ chatShown: { ...state.chatShown, [bot.id]: s2.id } }))
+    const olderChat = makeBotChat('older-chat', 'older-sess', 'Older chat', 10)
+    const first = deferred<{ chats: BotChat[]; before: null }>()
+    const second = deferred<{ chats: BotChat[]; before: null }>()
+    requestSpy
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise)
+
+    const { container } = renderBotPage()
+    await settle()
+    const tracker = trackOpened()
+
+    act(() => openBotChat(bot.id, olderChat.sessionId))
+    await settle()
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('[data-bot-chat-loading]')).not.toBeNull()
+
+    // List sync arrives mid-flight without olderChat, bumping listSeq so first reply is stale.
+    act(() => {
+      useBotsStore.getState().receiveBotList(
+        {
+          bots: [{ ...bot, chats: [main, s2] }],
+          requests: [],
+          channels: [],
+        },
+        null,
+      )
+    })
+
+    await act(async () => {
+      first.resolve({ chats: [olderChat], before: null })
+      await first.promise
+    })
+    await settle()
+
+    // Must retry automatically instead of failing immediately.
+    expect(requestSpy).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('[data-bot-chat-load-failed]')).toBeNull()
+    expect(container.querySelector('[data-bot-chat-loading]')).not.toBeNull()
+
+    await act(async () => {
+      second.resolve({ chats: [olderChat], before: null })
+      await second.promise
+    })
+    await settle()
+    tracker.stop()
+
+    expect(container.querySelector('[data-bot-chat-load-failed]')).toBeNull()
+    expect(shownBotChatSession(bot.id)).toBe('older-sess')
+    expect(container.querySelector('[data-card-session="older-sess"]')).not.toBeNull()
+    expect(tracker.opened).not.toContain('s2-sess')
+    expect(tracker.opened).not.toContain('bot-main')
+    guard.expectNoCrash('auto retry after stale list sync')
+  })
+
+  it('shows retryable failure only when a second mid-flight list sync discards the retry too', async () => {
+    const s2 = makeBotChat('s2-chat', 's2-sess', 'Second previous chat', 150)
+    const { bot, main } = seedPagedBot([s2])
+    useBotsStore.setState((state) => ({ chatShown: { ...state.chatShown, [bot.id]: s2.id } }))
+    const toastSpy = vi.spyOn(toastMod, 'toast')
+    const olderChat = makeBotChat('older-chat', 'older-sess', 'Older chat', 10)
+    const first = deferred<{ chats: BotChat[]; before: null }>()
+    const second = deferred<{ chats: BotChat[]; before: null }>()
+    requestSpy
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise)
+
+    const { container } = renderBotPage()
+    await settle()
+
+    act(() => openBotChat(bot.id, olderChat.sessionId))
+    await settle()
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+
+    // First list sync discards attempt 1 -> automatic retry fires attempt 2.
+    act(() => {
+      useBotsStore
+        .getState()
+        .receiveBotList({ bots: [{ ...bot, chats: [main, s2] }], requests: [], channels: [] }, null)
+    })
+    await act(async () => {
+      first.resolve({ chats: [olderChat], before: null })
+      await first.promise
+    })
+    await settle()
+    expect(requestSpy).toHaveBeenCalledTimes(2)
+
+    // Second list sync discards attempt 2 -> now surfaces retryable failure (not missing toast).
+    act(() => {
+      useBotsStore
+        .getState()
+        .receiveBotList({ bots: [{ ...bot, chats: [main, s2] }], requests: [], channels: [] }, null)
+    })
+    await act(async () => {
+      second.resolve({ chats: [olderChat], before: null })
+      await second.promise
+    })
+    await settle()
+
+    expect(requestSpy).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('[data-bot-chat-load-failed]')).not.toBeNull()
+    expect(toastSpy).not.toHaveBeenCalled()
+    guard.expectNoCrash('fail after second stale list sync')
+  })
 })
 
 describe('openBotChat unsaved guard ordering', () => {

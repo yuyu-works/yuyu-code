@@ -57,30 +57,36 @@ export function selectBotChatSession(
   const chat = botChatOfSession(bot, sessionId)
   if (!chat && sessionId && botHasMoreChats(bot)) {
     const seq = state.beginLoadingChat(botId, sessionId)
-    const finish = (outcome: 'loaded' | 'stale') => {
-      const now = useBotsStore.getState()
-      if (now.loadingChat[botId]?.seq !== seq) return
-      const botNow = now.byId[botId]
-      if (!botNow) {
-        now.clearLoadingChat(botId, seq)
-        return
-      }
-      const found = botChatOfSession(botNow, sessionId)
-      if (found && !found.archived) {
-        now.showChat(botId, found.id)
-        return
-      }
-      if (outcome === 'stale') {
-        now.failLoadingChat(botId, seq)
-        return
-      }
-      withAutomaticNavigation(() => now.clearLoadingChat(botId, seq))
-      notifyUnavailableBotChat(Boolean(found?.archived))
-    }
     const fail = (error: unknown) => {
       useBotsStore.getState().failLoadingChat(botId, seq, errorMessage(error))
     }
-    void ensureBotChat(botId, { sessionId }, options).then(finish, fail)
+    const run = (attempt: number) => {
+      void ensureBotChat(botId, { sessionId }, options).then((outcome) => {
+        const now = useBotsStore.getState()
+        if (now.loadingChat[botId]?.seq !== seq) return
+        const botNow = now.byId[botId]
+        if (!botNow) {
+          now.clearLoadingChat(botId, seq)
+          return
+        }
+        const found = botChatOfSession(botNow, sessionId)
+        if (found && !found.archived) {
+          now.showChat(botId, found.id)
+          return
+        }
+        if (outcome === 'stale' && botHasMoreChats(botNow)) {
+          if (attempt === 0) {
+            run(1)
+            return
+          }
+          now.failLoadingChat(botId, seq)
+          return
+        }
+        withAutomaticNavigation(() => now.clearLoadingChat(botId, seq))
+        notifyUnavailableBotChat(Boolean(found?.archived))
+      }, fail)
+    }
+    run(0)
     return
   }
   if (chat && !chat.archived) {
