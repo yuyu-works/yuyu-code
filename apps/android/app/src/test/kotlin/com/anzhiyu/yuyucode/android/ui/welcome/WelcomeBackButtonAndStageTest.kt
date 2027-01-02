@@ -1,6 +1,11 @@
 package com.anzhiyu.yuyucode.android.ui.welcome
 
 import android.app.Application
+import android.content.res.Resources
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.util.TypedValue
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -16,6 +21,8 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.system.YuyuAppIcon
+import com.anzhiyu.yuyucode.android.theme.previewDrawableRes
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,11 +33,44 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], qualifiers = "w320dp-h640dp-mdpi", application = Application::class, manifest = Config.NONE)
+@Config(
+    sdk = [35],
+    qualifiers = "w320dp-h640dp-mdpi",
+    application = Application::class,
+    manifest = Config.NONE,
+    shadows = [WelcomeBackButtonAndStageTest.BrandDrawableResources::class],
+)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class WelcomeBackButtonAndStageTest {
+
+    @Implements(Resources::class)
+    class BrandDrawableResources {
+        @RealObject lateinit var resources: Resources
+
+        @Implementation
+        protected fun getValue(id: Int, outValue: TypedValue, resolveRefs: Boolean) {
+            if (id == YuyuAppIcon.Default.previewDrawableRes()) {
+                outValue.type = TypedValue.TYPE_STRING
+                outValue.string = "res/drawable/app_icon_preview_yuyu.png"
+                outValue.assetCookie = 1
+                return
+            }
+            resources.getValueForDensity(id, 0, outValue, resolveRefs)
+        }
+
+        @Implementation
+        protected fun getDrawable(id: Int, theme: Resources.Theme?): Drawable? =
+            if (id == YuyuAppIcon.Default.previewDrawableRes()) {
+                BitmapDrawable(resources, Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888))
+            } else {
+                resources.getDrawableForDensity(id, 0, theme)
+            }
+    }
 
     private data class StepCase(
         val label: String,
