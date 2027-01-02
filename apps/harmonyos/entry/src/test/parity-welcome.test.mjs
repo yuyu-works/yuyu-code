@@ -154,7 +154,7 @@ function show({ disk = new Map(), enabled = true, teams = false, lang = 'en', st
     textOn(page);
   };
   textOn(page);
-  return { store, disk, page, backSteps, events, find, tap, s: ui.systemTabletStrings(lang), session, lock, server, seaStage };
+  return { store, disk, page, backSteps, events, find, tap, s: ui.systemTabletStrings(lang), session, lock, server, seaStage, welcomePage: { YuyuWelcomePage } };
 }
 
 test('the switch leaves the original welcome, language and choice controls untouched', () => {
@@ -699,15 +699,54 @@ test('entering Computers never retries another account’s unavailable list or a
 
 
 test('landscape phone keeps the sea stage visible beside the text across steps and rotation', () => {
-  const { page, seaStage } = show({ lang: 'zh-CN' });
+  const { page, seaStage, welcomePage } = show({ lang: 'zh-CN' });
   const welcomeRoot = all(page, 'YuyuWelcomePage')[0];
   assert.ok(welcomeRoot?.onAreaChange?.[0], 'WelcomeView should observe viewport size changes');
 
-  // Even if portrait hit a tight height budget that set pictureLimit to 0, rotating to landscape shows the sea stage beside the text.
+  // Tablet landscape (1280 x 800) on scan step: opening the keyboard shrinks the page to 1280 x 450
+  // while the window stays 1280 x 800. Layout must remain vertical so the pairing TextArea is never torn down.
+  page.windowWidthVp = 1280;
+  page.windowHeightVp = 800;
+  page.stepStack = ['welcome', 'choose', 'localNetwork', 'scan'];
+  page.store.onboardingStep = 'pair';
+  welcomeRoot.onAreaChange[0]({}, { width: 1280, height: 800 });
+  textOn(page);
+  const scanPageBefore = mountedComponents(page, welcomePage.YuyuWelcomePage)[0];
+  assert.equal(scanPageBefore.isSideBySide(), false);
+  const inputBefore = all(page, 'TextArea')[0];
+  assert.ok(inputBefore, 'scan step should render pairing TextArea');
+
+  // Keyboard shrinks page height to 450 while window stays 1280 x 800.
+  welcomeRoot.onAreaChange[0]({}, { width: 1280, height: 450 });
+  textOn(page);
+  const scanPageKeyboard = mountedComponents(page, welcomePage.YuyuWelcomePage)[0];
+  assert.equal(scanPageKeyboard.isSideBySide(), false, 'keyboard resize must not flip tablet landscape into side-by-side');
+  assert.equal(scanPageKeyboard, scanPageBefore, 'YuyuWelcomePage instance stays mounted across keyboard resize');
+  assert.equal(all(page, 'TextArea').length, 1, 'pairing TextArea stays mounted when keyboard opens');
+
+  // Portrait/tablet vertical Actions scroll sits directly under outer Column (45% of full page height, matching dev).
+  const directScrolls = all(scanPageKeyboard, 'Scroll').filter(node => node.constraintSize?.[0]?.maxHeight === '45%');
+  assert.equal(directScrolls.length, 1, 'vertical Actions scroll must use 45% maxHeight');
+  const outerColChildren = all(scanPageKeyboard, 'Column')[0];
+  assert.ok(outerColChildren, 'expected root Column');
+
+  // When the window actually becomes a landscape phone (844 x 390), switch to side-by-side even if pictureLimit hit 0.
   page.pictureLimit = 0;
-  // Rotate to landscape phone (844 x 390) with a tight vertical budget that previously hid the artwork.
+  page.windowWidthVp = 844;
+  page.windowHeightVp = 390;
   welcomeRoot.onAreaChange[0]({}, { width: 844, height: 390 });
   textOn(page);
+  const sidePage = mountedComponents(page, welcomePage.YuyuWelcomePage)[0];
+  assert.equal(sidePage.isSideBySide(), true, 'real 844x390 window should use side-by-side layout');
+
+  // Landscape side inset reserves camera cutout width on both edges.
+  sidePage.sideInset = 36;
+  textOn(sidePage);
+  const paddedSideRow = all(sidePage, 'Row').find(row => row.padding?.[0]?.left === 56 && row.padding?.[0]?.right === 56);
+  assert.ok(paddedSideRow, 'side-by-side row must include SIDE_INSET_KEY on both edges');
+  const paddedTopBar = all(sidePage, 'Row').find(row => row.padding?.[0]?.left === ui.BarSize.edge + 36 && row.padding?.[0]?.right === ui.BarSize.edge + 36);
+  assert.ok(paddedTopBar, 'landscape top bar must include SIDE_INSET_KEY on both edges');
+
   for (const [step, scene] of [['welcome', 'arrive'], ['choose', 'light'], ['computers', 'harbor'], ['signIn', 'calm']]) {
     page.stepStack = step === 'welcome' ? ['welcome'] : ['welcome', step];
     page.store.onboardingStep = step === 'welcome' ? 'welcome' : 'pair';
@@ -718,10 +757,12 @@ test('landscape phone keeps the sea stage visible beside the text across steps a
     assert.ok(stages[0].stageHeight >= 120, `landscape step=${step} stageHeight=${stages[0].stageHeight} too small`);
   }
 
-  // Rotate back to portrait phone (390 x 844) and then tablet (1024 x 768): artwork stays visible.
+  // Rotate back to portrait phone (390 x 844), tablet (1024 x 768), and small landscape (640 x 320).
   page.stepStack = ['welcome'];
   page.store.onboardingStep = 'welcome';
   for (const [w, h] of [[390, 844], [1024, 768], [640, 320]]) {
+    page.windowWidthVp = w;
+    page.windowHeightVp = h;
     welcomeRoot.onAreaChange[0]({}, { width: w, height: h });
     textOn(page);
     const stages = mountedComponents(page, seaStage.OnboardingSeaStage);

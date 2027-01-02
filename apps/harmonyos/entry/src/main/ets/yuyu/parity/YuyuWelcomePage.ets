@@ -1,4 +1,5 @@
 import { AccountViewState, COMPACT_HEIGHT_MAX_VP, TEAM_INSTANCES } from '@yuyu/kit';
+import { SIDE_INSET_KEY } from '../../entryability/EntryAbility';
 import { BackStep } from '../../components/BackStep';
 import { GlassButton } from '../../components/GlassParts';
 import { isWelcomeSideBySide, seaSceneForStep, welcomeSidePictureHeight } from '../../components/OnboardingSeaLayout';
@@ -59,9 +60,11 @@ export struct YuyuWelcomePage {
   @Prop copied: boolean = false;
   @Prop permissionGranted: boolean = false;
   @Prop permissionRequested: boolean = false;
-  @Prop @Watch('fitPicture') widthVp: number = 390;
+  @Prop @Watch('fitPicture') windowWidthVp: number = 390;
+  @Prop @Watch('fitPicture') windowHeightVp: number = 840;
   @Prop @Watch('fitPicture') heightVp: number = 840;
   @Prop pictureLimit: number = 340;
+  @StorageProp(SIDE_INSET_KEY) sideInset: number = 0;
   @State private pictureWidth: number = 0;
   private scrollHeight: number = 0;
   private headingHeight: number = 0;
@@ -172,7 +175,11 @@ export struct YuyuWelcomePage {
   }
 
   private isSideBySide(): boolean {
-    return isWelcomeSideBySide(this.widthVp, this.heightVp);
+    return isWelcomeSideBySide(this.windowWidthVp, this.windowHeightVp);
+  }
+
+  private sideEdgeInset(): number {
+    return this.isSideBySide() ? Math.max(0, this.sideInset) : 0;
   }
 
   private fitPicture(): void {
@@ -431,7 +438,7 @@ export struct YuyuWelcomePage {
         }
       }
       .width('100%').constraintSize({ minHeight: BarSize.top, maxWidth: this.isSideBySide() ? 980 : 560 })
-      .padding({ left: BarSize.edge, right: BarSize.edge });
+      .padding({ left: BarSize.edge + this.sideEdgeInset(), right: BarSize.edge + this.sideEdgeInset() });
       // Each step starts at the top and owns its buttons, including their enabled state.
       ForEach([this.step()], (_step: WelcomeStageStep) => {
         if (this.isSideBySide()) {
@@ -456,25 +463,23 @@ export struct YuyuWelcomePage {
             .layoutWeight(56).height('100%').alignItems(HorizontalAlign.Start);
           }
           .width('100%').layoutWeight(1).constraintSize({ maxWidth: 980 })
-          .padding({ left: 20, right: 20, top: 6, bottom: 10 })
+          .padding({ left: 20 + this.sideEdgeInset(), right: 20 + this.sideEdgeInset(), top: 6, bottom: 10 })
           .alignItems(VerticalAlign.Center)
           .onAreaChange((_old: Area, area: Area): void => {
             this.sideHeight = Number(area.height) - 16;
             this.fitPicture();
           });
         } else {
-          Column() {
-            Scroll() {
-              this.Contents();
-            }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
-            .onAreaChange((_old: Area, area: Area): void => {
-              this.scrollHeight = Number(area.height);
-              this.fitPicture();
-            });
-            Scroll() {
-              this.Actions();
-            }.width('100%').constraintSize({ maxHeight: '45%' }).scrollBar(BarState.Auto);
-          }.width('100%').layoutWeight(1);
+          Scroll() {
+            this.Contents();
+          }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+          .onAreaChange((_old: Area, area: Area): void => {
+            this.scrollHeight = Number(area.height);
+            this.fitPicture();
+          });
+          Scroll() {
+            this.Actions();
+          }.width('100%').constraintSize({ maxHeight: '45%' }).scrollBar(BarState.Auto);
         }
       }, (step: WelcomeStageStep): string => step);
     }

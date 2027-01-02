@@ -6,6 +6,7 @@
 // - Uses native 3x3 TurnDots (zero circular spinners), Kettu blue switches (#3C85E9 / #4D8DFF),
 //   and Liquid Glass floating corner buttons.
 
+import { WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
 import { scannedTeamInvite } from '../state/TeamState';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -92,8 +93,9 @@ export struct WelcomeView {
   onOpenAddCompanyServer: () => void = () => {};
   onTeamInvite: () => void = () => {};
 
+  @StorageProp(WINDOW_WIDTH_KEY) windowWidthVp: number = 390;
+  @StorageProp(WINDOW_HEIGHT_KEY) windowHeightVp: number = 840;
   @State stageWidth: number = 360;
-  @State viewportWidth: number = 390;
   @State viewportHeight: number = 840;
   @State private pictureLimit: number = 340;
   @State bubbleWidth: number = 120;
@@ -255,7 +257,7 @@ export struct WelcomeView {
   ];
 
   private isSideBySide(): boolean {
-    return IOS_PARITY_UI && isWelcomeSideBySide(this.viewportWidth, this.viewportHeight);
+    return IOS_PARITY_UI && isWelcomeSideBySide(this.windowWidthVp, this.windowHeightVp);
   }
 
   private welcomeStageHeight(): number {
@@ -464,14 +466,12 @@ export struct WelcomeView {
         onCopy: (): void => this.copyDownloadLink(),
         onEnable: (): void => { void this.enableNotificationsAndFinish(); },
         onAddServer: this.onOpenAddCompanyServer, onTeamInvite: this.onTeamInvite,
-        widthVp: this.viewportWidth,
+        windowWidthVp: this.windowWidthVp,
+        windowHeightVp: this.windowHeightVp,
         heightVp: this.viewportHeight,
         pictureLimit: this.pictureLimit,
         onPictureLimit: (limit: number): void => { this.pictureLimit = limit; },
-      }).onAreaChange((_old: Area, area: Area): void => {
-        this.viewportWidth = Number(area.width);
-        this.viewportHeight = Number(area.height);
-      });
+      }).onAreaChange((_old: Area, area: Area): void => { this.viewportHeight = Number(area.height); });
     } else {
       this.OriginalWelcome();
     }
