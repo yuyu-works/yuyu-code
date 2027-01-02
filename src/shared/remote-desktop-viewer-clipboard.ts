@@ -30,6 +30,9 @@ export type ClipboardNotice =
   | { kind: 'imageBlocked'; retry(): Promise<void> }
   | { kind: 'progress'; percent: number; cancel(): void }
 
+/** Whether a text copied there can be written here now, after a wait, or not at all. */
+export type RemoteCopyState = 'ready' | 'waiting' | 'gone'
+
 export interface ViewerClipboardDeps {
   /** This device's; a page in a browser has nothing to read from it. */
   own: RemoteDesktopOwnClipboard
@@ -389,6 +392,8 @@ export class ViewerClipboard {
   private readonly behind = new Map<number, { cut: boolean; ids: number[] }>()
   private receiving = false
   private writing: Promise<void> = Promise.resolve()
+  /** The latest text copied there while this page could not be operated. */
+  private copy?: { text: string; stamp: Promise<number | null>; settling?: boolean }
   private readonly writeNewest: ReturnType<typeof clipboardWriter>
   private writes = 0
   private revision = 0
@@ -411,6 +416,7 @@ export class ViewerClipboard {
 
   /** A remote copy we skipped can make the last shared text stale. */
   forgetSharedText(): void {
+    this.copy = undefined
     this.both = null
     this.sent = []
     this.behind.clear()
@@ -442,6 +448,7 @@ export class ViewerClipboard {
     this.revision++
     this.pasting = null
     this.files?.dismiss()
+    if (all) this.copy = undefined
     if (all || this.link?.sending) this.link?.cancel()
   }
 
@@ -524,17 +531,52 @@ export class ViewerClipboard {
     if (held.kind === 'text' && held.text !== this.both) this.sendText(held.text, false)
   }
 
-  /** Something was copied there. */
-  async receive(part: RemoteDesktopClipboardPart): Promise<void> {
+  get holdsCopy(): boolean {
+    return !!this.copy && !this.copy.settling
+  }
+
+  /** Writes the text that waited for a picture, or drops it. */
+  settleCopy(state: RemoteCopyState): void {
+    const { copy } = this
+    if (!copy || state === 'waiting') return
+    if (state === 'gone') return void (this.copy = undefined)
+    copy.settling = true
+    this.writing = (async () => {
+      const stamp = await copy.stamp
+      const now = stamp === null ? null : await this.stampNow()
+      if (this.copy !== copy) return
+      this.copy = undefined
+      // What was copied here while it waited is newer.
+      if (stamp === now) await this.take(copy.text)
+    })()
+  }
+
+  private async stampNow(): Promise<number | null> {
+    return this.deps.own.sequence?.().catch(() => null) ?? null
+  }
+
+  /** Something was copied there. It waits while this page shows no picture of it yet. */
+  async receive(part: RemoteDesktopClipboardPart, waits = false): Promise<void> {
     const text = this.assembler.push(part)
     if (text === null) return
     this.files?.dismiss()
     this.link?.cancel()
     this.reading++
+    this.copy = undefined
+    if (waits) {
+      this.both = null
+      this.sent = []
+      this.copy = { text, stamp: this.writing.then(() => this.stampNow()) }
+      return
+    }
+    this.writing = this.take(text)
+    await this.writing
+  }
+
+  private take(text: string): Promise<void> {
     this.both = text
     this.sent = []
-    this.writing = this.write(text)
-    await this.writing
+    return this.write(text)
   }
 
   async write(text: string): Promise<void> {

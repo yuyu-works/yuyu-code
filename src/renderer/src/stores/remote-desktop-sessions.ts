@@ -69,7 +69,7 @@ import {
 } from '@shared/remote-desktop'
 import { createShortcutSender, forgetShortcutFrame } from './remote-desktop-shortcut-input'
 import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
-import { clipboardOf } from './remote-desktop-clipboard'
+import { clipboardOf, remoteCopyState } from './remote-desktop-clipboard'
 import { createEntryInput } from './remote-desktop-entry-input'
 import { isClipboardImage } from '@shared/remote-desktop-clipboard'
 import { PointerMoves } from '@shared/remote-desktop-moves'
@@ -267,6 +267,7 @@ function commitSnapshot(
   if (reset && (wasPainted || restored || changedDisplay)) recoverDisplay(entry)
   else if (options?.confirmingSelection) recoverDisplay(entry, false)
   syncNativeCursor(entry)
+  if (entry.clipboard.holdsCopy) entry.clipboard.settleCopy(remoteCopyState(entry, controlled))
   useRemoteDesktopSessionsStore.setState((state) => ({
     byKey: { ...state.byKey, [entry.key]: entry.snapshot },
     ...(options?.setLastActive ? { lastActiveKey: entry.key } : {}),
@@ -1166,12 +1167,14 @@ function openViewer(entry: ManagedSession, epoch: number, options?: ConnectionOp
       case 'clipboard.image':
         return entry.clipboard.imageStatus(msg.status, msg.id)
       case 'clipboard':
-      case 'clipboard.long':
-        if (!controlled(entry.hostId) || inputCanvas(entry)?.interactive === false) {
-          entry.clipboard.forgetSharedText()
-        } else if (msg.type === 'clipboard') void entry.clipboard.receive(msg)
+      case 'clipboard.long': {
+        const state = remoteCopyState(entry, controlled)
+        if (msg.type === 'clipboard' && state !== 'gone')
+          void entry.clipboard.receive(msg, state === 'waiting')
+        else if (state !== 'ready') entry.clipboard.forgetSharedText()
         else commitSnapshot(entry, { clipboardNotice: { kind: 'long' } })
         break
+      }
       case 'session.pong': {
         const rtt = Math.max(1, Math.round(transport.monotonicMs() - msg.sentAtMs))
         commitSnapshot(entry, { rttMs: rtt })
@@ -1709,6 +1712,7 @@ export function setRemoteDesktopDocumentHidden(
   if (hidden) {
     if (entry.snapshot.notice?.code === 'capture_failed') commitSnapshot(entry, { notice: null })
     releaseEntryInputs(entry)
+    entry.clipboard.settleCopy('gone')
     clearWatchdogs(entry)
   }
   sendPause(entry, hidden)

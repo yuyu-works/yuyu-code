@@ -1,5 +1,5 @@
 import { inputCanvas } from './remote-desktop-canvas'
-import type { ManagedSession } from './remote-desktop-session-model'
+import { pictureSuspended, type ManagedSession } from './remote-desktop-session-model'
 import type { RemoteDesktopSessionSnapshot } from './remote-desktop-sessions'
 import { randomId } from '@shared/random-id'
 import {
@@ -10,7 +10,11 @@ import {
   type RemoteDesktopKeyTracker,
   type RemoteDesktopModifierFlagsLike,
 } from '@shared/remote-desktop'
-import { ViewerClipboard, type ViewerClipboardDeps } from '@shared/remote-desktop-viewer-clipboard'
+import {
+  ViewerClipboard,
+  type RemoteCopyState,
+  type ViewerClipboardDeps,
+} from '@shared/remote-desktop-viewer-clipboard'
 import {
   isClipboardImage,
   writesElsewhere,
@@ -236,6 +240,27 @@ export async function pasteOnDevice(
   if (shares && viewer.filesConnected) return viewer.paste(text, shares, files, image)
   if (text) return viewer.paste(text, shares)
   if (shares && image && viewer.supportsImages) await viewer.pasteImage(image)
+}
+
+/** Whether a copy from the computer can be written here now, or once the next picture is there. */
+export function remoteCopyState(
+  entry: ManagedSession,
+  controlled: (hostId: string | null) => ManagedSession | null,
+): RemoteCopyState {
+  const canvas = inputCanvas(entry)
+  if (canvas?.interactive === false) return 'gone'
+  if (controlled(entry.hostId)) return 'ready'
+  const { phase, attached, mode, watchOnly, locked, hasFirstFrame } = entry.snapshot
+  const shown = entry.sink?.small ? canvas?.interactive : attached && !entry.documentHidden
+  return shown &&
+    phase === 'live' &&
+    mode === 'control' &&
+    watchOnly !== 'owner' &&
+    !locked &&
+    !pictureSuspended(entry) &&
+    (entry.target.selecting || !hasFirstFrame)
+    ? 'waiting'
+    : 'gone'
 }
 
 export function clipboardOf(
