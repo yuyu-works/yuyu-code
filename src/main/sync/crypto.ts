@@ -531,13 +531,21 @@ export function decodeKeyHandoff(
   }
 }
 
-/** 同步主密钥的本机安全存储抽象（桌面端接入系统钥匙串，daemon 使用 0600 权限文件）。 */
-export interface SyncKeyStore {
+/** One 32-byte key per account, kept on this computer. */
+export interface AccountKeyStore {
   hasKey(accountId: string): Promise<boolean>
   loadKey(accountId: string): Promise<{ masterKey: Uint8Array; plainText: boolean } | null>
   saveKey(accountId: string, masterKey: Uint8Array): Promise<{ plainText: boolean }>
   deleteKey(accountId: string): Promise<void>
 }
+
+/** 同步主密钥的本机安全存储抽象（桌面端接入系统钥匙串，daemon 使用 0600 权限文件）。 */
+export interface SyncKeyStore extends AccountKeyStore {
+  /** The keys of the local snapshots, kept the same way in files of their own. */
+  readonly snapshotKeys: AccountKeyStore
+}
+
+type KeyFileName = 'sync-key' | 'snapshot-key'
 
 interface StoredKeyFile {
   version: 1
@@ -546,9 +554,9 @@ interface StoredKeyFile {
   plainText: boolean
 }
 
-function keyFilePath(dir: string, accountId: string): string {
+function keyFilePath(dir: string, accountId: string, name: KeyFileName): string {
   const hash = createHash('sha256').update(accountId).digest('hex').slice(0, 16)
-  return join(dir, `sync-key-${hash}.json`)
+  return join(dir, `${name}-${hash}.json`)
 }
 
 function isBase64MasterKey(text: unknown): text is string {
@@ -573,6 +581,13 @@ function parseStoredKeyFile(raw: unknown): StoredKeyFile | null {
   return { version, masterKey, encrypted, plainText }
 }
 
+/** Moves a damaged key file aside. One of the snapshots that stays there must not be replaced. */
+async function setAside(path: string, name: KeyFileName): Promise<void> {
+  await quarantineFile(path).catch((error: unknown) => {
+    if (name === 'snapshot-key') throw error
+  })
+}
+
 /**
  * 桌面端安全存储适配器：优先通过 `IdentityCipher`（Electron safeStorage / 系统钥匙串）加密，
  * 无可用系统钥匙串时退化为仅当前用户可读的 0600 文件，并在系统提示重加密时自动回写。
@@ -581,7 +596,12 @@ export class SafeStorageSyncKeyStore implements SyncKeyStore {
   constructor(
     private readonly dir: string,
     private readonly cipher: IdentityCipher,
+    private readonly name: KeyFileName = 'sync-key',
   ) {}
+
+  get snapshotKeys(): AccountKeyStore {
+    return new SafeStorageSyncKeyStore(this.dir, this.cipher, 'snapshot-key')
+  }
 
   async hasKey(accountId: string): Promise<boolean> {
     const loaded = await this.loadKey(accountId)
@@ -589,13 +609,13 @@ export class SafeStorageSyncKeyStore implements SyncKeyStore {
   }
 
   async loadKey(accountId: string): Promise<{ masterKey: Uint8Array; plainText: boolean } | null> {
-    const path = keyFilePath(this.dir, accountId)
+    const path = keyFilePath(this.dir, accountId, this.name)
     const read = await readJsonFile(path)
     if (read.kind === 'missing') return null
     if (read.kind === 'failed') throw new UnreadFileError(path, read.reason)
     const parsed = read.kind === 'ok' ? parseStoredKeyFile(read.value) : null
     if (!parsed) {
-      await quarantineFile(path).catch(() => undefined)
+      await setAside(path, this.name)
       return null
     }
     if (!parsed.encrypted) {
@@ -608,7 +628,7 @@ export class SafeStorageSyncKeyStore implements SyncKeyStore {
       Buffer.from(parsed.masterKey, 'base64'),
     )
     if (!isBase64MasterKey(result)) {
-      await quarantineFile(path).catch(() => undefined)
+      await setAside(path, this.name)
       return null
     }
     const masterKey = new Uint8Array(Buffer.from(result, 'base64'))
@@ -631,7 +651,7 @@ export class SafeStorageSyncKeyStore implements SyncKeyStore {
       plainText,
     }
     await writeFileAtomic(
-      keyFilePath(this.dir, accountId),
+      keyFilePath(this.dir, accountId, this.name),
       `${JSON.stringify(record, null, 2)}\n`,
       KEY_FILE_MODE,
     )
@@ -639,7 +659,7 @@ export class SafeStorageSyncKeyStore implements SyncKeyStore {
   }
 
   async deleteKey(accountId: string): Promise<void> {
-    await rm(keyFilePath(this.dir, accountId), { force: true })
+    await rm(keyFilePath(this.dir, accountId, this.name), { force: true })
   }
 }
 
@@ -647,20 +667,27 @@ export class SafeStorageSyncKeyStore implements SyncKeyStore {
  * Daemon 模式专用主密钥文件存储：直接以 0600 权限原子落盘（无系统钥匙串依赖）。
  */
 export class FileSyncKeyStore implements SyncKeyStore {
-  constructor(private readonly dir: string) {}
+  constructor(
+    private readonly dir: string,
+    private readonly name: KeyFileName = 'sync-key',
+  ) {}
+
+  get snapshotKeys(): AccountKeyStore {
+    return new FileSyncKeyStore(this.dir, 'snapshot-key')
+  }
 
   async hasKey(accountId: string): Promise<boolean> {
     return (await this.loadKey(accountId)) !== null
   }
 
   async loadKey(accountId: string): Promise<{ masterKey: Uint8Array; plainText: boolean } | null> {
-    const path = keyFilePath(this.dir, accountId)
+    const path = keyFilePath(this.dir, accountId, this.name)
     const read = await readJsonFile(path)
     if (read.kind === 'missing') return null
     if (read.kind === 'failed') throw new UnreadFileError(path, read.reason)
     const parsed = read.kind === 'ok' ? parseStoredKeyFile(read.value) : null
     if (!parsed || parsed.encrypted) {
-      await quarantineFile(path).catch(() => undefined)
+      await setAside(path, this.name)
       return null
     }
     return {
@@ -678,7 +705,7 @@ export class FileSyncKeyStore implements SyncKeyStore {
       plainText: true,
     }
     await writeFileAtomic(
-      keyFilePath(this.dir, accountId),
+      keyFilePath(this.dir, accountId, this.name),
       `${JSON.stringify(record, null, 2)}\n`,
       KEY_FILE_MODE,
     )
@@ -686,13 +713,18 @@ export class FileSyncKeyStore implements SyncKeyStore {
   }
 
   async deleteKey(accountId: string): Promise<void> {
-    await rm(keyFilePath(this.dir, accountId), { force: true })
+    await rm(keyFilePath(this.dir, accountId, this.name), { force: true })
   }
 }
 
 /** 内存密钥存储实现，适合测试或临时无落盘场景。 */
 export class InMemorySyncKeyStore implements SyncKeyStore {
   private readonly keys = new Map<string, Uint8Array>()
+  private ofSnapshots?: InMemorySyncKeyStore
+
+  get snapshotKeys(): InMemorySyncKeyStore {
+    return (this.ofSnapshots ??= new InMemorySyncKeyStore())
+  }
 
   async hasKey(accountId: string): Promise<boolean> {
     return this.keys.has(accountId)

@@ -37,7 +37,7 @@ import { ConfigSyncManager } from './manager'
 import { SyncBackupStore } from './merge'
 import { exportPortableWorkspace, MAX_SKILL_FILE_BYTES, type ExportedSyncItems } from './provider'
 import { FakeSyncGateway } from './fake-gateway'
-import { device, manager, removeDevices, type TestDevice } from './test-devices'
+import { device, manager, removeDevices, sealWith, type TestDevice } from './test-devices'
 import { FakeVault } from './testing/fakes'
 
 const CAN_TEST_CHMOD = process.platform !== 'win32' && process.getuid?.() !== 0
@@ -79,6 +79,7 @@ interface SyncDevice {
   settings: SettingsStore
   skills: MarketSkillsService
   adapter: DesktopLocalSyncAdapter
+  keyStore: InMemorySyncKeyStore
   manager: ConfigSyncManager
   setSkillFsOps: (ops: CustomSkillSyncFsOps | undefined) => void
   setDirFsOps: (ops: SyncDirFsOps | undefined) => void
@@ -179,6 +180,7 @@ async function makeDevice(
     settings,
     skills,
     adapter,
+    keyStore: shared.keyStore,
     manager,
     setSkillFsOps: (ops) => {
       skillFsOps = ops
@@ -883,7 +885,10 @@ describe('custom skills sync read error isolation (#12438)', () => {
     const { a } = await makePair()
     const skill = await seedCustomSkill(a)
     const dir = a.skills.managedSkillDir(skill)
-    const store = new SyncBackupStore<ExportedSyncItems>(join(a.dataDir, 'sync/backups'))
+    const store = new SyncBackupStore<ExportedSyncItems>(
+      join(a.dataDir, 'sync/backups'),
+      sealWith(a.keyStore),
+    )
     const { id } = await store.createBackup({
       reason: 'pre-approval-apply',
       domains: ['skills'],
@@ -903,7 +908,10 @@ describe('custom skills sync read error isolation (#12438)', () => {
     const { a } = await makePair()
     const skill = await seedCustomSkill(a)
     const dir = a.skills.managedSkillDir(skill)
-    const store = new SyncBackupStore<ExportedSyncItems>(join(a.dataDir, 'sync/backups'))
+    const store = new SyncBackupStore<ExportedSyncItems>(
+      join(a.dataDir, 'sync/backups'),
+      sealWith(a.keyStore),
+    )
     const { id } = await store.createBackup({
       reason: 'pre-approval-apply',
       domains: ['skills'],
@@ -925,7 +933,10 @@ describe('custom skills sync read error isolation (#12438)', () => {
     async (kind) => {
       if (kind === 'link' && process.platform === 'win32') return
       const { a } = await makePair()
-      const store = new SyncBackupStore<ExportedSyncItems>(join(a.dataDir, 'sync/backups'))
+      const store = new SyncBackupStore<ExportedSyncItems>(
+        join(a.dataDir, 'sync/backups'),
+        sealWith(a.keyStore),
+      )
       const { id } = await store.createBackup({
         reason: 'pre-approval-apply',
         domains: ['skills'],
@@ -1422,7 +1433,10 @@ describe('commands-roles and workflows sync read error isolation (#12421)', () =
       expect(await readFile(changed(a), 'utf8')).toBe('updated on B')
       await rename(moved, folder)
 
-      const store = new SyncBackupStore<ExportedSyncItems>(join(a.dataDir, 'sync', 'backups'))
+      const store = new SyncBackupStore<ExportedSyncItems>(
+        join(a.dataDir, 'sync', 'backups'),
+        sealWith(a.keyStore),
+      )
       const snapshot = (await store.readBackup(backupCreated!.id))!
       const scope = commands ? 'commandsRoles.commands' : 'commandsRoles.roles'
       expect(snapshot.state.unavailableScopes).toContain(scope)

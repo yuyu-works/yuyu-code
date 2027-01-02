@@ -26,7 +26,7 @@ import { SyncBackendError } from './cloud-backend'
 import { encodeKeyHandoff, InMemorySyncKeyStore, masterKeyFingerprint } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
 import { SyncBackupStore } from './merge'
-import { device, removeDevices, service } from './test-devices'
+import { device, removeDevices, sealWith, service } from './test-devices'
 import { registerConfigSyncIpc, type SafeConfigSyncHandle } from './ipc'
 import {
   ConfigSyncManager,
@@ -413,7 +413,10 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     const session = { id: 'acc' }
     const local = await device()
     const { settings, adapter } = local
-    const backups = new SyncBackupStore<ExportedSyncItems>(join(local.dir, 'sync/acc/backups'))
+    const backups = new SyncBackupStore<ExportedSyncItems>(
+      join(local.dir, 'sync/acc/backups'),
+      sealWith(local.keys),
+    )
     const open = () => service(local, gateway, session)
     let host = open()
     try {
@@ -507,7 +510,10 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     let host = open()
     try {
       const dir = join(local.dir, 'sync/acc')
-      const backups = new SyncBackupStore<ExportedSyncItems>(join(dir, 'backups'))
+      const backups = new SyncBackupStore<ExportedSyncItems>(
+        join(dir, 'backups'),
+        sealWith(local.keys),
+      )
       const { id } = await backups.createBackup({
         reason: 'pre-sync-apply',
         domains: ['commands-roles'],
@@ -573,7 +579,10 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     const { settings, adapter } = local
     const dir = join(local.dir, 'sync/acc')
     const file = join(dir, 'snapshot-retries.json')
-    const backups = new SyncBackupStore<ExportedSyncItems>(join(dir, 'backups'))
+    const backups = new SyncBackupStore<ExportedSyncItems>(
+      join(dir, 'backups'),
+      sealWith(local.keys),
+    )
     const save = async () =>
       backups.createBackup({
         reason: 'before sync',
@@ -642,7 +651,10 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       const dir = join(local.dir, 'sync/acc')
       const host = service(local, new FakeSyncGateway(), { id: 'acc' })
       try {
-        const backups = new SyncBackupStore<ExportedSyncItems>(join(dir, 'backups'))
+        const backups = new SyncBackupStore<ExportedSyncItems>(
+          join(dir, 'backups'),
+          sealWith(local.keys),
+        )
         local.settings.update({ appearance: { theme: 'dark' } })
         const { id } = await backups.createBackup({
           reason: 'before sync',
@@ -675,7 +687,10 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     const dir = join(local.dir, 'sync/acc')
     const host = service(local, new FakeSyncGateway(), { id: 'acc' })
     try {
-      const backups = new SyncBackupStore<ExportedSyncItems>(join(dir, 'backups'))
+      const backups = new SyncBackupStore<ExportedSyncItems>(
+        join(dir, 'backups'),
+        sealWith(local.keys),
+      )
       local.settings.update({ appearance: { theme: 'dark' } })
       const { id } = await backups.createBackup({
         reason: 'before sync',
@@ -2170,6 +2185,7 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       }),
       saveKey: saveKeySpy,
       deleteKey: vi.fn(async () => {}),
+      snapshotKeys: new InMemorySyncKeyStore(),
     }
     const serviceLocked = new ConfigSyncService({
       userDataPath: dirB,

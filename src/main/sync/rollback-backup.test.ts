@@ -9,7 +9,7 @@ import { exportPortableWorkspace, type ExportedSyncItems } from './provider'
 import { SnapshotRetries } from './snapshot-retries'
 import { host as testHost } from './test-hosts'
 import type { SyncApplyBatch } from './manager'
-import { device, manager, removeDevices, service } from './test-devices'
+import { device, manager, removeDevices, sealWith, service } from './test-devices'
 
 afterEach(removeDevices)
 
@@ -21,7 +21,7 @@ async function workspace() {
   const local = await device()
   const gateway = new FakeSyncGateway()
   const dir = join(local.dir, 'sync', 'acc', 'backups')
-  const backups = new SyncBackupStore<ExportedSyncItems>(dir)
+  const backups = new SyncBackupStore<ExportedSyncItems>(dir, sealWith(local.keys))
   const roles = join(local.dir, USER_ROLES_DIR)
   const reviewer = join(roles, 'reviewer.md')
   await mkdir(roles, { recursive: true })
@@ -199,7 +199,10 @@ it.each(['too large', 'unreadable', 'multiple extensions'])(
     await mkdir(dir)
     const file = join(dir, 'flow.yaml')
     await writeFile(file, 'name: old')
-    const backups = new SyncBackupStore<ExportedSyncItems>(join(local.dir, 'sync/acc/backups'))
+    const backups = new SyncBackupStore<ExportedSyncItems>(
+      join(local.dir, 'sync/acc/backups'),
+      sealWith(local.keys),
+    )
     const { id } = await backups.createBackup({
       reason: 'pre-conflict-apply',
       domains: ['workflows'],
@@ -230,7 +233,7 @@ it.each(['too large', 'unreadable', 'multiple extensions'])(
 it('preserves a provider with an independent local key on restore', async () => {
   const a = await testHost(new FakeSyncGateway(), 'a')
   const dir = join(a.device.dir, 'sync/acc/backups')
-  const backups = new SyncBackupStore<ExportedSyncItems>(dir)
+  const backups = new SyncBackupStore<ExportedSyncItems>(dir, sealWith(a.device.keys))
   const target = await backups.createBackup({
     reason: 'pre-approval-apply',
     domains: ['optional'],
@@ -251,7 +254,7 @@ it('preserves a provider with an independent local key on restore', async () => 
   expect(a.providers().get(id)).toBeDefined()
   expect(a.keys.contentsForHost().providerKeys?.[id]).toBe(key)
   const [copy] = await backups.listBackups()
-  expect(await readFile(join(dir, copy!.id + '.json'), 'utf8')).not.toContain(key)
+  expect(JSON.stringify(await backups.readBackup(copy!.id))).not.toContain(key)
 })
 
 it.each(['hasDeletions', 'hasReplacements'] as const)(
@@ -325,7 +328,7 @@ it.each(['commands-roles', 'optional', 'selected'] as const)(
   async (domain) => {
     const a = await testHost(new FakeSyncGateway(), 'a')
     const dir = join(a.device.dir, 'sync/acc/backups')
-    const backups = new SyncBackupStore<ExportedSyncItems>(dir)
+    const backups = new SyncBackupStore<ExportedSyncItems>(dir, sealWith(a.device.keys))
     const target = await backups.createBackup({
       reason: 'pre-approval-apply',
       domains: domain === 'selected' ? ['optional', 'mcp'] : [domain],
@@ -369,7 +372,7 @@ it.each(['commands-roles', 'optional', 'selected'] as const)(
       })
     } else await a.sync.rollback(target.id)
     const [copy] = await backups.listBackups()
-    const json = await readFile(join(dir, copy!.id + '.json'), 'utf8')
+    const json = JSON.stringify(await backups.readBackup(copy!.id))
     expect(json).not.toMatch(
       /unique-endpoint|unique-mcp|private-provider-marker|private-mcp-marker/,
     )
@@ -426,9 +429,9 @@ it.each([true, false])(
     }
     const [copy] = await a.sync.listBackups()
     expect(copy!.reason).toBe('pre-rollback')
-    expect(
-      await readFile(join(a.device.dir, 'sync/acc/backups', copy!.id + '.json'), 'utf8'),
-    ).not.toContain(key)
+    const dir = join(a.device.dir, 'sync/acc/backups')
+    const backups = new SyncBackupStore<ExportedSyncItems>(dir, sealWith(a.device.keys))
+    expect(JSON.stringify(await backups.readBackup(copy!.id))).not.toContain(key)
     await a.sync.rollback(copy!.id)
     expect(a.providers().get(id)?.name).toBe('New')
     expect(a.keys.contentsForHost().providerKeys?.[id]).toBe(keyed ? key : undefined)
@@ -450,7 +453,10 @@ async function retryable(names: readonly string[], gateway = new FakeSyncGateway
       },
     },
   })
-  const backups = new SyncBackupStore<ExportedSyncItems>(join(local.dir, 'sync/acc/backups'))
+  const backups = new SyncBackupStore<ExportedSyncItems>(
+    join(local.dir, 'sync/acc/backups'),
+    sealWith(local.keys),
+  )
   for (const name of names) await local.write(name, `old ${name}`)
   const target = await backups.createBackup({
     reason: 'pre-approval-apply',
@@ -513,7 +519,7 @@ it.each(['same', 'changed', 'damaged'])(
       const [first] = await copies()
       if (now === 'changed') await local.write('ship', 'newer')
       if (now === 'damaged') {
-        await writeFile(join(local.dir, 'sync/acc/backups', `${first!.id}.json`), '{')
+        await writeFile(join(local.dir, 'sync/acc/backups', `${first!.id}.sealed.json`), '{')
       }
       await host.retrySnapshot(target.id, (await pending())!.token)
       expect(await local.read('ship')).toBe('old ship')
