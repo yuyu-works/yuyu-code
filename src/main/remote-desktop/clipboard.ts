@@ -278,8 +278,8 @@ export class ClipboardShare {
       offer: Omit<IncomingClip, 'signal'>,
       write: (committed: () => void, expected: number) => Promise<void>,
       done: (pasted: boolean) => void,
-    ) =>
-      this.enqueue(async () => {
+    ) => {
+      const run = async () => {
         const image = images.get(offer.id)
         await this.free()
         if (!offer.current()) return
@@ -316,7 +316,11 @@ export class ClipboardShare {
         if (offer.current()) done(pasted)
         if (pasted) await this.free()
         image?.finish(pasted)
-      })
+      }
+      // Waiting for its place on the writer would block the text that goes before it.
+      const ready = images.get(offer.id)?.ready
+      return ready ? ready.then(() => this.enqueue(run)) : this.enqueue(run)
+    }
     const files =
       viewer.dataLaneControl.files && sink.grant && this.clipboard.shelf
         ? new HostClipboardFiles(this.clipboard.shelf, {
@@ -342,7 +346,7 @@ export class ClipboardShare {
         // Only our own earlier write can replace the stamp sampled at the offer.
         // A local copy during the shortcut's settling time must still win.
         const stamp = this.sequence()
-        await images.get(id)?.before
+        await images.get(id)?.ready
         return stamp
       },
       pace,
@@ -382,9 +386,13 @@ export class ClipboardShare {
         if (open.length >= 2) open.at(-1)!.finish(false)
         const image = new ImagePaste(viewer.inputTarget, () => images.delete(id))
         images.set(id, image)
-        const attach = () => image.attach(() => this.focus)
-        if (viewer.capture) viewer.capture.placePaste(attach)
-        else attach()
+        const place = (kept: boolean) => {
+          if (kept) return image.attach(() => this.focus)
+          if (file?.id === id) file = undefined
+          image.discard()
+        }
+        if (viewer.capture) viewer.capture.placePaste(place)
+        else place(true)
       },
       picture: (bytes) => pace?.picture(bytes),
       start: () => {

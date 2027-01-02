@@ -829,6 +829,75 @@ describe('input following an image paste', () => {
     expect(h.inputs()).toEqual([paste, paste, ENTER])
   })
 
+  async function switching() {
+    const h = await ready()
+    const writing = Promise.withResolvers<void>()
+    h.clipboard.write = async () => {
+      await writing.promise
+      h.changed()
+    }
+    h.send({ type: 'session.setMode', mode: 'view' })
+    h.send({ type: 'session.takeOver' })
+    await advance()
+    h.send(pasteOf('first'))
+    h.picture(2, false, false)
+    h.ack(2)
+    await advance()
+    // The switch is confirmed, and its first paste is still being written.
+    h.send(pasteOf('second'))
+    const id = h.offer(imageInfo(h.png), h.png.length)
+    h.send({ type: 'input', event: ENTER })
+    await advance(10)
+    expect(h.inputs()).toEqual([])
+    return { ...h, id, write: () => writing.resolve() }
+  }
+
+  it('pastes a picture that overtook the text before it on a route switch', async () => {
+    const h = await switching()
+    h.write()
+    await advance(450)
+    expect(h.inputs()).toEqual([paste, paste])
+    expect(h.clip.written.at(-1)).toEqual(clipFrame(2, h.id))
+    h.clip.push(clipFrame(3, h.id, 0, h.png))
+    await advance(250)
+    expect(h.images).toEqual([h.png])
+    expect(h.inputs()).toEqual([paste, paste, paste, ENTER])
+  })
+
+  it('keeps the outcome of a picture that ended before its place came', async () => {
+    const h = await switching()
+    h.clip.push(clipFrame(4, h.id))
+    h.write()
+    await advance(450)
+    expect(h.images).toEqual([])
+    expect(h.inputs()).toEqual([paste, paste])
+    h.send({ type: 'input', event: ENTER })
+    await advance()
+    expect(h.inputs()).toEqual([paste, paste, ENTER])
+  })
+
+  it('ends the wait of a picture that a cancelled switch leaves behind', async () => {
+    const set = vi.spyOn(globalThis, 'setTimeout')
+    const clear = vi.spyOn(globalThis, 'clearTimeout')
+    onTestFinished(() => {
+      set.mockRestore()
+      clear.mockRestore()
+    })
+    const h = await switching()
+    const waits = vi
+      .mocked(setTimeout)
+      .mock.calls.flatMap(([, ms], i) =>
+        ms === 8_000 ? [vi.mocked(setTimeout).mock.results[i]!.value] : [],
+      )
+    expect(waits).toHaveLength(1)
+    h.request()
+    expect(vi.mocked(clearTimeout).mock.calls.flat()).toContain(waits[0])
+    h.write()
+    await h.confirm()
+    await advance(300)
+    expect(h.inputs()).toEqual([])
+  })
+
   it('keeps an image 15 ms after text behind the preceding paste', async () => {
     const h = await ready()
     const writing = Promise.withResolvers<void>()

@@ -22,19 +22,26 @@ export class ImagePaste {
   private focus?: number
   private previous?: ImagePaste
   private preceding?: Promise<void>
-  before?: Promise<unknown>
+  private readonly placing = Promise.withResolvers<void>()
+  private placed = false
+  /** An outcome that came before the picture had its place among the input. */
+  private ended = false
+  private before?: Promise<unknown>
   pressed = false
 
   constructor(
     private readonly input: ViewerRecord['inputTarget'],
     private readonly remove: () => void,
-  ) {
-    // The offer can arrive before queued pointer moves let us attach to the input.
-    this.before = beforeImage(input)
+  ) {}
+
+  /** Done once everything before the picture is, which a route switch may still hold. */
+  get ready(): Promise<unknown> | undefined {
+    return this.placed ? this.before : this.placing.promise.then(() => this.before)
   }
 
   attach(focus: () => number): void {
     if (this.settled) return
+    this.placed = true
     const input = this.input
     this.previous = input.image
     if (this.previous?.declined) this.previous.finish(false)
@@ -61,10 +68,12 @@ export class ImagePaste {
       if (input.image === this) input.image = undefined
       if (input.paste === paste) input.paste = undefined
     })
+    this.placing.resolve()
+    if (this.ended) this.settle()
   }
 
   get pending(): boolean {
-    return !this.settled && !this.declined
+    return !this.settled && !this.declined && !this.ended
   }
 
   /** The picture itself still needs the writer. Only reserve it once the picture is done. */
@@ -99,9 +108,16 @@ export class ImagePaste {
       this.declined = true
       return
     }
+    // Keys queued behind it have yet to see how it went.
+    if (this.placed || this.discarded) this.settle()
+    else this.ended = true
+  }
+
+  private settle(): void {
     this.settled = true
     clearTimeout(this.timer)
     this.remove()
+    this.placing.resolve()
     this.result.resolve()
   }
 
