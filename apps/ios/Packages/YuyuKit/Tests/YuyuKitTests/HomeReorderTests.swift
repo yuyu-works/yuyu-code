@@ -196,6 +196,14 @@ import Testing
     session.cancel()
     let afterCancel = session.end(scope: "session:p1", id: "a")
     #expect(afterCancel == nil)
+
+    // Incoming call or lock screen where `didEndWith` arrives while the app is no longer in the
+    // active foreground clears the drag state and discards the in-flight order without committing.
+    session.begin(scope: "session:p1", id: "a", ids: shown)
+    _ = session.hover(scope: "session:p1", source: "a", over: "d", currentIds: shown)
+    let inactiveEnd = session.end(scope: "session:p1", id: "a", isForegroundActive: false)
+    #expect(inactiveEnd == nil)
+    #expect(!session.isDragging)
   }
 
   @Test func sessionSortFailureRollsBackCacheWithoutClobberingNewerOrder() async throws {

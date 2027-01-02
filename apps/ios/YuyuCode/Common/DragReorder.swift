@@ -103,7 +103,7 @@ struct ListDragReorder: UIViewRepresentable {
   let enabled: Bool
   var onDragging: (Bool) -> Void = { _ in }
   var onStart: (() -> Void)? = nil
-  var onEnd: (() -> Void)? = nil
+  var onEnd: ((_ isForegroundActive: Bool) -> Void)? = nil
   var stabilizesAnchorOnStart: Bool = false
   var anchorLookup: (@MainActor () -> DragAnchorSnapshot?)? = nil
   var isDraggingNow: (@MainActor () -> Bool)? = nil
@@ -350,15 +350,24 @@ struct ListDragReorder: UIViewRepresentable {
       return ancestor as? UICollectionView
     }
 
+    private func isAppForegroundActive(view: UIView?, fallbackList: UICollectionView?) -> Bool {
+      if let scene = view?.window?.windowScene ?? fallbackList?.window?.windowScene {
+        return scene.activationState == .foregroundActive
+      }
+      return UIApplication.shared.applicationState == .active
+    }
+
     func dragInteraction(
       _ interaction: UIDragInteraction, session: any UIDragSession, didEndWith operation: UIDropOperation
     ) {
       let payload = session.items.first?.localObject as? DragReorderPayload
       payload?.isEnded = true
+      let isForegroundActive = isAppForegroundActive(view: interaction.view, fallbackList: payload?.anchorList)
 
       var dropAnchorBefore:
         (list: UICollectionView, section: Int, beforeTotalItems: Int, beforeRelativeY: Double, beforeVersion: Int)?
-      if parent.stabilizesAnchorOnStart,
+      if isForegroundActive,
+        parent.stabilizesAnchorOnStart,
         let lookup = parent.anchorLookup,
         let list = payload?.anchorList,
         list.window != nil,
@@ -381,11 +390,11 @@ struct ListDragReorder: UIViewRepresentable {
 
       if dropAnchorBefore != nil {
         UIView.performWithoutAnimation {
-          parent.onEnd?()
+          parent.onEnd?(isForegroundActive)
           parent.onDragging(false)
         }
       } else {
-        parent.onEnd?()
+        parent.onEnd?(isForegroundActive)
         parent.onDragging(false)
       }
 

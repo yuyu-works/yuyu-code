@@ -538,8 +538,8 @@ struct HomeView: View {
             scope: botScope, id: item.id, ids: shown.map(\.id),
             hostId: item.host.state.isConnected ? item.host.id : nil, collapse: .bots)
         },
-        onEnd: {
-          drag.end(scope: botScope, id: item.id) { moved, finalOrder in
+        onEnd: { isForegroundActive in
+          drag.end(scope: botScope, id: item.id, isForegroundActive: isForegroundActive) { moved, finalOrder in
             guard
               let anchors = HomeReorder.resolveDropAnchors(
                 finalOrder: finalOrder, moved: moved, latestIds: shown.map(\.id))
@@ -654,8 +654,8 @@ struct HomeView: View {
           drag.begin(
             scope: projScope, id: item.id, ids: items.map(\.id), hostId: item.host.id, collapse: .projects)
         },
-        onEnd: {
-          drag.end(scope: projScope, id: item.id) { moved, finalOrder in
+        onEnd: { isForegroundActive in
+          drag.end(scope: projScope, id: item.id, isForegroundActive: isForegroundActive) { moved, finalOrder in
             let latestPeerIds = items.filter {
               $0.project != nil && $0.project?.archivedAt == nil && $0.host.id == item.host.id
                 && $0.effectivePinScope == item.effectivePinScope
@@ -732,8 +732,8 @@ struct HomeView: View {
             onStart: {
               drag.begin(scope: rowScope, id: row.wireId, ids: baseShown.map(\.wireId), hostId: item.host.id)
             },
-            onEnd: {
-              drag.end(scope: rowScope, id: row.wireId) { moved, finalOrder in
+            onEnd: { isForegroundActive in
+              drag.end(scope: rowScope, id: row.wireId, isForegroundActive: isForegroundActive) { moved, finalOrder in
                 commitProjectRowOrder(item: item, moved: moved, finalOrder: finalOrder)
               }
             },

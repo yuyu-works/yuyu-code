@@ -353,15 +353,19 @@ public struct HomeDragSession: Equatable, Sendable {
     }.map(\.element)
   }
 
-  /// Finishes the drag. Returns `(moved, finalOrder)` once whenever the drag was not previously
-  /// cancelled via `cancel()` and the order changed (even when UIKit reports `.cancel` after
-  /// releasing over a tab bar or navigation bar outside the list).
-  public mutating func end(scope: String, id: String) -> (moved: String, finalOrder: [String])? {
+  /// Finishes the drag. Returns `(moved, finalOrder)` once whenever the app is still in the active
+  /// foreground, the drag was not previously cancelled via `cancel()`, and the order changed
+  /// (even when UIKit reports `.cancel` after releasing over a tab bar or navigation bar).
+  /// When `isForegroundActive` is false (e.g. incoming call or lock screen arriving before SwiftUI's
+  /// `scenePhase` change), clears drag state and discards the move.
+  public mutating func end(
+    scope: String, id: String, isForegroundActive: Bool = true
+  ) -> (moved: String, finalOrder: [String])? {
     guard activeScope == scope, activeId == id else { return nil }
     let finalOrder = liveOrder
     let didMove = finalOrder != initialOrder
     cancel()
-    guard didMove, finalOrder.contains(id) else { return nil }
+    guard isForegroundActive, didMove, finalOrder.contains(id) else { return nil }
     return (moved: id, finalOrder: finalOrder)
   }
 

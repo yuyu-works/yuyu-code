@@ -58,8 +58,8 @@ struct HomeBotChats: View {
         onStart: {
           drag.begin(scope: scope, id: chat.id, ids: shown.map(\.id), hostId: nil)
         },
-        onEnd: {
-          drag.end(scope: scope, id: chat.id) { moved, finalOrder in
+        onEnd: { isForegroundActive in
+          drag.end(scope: scope, id: chat.id, isForegroundActive: isForegroundActive) { moved, finalOrder in
             commitChatOrder(moved: moved, finalOrder: finalOrder)
           }
         },
