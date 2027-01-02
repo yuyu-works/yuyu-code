@@ -113,7 +113,11 @@ export class DesktopClipboard extends ViewerClipboard {
         ? this.fromEvent(tracker, false, '')
         : this.finishV(tracker, key)
     // A repeat or its own release settles that key. Any other key ends the wait for all.
-    if (action === 'up' || key.repeat) this.settle(key.code)
+    if (action === 'up' || key.repeat) {
+      // An input method that took the key over keeps its release too.
+      if (key.isComposing || key.keyCode === 229) pending.push(...this.letGo(tracker, key.code))
+      else this.settle(key.code)
+    }
     if (action === 'down' && !repeatedRemoteDesktopModifier(key))
       pending.push(...this.letGo(tracker))
     const plan = tracker.plan(action, key, options)

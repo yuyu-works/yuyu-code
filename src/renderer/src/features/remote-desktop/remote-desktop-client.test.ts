@@ -4552,6 +4552,20 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       },
     )
 
+    it('releases a key left down by ⌘ once an input method takes it over', async () => {
+      const t = await typing(false)
+      t.key('down', meta)
+      t.key('down', 'KeyC')
+      t.key('up', meta)
+      await vi.advanceTimersByTimeAsync(300)
+      const key = { code: 'KeyC', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }
+      sendRemoteDesktopKeyEvent('pointer', 'down', { ...key, repeat: true, keyCode: 229 })
+      expect(t.sent()).toEqual(['KeyC down', 'KeyC up'])
+      sendRemoteDesktopKeyEvent('pointer', 'up', { ...key, isComposing: true })
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(t.sent()).toEqual(['KeyC down', 'KeyC up'])
+    })
+
     it('waits for the release itself where browsers report it', async () => {
       const t = await typing(true, 'win32')
       t.key('down', meta)
