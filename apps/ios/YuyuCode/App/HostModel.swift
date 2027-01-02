@@ -71,10 +71,11 @@ final class HostModel: Identifiable {
   /// change to one session's summary redraws only what reads the summaries.
   @ObservationIgnored private var cache = HostCache() {
     didSet {
-      if !suppressCachePublish { publish() }
+      if !suppressCachePublish, cacheBatcher.markDirty() { publish() }
     }
   }
   @ObservationIgnored private var suppressCachePublish = false
+  @ObservationIgnored private var cacheBatcher = HostCachePublishBatcher()
   /// Account ID whose scoped list cache this host reads and writes (`nil` when signed out).
   @ObservationIgnored private var cacheAccountId: String?
   @ObservationIgnored private var hydrationGeneration = 0
@@ -284,6 +285,8 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var task: Task<Void, Never>?
   /// Active full reload triggered by a non-resumed connection; cancelled when a newer connect or disconnect occurs.
   @ObservationIgnored private var reloadTask: Task<Void, Never>?
+  /// Non-Home secondary RPCs (Inbox, Settings, Providers, Remote status) running after Phase 1 makes Home fresh.
+  @ObservationIgnored private var secondaryReloadTask: Task<Void, Never>?
   private enum WelcomeRefresh {
     case reload(Int)
     case resume
@@ -482,6 +485,15 @@ final class HostModel: Identifiable {
       try? await client.readClock(session)
       clockReading = nil
     }
+  }
+
+  /// Coalesces multiple `cache` mutations inside `body` into a single `publish()` pass.
+  private func batchCache(_ body: () -> Void) {
+    cacheBatcher.begin()
+    defer {
+      if cacheBatcher.end() { publish() }
+    }
+    body()
   }
 
   /// Copies each list that changed out of the cache, and hands each open session its own summary.
@@ -1464,6 +1476,8 @@ final class HostModel: Identifiable {
     resumedSettingsTask?.cancel()
     reloadTask?.cancel()
     reloadTask = nil
+    secondaryReloadTask?.cancel()
+    secondaryReloadTask = nil
     cancelSessionsRefresh()
     cache.markSessionsNeedSync()
     sessionModels.values.forEach { $0.cancelOpening() }
@@ -2979,6 +2993,8 @@ final class HostModel: Identifiable {
         accountSettings.disconnected()
         reloadTask?.cancel()
         reloadTask = nil
+        secondaryReloadTask?.cancel()
+        secondaryReloadTask = nil
         cancelSessionsRefresh()
         cache.markSessionsNeedSync()
         readingLists = false
@@ -3857,6 +3873,8 @@ final class HostModel: Identifiable {
   private func startReload(generation: Int, inPlace: Bool = false) {
     cancelSessionsRefresh()
     reloadTask?.cancel()
+    secondaryReloadTask?.cancel()
+    secondaryReloadTask = nil
     readingLists = true
     // Now, not in the task: the connection's first events may be right behind it.
     app?.agentInbox.beginFullReload(on: self)
@@ -3896,123 +3914,69 @@ final class HostModel: Identifiable {
     updateBoardListRetry()
   }
 
-  /// Reads each list for itself. One that cannot be read stays as it was and is named in `gaps`;
-  /// the others are taken, and the computer stays connected.
+  /// Reads Home-critical lists concurrently in a single round, publishes them in one coalesced
+  /// batch so Home becomes fresh immediately, and then fetches secondary non-Home RPCs (Inbox,
+  /// Settings, Providers, Remote status, Remote Desktop) in the background.
   private func readLists(generation: Int, inPlace: Bool) async {
     defer {
       if connectionRecovery.isCurrentReload(generation), !cache.botListReadDue { botListFailed = !botsLoadedLive }
     }
+    let wasFresh = loaded && cachedAt == nil
     let syncToken = beginSessionsSync()
     var accountsAt = cache.accountRevision
     var accountConnection = welcomeGeneration
-    var lists = await client.lists(since: syncToken.since)
-    guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
-      cache.cancelSessionsSync(syncToken)
-      return
-    }
-    // The host drops a connection's prepared session with the connection.
-    if !inPlace {
-      cache.dropPrepared()
-      hasLiveBotsSync = false
-    }
-    let beforeSessions = cache.summaries
-    var sessionsRead = false
-    var deletedSessions: Set<String> = []
-    if case .success(let sessions) = lists.sessions {
-      sessionsRead = applySessionList(sessions, token: syncToken, clearPrepared: !inPlace)
-      if sessionsRead { deletedSessions = cache.deletedSessions(since: beforeSessions) }
-    } else if case .failure(let error) = lists.sessions,
-      cache.cancelSessionsSync(syncToken, error: lists.isInterrupted ? nil : error), !lists.isInterrupted
-    {
-      hasLiveSessionSync = false
-      note([.sessions: .whole], of: [.sessions])
-    }
-    var metadataLists = lists
-    metadataLists.sessions = .failure(CancellationError())
-    // Apply agents separately so a rejected or partial list cannot certify a single account.
-    metadataLists.agents = .failure(CancellationError())
-    cache.load(metadataLists)
-    // A quiet resume changes the welcome without starting a new reload. Keep the other
-    // replies and catch up once per outstanding read, even if several welcomes arrived.
-    while accountConnection != welcomeGeneration {
-      accountConnection = welcomeGeneration
-      accountsAt = cache.accountRevision
-      lists.agents = await client.agentListResult()
-      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
-    }
-    if case .success(let items) = lists.agents {
-      let current = items.filled { id in cache.agents.first { $0.id == id } }
-      if cache.loadAgents(current, askedAt: accountsAt) { hasCompleteAgentList = items.failure == nil }
-    } else {
-      hasCompleteAgentList = false
-    }
-    // Read again once the connection is back.
-    guard !lists.isInterrupted else { return }
-    note(lists.gaps, of: [.projects, .agents, .agentOptions])
-
-    // Apart, since older hosts have no tasks, Bots, or cloud setting fields.
     var botsConnection = welcomeGeneration
     var botsAskedAt = cache.botChatsTaken
     let tasksAskEpoch = cache.listAsked(.tasks, reset: !inPlace)
     var botsAskEpoch = cache.listAsked(.bots, reset: false)
+    let pinRevision = connectionRecovery.pinRevision
     var tasksAnswered = false
     var botsAnswered = false
     defer {
       if !tasksAnswered { cache.listFailed(.tasks, epoch: tasksAskEpoch) }
       if !botsAnswered { cache.listFailed(.bots, epoch: botsAskEpoch) }
     }
+
+    // Phase 1: Issue all Home-critical list RPCs concurrently in one round.
+    async let listsRead = client.lists(since: syncToken.since)
     async let workRead = client.work()
-    async let targetsList = try? client.botTargets()
-    let settingsAskedAt = settingsRevision
-    async let hostSettings = client.sessionSettingsRead()
-    let pinRevision = connectionRecovery.pinRevision
     async let noProjectRead = try? client.noProject()
-    async let inboxList: Void = refreshOverviewMessages()
-    async let providersList = try? client.listProviders()
-    let providerWrites = agentProviderWrites
-    async let agentProvidersMap = try? client.listAllAgentProviders()
-    async let remoteStatusRead = try? client.remoteStatus()
-    async let rdStatusTask: Void = refreshRemoteDesktopStatus()
-    let (batch, targets, settings, noProject, _, loadedProviders, loadedAgentProviders, remoteStatus, _) = await (
-      workRead, targetsList, hostSettings, noProjectRead, inboxList, providersList, agentProvidersMap, remoteStatusRead,
-      rdStatusTask
-    )
-    guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
-    var work = batch
-    if case .success(let tasks) = work.tasks {
-      tasksAnswered = true
-      let beforeTasks = cache.summaries
-      cache.load(tasks: tasks)
-      let deletedByTasks = genUiDrafts.removeTaskStepSessionsDeleted(
-        in: cache, since: beforeTasks, hostId: id)
-      client.pictures.forget(sessions: deletedByTasks)
-      deletedSessions.formUnion(deletedByTasks)
+    var (lists, work, noProject) = await (listsRead, workRead, noProjectRead)
+    guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
+      cache.cancelSessionsSync(syncToken)
+      return
     }
-    if let targets { botTargets = targets }
-    if settingsAskedAt == settingsRevision {
-      if let full = settings.snapshot?.settings {
-        acceptSettings(full)
-      } else {
-        accountSettings.accept(nil, unsupported: settings.unsupported)
-        if needsSessionAccountPick { readResumedSettings() }
-        if let settings = settings.snapshot {
-          setCloudEnabled(settings.cloudEnabled)
-          agentOrder = settings.agentOrder
-        }
+
+    // A quiet resume changes the welcome without starting a new reload. Keep the other
+    // replies and catch up once per outstanding read, even if several welcomes arrived.
+    while accountConnection != welcomeGeneration {
+      accountConnection = welcomeGeneration
+      accountsAt = cache.accountRevision
+      lists.agents = await client.agentListResult()
+      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
+        cache.cancelSessionsSync(syncToken)
+        return
       }
     }
-    if let noProject, connectionRecovery.recordSidebarPins(noProject.supportsSidebarPins, revision: pinRevision) {
-      cache.load(noProject: noProject)
-    }
+
+    let acceptedNoProject =
+      if let noProject {
+        connectionRecovery.recordSidebarPins(noProject.supportsSidebarPins, revision: pinRevision)
+      } else {
+        false
+      }
+    var loadedBotGroups: BotGroupsState?
+    var botGroupsRevision: Int?
     if supportsSidebarPins {
       let groupsRevision = connectionRecovery.pinRevision
-      let botGroups = try? await client.botGroups()
-      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
-      if let botGroups, groupsRevision == connectionRecovery.pinRevision { cache.load(botPins: botGroups.pins) }
+      botGroupsRevision = groupsRevision
+      loadedBotGroups = try? await client.botGroups()
+      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
+        cache.cancelSessionsSync(syncToken)
+        return
+      }
     }
-    if let loadedProviders { providers = balanceFailures.applying(to: loadedProviders, replacing: providers) }
-    if let loadedAgentProviders { acceptAgentProviders(loadedAgentProviders, since: providerWrites) }
-    if let remoteStatus { applyRemoteStatus(remoteStatus) }
+
     // A welcome can also arrive while waiting for Bot pins. End the old event buffer
     // before asking again, without dropping events for any overlapping refresh.
     while botsConnection != welcomeGeneration {
@@ -4021,15 +3985,81 @@ final class HostModel: Identifiable {
       botsAskedAt = cache.botChatsTaken
       botsAskEpoch = cache.listAsked(.bots, reset: false)
       work.bots = await client.botListResult()
-      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
+      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
+        cache.cancelSessionsSync(syncToken)
+        return
+      }
     }
-    if case .success(let bots) = work.bots, bots.hasSnapshot, cache.isPendingList(.bots, epoch: botsAskEpoch) {
-      botsAnswered = true
-      cache.load(bots: bots, askedAt: botsAskedAt)
+
+    var sessionsRead = false
+    var deletedSessions: Set<String> = []
+    var sessionsFailedWhole = false
+    var botsSnapshotApplied = false
+
+    // Apply all Phase 1 list updates in one batched publish so HomeTree builds once per connect.
+    batchCache {
+      // The host drops a connection's prepared session with the connection.
+      if !inPlace {
+        cache.dropPrepared()
+        hasLiveBotsSync = false
+      }
+      let beforeSessions = cache.summaries
+      if case .success(let sessions) = lists.sessions {
+        sessionsRead = applySessionList(sessions, token: syncToken, clearPrepared: !inPlace)
+        if sessionsRead { deletedSessions = cache.deletedSessions(since: beforeSessions) }
+      } else if case .failure(let error) = lists.sessions,
+        cache.cancelSessionsSync(syncToken, error: lists.isInterrupted ? nil : error), !lists.isInterrupted
+      {
+        hasLiveSessionSync = false
+        sessionsFailedWhole = true
+      }
+      var metadataLists = lists
+      metadataLists.sessions = .failure(CancellationError())
+      // Apply agents separately so a rejected or partial list cannot certify a single account.
+      metadataLists.agents = .failure(CancellationError())
+      cache.load(metadataLists)
+      if case .success(let items) = lists.agents {
+        let current = items.filled { id in cache.agents.first { $0.id == id } }
+        if cache.loadAgents(current, askedAt: accountsAt) { hasCompleteAgentList = items.failure == nil }
+      } else {
+        hasCompleteAgentList = false
+      }
+
+      if !lists.isInterrupted {
+        if case .success(let tasks) = work.tasks {
+          tasksAnswered = true
+          let beforeTasks = cache.summaries
+          cache.load(tasks: tasks)
+          let deletedByTasks = genUiDrafts.removeTaskStepSessionsDeleted(
+            in: cache, since: beforeTasks, hostId: id)
+          client.pictures.forget(sessions: deletedByTasks)
+          deletedSessions.formUnion(deletedByTasks)
+        }
+        if let noProject, acceptedNoProject {
+          cache.load(noProject: noProject)
+        }
+        if let loadedBotGroups, botGroupsRevision == connectionRecovery.pinRevision {
+          cache.load(botPins: loadedBotGroups.pins)
+        }
+        if case .success(let bots) = work.bots, bots.hasSnapshot, cache.isPendingList(.bots, epoch: botsAskEpoch) {
+          botsAnswered = true
+          botsSnapshotApplied = true
+          cache.load(bots: bots, askedAt: botsAskedAt)
+          hasLiveBotsSync = true
+        } else {
+          hasLiveBotsSync = false
+        }
+      }
+    }
+
+    if sessionsFailedWhole {
+      note([.sessions: .whole], of: [.sessions])
+    }
+    // Read again once the connection is back.
+    guard !lists.isInterrupted else { return }
+    note(lists.gaps, of: [.projects, .agents, .agentOptions])
+    if botsSnapshotApplied {
       clearUnreadForVisibleBots()
-      hasLiveBotsSync = true
-    } else {
-      hasLiveBotsSync = false
     }
     guard !work.isInterrupted else { return }
     note(work.gaps, of: [.tasks, .bots])
@@ -4045,12 +4075,59 @@ final class HostModel: Identifiable {
     // Sessions that did not come are still the ones saved or last live, with their time.
     if sessionsRead { cachedAt = nil }
     listsDropped = false
+    if !wasFresh && loaded && cachedAt == nil {
+      HomeBoard.refreshNow()
+    }
     saveLists()
     deleteSavedThreads(of: deletedSessions)
     readAhead?.synced()
     if case .success = work.bots { settleBotOrder() }
     app?.flushOfflineBotShares(for: id)
     readClock()
+
+    // Phase 2: Fetch non-Home secondary state concurrently in the background without holding up Home.
+    secondaryReloadTask?.cancel()
+    secondaryReloadTask = Task { [weak self] in
+      await self?.readSecondaryLists(generation: generation)
+    }
+  }
+
+  /// Fetches non-Home host metadata (Agent Inbox, host settings, Bot targets, model providers,
+  /// remote access status, and remote desktop status) after Home-critical lists have settled.
+  private func readSecondaryLists(generation: Int) async {
+    guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
+    let settingsAskedAt = settingsRevision
+    let providerWrites = agentProviderWrites
+    async let targetsList = try? client.botTargets()
+    async let hostSettings = client.sessionSettingsRead()
+    async let inboxList: Void = refreshOverviewMessages()
+    async let providersList = try? client.listProviders()
+    async let agentProvidersMap = try? client.listAllAgentProviders()
+    async let remoteStatusRead = try? client.remoteStatus()
+    async let rdStatusTask: Void = refreshRemoteDesktopStatus()
+    let (targets, settings, _, loadedProviders, loadedAgentProviders, remoteStatus, _) = await (
+      targetsList, hostSettings, inboxList, providersList, agentProvidersMap, remoteStatusRead, rdStatusTask
+    )
+    guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
+    if let targets { botTargets = targets }
+    if settingsAskedAt == settingsRevision {
+      if let full = settings.snapshot?.settings {
+        acceptSettings(full)
+      } else {
+        accountSettings.accept(nil, unsupported: settings.unsupported)
+        if needsSessionAccountPick { readResumedSettings() }
+        if let settings = settings.snapshot {
+          setCloudEnabled(settings.cloudEnabled)
+          agentOrder = settings.agentOrder
+        }
+      }
+    }
+    if let loadedProviders { providers = balanceFailures.applying(to: loadedProviders, replacing: providers) }
+    if let loadedAgentProviders { acceptAgentProviders(loadedAgentProviders, since: providerWrites) }
+    if let remoteStatus { applyRemoteStatus(remoteStatus) }
+    if connectionRecovery.reloadGeneration == generation {
+      secondaryReloadTask = nil
+    }
   }
 
   /// What a read of the `lists` left missing, in place of what was missing of them.
