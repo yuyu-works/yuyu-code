@@ -178,7 +178,7 @@ function prepare(source) {
 export function load(path, parts = {}, stored = {}) {
   const { code, declared, names } = prepare(readFileSync(new URL(path, ets), 'utf8'));
   const missing = names.filter((name) => !(name in parts) && !(name in globalThis));
-  const scope = { minTouchRegion, ...parts, component: component(stored), builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])), TouchType: parts.TouchType ?? { Down: 0, Up: 1, Move: 2, Cancel: 3 } };
+  const scope = { minTouchRegion, ...parts, component: component(stored), builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
   if (/\/(UsageLimits(AccountPage|ResetSheet|Section)|YuyuUsage(Actions|Page))\.ets$/.test(path)) Object.assign(scope, usageNames);
   if (code.includes('usageNumberFont(') && !declared.includes('usageNumberFont')) {
     const numbers = load('theme/UsageNumbers.ets');
@@ -302,7 +302,7 @@ export function controls(page) {
           groupCancel: groupNode.set?.onCancel?.[0],
         };
       }
-      const touchDown = onTouch?.[0] ? () => onTouch[0]({ type: 0 }) : undefined;
+      const touchDown = onTouch?.[0] ? () => onTouch[0]({ type: 'TouchType.Down' }) : undefined;
       found.push({ label: words(node), press: onClick[0], hold, letGo, drag, directHold, directHoldArgs, touchDown });
     }
     if (onSubmit) {
