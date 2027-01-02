@@ -20,7 +20,7 @@ import {
   type ClipboardText,
   type RemoteDesktopOwnClipboard,
 } from '@shared/remote-desktop-clipboard'
-import { clipFrame, imageInfo } from '@shared/remote-desktop-clip'
+import { clipFrame, IMAGE_PASTE_WAIT_MS, imageInfo } from '@shared/remote-desktop-clip'
 import { FileShelf } from './clipboard-files'
 import { RemoteDesktopHostService, type RemoteDesktopLanePortMessage } from './host-service'
 import type {
@@ -767,6 +767,343 @@ describe('input following an image paste', () => {
       expect(writes).toEqual([h.png, local ? 'local' : second])
     },
   )
+
+  it.each(['never', 'before the picture', 'while it settles'])(
+    'keeps what was copied here while a sync waits for a picture (%s)',
+    async (copied) => {
+      const h = await ready()
+      const writes: string[] = []
+      const writeImage = h.clipboard.writeImage!
+      h.clipboard.writeImage = async (...args) => {
+        writes.push('picture')
+        await writeImage(...args)
+      }
+      h.clipboard.write = async (value) => {
+        writes.push(value)
+        h.changed()
+      }
+      const copy = () => {
+        writes.push('local')
+        h.changed()
+      }
+      const finish = await h.image()
+      h.send(clipboardParts(1, 'sync')[0]!)
+      await advance(10)
+      if (copied === 'before the picture') copy()
+      finish()
+      await advance(100)
+      if (copied === 'while it settles') copy()
+      await advance(300)
+      expect(writes).toEqual(
+        copied === 'never'
+          ? ['picture', 'sync']
+          : copied === 'before the picture'
+            ? ['local']
+            : ['picture', 'local'],
+      )
+    },
+  )
+
+  it.each([false, true])('keeps a copy made here during a route switch (%s)', async (copied) => {
+    const h = await ready()
+    const writes: string[] = []
+    h.clipboard.write = async (value) => {
+      writes.push(value)
+      h.changed()
+    }
+    h.send({ type: 'session.setMode', mode: 'view' })
+    h.send({ type: 'session.takeOver' })
+    await advance()
+    h.send(clipboardParts(1, 'sync')[0]!)
+    await advance(10)
+    if (copied) h.changed()
+    h.picture(2, false, false)
+    h.ack(2)
+    await advance(300)
+    expect(writes).toEqual(copied ? [] : ['sync'])
+  })
+
+  it('replaces the picture that waits, not the one on its way', async () => {
+    const h = await ready()
+    const finish = await h.image()
+    h.send({ type: 'clipboard.target', id: 3 })
+    h.send({ type: 'clipboard.target', id: 5 })
+    h.send({ type: 'input', event: ENTER })
+    finish()
+    await advance(250)
+    expect(h.messages()).toContainEqual({ type: 'clipboard.image', id: 1, status: 'pasted' })
+    expect(h.inputs()).toEqual([paste])
+    h.clip.push(clipFrame(4, 3))
+    const last = h.png.slice()
+    last[40]++
+    const info = new TextEncoder().encode(JSON.stringify(imageInfo(last)))
+    h.clip.push(clipFrame(1, 5, last.length, info, true))
+    await advance()
+    h.clip.push(clipFrame(3, 5, 0, last))
+    await advance(250)
+    expect(h.images).toEqual([h.png, last])
+    // The second picture is missing, so the Enter meant for all three does not go out.
+    expect(h.inputs()).toEqual([paste, paste])
+    h.send({ type: 'input', event: ENTER })
+    expect(h.inputs()).toEqual([paste, paste, ENTER])
+  })
+
+  it('does not wait for a picture whose end came before its place', async () => {
+    const h = await ready()
+    const finish = await h.image()
+    h.clip.push(clipFrame(4, 3))
+    h.send({ type: 'clipboard.target', id: 3 })
+    h.send({ type: 'clipboard.target', id: 5 })
+    finish()
+    await advance(250)
+    const last = h.png.slice()
+    last[40]++
+    const info = new TextEncoder().encode(JSON.stringify(imageInfo(last)))
+    h.clip.push(clipFrame(1, 5, last.length, info, true))
+    await advance()
+    // The next picture waits behind the one on its way.
+    h.send({ type: 'clipboard.target', id: 7 })
+    h.clip.push(clipFrame(3, 5, 0, last))
+    await advance(250)
+    expect(h.images).toEqual([h.png, last])
+    expect(h.inputs()).toEqual([paste, paste])
+  })
+
+  it('sends no Enter after a picture that ended before its place came', async () => {
+    const h = await ready()
+    h.clip.push(clipFrame(4, 1))
+    h.send({ type: 'clipboard.target', id: 1 })
+    h.send({ type: 'input', event: ENTER })
+    await advance()
+    expect(h.inputs()).toEqual([])
+    h.send({ type: 'input', event: ENTER })
+    expect(h.inputs()).toEqual([ENTER])
+  })
+
+  it('keeps text behind a paste that follows a declined picture', async () => {
+    const h = await ready()
+    vi.useRealTimers()
+    vi.useFakeTimers({ fakeNodeBuiltins: true })
+    h.clip.push(clipFrame(4, 1))
+    h.send({ type: 'clipboard.target', id: 1 })
+    h.send(pasteOf('first'))
+    h.send({ type: 'input', event: { kind: 'text', text: 'after' } })
+    await advance(450)
+    expect(h.inputs()).toEqual([paste, { kind: 'text', text: 'after' }])
+    // The picture before both is missing, so what was meant to go with it is not sent.
+    h.send({ type: 'input', event: ENTER })
+    await advance()
+    expect(h.inputs()).toHaveLength(2)
+    h.send({ type: 'input', event: ENTER })
+    expect(h.inputs()).toHaveLength(3)
+  })
+
+  it('leaves the picture on its way alone when the end of another is late', async () => {
+    const h = await ready()
+    const finish = await h.image()
+    for (const id of [3, 5]) h.send({ type: 'clipboard.target', id })
+    finish()
+    await advance(250)
+    // The second was replaced, and the third is next. Only then comes the fourth.
+    h.send({ type: 'clipboard.target', id: 7 })
+    h.clip.push(clipFrame(4, 3))
+    const last = h.png.slice()
+    last[40]++
+    const info = new TextEncoder().encode(JSON.stringify(imageInfo(last)))
+    h.clip.push(clipFrame(1, 5, last.length, info, true))
+    await advance()
+    h.clip.push(clipFrame(3, 5, 0, last))
+    await advance(250)
+    expect(h.images).toEqual([h.png, last])
+    expect(h.inputs()).toEqual([paste, paste])
+  })
+
+  it('keeps text behind a paste that precedes a declined picture', async () => {
+    const h = await ready()
+    vi.useRealTimers()
+    vi.useFakeTimers({ fakeNodeBuiltins: true })
+    h.clip.push(clipFrame(4, 1))
+    h.send(pasteOf('first'))
+    h.send({ type: 'clipboard.target', id: 1 })
+    h.send({ type: 'input', event: { kind: 'text', text: 'after' } })
+    await advance(450)
+    expect(h.inputs()).toEqual([paste, { kind: 'text', text: 'after' }])
+  })
+
+  it.each([
+    { type: 'input', event: { kind: 'mouseButton', button: 'left', action: 'down' } },
+    { type: 'input.releaseAll' },
+  ] as const)('sends the Enter behind a pasted picture before $type', async (next) => {
+    const h = await ready()
+    const finish = await h.image()
+    h.send({ type: 'input', event: ENTER })
+    finish()
+    await advance(100)
+    expect(h.inputs()).toEqual([paste])
+    h.send(next)
+    await advance(200)
+    expect(h.inputs().slice(0, 2)).toEqual([paste, ENTER])
+  })
+
+  it('does not paste a picture that came after its time was up', async () => {
+    const h = await ready()
+    const info = new TextEncoder().encode(JSON.stringify(imageInfo(h.png)))
+    h.clip.push(clipFrame(1, 1, h.png.length, info, true))
+    await advance()
+    h.send({ type: 'clipboard.target', id: 1 })
+    await advance(8_100)
+    h.clip.push(clipFrame(3, 1, 0, h.png))
+    await advance(250)
+    expect(h.images).toEqual([h.png])
+    expect(h.inputs()).toEqual([])
+  })
+
+  it('does not paste a picture that a click gave up while it was written', async () => {
+    const h = await ready()
+    const writing = Promise.withResolvers<void>()
+    const syncing = Promise.withResolvers<void>()
+    const write = h.clipboard.writeImage!
+    h.clipboard.writeImage = async (...args) => {
+      await writing.promise
+      return write(...args)
+    }
+    h.clipboard.write = () => syncing.promise
+    const info = new TextEncoder().encode(JSON.stringify(imageInfo(h.png)))
+    h.clip.push(clipFrame(1, 1, h.png.length, info, true))
+    await advance()
+    h.clip.push(clipFrame(3, 1, 0, h.png))
+    await advance()
+    // The click has to wait for the text before it, so nothing has been clicked yet.
+    h.send(clipboardParts(1, 'sync')[0]!)
+    h.send({ type: 'clipboard.target', id: 1 })
+    h.send({
+      type: 'input',
+      event: { kind: 'mouseButton', button: 'left', action: 'down' },
+    })
+    writing.resolve()
+    await advance(250)
+    expect(h.images).toEqual([h.png])
+    expect(h.inputs()).not.toContainEqual(paste)
+  })
+
+  it('goes on with a picture when a text is pasted behind a replaced one', async () => {
+    const h = await ready()
+    const info = new TextEncoder().encode(JSON.stringify(imageInfo(h.png)))
+    h.clip.push(clipFrame(1, 1, h.png.length, info, true))
+    await advance()
+    for (const id of [1, 3]) h.send({ type: 'clipboard.target', id })
+    h.clip.push(clipFrame(4, 3))
+    h.send(pasteOf('after'))
+    h.clip.push(clipFrame(3, 1, 0, h.png))
+    await advance(250)
+    expect(h.images).toEqual([h.png])
+    expect(h.inputs()[0]).toEqual(paste)
+  })
+
+  it('pastes a picture whose place came while it was being written', async () => {
+    const h = await ready()
+    const writing = Promise.withResolvers<void>()
+    const write = h.clipboard.writeImage!
+    h.clipboard.writeImage = async (...args) => {
+      await writing.promise
+      return write(...args)
+    }
+    h.clip.push(
+      clipFrame(
+        1,
+        1,
+        h.png.length,
+        new TextEncoder().encode(JSON.stringify(imageInfo(h.png))),
+        true,
+      ),
+    )
+    await advance()
+    h.clip.push(clipFrame(3, 1, 0, h.png))
+    await advance()
+    h.send({ type: 'clipboard.target', id: 1 })
+    h.send({ type: 'input', event: ENTER })
+    writing.resolve()
+    await advance(250)
+    expect(h.inputs()).toEqual([paste, ENTER])
+  })
+
+  async function switching(begin?: () => void) {
+    const h = await ready()
+    // A pasted text waits on node:timers/promises.
+    vi.useRealTimers()
+    vi.useFakeTimers({ fakeNodeBuiltins: true })
+    begin?.()
+    const writing = Promise.withResolvers<void>()
+    h.clipboard.write = async () => {
+      await writing.promise
+      h.changed()
+    }
+    h.send({ type: 'session.setMode', mode: 'view' })
+    h.send({ type: 'session.takeOver' })
+    await advance()
+    h.send(pasteOf('first'))
+    h.picture(2, false, false)
+    h.ack(2)
+    await advance()
+    // The switch is confirmed, and its first paste is still being written.
+    h.send(pasteOf('second'))
+    const id = h.offer(imageInfo(h.png), h.png.length)
+    h.send({ type: 'input', event: ENTER })
+    await advance(10)
+    expect(h.inputs()).toEqual([])
+    return { ...h, id, write: () => writing.resolve() }
+  }
+
+  it('pastes a picture that overtook the text before it on a route switch', async () => {
+    const h = await switching()
+    h.write()
+    await advance(450)
+    expect(h.inputs()).toEqual([paste, paste])
+    expect(h.clip.written.at(-1)).toEqual(clipFrame(2, h.id))
+    h.clip.push(clipFrame(3, h.id, 0, h.png))
+    await advance(250)
+    expect(h.images).toEqual([h.png])
+    expect(h.inputs()).toEqual([paste, paste, paste, ENTER])
+  })
+
+  it('keeps the outcome of a picture that ended before its place came', async () => {
+    const h = await switching()
+    h.clip.push(clipFrame(4, h.id))
+    h.write()
+    await advance(450)
+    expect(h.images).toEqual([])
+    expect(h.inputs()).toEqual([paste, paste])
+    h.send({ type: 'input', event: ENTER })
+    await advance()
+    expect(h.inputs()).toEqual([paste, paste, ENTER])
+  })
+
+  it('ends the wait of a picture that a cancelled switch leaves behind', async () => {
+    const waits: unknown[] = []
+    const ended = new Set<unknown>()
+    const h = await switching(() => {
+      const { setTimeout: set, clearTimeout: clear } = globalThis
+      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) => {
+        const timer = set(run, ms)
+        if (ms === IMAGE_PASTE_WAIT_MS) waits.push(timer)
+        return timer
+      }) as typeof setTimeout)
+      vi.spyOn(globalThis, 'clearTimeout').mockImplementation((timer) => {
+        ended.add(timer)
+        clear(timer)
+      })
+    })
+    onTestFinished(() => {
+      vi.restoreAllMocks()
+    })
+    expect(waits).toHaveLength(1)
+    h.request()
+    expect(ended).toContain(waits[0])
+    h.write()
+    await h.confirm()
+    await advance(300)
+    expect(h.inputs()).toEqual([])
+  })
 
   it('keeps an image 15 ms after text behind the preceding paste', async () => {
     const h = await ready()
