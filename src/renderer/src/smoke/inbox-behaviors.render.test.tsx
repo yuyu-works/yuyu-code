@@ -2615,7 +2615,7 @@ describe('Inbox review fixes (items 2–13)', () => {
       useSessionsStore.setState((s) => ({
         byId: {
           ...s.byId,
-          'bot-main': { ...baseMain, attention: 'none', manualUnread: false },
+          'bot-main': { ...baseMain, attention: 'none', manualUnread: undefined },
           'bot-work-1': workSession,
         },
       }))
@@ -2636,8 +2636,6 @@ describe('Inbox review fixes (items 2–13)', () => {
               byId: {},
               session: {
                 ...baseMain,
-                attention: 'none',
-                manualUnread: false,
                 swarm: null,
                 config: [],
                 commands: [],

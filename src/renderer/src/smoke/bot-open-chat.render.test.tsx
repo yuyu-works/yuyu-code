@@ -53,7 +53,10 @@ describe('openBotChat older chat paging', () => {
     Object.assign(window.kettu, {
       agents: {
         ...originalAgents,
-        request: (method: string, params: unknown) => {
+        request: (
+          method: Parameters<typeof originalAgents.request>[0],
+          params: Parameters<typeof originalAgents.request>[1],
+        ) => {
           if (method === 'bots.chats') return requestSpy(method, params)
           return originalAgents.request(method, params)
         },
@@ -78,6 +81,7 @@ describe('openBotChat older chat paging', () => {
       chatPage: {
         open: { total: 20, before: { at: 50, id: 'c050' } },
         archived: { total: 0, before: null },
+        removed: [],
       },
     }
     const baseMain = useSessionsStore.getState().byId['bot-main']!
@@ -86,7 +90,7 @@ describe('openBotChat older chat paging', () => {
       id: 'older-sess',
       title: 'Older chat',
       attention: 'unread' as const,
-      manualUnread: false,
+      manualUnread: undefined,
     }
     const extraSummaries = Object.fromEntries(
       extraOpen
@@ -292,7 +296,10 @@ describe('openBotChat unsaved guard ordering', () => {
     Object.assign(window.kettu, {
       agents: {
         ...originalAgents,
-        request: (method: string, params: unknown) => {
+        request: (
+          method: Parameters<typeof originalAgents.request>[0],
+          params: Parameters<typeof originalAgents.request>[1],
+        ) => {
           if (method === 'bots.chats') return requestSpy(method, params)
           return originalAgents.request(method, params)
         },
@@ -380,6 +387,7 @@ describe('openBotChat unsaved guard ordering', () => {
           chatPage: {
             open: { total: 20, before: { at: 50, id: 'c050' } },
             archived: { total: 0, before: null },
+            removed: [],
           },
         },
       },

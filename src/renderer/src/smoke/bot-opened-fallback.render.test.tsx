@@ -67,7 +67,7 @@ describe('bootstrap Bot chat opened subscription', () => {
       bot: { botId, role: 'main' },
       status: 'ready',
       attention: manualUnread ? 'unread' : 'none',
-      manualUnread,
+      manualUnread: manualUnread ? true : undefined,
       archivedAt: null,
     }
   }
@@ -233,7 +233,7 @@ describe('bootstrap Bot chat opened subscription', () => {
         },
       }))
       useBotsStore.setState((s) => {
-        const byId = { ...s.byId, 'bot-b': botB }
+        const byId: Record<string, BotView> = { ...s.byId, 'bot-b': botB }
         delete byId['bot-load']
         return { byId, homes: { ...s.homes, 'bot-b': null }, startingChat: {}, loadingChat: {} }
       })
@@ -291,7 +291,9 @@ describe('bootstrap Bot chat opened subscription', () => {
     showCalls = []
 
     act(() => {
-      useBotsStore.getState().receiveBotList({ bots: [withoutBlank], requests: [] }, null)
+      useBotsStore
+        .getState()
+        .receiveBotList({ bots: [withoutBlank], requests: [], channels: [] }, null)
     })
     await settled()
 

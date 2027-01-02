@@ -160,6 +160,7 @@ describe('Opening a session from an artifact routes Bot chats directly to the Bo
       sessionId: BOT_SESSION,
       version: 1,
       versions: 1,
+      files: 1,
       latest: true,
       deletedAt: null,
     }
