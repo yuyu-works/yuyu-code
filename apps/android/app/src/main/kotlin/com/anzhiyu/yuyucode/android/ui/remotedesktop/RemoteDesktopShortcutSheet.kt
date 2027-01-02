@@ -251,11 +251,12 @@ internal fun ColumnScope.RemoteDesktopShortcutSheetContent(
                             }
                         }
                         onDraftErrorChange(null)
+                        val cleanName = RemoteShortcut.clipName(current.name)
                         val result = if (current.targetId == null || current.deletedElsewhere) {
-                            shortcuts.addShortcut(key, current.name, current.hand, current.nameEdited, finish)
+                            shortcuts.addShortcut(key, cleanName, current.hand, current.nameEdited, finish)
                         } else {
                             shortcuts.editShortcut(
-                                current.targetId, key, current.name, current.hand, current.nameEdited, finish,
+                                current.targetId, key, cleanName, current.hand, current.nameEdited, finish,
                             )
                         }
                         when (result) {

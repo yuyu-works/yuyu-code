@@ -27,7 +27,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
@@ -1571,5 +1573,37 @@ class RemoteDesktopShortcutMakerTest {
             val texts = textNodes().values.map { it.layoutInput.text.text }
             assertTrue("Large text must not insert forced newline in $texts", "任务管理器" in texts)
         }
+    }
+
+    @Test
+    fun clipShortcutNameValueDefersClippingDuringImeCompositionAndClipsOnCommit() {
+        val prefix = "汉".repeat(22)
+        val composingText = prefix + "zhongwen"
+        val composingValue = TextFieldValue(
+            text = composingText,
+            selection = TextRange(composingText.length),
+            composition = TextRange(prefix.length, composingText.length),
+        )
+        // Active composition is kept intact even past 24 characters.
+        assertEquals(composingValue, clipShortcutNameValue(composingValue))
+        val composingDraft = ShortcutDraft(modifiers = listOf(META), code = "KeyB").editName(composingText, composing = true)
+        assertEquals(composingText, composingDraft.name)
+        assertTrue(composingDraft.canSave(mac = true))
+
+        // Once composition commits (composition == null), name is clipped to 24 code points and selection is clamped.
+        val committedText = "汉".repeat(25)
+        val committed = clipShortcutNameValue(
+            TextFieldValue(text = committedText, selection = TextRange(committedText.length), composition = null),
+        )
+        assertEquals("汉".repeat(24), committed.text)
+        assertEquals(TextRange(24), committed.selection)
+        assertNull(committed.composition)
+
+        // Surrogate-pair emojis stay whole at the 24-code-point boundary and control characters are stripped.
+        val emoji25 = "🎨".repeat(25)
+        val clippedEmoji = clipShortcutNameValue(TextFieldValue(text = emoji25, selection = TextRange(emoji25.length)))
+        assertEquals("🎨".repeat(24), clippedEmoji.text)
+        assertEquals(TextRange("🎨".repeat(24).length), clippedEmoji.selection)
+        assertEquals("abcd", clipShortcutNameValue(TextFieldValue("ab\nc\u0007d")).text)
     }
 }

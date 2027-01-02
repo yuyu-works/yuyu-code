@@ -14,8 +14,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -650,6 +652,20 @@ internal fun autoNameForCombo(key: RemoteShortcutKey?, mac: Boolean): String {
     return YuyuStrings.t(recognized.nameKey)
 }
 
+/**
+ * Defers 24-code-point clipping while an IME composition (e.g. pinyin) is active so uncommitted
+ * letters are never truncated mid-composition; clips once composition ends.
+ */
+internal fun clipShortcutNameValue(value: TextFieldValue): TextFieldValue {
+    val composing = value.composition != null && !value.composition!!.collapsed
+    if (composing) return value
+    val clipped = RemoteShortcut.clipName(value.text)
+    if (clipped == value.text) return value
+    val start = value.selection.start.coerceIn(0, clipped.length)
+    val end = value.selection.end.coerceIn(0, clipped.length)
+    return TextFieldValue(text = clipped, selection = TextRange(start, end))
+}
+
 private var nextShortcutDraftSessionId = 1L
 
 internal data class ShortcutDraft(
@@ -674,7 +690,7 @@ internal data class ShortcutDraft(
 
     fun canSave(mac: Boolean): Boolean {
         val k = currentKey(mac) ?: return false
-        return k.valid(mac) && RemoteShortcut.validName(name)
+        return k.valid(mac) && RemoteShortcut.validName(RemoteShortcut.clipName(name))
     }
 
     fun toggleModifier(modifier: RemoteDesktopModifier, mac: Boolean): ShortcutDraft {
@@ -714,9 +730,9 @@ internal data class ShortcutDraft(
         )
     }
 
-    fun editName(next: String): ShortcutDraft {
-        val clipped = RemoteShortcut.clipName(next)
-        return if (clipped == name) this else copy(name = clipped, nameEdited = true)
+    fun editName(next: String, composing: Boolean = false): ShortcutDraft {
+        val updated = if (composing) next else RemoteShortcut.clipName(next)
+        return if (updated == name) this else copy(name = updated, nameEdited = true)
     }
 
     companion object {

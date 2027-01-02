@@ -50,8 +50,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -120,6 +122,12 @@ internal fun ShortcutMaker(
     val captureFocus = remember { FocusRequester() }
     val capturedKeys = remember { mutableSetOf<Pair<Int, Int>>() }
     var nameFocused by remember { mutableStateOf(false) }
+    var nameValue by remember(draft.sessionId) {
+        mutableStateOf(TextFieldValue(draft.name, TextRange(draft.name.length)))
+    }
+    if (nameValue.text != draft.name && (nameValue.composition == null || nameValue.composition!!.collapsed)) {
+        nameValue = TextFieldValue(draft.name, TextRange(draft.name.length))
+    }
     val focusCapture: () -> Unit = { runCatching { captureFocus.requestFocus() } }
 
     LaunchedEffect(Unit) {
@@ -209,8 +217,15 @@ internal fun ShortcutMaker(
             val fieldLabel = YuyuStrings.t("Name (shortcut)")
             Text(fieldLabel, color = Color.White.copy(alpha = 0.6f), style = YuyuType.body.copy(fontSize = 15.sp))
             BasicTextField(
-                value = draft.name,
-                onValueChange = { if (!busy) onChange(draft.editName(it)) },
+                value = nameValue,
+                onValueChange = { incoming ->
+                    if (busy) return@BasicTextField
+                    val nextValue = clipShortcutNameValue(incoming)
+                    val composing = nextValue.composition != null && !nextValue.composition!!.collapsed
+                    nameValue = nextValue
+                    val nextDraft = draft.editName(nextValue.text, composing = composing)
+                    if (nextDraft != draft) onChange(nextDraft)
+                },
                 enabled = !busy,
                 singleLine = true,
                 cursorBrush = SolidColor(accent),
@@ -218,7 +233,15 @@ internal fun ShortcutMaker(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 44.dp)
-                    .onFocusChanged { nameFocused = it.hasFocus }
+                    .onFocusChanged { state ->
+                        nameFocused = state.hasFocus
+                        if (!state.hasFocus) {
+                            val finalized = clipShortcutNameValue(nameValue.copy(composition = null))
+                            if (finalized != nameValue) nameValue = finalized
+                            val nextDraft = draft.editName(finalized.text, composing = false)
+                            if (nextDraft != draft) onChange(nextDraft)
+                        }
+                    }
                     .semantics { contentDescription = fieldLabel },
                 decorationBox = { input ->
                     Box(contentAlignment = Alignment.CenterStart) {
