@@ -12,6 +12,7 @@ private final class DragReorderPayload {
   private var lastSwap: ContinuousClock.Instant?
   private var travelOrigin: CGPoint?
   private var minimumTravel: Double = 0
+  var isEnded = false
 
   var hasTravelGate: Bool { travelOrigin != nil && minimumTravel > 0 }
 
@@ -278,7 +279,7 @@ struct ListDragReorder: UIViewRepresentable {
         parent.onDragging(true)
         return
       }
-      let beforeRelativeY = Double(cell.frame.minY - list.contentOffset.y)
+      let beforeRelativeY = Double(cell.convert(cell.bounds, to: list).minY - list.contentOffset.y)
       let payload = session.items.first?.localObject as? DragReorderPayload
       let startLocation = session.location(in: list.window ?? list)
       let scope = parent.scope
@@ -291,7 +292,7 @@ struct ListDragReorder: UIViewRepresentable {
       }
       Task { @MainActor [weak list, weak cell] in
         await Task.yield()
-        guard let list, list.window != nil else { return }
+        guard payload?.isEnded != true, let list, list.window != nil else { return }
         UIView.performWithoutAnimation {
           list.layoutIfNeeded()
         }
@@ -302,7 +303,7 @@ struct ListDragReorder: UIViewRepresentable {
         let maxOffsetY = Double(list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height)
         let result = HomeDragCompensation.resolve(
           beforeRelativeY: beforeRelativeY,
-          afterMinY: Double(anchor.frame.minY),
+          afterMinY: Double(anchor.convert(anchor.bounds, to: list).minY),
           minOffsetY: minOffsetY,
           maxOffsetY: maxOffsetY
         )
@@ -324,6 +325,7 @@ struct ListDragReorder: UIViewRepresentable {
     func dragInteraction(
       _ interaction: UIDragInteraction, session: any UIDragSession, didEndWith operation: UIDropOperation
     ) {
+      (session.items.first?.localObject as? DragReorderPayload)?.isEnded = true
       parent.onEnd?(operation != .cancel)
       parent.onDragging(false)
     }
@@ -341,7 +343,7 @@ struct ListDragReorder: UIViewRepresentable {
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: any UIDropSession) {
       guard parent.enabled, let payload = payload(session), payload.scope == parent.scope else { return }
-      let location = session.location(in: interaction.view?.window ?? interaction.view)
+      let location = (interaction.view?.window ?? interaction.view).map { session.location(in: $0) }
       guard payload.shouldSwap(with: parent.id, at: location) else { return }
       parent.onReorder(payload.id)
     }
@@ -350,7 +352,7 @@ struct ListDragReorder: UIViewRepresentable {
       _ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession
     ) -> UIDropProposal {
       if parent.enabled, let payload = payload(session), payload.scope == parent.scope, payload.hasTravelGate {
-        let location = session.location(in: interaction.view?.window ?? interaction.view)
+        let location = (interaction.view?.window ?? interaction.view).map { session.location(in: $0) }
         if payload.shouldSwap(with: parent.id, at: location) {
           parent.onReorder(payload.id)
         }

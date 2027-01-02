@@ -28,7 +28,7 @@ enum HomeContextMenus {
       attributes: attributes,
       state: state
     ) { _ in
-      MainActor.assumeIsolated { handler() }
+      handler()
     }
     return act
   }
@@ -219,7 +219,7 @@ enum HomeContextMenus {
         attributes: live ? [] : .disabled,
         state: item.currentSessionSort == sort ? .on : .off
       ) { _ in
-        MainActor.assumeIsolated { item.setSessionSort(sort) }
+        item.setSessionSort(sort)
       }
     }
     sec2.append(

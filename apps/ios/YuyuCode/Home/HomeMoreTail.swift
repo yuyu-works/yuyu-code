@@ -9,6 +9,7 @@ import YuyuKit
 final class HomeBotChatLoader {
   private(set) var loading = Set<String>()
   @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
+  @ObservationIgnored private var tokens: [String: UUID] = [:]
 
   func isLoading(_ key: String) -> Bool {
     loading.contains(key)
@@ -23,11 +24,16 @@ final class HomeBotChatLoader {
       return
     }
     guard item.bot.chatCursor(archived: false) != nil else { return }
+    let token = UUID()
     loading.insert(key)
+    tokens[key] = token
     tasks[key] = Task { @MainActor [weak self] in
       defer {
-        self?.loading.remove(key)
-        self?.tasks[key] = nil
+        if self?.tokens[key] == token {
+          self?.loading.remove(key)
+          self?.tasks[key] = nil
+          self?.tokens[key] = nil
+        }
       }
       do {
         var rounds = 0
@@ -60,6 +66,7 @@ final class HomeBotChatLoader {
   func cancelAll() {
     for task in tasks.values { task.cancel() }
     tasks.removeAll()
+    tokens.removeAll()
     loading.removeAll()
   }
 }
