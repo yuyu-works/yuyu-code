@@ -16,12 +16,14 @@ import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.SignedInAccount
 import com.anzhiyu.yuyucode.kit.account.SignedOutReason
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatOrder
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
 import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
+import com.anzhiyu.yuyucode.kit.model.NoProject
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
@@ -31,13 +33,16 @@ import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.stepHomeRowOrder
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -855,6 +860,232 @@ class CardHomeReorderTest {
             runCurrent()
             assertTrue(failed.isFailure)
             assertEquals(listOf("/b", "/a"), host.state.value.noProject?.pinnedProjectOrder)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test fun lateFailureDoesNotOverwriteNewerOrderForPinnedProjectsBotsAndSessions() = runTest {
+        var hostProjects = listOf(
+            Project(path = "/p", name = "Project", sessionSort = SessionSort.CUSTOM, sessionOrder = listOf("s1", "s2", "s3")),
+        )
+        var hostNoProject = NoProject(
+            pinnedProjectOrder = listOf("/a", "/b", "/c"),
+            pinnedBotOrder = listOf("b1", "b2", "b3"),
+        )
+        var refreshGate: CompletableDeferred<Unit>? = null
+        val firstPinnedProjectGate = CompletableDeferred<Unit>()
+        val firstPinnedBotGate = CompletableDeferred<Unit>()
+        val firstSessionSortGate = CompletableDeferred<Unit>()
+        var pinnedProjectCalls = 0
+        var pinnedBotCalls = 0
+        var sessionSortCalls = 0
+
+        val channel = FixtureChannel()
+            .handle("projects.list") {
+                refreshGate?.await()
+                YuyuJson.encodeToJsonElement(hostProjects)
+            }
+            .handle("projects.noProject") {
+                refreshGate?.await()
+                YuyuJson.encodeToJsonElement(hostNoProject)
+            }
+            .handle("sessions.list") { YuyuJson.encodeToJsonElement(emptyList<SessionSummary>()) }
+            .handle("projects.setPinnedOrder") {
+                val n = ++pinnedProjectCalls
+                if (n == 1) {
+                    firstPinnedProjectGate.await()
+                    throw HostRpcException("internal", "First failed late")
+                }
+                hostNoProject = hostNoProject.copy(pinnedProjectOrder = listOf("/c", "/a", "/b"))
+                JsonPrimitive(true)
+            }
+            .handle("projects.setPinnedBotOrder") {
+                val n = ++pinnedBotCalls
+                if (n == 1) {
+                    firstPinnedBotGate.await()
+                    throw HostRpcException("internal", "First failed late")
+                }
+                hostNoProject = hostNoProject.copy(pinnedBotOrder = listOf("b3", "b1", "b2"))
+                JsonPrimitive(true)
+            }
+            .handle("projects.setSessionSort") {
+                val n = ++sessionSortCalls
+                if (n == 1) {
+                    firstSessionSortGate.await()
+                    throw HostRpcException("internal", "First failed late")
+                }
+                hostProjects = listOf(hostProjects.single().copy(sessionOrder = listOf("s3", "s1", "s2")))
+                JsonPrimitive(true)
+            }
+
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 34 }),
+            channel = channel, deviceCache = null,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            runCurrent()
+            channel.clearRecorded()
+
+            // 1. Pinned project order: drag 1 hangs, drag 2 succeeds, drag 1 fails late ->
+            // even BEFORE refreshAll() returns, local state must keep drag 2 (never roll back to drag 0).
+            val p1 = async { host.savePinnedProjectOrder(listOf("/b", "/a", "/c")) }
+            runCurrent()
+            val p2 = async { host.savePinnedProjectOrder(listOf("/c", "/a", "/b")) }
+            runCurrent()
+            assertTrue(p2.await().isSuccess)
+            refreshGate = CompletableDeferred()
+            firstPinnedProjectGate.complete(Unit)
+            runCurrent()
+            assertTrue(p1.await().isFailure)
+            assertEquals(listOf("/c", "/a", "/b"), host.state.value.noProject?.pinnedProjectOrder)
+            refreshGate!!.complete(Unit)
+            refreshGate = null
+            runCurrent()
+            assertTrue(channel.recorded.any { it.method == "projects.noProject" })
+
+            // 2. Pinned Bot order: drag 1 hangs, drag 2 succeeds, drag 1 fails late -> keeps drag 2 immediately.
+            channel.clearRecorded()
+            val b1 = async { host.savePinnedBotOrder(listOf("b2", "b1", "b3")) }
+            runCurrent()
+            val b2 = async { host.savePinnedBotOrder(listOf("b3", "b1", "b2")) }
+            runCurrent()
+            assertTrue(b2.await().isSuccess)
+            refreshGate = CompletableDeferred()
+            firstPinnedBotGate.complete(Unit)
+            runCurrent()
+            assertTrue(b1.await().isFailure)
+            assertEquals(listOf("b3", "b1", "b2"), host.state.value.noProject?.pinnedBotOrder)
+            refreshGate!!.complete(Unit)
+            refreshGate = null
+            runCurrent()
+            assertTrue(channel.recorded.any { it.method == "projects.noProject" })
+
+            // 3. Session order: drag 1 hangs, drag 2 succeeds, drag 1 fails late -> keeps drag 2 immediately.
+            channel.clearRecorded()
+            val s1 = async { host.saveSessionSortOrder("/p", SessionSort.CUSTOM, listOf("s2", "s1", "s3")) }
+            runCurrent()
+            val s2 = async { host.saveSessionSortOrder("/p", SessionSort.CUSTOM, listOf("s3", "s1", "s2")) }
+            runCurrent()
+            assertTrue(s2.await().isSuccess)
+            refreshGate = CompletableDeferred()
+            firstSessionSortGate.complete(Unit)
+            runCurrent()
+            assertTrue(s1.await().isFailure)
+            assertEquals(listOf("s3", "s1", "s2"), host.state.value.projects.single().sessionOrder)
+            refreshGate!!.complete(Unit)
+            refreshGate = null
+            runCurrent()
+            assertTrue(channel.recorded.any { it.method == "projects.list" })
+
+            // 4. Both consecutive drags fail -> refreshAll reconciles back to the computer's true order.
+            val bothFailGate1 = CompletableDeferred<Unit>()
+            val bothFailGate2 = CompletableDeferred<Unit>()
+            var bothCalls = 0
+            channel.handle("projects.setPinnedOrder") {
+                if (++bothCalls == 1) bothFailGate1.await() else bothFailGate2.await()
+                throw HostRpcException("internal", "Denied")
+            }
+            val d1 = async { host.savePinnedProjectOrder(listOf("/a", "/c", "/b")) }
+            runCurrent()
+            val d2 = async { host.savePinnedProjectOrder(listOf("/b", "/c", "/a")) }
+            runCurrent()
+            bothFailGate1.complete(Unit)
+            bothFailGate2.complete(Unit)
+            runCurrent()
+            assertTrue(d1.await().isFailure)
+            assertTrue(d2.await().isFailure)
+            assertEquals(listOf("/c", "/a", "/b"), host.state.value.noProject?.pinnedProjectOrder)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test fun remotePushBeforeFailureIsPreservedForPinnedProjectsBotsAndSessions() = runTest {
+        var hostProjects = listOf(
+            Project(path = "/p", name = "Project", sessionSort = SessionSort.CUSTOM, sessionOrder = listOf("s1", "s2", "s3")),
+        )
+        var hostNoProject = NoProject(
+            pinnedProjectOrder = listOf("/a", "/b", "/c"),
+            pinnedBotOrder = listOf("b1", "b2", "b3"),
+        )
+        var refreshGate: CompletableDeferred<Unit>? = null
+        val projectFailGate = CompletableDeferred<Unit>()
+        val botFailGate = CompletableDeferred<Unit>()
+        val sessionFailGate = CompletableDeferred<Unit>()
+
+        val channel = FixtureChannel()
+            .handle("projects.list") {
+                refreshGate?.await()
+                YuyuJson.encodeToJsonElement(hostProjects)
+            }
+            .handle("projects.noProject") {
+                refreshGate?.await()
+                YuyuJson.encodeToJsonElement(hostNoProject)
+            }
+            .handle("sessions.list") { YuyuJson.encodeToJsonElement(emptyList<SessionSummary>()) }
+            .handle("projects.setPinnedOrder") {
+                projectFailGate.await()
+                throw HostRpcException("internal", "Denied")
+            }
+            .handle("projects.setPinnedBotOrder") {
+                botFailGate.await()
+                throw HostRpcException("internal", "Denied")
+            }
+            .handle("projects.setSessionSort") {
+                sessionFailGate.await()
+                throw HostRpcException("internal", "Denied")
+            }
+
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 35 }),
+            channel = channel, deviceCache = null,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            runCurrent()
+
+            // Start all three local drags, then receive an authoritative remote push R from the host.
+            val pDrag = async { host.savePinnedProjectOrder(listOf("/b", "/a", "/c")) }
+            val bDrag = async { host.savePinnedBotOrder(listOf("b2", "b1", "b3")) }
+            val sDrag = async { host.saveSessionSortOrder("/p", SessionSort.CUSTOM, listOf("s2", "s1", "s3")) }
+            runCurrent()
+
+            hostProjects = listOf(hostProjects.single().copy(sessionOrder = listOf("s3", "s2", "s1")))
+            hostNoProject = NoProject(
+                pinnedProjectOrder = listOf("/c", "/b", "/a"),
+                pinnedBotOrder = listOf("b3", "b2", "b1"),
+            )
+            channel.emitEvent(
+                "projects.changed",
+                buildJsonObject {
+                    put("projects", YuyuJson.encodeToJsonElement(hostProjects))
+                    put("noProject", YuyuJson.encodeToJsonElement(hostNoProject))
+                },
+            )
+            runCurrent()
+
+            // Hold refreshAll so we verify local rollback guard itself preserves remote order R immediately.
+            refreshGate = CompletableDeferred()
+            projectFailGate.complete(Unit)
+            botFailGate.complete(Unit)
+            sessionFailGate.complete(Unit)
+            runCurrent()
+
+            assertTrue(pDrag.await().isFailure)
+            assertTrue(bDrag.await().isFailure)
+            assertTrue(sDrag.await().isFailure)
+            assertEquals(listOf("/c", "/b", "/a"), host.state.value.noProject?.pinnedProjectOrder)
+            assertEquals(listOf("b3", "b2", "b1"), host.state.value.noProject?.pinnedBotOrder)
+            assertEquals(listOf("s3", "s2", "s1"), host.state.value.projects.single().sessionOrder)
+
+            refreshGate!!.complete(Unit)
+            refreshGate = null
+            runCurrent()
+            assertEquals(listOf("/c", "/b", "/a"), host.state.value.noProject?.pinnedProjectOrder)
+            assertEquals(listOf("b3", "b2", "b1"), host.state.value.noProject?.pinnedBotOrder)
+            assertEquals(listOf("s3", "s2", "s1"), host.state.value.projects.single().sessionOrder)
         } finally {
             host.stop()
         }

@@ -315,6 +315,14 @@ class HostCache {
     }
 
     /** Restores a previously captured `(sort, order)` pair after a failed `projects.setSessionSort`. */
+    fun currentSessionSort(projectPath: String?): Pair<SessionSort?, List<String>?>? =
+        if (projectPath == null) {
+            val current = noProject ?: NoProject()
+            current.sessionSort to current.sessionOrder
+        } else {
+            projects.firstOrNull { it.path == projectPath }?.let { it.sessionSort to it.sessionOrder }
+        }
+
     fun restoreSessionSort(
         projectPath: String?,
         sort: SessionSort?,

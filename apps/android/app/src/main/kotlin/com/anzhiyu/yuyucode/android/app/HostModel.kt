@@ -5116,27 +5116,33 @@ class HostModel(
 
     /**
      * Optimistically updates a project's (or No project's) session sort and order, sending a single
-     * `projects.setSessionSort` RPC and rolling back local cache state if the request fails.
+     * `projects.setSessionSort` RPC and rolling back local cache state if the request fails and no
+     * newer order has superseded it, then reconciling via [refreshAll].
      */
     suspend fun saveSessionSortOrder(
         projectPath: String?,
         sort: SessionSort,
         order: List<String>?,
     ): Result<Pair<SessionSort?, List<String>?>> {
-        val previous = hostCache.setSessionSort(projectPath, sort, order)
+        val writtenOrder = order?.toList()
+        val previous = hostCache.setSessionSort(projectPath, sort, writtenOrder)
             ?: return Result.failure(IllegalStateException("Project not found"))
+        val writtenState = sort to (writtenOrder ?: previous.second)
         publishCache()
         persistLists()
         val group = if (projectPath != null) SessionSortGroup.Project(projectPath) else SessionSortGroup.NoProject
         return try {
-            client.rpcSetSessionSort(sort = sort, group = group, order = order)
+            client.rpcSetSessionSort(sort = sort, group = group, order = writtenOrder)
             Result.success(previous)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            hostCache.restoreSessionSort(projectPath, previous.first, previous.second)
-            publishCache()
-            persistLists()
+            if (hostCache.currentSessionSort(projectPath) == writtenState) {
+                hostCache.restoreSessionSort(projectPath, previous.first, previous.second)
+                publishCache()
+                persistLists()
+            }
+            scope.launch { refreshAll() }
             reportActionError(e.message)
             Result.failure(e)
         }
@@ -5144,18 +5150,22 @@ class HostModel(
 
     /** Optimistically saves pinned Bot order on this host via a single `projects.setPinnedBotOrder` RPC. */
     suspend fun savePinnedBotOrder(order: List<String>): Result<Unit> {
-        val previous = hostCache.setPinnedBotOrder(order)
+        val written = order.toList()
+        val previous = hostCache.setPinnedBotOrder(written)
         publishCache()
         persistLists()
         return try {
-            client.rpcSetPinnedBotOrder(order)
+            client.rpcSetPinnedBotOrder(written)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            hostCache.setPinnedBotOrder(previous)
-            publishCache()
-            persistLists()
+            if (hostCache.noProject?.pinnedBotOrder == written) {
+                hostCache.setPinnedBotOrder(previous)
+                publishCache()
+                persistLists()
+            }
+            scope.launch { refreshAll() }
             reportActionError(e.message)
             Result.failure(e)
         }
@@ -5163,18 +5173,22 @@ class HostModel(
 
     /** Optimistically saves pinned project order on this host via a single `projects.setPinnedOrder` RPC. */
     suspend fun savePinnedProjectOrder(order: List<String>): Result<Unit> {
-        val previous = hostCache.setPinnedProjectOrder(order)
+        val written = order.toList()
+        val previous = hostCache.setPinnedProjectOrder(written)
         publishCache()
         persistLists()
         return try {
-            client.rpcSetPinnedProjectOrder(order)
+            client.rpcSetPinnedProjectOrder(written)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            hostCache.setPinnedProjectOrder(previous)
-            publishCache()
-            persistLists()
+            if (hostCache.noProject?.pinnedProjectOrder == written) {
+                hostCache.setPinnedProjectOrder(previous)
+                publishCache()
+                persistLists()
+            }
+            scope.launch { refreshAll() }
             reportActionError(e.message)
             Result.failure(e)
         }
