@@ -188,7 +188,7 @@ export function registerPageClipboardIpc(handle: SafeIpcHandle, clipboard: TextC
 export interface HostClip {
   files?: HostClipboardFiles
   link: ClipTransfer
-  /** Whether a picture waits for the input that was sent before it. */
+  /** Whether a picture still waits for its place among the input, or for its contents. */
   readonly placing?: boolean
   /** Notes what is on this clipboard as a text comes that is only taken later. */
   came?(part: RemoteDesktopClipboardPart): void
@@ -216,7 +216,7 @@ export interface CameText {
   paste: boolean
   /** Aborted once a newer one came. One to be pasted has none: that is not to be left out. */
   signal?: AbortSignal
-  /** The clipboard as a sync found it that has to wait for a picture. */
+  /** The change number when a sync came that has to wait for a picture or a route switch. */
   stamp?: Promise<number | null>
 }
 
@@ -272,6 +272,7 @@ export class ClipboardShare {
     viewer.clip?.close()
     const pace = viewer.caller.via === 'relay' ? new ClipPace() : undefined
     let file: { id: number; focus: number; input: ViewerRecord['inputTarget'] } | undefined
+    /** The picture that was offered last. Files have no place among the input. */
     let picture: number | undefined
     const images = new Map<number, ImagePaste>()
     /** Pictures that were over before the control lane said where they go. */
@@ -522,7 +523,7 @@ export class ClipboardShare {
   /** Puts a text that came on the clipboard, one at a time, and says whether it is there now. */
   async keep({ text, signal, stamp }: CameText): Promise<boolean> {
     if (signal?.aborted) return false
-    // What was copied here while a sync waited for a picture is newer than the sync.
+    // What was copied here while a sync waited is newer than the sync.
     if (stamp) {
       const found = await stamp
       if (found !== null && (await this.unchanged(found)) === null) return false

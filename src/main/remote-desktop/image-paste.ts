@@ -82,10 +82,13 @@ export class ImagePaste {
     if (paste && this.declined && !this.waiting) {
       // An Enter after this text still has the missing picture before it.
       const run = () => (this.discarded ? undefined : enqueue())
-      const work = (this.preceding ? this.preceding.then(run) : enqueue()).finally(() => {
-        if (this.preceding === work) this.preceding = undefined
-      })
-      this.preceding = work
+      const work = this.preceding ? this.preceding.then(run) : enqueue()
+      const over = () => {
+        if (this.preceding === held) this.preceding = undefined
+      }
+      // A text that could not be pasted does not hold back what follows it.
+      const held: Promise<void> = work.then(over, over)
+      this.preceding = held
       return work
     }
     const before = this.input.paste
