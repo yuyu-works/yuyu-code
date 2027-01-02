@@ -1364,7 +1364,7 @@ final class HostModel: Identifiable {
 
   /// Puts a project just before `before`, or last with nil, at once here and then on the host,
   /// which lists them again in that order; a refusal puts back the host's order.
-  func moveProject(_ path: String, before: String?, onFailure: (@MainActor () -> Void)? = nil) {
+  func moveProject(_ path: String, before: String?) {
     guard cache.moveProject(path, before: before) else { return }
     Task {
       do {
@@ -1372,8 +1372,6 @@ final class HostModel: Identifiable {
       } catch {
         actionError = words(for: error)
         if let projects = try? await client.projects() { cache.load(projects: projects) }
-        onFailure?()
-        HomeBoard.refreshNow()
       }
       saveLists()
     }
@@ -1431,7 +1429,7 @@ final class HostModel: Identifiable {
 
   /// Reorders pinned projects at once here and then on the host; a refusal puts back the previous
   /// order without clobbering concurrent pin or capability fields on `noProject`.
-  func setPinnedProjectOrder(_ order: [String], onFailure: (@MainActor () -> Void)? = nil) {
+  func setPinnedProjectOrder(_ order: [String]) {
     let previousOrder = cache.noProject?.pinnedProjectOrder
     guard cache.setPinnedProjectOrder(order) else { return }
     Task {
@@ -1440,7 +1438,6 @@ final class HostModel: Identifiable {
       } catch {
         actionError = words(for: error)
         cache.restorePinnedProjectOrder(previousOrder, ifOrder: order)
-        onFailure?()
         HomeBoard.refreshNow()
       }
       saveLists()

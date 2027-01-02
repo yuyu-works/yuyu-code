@@ -28380,23 +28380,6 @@
           }
         }
       }
-    },
-    "Projects now use manual order": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Projects now use manual order"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "项目已改成手动排序"
-          }
-        }
-      }
     }
   },
   "version": "1.0"

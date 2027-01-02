@@ -852,14 +852,21 @@ struct HomeView: View {
   }
 
   private func movable(_ item: HomeProject, across: Bool, among items: [HomeProject]) -> Bool {
-    guard app.homeOnly == .all, !app.isSample, let project = item.project, project.archivedAt == nil,
-      item.host.state.isConnected, across || project.movable
-    else { return false }
+    guard let project = item.project else { return false }
     let peers = items.filter {
       $0.project != nil && $0.project?.archivedAt == nil && $0.host.id == item.host.id
         && $0.effectivePinScope == item.effectivePinScope
     }
-    return peers.count > 1
+    return HomeReorder.canDragProject(
+      customSort: app.homeProjectSort == .custom,
+      filtered: app.homeOnly != .all,
+      readOnly: app.isSample,
+      archived: project.archivedAt != nil,
+      connected: item.host.state.isConnected,
+      across: across,
+      movable: project.movable,
+      peerCount: peers.count
+    )
   }
 
   /// Moves a computer to another's place in the order kept on this device.
@@ -891,8 +898,7 @@ struct HomeView: View {
     if !pinned { HomeBotOrder.send(updated, shown: bots) }
   }
 
-  /// Commits a project reorder once on drop (or accessibility Move up/down), switching to manual
-  /// project order with an Undo toast when starting from another sort mode.
+  /// Commits a project reorder once on drop (or accessibility Move up/down) in custom order.
   private func commitProjectOrder(
     moved: String,
     prev: String?,
@@ -901,7 +907,9 @@ struct HomeView: View {
     across: Bool,
     inPinned: Bool
   ) {
-    guard let source = latest.first(where: { $0.id == moved }), source.project != nil else { return }
+    guard app.homeProjectSort == .custom,
+      let source = latest.first(where: { $0.id == moved }), source.project != nil
+    else { return }
     let peers = latest.filter {
       $0.project != nil && $0.project?.archivedAt == nil && $0.host.id == source.host.id
         && $0.effectivePinScope == source.effectivePinScope
@@ -914,11 +922,6 @@ struct HomeView: View {
       let peerTo = HomeDragState.targetIndex(in: peerIds, moved: moved, prev: filteredPrev, next: filteredNext)
     else { return }
 
-    let previousSort = app.homeProjectSort
-    let switchedToManual = previousSort != .custom
-    let previousFlatOrder = app.homeFlatProjectOrder
-    let previousPinnedOrder = app.homePinnedProjectOrder
-
     if across {
       let scopePeers = latest.filter { $0.project != nil && $0.effectivePinScope == source.effectivePinScope }
       let scopeIds = scopePeers.map(\.id)
@@ -926,14 +929,6 @@ struct HomeView: View {
         let toIndex = scopeIds.firstIndex(of: peerIds[peerTo]), fromIndex != toIndex
       else { return }
       withAnimation(.snappy(duration: 0.2)) {
-        if switchedToManual {
-          if inPinned {
-            app.homePinnedProjectOrder = HomeSequenceOrder.seed(shownIds: scopeIds, savedOrder: previousPinnedOrder)
-          } else {
-            app.homeFlatProjectOrder = HomeSequenceOrder.seed(shownIds: scopeIds, savedOrder: previousFlatOrder)
-          }
-          app.homeProjectSort = .custom
-        }
         let dest = toIndex > fromIndex ? toIndex + 1 : toIndex
         if inPinned {
           app.movePinnedProjects(scopeIds, from: IndexSet(integer: fromIndex), to: dest)
@@ -941,67 +936,25 @@ struct HomeView: View {
           app.moveFlatProjects(scopeIds, from: IndexSet(integer: fromIndex), to: dest)
         }
       }
-      if switchedToManual {
-        app.toast = Toast(message: String(localized: "Projects now use manual order", tableName: "Yuyu")) {
-          withAnimation(.snappy(duration: 0.2)) {
-            app.homeProjectSort = previousSort
-            app.homeFlatProjectOrder = previousFlatOrder
-            app.homePinnedProjectOrder = previousPinnedOrder
-          }
-        }
-      }
       return
     }
 
     guard let path = source.project?.path else { return }
     let host = source.host
-    let originalNextPath = peerFrom + 1 < peers.count ? peers[peerFrom + 1].project?.path : nil
-    let previousHostPinnedOrder = host.noProject?.pinnedProjectOrder
-    var toastId: UUID?
-    let rollback: @MainActor () -> Void = {
-      if switchedToManual { app.homeProjectSort = previousSort }
-      if let toastId, app.toast?.id == toastId { app.toast = nil }
-    }
-
     if source.isPinned {
       var paths = peers.compactMap { $0.project?.path }
       paths.insert(paths.remove(at: peerFrom), at: peerTo)
-      let preserved = (previousHostPinnedOrder ?? []).filter { !paths.contains($0) }
-      let nextOrder = paths + preserved
+      let preserved = (host.noProject?.pinnedProjectOrder ?? []).filter { !paths.contains($0) }
       withAnimation(.snappy(duration: 0.2)) {
-        if switchedToManual { app.homeProjectSort = .custom }
-        host.setPinnedProjectOrder(nextOrder, onFailure: rollback)
+        host.setPinnedProjectOrder(paths + preserved)
         HomeBoard.refreshNow()
-      }
-      if switchedToManual {
-        let note = Toast(message: String(localized: "Projects now use manual order", tableName: "Yuyu")) {
-          withAnimation(.snappy(duration: 0.2)) {
-            app.homeProjectSort = previousSort
-            host.setPinnedProjectOrder(previousHostPinnedOrder ?? [])
-            HomeBoard.refreshNow()
-          }
-        }
-        toastId = note.id
-        app.toast = note
       }
     } else {
       let nextIndex = peerTo < peerFrom ? peerTo : peerTo + 1
       let beforePath = nextIndex < peers.count ? peers[nextIndex].project?.path : nil
       withAnimation(.snappy(duration: 0.2)) {
-        if switchedToManual { app.homeProjectSort = .custom }
-        host.moveProject(path, before: beforePath, onFailure: rollback)
+        host.moveProject(path, before: beforePath)
         HomeBoard.refreshNow()
-      }
-      if switchedToManual {
-        let note = Toast(message: String(localized: "Projects now use manual order", tableName: "Yuyu")) {
-          withAnimation(.snappy(duration: 0.2)) {
-            app.homeProjectSort = previousSort
-            host.moveProject(path, before: originalNextPath)
-            HomeBoard.refreshNow()
-          }
-        }
-        toastId = note.id
-        app.toast = note
       }
     }
   }

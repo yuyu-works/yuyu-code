@@ -60,6 +60,20 @@ public enum HomeReorder {
     return order
   }
 
+  /// Whether a project row may be dragged right now (only under custom project order).
+  public static func canDragProject(
+    customSort: Bool,
+    filtered: Bool,
+    readOnly: Bool,
+    archived: Bool,
+    connected: Bool,
+    across: Bool,
+    movable: Bool,
+    peerCount: Int
+  ) -> Bool {
+    customSort && !filtered && !readOnly && !archived && connected && (across || movable) && peerCount > 1
+  }
+
   /// Whether rows inside a project (or No project) may be dragged right now.
   public static func canDragProjectRows(
     connected: Bool,

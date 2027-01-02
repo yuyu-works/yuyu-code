@@ -36,6 +36,33 @@ import YuyuKit
     #expect(got == example.want, "\(example.name)")
   }
 
+  @Test func blocksProjectDragOutsideCustomSort() {
+    #expect(
+      HomeReorder.canDragProject(
+        customSort: true, filtered: false, readOnly: false, archived: false, connected: true,
+        across: false, movable: true, peerCount: 2))
+    #expect(
+      !HomeReorder.canDragProject(
+        customSort: false, filtered: false, readOnly: false, archived: false, connected: true,
+        across: false, movable: true, peerCount: 2))
+    #expect(
+      !HomeReorder.canDragProject(
+        customSort: false, filtered: false, readOnly: false, archived: false, connected: true,
+        across: true, movable: false, peerCount: 3))
+    #expect(
+      !HomeReorder.canDragProject(
+        customSort: true, filtered: true, readOnly: false, archived: false, connected: true,
+        across: false, movable: true, peerCount: 2))
+    #expect(
+      !HomeReorder.canDragProject(
+        customSort: true, filtered: false, readOnly: false, archived: false, connected: false,
+        across: false, movable: true, peerCount: 2))
+    #expect(
+      !HomeReorder.canDragProject(
+        customSort: true, filtered: false, readOnly: false, archived: false, connected: true,
+        across: false, movable: true, peerCount: 1))
+  }
+
   @Test func blocksDragWhenOfflineReadingReadOnlyFilteredArchivedOrLegacy() {
     #expect(
       HomeReorder.canDragProjectRows(
