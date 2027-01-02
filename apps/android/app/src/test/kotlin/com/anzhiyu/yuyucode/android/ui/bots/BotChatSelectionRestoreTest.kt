@@ -2,23 +2,35 @@ package com.anzhiyu.yuyucode.android.ui.bots
 
 import android.app.Application
 import android.content.res.Resources
+import android.os.Looper
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.Density
 import androidx.core.view.descendants
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.AppSection
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.main.BotChatRouteContent
 import com.anzhiyu.yuyucode.android.ui.main.HandlePendingExternalNav
 import com.anzhiyu.yuyucode.android.ui.main.LocalBotChatSelectionEpoch
@@ -47,14 +59,21 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
 import org.robolectric.shadows.ShadowDialog
+import java.time.Duration
+import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(RobolectricTestRunner::class)
 @Config(
@@ -165,10 +184,99 @@ class BotChatSelectionRestoreTest {
         }
     }
 
+    /**
+     * Runs a Compose scene on [Dispatchers.Main] (not `.immediate`) so `snapshotFlow { listState.layoutInfo }`
+     * dispatches follow-bottom scrolls onto the main looper instead of re-entering `measureAndLayout`.
+     */
+    private fun withMainLooperScene(
+        widthDp: Int,
+        heightDp: Int,
+        content: @Composable () -> Unit,
+        verify: LargeTextAndNarrowLayoutTest.Scene.(window: ViewGroup) -> Unit,
+    ) {
+        val prevLocale = YuyuStrings.currentLocale
+        YuyuStrings.currentLocale = "en"
+        RuntimeEnvironment.setFontScale(1f)
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val frames = BroadcastFrameClock()
+        val context = Dispatchers.Main + frames
+        val recomposer = Recomposer(context)
+        val job = CoroutineScope(context).launch { recomposer.runRecomposeAndApplyChanges() }
+        try {
+            val activity = controller.get()
+            activity.setContent(recomposer) {
+                CompositionLocalProvider(LocalDensity provides Density(density = 1f, fontScale = 1f)) {
+                    content()
+                }
+            }
+            val window = activity.window.decorView as ViewGroup
+            val scene = LargeTextAndNarrowLayoutTest.Scene(window, widthDp, heightDp, frames)
+            scene.settle()
+            scene.verify(window)
+        } finally {
+            controller.close()
+            recomposer.cancel()
+            job.cancel()
+            shadowOf(Looper.getMainLooper()).idle()
+            RuntimeEnvironment.setFontScale(1f)
+            YuyuStrings.currentLocale = prevLocale
+        }
+    }
+
+    private fun dragVertical(
+        window: ViewGroup,
+        scene: LargeTextAndNarrowLayoutTest.Scene,
+        x: Float,
+        startY: Float,
+        endY: Float,
+    ) {
+        val root = window.descendants.filterIsInstance<RootForTest>().single() as View
+        val downTime = SystemClock.uptimeMillis()
+        fun send(action: Int, y: Float) {
+            val now = SystemClock.uptimeMillis()
+            val pointer = MotionEvent.PointerProperties().apply {
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+                id = 0
+            }
+            val coords = MotionEvent.PointerCoords().apply {
+                this.x = x
+                this.y = y
+                pressure = 1f
+                size = 1f
+            }
+            val event = MotionEvent.obtain(
+                downTime, now, action, 1, arrayOf(pointer), arrayOf(coords),
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+            )
+            try {
+                root.dispatchTouchEvent(event)
+            } finally {
+                event.recycle()
+            }
+        }
+        send(MotionEvent.ACTION_DOWN, startY)
+        val steps = 8
+        for (step in 1..steps) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+            send(MotionEvent.ACTION_MOVE, startY + (endY - startY) * (step.toFloat() / steps))
+            scene.draw()
+        }
+        // Hold briefly before lifting so velocity settles to zero without flinging to index 0.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(120))
+        send(MotionEvent.ACTION_MOVE, endY)
+        scene.draw()
+        send(MotionEvent.ACTION_UP, endY)
+        scene.settle()
+    }
+
     @Test
     fun openExternalSessionResetsBotChatFromOtherChatPreservesMainAndKeepsNonBotUnchanged() {
         val handler = Thread.getDefaultUncaughtExceptionHandler()
+        val uncaught = CopyOnWriteArrayList<String>()
         val app = AppModel(RuntimeEnvironment.getApplication())
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            uncaught += "${thread.name}: ${throwable.stackTraceToString()}"
+        }
         try {
             app.loadDemoHostIfEmpty(bench = true)
             app.finishWelcome()
@@ -288,7 +396,7 @@ class BotChatSelectionRestoreTest {
             app.updateActiveNavigationSnapshot(backStacks.toMap())
             val selectionEpoch = mutableIntStateOf(0)
 
-            LargeTextAndNarrowLayoutTest().withScene(411, 891, 1f, content = {
+            withMainLooperScene(411, 891, content = {
                 HandlePendingExternalNav(
                     app = app,
                     backStacks = backStacks,
@@ -304,7 +412,7 @@ class BotChatSelectionRestoreTest {
                         onNavigate = {},
                     )
                 }
-            }) {
+            }) { window ->
                 settle {
                     host.state.value.bots.any { it.id == bot.id } &&
                         host.state.value.sessions.any { it.id == "s-main" } &&
@@ -353,10 +461,18 @@ class BotChatSelectionRestoreTest {
                 }
                 assertEquals(initialStack, backStacks[AppSection.Sessions])
 
-                // 2. Already viewing main chat: scroll up slightly and type an unsent draft, then tap notification again.
+                // 2. Already viewing main chat: scroll up slightly by touch drag (detaching follow-bottom)
+                // and type an unsent draft, then tap notification again.
                 val scrollNode = requireNotNull(scroller())
-                assertTrue(scrollNode.config[SemanticsActions.ScrollBy].action!!.invoke(0f, -240f))
-                settle()
+                val scrollAtBottom = scrollNode.config[SemanticsProperties.VerticalScrollAxisRange].value()
+                val bounds = scrollNode.boundsInRoot
+                dragVertical(
+                    window = window,
+                    scene = this,
+                    x = bounds.center.x,
+                    startY = bounds.top + bounds.height * 0.30f,
+                    endY = bounds.top + bounds.height * 0.65f,
+                )
 
                 assertTrue(editor().config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Unsent draft text")))
                 settle {
@@ -365,7 +481,11 @@ class BotChatSelectionRestoreTest {
                 }
 
                 val scrollBefore = requireNotNull(scroller()).config[SemanticsProperties.VerticalScrollAxisRange].value()
-                assertTrue("Expected timeline to remain scrolled past top, was $scrollBefore", scrollBefore > 1f)
+                assertTrue(
+                    "Expected timeline to stay scrolled between top and bottom (was $scrollBefore, bottom=$scrollAtBottom)",
+                    scrollBefore > 1f && scrollBefore < scrollAtBottom,
+                )
+                val editorIdBefore = editor().id
                 val openCountBefore = channel.recorded.count { it.method == "sessions.open" }
                 val watchCountBefore = channel.recorded.count { it.method == "sessions.watch" }
                 val unwatchCountBefore = channel.recorded.count { it.method == "sessions.unwatch" }
@@ -377,6 +497,7 @@ class BotChatSelectionRestoreTest {
                 // Still on main chat, unsent draft preserved, scroll position preserved, no remount/flash.
                 assertTrue(hasText("Morning triage"))
                 assertFalse(hasText("Release checklist"))
+                assertEquals(editorIdBefore, editor().id)
                 assertEquals("Unsent draft text", editor().config[SemanticsProperties.EditableText].text)
                 assertEquals("Unsent draft text", host.sessionModel("s-main").state.value.draft)
                 val scrollAfter = requireNotNull(scroller()).config[SemanticsProperties.VerticalScrollAxisRange].value()
@@ -385,6 +506,7 @@ class BotChatSelectionRestoreTest {
                 assertEquals(watchCountBefore, channel.recorded.count { it.method == "sessions.watch" })
                 assertEquals(unwatchCountBefore, channel.recorded.count { it.method == "sessions.unwatch" })
                 assertEquals(initialStack, backStacks[AppSection.Sessions])
+                assertEquals("Unexpected uncaught exceptions", emptyList<String>(), uncaught)
 
                 // 3. When stack top is NOT a BotChat (e.g. plain Session), KeepCurrent still emits nothing.
                 app.updateActiveNavigationSnapshot(
