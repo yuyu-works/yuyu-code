@@ -80,14 +80,17 @@ public enum HostCacheHydration {
   }
 
   /// Returns whether a background cache hydration result is still valid to apply on `@MainActor`.
+  /// Rejects hydration if the host is already reloading lists so late cache hydration never
+  /// replaces `HostCache` and invalidates an in-flight `beginSessionsSync` token.
   public static func shouldApply(
     loadedAccountId: String?,
     currentAccountId: String?,
     hasLiveData: Bool,
+    isReloadingLists: Bool,
     hostRemoved: Bool,
     belongsElsewhere: Bool
   ) -> Bool {
-    guard !hostRemoved, !belongsElsewhere, !hasLiveData else { return false }
+    guard !hostRemoved, !belongsElsewhere, !hasLiveData, !isReloadingLists else { return false }
     return loadedAccountId == currentAccountId
   }
 }

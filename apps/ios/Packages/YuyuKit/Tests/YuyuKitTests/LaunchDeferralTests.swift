@@ -71,6 +71,30 @@ struct LaunchDeferralTests {
     #expect(mixed == ["FrostUISerif-Latin.ttf"])
   }
 
+  @Test func fontDeferralDisabledWhenThemeOverridesFonts() {
+    // Returning default launch defers extra bundled fonts off the main thread.
+    #expect(
+      LaunchFontFilter.shouldDeferExtraFonts(
+        welcomeFinished: true, isBench: false, hasThemeFontOverrides: false))
+    #expect(
+      LaunchFontFilter.shouldDeferExtraFonts(
+        welcomeFinished: false, isBench: true, hasThemeFontOverrides: false))
+
+    // First run (Welcome uses Frost UI Serif) never defers.
+    #expect(
+      !LaunchFontFilter.shouldDeferExtraFonts(
+        welcomeFinished: false, isBench: false, hasThemeFontOverrides: false))
+
+    // Any active theme specifying custom/bundled font families (e.g. JetBrains Mono, Frost UI Serif)
+    // registers bundled fonts before the first frame so scaledFonts never caches a system fallback.
+    #expect(
+      !LaunchFontFilter.shouldDeferExtraFonts(
+        welcomeFinished: true, isBench: false, hasThemeFontOverrides: true))
+    #expect(
+      !LaunchFontFilter.shouldDeferExtraFonts(
+        welcomeFinished: true, isBench: true, hasThemeFontOverrides: true))
+  }
+
   @Test func themeBootPolicySkipsFullCatalogAndSoundWriteForDefaultTheme() throws {
     #expect(
       !ThemeBootPolicy.needsFullCatalogBeforeFirstFrame(

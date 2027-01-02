@@ -128,6 +128,12 @@ final class ThemeStore {
     ThemeSoundManager.shared.clearStaleFilesInBackground()
   }
 
+  /// Triggers a scene pass once deferred bundled fonts finish registering so views rendered
+  /// before completion re-resolve newly registered faces.
+  func notifyFontsRegistered() {
+    generation &+= 1
+  }
+
   /// Display name of the currently active theme (`"Kettu"` when built-in or broken).
   var activeThemeName: String {
     guard brokenActiveTheme == nil, let active = activeInstalledTheme else { return YuyuBrand.shownName }

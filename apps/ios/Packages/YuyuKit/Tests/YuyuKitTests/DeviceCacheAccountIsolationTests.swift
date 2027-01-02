@@ -135,6 +135,38 @@ struct DeviceCacheAccountIsolationTests {
     #expect(!FileManager.default.fileExists(atPath: legacyFile.path))
   }
 
+  @Test func removeLegacyUnscopedListsDeletesLegacyFilesAcrossHostsWithoutTouchingScopedLists() async throws {
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let cache = DeviceCache(folder: folder)
+    cache.save(try makeLists(prefix: "scoped-a"), for: "mac-1", accountId: "account-A")
+    cache.save(try makeLists(prefix: "scoped-b"), for: "mac-2", accountId: nil)
+    cache.flushNow()
+
+    struct Envelope: Encodable {
+      var version = 1
+      var content: CachedLists
+    }
+    var legacyFiles: [URL] = []
+    for hostId in ["mac-1", "mac-2", "offline-mac-3"] {
+      let hostHash = SHA256.hash(data: Data(hostId.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+      let hostDir = folder.appending(path: hostHash, directoryHint: .isDirectory)
+      try FileManager.default.createDirectory(at: hostDir, withIntermediateDirectories: true)
+      let legacyFile = hostDir.appending(path: "lists.json")
+      try JSONEncoder().encode(Envelope(content: try makeLists(prefix: "legacy-\(hostId)"))).write(to: legacyFile)
+      legacyFiles.append(legacyFile)
+    }
+
+    cache.removeLegacyUnscopedLists()
+    cache.waitForQueue()
+
+    for legacyFile in legacyFiles {
+      #expect(!FileManager.default.fileExists(atPath: legacyFile.path))
+    }
+    let reloaded = DeviceCache(folder: folder)
+    #expect(await reloaded.loadListsAsync("mac-1", accountId: "account-A")?.sessions.count == 3)
+    #expect(await reloaded.loadListsAsync("mac-2", accountId: nil)?.sessions.count == 3)
+  }
+
   @Test func offMainPreparationMatchesSynchronousHostCacheAndTreeAtScale() async throws {
     defer { try? FileManager.default.removeItem(at: folder) }
     let lists = try makeLists(prefix: "scale", count: 350)
@@ -170,41 +202,49 @@ struct DeviceCacheAccountIsolationTests {
     #expect(prepared.accountId == "account-A")
   }
 
-  @Test func shouldApplyRejectsStaleAccountLiveOrRemovedHydration() {
+  @Test func shouldApplyRejectsStaleAccountLiveReloadingOrRemovedHydration() {
     #expect(
       HostCacheHydration.shouldApply(
         loadedAccountId: "acct-A", currentAccountId: "acct-A",
-        hasLiveData: false, hostRemoved: false, belongsElsewhere: false
+        hasLiveData: false, isReloadingLists: false, hostRemoved: false, belongsElsewhere: false
       )
     )
     #expect(
       !HostCacheHydration.shouldApply(
         loadedAccountId: "acct-A", currentAccountId: "acct-B",
-        hasLiveData: false, hostRemoved: false, belongsElsewhere: false
+        hasLiveData: false, isReloadingLists: false, hostRemoved: false, belongsElsewhere: false
       )
     )
     #expect(
       !HostCacheHydration.shouldApply(
         loadedAccountId: "acct-A", currentAccountId: nil,
-        hasLiveData: false, hostRemoved: false, belongsElsewhere: false
+        hasLiveData: false, isReloadingLists: false, hostRemoved: false, belongsElsewhere: false
       )
     )
     #expect(
       !HostCacheHydration.shouldApply(
         loadedAccountId: "acct-A", currentAccountId: "acct-A",
-        hasLiveData: true, hostRemoved: false, belongsElsewhere: false
+        hasLiveData: true, isReloadingLists: false, hostRemoved: false, belongsElsewhere: false
+      )
+    )
+    // Late hydration returning after a list reload started must not overwrite HostCache and clobber
+    // the in-flight sessions sync token.
+    #expect(
+      !HostCacheHydration.shouldApply(
+        loadedAccountId: "acct-A", currentAccountId: "acct-A",
+        hasLiveData: false, isReloadingLists: true, hostRemoved: false, belongsElsewhere: false
       )
     )
     #expect(
       !HostCacheHydration.shouldApply(
         loadedAccountId: "acct-A", currentAccountId: "acct-A",
-        hasLiveData: false, hostRemoved: true, belongsElsewhere: false
+        hasLiveData: false, isReloadingLists: false, hostRemoved: true, belongsElsewhere: false
       )
     )
     #expect(
       !HostCacheHydration.shouldApply(
         loadedAccountId: "acct-A", currentAccountId: "acct-A",
-        hasLiveData: false, hostRemoved: false, belongsElsewhere: true
+        hasLiveData: false, isReloadingLists: false, hostRemoved: false, belongsElsewhere: true
       )
     )
   }

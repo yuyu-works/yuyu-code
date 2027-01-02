@@ -931,8 +931,11 @@ final class AppModel {
     let deferral = core.launchDeferral
     deferral.enqueue { [weak self] in
       guard let self else { return }
-      Typography.registerDeferredFonts()
+      Typography.registerDeferredFonts { @MainActor in
+        ThemeStore.shared.notifyFontsRegistered()
+      }
       ThemeStore.shared.finishDeferredBoot()
+      self.deviceCache.removeLegacyUnscopedLists()
       self.loadOwnRelayDiscoveriesAsync()
       NotificationsModel.shared.startDeferredServices()
       CrashReports.shared.start()
@@ -1608,7 +1611,6 @@ final class AppModel {
         if status != .signingIn, accountId != nil, id != accountId {
           NotificationsModel.shared.clearSubscriptionAlerts()
           deviceCache.removeUsage()
-          deviceCache.removeLists(accountId: accountId)
           for host in allHosts { host.savedUsage = nil }
         }
         pairingLinks.accountChanged()
@@ -1621,26 +1623,45 @@ final class AppModel {
         if signedIn == false && now { allHosts.forEach { host in Task { await host.remote?.retry() } } }
         // Hosts of another account than this one end their connections; the others are tried again.
         if status != .signingIn && id != accountId {
+          let previousAccountId = accountId
           if botChatOrders.handleAccountChange(id) {
             folds.clearAllEvery()
           }
           var filteredHostIds: Set<String> = []
+          var pendingAccountUpdates: [(host: HostModel, wasConnected: Bool, clearGeneration: Int)] = []
           for host in allHosts {
             host.isolateHeldShares(for: id)
-            host.resetForAccountChange(to: id, hydrate: !host.belongsElsewhere(signedIn: id))
+            let wasConnected = host.state.isConnected
+            let shouldHydrate = !host.belongsElsewhere(signedIn: id) && !wasConnected
+            let clearGeneration = host.resetForAccountChange(to: id, hydrate: shouldHydrate)
+            pendingAccountUpdates.append((host, wasConnected, clearGeneration))
             agentInbox.clearPendingReads(hostId: host.id)
             if host.belongsElsewhere(signedIn: id) {
               agentInbox.removeHost(host.id)
               filteredHostIds.insert(host.id)
             }
           }
+          // Purge the previous account's cached lists only after every host has switched off
+          // `previousAccountId`, so events arriving during the await above cannot write them back.
+          if let previousAccountId {
+            deviceCache.removeLists(accountId: previousAccountId)
+          }
           if !filteredHostIds.isEmpty {
             pruneFilteredHostNavigation(for: filteredHostIds)
           }
           // What was queued while signed out waits for a computer this iPhone keeps after signing in.
-          if accountId != nil { prunePendingSharesForAccountChange(activeAccountId: id) }
+          if previousAccountId != nil { prunePendingSharesForAccountChange(activeAccountId: id) }
           accountId = id
-          allHosts.forEach { host in Task { await host.remote?.accountChanged() } }
+          for (host, wasConnected, clearGeneration) in pendingAccountUpdates {
+            Task {
+              await host.remote?.accountChanged()
+              host.completeAccountChange(
+                for: id,
+                wasConnected: wasConnected,
+                clearGeneration: clearGeneration
+              )
+            }
+          }
         }
         if now && instancePolicy.allowsOfficialDomains {
           allHosts.forEach { $0.maybeBackfillDaemonAccount() }

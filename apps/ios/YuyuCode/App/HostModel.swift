@@ -820,6 +820,7 @@ final class HostModel: Identifiable {
             loadedAccountId: prepared.accountId,
             currentAccountId: self.cacheAccountId,
             hasLiveData: self.hasLiveSessionSync || (self.loaded && self.cachedAt == nil),
+            isReloadingLists: self.reloadTask != nil || self.readingLists || self.sessionsRefreshTask != nil,
             hostRemoved: self.wasRemoved || self.deviceCache == nil,
             belongsElsewhere: self.belongsElsewhere(signedIn: self.cacheAccountId)
           )
@@ -908,13 +909,23 @@ final class HostModel: Identifiable {
     }
   }
 
-  /// Clears in-memory lists when the signed-in account changes or signs out, and hydrates only from
-  /// the new account's scoped cache when this host remains visible.
-  func resetForAccountChange(to accountId: String?, hydrate: Bool) {
+  /// Clears in-memory lists and invalidates any in-flight reload when the signed-in account
+  /// changes or signs out. Hydrates from the new account's scoped cache only when `hydrate` is
+  /// true (offline hosts); still-connected hosts reload live after `remote.accountChanged()`.
+  @discardableResult
+  func resetForAccountChange(to accountId: String?, hydrate: Bool) -> Int {
     hydrationTask?.cancel()
     hydrationTask = nil
     hydrationGeneration += 1
     cacheAccountId = accountId
+    deferredWelcome = nil
+    reloadTask?.cancel()
+    reloadTask = nil
+    secondaryReloadTask?.cancel()
+    secondaryReloadTask = nil
+    cancelSessionsRefresh()
+    readingLists = false
+    connectionRecovery.invalidateInFlightReload()
     clearCachedListsInMemory()
     if hydrate {
       hydrateCachedLists(accountId: accountId)
@@ -922,12 +933,36 @@ final class HostModel: Identifiable {
       cacheHydrated = true
     }
     HomeBoard.refreshNow()
+    return connectionRecovery.reloadGeneration
+  }
+
+  /// Finishes account-change recovery after `remote.accountChanged()` settles. If a direct or
+  /// self-hosted relay connection stayed up and this host remains visible under `accountId`,
+  /// requests a full in-place reload; if the connection dropped meanwhile, hydrates any scoped
+  /// cache for `accountId`.
+  func completeAccountChange(for accountId: String?, wasConnected: Bool, clearGeneration: Int) {
+    guard cacheAccountId == accountId, !wasRemoved, !belongsElsewhere(signedIn: accountId) else { return }
+    guard wasConnected else { return }
+    if state.isConnected {
+      guard connectionRecovery.reloadGeneration == clearGeneration else { return }
+      if let generation = connectionRecovery.requestReload() {
+        if remote != nil && app?.foreground == false {
+          deferredWelcome = .reload(generation)
+        } else {
+          startReload(generation: generation, inPlace: true)
+        }
+      }
+    } else {
+      hydrateCachedLists(accountId: accountId)
+    }
   }
 
   private func clearCachedListsInMemory() {
     hasLiveSessionSync = false
     hasLiveBotsSync = false
+    hasCompleteAgentList = false
     botListFailed = false
+    gaps = [:]
     previousShareAgents = nil
     cachedAt = nil
     listsDropped = false
@@ -3380,6 +3415,9 @@ final class HostModel: Identifiable {
       scheduleSessionsRefresh(forceFull: false)
       if !botsLoadedLive { Task { [weak self] in await self?.refreshBots() } }
       if botOrderUnsent { settleBotOrder() }
+      if let secondaryGeneration = connectionRecovery.resumedSecondaryReloadGeneration() {
+        startSecondaryReload(generation: secondaryGeneration)
+      }
     }
   }
 
@@ -4115,6 +4153,10 @@ final class HostModel: Identifiable {
     readClock()
 
     // Phase 2: Fetch non-Home secondary state concurrently in the background without holding up Home.
+    startSecondaryReload(generation: generation)
+  }
+
+  private func startSecondaryReload(generation: Int) {
     secondaryReloadTask?.cancel()
     secondaryReloadTask = Task { [weak self] in
       await self?.readSecondaryLists(generation: generation)
@@ -4154,6 +4196,7 @@ final class HostModel: Identifiable {
     if let loadedProviders { providers = balanceFailures.applying(to: loadedProviders, replacing: providers) }
     if let loadedAgentProviders { acceptAgentProviders(loadedAgentProviders, since: providerWrites) }
     if let remoteStatus { applyRemoteStatus(remoteStatus) }
+    connectionRecovery.secondaryReloadSucceeded(generation: generation)
     if connectionRecovery.reloadGeneration == generation {
       secondaryReloadTask = nil
     }

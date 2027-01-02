@@ -453,6 +453,30 @@ public final class DeviceCache: Sendable {
     }
   }
 
+  /// Removes legacy unscoped `<host>/lists.json` files across every cached host directory in the
+  /// background without touching account-scoped `lists/<scope>.json` files.
+  public func removeLegacyUnscopedLists() {
+    state.withLock { state in
+      for (url, item) in state.pending {
+        if case .lists = item.content, url.lastPathComponent == "lists.json" {
+          state.pending[url] = nil
+          state.changes[url, default: 0] += 1
+        }
+      }
+    }
+    queue.async {
+      guard !self.isDiscarded else { return }
+      let folders =
+        (try? FileManager.default.contentsOfDirectory(at: self.folder, includingPropertiesForKeys: nil)) ?? []
+      for hostDir in folders {
+        let legacy = hostDir.appending(path: "lists.json")
+        if FileManager.default.fileExists(atPath: legacy.path) {
+          try? FileManager.default.removeItem(at: legacy)
+        }
+      }
+    }
+  }
+
   /// Saves the thread's session and its latest entries, as many as the limits allow.
   public func save(_ thread: ThreadState, on hostId: String, at date: Date = .now) {
     put(.thread(thread, savedAt: date), at: threadFile(thread.session.id, on: hostId), for: hostId)

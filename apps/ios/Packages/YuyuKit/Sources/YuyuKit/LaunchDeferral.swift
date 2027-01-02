@@ -67,6 +67,19 @@ public enum LaunchFontFilter {
       !declared.contains((name as NSString).lastPathComponent.lowercased())
     }
   }
+
+  /// Returns true when extra bundled fonts can safely be deferred past the first frame.
+  /// Deferral is disabled during onboarding (which displays Frost UI Serif) or whenever an active
+  /// theme requests any font family override (for example JetBrains Mono or Frost UI Serif) so the
+  /// first frame never caches a fallback system font.
+  public static func shouldDeferExtraFonts(
+    welcomeFinished: Bool,
+    isBench: Bool,
+    hasThemeFontOverrides: Bool
+  ) -> Bool {
+    guard !hasThemeFontOverrides else { return false }
+    return welcomeFinished || isBench
+  }
 }
 
 /// Decides whether theme initialization must load full package catalogs and apply overrides before

@@ -32,9 +32,17 @@ struct YuyuCodeApp: App {
     _ = BootClock.start
     _ = LaunchSignposts.shared
     #if DEBUG
-      let deferFonts = UserDefaults.standard.bool(forKey: "welcomeFinished") || SessionBench.isOn
+      let deferFonts = LaunchFontFilter.shouldDeferExtraFonts(
+        welcomeFinished: UserDefaults.standard.bool(forKey: "welcomeFinished"),
+        isBench: SessionBench.isOn,
+        hasThemeFontOverrides: Typography.hasThemeFontOverrides
+      )
     #else
-      let deferFonts = UserDefaults.standard.bool(forKey: "welcomeFinished")
+      let deferFonts = LaunchFontFilter.shouldDeferExtraFonts(
+        welcomeFinished: UserDefaults.standard.bool(forKey: "welcomeFinished"),
+        isBench: false,
+        hasThemeFontOverrides: Typography.hasThemeFontOverrides
+      )
     #endif
     Typography.registerFonts(deferRegistration: deferFonts)
     BotFigures.prewarm()

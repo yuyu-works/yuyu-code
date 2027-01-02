@@ -269,4 +269,246 @@ struct HostConnectionRecoveryTests {
     #expect(recovery.retry(hasRemote: true) == .none)
     #expect(recovery.retry(hasRemote: true, forceReconnect: true) == .reconnectTransport)
   }
+
+  @Test func requestReloadInvalidatesInFlightAndSurvivesDisconnectResume() {
+    var recovery = HostConnectionRecovery()
+    let gen1 = recovery.channelStateChanged(.connected, resuming: false)
+    #expect(gen1 == 1)
+    #expect(recovery.reloadSucceeded(generation: 1) == true)
+    #expect(recovery.needsReload == false)
+
+    // Clearing lists on account change invalidates any in-flight generation and arms needsReload.
+    recovery.invalidateInFlightReload()
+    #expect(recovery.reloadGeneration == 2)
+    #expect(recovery.needsReload == true)
+    #expect(recovery.needsSecondaryReload == true)
+    #expect(!recovery.isCurrentReload(1))
+    #expect(recovery.isCurrentReload(2))
+
+    // Requesting a full in-place reload bumps generation again and keeps needsReload true.
+    let gen3 = recovery.requestReload()
+    #expect(gen3 == 3)
+    #expect(recovery.needsReload == true)
+    #expect(recovery.needsSecondaryReload == true)
+    #expect(!recovery.isCurrentReload(2))
+    #expect(recovery.isCurrentReload(3))
+
+    // If the connection drops mid-reload and later resumes, needsReload forces a full reload.
+    #expect(recovery.channelStateChanged(.reconnecting, resuming: false) == nil)
+    #expect(recovery.requestReload() == nil)
+    let resumedGen = recovery.channelStateChanged(.connected, resuming: true)
+    #expect(resumedGen == 5)
+    #expect(recovery.reloadSucceeded(generation: 5) == true)
+    #expect(recovery.needsReload == false)
+  }
+
+  @Test func resumedReconnectReRunsInterruptedSecondaryReload() {
+    var recovery = HostConnectionRecovery()
+    let gen1 = recovery.channelStateChanged(.connected, resuming: false)
+    #expect(gen1 == 1)
+    #expect(recovery.needsReload == true)
+    #expect(recovery.needsSecondaryReload == true)
+
+    // Phase 1 finishes: needsReload clears, but Phase 2 secondary reload is still owed.
+    #expect(recovery.reloadSucceeded(generation: 1) == true)
+    #expect(recovery.needsReload == false)
+    #expect(recovery.needsSecondaryReload == true)
+    #expect(recovery.resumedSecondaryReloadGeneration() == 1)
+
+    // Connection drops before Phase 2 finishes; stale gen 1 secondary completion is rejected.
+    #expect(recovery.channelStateChanged(.reconnecting, resuming: false) == nil)
+    #expect(recovery.secondaryReloadSucceeded(generation: 1) == false)
+    #expect(recovery.needsSecondaryReload == true)
+
+    // Clean resume skips Phase 1 full reload (returns nil) but reports Phase 2 is still owed.
+    #expect(recovery.channelStateChanged(.connected, resuming: true) == nil)
+    let owedGen = recovery.resumedSecondaryReloadGeneration()
+    #expect(owedGen == 2)
+
+    // Completing Phase 2 on the resumed generation clears the owed flag.
+    #expect(recovery.secondaryReloadSucceeded(generation: 2) == true)
+    #expect(recovery.needsSecondaryReload == false)
+    #expect(recovery.resumedSecondaryReloadGeneration() == nil)
+
+    // A later clean resume no longer re-runs Phase 2.
+    #expect(recovery.channelStateChanged(.reconnecting, resuming: false) == nil)
+    #expect(recovery.channelStateChanged(.connected, resuming: true) == nil)
+    #expect(recovery.resumedSecondaryReloadGeneration() == nil)
+  }
+
+  /// Mirrors `HostModel`'s direct-connection account-change reload lifecycle (`resetForAccountChange`,
+  /// `remote.accountChanged()`, `completeAccountChange` -> `requestReload()` -> `lists` + `work`).
+  private actor AccountChangeReloadHarness {
+    let channel: RemoteChannel
+    let client: HostClient
+    private(set) var recovery = HostConnectionRecovery()
+    private(set) var reloadSuccesses = 0
+    private(set) var cache = HostCache()
+    private var resuming = false
+    private var reloadTask: Task<Void, Never>?
+    private var consumerTask: Task<Void, Never>?
+
+    init(channel: RemoteChannel) {
+      self.channel = channel
+      self.client = HostClient(channel: channel)
+    }
+
+    func start() {
+      let messages = channel.messages()
+      consumerTask = Task { [weak self] in
+        for await message in messages {
+          guard let self else { return }
+          await self.handle(message)
+        }
+      }
+    }
+
+    func stop() async {
+      consumerTask?.cancel()
+      consumerTask = nil
+      recovery.stop()
+      reloadTask?.cancel()
+      reloadTask = nil
+      await channel.stop()
+    }
+
+    var state: ConnectionState { recovery.displayedState }
+
+    func handleAccountChange() async {
+      let wasConnected = recovery.displayedState == .connected
+      reloadTask?.cancel()
+      reloadTask = nil
+      recovery.invalidateInFlightReload()
+      cache = HostCache()
+      let clearGeneration = recovery.reloadGeneration
+
+      await channel.accountChanged()
+
+      guard wasConnected, recovery.displayedState == .connected,
+        recovery.reloadGeneration == clearGeneration,
+        let generation = recovery.requestReload()
+      else { return }
+      startReload(generation: generation)
+    }
+
+    private func handle(_ message: ChannelMessage) {
+      switch message {
+      case .resumed:
+        resuming = true
+      case .state(let next):
+        let generation = recovery.channelStateChanged(next, resuming: resuming)
+        if next != .connected {
+          reloadTask?.cancel()
+          reloadTask = nil
+        }
+        if next == .connected {
+          resuming = false
+          if let generation {
+            startReload(generation: generation)
+          }
+        }
+      default:
+        break
+      }
+    }
+
+    private func startReload(generation: Int) {
+      reloadTask?.cancel()
+      reloadTask = Task { [weak self] in
+        guard let self else { return }
+        await self.reload(generation: generation)
+      }
+    }
+
+    private func reload(generation: Int) async {
+      async let listsRead = client.lists(since: nil)
+      async let workRead = client.work()
+      let (lists, work) = await (listsRead, workRead)
+      guard !Task.isCancelled, recovery.isCurrentReload(generation) else { return }
+      cache.load(lists)
+      guard !lists.isInterrupted else { return }
+      if case .success(let tasks) = work.tasks { cache.load(tasks: tasks) }
+      if case .success(let bots) = work.bots, bots.hasSnapshot { cache.load(bots: bots) }
+      guard !work.isInterrupted else { return }
+      if lists.gaps.isEmpty && work.gaps.isEmpty, recovery.reloadSucceeded(generation: generation) {
+        reloadSuccesses += 1
+      }
+    }
+  }
+
+  @Test func accountChangeWhileDirectConnectionStaysUpReloadsAllFiveLists() async throws {
+    let setup = await Setup()
+    let currentAccount = Mutex<String?>("acct-a")
+    let requestedMethods = Mutex<[String]>([])
+
+    await setup.host.speak(3)
+    await setup.host.onRequest { method, _, _ in
+      requestedMethods.withLock { $0.append(method) }
+      switch method {
+      case "sessions.list":
+        return .success((try? .array([JSONValue(parsing: Data(summaryText("a").utf8))])) ?? [])
+      case "projects.list", "agents.list", "agents.options", "tasks.list":
+        return .success(.array([]))
+      case "bots.list":
+        return .success(["bots": [], "requests": [], "channels": []])
+      default:
+        return nil
+      }
+    }
+
+    let host = setup.host
+    let device = setup.device
+    let channel = RemoteChannel(
+      host: setup.known,
+      client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { device },
+      store: setup.store,
+      account: { currentAccount.withLock { $0 } },
+      timing: fastTiming,
+      connect: { address in
+        guard address.host == "127.0.0.1" else { throw TransportError.closed }
+        return await host.connect()
+      }
+    )
+
+    let harness = AccountChangeReloadHarness(channel: channel)
+    await harness.start()
+    try await waitFor { await harness.reloadSuccesses == 1 }
+    #expect(await setup.host.connections == 1)
+    #expect(await harness.cache.summaries.keys.sorted() == ["a"])
+
+    let transitions: [(nextAccount: String?, expectedReloads: Int)] = [
+      (nil, 2),       // A -> nil (sign out)
+      ("acct-a", 3),  // nil -> A (sign in)
+      ("acct-b", 4),  // A -> B (account switch on unowned direct host)
+    ]
+
+    for transition in transitions {
+      requestedMethods.withLock { $0.removeAll() }
+      currentAccount.withLock { $0 = transition.nextAccount }
+      await harness.handleAccountChange()
+
+      try await waitFor { await harness.reloadSuccesses == transition.expectedReloads }
+      // Direct connection stays up across all three account transitions (no reconnect).
+      #expect(await setup.host.connections == 1)
+      #expect(await harness.state == .connected)
+
+      let methods = Set(requestedMethods.withLock { $0 })
+      #expect(methods.contains("sessions.list"))
+      #expect(methods.contains("projects.list"))
+      #expect(methods.contains("agents.list"))
+      #expect(methods.contains("bots.list"))
+      #expect(methods.contains("tasks.list"))
+
+      let known = await harness.cache.known
+      #expect(known.contains(.sessions))
+      #expect(known.contains(.projects))
+      #expect(known.contains(.agents))
+      #expect(known.contains(.bots))
+      #expect(known.contains(.tasks))
+      #expect(await harness.cache.summaries.keys.sorted() == ["a"])
+    }
+
+    await harness.stop()
+  }
 }
