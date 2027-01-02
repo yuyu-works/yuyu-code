@@ -1,4 +1,4 @@
-import Synchronization
+import ImageIO
 import YuyuKit
 import SwiftUI
 import UIKit
@@ -104,144 +104,37 @@ struct ThemeBackgroundLayer: View {
   }
 }
 
-/// Lightweight in-memory image cache for decoded theme background files with background
-/// downsampled prewarming and synchronous single-flight fallback so views never flash blank.
+/// Lightweight in-memory image cache for decoded theme background files.
 @MainActor
 final class ThemeBackgroundImageCache {
   static let shared = ThemeBackgroundImageCache()
 
-  private final class DecodeSlot: @unchecked Sendable {
-    let token = UUID()
-    let result = Mutex<UIImage?>(nil)
-  }
+  private let cache = NSCache<NSString, UIImage>()
 
-  private struct InFlight: @unchecked Sendable {
-    let slot: DecodeSlot
-    let workItem: DispatchWorkItem
-  }
-
-  private struct State: @unchecked Sendable {
-    var generation: UInt64 = 0
-    var inFlight: [String: InFlight] = [:]
-  }
-
-  private final class Backing: @unchecked Sendable {
-    let cache = NSCache<NSString, UIImage>()
-    let state = Mutex(State())
-    let queue = DispatchQueue(
-      label: "com.anzhiyu.yuyucode.theme-background-decode",
-      qos: .userInitiated,
-      attributes: .concurrent
-    )
-
-    init() {
-      cache.countLimit = 8
-    }
-  }
-
-  private let backing = Backing()
-
-  private init() {}
-
-  /// Prewarms background images on a background queue at screen pixel bounds so the first render
-  /// hits memory instead of decoding on the main thread.
-  func prewarm(_ urls: [URL], staticOnly: Bool, maxPixelSize: Int? = nil) {
-    guard !urls.isEmpty else { return }
-    let limit = max(1, maxPixelSize ?? Self.screenMaxPixelSize())
-    var workItems: [DispatchWorkItem] = []
-
-    for url in urls {
-      let key = Self.cacheKey(url: url, staticOnly: staticOnly)
-      if backing.cache.object(forKey: key as NSString) != nil { continue }
-      let work: DispatchWorkItem? = backing.state.withLock { state in
-        if state.inFlight[key] != nil { return nil }
-        let gen = state.generation
-        let backing = self.backing
-        let slot = DecodeSlot()
-        let item = DispatchWorkItem(qos: .userInitiated) {
-          let decoded = Self.decodeImage(at: url, staticOnly: staticOnly, maxPixelSize: limit)
-          slot.result.withLock { $0 = decoded }
-          backing.state.withLock { state in
-            if state.generation == gen, let decoded {
-              backing.cache.setObject(decoded, forKey: key as NSString)
-            }
-            if state.inFlight[key]?.slot.token == slot.token {
-              state.inFlight.removeValue(forKey: key)
-            }
-          }
-        }
-        state.inFlight[key] = InFlight(slot: slot, workItem: item)
-        return item
-      }
-      if let work { workItems.append(work) }
-    }
-
-    for item in workItems {
-      backing.queue.async(execute: item)
-    }
+  private init() {
+    cache.countLimit = 8
   }
 
   func image(at url: URL, staticOnly: Bool) -> UIImage? {
-    let key = Self.cacheKey(url: url, staticOnly: staticOnly)
-    if let cached = backing.cache.object(forKey: key as NSString) { return cached }
-
-    let (inflight, generation): (InFlight?, UInt64) = backing.state.withLock { state in
-      (state.inFlight[key], state.generation)
+    let key = "\(url.path)|\(staticOnly)" as NSString
+    if let cached = cache.object(forKey: key) { return cached }
+    guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+    let decoded: UIImage?
+    if staticOnly,
+      let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+      let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    {
+      decoded = UIImage(cgImage: cgImage)
+    } else {
+      decoded = UIImage(contentsOfFile: url.path)
     }
-    if let inflight {
-      // Wait on the in-flight background decode (with QoS boost) instead of returning nil or
-      // decoding a second copy concurrently.
-      inflight.workItem.wait()
-      if let cached = backing.cache.object(forKey: key as NSString) { return cached }
-      if let decoded = inflight.slot.result.withLock({ $0 }) { return decoded }
-    }
-
-    let decoded = Self.decodeImage(at: url, staticOnly: staticOnly, maxPixelSize: Self.screenMaxPixelSize())
     if let decoded {
-      backing.state.withLock { state in
-        if state.generation == generation {
-          backing.cache.setObject(decoded, forKey: key as NSString)
-        }
-      }
+      cache.setObject(decoded, forKey: key)
     }
     return decoded
   }
 
   func clear() {
-    let pending = backing.state.withLock { state -> [InFlight] in
-      state.generation &+= 1
-      let items = Array(state.inFlight.values)
-      state.inFlight.removeAll()
-      return items
-    }
-    for item in pending { item.workItem.cancel() }
-    backing.cache.removeAllObjects()
-  }
-
-  private nonisolated static func cacheKey(url: URL, staticOnly: Bool) -> String {
-    "\(url.path)|\(staticOnly)"
-  }
-
-  private static func screenMaxPixelSize() -> Int {
-    if let screen = UIApplication.shared.connectedScenes
-      .lazy.compactMap({ ($0 as? UIWindowScene)?.screen }).first
-    {
-      let native = screen.nativeBounds
-      let longest = max(native.width, native.height)
-      if longest > 0 { return Int(longest.rounded(.up)) }
-    }
-    return UIDevice.current.userInterfaceIdiom == .pad ? 2752 : 2868
-  }
-
-  private nonisolated static func decodeImage(at url: URL, staticOnly: Bool, maxPixelSize: Int) -> UIImage? {
-    guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-    switch ThemeBackgroundImageDecoder.decode(at: url, staticOnly: staticOnly, maxPixelSize: maxPixelSize) {
-    case .bitmap(let cgImage, let pointScale, _):
-      return UIImage(cgImage: cgImage, scale: pointScale, orientation: .up)
-    case .animatedUnscaled:
-      return UIImage(contentsOfFile: url.path)
-    case nil:
-      return UIImage(contentsOfFile: url.path)
-    }
+    cache.removeAllObjects()
   }
 }
