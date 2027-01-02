@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.answerDeclines
 import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.app.approvalSubject
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -86,6 +87,7 @@ import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
+import com.anzhiyu.yuyucode.android.ui.common.LocalThreadRefs
 import com.anzhiyu.yuyucode.android.ui.common.ProvideThreadRefs
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
@@ -97,7 +99,7 @@ import com.anzhiyu.yuyucode.android.ui.common.entersByItself
 import com.anzhiyu.yuyucode.android.ui.common.rememberImeVisibleState
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.android.ui.requests.AskedAccessRows
-import com.anzhiyu.yuyucode.android.ui.requests.RequestInteractiveContent
+import com.anzhiyu.yuyucode.android.ui.requests.ReloadableRequestInteractiveBody
 import com.anzhiyu.yuyucode.android.ui.requests.LocalRequestFolds
 import com.anzhiyu.yuyucode.android.ui.requests.PermissionDiffsSection
 import com.anzhiyu.yuyucode.android.ui.requests.PermissionRequestDetails
@@ -131,6 +133,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxPrimaryNudge
 import com.anzhiyu.yuyucode.kit.model.AgentInboxSentFeedback
 import com.anzhiyu.yuyucode.kit.model.AgentInboxViewMode
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryAction
+import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
@@ -142,6 +145,7 @@ import com.anzhiyu.yuyucode.kit.model.DecisionOptionPreview
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
+import com.anzhiyu.yuyucode.kit.model.parseThreadRefLink
 import com.anzhiyu.yuyucode.kit.model.agentInboxViewModeOf
 import com.anzhiyu.yuyucode.kit.model.isSafeAgentInboxUrl
 import com.anzhiyu.yuyucode.kit.model.resolveAgentInboxPrimary
@@ -529,6 +533,7 @@ internal fun OverviewDecisionStage(
                 row = row,
                 onOpenLink = ::openLink,
                 allHostStates = allHostStates,
+                botHomeSnapshots = botHomeSnapshots,
                 nowMs = nowMs,
             )
 
@@ -651,11 +656,12 @@ internal fun OverviewDecisionStage(
                             val selectedOption = req.permission.options.firstOrNull { it.id == optionId }
                             val noteInAnswer = noteText != null && selectedOption?.note == true
                             val fullPayload = overviewPermissionAnswerPayload(payload, selectedOption, noteText)
+                            val declining = answerDeclines(req, decision, fullPayload)
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
-                                awaitCurrent = { item.awaitCurrent(app) },
-                                beforeSend = { item.stillWaiting(app) },
+                                awaitCurrent = if (declining) null else ({ item.awaitCurrent(app) }),
+                                beforeSend = if (declining) null else ({ item.stillWaiting(app) }),
                                 decision = decision,
                                 payload = fullPayload,
                                 onAnsweredSuspend = {
@@ -791,11 +797,12 @@ internal fun OverviewDecisionStage(
                             val decision = selectedOption?.kind?.rawValue ?: "reject_once"
                             val payload = planPermissionAnswerPayload(selectedOption, noteText)
                             val noteInAnswer = noteText != null && selectedOption?.note == true
+                            val declining = answerDeclines(req, decision, payload)
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
-                                awaitCurrent = { item.awaitCurrent(app) },
-                                beforeSend = { item.stillWaiting(app) },
+                                awaitCurrent = if (declining) null else ({ item.awaitCurrent(app) }),
+                                beforeSend = if (declining) null else ({ item.stillWaiting(app) }),
                                 decision = decision,
                                 payload = payload,
                                 onAnsweredSuspend = {
@@ -1041,16 +1048,23 @@ internal fun OverviewDecisionStage(
     val activeSheetTab = contextSheetTab
     val activeContextSubject = contextSubject
     if (activeSheetTab != null && activeContextSubject != null) {
-        OverviewContextBottomSheet(
-            subject = activeContextSubject,
-            initialTab = activeSheetTab,
-            initialArtifactId = contextSheetArtifactId,
-            sessionOutputs = sessionOutputs,
-            cachedTaskView = cachedTaskView,
-            onOpenLink = ::openLink,
-            onDismiss = { contextSheetTab = null },
+        ProvideThreadRefs(
+            app = app,
+            host = activeContextSubject.host,
             onNavigate = onNavigate,
-        )
+            beforeOpen = { contextSheetTab = null },
+        ) {
+            OverviewContextBottomSheet(
+                subject = activeContextSubject,
+                initialTab = activeSheetTab,
+                initialArtifactId = contextSheetArtifactId,
+                sessionOutputs = sessionOutputs,
+                cachedTaskView = cachedTaskView,
+                onOpenLink = ::openLink,
+                onDismiss = { contextSheetTab = null },
+                onNavigate = onNavigate,
+            )
+        }
     }
 
     pendingExternalUrl?.let { url ->
@@ -1173,6 +1187,7 @@ private fun StageItemHeader(
     row: OverviewReviewRowPresentation,
     onOpenLink: (String) -> Unit,
     allHostStates: Map<String, HostUiState>,
+    botHomeSnapshots: List<BotHomeHostSnapshot>,
     nowMs: Long,
 ) {
     val colors = Palette.colors
@@ -1199,7 +1214,7 @@ private fun StageItemHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ReviewItemLeadMark(item = item, allHostStates = allHostStates)
+                ReviewItemLeadMark(item = item, allHostStates = allHostStates, botHomeSnapshots = botHomeSnapshots)
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
@@ -1272,9 +1287,20 @@ internal fun AppModel.openOverviewLink(url: String, hostId: String, confirmWebLi
 
 @Composable
 internal fun overviewMessageText(text: String, onOpenLink: (String) -> Unit): AnnotatedString {
-    if (!YuyuLink.mentionsArtifact(text)) return AnnotatedString(text)
+    if ("://" !in text) return AnnotatedString(text)
     val colors = Palette.colors
-    return rememberLinkedText(text, "", colors.searchMark, colors.control, onOpenLink)
+    val refs = LocalThreadRefs.current
+    val open: (String) -> Unit = remember(refs, onOpenLink) {
+        { url ->
+            val target = parseThreadRefLink(url.trim())
+            if (target != null && refs != null) {
+                refs.open(target)
+            } else {
+                onOpenLink(url)
+            }
+        }
+    }
+    return rememberLinkedText(text, "", colors.searchMark, colors.control, open)
 }
 
 @Composable
@@ -1450,6 +1476,7 @@ private fun BlockingStageBody(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
+                        sessionAnswers.failure(req)?.let { HostBanner(text = it) }
                     } else {
                         val directRoute = route as BotWorkApprovalRoute.Direct
                         val targetHost = if (botHomeHost != null && directRoute.targetHostId == botHomeHost.id) {
@@ -1461,27 +1488,41 @@ private fun BlockingStageBody(
                             if (fhid == botHomeHost?.id) botHomeHost else app.pairedBotHomeHostById(fhid)
                         }
                         val targetConnected = if (targetHost.id != item.host.id) targetHost.isOnline else connected
-                        RequestInteractiveContent(
+                        val reloadStatus = sessionAnswers.conflictReloadStatus(req)
+                        ReloadableRequestInteractiveBody(
                             request = req,
-                            compact = false,
-                            hostState = item.hostState,
                             host = item.host,
+                            hostState = item.hostState,
                             sessionId = sid,
+                            connected = targetConnected,
+                            failure = sessionAnswers.failure(req),
+                            reloadStatus = reloadStatus,
+                            onReload = {
+                                scope.launch {
+                                    item.host.answers.reloadAfterConflict(
+                                        sessionId = sid,
+                                        request = req,
+                                    ) {
+                                        app.requests.rereadSessionForConflict(item.host, sid)
+                                    }
+                                }
+                            },
                             onOpenSession = onOpenSource,
                             onOpenRoutine = { rid -> onNavigate(AppRoute.RoutineDetail(item.host.id, rid)) },
                             onAnswer = { decision, payload ->
-                                if (!targetConnected) return@RequestInteractiveContent
+                                if (!targetConnected) return@ReloadableRequestInteractiveBody
                                 val workRoute = botWorkReplyRoute(
                                     item.host, sid, botHomeHost, req,
                                     sessionSummary?.bot, matchingWorkReq, directRoute,
                                 )
                                 // The online Bot chat re-reads and matches its forwarded card before sending.
                                 val viaOfflineWork = workRoute != null && targetHost !== item.host && !item.host.isOnline
+                                val declining = answerDeclines(req, decision, payload)
                                 item.host.answers.answerWithFallback(
                                     trackingSessionId = sid,
                                     targetSessionId = directRoute.targetSessionId,
-                                    awaitCurrent = { viaOfflineWork || item.awaitCurrent(app) },
-                                    beforeSend = { item.stillWaiting(app, viaOfflineWork) },
+                                    awaitCurrent = if (declining) null else ({ viaOfflineWork || item.awaitCurrent(app) }),
+                                    beforeSend = if (declining) null else ({ item.stillWaiting(app, viaOfflineWork) }),
                                     targetClient = targetHost.client,
                                     request = req,
                                     decision = decision,
@@ -1506,7 +1547,6 @@ private fun BlockingStageBody(
                             },
                         )
                     }
-                    sessionAnswers.failure(req)?.let { HostBanner(text = it) }
                 }
                 needItem.kind is NeedItem.Kind.Task -> {
                     val kind = needItem.kind

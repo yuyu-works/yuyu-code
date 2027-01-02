@@ -15,8 +15,47 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
 import com.anzhiyu.yuyucode.kit.model.SessionStartFailure
+
+/**
+ * Resolves the agent label shown on [SessionStartFailureRow], replacing custom or account-scoped
+ * names with a generic harness or agent label while "Hide account names" is on.
+ */
+internal fun sessionStartFailureAgentName(
+    agent: AgentStatus?,
+    agentId: String,
+    hideAccountNames: Boolean,
+): String {
+    if (!hideAccountNames) return agent?.name?.takeIf { it.isNotBlank() } ?: agentId
+    val key = (agent?.harnessId?.takeIf { it.isNotBlank() } ?: agentId).substringBefore('~')
+    return when (key) {
+        "codex" -> "Codex"
+        "claude-code", "claude" -> "Claude Code"
+        "gemini" -> "Gemini CLI"
+        "antigravity" -> "Antigravity"
+        "opencode" -> "OpenCode"
+        "kimi" -> "Kimi"
+        "pi" -> "Pi"
+        "copilot" -> "GitHub Copilot"
+        "cline" -> "Cline"
+        "deepseek" -> "DeepSeek"
+        "openclaw" -> "OpenClaw"
+        else -> YuyuStrings.t("The agent")
+    }
+}
+
+internal fun sessionStartFailureNotice(
+    sessionId: String,
+    state: SessionStartFailure.Failed,
+    agentName: String,
+): NoticeEntry = NoticeEntry(
+    id = "session-start-failed-$sessionId",
+    severity = NoticeEntry.Severity.ERROR,
+    title = YuyuStrings.tf("%@ stopped", agentName),
+    description = state.message ?: YuyuStrings.tf("%@ could not continue this session.", agentName),
+)
 
 /** Trailing status row for regular sessions that failed to start or signed out. */
 @Composable
@@ -67,12 +106,7 @@ internal fun SessionStartFailureRow(
             }
         }
         is SessionStartFailure.Failed -> {
-            val entry = NoticeEntry(
-                id = "session-start-failed-$sessionId",
-                severity = NoticeEntry.Severity.ERROR,
-                title = YuyuStrings.tf("%@ stopped", agentName),
-                description = state.message ?: YuyuStrings.tf("%@ could not continue this session.", agentName),
-            )
+            val entry = sessionStartFailureNotice(sessionId, state, agentName)
             NoticeCard(
                 entry = entry,
                 actions = NoticeCardActions(

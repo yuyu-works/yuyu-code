@@ -1355,7 +1355,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(29240).apply {
+        HashMap<String, String>(29242).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -15465,6 +15465,7 @@ object YuyuStrings {
         m["Waiting for confirmation on %@."] = "正在等待 %@ 上确认更新。"
         m["Waiting for confirmation on the device that started this update."] = "正在等待发起本次更新的设备确认更新时机。"
         m["Waiting for control…"] = "正在等待接管…"
+        m["Waiting for daily limit"] = "等待 Bot 每日额度重置"
         m["Waiting for earlier task"] = "等待前置任务"
         m["Waiting for folder writer"] = "等待目录写入锁"
         m["Waiting for input"] = "等待输入"
@@ -15583,10 +15584,10 @@ object YuyuStrings {
         m["Webhooks"] = "Webhooks"
         m["Webhooks (%lld)"] = "Webhooks（%lld）"
         m["Website"] = "网站"
-        m["WebView failed to load the page."] = "WebView 加载页面失败。"
     }
 
     private fun fillChunk56(m: MutableMap<String, String>) {
+        m["WebView failed to load the page."] = "WebView 加载页面失败。"
         m["WebView is unavailable on this device."] = "此设备上的 WebView 不可用。"
         m["Wednesdays at %@"] = "每周三 %@"
         m["Week"] = "一周"
@@ -15836,10 +15837,10 @@ object YuyuStrings {
         m["Without an account this %@ uses your computers' own relays or your own network, and gets no notifications."] = "没有账号时，这台 %@ 通过电脑自己的中继或你自己的网络连接，也收不到通知。"
         m["Without Enter, for you to check and press it"] = "不按回车，你看过再按"
         m["Work"] = "工作"
-        m["Work %@"] = "工作 %@"
     }
 
     private fun fillChunk57(m: MutableMap<String, String>) {
+        m["Work %@"] = "工作 %@"
         m["Work approval"] = "工作审批"
         m["Work carried through steps, from a plan to a pull request."] = "按步骤完成的工作，从方案到拉取请求。"
         m["Work directly in the project's current folder and branch."] = "直接在项目当前目录和分支中工作。"
@@ -16089,10 +16090,10 @@ object YuyuStrings {
         m["your agent"] = "你的智能体"
         m["your agents"] = "你的智能体"
         m["Your agents automatically load %@ whenever your request matches what it helps with, keeping sessions fast when you don't need it."] = "当你的需求用得上 %@ 时，智能体会自动载入它；用不上时不影响会话速度。"
-        m["Your agents automatically load %@ whenever your request matches what it helps with."] = "当你的需求用得上 %@ 时，智能体会自动载入它。"
     }
 
     private fun fillChunk58(m: MutableMap<String, String>) {
+        m["Your agents automatically load %@ whenever your request matches what it helps with."] = "当你的需求用得上 %@ 时，智能体会自动载入它。"
         m["Your agents run on your Mac, Windows or Linux computer. Install Kettu there and it shows up here."] = "你的智能体跑在你的 Mac、Windows 或 Linux 电脑上。在那里装上鱼鱼 Code，它就会出现在这里。"
         m["Your agents run on your Mac, Windows or Linux computer. Install Kettu there, then scan the code it shows."] = "你的智能体跑在你的 Mac、Windows 或 Linux 电脑上。在那里装上鱼鱼 Code，然后扫描它出示的码。"
         m["Your answer"] = "你的回答"

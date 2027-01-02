@@ -16,6 +16,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxRenderKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxSender
 import com.anzhiyu.yuyucode.kit.model.AgentInboxSenderKind
+import com.anzhiyu.yuyucode.kit.model.BotAvatar
 import com.anzhiyu.yuyucode.kit.model.BotList
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotView
@@ -236,7 +237,20 @@ class InboxCrossHostBotNameTest {
             val msg = inboxMessage(botId = "bot-ops", sessionId = "s-work")
 
             (hostA.channel as FixtureChannel).apply {
-                respond("bots.list", YuyuJson.encodeToJsonElement(BotList(bots = listOf(BotView(id = "bot-ops", name = "Ops Coordinator")))))
+                respond(
+                    "bots.list",
+                    YuyuJson.encodeToJsonElement(
+                        BotList(
+                            bots = listOf(
+                                BotView(
+                                    id = "bot-ops",
+                                    name = "Ops Coordinator",
+                                    avatar = BotAvatar.Monogram(text = "OC"),
+                                ),
+                            ),
+                        ),
+                    ),
+                )
                 respond("sessions.list", YuyuJson.encodeToJsonElement(emptyList<SessionSummary>()))
                 respond("tasks.list", buildJsonArray {})
                 respond("routines.list", YuyuJson.encodeToJsonElement(RoutineList()))
@@ -266,6 +280,8 @@ class InboxCrossHostBotNameTest {
             }) {
                 settle { hasText("Ops Coordinator") }
                 assertFalse(hasText("Codex"))
+                // Home host Bot avatar renders on the list row even though the message came from host B.
+                assertTrue(hasText("OC"))
 
                 val rowButton = clickableAncestor(findTextNode("Ops Coordinator").first)
                 assertTrue(rowButton.config[SemanticsActions.OnClick].action!!.invoke())
@@ -274,11 +290,70 @@ class InboxCrossHostBotNameTest {
                 assertTrue(routes.isEmpty())
                 assertTrue(hasText("Build summary"))
                 assertTrue(hasText("Ops Coordinator"))
+                assertTrue(hasText("OC"))
                 assertFalse(hasText("Codex"))
             }
         } finally {
             app.state.value.hosts.forEach { it.stop() }
             Thread.setDefaultUncaughtExceptionHandler(handler)
+        }
+    }
+
+
+    @Test
+    fun sameIdWorkerBotDoesNotShadowHomeHostBotAvatarOrName() {
+        val hostBModel = HostModel(
+            knownHost = KnownHost(name = "Worker", publicKey = ByteArray(32) { 0x55 }),
+            channel = FixtureChannel(),
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val homeBot = BotView(
+                id = "bot-ops",
+                name = "Home Ops",
+                avatar = BotAvatar.Monogram(text = "HO"),
+            )
+            val impostorBot = BotView(
+                id = "bot-ops",
+                name = "Worker Impostor",
+                avatar = BotAvatar.Monogram(text = "WI"),
+            )
+            val hostAState = HostUiState(
+                id = "host-a",
+                name = "Home Mac",
+                bots = listOf(homeBot),
+            )
+            val hostBState = HostUiState(
+                id = hostBModel.id,
+                name = "Worker",
+                bots = listOf(impostorBot),
+                sessions = listOf(
+                    workSession(
+                        id = "s-work",
+                        botId = "bot-ops",
+                        homeHostId = "device-a",
+                        botName = "Cached Ops",
+                    ),
+                ),
+                pairedDeviceHostIds = mapOf("device-a" to "host-a"),
+            )
+            val allStates = mapOf(hostAState.id to hostAState, hostBState.id to hostBState)
+            val msg = inboxMessage(botId = "bot-ops", sessionId = "s-work")
+
+            val resolved = resolveInboxBot(
+                botId = msg.botId,
+                sessionId = msg.sessionId,
+                hostState = hostBState,
+                allHostStates = allStates,
+                botHomeSnapshots = buildBotHomeHostSnapshots(allStates),
+            )
+            assertEquals("host-a", resolved?.hostId)
+            assertEquals(homeBot, resolved?.bot)
+            assertEquals("Home Ops", resolved?.name)
+            assertListAndDetailMatch("Home Ops", hostBModel, hostBState, allStates, msg)
+        } finally {
+            hostBModel.stop()
         }
     }
 }

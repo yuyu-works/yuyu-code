@@ -1771,6 +1771,9 @@ class HostModel(
             visible
         },
         refreshRequests = { sessionId -> app?.requests?.rereadSession(this, sessionId) },
+        refreshRequestsResult = { sessionId ->
+            app?.requests?.rereadSessionForConflict(this, sessionId) ?: false
+        },
         openLink = { url ->
             val owner = app
             if (owner != null && owner.hostById(id) === this && !owner.lock.locked.value) {

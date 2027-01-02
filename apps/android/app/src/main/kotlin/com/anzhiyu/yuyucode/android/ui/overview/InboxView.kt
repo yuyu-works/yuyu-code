@@ -645,7 +645,7 @@ internal fun InboxView(
                                 selected = wide && (selectedKey == item.key ||
                                     (thread != null && selectedThread?.scopedSender == thread.scopedSender)),
                                 onClick = onItemClick,
-                                mark = { ReviewItemLeadMark(item, states) },
+                                mark = { ReviewItemLeadMark(item, states, botHomeSnapshots) },
                                 menu = if (thread == null) null else {
                                     {
                                         InboxSenderMenu(app, thread, item.host, tracker, showToast)
@@ -773,22 +773,14 @@ internal fun InboxSenderThread.senderName(
     allHostStates: Map<String, HostUiState>,
     snapshot: RequestStore.Snapshot,
     botHomeSnapshots: List<BotHomeHostSnapshot>? = null,
-): String {
-    val source = when (sender.kind) {
-        AgentInboxSenderKind.BOT -> resolveInboxBotName(
-            botId = sender.id,
-            sessionId = latest.sessionId,
-            hostState = state,
-            allHostStates = allHostStates,
-            botHomeSnapshots = botHomeSnapshots,
-        ) ?: latest.agentName
-        AgentInboxSenderKind.TASK -> state.tasks.firstOrNull { it.id == sender.id }?.title
-        AgentInboxSenderKind.ROUTINE -> snapshot.routinesByHost[hostId]?.firstOrNull { it.id == sender.id }?.name
-        AgentInboxSenderKind.SESSION -> latest.taskTitle.takeIf { it.isNotBlank() }
-            ?: state.session(latest.sessionId)?.displayTitle
-    }
-    return source?.takeIf { it.isNotBlank() } ?: latest.taskTitle.ifBlank { latest.agentName ?: latest.title }
-}
+): String = resolveInboxMessageSourceName(
+    msg = latest,
+    hostState = state,
+    allHostStates = allHostStates,
+    snapshot = snapshot,
+    botHomeSnapshots = botHomeSnapshots,
+    sender = sender,
+)
 
 internal fun inboxProjectChoices(projects: List<String>, active: String?): List<String?> =
     if (projects.size > 1 || active != null) listOf(null) + projects else emptyList()
@@ -946,6 +938,7 @@ private fun DeviceToApprove.rowPresentation(): OverviewReviewRowPresentation {
 internal fun ReviewItemLeadMark(
     item: OverviewReviewItem,
     allHostStates: Map<String, HostUiState>,
+    botHomeSnapshots: List<BotHomeHostSnapshot>? = null,
 ) {
     val colors = Palette.colors
     when (item) {
@@ -972,15 +965,30 @@ internal fun ReviewItemLeadMark(
         }
         is OverviewReviewItem.InboxMessage -> {
             val msg = item.item
-            val bot = msg.botId?.let { item.hostState.bot(it) }
+            val botId = msg.effectiveSender.takeIf { it.kind == AgentInboxSenderKind.BOT }?.id ?: msg.botId
+            val resolved = resolveInboxBot(
+                botId = botId,
+                sessionId = msg.sessionId,
+                hostState = item.hostState,
+                allHostStates = allHostStates,
+                botHomeSnapshots = botHomeSnapshots,
+            )
+            val bot = resolved?.bot
+            val avatarHost = resolved?.hostId?.let { homeId ->
+                if (homeId == item.host.id) {
+                    item.host.takeIf { it.isPairedBotHomeHost }
+                } else {
+                    item.host.app?.pairedBotHomeHostById(homeId)
+                }
+            }
             val msgAgentId = msg.agentId
             when {
-                bot != null -> BotAvatarView(
+                bot != null && avatarHost != null -> BotAvatarView(
                     avatar = bot.avatar,
-                    name = bot.name,
+                    name = resolved.name ?: bot.name,
                     size = 24.dp,
                     botId = bot.id,
-                    host = item.host,
+                    host = avatarHost,
                 )
                 !msgAgentId.isNullOrBlank() -> AgentMark(agentId = msgAgentId, size = 22.dp)
                 else -> YuyuIconView(icon = YuyuIcon.Inbox, size = 20.dp, tint = colors.ink2)
