@@ -42,7 +42,7 @@ import {
   useInboxBadge,
   useInboxSenders,
 } from '@renderer/features/inbox/senders-model'
-import { clearDraft, readDraft } from '@renderer/features/session/composer/drafts'
+import { clearDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { useTimeAsk } from '@renderer/features/reminders/model'
 import OverviewPage from '@renderer/features/overview/overview-page'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -2574,4 +2574,192 @@ describe('Inbox review fixes (items 2–13)', () => {
     await settle()
     expect(screen.getByTestId('badge-watch').textContent).toBe('0:0')
   })
+  it.each([
+    { state: 'focused', source: 'archived', keep: true },
+    { state: 'focused', source: 'work', keep: true },
+    { state: 'draft', source: 'archived', keep: true },
+    { state: 'draft', source: 'work', keep: true },
+    { state: 'idle', source: 'archived', keep: false },
+    { state: 'idle', source: 'work', keep: false },
+  ] as const)(
+    'stays on Bot chat when $state on arrival from $source, otherwise switches to message view',
+    async ({ state, source, keep }) => {
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      const markItem = vi
+        .spyOn(useAgentInboxStore.getState(), 'markRead')
+        .mockResolvedValue(undefined)
+      const markSession = vi.spyOn(sessions, 'markSessionUnread').mockResolvedValue(undefined)
+      const bot = useBotsStore.getState().byId['release-bot']!
+      const main = botChats(bot)[0]!
+      const archivedChat = {
+        ...main,
+        id: 'archived-chat',
+        sessionId: 'bot-archived',
+        kind: 'user' as const,
+        archived: true,
+      }
+      useBotsStore.setState({
+        byId: { [bot.id]: { ...bot, unread: false, chats: [main, archivedChat] } },
+        chatShown: { [bot.id]: main.id },
+      })
+      const baseMain = useSessionsStore.getState().byId['bot-main']!
+      const workSession = {
+        ...useSessionsStore.getState().byId.running!,
+        id: 'bot-work-1',
+        origin: 'bot_work' as const,
+        bot: { botId: bot.id, role: 'work' as const },
+        archivedAt: null,
+      }
+      useSessionsStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          'bot-main': { ...baseMain, attention: 'none', manualUnread: false },
+          'bot-work-1': workSession,
+        },
+      }))
+      useThreadsStore.setState({
+        replicas: {
+          'bot-main': {
+            status: 'ready',
+            seq: 1,
+            error: null,
+            older: null,
+            loadingOlder: false,
+            olderFailure: null,
+            gap: null,
+            plan: null,
+            writingStalled: false,
+            state: {
+              order: [],
+              byId: {},
+              session: {
+                ...baseMain,
+                attention: 'none',
+                manualUnread: false,
+                swarm: null,
+                config: [],
+                commands: [],
+                queue: [],
+                queuePaused: false,
+                usage: null,
+                error: null,
+                turnStartedAt: null,
+                turnStartUsed: null,
+                subagent: null,
+              },
+            },
+          },
+        },
+      })
+      const initial = makeItem({
+        id: 'bot-msg-initial',
+        sessionId: 'bot-main',
+        botId: bot.id,
+        sender: { kind: 'bot', id: bot.id },
+        unread: false,
+      })
+      useAgentInboxStore.setState({
+        byId: { [initial.id]: initial },
+        hosts: { [initial.id]: null },
+        loaded: true,
+      })
+      openInboxSender('local:bot:release-bot')
+
+      function Badge() {
+        const badge = useInboxBadge()
+        return <span data-testid="badge-keep">{`${badge.handOffs}:${badge.unread}`}</span>
+      }
+
+      const { container } = render(
+        <TooltipProvider>
+          <Badge />
+          <InboxSenderList variant="activity" />
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      const composer = container.querySelector<HTMLElement>('.cm-content')!
+      expect(composer).not.toBeNull()
+      const editor = EditorView.findFromDOM(composer)!
+
+      try {
+        if (state === 'focused') {
+          act(() => editor.focus())
+          expect(document.activeElement).toBe(composer)
+        } else if (state === 'draft') {
+          act(() => {
+            writeDraft('bot-main', 'Unsent draft text')
+            composer.blur()
+          })
+          expect(document.activeElement).not.toBe(composer)
+        } else {
+          act(() => {
+            clearDraft('bot-main')
+            composer.blur()
+          })
+          expect(document.activeElement).not.toBe(composer)
+        }
+
+        const incoming =
+          source === 'archived'
+            ? makeItem({
+                id: 'bot-msg-archived',
+                sessionId: archivedChat.sessionId,
+                botId: bot.id,
+                sender: { kind: 'bot', id: bot.id },
+                title: 'Update from archived chat',
+                sessionArchived: true,
+                unread: true,
+                createdAt: initial.createdAt + 10,
+                updatedAt: initial.updatedAt + 10,
+              })
+            : makeItem({
+                id: 'bot-msg-work',
+                sessionId: workSession.id,
+                botId: bot.id,
+                sender: { kind: 'bot', id: bot.id },
+                title: 'Update from dispatched work',
+                unread: true,
+                createdAt: initial.createdAt + 10,
+                updatedAt: initial.updatedAt + 10,
+              })
+
+        act(() => {
+          useAgentInboxStore.setState({
+            byId: { [initial.id]: initial, [incoming.id]: incoming },
+            hosts: { [initial.id]: null, [incoming.id]: null },
+          })
+        })
+        await settle()
+
+        if (keep) {
+          expect(container.querySelector('.k-ib-read')).toBeNull()
+          expect(container.querySelector('.cm-content')).toBe(composer)
+          expect(
+            container.querySelector('[data-card-session]')?.getAttribute('data-card-session'),
+          ).toBe('bot-main')
+          expect(shownBotId(useViewStore.getState())).toBe(bot.id)
+          if (state === 'focused') expect(document.activeElement).toBe(composer)
+          expect(markItem).not.toHaveBeenCalledWith(incoming.id, false)
+          expect(markSession).not.toHaveBeenCalledWith(incoming.sessionId, false)
+          expect(screen.getByTestId('badge-keep').textContent).toBe('0:1')
+
+          // Clicking the active Bot row explicitly opens the hidden message view.
+          const currentRow = container.querySelector<HTMLButtonElement>(
+            '[data-inbox-sender="local:bot:release-bot"][aria-current="true"]',
+          )!
+          fireEvent.click(currentRow)
+          await settle()
+          expect(container.querySelector('.k-ib-read')?.textContent).toContain(incoming.title)
+          expect(shownBotId(useViewStore.getState())).toBeNull()
+        } else {
+          expect(container.querySelector('.k-ib-read')?.textContent).toContain(incoming.title)
+          expect(shownBotId(useViewStore.getState())).toBeNull()
+        }
+      } finally {
+        clearDraft('bot-main')
+      }
+    },
+  )
 })
