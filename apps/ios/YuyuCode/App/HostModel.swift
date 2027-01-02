@@ -268,6 +268,11 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var task: Task<Void, Never>?
   /// Active full reload triggered by a non-resumed connection; cancelled when a newer connect or disconnect occurs.
   @ObservationIgnored private var reloadTask: Task<Void, Never>?
+  private enum WelcomeRefresh {
+    case reload(Int)
+    case resume
+  }
+  @ObservationIgnored private var deferredWelcome: WelcomeRefresh?
   /// Lightweight coalesced `sessions.list` refresh used on foreground return, resumed reconnect, or global resync.
   @ObservationIgnored private var sessionsRefreshTask: Task<Void, Never>?
   @ObservationIgnored private var sessionsRefreshPending = false
@@ -1217,7 +1222,11 @@ final class HostModel: Identifiable {
       }
       followers.values.forEach { $0.yield(.foreground) }
       if state == .connected {
-        scheduleSessionsRefresh(forceFull: false)
+        if let deferredWelcome {
+          refreshAfterWelcome(deferredWelcome)
+        } else {
+          scheduleSessionsRefresh(forceFull: false)
+        }
       }
     }
     references.setForeground(foreground)
@@ -2746,6 +2755,7 @@ final class HostModel: Identifiable {
       }
       let reloadGeneration = connectionRecovery.channelStateChanged(state, resuming: resuming)
       if state != .connected {
+        deferredWelcome = nil
         resumedSettingsTask?.cancel()
         accountSettings.disconnected()
         reloadTask?.cancel()
@@ -2822,15 +2832,12 @@ final class HostModel: Identifiable {
           }
         }
         artifactTitles.changed()
-        if let reloadGeneration {
-          startReload(generation: reloadGeneration)
+        let refresh = reloadGeneration.map(WelcomeRefresh.reload) ?? .resume
+        // A dial started in front can finish after the scene went away.
+        if remote != nil && app?.foreground == false {
+          deferredWelcome = refresh
         } else {
-          refreshSidebarPins()
-          readResumedSettings()
-          app?.agentInbox.refreshDeferredReads(on: self)
-          scheduleSessionsRefresh(forceFull: false)
-          if !botsLoadedLive { Task { [weak self] in await self?.refreshBots() } }
-          if botOrderUnsent { settleBotOrder() }
+          refreshAfterWelcome(refresh)
         }
         maybeBackfillDaemonAccount()
         resuming = false
@@ -3079,6 +3086,21 @@ final class HostModel: Identifiable {
   func applyRemoteStatus(_ status: RemoteAccessStatus) {
     let links = BotHomeHost.pairedDeviceHostIds(from: status.devices)
     if pairedDeviceHostIds != links { pairedDeviceHostIds = links }
+  }
+
+  private func refreshAfterWelcome(_ refresh: WelcomeRefresh) {
+    deferredWelcome = nil
+    switch refresh {
+    case .reload(let generation):
+      startReload(generation: generation)
+    case .resume:
+      refreshSidebarPins()
+      readResumedSettings()
+      app?.agentInbox.refreshDeferredReads(on: self)
+      scheduleSessionsRefresh(forceFull: false)
+      if !botsLoadedLive { Task { [weak self] in await self?.refreshBots() } }
+      if botOrderUnsent { settleBotOrder() }
+    }
   }
 
   private func readResumedSettings() {
@@ -3614,10 +3636,22 @@ final class HostModel: Identifiable {
       if inPlace {
         await self.readLists(generation: generation, inPlace: true)
       } else {
-        // The sessions on screen are read beside the lists, not after them.
-        async let screensBack: Void = self.reopenScreens(generation: generation)
-        await self.readLists(generation: generation, inPlace: false)
-        await screensBack
+        // Let a visible thread start downloading first, without tying list recovery to a stalled open.
+        let delay = Task { try? await Task.sleep(for: .milliseconds(150)) }
+        let screensBack = Task {
+          defer { delay.cancel() }
+          await self.reopenScreens(generation: generation)
+        }
+        await withTaskCancellationHandler {
+          if !self.screens.sessionIds.isEmpty { _ = await delay.value }
+          if !Task.isCancelled, self.connectionRecovery.isCurrentReload(generation) {
+            await self.readLists(generation: generation, inPlace: false)
+          }
+          await screensBack.value
+        } onCancel: {
+          delay.cancel()
+          screensBack.cancel()
+        }
       }
       guard self.connectionRecovery.reloadGeneration == generation else { return }
       self.reloadTask = nil

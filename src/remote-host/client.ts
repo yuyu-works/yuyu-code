@@ -855,6 +855,7 @@ class HostSession {
     this.uploads = desktopUploads(kind, this.welcome!.protocol, ping, via, id)
     return {
       uploads: this.uploads,
+      welcome: this.welcome ?? undefined,
       send: (value) => this.send(value),
       sendBytes: (stream, data) => channel.sendBytes(stream, data),
       buffered: () => channel.buffered(),
@@ -1338,6 +1339,7 @@ class HostLink {
    * connected, and one of this account is tried again.
    */
   accountChanged(): void {
+    this.requests.lists.clear()
     if (this.closed || this.host?.removed || this.paused) return
     if (this.folded()) {
       if (this.stoppedFor('other_account')) return
@@ -1818,6 +1820,7 @@ class HostLink {
 
   /** Forgotten, or the client stops: the connection ends and is not tried again. */
   close(): void {
+    this.requests.lists.clear()
     this.closed = true
     this.sshActiveReconnect = false
     this.sshIdle.stop()
@@ -3341,6 +3344,7 @@ class HostLink {
       this.sshActiveReconnect = false
       if (this.resumeToken !== null && reason !== 'other_account') this.lose()
     }
+    if (reason === 'removed' || reason === 'other_account') this.requests.lists.clear()
     if (reason === 'removed') {
       hosts.update(this.id, { removed: true })
       void this.client.options.twoWay?.hostRemoved(this.id, 'peer')
