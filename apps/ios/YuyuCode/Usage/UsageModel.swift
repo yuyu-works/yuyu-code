@@ -179,7 +179,6 @@ final class UsagePageModel {
   func showRecentCost() {
     let previous = ask
     resetFiltersForHostChange()
-    scope = .computer
     range = .days(30)
     Self.keptRange = range
     metric = .cost

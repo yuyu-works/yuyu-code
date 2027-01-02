@@ -222,4 +222,21 @@ struct UsageReadingTests {
     let afterMidnight = UsagePageMerge.tileToday(page, now: tomorrow + 60_000)
     #expect(afterMidnight == 0)
   }
+
+  @Test func showRecentCostPreservesSelectedScope() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let model = try String(contentsOf: root.appendingPathComponent("YuyuCode/Usage/UsageModel.swift"), encoding: .utf8)
+    let startRange = model.range(of: "func showRecentCost()")
+    let start = try #require(startRange)
+    let endRange = model.range(of: "func choose(range next:", range: start.upperBound..<model.endIndex)
+    let end = try #require(endRange)
+    let body = String(model[start.lowerBound..<end.lowerBound])
+    let resetsScope = body.contains("scope = .computer")
+    let setsRecentMonth = body.contains("range = .days(30)")
+    let setsCost = body.contains("metric = .cost")
+    #expect(!resetsScope)
+    #expect(setsRecentMonth)
+    #expect(setsCost)
+  }
 }
