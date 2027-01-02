@@ -3,7 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { TeamDetailSnapshot, TeamsSnapshot, TeamSummary } from '@shared/teams'
 import * as toasts from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { MainArea } from '@renderer/features/shell/main-area'
+import { SidebarList } from '@renderer/features/sidebar/app-sidebar'
+import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { back, canShow, forward, goToPlace, historyPlaces } from '@renderer/app/history'
 import { openServer, openTeam } from '@renderer/features/team/team-landing'
 import TeamInvitePage from '@renderer/features/team/invite-page'
@@ -190,7 +193,73 @@ it('drops the failure once the team is read in the background', async () => {
   expect(screen.getByRole('alert')).toBeTruthy()
   act(() => applyTeamsSnapshot(snapshot('Lotus')))
   expect(useTeamsStore.getState().opening).toBeNull()
-  expect(screen.queryByText(/Couldn’t read this just now. /)).toBeNull()
+  expect(screen.queryByText(/Couldn’t reach the server/)).toBeNull()
+})
+
+it.each([
+  ['network', 'Couldn’t reach the server. Check your connection and try again.'],
+  ['service', 'Couldn’t read this just now.'],
+])('says once why a team was not read (%s)', async (code, text) => {
+  await open()
+  api.setActiveTeam.mockImplementation(async (id) => snapshot(id, UNREAD))
+  api.syncTeam.mockResolvedValueOnce({ ok: false, code })
+  await act(() => openTeam('Lotus'))
+  await settle()
+  expect(screen.getByRole('alert').textContent).toBe(`${text}Try again`)
+})
+
+function TeamSidebar() {
+  const { nav } = useSidebarNav()
+  return (
+    <TooltipProvider>
+      <HostSwitcher />
+      <nav>
+        {nav.map(({ label, end }) => (
+          <div key={label}>
+            {label}
+            {end}
+          </div>
+        ))}
+      </nav>
+      <SidebarList />
+    </TooltipProvider>
+  )
+}
+
+it('asks for approval in the sidebar only once the team was read', async () => {
+  const APPROVAL = 'Projects show here after this computer is approved'
+  const own = { instanceName: 'Server', projectCount: 0, pendingApprovalsCount: 2 }
+  const unread = { ...UNREAD, ...own }
+  const read = Promise.withResolvers<unknown>()
+  api.setActiveTeam.mockImplementation(async (id) => snapshot(id, unread))
+  api.syncTeam.mockReturnValueOnce(read.promise)
+  const { container } = render(<TeamSidebar />)
+  const note = () => container.querySelector('.ui-as-side__empty')?.textContent
+  const top = () => container.querySelector('.kettu-host-switcher__note')?.textContent
+  const counts = () => container.querySelector('nav')?.textContent?.match(/\d+/g) ?? []
+
+  await act(async () => void openTeam('Lotus'))
+  await settle()
+  expect(note()).toBe('Loading…')
+  expect(top()).toBe('Server')
+  expect(counts()).toEqual([])
+
+  await act(async () => read.resolve({ ok: false, code: 'network' }))
+  await settle()
+  expect(note()).toBe('Couldn’t read this just now.')
+  expect(top()).toBe('Offline')
+  expect(counts()).toEqual([])
+
+  act(() =>
+    applyTeamsSnapshot(
+      snapshot('Lotus', { ...own, connection: 'online', myDeviceStatus: 'pending-enroll' }),
+    ),
+  )
+  await settle()
+  expect(useTeamsStore.getState().opening).toBeNull()
+  expect(note()).toBe(APPROVAL)
+  expect(top()).not.toBe('Offline')
+  expect(counts().length).toBe(2)
 })
 
 it.each([

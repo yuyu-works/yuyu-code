@@ -42,7 +42,7 @@ import { usePendingSession } from '@renderer/stores/pending-sessions'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useActiveTeamDetail } from '@renderer/stores/teams'
+import { useActiveTeamDetail, useTeamOpening } from '@renderer/stores/teams'
 import {
   openMarketplace,
   openTeamDevices,
@@ -203,6 +203,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   const { t } = useTranslation('sidebar')
   const { t: tw } = useTeamWorkspaceText()
   const activeTeam = useActiveTeamDetail()
+  const teamOpening = useTeamOpening(activeTeam?.summary.teamId)
   const hostedTeams = useHostedTeams()
   const tasksNav = useTasksNav(activeTeam)
   const mainKind = useViewStore((s) =>
@@ -436,7 +437,8 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
                 ? tasksNav?.label
                 : undefined
     return {
-      nav: teamNav,
+      // What is waiting in a team is not known before something of it was read.
+      nav: teamOpening ? teamNav.map((item) => ({ ...item, end: undefined })) : teamNav,
       active: teamActive,
       onNavigate: (label) => {
         if (label === tasksNav?.label) return openTeamTasks(teamId)

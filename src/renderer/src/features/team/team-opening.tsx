@@ -17,6 +17,11 @@ export default function TeamOpening() {
   const opening = useTeamsStore((s) => s.opening)
   if (!opening) return null
   const { name, failure } = opening
+  // `service` also stands for a read that failed without a reason.
+  const reason =
+    failure && failure.code !== 'service'
+      ? formatTeamError(t, failure)
+      : t('teamWorkspace.common.notRead')
   return (
     <TeamPageLayout
       glyph={UserGroupIcon}
@@ -26,7 +31,7 @@ export default function TeamOpening() {
       {failure ? (
         <TeamCard>
           <div role="alert">
-            <TeamQuiet text={`${t('teamWorkspace.common.notRead')} ${formatTeamError(t, failure)}`}>
+            <TeamQuiet text={reason}>
               <Button
                 size="sm"
                 variant="secondary"

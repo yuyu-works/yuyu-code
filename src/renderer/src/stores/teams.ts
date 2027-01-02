@@ -364,6 +364,14 @@ export function useActiveTeamDetail(): TeamDetailSnapshot | null {
   return useTeamsStore((s) => selectActiveTeamDetail(s.snapshot))
 }
 
+/** How reading the team goes while nothing of it was ever read; null for any other team. */
+export function useTeamOpening(teamId: string | null | undefined): 'reading' | 'failed' | null {
+  return useTeamsStore(({ opening }) => {
+    if (!opening || opening.teamId !== teamId) return null
+    return opening.failure ? 'failed' : 'reading'
+  })
+}
+
 export function useTeamDetail(teamId: string | null | undefined): TeamDetailSnapshot | null {
   return useTeamsStore((s) => (teamId ? (s.snapshot?.byTeamId[teamId] ?? null) : null))
 }
