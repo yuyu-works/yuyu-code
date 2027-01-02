@@ -66,25 +66,23 @@ export function toggleTransferTray(): void {
 }
 
 export function dismissTransfer(id: string): void {
-  giveUp(useTransfersStore.getState().items.filter((item) => item.id === id))
+  giveUp(useTransfersStore.getState().items.find((item) => item.id === id))
   useTransfersStore.setState((state) => ({
     items: state.items.filter((item) => item.id !== id),
   }))
 }
 
-/** Drops what was kept of failed transfers, which nobody can try again now. */
-function giveUp(items: RemoteTransferItem[]): void {
-  for (const { id, state } of items) {
-    if (state !== 'error') continue
-    projectRefreshByTransferId.delete(id)
-    void window.kettu.remote.cancelTransfer(id).catch(() => {})
-  }
+/** Drops what was kept of a dismissed failed transfer, which nobody can try again now. */
+function giveUp(item: RemoteTransferItem | undefined): void {
+  if (item?.state !== 'error') return
+  projectRefreshByTransferId.delete(item.id)
+  void window.kettu.remote.cancelTransfer(item.id).catch(() => {})
 }
 
+/** Clears completed transfers only; failed rows stay retryable until dismissed individually. */
 export function clearCompletedTransfers(): void {
-  giveUp(useTransfersStore.getState().items)
   useTransfersStore.setState((state) => ({
-    items: state.items.filter((item) => item.state === 'running'),
+    items: state.items.filter((item) => item.state !== 'done'),
   }))
 }
 

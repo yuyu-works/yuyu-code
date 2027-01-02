@@ -95,3 +95,38 @@ it.each([
   fireEvent.click(screen.getByRole('button', { name: names[7] }))
   expect(cancel.mock.calls).toEqual([[`${CLIP_JOB_PREFIX}d`], [`${CLIP_JOB_PREFIX}e`]])
 })
+
+it('clears only completed transfers and keeps failed rows retryable until dismissed', () => {
+  const cancel = vi.fn(async () => {})
+  Object.assign(window.kettu, {
+    remote: { cancelTransfer: cancel, onTransferEvent: () => () => {} },
+  })
+  render(<TransferTray />)
+  act(() =>
+    useTransfersStore.setState({
+      items: [
+        item('r', 'running.zip', { state: 'running' }),
+        item('d', 'done.zip', { state: 'done', savedPath: '/tmp/done.zip' }),
+        item('e', 'failed.zip', {
+          state: 'error',
+          failure: 'connection_lost',
+          retryable: true,
+        }),
+        item('c', 'cancelled.zip', { state: 'cancelled' }),
+        item('u', 'unconfirmed.zip', { state: 'unconfirmed' }),
+      ],
+    }),
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: 'Clear done' }))
+
+  expect(useTransfersStore.getState().items.map((entry) => entry.id)).toEqual(['r', 'e', 'c', 'u'])
+  expect(cancel).not.toHaveBeenCalled()
+  expect(screen.queryByRole('button', { name: 'Clear done' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Try again failed.zip' })).toBeTruthy()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss failed.zip' }))
+
+  expect(useTransfersStore.getState().items.map((entry) => entry.id)).toEqual(['r', 'c', 'u'])
+  expect(cancel.mock.calls).toEqual([['e']])
+})
