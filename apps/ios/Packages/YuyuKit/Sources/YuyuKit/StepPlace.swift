@@ -89,6 +89,20 @@ extension HomeChild {
       [child] + (branches[child.id] ?? []).map { children[$0] }
     }
   }
+
+  /// Whether a running workflow child row should show a live indicator:
+  /// uses the step's executing computer when paired, or falls back to the task's owning computer
+  /// when the executing computer is not paired with this phone.
+  public static func isRunningLive(
+    stepHostId: String?,
+    sessionId: String?,
+    task: TaskSummary?,
+    taskHostConnected: Bool,
+    stepHostConnected: (_ otherHostId: String?) -> Bool?
+  ) -> Bool {
+    let other = nonEmptyHostId(stepHostId) ?? sessionId.flatMap { task?.otherHost(of: $0) }
+    return stepHostConnected(other) ?? taskHostConnected
+  }
 }
 
 extension TaskView {

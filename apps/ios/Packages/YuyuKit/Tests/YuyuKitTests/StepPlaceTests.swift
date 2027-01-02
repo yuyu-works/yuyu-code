@@ -918,10 +918,105 @@ import Testing
     let childRow = try appSource(
       "Home/HomeFamilyCard", from: "private func childRow(", to: "private var done: some View {")
     let usesExecutingHostLiveState =
-      childRow.contains("app.stepHost(otherHostId: other, from: host)?.state.isConnected == true")
+      childRow.contains("HomeChild.isRunningLive(")
+      && childRow.contains("app.stepHost(otherHostId: other, from: host)?.state.isConnected")
     let avoidsTaskHostLiveState = !childRow.contains("HomeCardEnd.running(live: host.state.isConnected)")
     #expect(usesExecutingHostLiveState)
     #expect(avoidsTaskHostLiveState)
+  }
+
+  @Test func homeChildRunningLiveFallsBackToTaskHostWhenStepHostIsUnpaired() throws {
+    let taskJSON: JSONValue = [
+      "id": "t-live",
+      "projectPath": "/repo",
+      "title": "Cross-host run",
+      "workflowId": "wf-1",
+      "workflowName": "CI",
+      "status": "running",
+      "steps": [
+        [
+          "id": "s-paired",
+          "name": "Paired remote",
+          "state": "running",
+          "rounds": 1,
+          "agentId": "codex",
+          "sessionId": "sess-paired",
+          "hostId": "worker-paired",
+        ],
+        [
+          "id": "s-unpaired",
+          "name": "Unpaired remote",
+          "state": "running",
+          "rounds": 1,
+          "agentId": "codex",
+          "sessionId": "sess-unpaired",
+          "hostId": "worker-unpaired",
+        ],
+      ],
+      "needsYou": false,
+      "error": false,
+      "running": true,
+      "agents": ["codex"],
+      "unread": false,
+      "createdAt": 1_000,
+      "updatedAt": 2_000,
+    ]
+    let task: TaskSummary = try taskJSON.decode()
+
+    let pairedStates: [String: Bool] = ["worker-paired": false]
+    let pairedOfflineWhileTaskOnline = HomeChild.isRunningLive(
+      stepHostId: "worker-paired",
+      sessionId: "sess-paired",
+      task: task,
+      taskHostConnected: true
+    ) { other in
+      guard let other else { return true }
+      return pairedStates[other]
+    }
+    #expect(pairedOfflineWhileTaskOnline == false)
+
+    let pairedOnlineWhileTaskOffline = HomeChild.isRunningLive(
+      stepHostId: "worker-paired",
+      sessionId: "sess-paired",
+      task: task,
+      taskHostConnected: false
+    ) { other in
+      guard let other else { return false }
+      return other == "worker-paired" ? true : nil
+    }
+    #expect(pairedOnlineWhileTaskOffline == true)
+
+    // Unpaired executing host returns nil from stepHost lookup -> falls back to task host state.
+    let unpairedWhileTaskOnline = HomeChild.isRunningLive(
+      stepHostId: "worker-unpaired",
+      sessionId: "sess-unpaired",
+      task: task,
+      taskHostConnected: true
+    ) { other in
+      guard let other else { return true }
+      return pairedStates[other]
+    }
+    let unpairedViaSessionLookupWhileTaskOnline = HomeChild.isRunningLive(
+      stepHostId: nil,
+      sessionId: "sess-unpaired",
+      task: task,
+      taskHostConnected: true
+    ) { other in
+      guard let other else { return true }
+      return pairedStates[other]
+    }
+    let unpairedWhileTaskOffline = HomeChild.isRunningLive(
+      stepHostId: "worker-unpaired",
+      sessionId: "sess-unpaired",
+      task: task,
+      taskHostConnected: false
+    ) { other in
+      guard let other else { return false }
+      return pairedStates[other]
+    }
+    #expect(unpairedWhileTaskOnline == true)
+    #expect(unpairedViaSessionLookupWhileTaskOnline == true)
+    #expect(unpairedWhileTaskOffline == false)
   }
 }
 
