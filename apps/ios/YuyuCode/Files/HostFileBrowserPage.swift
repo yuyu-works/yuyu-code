@@ -159,10 +159,16 @@ struct HostFileBrowserPage: View {
       Button("Cancel", role: .cancel) {}
       Button("Create") {
         let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard HostFolderPath.isValidNewFolderName(trimmed) else { return }
+        guard HostFolderPath.isValidNewFolderName(trimmed),
+          HostFolderPath.windowsNameProblem(trimmed, platform: platform) == nil
+        else { return }
         Task { await createFolder(named: trimmed) }
       }
-      .disabled(!HostFolderPath.isValidNewFolderName(newFolderName))
+      .disabled(!canCreateNewFolder)
+    } message: {
+      if let problem = folderNameProblem {
+        Text(verbatim: problem)
+      }
     }
     .alert("Rename", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
       TextField("New name", text: $renameDraft)
@@ -226,6 +232,20 @@ struct HostFileBrowserPage: View {
     }
     .failureAlert($error)
     .stillWaitingAlert(asksToWait, host: host, keepWaiting: { load.keepWaiting() }, cancel: cancelLoad)
+  }
+
+  private var platform: HostFolderPlatform {
+    let sample = currentPath.isEmpty ? (home.isEmpty ? nil : home) : currentPath
+    return HostFolderPlatform.detect(system: host.info.system, samplePath: sample)
+  }
+
+  private var folderNameProblem: String? {
+    newFolderNameProblem(newFolderName, platform: platform)
+  }
+
+  private var canCreateNewFolder: Bool {
+    let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+    return HostFolderPath.isValidNewFolderName(trimmed) && folderNameProblem == nil
   }
 
   /// Only one thing asks at a time: the notice waits behind a failure, another prompt or a sheet.

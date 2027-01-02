@@ -17,9 +17,9 @@ import { scaledFont } from '../../theme/Typography';
 import { partsWords } from '../YuyuParityText';
 import { personalAgentCopy } from '../YuyuPersonalAgentText';
 import { homeWaitingCount } from '../YuyuWaitingText';
-import { botAbout, botAboutFacts, botAboutToday } from './YuyuBotAboutModel';
+import { botAbout, botAboutFacts, botAboutToday, formatBotSpendLine, formatBotSpendMissingLine, resolveBotSpendHostName } from './YuyuBotAboutModel';
 import type {
-  BotAbout, BotAboutFacts, BotAboutGroup, BotAboutPanel, BotAboutRead, BotAboutRow,
+  BotAbout, BotAboutFacts, BotAboutGroup, BotAboutPanel, BotAboutRead, BotAboutRow, BotSpend,
 } from './YuyuBotAboutModel';
 import { botAboutWords } from './YuyuBotAboutText';
 
@@ -29,6 +29,7 @@ export struct YuyuBotAboutPage {
   @Prop @Watch('targetChanged') hostId: string = '';
   @Prop @Watch('targetChanged') botId: string = '';
   @Prop @Watch('update') readings: BotAboutRead[] = [];
+  @Prop spend: BotSpend | undefined = undefined;
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop @Watch('update') language: AppLanguage = 'en';
@@ -276,6 +277,18 @@ export struct YuyuBotAboutPage {
     .padding({ left: BarSize.edge, right: BarSize.edge });
   }
 
+  private spendLine(): string {
+    return this.spend !== undefined ? formatBotSpendLine(this.spend, this.language) : '';
+  }
+
+  private spendMissingLine(): string {
+    if (this.spend === undefined) return '';
+    const targets = this.store.botTargetsByHost !== undefined ? this.store.botTargetsByHost[this.hostId] : undefined;
+    const authorized = this.profile.bot?.authorizedHosts;
+    return formatBotSpendMissingLine(this.spend, this.language, (raw: string): string | undefined =>
+      resolveBotSpendHostName(raw, this.store.hosts, this.store.hostDetailsByHost, targets, authorized));
+  }
+
   @Builder
   private Header() {
     Column({ space: BarSize.gap }) {
@@ -304,6 +317,21 @@ export struct YuyuBotAboutPage {
       if (botRoleFirstSentence(this.profile.bot!)) {
         Text(botRoleFirstSentence(this.profile.bot!)).textAlign(TextAlign.Center)
           .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink3);
+      }
+      if (this.spendLine().length > 0 || this.spendMissingLine().length > 0) {
+        Column({ space: 3 }) {
+          if (this.spendLine().length > 0) {
+            Text(this.spendLine()).textAlign(TextAlign.Center)
+              .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink3)
+              .width('100%');
+          }
+          if (this.spendMissingLine().length > 0) {
+            Text(this.spendMissingLine()).textAlign(TextAlign.Center)
+              .fontSize(scaledFont(TypeSize.small, this.textSizeIndex)).fontColor(this.palette.ink3)
+              .width('100%');
+          }
+        }
+        .width('100%');
       }
       if (this.profile.bot!.pausedCalls?.length) {
         Row() {

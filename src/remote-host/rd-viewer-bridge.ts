@@ -85,10 +85,10 @@ export function attachRemoteDesktopViewerPort(
     else if (msg.type === 'listen') session?.listen(msg.on === true, msg.requestId)
     else if (msg.type === 'rd-consent') answerConsent?.(msg.allow === true)
     else if (msg.type === 'clip' && session) {
-      const reply = (ok: boolean) =>
-        sendToRenderer({ type: 'clip.written', serial: msg.serial, ok })
+      const reply = (ok: boolean, withdrawn?: boolean) =>
+        sendToRenderer({ type: 'clip.written', serial: msg.serial, ok, withdrawn })
       void session.writeClip(msg.viewerId, msg.data).then(
-        () => reply(true),
+        (sent) => reply(true, sent === false),
         () => reply(false),
       )
     } else if (msg.type === 'control' && msg.message && typeof msg.message === 'object') {

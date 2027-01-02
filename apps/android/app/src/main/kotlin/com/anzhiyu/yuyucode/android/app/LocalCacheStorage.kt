@@ -23,6 +23,9 @@ internal const val CACHE_BUCKET_UPDATES = "updates"
 /** Minimum age before transient export, share, report, and camera temp files can be removed. */
 internal const val LOCAL_CACHE_TEMP_MIN_AGE_MS: Long = 60L * 60L * 1000L
 
+/** How long a copy made to show or share one file is kept, as the app it was given to may still read it. */
+private const val FILE_COPY_KEPT_MS: Long = 24L * 60L * 60L * 1000L
+
 private const val DOWNLOAD_PREFIX = "kettu-dl-"
 private const val ZIP_EXPORT_PREFIX = "kettu-zip-"
 
@@ -195,6 +198,17 @@ internal fun clearLocalCaches(
     return LocalCacheClearResult(keptInUseFiles = keptInUseFiles)
 }
 
+/**
+ * Removes the copies made to show or share one file once they are a day old. Runs as the app starts,
+ * when no page has one open. Downloads kept to be opened again have a limit of their own.
+ */
+internal fun sweepFileCopies(cacheDir: File, nowMs: Long = System.currentTimeMillis()) {
+    fun old(file: File) = !isWithinSafeAge(file, nowMs, FILE_COPY_KEPT_MS)
+    cacheDir.listFiles().orEmpty()
+        .filter { it.name.startsWith(DOWNLOAD_PREFIX) && it.name != RemoteDownloadCache.CACHE_SUBDIR && old(it) }
+        .forEach { deleteTreeWithFilter(it, keepFile = { file -> !old(file) }) }
+}
+
 private fun downloadsRoots(cacheDir: File): List<File> {
     val roots = LinkedHashSet<File>()
     roots.add(File(cacheDir, "remote-media"))
@@ -262,10 +276,10 @@ private fun clearTempCaches(
     return keptAny
 }
 
-private fun isWithinSafeAge(file: File, nowMs: Long): Boolean {
+private fun isWithinSafeAge(file: File, nowMs: Long, ageMs: Long = LOCAL_CACHE_TEMP_MIN_AGE_MS): Boolean {
     val modified = file.lastModified()
     if (modified <= 0L) return true
-    return (nowMs - modified) < LOCAL_CACHE_TEMP_MIN_AGE_MS
+    return (nowMs - modified) < ageMs
 }
 
 private fun deleteTreeWithFilter(

@@ -27,6 +27,9 @@ struct RemoteDesktopView: View {
   @State private var orientationToken = UUID()
   @State private var rotationRefused = false
   @State private var explainsPermission = false
+  #if DEBUG
+    @State private var galleryStaged = false
+  #endif
 
   /// A word on why a button did nothing, which goes by itself.
   private struct Hint: Equatable {
@@ -34,14 +37,15 @@ struct RemoteDesktopView: View {
     let text: String
   }
 
-  init(host: HostModel, onClose: @escaping () -> Void) {
+  init(host: HostModel, shortcutWindow: RemoteDesktopShortcutStore.Window, onClose: @escaping () -> Void) {
     self.host = host
     self.onClose = onClose
-    _stream = State(initialValue: RemoteDesktopStream(host: host))
+    _stream = State(initialValue: RemoteDesktopStream(host: host, shortcutWindow: shortcutWindow))
   }
 
-  var body: some View {
-    ZStack {
+  private var page: some View {
+    @Bindable var shortcuts = stream.shortcuts
+    return ZStack {
       Color(red: 0.043, green: 0.047, blue: 0.055).ignoresSafeArea()
 
       GeometryReader { proxy in
@@ -55,6 +59,9 @@ struct RemoteDesktopView: View {
       RemoteDesktopKeyboard(stream: stream, isUp: $typing, top: $keyboardTop)
       RemoteDesktopVoice(stream: stream, isOpen: $dictating)
     }
+    .sheet(item: $shortcuts.editor) { editor in
+      RemoteDesktopShortcutEditor(stream: stream, editor: editor)
+    }
     .background(CutoutSide(isRight: $cutoutOnRight))
     .preferredColorScheme(.dark)
     .statusBarHidden(true)
@@ -65,47 +72,67 @@ struct RemoteDesktopView: View {
       UIApplication.shared.isIdleTimerDisabled = true
       stream.setSceneActive(scenePhase != .background, foreground: scenePhase == .active)
       stream.start()
+      stream.showShortcuts(true)
+      #if DEBUG
+        if RemoteDesktopGallery.isOn {
+          Task { @MainActor in await stageGallery() }
+        }
+      #endif
     }
     .onDisappear {
       stream.stop()
       UIApplication.shared.isIdleTimerDisabled = false
       OrientationLock.disallowLandscape(orientationToken)
     }
-    .onChange(of: scenePhase) { _, next in
-      // Control Center over the app, or a call, takes the hands off the computer, not its picture.
-      if next != .active { stream.stopScrollGlide() }
-      if next == .inactive { stream.releaseInput() }
-      stream.setSceneActive(next != .background, foreground: next == .active)
-    }
-    .onChange(of: host.app?.networkCost) { stream.refreshVideoLimit() }
-    .onChange(of: host.app?.networkChanges) { _, _ in
-      stream.networkChanged()
-    }
-    .onChange(of: host.app?.lock.canProcessShares) {
-      stream.setSceneActive(scenePhase != .background, foreground: scenePhase == .active)
-    }
-    .onChange(of: host.app?.account.account?.profile.id) { _, _ in
-      if stream.nodePrompt != nil { disconnectAndClose() }
-    }
-    .onChange(of: stream.activeDisplayIndex) { _, _ in
-      stream.stopScrollGlide()
-    }
-    .onChange(of: stream.canControl) { if !stream.canControl { stream.stopScrollGlide() } }
-    .onChange(of: stream.canKeepKeyboard) { if !stream.canKeepKeyboard { typing = false } }
-    .onChange(of: stream.controllerName) { _, name in
-      if name != nil { explain() }
-    }
-    .onChange(of: saysPermissionLost) { if !saysPermissionLost { explainsPermission = false } }
-    .alert("Permissions", isPresented: $explainsPermission) {
-      Button("OK", role: .cancel) {}
-    } message: {
-      Text(verbatim: RemoteDesktopNoticeCode.permissionLost.pictureMessage(hasControl: false) ?? "")
-    }
-    .task(id: hint) {
-      guard hint != nil else { return }
-      try? await Task.sleep(for: .seconds(3))
-      if !Task.isCancelled { withAnimation(motion) { hint = nil } }
-    }
+  }
+
+  private var observedPage: some View {
+    page
+      .onChange(of: scenePhase) { _, next in
+        // Control Center over the app, or a call, takes the hands off the computer, not its picture.
+        if next != .active { stream.stopScrollGlide() }
+        if next == .inactive { stream.releaseInput() }
+        stream.setSceneActive(next != .background, foreground: next == .active)
+      }
+      .onChange(of: host.app?.networkCost) { stream.refreshVideoLimit() }
+      .onChange(of: host.app?.networkChanges) { _, _ in
+        stream.networkChanged()
+      }
+      .onChange(of: host.app?.lock.canProcessShares) {
+        stream.setSceneActive(scenePhase != .background, foreground: scenePhase == .active)
+      }
+      .onChange(of: host.app?.account.account?.profile.id) { _, _ in
+        if stream.nodePrompt != nil { disconnectAndClose() }
+      }
+      .onChange(of: stream.shortcutScope) { _, _ in
+        stream.shortcutScopeChanged()
+      }
+  }
+
+  var body: some View {
+    observedPage
+      .onChange(of: stream.canManageShortcuts) { _, allowed in
+        if !allowed { stream.shortcuts.editor = nil }
+      }
+      .onChange(of: stream.activeDisplayIndex) { _, _ in
+        stream.stopScrollGlide()
+      }
+      .onChange(of: stream.canControl) { if !stream.canControl { stream.stopScrollGlide() } }
+      .onChange(of: stream.canKeepKeyboard) { if !stream.canKeepKeyboard { typing = false } }
+      .onChange(of: stream.controllerName) { _, name in
+        if name != nil { explain() }
+      }
+      .onChange(of: saysPermissionLost) { if !saysPermissionLost { explainsPermission = false } }
+      .alert("Permissions", isPresented: $explainsPermission) {
+        Button("OK", role: .cancel) {}
+      } message: {
+        Text(verbatim: RemoteDesktopNoticeCode.permissionLost.pictureMessage(hasControl: false) ?? "")
+      }
+      .task(id: hint) {
+        guard hint != nil else { return }
+        try? await Task.sleep(for: .seconds(3))
+        if !Task.isCancelled { withAnimation(motion) { hint = nil } }
+      }
   }
 
   private var preferredMouseKeys: Bool {
@@ -134,12 +161,20 @@ struct RemoteDesktopView: View {
 
   private func layout(in proxy: GeometryProxy) -> RemoteDesktopLayout {
     let safe = proxy.safeAreaInsets
+    let size = CGSize(
+      width: proxy.size.width + safe.leading + safe.trailing, height: proxy.size.height + safe.top + safe.bottom)
+    let video = stream.pictureSize ?? CGSize(width: 1920, height: 1080)
+    let eligible =
+      !showsState
+      && stream.shortcutInput.visible(typing: typing, dictating: dictating, panelOpen: false)
     return RemoteDesktopLayout(
-      size: CGSize(
-        width: proxy.size.width + safe.leading + safe.trailing, height: proxy.size.height + safe.top + safe.bottom),
+      size: size,
       safe: .init(top: safe.top, left: safe.leading, bottom: safe.bottom, right: safe.trailing),
-      video: stream.pictureSize ?? CGSize(width: 1920, height: 1080), cutoutOnRight: cutoutOnRight,
-      showsLatency: showsLatency)
+      video: video, cutoutOnRight: cutoutOnRight,
+      showsLatency: showsLatency, hasShortcuts: !stream.shortcuts.handItems.isEmpty,
+      shortcutHeight: max(
+        RemoteDesktopLayout.shortcutRowHeight, Font.desktopSpace(RemoteDesktopLayout.shortcutRowHeight)),
+      panelOpen: panelOpen, eligible: eligible)
   }
 
   private func screen(_ layout: RemoteDesktopLayout) -> some View {
@@ -148,12 +183,15 @@ struct RemoteDesktopView: View {
     let ready = stream.hasCurrentPicture && stream.pictureSize != nil && container.width > 0 && container.height > 0
     let position = stream.hasRenderedFrame ? stream.position : .init()
     let viewport = position.viewport(video: video, container: container, covers: layout.covers)
-    let binding = Binding(get: { viewport }, set: { next in
-      if ready && stream.hasCurrentPicture { stream.position.record(next, video: video, container: container) }
-    })
+    let binding = Binding(
+      get: { viewport },
+      set: { next in
+        if ready && stream.hasCurrentPicture { stream.position.record(next, video: video, container: container) }
+      })
     let sideways = layout.form == .sideways
     let showsToolbar = !typing && !dictating
     let safe = layout.safe
+    let mouseVisible = showsMouseKeys && stream.canControl && !showsState && !panelOpen && !typing && !dictating
     return ZStack(alignment: .topLeading) {
       RemoteDesktopCanvasView(
         stream: stream,
@@ -167,6 +205,7 @@ struct RemoteDesktopView: View {
         fallbackImage: stream.fallbackImage,
         usingJpegFallback: stream.usingJpegFallback,
         cursor: stream.cursor,
+        cursorPicture: stream.cursorImages.picture(for: stream.cursor),
         cursorIncluded: stream.cursorIncluded,
         localCursorEnabled: stream.localCursorEnabled,
         canControl: stream.canControl,
@@ -185,16 +224,25 @@ struct RemoteDesktopView: View {
 
       if showsState { wakeSurface(stateOverlay(layout)) }
 
-      if showsMouseKeys, stream.canControl, !showsState, !panelOpen, !typing, !dictating {
+      if mouseVisible {
         RemoteDesktopMouseKeys(layout: layout, stream: stream)
           .transition(.opacity)
+      }
+
+      if let bounds = layout.shortcuts {
+        RemoteDesktopShortcutBar(
+          stream: stream, layout: layout, bounds: bounds,
+          overPicture: layout.shortcutsCoversPicture(in: viewport)
+        )
+        .transition(.opacity)
       }
 
       if panelOpen { wakeSurface(panelCloser) }
 
       if showsLatency, !showsRouteCard {
         RemoteDesktopLatencyLabel(
-          stream: stream, layout: layout, picture: pictureUnderLatency(layout, viewport), onTap: toggleDiagnostics
+          stream: stream, layout: layout,
+          picture: layout.pictureUnderLatency(in: viewport, typing: typing || dictating), onTap: toggleDiagnostics
         )
         .disabled(dictating)
         .offset(x: layout.latency.minX, y: layout.latency.minY)
@@ -230,18 +278,6 @@ struct RemoteDesktopView: View {
       notices(layout)
     }
     .animation(motion, value: stream.canControl)
-  }
-
-  /// Where a finger around the delay is the computer's, from where the delay stands: nowhere while it is
-  /// in the toolbar.
-  private func pictureUnderLatency(_ layout: RemoteDesktopLayout, _ viewport: RemoteDesktopViewport) -> CGRect? {
-    var picture = layout.picture(in: viewport)
-    if layout.form == .sideways {
-      guard typing || dictating else { return nil }
-      // The keyboard lifts it to the top of the screen.
-      picture = picture.union(CGRect(x: picture.minX, y: 0, width: picture.width, height: 0))
-    }
-    return picture.offsetBy(dx: -layout.latency.minX, dy: -layout.latency.minY)
   }
 
   /// The panel can stay open after a display selection. Its dismissal surface then covers the wake card.
@@ -304,6 +340,32 @@ struct RemoteDesktopView: View {
     rotationRefused = false
     OrientationLock.toggleOrientation { rotationRefused = true }
   }
+
+  #if DEBUG
+    private func stageGallery() async {
+      guard !galleryStaged else { return }
+      galleryStaged = true
+      if RemoteDesktopGallery.has("panel") {
+        panelOpen = true
+      }
+      if RemoteDesktopGallery.hasTurnSequence {
+        await RemoteDesktopGallery.stageTurns()
+        return
+      }
+      let needsLandscape = RemoteDesktopGallery.has("landscape") || RemoteDesktopGallery.has("landscape-long")
+      let needsEditor = RemoteDesktopGallery.hasEditorState
+      guard needsLandscape || needsEditor else { return }
+      // Let fullScreenCover finish presenting before opening a sheet or requesting rotation.
+      try? await Task.sleep(for: .milliseconds(700))
+      guard !Task.isCancelled else { return }
+      if needsLandscape, !OrientationLock.isLandscape {
+        rotate()
+      }
+      if needsEditor {
+        RemoteDesktopGallery.stageEditor(for: stream)
+      }
+    }
+  #endif
 
   private func dictate() {
     stream.stopScrollGlide()
@@ -485,34 +547,63 @@ struct RemoteDesktopView: View {
   }
 
   private func stateOverlay(_ layout: RemoteDesktopLayout) -> some View {
-    ScrollView {
-      VStack(spacing: 12) { stateContent }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 18)
-        .frame(maxWidth: showsRouteCard ? 350 : 300)
-        .yuyuGlass(
-          in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true, fallback: .darkOverlay
-        )
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity)
+    ViewThatFits(in: .vertical) {
+      stateCard {
+        stateContent
+        stateButtons
+      }
+      // The largest text makes it taller than the screen: the words scroll and the buttons stay in sight.
+      stateCard {
+        ScrollView {
+          VStack(spacing: stateSpacing) { stateContent }.frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(minHeight: 96, idealHeight: 96)
+        stateButtons
+      }
+      // With a screen too low for that, as on its side, everything scrolls.
+      ScrollView {
+        stateCard {
+          stateContent
+          stateButtons
+        }
+      }
     }
-    .defaultScrollAnchor(.center, for: .alignment)
-    .scrollBounceBehavior(.basedOnSize)
     .frame(width: layout.free.width, height: layout.free.height)
     .offset(x: layout.free.minX, y: layout.free.minY)
   }
 
-  @ViewBuilder private var stateContent: some View {
+  private var stateSpacing: CGFloat {
+    if case .restricted = stream.phase, stream.nodePrompt == nil, stream.pictureNotice.card == nil { return 10 }
+    return 12
+  }
+
+  private func stateCard(@ViewBuilder _ content: () -> some View) -> some View {
+    VStack(spacing: stateSpacing, content: content)
+      .padding(.horizontal, 22)
+      .padding(.vertical, 18)
+      .frame(maxWidth: showsRouteCard ? 350 : 300)
+      .yuyuGlass(
+        in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true, fallback: .darkOverlay
+      )
+      .padding(.horizontal, 12)
+      .padding(.vertical, 8)
+      .frame(maxWidth: .infinity)
+  }
+
+  @ViewBuilder private var stateButtons: some View {
     if let prompt = stream.nodePrompt {
-      nodeConsent(prompt)
+      HStack(spacing: 12) {
+        cardButton(Text("Don’t use")) { stream.answerNodePrompt(prompt, accepted: false) }
+        cardButton(Text("Use node", tableName: "Yuyu"), prominent: true) {
+          stream.answerNodePrompt(prompt, accepted: true)
+        }
+      }
     } else if stream.isWaitingForHost && !showsRouteCard {
-      progress(Text(verbatim: host.statusLabel))
+      EmptyView()
     } else if stream.pictureNotice.card == .displayWaiting {
-      progress(Text("Waiting for this display's picture…"))
       cardButton(Text("Retry")) { stream.reconnect(bypassBackoff: true) }
-    } else if let code = stream.pictureNotice.card, let text = code.pictureMessage(hasControl: stream.waitingWithControl) {
-      stateText(Text(verbatim: text))
+    } else if let code = stream.pictureNotice.card, code.pictureMessage(hasControl: stream.waitingWithControl) != nil {
       if stream.showsWake {
         HStack(spacing: 12) {
           cardButton(Text("Wake", tableName: "Yuyu"), prominent: true) { stream.sendWake() }
@@ -525,6 +616,26 @@ struct RemoteDesktopView: View {
       } else if code.offersRetry {
         endedButtons(retryLabel: "Retry")
       }
+    } else {
+      switch stream.phase {
+      case .restricted: endedButtons(retryLabel: "Retry")
+      case .closed, .failed: endedButtons(retryLabel: "Reconnect")
+      default: EmptyView()
+      }
+    }
+  }
+
+  @ViewBuilder private var stateContent: some View {
+    if let prompt = stream.nodePrompt {
+      nodeConsent(prompt)
+    } else if stream.isWaitingForHost && !showsRouteCard {
+      progress(Text(verbatim: host.statusLabel))
+    } else if stream.pictureNotice.card == .displayWaiting {
+      progress(Text("Waiting for this display's picture…"))
+    } else if let code = stream.pictureNotice.card,
+      let text = code.pictureMessage(hasControl: stream.waitingWithControl)
+    {
+      stateText(Text(verbatim: text))
     } else {
       switch stream.phase {
       case .connecting:
@@ -559,13 +670,11 @@ struct RemoteDesktopView: View {
           .font(Typography.icon(24, .medium))
           .foregroundStyle(.white.opacity(0.85))
         stateText(Text(verbatim: closeReasonText(reason)))
-        endedButtons(retryLabel: "Reconnect")
       case .failed(let message):
         Image(icon: .alertCircle)
           .font(Typography.icon(24, .medium))
           .foregroundStyle(Palette.dangerStrong)
         stateText(Text(verbatim: message.isEmpty ? String(localized: "Unable to open remote desktop.") : message))
-        endedButtons(retryLabel: "Reconnect")
       }
     }
   }
@@ -601,12 +710,6 @@ struct RemoteDesktopView: View {
       .font(Typography.scaled(13, .regular, relativeTo: .footnote))
       .foregroundStyle(.white.opacity(0.85))
       .fixedSize(horizontal: false, vertical: true)
-      HStack(spacing: 12) {
-        cardButton(Text("Don’t use")) { stream.answerNodePrompt(prompt, accepted: false) }
-        cardButton(Text("Use node", tableName: "Yuyu"), prominent: true) {
-          stream.answerNodePrompt(prompt, accepted: true)
-        }
-      }
     }
   }
 
@@ -679,8 +782,6 @@ struct RemoteDesktopView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 2)
       }
-
-      endedButtons(retryLabel: "Retry")
     }
   }
 

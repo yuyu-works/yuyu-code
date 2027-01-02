@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { SidebarList } from '@renderer/features/sidebar/app-sidebar'
+import { locateCurrentSession } from '@renderer/features/sidebar/reveal-session'
 import { listedSubagents } from '@renderer/features/sidebar/subagents'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -135,6 +136,28 @@ describe("the list's Tab stop", () => {
     await settle()
     expect(row('S8')).toBeNull()
     expect(stops()).toEqual([SITE])
+  })
+
+  it('re-expands a collapsed group when locating an idle row pushed past 5 by activeSessionsFirst', async () => {
+    setSessions(...eight(running))
+    act(() =>
+      useViewStore.setState({
+        activeSessionsFirst: true,
+        allRowsShown: { [SITE]: true },
+        main: { kind: 'session', sessionId: 'S5' } as never,
+      }),
+    )
+    const { row, more } = await mount()
+    // S8 (running) floats to index 0, so S5 sits at index 5 (the 6th row) and folds on "Show less".
+    expect(row('S5')).not.toBeNull()
+    fireEvent.click(more())
+    await settle()
+    expect(row('S5')).toBeNull()
+
+    act(() => void locateCurrentSession())
+    await settle()
+    expect(useViewStore.getState().allRowsShown[SITE]).toBe(true)
+    expect(row('S5')).not.toBeNull()
   })
 })
 

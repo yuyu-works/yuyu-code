@@ -16,6 +16,7 @@ import { systemShare } from '@kit.ShareKit';
 import BuildProfile from 'BuildProfile';
 import {
   fileNameFromUri,
+  HostLink,
   isForeignShareUri,
   isLikelyHttpUrl,
   SHARED_ATTACHMENT_MAX_COUNT,
@@ -96,6 +97,7 @@ export const MAIN_WINDOW_KEY = 'kettu_main_window';
 export const HOST_FOREGROUND_KEY = 'kettu_host_foreground';
 export const HOST_NETWORK_KEY = 'kettu_host_network';
 export const HOST_NETWORK_COST_KEY = 'kettu_host_network_cost';
+export const CANVAS_MEMORY_TRIM_KEY = 'kettu_canvas_memory_trim';
 export const DEMO_LAUNCH_KEY = 'kettu_demo_launch';
 
 export interface DemoLaunchConfig {
@@ -244,6 +246,13 @@ export default class EntryAbility extends UIAbility {
     if (shouldTrimAvatarMemoryOnLevel(level, this.isForeground)) {
       accountAvatarStore.clearMemory();
       botAvatarImageStore.clearMemory();
+    }
+    if (level >= AbilityConstant.MemoryLevel.MEMORY_LEVEL_LOW) {
+      HostLink.trimAllListCaches();
+      AppStorage.setOrCreate<number>(
+        CANVAS_MEMORY_TRIM_KEY,
+        (AppStorage.get<number>(CANVAS_MEMORY_TRIM_KEY) ?? 0) + 1,
+      );
     }
   }
 

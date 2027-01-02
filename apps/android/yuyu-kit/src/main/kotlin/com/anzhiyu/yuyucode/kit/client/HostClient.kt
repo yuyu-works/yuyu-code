@@ -3,9 +3,16 @@ package com.anzhiyu.yuyucode.kit.client
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -41,6 +48,17 @@ import com.anzhiyu.yuyucode.kit.model.UserContent
 // ============================================================================
 // 主机强类型 RPC 客户端核心（1:1 对照 HostClient.swift）
 // ============================================================================
+
+/**
+ * Runs CPU-bound JSON decoding on [Dispatchers.Default] when invoked from a real UI/main
+ * dispatcher, while keeping unconfined and virtual-time test dispatchers inline.
+ */
+internal suspend inline fun <T> decodeOffMain(crossinline block: () -> T): T =
+    if (currentCoroutineContext()[ContinuationInterceptor] is MainCoroutineDispatcher) {
+        withContext(Dispatchers.Default) { block() }
+    } else {
+        block()
+    }
 
 /**
  * 基于 [HostChannel] 的强类型 Kettu 主机 RPC 客户端。
@@ -119,7 +137,7 @@ class HostClient(
     // 会话列表、生命周期与消息发送
     // ------------------------------------------------------------------------
 
-    suspend fun sessions(): List<SessionSummary> = call("sessions.list")
+    suspend fun sessions(): List<SessionSummary> = sessionRows(call("sessions.list")).read
 
     /**
      * 拉取会话列表增量（兼容 `session-list-delta` 新主机与仅返回数组的旧主机）：
@@ -140,19 +158,23 @@ class HostClient(
                 "Host returned an empty response for sessions.list",
                 reason = HostRpcException.REASON_MALFORMED_RESPONSE,
             )
-        return when (raw) {
-            is JsonObject -> ModelJson.decodeFromJsonElement<SessionListDelta>(raw)
-            is JsonArray -> SessionListDelta(
-                revision = 0L,
-                full = true,
-                changed = ModelJson.decodeFromJsonElement(raw),
-                removed = emptyList(),
-            )
-            else -> throw HostRpcException(
-                "internal",
-                "Host returned an invalid response for sessions.list",
-                reason = HostRpcException.REASON_MALFORMED_RESPONSE,
-            )
+        return decodeOffMain {
+            when (raw) {
+                is JsonObject -> {
+                    val frame = ModelJson.decodeFromJsonElement<SessionListDelta>(JsonObject(raw - "changed"))
+                    val rows = raw["changed"]?.let(::sessionRows)
+                    if (rows == null) frame else frame.copy(changed = rows.read, unread = rows.unread)
+                }
+                is JsonArray -> {
+                    val rows = sessionRows(raw)
+                    SessionListDelta(revision = 0L, full = true, changed = rows.read, unread = rows.unread)
+                }
+                else -> throw HostRpcException(
+                    "internal",
+                    "Host returned an invalid response for sessions.list",
+                    reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+                )
+            }
         }
     }
 
@@ -168,10 +190,28 @@ class HostClient(
             val obj = el as? JsonObject
             obj != null && obj["turnStartedAt"] != null && obj["turnStartedAt"] !is JsonNull
         } ?: false
-        return SessionsWithRunState(
-            sessions = ModelJson.decodeFromJsonElement(raw),
-            runState = runState,
-        )
+        val rows = sessionRows(raw)
+        return SessionsWithRunState(sessions = rows.read, runState = runState, unread = rows.unread)
+    }
+
+    private class SessionRows(val read: List<SessionSummary>, val unread: List<String>)
+
+    /**
+     * Reads the sessions one at a time, so one that does not fit holds up none of the others. What
+     * is no list, or a list of which nothing fits, still fails: neither says there are no sessions.
+     */
+    private fun sessionRows(list: JsonElement): SessionRows {
+        if (list !is JsonArray) throw SerializationException("sessions.list answered without a list")
+        val unread = mutableListOf<String>()
+        var failure: Throwable? = null
+        val read = list.mapNotNull { row ->
+            runCatching { ModelJson.decodeFromJsonElement<SessionSummary>(row) }.onFailure { error ->
+                if (failure == null) failure = error
+                row.str("id")?.let(unread::add)
+            }.getOrNull()
+        }
+        if (read.isEmpty()) failure?.let { throw it }
+        return SessionRows(read, unread)
     }
 
     suspend fun createSession(
@@ -662,6 +702,8 @@ data class MoveQueuedResult(
 data class SessionsWithRunState(
     val sessions: List<SessionSummary>,
     val runState: Boolean,
+    /** The ids of the sessions sent along that could not be read. */
+    val unread: List<String> = emptyList(),
 )
 
 /** `sessions.list` 带 `since` 参数返回的增量同步结构（1:1 对齐主机 `SessionListDelta`）。 */
@@ -671,4 +713,6 @@ data class SessionListDelta(
     val full: Boolean,
     val changed: List<SessionSummary> = emptyList(),
     val removed: List<String> = emptyList(),
+    /** The ids of the sessions in `changed` that could not be read. */
+    @Transient val unread: List<String> = emptyList(),
 )

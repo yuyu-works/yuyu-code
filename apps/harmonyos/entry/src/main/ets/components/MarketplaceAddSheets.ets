@@ -90,6 +90,36 @@ interface FolderQuery {
   asText?: boolean;
 }
 
+interface FolderListDirQuery {
+  path: string;
+  includeHidden: boolean;
+  limit: number;
+}
+
+interface FolderListDirEntry {
+  name?: string;
+  path?: string;
+  kind?: string;
+  targetKind?: string;
+}
+
+interface FolderListDirContents {
+  path?: string;
+  entries?: FolderListDirEntry[];
+  truncated?: boolean;
+}
+
+interface WorkflowFolderScan {
+  files: WorkflowSourceFile[];
+  truncated: boolean;
+}
+
+const WORKFLOW_LIST_DIR_LIMIT = 5000;
+
+function isUnsupportedListDir(error: Error): boolean {
+  return error instanceof HostCallError && (error.code === 'unknown_method' || error.code === 'method_not_found');
+}
+
 type SkillImportChoice = 'skip' | 'replace' | 'rename';
 
 interface SkillImportReply {
@@ -1062,6 +1092,7 @@ export struct MarketplaceAddFolderSheet {
   @State private kind: AddFolderKind = 'skill';
   @State private workflowFiles: WorkflowSourceFile[] = [];
   @State private workflowPath: string = '';
+  @State private workflowTruncated: boolean = false;
   private workflowCurrent?: () => boolean;
   @State private folderPath: string = '';
   @State private browsing: boolean = false;
@@ -1181,13 +1212,27 @@ export struct MarketplaceAddFolderSheet {
   private resetWorkflow(): void {
     this.workflowFiles = [];
     this.workflowPath = '';
+    this.workflowTruncated = false;
     this.workflowCurrent = undefined;
   }
 
-  private async findWorkflows(host: string, path: string, current: () => boolean): Promise<WorkflowSourceFile[]> {
-    if (/\.ya?ml$/i.test(path)) {
-      return [{ name: path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1), path }];
-    }
+  private workflowTooManyFilesText(): string {
+    return this.strings.language === 'zh-CN'
+      ? '文件夹里的文件太多，没有全部列出来；可以直接填文件的完整路径'
+      : 'This folder has too many files to list them all. Enter the full path of the file instead.';
+  }
+
+  private pickWorkflowFiles(files: WorkflowSourceFile[], truncated: boolean): WorkflowFolderScan {
+    const preferred = files.find((file: WorkflowSourceFile): boolean => file.name === 'workflow.yaml') ??
+      files.find((file: WorkflowSourceFile): boolean => file.name.toLowerCase() === 'workflow.yaml');
+    if (preferred) return { files: [preferred], truncated: false };
+    return {
+      files: files.sort((a: WorkflowSourceFile, b: WorkflowSourceFile): number => a.name.localeCompare(b.name)),
+      truncated,
+    };
+  }
+
+  private async findWorkflowsViaComplete(host: string, path: string, current: () => boolean): Promise<WorkflowFolderScan> {
     const query: FolderQuery = { path: hostFolderListing(path, this.windows ? 'windows' : 'linux') };
     const listing = await this.store.requestHost(host, 'paths.complete', query, undefined, current) as FolderContents | null;
     if (!listing || listing.error || !Array.isArray(listing.entries)) {
@@ -1198,10 +1243,38 @@ export struct MarketplaceAddFolderSheet {
       if (entry?.kind !== 'file' || typeof entry.name !== 'string' || !/^[^/\\\0]+\.ya?ml$/i.test(entry.name)) continue;
       files.push({ name: entry.name, path: hostFolderJoin(listing.folder || path, entry.name) });
     }
-    const preferred = files.find(file => file.name === 'workflow.yaml') ??
-      files.find(file => file.name.toLowerCase() === 'workflow.yaml');
-    if (preferred) return [preferred];
-    return files.sort((a, b) => a.name.localeCompare(b.name));
+    return this.pickWorkflowFiles(files, false);
+  }
+
+  private async findWorkflows(host: string, path: string, current: () => boolean): Promise<WorkflowFolderScan> {
+    if (/\.ya?ml$/i.test(path)) {
+      return {
+        files: [{ name: path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1), path }],
+        truncated: false,
+      };
+    }
+    const listPath = this.windows && /^[A-Za-z]:$/.test(path) ? `${path}\\` : path;
+    const query: FolderListDirQuery = { path: listPath, includeHidden: false, limit: WORKFLOW_LIST_DIR_LIMIT };
+    try {
+      const listing = await this.store.requestHost(host, 'fs.listDir', query, undefined, current) as FolderListDirContents | null;
+      if (!listing || !Array.isArray(listing.entries)) {
+        throw new Error(this.strings.language === 'zh-CN' ? '无法读取文件夹' : "Couldn't read folder");
+      }
+      const folder = typeof listing.path === 'string' && listing.path.length > 0 ? listing.path : listPath;
+      const files: WorkflowSourceFile[] = [];
+      for (const entry of listing.entries) {
+        if (!entry || (entry.kind !== 'file' && entry.targetKind !== 'file') ||
+          typeof entry.name !== 'string' || !/^[^/\\\0]+\.ya?ml$/i.test(entry.name)) continue;
+        files.push({ name: entry.name, path: hostFolderJoin(folder, entry.name) });
+      }
+      return this.pickWorkflowFiles(files, listing.truncated === true);
+    } catch (error) {
+      if (error instanceof Error && isUnsupportedListDir(error)) {
+        if (!current()) return { files: [], truncated: false };
+        return this.findWorkflowsViaComplete(host, path, current);
+      }
+      throw error as Error;
+    }
   }
 
   private async continueWorkflow(host: string, path: string, generation: number): Promise<void> {
@@ -1212,12 +1285,16 @@ export struct MarketplaceAddFolderSheet {
     if (!current()) return;
     if (this.workflowFiles.length === 0 || !this.workflowCurrent?.()) {
       this.resetWorkflow();
-      const files = await this.findWorkflows(host, path, current);
+      const scan = await this.findWorkflows(host, path, current);
       if (!current()) return;
-      if (files.length === 0) throw new Error(zh ? '没有找到工作流文件' : 'No workflow files found');
+      if (scan.files.length === 0) {
+        throw new Error(scan.truncated ? this.workflowTooManyFilesText() :
+          (zh ? '没有找到工作流文件' : 'No workflow files found'));
+      }
       this.workflowCurrent = allowed;
-      this.workflowFiles = files;
-      this.workflowPath = files[0].path;
+      this.workflowFiles = scan.files;
+      this.workflowPath = scan.files[0].path;
+      this.workflowTruncated = scan.truncated;
       return;
     }
     const file = this.workflowFiles.find(item => item.path === this.workflowPath);
@@ -1688,6 +1765,19 @@ export struct MarketplaceAddFolderSheet {
                 .width('100%')
                 .alignItems(VerticalAlign.Center);
                 if (this.kind === 'workflow' && this.workflowFiles.length > 0) {
+                  if (this.workflowTruncated) {
+                    Row({ space: 8 }) {
+                      YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.warning });
+                      Text(this.workflowTooManyFilesText())
+                        .fontSize(scaledFont(13, this.textSizeIndex))
+                        .fontColor(this.palette.warning)
+                        .layoutWeight(1);
+                    }
+                    .width('100%')
+                    .padding(12)
+                    .borderRadius(14)
+                    .backgroundColor(this.palette.warningTint);
+                  }
                   if (this.workflowFiles.length > 1) {
                     Text(this.strings.language === 'zh-CN' ? '选择工作流' : 'Choose a workflow')
                       .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);

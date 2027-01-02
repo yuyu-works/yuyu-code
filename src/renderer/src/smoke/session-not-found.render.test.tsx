@@ -1,10 +1,16 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { BotUnavailable } from '@renderer/features/bots/bot-unavailable'
 import { BotDispatchEntry } from '@renderer/features/session/entries/bot-dispatch-entry'
+import { loadMarkdown } from '@renderer/features/session/markdown/preload'
+import { SafeMarkdown } from '@renderer/features/session/markdown/safe-markdown'
 import { SessionView } from '@renderer/features/session/session-view'
+import { openStepSession } from '@renderer/features/tasks/model'
 import { allPanes } from '@renderer/features/split/layout'
 import {
+  followComputerIds,
+  sessionHost,
   followPairedRemoteHosts,
   followRemoteHosts,
   forgetHostSessions,
@@ -89,6 +95,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   followPairedRemoteHosts(() => false)
+  followComputerIds({ hostOfDevice: () => null, isSelf: () => null })
   followRemoteHosts(() => true)
   forgetHostSessions(HOST_A)
   forgetHostSessions(HOST_B)
@@ -98,6 +105,158 @@ afterEach(() => {
 })
 
 describe('SessionView missing and unknown-host recovery (#11158)', () => {
+  it.each([true, null])(
+    'opens a remote workflow step running here without learning a remote host (self=%s)',
+    (self) => {
+      followRemoteHosts((id) => id === HOST_A)
+      followComputerIds({ hostOfDevice: () => null, isSelf: () => self })
+      const id = 'step-here-' + String(self)
+      openStepSession(id, onHost(HOST_A, '/task'), 'self-host', '/step')
+      expect(allPanes(useViewStore.getState().layout)[0]?.view).toEqual({
+        kind: 'session',
+        sessionId: id,
+        projectPath: '/step',
+      })
+      expect(sessionHost(id)).toBeNull()
+    },
+  )
+
+  it('stops waiting for the Bot pairing list when the device key fails', () => {
+    const status = useHostsStore.getState().status!
+    useHostsStore.setState({ status: { ...status, hosts: null } })
+    const { container } = render(
+      <TooltipProvider>
+        <BotUnavailable
+          hostId={HOST_A}
+          hostName="Box A"
+          offline={false}
+          hostLoading={false}
+          botsLoaded
+          retrying={false}
+          onRetry={() => {}}
+        />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    const kind = () =>
+      container.querySelector('[data-bot-unavailable]')?.getAttribute('data-bot-unavailable')
+    expect(kind()).toBe('loading')
+    act(() => useHostsStore.setState({ status: { ...status, hosts: null, keyFailed: true } }))
+    expect(kind()).toBe('unavailable')
+  })
+
+  it('treats hostsReadFailed as unreadable across Bot, Session, and Markdown links without spinning', async () => {
+    await loadMarkdown()
+    const status = useHostsStore.getState().status!
+    useHostsStore.setState({ status: { ...status, hosts: null, hostsReadFailed: false } })
+
+    const { container } = render(
+      <TooltipProvider>
+        <BotUnavailable
+          hostId={HOST_A}
+          hostName="Box A"
+          offline={false}
+          hostLoading={false}
+          botsLoaded
+          retrying={false}
+          onRetry={() => {}}
+        />
+        <SessionView sessionId={`kettu-host:${HOST_A}:job`} embedded />
+        <div data-md-ref>
+          <SafeMarkdown markdown={`[Other](yuyu://session/${HOST_A}/job)`} inboxHostId={null} />
+        </div>
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    const botKind = () =>
+      container.querySelector('[data-bot-unavailable]')?.getAttribute('data-bot-unavailable')
+    expect(botKind()).toBe('loading')
+
+    act(() =>
+      useHostsStore.setState({
+        status: { ...status, hosts: null, hostsReadFailed: true, keyFailed: false },
+      }),
+    )
+    await settle()
+
+    // Bot page stops spinning and falls back to unavailable with Retry.
+    expect(botKind()).toBe('unavailable')
+    expect(container.querySelector('[data-bot-unavailable]')?.textContent).toContain(
+      'Bot temporarily unavailable',
+    )
+    // Session page settles to an alert without claiming the computer is unpaired.
+    const alertText = screen.getByRole('alert').textContent ?? ''
+    expect(alertText).toContain("Couldn't open this session")
+    expect(alertText).not.toContain('not paired')
+    // Markdown link stays clickable rather than claiming not paired.
+    const mdRef = container.querySelector('[data-md-ref]')!
+    expect(mdRef.querySelector('[title*="not paired"]')).toBeNull()
+    expect(mdRef.querySelector('button')?.textContent).toBe('Other')
+  })
+
+  it('waits for the pairing list without flashing offline and omits periods on unpaired titles', async () => {
+    const status = useHostsStore.getState().status!
+    useHostsStore.setState({ status: { ...status, hosts: null, hostsReadFailed: false } })
+
+    const { container } = render(
+      <TooltipProvider>
+        <BotUnavailable
+          hostId="other"
+          hostName={null}
+          offline={false}
+          hostLoading={false}
+          botsLoaded
+          retrying={false}
+          onRetry={() => {}}
+        />
+        <SessionView sessionId="kettu-host:other:job" embedded />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    // Before the paired-hosts list arrives, neither Bot nor Session flashes offline or unpaired.
+    expect(
+      container.querySelector('[data-bot-unavailable]')?.getAttribute('data-bot-unavailable'),
+    ).toBe('loading')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(remoteRequest).not.toHaveBeenCalled()
+    expect(localRequest).not.toHaveBeenCalled()
+
+    // Once the list arrives without the computer, both titles omit the trailing period.
+    act(() => useHostsStore.setState({ status }))
+    await settle()
+
+    const botTitle = container.querySelector('[data-bot-unavailable] [data-slot="empty-title"]')
+    expect(botTitle?.textContent).toBe('That computer is not paired')
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toContain('That computer is not paired')
+    expect(alert.textContent).not.toContain('That computer is not paired.')
+
+    await act(async () => {
+      await applyLanguage('zh-CN')
+    })
+    await settle()
+    expect(botTitle?.textContent).toBe('那台电脑还没配对')
+    expect(screen.getByRole('alert').textContent).toContain('那台电脑还没配对')
+    expect(screen.getByRole('alert').textContent).not.toContain('那台电脑还没配对。')
+  })
+
+  it('explains an unpaired session without probing another computer', async () => {
+    render(
+      <TooltipProvider>
+        <SessionView sessionId="kettu-host:other:job" embedded />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    expect(screen.getByRole('alert').textContent).toContain('not paired')
+    expect(remoteRequest).not.toHaveBeenCalled()
+    expect(localRequest).not.toHaveBeenCalled()
+  })
+
   it('shows a clear alert with Retry instead of a blank screen on not_found and never blocks immediate retry', async () => {
     const scopedId = `kettu-host:${HOST_A}:missing-sess-1`
     render(

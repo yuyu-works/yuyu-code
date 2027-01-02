@@ -92,74 +92,68 @@ export function DraggableSlot<T extends GroupItem>({
   )
 }
 
-export function GroupSection<T extends GroupItem>({
+/**
+ * A group section's heading row, keeping `useGroupHead`, rename, and menu state local so focus
+ * moves do not re-render the group's fold and items.
+ */
+function GroupSectionHeader({
   group,
-  items,
+  itemCount,
   collapseKey,
   open,
   away,
-  busy = false,
-  holdsShown = false,
-  drag: {
-    canDragGroup,
-    canDragItems,
-    canMoveUp,
-    canMoveDown,
-    isDraggingGroup,
-    groupDropPos,
-    isDropInto,
-    draggedPath,
-    dropSlot,
-    onMoveUp,
-    onMoveDown,
-  },
+  busy,
+  holdsShown,
+  canDragGroup,
+  canMoveUp,
+  canMoveDown,
+  allowProjectDrop,
+  dropState,
   what,
   hostName,
   status,
   addItem,
   addButton,
   renameLabel,
-  emptyText,
-  pinned = false,
-  pinDisabled = false,
+  pinned,
+  pinDisabled,
   pinDisabledReason,
   onTogglePin,
   onToggle,
   onRename,
   onDissolve,
   onCreateGroup,
-  renderItem,
+  onMoveUp,
+  onMoveDown,
 }: {
   group: { id: string; name: string }
-  items: readonly T[]
+  itemCount: number
   collapseKey: string
   open: boolean
-  /** No computer that keeps the group can be reached. */
   away: boolean
-  /** A menu of `addButton` is open, which keeps the heading as on hover. */
-  busy?: boolean
-  /** Folded, the group holds what is in front. */
-  holdsShown?: boolean
-  drag: GroupSectionDrag
-  /** The menu's first faint line. */
+  busy: boolean
+  holdsShown: boolean
+  canDragGroup: boolean
+  canMoveUp: boolean
+  canMoveDown: boolean
+  allowProjectDrop: boolean
+  dropState: 'into' | undefined
   what: ReactNode
   hostName?: ReactNode
-  /** What the group shows at its row's end while it is folded. */
   status: ReactNode
-  /** The menu item and the button that add something to the group. */
   addItem: ReactNode
   addButton: ReactNode
   renameLabel: string
-  emptyText: (key: ProjectGroupEmptyHintKey) => string
-  pinned?: boolean
-  pinDisabled?: boolean
+  pinned: boolean
+  pinDisabled: boolean
   pinDisabledReason?: string
   onTogglePin?: () => void
   onToggle: () => void
   onRename: (name: string) => void
   onDissolve: () => void
   onCreateGroup: () => void
-  renderItem: (item: T, handleRef: (element: Element | null) => void) => ReactNode
+  onMoveUp: () => void
+  onMoveDown: () => void
 }) {
   const { t } = useTranslation('sidebar')
   const [moreOpen, setMoreOpen] = useState(false)
@@ -330,14 +324,166 @@ export function GroupSection<T extends GroupItem>({
       <span className="kettu-pg-head__label">
         <span className="kettu-pg-head__name">{group.name}</span>
         {hostName}
-        <span className="kettu-pg-head__count tabular-nums">{items.length}</span>
+        <span className="kettu-pg-head__count tabular-nums">{itemCount}</span>
       </span>
-      {!open && !away && items.length > 0 && (
-        <span className="kettu-pg-head__status">{status}</span>
-      )}
+      {!open && !away && itemCount > 0 && <span className="kettu-pg-head__status">{status}</span>}
     </button>
   )
 
+  return (
+    <div
+      className="kettu-pg-head-row"
+      data-pg-header-id={allowProjectDrop ? group.id : undefined}
+      data-menu={moreOpen || ctxOpen || busy || undefined}
+      data-drop={dropState}
+    >
+      {rename.renaming ? (
+        <div className="kettu-pg-rename" data-open={open || undefined}>
+          <span className="kettu-pg-head__arrow" aria-hidden>
+            <Glyph icon={ArrowRight01Icon} size={12} />
+          </span>
+          <input
+            ref={renameInputRef}
+            type="text"
+            value={draftName}
+            maxLength={MAX_PROJECT_GROUP_NAME}
+            aria-label={renameLabel}
+            className="kettu-pg-rename__input"
+            onChange={(event) => setDraftName(event.target.value)}
+            onBlur={() => commitRename(false)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                commitRename(true)
+              } else if (event.key === 'Escape') {
+                event.preventDefault()
+                cancelRename(true)
+              }
+            }}
+          />
+        </div>
+      ) : (
+        <>
+          <ContextMenu
+            onOpenChange={setCtxOpen}
+            onOpenChangeComplete={(next) => {
+              rename.menu.onOpenChangeComplete(next)
+              if (!next) setCtxMounted(false)
+            }}
+          >
+            <ContextMenuTrigger render={headerButton} />
+            {ctxMounted && (
+              <ContextMenuContent finalFocus={rename.menu.finalFocus}>
+                {menuItems}
+              </ContextMenuContent>
+            )}
+          </ContextMenu>
+          <span className="ui-as-chat-row__tools kettu-pg-head__tools">
+            <DropdownMenu
+              open={moreOpen}
+              onOpenChange={setMoreOpen}
+              onOpenChangeComplete={(next) => {
+                rename.menu.onOpenChangeComplete(next)
+                if (!next) setMoreMounted(false)
+              }}
+            >
+              <DropdownMenuTrigger
+                render={
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label={t('row.moreFor', { title: group.name })}
+                    title={t('row.more')}
+                    className="ui-as-chat-row__tool"
+                  />
+                }
+              >
+                <Glyph icon={MoreHorizontalIcon} size={15} />
+              </DropdownMenuTrigger>
+              {moreMounted && (
+                <DropdownMenuContent align="start" finalFocus={rename.menu.finalFocus}>
+                  {menuItems}
+                </DropdownMenuContent>
+              )}
+            </DropdownMenu>
+            {addButton}
+          </span>
+        </>
+      )}
+    </div>
+  )
+}
+
+export function GroupSection<T extends GroupItem>({
+  group,
+  items,
+  collapseKey,
+  open,
+  away,
+  busy = false,
+  holdsShown = false,
+  drag: {
+    canDragGroup,
+    canDragItems,
+    canMoveUp,
+    canMoveDown,
+    isDraggingGroup,
+    groupDropPos,
+    isDropInto,
+    draggedPath,
+    dropSlot,
+    onMoveUp,
+    onMoveDown,
+  },
+  what,
+  hostName,
+  status,
+  addItem,
+  addButton,
+  renameLabel,
+  emptyText,
+  pinned = false,
+  pinDisabled = false,
+  pinDisabledReason,
+  onTogglePin,
+  onToggle,
+  onRename,
+  onDissolve,
+  onCreateGroup,
+  renderItem,
+}: {
+  group: { id: string; name: string }
+  items: readonly T[]
+  collapseKey: string
+  open: boolean
+  /** No computer that keeps the group can be reached. */
+  away: boolean
+  /** A menu of `addButton` is open, which keeps the heading as on hover. */
+  busy?: boolean
+  /** Folded, the group holds what is in front. */
+  holdsShown?: boolean
+  drag: GroupSectionDrag
+  /** The menu's first faint line. */
+  what: ReactNode
+  hostName?: ReactNode
+  /** What the group shows at its row's end while it is folded. */
+  status: ReactNode
+  /** The menu item and the button that add something to the group. */
+  addItem: ReactNode
+  addButton: ReactNode
+  renameLabel: string
+  emptyText: (key: ProjectGroupEmptyHintKey) => string
+  pinned?: boolean
+  pinDisabled?: boolean
+  pinDisabledReason?: string
+  onTogglePin?: () => void
+  onToggle: () => void
+  onRename: (name: string) => void
+  onDissolve: () => void
+  onCreateGroup: () => void
+  renderItem: (item: T, handleRef: (element: Element | null) => void) => ReactNode
+}) {
   const emptyState = resolveProjectGroupEmptyState({
     groupId: group.id,
     canDragProjects: canDragItems,
@@ -355,87 +501,36 @@ export function GroupSection<T extends GroupItem>({
       data-drop={allowGroupDrag ? groupDropPos || undefined : undefined}
       aria-label={group.name}
     >
-      <div
-        className="kettu-pg-head-row"
-        data-pg-header-id={allowProjectDrop ? group.id : undefined}
-        data-menu={moreOpen || ctxOpen || busy || undefined}
-        data-drop={emptyState.dropState}
-      >
-        {rename.renaming ? (
-          <div className="kettu-pg-rename" data-open={open || undefined}>
-            <span className="kettu-pg-head__arrow" aria-hidden>
-              <Glyph icon={ArrowRight01Icon} size={12} />
-            </span>
-            <input
-              ref={renameInputRef}
-              type="text"
-              value={draftName}
-              maxLength={MAX_PROJECT_GROUP_NAME}
-              aria-label={renameLabel}
-              className="kettu-pg-rename__input"
-              onChange={(event) => setDraftName(event.target.value)}
-              onBlur={() => commitRename(false)}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || event.keyCode === 229) return
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  commitRename(true)
-                } else if (event.key === 'Escape') {
-                  event.preventDefault()
-                  cancelRename(true)
-                }
-              }}
-            />
-          </div>
-        ) : (
-          <>
-            <ContextMenu
-              onOpenChange={setCtxOpen}
-              onOpenChangeComplete={(next) => {
-                rename.menu.onOpenChangeComplete(next)
-                if (!next) setCtxMounted(false)
-              }}
-            >
-              <ContextMenuTrigger render={headerButton} />
-              {ctxMounted && (
-                <ContextMenuContent finalFocus={rename.menu.finalFocus}>
-                  {menuItems}
-                </ContextMenuContent>
-              )}
-            </ContextMenu>
-            <span className="ui-as-chat-row__tools kettu-pg-head__tools">
-              <DropdownMenu
-                open={moreOpen}
-                onOpenChange={setMoreOpen}
-                onOpenChangeComplete={(next) => {
-                  rename.menu.onOpenChangeComplete(next)
-                  if (!next) setMoreMounted(false)
-                }}
-              >
-                <DropdownMenuTrigger
-                  render={
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label={t('row.moreFor', { title: group.name })}
-                      title={t('row.more')}
-                      className="ui-as-chat-row__tool"
-                    />
-                  }
-                >
-                  <Glyph icon={MoreHorizontalIcon} size={15} />
-                </DropdownMenuTrigger>
-                {moreMounted && (
-                  <DropdownMenuContent align="start" finalFocus={rename.menu.finalFocus}>
-                    {menuItems}
-                  </DropdownMenuContent>
-                )}
-              </DropdownMenu>
-              {addButton}
-            </span>
-          </>
-        )}
-      </div>
+      <GroupSectionHeader
+        group={group}
+        itemCount={items.length}
+        collapseKey={collapseKey}
+        open={open}
+        away={away}
+        busy={busy}
+        holdsShown={holdsShown}
+        canDragGroup={canDragGroup}
+        canMoveUp={canMoveUp}
+        canMoveDown={canMoveDown}
+        allowProjectDrop={allowProjectDrop}
+        dropState={emptyState.dropState}
+        what={what}
+        hostName={hostName}
+        status={status}
+        addItem={addItem}
+        addButton={addButton}
+        renameLabel={renameLabel}
+        pinned={pinned}
+        pinDisabled={pinDisabled}
+        pinDisabledReason={pinDisabledReason}
+        onTogglePin={onTogglePin}
+        onToggle={onToggle}
+        onRename={onRename}
+        onDissolve={onDissolve}
+        onCreateGroup={onCreateGroup}
+        onMoveUp={onMoveUp}
+        onMoveDown={onMoveDown}
+      />
       <SidebarFold open={open}>
         <div className="kettu-pg-body">
           {items.length > 0 ? (

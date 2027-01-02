@@ -2322,4 +2322,37 @@ private func sampleInboxItemJSON(
     #expect(inbox.contains("TeamInboxGroup(isDone: true)"))
     #expect(inbox.contains("threads.isEmpty && !teamWaiting && !teamHandled"))
   }
+
+  @Test func botThreadsAndFullSessionShareBotTargetResolution() throws {
+    let list = try source("InboxView.swift")
+    let page = try source("InboxDetailPage.swift")
+    #expect(list.contains("app.inboxBotTarget(for: thread)"))
+    #expect(page.contains("app.inboxBotTarget(for: thread)"))
+    #expect(!list.contains("BotRef(hostId: thread.hostId"))
+    #expect(!page.contains("BotRef(hostId: host.id, botId: thread.sender.id)"))
+  }
+
+  @Test func detailContextUsesMarkdownTextWithArtifactHost() throws {
+    let page = try source("InboxDetailPage.swift")
+    let section = try #require(page.components(separatedBy: "if let context = item.context, !context.isEmpty {").last)
+    let body = try #require(section.components(separatedBy: "if !isSummary, let options = item.options").first)
+    #expect(body.contains("MarkdownText("))
+    #expect(body.contains(#"\.artifactLinkHost"#))
+    #expect(body.contains(#"\.threadRefs"#))
+    #expect(body.contains("host?.threadRefs"))
+    #expect(body.contains("tallAt: contextBodySize"))
+    #expect(body.contains("projectPath: item.projectPath ?? info.summary?.projectPath"))
+    #expect(!body.contains("Text(verbatim: context)"))
+  }
+
+  @Test func splitOpenInPlaceOnlyUsesSelectionOnHome() throws {
+    let ios = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let model = try String(contentsOf: ios.appending(path: "YuyuCode/App/AppModel.swift"), encoding: .utf8)
+    let start = try #require(model.range(of: "func openInPlace(_ route: AppRoute)"))
+    let end = try #require(model[start.upperBound...].range(of: "func replaceTop(_ route: AppRoute)"))
+    let body = model[start.lowerBound..<end.lowerBound]
+    #expect(body.contains("if usesSplitSelection, section == .home, case .session(let ref) = route"))
+  }
 }

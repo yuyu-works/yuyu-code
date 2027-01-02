@@ -37,11 +37,18 @@ import { archivePickedWithUndo } from '@renderer/features/sidebar/archive-with-u
 import { DeleteSessionDialog } from '@renderer/features/sidebar/session-menu'
 import { DeleteTasksDialog } from '@renderer/features/tasks/delete-task-dialog'
 import { errorMessage } from '@renderer/lib/host'
+import { eagerRowCount } from '@renderer/lib/near'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
+import { useHostName } from '@renderer/stores/window-host'
 import { OverviewAwayCard } from './overview-away-card'
 import { OverviewDetailPane } from './overview-detail-pane'
-import { sameOverviewRound } from './overview-round'
+import {
+  formatOverviewRowTime,
+  sameOverviewRound,
+  useStoppingKeys,
+  type OverviewRowTimeLabels,
+} from './overview-round'
 import { useOverviewInboxModel } from './overview-inbox-model'
 import { OverviewInboxView } from './overview-inbox-view'
 import {
@@ -62,11 +69,15 @@ const OVERVIEW_ROWS_GLIDE = rowGlide(
 )
 
 const FILTER_ORDER: readonly OverviewFilterKind[] = ['all', 'flow', 'chat', 'bot', 'time']
+const MIN_OVERVIEW_ROW_HEIGHT = 40
 
 export default function OverviewPage() {
   const { t, i18n } = useTranslation('overview')
+  const eagerRows = eagerRowCount(MIN_OVERVIEW_ROW_HEIGHT)
   const narrow = useNarrowWindow()
   const now = useNow()
+  const hostName = useHostName()
+  const stoppingKeys = useStoppingKeys()
 
   const tab = useOverviewUiStore((s) => s.tab)
   const kind = useOverviewUiStore((s) => s.kind)
@@ -133,11 +144,13 @@ export default function OverviewPage() {
     return out
   }, [model.groups, foldedProjects, kind, idleExpanded, model.idleSessions])
 
+  const pickedSet = useMemo(() => new Set(pickedKeys), [pickedKeys])
+
   // Filtering or folding after Select all must not leave hidden targets in the batch.
-  const pickedItems = useMemo(() => {
-    const picked = new Set(pickedKeys)
-    return selectableItems.filter((item) => picked.has(item.key))
-  }, [pickedKeys, selectableItems])
+  const pickedItems = useMemo(
+    () => selectableItems.filter((item) => pickedSet.has(item.key)),
+    [pickedSet, selectableItems],
+  )
   useEffect(() => {
     if (!archivingBatch && pickedItems.length !== pickedKeys.length) {
       setPicked(pickedItems.map((item) => item.key))
@@ -173,11 +186,88 @@ export default function OverviewPage() {
 
   const handleSelectRow = useCallback(
     (item: OverviewWorkItem) => {
-      if (selectedKey !== item.key) rememberDoneVisit(item)
-      selectItem(selectedKey === item.key ? null : item.key)
+      const currentKey = useOverviewUiStore.getState().selectedKey
+      if (currentKey !== item.key) rememberDoneVisit(item)
+      selectItem(currentKey === item.key ? null : item.key)
     },
-    [selectItem, selectedKey, rememberDoneVisit],
+    [selectItem, rememberDoneVisit],
   )
+
+  const handleRequestStop = useCallback((target: OverviewWorkItem) => {
+    setStopTargets([target])
+  }, [])
+
+  const rowTimeLabels = useMemo<OverviewRowTimeLabels>(() => {
+    const minutesCache = new Map<number, string>()
+    const hoursCache = new Map<number, string>()
+    return {
+      justNow: t('overview.time.justNow'),
+      minutes: (count) => {
+        let label = minutesCache.get(count)
+        if (label === undefined) {
+          label = t('overview.time.minutes', { count })
+          minutesCache.set(count, label)
+        }
+        return label
+      },
+      hours: (count) => {
+        let label = hoursCache.get(count)
+        if (label === undefined) {
+          label = t('overview.time.hours', { count })
+          hoursCache.set(count, label)
+        }
+        return label
+      },
+    }
+  }, [t])
+
+  const hasFlowRows = useMemo(
+    () =>
+      model.groups.some(
+        (group) => !foldedProjects[group.key] && group.items.some((item) => item.kind === 'flow'),
+      ),
+    [model.groups, foldedProjects],
+  )
+
+  const hasRoutineActions = useMemo(
+    () =>
+      !pickMode &&
+      model.groups.some(
+        (group) =>
+          !foldedProjects[group.key] && group.items.some((item) => item.routine !== undefined),
+      ),
+    [pickMode, model.groups, foldedProjects],
+  )
+
+  const [listInnerEl, setListInnerEl] = useState<HTMLDivElement | null>(null)
+  const [flowStripWidth, setFlowStripWidth] = useState<number | undefined>(undefined)
+
+  useEffect(() => {
+    if (!listInnerEl || !hasFlowRows || typeof ResizeObserver === 'undefined') return
+    const updateWidth = (contentWidth: number) => {
+      // `.k-ov-row` has 12px horizontal padding on both sides (24px) and `.k-ov-strip` has 28px left margin.
+      const next = Math.floor(contentWidth - 52)
+      if (next > 120) {
+        setFlowStripWidth((prev) => (prev === next ? prev : next))
+      }
+    }
+    const obs = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (entry) updateWidth(entry.contentRect.width)
+    })
+    obs.observe(listInnerEl)
+    return () => obs.disconnect()
+  }, [listInnerEl, hasFlowRows])
+
+  const attachListInner = useCallback((el: HTMLDivElement | null) => {
+    setListInnerEl(el)
+    if (!el) return
+    const clean = OVERVIEW_ROWS_GLIDE(el)
+    return () => {
+      clean?.()
+      setListInnerEl(null)
+    }
+  }, [])
 
   const handleSelectStep = useCallback(
     (item: OverviewWorkItem, stepId: string) => {
@@ -314,7 +404,7 @@ export default function OverviewPage() {
 
   const hasAnySelectable = selectableItems.length > 0
   const allSelected =
-    selectableItems.length > 0 && selectableItems.every((item) => pickedKeys.includes(item.key))
+    selectableItems.length > 0 && selectableItems.every((item) => pickedSet.has(item.key))
 
   const showQuietEmpty =
     model.groups.length === 0 && !(kind === 'chat' && model.idleSessions.length > 0)
@@ -487,8 +577,8 @@ export default function OverviewPage() {
           data-one={!model.showHost ? '' : undefined}
         >
           {!(narrow && selectedItem) && (
-            <div className="k-ov-list">
-              <div ref={OVERVIEW_ROWS_GLIDE} className="k-ov-in">
+            <div className="k-ov-list" data-has-routine={hasRoutineActions ? '' : undefined}>
+              <div ref={attachListInner} className="k-ov-in">
                 {awayCard && (
                   <OverviewAwayCard
                     away={awayCard}
@@ -518,120 +608,198 @@ export default function OverviewPage() {
                     )}
                   </div>
                 ) : (
-                  <>
-                    {model.groups.map((group) => {
-                      const shut = Boolean(foldedProjects[group.key])
-                      const heading = group.isNoProject
-                        ? t('overview.noProject')
-                        : (group.name ?? t('overview.noProject'))
-                      return (
-                        <section
-                          key={group.key}
-                          className="k-ov-group"
-                          data-shut={shut ? '' : undefined}
-                          aria-label={heading}
-                        >
-                          <button
-                            type="button"
-                            className="k-ov-gh"
-                            aria-expanded={!shut}
-                            onClick={() => toggleProject(group.key)}
+                  (() => {
+                    let visibleIndex = 0
+                    return (
+                      <>
+                        {model.groups.map((group) => {
+                          const shut = Boolean(foldedProjects[group.key])
+                          const heading = group.isNoProject
+                            ? t('overview.noProject')
+                            : (group.name ?? t('overview.noProject'))
+                          return (
+                            <section
+                              key={group.key}
+                              className="k-ov-group"
+                              data-shut={shut ? '' : undefined}
+                              aria-label={heading}
+                            >
+                              <button
+                                type="button"
+                                className="k-ov-gh"
+                                aria-expanded={!shut}
+                                onClick={() => toggleProject(group.key)}
+                              >
+                                <Icon icon={ArrowDown01Icon} size={13} stroke={2} />
+                                <b dir="auto">{heading}</b>
+                                <span>{group.items.length}</span>
+                                {shut && group.waitingCount > 0 && (
+                                  <em>
+                                    {t('overview.group.waiting', { count: group.waitingCount })}
+                                  </em>
+                                )}
+                                {shut && group.runningCount > 0 && (
+                                  <small>
+                                    {t('overview.group.running', { count: group.runningCount })}
+                                  </small>
+                                )}
+                              </button>
+
+                              {!shut &&
+                                group.items.map((item, idx) => {
+                                  const picked = pickMode && pickedSet.has(item.key)
+                                  const prev = idx > 0 ? group.items[idx - 1]! : null
+                                  const prevHasOpenSubs =
+                                    prev !== null &&
+                                    Boolean(expandedSubs[prev.key]) &&
+                                    prev.subsessions.length > 0
+                                  const selfHasOpenSubs =
+                                    Boolean(expandedSubs[item.key]) && item.subsessions.length > 0
+                                  const pickPrev =
+                                    picked &&
+                                    prev !== null &&
+                                    !prevHasOpenSubs &&
+                                    pickedSet.has(prev.key)
+                                  const pickNext =
+                                    picked &&
+                                    !selfHasOpenSubs &&
+                                    idx + 1 < group.items.length &&
+                                    pickedSet.has(group.items[idx + 1]!.key)
+                                  const eager = visibleIndex < eagerRows
+                                  visibleIndex += 1
+                                  return (
+                                    <OverviewRow
+                                      key={item.key}
+                                      item={item}
+                                      eager={eager}
+                                      selected={selectedItem?.key === item.key}
+                                      selectedStepId={
+                                        selectedItem?.key === item.key ? selectedStepId : null
+                                      }
+                                      pickMode={pickMode}
+                                      picked={picked}
+                                      pickPrev={pickPrev}
+                                      pickNext={pickNext}
+                                      subsExpanded={Boolean(expandedSubs[item.key])}
+                                      paneOpen={selectedItem !== null}
+                                      narrow={narrow}
+                                      showHost={model.showHost}
+                                      pcLabel={model.showHost ? hostName(item.hostId) : null}
+                                      expandedFlowMode={kind === 'flow'}
+                                      flowStripWidth={
+                                        item.kind === 'flow' ? flowStripWidth : undefined
+                                      }
+                                      stopping={stoppingKeys.has(item.key)}
+                                      t={t}
+                                      timeText={formatOverviewRowTime(
+                                        item.updatedAt,
+                                        i18n.language,
+                                        now,
+                                        item.kind === 'time',
+                                        rowTimeLabels,
+                                      )}
+                                      onSelect={handleSelectRow}
+                                      onSelectStep={handleSelectStep}
+                                      onTogglePick={togglePicked}
+                                      onToggleSubs={toggleSubs}
+                                      onRequestStop={handleRequestStop}
+                                      onRequestDelete={setDeleteTarget}
+                                    />
+                                  )
+                                })}
+                            </section>
+                          )
+                        })}
+
+                        {/* Idle ordinary sessions foldable section under Sessions filter */}
+                        {kind === 'chat' && model.idleSessions.length > 0 && (
+                          <section
+                            className="k-ov-group k-ov-group--idle"
+                            data-shut={!idleExpanded ? '' : undefined}
+                            aria-label={t('overview.idleSessions')}
                           >
-                            <Icon icon={ArrowDown01Icon} size={13} stroke={2} />
-                            <b dir="auto">{heading}</b>
-                            <span>{group.items.length}</span>
-                            {shut && group.waitingCount > 0 && (
-                              <em>{t('overview.group.waiting', { count: group.waitingCount })}</em>
-                            )}
-                            {shut && group.runningCount > 0 && (
-                              <small>
-                                {t('overview.group.running', { count: group.runningCount })}
-                              </small>
-                            )}
-                          </button>
+                            <button
+                              type="button"
+                              className="k-ov-gh"
+                              aria-expanded={idleExpanded}
+                              onClick={() => setIdleExpanded(!idleExpanded)}
+                            >
+                              <Icon icon={ArrowDown01Icon} size={13} stroke={2} />
+                              <b>{t('overview.idleSessions')}</b>
+                              <span>{model.idleSessions.length}</span>
+                            </button>
+                            {idleExpanded &&
+                              model.idleSessions.map((item, idx) => {
+                                const picked = pickMode && pickedSet.has(item.key)
+                                const prev = idx > 0 ? model.idleSessions[idx - 1]! : null
+                                const prevHasOpenSubs =
+                                  prev !== null &&
+                                  Boolean(expandedSubs[prev.key]) &&
+                                  prev.subsessions.length > 0
+                                const selfHasOpenSubs =
+                                  Boolean(expandedSubs[item.key]) && item.subsessions.length > 0
+                                const pickPrev =
+                                  picked &&
+                                  prev !== null &&
+                                  !prevHasOpenSubs &&
+                                  pickedSet.has(prev.key)
+                                const pickNext =
+                                  picked &&
+                                  !selfHasOpenSubs &&
+                                  idx + 1 < model.idleSessions.length &&
+                                  pickedSet.has(model.idleSessions[idx + 1]!.key)
+                                const eager = visibleIndex < eagerRows
+                                visibleIndex += 1
+                                return (
+                                  <OverviewRow
+                                    key={item.key}
+                                    item={item}
+                                    eager={eager}
+                                    selected={selectedItem?.key === item.key}
+                                    selectedStepId={null}
+                                    pickMode={pickMode}
+                                    picked={picked}
+                                    pickPrev={pickPrev}
+                                    pickNext={pickNext}
+                                    subsExpanded={Boolean(expandedSubs[item.key])}
+                                    paneOpen={selectedItem !== null}
+                                    narrow={narrow}
+                                    showHost={model.showHost}
+                                    pcLabel={model.showHost ? hostName(item.hostId) : null}
+                                    expandedFlowMode={false}
+                                    stopping={stoppingKeys.has(item.key)}
+                                    t={t}
+                                    timeText={formatOverviewRowTime(
+                                      item.updatedAt,
+                                      i18n.language,
+                                      now,
+                                      false,
+                                      rowTimeLabels,
+                                    )}
+                                    onSelect={handleSelectRow}
+                                    onSelectStep={handleSelectStep}
+                                    onTogglePick={togglePicked}
+                                    onToggleSubs={toggleSubs}
+                                    onRequestStop={handleRequestStop}
+                                    onRequestDelete={setDeleteTarget}
+                                  />
+                                )
+                              })}
+                          </section>
+                        )}
 
-                          {!shut &&
-                            group.items.map((item) => (
-                              <OverviewRow
-                                key={item.key}
-                                item={item}
-                                selected={selectedItem?.key === item.key}
-                                selectedStepId={
-                                  selectedItem?.key === item.key ? selectedStepId : null
-                                }
-                                pickMode={pickMode}
-                                picked={pickedKeys.includes(item.key)}
-                                subsExpanded={Boolean(expandedSubs[item.key])}
-                                paneOpen={selectedItem !== null}
-                                narrow={narrow}
-                                showHost={model.showHost}
-                                expandedFlowMode={kind === 'flow'}
-                                now={now}
-                                onSelect={handleSelectRow}
-                                onSelectStep={handleSelectStep}
-                                onTogglePick={togglePicked}
-                                onToggleSubs={toggleSubs}
-                                onRequestStop={(target) => setStopTargets([target])}
-                                onRequestDelete={setDeleteTarget}
-                              />
-                            ))}
-                        </section>
-                      )
-                    })}
-
-                    {/* Idle ordinary sessions foldable section under Sessions filter */}
-                    {kind === 'chat' && model.idleSessions.length > 0 && (
-                      <section
-                        className="k-ov-group k-ov-group--idle"
-                        data-shut={!idleExpanded ? '' : undefined}
-                        aria-label={t('overview.idleSessions')}
-                      >
-                        <button
-                          type="button"
-                          className="k-ov-gh"
-                          aria-expanded={idleExpanded}
-                          onClick={() => setIdleExpanded(!idleExpanded)}
-                        >
-                          <Icon icon={ArrowDown01Icon} size={13} stroke={2} />
-                          <b>{t('overview.idleSessions')}</b>
-                          <span>{model.idleSessions.length}</span>
-                        </button>
-                        {idleExpanded &&
-                          model.idleSessions.map((item) => (
-                            <OverviewRow
-                              key={item.key}
-                              item={item}
-                              selected={selectedItem?.key === item.key}
-                              selectedStepId={null}
-                              pickMode={pickMode}
-                              picked={pickedKeys.includes(item.key)}
-                              subsExpanded={Boolean(expandedSubs[item.key])}
-                              paneOpen={selectedItem !== null}
-                              narrow={narrow}
-                              showHost={model.showHost}
-                              expandedFlowMode={false}
-                              now={now}
-                              onSelect={handleSelectRow}
-                              onSelectStep={handleSelectStep}
-                              onTogglePick={togglePicked}
-                              onToggleSubs={toggleSubs}
-                              onRequestStop={(target) => setStopTargets([target])}
-                              onRequestDelete={setDeleteTarget}
-                            />
-                          ))}
-                      </section>
-                    )}
-
-                    {/* Collapsed quiet projects footer line */}
-                    {kind === 'all' && model.quietProjectsCount > 0 && (
-                      <div className="k-ov-rest">
-                        <Icon icon={Folder01Icon} size={15} stroke={1.7} />
-                        <span>
-                          {t('overview.quietProjects', { count: model.quietProjectsCount })}
-                        </span>
-                      </div>
-                    )}
-                  </>
+                        {/* Collapsed quiet projects footer line */}
+                        {kind === 'all' && model.quietProjectsCount > 0 && (
+                          <div className="k-ov-rest">
+                            <Icon icon={Folder01Icon} size={15} stroke={1.7} />
+                            <span>
+                              {t('overview.quietProjects', { count: model.quietProjectsCount })}
+                            </span>
+                          </div>
+                        )}
+                      </>
+                    )
+                  })()
                 )}
                 <HostCardSlot
                   slot="overview.card"

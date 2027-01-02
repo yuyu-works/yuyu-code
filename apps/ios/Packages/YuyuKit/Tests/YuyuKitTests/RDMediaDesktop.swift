@@ -269,13 +269,15 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
     try await stream.write(RemoteDesktopBinaryCodec.encodeControlMessage(json))
   }
 
-  func ready(codec: JSONValue? = "h264", rate: Bool = true, id: JSONValue? = nil, sharing: Bool = false) async throws {
+  func ready(
+    codec: JSONValue? = "h264", rate: Bool = true, id: JSONValue? = nil, sharing: Bool = false, pictures: Bool = true
+  ) async throws {
     try await waitForMedia { self.video != nil }
     let count = controls.count
     var value: JSONObject = [
       "type": "session.ready", "viewerId": id ?? viewer, "mode": "control",
       "displays": [["id": 1, "index": 0]],
-      "capabilities": rate ? ["video.rate"] : [],
+      "capabilities": .array((rate ? ["video.rate"] : []) + (pictures ? ["cursor.image"] : [])),
     ]
     value["codec"] = codec
     if sharing {

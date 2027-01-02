@@ -282,10 +282,77 @@ enum BotDisplay {
   /// Human-readable reasoning effort label for a Bot (`nil` when model default).
   @MainActor
   static func effortDisplayName(for bot: BotView, on host: HostModel) -> String? {
-    guard let raw = host.formatEffortChoiceLabel(agentId: bot.agentId, model: bot.model, effort: bot.effort) else {
+    effortDisplayName(agentId: bot.agentId, model: bot.model, effort: bot.effort, on: host)
+  }
+
+  /// Human-readable reasoning effort label for an explicit agent/model/effort tuple (`nil` when model default).
+  @MainActor
+  static func effortDisplayName(
+    agentId: String, model: String?, effort: String?, on host: HostModel
+  ) -> String? {
+    guard let raw = host.formatEffortChoiceLabel(agentId: agentId, model: model, effort: effort) else {
       return nil
     }
     return raw.prefix(1).uppercased() + raw.dropFirst()
+  }
+
+  /// Summary label for the Bot's dispatched work model row ("Same as main chat" when unset).
+  @MainActor
+  static func workModelSummary(for bot: BotView, on host: HostModel) -> String {
+    guard let work = bot.work else {
+      return String(localized: "Same as main chat", table: "Yuyu")
+    }
+    let agentName = BotWorkModel.displayAgentName(
+      for: work.agentId,
+      in: host.agents,
+      agentOrder: host.effectiveAgentOrder
+    )
+    let modelName = work.model.map { host.modelTitle($0, agentId: work.agentId).words }
+    let effortName = effortDisplayName(agentId: work.agentId, model: work.model, effort: work.effort, on: host)
+    return [agentName, modelName == agentName ? nil : modelName, effortName]
+      .compactMap { $0 }
+      .joined(separator: " · ")
+  }
+
+  /// Formatted spend line and separate missing-hosts note shown under a Bot's profile header.
+  struct SpendDisplay: Equatable {
+    var spendSegments: [String]
+    var missingHostsNote: String?
+  }
+
+  /// Localized spend header content for a Bot, or `nil` when there is neither usage nor missing hosts.
+  static func spendDisplay(for spend: BotSpend) -> SpendDisplay? {
+    let symbols = UsageCurrencySymbols(spend.currencies)
+    guard
+      let parts = spend.displayParts(
+        formatCost: { amount, currency in UsageFormat.cost(amount, currency, symbols: symbols) },
+        formatTokens: { tokens in String(localized: "\(UsageFormat.tokens(tokens)) tokens") }
+      )
+    else { return nil }
+
+    var segments: [String] = []
+    if let total = parts.total {
+      segments.append(String(localized: "Today \(total)", table: "Yuyu"))
+      if let chat = parts.chat {
+        segments.append(String(localized: "Chat \(chat)", table: "Yuyu"))
+      }
+      if let work = parts.work {
+        segments.append(String(localized: "Work \(work)", table: "Yuyu"))
+      }
+    }
+
+    let missingNote: String? =
+      switch parts.missingNote {
+      case .one(let host):
+        String(localized: "Spend on \(host) isn’t included", table: "Yuyu")
+      case .many(let firstHost, let count):
+        String(localized: "Spend on \(count) computers, including \(firstHost), isn’t included", table: "Yuyu")
+      case nil:
+        nil
+      }
+
+    guard !segments.isEmpty || missingNote != nil else { return nil }
+    return SpendDisplay(spendSegments: segments, missingHostsNote: missingNote)
   }
 
   /// Combines `host.botTargets` with locally cached `app.hosts` so local and paired remote hosts

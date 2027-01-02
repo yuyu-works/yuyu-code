@@ -685,6 +685,7 @@ import type {
   TaskWorktreeRemoved,
   TaskWorktreeChoice,
 } from './workflow'
+import type { BotSpend, SessionSpend, SpendRange } from './bot-spend'
 import type { ClockRequest, UsageScope, UsageStatus, UsageSummary, UsageTotal } from './usage'
 import type {
   AgentId,
@@ -2789,7 +2790,7 @@ export interface HostContract
   // Returns tracked Skill last-used timestamps and recent 7-day rollbackable Skill updates.
   'market.skillUsage': { params: void; result: MarketSkillUsageResult }
   // Rolls back a recently updated Skill to its previous version on disk.
-  'market.rollBackSkill': { params: { id: string }; result: MarketSkill }
+  'market.rollBackSkill': { params: { id: string; updatedAt?: number }; result: MarketSkill }
   /** Takes back a skill removed in the last minutes, as it was, while its files are kept. */
   'market.restoreSkill': { params: { id: string }; result: MarketSkill }
   // 读取 Kettu 内置 kettu-* 技能列表、启停状态及文件内容。
@@ -3227,7 +3228,7 @@ export interface HostContract
   }
   // Routines: the saved prompts and their runs. See routines.
   'routines.list': { params: void; result: RoutineList }
-  'routines.create': { params: RoutineDraft; result: RoutineView }
+  'routines.create': { params: RoutineDraft & { requestId?: string }; result: RoutineView }
   'routines.update': {
     params: { routineId: string; changes: RoutineChanges; shown?: ShownPart[] }
     result: RoutineView
@@ -3266,6 +3267,7 @@ export interface HostContract
   'routines.markSeen': { params: { routineId: string }; result: void }
   // Bots: persistent coordinators, external channels, and dispatch ledger.
   'bots.list': { params: void; result: BotList }
+  'bots.spend': { params: SpendRange & { botId: string }; result: BotSpend }
   'bots.get': { params: { botId: string }; result: BotView }
   /** What a Bot's view leaves out of lists that grow without end, a page at a time. */
   'bots.chats': { params: BotChatsQuery; result: BotChatsResult }
@@ -4813,6 +4815,7 @@ export interface HostContract
     }
     result: UsageSummary
   }
+  'usage.sessions': { params: SpendRange & { sessionIds: string[] }; result: SessionSpend }
   'usage.total': { params: { from: number; to: number }; result: UsageTotal }
   'usage.status': { params: void; result: UsageStatus }
   // Resolves once the scan is done; does nothing while Usage on this computer is off.
@@ -5947,6 +5950,7 @@ export const HOST_METHODS = [
   'routines.countRemoved',
   'routines.markSeen',
   'bots.list',
+  'bots.spend',
   'bots.get',
   'bots.chats',
   'bots.requests',
@@ -6187,6 +6191,7 @@ export const HOST_METHODS = [
   'media.open',
   'media.authorize',
   'usage.summary',
+  'usage.sessions',
   'usage.total',
   'usage.status',
   'usage.sync',

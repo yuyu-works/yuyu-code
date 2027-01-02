@@ -505,6 +505,57 @@ export function deriveHostRelayCapabilities(
   return caps;
 }
 
+export interface DirectOnlyUnreachableInput {
+  host: HostSummary | undefined;
+  recordKnown: boolean;
+  relay: HostRelay | undefined;
+  hasDirectAddress?: boolean;
+  restarting?: boolean;
+}
+
+/** Whether a computer's stored relay metadata still offers at least one usable relay. */
+export function hasUsableHostRelay(relay: HostRelay | undefined): boolean {
+  if (relay === undefined) return false;
+  if (relay.groups === undefined) return true;
+  if (relay.groups.length > 0) return true;
+  return hostOwnRelays(relay, RELAY_URL).some((ep: OwnRelayEndpoint): boolean => ep.url.length > 0);
+}
+
+/**
+ * True only when this device's readable record for the computer has direct address(es) with no
+ * usable relay and the computer is currently unreachable without a more specific reason.
+ */
+export function isDirectOnlyUnreachableHost(input: DirectOnlyUnreachableInput): boolean {
+  const host = input.host;
+  if (host === undefined || !input.recordKnown) return false;
+  if (input.restarting === true) return false;
+  if (host.connection !== 'offline') return false;
+  if (resolveSignalOf(host) !== 'unreachable') return false;
+  if (host.connectionReason !== undefined && host.connectionReason.length > 0) return false;
+  const hasDirect = input.hasDirectAddress !== undefined
+    ? input.hasDirectAddress
+    : host.addresses.length > 0;
+  if (!hasDirect) return false;
+  return !hasUsableHostRelay(input.relay);
+}
+
+/** True only when `deviceInfo.deviceType` explicitly reports a phone; tablets and unknown devices use "this device". */
+export function isPhoneDeviceType(deviceType: string | undefined): boolean {
+  return (deviceType ?? '').toLowerCase() === 'phone';
+}
+
+export function directOnlyUnreachableDetailText(language: string, isPhone: boolean): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  if (zh) {
+    return isPhone
+      ? '它没开中继，手机要和它在同一个 Wi-Fi。已经在同一个 Wi-Fi 的话，看看那台电脑的防火墙有没有放行鱼鱼 Code。'
+      : '它没开中继，这台设备要和它在同一个 Wi-Fi。已经在同一个 Wi-Fi 的话，看看那台电脑的防火墙有没有放行鱼鱼 Code。';
+  }
+  return isPhone
+    ? 'Its relay is off, so your phone needs to be on the same Wi-Fi. If it already is, check that the computer’s firewall allows Yuyu Code.'
+    : 'Its relay is off, so this device needs to be on the same Wi-Fi. If it already is, check that the computer’s firewall allows Yuyu Code.';
+}
+
 export function isDualRelayHost(caps: HostRelayCapabilities): boolean {
   let slotCount = 0;
   if (caps.groups !== undefined && caps.groups.length > 0) {

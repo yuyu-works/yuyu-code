@@ -52,10 +52,18 @@ struct BotDispatchSession: Identifiable {
         append(target, nil, job)
       }
     }
+    var cachedSnapshots: [BotHomeHostSnapshot]?
+    func snapshots() -> [BotHomeHostSnapshot] {
+      if let cachedSnapshots { return cachedSnapshots }
+      let built = app.botHomeHostSnapshots()
+      cachedSnapshots = built
+      return built
+    }
     for target in app.hosts {
       for summary in target.summaries.values
       where summary.isBotWork && summary.archivedAt == nil && summary.parentId == nil {
-        guard let ref = summary.bot, ref.botId == item.bot.id, (ref.homeHostId ?? target.id) == item.host.id,
+        guard let ref = summary.bot, ref.botId == item.bot.id,
+          app.resolveBotHomeHost(for: ref, on: target.id, snapshotsProvider: snapshots) == item.host.id,
           seen.insert("\(target.id)/\(summary.id)").inserted
         else { continue }
         append(target, summary, nil)
@@ -157,11 +165,7 @@ struct BotWorkSessionsPage: View {
       let openGroups = expansion.visibleExpanded(for: slots, scope: row.id, searching: searching)
       let beforeCard = !shown.isEmpty && plan.startsWithCard(open: openGroups, expanded: searching)
       let sync = ExpansionSync(scope: row.id, slots: slots, searching: searching)
-      let count = ArchivedSessionsModel.filter(
-        host.archivedSessions,
-        project: .project(first.projectPath),
-        botId: ref.botId
-      ).count
+      let count = archivedCount(host: host, projectPath: first.projectPath, ref: ref)
       List {
         if !host.state.isConnected { SessionListOffline(host: host) }
         if let home = item?.host, home !== host && !home.state.isConnected { SessionListOffline(host: home) }
@@ -220,5 +224,23 @@ struct BotWorkSessionsPage: View {
         if let item { BotListNewChat(item: item) }
       }
     }
+  }
+
+  private func archivedCount(host: HostModel, projectPath: String, ref: BotSessionRef) -> Int {
+    var cachedSnapshots: [BotHomeHostSnapshot]?
+    func snapshots() -> [BotHomeHostSnapshot] {
+      if let cachedSnapshots { return cachedSnapshots }
+      let built = app.botHomeHostSnapshots()
+      cachedSnapshots = built
+      return built
+    }
+    let botHomeHostId = app.resolveBotHomeHost(for: ref, on: host.id, snapshotsProvider: snapshots)
+    return ArchivedSessionsModel.filter(
+      host.archivedSessions,
+      project: .project(projectPath),
+      botId: ref.botId,
+      botHomeHostId: botHomeHostId,
+      resolveBotHomeHost: { app.resolveBotHomeHost(for: $0, on: host.id, snapshotsProvider: snapshots) }
+    ).count
   }
 }

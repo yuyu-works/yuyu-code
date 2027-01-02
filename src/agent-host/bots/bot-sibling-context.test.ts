@@ -292,6 +292,8 @@ describe('Bot sibling chat initial <kettu-bot-context> and frozen prompt prefix 
       git: () => null,
       events,
       settings: () => ({ startModes: {} }) as never,
+      botCompactChat: (botId, sessionId, chatId) =>
+        botManagerRef.current?.compactChat(botId, sessionId, chatId) ?? null,
       botMainContext: (botId, sessionId, options) =>
         botManagerRef.current?.mainContextPreamble(botId, sessionId, options) ??
         Promise.resolve(null),
@@ -403,6 +405,42 @@ describe('Bot sibling chat initial <kettu-bot-context> and frozen prompt prefix 
       acpIdOf,
     }
   }
+
+  it('points to local compaction notes without copying summaries into chat prefixes', async () => {
+    const stack = await setupStack()
+    const bot = await stack.botManager.create({
+      name: 'Ops',
+      handle: 'ops',
+      agentId: 'claude-code',
+    })
+    const main = await stack.botManager.sendMain({ botId: bot.id, text: 'Start' })
+    const first = stack.newSessionsByAcp.get(await stack.acpIdOf(main.sessionId))!
+    expect(first.options?.botContext).not.toContain('state-auto')
+    await first.options!.onCompactSummary!('Private main summary')
+    const notes = path.join(first.cwd, 'notes')
+    expect(await readFile(path.join(notes, 'state-auto.md'), 'utf8')).toContain(
+      'Private main summary',
+    )
+    const { chatId } = await stack.botManager.newChat(bot.id)
+    const sibling = await stack.botManager.sendChat({ botId: bot.id, chatId, text: 'Side' })
+    const second = stack.newSessionsByAcp.get(await stack.acpIdOf(sibling.sessionId))!
+    expect(second.options?.botContext).toContain('notes/state-auto.md')
+    expect(second.options?.botContext).not.toContain('Private main summary')
+    await second.options!.onCompactSummary!('Private sibling summary')
+    expect(await readFile(path.join(notes, `state-auto.chat.${chatId}.md`), 'utf8')).toContain(
+      'Private sibling summary',
+    )
+    expect(await readFile(path.join(notes, 'state-auto.md'), 'utf8')).toContain(
+      'Private main summary',
+    )
+    await stack.botManager.resetMain(bot.id)
+    const next = await stack.botManager.sendMain({ botId: bot.id, text: 'Continue' })
+    expect(next.sessionId).not.toBe(main.sessionId)
+    const reopened = stack.newSessionsByAcp.get(await stack.acpIdOf(next.sessionId))!
+    expect(reopened.options?.botContext).toMatch(/notes\/state-auto\.md.*\n<\/kettu-bot-context>/)
+    expect(reopened.options?.botContext).not.toContain('Private main summary')
+    expect(reopened.options?.botContext).not.toContain(`state-auto.chat.${chatId}.md`)
+  })
 
   it('freezes sibling framing and handoff brief on turn 1 for open_bot_chat(start_turn=false) without leaking to main chat', async () => {
     const stack = await setupStack()

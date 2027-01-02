@@ -19,11 +19,27 @@ struct InboxDetailPage: View {
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ScaledMetric(relativeTo: .body) private var contextBodySize: CGFloat = 17
   @State private var current: InboxDetailRoute
   @State private var loadingRoute: InboxDetailRoute?
   @State private var pendingSource: (owner: PairingAccount, store: KnownHostStore, host: HostModel)?
   @State private var isPageVisible = false
   @State private var readTracker = InboxDetailReadTracker()
+  @State private var openedFile: InboxOpenedFile?
+  @State private var viewingMedia: InboxOpenedMedia?
+
+  private struct InboxOpenedFile: Identifiable {
+    let host: HostModel
+    let projectPath: String
+    let target: FileTarget
+    var id: String { "\(host.id)::\(projectPath)::\(target.id)" }
+  }
+
+  private struct InboxOpenedMedia: Identifiable {
+    let id = UUID()
+    let host: HostModel
+    let target: MediaTarget
+  }
 
   init(initialRoute: InboxDetailRoute, embedded: Bool = false) {
     self.initialRoute = initialRoute
@@ -101,6 +117,20 @@ struct InboxDetailPage: View {
       else { return }
       resolvePending(nil)
     }
+    .sheet(item: $openedFile) { opened in
+      NavigationStack {
+        FilePreview(host: opened.host, projectPath: opened.projectPath, target: opened.target, change: nil)
+          .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+              Button("Close", image: .close) { openedFile = nil }
+            }
+          }
+      }
+      .popHost()
+    }
+    .fullScreenCover(item: $viewingMedia) { media in
+      MediaViewer(host: media.host, items: media.target.items, start: media.target.index)
+    }
   }
 
   private func rememberPendingSource() {
@@ -153,6 +183,8 @@ struct InboxDetailPage: View {
     if current != route {
       readTracker.reset()
       pendingSource = nil
+      openedFile = nil
+      viewingMedia = nil
     }
     current = route
     rememberPendingSource()
@@ -194,12 +226,12 @@ struct InboxDetailPage: View {
     return ScrollViewReader { proxy in
       ScrollView {
         VStack(alignment: .leading, spacing: 0) {
-          if let bot = info.bot, let host {
+          if let bot = info.bot, let botHost = info.botHost {
             HStack(spacing: 8) {
               BotAvatarView(
                 avatar: bot.avatar,
                 size: 24,
-                host: host,
+                host: botHost,
                 botId: bot.id,
                 fallbackName: bot.name,
                 ground: Palette.app,
@@ -243,13 +275,17 @@ struct InboxDetailPage: View {
             .padding(.top, 5)
 
           if let context = item.context, !context.isEmpty {
-            Text(verbatim: context)
-              .font(Typography.scaled(17, relativeTo: .body))
-              .tracking(-0.2)
-              .foregroundStyle(Palette.ink)
-              .lineSpacing(4)
-              .fixedSize(horizontal: false, vertical: true)
-              .padding(.top, 9)
+            MarkdownText(
+              markdown: context,
+              font: Typography.scaled(17, relativeTo: .body),
+              tallAt: contextBodySize,
+              projectPath: item.projectPath ?? info.summary?.projectPath
+            )
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.artifactLinkHost, host)
+            .environment(\.threadRefs, host?.threadRefs)
+            .environment(\.openFileLink, fileLinkOpener(for: item, host: host, summary: info.summary))
+            .padding(.top, 9)
           }
 
           if !isSummary, let options = item.options, !options.isEmpty {
@@ -345,7 +381,8 @@ struct InboxDetailPage: View {
               let submission = AgentInboxHandOffSubmission.resolve(item: item, selectedOption: activeOption)
               let label = submission.label == .done ? String(localized: "Done") : nil
               submit(
-                host: host, generation: generation, thread: thread, draft: draft, answer: submission.answer, label: label)
+                host: host, generation: generation, thread: thread, draft: draft, answer: submission.answer,
+                label: label)
             },
             onApprove: {
               submitApproval(host: host, generation: generation, thread: thread, draft: draft, submission: primary)
@@ -460,7 +497,8 @@ struct InboxDetailPage: View {
           let sender = thread.sender
           let route = current
           Task {
-            guard isPageVisible, current == route, let removal = await app.agentInbox.removeSender(host: host, thread: thread)
+            guard isPageVisible, current == route,
+              let removal = await app.agentInbox.removeSender(host: host, thread: thread)
             else { return }
             if !embedded, isPageVisible, current == route { dismiss() }
             app.toast = Toast(
@@ -734,15 +772,64 @@ struct InboxDetailPage: View {
     return (String(localized: "Open session"), isFailed)
   }
 
+  private func fileLinkOpener(
+    for item: AgentInboxItem, host: HostModel?, summary: SessionSummary?
+  ) -> OpenFileLinkAction? {
+    let roots = LocalFileLink.inboxRoots(itemProjectPath: item.projectPath, summary: summary)
+    guard let host, !roots.isEmpty else { return nil }
+    return OpenFileLinkAction { url in
+      let currentRoots = LocalFileLink.inboxRoots(
+        itemProjectPath: item.projectPath, summary: host.summary(item.sessionId))
+      return openFileLink(
+        url, host: host, roots: currentRoots.isEmpty ? roots : currentRoots, sessionId: item.sessionId)
+    }
+  }
+
+  private func openFileLink(_ url: URL, host: HostModel, roots: [String], sessionId: String) -> Bool {
+    guard let rawTarget = LocalFileLink.unwrap(url),
+      let resolved = LocalFileLink.classify(rawTarget, roots: roots)
+    else { return false }
+    switch resolved.action {
+    case .media(let path, _):
+      if let root = resolved.matchedRoot ?? roots.first,
+        let mediaItem = MediaItem(path: path, projectPath: root, sessionId: sessionId)
+      {
+        viewingMedia = InboxOpenedMedia(host: host, target: MediaTarget(items: [mediaItem], index: 0))
+      } else {
+        app.toast = Toast(message: String(localized: "Can't open this file link."), action: String(localized: "OK")) {}
+      }
+    case .projectFile(let relativePath, let line):
+      guard let root = resolved.matchedRoot ?? roots.first else {
+        app.toast = Toast(message: String(localized: "Can't open this file link."), action: String(localized: "OK")) {}
+        return true
+      }
+      openedFile = InboxOpenedFile(host: host, projectPath: root, target: FileTarget(path: relativePath, line: line))
+    case .audio:
+      app.toast = Toast(message: String(localized: "Can't open this file link."), action: String(localized: "OK")) {}
+    case .unreadable(_, let reason):
+      let message: String =
+        switch reason {
+        case .outsideProject: String(localized: "This file is outside the project.")
+        case .traversal, .invalid: String(localized: "Can't open this file link.")
+        }
+      app.toast = Toast(message: message, action: String(localized: "OK")) {}
+    }
+    return true
+  }
+
   private func openFullSession(host: HostModel, thread: InboxSenderThread, info: InboxSenderInfo) {
     let item = thread.latest
     guard app.pairedBotHomeHost(host.id) === host else { return }
     if case .message = current {
-      app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
+      if let route = app.botChatRoute(for: info.summary ?? host.summary(item.sessionId), on: host) {
+        app.open(.botChat(route))
+      } else {
+        app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
+      }
       return
     }
     if item.autoArchiveSummary == true {
-      app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
+      app.openSessionOrBotChat(item.sessionId, on: host, summary: info.summary, regular: splitCanDockColumns)
     } else if let task = info.task {
       app.open(TaskRef(hostId: host.id, taskId: task.id))
     } else if thread.sender.kind == .routine, let routine = info.routine,
@@ -750,9 +837,25 @@ struct InboxDetailPage: View {
     {
       app.open(.routineRun(RoutineRunRef(host: host, routine: routine, run: run, sessionId: item.sessionId)))
     } else if thread.sender.kind == .bot {
-      app.open(BotRef(hostId: host.id, botId: thread.sender.id))
+      switch app.inboxBotTarget(for: thread) {
+      case .bot(let hostId, let botId):
+        if let chat = app.botChatRoute(for: info.summary ?? host.summary(item.sessionId), on: host) {
+          app.open(.botChat(chat))
+        } else {
+          app.open(BotRef(hostId: hostId, botId: botId))
+        }
+      case .session(let hostId, let sessionId):
+        if let targetHost = app.host(hostId) {
+          app.openSessionOrBotChat(
+            sessionId, on: targetHost,
+            summary: targetHost.id == host.id ? info.summary : nil,
+            regular: splitCanDockColumns)
+        } else {
+          app.open(SessionRef(hostId: hostId, sessionId: sessionId), regular: splitCanDockColumns)
+        }
+      }
     } else {
-      app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
+      app.openSessionOrBotChat(item.sessionId, on: host, summary: info.summary, regular: splitCanDockColumns)
     }
   }
 
@@ -1076,7 +1179,7 @@ struct InboxDetailPage: View {
       {
         Button("Full session") {
           guard app.pairedBotHomeHost(hostId) === host else { return }
-          app.open(SessionRef(hostId: hostId, sessionId: sessionId), regular: splitCanDockColumns)
+          app.openSessionOrBotChat(sessionId, on: host, regular: splitCanDockColumns)
         }
       }
     }

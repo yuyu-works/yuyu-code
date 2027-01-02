@@ -5,6 +5,8 @@
 // `rd/video` streams per viewer.
 
 import { desktopReason } from '@shared/message-templates'
+import { AUDIO_MUTE, isMuteState, type MuteState } from '@shared/remote-desktop-mute'
+import { stat } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -51,6 +53,8 @@ import {
 import { MacInput } from './mac-input'
 
 const READY_TIMEOUT_MS = 10_000
+// CoreAudio can finish a pending mute after the previous process has exited.
+const MUTE_OBSERVATION_MS = 30_000
 const STDIO_RPC_TIMEOUT_MS = 10_000
 const SOCKET_CONNECT_TIMEOUT_MS = 5_000
 const QUIT_WAIT_MS = 1_000
@@ -133,6 +137,10 @@ export interface RemoteDesktopPluginBridge {
   ensureStarted(binaryPath: string, assertAllowed?: () => void): Promise<RemoteDesktopPluginState>
   probe(): Promise<RemoteDesktopPluginState>
   requestPermission(permission: RemoteDesktopPermissionKind): Promise<RemoteDesktopPluginState>
+  recoverAudio?(binaryPath: string): Promise<void>
+  stopAfterAudioRecovery?(idle: () => boolean, stop: () => Promise<void>): Promise<void>
+  setMute?(on: boolean): boolean
+  onMuteState?(listener: (state: MuteState) => void): () => void
   openAudio?(
     params: Parameters<RemoteDesktopPluginBridge['openViewerStreams']>[0],
     signal?: AbortSignal,
@@ -149,6 +157,7 @@ export interface RemoteDesktopPluginBridge {
 
 export interface LocalRemoteDesktopPluginBridgeOptions {
   platform?: NodeJS.Platform
+  dataDir?: string | undefined
   socketDir?: string
   spawnProcess?: NativeProcessSpawner
   /** Optional external PluginStreamBus (defaults to an isolated local bus for this plugin). */
@@ -550,10 +559,118 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     }
   }
 
+  private recovery?: Promise<void> | undefined
+  private recoveryAbort?: AbortController | undefined
+  private audioIdleTimer?: ReturnType<typeof setTimeout> | undefined
+
+  private async hasMuteRecord(dir: string): Promise<boolean> {
+    try {
+      return (await stat(join(dir, 'audio-mute.json'))).isFile()
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        this.log.warn('Cannot check audio recovery record')
+      return false
+    }
+  }
+
+  async stopAfterAudioRecovery(idle: () => boolean, stop: () => Promise<void>): Promise<void> {
+    const child = this.proc
+    const dir = this.options.dataDir
+    if (
+      this.platform !== 'darwin' ||
+      !child ||
+      !dir ||
+      !this.state.capabilities.includes(AUDIO_MUTE)
+    )
+      return stop()
+    if (this.audioIdleTimer) return
+    const recorded = await this.hasMuteRecord(dir)
+    const stillIdle = () => this.proc === child && !this.stopping && idle()
+    if (!stillIdle() || this.audioIdleTimer) return
+    if (!recorded) return stop()
+    // Leave room for the final read and per-channel restore, then recheck all
+    // idle guards. An explicit stop or exit always cancels this grace period.
+    this.audioIdleTimer = setTimeout(() => {
+      this.audioIdleTimer = undefined
+      if (stillIdle()) void stop()
+    }, MUTE_OBSERVATION_MS + 2_000)
+    this.audioIdleTimer.unref?.()
+  }
+
+  private clearAudioIdleTimer(): void {
+    clearTimeout(this.audioIdleTimer)
+    this.audioIdleTimer = undefined
+  }
+
+  async recoverAudio(binaryPath: string): Promise<void> {
+    const dir = this.options.dataDir
+    if (!dir || this.proc || this.starting || this.recovery) return
+    if (this.platform === 'darwin') this.recoveryAbort = new AbortController()
+    this.recovery = this.restoreOutput(binaryPath, dir, this.recoveryAbort?.signal).finally(() => {
+      this.recovery = undefined
+      this.recoveryAbort = undefined
+    })
+    return this.recovery
+  }
+
+  private async restoreOutput(binaryPath: string, dir: string, signal?: AbortSignal) {
+    try {
+      if (!(await this.hasMuteRecord(dir))) return
+      if (signal?.aborted) return
+      const spawn = this.options.spawnProcess ?? spawnManagedNativeProcess
+      const child = await spawn(binaryPath, {
+        ...sanitizedNativeEnv({ platform: this.platform }),
+        YUYU_RD_DATA_DIR: dir,
+        YUYU_RD_RESTORE_ONLY: '1',
+      })
+      await new Promise<void>((resolve) => {
+        const stop = () => child.kill('SIGTERM')
+        const timer = setTimeout(
+          () => {
+            child.kill('SIGKILL')
+            resolve()
+          },
+          this.readyTimeoutMs + (signal ? MUTE_OBSERVATION_MS : 0),
+        )
+        child.onExit(() => {
+          clearTimeout(timer)
+          signal?.removeEventListener('abort', stop)
+          resolve()
+        })
+        if (signal?.aborted) return stop()
+        signal?.addEventListener('abort', stop, { once: true })
+        // Older binaries ignore the environment flag. Never give them a stream bus.
+        child.write('{"type":"quit"}\n')
+      })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.log.warn('Audio recovery failed')
+    }
+  }
+
+  setMute(on: boolean): boolean {
+    if (!this.proc || !this.state.capabilities.includes(AUDIO_MUTE)) return false
+    try {
+      this.proc.write(JSON.stringify({ type: 'rd.audio.mute', on }) + '\n')
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  onMuteState(listener: (state: MuteState) => void) {
+    this.events.on('mute', listener)
+    return () => {
+      this.events.off('mute', listener)
+    }
+  }
+
   async ensureStarted(
     binaryPath: string,
     assertAllowed?: () => void,
   ): Promise<RemoteDesktopPluginState> {
+    // The normal helper resumes from the same journal. Never run two writers.
+    this.recoveryAbort?.abort()
+    if (this.recovery) await this.recovery
     if (this.proc && this.startedBinary === binaryPath && this._runState.state === 'running') {
       return this.state
     }
@@ -796,6 +913,11 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   }
 
   async stop(): Promise<void> {
+    this.clearAudioIdleTimer()
+    if (this.recoveryAbort) {
+      this.recoveryAbort.abort()
+      await this.recovery
+    }
     this.stopping = true
     const proc = this.proc
     this.proc = null
@@ -883,6 +1005,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
 
     const spawnFn = this.options.spawnProcess ?? spawnManagedNativeProcess
     const env = sanitizedNativeEnv({ platform: this.platform })
+    if (this.options.dataDir) env.YUYU_RD_DATA_DIR = this.options.dataDir
 
     let child: ManagedNativeProcess
     try {
@@ -950,6 +1073,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         this.stoppingResolve?.()
       }
       if (this.proc !== child) return
+      this.clearAudioIdleTimer()
       stderr.push(Buffer.from('\n'))
       this.proc = null
       this.startedBinary = null
@@ -1025,6 +1149,10 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     }
     if (msg.type === 'rd.state') {
       this.applyStateFields(msg)
+      return
+    }
+    if (msg.type === 'rd.audio.mute.state' && this._state.capabilities.includes(AUDIO_MUTE)) {
+      if (isMuteState(msg.state)) this.events.emit('mute', msg.state)
       return
     }
     if (msg.type === 'rd.cover.state' && this.currentCover) {

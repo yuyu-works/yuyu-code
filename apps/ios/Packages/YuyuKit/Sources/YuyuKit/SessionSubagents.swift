@@ -140,6 +140,87 @@ public enum SessionSubagents {
   }
 
   /// Direct unarchived sub-agents (`origin == .subagent`) of `sessionId`, ordered oldest first
+  /// using the maintained `HomeTreeIndex` and per-session lookup so callers do not observe the
+  /// entire session dictionary.
+  public static func directSubagents(
+    of sessionId: String,
+    index: HomeTreeIndex,
+    summary: (String) -> SessionSummary?
+  ) -> [SessionSummary] {
+    (index.agents[sessionId] ?? []).compactMap { id in
+      guard id != sessionId else { return nil }
+      return summary(id)
+    }
+  }
+
+  /// Unarchived sub-agents `sessionId` started and the ones those started in turn, using
+  /// `HomeTreeIndex` and per-session lookup.
+  public static func allSubagents(
+    of sessionId: String,
+    index: HomeTreeIndex,
+    summary: (String) -> SessionSummary?
+  ) -> [SessionSummary] {
+    walk(under: sessionId) { (index.agents[$0] ?? []).compactMap(summary) }
+  }
+
+  /// Unarchived user-originated child sub-sessions hanging under `sessionId` in depth-first tree
+  /// order, using `HomeTreeIndex` and per-session lookup.
+  public static func childSessions(
+    of sessionId: String,
+    index: HomeTreeIndex,
+    summary: (String) -> SessionSummary?
+  ) -> [SessionSummary] {
+    var seen: Set<String> = [sessionId]
+    var out: [SessionSummary] = []
+
+    func walk(under id: String) {
+      for kidId in index.kids[id] ?? [] where seen.insert(kidId).inserted {
+        if let kid = summary(kidId) {
+          out.append(kid)
+          walk(under: kidId)
+        }
+      }
+      for agentId in index.agents[id] ?? [] where seen.insert(agentId).inserted {
+        walk(under: agentId)
+      }
+    }
+
+    walk(under: sessionId)
+    return out
+  }
+
+  /// Sub-sessions hanging under `sessionId` at any depth (including under sub-agents) plus its own
+  /// direct sub-agents, oldest first, using `HomeTreeIndex` and per-session lookup.
+  public static func subSessionList(
+    of sessionId: String,
+    index: HomeTreeIndex,
+    summary: (String) -> SessionSummary?
+  ) -> [SessionSummary] {
+    var seen: Set<String> = [sessionId]
+    var out: [SessionSummary] = []
+
+    func below(_ id: String) {
+      for kidId in index.kids[id] ?? [] where seen.insert(kidId).inserted {
+        if let kid = summary(kidId) { out.append(kid) }
+        below(kidId)
+      }
+      for otherId in index.otherKids[id] ?? [] where seen.insert(otherId).inserted {
+        if let other = summary(otherId) { out.append(other) }
+        below(otherId)
+      }
+      for agentId in index.agents[id] ?? [] where seen.insert(agentId).inserted {
+        below(agentId)
+      }
+    }
+
+    below(sessionId)
+    for ownId in index.agents[sessionId] ?? [] {
+      if let own = summary(ownId) { out.append(own) }
+    }
+    return out.sorted(by: oldestFirst)
+  }
+
+  /// Direct unarchived sub-agents (`origin == .subagent`) of `sessionId`, ordered oldest first
   /// by `(createdAt, id)` to match `HomeTree`.
   public static func directSubagents(
     of sessionId: String,

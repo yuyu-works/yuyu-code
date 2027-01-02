@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { sameHostAccount } from '../main/ets/state/AgentSettingsModel.ts';
-import { executeRoutineFullAccessGrant, withRoutineRuns } from '../main/ets/state/RoutineProtocol.ts';
+import { encodeRoutineDraft, executeRoutineFullAccessGrant, withRoutineRuns } from '../main/ets/state/RoutineProtocol.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
@@ -16,6 +16,7 @@ import { allowsNotificationKind } from '../main/ets/state/HostNotificationScope.
 import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
+import { subSessionDraftId } from '../main/ets/state/SubSessionDraft.ts';
 import { workflowNoteId } from '../main/ets/state/WorkflowNote.ts';
 import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
@@ -180,12 +181,12 @@ function storeClass() {
   const source = stripTypeScriptTypes(storeSource.replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
   const deps = {
-    ...kit, sameHostAccount, HostCallError, HostSessions, AttachmentDraft, restoredTile, withRoutineRuns, withSessionChanges, withThread,
+    ...kit, sameHostAccount, HostCallError, HostSessions, AttachmentDraft, encodeRoutineDraft, restoredTile, withRoutineRuns, withSessionChanges, withThread,
     allowsNotificationKind, SUBSCRIPTION_DATES,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, listAllAgentProviders, listModelProviders,
     writeAppearancePref: () => {},
     APPEARANCE_KEY_STAR_RECORD: 'star', util: { generateRandomUUID: randomUUID },
-    ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator, workflowNoteId,
+    ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator, subSessionDraftId, workflowNoteId,
     accountSession: { state: { status: 'signedOut' } }, currentHostStorageScope: () => 'official', LiveHost: { pairingKey: id => id },
     securityLock: { isLocked: false },
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },

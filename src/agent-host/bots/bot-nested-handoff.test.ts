@@ -669,6 +669,45 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
     })
   })
 
+  it('uses the receiving Bot for mentions and handoffs from another Bot’s work', async () => {
+    const manager = makeManager({
+      agents: () => [fakeAgent('claude-code', 'Claude Code'), fakeAgent('codex', 'Codex')],
+    })
+    await loadAndRecover(manager)
+    const a = await createBot(manager, 'Bot A', 'bot-a', 'full')
+    const own = { agentId: 'codex' as const, model: 'gpt-b', effort: 'low' }
+    const b = await manager.create({ name: 'Bot B', handle: 'bot-b', ...own })
+    const task = {
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Build',
+      prompt: 'Build',
+    }
+    const parent = await manager.dispatch({ ...task, botId: a.id })
+    const sessionId = parent.sessionId!
+    const sender = {
+      ...fake.workStates.get(sessionId)!,
+      agentId: 'claude-code' as const,
+      model: 'opus',
+      effort: 'high',
+    }
+    fake.workStates.set('user', sender)
+    fake.workStates.set(sessionId, sender)
+    const mention = await manager.dispatch({
+      ...task,
+      botId: b.id,
+      workspace: true,
+      projectPath: '',
+      source: { kind: 'mention', sessionId: 'user' },
+    })
+    expect.soft(mention).toMatchObject(own)
+    const main = await manager.sendMain({ botId: b.id, text: 'Check releases' })
+    const current = { ...own, model: 'current', effort: 'medium' }
+    fake.workStates.set(main.sessionId, { ...sender, ...current })
+    const sent = await manager.handoff({ botId: b.id, sessionId, text: 'Review the build' })
+    expect((await manager.workOf(b.id, sent.requestId!))[0]).toMatchObject(current)
+  })
+
   it('keeps an archived pause open until the last local handoff settles', async () => {
     const manager = makeManager()
     await loadAndRecover(manager)
@@ -1331,6 +1370,47 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
       data: { reason: 'bot_start_failed' },
     })
     expect(fake.handoffEntries[1]).toMatchObject({ status: 'failed', summary: 'agent offline' })
+  })
+
+  it('checks the selected worker quota before reassigning a job', async () => {
+    const codex = fakeAgent('codex', 'Codex')
+    const manager = makeManager({
+      personalAgentV1: true,
+      agents: () => [
+        fakeAgent('claude-code', 'Claude Code'),
+        {
+          ...codex,
+          limits: [
+            {
+              window: 'five_hour',
+              label: '5-hour',
+              usedPercent: 100,
+              resetsAt: clock + 3600000,
+              state: 'ok',
+              observedAt: clock,
+            },
+          ],
+        },
+      ],
+    })
+    await loadAndRecover(manager)
+    const a = await createBot(manager, 'Bot A', 'bot-a')
+    const b = await createBot(manager, 'Bot B', 'bot-b')
+    await manager.update(b.id, { work: { agentId: 'codex', model: 'gpt-b', effort: 'low' } })
+    const original = await manager.dispatch({
+      botId: a.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Review',
+      prompt: 'Review changes',
+    })
+    await expect(
+      manager.reassign({
+        requestId: original.id,
+        target: { kind: 'bot', botId: b.id },
+      }),
+    ).rejects.toMatchObject({ data: { reason: 'plan_used' } })
+    expect(await manager.workOf(b.id)).toHaveLength(0)
   })
 
   it('reassigns a job whose replacement is done before its dispatch returns', async () => {

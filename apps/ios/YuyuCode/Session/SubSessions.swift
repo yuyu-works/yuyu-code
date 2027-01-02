@@ -9,12 +9,12 @@ import SwiftUI
 extension HostModel {
   /// The unarchived sub-agents a session started, oldest first.
   func subagents(of sessionId: String) -> [SessionSummary] {
-    SessionSubagents.directSubagents(of: sessionId, in: summaries)
+    SessionSubagents.directSubagents(of: sessionId, index: homeIndex, summary: { summary($0) })
   }
 
   /// Those and the sub-agents they started in turn, as the count of the running ones has them.
   func allSubagents(of sessionId: String) -> [SessionSummary] {
-    SessionSubagents.allSubagents(of: sessionId, in: summaries)
+    SessionSubagents.allSubagents(of: sessionId, index: homeIndex, summary: { summary($0) })
   }
 
   /// The session a sub-agent works for in the end, past the sub-agents between them. Its menus name
@@ -32,24 +32,13 @@ extension HostModel {
 
   /// The unarchived user-originated sub-sessions hanging under a session, in tree order.
   func childSessions(of sessionId: String) -> [SessionSummary] {
-    SessionSubagents.childSessions(of: sessionId, in: summaries)
+    SessionSubagents.childSessions(of: sessionId, index: homeIndex, summary: { summary($0) })
   }
 
   /// What hangs under a session, as on the desktop's sidebar: its sub-sessions at any depth, a
   /// sub-agent's included, and its own sub-agents; oldest first, archived ones left out.
   func subSessionList(of sessionId: String) -> [SessionSummary] {
-    let children = Dictionary(grouping: summaries.values.filter { $0.parentId != nil && $0.archivedAt == nil }) {
-      $0.parentId ?? ""
-    }
-    var seen: Set<String> = [sessionId]
-    func below(_ id: String) -> [SessionSummary] {
-      (children[id] ?? []).flatMap { child -> [SessionSummary] in
-        guard seen.insert(child.id).inserted else { return [] }
-        return child.origin == .subagent ? below(child.id) : [child] + below(child.id)
-      }
-    }
-    let own = (children[sessionId] ?? []).filter { $0.origin == .subagent }
-    return (below(sessionId) + own).sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+    SessionSubagents.subSessionList(of: sessionId, index: homeIndex, summary: { summary($0) })
   }
 }
 

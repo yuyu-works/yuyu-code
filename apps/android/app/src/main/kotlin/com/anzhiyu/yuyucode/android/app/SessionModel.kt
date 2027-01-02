@@ -727,7 +727,8 @@ class SessionModel(
         /** Maximum live patch batches buffered while a snapshot is in flight before forcing a resync. */
         internal const val MAX_EARLY_PATCHES = 256
         private const val SNAPSHOT_TIMEOUT_MS = 60_000L
-        private const val OPEN_TIMEOUT_MS = 120_000L
+        /** How long a computer may take to open a session, which can have to start its agent first. */
+        internal const val OPEN_TIMEOUT_MS = 120_000L
         /** How long a message may be on its way before the composer says so. */
         private const val LATE_MS = 400L
         /** Characters that show as nothing or reorder what is shown, as the desktop refuses them. */
@@ -1166,12 +1167,13 @@ class SessionModel(
         return scope.launch {
             try {
                 val page = host.client.page(ref.sessionId, before = before)
+                val decoded = runOffMain(Dispatchers.Default) { ThreadState.decodePage(page) }
                 if (generation != snapshotGeneration || !hasLiveThread) return@launch
                 flushPendingPatches()
                 if (generation != snapshotGeneration || !hasLiveThread) return@launch
                 val cur = _state.value.thread ?: return@launch
                 if (cur.older != before) return@launch
-                cur.applyPage(page)
+                cur.applyDecodedPage(decoded)
                 _state.update { syncWorkflowSuggestions(it.withThread(cur).copy(loadingOlder = false)) }
                 host.cacheThread(cur)
             } catch (error: CancellationException) {

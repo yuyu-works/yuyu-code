@@ -37,7 +37,7 @@ const disk = vi.hoisted(() => ({
   linkError: '',
   cross: false,
   fail: '',
-  renamed: undefined as ((path: string) => void) | undefined,
+  renamed: undefined as ((path: string) => void | Promise<void>) | undefined,
 }))
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>()
@@ -52,7 +52,7 @@ vi.mock('node:fs/promises', async (original) => {
         throw Object.assign(Error('volume'), { code: 'EXDEV' })
       if (to === disk.fail) throw Object.assign(Error('full'), { code: 'ENOSPC' })
       await fs.rename(from, to)
-      disk.renamed?.(to)
+      await disk.renamed?.(to)
     },
   }
 })
@@ -786,6 +786,72 @@ describe('desktop clipboard files', () => {
     expect(f.written).toHaveLength(complete ? 1 : 0)
   })
 
+  it.each(['viewer', 'transfer list', 'before the rename', 'never'])(
+    'leaves the clipboard alone once the last file is cancelled (%s)',
+    async (cancelled) => {
+      const f = await fixture()
+      const token = '8'.repeat(32)
+      const rows: RemoteTransferItem[] = []
+      const page = new PageFiles(f.shelf, {
+        startFileTransfer({ transferId, op, hostId }) {
+          if (op.kind !== 'pull-file') throw Error('Expected a download')
+          void writeFile(op.destPath, 'x').then(() =>
+            clipboardTransferEvent(
+              {
+                id: transferId,
+                hostId,
+                name: op.name,
+                direction: 'download',
+                kind: 'file',
+                bytesDone: 1,
+                bytesTotal: 1,
+                startedAt: 1,
+                updatedAt: 1,
+                state: 'done',
+              },
+              (row) => rows.push(row),
+            ),
+          )
+          return true
+        },
+        cancelFileTransfer() {},
+      })
+      const cancel = () => page.request(1, { op: 'cancel', token })
+      const reached = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
+      disk.renamed = () => {
+        reached.resolve()
+        return held.promise
+      }
+      f.system.mark = async () => {
+        if (cancelled === 'before the rename') await cancel()
+      }
+      const result = page.request(1, {
+        op: 'transfer',
+        token,
+        hostId: 'h',
+        offer: { kind: 'files', count: 1, names: ['a'], total: 1 },
+      })
+      const saved = join(f.download, 'a')
+      if (cancelled === 'before the rename') {
+        expect(await result).toBe('cancelled')
+        expect(await readdir(f.download)).toEqual([])
+        expect(rows.at(-1)).toMatchObject({ state: 'cancelled' })
+        expect(f.written).toEqual([])
+        return
+      }
+      await reached.promise
+      if (cancelled === 'viewer') await cancel()
+      if (cancelled === 'transfer list')
+        expect(reportClipboardTransfer({ id: rows[0]!.id, state: 'cancelled' })).toBe(true)
+      held.resolve()
+      expect(await result).toBe(cancelled === 'never' ? 'done' : 'downloaded')
+      expect(await readFile(saved, 'utf8')).toBe('x')
+      expect(rows.at(-1)).toMatchObject({ state: 'done', savedPath: saved })
+      expect(f.written).toEqual(cancelled === 'never' ? [[saved]] : [])
+    },
+  )
+
   it.each(['owned', 'replacement', 'offline owned', 'offline replacement'])(
     'cleans only a recorded cross-volume temporary file on restart (%s)',
     async (mode) => {
@@ -853,6 +919,63 @@ describe('desktop clipboard files', () => {
       expect(inspected).toBe(true)
       expect(await readFile(user, 'utf8')).toBe('keep')
       expect(await readdir(f.download)).toHaveLength(mode.endsWith('owned') ? 1 : 2)
+    },
+  )
+
+  it.each(['cut short', 'empty', 'without a place', 'naming another file'])(
+    'keeps one damaged journal and what it was about, and cleans the other staged files (%s)',
+    async (damage) => {
+      const f = await fixture()
+      const offer = { kind: 'files' as const, count: 2, names: ['a', 'b'], total: 2 }
+      disk.linkError = 'EXDEV'
+      disk.cross = true
+      // The app ends while the second file is copied to another volume, three times.
+      const stopped = async () => {
+        const paths = await f.shelf.stage(offer)
+        for (const path of paths) await writeFile(path, 'x')
+        const temp = await new Promise<string>((resolve, reject) => {
+          let copies = 0
+          f.system.mark = async (path) => {
+            if (dirname(path) !== f.download || ++copies < 2) return
+            resolve(path)
+            await new Promise(() => {})
+          }
+          f.shelf.finish(paths, offer, true, () => true).catch(reject)
+        })
+        const batch = dirname(paths[0]!)
+        return { batch, temp, journal: join(batch, basename(temp)) }
+      }
+      const [first, broken, last] = [await stopped(), await stopped(), await stopped()]
+      const delivered = ['a', 'a (1)', 'a (2)']
+      expect((await readdir(f.download)).sort()).toEqual(
+        [first, broken, last]
+          .map(({ temp }) => basename(temp))
+          .concat(delivered)
+          .sort(),
+      )
+
+      const whole = await readFile(broken.journal, 'utf8')
+      const damaged = {
+        'cut short': whole.slice(0, -3),
+        empty: '',
+        'without a place': '{}',
+        'naming another file': whole.replace(basename(broken.temp), 'a'),
+      }[damage]!
+      await writeFile(broken.journal, damaged)
+      // Nothing here makes folders, so this one is not surely its own.
+      await mkdir(join(broken.batch, 'folder'))
+      for (const { batch } of [first, broken, last]) await utimes(batch, 0, 0)
+
+      for (let start = 0; start < 2; start++) {
+        await new FileShelf(f.system).clean()
+        for (const { batch } of [first, last])
+          await expect(lstat(batch)).rejects.toMatchObject({ code: 'ENOENT' })
+        expect((await readdir(broken.batch)).sort()).toEqual([basename(broken.journal), 'folder'])
+        expect(await readFile(broken.journal, 'utf8')).toBe(damaged)
+        expect((await readdir(f.download)).sort()).toEqual([basename(broken.temp), ...delivered])
+        for (const name of delivered)
+          expect(await readFile(join(f.download, name), 'utf8')).toBe('x')
+      }
     },
   )
 

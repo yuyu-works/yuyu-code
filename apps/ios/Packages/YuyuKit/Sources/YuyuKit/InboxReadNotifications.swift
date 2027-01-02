@@ -43,7 +43,9 @@ public struct InboxReadNotifications: Equatable, Sendable {
       return matches.filter { $0.notice?.inboxItemId == inboxItemId && $0.notice?.keepsAnswerFeedback != true }
         .map(\.identifier)
     }
-    if matches.count == 1, let only = matches.first, only.notice?.keepsAnswerFeedback != true {
+    // Feedback about an answer stays and does not count. Beside it, only a lone request may go.
+    let others = matches.filter { $0.notice?.keepsAnswerFeedback != true }
+    if others.count == 1, let only = others.first, matches.count == 1 || only.notice?.isUnnumberedRequest == true {
       return [only.identifier]
     }
     guard let known else { return [] }
@@ -53,6 +55,12 @@ public struct InboxReadNotifications: Equatable, Sendable {
       else { return nil }
       return entry.identifier
     }
+  }
+}
+
+extension PushNotice {
+  fileprivate var isUnnumberedRequest: Bool {
+    kind == .permission && requestId?.isEmpty == false && inboxItemId == nil
   }
 }
 

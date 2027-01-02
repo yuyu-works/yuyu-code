@@ -138,7 +138,12 @@ final class HostModel: Identifiable {
   private(set) var cachedHomeTree: [HomeNode] = []
   /// The same parents by Home's groups, in the order each shows.
   private(set) var homeGroups = HomeGroups()
-  @ObservationIgnored var homeIndex = HomeTreeIndex()
+  /// Home's Needs you parents, updated only when they change so request reads and the request bar
+  /// ignore updates to unrelated sessions.
+  private(set) var cachedNeedsYou: [HomeNode] = []
+  /// Incremented only when any session's `acpSessionId` is added, removed, or changed.
+  private(set) var acpSessionIdGeneration = 0
+  private(set) var homeIndex = HomeTreeIndex()
   @ObservationIgnored var workflowSnapshots: [String: TaskView] = [:]
   @ObservationIgnored private var workflowNotes: [String: WorkflowNote] = [:]
   /// Workflows asked to stop whose answer has not come.
@@ -163,6 +168,8 @@ final class HostModel: Identifiable {
   private(set) var cachedPermissionCountByProject: [String?: Int] = [:]
   private(set) var cachedOverviewBadge = 0
   private(set) var cachedReadyCount = 0
+  /// 当前宿主机上处于等待用户审批的 Bot 对话会话（`bot_main`，含已上报的 `bot_work_request` 与授权请求）。
+  private(set) var waitingBotMainSessions: [SessionSummary] = []
   private(set) var projects: [Project] = []
   /// The No project group's orders; nil until a host that keeps them has said.
   private(set) var noProject: NoProject?
@@ -247,6 +254,14 @@ final class HostModel: Identifiable {
   @ObservationIgnored private(set) lazy var threadRefs = ThreadRefDirectory(host: self)
   /// Its load, while something on screen follows it.
   @ObservationIgnored private(set) lazy var load = HostLoadModel(host: self)
+  @ObservationIgnored private var createdBotSpends: BotSpendStore?
+  /// Shared per-Bot daily spend cache and poller while any Bot page on this host is in front.
+  var botSpends: BotSpendStore {
+    if let createdBotSpends { return createdBotSpends }
+    let store = BotSpendStore(host: self)
+    createdBotSpends = store
+    return store
+  }
 
   @ObservationIgnored private var sessionModels: [String: SessionModel] = [:]
   /// The sessions whose screens were in front last, the latest last: their threads stay when no
@@ -260,6 +275,11 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var task: Task<Void, Never>?
   /// Active full reload triggered by a non-resumed connection; cancelled when a newer connect or disconnect occurs.
   @ObservationIgnored private var reloadTask: Task<Void, Never>?
+  private enum WelcomeRefresh {
+    case reload(Int)
+    case resume
+  }
+  @ObservationIgnored private var deferredWelcome: WelcomeRefresh?
   /// Lightweight coalesced `sessions.list` refresh used on foreground return, resumed reconnect, or global resync.
   @ObservationIgnored private var sessionsRefreshTask: Task<Void, Never>?
   @ObservationIgnored private var sessionsRefreshPending = false
@@ -362,6 +382,14 @@ final class HostModel: Identifiable {
   /// Whether the host keeps the chats of a Bot that moves away. An older one deletes them.
   var keepsMovedBotChats: Bool { features.contains(botMoveKeepsChatsFeature) }
 
+  /// Whether the host advertises `bot-work-spend` (`Bot.work` and `bots.spend`).
+  var supportsBotWorkSpend: Bool { BotWorkModel.isSupported(features: features) }
+
+  /// Live agent order synced from settings, falling back to admin settings when already loaded.
+  var effectiveAgentOrder: [String] {
+    agentOrder.isEmpty ? (adminIfCreated?.settings?.agentOrder ?? []) : agentOrder
+  }
+
   /// Where terminal requests go: the host's own channel.
   var terminalChannel: any HostChannel { client.channel }
 
@@ -457,12 +485,23 @@ final class HostModel: Identifiable {
       summaryRevision = cache.summaryRevision
       let before = summaries
       summaries = cache.summaries
+      var waitingBotMainTouched = false
+      var acpSessionIdTouched = false
       for id in changed ?? Set(before.keys).union(summaries.keys) where before[id] != summaries[id] {
         summaryById[id] = summaries[id]
         touched.insert(id)
+        if WaitingBotMainSessions.matches(before[id]) || WaitingBotMainSessions.matches(summaries[id]) {
+          waitingBotMainTouched = true
+        }
+        if before[id]?.acpSessionId != summaries[id]?.acpSessionId { acpSessionIdTouched = true }
         if HomeTreeIndex.moves(before[id], summaries[id]) { moved = true }
         if let old = before[id], let new = summaries[id] { readAhead?.changed(from: old, to: new) }
       }
+      if waitingBotMainTouched {
+        let nextWaiting = WaitingBotMainSessions.list(in: summaries)
+        if waitingBotMainSessions != nextWaiting { waitingBotMainSessions = nextWaiting }
+      }
+      if acpSessionIdTouched { acpSessionIdGeneration += 1 }
       if changed == nil {
         summaryMutationSeq += 1
         summaryBaselineSeq = summaryMutationSeq
@@ -578,9 +617,11 @@ final class HostModel: Identifiable {
 
   private func buildHomeTreeWhole() {
     let (nodes, index) = buildHomeTree()
-    homeIndex = index
+    if homeIndex != index { homeIndex = index }
     cachedHomeTree = nodes
-    homeGroups = HomeGroups(nodes)
+    let groups = HomeGroups(nodes)
+    homeGroups = groups
+    if cachedNeedsYou != groups.needsYou { cachedNeedsYou = groups.needsYou }
     setHomeTotals(HomeTotals(nodes))
   }
 
@@ -605,6 +646,7 @@ final class HostModel: Identifiable {
     guard changed else { return }
     cachedHomeTree = nodes
     homeGroups = groups
+    if cachedNeedsYou != groups.needsYou { cachedNeedsYou = groups.needsYou }
     setHomeTotals(totals)
   }
 
@@ -658,6 +700,19 @@ final class HostModel: Identifiable {
   /// One session's summary, which a view that reads it here is drawn again for only when that
   /// summary changes, where reading `summaries` draws it again on any session's change.
   func summary(_ id: String) -> SessionSummary? { summaryById[id] }
+
+  /// Maps requested `acpSessionId` values to matching session IDs without observing the whole
+  /// `summaries` dictionary; callers subscribe to `acpSessionIdGeneration` instead.
+  func sessionIds(matchingAcpSessionIds conversationIds: Set<String>) -> [String: String] {
+    guard !conversationIds.isEmpty else { return [:] }
+    var out: [String: String] = [:]
+    for summary in cache.summaries.values {
+      guard let acp = summary.acpSessionId, conversationIds.contains(acp), out[acp] == nil else { continue }
+      out[acp] = summary.id
+      if out.count == conversationIds.count { break }
+    }
+    return out
+  }
 
   /// An agent by the name the host gives it, or "the agent" when the host lists none by its id.
   func agentName(_ agentId: String?) -> String {
@@ -799,6 +854,7 @@ final class HostModel: Identifiable {
     genUiDrafts.removeSessions(sessionIds, hostId: id)
     for sessionId in sessionIds {
       discardWorkflowNote("overview/session/\(sessionId)")
+      discardWorkflowNote("sub-session/\(sessionId)")
       if let draft = drafts?.draft(sessionId, on: id) { client.pictures.removed(draft: draft) }
       drafts?.remove(sessionId, on: id)
     }
@@ -907,6 +963,8 @@ final class HostModel: Identifiable {
   private(set) var relayRoutePreference: RelayRoutePreference = .follow
   /// Direct LAN/VPN addresses last reported by this host.
   private(set) var directAddresses: [DirectAddress] = []
+  /// Whether this host has loaded at least one stored `KnownHost` record.
+  private(set) var hasKnownHostRecord = false
 
   /// All owner-hosted relay endpoints configured by this host in priority order.
   var ownRelayEndpoints: [OwnRelayEndpoint] {
@@ -979,6 +1037,7 @@ final class HostModel: Identifiable {
 
   /// Keeps which account the host belongs to, its relay id, and dual-relay endpoints from KnownHost.
   func remember(_ known: KnownHost) {
+    if !hasKnownHostRecord { hasKnownHostRecord = true }
     if account != known.account {
       if account != nil { previousShareAgents = nil }
       account = known.account
@@ -1084,6 +1143,50 @@ final class HostModel: Identifiable {
     try await remote.rename(name)
   }
 
+  /// True only when this computer's stored record has direct addresses with no usable relay and it
+  /// is currently unreachable without a more specific closing or relay reason.
+  var isDirectOnlyUnreachable: Bool {
+    let main = app?.account.services.relay ?? CloudServices.current.relay
+    let officialOrigins = app?.account.regionStatus.snapshot.officialOrigins ?? []
+    return HostRelay.isDirectOnlyUnreachable(
+      hasKnownRecord: hasKnownHostRecord,
+      hasRemoteChannel: remote != nil,
+      state: state,
+      reach: reach,
+      closing: closing,
+      wasRemoved: wasRemoved,
+      isRestartingForUpdate: isRestartingForUpdate,
+      directAddressCount: directAddresses.count,
+      hostRelay: knownRelay,
+      fallbackOwnRelay: info.ownRelay,
+      main: main,
+      officialOrigins: officialOrigins)
+  }
+
+  /// Short direct-only unreachable hint for Home notices and compact status lines; nil in every other state.
+  var directOnlyUnreachableShortHint: String? {
+    guard isDirectOnlyUnreachable else { return nil }
+    if UIDevice.current.userInterfaceIdiom == .pad {
+      return String(localized: "Its relay is off, so this device needs to be on the same Wi-Fi.", table: "Yuyu")
+    }
+    return String(localized: "Its relay is off, so your phone needs to be on the same Wi-Fi.", table: "Yuyu")
+  }
+
+  /// Long direct-only unreachable hint for the computer, connection, and relay pages; nil otherwise.
+  var directOnlyUnreachableLongHint: String? {
+    guard isDirectOnlyUnreachable else { return nil }
+    if UIDevice.current.userInterfaceIdiom == .pad {
+      return String(
+        localized:
+          "Its relay is off, so this device needs to be on the same Wi-Fi. If it already is, check that the computer’s firewall allows Yuyu Code.",
+        table: "Yuyu")
+    }
+    return String(
+      localized:
+        "Its relay is off, so your phone needs to be on the same Wi-Fi. If it already is, check that the computer’s firewall allows Yuyu Code.",
+      table: "Yuyu")
+  }
+
   /// What the host's status line says instead of the connection state: why the host closed, why
   /// the relay did not reach it, or that a host reached only directly cannot be reached.
   var notice: String? {
@@ -1093,7 +1196,7 @@ final class HostModel: Identifiable {
         let usesOfficial = usesKettuRelay && (app?.account.isSignedIn ?? true) && (app?.account.relayOn ?? true)
         return relay.notice(ownRelay: ownRelayOrigin, usesKettu: usesOfficial)
       }
-      return String(localized: "Can't reach this computer")
+      return directOnlyUnreachableShortHint ?? String(localized: "Can't reach this computer")
     }
     return nil
   }
@@ -1153,7 +1256,11 @@ final class HostModel: Identifiable {
       }
       followers.values.forEach { $0.yield(.foreground) }
       if state == .connected {
-        scheduleSessionsRefresh(forceFull: false)
+        if let deferredWelcome {
+          refreshAfterWelcome(deferredWelcome)
+        } else {
+          scheduleSessionsRefresh(forceFull: false)
+        }
       }
     }
     references.setForeground(foreground)
@@ -1194,6 +1301,7 @@ final class HostModel: Identifiable {
     task = nil
     readAhead?.stop()
     readAhead = nil
+    createdBotSpends?.stopAll()
     screens.disconnected()
     connectionRecovery.stop()
     resumedSettingsTask?.cancel()
@@ -1705,22 +1813,33 @@ final class HostModel: Identifiable {
     }
   }
 
-  /// Archived itself or below a parent that is, as the host decides: a sub-session leaves with its tree.
-  func isArchived(_ id: String) -> Bool {
+  /// When a session left the list, on its own or with a parent; nil while it is in the list.
+  func archivedAt(_ id: String) -> Double? {
     var seen: Set<String> = []
     var current = summary(id)
     while let summary = current, seen.insert(summary.id).inserted {
-      if summary.archivedAt != nil { return true }
+      if let at = summary.archivedAt { return at }
       current = summary.parentId.flatMap { self.summary($0) }
     }
-    return false
+    return nil
+  }
+
+  /// Archived itself or below a parent that is, as the host decides: a sub-session leaves with its tree.
+  func isArchived(_ id: String) -> Bool {
+    archivedAt(id) != nil
   }
 
   /// Returns the archived project that owns `summary`, or nil when the session is scratch or in an
   /// active project. Sessions in an archived project stay read-only until the project is restored.
   func archivedProject(for summary: SessionSummary?) -> Project? {
-    guard let summary, !summary.scratch, !summary.projectPath.isEmpty else { return nil }
-    return projects.first { $0.path == summary.projectPath && $0.archivedAt != nil }
+    guard let summary, !summary.scratch else { return nil }
+    return archivedProject(at: summary.projectPath)
+  }
+
+  /// Returns the archived project at `path` on this host, or nil when active or not in the list.
+  func archivedProject(at path: String?) -> Project? {
+    guard let path, !path.isEmpty else { return nil }
+    return projects.first { $0.path == path && $0.archivedAt != nil }
   }
 
   /// Restores an archived project on its host (`projects.unarchive`).
@@ -1744,14 +1863,6 @@ final class HostModel: Identifiable {
   }
 
   // MARK: Bots
-
-  /// 当前宿主机上处于等待用户审批的 Bot 对话会话（`bot_main`，含已上报的 `bot_work_request` 与授权请求）。
-  var waitingBotMainSessions: [SessionSummary] {
-    summaries.values.filter {
-      $0.archivedAt == nil && $0.origin == .botMain && $0.waits
-    }
-    .sorted { $0.updatedAt > $1.updatedAt }
-  }
 
   func bot(_ id: String) -> BotView? {
     botById[id]
@@ -2675,6 +2786,7 @@ final class HostModel: Identifiable {
       }
       let reloadGeneration = connectionRecovery.channelStateChanged(state, resuming: resuming)
       if state != .connected {
+        deferredWelcome = nil
         resumedSettingsTask?.cancel()
         accountSettings.disconnected()
         reloadTask?.cancel()
@@ -2715,6 +2827,7 @@ final class HostModel: Identifiable {
         followers.values.forEach { $0.yield(resuming ? .resumed : .connected) }
         references.connected()
         load.connected()
+        createdBotSpends?.connectionChanged()
         removeUnusedAttachments()
         app?.pairingRequests.connected(self)
         if !resuming {
@@ -2750,21 +2863,19 @@ final class HostModel: Identifiable {
           }
         }
         artifactTitles.changed()
-        if let reloadGeneration {
-          startReload(generation: reloadGeneration)
+        let refresh = reloadGeneration.map(WelcomeRefresh.reload) ?? .resume
+        // A dial started in front can finish after the scene went away.
+        if remote != nil && app?.foreground == false {
+          deferredWelcome = refresh
         } else {
-          refreshSidebarPins()
-          readResumedSettings()
-          app?.agentInbox.refreshDeferredReads(on: self)
-          scheduleSessionsRefresh(forceFull: false)
-          if !botsLoadedLive { Task { [weak self] in await self?.refreshBots() } }
-          if botOrderUnsent { settleBotOrder() }
+          refreshAfterWelcome(refresh)
         }
         maybeBackfillDaemonAccount()
         resuming = false
         sessionModels.values.forEach { $0.sendHeld() }
         app?.flushOfflineBotShares(for: id)
       } else {
+        createdBotSpends?.connectionChanged()
         app?.announceQueuedBotShares(for: id)
       }
     case .reach(let reach):
@@ -2795,6 +2906,7 @@ final class HostModel: Identifiable {
       if app?.host(id) === self { app?.agentInbox.cancelMarkAllRead(hostId: id) }
       connectionRecovery.resetSidebarPins()
       self.features = features
+      createdBotSpends?.connectionChanged()
       if state.isConnected {
         desktopStopping = false
         remoteDesktopFeeds.values.forEach { $0.yield(.features(features)) }
@@ -2830,6 +2942,9 @@ final class HostModel: Identifiable {
         hasLiveSessionSync = false
         app?.prunePendingShares(forHost: id)
         hasLiveBotsSync = false
+        if belongsElsewhere(signedIn: app?.account.account?.profile.id) {
+          app?.pruneFilteredHostNavigation(for: [id])
+        }
       }
       if reason.forgetsDevice {
         browserTabs.clear()
@@ -2848,6 +2963,9 @@ final class HostModel: Identifiable {
       updated.sharedBy = info.sharedBy
       info = updated
       remember(known)
+      if belongsElsewhere(signedIn: app?.account.account?.profile.id) {
+        app?.pruneFilteredHostNavigation(for: [id])
+      }
       app?.syncOwnRelays()
     case .event(let json):
       let type = json["type"]?.stringValue ?? ""
@@ -3005,6 +3123,21 @@ final class HostModel: Identifiable {
   func applyRemoteStatus(_ status: RemoteAccessStatus) {
     let links = BotHomeHost.pairedDeviceHostIds(from: status.devices)
     if pairedDeviceHostIds != links { pairedDeviceHostIds = links }
+  }
+
+  private func refreshAfterWelcome(_ refresh: WelcomeRefresh) {
+    deferredWelcome = nil
+    switch refresh {
+    case .reload(let generation):
+      startReload(generation: generation)
+    case .resume:
+      refreshSidebarPins()
+      readResumedSettings()
+      app?.agentInbox.refreshDeferredReads(on: self)
+      scheduleSessionsRefresh(forceFull: false)
+      if !botsLoadedLive { Task { [weak self] in await self?.refreshBots() } }
+      if botOrderUnsent { settleBotOrder() }
+    }
   }
 
   private func readResumedSettings() {
@@ -3442,7 +3575,8 @@ final class HostModel: Identifiable {
       guard !Task.isCancelled, let self else { return }
       self.boardListRetry = nil
       guard self.sessionsRefreshTask == nil, self.reloadTask == nil, !self.screens.sessionIds.isEmpty,
-        !self.boardListReady || self.gaps[.sessions] != nil else { return }
+        !self.boardListReady || self.gaps[.sessions] != nil
+      else { return }
       self.scheduleSessionsRefresh(forceFull: true)
     }
   }
@@ -3539,10 +3673,22 @@ final class HostModel: Identifiable {
       if inPlace {
         await self.readLists(generation: generation, inPlace: true)
       } else {
-        // The sessions on screen are read beside the lists, not after them.
-        async let screensBack: Void = self.reopenScreens(generation: generation)
-        await self.readLists(generation: generation, inPlace: false)
-        await screensBack
+        // Let a visible thread start downloading first, without tying list recovery to a stalled open.
+        let delay = Task { try? await Task.sleep(for: .milliseconds(150)) }
+        let screensBack = Task {
+          defer { delay.cancel() }
+          await self.reopenScreens(generation: generation)
+        }
+        await withTaskCancellationHandler {
+          if !self.screens.sessionIds.isEmpty { _ = await delay.value }
+          if !Task.isCancelled, self.connectionRecovery.isCurrentReload(generation) {
+            await self.readLists(generation: generation, inPlace: false)
+          }
+          await screensBack.value
+        } onCancel: {
+          delay.cancel()
+          screensBack.cancel()
+        }
       }
       guard self.connectionRecovery.reloadGeneration == generation else { return }
       self.reloadTask = nil

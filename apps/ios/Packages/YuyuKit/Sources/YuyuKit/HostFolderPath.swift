@@ -88,6 +88,29 @@ public enum HostFolderPath {
       && name.contains { !$0.isWhitespace && $0 != "." }
   }
 
+  public enum WindowsNameProblem: Equatable, Hashable, Sendable {
+    case characters
+    case ending
+    case reserved
+  }
+
+  private static let windowsForbiddenCharacters = CharacterSet(charactersIn: "<>:\"/\\|?*")
+
+  /// Why Windows takes no folder called `name`, by the desktop's own rules. Nil on every other system.
+  public static func windowsNameProblem(_ name: String, platform: HostFolderPlatform) -> WindowsNameProblem? {
+    guard platform == .windows else { return nil }
+    if name.rangeOfCharacter(from: windowsForbiddenCharacters) != nil { return .characters }
+    if name.hasSuffix(".") || name.hasSuffix(" ") { return .ending }
+    if name.range(
+      of:
+        #"\A(?:con|prn|aux|nul|conin\$|conout\$|clock\$|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3]) *(?:\.|\z)"#,
+      options: [.regularExpression, .caseInsensitive]
+    ) != nil {
+      return .reserved
+    }
+    return nil
+  }
+
   /// Virtual location above a Windows host's drive roots, matching the desktop browser's `DRIVES`.
   public static let drivesSentinel = "drives:"
 

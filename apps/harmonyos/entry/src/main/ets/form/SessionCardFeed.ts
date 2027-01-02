@@ -1,6 +1,7 @@
 import { isSessionRunning, sessionNeedsAnswer } from '../../../../../yuyu_kit/src/main/ets/model/SessionMenuModel';
 import type { AccountViewState, BotView, ExternalDeepLink, HostSummary, Project, SessionSummary } from '../../../../../yuyu_kit/src/main/ets/index';
 import { sessionCardText } from '../yuyu/YuyuSessionCardText';
+import { targetComputerNotPairedText } from '../yuyu/YuyuWorkflowText';
 import { CARD_ROWS, validCardId } from './SessionSnapshot';
 import type { CardStatus, SessionRow, SessionSnapshot } from './SessionSnapshot';
 
@@ -251,6 +252,12 @@ export class SessionCardFeed {
       if (!this.live.has(host.id)) return null;
       if (sessions.some((row: SessionSummary): boolean => row.id === id && row.hostId === host.id &&
         row.archivedAt === undefined)) return { sessionId: id };
+    } else {
+      const slash = id.indexOf('/');
+      const targetHostId = link.hostId || (slash > 0 ? id.substring(0, slash) : '');
+      if (targetHostId.length > 0 && this.paired !== undefined && !this.paired.has(targetHostId)) {
+        return { notice: targetComputerNotPairedText(language) };
+      }
     }
     return { notice: link.kind === 'session' ? words.missing : words.unavailable };
   }
@@ -350,7 +357,8 @@ export class SessionCardFeed {
   }
 
   private updateHome(hosts: HostSummary[], sessions: SessionSummary[], bots: BotView[], details: boolean, zh: boolean,
-    folders?: (host: string) => Project[], displayMode: PlanLimitDisplayMode = 'used'): void {
+    folders?: (host: string) => Project[], displayMode: PlanLimitDisplayMode = 'used',
+    botSessions?: SessionSummary[], botHomeHost?: (session: SessionSummary) => string): void {
     const overview = homeSnapshot();
     this.usage.fill(overview, this.live, details);
     const usage = homeSnapshot();
@@ -397,7 +405,16 @@ export class SessionCardFeed {
       }
     }
     const fresh = bots.filter((bot: BotView): boolean => this.botHosts.has(bot.hostId) && this.online.has(bot.hostId));
-    const items = botItems(fresh, current, details, statusOf);
+    const liveBotSessions: SessionSummary[] = [];
+    const seenBotSessions: Set<string> = new Set();
+    for (const session of current.concat(botSessions ?? [])) {
+      if (!session.bot || seenBotSessions.has(session.id)) continue;
+      if (!this.live.has(session.hostId) || !this.online.has(session.hostId) || session.archivedAt !== undefined ||
+        session.prepared || !validCardId(session.id) || !session.id.startsWith(session.hostId + '/')) continue;
+      seenBotSessions.add(session.id);
+      liveBotSessions.push(session);
+    }
+    const items = botItems(fresh, liveBotSessions, details, statusOf, botHomeHost);
     this.botIds = new Set(items.map((row: HomeRow): string => row.id));
     people.bots = items;
     overview.bots = items;
@@ -411,7 +428,8 @@ export class SessionCardFeed {
 
   update(hosts: HostSummary[], sessions: SessionSummary[], details: boolean, freshHost?: string, zh: boolean = false,
     bots?: BotView[], folders?: (id: string) => Project[], failedHosts: string[] = [],
-    displayMode: PlanLimitDisplayMode = 'used', hostsReady: boolean = false): void {
+    displayMode: PlanLimitDisplayMode = 'used', hostsReady: boolean = false,
+    botSessions?: SessionSummary[], botHomeHost?: (session: SessionSummary) => string): void {
     if (this.scope === undefined) return;
     this.paired = hostsReady ? new Set(hosts.map(host => host.id)) : undefined;
     const online: Set<string> = new Set();
@@ -435,7 +453,7 @@ export class SessionCardFeed {
     for (const id of this.projectHosts) {
       if (!connected(id)) this.projectHosts.delete(id);
     }
-    if (bots) this.updateHome(hosts, sessions, bots, details, zh, folders, displayMode);
+    if (bots) this.updateHome(hosts, sessions, bots, details, zh, folders, displayMode, botSessions, botHomeHost);
     const rows: SessionRow[] = [];
     for (const session of sessions) {
       if (!online.has(session.hostId) || !this.live.has(session.hostId) || session.archivedAt !== undefined || session.prepared ||

@@ -188,6 +188,8 @@ class RemoteDesktopClipEntryTest {
                 test(if (images) incoming.receive() else null)
             }
         } finally {
+            loading?.complete(Unit)
+            storing?.complete(Unit)
             h.tearDown()
             lane.close()
         }
@@ -1717,5 +1719,122 @@ class RemoteDesktopClipEntryTest {
         hostMode("control", session.viewerId)
         panel()
         assertEquals(text, nextControl().str("text"))
+    }
+
+    @Test
+    fun onlyTheComputersOwnCopyShortcutOutdatesThePhonesCopy() = desktop { request ->
+        requireNotNull(request).accept()
+        image = false
+
+        // Mac: Ctrl+C / Ctrl+X sent to the Mac (e.g. terminal interrupt) must keep the phone's copy.
+        for ((keyCode, name) in listOf(KeyEvent.KEYCODE_C to "KeyC", KeyEvent.KEYCODE_X to "KeyX")) {
+            text = "mac ctrl $name ${++phone.stamp}"
+            sticky = StickyModifierState().onTap(RemoteDesktopModifier.CTRL)
+            hardware(keyCode, KeyEvent.ACTION_DOWN, mac = true)
+            hardware(keyCode, KeyEvent.ACTION_UP, mac = true)
+            expectInput(Key(name, modifiers = listOf(RemoteDesktopModifier.CTRL)))
+            physicalPress(mac = true)
+            assertEquals(text, nextControl().str("text"))
+            expectNothingElse()
+        }
+
+        // Mac: Command+C and Command+X use the Mac's own clipboard.
+        for ((keyCode, name) in listOf(KeyEvent.KEYCODE_C to "KeyC", KeyEvent.KEYCODE_X to "KeyX")) {
+            text = "mac cmd $name ${++phone.stamp}"
+            hardware(keyCode, KeyEvent.ACTION_DOWN, meta = KeyEvent.META_META_ON, mac = true)
+            hardware(keyCode, KeyEvent.ACTION_UP, meta = KeyEvent.META_META_ON, mac = true)
+            expectInput(Key(name, modifiers = listOf(RemoteDesktopModifier.META)))
+            physicalPress(mac = true)
+            expectInput(shortcutKey(RemoteDesktopShortcut.PASTE, mac = true).press())
+            expectNothingElse()
+        }
+
+        // Mac with external Ctrl->Command swap: physical Ctrl+C arrives as Command+C, so use the Mac's copy.
+        text = "mac swapped ${++phone.stamp}"
+        hardware(KeyEvent.KEYCODE_C, KeyEvent.ACTION_DOWN, meta = KeyEvent.META_CTRL_ON, mac = true)
+        hardware(KeyEvent.KEYCODE_C, KeyEvent.ACTION_UP, meta = KeyEvent.META_CTRL_ON, mac = true)
+        expectInput(Key("KeyC", modifiers = listOf(RemoteDesktopModifier.META)))
+        physicalPress(mac = true)
+        expectInput(shortcutKey(RemoteDesktopShortcut.PASTE, mac = true).press())
+        expectNothingElse()
+
+        // Windows/Linux: Ctrl+C and Ctrl+X use the computer's own clipboard.
+        for ((keyCode, name) in listOf(KeyEvent.KEYCODE_C to "KeyC", KeyEvent.KEYCODE_X to "KeyX")) {
+            text = "win ctrl $name ${++phone.stamp}"
+            hardware(keyCode, KeyEvent.ACTION_DOWN, meta = KeyEvent.META_CTRL_ON, mac = false)
+            hardware(keyCode, KeyEvent.ACTION_UP, meta = KeyEvent.META_CTRL_ON, mac = false)
+            expectInput(Key(name, modifiers = listOf(RemoteDesktopModifier.CTRL)))
+            physicalPress(mac = false)
+            expectInput(shortcutKey(RemoteDesktopShortcut.PASTE, mac = false).press())
+            expectNothingElse()
+        }
+
+        // Windows/Linux: Win+C is not a copy shortcut, so paste still sends the phone's copy.
+        text = "win meta ${++phone.stamp}"
+        sticky = StickyModifierState().onTap(RemoteDesktopModifier.META)
+        hardware(KeyEvent.KEYCODE_C, KeyEvent.ACTION_DOWN, mac = false)
+        hardware(KeyEvent.KEYCODE_C, KeyEvent.ACTION_UP, mac = false)
+        expectInput(Key("KeyC", modifiers = listOf(RemoteDesktopModifier.META)))
+        physicalPress(mac = false)
+        assertEquals(text, nextControl().str("text"))
+        expectNothingElse()
+
+        // Windows/Linux with external Command->Ctrl swap: physical Meta+C arrives as Ctrl+C, so use the host's copy.
+        text = "win swapped ${++phone.stamp}"
+        hardware(KeyEvent.KEYCODE_C, KeyEvent.ACTION_DOWN, meta = KeyEvent.META_META_ON, mac = false)
+        hardware(KeyEvent.KEYCODE_C, KeyEvent.ACTION_UP, meta = KeyEvent.META_META_ON, mac = false)
+        expectInput(Key("KeyC", modifiers = listOf(RemoteDesktopModifier.CTRL)))
+        physicalPress(mac = false)
+        expectInput(shortcutKey(RemoteDesktopShortcut.PASTE, mac = false).press())
+        expectNothingElse()
+    }
+
+    @Test
+    fun splitScreenFocusLossDropsIncomingTextAndKeepsLocalCopy() = desktop { request ->
+        requireNotNull(request).accept()
+        image = false
+
+        suspend fun flushControl() {
+            val told = notices.size
+            control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj("type" to "clipboard.long")))
+            until { notices.size == told + 1 }
+        }
+
+        // Unfocused in split-screen: incoming remote text must not overwrite what was just copied in the other window.
+        val beforeTexts = texts
+        controller.clipboardAccess.onWindowFocusChanged(false)
+        text = "copied in other window"
+        phone.stamp++
+        hostText(30)
+        flushControl()
+        assertEquals(beforeTexts, texts)
+        controller.clipboardAccess.onWindowFocusChanged(true)
+        physicalPress(mac = false)
+        assertEquals("copied in other window", nextControl().str("text"))
+        expectNothingElse()
+
+        // Multi-part remote text interrupted by switching to the other split-screen window and back must not write.
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "clipboard", "id" to 31, "part" to 0, "parts" to 2, "text" to "old ",
+        )))
+        flushControl()
+        controller.clipboardAccess.onWindowFocusChanged(false)
+        text = "copied during split"
+        phone.stamp++
+        controller.clipboardAccess.onWindowFocusChanged(true)
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "clipboard", "id" to 31, "part" to 1, "parts" to 2, "text" to "remote",
+        )))
+        flushControl()
+        assertEquals(beforeTexts, texts)
+
+        // With focus held and no new local copy, multi-part incoming text writes as usual.
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "clipboard", "id" to 32, "part" to 0, "parts" to 2, "text" to "clean ",
+        )))
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "clipboard", "id" to 32, "part" to 1, "parts" to 2, "text" to "remote",
+        )))
+        until { texts == beforeTexts + 1 }
     }
 }

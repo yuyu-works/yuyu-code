@@ -394,6 +394,39 @@ describe('sidebar-view helpers (#3380)', () => {
       ])
     })
 
+    it('keeps project-pinned workflow tasks ahead of active unpinned sessions', () => {
+      const pinnedTask: SidebarViewRow = {
+        kind: 'task',
+        id: 'pin-task',
+        task: makeTask('pin-task', { pinnedAt: 5, pinScope: 'project' }),
+      }
+      const pinnedSession = makeSessionRow('pin-session', {
+        pinnedAt: 10,
+        pinScope: 'project',
+      })
+      const unpinnedTask: SidebarViewRow = {
+        kind: 'task',
+        id: 'idle-task',
+        task: makeTask('idle-task'),
+      }
+      const rows: SidebarViewRow[] = [
+        pinnedTask,
+        pinnedSession,
+        unpinnedTask,
+        makeSessionRow('run-1', { status: 'running', phase: 'working' }),
+        makeSessionRow('wait-1', { status: 'awaiting_permission', permissionCount: 1 }),
+      ]
+
+      const { rows: ordered } = orderSidebarRowsActiveFirst(rows, { enabled: true })
+      expect(ordered.map((r) => r.id)).toEqual([
+        'pin-task',
+        'pin-session',
+        'wait-1',
+        'run-1',
+        'idle-task',
+      ])
+    })
+
     it('does not reshuffle active rows on non-status updates and moves rows only when their status tier changes', () => {
       // Initial render: run-1 sits above run-2 in the running tier.
       const tick1 = orderSidebarRowsActiveFirst(

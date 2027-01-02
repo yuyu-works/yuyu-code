@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import {
   ClientDataLane, DATA_LANE_FEATURE, DataLaneFailure, LaneRequestError, RemoteDesktopControlDecoder,
   currentCryptoPrimitives, encodeBase64Url, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
+  shortcutEvents, shortcutKey,
 } from '@yuyu/kit';
 import * as viewer from '../main/ets/state/RemoteDesktopViewer.ts';
 import { RemoteDesktopGestures } from '../main/ets/state/RemoteDesktopGestures.ts';
@@ -3027,6 +3028,63 @@ for (const end of ['presented', 'changed', 'closed', 'screen_locked', 'display_a
   });
 }
 
+test('a missing display survives lock notices and needs a fresh draw on the same screen', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  const old = f.presented;
+  assert.equal(f.state.hasPicture, true);
+  const blocked = () => {
+    assert.equal(f.state.hasPicture, false);
+    f.viewer.input(move);
+    assert.ok(!f.messages.some(message => message.type === 'input'));
+  };
+  for (const code of ['no_active_display', 'screen_locked', 'screen_unlocked']) {
+    f.control('notice', { code });
+    blocked();
+  }
+  f.video(2);
+  old();
+  blocked();
+  f.control('displays.changed', { activeDisplayIndex: 0, displays: [] });
+  blocked();
+  f.control('displays.changed', { activeDisplayIndex: 0, displays });
+  f.video(3);
+  old();
+  blocked();
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  f.viewer.input(move);
+  assert.deepEqual(f.messages.filter(message => message.type === 'input').map(message => message.event), [move]);
+});
+
+test('a replacement surface waits for its own draw and ignores earlier presentation callbacks', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.frame(1);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  f.viewer.surfaceLost();
+  assert.equal(f.state.hasPicture, false);
+  f.frame(2);
+  const stale = f.presented;
+  f.viewer.surfaceLost();
+  f.frame(3);
+  stale();
+  assert.equal(f.state.hasPicture, false);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  f.emit('notice', { code: 'display_asleep' });
+  f.viewer.surfaceLost();
+  f.viewer.input(move);
+  assert.deepEqual(f.sent('input'), [{ viewerId, event: move }]);
+  f.frame(4);
+  assert.equal(f.state.hasPicture, false);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+});
+
 for (const first of ['session.ready', 'displays.changed']) {
   test('restores a missing display at 14s with ' + first + ' first', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -5148,6 +5206,71 @@ test('waiting input drains one write at a time and preserves the next paste posi
   assert.deepEqual(f.actions().slice(5).map(m => m.event?.code ?? m.text), ['KeyA', 'KeyB', 'next', 'Enter']);
 });
 
+test('a Windows screenshot joins the paste queue only when the whole chord fits', async t => {
+  const screenshot = shortcutEvents(shortcutKey({ id: 'screenshot' }, 'windows'));
+  for (const slots of [2, screenshot.length]) {
+    const f = await heldPaste(t);
+    for (let i = 0; i < 128 - slots; i++) f.viewer.input(enterKey);
+    f.viewer.shortcut(screenshot);
+    await f.resume();
+    const keys = f.actions().filter(m => m.event).map(m => m.event);
+    assert.deepEqual(keys.slice(128 - slots), slots === 2 ? [] : screenshot);
+  }
+});
+
+test('a queued shortcut checks live access when its paste finishes', async t => {
+  const f = await heldPaste(t);
+  f.viewer.shortcut(shortcutEvents(shortcutKey({ id: 'copy' }, 'mac')));
+  f.binding.allowed = () => false;
+  await f.resume();
+  assert.deepEqual(f.actions().filter(m => m.event), []);
+});
+
+for (const interrupt of ['lock', 'release', 'surface loss']) {
+  test('a queued shortcut releases its held keys on ' + interrupt + ' during a legacy input reply', async t => {
+    const f = fixture(t, 'direct', '1.1.0');
+    await f.start();
+    f.frame(1);
+    f.presented();
+    const read = Promise.withResolvers();
+    const reply = Promise.withResolvers();
+    const keys = () => f.sent('input').map(p => [p.event.action, p.event.code]);
+    const downs = interrupt === 'lock' ? ['ControlLeft'] : ['MetaLeft', 'ShiftLeft'];
+    f.answers.input = () => keys().length === downs.length ? reply.promise : { ok: true };
+    f.viewer.paste('win32', () => read.promise);
+    f.viewer.shortcut(shortcutEvents(shortcutKey({ id: interrupt === 'lock' ? 'copy' : 'screenshot' }, 'windows')));
+    read.resolve(undefined);
+    await setImmediate();
+    assert.deepEqual(keys(), downs.map(code => ['down', code]));
+    if (interrupt === 'lock') {
+      f.emit('notice', { code: 'screen_locked' });
+      f.emit('notice', { code: 'screen_unlocked' });
+    } else if (interrupt === 'release') f.viewer.release();
+    else f.viewer.surfaceLost();
+    const released = [...downs.map(code => ['down', code]), ...downs.toReversed().map(code => ['up', code])];
+    assert.deepEqual(keys(), released);
+    reply.resolve({ ok: true });
+    await setImmediate();
+    assert.deepEqual(keys(), released);
+    assert.equal(f.viewer.keys.size, 0);
+  });
+}
+
+test('a quick lock while a binary shortcut is writing releases the chord and stops its remaining keys', async t => {
+  const f = await heldPaste(t);
+  const reply = Promise.withResolvers();
+  f.inputHold = reply.promise;
+  f.viewer.shortcut(shortcutEvents(shortcutKey({ id: 'copy' }, 'mac')));
+  await f.resume();
+  assert.equal(f.actions().at(-1).event.code, 'MetaLeft');
+  f.control('notice', { code: 'screen_locked' });
+  f.control('notice', { code: 'screen_unlocked' });
+  reply.resolve();
+  await setImmediate();
+  assert.deepEqual(f.messages.filter(m => m.type.startsWith('input')).map(m => m.type), ['input', 'input.releaseAll']);
+  assert.equal(f.viewer.binary.keys.size, 0);
+});
+
 test('a full paste queue retains accepted input and suppresses both halves of rejected holds', async t => {
   const f = await heldPaste(t);
   for (let i = 0; i < 128; i++) f.viewer.input(enterKey);
@@ -5747,4 +5870,60 @@ test('legacy cursor events forward normalized cursor shape', async t => {
     [0.3, 0.7, true, 'pointingHand'],
     [0.3, 0.7, true, 'arrow'],
   ]);
+});
+
+for (const before of [true, false]) {
+  test('a local surface swap preserves a binary paste and clicks, paste finishes first=' + before, async t => {
+    const f = await heldPaste(t);
+    if (before) await f.resume();
+    else f.viewer.shortcut(shortcutEvents(shortcutKey({ id: 'copy' }, 'mac')));
+    f.viewer.surfaceLost();
+    assert.equal(f.state.hasPicture, false);
+    const click = buttonEvent('click');
+    f.viewer.input(click);
+    f.viewer.shortcut(shortcutEvents(shortcutKey({ id: 'undo' }, 'mac')));
+    f.video(2);
+    f.presented();
+    if (!before) await f.resume();
+    await setImmediate();
+    assert.deepEqual(f.actions().map(m => m.part ?? m.event), [0, 1, 2, 3, 4, click]);
+    assert.ok(!f.messages.some(m => m.type === 'input.releaseAll'));
+  });
+
+  test('a local surface swap preserves legacy paste chunks and clicks, paste finishes first=' + before, async t => {
+    const f = fixture(t, 'direct', '1.1.0');
+    await f.start();
+    f.frame(1);
+    f.presented();
+    const gate = Promise.withResolvers();
+    const release = async () => { gate.resolve({ ok: true }); await setImmediate(); };
+    f.answers.input = () => gate.promise;
+    f.viewer.paste('darwin', async () => ({ text: 'x'.repeat(8193), shareable: true }));
+    await setImmediate();
+    assert.equal(f.sent('input').length, 1);
+    if (before) await release();
+    f.viewer.surfaceLost();
+    f.viewer.input(buttonEvent('click'));
+    if (!before) await release();
+    f.frame(2);
+    f.presented();
+    await setImmediate();
+    assert.deepEqual(f.sent('input').map(p => p.event.text?.length ?? p.event.action), [4096, 4096, 1, 'click']);
+  });
+}
+
+test('surface loss releases only the active chord and keeps ordinary input behind it', async t => {
+  const f = await heldPaste(t);
+  const reply = Promise.withResolvers();
+  f.inputHold = reply.promise;
+  f.viewer.shortcut(shortcutEvents(shortcutKey({ id: 'copy' }, 'mac')));
+  f.viewer.input(buttonEvent('down'));
+  f.viewer.input(buttonEvent('up'));
+  await f.resume();
+  f.viewer.surfaceLost();
+  reply.resolve();
+  await setImmediate();
+  assert.deepEqual(f.actions().filter(m => m.event).map(({ event }) => [event.code ?? event.button, event.action]),
+    [['MetaLeft', 'down'], ['MetaLeft', 'up'], ['left', 'down'], ['left', 'up']]);
+  assert.equal(f.viewer.binary.keys.size, 0);
 });

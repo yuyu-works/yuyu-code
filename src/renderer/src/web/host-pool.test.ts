@@ -240,11 +240,29 @@ describe('the other computers of a page', () => {
     expect(heard).toEqual([[STUDIO, { kind: 'open' }]])
   })
 
-  it('forgets a computer that removed this browser', async () => {
-    const { link, forgotten } = await open()
+  it('forgets a computer that removed this browser and marks its status removed', async () => {
+    const { pool, link, forgotten } = await open([home, studio, computer(3, 'Office')])
+    const officeLink = links.FakeLink.made[1]!
+    const updates: unknown[] = []
+    pool.api.onChanged((status) => updates.push(status.hosts))
     link.become(connected(studio))
+    officeLink.become(connected(computer(3, 'Office')))
+    expect((await pool.api.status()).hosts).toMatchObject([
+      { id: STUDIO, removed: false },
+      { name: 'Office', removed: false },
+    ])
+
     link.become({ kind: 'stopped', reason: 'removed' } as { kind: string })
+    officeLink.become({ kind: 'stopped', reason: 'update_host' } as { kind: string })
     expect(forgotten).toEqual(['Studio'])
+    expect((await pool.api.status()).hosts).toMatchObject([
+      { id: STUDIO, removed: true, connection: { state: 'stopped', reason: 'removed' } },
+      { name: 'Office', removed: false, connection: { state: 'stopped', reason: 'update_host' } },
+    ])
+    expect(updates.at(-1)).toMatchObject([
+      { id: STUDIO, removed: true, connection: { state: 'stopped', reason: 'removed' } },
+      { name: 'Office', removed: false, connection: { state: 'stopped', reason: 'update_host' } },
+    ])
   })
 
   it('reports only newly hidden computers once, even when changes share a notification', async () => {

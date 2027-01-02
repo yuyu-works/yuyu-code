@@ -847,6 +847,7 @@ export class BotMoves {
     const collect = (dir: string, folder: string) =>
       collectMoveFiles(dir, budget, limit, {
         target,
+        workspace: folder === 'workspace',
         skipped: (rel) =>
           this.host.deps.log('warn', `Skipped Bot ${botId} entry: ${folder}/${rel}`),
       })
@@ -1151,15 +1152,16 @@ export class BotMoves {
     move: PendingMove,
   ): Promise<boolean> {
     const budget = { left: BOT_MOVE_MAX_BYTES }
-    const collect = (folder: string) =>
+    const collect = (folder: string, workspace = false) =>
       collectMoveFiles(folder, budget, BOT_MOVE_MAX_BYTES, {
         target: move.windows ? 'win32' : undefined,
+        workspace,
         skipped: () => {},
       })
     if (
       configDigest(await readFile(path.join(dir, 'bot.json'), 'utf8')) !== move.configDigest ||
       ((await readMoveFile(path.join(dir, 'ROLE.md'))) ?? '') !== bundle.roleMarkdown ||
-      canonicalJson(await collect(path.join(dir, 'workspace'))) !==
+      canonicalJson(await collect(path.join(dir, 'workspace'), true)) !==
         canonicalJson(bundle.workspace) ||
       canonicalJson(memory ? await collect(memory) : []) !== canonicalJson(bundle.memory)
     ) {

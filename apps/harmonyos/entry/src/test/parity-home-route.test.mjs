@@ -14,10 +14,11 @@ import * as listModel from '../main/ets/yuyu/parity/YuyuProjectListModel.ts';
 import * as projectModel from '../main/ets/yuyu/parity/YuyuProjectModel.ts';
 import { fixture, host, helper, summary, project } from './home-route-fixture.mjs';
 import { workflowParts } from './workflow-parts.mjs';
+import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
 
 test('Home distinguishes a partial snapshot, failure, disconnect, empty list and content per computer', () => {
   const { scope, store, render, calls } = fixture();
-  const states = () => homeView(render().input).sections.map(s => s.state);
+  const states = () => homeView(render().inputBox.current).sections.map(s => s.state);
   render();
   scope.ready = false;
   store.sessionListReads = {};
@@ -29,7 +30,7 @@ test('Home distinguishes a partial snapshot, failure, disconnect, empty list and
   store.hosts = [{ ...host('a'), signal: 'offline' }];
   store.hostOfflineSince = { a: 1212 };
   assert.deepEqual(states(), ['offline']);
-  assert.equal(render().input.readings[0].offlineSince, 1212);
+  assert.equal(render().inputBox.current.readings[0].offlineSince, 1212);
   render().onRetry('a');
   assert.deepEqual(calls, [['connect', 'a']]);
   scope.ready = true;
@@ -42,29 +43,29 @@ test('Home distinguishes a partial snapshot, failure, disconnect, empty list and
   assert.deepEqual(states(), ['ready']);
   store.hosts = [];
   store.hostsUnread = true;
-  assert.equal(homeView(render().input).failedPairing, true);
+  assert.equal(homeView(render().inputBox.current).failedPairing, true);
   store.hostsUnread = false;
-  assert.equal(homeView(render().input).pair, true);
+  assert.equal(homeView(render().inputBox.current).pair, true);
 });
 
 test('the cache holds for unrelated events, not list changes, swarm activity or a server change', () => {
   const { scope, store, render } = fixture();
-  const start = render().input;
+  const start = render().inputBox.current;
   store.toast = 'Done';
-  assert.equal(render().input, start);
+  assert.equal(render().inputBox.current, start);
   store.sessions = [summary('a', 'work', { projectPath: '/added', pinnedAt: 3, pinned: true, pinScope: 'sidebar' })];
-  assert.equal(render().input.sessions[0].projectPath, '/code');
+  assert.equal(render().inputBox.current.sessions[0].projectPath, '/code');
   assert.equal(store.sessions[0].projectPath, '/added');
   assert.equal(store.sessions[0].pinScope, 'sidebar');
-  assert.equal(render().input.sessions[0].pinScope, 'sidebar');
-  assert.equal(homeView(render().input).sections[0].kind, 'pinned');
+  assert.equal(render().inputBox.current.sessions[0].pinScope, 'sidebar');
+  assert.equal(homeView(render().inputBox.current).sections[0].kind, 'pinned');
   store.swarmSidebarMembersFor = () => [{ needsYou: true }];
   store.swarmRevision++;
-  const current = render().input;
+  const current = render().inputBox.current;
   assert.equal(current.swarmBySession['a/work'][0].needsYou, true);
   scope.server = 'two';
   store.toast = '';
-  assert.notEqual(render().input, current);
+  assert.notEqual(render().inputBox.current, current);
 });
 
 test('a chat that waits only for whether to start a workflow asks that, on Home and in its project', () => {
@@ -73,7 +74,7 @@ test('a chat that waits only for whether to start a workflow asks that, on Home 
   const asked = (...requests) => {
     store.sessions = [summary('a', 'plan', { phase: 'needs_you', pendingRequestCount: requests.length })];
     store.pendingAsksBySession = { 'a/plan': { requests } };
-    return render().input;
+    return render().inputBox.current;
   };
   const parts = workflowParts({ ...homeModel, ...listModel, sessionListWords, homeWords });
   const { homeCardLine, workflowCard } = load('yuyu/parity/YuyuHomeCards.ets', parts);
@@ -101,7 +102,7 @@ test('a host that needs updating cannot write, fork and mute reflect actual capa
   store.hosts = [{ ...host('a'), connectionReason: 'update_host' }];
   store.hostAgentsByHost = { a: [{ id: 'codex', forkSession: false }] };
   store.mutedSessionsByHost = { a: ['same'] };
-  const read = render().input.readings[0];
+  const read = render().inputBox.current.readings[0];
   assert.equal(homeCan(store.hosts[0], read, 'sessions.create'), false);
   assert.deepEqual(read.noForkAgents, ['codex']);
   assert.deepEqual(read.mutedSessions, ['a/same']);
@@ -136,7 +137,7 @@ test('wire visibility and the dispatch owner survive same-named Bots on two comp
   const work = (name, visibility) => summary('a', name, { origin: 'bot_work',
     bot: parseBotSessionRef({ botId: 'bot', role: 'work', homeHostId: 'b', visibility }) });
   store.botSessions = [work('private', 'bot_private'), work('bad', 'invalid'), work('visible'), work('once', 'project')];
-  const input = render().input;
+  const input = render().inputBox.current;
   assert.deepEqual(input.visibilityBySession, { 'a/private': 'bot_private', 'a/bad': 'bot_private',
     'a/visible': 'project', 'a/once': 'project' });
   render().onOpenBotWork('a', 'bot', '/code');
@@ -290,14 +291,14 @@ test('the project menu resolves projects containing only Bot work, including ext
   });
   for (const layout of ['computer', 'flat']) {
     store.homeProjectLayout = layout;
-    const blocks = homeView(render().input).sections.flatMap(s => s.blocks);
+    const blocks = homeView(render().inputBox.current).sections.flatMap(s => s.blocks);
     assert.equal(blocks.filter(b => b.project?.project?.path === '/code').length, 1, layout);
   }
-  const row = parts.cardProject(store, render().input, 'a', '/code', []);
+  const row = parts.cardProject(store, render().inputBox.current, 'a', '/code', []);
   assert.equal(row.project.pinScope, 'sidebar');
   assert.deepEqual(row.nodes.map(n => n.id), ['a/visible']);
   store.hostProjectsByHost = {};
-  assert.equal(parts.cardProject(store, render().input, 'a', '/code', []), undefined);
+  assert.equal(parts.cardProject(store, render().inputBox.current, 'a', '/code', []), undefined);
 });
 
 test('host update and workflow steps keep their computer even before a step summary is available', () => {
@@ -351,7 +352,7 @@ test('Bot ordering respects computer scope and pin bands, and idle cleanup exclu
   page.move(page.reorder, -1);
   assert.deepEqual(calls, [['move', 1, 0, ['a/bot', 'a/second']]]);
   store.botPinsByHost = { a: { second: { pinScope: 'sidebar', pinnedAt: 1 } } };
-  const blocks = homeView(render().input).sections[0].blocks;
+  const blocks = homeView(render().inputBox.current).sections[0].blocks;
   assert.equal(blocks[0].bot.id, 'second');
   assert.deepEqual(page.movable(second), ['a/second']);
   page.reorder = null;
@@ -366,7 +367,7 @@ test('an unfinished or failed auxiliary list never becomes an empty computer, an
   const { store, scope, render, record, calls } = fixture('Home', { hosts: [host('a'), host('b')] });
   const client = {};
   store.clients.set('a', client);
-  const states = () => homeView(render().input).sections.map(s => s.state);
+  const states = () => homeView(render().inputBox.current).sections.map(s => s.state);
   const first = store.trackHomeList('a', client, 'tasks');
   assert.deepEqual(states(), ['reading', 'empty']);
   const newer = store.trackHomeList('a', client, 'tasks');
@@ -383,7 +384,7 @@ test('an unfinished or failed auxiliary list never becomes an empty computer, an
   for (const name of ['projects', 'tasks', 'bots', 'routines']) {
     store.trackHomeList('a', client, name)('unsupported');
   }
-  const input = render().input;
+  const input = render().inputBox.current;
   assert.equal(states()[0], 'empty');
   for (const method of ['projects.archive', 'tasks.update', 'bots.list', 'routines.list']) {
     assert.equal(homeCan(input.hosts[0], input.readings[0], method), false);
@@ -441,7 +442,7 @@ test('Home totals include each pin exactly once across the three scopes, even in
   });
   for (const layout of ['computer', 'flat']) {
     store.homeProjectLayout = layout;
-    const sections = homeView(render().input).sections;
+    const sections = homeView(render().inputBox.current).sections;
     const pins = sections.find(s => s.kind === 'pinned').blocks[0].lines;
     const code = sections.flatMap(s => s.blocks).find(b => b.project?.project?.path === '/code');
     assert.equal(code.total, 4);
@@ -476,7 +477,7 @@ function homeTab(extra, language = 'en') {
 
 test('Home display options switch the project style in both directions and save the choice', () => {
   const { display, store, disk, parts, render, calls } = homeTab({ sessions: [summary('a', 'notes')] });
-  const block = () => homeView(render().input).sections[0].blocks.find(b => b.kind === 'project');
+  const block = () => homeView(render().inputBox.current).sections[0].blocks.find(b => b.kind === 'project');
   for (const [label, style] of [['Project list', 'drilldown'], ['Expanded tree', 'tree']]) {
     display().find(item => item.label === label).press();
     assert.equal(store.homeProjectStyle, style);
@@ -495,11 +496,11 @@ test('Home sends each assistant first and excludes it from moves even when a men
     botOrderByHost: { a: ['bot', 'assistant'], b: ['bot', 'assistant'] },
   });
   store.moveHomeBotByIndex = record('move');
-  const ids = () => render().input.bots.map(b => b.hostId + '/' + b.id);
+  const ids = () => render().inputBox.current.bots.map(b => b.hostId + '/' + b.id);
   for (const layout of ['computer', 'flat']) {
     store.homeProjectLayout = layout;
     assert.deepEqual(ids(), ['a/assistant', 'b/assistant', 'b/bot', 'a/bot']);
-    const blocks = homeView(render().input).sections.flatMap(s => s.blocks);
+    const blocks = homeView(render().inputBox.current).sections.flatMap(s => s.blocks);
     for (const b of bots.slice(2)) {
       const first = blocks.find(block => block.host.id === b.hostId);
       assert.equal(first.bot.id, b.id);
@@ -515,21 +516,21 @@ test('Home sends each assistant first and excludes it from moves even when a men
   assert.deepEqual(ids(), ['a/assistant', 'b/assistant', 'a/bot', 'b/bot']);
   store.personalAgentSupportedByHost = { a: false, b: true };
   assert.deepEqual(ids(), ['b/assistant', 'a/bot', 'b/bot', 'a/assistant']);
-  assert.equal(homeView(render().input).sections.find(s => s.kind === 'bots').blocks[1].bot.id, 'bot');
+  assert.equal(homeView(render().inputBox.current).sections.find(s => s.kind === 'bots').blocks[1].bot.id, 'bot');
   assert.deepEqual(store.bots, bots);
 });
 
 test('All Bots opens from a Bot menu and display options even when Bots are hidden', () => {
   for (const [language, allBots] of [['en', 'All Bots'], ['zh-CN', '全部 Bot']]) {
     const { store, calls, render, menu, route, display } = homeTab({ bots: [helper('a')] }, language);
-    const block = homeView(render().input).sections[0].blocks[0];
+    const block = homeView(render().inputBox.current).sections[0].blocks[0];
     assert.ok(blockActions(block).includes('bots'));
     render().onAction(homeTarget(block), 'bots');
     render().onAction(homeTarget(block), 'reorder');
     menu(route).find(item => item.label === allBots).press();
     route.reorderOpen = false;
     store.setHomeShowBots(false);
-    assert.equal(render().input.showBots, false);
+    assert.equal(render().inputBox.current.showBots, false);
     display().find(item => item.label === allBots).press();
     assert.equal(store.homeShowBots, false);
     assert.deepEqual(calls, [['allBots'], ['allBots'], ['allBots']]);
@@ -538,7 +539,7 @@ test('All Bots opens from a Bot menu and display options even when Bots are hidd
 
 function openAllBotsFromEmptyHome({ tab, render, menu, calls }) {
   const empty = render();
-  assert.ok(homeView(empty.input).empty);
+  assert.ok(homeView(empty.inputBox.current).empty);
   const bar = Object.assign(Object.create(tab), { build: empty.topBar });
   const hold = all(bar, 'Row').find(row => row.gesture)?.gesture[0].set.onAction[0];
   assert.equal(typeof hold, 'function');
@@ -552,7 +553,7 @@ test('flat Home keeps display options reachable when the last section was Bots',
     homeProjectLayout: 'flat', bots: [helper('a')], hostProjectsByHost: {},
   });
   home.tab.shellTopBar = () => {};
-  assert.deepEqual(homeView(home.render().input).sections.map(section => section.kind), ['bots']);
+  assert.deepEqual(homeView(home.render().inputBox.current).sections.map(section => section.kind), ['bots']);
   home.store.setHomeShowBots(false);
   openAllBotsFromEmptyHome(home);
 });
@@ -563,9 +564,9 @@ test('flat Home still opens All Bots when the last Bot disappears with Bots enab
     hostProjectsByHost: { a: [], b: [] },
   });
   home.tab.shellTopBar = () => {};
-  assert.deepEqual(homeView(home.render().input).sections.map(section => section.kind), ['bots']);
+  assert.deepEqual(homeView(home.render().inputBox.current).sections.map(section => section.kind), ['bots']);
   home.store.bots = [];
-  assert.equal(home.render().input.showBots, true);
+  assert.equal(home.render().inputBox.current.showBots, true);
   openAllBotsFromEmptyHome(home);
 });
 
@@ -576,7 +577,7 @@ test('Home stops a running session without opening it and ignores a finished tur
   });
   const requests = [];
   store.clients.get('h1').call = async request => { requests.push(request); return {}; };
-  const block = homeView(render().input).sections[0].blocks[0];
+  const block = homeView(render().inputBox.current).sections[0].blocks[0];
   const target = homeTarget(block, block.lines[0]);
   assert.ok(lineActions(block, block.lines[0]).includes('stop'));
   render().onAction(target, 'stop');
@@ -593,7 +594,7 @@ test('No project archives stay separate from the whole computer', () => {
     archivedSessions: [summary('a', 'old', { scratch: true, projectPath: '', archivedAt: 1 }),
       summary('a', 'regular', { archivedAt: 2 })],
   });
-  const block = homeView(render().input).sections[0].blocks.find(b => b.kind === 'project' && !b.project.project);
+  const block = homeView(render().inputBox.current).sections[0].blocks.find(b => b.kind === 'project' && !b.project.project);
   const { ArchivedSessionsPage } = load('pages/ArchivedSessionsPage.ets', parts);
   const archived = target => {
     render().onAction(target, 'archived');
@@ -614,7 +615,7 @@ test('flat project menus reflect current pins and never reverse an action that a
   store.clients.set('a', store.clients.get('h1'));
   store.sidebarPinsGeneration.set(store.clients.get('a'), store.sidebarPinsConnection('a', store.clients.get('a')));
   store.pinProject = record('pin');
-  const block = () => homeView(render().input).sections.flatMap(s => s.blocks).find(b => b.kind === 'project');
+  const block = () => homeView(render().inputBox.current).sections.flatMap(s => s.blocks).find(b => b.kind === 'project');
   const target = homeTarget(block());
   assert.ok(blockActions(block()).includes('unpinProject'));
   render().onAction(target, 'pinProject');
@@ -640,12 +641,12 @@ test('flat Home reuses the saved order after dragging a pinned project across co
     sessions: [summary('a', 'first'), summary('b', 'second')],
   });
   const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', parts);
-  const blocks = () => homeView(render().input).sections.flatMap(s => s.blocks).filter(b => b.kind === 'project');
+  const blocks = () => homeView(render().inputBox.current).sections.flatMap(s => s.blocks).filter(b => b.kind === 'project');
   const order = () => blocks().map(b => b.host.id);
   assert.deepEqual(order(), ['a', 'b']);
   const rows = blocks().map(block => ({ block, heading: true }));
   const page = Object.assign(Object.create(YuyuHomePage.struct.prototype), {
-    input: render().input, onReorder: change => tab.applyReorder(change),
+    input: render().inputBox.current, onReorder: change => tab.applyReorder(change),
   });
   page.move({ rows: { totalCount: () => rows.length, getData: i => rows[i] } }, 0, 1);
   assert.deepEqual(store.homeFlatProjectOrder, ['b//code', 'a//code']);
@@ -661,7 +662,7 @@ test('Home pin menus only offer placements for eligible sessions', () => {
     botSessions: [summary('a', 'work', { origin: 'bot_work',
       bot: { botId: 'bot', role: 'work', visibility: 'project' } })],
   });
-  const block = homeView(render().input).sections.flatMap(s => s.blocks).find(b => b.kind === 'project');
+  const block = homeView(render().inputBox.current).sections.flatMap(s => s.blocks).find(b => b.kind === 'project');
   const actions = title => lineActions(block, block.lines.find(l => l.title === title));
   assert.equal(actions('work').includes('pin'), false);
   assert.equal(actions('ordinary').includes('pin'), true);
@@ -903,5 +904,60 @@ test('#2334: Home project editor saves after reconnect or unlock once list arriv
     const shown = textOn(f.form);
     assert.ok(shown.includes(f.parts.projectStrings('en').computerOffline));
     assert.ok(!shown.includes(projectModel.projectChangedText(false)));
+  }
+});
+
+
+test('tapping a workflow step on an unpaired computer shows a notice on Home and ProjectList unless locked or inactive', () => {
+  for (const route of ['Home', 'ProjectList']) {
+    for (const language of ['en', 'zh-CN']) {
+      const { store, scope, calls, page, render } = fixture(route);
+      const toasts = [];
+      store.showToast = (...args) => toasts.push(args);
+      page.language = language;
+      page.onSession = id => calls.push(['session', id]);
+      store.tasks = [{ id: 't', hostId: 'a', projectPath: '/code', steps: [{ sessionId: 'b/remote' }] }];
+      const props = render();
+
+      // Unpaired target host alerts and does not open.
+      props.onOpenSession('a', 'b/remote');
+      assert.deepEqual(calls, [], route);
+      assert.deepEqual(toasts.splice(0), [[targetComputerNotPairedText(language), '', undefined, 'alert']], route);
+
+      // Locked screen suppresses both opening and toast.
+      scope.locked = true;
+      props.onOpenSession('a', 'b/remote');
+      assert.deepEqual(calls, [], route);
+      assert.deepEqual(toasts, [], route);
+      scope.locked = false;
+
+      // Not in front (selected away on Home, wrong host on ProjectList, or disappeared) suppresses toast.
+      if (route === 'Home') {
+        store.hosts = [host('a'), host('c')];
+        store.selectedHostId = 'c';
+        props.onOpenSession('a', 'b/remote');
+        assert.deepEqual(toasts, [], 'Home selected away');
+        store.selectedHostId = null;
+        store.hosts = [host('a')];
+      } else {
+        props.onOpenSession('c', 'b/remote');
+        assert.deepEqual(toasts, [], 'ProjectList wrong host');
+      }
+
+      page.aboutToDisappear();
+      props.onOpenSession('a', 'b/remote');
+      assert.deepEqual(toasts, [], route + ' disappeared');
+      page.aboutToAppear();
+
+      // Paired target host: existing step opens quietly, absent session stays silent.
+      store.hosts = [host('a'), host('b')];
+      const pairedProps = render();
+      pairedProps.onOpenSession('a', 'b/missing');
+      assert.deepEqual(calls, [], route + ' paired missing');
+      assert.deepEqual(toasts, [], route + ' paired missing toast');
+      pairedProps.onOpenSession('a', 'b/remote');
+      assert.deepEqual(calls.splice(0), [['session', 'b/remote']], route + ' paired existing');
+      assert.deepEqual(toasts, [], route + ' paired existing toast');
+    }
   }
 });

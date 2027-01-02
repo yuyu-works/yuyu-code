@@ -60,6 +60,12 @@ extension PushNotice {
   }
 }
 
+/// What a Bot sender's row opens when none of its messages needs a page of its own.
+public enum InboxBotTarget: Hashable, Sendable {
+  case bot(hostId: String, botId: String)
+  case session(hostId: String, sessionId: String)
+}
+
 extension InboxSenderThread {
   /// A nil route opens the Bot chat. Waiting hand-offs take precedence over open choices.
   public func inboxRoute(
@@ -89,6 +95,27 @@ extension InboxSenderThread {
 
   public func messageRoute(for item: AgentInboxItem) -> InboxDetailRoute {
     .message(hostId: hostId, itemId: item.id, sessionId: item.sessionId, fromSender: sender)
+  }
+
+  /// Resolves whether a Bot sender opens the Bot's page (here or where it moved) or the message's
+  /// own session on `hostId`. Dispatched work sessions always open the session.
+  public func botTarget(
+    summary: SessionSummary?,
+    bot: BotView?,
+    homeHostId: (BotSessionRef) -> String? = { _ in nil }
+  ) -> InboxBotTarget {
+    let session = InboxBotTarget.session(hostId: hostId, sessionId: latest.sessionId)
+    guard sender.kind == .bot, !sender.id.isEmpty, summary?.isBotWork != true else { return session }
+    if let bot {
+      guard bot.chat(forSessionId: latest.sessionId) != nil || summary?.isBotMain == true else {
+        return session
+      }
+      return .bot(hostId: hostId, botId: sender.id)
+    }
+    guard summary?.isBotMain == true, let ref = summary?.bot,
+      let home = homeHostId(ref), !home.isEmpty
+    else { return session }
+    return .bot(hostId: home, botId: sender.id)
   }
 }
 
@@ -149,7 +176,8 @@ extension SessionSummary {
   /// turnStartedAt, so use the timestamp of the summary the user saw in that case.
   public func matchesOverviewTurn(_ shown: SessionSummary) -> Bool {
     guard id == shown.id, createdAt == shown.createdAt, agentId == shown.agentId, origin == shown.origin,
-      projectPath == shown.projectPath, turnStartedAt == shown.turnStartedAt else { return false }
+      projectPath == shown.projectPath, turnStartedAt == shown.turnStartedAt
+    else { return false }
     return turnStartedAt != nil || updatedAt == shown.updatedAt
   }
 }
@@ -1250,5 +1278,19 @@ public final class DeferredWorkflowAnswerCoordinator {
   private func appendDeferredFailure(_ failure: SendFailure) {
     deferredForegroundFailures.removeAll { $0.id == failure.id }
     deferredForegroundFailures.append(failure)
+  }
+}
+
+/// Display label priority for a session's agent/Bot row: live resolved Bot name, then the name
+/// recorded on the session, then the harness agent name.
+public enum SessionActorLabel {
+  public static func resolve(
+    resolvedBotName: String?,
+    recordedBotName: String?,
+    agentName: String
+  ) -> String {
+    if let resolvedBotName, !resolvedBotName.isEmpty { return resolvedBotName }
+    if let recordedBotName, !recordedBotName.isEmpty { return recordedBotName }
+    return agentName
   }
 }

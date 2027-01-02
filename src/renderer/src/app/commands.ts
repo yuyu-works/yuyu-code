@@ -5,6 +5,7 @@ import type { ArtifactSummary } from '@shared/artifacts'
 import {
   createDeepLinkNavigationCoordinator,
   type DeepLinkFailureReason,
+  type DeepLinkNavigationCommand,
 } from '@shared/deep-link-navigation'
 import type { AppCommand } from '@shared/ipc'
 import { matchesExpiryAgent } from '@shared/subscription-expiry'
@@ -53,7 +54,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { openPlacedLine } from '@renderer/features/slots/placed-line'
 import { confirmDebugRestart } from '@renderer/stores/debug'
-import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import { isHostOnline, loadHosts, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
@@ -71,6 +72,7 @@ import {
   openBot,
   openMarketplace,
   openNewSession,
+  openRemoteDesktop,
   openRoutines,
   openSession,
   openSettings,
@@ -140,8 +142,14 @@ function deepLinkFailureToastKey(reason: DeepLinkFailureReason) {
       return 'common:deepLink.projectArchived' as const
     case 'project_ambiguous':
       return 'common:deepLink.projectAmbiguous' as const
+    case 'host_unpaired':
+      return 'common:deepLink.hostUnpaired' as const
+    case 'host_offline':
+      return 'common:deepLink.hostOffline' as const
     case 'host_unavailable':
       return 'common:deepLink.hostUnavailable' as const
+    case 'hosts_read_failed':
+      return 'settings:hosts.readFailed' as const
     case 'load_failed':
       return 'common:deepLink.loadFailed' as const
     case 'timed_out':
@@ -155,6 +163,75 @@ function viewNavigationKey(state: ReturnType<typeof useViewStore.getState>): str
   return JSON.stringify([place, newProject, state.layout.focus])
 }
 
+const HOSTS_RETRY_TIMEOUT_MS = 5_000
+
+/**
+ * Triggers a paired-computers reload and waits until `hostsReadFailed` clears in `useHostsStore`
+ * (or the bounded timeout expires) before running `onReady`. Cancels and cleans up timers and
+ * subscriptions if the user switches views or the returned cancel handle is called.
+ */
+function waitForHostsRetry(onReady: () => void, timeoutMs = HOSTS_RETRY_TIMEOUT_MS): () => void {
+  let settled = false
+  let lastNavKey = viewNavigationKey(useViewStore.getState())
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const unsubscribers: Array<() => void> = []
+
+  const cleanup = (): void => {
+    if (settled) return
+    settled = true
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    for (const unsubscribe of unsubscribers) unsubscribe()
+    unsubscribers.length = 0
+  }
+
+  const ready = (): void => {
+    if (settled) return
+    cleanup()
+    onReady()
+  }
+
+  const isCleared = (): boolean => useHostsStore.getState().status?.hostsReadFailed !== true
+
+  if (isCleared()) {
+    ready()
+    return cleanup
+  }
+
+  unsubscribers.push(
+    useHostsStore.subscribe(() => {
+      if (isCleared()) ready()
+    }),
+    useInboxUiStore.subscribe((state, previous) => {
+      // Picking another summary can leave the window on the same page.
+      if (state.pendingMessage && state.pendingMessage !== previous.pendingMessage) {
+        cleanup()
+      }
+    }),
+    useViewStore.subscribe((state) => {
+      const nextNavKey = viewNavigationKey(state)
+      if (nextNavKey === lastNavKey) return
+      lastNavKey = nextNavKey
+      if (isAutomaticNavigation()) return
+      cleanup()
+    }),
+  )
+
+  timer = setTimeout(() => {
+    timer = null
+    ready()
+  }, timeoutMs)
+
+  void window.kettu.hosts.retry().then(
+    () => (!settled ? loadHosts() : undefined),
+    () => (!settled ? loadHosts() : undefined),
+  )
+
+  return cleanup
+}
+
 /** Records where the window goes, for the log. */
 export function useActionLog(): void {
   useEffect(() => watchNavigation(), [])
@@ -163,7 +240,17 @@ export function useActionLog(): void {
 /** Commands from main: the app menu, deep links and notification clicks. */
 export function useAppCommands(): void {
   useEffect(() => {
+    let disposed = false
+    let lastCommand: DeepLinkNavigationCommand | null = null
+    let cancelHostsRetry: (() => void) | null = null
     let stopWatching: (() => void) | null = null
+
+    const stopHostsRetry = (): void => {
+      if (!cancelHostsRetry) return
+      const stop = cancelHostsRetry
+      cancelHostsRetry = null
+      stop()
+    }
 
     const detachWatchers = (): void => {
       if (!stopWatching) return
@@ -245,6 +332,7 @@ export function useAppCommands(): void {
           selfHostId: hosts.status?.self.hostId ?? null,
           remoteHosts: hosts.status?.hosts ?? null,
           remoteHostsKeyFailed: hosts.status?.keyFailed === true,
+          remoteHostsReadFailed: hosts.status?.hostsReadFailed === true,
           isRemoteHostListed: hostListed,
           isRemoteHostListsFailed: hostListsFailed,
           isRemoteHostArtifactsRead: (hostId) => artifacts.hostsRead.includes(hostId),
@@ -351,7 +439,19 @@ export function useAppCommands(): void {
             return
           case 'failed':
             if (resolution.notify) {
-              toast(i18n.t(deepLinkFailureToastKey(resolution.reason)), undefined, {
+              const retryCommand = resolution.reason === 'hosts_read_failed' ? lastCommand : null
+              let clicked = false
+              const action = retryCommand
+                ? {
+                    label: i18n.t('settings:hosts.recovery.retry'),
+                    onClick: () => {
+                      if (clicked || disposed) return
+                      clicked = true
+                      startHostsRetry(retryCommand)
+                    },
+                  }
+                : undefined
+              toast(i18n.t(deepLinkFailureToastKey(resolution.reason)), action, {
                 tone: 'warning',
               })
             }
@@ -359,6 +459,28 @@ export function useAppCommands(): void {
         }
       },
     })
+
+    const cancelNavigation = (): void => {
+      stopHostsRetry()
+      coordinator.cancel()
+    }
+
+    const submitNavigation = (command: DeepLinkNavigationCommand): void => {
+      stopHostsRetry()
+      lastCommand = command
+      coordinator.submit(command)
+    }
+
+    const startHostsRetry = (command: DeepLinkNavigationCommand): void => {
+      stopHostsRetry()
+      let done = false
+      const cancel = waitForHostsRetry(() => {
+        done = true
+        cancelHostsRetry = null
+        submitNavigation(command)
+      })
+      if (!done) cancelHostsRetry = cancel
+    }
 
     const commandHostId = (hostId?: string | null): string | null => {
       if (!hostId || hostId === 'self' || hostId === 'local') return null
@@ -374,7 +496,7 @@ export function useAppCommands(): void {
 
     // A notification with no host names this computer, even when a remote session has the same ID.
     const openNoticeSession = (sessionId: string, hostId?: string, sideSessionId?: string) => {
-      coordinator.submit({
+      submitNavigation({
         kind: 'open-session',
         sessionId: rawSessionId(sessionId),
         hostId: hostId ?? hostOfSessionKey(sessionId) ?? 'self',
@@ -397,15 +519,15 @@ export function useAppCommands(): void {
           void openProjectDialog()
           break
         case 'new-session':
-          coordinator.cancel()
+          cancelNavigation()
           newSession()
           break
         case 'new-session-no-project':
-          coordinator.cancel()
+          cancelNavigation()
           newSessionNoProject()
           break
         case 'open-settings':
-          coordinator.cancel()
+          cancelNavigation()
           if (command.section && command.row) {
             openSettingsRow(command.section as SettingsSection, null, command.row)
           } else {
@@ -414,7 +536,7 @@ export function useAppCommands(): void {
           if (command.section === 'about') void checkForUpdates()
           break
         case 'remove-device':
-          coordinator.cancel()
+          cancelNavigation()
           askRemoveDevice(null, command.deviceId)
           break
         case 'toggle-sidebar':
@@ -427,7 +549,7 @@ export function useAppCommands(): void {
           runGitMenuAction(command.action)
           break
         case 'open-session':
-          coordinator.submit(
+          submitNavigation(
             command.sideSessionId && !command.hostId ? { ...command, hostId: 'self' } : command,
           )
           if (command.reminderId) {
@@ -437,26 +559,26 @@ export function useAppCommands(): void {
           }
           break
         case 'snooze-reminder':
-          coordinator.cancel()
+          cancelNavigation()
           snoozeFromNotification(commandSessionId(command.sessionId, command.hostId), command.title)
           break
         case 'open-project-target':
-          coordinator.submit(command)
+          submitNavigation(command)
           break
         case 'open-artifact':
-          coordinator.submit(command)
+          submitNavigation(command)
           break
         case 'open-request':
-          coordinator.submit(command)
+          submitNavigation(command)
           break
         case 'open-overview-request': {
-          coordinator.cancel()
+          cancelNavigation()
           const hostId = commandHostId(command.hostId ?? hostOfSessionKey(command.sessionId))
           const sessionId = commandSessionId(command.sessionId, hostId)
           const summary = useSessionsStore.getState().byId[sessionId]
           if (!summary || hostOfSession(summary) !== hostId) {
             // The island can get ahead of the window's session list. Never open a namesake.
-            coordinator.submit({
+            submitNavigation({
               kind: 'open-session',
               hostId: hostId ?? 'self',
               sessionId: rawSessionId(command.sessionId),
@@ -468,7 +590,7 @@ export function useAppCommands(): void {
           break
         }
         case 'open-inbox-item':
-          coordinator.cancel()
+          cancelNavigation()
           if (
             !openInboxItem(command.itemId, command.hostId ?? null, command.sessionId) &&
             command.sessionId
@@ -477,12 +599,12 @@ export function useAppCommands(): void {
           }
           break
         case 'open-routines':
-          coordinator.cancel()
+          cancelNavigation()
           openRoutines()
           break
         case 'open-subscription': {
           const open = () => {
-            coordinator.cancel()
+            cancelNavigation()
             const click = ++subscriptionClick
             const place = viewNavigationKey(useViewStore.getState())
             void openSubscription(
@@ -500,47 +622,51 @@ export function useAppCommands(): void {
           break
         }
         case 'open-usage':
-          coordinator.cancel()
+          cancelNavigation()
           setUsageView('quota')
           openUsage()
           break
         case 'open-artifacts':
-          coordinator.cancel()
+          cancelNavigation()
           openArtifacts()
           break
         case 'open-team-server-add':
-          coordinator.cancel()
+          cancelNavigation()
           if (TEAM_INSTANCES) openTeamServerAdd({ initialUrl: command.initialUrl })
           break
         case 'open-team-invite':
-          coordinator.cancel()
+          cancelNavigation()
           if (TEAM_INSTANCES || (HOSTED_TEAMS && command.initialLink))
             openTeamInvite(command.initialLink)
           break
         case 'open-plugin-line':
-          coordinator.cancel()
+          cancelNavigation()
           void openPlacedLine(command.entry, command.item)
           break
         case 'open-marketplace':
-          coordinator.cancel()
+          cancelNavigation()
           openMarketplace()
           break
         case 'marketplace-link-invalid':
           toast(i18n.t('marketplace:share.invalidLink'), undefined, { tone: 'warning' })
           break
         case 'open-marketplace-listing':
-          coordinator.cancel()
+          cancelNavigation()
           openMarketplaceLink(command.address)
           break
         case 'open-updates':
-          coordinator.cancel()
+          cancelNavigation()
           openUpdatesFromCommand()
           break
         case 'open-task':
-          coordinator.submit(command)
+          submitNavigation(command)
+          break
+        case 'open-remote-desktop':
+          cancelNavigation()
+          openRemoteDesktop(command.hostId, undefined, { showMain: true })
           break
         case 'show-screen':
-          coordinator.cancel()
+          cancelNavigation()
           queueScreenHandover(command.handover)
           break
         case 'go-back':
@@ -549,7 +675,7 @@ export function useAppCommands(): void {
           if (command.appCommand && document.querySelector('canvas[data-remote-control]:hover'))
             break
           if (!popupOpen()) {
-            coordinator.cancel()
+            cancelNavigation()
             navigateHistory(command.kind === 'go-back' ? 'back' : 'forward', 'command')
           }
           break
@@ -557,7 +683,7 @@ export function useAppCommands(): void {
           toggleHistory(layerOpen())
           break
         case 'close':
-          coordinator.cancel()
+          cancelNavigation()
           if (!closeCurrent(command.browser)) window.kettu.app.closeWindow()
           break
         case 'quit-hint':
@@ -579,7 +705,7 @@ export function useAppCommands(): void {
           sharedWebglPolicy.disableForSession('gpu-process-crashed')
           break
         case 'import-provider':
-          coordinator.cancel()
+          cancelNavigation()
           openProviderForm(command.draft) // yuyu: on this computer, where the form is
           break
         case 'import-provider-invalid': {
@@ -612,7 +738,9 @@ export function useAppCommands(): void {
     })
 
     return () => {
+      disposed = true
       subscriptionClick++
+      stopHostsRetry()
       stopCommands()
       stopNoticeSessions()
       coordinator.dispose()

@@ -23,6 +23,9 @@ import com.anzhiyu.yuyucode.kit.remote.DataLaneRouteKind
 /** Named by a computer that takes `clicks` on a `mouseButton` event. */
 const val REMOTE_DESKTOP_CLICKS_CAPABILITY: String = "input.clicks"
 
+/** Named by a Mac host that honors `literal: true` on key events without Ctrl-to-Cmd remapping. */
+const val REMOTE_DESKTOP_LITERAL_CAPABILITY: String = "input.literal"
+
 /** Most clicks in a row a `mouseButton` event can stand for. */
 const val REMOTE_DESKTOP_MAX_CLICKS: Int = 9
 
@@ -366,6 +369,7 @@ data class RemoteDesktopCursorState(
     val y: Double,
     val visible: Boolean,
     val shape: String = "arrow",
+    val image: String? = null,
 )
 
 /** Keyboard modifier flags accepted by mouse and key input events. */
@@ -478,6 +482,8 @@ sealed class RemoteDesktopInputEvent {
         val code: String,
         val action: RemoteDesktopKeyAction = RemoteDesktopKeyAction.PRESS,
         val modifiers: List<RemoteDesktopModifier> = emptyList(),
+        /** A shortcut already expressed in the host's keys needs no keyboard remapping. */
+        val literal: Boolean = false,
     ) : RemoteDesktopInputEvent() {
         internal var stroke: RemoteDesktopPhysicalKeys.Stroke? = null
 
@@ -485,6 +491,7 @@ sealed class RemoteDesktopInputEvent {
             put("kind", "key")
             put("code", code)
             put("action", action.rawValue)
+            if (literal) put("literal", true)
             if (modifiers.isNotEmpty()) {
                 put("modifiers", buildJsonArray { modifiers.forEach { add(JsonPrimitive(it.rawValue)) } })
             }

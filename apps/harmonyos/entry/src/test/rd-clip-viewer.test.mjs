@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { crc32 } from 'node:zlib';
 import { setImmediate } from 'node:timers/promises';
+import * as kit from '@yuyu/kit';
 import {
   ClientDataLane, DATA_LANE_FEATURE, REMOTE_DESKTOP_REPLACES, RemoteDesktopControlDecoder, RemoteDesktopStickyModifiers,
   StreamMux, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame, harmonyKeyCodeToW3C,
@@ -1162,15 +1163,17 @@ function focusActions(f, getData, trackpad = false, platform = 'darwin', videoSi
     },
   });
   const KeyType = { Down: 0, Up: 1, CANCEL: 3 };
+  const rdStrings = load('yuyu/RemoteDesktopStrings.ets');
+  const shortcutStrings = load('yuyu/DesktopShortcutStrings.ets', { ...kit, ...rdStrings });
   const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', {
-    pasteboard, desktopPaste, PasteButtonOnClickResult: { SUCCESS: 1 },
-    ...load('yuyu/RemoteDesktopStrings.ets'), showAppToast: text => f.notices.push(text),
+    ...kit, pasteboard, desktopPaste, PasteButtonOnClickResult: { SUCCESS: 1 },
+    ...rdStrings, ...shortcutStrings, showAppToast: text => f.notices.push(text),
   });
   const panel = Object.assign(Object.create(RemoteDesktopPanel.struct.prototype), {
     open: true, live: true, control: true, language: 'en', canPasteImage: f.state.canPasteImage,
   });
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
-    ...toolbarInput, ...keyboard, ...layout, harmonyKeyCodeToW3C, KeyType, desktopPaste, overlaps: () => false,
+    ...kit, ...toolbarInput, ...keyboard, ...layout, harmonyKeyCodeToW3C, KeyType, desktopPaste, overlaps: () => false,
     RemoteDesktopCanvas: values => { props = values; },
     RemoteDesktopKeyRow: values => { keys = values; }, $stickyRevision: 0,
     RemoteDesktopControls: values => { toolbar = values; },
@@ -1182,7 +1185,8 @@ function focusActions(f, getData, trackpad = false, platform = 'darwin', videoSi
     chrome: true, areaWidth: 320, areaHeight: 240, fullHeight: 240, bottom: 0, side: 0,
     plan: { free: { x: 0, y: 0, width: 320, height: 240 }, panel: {} },
     mouseDevices: { start() {}, stop() {}, detected() {} },
-    trackpad, store: { hostById: () => ({ platform, name: 'desktop' }) }, buttons: () => false,
+    choices: {}, shortcutItems: [], shortcutOS: kit.shortcutOS(platform),
+    trackpad, store: { hostById: () => ({ platform, name: 'desktop' }), hostOnline: () => false, onHostConnectionChange: () => () => {} }, buttons: () => false,
     connection() {}, facts() {}, holder() {}, canSpeak() {}, nodeRows() {}, regions: {},
     Notices() {}, latencyWords: () => '', videoSize,
   });

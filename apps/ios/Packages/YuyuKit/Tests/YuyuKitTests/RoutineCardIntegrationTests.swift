@@ -90,4 +90,23 @@ import YuyuKit
       #expect(!page.contains("need.routine.agentId"), "\(file) should use host.runAgentId(need.routine)")
     }
   }
+
+  @Test func duplicateRoutineIgnoresConcurrentTapsWhileInFlight() throws {
+    let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let routinesView = try String(
+      contentsOf: root.appending(path: "YuyuCode/Routines/RoutinesView.swift"), encoding: .utf8)
+    #expect(routinesView.contains("@ObservationIgnored private var duplicating: Set<String> = []"))
+    let start = try #require(routinesView.range(of: "func duplicate(_ host: HostModel, _ routine: Routine)"))
+    let end = try #require(routinesView[start.upperBound...].range(of: "func delete(_ host: HostModel"))
+    let body = routinesView[start.lowerBound..<end.lowerBound]
+    let guardRange = try #require(body.range(of: "guard duplicating.insert(key).inserted else { return }"))
+    let taskRange = try #require(body.range(of: "Task {"))
+    let deferRange = try #require(body.range(of: "defer { duplicating.remove(key) }"))
+    let doRange = try #require(body.range(of: "do {"))
+    #expect(guardRange.upperBound < taskRange.lowerBound)
+    #expect(taskRange.upperBound < deferRange.lowerBound)
+    #expect(deferRange.upperBound < doRange.lowerBound)
+  }
 }

@@ -198,6 +198,63 @@ enum AppRoute: Hashable {
     default: .other
     }
   }
+
+  /// The computer this route depends on when visible only in `app.hosts`, or `nil` for app-wide
+  /// pages and `.host(_)` (which renders `HostOtherAccountView` for other-account computers).
+  var filteredHostId: String? {
+    switch self {
+    case .session(let ref), .sessionPanel(let ref, _), .workbenchPanel(let ref, _),
+      .botTerminals(let ref), .newSubSession(let ref):
+      return ref.hostId
+    case .task(let ref), .taskDocument(let ref, _, _):
+      return ref.hostId
+    case .bot(let ref), .botAbout(let ref, _):
+      return ref.hostId
+    case .botChat(let route):
+      return route.hostId
+    case .botPanel(let route):
+      return route.hostId
+    case .botTask(let hostId, _, _):
+      return hostId
+    case .botSettings(let route):
+      return route.hostId
+    case .newBot(let route):
+      return route.hostId
+    case .inboxDetail(let route):
+      switch route {
+      case .pendingSummary(let hostId, _), .sender(let hostId, _), .message(let hostId, _, _, _):
+        return hostId
+      }
+    case .overviewDetail(let route):
+      return route.hostId
+    case .hostProjects(let id), .hostSessions(let id, _), .hostSettings(let id), .hostSharing(let id),
+      .archivedSessions(let id), .manage(let id, _), .hostNotifications(let id), .hostLoad(let id),
+      .hostTerminal(let id), .hostFiles(let id, _), .hostDevices(let id):
+      return id
+    case .project(let hostId, _), .projectWorktreeSettings(let hostId, _),
+      .projectTerminal(let hostId, _, _), .projectArchived(let hostId, _, _),
+      .noProject(let hostId), .routine(let hostId, _), .plugin(let hostId, _),
+      .mcpServer(let hostId, _), .workflow(let hostId, _), .artifact(let hostId, _, _, _, _):
+      return hostId
+    case .routineRun(let ref):
+      return ref.hostId
+    case .recentlyDeletedArtifacts(let hostId, let scope):
+      if let hostId {
+        return hostId
+      }
+      if case .project(let scopeHostId, _)? = scope {
+        return scopeHostId
+      }
+      return nil
+    case .routines(let hostId), .newRoutine(let hostId, _), .usage(let hostId, _, _),
+      .marketplace(let hostId, _, _):
+      return hostId
+    case .search, .overview, .newSession, .phoneReport, .hosts, .addComputer, .ownRelayDiscovery,
+      .host, .otherAccountHosts, .team, .network, .updates, .artifacts, .workflowTasks,
+      .settings, .you, .addServer, .language:
+      return nil
+    }
+  }
 }
 
 /// The whole window: the tabs with pages pushed over them, or, where there is room, the tabs as a
@@ -281,7 +338,9 @@ struct MainView: View {
     )
     .fullScreenCover(item: $app.remoteDesktop) { target in
       if let host = app.host(target.hostId) {
-        RemoteDesktopView(host: host) { app.remoteDesktop = nil }.progressViewStyle(.dots)
+        RemoteDesktopView(host: host, shortcutWindow: app.shortcutWindow) { app.remoteDesktop = nil }
+          .id(host.id)
+          .progressViewStyle(.dots)
       }
     }
     .onOpenURL { app.handle($0, regular: app.usesSplitSelection) }
@@ -524,7 +583,11 @@ struct RouteView: View {
         .safeAreaInset(edge: .bottom) { OverviewBottomAccessoryButton().padding(.horizontal, 16) }
     case .inboxDetail(let route): InboxDetailPage(initialRoute: route)
     case .overviewDetail(let route): OverviewDetailPage(route: route)
-    case .newSession(let target): NewSessionView(target: target).progressViewStyle(.dots)
+    case .newSession(let target):
+      let owner = app.newSessionOwner
+      NewSessionView(target: target.owner === owner ? target : NewSessionTarget(id: target.id), openedAccount: owner)
+        .id(ObjectIdentifier(owner))
+        .progressViewStyle(.dots)
     case .phoneReport(let noticeID):
       PhoneReportPage(noticeID: noticeID, notes: app.account.reportNotes)
         .id(ObjectIdentifier(app.account.reportNotes))

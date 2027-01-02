@@ -209,12 +209,22 @@ export class ClipboardAssembler {
   }
 }
 
-/** Whether something may be copied by it: a shortcut, a click on a button or in a menu, Enter. */
-export function mayCopy(event: RemoteDesktopInputEvent): boolean {
+/**
+ * Whether something may be copied by it: a shortcut, a click on a button or in a menu, Enter.
+ * `pressed` has the codes of the keys that are held.
+ */
+export function mayCopy(
+  event: RemoteDesktopInputEvent,
+  pressed?: { has(code: string): boolean },
+): boolean {
   if (event.kind === 'mouseButton')
     return event.button !== 'back' && event.button !== 'forward' && event.action !== 'down'
   if (event.kind !== 'key' || event.action === 'up') return false
-  if (event.code === 'Enter' || event.code === 'NumpadEnter') return true
-  // Not asked for its modifier, which may have come as a key of its own.
-  return event.code === 'KeyC' || event.code === 'KeyX' || event.code === 'Insert'
+  if (event.code === 'Enter' || event.code === 'NumpadEnter' || event.code === 'Insert') return true
+  if (event.code !== 'KeyC' && event.code !== 'KeyX') return false
+  const { modifiers } = event
+  if (modifiers?.includes('meta') || modifiers?.includes('ctrl')) return true
+  // The modifier may have come as a key of its own. Without a word on it, this may be a copy.
+  if (!pressed) return !modifiers
+  return ['MetaLeft', 'MetaRight', 'ControlLeft', 'ControlRight'].some((code) => pressed.has(code))
 }

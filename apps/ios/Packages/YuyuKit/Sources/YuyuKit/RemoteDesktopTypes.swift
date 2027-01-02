@@ -374,8 +374,11 @@ public struct RemoteDesktopHostStatus: Codable, Hashable, Sendable {
 public struct RemoteDesktopCapabilities: Codable, Hashable, Sendable {
   /// Takes `clicks` on a `mouseButton` event.
   public static let clicks = "input.clicks"
+  /// Delivers a `key` event with `literal: true` without swapping Ctrl and Command on macOS.
+  public static let inputLiteral = "input.literal"
   public static let privacyScreen = "privacy.screen"
   public static let audioListen = "audio.listen"
+  static let audioMute = "audio.mute"
 
   public var names: Set<String>
 
@@ -401,6 +404,7 @@ public struct RemoteDesktopCapabilities: Codable, Hashable, Sendable {
   }
 
   public var countsClicks: Bool { names.contains(Self.clicks) }
+  public var supportsLiteralInput: Bool { names.contains(Self.inputLiteral) }
 }
 
 /// Result returned by `remoteDesktop.open`.
@@ -507,12 +511,14 @@ public struct RemoteDesktopCursorState: Codable, Hashable, Sendable {
   public var y: Double
   public var visible: Bool
   public var shape: Shape
+  public var image: String?
 
-  public init(x: Double, y: Double, visible: Bool = true, shape: Shape = .arrow) {
+  public init(x: Double, y: Double, visible: Bool = true, shape: Shape = .arrow, image: String? = nil) {
     self.x = Self.clampUnit(x)
     self.y = Self.clampUnit(y)
     self.visible = visible
     self.shape = shape
+    self.image = image
   }
 
   public init(from decoder: any Decoder) throws {
@@ -521,6 +527,7 @@ public struct RemoteDesktopCursorState: Codable, Hashable, Sendable {
     y = Self.clampUnit(try container.decodeIfPresent(Double.self, forKey: .y) ?? 0.5)
     visible = try container.decodeIfPresent(Bool.self, forKey: .visible) ?? true
     shape = try container.decodeIfPresent(Shape.self, forKey: .shape) ?? .arrow
+    image = RemoteDesktopCursorImage.identifier(try? container.decode(JSONValue.self, forKey: .image))
   }
 
   /// Whether the phone draws the pointer over the picture. `steering` is true where a finger moves it
@@ -592,7 +599,8 @@ public enum RemoteDesktopInputEvent: Hashable, Sendable {
   /// Scroll wheel delta in logical pixels at an optional normalized position.
   case wheel(deltaX: Double, deltaY: Double, x: Double? = nil, y: Double? = nil)
   /// Standard W3C `KeyboardEvent.code` transition with optional modifiers.
-  case key(code: String, action: KeyAction, modifiers: [RemoteDesktopModifier] = [])
+  /// `literal` is sent only when true, keeping Ctrl unmapped on macOS hosts with `input.literal`.
+  case key(code: String, action: KeyAction, modifiers: [RemoteDesktopModifier] = [], literal: Bool = false)
   /// Atomic Unicode text injection (e.g. IME sentences or dictation).
   case text(String)
 
@@ -636,7 +644,7 @@ public enum RemoteDesktopInputEvent: Hashable, Sendable {
         object["y"] = .double(Self.clampUnit(y))
       }
       return .object(object)
-    case .key(let code, let action, let modifiers):
+    case .key(let code, let action, let modifiers, let literal):
       var object: JSONObject = [
         "kind": "key",
         "code": .string(code),
@@ -644,6 +652,9 @@ public enum RemoteDesktopInputEvent: Hashable, Sendable {
       ]
       if !modifiers.isEmpty {
         object["modifiers"] = .array(modifiers.map { .string($0.rawValue) })
+      }
+      if literal {
+        object["literal"] = .bool(true)
       }
       return .object(object)
     case .text(let value):
@@ -1223,10 +1234,10 @@ public struct RemoteDesktopInputQueue: Sendable {
     while !waiting.isEmpty {
       let event = waiting.removeFirst()
       switch event {
-      case .key(let code, .down, _) where canControl:
+      case .key(let code, .down, _, _) where canControl:
         sentKeys.insert(code)
         return event
-      case .key(let code, .up, _):
+      case .key(let code, .up, _, _):
         sentKeys.remove(code)
         return event
       case .mouseButton(_, .up, _, _, _, _): return event
@@ -1239,9 +1250,9 @@ public struct RemoteDesktopInputQueue: Sendable {
   /// Discard only the unmatched tail. A queued up belongs to an earlier, complete pair.
   public mutating func releaseKeyboardKeys(_ releases: [RemoteDesktopInputEvent]) -> [RemoteDesktopInputEvent] {
     releases.filter { event in
-      guard case .key(let code, .up, _) = event else { return false }
+      guard case .key(let code, .up, _, _) = event else { return false }
       for index in waiting.indices.reversed() {
-        guard case .key(let key, let edge, _) = waiting[index], key == code else { continue }
+        guard case .key(let key, let edge, _, _) = waiting[index], key == code else { continue }
         if edge == .up { return false }
         if edge == .down { waiting.remove(at: index) }
       }
@@ -1538,10 +1549,12 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
       return .applied
     }
 
+    // Appearance is current even when a predicted position wins over a delayed echo.
+    cursor.shape = remote.shape
+    cursor.visible = remote.visible
+    cursor.image = remote.image
     // Never pull the cursor backwards while a finger is actively dragging on the trackpad.
     if isInteracting {
-      cursor.shape = remote.shape
-      cursor.visible = remote.visible
       pendingRemoteReconciliation = nil
       return .suppressed
     }
@@ -1552,8 +1565,6 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
     if let lastInput = lastLocalInputTime, now.isFinite {
       let elapsed = now - lastInput
       if elapsed >= 0 && elapsed < holdOff {
-        cursor.shape = remote.shape
-        cursor.visible = remote.visible
         if distToLocal <= Self.convergenceTolerance {
           // The pointer may only have passed here on its way out and back, with later echoes of that way
           // still to come. A click that does not wait must not go to one of those, so keep settling.
@@ -1573,8 +1584,6 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
     // Ignore shape-only or quantization echoes near the already-converged local cursor.
     let hostMoved = previousHostPos.map { hypot(remote.x - $0.x, remote.y - $0.y) } ?? .infinity
     if distToLocal <= Self.convergenceTolerance && hostMoved <= Self.convergenceTolerance {
-      cursor.shape = remote.shape
-      cursor.visible = remote.visible
       return .suppressed
     }
 

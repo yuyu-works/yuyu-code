@@ -434,6 +434,14 @@ export const SIDEBAR_SORT_LAYOUT_TRANSITION_INSTANT = {
   layout: { duration: 0 },
 }
 
+/** Whether `groupKey` is currently sorting or settling, so rows need motion layout projection. */
+export function useSidebarGroupLayoutActive(groupKey: string | undefined): boolean {
+  return useSidebarReorderStore(
+    (s) =>
+      Boolean(groupKey) && (s.dragging?.groupKey === groupKey || s.settlingGroupKey === groupKey),
+  )
+}
+
 /** Fine-grained selector hook so only rows whose drag, shift, or layout state changes re-render. */
 export function useSidebarRowSortState(
   groupKey: string | undefined,

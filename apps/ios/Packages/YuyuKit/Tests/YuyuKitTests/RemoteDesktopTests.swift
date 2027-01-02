@@ -263,8 +263,10 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(channel.requests[1].params["quality"] == "auto")
     #expect(channel.requests[1].params["mapPrimaryModifier"] == false)
     #expect(channel.requests[1].params["replaces"] == nil)
+    #expect(channel.requests[1].params["cursorImages"] == nil)
     let binary = RemoteDesktopBinarySession.buildControlMeta(viewerId: "v-1", params: RemoteDesktopBinaryOpenParams())
     #expect(binary["mapPrimaryModifier"] == false)
+    #expect(binary["cursorImages"] == true)
     #expect(binary["replaces"] == nil)
     #expect(channel.requests[7].params == ["viewerId": "v-1", "seq": 42, "decodeMs": 3.5])
     #expect(channel.requests[8].params == ["viewerId": "v-1", "event": ["kind": "text", "text": "你好世界"]])
@@ -1286,5 +1288,106 @@ private final class RemoteDesktopStubChannel: HostChannel {
     let shown = RemoteDesktopCursorState(x: 0.4, y: 0.6, visible: true)
     #expect(shown.isDrawn(steering: false, inPicture: false))
     #expect(!shown.isDrawn(steering: false, inPicture: true))
+  }
+}
+
+@MainActor private final class HeldShortcutChannel: HostChannel {
+  var calls: [String] = []
+  var reply: CheckedContinuation<Void, Never>?
+
+  nonisolated func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+
+  func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+    calls.append(method)
+    if calls.count == 1 {
+      #expect(params["event"]?["action"] == "down")
+      await withCheckedContinuation { reply = $0 }
+    }
+    return .null
+  }
+}
+
+@Suite struct RemoteDesktopShortcutRPCTests {
+  @MainActor @Test func aLockReleasesALegacyShortcutBeforeItsFirstReply() async throws {
+    let channel = HeldShortcutChannel()
+    let client = RemoteDesktopClient(channel: channel)
+    let input = RemoteDesktopShortcutInput(canControl: true, connection: .connected, foreground: true, session: nil)
+    let key = try #require(RemoteDesktopShortcut.preset("screenshot", isMac: false)).key(isMac: false)
+    var queue = RemoteDesktopInputQueue()
+    input.send(key, isMac: false) { queue.add($0) }
+    let first = queue.next()
+    let event = try #require(first)
+    let sending = Task { try await client.input(viewerId: "viewer", event: event) }
+    defer { channel.reply?.resume() }
+    let deadline = ContinuousClock.now + patience
+    while channel.reply == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    try #require(channel.reply != nil)
+    var screen = RemoteDesktopDisplaySwitch()
+    let lock = try RemoteDesktopEvent(json: [
+      "type": "remoteDesktop.notice", "code": "screen_locked", "viewerId": "viewer", "message": "",
+    ])
+    if screen.receive(lock, foreground: true).releaseInput {
+      queue.clear()
+      try await client.releaseAll(viewerId: "viewer")
+    }
+    channel.reply?.resume()
+    channel.reply = nil
+    try await sending.value
+    #expect(queue.isEmpty)
+    #expect(channel.calls == ["remoteDesktop.input", "remoteDesktop.releaseAll"])
+  }
+
+  @Test func legacyShortcutUsesOrderedEdgesWithoutStickyModifiers() async throws {
+    let channel = RemoteDesktopStubChannel()
+    let client = RemoteDesktopClient(channel: channel)
+    let input = RemoteDesktopShortcutInput(canControl: true, connection: .connected, foreground: true, session: nil)
+    let item = try #require(RemoteDesktopShortcut.preset("switchApp", isMac: false))
+    let key = item.key(isMac: false)
+    var queue = RemoteDesktopInputQueue()
+    let sent = input.send(key, isMac: false) { queue.add($0) }
+    #expect(sent)
+    while let event = queue.next() { try await client.input(viewerId: "viewer", event: event) }
+    #expect(channel.requests.compactMap { $0.params["event"] } == key.events.map(\.json))
+    #expect(channel.requests.count == 4)
+  }
+
+  @Test func legacyMacCtrlShortcutSendsLiteralEdgesOnlyWhenSupported() async throws {
+    let channel = RemoteDesktopStubChannel()
+    let client = RemoteDesktopClient(channel: channel)
+    let lockScreen = try #require(RemoteDesktopShortcut.preset("lockScreen", isMac: true))
+    let key = lockScreen.key(isMac: true)
+
+    let unsupported = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: nil, supportsLiteralInput: false)
+    var queue = RemoteDesktopInputQueue()
+    let blocked = unsupported.send(key, isMac: true) { queue.add($0) }
+    #expect(!blocked)
+    #expect(queue.isEmpty)
+
+    let supported = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: nil, supportsLiteralInput: true)
+    let sent = supported.send(key, isMac: true) { queue.add($0) }
+    #expect(sent)
+    while let event = queue.next() { try await client.input(viewerId: "viewer", event: event) }
+    let expected = key.events(literal: true).map(\.json)
+    #expect(channel.requests.compactMap { $0.params["event"] } == expected)
+    #expect(expected.count == 6 && expected.allSatisfy { $0["literal"] == .bool(true) })
+  }
+
+  @Test func composingAKeyUsesCanonicalModifiersPerPlatform() {
+    var draft = RemoteDesktopShortcutDraft()
+    draft.toggle(.meta)
+    draft.toggle(.shift)
+    #expect(draft.key(isMac: true) == nil)
+    draft.select("KeyK")
+    #expect(draft.key(isMac: true) == .init(code: "KeyK", modifiers: [.shift, .meta]))
+    #expect(draft.key(isMac: false) == .init(code: "KeyK", modifiers: [.meta, .shift]))
+    draft.toggle(.shift)
+    draft.select("Digit9")
+    #expect(draft.key(isMac: true) == .init(code: "Digit9", modifiers: [.meta]))
+    draft.select("ArrowUp")
+    #expect(draft.key(isMac: true)?.code == "ArrowUp")
+    draft.select("ArrowUp")
+    #expect(draft.key(isMac: true) == nil)
   }
 }

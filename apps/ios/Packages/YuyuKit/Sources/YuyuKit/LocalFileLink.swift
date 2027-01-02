@@ -34,6 +34,46 @@ public enum LocalFileLink {
     return isLocalTarget(raw)
   }
 
+  /// Whether `url` is a local non-image file link in a view without `openFileLink`, so it should
+  /// render as plain monospaced text instead of a dead link. Images, artifacts, web links, mailto
+  /// links, and session references stay unaffected.
+  public static func isUnopenableFileLink(_ url: URL, hasOpener: Bool) -> Bool {
+    guard !hasOpener, isLocalURL(url), ArtifactLink(url) == nil else { return false }
+    let target = displayPath(for: url) ?? url.relativeString
+    return FilePath.mediaKind(splitLineSuffix(target).path) != .image
+  }
+
+  /// Candidate project/worktree roots for resolving local file links inside an Inbox message.
+  /// Returns an empty list when no non-empty project path is known (including scratch sessions with
+  /// no explicit project path), so the view leaves `openFileLink` nil and draws local paths as
+  /// plain inline code rather than dead links.
+  public static func inboxRoots(itemProjectPath: String?, summary: SessionSummary?) -> [String] {
+    inboxRoots(
+      itemProjectPath: itemProjectPath,
+      summaryProjectPath: summary?.projectPath,
+      summaryScratch: summary?.scratch == true,
+      summaryWorktreePath: summary?.worktree?.isLive == true ? summary?.worktree?.path : nil)
+  }
+
+  public static func inboxRoots(
+    itemProjectPath: String?,
+    summaryProjectPath: String?,
+    summaryScratch: Bool,
+    summaryWorktreePath: String?
+  ) -> [String] {
+    var roots: [String] = []
+    let candidates: [String?] = [
+      summaryWorktreePath,
+      itemProjectPath,
+      summaryScratch ? nil : summaryProjectPath,
+    ]
+    for candidate in candidates {
+      guard let candidate, !candidate.isEmpty, !roots.contains(candidate) else { continue }
+      roots.append(candidate)
+    }
+    return roots
+  }
+
   /// Whether a raw Markdown link destination is a local path rather than a web URL, mailto link,
   /// fragment, or protocol-relative URL.
   public static func isLocalTarget(_ raw: String) -> Bool {

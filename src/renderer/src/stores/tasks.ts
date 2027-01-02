@@ -46,7 +46,7 @@ import { sendOnce } from '@renderer/lib/send-once'
 import { TASK_START_SCOPE } from '@shared/pending-send'
 import { i18n } from '@renderer/lib/i18n'
 import { tooOldForTask } from '@renderer/lib/older-host'
-import { useSessionsStore, type ListedRow, type SessionNode } from './sessions'
+import { useSessionsStore } from './sessions'
 
 export type TaskStepAttachmentDraft = SharedStepAttachmentDraft<File>
 
@@ -693,20 +693,7 @@ export function stepTask(taskId: string | undefined | null): TaskSummary | undef
   return taskId ? useTasksStore.getState().summaries[taskId] : undefined
 }
 
-export function buildSidebarRows(
-  nodes: readonly SessionNode[],
-  tasks: readonly TaskSummary[],
-): ListedRow[] {
-  const byId = new Map(nodes.map((node) => [node.summary.id, node.summary]))
-  return [
-    ...nodes.map((node): ListedRow => ({ kind: 'session', id: node.summary.id, node })),
-    ...tasks
-      .filter(
-        (task) => !workflowInHistory(task, task.from ? byId.get(task.from.sessionId) : undefined),
-      )
-      .map((task): ListedRow => ({ kind: 'task', id: task.id, task })),
-  ]
-}
+export { buildSidebarRows } from '@shared/sidebar-rows'
 
 /** The tasks a project's group lists: neither globally/host pinned nor archived, the latest first. */
 export function listedTasks(

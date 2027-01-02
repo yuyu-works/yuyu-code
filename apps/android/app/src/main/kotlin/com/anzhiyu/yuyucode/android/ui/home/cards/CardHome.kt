@@ -12,6 +12,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -21,6 +23,8 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.directOnlyHomeHint
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -29,6 +33,7 @@ import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
+import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.bots.PendingBotSharesStrip
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
@@ -114,6 +119,7 @@ internal fun CardHome(
     restarting: @Composable (String) -> Unit,
     empty: @Composable () -> Unit,
 ) {
+    val isTablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
     val rows = remember(snapshot, bots, needs, LocalLanguageVersion.current) {
         cardHomeRows(snapshot, bots, needs)
     }
@@ -146,7 +152,7 @@ internal fun CardHome(
     LazyColumn(
         state = listState,
         userScrollEnabled = reorder.draggingItemKey == null,
-        modifier = Modifier.fillMaxSize().then(
+        modifier = Modifier.fillMaxSize().testTag("home_list").then(
             if (transparentBackground && !sidebar) Modifier else Modifier.background(Palette.colors.desk),
         ).padding(top = top),
         contentPadding = PaddingValues(top = if (sidebar) 0.dp else 6.dp, bottom = bottom),
@@ -179,6 +185,7 @@ internal fun CardHome(
                     item("restart:${group.id}") { restarting(host.name) }
                 host.effectiveLinkVisual(nowMs) in listOf(HostLinkVisual.Failed, HostLinkVisual.Offline) ->
                     item("retry:${group.id}") {
+                        val copy = cardHomeOfflineCopy(host, grouped = grouped, isTablet = isTablet, nowMs = nowMs)
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
                                 .background(Palette.colors.card, androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
@@ -186,10 +193,12 @@ internal fun CardHome(
                             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
                         ) {
                             YuyuIconView(YuyuIcon.WifiOff, tint = Palette.colors.ink3)
-                            Text(
-                                listOfNotNull(host.name.takeUnless { grouped }, YuyuStrings.t("Can’t connect to this computer")).joinToString(" · "),
-                                Modifier.weight(1f), color = Palette.colors.ink2,
-                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(copy.headline, color = Palette.colors.ink2)
+                                copy.detail?.let { detail ->
+                                    Text(detail, style = YuyuType.facts, color = Palette.colors.ink3)
+                                }
+                            }
                             TextButton(onClick = { group.host.remote?.retry() }) {
                                 Text(YuyuStrings.t("Retry"), color = Palette.colors.control)
                             }
@@ -317,3 +326,21 @@ private fun CardHomeMenu(
         option(YuyuStrings.t("Archived sessions"), action = state.actions.archived)
     }
 }
+
+internal data class CardHomeOfflineCopy(
+    val headline: String,
+    val detail: String?,
+)
+
+internal fun cardHomeOfflineCopy(
+    host: HostUiState,
+    grouped: Boolean,
+    isTablet: Boolean,
+    nowMs: Long = System.currentTimeMillis(),
+): CardHomeOfflineCopy = CardHomeOfflineCopy(
+    headline = listOfNotNull(
+        host.name.takeUnless { grouped },
+        YuyuStrings.t("Can’t connect to this computer"),
+    ).joinToString(" · "),
+    detail = directOnlyHomeHint(host, isTablet = isTablet, nowMs = nowMs),
+)

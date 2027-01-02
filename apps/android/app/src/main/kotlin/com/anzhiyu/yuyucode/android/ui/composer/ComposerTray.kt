@@ -145,6 +145,10 @@ import com.anzhiyu.yuyucode.android.ui.common.DashedFolderMark
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.LocalRecompositionProbe
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
+import com.anzhiyu.yuyucode.android.ui.common.forSession
+import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.android.ui.common.ImageViewerDialog
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
@@ -434,6 +438,12 @@ private fun Modifier.leaveRoomBelow(height: Dp) = layout { measurable, constrain
     layout(child.width, child.height) { child.placeRelative(0, 0) }
 }
 
+private data class ComposerSessionSlice(
+    val state: SessionUiState,
+    val hasBlockingPendingRequests: Boolean,
+    val hasTurns: Boolean,
+)
+
 /**
  * Session bottom Liquid Glass composer tray:
  * - Concentric `30dp` frosted outer tray wrapping a `25dp` input card and nested footer info row
@@ -455,23 +465,52 @@ fun ComposerTray(
     applyBottomInsets: Boolean = true,
     topStrip: (@Composable () -> Unit)? = null,
 ) {
+    LocalRecompositionProbe.current?.invoke("ComposerTray")
     val colors = Palette.colors
     val context = LocalContext.current
     val haptics = rememberYuyuHaptics()
     val scope = rememberCoroutineScope()
 
-    val sessionState by sessionModel.state.collectAsState()
-    val hostState by host.state.collectAsState()
-    val appState = host.app?.state?.collectAsState()?.value
-    val planDisplayMode = appState?.planLimitDisplayMode ?: PlanLimitDisplayMode.USED
-    val returnToSend = appState?.returnToSend ?: false
-    val runningSendMode = appState?.runningSendMode ?: RunningSendMode.QUEUE
+    val sessionSlice by sessionModel.state.collectSliceAsState(host.id, sessionModel.ref.sessionId) { state ->
+        ComposerSessionSlice(
+            state = state.copy(
+                thread = null,
+                threadRevision = 0L,
+                entries = state.entries.filterIsInstance<ThreadEntry.User>(),
+                olderCursor = null,
+                snapshotPlanEntry = null,
+            ),
+            hasBlockingPendingRequests = state.pendingRequests.any { it.usesBlockingBottomDock },
+            hasTurns = state.hasTurns,
+        )
+    }
+    val sessionState = sessionSlice.state
+    val hasBlockingPendingRequests = sessionSlice.hasBlockingPendingRequests
+    val hasTurns = sessionSlice.hasTurns
+    val hostState by host.state.collectSliceAsState(host.id, sessionModel.ref.sessionId) { state ->
+        state.forSession(sessionModel.ref.sessionId, includeDescendants = false)
+    }
+    val appPrefs = host.app?.state?.collectSliceAsState(host.id) {
+        Triple(it.planLimitDisplayMode, it.returnToSend, it.runningSendMode)
+    }?.value
+    val planDisplayMode = appPrefs?.first ?: PlanLimitDisplayMode.USED
+    val returnToSend = appPrefs?.second ?: false
+    val runningSendMode = appPrefs?.third ?: RunningSendMode.QUEUE
 
     val view = sessionState.sessionView
     val summary = sessionState.summary
     val agentId = view?.agentId ?: summary?.agentId ?: "claude-code"
     val projectFolder = summary?.folder ?: view?.projectPath ?: ""
-    val options = remember(sessionState, hostState.providers, hostState.agentOptions) {
+    val options = remember(
+        sessionState.configOptions,
+        sessionState.effectiveProvider,
+        sessionState.baseProvider,
+        sessionState.pendingConfigPicks,
+        sessionState.pendingSwitchAgentId,
+        agentId,
+        hostState.providers,
+        hostState.agentOptions,
+    ) {
         sessionState.resolvedConfigOptions(hostState.providers, hostState.agentOptions)
     }
     val isRunning = sessionState.isRunning
@@ -999,7 +1038,6 @@ fun ComposerTray(
     ) {
 
         // 1. 「Reply instead」返回请求卡片提示条
-        val hasBlockingPendingRequests = sessionState.pendingRequests.any { it.usesBlockingBottomDock }
         AnimatedVisibility(
             visible = sessionState.replyInsteadMode && hasBlockingPendingRequests,
             enter = expandVertically() + fadeIn(),
@@ -1461,7 +1499,7 @@ fun ComposerTray(
                 isRunning,
                 isArchived,
                 isOnline,
-                sessionState.pendingRequests.size,
+                hasBlockingPendingRequests,
                 sessionState.replyInsteadMode,
                 view?.heldOutside,
                 switchTargetId,
@@ -1652,7 +1690,7 @@ fun ComposerTray(
                 val effectiveOfficialDisabled = hostState.isOfficialDisabled(effectiveAgentId)
                 val hideOfficialModelLabel = effectiveOfficialDisabled &&
                     activeProvider == null &&
-                    (switchTargetId != null || !sessionState.hasTurns)
+                    (switchTargetId != null || !hasTurns)
                 val currentModelName = activeProviderModelName
                     ?: if (hideOfficialModelLabel) {
                         YuyuStrings.t("No sources")
@@ -1771,7 +1809,7 @@ fun ComposerTray(
             activeSwitchSourceAgentId = if (switchTargetId != null) agentId else null,
             activeProvider = activeProvider,
             baseProvider = sessionState.baseProvider,
-            hasTurns = if (switchTargetId != null) false else sessionState.hasTurns,
+            hasTurns = if (switchTargetId != null) false else hasTurns,
             onPickProvider = { selection -> sessionModel.selectProvider(selection) },
             onSetOption = { optId, value ->
                 if (stagedAgentId != null) {

@@ -35,7 +35,7 @@ import Testing
 
 /// The other end of the viewer's encrypted connection. A test can hold an acknowledgement,
 /// refuse an open, end the send half, or cancel an accepted stream with a reason.
-@MainActor private final class AudioDesktop {
+@MainActor final class AudioDesktop {
   let lane: ClientDataLane
   let session: RemoteDesktopBinarySession
   private var ready = false
@@ -45,6 +45,7 @@ import Testing
   private var video: MuxStream?
   private var pictures: [RemoteDesktopVideoPacket] = []
   private(set) var messages: [JSONValue] = []
+  private(set) var answers = 0
   private(set) var channels: [String] = []
   private(set) var audio: [MuxStream] = []
   private(set) var failures: [RemoteDesktopAudioFailure] = []
@@ -120,7 +121,7 @@ import Testing
 
   func open(
     _ listener: RemoteDesktopAudioListener, offersAudio: Bool = true, readyFirst: Bool = false,
-    differentViewer: Bool = false
+    differentViewer: Bool = false, offersMute: Bool = false, offersLiteral: Bool = false
   ) async throws {
     listener.onFailure = { [weak self] in self?.failures.append($0) }
     Task { [weak self, session] in
@@ -129,6 +130,10 @@ import Testing
         switch event {
         case .phase(.live, _): live = true
         case .control(.sessionReady): ready = true
+        case .control(.audioMute(let status)):
+          listener.receive(status)
+          answers += 1
+          continue
         case .videoEnded: break
         case .video(let packet):
           pictures.append(packet)
@@ -150,7 +155,13 @@ import Testing
     }
     var response: JSONObject = ["type": "session.ready", "viewerId": id, "mode": control.meta?["mode"] ?? .null]
     if differentViewer { response["viewerId"] = "another-viewer" }
-    if offersAudio { response["capabilities"] = ["audio.listen"] }
+    var caps: [JSONValue] = []
+    if offersAudio {
+      caps.append("audio.listen")
+      if offersMute { caps.append("audio.mute") }
+    }
+    if offersLiteral { caps.append(.string(RemoteDesktopCapabilities.inputLiteral)) }
+    if !caps.isEmpty { response["capabilities"] = .array(caps) }
     try await control.write(RemoteDesktopBinaryCodec.encodeControlMessage(.object(response)))
     try await until { self.ready }
     if readyFirst {
@@ -158,6 +169,15 @@ import Testing
       video = request.accept()
       try await until { self.live }
     }
+  }
+
+  /// Waits until the phone has taken it in.
+  func answerMute(_ state: String, requested: Bool, denied: Bool = false) async throws {
+    let heard = answers
+    var status: JSONObject = ["type": "audio.mute.state", "state": .string(state), "requested": .bool(requested)]
+    if denied { status["denied"] = true }
+    try await #require(control).write(RemoteDesktopBinaryCodec.encodeControlMessage(.object(status)))
+    try await until { self.answers > heard }
   }
 
   func listening(_ count: Int) async throws -> MuxStream {
@@ -882,6 +902,49 @@ import Testing
     phone.update(session: nil)
   }
 
+  @Test(arguments: [0, 1])
+  func soundWaitsUntilBothWindowsStopRecording(first: Int) async throws {
+    final class Recorder {}
+    let recorders = [Recorder(), Recorder()]
+    var voice = VoiceAudioHolders()
+    let phone = listener()
+    let system = AudioSessionDevice()
+    let audio = system.coordinator
+    audio.registerDesktop(phone, owner: .remoteDesktop(UUID()))
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone)
+    phone.toggle()
+    let old = try await host.listening(1)
+    try await until { audio.hasActivePlayback }
+    for recorder in recorders {
+      audio.voiceInputChanged(true)
+      voice.take(recorder)
+      system.recording = voice.isHeld
+    }
+    try await until { old.isClosed }
+    // Cancelling after an error gives back a second time.
+    for _ in 1...2 {
+      let ended = voice.giveBack(recorders[first])
+      #expect(!ended && voice.isHeld)
+    }
+    system.recording = voice.isHeld
+    audio.applicationActiveChanged(true)
+    try await host.exchange()
+    #expect(phone.selected && !audio.hasActivePlayback && host.attempts == 1)
+    let ended = voice.giveBack(recorders[1 - first])
+    #expect(ended && !voice.isHeld)
+    system.recording = voice.isHeld
+    audio.voiceInputChanged(false)
+    _ = try await host.listening(2)
+    try await until { audio.hasActivePlayback }
+    let again = voice.giveBack(recorders[1 - first])
+    #expect(!again)
+    voice.take(recorders[first])
+    #expect(voice.isHeld)
+    phone.update(session: nil)
+  }
+
   @Test func losingHeadphonesWhileInterruptedCancelsAutoResume() async throws {
     let phone = listener()
     let host = try AudioDesktop()
@@ -998,5 +1061,99 @@ import Testing
     #expect(!scope.take(sound, meta: ["viewerId": "desktop", "v": 2]))
     #expect(!scope.take(sound, meta: ["viewerId": "desktop", "v": 1, "extra": true]))
     #expect(scope.take(sound, meta: metadata))
+  }
+}
+
+/// Exercise the same encrypted viewer used for desktop sound, with just control and video open.
+@MainActor @Suite struct RemoteDesktopShortcutSessionTests {
+  @Test(arguments: [true, false])
+  func onlyThePastePresetOffersTheLocalClipboard(mac: Bool) async throws {
+    let desktop = try AudioDesktop()
+    defer { desktop.close() }
+    let phone = RemoteDesktopAudioListener(
+      hostID: "viewer", access: .init(), decoder: nil, player: RemoteDesktopAudioTests.Sound())
+    try await desktop.open(phone, offersAudio: false)
+    let input = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: desktop.session)
+    let paste = try #require(RemoteDesktopShortcut.preset("paste", isMac: mac))
+    let key = paste.key(isMac: mac)
+    let custom = try #require(RemoteDesktopShortcut.custom(id: "u-1234abcd", key: key))
+    #expect(paste.usesLocalClipboard && !custom.usesLocalClipboard)
+    let sent = input.send(custom, isMac: mac) { _ in Issue.record("A binary shortcut must not use RPC") }
+    #expect(sent)
+    try await desktop.exchange()
+    let messages = desktop.messages.filter { $0["type"] == "input" && $0["event"]?["code"] != "Tab" }
+    let expected = key.events.map { RemoteDesktopViewerToHostControl.input($0).json }
+    #expect(messages == expected)
+  }
+
+  @Test(arguments: [false, true])
+  func macCtrlShortcutsRequireInputLiteralCapabilityOverBinarySession(offersLiteral: Bool) async throws {
+    let desktop = try AudioDesktop()
+    defer { desktop.close() }
+    let phone = RemoteDesktopAudioListener(
+      hostID: "viewer", access: .init(), decoder: nil, player: RemoteDesktopAudioTests.Sound())
+    try await desktop.open(phone, offersAudio: false, offersLiteral: offersLiteral)
+    #expect(desktop.session.supportsLiteralInput == offersLiteral)
+    let input = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: desktop.session)
+    #expect(input.supportsLiteralInput == offersLiteral)
+
+    let allWindows = try #require(RemoteDesktopShortcut.preset("allWindows", isMac: true, hand: true))
+    let lockScreen = try #require(RemoteDesktopShortcut.preset("lockScreen", isMac: true, hand: true))
+    let customCtrl = try #require(
+      RemoteDesktopShortcut.custom(id: "u-0az19t5k", key: .init(code: "ArrowUp", modifiers: [.ctrl, .alt])))
+    let copy = try #require(RemoteDesktopShortcut.preset("copy", isMac: true, hand: true))
+    let taskManager = try #require(RemoteDesktopShortcut.preset("taskManager", isMac: false, hand: true))
+
+    var expected: [JSONValue] = []
+    for item in [allWindows, lockScreen, customCtrl] {
+      #expect(input.canSend(item, isMac: true) == offersLiteral)
+      let sent = input.send(item, isMac: true) { _ in Issue.record("A binary shortcut must not use RPC") }
+      #expect(sent == offersLiteral)
+      if offersLiteral {
+        expected += item.key(isMac: true).events(literal: true).map {
+          RemoteDesktopViewerToHostControl.input($0).json
+        }
+      }
+    }
+
+    // Non-Ctrl Mac shortcut and Windows Ctrl shortcut always send without literal: true.
+    #expect(input.canSend(copy, isMac: true))
+    #expect(input.send(copy, isMac: true) { _ in Issue.record("Unexpected RPC") })
+    expected += copy.key(isMac: true).events.map { RemoteDesktopViewerToHostControl.input($0).json }
+
+    #expect(input.canSend(taskManager, isMac: false))
+    #expect(input.send(taskManager, isMac: false) { _ in Issue.record("Unexpected RPC") })
+    expected += taskManager.key(isMac: false).events.map { RemoteDesktopViewerToHostControl.input($0).json }
+
+    try await desktop.exchange()
+    let messages = desktop.messages.filter { $0["type"] == "input" && $0["event"]?["code"] != "Tab" }
+    #expect(messages == expected)
+  }
+
+  @Test(arguments: ["live", "view", "waiting", "inactive", "disconnected", "closed"])
+  func onlyTheInteractiveViewerSendsShortcutEdges(_ state: String) async throws {
+    let desktop = try AudioDesktop(mode: state == "view" ? .view : .control)
+    defer { desktop.close() }
+    let phone = RemoteDesktopAudioListener(
+      hostID: "viewer", access: .init(), decoder: nil, player: RemoteDesktopAudioTests.Sound())
+    try await desktop.open(phone, offersAudio: false)
+    if state == "closed" { desktop.session.close() }
+    let input = RemoteDesktopShortcutInput(
+      canControl: state != "view" && state != "waiting",
+      connection: state == "disconnected" ? .reconnecting : .connected,
+      foreground: state != "inactive", session: desktop.session)
+    let key = RemoteDesktopShortcut.Key(code: "KeyK", modifiers: [.shift, .meta])
+    let sent = input.send(key) { _ in Issue.record("A binary shortcut must not use RPC") }
+    #expect(sent == (state == "live"))
+    #expect(input.visible(typing: false, dictating: false, panelOpen: false) == sent)
+    #expect(!input.visible(typing: true, dictating: false, panelOpen: false))
+    #expect(!input.visible(typing: false, dictating: true, panelOpen: false))
+    #expect(!input.visible(typing: false, dictating: false, panelOpen: true))
+    if state != "closed" { try await desktop.exchange() }
+    let messages = desktop.messages.filter { $0["type"] == "input" && $0["event"]?["code"] != "Tab" }
+    let expected = key.events.map { RemoteDesktopViewerToHostControl.input($0).json }
+    #expect(messages == (sent ? expected : []))
   }
 }

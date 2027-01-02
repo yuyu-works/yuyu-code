@@ -77,6 +77,28 @@ final class RemoteDesktopStream {
   private static let monotonicOrigin = RemoteDesktopReceiveAckScheduler.timeOrigin
 
   let host: HostModel
+  private let shortcutWindow: RemoteDesktopShortcutStore.Window
+  @ObservationIgnored private var shortcutsVisible = false
+  private(set) var shortcuts: RemoteDesktopShortcutStore
+
+  var shortcutInput: RemoteDesktopShortcutInput {
+    RemoteDesktopShortcutInput(
+      canControl: hasControl && displaySwitch.allowsShortcuts && phase == .live && !isAskingHost,
+      connection: connectionState, foreground: foreground, session: binarySession,
+      supportsLiteralInput: supportsLiteralInput)
+  }
+
+  /// Only the computer's owner while holding control may manage or add shortcuts.
+  var canManageShortcuts: Bool {
+    #if DEBUG
+      if RemoteDesktopGallery.isOn { return !RemoteDesktopGallery.has("guest") && canControl }
+    #endif
+    return host.isMine && mode == .control && !touchLocked && viewerId != nil && !phase.isEnded
+  }
+
+  func canSendShortcut(_ item: RemoteDesktopShortcut) -> Bool {
+    shortcutInput.canSend(item, isMac: hostIsMacOS)
+  }
   @ObservationIgnored let decoder = DeviceDecoder()
   @ObservationIgnored var onCoverPicture: (() -> Void)?
   /// Stops any in-flight two-finger scroll glide on the canvas.
@@ -124,7 +146,12 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var isNodeDeclined = false
   @ObservationIgnored private var requiresManualRetry = false
   private(set) var viewerId: String?
-  private(set) var mode: RemoteDesktopMode = .view
+  private(set) var mode: RemoteDesktopMode = .view {
+    didSet {
+      sound?.setControls(takesControl)
+      if !canManageShortcuts { shortcuts.editor = nil }
+    }
+  }
   private var qualityChoice: RemoteDesktopQualityChoice?
   var quality: RemoteDesktopQuality? { qualityChoice?.value }
   private(set) var codec: RemoteDesktopCodec = .h264
@@ -134,6 +161,7 @@ final class RemoteDesktopStream {
   private(set) var activeController: RemoteDesktopControllerInfo?
   private(set) var agentOperator: RemoteDesktopAgentOperator?
   private(set) var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
+  let cursorImages = RemoteDesktopCursorImages()
   private(set) var cursorIncluded = true
   private(set) var localCursorEnabled = RemoteDesktopPointerPreference.current()
   private(set) var hardwareEncoded = false
@@ -166,13 +194,20 @@ final class RemoteDesktopStream {
   private(set) var countsClicks = false {
     didSet { pointer.countsClicks = countsClicks }
   }
+  /// The computer delivers `literal: true` keys without remapping Control on macOS.
+  private(set) var supportsLiteralInput = false
   /// Local sticky modifiers (`meta`, `ctrl`, `alt`, `shift`) applied to the next click or key.
   var stickyModifiers = RemoteDesktopStickyModifiers()
   @ObservationIgnored private var hardwareKeys = RemoteDesktopHardwareKeys()
   /// View only, chosen on this phone (separate from another device holding control).
   private(set) var touchLocked = false {
-    didSet { clipboard.setActive(sceneActive && !touchLocked) }
+    didSet {
+      clipboard.setActive(sceneActive && !touchLocked)
+      sound?.setControls(takesControl)
+      if !canManageShortcuts { shortcuts.editor = nil }
+    }
   }
+  private var takesControl: Bool { mode == .control && !touchLocked }
 
   @ObservationIgnored private let client: RemoteDesktopClient
   @ObservationIgnored private var binarySession: RemoteDesktopBinarySession?
@@ -251,11 +286,14 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var recentByteSamples: [(ContinuousClock.Instant, Int)] = []
   @ObservationIgnored private var recentIdrTimes: [ContinuousClock.Instant] = []
 
-  init(host: HostModel) {
+  init(host: HostModel, shortcutWindow: RemoteDesktopShortcutStore.Window) {
+    self.shortcutWindow = shortcutWindow
     self.host = host
     self.connectionState = host.state
     self.client = RemoteDesktopClient(channel: host.client.channel)
+    shortcuts = Self.makeShortcutStore(host, window: shortcutWindow)
     clipboard = RemoteDesktopViewerClipboard(board: DesktopPasteboard())
+    shortcuts.canManage = { [weak self] in self?.canManageShortcuts ?? false }
     clipboard.onNotice = { [weak self] in self?.clipboardNotice($0) }
     clipboard.typeWhileLocked = { [weak self] in self?.enqueueInput(.text($0)) }
     clipboard.pictureCovered = { [weak self] in self?.displaySwitch.coveredUntilPicture ?? true }
@@ -377,7 +415,9 @@ final class RemoteDesktopStream {
   }
 
   /// True when the connected host runs macOS (drives shortcut modifier defaults and keycaps).
-  var hostIsMacOS: Bool {
+  var hostIsMacOS: Bool { Self.isMac(host) }
+
+  private static func isMac(_ host: HostModel) -> Bool {
     #if DEBUG
       if RemoteDesktopGallery.isOn { return !RemoteDesktopGallery.has("windows") }
     #endif
@@ -461,6 +501,7 @@ final class RemoteDesktopStream {
       }
     #endif
     connectionState = host.state
+    shortcutScopeChanged()
     terms = currentTerms
     displaySwitch = RemoteDesktopDisplaySwitch()
     if let account = host.app?.account {
@@ -486,9 +527,52 @@ final class RemoteDesktopStream {
     }
   }
 
+  var shortcutScope: RemoteDesktopShortcutStore.Scope? { Self.shortcutScope(for: host) }
+
+  private static func shortcutScope(for host: HostModel) -> RemoteDesktopShortcutStore.Scope? {
+    #if DEBUG
+      if RemoteDesktopGallery.isOn {
+        return .init(instanceKey: "", accountID: nil, hostID: host.id, hostIsMacOS: isMac(host))
+      }
+    #endif
+    guard let app = host.app, app.host(host.id) === host, !host.wasRemoved, host.state.isConnected else { return nil }
+    let account = app.account
+    let owner = account.pairingAccount
+    guard !account.isSigningIn, !account.signInUnread, owner.isCurrent,
+      account.account?.profile.id == account.signedInId.value
+    else { return nil }
+    return .init(
+      instanceKey: account.instance.storageScope.instanceKey, accountID: account.account?.profile.id,
+      hostID: host.id, hostIsMacOS: isMac(host), connection: host.welcomeGeneration, owner: ObjectIdentifier(owner))
+  }
+
+  private static func makeShortcutStore(
+    _ host: HostModel, window: RemoteDesktopShortcutStore.Window
+  ) -> RemoteDesktopShortcutStore {
+    RemoteDesktopShortcutStore(client: host.client, window: window) { shortcutScope(for: host) }
+  }
+
+  func showShortcuts(_ visible: Bool) {
+    #if DEBUG
+      if RemoteDesktopGallery.isOn { return }
+    #endif
+    shortcutsVisible = visible
+    shortcuts.setVisible(visible, events: host.events(), connected: host.state.isConnected)
+  }
+
+  /// Replace the subscription and editor together on a change of account, site or platform.
+  func shortcutScopeChanged() {
+    guard started, !shortcuts.updateScope() else { return }
+    shortcuts = Self.makeShortcutStore(host, window: shortcutWindow)
+    shortcuts.canManage = { [weak self] in self?.canManageShortcuts ?? false }
+    if shortcutsVisible { showShortcuts(true) }
+  }
+
   #if DEBUG
     /// A painted screen under control, with no computer behind it.
     private func startGallery() {
+      supportsLiteralInput = !RemoteDesktopGallery.has("noLiteral")
+      shortcuts.startGallery(items: RemoteDesktopGallery.shortcuts(isMac: hostIsMacOS))
       let size = RemoteDesktopGallery.size
       connectionState = .connected
       viewerId = "gallery"
@@ -522,6 +606,10 @@ final class RemoteDesktopStream {
       countsClicks = RemoteDesktopGallery.has("clicks")
       hasRenderedFrame = true
       if !RemoteDesktopGallery.has("reconnecting") { displaySwitch.rendered() }
+      if RemoteDesktopGallery.has("zoom") {
+        let box = RemoteDesktopViewport.Size(width: size.width, height: size.height)
+        position = RemoteDesktopPosition(RemoteDesktopViewport(scale: 2.5), video: box, container: box)
+      }
       privacy = RemoteDesktopGallery.privacy
       phase = RemoteDesktopGallery.has("reconnecting") ? .reconnecting : .live
       handleHostCursorState(RemoteDesktopGallery.cursor)
@@ -534,6 +622,8 @@ final class RemoteDesktopStream {
     guard started || viewerId != nil || binarySession != nil else { return }
     Self.recent.leave(page, screen: displaySwitch, position: position)
     started = false
+    shortcutsVisible = false
+    shortcuts.stop()
     stopSound()
     privacy.end()
     nodeChange = nil
@@ -600,10 +690,12 @@ final class RemoteDesktopStream {
   func setSceneActive(_ active: Bool, foreground: Bool) {
     if active && self.foreground && !foreground { clipboard.lostFocus() }
     let previous = scene
+    let wasForeground = canResume
     let pending = scene.setSceneActive(
       active, foreground: foreground, started: started, unlocked: unlocked, generation: generation,
       canOpen: !requiresManualRetry && !phase.isEnded && !hasRenderedFrame && !pausedByScene
         && viewerId == nil && binarySession == nil && openTask == nil && connectionState.isConnected && terms == currentTerms)
+    if !wasForeground && canResume { shortcuts.foregrounded() }
     binarySession?.setMediaVisible(canResume)
     sound?.setWindowActive(canResume)
     switch pending {
@@ -833,9 +925,14 @@ final class RemoteDesktopStream {
       let listener = RemoteDesktopAudioListener(
         hostID: host.id, access: access, decoder: RemoteDesktopOpusDecoder(), player: RemoteDesktopAudioOutput())
       listener.setWindowActive(foreground)
+      listener.setControls(takesControl)
       listener.onFailure = { [weak self] error in
         self?.showBriefly(
           Notice(code: .unknown, rawCode: error.rawValue, message: RemoteDesktopText.string(error.message), isOwn: true))
+      }
+      listener.onMuteNotice = { [weak self] notice in
+        self?.showBriefly(
+          Notice(code: .unknown, rawCode: notice.rawValue, message: RemoteDesktopText.string(notice.message), isOwn: true))
       }
       MediaAudioSessionCoordinator.shared.registerDesktop(listener, owner: soundOwner)
       sound = listener
@@ -1039,12 +1136,22 @@ final class RemoteDesktopStream {
     let events = pointer.handle(sample, modifiers: panning ? nil : keys, sticky: &stickyModifiers)
     guard !events.isEmpty else { return }
     if pointer.location != nil, let target = sample.target {
-      cursorReconcileTask?.cancel()
-      cursorReconcileTask = nil
-      cursorSync.applyDirectPosition(x: target.x, y: target.y, at: Self.monotonicSeconds())
-      cursor = cursorSync.cursor
+      positionPointer(at: target)
     }
     for event in events { enqueueInput(event) }
+  }
+
+  func layoutPointer(in context: RemoteDesktopHardwarePointer.Context) {
+    if let target = pointer.relayout(in: context), cursor.x != target.x || cursor.y != target.y {
+      positionPointer(at: target)
+    }
+  }
+
+  private func positionPointer(at target: RemoteDesktopViewport.Point) {
+    cursorReconcileTask?.cancel()
+    cursorReconcileTask = nil
+    cursorSync.applyDirectPosition(x: target.x, y: target.y, at: Self.monotonicSeconds())
+    cursor = cursorSync.cursor
   }
 
   /// Moves the host pointer to normalized `[0, 1]` coordinates (used by Direct Touch mode).
@@ -1192,6 +1299,28 @@ final class RemoteDesktopStream {
         enqueueInput(.text(piece))
       }
     }
+  }
+
+  /// The paste preset shares the mainline clipboard paste path. Other shortcuts send their chord
+  /// directly, tagging Mac Ctrl shortcuts with `literal: true` when the computer supports `input.literal`.
+  @discardableResult
+  func sendShortcut(_ item: RemoteDesktopShortcut) -> Bool {
+    let available = shortcuts.handItems.contains(item) || shortcuts.panelItems.contains(item)
+    guard available, canSendShortcut(item) else { return false }
+    if item.usesLocalClipboard {
+      stopScrollGlide()
+      pasteFromHere(hostIsMacOS ? .meta : .ctrl)
+      return true
+    }
+    prepareShortcut()
+    return shortcutInput.send(item, isMac: hostIsMacOS, legacy: enqueueInput)
+  }
+
+  private func prepareShortcut() {
+    stopScrollGlide()
+    settleTap()
+    settleLeftKey()
+    flushPendingBinaryInputs()
   }
 
   /// Sends a shortcut as the computer's own system has it.
@@ -1550,6 +1679,7 @@ final class RemoteDesktopStream {
       if case .mediaVideo(let job) = inbound { job.finish() }
       return
     }
+    shortcuts.receive(inbound)
     if let binarySession { clipboard.receive(inbound, from: binarySession) }
     switch inbound {
     case .phase(let nextPhase, let route):
@@ -1638,7 +1768,9 @@ final class RemoteDesktopStream {
       hardwareEncoded = readyHardware
       activeController = controller
       agentOperator = operatorInfo
+      cursorImages.ready(readyViewerId, capabilities: capabilities)
       countsClicks = capabilities.countsClicks
+      supportsLiteralInput = capabilities.supportsLiteralInput
       privacyTask?.cancel()
       privacy.ready(capabilities)
       prepareSound(capabilities)
@@ -1665,6 +1797,12 @@ final class RemoteDesktopStream {
         control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices, atUs: Self.monotonicMicros(),
         legacyVideo: binarySession?.legacyVideo == true)
       applyDisplaysUpdate(update)
+
+    case .audioMute(let status):
+      sound?.receive(status)
+
+    case .cursorImage(let image):
+      cursorImages.add(image)
 
     case .cursorState(let nextCursor):
       handleHostCursorState(nextCursor)
@@ -1748,6 +1886,7 @@ final class RemoteDesktopStream {
     _ ending: RemoteDesktopReconnect.Ending, closeRemoteViewer: Bool = false,
     show: @escaping @MainActor (RemoteDesktopStream) -> Void
   ) {
+    shortcuts.editor = nil
     generation += 1
     teardownActiveSession(closeRemoteViewer: closeRemoteViewer)
     clearNumbers()
@@ -1773,6 +1912,7 @@ final class RemoteDesktopStream {
   private func readiness() async -> RemoteChannel.Readiness { await host.remote?.checkedReadiness() ?? .over }
 
   private func giveUp() {
+    shortcuts.editor = nil
     privacy.end()
     requiresManualRetry = true
     showEnding(self)
@@ -1871,6 +2011,7 @@ final class RemoteDesktopStream {
         self.hardwareEncoded = result.hardwareEncoder
         self.activeController = result.activeController
         self.countsClicks = result.capabilities.countsClicks
+        self.supportsLiteralInput = result.capabilities.supportsLiteralInput
         self.isReplacing = replaces != nil
         self.claim.granted(
           result.mode, controller: result.activeController, own: self.ownViewerIds, isReplacing: self.isReplacing)
@@ -1899,6 +2040,7 @@ final class RemoteDesktopStream {
     switch message {
     case .state(let state):
       connectionState = state
+      shortcuts.setConnected(state.isConnected)
       guard state == .connected else {
         cancelNodeSwitch()
         if usingLegacyRpc { releaseInput() }
@@ -1961,6 +2103,7 @@ final class RemoteDesktopStream {
   }
 
   private func apply(_ event: RemoteDesktopEvent) {
+    shortcuts.receive(event, viewerId: viewerId)
     switch event {
     case .status(let status):
       displaySwitch.offer(status.displays)
@@ -2353,6 +2496,7 @@ final class RemoteDesktopStream {
     privacyTask?.cancel()
     privacy.reconnecting()
     countsClicks = false
+    supportsLiteralInput = false
     displaySwitch.reset()
     pendingJpegDecodes = 0
     recovery.reset()
@@ -2370,6 +2514,7 @@ final class RemoteDesktopStream {
   }
 
   private func closeBinarySession() {
+    cursorImages.reset()
     clipboard.bind(nil)
     sound?.update(session: nil)
     claim.left(binarySession?.viewerToReplace)
@@ -2590,14 +2735,8 @@ final class RemoteDesktopStream {
 
   private func handleHostCursorState(_ nextCursor: RemoteDesktopCursorState) {
     let outcome = cursorSync.receiveHostCursor(
-      nextCursor,
-      at: Self.monotonicSeconds(),
-      rttMs: displayRttMs,
-      canControl: canControl
-    )
-    if cursor != cursorSync.cursor {
-      cursor = cursorSync.cursor
-    }
+      nextCursor, at: Self.monotonicSeconds(), rttMs: displayRttMs, canControl: canControl)
+    if cursor != cursorSync.cursor { cursor = cursorSync.cursor }
     switch outcome {
     case .applied, .suppressed:
       cursorReconcileTask?.cancel()
@@ -2629,9 +2768,7 @@ final class RemoteDesktopStream {
     cursorReconcileTask = nil
     cursorSync.resetForDisplayChange()
     pointer.fingers.endRow()
-    if cursor != cursorSync.cursor {
-      cursor = cursorSync.cursor
-    }
+    if cursor != cursorSync.cursor { cursor = cursorSync.cursor }
   }
 
   private func releaseLocalCursorControl() {

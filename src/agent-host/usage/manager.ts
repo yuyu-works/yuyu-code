@@ -51,6 +51,7 @@ import { deduplicateReaderLocations, type RealpathFn } from './locations'
 import { addUsageParts, PRICES, type LogReader, type UsageRow } from './model'
 import type { OwnTurn, ScanResult } from './protocol'
 import { storedCosts } from './record'
+import type { SpendQuery } from './session-spend'
 import type { UsageStore } from './store'
 import { UsageLogWatcher } from './watcher'
 
@@ -1365,6 +1366,11 @@ export class UsageManager {
         .map((s) => s.agentId),
       this.deps.agentOrder?.(),
     )
+  }
+
+  async sessionSpend(query: Omit<SpendQuery, 'sources'>) {
+    if (!this.deps.store || this.unavailable) return null
+    return this.deps.store.sessionSpend({ ...query, sources: this.sources('computer') })
   }
 
   async total(from: number, to: number): Promise<UsageTotal> {

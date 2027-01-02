@@ -12,6 +12,8 @@ import {
   isBotAvatar,
   isBotGrant,
   isBotHandle,
+  isBotWorkModel,
+  type BotWorkModel,
   isBotLimits,
   isBotTargetMode,
   isBotTargetRef,
@@ -35,6 +37,7 @@ export interface BotCardFields extends BotToolFields {
   agentId: AgentId
   model: string | null
   effort: string | null
+  work?: BotWorkModel
   grants?: BotGrant[]
   authorizedHosts?: BotAuthorizedHost[]
   unassignedTargetPolicy?: BotUnassignedTargetPolicy
@@ -62,6 +65,7 @@ export function isBotCardFields(value: unknown): value is BotCardFields {
     o.description.length <= BOT_DESCRIPTION_CHARS &&
     isBotAvatar(o.avatar) &&
     isAgentId(o.agentId) &&
+    (o.work === undefined || isBotWorkModel(o.work)) &&
     (o.model === null || typeof o.model === 'string') &&
     (o.effort === null || typeof o.effort === 'string') &&
     (o.grants === undefined ||

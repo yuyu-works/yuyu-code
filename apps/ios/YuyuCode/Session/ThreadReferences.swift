@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 extension EnvironmentValues {
   /// Finds the sessions and Bot requests a thread's text names; nil outside a thread, where a
@@ -100,40 +100,32 @@ final class ThreadRefDirectory {
   /// names, whose viewer says so when the computer has none. The link is an agent's: it can lead
   /// to such a page and do nothing else.
   func open(_ url: URL) -> Bool {
-    if let id = Artifacts.id(link: url.absoluteString), let app = host.app {
-      Self.dismissSheets()
-      app.open(.artifact(hostId: host.id, id: id, sheet: nil))
+    if let app = host.app, let target = ThreadArtifactLinkTarget.resolve(url) {
+      app.dismissSheetsInWindow()
+      switch target {
+      case .link(let link): app.openArtifact(link, on: host)
+      case .idOnly(let id): app.open(.artifact(hostId: host.id, id: id, sheet: nil))
+      }
       return true
     }
     guard let target = ThreadRefs.parse(link: url.absoluteString), let record = find(target), let app = host.app else {
       return false
     }
     if let session = record.session, let computer = computer(record.hostId) {
-      Self.dismissSheets()
-      let ref = SessionRef(hostId: computer.id, sessionId: session.id)
-      if session.isBotMain, let owner = session.bot, let found = app.resolveBot(for: owner, fallbackHost: computer),
-        let chat = found.bot.chats?.first(where: { $0.sessionId == session.id })
-      {
-        app.open(.botChat(BotChatRoute(hostId: found.host.id, botId: found.bot.id, chatId: chat.id)))
+      app.dismissSheetsInWindow()
+      if let route = app.botChatRoute(for: session, on: computer) {
+        app.open(.botChat(route))
       } else {
-        app.open(ref, regular: app.regular)
+        app.open(SessionRef(hostId: computer.id, sessionId: session.id), regular: app.regular)
       }
       return true
     }
     if let request = record.request, let home = record.homeId {
-      Self.dismissSheets()
+      app.dismissSheetsInWindow()
       app.open(.botTask(hostId: home, botId: request.botId, requestId: request.id))
       return true
     }
     return false
-  }
-
-  /// A page opens under a sheet, such as the whole message, so the sheet makes way.
-  private static func dismissSheets() {
-    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    let scene = scenes.first { $0.activationState == .foregroundActive }
-    guard let root = scene?.keyWindow?.rootViewController, root.presentedViewController != nil else { return }
-    root.dismiss(animated: true)
   }
 
   // MARK: Putting references into a text
@@ -320,7 +312,9 @@ final class ThreadRefDirectory {
 
   private static func state(_ record: ThreadRefRecord, _ mark: ThreadRefMark) -> String {
     // Delivered work that waits for a choice needs the user, whatever its own status says.
-    if let request = record.request, mark != .waiting { return BotV2Labels.requestStatusLabel(request.status, of: request).text }
+    if let request = record.request, mark != .waiting {
+      return BotV2Labels.requestStatusLabel(request.status, of: request).text
+    }
     return mark.label
   }
 

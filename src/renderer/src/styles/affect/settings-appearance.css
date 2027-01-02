@@ -291,6 +291,9 @@
   gap: calc(6px * var(--spacing-scale));
   margin: 0 4px 6px 0;
 }
+:is(.kettu-settings, .kettu-sd) .k-pets:lang(en) {
+  grid-template-columns: minmax(72px, 1fr) repeat(auto-fill, minmax(50px, 1fr));
+}
 :is(.kettu-settings, .kettu-sd) .k-pet {
   display: grid;
   justify-items: center;
@@ -311,6 +314,16 @@
   place-items: center;
   width: 48px;
   height: 48px;
+}
+.k-pet__boat {
+  overflow: hidden;
+  mask-image: linear-gradient(to right, transparent, var(--ink) 12% 88%, transparent);
+}
+.k-pet__boat > .kettu-pet {
+  position: relative;
+  margin: -2px;
+  translate: 0 -2px;
+  scale: 0.8;
 }
 :is(.kettu-settings, .kettu-sd) .k-pet__stage[data-some] {
   grid-template: 24px 24px / 24px 24px;

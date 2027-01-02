@@ -917,14 +917,14 @@
       }
     },
     "showPet": {
-      "name": "Show pet",
-      "description": "A small pixel pet sits on the box when you start a new session, and dresses up for holidays. Pick “Daily” to meet a different one each day.",
-      "keywords": "pet pixel fish holiday costume new session home daily Yuyu Lolo Mochi Pip Puddles Jelly Coral Shelly"
+      "name": "Show companion",
+      "description": "A paper boat floats on the box when you start a new session. It fills its sail as you type and changes for some holidays. Pick another one, or “Daily” to meet a different one each day.",
+      "keywords": "paper boat companion pet pixel holiday costume new session home daily Lolo Mochi Pip Puddles Jelly Coral Shelly"
     },
     "pet": {
-      "name": "Pet",
+      "name": "Companion",
       "options": {
-        "yu": "Yuyu",
+        "yu": "Paper boat",
         "axo": "Lolo",
         "seal": "Mochi",
         "bird": "Pip",
@@ -2207,6 +2207,8 @@
     "onHarness": "on {{harness}}",
     "openHarness": "Open {{harness}} in Harnesses",
     "mcpServers": {
+      "onDemand": "Start local MCP servers on demand",
+      "onDemandHint": "Save memory in new Codex sessions. The first call may take longer.",
       "limit": {
         "copy": " {{agent}} may also run the servers in its own configuration, which Yuyu Code cannot turn off: tools you turn off in the Marketplace stay usable through a copy there.",
         "alias": " If {{agent}}’s own configuration has one of them under another name, Yuyu Code cannot turn that copy off, and tools you turn off in the Marketplace stay usable through it.",
@@ -2543,6 +2545,10 @@
       },
       "cacheNote": "Claude Code releases no later than prompt cache expiry; other agents follow the times above.",
       "never": "Idle sessions keep their agent until archived, deleted, switched, or quit.",
+      "compactBotMain": {
+        "name": "Compact main Bot chats while idle",
+        "description": "Claude Code only. At 120,000 tokens or more, an idle main chat compacts once just before the one-hour cache expires, so your next message uses less quota."
+      },
       "compact": {
         "name": "Compact context while idle",
         "description": "Compact once while idle before a long prompt cache expires (Claude Code only). Uses some quota; full history stays viewable.",

@@ -49,8 +49,18 @@ export function bindScreenWindowActions(actions: ScreenWindowActions): void {
   keptHosts = undefined
 }
 
+type ScreenWindowEvents = Pick<
+  ScreenWindowsModule,
+  | 'receiveScreenWindows'
+  | 'receiveScreenWindowOpenFailed'
+  | 'receiveScreenWindowLastFrame'
+  | 'receiveScreenDisconnect'
+>
+
 /** Follows separate screen windows without pulling remote-desktop transport code into startup. */
-export function initScreenWindows(): void {
+export function initScreenWindows(loaded?: ScreenWindowEvents): void {
+  const dispatch = (run: (handlers: ScreenWindowEvents) => void) =>
+    loaded ? run(loaded) : enqueue(run)
   const api = window.kettu.screenWindows
   if (!api) return
   initialized = true
@@ -63,20 +73,21 @@ export function initScreenWindows(): void {
     })
   }
   let changed = false
+  api.onDisconnect?.((hostId) => dispatch((mod) => mod.receiveScreenDisconnect(hostId)))
   api.onChanged((windows: readonly ScreenWindowState[]) => {
     changed = true
-    enqueue((mod) => mod.receiveScreenWindows(windows))
+    dispatch((mod) => mod.receiveScreenWindows(windows))
   })
   api.onOpenFailed((event) => {
-    enqueue((mod) => mod.receiveScreenWindowOpenFailed(event))
+    dispatch((mod) => mod.receiveScreenWindowOpenFailed(event))
   })
   api.onLastFrame((event) => {
-    enqueue((mod) => mod.receiveScreenWindowLastFrame(event))
+    dispatch((mod) => mod.receiveScreenWindowLastFrame(event))
   })
   api.list().then(
     (windows) => {
       if (!changed && windows.length > 0) {
-        enqueue((mod) => mod.receiveScreenWindows(windows))
+        dispatch((mod) => mod.receiveScreenWindows(windows))
       }
     },
     (error: unknown) => console.error('Could not read the windows that show a screen', error),

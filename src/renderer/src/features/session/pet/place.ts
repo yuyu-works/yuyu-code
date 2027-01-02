@@ -22,6 +22,8 @@ export interface PetPlace {
   /** The picture's top left corner, from the composer's top right one. */
   left: number
   top: number
+  /** Room for the bow to move left before reaching the heading. */
+  travel?: number
 }
 
 /** `size` pixels, or the most of the screen's own that fit in them. */
@@ -36,6 +38,7 @@ export function petPlace({
   titleRight,
   scale,
   returning,
+  boat = false,
 }: {
   /** The composer's top right corner in the window. */
   corner: { x: number; y: number }
@@ -45,6 +48,7 @@ export function petPlace({
   scale: number
   /** There was no room for it a moment ago. */
   returning: boolean
+  boat?: boolean
 }): PetPlace | null {
   const cell = cellSize(scale)
   const whole = (at: number) => Math.round(at * scale) / scale
@@ -52,6 +56,11 @@ export function petPlace({
   const y = whole(corner.y - ABOVE * cell)
   const spare = returning ? SPARE : 0
   if (width < MIN_WIDTH + spare) return null
+  if (boat) {
+    const travel = corner.x - 54 - 26 - titleRight - MIN_GAP
+    if (travel < spare) return null
+    return { cell, left: -80, top: -52, travel }
+  }
   if (x + ROOM_LEFT * cell - titleRight < MIN_GAP + spare) return null
   return { cell, left: x - corner.x, top: y - corner.y }
 }

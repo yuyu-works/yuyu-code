@@ -2,14 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as kit from '@yuyu/kit';
-import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
+import * as rolesProtocol from '../main/ets/state/RolesProtocol.ts';
+import * as sessionRoles from '../main/ets/state/SessionRoles.ts';
+import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { openApp } from './app-store.mjs';
+import { launch } from './external-arrival.mjs';
 
+const { AdaptiveShellLayout } = load('components/AdaptiveShellLayout.ets', kit);
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
-  ...kit, homeNewSessionStrings: () => ({}), attachmentsReady, ATTACHMENT_COUNT: 20, NEW_SESSION_DRAFT: 'new-session',
+  ...kit, ...rolesProtocol, ...sessionRoles, personalAgentCopy,
+  homeNewSessionStrings: () => ({}), attachmentsReady, ATTACHMENT_COUNT: 20, NEW_SESSION_DRAFT: 'new-session',
 });
 const account = (id) => ({
   id, name: 'Work', state: 'ready', registered: true, isDefault: id === 'codex',
@@ -18,11 +24,11 @@ const account = (id) => ({
 const [A, B, C] = ['codex', 'codex~b', 'codex~c'];
 const turn = () => new Promise(setImmediate);
 
-async function paired() {
-  const { store } = openApp();
+async function paired(system = {}) {
+  const { store } = openApp(new Map(), system);
   const mac = {
     settings: { general: { defaultAgent: A }, disabledAgents: ['other'], agentOrder: [A, B, C] },
-    agents: [A, B, C].map(account), calls: [], store,
+    agents: [A, B, C].map(account), roles: [], projects: [{ path: '/project', name: 'Project' }], calls: [], store,
   };
   const client = new HostSessions('h1', 'Mac', async (raw, upload, response, canSend) => {
     const { id, method, params } = JSON.parse(raw);
@@ -59,6 +65,8 @@ async function paired() {
       if (mac.dropRefresh) mac.failList = true;
       return reply(null);
     }
+    if (method === 'roles.list') return reply({ roles: mac.roles });
+    if (method === 'projects.list') return reply(mac.projects);
     if (method === 'sessions.prepare' || method === 'sessions.create') {
       if (method === 'sessions.prepare' && mac.starting) {
         client.receive({ type: 'agent.status', status: { ...account(params.agentId), state: 'starting' } });
@@ -1256,10 +1264,11 @@ test('shared and ordinary new session pages sync lastUsedAgent through workflowL
     assert.deepEqual(mac.calls.slice(beforeCreate).filter(([m]) => m === 'sessions.create'), []);
   }
 
-  // An active role on an automatic share page is preserved across workflowListChanged.
+  // An active role chosen on an automatic share page is preserved across workflowListChanged.
   {
     const { mac, page } = await setup({});
-    page.selectedRole = { ref: 'r1', name: 'Role', source: 'user', body: '', suggests: {} };
+    page.chooseRole({ ref: 'r1', title: 'Role', description: '', suggests: {}, origin: { kind: 'user', id: 'u1' } });
+    assert.equal(page.selectedRole?.role.ref, 'r1');
     mac.settings.general.lastUsedAgent = C;
     mac.push();
     page.workflowListChanged();
@@ -1310,5 +1319,190 @@ test('submitting right after a lastUsedAgent push updates the page and aborts in
     await page.start();
     const created = mac.calls.slice(beforeSecondTap).filter(([m]) => m === 'sessions.create');
     assert.deepEqual(created.map(([, params]) => [params.agentId, params.preparedId]), [[C, 'held-' + C]], label);
+  }
+});
+
+
+test('entering from a real share and choosing a role with a suggested agent switches the selected agent', async () => {
+  const shownAgent = (page) => (page.accountUnavailable() ? '' : page.agentId);
+  const claude = 'claude-code~work';
+  const owner = '["official",""]';
+
+  async function openSharedComposer({ shareId, agents = [A, B, C], order = [A, B, C], initialShare = {}, role, allowSave = true }) {
+    const payload = {
+      id: shareId, items: [], fileItems: [], imageCount: 0, fileCount: 0, combinedText: 'Test', oversizedNames: [],
+    };
+    let shares = [{
+      owner, payload, note: '', newSession: true, hostId: 'h1', projectPath: '/project', ...initialShare,
+    }];
+    const shareSystem = {
+      shareOwner: () => owner,
+      pendingShares: () => shares,
+      savePendingShare: (next) => {
+        if (!allowSave) return false;
+        shares = shares.filter(item => item.owner !== next.owner || item.payload.id !== next.payload.id).concat([next]);
+        return true;
+      },
+      removePendingShare: (id) => {
+        shares = shares.filter(item => item.payload.id !== id);
+        return true;
+      },
+    };
+    const mac = await paired(shareSystem);
+    const { store } = mac;
+    mac.agents = agents.map(account);
+    mac.roles = [role];
+    mac.settings = {
+      general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+      disabledAgents: [],
+      agentOrder: order,
+    };
+    await store.refreshHostSettings('h1');
+    await store.refreshHostAgents('h1');
+    Object.assign(store, {
+      refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions: async () => true,
+      refreshPluginRefs() {}, workflowOwner: () => 'user', projectWorkflow: () => '',
+      isHostConnected: (id) => id === 'h1',
+      activeSessionId: null, overviewReadyCount: () => 0, subagentListSessionId: '',
+      pairing: { active: false }, pairingReviews: [], newlyPairedHostId: '', frontPairingRequest: null,
+    });
+    const key = store.newDraftKey(shareId);
+    store.setDraft(key, 'Test');
+    store.changeDraft(key, { sharedFileIds: [], attachmentHost: 'h1' });
+    store.persistDraft = async () => true;
+
+    let sheetProps;
+    let formProps;
+    const { page: index } = launch({
+      AdaptiveShellLayout,
+      BOTTOM_DOCK_HEIGHT: 0,
+      computeDockContentClearance: () => 0,
+      computeHdsTabBarBottomMargin: () => 0,
+      computeRequestBarBottomOffset: () => 0,
+      ...shareSystem,
+      teamInFront: () => undefined,
+      accountScopeKey: () => 'official',
+      SystemShareSheet: props => { sheetProps = props; },
+      NewSessionPage: props => { formProps = props; },
+    });
+    Object.assign(index, {
+      store, shellReady: true, viewportWidth: 390, topInset: 0, bottomInset: 0,
+      palette: () => ({}), protectedPalette: () => ({}), isDark: () => false, overviewCount: () => 0,
+      shareView: { open: true, loading: false, payload, error: '' },
+      shareIntake: {
+        close: () => {
+          index.shareView = { open: false, loading: false, payload: null, error: '' };
+          return true;
+        },
+      },
+    });
+    index.instanceState.gate = '';
+
+    // Enter through the real share sheet handoff into Index -> NewSessionPage.
+    all(index, 'Stack');
+    assert.ok(sheetProps);
+    sheetProps.onNewSession('h1', '/project', shareId);
+    all(index, 'Stack');
+    assert.ok(formProps);
+    assert.equal(formProps.shareId, shareId);
+
+    const created = [];
+    const page = Object.assign(new NewSessionPage.struct(), formProps, {
+      strings: { language: 'en' }, palette: {}, refreshGitSummary() {}, onCreated: (id) => created.push(id),
+    });
+    page.aboutToAppear();
+    for (let i = 0; i < 6 && (page.loading || !page.optionsReady || page.roles.length === 0); i++) {
+      await turn();
+    }
+    return { mac, store, page, created };
+  }
+
+  const cases = [
+    {
+      label: 'automatic share switches to exact suggested account',
+      agents: [A, B, C],
+      order: [A, B, C],
+      initialShare: {},
+      role: { ref: 'review-c', title: 'Review C', description: '', suggests: { agent: C }, origin: { kind: 'user', id: 'u1' } },
+      beforeAgent: B,
+      expectedAgent: C,
+      expectedRoleRef: 'user:review-c',
+    },
+    {
+      label: 'automatic share switches to suggested harness account',
+      agents: [A, B, claude],
+      order: [A, B, claude],
+      initialShare: {},
+      role: { ref: 'claude-review', title: 'Claude Review', description: '', suggests: { agent: 'claude-code' }, origin: { kind: 'user', id: 'u1' } },
+      beforeAgent: B,
+      expectedAgent: claude,
+      expectedRoleRef: 'user:claude-review',
+    },
+    {
+      label: 'share with a picked agent switches when a role suggests another agent',
+      agents: [A, B, C],
+      order: [A, B, C],
+      initialShare: { agentId: A, agentAccountId: A },
+      role: { ref: 'review-c', title: 'Review C', description: '', suggests: { agent: C }, origin: { kind: 'user', id: 'u1' } },
+      beforeAgent: A,
+      expectedAgent: C,
+      expectedRoleRef: 'user:review-c',
+    },
+  ];
+
+  for (const scenario of cases) {
+    const shareId = 'share-role-1';
+    const { mac, store, page, created } = await openSharedComposer({ shareId, ...scenario });
+    assert.equal(page.loading, false, scenario.label);
+    assert.equal(page.optionsReady, true, scenario.label);
+    assert.equal(page.roles.length, 1, scenario.label);
+    assert.equal(shownAgent(page), scenario.beforeAgent, scenario.label);
+    assert.equal(page.preparedId, 'held-' + scenario.beforeAgent, scenario.label);
+
+    // Choose the loaded role through NewSessionPage's real selection entry point.
+    page.chooseRole(page.roles[0]);
+    await turn();
+
+    assert.equal(page.failed, false, scenario.label);
+    assert.equal(page.agentId, scenario.expectedAgent, scenario.label);
+    assert.equal(shownAgent(page), scenario.expectedAgent, scenario.label);
+    assert.equal(page.explicitAgent, true, scenario.label);
+    assert.equal(page.selectedRole?.role.ref, scenario.role.ref, scenario.label);
+    assert.equal(page.preparedId, 'held-' + scenario.expectedAgent, scenario.label);
+    assert.equal(store.shareTarget(shareId, 'h1', '/project')?.agentId, scenario.expectedAgent, scenario.label);
+    assert.equal(store.shareTarget(shareId, 'h1', '/project')?.agentAccountId, scenario.expectedAgent, scenario.label);
+
+    // Later lastUsedAgent updates must not overwrite the role-selected agent.
+    mac.settings.general.lastUsedAgent = A;
+    mac.push();
+    page.workflowListChanged();
+    await turn();
+    assert.equal(shownAgent(page), scenario.expectedAgent, scenario.label);
+    assert.equal(page.preparedId, 'held-' + scenario.expectedAgent, scenario.label);
+
+    // Starting the shared session sends the switched agent, its preparation, and the role.
+    const beforeCreate = mac.calls.length;
+    await page.start();
+    const sent = mac.calls.slice(beforeCreate).filter(([m]) => m === 'sessions.create');
+    assert.deepEqual(
+      sent.map(([, params]) => [params.agentId, params.preparedId, params.role]),
+      [[scenario.expectedAgent, 'held-' + scenario.expectedAgent, scenario.expectedRoleRef]],
+      scenario.label,
+    );
+    assert.equal(created.length, 1, scenario.label);
+  }
+
+  // If persisting the share's new agent fails, chooseRole does not switch the agent or apply the role.
+  {
+    const { page } = await openSharedComposer({
+      shareId: 'share-role-refused',
+      role: { ref: 'review-c', title: 'Review C', description: '', suggests: { agent: C }, origin: { kind: 'user', id: 'u1' } },
+      allowSave: false,
+    });
+    page.chooseRole(page.roles[0]);
+    await turn();
+    assert.equal(page.failed, true);
+    assert.equal(shownAgent(page), B);
+    assert.equal(page.selectedRole, null);
   }
 });

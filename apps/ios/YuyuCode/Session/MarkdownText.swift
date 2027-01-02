@@ -1,7 +1,7 @@
 import CoreText
+import SwiftUI
 import YuyuHighlight
 import YuyuKit
-import SwiftUI
 
 /// The agent's Markdown in the system font, drawn natively from Foundation's parse: block
 /// structure from each run's presentation intent, inline styles from the attributed runs, and
@@ -194,7 +194,8 @@ struct MarkdownText: View {
           let parts = tallAt.map { TallText.parts(block.text, size: $0) } ?? [block.text]
           VStack(alignment: .leading, spacing: spacing) {
             ForEach(parts.indices, id: \.self) { part in
-              inline(parts[part], context, leading: index == 0 && part == 0, replyFont: replyFont).font(font).lineSpacing(spacing)
+              inline(parts[part], context, leading: index == 0 && part == 0, replyFont: replyFont).font(font)
+                .lineSpacing(spacing)
                 .modifier(ChipsDrawn(on: chips))
             }
           }
@@ -213,9 +214,13 @@ struct MarkdownText: View {
               .font(
                 serifTitle && level == 1
                   ? .system(.title3, design: .serif, weight: .semibold)
-                  : level <= 2 ? .headline : .subheadline.weight(.semibold))
+                  : tallAt.map {
+                    .system(size: CGFloat(TallText.headingSize(level: level, bodySize: $0)), weight: .semibold)
+                  }
+                    ?? (level <= 2 ? .headline : .subheadline.weight(.semibold)))
           }
         }
+        .accessibilityAddTraits(.isHeader)
       case .listItem(let marker, let depth, let task, let continued):
         HStack(alignment: .firstTextBaseline, spacing: 8) {
           if let task {
@@ -230,9 +235,9 @@ struct MarkdownText: View {
                   baseSize: 16),
                 onReply: onReply)
             } else {
-              inline(block.text, context, replyFont: replyFont).font(font).lineSpacing(spacing)
-                .foregroundStyle(task ? Palette.ink3 : Palette.prose)
-                .strikethrough(task)
+              splitBlock(
+                block.text, context, replyFont: replyFont, font: font, spacing: spacing,
+                color: task ? Palette.ink3 : Palette.prose, strike: task)
             }
           } else {
             // A later paragraph keeps the marker's room, so it lines up under the first.
@@ -241,7 +246,7 @@ struct MarkdownText: View {
             if selectable {
               SelectableReplyText(text: uiText(block.text, replyFont, context, baseSize: 16), onReply: onReply)
             } else {
-              inline(block.text, context, replyFont: replyFont).font(font).lineSpacing(spacing)
+              splitBlock(block.text, context, replyFont: replyFont, font: font, spacing: spacing)
             }
           }
         }
@@ -299,8 +304,9 @@ struct MarkdownText: View {
                 SelectableReplyText(
                   text: uiText(block.text, replyFont, context, color: Palette.prose, baseSize: 16), onReply: onReply)
               } else {
-                inline(block.text, context, replyFont: replyFont)
-                  .font(font).foregroundStyle(Palette.prose)
+                splitBlock(
+                  block.text, context, replyFont: replyFont, font: font, spacing: spacing, color: Palette.prose,
+                  spaced: false)
               }
             }
           }
@@ -313,8 +319,9 @@ struct MarkdownText: View {
               SelectableReplyText(
                 text: uiText(block.text, replyFont, context, color: Palette.ink2, baseSize: 16), onReply: onReply)
             } else {
-              inline(block.text, context, replyFont: replyFont)
-                .font(font).foregroundStyle(Palette.ink2)
+              splitBlock(
+                block.text, context, replyFont: replyFont, font: font, spacing: spacing, color: Palette.ink2,
+                spaced: false)
             }
           }
           .padding(.leading, 12)
@@ -342,6 +349,36 @@ struct MarkdownText: View {
         em: self.font == nil ? replyFont.pointSize : nil, leading: spacing))
     if let paths = media[block.id], let mediaUnder {
       mediaUnder(paths)
+    }
+  }
+
+  /// Splits a long non-selectable block at `tallAt` so very tall list items and quotes render completely.
+  @ViewBuilder private func splitBlock(
+    _ text: AttributedString, _ context: ReferenceContext, replyFont: UIFont, font: Font,
+    spacing: CGFloat, color: Color? = nil, strike: Bool = false, spaced: Bool = true
+  ) -> some View {
+    if let tallAt {
+      let parts = TallText.parts(text, size: tallAt)
+      VStack(alignment: .leading, spacing: spaced ? spacing : 0) {
+        ForEach(parts.indices, id: \.self) { part in
+          inline(parts[part], context, replyFont: replyFont)
+            .font(font)
+            .lineSpacing(spaced ? spacing : 0)
+            .foregroundStyle(color ?? Palette.prose)
+            .strikethrough(strike)
+        }
+      }
+    } else if spaced {
+      inline(text, context, replyFont: replyFont)
+        .font(font)
+        .lineSpacing(spacing)
+        .foregroundStyle(color ?? Palette.prose)
+        .strikethrough(strike)
+    } else {
+      inline(text, context, replyFont: replyFont)
+        .font(font)
+        .foregroundStyle(color ?? Palette.prose)
+        .strikethrough(strike)
     }
   }
 
@@ -790,11 +827,12 @@ struct MarkdownText: View {
   /// before leaving the app.
   private var linkAction: OpenURLAction {
     OpenURLAction { [openPullRequest, openPluginLink, openFileLink, artifactLinkHost, threadRefs] url in
-      if threadRefs?.open(url) == true { return .handled }
       if let link = ArtifactLink(url), let host = artifactLinkHost, let app = host.app {
+        app.dismissSheetsInWindow()
         app.openArtifact(link, on: host)
         return .handled
       }
+      if threadRefs?.open(url) == true { return .handled }
       if openPullRequest?(url) == true || openPluginLink?(url) == true { return .handled }
       if openFileLink?(url) == true { return .handled }
       if LinkConfirmation.shared.ask(url) { return .handled }
@@ -861,6 +899,14 @@ struct MarkdownText: View {
       if chips, let url = run.link, url.scheme == "http" || url.scheme == "https" {
         parts.append(SentChips.link(url, context: context))
       } else if let url = run.link {
+        if LocalFileLink.isUnopenableFileLink(url, hasOpener: openFileLink != nil) {
+          piece.link = nil
+          piece.font = inlineCodeFont
+          piece.backgroundColor = Palette.codeInlineBg
+          piece.foregroundColor = Palette.codeInline
+          parts.append(Text(piece))
+          continue
+        }
         let web = url.scheme == "http" || url.scheme == "https"
         if !web, let wrapped = LocalFileLink.wrap(url) { piece.link = wrapped }
         piece.foregroundColor = Palette.ink
@@ -1410,7 +1456,8 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
     let key = String(part) as NSString
     if !streaming, let kept = keptParts.object(forKey: key) { return kept.blocks }
     let raw = MarkdownHtmlComments.strip(String(part))
-    let prepared = keepingLineBreaks(MathMarkup.prepare(InlineSvgMarkup.prepare(raw, streaming: streaming), streaming: streaming))
+    let prepared = keepingLineBreaks(
+      MathMarkup.prepare(InlineSvgMarkup.prepare(raw, streaming: streaming), streaming: streaming))
     let blocks = parsePrepared(prepared)
     if keep && !streaming { keptParts.setObject(Kept(blocks), forKey: key, cost: key.length) }
     return blocks

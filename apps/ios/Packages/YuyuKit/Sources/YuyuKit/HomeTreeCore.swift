@@ -8,6 +8,22 @@ extension SessionSummary {
   public var working: Bool { status.isRunning || status == .starting }
 }
 
+/// Filters and deterministically orders waiting Bot main sessions (`bot_main`).
+public enum WaitingBotMainSessions {
+  public static func matches(_ summary: SessionSummary?) -> Bool {
+    guard let summary else { return false }
+    return summary.archivedAt == nil && summary.origin == .botMain && summary.waits
+  }
+
+  public static func list(in summaries: [String: SessionSummary]) -> [SessionSummary] {
+    summaries.values
+      .filter { matches($0) }
+      .sorted { a, b in
+        a.updatedAt != b.updatedAt ? a.updatedAt > b.updatedAt : a.id < b.id
+      }
+  }
+}
+
 extension TaskSummary {
   /// The steps that started, in the order they first started, as rows under the task.
   public var startedSteps: [TaskStepSummary] {
@@ -470,6 +486,8 @@ public struct HomeTreeIndex: Equatable, Sendable {
   /// The sub-sessions and the sub-agents right under each session, oldest first.
   public var kids: [String: [String]] = [:]
   public var agents: [String: [String]] = [:]
+  /// Non-user, non-subagent unarchived children right under each session, oldest first.
+  public var otherKids: [String: [String]] = [:]
   /// The latest workflow of each session that has one, where that one ended and left the list.
   var endedWorkflows: [String: TaskSummary] = [:]
   /// The parent each session shows under, by the parent's id.
@@ -593,6 +611,7 @@ public enum HomeTreeBuilder {
     var scratchPaths: Set<String> = []
     var kids: [String: [SessionSummary]] = [:]
     var agents: [String: [SessionSummary]] = [:]
+    var otherKids: [String: [SessionSummary]] = [:]
     for summary in summaries.values {
       if summary.scratch {
         let normalized = SessionLocationInfo.normalizePath(summary.projectPath)
@@ -602,7 +621,7 @@ public enum HomeTreeBuilder {
       switch summary.origin {
       case .user: kids[parent, default: []].append(summary)
       case .subagent: agents[parent, default: []].append(summary)
-      default: break
+      default: otherKids[parent, default: []].append(summary)
       }
     }
     index.scratchSessionPaths = scratchPaths
@@ -610,6 +629,7 @@ public enum HomeTreeBuilder {
     let oldestFirst = { (a: SessionSummary, b: SessionSummary) in (a.createdAt, a.id) < (b.createdAt, b.id) }
     index.kids = kids.mapValues { $0.sorted(by: oldestFirst).map(\.id) }
     index.agents = agents.mapValues { $0.sorted(by: oldestFirst).map(\.id) }
+    index.otherKids = otherKids.mapValues { $0.sorted(by: oldestFirst).map(\.id) }
 
     var latest: [String: TaskSummary] = [:]
     for task in tasks.values where task.archivedAt == nil {

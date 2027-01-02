@@ -5,13 +5,14 @@
 // some of it instead of carrying a little of everything.
 
 import type { Stats } from 'node:fs'
-import { stat, type FileHandle } from 'node:fs/promises'
+import type { FileHandle } from 'node:fs/promises'
 import { words } from '@shared/hosts-text'
 import type { PortError } from '@shared/port-rpc'
 import { streamBytesWithin, type Channel } from '@shared/remote/channel'
 import type { StreamCancel, StreamEnd } from '@shared/remote/streams'
 import type { Transport } from '@shared/remote/transport'
 import { isZipGrownError } from './zip-stream'
+import { DownloadChecks, downloadStat, FileChanged, SAMPLE_BYTES } from './download-checks'
 
 /** What the transport may hold before a stream waits for it to drain. */
 export const HIGH_WATER = 256 * 1024
@@ -23,7 +24,8 @@ export interface DownloadSource {
   /** `length` bytes from `offset`; fewer only when a file ends early. */
   read(offset: number, length: number): Promise<Uint8Array>
   verify?(): Promise<void>
-  close(): Promise<void>
+  finish?(cancelled: () => boolean): Promise<void>
+  close(sent?: boolean): Promise<void>
 }
 
 /** An unknown-length streaming source (e.g. a live ZIP archive) sent frame-by-frame until EOF. */
@@ -70,9 +72,11 @@ export function fileSource(
   length: number,
   path: string,
   initial: Stats,
+  checks?: DownloadChecks,
 ): DownloadSource {
   let previous = initial
-  const window = 64 * 1024
+  const window = SAMPLE_BYTES
+  const part = checks?.begin(path, handle, initial, start, length)
   const head = Buffer.allocUnsafe(Math.min(length, window))
   const tail = length > window ? Buffer.allocUnsafe(window) : null
   let received = 0
@@ -98,6 +102,7 @@ export function fileSource(
     size: length,
     async read(offset, count) {
       const bytes = await readRange(offset, count)
+      part?.hash.update(bytes)
       if (offset < head.length) head.set(bytes.subarray(0, head.length - offset), offset)
       if (tail) {
         tail.copyWithin(0, count)
@@ -108,10 +113,7 @@ export function fileSource(
     },
     async verify() {
       // A rename can leave the open handle pointing at an unchanged, unlinked file.
-      const current = await stat(path).catch((error) => {
-        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw new FileChanged()
-        throw error
-      })
+      const current = await downloadStat(path)
       if (
         current.dev !== previous.dev ||
         current.ino !== previous.ino ||
@@ -132,7 +134,11 @@ export function fileSource(
       }
       previous = current
     },
-    close: () => handle.close(),
+    finish: part?.finish,
+    close: (sent = false) => {
+      part?.close(sent)
+      return handle.close()
+    },
   }
 }
 
@@ -164,7 +170,6 @@ export interface DownloadsOptions {
 
 /** A file that is shorter than when it was opened. */
 class EndedEarly extends Error {}
-class FileChanged extends Error {}
 
 /** What went wrong, as a system error's code or an error's name, which hold no path. */
 function errorCode(error: unknown): string {
@@ -185,6 +190,7 @@ function goesBefore(other: Download, download: Download): boolean {
 
 /** One connection's downloads; the host's stream ids are even, from 2 up. */
 export class Downloads {
+  readonly checks = new DownloadChecks()
   private readonly downloads = new Map<number, Download>()
   private next = 2
   /** Those waiting for another to be over, called as one is. */
@@ -244,6 +250,7 @@ export class Downloads {
 
   /** The connection ended: every stream stops, saying nothing more. */
   closeAll(): void {
+    this.checks.clear()
     for (const stream of [...this.downloads.keys()]) this.cancel(stream)
   }
 
@@ -289,6 +296,7 @@ export class Downloads {
 
   private async pump(download: Download): Promise<void> {
     const { stream, source } = download
+    let complete = false
     try {
       if (source.size === null) {
         for await (const chunk of source.stream) {
@@ -311,8 +319,12 @@ export class Downloads {
           if (download.over) return
           sent += data.length
         }
+        if (source.finish) await source.finish(() => download.over)
       }
-      if (!download.over) this.options.send({ type: 'stream.end', stream })
+      if (!download.over) {
+        this.options.send({ type: 'stream.end', stream })
+        complete = true
+      }
     } catch (error) {
       if (download.over) return
       const ended = error instanceof EndedEarly
@@ -331,16 +343,16 @@ export class Downloads {
       this.options.failed(ended || changed ? log : `${log} (${errorCode(error)})`)
     } finally {
       download.over = true
-      await this.settle(download)
+      await this.settle(download, complete)
     }
   }
 
   /** Ends a download's turn before its source closes, so its place is free at once. */
-  private async settle(download: Download): Promise<void> {
+  private async settle(download: Download, complete = false): Promise<void> {
     this.downloads.delete(download.stream)
     for (const resolve of this.behind) resolve()
     this.behind.clear()
     download.finish()
-    await download.source.close().catch(() => {})
+    await download.source.close(complete).catch(() => {})
   }
 }

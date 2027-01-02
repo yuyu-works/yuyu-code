@@ -13,8 +13,8 @@ import { COMPUTER_LIVE_FEATURE, parseComputerLiveRequest } from '@shared/remote/
 import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import { ComputerLiveViewers } from './computer-live'
 import { ExpiryEvents } from './expiry-events'
-import { randomBytes, randomUUID } from 'node:crypto'
-import { open, stat, type FileHandle } from 'node:fs/promises'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import type { ArtifactTypeInfo } from '@shared/artifact-types'
@@ -83,8 +83,7 @@ import {
   ARCHIVED_SESSIONS_LAZY_FEATURE,
   BACKGROUND_PACE_MS,
   BACKGROUND_RESUME_MS,
-  BOT_MOVE_KEEPS_CHATS_FEATURE,
-  BOT_ROUTINE_FULL_ACCESS_FEATURE,
+  BOT_HOST_FEATURES,
   BROWSER_SELECT_TAB_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
   PATCH_IMAGE_REFS_FEATURE,
@@ -98,10 +97,11 @@ import {
   PERSONAL_AGENT_V1_FEATURE,
   QUEUE_REORDER_FEATURE,
   portDeviceFromHello,
+  CONDITIONAL_LISTS,
+  LIST_ETAG_FEATURE,
   RESPONSE_STREAM_FEATURE,
   RESUME_MS,
   RESUME_VERSION,
-  ROUTINE_KEEP_ALL_RUNS_FEATURE,
   SESSION_AUTHORIZED_ROOT_FEATURE,
   SESSION_EXISTING_WORKTREE_FEATURE,
   MANUAL_UNREAD_FEATURE,
@@ -202,6 +202,7 @@ import { forbiddenDeviceRequest } from './device-requests'
 import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
 import type { DeviceStore, RemovedDevice } from './devices'
 import { bytesSource, chunkStreamSource, Downloads, fileSource } from './downloads'
+import { openDownload } from './download-checks'
 import {
   defaultArchiveFilename,
   resolveHostPath,
@@ -465,6 +466,7 @@ export function isRemoteDesktopBlockedVia(via: AcceptVia): boolean {
 
 /** The host's side of every device connection. */
 export class RemoteServer {
+  listEpoch = randomUUID()
   /** Inbound links whose revocation state could not be established at startup. */
   readonly suspendedLinks = new Set<string>()
   /** Connections that have no session yet: in their handshake, hello or pairing. */
@@ -569,6 +571,7 @@ export class RemoteServer {
 
   /** Close sessions tied to another account and refresh what devices see on their next welcome. */
   accountChanged(): void {
+    this.listEpoch = randomUUID()
     this.expiryEvents.accountChanged()
     this.resetRdRelay()
     const account = this.account
@@ -2003,6 +2006,7 @@ class DeviceSession {
       sessionId?: string
       terminalId?: string
       decryptedAt: number
+      ifNoneMatch?: string
       show?: HostParams<'sessions.show'> & {
         patchResync: boolean
         reminders?: boolean
@@ -2719,6 +2723,7 @@ class DeviceSession {
     const welcome: Welcome = {
       type: 'welcome',
       protocol: this.version,
+      listEpoch: this.server.listEpoch,
       host: this.server.options.host,
       features: [
         ...(this.pairingOwner ? [PAIRING_ROLLBACK] : []),
@@ -2737,12 +2742,11 @@ class DeviceSession {
         SESSION_TOP_LEVEL_FEATURE,
         MANUAL_UNREAD_FEATURE,
         QUEUE_REORDER_FEATURE,
-        BOT_ROUTINE_FULL_ACCESS_FEATURE,
-        ROUTINE_KEEP_ALL_RUNS_FEATURE,
-        BOT_MOVE_KEEPS_CHATS_FEATURE,
+        ...BOT_HOST_FEATURES,
         ...(this.personalAgentV1Enabled() ? [PERSONAL_AGENT_V1_FEATURE] : []),
         YUYU_WEBHOOK_NAMES_FEATURE,
         RESPONSE_STREAM_FEATURE,
+        LIST_ETAG_FEATURE,
         DATA_LANE_FEATURE,
         ...(this.livePortId && connection.supportsComputerLive ? [COMPUTER_LIVE_FEATURE] : []),
         ...(this.server.options.prepareRdRelay && this.server.options.openRemoteDesktopLanePort
@@ -2800,7 +2804,15 @@ class DeviceSession {
         const terminalId = isTerminalMethod(method)
           ? (reqParams as { id?: unknown } | null)?.id
           : null
+        const request = value as Record<string, unknown>
+        const { ifNoneMatch } = request
+        delete request.ifNoneMatch
         this.pendingRequests.set(id, {
+          ...(CONDITIONAL_LISTS.has(method) &&
+          typeof ifNoneMatch === 'string' &&
+          ifNoneMatch.length <= 64
+            ? { ifNoneMatch }
+            : {}),
           method: typeof method === 'string' ? method : 'unknown',
           ...(reqSessionId ? { sessionId: reqSessionId } : {}),
           ...(typeof terminalId === 'string' ? { terminalId } : {}),
@@ -3352,44 +3364,16 @@ class DeviceSession {
     let streaming = false
     let handle: FileHandle | null = null
     try {
-      let info
-      try {
-        info = await stat(targetPath)
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | undefined)?.code
-        const kind: FileReadResult['kind'] =
-          code === 'EACCES' || code === 'EPERM' ? 'forbidden' : 'not_found'
-        return reply({ type: 'response', id, result: { kind } satisfies FileReadResult })
-      }
-      if (info.isDirectory()) {
-        return reply({
-          type: 'response',
-          id,
-          result: { kind: 'is_directory' } satisfies FileReadResult,
-        })
-      }
-      if (!info.isFile()) {
-        return reply({
-          type: 'response',
-          id,
-          result: { kind: 'not_found' } satisfies FileReadResult,
-        })
-      }
-      try {
-        handle = await open(targetPath, 'r')
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | undefined)?.code
-        const kind: FileReadResult['kind'] =
-          code === 'EACCES' || code === 'EPERM' ? 'forbidden' : 'not_found'
-        return reply({ type: 'response', id, result: { kind } satisfies FileReadResult })
-      }
+      const opened = await openDownload(targetPath)
+      if (opened.kind !== 'opened') return reply({ type: 'response', id, result: opened })
+      handle = opened.handle
       if (!this.live) {
         await handle.close().catch(() => {})
         handle = null
         return
       }
       const statInfo = await handle.stat()
-      if (!statInfo.isFile()) {
+      if (!this.live || !statInfo.isFile()) {
         await handle.close().catch(() => {})
         handle = null
         return reply({
@@ -3407,7 +3391,7 @@ class DeviceSession {
       const ownedHandle = handle
       handle = null
       const { stream, finished } = this.downloads.open(
-        fileSource(ownedHandle, range.offset, length, targetPath, statInfo),
+        fileSource(ownedHandle, range.offset, length, targetPath, statInfo, this.downloads.checks),
       )
       streaming = true
       void finished.then(() => this.fileReads--)
@@ -3676,19 +3660,24 @@ class DeviceSession {
         ? findPlaces(response as Record<string, unknown>, 'result', isBinary)
         : []
     if (binary.length === 0) {
-      // 客户端支持 response-stream 时，超过 64 KiB 的纯 JSON 回答改走字节流分块发送，避免阻塞高优控制帧。
       if (
-        this.responseStream &&
         typeof data === 'object' &&
         data !== null &&
         response.type === 'response' &&
         typeof response.id === 'number' &&
-        response.result !== undefined
+        response.result !== undefined &&
+        (this.responseStream || this.pendingRequests.get(response.id)?.ifNoneMatch !== undefined)
       ) {
         const json = JSON.stringify(response.result)
         if (json !== undefined) {
           const raw = Buffer.from(wholeJson(json), 'utf8')
-          if (raw.length > STREAMED_RESPONSE_BYTES) {
+          const tag = this.pendingRequests.get(response.id)?.ifNoneMatch
+          const etag =
+            tag === undefined ? undefined : createHash('sha256').update(raw).digest('hex')
+          if (etag && tag === etag) {
+            return this.send({ type: 'response', id: response.id, notModified: true, etag })
+          }
+          if (this.responseStream && raw.length > STREAMED_RESPONSE_BYTES) {
             if (raw.length > MAX_MESSAGE) {
               return this.send({
                 type: 'error',
@@ -3702,6 +3691,7 @@ class DeviceSession {
             const { stream } = this.downloads.open(bytesSource(payload), { answer: true })
             const header: ResponseStream = {
               type: 'response.stream',
+              ...(etag && { etag }),
               id: response.id,
               stream,
               size: payload.length,
@@ -3711,6 +3701,7 @@ class DeviceSession {
             this.downloads.start(stream)
             return
           }
+          if (etag) return this.send({ ...data, etag })
         }
       }
       return this.send(data)

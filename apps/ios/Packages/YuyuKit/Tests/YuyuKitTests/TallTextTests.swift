@@ -45,4 +45,12 @@ import Testing
     #expect(parts("Hi") == ["Hi"])
     #expect(parts(String(repeating: "word ", count: 200)).count == 1)
   }
+
+  @Test func headingSizeNeverShrinksBelowBodySize() {
+    #expect(TallText.headingSize(level: 1, bodySize: 17) == 19)
+    #expect(TallText.headingSize(level: 2, bodySize: 17) == 19)
+    #expect(TallText.headingSize(level: 3, bodySize: 17) == 17)
+    #expect(TallText.headingSize(level: 6, bodySize: 28) == 28)
+    #expect(TallText.headingSize(level: 2, bodySize: 28) == 30)
+  }
 }

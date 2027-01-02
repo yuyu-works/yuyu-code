@@ -13,6 +13,11 @@ import {
 } from '@shared/agent-inbox'
 import { INBOX_UNDO_MS, InboxUndoQueue } from '@shared/inbox-undo'
 import type { AgentId } from '@shared/thread'
+import {
+  botOfChatSession,
+  openSessionHome,
+  selectBotChatSession,
+} from '@renderer/features/bots/open-bot-chat'
 import { openOverview, openSession, useViewStore } from '@renderer/stores/view'
 import { rawBotId, rawRoutineId } from '@renderer/lib/host'
 import { setPendingFlush } from '@renderer/lib/pending-flush'
@@ -680,7 +685,11 @@ export function openInboxRequest(sessionId: string, entryId: string, enlarge = f
   if (enlarge) {
     if (summary) {
       const view = useViewStore.getState()
-      if (view.main.kind !== 'session' || view.main.sessionId !== sessionId) {
+      const botId = botOfChatSession(summary)
+      if (botId) {
+        if (view.main.kind !== 'bot' || view.main.botId !== botId) openSessionHome(summary)
+        else selectBotChatSession(botId, summary.id)
+      } else if (view.main.kind !== 'session' || view.main.sessionId !== sessionId) {
         openSession(sessionId, summary.projectPath)
       }
     }

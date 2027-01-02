@@ -56,11 +56,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -77,9 +79,12 @@ import com.anzhiyu.yuyucode.android.ui.common.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Scale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -95,6 +100,8 @@ import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.LocalRecompositionProbe
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -139,10 +146,13 @@ internal fun DecisionPreviewView(
     compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    LocalRecompositionProbe.current?.invoke("DecisionPreviewView")
     val colors = Palette.colors
     val context = LocalContext.current
-    val hostState = host?.state?.collectAsState()?.value
-    val connected = hostState?.linkVisual == HostLinkVisual.Online
+    val density = LocalDensity.current
+    val connected = host?.state?.collectSliceAsState(host.id) {
+        it.linkVisual == HostLinkVisual.Online
+    }?.value == true
 
     val blobId = option.preview?.effectivePngBlob ?: fallbackImage?.effectiveBlobId
     val inlineImageData = if (blobId.isNullOrBlank()) fallbackImage?.effectiveInlineData else null
@@ -154,16 +164,23 @@ internal fun DecisionPreviewView(
     val cacheKey = remember(host?.id, sessionId, blobId) {
         if (host != null && !blobId.isNullOrBlank()) imageBlobCacheKey(host.id, sessionId, blobId) else null
     }
+    val lastLoadedCacheKey = remember(cacheKey, inlineImageData) { AtomicReference<String?>(null) }
     var imageBytes by remember(cacheKey, inlineImageData) {
-        val initial = cacheKey?.let { sessionBlobCache.get(it) }
-            ?: inlineImageData?.let { raw -> runCatching { Base64.decode(raw, Base64.DEFAULT) }.getOrNull() }
-        mutableStateOf(initial)
+        mutableStateOf(cacheKey?.let { sessionBlobCache.get(it) })
     }
     var fetchedHtml by remember(host?.id, sessionId, htmlBlobId) { mutableStateOf<String?>(null) }
     var artifact by remember(host?.id, artifactId) { mutableStateOf<ArtifactSummary?>(null) }
-    var loading by remember(cacheKey, artifactId, htmlBlobId) { mutableStateOf(false) }
+    var loading by remember(cacheKey, inlineImageData, artifactId, htmlBlobId) { mutableStateOf(false) }
 
-    LaunchedEffect(host?.id, sessionId, blobId, htmlBlobId, artifactId, connected) {
+    LaunchedEffect(host?.id, sessionId, blobId, inlineImageData, htmlBlobId, artifactId, connected) {
+        if (!inlineImageData.isNullOrBlank() && imageBytes == null) {
+            loading = true
+            imageBytes = withContext(Dispatchers.Default) {
+                runCatching { Base64.decode(inlineImageData, Base64.DEFAULT) }.getOrNull()
+            }
+            loading = false
+            return@LaunchedEffect
+        }
         if (host == null || !connected) return@LaunchedEffect
         if (!blobId.isNullOrBlank() && imageBytes == null) {
             loading = true
@@ -191,7 +208,7 @@ internal fun DecisionPreviewView(
     }
     val effectiveHtml = inlineHtml ?: fetchedHtml
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .background(colors.subtle)
             .clipToBounds(),
@@ -199,10 +216,18 @@ internal fun DecisionPreviewView(
     ) {
         when {
             imageBytes != null -> {
-                val request = remember(context, imageBytes, cacheKey) {
+                val fallbackPx = with(density) { (if (compact) 48.dp else 400.dp).roundToPx().coerceAtLeast(1) }
+                val targetWidthPx = if (constraints.hasBoundedWidth) constraints.maxWidth.coerceAtLeast(1) else fallbackPx
+                val targetHeightPx = if (constraints.hasBoundedHeight) constraints.maxHeight.coerceAtLeast(1) else fallbackPx
+                val sizedCacheKey = cacheKey?.let { "$it:${targetWidthPx}x${targetHeightPx}" }
+                val placeholderCacheKey = lastLoadedCacheKey.get()?.takeIf { it != sizedCacheKey }
+                val request = remember(context, imageBytes, sizedCacheKey, targetWidthPx, targetHeightPx) {
                     ImageRequest.Builder(context)
                         .data(imageBytes)
-                        .memoryCacheKey(cacheKey)
+                        .memoryCacheKey(sizedCacheKey)
+                        .apply { if (placeholderCacheKey != null) placeholderMemoryCacheKey(placeholderCacheKey) }
+                        .size(targetWidthPx, targetHeightPx)
+                        .scale(Scale.FIT)
                         .crossfade(false)
                         .build()
                 }
@@ -210,6 +235,10 @@ internal fun DecisionPreviewView(
                     model = request,
                     contentDescription = option.label,
                     contentScale = ContentScale.Fit,
+                    onSuccess = { state ->
+                        val key = state.result.memoryCacheKey?.key ?: sizedCacheKey
+                        if (key != null) lastLoadedCacheKey.set(key)
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -616,11 +645,12 @@ internal fun DecisionDoneLine(
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
-    val hostState by host.state.collectAsState()
-    val connected = hostState.linkVisual == HostLinkVisual.Online
+    val (connected, clockOffsetMs, hostDeviceName) = host.state.collectSliceAsState(host.id) {
+        Triple(it.linkVisual == HostLinkVisual.Online, it.clockOffsetMs, it.deviceName)
+    }.value
 
     var nowMs by remember(entry.id) { mutableLongStateOf(System.currentTimeMillis()) }
-    val undoUntilMs = entry.answer?.undoUntil?.let(hostState::phoneTime)
+    val undoUntilMs = entry.answer?.undoUntil?.let { if (it > 0.0) it + clockOffsetMs else it }
     LaunchedEffect(entry.id, undoUntilMs) {
         val until = undoUntilMs ?: return@LaunchedEffect
         while (isActive && System.currentTimeMillis().toDouble() < until) {
@@ -669,8 +699,8 @@ internal fun DecisionDoneLine(
         entry.title.isNotBlank() -> entry.title
         else -> null
     }
-    val deviceName = entry.answer?.device?.name?.takeIf { it.isNotBlank() && it != hostState.deviceName }
-    val canUndo = entry.canUndo(nowMs = hostState.hostNow(nowMs))
+    val deviceName = entry.answer?.device?.name?.takeIf { it.isNotBlank() && it != hostDeviceName }
+    val canUndo = entry.canUndo(nowMs = (nowMs - clockOffsetMs).toDouble())
 
     YuyuCard(
         modifier = modifier
@@ -1222,11 +1252,7 @@ internal fun DecisionCompareSheet(
                                         }
                                     },
                             ) {
-                                val fullWidth = maxWidth
-                                val fullHeight = maxHeight
-                                val splitWidth = fullWidth * splitRatio
-                                val density = LocalDensity.current
-                                val splitPx = with(density) { splitWidth.roundToPx() }
+                                val fullWidthPx = constraints.maxWidth
 
                                 // Right option full background
                                 DecisionPreviewView(
@@ -1238,27 +1264,27 @@ internal fun DecisionCompareSheet(
                                     modifier = Modifier.fillMaxSize(),
                                 )
 
-                                // Left option clipped to [0, splitWidth]
-                                Box(
+                                // Left option keeps full stage constraints so Coil reuses a single sized cache key;
+                                // clip only the drawn pixels to [0, splitRatio] while dragging.
+                                DecisionPreviewView(
+                                    option = leftOption,
+                                    letter = entry.optionLetter(leftOption.id),
+                                    sessionId = sessionId,
+                                    host = host,
+                                    fallbackImage = entry.fallbackImageFor(leftOption.id, ordered.indexOf(leftOption)),
                                     modifier = Modifier
-                                        .width(splitWidth)
-                                        .height(fullHeight)
-                                        .clipToBounds(),
-                                ) {
-                                    DecisionPreviewView(
-                                        option = leftOption,
-                                        letter = entry.optionLetter(leftOption.id),
-                                        sessionId = sessionId,
-                                        host = host,
-                                        fallbackImage = entry.fallbackImageFor(leftOption.id, ordered.indexOf(leftOption)),
-                                        modifier = Modifier.size(fullWidth, fullHeight),
-                                    )
-                                }
+                                        .fillMaxSize()
+                                        .drawWithContent {
+                                            clipRect(right = size.width * splitRatio) {
+                                                this@drawWithContent.drawContent()
+                                            }
+                                        },
+                                )
 
                                 // Vertical divider line
                                 Box(
                                     modifier = Modifier
-                                        .offset { IntOffset(splitPx - 1.dp.roundToPx(), 0) }
+                                        .offset { IntOffset((fullWidthPx * splitRatio).roundToInt() - 1.dp.roundToPx(), 0) }
                                         .width(2.dp)
                                         .fillMaxHeight()
                                         .background(Color.White.copy(alpha = 0.94f)),
@@ -1268,7 +1294,7 @@ internal fun DecisionCompareSheet(
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.CenterStart)
-                                        .offset { IntOffset(splitPx - 15.dp.roundToPx(), 0) }
+                                        .offset { IntOffset((fullWidthPx * splitRatio).roundToInt() - 15.dp.roundToPx(), 0) }
                                         .size(30.dp)
                                         .clip(CircleShape)
                                         .background(colors.card)

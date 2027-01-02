@@ -8,6 +8,7 @@ import { asciiSources } from './tools/build/ascii-source'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { buildInfo, desktopUpdateOverride } from './tools/build/desktop-updates'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
+import { nodeMinify } from './tools/build/node-minify'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
 import { pluginFrame } from './tools/build/sandbox-shim'
@@ -18,6 +19,7 @@ import { themeIcons } from './tools/build/theme-icons'
 import { thirdPartyNotices } from './tools/build/third-party-notices'
 
 const sharedAlias = { '@shared': resolve('src/shared') }
+const minify = process.env.NODE_ENV_ELECTRON_VITE === 'development' ? undefined : nodeMinify
 const notices = thirdPartyNotices(resolve('.'))
 const runtime = (): ReturnType<typeof pageRuntime> =>
   pageRuntime(resolve('src/shared/artifact-runtime/runtime.ts'))
@@ -135,6 +137,7 @@ export default defineConfig({
           'agents-cli': resolve('src/daemon/agents-cli-main.ts'),
         },
         output: {
+          minify,
           // Explicit .cjs keeps unpacked CommonJS chunks (notably the session router) immune to an
           // ancestor package.json with "type": "module" outside app.asar.
           chunkFileNames: 'chunks/[name]-[hash].cjs',
@@ -149,6 +152,7 @@ export default defineConfig({
     build: {
       isolatedEntries: true,
       rolldownOptions: {
+        output: { minify },
         input: {
           index: resolve('src/preload/index.ts'),
           tray: resolve('src/preload/tray.ts'),
@@ -259,7 +263,7 @@ export default defineConfig({
               // Pinning the host client here makes the tray read its message catalogs at startup.
               {
                 name: 'tray-shared',
-                test: /[\\/]src[\\/]renderer[\\/]src[\\/](?:components[\\/](?:plan-rings\.tsx|ui[\\/]protected-surface-context\.ts)|features[\\/](?:plugin-views[\\/]icons\.ts|routines[\\/]signal\.ts|session[\\/](?:turn-dots\.tsx|dot-loops\.ts|turn-dot-patterns\.ts)|shell[\\/]glyph\.tsx|slots[\\/]plugin-icon\.ts|usage[\\/](?:model|plan-cards)\.ts)|hooks[\\/]use-dark\.ts|lib[\\/](?:cn-tables|i18n|page-visibility|plan-limit|plan-readings|plan-tier|platform|theme-assets|theme-code-registry|theme-fonts|theme-icon-registry|use-now|utils)\.ts|lib[\\/]themed-hugeicons\.tsx|stores[\\/](?:settings|settings-store|themes|thread-width)\.ts)$/,
+                test: /[\\/]src[\\/]renderer[\\/]src[\\/](?:components[\\/](?:plan-rings\.tsx|ui[\\/]protected-surface-context\.ts)|features[\\/](?:plugin-views[\\/]icons\.ts|routines[\\/]signal\.ts|session[\\/](?:turn-dots\.tsx|dot-loops\.ts|turn-dot-patterns\.ts)|shell[\\/]glyph\.tsx|slots[\\/]plugin-icon\.ts|usage[\\/](?:model|plan-cards)\.ts)|hooks[\\/]use-dark\.ts|lib[\\/](?:cn-tables|i18n|page-visibility|plan-limit|plan-readings|plan-tier|platform|theme-assets|theme-code-registry|theme-fonts|theme-icon-registry|usage-refresh|use-now|utils|view-attention)\.ts|lib[\\/]themed-hugeicons\.tsx|stores[\\/](?:settings|settings-store|themes|thread-width)\.ts)$/,
                 tags: ['$initial'],
                 includeDependenciesRecursively: false,
                 priority: 25,

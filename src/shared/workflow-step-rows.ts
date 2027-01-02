@@ -1,6 +1,12 @@
 import { isProjectPinned, type PinnableSession } from './session-pin'
 import type { AgentId } from './thread'
-import type { StepRoundSessionRef, TaskDeliverable, TaskStepSummary, TaskSummary } from './workflow'
+import type {
+  StepRoundSessionRef,
+  TaskDeliverable,
+  TaskStepSummary,
+  TaskSummary,
+  TaskView,
+} from './workflow'
 
 /** A sidebar step row under a workflow task, preserving earlier round sessions after retries/reviews. */
 export interface WorkflowStepRow {
@@ -208,4 +214,62 @@ export function placeWorkflows<
   return moved.size
     ? rows.flatMap((row) => (moved.has(row.id) ? [] : [row, ...(after.get(row.id) ?? [])]))
     : rows
+}
+
+// A step created on another computer has no local SessionTaskRef. Match only remote step session
+// IDs from the task store, sharing one lookup across headers and open composers per snapshot.
+const remoteSteps = new WeakMap<Record<string, TaskSummary>, Map<string, TaskSummary>>()
+
+export function remoteStepTask(
+  summaries: Record<string, TaskSummary>,
+  sessionId: string,
+): TaskSummary | undefined {
+  let index = remoteSteps.get(summaries)
+  if (!index) {
+    index = new Map()
+    for (const task of Object.values(summaries)) {
+      for (const step of task.steps) {
+        if (step.roundSessions) {
+          for (const ref of step.roundSessions) {
+            if (
+              (ref.hostId || (ref.sessionId === step.sessionId && step.hostId)) &&
+              ref.sessionId
+            ) {
+              index.set(ref.sessionId, task)
+            }
+          }
+        }
+        if (step.hostId && step.sessionId) index.set(step.sessionId, task)
+      }
+    }
+    remoteSteps.set(summaries, index)
+  }
+  return index.get(sessionId)
+}
+
+/**
+ * Resolves the 1-based round number for a step session from the loaded task view or the summary's
+ * per-round session history. Returns null when the round cannot be identified reliably.
+ */
+export function stepSessionRoundNumber(
+  task: Pick<TaskSummary, 'steps' | 'updatedAt'> | undefined,
+  view: Pick<TaskView, 'rounds' | 'updatedAt'> | undefined,
+  sessionId: string,
+): number | null {
+  const fromView = view?.rounds.findLast((round) => round.sessionId === sessionId)?.n ?? null
+  let fromSummary: number | null = null
+  if (task) {
+    for (const step of task.steps) {
+      for (const ref of step.roundSessions ?? []) {
+        if (ref.sessionId === sessionId) fromSummary = ref.n
+      }
+    }
+  }
+  if (
+    fromView !== null &&
+    (!task || fromSummary === null || (view && view.updatedAt >= task.updatedAt))
+  ) {
+    return fromView
+  }
+  return fromSummary ?? fromView
 }

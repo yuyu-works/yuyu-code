@@ -81,6 +81,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.settings.formatByteSize
 import com.anzhiyu.yuyucode.android.ui.settings.formatPlanStorage
 import com.anzhiyu.yuyucode.android.ui.common.writeExportFileSafely
+import com.anzhiyu.yuyucode.android.ui.common.newFolderNameProblem
 import com.anzhiyu.yuyucode.kit.client.HostDirectoryRead
 import com.anzhiyu.yuyucode.kit.client.RemoteDownloadCache
 import com.anzhiyu.yuyucode.kit.client.RemoteFileChangedException
@@ -103,6 +104,7 @@ import com.anzhiyu.yuyucode.kit.model.FileContent
 import com.anzhiyu.yuyucode.kit.model.HostAdminEvent
 import com.anzhiyu.yuyucode.kit.model.HostConfigSyncState
 import com.anzhiyu.yuyucode.kit.model.HostFolderPath
+import com.anzhiyu.yuyucode.kit.model.HostFolderPlatform
 import com.anzhiyu.yuyucode.kit.model.HostFsEntry
 import java.io.File
 import java.util.UUID
@@ -585,7 +587,8 @@ internal fun HostFileBrowserScreen(
             host.id, directory, ready = !loading && epoch != null && host.state.value.onlineEpoch == epoch,
         )
         val sameHost = target.hostId == host.id
-        val validName = HostFolderPath.isValidNewFolderName(newFolderName)
+        val nameProblem = newFolderNameProblem(newFolderName, HostFolderPlatform.detect(hostUi.platform, target.path))
+        val validName = HostFolderPath.isValidNewFolderName(newFolderName) && nameProblem == null
         val canRetry = sameHost && epoch != null && !loading && !busy && !available()
         val problem = when {
             sameHost && directoryError != null -> directoryError
@@ -601,6 +604,7 @@ internal fun HostFileBrowserScreen(
                         value = newFolderName,
                         onValueChange = { newFolderName = it },
                         isError = newFolderName.isNotEmpty() && !validName,
+                        supportingText = nameProblem?.let { { Text(it) } },
                         enabled = !busy,
                         singleLine = true,
                         placeholder = { Text(if (YuyuStrings.isChinese()) "文件夹名称" else "Folder name") },
@@ -620,7 +624,7 @@ internal fun HostFileBrowserScreen(
                 TextButton(
                     enabled = validName && !busy && available(),
                     onClick = {
-                        if (busy || !available() || !HostFolderPath.isValidNewFolderName(newFolderName)) return@TextButton
+                        if (busy || !available() || !validName) return@TextButton
                         val base = target.path
                         val name = newFolderName.trim()
                         actions.perform(fallback = YuyuStrings.t("Couldn't create folder")) {

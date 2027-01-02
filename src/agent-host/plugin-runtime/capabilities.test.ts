@@ -4,7 +4,12 @@ import { describe, expect, it } from 'vitest'
 import en from '@shared/locales/en/marketplace.json'
 import zh from '@shared/locales/zh-CN/marketplace.json'
 import { PLUGIN_EVENT_PERMISSIONS } from '@shared/plugin-events'
-import { HOST_METHODS_CLOSED, HOST_METHODS_OPEN, type ClosedReason } from '@shared/plugin-exposure'
+import {
+  HOST_METHODS_CLOSED,
+  HOST_METHODS_OPEN,
+  HOST_METHODS_REQUIRE_ALL,
+  type ClosedReason,
+} from '@shared/plugin-exposure'
 import { toolPermissions } from '@shared/plugin-tools'
 import { PERMISSION_TABLE, PLUGIN_PERMISSIONS, isPluginPermission } from '@shared/plugins'
 import { brandText } from '@shared/yuyu/brand-text'
@@ -110,12 +115,22 @@ describe('what a plugin may ask for', () => {
 })
 
 describe('what the host does for its clients', () => {
-  it('is placed once: open under one permission, or closed for one reason', () => {
+  it('is placed once under a permission requirement or closed for one reason', () => {
     const placed = [
       ...Object.values(HOST_METHODS_OPEN).flat(),
+      ...Object.keys(HOST_METHODS_REQUIRE_ALL),
       ...Object.values(HOST_METHODS_CLOSED).flat(),
     ]
     expect(placed.filter((method, index) => placed.indexOf(method) !== index)).toEqual([])
+  })
+
+  it('keeps session spend private and requires both Bot and usage access for Bot spend', () => {
+    const single = Object.values(HOST_METHODS_OPEN).flat()
+    expect(single).not.toContain('usage.sessions')
+    expect(single).not.toContain('bots.spend')
+    expect(HOST_METHODS_CLOSED.safety).toContain('usage.sessions')
+    expect(HOST_METHODS_REQUIRE_ALL['bots.spend']).toEqual(['usage.read', 'workspace.read'])
+    expect(calls()).not.toHaveProperty(['usage.sessions'])
   })
 
   it('keeps sign-ins, answers only the user gives and what plugins may do closed', () => {

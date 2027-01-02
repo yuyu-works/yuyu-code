@@ -2395,6 +2395,8 @@ describe('bundled session router packaging and module format', () => {
     const { fileName, code } = await buildRouterChunkAsMainModulePath()
     expect(fileName).toMatch(/^chunks\/router-[0-9a-f]+\.cjs$/)
     expect(code).toContain('exports')
+    expect(code).toContain('RouterError')
+    expect(code).toContain('isBrokenPipeError')
 
     const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-esm-ancestor-')))
     dirs.push(root)

@@ -1,31 +1,70 @@
 [
   {
     "version": "1.0.1",
+    "build": "2556",
+    "date": "2027-01-02",
+    "en": [
+      "When you view a canvas artifact, every page keeps its picture instead of showing only the selected one",
+      "Keep the Remote Desktop shortcuts you use most at hand and send them with one tap, or add, name and order your own",
+      "While you listen to a computer in Remote Desktop, you can mute its own speakers and keep hearing it here (the computer needs 0.2.21)",
+      "Under Dispatched work in a Bot’s settings, choose a separate model for the work it sends out, such as a cheaper one (the computer needs 0.2.21)",
+      "A Bot’s page shows what it spent today, split into Chat and Work, and names any computer that isn’t included (the computer needs 0.2.21)",
+      "Scrolling and typing in an open chat stay smoother while a reply streams in or other sessions are busy",
+      "Reconnecting to a computer uses less data because lists that haven’t changed aren’t sent again (the computer needs 0.2.21)",
+      "The welcome pages now show the sea and the orange sail from the website, in light and dark",
+      "The figures at the top of Usage follow the source you pick and match Usage statistics below",
+      "Opening links, Bot chats and file previews from Inbox messages or tables is more reliable, and explains why when something can’t open",
+      "Large pictures in decision comparisons take less memory, and switching between two options no longer leaves the previous one on screen",
+      "When a computer with its relay off can’t be reached, Home and the computer’s page say your device needs to be on the same Wi-Fi"
+    ],
+    "zh": [
+      "看画布产物时，每一张都会留着画面，不再只有选中的那张看得见",
+      "在远程桌面里，把常用的快捷键放在手边，点一下就能发给电脑，也能自己加、起名字、排先后",
+      "在远程桌面里听电脑的声音时，可以让那台电脑自己不出声，你这边照样听得到（电脑要 0.2.21）",
+      "在 Bot 设置的「派出去的活」里，可以为它派出的任务单独选模型，想省一点就换个便宜的（电脑要 0.2.21）",
+      "Bot 页会写出今天花了多少，分成「对话」和「派出去的活」，没算进来的电脑也会写明（电脑要 0.2.21）",
+      "正在出字或别的会话在忙时，打开的聊天滑动和打字更顺",
+      "重新连上电脑时更省流量，没变的清单不再重发（电脑要 0.2.21）",
+      "欢迎页换成了官网的海和橙帆小船，浅色深色各一套",
+      "用量页顶部的数字跟着你选的来源算，和下面的用量统计一致",
+      "点开链接、Bot 对话和收件箱或表格里的文件预览更可靠，打不开时会说明原因",
+      "对比方案里的大图少占内存，来回切换两个方案时不再留着上一个的图",
+      "没开中继的电脑连不上时，首页和电脑页会说明手机或平板要和它在同一个 Wi-Fi"
+    ]
+  },
+  {
+    "version": "1.0.1",
     "build": "2555",
     "date": "2027-01-02",
     "en": [
-      "In Remote Desktop, open Controls and turn on Sound to hear the computer’s audio on your iPhone or iPad (the computer needs 0.2.20)",
-      "Remote Desktop lets you copy and paste images between your iPhone or iPad and your computer (the computer needs 0.2.20)",
+      "Tap Open session in the Inbox to go straight to the session, even if it’s running on another computer",
+      "In Remote Desktop, tap Controls and turn on Sound to hear the computer’s audio on your iPhone or iPad (the computer needs 0.2.20)",
+      "In Remote Desktop, copy and paste images between your iPhone or iPad and your computer (the computer needs 0.2.20)",
       "On iPad, use a mouse or trackpad to move the pointer, right-click and scroll in Remote Desktop",
-      "When you stop a workflow step or message it, it waits for you to choose Keep going or Stop workflow (the computer needs 0.2.20)",
-      "In Overview, you can select several low-risk permission requests and tap Allow once or Deny",
-      "An invite link lets you join a team before you’ve added a computer",
-      "You can join a team on your phone, see shared skills and prompts, and approve new devices",
-      "Usage now has separate tabs for statistics and plan quota",
-      "When you have lots of accounts, a grid shows which ones are running low on quota",
-      "Every model provider now shows its own logo when you add one"
+      "Plan quota cards show weekly usage on the outer ring and 5-hour usage on the inner ring. Stopped subscriptions and accounts that need you to sign in again come first",
+      "If you have lots of accounts, a grid shows which ones are running low on quota. You can search and filter the list",
+      "The Usage statistics tab has the same layout, with a new font that makes numbers easier to read",
+      "When you stop a workflow step or send it a message, it waits for you to choose Keep going or Stop workflow (the computer needs 0.2.20)",
+      "In Overview, select several low-risk permission requests and tap Allow once or Deny",
+      "Join a team on your phone, view shared skills and prompts, and approve new devices. You can join from an invite link before you add a computer",
+      "When you come back to a new sub-session, what you started typing is still there",
+      "The list of model providers now shows icons. If you use the app in Chinese, you’ll see Chinese names where available",
+      "The app takes up about a third less space."
     ],
     "zh": [
+      "收件箱里点「打开会话」，会直接打开那个会话，在另一台电脑上跑的也能打开",
       "在远程桌面里点「操作」，打开「声音」后就能在 iPhone 或 iPad 上听到电脑的声音（电脑要 0.2.20）",
       "在远程桌面里，iPhone 或 iPad 可以和电脑互相复制粘贴图片（电脑要 0.2.20）",
       "iPad 接上鼠标或触控板，就能在远程桌面里移动指针、点右键和滚动",
+      "套餐额度换成圆环卡，外圈是一周，里圈是 5 小时；停用的和要重新登录的账号排在最前面",
+      "账号多时，套餐额度会排成格子，一眼看出哪些快用完了，还能搜索和筛选",
+      "用量统计还是原来的排法，数字换了一种更清楚的字体",
       "在工作流里停下某一步或给它发消息后，这一步会等你选「接着做」或「停止工作流」（电脑要 0.2.20）",
       "在「总览」里选中多条低风险的授权请求，就能一起「允许一次」或「拒绝」",
-      "还没添加电脑，也能用邀请链接加入团队",
-      "在手机上就能加入团队、查看共享的技能和提示词，还能核准新设备",
-      "新版用量页把「用量统计」和「套餐额度」分成了两个标签页",
-      "账号多时，看一眼格子图就知道哪些账号的额度快用完了",
-      "添加模型服务商时，每家都显示自己的图标和中文名"
+      "在手机上就能加入团队、查看共享的技能和提示词，还能核准新设备；还没添加电脑，也能用邀请链接加入",
+      "新建子会话时写了一半的文字，离开再回来还在",
+      "添加模型服务商时，列表里会显示图标，并优先使用中文名",
+      "安装后占用的空间少了约三分之一"
     ]
   },
   {

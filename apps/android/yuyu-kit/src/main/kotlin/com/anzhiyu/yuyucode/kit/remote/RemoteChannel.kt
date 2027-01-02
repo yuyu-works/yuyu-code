@@ -387,12 +387,20 @@ class RemoteChannel private constructor(
         val receivedStreams: MutableMap<UInt, ByteArray> = HashMap(),
         /** The events read before its answer started. */
         var place: Long = 0L,
+        var listRead: ListAnswers.Read? = null,
+        var responseEtag: String? = null,
+        var unconditional: Boolean = false,
     )
 
     /** 接收中的字节流类型：常规回答内的二进制字段流，或整条流式大 JSON 回答（`response.stream`）。 */
     private sealed interface DownloadKind {
         data object Field : DownloadKind
-        data class Response(val deflated: Boolean) : DownloadKind
+        // Regular class (not data class) so stream etags are never auto-formatted by toString().
+        class Response(
+            val deflated: Boolean,
+            val listRead: ListAnswers.Read? = null,
+            val etag: String? = null,
+        ) : DownloadKind
     }
 
     private class ActiveDownload(
@@ -407,6 +415,8 @@ class RemoteChannel private constructor(
         val callId: Int,
         val raw: ByteArray,
         val deflated: Boolean,
+        val listRead: ListAnswers.Read? = null,
+        val etag: String? = null,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -514,13 +524,15 @@ class RemoteChannel private constructor(
 
     /** 本设备在主机侧的稳定设备标识（由设备静态公钥派生，成功读取后缓存）。 */
     val ownDeviceId: String?
-        get() = synchronized(lock) {
-            cachedOwnDeviceId ?: runCatching { KnownHost.deviceId(deviceKey().publicKey) }.getOrNull()
-                ?.also { cachedOwnDeviceId = it }
-        }
+        get() = synchronized(lock) { ownDeviceIdLocked() }
+
+    private fun ownDeviceIdLocked(): String? =
+        cachedOwnDeviceId ?: runCatching { KnownHost.deviceId(deviceKey().publicKey) }.getOrNull()
+            ?.also { cachedOwnDeviceId = it }
 
     // 状态机内部字段（全部由 `lock` 保护，绝不在持锁期间执行网络挂起）
     private var cachedOwnDeviceId: String? = null
+    private val lists = ListAnswers()
     // Before Android reports the network, keep LAN pairing available but hold off on padded pings.
     private var cellularOnly: Boolean? = relay?.regions?.cellularOnly
     private var fastProbeActive: Boolean = false
@@ -880,6 +892,7 @@ class RemoteChannel private constructor(
             if (accountId == null) {
                 channel._welcomeState.value = welcome.copy(features = welcome.features - ACCOUNT_ATTACH_FEATURE)
             } else {
+                channel.lists.reset()
                 channel._host = channel._host.copy(accountId = accountId, unsignedLocalPairing = false)
                 channel._hostState.value = channel._host
                 channel._welcomeState.value = welcome.copy(account = accountId)
@@ -1463,8 +1476,7 @@ class RemoteChannel private constructor(
         }
     }
 
-    /**
-     * Handles Kettu account sign-in, sign-out, or account switch:
+    /** Handles Kettu account sign-in, sign-out, or account switch:
      * - Drops official Kettu relay sessions/standbys whenever signed out or switched to another account;
      * - Keeps LAN and permitted self-hosted sessions when the owner matches or the host is unbound;
      * - Closes sessions belonging to another account immediately;
@@ -1472,6 +1484,13 @@ class RemoteChannel private constructor(
      *   with the updated `hello.account`.
      */
     fun accountChanged() = recheckConnections(accountChanged = true)
+
+    /** Releases in-memory conditional list answers under system memory pressure. */
+    fun trimListCache() {
+        synchronized(lock) {
+            lists.trimMemory()
+        }
+    }
 
     /** Refreshing the company list must not cancel a LAN dial or a permitted relay handshake. */
     fun relayPolicyChanged() = recheckConnections(accountChanged = false)
@@ -1486,6 +1505,7 @@ class RemoteChannel private constructor(
         var rejoinStandby = false
         synchronized(lock) {
             if (stopped) return
+            if (accountChanged) lists.clear()
             withdrawnLanes = ownDataLanes.filterNot { it.allowedLocked() }
             for (lane in withdrawnLanes) lane.withdrawLocked()
             checkRdViewersLocked()
@@ -1701,6 +1721,7 @@ class RemoteChannel private constructor(
         synchronized(lock) {
             if (stopped) return
             stopped = true
+            lists.reset()
             rollback = pairingRollback
             pairingWaiter = pairing?.waiter
             if (pairingWaiter != null) {
@@ -1888,6 +1909,14 @@ class RemoteChannel private constructor(
                         retryFromMissed = false
                         regionUpdatedWhileAttempting = false
                         rememberWelcomeLocked(welcome, active.reach)
+                        lists.welcome(
+                            hostId = _host.id,
+                            deviceId = welcome.deviceId,
+                            localDeviceId = ownDeviceIdLocked(),
+                            hostAccount = _host.accountId,
+                            clientAccount = active.sentAccount,
+                            welcome = welcome,
+                        )
                         if (resumed) {
                             checkRdViewersLocked(welcome)
                             tellRdEndedLocked()
@@ -4852,11 +4881,26 @@ class RemoteChannel private constructor(
                             "response" -> {
                                 val wire = value.int("id")
                                 val callId = wire?.let { inFlightByWire.remove(it) }
-                                val result = (value as? JsonObject)?.get("result") ?: JsonNull
+                                val obj = value as? JsonObject
                                 if (callId != null) {
-                                    calls[callId]?.place = eventsRead
-                                    onResponseLocked(result, callId)
+                                    if (value.bool("notModified") == true) {
+                                        onNotModifiedLocked(callId, value.str("etag"))
+                                    } else {
+                                        val call = calls[callId]
+                                        if (call != null) {
+                                            val hasResult = obj != null && "result" in obj
+                                            if (!hasResult && (call.listRead != null || call.unconditional)) {
+                                                finishCallLocked(callId, Result.failure(brokenStreamError()))
+                                            } else {
+                                                call.place = eventsRead
+                                                call.responseEtag = if (hasResult) value.str("etag") else null
+                                                val result = obj?.get("result") ?: JsonNull
+                                                onResponseLocked(result, callId)
+                                            }
+                                        }
+                                    }
                                 } else if (wire != null && cancelledReads.remove(wire)) {
+                                    val result = obj?.get("result") ?: JsonNull
                                     for ((sid, _) in findStreamRefs(result)) cancelLateStreamLocked(sid)
                                 }
                             }
@@ -5061,7 +5105,7 @@ class RemoteChannel private constructor(
             if (relayPong) confirmRelayStability()
             if (pendingStreamDecode != null) {
                 val decode = pendingStreamDecode!!
-                val parsed = runCatching {
+                val decoded = runCatching {
                     val jsonBytes = if (decode.deflated) {
                         RawDeflate.inflate(decode.raw, NoiseChannel.MAX_MESSAGE)
                     } else {
@@ -5072,15 +5116,22 @@ class RemoteChannel private constructor(
                         .onUnmappableCharacter(CodingErrorAction.REPORT)
                         .decode(ByteBuffer.wrap(jsonBytes))
                         .toString()
-                    YuyuJson.parseToJsonElement(text)
+                    YuyuJson.parseToJsonElement(text) to jsonBytes.size
                 }.getOrNull()
                 synchronized(lock) {
                     val call = calls[decode.callId]
                     if (call != null) {
                         val result = when {
                             call.cancelled -> Result.failure(CancellationException("Request cancelled"))
-                            parsed == null -> Result.failure(brokenStreamError())
-                            else -> Result.success(parsed)
+                            decoded == null -> Result.failure(brokenStreamError())
+                            else -> {
+                                val (parsed, rawJsonBytes) = decoded
+                                val read = decode.listRead
+                                if (read != null && call.listRead === read) {
+                                    lists.save(read, decode.etag, parsed, rawBytesSize = rawJsonBytes)
+                                }
+                                Result.success(parsed)
+                            }
                         }
                         finishCallLocked(decode.callId, result)
                     }
@@ -5572,6 +5623,8 @@ class RemoteChannel private constructor(
             if (wire != null) inFlightByWire.remove(wire)
             call.wireId = null
             call.posted = false
+            call.listRead = null
+            call.responseEtag = null
             call.uploadStreams.clear()
             if (call.cancelled || call.method == "account.attach") {
                 finishCallLocked(id, Result.failure(CancellationException("Request cancelled")))
@@ -5770,12 +5823,29 @@ class RemoteChannel private constructor(
             return
         }
         val wire = nextWireId++
-        val requestJson = jsonObj(
-            "type" to "request",
-            "id" to wire,
-            "method" to call.method,
-            "params" to params,
-        )
+        val listRead = if (!call.unconditional && call.binaryUploads.isEmpty()) {
+            lists.begin(call.method, params)
+        } else {
+            null
+        }
+        call.listRead = listRead
+        call.responseEtag = null
+        val requestJson = if (listRead != null) {
+            jsonObj(
+                "type" to "request",
+                "id" to wire,
+                "method" to call.method,
+                "params" to params,
+                "ifNoneMatch" to listRead.condition,
+            )
+        } else {
+            jsonObj(
+                "type" to "request",
+                "id" to wire,
+                "method" to call.method,
+                "params" to params,
+            )
+        }
         val frames = try {
             active.channel.seal(NoiseChannel.Message.Json(requestJson))
         } catch (e: NoiseChannel.Failure) {
@@ -5830,6 +5900,31 @@ class RemoteChannel private constructor(
         }
     }
 
+    private fun onNotModifiedLocked(callId: Int, replyTag: String?) {
+        val call = calls[callId] ?: return
+        if (call.cancelled) {
+            finishCallLocked(callId, Result.failure(CancellationException("Request cancelled")))
+            return
+        }
+        val read = call.listRead
+        if (read == null || call.unconditional || !lists.current(read)) {
+            finishCallLocked(callId, Result.failure(brokenStreamError()))
+            return
+        }
+        val cached = lists.restore(read, replyTag)
+        if (cached != null) {
+            call.place = eventsRead
+            finishCallLocked(callId, Result.success(cached))
+            return
+        }
+        call.unconditional = true
+        call.listRead = null
+        call.responseEtag = null
+        call.wireId = null
+        call.posted = false
+        postCallLocked(callId, call.params)
+    }
+
     private fun onResponseLocked(result: JsonElement, callId: Int) {
         val refs = findStreamRefs(result)
         val call = calls[callId] ?: return
@@ -5839,6 +5934,14 @@ class RemoteChannel private constructor(
             return
         }
         if (refs.isEmpty()) {
+            val read = call.listRead
+            if (read != null) {
+                if (call.cancelled) {
+                    finishCallLocked(callId, Result.failure(CancellationException("Request cancelled")))
+                    return
+                }
+                lists.save(read, call.responseEtag, result)
+            }
             finishCallLocked(callId, Result.success(result))
             return
         }
@@ -5881,7 +5984,11 @@ class RemoteChannel private constructor(
         downloadsByStream[sid] = ActiveDownload(
             callId = callId,
             expectedSize = size,
-            kind = DownloadKind.Response(deflated = deflated),
+            kind = DownloadKind.Response(
+                deflated = deflated,
+                listRead = call.listRead,
+                etag = message.str("etag"),
+            ),
         )
     }
 
@@ -5918,6 +6025,8 @@ class RemoteChannel private constructor(
                 callId = download.callId,
                 raw = download.buffer.toByteArray(),
                 deflated = kind.deflated,
+                listRead = kind.listRead,
+                etag = kind.etag,
             )
         }
     }
@@ -6651,6 +6760,9 @@ class RemoteChannel private constructor(
     }
 
     private fun hostClosedLocked(reason: ClosingReason) {
+        if (reason == ClosingReason.REMOVED || reason == ClosingReason.REJECTED || reason == ClosingReason.OTHER_ACCOUNT) {
+            lists.reset()
+        }
         if (reason == ClosingReason.REMOVED && !_host.wasRemoved) {
             _host = _host.copy(wasRemoved = true, unsignedLocalPairing = false)
             _hostState.value = _host
@@ -6961,16 +7073,14 @@ class RemoteChannel private constructor(
             return (base * factor).toLong().coerceIn(1L, clampedMax)
         }
 
-        private val CANCELLABLE_SESSION_CALLS = setOf(
-            "sessions.watch", "sessions.open", "sessions.snapshot", "sessions.page", "sessions.show",
-        )
+        private val CANCELLABLE_SESSION_CALLS =
+            setOf("sessions.watch", "sessions.open", "sessions.snapshot", "sessions.page", "sessions.show")
 
         /** Maximum recursion depth when scanning request params for binary upload refs. */
         private const val MAX_UPLOAD_DEPTH: Int = 64
-
         private const val BINARY_REF_PREFIX = "\$kettu_binary:"
 
-        // A grant or switch may have changed and returned to its original value while offline.
+        // A grant, switch or shortcut list may have changed and returned to its original value while offline.
         private fun reconfirmationError(method: String, params: JsonElement, batch: Boolean): HostRpcException? {
             if (batch) return HostRpcException("stale", "This request changed. Review it and confirm again.")
             when (method) {
@@ -6981,6 +7091,8 @@ class RemoteChannel private constructor(
                     return HostRpcException("stale", "This request changed. Review it and confirm again.")
                 }
                 "settings.update" -> {
+                    if (params.obj("patch").obj("remoteDesktop")?.containsKey("shortcuts") == true)
+                        return HostRpcException("stale", "Reload shortcuts before saving.")
                     val targets = params.arr("disabledAgentIds") ?: return null
                     val disabled = params.obj("patch").arr("disabledAgents") ?: return null
                     if (targets.all { it in disabled }) return null

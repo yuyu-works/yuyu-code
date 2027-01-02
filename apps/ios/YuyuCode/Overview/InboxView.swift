@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Formatting helpers for timestamps in the Inbox list and message detail page.
 enum InboxTimeFormat {
@@ -64,6 +64,7 @@ struct InboxSenderInfo {
   let subtitle: String
   let agentId: String?
   let bot: BotView?
+  let botHost: HostModel?
   let host: HostModel?
   let summary: SessionSummary?
   let routine: Routine?
@@ -82,15 +83,26 @@ struct InboxSenderInfo {
       thread.sender.kind == .task
       ? host?.tasks[thread.sender.id]
       : latest.taskId.flatMap { host?.tasks[$0] }
-    let bot =
+    let localBot =
       thread.sender.kind == .bot
       ? host?.bot(thread.sender.id)
       : (latest.botId ?? summary?.bot?.botId).flatMap { host?.bot($0) }
+    let resolvedBot: (bot: BotView, host: HostModel)? =
+      if let localBot, let host {
+        (localBot, host)
+      } else if let host, let ref = summary?.bot {
+        app.resolveBot(for: ref, fallbackHost: host)
+      } else {
+        nil
+      }
+    let bot = resolvedBot?.bot
+    let botHost = resolvedBot?.host
+    let botDisplayName = bot?.name ?? summary?.bot?.botName.flatMap { $0.isEmpty ? nil : $0 }
 
     let name: String = {
       switch thread.sender.kind {
       case .bot:
-        return bot?.name ?? latest.agentName ?? (latest.taskTitle.isEmpty ? latest.title : latest.taskTitle)
+        return botDisplayName ?? latest.agentName ?? (latest.taskTitle.isEmpty ? latest.title : latest.taskTitle)
       case .routine:
         if let r = routine, !r.name.isEmpty { return r.name }
         return latest.taskTitle.isEmpty ? latest.title : latest.taskTitle
@@ -103,12 +115,12 @@ struct InboxSenderInfo {
           if let s = summary, !s.shownTitle.isEmpty { return s.shownTitle }
           return latest.title
         }()
-        if let bot {
-          if workTitle.isEmpty || workTitle == bot.name { return bot.name }
-          if workTitle.hasPrefix("\(bot.name) · ") || workTitle.hasPrefix("\(bot.name)·") {
+        if let botName = botDisplayName {
+          if workTitle.isEmpty || workTitle == botName { return botName }
+          if workTitle.hasPrefix("\(botName) · ") || workTitle.hasPrefix("\(botName)·") {
             return workTitle
           }
-          return "\(bot.name) · \(workTitle)"
+          return "\(botName) · \(workTitle)"
         }
         return workTitle
       }
@@ -137,6 +149,7 @@ struct InboxSenderInfo {
       subtitle: subtitle,
       agentId: agentId,
       bot: bot,
+      botHost: botHost,
       host: host,
       summary: summary,
       routine: routine,
@@ -223,6 +236,12 @@ struct InboxView: View {
 
   private func isSelected(_ thread: InboxSenderThread) -> Bool {
     guard inSplitList else { return false }
+    if let selected = app.selection {
+      guard thread.sender.kind == .bot,
+        case .session(let hostId, let sessionId) = app.inboxBotTarget(for: thread)
+      else { return false }
+      return selected.hostId == hostId && selected.sessionId == sessionId
+    }
     guard let first = app.paths[.home]?.first else { return false }
     switch first {
     case .inboxDetail(.sender(let hostId, let sender)):
@@ -231,35 +250,71 @@ struct InboxView: View {
       guard hostId == thread.hostId else { return false }
       if let sender { return sender == thread.sender }
       return thread.allItems.contains { $0.id == itemId }
+    case .session(let ref):
+      guard thread.sender.kind == .bot,
+        case .session(let hostId, let sessionId) = app.inboxBotTarget(for: thread)
+      else { return false }
+      return ref.hostId == hostId && ref.sessionId == sessionId
     case .bot(let ref):
-      return thread.sender.kind == .bot && ref.hostId == thread.hostId && ref.botId == thread.sender.id
+      guard thread.sender.kind == .bot,
+        case .bot(let hostId, let botId) = app.inboxBotTarget(for: thread)
+      else { return false }
+      return ref.hostId == hostId && ref.botId == botId
     case .botChat(let route):
-      return thread.sender.kind == .bot && route.hostId == thread.hostId && route.botId == thread.sender.id
+      guard thread.sender.kind == .bot,
+        case .bot(let hostId, let botId) = app.inboxBotTarget(for: thread)
+      else { return false }
+      return route.hostId == hostId && route.botId == botId
     default:
       return false
     }
   }
 
   private func open(_ thread: InboxSenderThread) {
-    let route: AppRoute
     if let detail = thread.inboxRoute(drafts: app.agentInbox.drafts) {
-      route = .inboxDetail(detail)
+      let route = AppRoute.inboxDetail(detail)
       if inSplitList, case .inboxDetail(let selected) = app.paths[.home]?.first,
         let item = detail.unreadOnReselection(of: selected, in: thread), let host = app.host(thread.hostId),
         !app.agentInbox.isSending(hostId: host.id, itemId: item.id)
       {
         app.agentInbox.markRead(host: host, item: item)
       }
-    } else {
-      if let host = app.host(thread.hostId) {
-        app.agentInbox.markRead(host: host, item: thread.latest)
+      if inSplitList {
+        app.openInPlace(route)
+      } else {
+        app.open(route)
       }
-      route = .bot(BotRef(hostId: thread.hostId, botId: thread.sender.id))
+      return
     }
-    if inSplitList {
-      app.openInPlace(route)
-    } else {
-      app.open(route)
+    let host = app.host(thread.hostId)
+    if let host {
+      app.agentInbox.markRead(host: host, item: thread.latest)
+    }
+    switch app.inboxBotTarget(for: thread) {
+    case .bot(let hostId, let botId):
+      let route: AppRoute =
+        if let host, let chat = app.botChatRoute(for: host.summary(thread.latest.sessionId), on: host) {
+          .botChat(chat)
+        } else {
+          .bot(BotRef(hostId: hostId, botId: botId))
+        }
+      if inSplitList {
+        app.openInPlace(route)
+      } else {
+        app.open(route)
+      }
+    case .session(let hostId, let sessionId):
+      if let targetHost = app.host(hostId) {
+        app.openSessionOrBotChat(sessionId, on: targetHost, inPlace: inSplitList)
+      } else {
+        let ref = SessionRef(hostId: hostId, sessionId: sessionId)
+        if inSplitList {
+          app.prefetch(ref)
+          app.openInPlace(.session(ref))
+        } else {
+          app.open(ref)
+        }
+      }
     }
   }
 
@@ -410,7 +465,7 @@ private struct InboxSenderRow: View {
 
   @ViewBuilder
   private func senderMark(info: InboxSenderInfo) -> some View {
-    if let host = info.host, let bot = info.bot {
+    if let host = info.botHost, let bot = info.bot {
       BotAvatarView(
         avatar: bot.avatar,
         size: 44,

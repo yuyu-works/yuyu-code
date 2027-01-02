@@ -1,8 +1,8 @@
 import CoreText
 import ImageIO
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 // The document type drawn natively, as the desktop's viewer draws it with its chat's Markdown: the
 // same renderer as the agent's replies, in a reading column, with the document's tables and its
@@ -337,6 +337,7 @@ struct DocumentTableView: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.threadMarks) private var marks
+  @Environment(\.openFileLink) private var openFileLink
   @AppStorage(TextSizeChoice.replyKey) private var replyTextSize = TextSizeChoice.followsInterface
   @AppStorage(TextSizeChoice.codeKey) private var codeTextSize = TextSizeChoice.followsInterface
   @State private var copied = false
@@ -595,6 +596,17 @@ struct DocumentTableView: View {
       var piece = AttributedString(linkedCell[run.range])
       if let ref = run[ThreadRefAttribute.self] {
         parts.append(ref.text(piece, points: size, dark: dark, dots: &dots))
+      } else if let url = run.link {
+        if LocalFileLink.isUnopenableFileLink(url, hasOpener: openFileLink != nil) {
+          piece.link = nil
+          piece.font = codeFont
+          piece.backgroundColor = Palette.codeInlineBg
+          piece.foregroundColor = Palette.codeInline
+        } else {
+          piece.foregroundColor = Palette.ink
+          piece.underlineStyle = Text.LineStyle(pattern: .solid, color: Palette.lineStrong)
+        }
+        parts.append(Text(piece))
       } else if run.inlinePresentationIntent?.contains(.code) == true,
         let tex = MathMarkup.tex(String(piece.characters))
       {
@@ -605,10 +617,7 @@ struct DocumentTableView: View {
         piece.foregroundColor = Palette.codeInline
         parts.append(Text(piece))
       } else {
-        if run.link != nil {
-          piece.foregroundColor = Palette.ink
-          piece.underlineStyle = Text.LineStyle(pattern: .solid, color: Palette.lineStrong)
-        } else if run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
+        if run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
           piece.foregroundColor = Palette.ink
           if isHeader {
             piece.font = Font(

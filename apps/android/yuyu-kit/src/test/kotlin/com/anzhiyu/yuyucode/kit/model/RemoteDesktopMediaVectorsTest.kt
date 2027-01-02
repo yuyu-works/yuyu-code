@@ -188,4 +188,25 @@ class RemoteDesktopMediaVectorsTest {
             (step["reliable"] as? JsonObject)?.let { assertEquals(step.bool("accept"), gate.reliable(it)) }
         }
     }
+
+    @Test fun reliableCursorWithSameSequenceIsAcceptedAfterFastLaneRejectsUnknownImage() {
+        val gate = MediaCursor()
+        val id = "0123456789abcdef"
+        fun state(n: Int, image: String? = null) = buildJsonObject {
+            put("type", "cursor.state")
+            put("x", 0.25 * n)
+            put("y", 0.5)
+            put("visible", true)
+            put("shape", "arrow")
+            put("n", n)
+            if (image != null) put("image", image)
+        }
+        assertTrue(gate.reliable(state(1)))
+        val dropped = state(2, id)
+        assertNull(gate.copy(dropped.toString().encodeToByteArray()))
+        assertTrue(gate.reliable(dropped))
+        gate.image(id)
+        assertNull(gate.copy(dropped.toString().encodeToByteArray()))
+        assertNotNull(gate.copy(state(3, id).toString().encodeToByteArray()))
+    }
 }

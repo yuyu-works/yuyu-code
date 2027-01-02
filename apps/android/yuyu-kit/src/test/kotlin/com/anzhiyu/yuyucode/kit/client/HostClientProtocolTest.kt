@@ -667,6 +667,9 @@ class HostClientProtocolTest {
         // Routine create & update merge
         val routine = client.createRoutine(RoutineDraft(name = "晨检", prompt = "检查构建"))
         assertEquals("rt-1", routine.id)
+        assertFalse("requestId" in channel.lastRequest!!.params)
+        client.createRoutine(RoutineDraft(name = "晨检", prompt = "检查构建"), requestId = "req-routine-1")
+        assertEquals("req-routine-1", channel.lastRequest?.params?.str("requestId"))
         client.updateRoutine("rt-1", listOf(RoutineChange.Name("晚检"), RoutineChange.Enabled(false)))
         val rtChanges = channel.lastRequest?.params?.get("changes")?.jsonObject
         assertEquals("晚检", rtChanges?.str("name"))

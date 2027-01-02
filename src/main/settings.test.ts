@@ -1592,6 +1592,22 @@ describe('removed automatic account switching on plan limits', () => {
 })
 
 describe('when idle sessions let their agent go', () => {
+  it('advertises Bot main compaction on upgrade and keeps its independent opt-out', async () => {
+    await save({ version: 1, idleSessions: { compact: false } })
+    const store = await SettingsStore.load(dir)
+    expect(hostSettings(store.get(), 'en').idleSessions.compactBotMain).toBe(true)
+    const patch = validateSettingsPatch({ idleSessions: { compactBotMain: false } })
+    expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
+    store.update(patch)
+    store.update({ idleSessions: { compact: true } })
+    await store.flush()
+    const again = await SettingsStore.load(dir)
+    expect(hostSettings(again.get(), 'en').idleSessions).toMatchObject({
+      compact: true,
+      compactBotMain: false,
+    })
+  })
+
   it('keeps short caches for an old idle compact choice until explicitly disabled', async () => {
     await save({ version: 1, idleSessions: { compact: true } })
     const store = await SettingsStore.load(dir)
@@ -1627,6 +1643,7 @@ describe('when idle sessions let their agent go', () => {
       compactMinPercent: 50,
       compactLeadMinutes: 5,
       compactShortCache: false,
+      compactBotMain: true,
     })
     expect(hostSettings(store.get(), 'en').idleSessions).toEqual(store.get().idleSessions)
   })
@@ -1673,6 +1690,8 @@ describe('when idle sessions let their agent go', () => {
       { limit: 1.5 },
       { compact: 'on' },
       { compact: null },
+      { compactBotMain: 'yes' },
+      { compactBotMain: null },
       { compactMinPercent: 25 },
       { compactMinPercent: 55 },
       { compactMinPercent: '50' },
@@ -1698,6 +1717,7 @@ describe('when idle sessions let their agent go', () => {
       compactMinPercent: 50,
       compactLeadMinutes: 5,
       compactShortCache: false,
+      compactBotMain: true,
     })
     expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
   })
@@ -1716,6 +1736,7 @@ describe('when idle sessions let their agent go', () => {
       compactMinPercent: 50,
       compactLeadMinutes: 5,
       compactShortCache: false,
+      compactBotMain: true,
     })
     await save({ version: 1, idleSessions: 'never' })
     expect((await SettingsStore.load(dir)).get().idleSessions.release).toBe('auto')
@@ -8931,5 +8952,88 @@ describe('SettingsStore external edit detection and field-level merge (#12310)',
     })
     expect(store.get().appearance.textSize).toBe(19)
     expect(store.get().remote.webRemoteAdmin).toBe(true)
+  })
+
+  it.each([
+    ['null', null],
+    ['an array', [{ id: 'copy', hand: true }]],
+  ])(
+    'reads corrupted remoteDesktop.shortcuts (%s) as empty without quarantining or rewriting disk',
+    async (_, corrupted) => {
+      const path = join(dir, 'settings.json')
+      const seed = await SettingsStore.load(dir)
+      seed.update({ appearance: { textSize: 17 } })
+      await seed.flush()
+
+      const raw = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
+      raw.remoteDesktop = {
+        ...((raw.remoteDesktop as Record<string, unknown> | undefined) ?? {}),
+        shortcuts: corrupted,
+      }
+      const beforeText = JSON.stringify(raw, null, 2) + '\n'
+      await writeFile(path, beforeText)
+
+      const parsed = parseSettingsFile(raw)
+      expect(parsed.problems).toEqual([])
+      expect(parsed.settings.remoteDesktop.shortcuts).toEqual({})
+
+      const loaded = await SettingsStore.load(dir)
+      await loaded.flush()
+      expect(loaded.get().appearance.textSize).toBe(17)
+      expect(loaded.get().remoteDesktop.shortcuts).toEqual({})
+      expect(
+        (await readdir(dir)).filter(
+          (name) => name.startsWith('settings.corrupt-') || name.startsWith('settings.invalid-'),
+        ),
+      ).toEqual([])
+      expect(await readFile(path, 'utf8')).toBe(beforeText)
+
+      // An all-invalid non-empty write is rejected without touching the file on disk.
+      expect(() =>
+        loaded.update({ remoteDesktop: { shortcuts: { mac: [{ bogus: 1 }] as never } } }),
+      ).toThrow()
+      await loaded.flush()
+      expect(await readFile(path, 'utf8')).toBe(beforeText)
+
+      // Only once the user updates settings does the file change on disk.
+      loaded.update({ remoteDesktop: { shortcuts: { mac: [{ id: 'copy', hand: true }] } } })
+      await loaded.flush()
+      expect((await SettingsStore.load(dir)).get().remoteDesktop.shortcuts).toEqual({
+        mac: [{ id: 'copy', hand: true }],
+      })
+    },
+  )
+
+  it('rejects non-empty remoteDesktop.shortcuts lists when every entry is invalid while allowing explicit empty arrays', () => {
+    expect(validateSettingsPatch({ remoteDesktop: { shortcuts: { mac: [] } } })).toEqual({
+      remoteDesktop: { shortcuts: { mac: [] } },
+    })
+    expect(
+      validateSettingsPatch({
+        remoteDesktop: { shortcuts: { mac: [{ id: 'copy', hand: true }, { bogus: 1 }] as never } },
+      }),
+    ).toEqual({
+      remoteDesktop: { shortcuts: { mac: [{ id: 'copy', hand: true }] } },
+    })
+    expect(() =>
+      validateSettingsPatch({
+        remoteDesktop: { shortcuts: { mac: [{ bogus: 1 }] as never } },
+      }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({
+        remoteDesktop: { shortcuts: { mac: [{ id: 'startMenu', hand: true }] as never } },
+      }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({
+        remoteDesktop: {
+          shortcuts: {
+            mac: [{ id: 'copy', hand: true }],
+            windows: [{ bogus: true }] as never,
+          },
+        },
+      }),
+    ).toThrow()
   })
 })

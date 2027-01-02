@@ -784,4 +784,75 @@ struct MediaAndFileLinkTests {
         MediaReference(path: #"C:\Users\alice\shot.png"#, origin: .image),
       ])
   }
+
+  @Test func unopenableFileLinkOnlyMatchesLocalNonImageFilesWithoutOpener() throws {
+    let source = try #require(URL(string: "src/a.ts"))
+    let withLine = try #require(URL(string: "src/a.ts:42"))
+    let fileURL = try #require(URL(string: "file:///repo/src/a.ts"))
+    let wrapped = try #require(LocalFileLink.wrap(target: "src/a.ts"))
+    let image = try #require(URL(string: "docs/shot.png"))
+    let web = try #require(URL(string: "https://example.com/src/a.ts"))
+    let artifact = try #require(URL(string: "yuyu://artifact/art-1"))
+    let session = try #require(URL(string: "yuyu://session/s-1"))
+
+    #expect(LocalFileLink.isUnopenableFileLink(source, hasOpener: false))
+    #expect(LocalFileLink.isUnopenableFileLink(withLine, hasOpener: false))
+    #expect(LocalFileLink.isUnopenableFileLink(fileURL, hasOpener: false))
+    #expect(LocalFileLink.isUnopenableFileLink(wrapped, hasOpener: false))
+    #expect(!LocalFileLink.isUnopenableFileLink(source, hasOpener: true))
+    #expect(!LocalFileLink.isUnopenableFileLink(image, hasOpener: false))
+    #expect(!LocalFileLink.isUnopenableFileLink(web, hasOpener: false))
+    #expect(!LocalFileLink.isUnopenableFileLink(artifact, hasOpener: false))
+    #expect(!LocalFileLink.isUnopenableFileLink(session, hasOpener: false))
+  }
+
+  @Test func inboxFileLinkRootsRequireKnownProjectAndPreferLiveWorktree() throws {
+    #expect(LocalFileLink.inboxRoots(itemProjectPath: nil, summary: nil).isEmpty)
+    #expect(LocalFileLink.inboxRoots(itemProjectPath: "", summary: nil).isEmpty)
+    #expect(LocalFileLink.inboxRoots(itemProjectPath: "/repo", summary: nil) == ["/repo"])
+    #expect(
+      LocalFileLink.inboxRoots(
+        itemProjectPath: nil, summaryProjectPath: "/tmp/scratch", summaryScratch: true, summaryWorktreePath: nil
+      ).isEmpty)
+    #expect(
+      LocalFileLink.inboxRoots(
+        itemProjectPath: "/repo", summaryProjectPath: "/repo", summaryScratch: false, summaryWorktreePath: "/repo-wt")
+        == ["/repo-wt", "/repo"])
+
+    func decodeSummary(projectPath: String, scratch: Bool, worktreeState: String?) throws -> SessionSummary {
+      var json: JSONObject = [
+        "id": "s1",
+        "agentId": "codex",
+        "projectPath": .string(projectPath),
+        "scratch": .bool(scratch),
+        "status": "ready",
+        "attention": "none",
+        "permissionCount": 0,
+        "createdAt": 1_000,
+        "updatedAt": 2_000,
+        "origin": "user",
+        "missing": false,
+      ]
+      if let worktreeState {
+        json["worktree"] = .object([
+          "path": "/repo-wt",
+          "branch": "fix",
+          "base": "main",
+          "baseOid": "abc123",
+          "state": .string(worktreeState),
+        ])
+      }
+      return try JSONValue.object(json).decode()
+    }
+
+    let scratch = try decodeSummary(projectPath: "/tmp/scratch", scratch: true, worktreeState: nil)
+    #expect(LocalFileLink.inboxRoots(itemProjectPath: nil, summary: scratch).isEmpty)
+
+    let liveWorktree = try decodeSummary(projectPath: "/repo", scratch: false, worktreeState: "ready")
+    #expect(LocalFileLink.inboxRoots(itemProjectPath: "/repo", summary: liveWorktree) == ["/repo-wt", "/repo"])
+    #expect(LocalFileLink.inboxRoots(itemProjectPath: nil, summary: liveWorktree) == ["/repo-wt", "/repo"])
+
+    let removedWorktree = try decodeSummary(projectPath: "/repo", scratch: false, worktreeState: "removed")
+    #expect(LocalFileLink.inboxRoots(itemProjectPath: nil, summary: removedWorktree) == ["/repo"])
+  }
 }

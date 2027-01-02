@@ -32,6 +32,22 @@ public struct SessionBoardWork {
     hasSwarm: Bool = false, swarmMembers: [SwarmMember] = [],
     watched: Bool = true, needsRead: Bool = false, awaitingSnapshot: Bool = false
   ) {
+    self.init(
+      id: id, summary: { summaries[$0] }, index: index, tasks: tasks,
+      connected: connected, connecting: connecting, loaded: loaded, listCached: listCached,
+      listGap: listGap, sessionCached: sessionCached, retryingSnapshot: retryingSnapshot,
+      sessionMatches: sessionMatches, hasSwarm: hasSwarm, swarmMembers: swarmMembers,
+      watched: watched, needsRead: needsRead, awaitingSnapshot: awaitingSnapshot)
+  }
+
+  public init(
+    id: String, summary: (String) -> SessionSummary?, index: HomeTreeIndex,
+    tasks: [BackgroundTask], connected: Bool, connecting: Bool = false,
+    loaded: Bool = true, listCached: Bool = false, listGap: Bool = false, sessionCached: Bool = false,
+    retryingSnapshot: Bool = false, sessionMatches: Bool = true,
+    hasSwarm: Bool = false, swarmMembers: [SwarmMember] = [],
+    watched: Bool = true, needsRead: Bool = false, awaitingSnapshot: Bool = false
+  ) {
     if !connected {
       status = connecting ? .connecting : .lost
     } else if !loaded || listCached || listGap || sessionCached || retryingSnapshot || !sessionMatches
@@ -49,7 +65,7 @@ public struct SessionBoardWork {
     var approvals: Set<String> = []
     while let parent = parents.popLast() {
       for childId in index.agents[parent] ?? [] {
-        guard seen.insert(childId).inserted, let child = summaries[childId], child.prepared == nil else { continue }
+        guard seen.insert(childId).inserted, let child = summary(childId), child.prepared == nil else { continue }
         parents.append(child.id)
         // Keep approvals and history on their own parent's board.
         if child.status == .awaitingPermission || child.attention == .permission || child.permissionCount > 0 {
@@ -65,7 +81,8 @@ public struct SessionBoardWork {
     waitingAgents = waiting
     endedAgents = ended.sorted { $0.updatedAt > $1.updatedAt }
     let latest = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, next in next }).values
-    let still = summaries[id]?.stillRunning
+    let own = summary(id)
+    let still = own?.stillRunning
     // The host reports the larger of two counts. Only the tree includes waiting agents.
     let workers = swarmMembers.count { member in
       member.role != .coordinator && member.state == .working && !approvals.contains(member.sessionId ?? "")
@@ -74,7 +91,7 @@ public struct SessionBoardWork {
     let reported = count(still?.subagents)
     // Older hosts omit the field. Sub-agent roots never report their own totals.
     let agents =
-      still == nil || summaries[id]?.origin == .subagent
+      still == nil || own?.origin == .subagent
       ? active.count : max(reported - approvals.count, min(reported, workers))
     // If the host counts fewer workers, the flags cannot tell which rows are stale.
     runningAgents = active.count <= agents ? active : []

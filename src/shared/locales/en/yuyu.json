@@ -1,4 +1,13 @@
 {
+  "windowsFirewall": {
+    "blocked": "Windows Firewall is blocking devices from connecting directly",
+    "relay": "Devices still connect through the relay, just slower.",
+    "noRelay": "No relay is in use, so devices can’t reach this computer now.",
+    "confirm": "Confirm in the Windows prompt…",
+    "failed": "Couldn’t change it. The firewall may be managed by your company or security software.",
+    "open": "Open firewall settings",
+    "relayOff": "Windows Firewall is blocking them now, so they won’t be able to connect after this."
+  },
   "usagePage": {
     "period": {
       "day_one": "{{count}} day",
@@ -3236,7 +3245,7 @@
       "open": "Open",
       "hide": "Don’t show again",
       "hidden": "Letter put away",
-      "hiddenHint": "You can still open it from the pet’s menu.",
+      "hiddenHint": "You can still open it from the companion’s menu.",
       "again": "Read the letter"
     },
     "credit": {

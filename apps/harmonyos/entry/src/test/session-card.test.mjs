@@ -5,6 +5,8 @@ import { utf8Encode } from '@yuyu/kit';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as copy from '../main/ets/yuyu/YuyuSessionCardText.ts';
 import { SessionCardFeed } from '../main/ets/form/SessionCardFeed.ts';
+import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
+import { sessionCardText } from '../main/ets/yuyu/YuyuSessionCardText.ts';
 import { cardKey } from '../main/ets/form/HomeItems.ts';
 import { readSnapshot } from '../main/ets/form/SessionSnapshot.ts';
 import { launch } from './external-arrival.mjs';
@@ -288,4 +290,36 @@ test('a session widget carries a complete list through resume but waits again on
   await current({ full: false, revision: 4, changed: [summary('A', 'New')], removed: ['B'] });
   assert.deepEqual(target(), { sessionId: 'h1/A' });
   assert.equal(read().rows[0].title, 'New');
+});
+
+test('widget tap for an unpaired computer says not paired once the paired host list is ready', () => {
+  const feed = new SessionCardFeed({ save: () => true, async refresh() {} });
+  feed.observe('official', { status: 'signedOut' });
+  const h1 = { id: 'h1', name: 'Mac', connection: 'direct', signal: 'connected' };
+
+  // 1. Before paired host list is ready (hostsReady = false) -> do not claim unpaired.
+  feed.update([h1], [], true, 'h1', false, [], undefined, [], 'used', false);
+  const unpairedSession = feed.link({ sessionCardId: 'gone/s1' });
+  const unpairedBot = feed.link({ homeCard: 'bot/gone/b1' });
+  assert.equal(feed.destination(unpairedSession, [h1], [], 'zh-CN').notice, sessionCardText(true).missing);
+  assert.equal(feed.destination(unpairedBot, [h1], [], 'en').notice, sessionCardText(false).unavailable);
+
+  // 2. Once paired host list IS ready (hostsReady = true) -> unpaired computer says not paired, never "may have been deleted".
+  feed.update([h1], [], true, 'h1', false, [], undefined, [], 'used', true);
+  const links = [
+    unpairedSession,
+    feed.link({ homeCard: 'session/gone/s1' }),
+    unpairedBot,
+    feed.link({ homeCard: 'usage/gone' }),
+    feed.link({ homeCard: 'project/gone/0123456789abcdef' }),
+  ];
+  for (const lang of ['en', 'zh-CN']) {
+    for (const link of links) {
+      assert.deepEqual(feed.destination(link, [h1], [], lang), { notice: targetComputerNotPairedText(lang) });
+    }
+  }
+
+  // 3. Paired live host whose session is gone still reports session missing.
+  const deletedSession = feed.link({ sessionCardId: 'h1/deleted' });
+  assert.deepEqual(feed.destination(deletedSession, [h1], [], 'zh-CN'), { notice: sessionCardText(true).missing });
 });

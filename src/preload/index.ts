@@ -125,6 +125,13 @@ ipcRenderer.on('window:focus', (_, focused: boolean) => {
   for (const listener of focusListeners) listener(lastFocused)
 })
 
+const presenceListeners = new Set<(present: boolean) => void>()
+let lastPresent: boolean | null = null
+ipcRenderer.on('app:presence', (_, present: boolean) => {
+  lastPresent = Boolean(present)
+  for (const listener of presenceListeners) listener(lastPresent)
+})
+
 const onSettingsChanged = subscribe('settings:changed')
 const onGlobalShortcutStatusChanged = subscribe('shortcuts:global-status-changed')
 const onThemesChanged = subscribe('themes:changed')
@@ -262,6 +269,14 @@ const api: YuyuApi = {
         focusListeners.delete(listener)
       }
     },
+    onPresence: (listener) => {
+      presenceListeners.add(listener)
+      if (lastPresent !== null) listener(lastPresent)
+      return () => {
+        presenceListeners.delete(listener)
+      }
+    },
+    checkPresence: () => send('app:check-presence'),
     onAttention,
     reportInteractive: () => send('perf:interactive'),
     setUnsaved: (files) => send('app:set-unsaved', files),
@@ -328,6 +343,11 @@ const api: YuyuApi = {
     activity: (id) => invoke('remote:activity', id),
     reset: () => invoke('remote:reset'),
     retryDirect: () => invoke('remote:retry-direct'),
+    firewall: {
+      check: () => invoke('remote:check-firewall'),
+      allow: () => invoke('remote:allow-firewall'),
+      open: () => invoke('remote:open-firewall'),
+    },
     listenChoices: () => invoke('remote:listen-choices'),
     retryRelay: () => invoke('remote:retry-relay'),
     measureRelays: () => invoke('remote:measure-relays'),
@@ -1063,7 +1083,8 @@ const api: YuyuApi = {
   } as YuyuApi['devices'],
   remoteDesktop: {
     qualityPreference: (hostId, value) => invoke('screen-window:quality', hostId, value),
-    soundPreference: (hostId, value) => invoke('screen-window:sound', hostId, value),
+    soundPreference: (hostId, value, mute) =>
+      invoke('screen-window:sound', hostId, value, mute === true),
     request: (method, params) => remoteDesktop.request(method, params),
     onEvent: (listener) => remoteDesktop.onEvent(listener),
     onConnection: (listener) => remoteDesktop.onConnection(listener),
@@ -1071,7 +1092,15 @@ const api: YuyuApi = {
     clipboard: ownClipboard,
     systemKeys,
   } as YuyuApi['remoteDesktop'],
+  smallScreen: (ratio) => invoke('screen-window:small', ratio),
+  displayWindows: {
+    select: (id, index) => invoke('screen-window:select', id, index),
+    send: (action) => send('screen-window:display', action),
+    subscribe: subscribe('screen-window:displays'),
+  },
   screenWindows: {
+    onDisconnect: subscribe('screen-window:disconnect'),
+    showMain: () => send('screen-window:show-main'),
     soundReleased: (hostId, requestId) => send('screen-window:sound-released', hostId, requestId),
     list: () => invoke('screen-windows:list'),
     onChanged: subscribe('screen-windows:changed'),

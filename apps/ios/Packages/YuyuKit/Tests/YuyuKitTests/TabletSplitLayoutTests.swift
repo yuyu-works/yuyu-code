@@ -325,6 +325,291 @@ struct TabletSplitLayoutTests {
     #expect(noProject.shownArtifacts.map(\.id) == ["a6", "a3", "a1"])
   }
 
+  private enum TestRoute: Equatable {
+    case session(String)
+    case sessionPanel(String, String)
+    case workbenchPanel(String, String)
+    case artifact(String)
+    case task(String)
+  }
+
+  @Test("Strips matching split-root session and its immediate panels while keeping routes above")
+  func stripsClearedSplitRootSessionAndImmediatePanelsOnly() {
+    func strip(_ path: [TestRoute], matching predicate: (String) -> Bool) -> [TestRoute] {
+      TabletSplitLayout.strippingClearedRootSession(
+        from: path,
+        matching: predicate,
+        rootSession: {
+          if case .session(let ref) = $0 { return ref }
+          return nil
+        },
+        panelSession: {
+          switch $0 {
+          case .sessionPanel(let ref, _), .workbenchPanel(let ref, _): return ref
+          default: return nil
+          }
+        })
+    }
+
+    let matchA: (String) -> Bool = { $0.hasPrefix("host-a/") }
+
+    // Plain split-root session opened from a non-Home tab clears to an empty path.
+    #expect(strip([.session("host-a/s1")], matching: matchA).isEmpty)
+
+    // Consecutive session/workbench panels attached to the same session clear with it.
+    #expect(
+      strip(
+        [
+          .session("host-a/s1"),
+          .sessionPanel("host-a/s1", "files"),
+          .workbenchPanel("host-a/s1", "terminal"),
+        ],
+        matching: matchA
+      ).isEmpty)
+
+    // Unrelated pages stacked above (such as an artifact) remain intact.
+    #expect(
+      strip(
+        [
+          .session("host-a/s1"),
+          .sessionPanel("host-a/s1", "files"),
+          .artifact("art-1"),
+          .sessionPanel("host-a/s1", "changes"),
+        ],
+        matching: matchA
+      ) == [.artifact("art-1"), .sessionPanel("host-a/s1", "changes")])
+
+    // A panel belonging to a different session is not treated as attached to the cleared root.
+    #expect(
+      strip(
+        [.session("host-a/s1"), .sessionPanel("host-a/s2", "files")],
+        matching: matchA
+      ) == [.sessionPanel("host-a/s2", "files")])
+
+    // Non-matching root session or non-session root (with matching session pushed above) stays untouched.
+    #expect(strip([.session("host-b/s1")], matching: matchA) == [.session("host-b/s1")])
+    #expect(
+      strip([.task("t-1"), .session("host-a/s1")], matching: matchA)
+        == [.task("t-1"), .session("host-a/s1")])
+  }
+
+  @Test("clearSelectionAcrossWindows clears non-Home split-root sessions only in split windows")
+  func clearSelectionAcrossWindowsClearsSplitRootSessionsAndPanels() throws {
+    let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let model = try String(contentsOf: root.appending(path: "YuyuCode/App/AppModel.swift"), encoding: .utf8)
+    let start = try #require(model.range(of: "private func clearSelectionAcrossWindows("))
+    let end = try #require(model[start.upperBound...].range(of: "static func policy("))
+    let body = model[start.lowerBound..<end.lowerBound]
+    #expect(body.contains("for window in core.allModels"))
+    #expect(body.contains("guard window._usesSplitSelection, let path = window._paths[.home], !path.isEmpty"))
+    #expect(body.contains("TabletSplitLayout.strippingClearedRootSession("))
+    #expect(body.contains("case .session(let ref)"))
+    #expect(body.contains("case .sessionPanel(let ref, _), .workbenchPanel(let ref, _):"))
+    #expect(body.contains("window._paths[.home] = trimmed"))
+  }
+
+  @Test("Thread reference links dismiss sheets only in the navigation target's window")
+  func threadReferenceLinksDismissSheetsOnlyInNavigationWindow() throws {
+    let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let model = try String(contentsOf: root.appending(path: "YuyuCode/App/AppModel.swift"), encoding: .utf8)
+    let dismissStart = try #require(model.range(of: "func dismissSheetsInWindow()"))
+    let dismissEnd = try #require(
+      model[dismissStart.upperBound...].range(of: "private func clearSelectionAcrossWindows("))
+    let dismissBody = model[dismissStart.lowerBound..<dismissEnd.lowerBound]
+    #expect(dismissBody.contains("navigationTarget.attachedWindow"))
+    #expect(dismissBody.contains(".activationState == .foregroundActive"))
+    #expect(dismissBody.contains("root.presentedViewController != nil"))
+    #expect(dismissBody.contains("root.dismiss(animated: true)"))
+
+    let refs = try String(contentsOf: root.appending(path: "YuyuCode/Session/ThreadReferences.swift"), encoding: .utf8)
+    let openStart = try #require(refs.range(of: "func open(_ url: URL) -> Bool"))
+    let openEnd = try #require(refs[openStart.upperBound...].range(of: "// MARK: Putting references into a text"))
+    let openBody = refs[openStart.lowerBound..<openEnd.lowerBound]
+    #expect(openBody.components(separatedBy: "app.dismissSheetsInWindow()").count - 1 == 3)
+    #expect(!refs.contains("private static func dismissSheets()"))
+    #expect(!refs.contains("Self.dismissSheets()"))
+  }
+
+  @Test("FilteredHostNavigation prunes selections, paths, and host filter for filtered hosts and falls back to Home")
+  func filteredHostNavigationPrunesSelectionPathsAndHostFilterAndFallsBackHome() {
+    enum Tab: Hashable { case home, inbox, library, computers }
+    struct Selection: Equatable {
+      let hostId: String
+      let sessionId: String
+    }
+    enum Route: Equatable {
+      case session(String, String)
+      case sessionPanel(String, String)
+      case project(String, String)
+      case host(String)
+      case hostSettings(String)
+      case settings
+      case account
+
+      var filteredHostId: String? {
+        switch self {
+        case .session(let hostId, _), .sessionPanel(let hostId, _),
+          .project(let hostId, _), .hostSettings(let hostId):
+          return hostId
+        case .host, .settings, .account:
+          return nil
+        }
+      }
+    }
+
+    func prune(
+      selection: Selection? = nil,
+      paths: [Tab: [Route]],
+      section: Tab,
+      hostFilter: String? = nil,
+      filtered: Set<String>
+    ) -> FilteredHostNavigation.Result<Selection, Route, Tab> {
+      FilteredHostNavigation.prune(
+        selection: selection,
+        paths: paths,
+        section: section,
+        homeSection: .home,
+        hostFilter: hostFilter,
+        filteredHostIds: filtered,
+        selectionHostId: { $0.hostId },
+        routeHostId: { $0.filteredHostId }
+      )
+    }
+
+    // Switching accounts drops a split selection and pushed panel for the filtered host, clears
+    // its host filter, and returns section to Home.
+    let splitCleared = prune(
+      selection: Selection(hostId: "host-a", sessionId: "s1"),
+      paths: [.home: [.sessionPanel("host-a", "files")]],
+      section: .computers,
+      hostFilter: "host-a",
+      filtered: ["host-a"]
+    )
+    #expect(splitCleared.selection == nil)
+    #expect(splitCleared.paths[.home] == [])
+    #expect(splitCleared.section == .home)
+    #expect(splitCleared.hostFilter == nil)
+    #expect(splitCleared.changed)
+
+    // Pushed host-scoped stack on a non-Home tab clears to empty and falls back to Home.
+    let stackCleared = prune(
+      paths: [.home: [.project("host-a", "/repo"), .session("host-a", "s1")]],
+      section: .library,
+      hostFilter: "host-b",
+      filtered: ["host-a"]
+    )
+    #expect(stackCleared.paths[.home] == [])
+    #expect(stackCleared.section == .home)
+    #expect(stackCleared.hostFilter == "host-b")
+    #expect(stackCleared.changed)
+
+    // Account/settings pages and `.host(_)` stay intact while deeper filtered routes pop off.
+    let accountPreserved = prune(
+      paths: [.home: [.settings, .account]],
+      section: .computers,
+      hostFilter: "host-a",
+      filtered: ["host-a"]
+    )
+    #expect(accountPreserved.paths[.home] == [.settings, .account])
+    #expect(accountPreserved.section == .computers)
+    #expect(accountPreserved.hostFilter == nil)
+    #expect(accountPreserved.changed)
+
+    let otherHostPreserved = prune(
+      paths: [.home: [.host("host-a"), .hostSettings("host-a")]],
+      section: .computers,
+      filtered: ["host-a"]
+    )
+    #expect(otherHostPreserved.paths[.home] == [.host("host-a")])
+    #expect(otherHostPreserved.section == .computers)
+    #expect(otherHostPreserved.changed)
+
+    // Visible hosts stay untouched; a filtered route pushed over a visible host trims only the suffix.
+    let visibleKept = prune(
+      selection: Selection(hostId: "host-b", sessionId: "s2"),
+      paths: [.home: [.session("host-b", "s2"), .sessionPanel("host-a", "files")]],
+      section: .inbox,
+      hostFilter: "host-b",
+      filtered: ["host-a"]
+    )
+    #expect(visibleKept.selection == Selection(hostId: "host-b", sessionId: "s2"))
+    #expect(visibleKept.paths[.home] == [.session("host-b", "s2")])
+    #expect(visibleKept.section == .inbox)
+    #expect(visibleKept.hostFilter == "host-b")
+    #expect(visibleKept.changed)
+
+    // Empty filtered set is a no-op.
+    let noop = prune(
+      selection: Selection(hostId: "host-a", sessionId: "s1"),
+      paths: [.home: [.session("host-a", "s1")]],
+      section: .computers,
+      hostFilter: "host-a",
+      filtered: []
+    )
+    #expect(noop.selection == Selection(hostId: "host-a", sessionId: "s1"))
+    #expect(noop.paths[.home] == [.session("host-a", "s1")])
+    #expect(noop.section == .computers)
+    #expect(noop.hostFilter == "host-a")
+    #expect(!noop.changed)
+  }
+
+  @Test("Account-switch host filtering prunes local navigation across windows without touching drafts")
+  func accountSwitchHostFilteringPrunesLocalNavigationWithoutTouchingDrafts() throws {
+    let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let model = try String(contentsOf: root.appending(path: "YuyuCode/App/AppModel.swift"), encoding: .utf8)
+
+    let followStart = try #require(model.range(of: "private func followAccount()"))
+    let pruneStart = try #require(model[followStart.upperBound...].range(of: "func pruneFilteredHostNavigation("))
+    let followBody = model[followStart.lowerBound..<pruneStart.lowerBound]
+    #expect(followBody.contains("if host.belongsElsewhere(signedIn: id)"))
+    #expect(followBody.contains("filteredHostIds.insert(host.id)"))
+    #expect(followBody.contains("pruneFilteredHostNavigation(for: filteredHostIds)"))
+
+    let relayStart = try #require(model[pruneStart.upperBound...].range(of: "func setRelay("))
+    let pruneBody = model[pruneStart.lowerBound..<relayStart.lowerBound]
+    #expect(pruneBody.contains("for window in core.allModels"))
+    #expect(pruneBody.contains("FilteredHostNavigation.prune("))
+    #expect(pruneBody.contains("homeSection: .home"))
+    #expect(pruneBody.contains("window._selection = result.selection"))
+    #expect(pruneBody.contains("window._paths = result.paths"))
+    #expect(pruneBody.contains("window._section = result.section"))
+    #expect(pruneBody.contains("hostFilter = nextHostFilter"))
+    #expect(!pruneBody.contains("draftStore"))
+    #expect(!pruneBody.contains("genUiDrafts"))
+    #expect(!pruneBody.contains("knownHosts"))
+
+    let knownStart = try #require(model.range(of: "private func addKnownHosts()"))
+    let knownEnd = try #require(model[knownStart.upperBound...].range(of: "func readKnownHosts()"))
+    let knownBody = model[knownStart.lowerBound..<knownEnd.lowerBound]
+    #expect(knownBody.contains("hosts.contains(where: { $0.id == id })"))
+    #expect(!knownBody.contains("allHosts.contains(where: { $0.id == id })"))
+    #expect(knownBody.contains("pruneFilteredHostNavigation(for: filteredHostIds)"))
+
+    let hostModel = try String(contentsOf: root.appending(path: "YuyuCode/App/HostModel.swift"), encoding: .utf8)
+    let closingStart = try #require(hostModel.range(of: "case .closing(let reason):"))
+    let eventStart = try #require(hostModel[closingStart.upperBound...].range(of: "case .event(let json):"))
+    let hostSlice = hostModel[closingStart.lowerBound..<eventStart.lowerBound]
+    #expect(
+      hostSlice.components(separatedBy: "app?.pruneFilteredHostNavigation(for: [id])").count - 1 == 2
+    )
+
+    let mainView = try String(contentsOf: root.appending(path: "YuyuCode/Main/MainView.swift"), encoding: .utf8)
+    let routeStart = try #require(mainView.range(of: "var filteredHostId: String?"))
+    let routeEnd = try #require(mainView[routeStart.upperBound...].range(of: "struct MainView: View"))
+    let routeBody = mainView[routeStart.lowerBound..<routeEnd.lowerBound]
+    #expect(!routeBody.contains("default:"))
+    #expect(routeBody.contains("case .session(let ref)"))
+    #expect(routeBody.contains("case .inboxDetail(let route):"))
+    #expect(routeBody.contains("case .overviewDetail(let route):"))
+    #expect(routeBody.contains(".host, .otherAccountHosts"))
+  }
+
   private func makeArtifact(
     id: String,
     project: String,

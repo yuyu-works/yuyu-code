@@ -15,6 +15,13 @@ import { hasAllShownParts, partsOf, type ShownPart } from '@shared/yuyu/shown-pa
 import { builtinToolName, displayServerName, displayToolTitle } from '@shared/yuyu/tool-labels'
 import { AGENT_INBOX_ARCHIVED_LABEL } from '@shared/agent-inbox'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import { fitsPreparedSession } from '@shared/prepared-create'
+import {
+  prefetchWorktreeRuntime,
+  resolveRuntime,
+  type PrefetchedRuntime,
+} from './sessions/prefetch-runtime'
+import { matchesPreparedSession, type PreparedMatchParams } from './sessions/prepared-match'
 import { evaluateExistingWorktreeAccess } from './sessions/external-worktree-policy'
 import { shouldPreservePendingRewind } from './sessions/rewind-failure'
 import { isExistingWorktreeRequest } from '@shared/existing-worktree'
@@ -942,11 +949,12 @@ import type { BackgroundCompactOutcome, BackgroundCompactTrigger } from './sessi
 import {
   IDLE_COMPACT_MIN_LEFT_MS,
   IdleCompacts,
-  idleCompactPlan,
-  resolveIdleCompactPolicy,
+  isIdleBotMain,
+  sessionIdlePolicy,
   type IdleCompactPolicy,
 } from './sessions/idle-compact'
 import { isUncontinuedOneOff, isWrittenMessage } from './sessions/one-off'
+import { compactOptions, compactTarget, withCompactState } from './bots/compact-state'
 import {
   countFree,
   hasPendingState,
@@ -998,6 +1006,7 @@ import {
   type YuyuQueuedMeta,
   type PrepareParams,
   preparedKey,
+  preparedState,
   type Prepared,
   type Failure,
   type PendingRestart,
@@ -1546,33 +1555,6 @@ function reopenedWorkScope(record: SessionRecord): PermissionScope | null {
 
 type CreateParams = Parameters<SessionManager['create']>[0]
 type RetryResult = NonNullable<HostResult<'sessions.retry'>>
-
-/** What of a create a prepared session can take: what it was opened with, or `adopt` applies. */
-const PREPARED_CREATE_PARAMS: ReadonlySet<string> = new Set<keyof CreateParams>([
-  'agentId',
-  'projectPath',
-  'projectOwner',
-  'parentId',
-  'provider',
-  'options',
-  'preparedId',
-  'prompt',
-  'source',
-  'title',
-  'language',
-  'device',
-])
-
-/**
- * Whether a prepared session can stand in for the one a create asks for. Anything else the create
- * gives, such as who started it or the permissions it is held to, takes a session of its own: a
- * prepared one would drop it, and may be in a wider mode the user picked in New session.
- */
-function fitsPreparedSession(params: CreateParams): boolean {
-  return Object.entries(params).every(
-    ([name, value]) => PREPARED_CREATE_PARAMS.has(name) || value === undefined || value === null,
-  )
-}
 export class SessionManager {
   // Unsubscribing drops the driver thread. A session without stored history still needs to
   // re-evaluate automatic speed against the provider address on the next open.
@@ -1855,8 +1837,7 @@ export class SessionManager {
   private readonly releasedQueues = new ReleasedQueues()
   /** The sessions to compact before their prompt cache expires, while the setting is on. */
   private readonly idleCompacts = new IdleCompacts({
-    enabled: () => this.idleCompactOn(),
-    policy: () => this.idleCompactPolicy(),
+    policy: (id) => this.idleCompactPolicy(id),
     now: () => this.now(),
     due: (sessionId) => void this.idleCompactDue(sessionId),
   })
@@ -12993,6 +12974,8 @@ export class SessionManager {
     if (isExternalAgent(record.agentId)) return { titled: true }
     const freshPrefix = options?.freshPrefix === true
     const opening = this.live.get(sessionId)
+    const access =
+      harnessOf(record.agentId) === 'codex' ? this.deps.mcp?.codexStdio?.(sessionId) : undefined
     if (
       (freshPrefix || record.acpSessionId === '') &&
       (harnessOf(record.agentId) === 'antigravity' || harnessOf(record.agentId) === 'codex') &&
@@ -13213,6 +13196,7 @@ export class SessionManager {
     const initialModel = zcodeAttachInitialModel(record)
     return {
       mcpServers: [...own, ...library],
+      codexStdio: access && (() => (this.stdioRouting(record) ? access : undefined)),
       ...(opening && own[0]?.type === 'stdio'
         ? { givenUp: () => this.live.get(sessionId) !== opening }
         : {}),
@@ -13230,6 +13214,7 @@ export class SessionManager {
       ...(role ? { role } : {}),
       ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
       ...(botContext ? { botContext } : {}),
+      ...(options?.aside ? {} : compactOptions(record, this.deps, this.botChatIdOf(sessionId))),
       ...(this.deps.botTools?.leavesOwnOut(record) ? { leaveOwnOut: true as const } : {}),
       ...(harness !== 'openclaw' && dirs.length > 0 ? { additionalDirectories: dirs } : {}),
       ...(append ? { systemPromptAppend: append } : {}),
@@ -14334,7 +14319,8 @@ export class SessionManager {
       const chatId = this.live.get(sessionId)?.botChatId
       try {
         const text = await read(botId, sessionId, chatId ? { chatId } : undefined)
-        return text && text.trim() ? text : null
+        if (!text?.trim()) return null
+        return withCompactState(text, compactTarget(record, this.deps, chatId))
       } catch (error) {
         this.deps.diagnostics.log(
           'warn',
@@ -16284,7 +16270,11 @@ export class SessionManager {
         runCreate,
         (made) => this.summary(made!),
         ({ id }) => id,
-        (made) => this.records.has(made!),
+        (made) => {
+          if (this.records.has(made!)) return true
+          const live = this.live.get(made!)
+          return live !== undefined && !live.closing && !live.prepared
+        },
       )
     }
     const botCreateKey =
@@ -16366,7 +16356,7 @@ export class SessionManager {
     // has answered the window, adopt the matching in-flight prepared session for this port instead
     // of launching a duplicate cold session concurrently.
     const preparedCandidate =
-      !commandTools && !role ? this.preparedCandidateForCreate(params, portId) : null
+      !commandTools && !role ? await this.preparedCandidateForCreate(params, portId) : null
     if (preparedCandidate) {
       const adopted = await this.adopt({
         agentId: params.agentId,
@@ -16381,9 +16371,7 @@ export class SessionManager {
           params.startedBy === undefined &&
           params.remoteStartedBy === undefined,
         source: params.source,
-        ...(preparedCandidate.explicit || preparedCandidate.options === undefined
-          ? {}
-          : { options: preparedCandidate.options }),
+        ...(preparedCandidate.options === undefined ? {} : { options: preparedCandidate.options }),
       })
       if (adopted) return adopted
     }
@@ -16537,6 +16525,22 @@ export class SessionManager {
             botModeLevel,
           )
         : undefined
+    const resolvedProvider = this.resolveInitialProvider(
+      params.agentId,
+      params.provider,
+      params.options,
+    )
+    let prefetched: { externalConfigChanged: boolean; runtime?: PrefetchedRuntime } | undefined
+    const prefetchForWorktree = async (): Promise<void> => {
+      prefetched = await prefetchWorktreeRuntime(
+        this.deps,
+        params,
+        projectPath,
+        resolvedProvider,
+        Boolean(prompt),
+        (config) => this.isDegradedAgyConfig(params.agentId, config),
+      )
+    }
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (existingWorktree !== undefined) {
@@ -16546,6 +16550,7 @@ export class SessionManager {
         botWorktreeForLevel(botLevel!, { extraFolder: params.registerProject === false }) &&
         !(params.currentBranch === true && this.worktrees.botsOnCurrentBranch(projectPath))
       ) {
+        await prefetchForWorktree()
         worktree = await this.worktrees.createBotWorktree(
           projectPath,
           params.title?.trim() || (prompt && fallbackTitle(prompt)) || '',
@@ -16558,6 +16563,7 @@ export class SessionManager {
       }
     } else if (requestedNewWorktree !== undefined) {
       if (isScratch) throw invalidParams(t('session.worktreeNeedsRepo'))
+      await prefetchForWorktree()
       const request = buildWorktreeCreateRequest(
         requestedNewWorktree,
         (prompt && fallbackTitle(prompt)) ?? '',
@@ -16574,11 +16580,6 @@ export class SessionManager {
     const folders = worktree
       ? undefined
       : (parentRecord?.folders ?? (await this.sessionFoldersOf(projectPath, projectOwner)))
-    const resolvedProvider = this.resolveInitialProvider(
-      params.agentId,
-      params.provider,
-      params.options,
-    )
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
@@ -16634,18 +16635,21 @@ export class SessionManager {
     if (startedOutside) record.startedOutside = true
     if (params.startedBy !== undefined) record.startedBy = params.startedBy
     if (params.remoteStartedBy !== undefined) record.remoteStartedBy = params.remoteStartedBy
-    let externalConfigChanged: boolean
+    let externalConfigChanged = prefetched?.externalConfigChanged ?? false
     try {
       if (stepAllowedPaths) {
         record.stepAllowedPaths = [...stepAllowedPaths]
         await this.recordStepBase(record)
       }
-      externalConfigChanged =
-        (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
+      externalConfigChanged ||=
+        !prefetched && (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
       const pending = this.runRemovals.beforeChild(params.parentId, starter)
       if (pending) await pending
     } catch (error) {
-      if (newWorktree && worktree) void this.worktrees.discardWorktree(projectPath, worktree)
+      if (newWorktree && worktree) {
+        this.worktrees.dropBranchName(worktree.path)
+        void this.worktrees.discardWorktree(projectPath, worktree)
+      }
       throw error
     }
     const kept = joinNeeds(commandTools, roleTools)
@@ -16940,10 +16944,14 @@ export class SessionManager {
         }
       }
       this.syncRunningSnapshot()
-      await this.startNew(live)
+      await this.startNew(live, prefetched?.runtime)
     } catch (error) {
       if (this.keepFailedBotStart(live, error)) return this.summary(live.id)
-      if (!(error instanceof HostError && error.code === 'auth_required')) {
+      const waitForSignIn =
+        error instanceof HostError &&
+        error.code === 'auth_required' &&
+        live.thread.session.status === 'auth_required'
+      if (!waitForSignIn) {
         // Gone is dropped already; nothing left to show, so its message stays in its draft.
         const removed =
           error instanceof HostError &&
@@ -17693,7 +17701,7 @@ export class SessionManager {
     }
     live.startValues = { ...plan.startValues }
     const prepared: Prepared = {
-      portId,
+      ...preparedState(portId, now, this.stdioRouting(record), externalConfigChanged),
       key: plan.key,
       params: {
         agentId: params.bot.agentId,
@@ -17715,14 +17723,8 @@ export class SessionManager {
         model: params.bot.model,
         effort: params.bot.effort,
       },
-      openedAt: now,
-      notices: [],
-      opening: Promise.resolve(),
       scratch: false,
       fullAccess: plan.startsFullAccess,
-      ...(externalConfigChanged ? { externalConfigChanged: true } : {}),
-      adopting: null,
-      unwatch: null,
       idleTimer: null,
     }
     live.prepared = prepared
@@ -18044,6 +18046,7 @@ export class SessionManager {
       if (live.record.agentId !== params.bot.agentId) return null
       if (!samePath(live.record.projectPath, params.workspaceDir, this.deps.platform)) return null
       if (plan.startsFullAccess !== live.prepared.fullAccess) return null
+      if (live.prepared.codexMcpOnDemand !== this.stdioRouting(live.record)) return null
       const prepared = live.prepared
       live.prepared = null
       this.syncSessionIndex(live.record)
@@ -18240,7 +18243,7 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     const prepared: Prepared = {
-      portId,
+      ...preparedState(portId, now, this.stdioRouting(record), externalConfigChanged),
       key,
       params: {
         agentId: params.agentId,
@@ -18250,14 +18253,8 @@ export class SessionManager {
         ...(params.provider !== undefined ? { provider: params.provider } : {}),
         explicitOfficial: resolvedProvider.explicitOfficial,
       },
-      openedAt: now,
-      notices: [],
-      opening: Promise.resolve(),
       scratch: params.projectPath === null && params.parentId === undefined,
       fullAccess: false,
-      ...(externalConfigChanged ? { externalConfigChanged: true } : {}),
-      adopting: null,
-      unwatch: null,
     }
     live.prepared = prepared
     prepared.opening = this.deps.agents
@@ -18641,33 +18638,43 @@ export class SessionManager {
     }
   }
 
+  private matchesPrepared(
+    live: Live | undefined,
+    params: PreparedMatchParams,
+    projectPath: string | null,
+    portId?: string,
+    resolved?: ReturnType<SessionManager['resolveInitialProvider']>,
+  ): live is Live {
+    return matchesPreparedSession(live, params, {
+      projectPath,
+      portId,
+      platform: this.deps.platform,
+      slot: live?.prepared ? this.preparedSlots.get(live.prepared.portId) : undefined,
+      parent:
+        params.parentId !== undefined
+          ? (this.live.get(params.parentId)?.record ?? this.records.get(params.parentId))
+          : undefined,
+      resolved,
+    })
+  }
+
   private matchingReadyPrepared(
     params: {
       agentId: AgentId
       projectPath: string | null
+      projectOwner?: string
       parentId?: string
       preparedId?: string
     },
     projectPath: string,
     portId?: string,
   ): Live | null {
-    if (params.preparedId === undefined) return null
-    const asked = this.live.get(params.preparedId)
-    if (!asked?.prepared || asked.prepared.bot || asked.record.agentId !== params.agentId) {
-      return null
-    }
-    if (portId !== undefined && asked.prepared.portId !== portId) return null
-    if (asked.record.parentId !== (params.parentId ?? null)) return null
-    if (asked.thread.session.status !== 'ready') return null
-    if (this.preparedSlots.get(asked.prepared.portId)?.stale) return null
-    if (
-      params.projectPath === null
-        ? !asked.prepared.scratch
-        : !samePath(asked.record.projectPath, projectPath, this.deps.platform)
-    ) {
-      return null
-    }
-    return asked
+    const asked = params.preparedId !== undefined ? this.live.get(params.preparedId) : undefined
+    return asked &&
+      asked.thread.session.status === 'ready' &&
+      this.matchesPrepared(asked, params, projectPath, portId)
+      ? asked
+      : null
   }
 
   /**
@@ -18721,53 +18728,28 @@ export class SessionManager {
    * supplied, or the window's matching in-flight/ready prepared session for the same agent, folder
    * and parent when the first send races ahead of `sessions.prepare`'s response.
    */
-  private preparedCandidateForCreate(
+  private async preparedCandidateForCreate(
     params: CreateParams,
     portId?: string,
-  ):
-    | { preparedId: string; explicit: true }
-    | { preparedId: string; explicit: false; options?: Record<string, string | boolean> }
-    | null {
+  ): Promise<{ preparedId: string; options?: Record<string, string | boolean> } | null> {
     if (!fitsPreparedSession(params)) return null
+    const targetPath =
+      params.projectPath === null
+        ? null
+        : await this.deps.projects.resolveDirectory(params.projectPath).catch(() => null)
     const resolved = this.resolveInitialProvider(params.agentId, params.provider, params.options)
+    let candidate: Live | undefined
     if (params.preparedId !== undefined) {
-      const held = this.live.get(params.preparedId)
-      if (held?.prepared?.bot) return null
-      // Its folders are those of the project it was opened for.
-      if (held?.prepared && held.prepared.params?.projectOwner !== params.projectOwner) return null
-      const heldPid = held?.record.provider?.providerId ?? null
-      const wantedPid = resolved.provider?.providerId ?? null
-      const heldModel = held?.record.provider?.model?.trim() || null
-      const wantedModel = resolved.provider?.model?.trim() || null
-      const heldExplicit = held?.record.explicitOfficial === true
-      if (
-        held &&
-        (heldPid !== wantedPid ||
-          (wantedModel !== null && heldModel !== wantedModel) ||
-          heldExplicit !== resolved.explicitOfficial)
-      ) {
-        return null
-      }
-      return { preparedId: params.preparedId, explicit: true }
+      candidate = this.live.get(params.preparedId)
+    } else if (portId !== undefined) {
+      const slot = this.preparedSlots.get(portId)
+      const held = slot ? (slot.next ?? (slot.stale ? null : slot.current)) : null
+      candidate = held ?? undefined
     }
-    if (portId === undefined) return null
-    const slot = this.preparedSlots.get(portId)
-    if (!slot) return null
-    const key = preparedKey({
-      agentId: params.agentId,
-      projectPath: params.projectPath,
-      ...(params.projectOwner !== undefined ? { projectOwner: params.projectOwner } : {}),
-      ...(params.parentId !== undefined ? { parentId: params.parentId } : {}),
-      provider: resolved.provider,
-      explicitOfficial: resolved.explicitOfficial,
-    })
-    const candidate = slot.next ?? (slot.stale ? null : slot.current)
-    if (!candidate?.prepared || candidate.prepared.adopting || candidate.prepared.key !== key) {
-      return null
-    }
+    if (!this.matchesPrepared(candidate, params, targetPath, portId, resolved)) return null
+    if (candidate.prepared!.adopting) return null
     return {
       preparedId: candidate.id,
-      explicit: false,
       ...(params.options ? { options: resolved.options } : {}),
     }
   }
@@ -18800,7 +18782,9 @@ export class SessionManager {
     const { portId, key } = asked.prepared
     const slot = this.preparedSlots.get(portId)
     const live = slot?.stale && slot.next?.prepared?.key === key ? slot.next : asked
-    if (!live.prepared || live.prepared.adopting) return null
+    if (!live.prepared || live.prepared.adopting || (slot?.stale && slot.next !== live)) {
+      return null
+    }
     let finishAdopting!: () => void
     const adopting = new Promise<void>((resolve) => {
       finishAdopting = resolve
@@ -18829,6 +18813,7 @@ export class SessionManager {
           live,
           requestedOptions,
           live.thread.session.config,
+          { ignoreRememberedMode: live.prepared.externalConfigChanged === true },
         )
         if (
           !live.prepared ||
@@ -18865,6 +18850,7 @@ export class SessionManager {
         }
         if (live.record.worktree?.removed !== undefined) return null
       }
+      if (live.prepared.codexMcpOnDemand !== this.stdioRouting(live.record)) return null
       const prepared = live.prepared
       live.prepared = null
       this.syncSessionIndex(live.record)
@@ -19019,9 +19005,9 @@ export class SessionManager {
    * deleted, or whose project is removed, before or while it starts is not saved again, and the
    * start fails with `not_found`.
    */
-  private startNew(live: Live): Promise<void> {
+  private startNew(live: Live, prefetchedRuntime?: PrefetchedRuntime): Promise<void> {
     if (live.record.pendingFirstStart && !live.first) return this.runOpening(live)
-    const opening = this.openNew(live).catch(async (error: unknown) => {
+    const opening = this.openNew(live, prefetchedRuntime).catch(async (error: unknown) => {
       if (!live.record.pendingFirstStart || live.thread.session.status !== 'starting') throw error
       if (!this.isLiveCurrent(live.id, live)) throw error
       await this.letGo(live).catch(() => {})
@@ -19052,7 +19038,7 @@ export class SessionManager {
     this.startsEnded = true
   }
 
-  private async openNew(live: Live): Promise<void> {
+  private async openNew(live: Live, prefetchedRuntime?: PrefetchedRuntime): Promise<void> {
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
     const aborted = (): boolean => live.startSignal?.aborted === true
     if (this.isNonInteractiveStart(live.record) && live.first !== null && !live.record.provider) {
@@ -19083,15 +19069,15 @@ export class SessionManager {
     }
     let runtime: AgentRuntime
     try {
-      await this.deps.agentProviders?.ensureAddedAgentConfig?.(live.record.agentId)
-      await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(
+      runtime = await resolveRuntime(
+        this.deps,
         live.record.agentId,
         live.record.provider,
-      )
-      if (gone()) throw removedWhileStarting()
-      if (aborted()) throw routineStartCancelled()
-      runtime = await timeStep('ensureReady', () =>
-        this.deps.agents.ensureReady(live.record.agentId),
+        prefetchedRuntime,
+        () => {
+          if (gone()) throw removedWhileStarting()
+          if (aborted()) throw routineStartCancelled()
+        },
       )
     } catch (error) {
       // Its failure, such as the agent's exit, no longer belongs to a session that went meanwhile.
@@ -21909,10 +21895,17 @@ export class SessionManager {
     }
   }
 
-  /** Prepared agents may already have the card instructions in their system prompt. */
-  replyCardsChanged(): void {
+  private stdioRouting(record: SessionRecord): boolean | undefined {
+    if (harnessOf(record.agentId) === 'codex')
+      return this.deps.settings().codexMcpOnDemand !== false
+  }
+
+  discardPrepared(change: 'replyCards' | 'codexMcpOnDemand'): void {
     for (const live of [...this.live.values()]) {
-      if (live.prepared && !live.prepared.adopting) void this.dropPrepared(live).catch(() => {})
+      if (!live.prepared) continue
+      if (change === 'replyCards' && live.prepared.adopting) continue
+      if (change === 'codexMcpOnDemand' && harnessOf(live.record.agentId) !== 'codex') continue
+      void this.dropPrepared(live).catch(() => {})
     }
   }
 
@@ -22960,6 +22953,7 @@ export class SessionManager {
     const waits: Promise<void>[] = []
     for (const live of [...this.live.values()]) {
       if (live.record.agentId !== agentId || live.record.origin === 'subagent') continue
+      this.deps.mcp?.revokeCodexStdio?.(live.id)
       if (live.prepared) {
         waits.push(this.dropPrepared(live).catch(() => {}))
         continue
@@ -29485,8 +29479,9 @@ export class SessionManager {
     this.providerReconnects.disconnected(live)
     this.syncIdleRelease()
     this.mcpBridgeFallback.forgetSession(live.id)
-    this.deps.mcp?.detached(live.id, live.saved)
     const runtime = this.deps.agents.runtime(agentId)
+    const keep = !connection.isClosed && connection.hasNativeSubagents?.(acpSessionId)
+    this.deps.mcp?.detached(live.id, live.saved, keep)
     try {
       if (acpSessionId && runtime?.init.capabilities.closeSession && !connection.isClosed) {
         const timedOut = restarting
@@ -34390,12 +34385,9 @@ export class SessionManager {
 
   // The user's setting: an idle session is compacted once, just before its prompt cache expires.
 
-  private idleCompactOn(): boolean {
-    return !this.stopped && this.deps.settings().idleSessions?.compact === true
-  }
-
-  private idleCompactPolicy(): IdleCompactPolicy {
-    return resolveIdleCompactPolicy(this.deps.settings().idleSessions)
+  private idleCompactPolicy(id: string): IdleCompactPolicy | null {
+    if (this.stopped) return null
+    return sessionIdlePolicy(this.live.get(id)?.record ?? this.records.get(id), this.deps)
   }
 
   /** Sets the time an idle session is looked at, by its context and cache as they are now. */
@@ -34419,7 +34411,7 @@ export class SessionManager {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     return (
       record !== undefined &&
-      this.idleCompactOn() &&
+      this.idleCompactPolicy(sessionId) !== null &&
       this.idleCompacts.has(sessionId) &&
       !this.isArchived(record) &&
       !isUncontinuedOneOff(record) &&
@@ -34439,7 +34431,7 @@ export class SessionManager {
       if (!live || !this.mayIdleCompact(sessionId)) return
       const { agentId } = live.record
       const usage = live.thread.session.usage
-      const plan = idleCompactPlan(agentId, usage, this.idleCompactPolicy())
+      const plan = this.idleCompacts.plan(sessionId, { agentId, usage })
       const now = this.now()
       // The computer may have slept past it, which leaves no cache to read.
       if (!usage || !plan || plan.expiresAt - now < IDLE_COMPACT_MIN_LEFT_MS) return
@@ -36118,7 +36110,12 @@ export class SessionManager {
       this.applyPendingSwitchAfterTurn(live)
     }
     settleChosenTurnHandoff(live, (id) => this.touch(id))
-    if (live.turn === null) {
+    const botCompacted =
+      live.record.origin === 'bot_main' &&
+      (isCompactCommand(turn.content) ||
+        (turn.cacheCheck.compacted && this.currentTurnCompactionState(live, turn).completed)) &&
+      isIdleBotMain(live.record, this.deps)
+    if (live.turn === null && !botCompacted) {
       this.idleCompacts.arm(live.id)
       this.rescheduleIdleCompact(live.id)
     }

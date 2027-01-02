@@ -9,14 +9,18 @@ export type ClipEvent = {
   open?: boolean
   files?: boolean
   data?: Uint8Array
+  /** The text with this number never left for the computer. */
+  unsent?: number
 }
 
-export type ClipWrite = (viewerId: string, data: Uint8Array) => Promise<void>
+export type ClipWrite = (viewerId: string, data: Uint8Array) => Promise<false | void>
 
 // Both ends pass complete frames through here, including cancellation from another
 // process. Keep the guard next to the mux: it may still be waiting for credit or drain.
 const pending = new WeakMap<MuxStream, { id: number; stop: AbortController; started: boolean }>()
-export async function writeClipFrame(stream: MuxStream, bytes: Uint8Array): Promise<void> {
+
+/** Gives false for a frame that was withdrawn before any of it was sent. */
+export async function writeClipFrame(stream: MuxStream, bytes: Uint8Array): Promise<false | void> {
   if (bytes.length < 16) return stream.write(bytes)
   const id = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4)
   if (bytes[1] === 4) {
@@ -28,13 +32,20 @@ export async function writeClipFrame(stream: MuxStream, bytes: Uint8Array): Prom
   const item = { id, stop: new AbortController(), started: false }
   pending.set(stream, item)
   const { signal } = item.stop
+  let withdrawn = false
+  const dequeue = () => {
+    withdrawn = signal.aborted
+    return (item.started = !withdrawn)
+  }
   try {
-    await stream.write(bytes, { signal, dequeue: () => (item.started = !signal.aborted) })
+    await stream.write(bytes, { signal, dequeue })
   } catch (error) {
     if (!signal.aborted) throw error
+    withdrawn = true
   } finally {
     if (pending.get(stream) === item) pending.delete(stream)
   }
+  if (withdrawn) return false
 }
 
 /** The host can announce its capabilities before or after video starts. */
@@ -101,7 +112,7 @@ export class ViewerClipLane {
       })
       .catch(() => this.close())
   }
-  async write(id: string, data: Uint8Array): Promise<void> {
+  async write(id: string, data: Uint8Array): Promise<false | void> {
     if (
       !this.stream ||
       this.closed ||
@@ -112,7 +123,7 @@ export class ViewerClipLane {
       throw new Error('Clipboard stream unavailable')
     const stream = this.stream
     try {
-      await writeClipFrame(stream, data)
+      return await writeClipFrame(stream, data)
     } catch (error) {
       if (this.stream !== stream) return
       this.close()

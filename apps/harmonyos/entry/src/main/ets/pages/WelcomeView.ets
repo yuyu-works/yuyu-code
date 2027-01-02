@@ -1,5 +1,5 @@
 // First-run onboarding aligned 1:1 with g13-system & iOS PR #222 + Duo foldable/tablet adaptation:
-// - Welcome stage (preserving exact LaunchSplash fox touchdown at 340 vp on phones; responsive on foldables/tablets)
+// - Welcome stage (340 vp on phones; responsive on foldables/tablets)
 // - Choose way: With a Kettu account (Free, 4 steps) vs Local (3 steps)
 // - Account route: Sign in / Device limit -> Add your computers (or Install guide) -> Notifications (4 of 4)
 // - Local route: Local network note -> Scan & paste (`Settings › Remote access › Add device`, `kettu pair`)
@@ -53,7 +53,8 @@ import {
 } from '../components/ChoiceMenu';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
-import { OnboardingSnowStage } from '../components/OnboardingSnowStage';
+import { arriveBoatCenterX, seaSceneForStep, SeaScene } from '../components/OnboardingSeaLayout';
+import { OnboardingChooseTiles, OnboardingHarborTile, OnboardingSeaStage } from '../components/OnboardingSeaStage';
 import { OwnRelayDiscoveryCard } from '../components/OwnRelayDiscoveryCard';
 import { TurnDots } from '../components/TurnDots';
 import { BackArrow } from '../components/BackStep';
@@ -74,7 +75,6 @@ interface FeaturePoint {
 }
 
 const TILE_SIZE: number = 46;
-const FOX_SIZE: number = 196;
 const GITHUB_URL: string = 'https://github.com/yuyu-works/yuyu-code';
 
 @Component
@@ -94,6 +94,7 @@ export struct WelcomeView {
 
   @State stageWidth: number = 360;
   @State viewportHeight: number = 840;
+  @State private pictureLimit: number = 340;
   @State bubbleWidth: number = 120;
   @State @Watch('stepChanged') stepStack: WelcomeStageStep[] = ['welcome'];
   @State chosenWay: WelcomeWay | '' = '';
@@ -246,17 +247,14 @@ export struct WelcomeView {
   }
 
   private tiles: AgentTileSpec[] = [
-    { media: $r('app.media.agent_claude_code'), mediaDark: $r('app.media.agent_claude_code_dark'), angle: -6 },
-    { media: $r('app.media.agent_codex'), mediaDark: $r('app.media.agent_codex_dark'), angle: 5 },
-    { media: $r('app.media.agent_opencode'), mediaDark: $r('app.media.agent_opencode_dark'), angle: 4 },
-    { media: $r('app.media.agent_copilot'), mediaDark: $r('app.media.agent_copilot_dark'), angle: -5 },
-    { media: $r('app.media.agent_gemini'), mediaDark: $r('app.media.agent_gemini_dark'), angle: -3 },
-    { media: $r('app.media.agent_pi'), mediaDark: $r('app.media.agent_pi_dark'), angle: 6 },
+    { media: $r('app.media.agent_claude_code'), mediaDark: $r('app.media.agent_claude_code_dark'), angle: -7 },
+    { media: $r('app.media.agent_codex'), mediaDark: $r('app.media.agent_codex_dark'), angle: 6 },
+    { media: $r('app.media.agent_opencode'), mediaDark: $r('app.media.agent_opencode_dark'), angle: 5 },
+    { media: $r('app.media.agent_gemini'), mediaDark: $r('app.media.agent_gemini_dark'), angle: 4 },
   ];
 
   private welcomeStageHeight(): number {
-    // Keep 340 vp on standard phones so LaunchSplash Bezier fox lands cleanly on y = 228 vp.
-    return this.isCompactHeight() ? 220 : 340;
+    return Math.min(this.isCompactHeight() ? 220 : 340, this.pictureLimit);
   }
 
   private compactStageHeight(base: number): number {
@@ -280,17 +278,13 @@ export struct WelcomeView {
     const padX = Math.max(20, Math.min(48, Math.round((w - 360) * 0.35 + 24)));
     switch (index) {
       case 0:
-        return { x: padX, y: Math.round(h * 0.16) };
+        return { x: padX, y: Math.round(h * 0.09) };
       case 1:
         return { x: w - padX - TILE_SIZE, y: Math.round(h * 0.14) };
       case 2:
-        return { x: Math.max(14, padX - 8), y: Math.round(h * 0.56 - TILE_SIZE / 2) };
-      case 3:
-        return { x: w - Math.max(14, padX - 8) - TILE_SIZE, y: Math.round(h * 0.58 - TILE_SIZE / 2) };
-      case 4:
-        return { x: padX + 8, y: h - 32 - TILE_SIZE };
+        return { x: Math.max(padX + TILE_SIZE + 14, Math.round(w * 0.34)), y: Math.round(h * 0.06) };
       default:
-        return { x: w - (padX + 8) - TILE_SIZE, y: h - 32 - TILE_SIZE };
+        return { x: Math.max(16, padX - 2), y: Math.round(h * 0.34) };
     }
   }
 
@@ -465,6 +459,8 @@ export struct WelcomeView {
         onEnable: (): void => { void this.enableNotificationsAndFinish(); },
         onAddServer: this.onOpenAddCompanyServer, onTeamInvite: this.onTeamInvite,
         heightVp: this.viewportHeight,
+        pictureLimit: this.pictureLimit,
+        onPictureLimit: (limit: number): void => { this.pictureLimit = limit; },
       }).onAreaChange((_old: Area, area: Area): void => { this.viewportHeight = Number(area.height); });
     } else {
       this.OriginalWelcome();
@@ -479,22 +475,22 @@ export struct WelcomeView {
           this.WelcomeStage();
           this.WelcomeContent();
         } else if (this.currentStep() === 'choose') {
-          this.HeaderSnowStage(this.compactStageHeight(178), 'layers', true);
+          this.HeaderSeaStage(seaSceneForStep('choose'), this.compactStageHeight(178), 'layers');
           this.ChooseContent();
         } else if (this.currentStep() === 'signIn') {
-          this.HeaderSnowStage(this.compactStageHeight(210), 'globe', true);
+          this.HeaderSeaStage(seaSceneForStep('signIn'), this.compactStageHeight(210), 'globe');
           this.SignInContent();
         } else if (this.currentStep() === 'deviceLimit') {
-          this.HeaderSnowStage(this.compactStageHeight(170), 'alert', true);
+          this.HeaderSeaStage(seaSceneForStep('deviceLimit'), this.compactStageHeight(170), 'alert');
           this.DeviceLimitContent();
         } else if (this.currentStep() === 'computers') {
-          this.HeaderSnowStage(this.compactStageHeight(150), 'computer', true);
+          this.HeaderSeaStage(seaSceneForStep('computers'), this.compactStageHeight(150), 'computer');
           this.ComputersContent();
         } else if (this.currentStep() === 'install') {
-          this.HeaderSnowStage(this.compactStageHeight(176), 'download', true);
+          this.HeaderSeaStage(seaSceneForStep('install'), this.compactStageHeight(176), 'download');
           this.InstallContent();
         } else if (this.currentStep() === 'localNetwork') {
-          this.HeaderSnowStage(this.compactStageHeight(184), 'relay', true);
+          this.HeaderSeaStage(seaSceneForStep('localNetwork'), this.compactStageHeight(184), 'relay');
           this.LocalNetworkContent();
         } else if (this.currentStep() === 'notifications') {
           this.NotificationsStage();
@@ -626,24 +622,53 @@ export struct WelcomeView {
   }
 
   @Builder
-  private HeaderSnowStage(heightVp: number, icon: string, nearHill: boolean) {
+  private HeaderSeaStage(scene: SeaScene, heightVp: number, icon: string) {
     Column() {
-      OnboardingSnowStage({
-        dark: this.isDark,
-        pageColor: this.palette.app,
-        showNearHill: nearHill,
-        stageHeight: heightVp,
-      }) {
-        Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon, iconSize: 28, tint: this.palette.ink });
+      if (scene === 'light') {
+        OnboardingSeaStage({
+          scene,
+          dark: this.isDark,
+          stageHeight: heightVp,
+          alignContent: Alignment.TopStart,
+        }) {
+          OnboardingChooseTiles({
+            stageHeight: heightVp,
+            topOffset: this.topInset * 0.5,
+            dark: this.isDark,
+            palette: this.palette,
+          });
         }
-        .width(64)
-        .height(64)
-        .borderRadius(18)
-        .backgroundColor(this.palette.card)
-        .border({ width: 0.5, color: this.palette.line })
-        .shadow({ radius: 18, color: this.isDark ? '#44000000' : '#201E325A', offsetY: 6 })
-        .margin({ top: this.topInset * 0.5 });
+      } else if (scene === 'harbor') {
+        OnboardingSeaStage({
+          scene,
+          dark: this.isDark,
+          stageHeight: heightVp,
+          alignContent: Alignment.TopEnd,
+        }) {
+          OnboardingHarborTile({
+            stageHeight: heightVp,
+            topOffset: this.topInset * 0.5,
+            dark: this.isDark,
+            palette: this.palette,
+          });
+        }
+      } else {
+        OnboardingSeaStage({
+          scene,
+          dark: this.isDark,
+          stageHeight: heightVp,
+        }) {
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon, iconSize: 28, tint: this.palette.ink });
+          }
+          .width(64)
+          .height(64)
+          .borderRadius(18)
+          .backgroundColor(this.palette.card)
+          .border({ width: 0.5, color: this.palette.line })
+          .shadow({ radius: 18, color: this.isDark ? '#44000000' : '#201E325A', offsetY: 6 })
+          .margin({ top: this.topInset * 0.5 });
+        }
       }
     }
     .width('100%');
@@ -652,9 +677,16 @@ export struct WelcomeView {
   // ---------- Step 0: Welcome ----------
 
   private greetingLeft(): number {
-    const center = this.stageWidth / 2 + (this.isCompactHeight() ? 58 : 76);
+    const w = this.stageWidth;
     const width = Math.min(this.bubbleWidth, this.greetingMaxWidth());
-    return Math.max(10, Math.min(center - width / 2, this.stageWidth - width - 10));
+    const padX = Math.max(20, Math.min(48, Math.round((w - 360) * 0.35 + 24)));
+    const minLeft = this.isCompactHeight() ? 16 : Math.max(16, padX - 2) + TILE_SIZE + 12;
+    const boatX = arriveBoatCenterX(w, this.welcomeStageHeight());
+    if (this.welcomeStageHeight() < 150 && boatX - width > 48) {
+      return Math.round(boatX - width - 40);
+    }
+    const left = Math.max(minLeft, Math.round(boatX - width * 0.62));
+    return Math.max(10, Math.min(left, w - width - 10));
   }
 
   private greetingMaxWidth(): number {
@@ -664,29 +696,19 @@ export struct WelcomeView {
   @Builder
   private WelcomeStage() {
     Column() {
-      OnboardingSnowStage({
+      OnboardingSeaStage({
+        scene: seaSceneForStep('welcome'),
         dark: this.isDark,
-        pageColor: this.palette.app,
-        showNearHill: true,
+        initialWidth: this.stageWidth,
         stageHeight: this.welcomeStageHeight(),
+        alignContent: Alignment.TopStart,
       }) {
         if (!this.isCompactHeight()) {
           this.AgentTile(0);
           this.AgentTile(1);
           this.AgentTile(2);
           this.AgentTile(3);
-          this.AgentTile(4);
-          this.AgentTile(5);
         }
-
-        Image($r('app.media.onboarding_fox'))
-          .width(this.isCompactHeight() ? 148 : FOX_SIZE)
-          .height(this.isCompactHeight() ? 148 : FOX_SIZE)
-          .objectFit(ImageFit.Contain)
-          .position({
-            x: (this.stageWidth - (this.isCompactHeight() ? 148 : FOX_SIZE)) / 2,
-            y: this.welcomeStageHeight() - 14 - (this.isCompactHeight() ? 148 : FOX_SIZE),
-          });
 
         Text(this.strings.onbGreeting)
           .constraintSize({ maxWidth: this.greetingMaxWidth() })
@@ -698,13 +720,14 @@ export struct WelcomeView {
           .backgroundColor(this.palette.card)
           .borderRadius({ topLeft: 14, topRight: 14, bottomRight: 14, bottomLeft: 4 })
           .border({ width: 0.5, color: this.palette.line, radius: { topLeft: 14, topRight: 14, bottomRight: 14, bottomLeft: 4 } })
-          .shadow({ radius: 12, color: '#24000000', offsetY: 3 })
+          .shadow({ radius: 12, color: this.isDark ? '#66000000' : '#221E325A', offsetY: 4 })
           .onAreaChange((_o: Area, n: Area) => {
             this.bubbleWidth = Number(n.width);
           })
           .position({
             x: this.greetingLeft(),
-            y: this.welcomeStageHeight() / 2 - (this.isCompactHeight() ? 38 : 45),
+            y: this.isCompactHeight() ? Math.max(6, Math.round(this.welcomeStageHeight() * 0.4 - 38)) :
+              Math.round(this.welcomeStageHeight() * 0.29),
           });
       }
     }
@@ -1594,10 +1617,9 @@ export struct WelcomeView {
   @Builder
   private PairStage() {
     Column() {
-      OnboardingSnowStage({
+      OnboardingSeaStage({
+        scene: seaSceneForStep('scan'),
         dark: this.isDark,
-        pageColor: this.palette.app,
-        showNearHill: true,
         stageHeight: this.compactStageHeight(216),
       }) {
         Column() {
@@ -1824,10 +1846,9 @@ export struct WelcomeView {
   @Builder
   private NotificationsStage() {
     Column() {
-      OnboardingSnowStage({
+      OnboardingSeaStage({
+        scene: seaSceneForStep('notifications'),
         dark: this.isDark,
-        pageColor: this.palette.app,
-        showNearHill: false,
         stageHeight: this.compactStageHeight(196),
       }) {
         // Mini phone lock-screen preview with Kettu notification & Deny / Allow actions

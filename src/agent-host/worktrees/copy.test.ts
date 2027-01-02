@@ -13,7 +13,8 @@ import {
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createExec } from '../git/exec'
+import { createExec, type Exec } from '../git/exec'
+import { HostError } from '../errors'
 import { checkIncludeEntry, copyLocalFiles, parseWorktreeInclude } from './copy'
 
 describe('parseWorktreeInclude', () => {
@@ -161,5 +162,77 @@ describe('copyLocalFiles', () => {
       reason: 'redirect is not a folder inside the worktree',
     })
     await expect(lstat(path.join(outside, 'planted'))).rejects.toThrow()
+  })
+
+  it('batches git ls-files into one call across multiple entries, skips git when none exist, and surfaces git errors', async () => {
+    const wtBatch = path.join(dir, 'worktree-batch')
+    git(project, 'worktree', 'add', '-q', wtBatch)
+    const names = ['.env.batch-1', '.env.batch-2', '.env.batch-3', '.env.batch-4', '.env.batch-5']
+    for (const name of names) {
+      await writeFile(path.join(project, name), `${name}=1`)
+    }
+
+    const lsCalls: string[][] = []
+    const countingExec: Exec = (file, args, options) => {
+      if (file === 'git' && args.includes('ls-files')) lsCalls.push([...args])
+      return exec(file, args, options)
+    }
+
+    const result = await copyLocalFiles(countingExec, process.platform, project, wtBatch, [
+      ...names,
+      'tracked.txt',
+      'does-not-exist.env',
+      '../escape',
+    ])
+    expect(lsCalls).toHaveLength(1)
+    expect(lsCalls[0]).toEqual([
+      '--literal-pathspecs',
+      'ls-files',
+      '-z',
+      '--',
+      '.env',
+      'config',
+      ...names,
+      'tracked.txt',
+    ])
+    for (const name of names) {
+      expect(result.copied).toContain(name)
+      expect(await readFile(path.join(wtBatch, name), 'utf8')).toBe(`${name}=1`)
+    }
+    expect(result.skipped).toContainEqual({ path: 'tracked.txt', reason: 'tracked by git' })
+    expect(result.skipped).toContainEqual({ path: 'does-not-exist.env', reason: 'does not exist' })
+    expect(result.skipped).toContainEqual({ path: '../escape', reason: '".." is not allowed' })
+
+    // When no valid files exist, git ls-files is not invoked at all.
+    const emptyProject = path.join(dir, 'empty-project')
+    const emptyWt = path.join(dir, 'empty-wt')
+    await mkdir(emptyProject, { recursive: true })
+    await mkdir(emptyWt, { recursive: true })
+    const zeroCalls: string[][] = []
+    const zeroExec: Exec = (file, args, options) => {
+      if (file === 'git' && args.includes('ls-files')) zeroCalls.push([...args])
+      return exec(file, args, options)
+    }
+    const emptyResult = await copyLocalFiles(zeroExec, process.platform, emptyProject, emptyWt, [
+      'missing-a',
+      '../outside',
+    ])
+    expect(zeroCalls).toHaveLength(0)
+    expect(emptyResult.copied).toEqual([])
+
+    // When git ls-files fails, copyLocalFiles rejects with git_error before copying.
+    const wtFail = path.join(dir, 'worktree-fail')
+    await mkdir(wtFail, { recursive: true })
+    const failingExec: Exec = async () => ({
+      code: 128,
+      stdout: '',
+      stderr: 'fatal: not a git repository',
+      failure: null,
+      message: 'fatal: not a git repository',
+    })
+    await expect(
+      copyLocalFiles(failingExec, process.platform, project, wtFail, ['.env.batch-1']),
+    ).rejects.toSatisfy((err: unknown) => err instanceof HostError && err.code === 'git_error')
+    await expect(lstat(path.join(wtFail, '.env.batch-1'))).rejects.toThrow()
   })
 })

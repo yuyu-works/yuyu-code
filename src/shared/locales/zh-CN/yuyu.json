@@ -1,4 +1,13 @@
 {
+  "windowsFirewall": {
+    "blocked": "Windows 防火墙挡着，设备没法直接连进来",
+    "relay": "现在走中继，还连得上，只是慢一点。",
+    "noRelay": "没有中继在用，设备现在连不上这台电脑。",
+    "confirm": "在系统弹出的框里确认…",
+    "failed": "没改成，这台电脑的防火墙可能由公司或安全软件管着。",
+    "open": "打开防火墙设置",
+    "relayOff": "Windows 防火墙现在挡着，关掉以后它们会连不上。"
+  },
   "usagePage": {
     "period": {
       "day_other": "{{count}} 天",
@@ -3158,7 +3167,7 @@
       "open": "打开",
       "hide": "不再显示",
       "hidden": "信收起来了",
-      "hiddenHint": "想看的话，在小宠物的菜单里还能打开。",
+      "hiddenHint": "想看的话，在小伙伴的菜单里还能打开。",
       "again": "看看那封信"
     },
     "credit": {

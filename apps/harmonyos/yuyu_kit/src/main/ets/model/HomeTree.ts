@@ -3,7 +3,7 @@
 import type { Project, SessionSummary } from './DomainModels';
 import type { PinScope } from './PinModels';
 import type { TaskStepSummary, TaskSummary } from './WorkflowModels';
-import { hasActiveTaskError, hasOwnBlockingTaskNeed, startedTaskSteps, taskStepSessions } from './WorkflowModels';
+import { hasActiveTaskError, hasOwnBlockingTaskNeed, startedTaskSteps, stepSessionKey, taskStepSessions } from './WorkflowModels';
 import { WorkflowSources } from './WorkflowReturn';
 
 export type HomeGroupKind = 'needs_you' | 'running' | 'recent';
@@ -72,11 +72,6 @@ function rawSessionId(session: SessionSummary): string {
 function rawParentId(session: SessionSummary): string | undefined {
   if (session.parentId === undefined || session.parentId.length === 0) return undefined;
   return stripHostPrefix(session.hostId, session.parentId);
-}
-
-function fullSessionId(hostId: string, rawId: string): string {
-  const prefix = hostId + '/';
-  return rawId.startsWith(prefix) ? rawId : prefix + rawId;
 }
 
 function sessionWaits(s: SessionSummary): boolean {
@@ -325,7 +320,7 @@ function makeStepChild(
   const waits = (session !== undefined && sessionWaits(session)) || subagents.some(sessionWaits);
   const running = (step.state === 'running' && step.heldByUser === undefined) || subagents.some(sessionWorking);
   const sid = step.sessionId !== undefined && step.sessionId.length > 0
-    ? fullSessionId(hostId, step.sessionId)
+    ? stepSessionKey(hostId, step.sessionId)
     : undefined;
   return {
     kind: 'step',
@@ -344,12 +339,73 @@ function makeStepChild(
   };
 }
 
+interface HomeSessionIndex {
+  byFullId: Map<string, SessionSummary>;
+  kidsByParent: Map<string, SessionSummary[]>;
+  agentsByParent: Map<string, SessionSummary[]>;
+  listedSteps: Set<string>;
+}
+
+function fullSessionKey(session: SessionSummary): string {
+  return session.hostId + '/' + rawSessionId(session);
+}
+
+function fullParentKey(session: SessionSummary): string | undefined {
+  const parent = rawParentId(session);
+  return parent !== undefined ? stepSessionKey(session.hostId, parent) : undefined;
+}
+
+function buildSessionIndex(
+  sessions: ReadonlyArray<SessionSummary>,
+  taskSessions: ReadonlyArray<SessionSummary>,
+  tasks: ReadonlyArray<TaskSummary>,
+  sources: WorkflowSources
+): HomeSessionIndex {
+  const byFullId: Map<string, SessionSummary> = new Map();
+  const add = (s: SessionSummary): void => {
+    if (s.origin === 'bot_main' || s.origin === 'bot_work') return;
+    byFullId.set(fullSessionKey(s), s);
+  };
+  for (let i = 0; i < sessions.length; i++) add(sessions[i]);
+  for (let i = 0; i < taskSessions.length; i++) add(taskSessions[i]);
+
+  const kidsByParent: Map<string, SessionSummary[]> = new Map();
+  const agentsByParent: Map<string, SessionSummary[]> = new Map();
+  byFullId.forEach((s: SessionSummary): void => {
+    if (s.archivedAt !== undefined) return;
+    const parent = fullParentKey(s);
+    if (parent === undefined) return;
+    if (isUserOrigin(s)) {
+      const list = kidsByParent.get(parent) ?? [];
+      list.push(s);
+      kidsByParent.set(parent, list);
+    } else if (s.origin === 'subagent') {
+      const list = agentsByParent.get(parent) ?? [];
+      list.push(s);
+      agentsByParent.set(parent, list);
+    }
+  });
+  kidsByParent.forEach((list: SessionSummary[]): void => { list.sort(oldestFirst); });
+  agentsByParent.forEach((list: SessionSummary[]): void => { list.sort(oldestFirst); });
+
+  const listedSteps: Set<string> = new Set();
+  for (let i = 0; i < tasks.length; i++) {
+    const task = tasks[i];
+    if (task.archivedAt !== undefined || sources.recorded(task)) continue;
+    for (const step of startedTaskSteps(task)) {
+      for (const id of taskStepSessions(step)) listedSteps.add(stepSessionKey(task.hostId, id));
+    }
+  }
+  return { byFullId, kidsByParent, agentsByParent, listedSteps };
+}
+
 function buildHostTree(
   hostId: string,
   hostSessions: SessionSummary[],
   hostTasks: TaskSummary[],
   hostProjects: ReadonlyArray<Project>,
-  sources: WorkflowSources
+  sources: WorkflowSources,
+  index: HomeSessionIndex
 ): HomeNode[] {
   const byRawId: Map<string, SessionSummary> = new Map();
   for (let i = 0; i < hostSessions.length; i++) {
@@ -379,34 +435,7 @@ function buildHostTree(
     return false;
   };
 
-  const kidsMap: Map<string, SessionSummary[]> = new Map();
-  const agentsMap: Map<string, SessionSummary[]> = new Map();
-
-  byRawId.forEach((s: SessionSummary): void => {
-    if (s.archivedAt !== undefined) return;
-    const pId = rawParentId(s);
-    if (pId === undefined) return;
-    if (isUserOrigin(s)) {
-      const list = kidsMap.get(pId) ?? [];
-      list.push(s);
-      kidsMap.set(pId, list);
-    } else if (s.origin === 'subagent') {
-      const list = agentsMap.get(pId) ?? [];
-      list.push(s);
-      agentsMap.set(pId, list);
-    }
-  });
-
-  kidsMap.forEach((list: SessionSummary[]): void => { list.sort(oldestFirst); });
-  agentsMap.forEach((list: SessionSummary[]): void => { list.sort(oldestFirst); });
-
   const liveTasks = hostTasks.filter((t: TaskSummary): boolean => t.archivedAt === undefined && !sources.recorded(t));
-  const listedSteps: Set<string> = new Set();
-  for (const task of liveTasks) {
-    for (const step of startedTaskSteps(task)) {
-      for (const id of taskStepSessions(step)) listedSteps.add(stripHostPrefix(hostId, id));
-    }
-  }
 
   /**
    * Whether a session shows in another row: below the one that started it or, started by a step's
@@ -414,42 +443,42 @@ function buildHostTree(
    * older computer names only the one of a step's last round.
    */
   const showsBelow = (session: SessionSummary): boolean => {
-    const seen: Set<string> = new Set([rawSessionId(session)]);
-    let id = rawParentId(session);
-    while (id !== undefined && !seen.has(id)) {
-      seen.add(id);
-      if (listedSteps.has(id)) return true;
-      const above = byRawId.get(id);
+    const seen: Set<string> = new Set([fullSessionKey(session)]);
+    let key = fullParentKey(session);
+    while (key !== undefined && !seen.has(key)) {
+      seen.add(key);
+      if (index.listedSteps.has(key)) return true;
+      const above = index.byFullId.get(key);
       if (above === undefined || above.origin === 'task') return false;
       if (above.origin !== 'subagent') return true;
-      id = rawParentId(above);
+      key = fullParentKey(above);
     }
     return false;
   };
 
   // Each session or step owns its agents, including agents they dispatch in turn.
   const homeRowsUnder = (
-    rawId: string, level: number, seen: Set<string>, subagents: SessionSummary[]
+    fullId: string, level: number, seen: Set<string>, subagents: SessionSummary[]
   ): HomeChild[] => {
     const out: HomeChild[] = [];
-    const kids = kidsMap.get(rawId) ?? [];
+    const kids = index.kidsByParent.get(fullId) ?? [];
     for (let i = 0; i < kids.length; i++) {
       const kid = kids[i];
-      const kidRaw = rawSessionId(kid);
-      if (seen.has(kidRaw)) continue;
-      seen.add(kidRaw);
+      const kidKey = fullSessionKey(kid);
+      if (seen.has(kidKey)) continue;
+      seen.add(kidKey);
       const kidAgents: SessionSummary[] = [];
-      const nested = homeRowsUnder(kidRaw, 2, seen, kidAgents);
+      const nested = homeRowsUnder(kidKey, 2, seen, kidAgents);
       out.push(makeSessionChild(kid, level, kidAgents));
       for (let j = 0; j < nested.length; j++) out.push(nested[j]);
     }
-    const agents = agentsMap.get(rawId) ?? [];
+    const agents = index.agentsByParent.get(fullId) ?? [];
     for (let i = 0; i < agents.length; i++) {
-      const agentRaw = rawSessionId(agents[i]);
-      if (seen.has(agentRaw)) continue;
-      seen.add(agentRaw);
+      const agentKey = fullSessionKey(agents[i]);
+      if (seen.has(agentKey)) continue;
+      seen.add(agentKey);
       subagents.push(agents[i]);
-      const nested = homeRowsUnder(agentRaw, level, seen, subagents);
+      const nested = homeRowsUnder(agentKey, level, seen, subagents);
       for (let j = 0; j < nested.length; j++) out.push(nested[j]);
     }
     return out;
@@ -461,9 +490,10 @@ function buildHostTree(
   byRawId.forEach((summary: SessionSummary, rawId: string): void => {
     if (!isUserOrigin(summary) || isArchived(rawId)) return;
     if (showsBelow(summary)) return;
-    const seen: Set<string> = new Set([rawId]);
+    const key = fullSessionKey(summary);
+    const seen: Set<string> = new Set([key]);
     const subagents: SessionSummary[] = [];
-    const children = homeRowsUnder(rawId, 1, seen, subagents);
+    const children = homeRowsUnder(key, 1, seen, subagents);
     annotatePlaces(children);
     const ownWaits = sessionWaits(summary);
     const ownRuns = sessionWorking(summary);
@@ -508,16 +538,16 @@ function buildHostTree(
     const started = startedTaskSteps(task);
     for (let j = 0; j < started.length; j++) {
       const step = started[j];
-      const sessionId = step.sessionId ? stripHostPrefix(hostId, step.sessionId) : undefined;
-      const stepSession = sessionId ? byRawId.get(sessionId) : undefined;
+      const sessionKey = step.sessionId && step.sessionId.length > 0 ? stepSessionKey(hostId, step.sessionId) : undefined;
+      const stepSession = sessionKey !== undefined ? index.byFullId.get(sessionKey) : undefined;
       const stepSubagents: SessionSummary[] = [];
       let nested: HomeChild[] = [];
       for (const round of taskStepSessions(step)) {
-        const id = stripHostPrefix(hostId, round);
-        if (seen.has(id)) continue;
-        seen.add(id);
+        const key = stepSessionKey(hostId, round);
+        if (seen.has(key)) continue;
+        seen.add(key);
         // The row is of the last round, so it has the agents of that one alone.
-        nested = nested.concat(homeRowsUnder(id, 2, seen, id === sessionId ? stepSubagents : []));
+        nested = nested.concat(homeRowsUnder(key, 2, seen, key === sessionKey ? stepSubagents : []));
       }
       children.push(makeStepChild(hostId, step, stepSession, stepSubagents));
       for (let k = 0; k < nested.length; k++) children.push(nested[k]);
@@ -627,6 +657,7 @@ export function buildHomeGroups(
   const running: HomeNode[] = [];
   const recent: HomeNode[] = [];
   const sources = new WorkflowSources(sessions, others);
+  const index = buildSessionIndex(sessions, taskSessions, tasks, sources);
 
   hostIds.forEach((hostId: string): void => {
     const nodes = buildHostTree(
@@ -634,7 +665,8 @@ export function buildHomeGroups(
       sessionsByHost.get(hostId) ?? [],
       tasksByHost.get(hostId) ?? [],
       projectsByHost !== undefined ? (projectsByHost[hostId] ?? []) : [],
-      sources
+      sources,
+      index
     );
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];

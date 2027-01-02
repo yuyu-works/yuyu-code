@@ -313,10 +313,10 @@ export class ViewerSession {
     )
   }
 
-  async writeClip(id: string, bytes: Uint8Array): Promise<void> {
+  async writeClip(id: string, bytes: Uint8Array): Promise<false | void> {
     const route = this.hands
     if (this.over || !route || route.viewer.id !== id) throw new Error('Clipboard route changed')
-    await route.viewer.clip.write(id, bytes)
+    return route.viewer.clip.write(id, bytes)
   }
 
   /** What the window says to the host. */
@@ -399,7 +399,7 @@ export class ViewerSession {
         ('action' in event && event.action === 'up') ||
         (event.kind === 'zoom' && event.phase === 'end')
       if ((stale && !release) || !this.track(event)) return
-      if (hands?.sharesClipboard && !this.paused && mayCopy(event)) {
+      if (hands?.sharesClipboard && !this.paused && mayCopy(event, this.pressed)) {
         this.quietAfter = performance.now() + COPY_WINDOW_MS
       }
     } else if (message.type === 'input.releaseAll') {
@@ -409,7 +409,8 @@ export class ViewerSession {
       if (stale) return
     } else if (message.type === 'clipboard') {
       // Sync belongs to the computer. Only an explicit paste targets a display.
-      if (this.paused || this.mode === 'view' || (message.paste && stale)) return
+      if (this.paused || this.mode === 'view' || (message.paste && stale))
+        return this.reportUnsent(message)
       this.quietAfter = performance.now() + COPY_WINDOW_MS
     } else if (message.type === 'session.takeOver' || message.type === 'session.setMode') {
       if (message !== this.modeRequest) return
@@ -621,6 +622,11 @@ export class ViewerSession {
         const afterSeq = this.seqBase === null ? this.lastSeq : message.afterSeq + this.seqBase
         return this.toWindow({ ...message, afterSeq })
       }
+    }
+    // The sound stays on the old line until the control has moved as well.
+    if (message.type === 'audio.mute.state') {
+      if (carrier === this.announced) this.toWindow(message)
+      return
     }
     // Clipboard changes follow control, which can lag behind the picture.
     if (message.type === 'clipboard.image' || message.type === 'clipboard.files') {
@@ -1017,8 +1023,15 @@ export class ViewerSession {
     for (const { message } of this.waiting ?? []) {
       if (message.type === 'input' || message.type === 'input.releaseAll')
         this.writeControl(message, null)
+      else this.reportUnsent(message)
     }
     this.waiting = null
+  }
+
+  /** The window takes a text for shared once it was sent, so it has to hear of one that was not. */
+  private reportUnsent(message: RemoteDesktopViewerToHostControl): void {
+    if (message.type !== 'clipboard' || message.part !== 0) return
+    this.options.send({ type: 'clip', viewerId: this.hands?.viewer.id ?? '', unsent: message.id })
   }
 
   private dropped(carrier: Carrier): void {

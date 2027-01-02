@@ -65,7 +65,9 @@ import {
   useFormDraft,
 } from '@renderer/stores/form-drafts'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
-import { useOtherHosts } from '@renderer/stores/hosts'
+import { BOT_WORK_SPEND_FEATURE } from '@shared/remote/protocol'
+import { WorkModelRow } from './work-model-row'
+import { useHostWelcomes, useOtherHosts } from '@renderer/stores/hosts'
 import {
   openBot,
   openBotEditor,
@@ -108,6 +110,7 @@ interface NewBotDraft {
   syncMode: BotSyncMode
   newLevel: BotGrantLevel
   picked: AgentChoice | null
+  work?: AgentChoice
 }
 
 /** The level an example suggests for the resources added after it. */
@@ -243,6 +246,7 @@ function NewBotForm({
       grants: prefill?.grants ?? [],
       syncMode: DEFAULT_BOT_SYNC_MODE,
       newLevel: exampleLevel(start?.id),
+      work: prefill?.work,
       picked: prefill
         ? { agentId: prefill.agentId, model: prefill.model, effort: prefill.effort }
         : null,
@@ -282,6 +286,8 @@ function NewBotForm({
   // New session's default agent on the home host, on its own model, until the user picks another.
   const hostDefault = useHostDefaultAgent(home)
   const defaultAgent = useAgentsStore((s) => resolveHostDefaultAgent(home, s, hostDefault))
+  const supportsWork = useHostWelcomes(home, BOT_WORK_SPEND_FEATURE)
+  const [work, setWork] = useState(initial.work)
   const [picked, setPicked] = useState<AgentChoice | null>(initial.picked)
   const values: NewBotDraft = {
     name,
@@ -299,6 +305,7 @@ function NewBotForm({
     syncMode,
     newLevel,
     picked,
+    work,
   }
   const latestValuesRef = useRef(values)
   useEffect(() => {
@@ -403,7 +410,7 @@ function NewBotForm({
     if (next === home || saving) return
     if (prefill || readFormDraft(draftKey)) {
       discardDraft()
-      const moved: NewBotDraft = { ...values, grants: [], picked: null }
+      const moved: NewBotDraft = { ...values, grants: [], picked: null, work: undefined }
       keepFormDraft(newBotDraftKey(next, { example, prefill }), next, moved)
       if (grants.length > 0) toast(t('create.grantsDropped'))
     }
@@ -450,6 +457,7 @@ function NewBotForm({
               agentId: choice.agentId,
               model: choice.model,
               effort: choice.effort,
+              ...(supportsWork && work ? { work } : {}),
               grants,
               limits,
               roleMarkdown: role,
@@ -736,6 +744,15 @@ function NewBotForm({
             </div>
           </div>
 
+          {prefill?.work && choice && supportsWork && (
+            <WorkModelRow
+              home={home}
+              owner={name}
+              chat={choice}
+              work={work}
+              onChange={(next) => setWork(next ?? undefined)}
+            />
+          )}
           <section className="k-group kbn-group">
             <header className="ui-sg-head ui-ss-head">
               <span>

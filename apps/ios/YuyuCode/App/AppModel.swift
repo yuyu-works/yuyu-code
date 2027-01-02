@@ -98,6 +98,7 @@ final class AppModel {
     let companyWatch = CompanyServerWatch()
     let teams = TeamsModel()
     var ownComputers: [KnownHost] = []
+    var ownComputersOpened = true
     var offline = false
     var account: AccountModel
     let overview = OverviewReads()
@@ -142,6 +143,7 @@ final class AppModel {
     @ObservationIgnored let voiceInputs = NSHashTable<VoiceInputController>.weakObjects()
     @ObservationIgnored let outgoingDrafts = NSMapTable<NSURL, DraftStore>.strongToWeakObjects()
     var interruptedVoiceRevision = 0
+    var newSessionOwner = DraftStore.NewSessionOwner(nil)
     @ObservationIgnored var draftStore: DraftStore
     @ObservationIgnored var followAccountTask: Task<Void, Never>?
     @ObservationIgnored var policyExpiry: Task<Void, Never>?
@@ -163,7 +165,8 @@ final class AppModel {
       let store =
         sample
         ? InstanceStore(
-          file: FileManager.default.temporaryDirectory.appending(path: "yuyu-sample-instances-\(UUID().uuidString).json"),
+          file: FileManager.default.temporaryDirectory.appending(
+            path: "yuyu-sample-instances-\(UUID().uuidString).json"),
           officialOrigin: services.account.absoluteString,
           managedConfig: { nil })
         : InstanceStore(officialOrigin: services.account.absoluteString)
@@ -301,7 +304,13 @@ final class AppModel {
   private var _paths: [AppSection: [AppRoute]] = [:] {
     didSet { if isSample { keepToSample(oldValue) } }
   }
+  private struct PendingMissingHost {
+    let hostId: String
+    let retry: (AppModel) -> Void
+  }
+
   @ObservationIgnored private var _artifactLink: Task<Void, Never>?
+  @ObservationIgnored private var _pendingMissingHost: PendingMissingHost?
   private var _botChatAsked: BotChatAsked?
   private var _pendingExternalBackfill: PendingExternalBackfill?
   @ObservationIgnored private var _listActs = false
@@ -322,6 +331,7 @@ final class AppModel {
   private var _pairing: PairingStart? {
     didSet { if isSample && pairing != nil { leaveSample?(.addComputer) } }
   }
+  let shortcutWindow = RemoteDesktopShortcutStore.Window()
   private var _remoteDesktop: RemoteDesktopTarget? {
     didSet { if isSample && remoteDesktop != nil { turnDown { remoteDesktop = nil } } }
   }
@@ -376,6 +386,10 @@ final class AppModel {
   private var artifactLink: Task<Void, Never>? {
     get { navigationTarget._artifactLink }
     set { navigationTarget._artifactLink = newValue }
+  }
+  private var pendingMissingHost: PendingMissingHost? {
+    get { navigationTarget._pendingMissingHost }
+    set { navigationTarget._pendingMissingHost = newValue }
   }
   /// The Bot chat last archived or deleted from its row on Home, for a page that shows it.
   var botChatGone: BotChatGone? {
@@ -492,6 +506,8 @@ final class AppModel {
   }
   /// The first window keeps the existing on-disk draft. Concurrent windows use separate slots.
   var newSessionDraftSlot: Int { navigationTarget._newSessionDraftSlot }
+  var newSessionOwner: DraftStore.NewSessionOwner { core.newSessionOwner }
+  @ObservationIgnored var newSessionEditor: (id: UUID, save: () -> Void)?
 
   var hasOpenNewSessionInAnyWindow: Bool {
     core.allModels.contains { window in
@@ -975,7 +991,8 @@ final class AppModel {
     core = root.core
     isRootBacking = false
     // Adopt navigation staged at launch only once. Other windows share the send queue, not the UI.
-    _overviewStore = root.core.hasAdoptedInitialNavigation
+    _overviewStore =
+      root.core.hasAdoptedInitialNavigation
       ? OverviewStore(sharing: root._overviewStore) : root._overviewStore
     if !core.hasAdoptedInitialNavigation {
       core.hasAdoptedInitialNavigation = true
@@ -989,6 +1006,7 @@ final class AppModel {
       _paths = root._paths
       _botChatAsked = root._botChatAsked
       _pendingExternalBackfill = root._pendingExternalBackfill
+      _pendingMissingHost = root._pendingMissingHost
       _youInList = root._youInList
       _openedPairing = root._openedPairing
       _toast = root._toast
@@ -1001,6 +1019,7 @@ final class AppModel {
       root._paths = [:]
       root._botChatAsked = nil
       root._pendingExternalBackfill = nil
+      root._pendingMissingHost = nil
       root._youInList = false
       root._openedPairing = nil
       root._toast = nil
@@ -1067,16 +1086,43 @@ final class AppModel {
     }
   }
 
-  /// Clears matching split-view session selections across every open window (e.g. after archiving
-  /// a session or removing a paired computer).
+  /// Dismisses presented sheets in the navigation target's window so links opened from a sheet
+  /// make way without closing sheets in sibling iPad windows.
+  func dismissSheetsInWindow() {
+    let targetWindow =
+      navigationTarget.attachedWindow
+      ?? UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .first { $0.activationState == .foregroundActive }?
+      .keyWindow
+    guard let root = targetWindow?.rootViewController, root.presentedViewController != nil else { return }
+    root.dismiss(animated: true)
+  }
+
+  /// Clears matching split-view session selections and non-Home split-root sessions across every
+  /// open window (e.g. after archiving a session or removing a paired computer).
   private func clearSelectionAcrossWindows(matching predicate: (SessionRef) -> Bool) {
-    for window in core.liveWindows {
+    for window in core.allModels {
       if let selected = window._selection, predicate(selected) {
         window._selection = nil
       }
-    }
-    if let root = core.rootApp, let selected = root._selection, predicate(selected) {
-      root._selection = nil
+      guard window._usesSplitSelection, let path = window._paths[.home], !path.isEmpty else { continue }
+      let trimmed = TabletSplitLayout.strippingClearedRootSession(
+        from: path,
+        matching: predicate,
+        rootSession: {
+          if case .session(let ref) = $0 { return ref }
+          return nil
+        },
+        panelSession: {
+          switch $0 {
+          case .sessionPanel(let ref, _), .workbenchPanel(let ref, _): return ref
+          default: return nil
+          }
+        })
+      if trimmed.count != path.count {
+        window._paths[.home] = trimmed
+      }
     }
   }
 
@@ -1311,6 +1357,7 @@ final class AppModel {
     }
     let previousHosts = allHosts
     let previousCache = deviceCache
+    if !discardingCurrent { saveNewSessionEditors() }
     let previousDrafts = draftStore
     if !discardingCurrent { outgoingDrafts.setObject(previousDrafts, forKey: previousDrafts.folder as NSURL) }
     shared = nil
@@ -1348,6 +1395,7 @@ final class AppModel {
       window._remoteDesktop = nil
       window._newSession = nil
       window._pendingExternalBackfill = nil
+      window._pendingMissingHost = nil
       window.sessionFocusStack.removeAll()
     }
     if discardingCurrent {
@@ -1422,10 +1470,13 @@ final class AppModel {
   private func readOwnComputers() {
     guard activeInstance.isPrivate else {
       ownComputers = []
+      core.ownComputersOpened = true
       return
     }
     let scope = InstanceStorageScope(instance: .official())
-    var hosts = KnownHostStore(file: scope.knownHostsFile()).hosts
+    let store = KnownHostStore(file: scope.knownHostsFile())
+    core.ownComputersOpened = store.readout != .unavailable
+    var hosts = store.hosts
     do {
       let signedIn = try AccountStore(scope: scope).signedInId()
       hosts.removeAll { $0.belongsElsewhere(signedIn: signedIn) }
@@ -1441,6 +1492,7 @@ final class AppModel {
     /// Stages example server instances for preview galleries and simulator screenshots.
     func stageGalleryInstances(_ list: [ServerInstance], activeId: String, ownComputers: [KnownHost] = []) {
       self.ownComputers = ownComputers
+      core.ownComputersOpened = true
       companyServersEnabled = true
       instances = list
       if let active = list.first(where: { $0.id == activeId }) ?? list.first {
@@ -1469,6 +1521,20 @@ final class AppModel {
     }
   }
 
+  private func saveNewSessionEditors() {
+    for window in core.allModels {
+      window.newSessionEditor?.save()
+      window.newSessionEditor = nil
+    }
+  }
+
+  func claimNewSessionDrafts() {
+    guard newSessionOwner.id != nil, newSessionOwner.id == account.status.account?.profile.id else { return }
+    let editing = core.allModels.compactMap { $0.newSessionEditor == nil ? nil : $0.newSessionDraftSlot }
+    _ = draftStore.selectNewSessionOwner(
+      account.status, replacing: newSessionOwner, hosts: knownHosts, excluding: Set(editing))
+  }
+
   /// Reads the account at launch once the app is in front, and once signed in tries every host
   /// again at once, the relay now within reach.
   private func followAccount() {
@@ -1478,12 +1544,25 @@ final class AppModel {
     followAccountTask?.cancel()
     let statuses = account.statuses()
     let initialAccountId = account.signedInId.value
+    core.newSessionOwner = DraftStore.NewSessionOwner(initialAccountId)
+    claimNewSessionDrafts()
     followAccountTask = Task { [weak self] in
       var signedIn: Bool?
       var accountId = initialAccountId
       for await status in statuses {
         guard let self, !Task.isCancelled else { return }
         let id = status.account?.profile.id
+        if status != .signingIn, id == account.signedInId.value, id != newSessionOwner.id {
+          let store = draftStore
+          saveNewSessionEditors()
+          if newSessionOwner.id == nil {
+            await store.flushAndWait()
+          } else {
+            store.flush()
+          }
+          guard !Task.isCancelled, store === draftStore else { return }
+          core.newSessionOwner = store.selectNewSessionOwner(status, replacing: newSessionOwner, hosts: knownHosts)
+        }
         if status != .signingIn, id != accountId {
           overviewStore.discardPendingAnswers()
           overview.clear()
@@ -1503,10 +1582,17 @@ final class AppModel {
         if signedIn == false && now { allHosts.forEach { host in Task { await host.remote?.retry() } } }
         // Hosts of another account than this one end their connections; the others are tried again.
         if status != .signingIn && id != accountId {
+          var filteredHostIds: Set<String> = []
           for host in allHosts {
             host.isolateHeldShares(for: id)
             agentInbox.clearPendingReads(hostId: host.id)
-            if host.belongsElsewhere(signedIn: id) { agentInbox.removeHost(host.id) }
+            if host.belongsElsewhere(signedIn: id) {
+              agentInbox.removeHost(host.id)
+              filteredHostIds.insert(host.id)
+            }
+          }
+          if !filteredHostIds.isEmpty {
+            pruneFilteredHostNavigation(for: filteredHostIds)
           }
           // What was queued while signed out waits for a computer this iPhone keeps after signing in.
           if accountId != nil { prunePendingSharesForAccountChange(activeAccountId: id) }
@@ -1521,6 +1607,59 @@ final class AppModel {
         if foreground, status != .signingIn, signedIn != now { receiveShares() }
         signedIn = now
       }
+    }
+  }
+
+  /// Clears local navigation state (split selection, pushed stacks, host filter, and host-scoped
+  /// modals/focus) pointing at computers filtered out for another account, without touching drafts
+  /// or account data.
+  func pruneFilteredHostNavigation(for filteredHostIds: Set<String>) {
+    guard !filteredHostIds.isEmpty else { return }
+    var nextHostFilter = hostFilter
+    let beforeFocus = focusedSession
+    for window in core.allModels {
+      let result = FilteredHostNavigation.prune(
+        selection: window._selection,
+        paths: window._paths,
+        section: window._section,
+        homeSection: .home,
+        hostFilter: nextHostFilter,
+        filteredHostIds: filteredHostIds,
+        selectionHostId: { $0.hostId },
+        routeHostId: { $0.filteredHostId }
+      )
+      nextHostFilter = result.hostFilter
+      if result.selection != window._selection {
+        window._selection = result.selection
+      }
+      if result.paths != window._paths {
+        window._paths = result.paths
+      }
+      if result.section != window._section {
+        window._section = result.section
+      }
+      if let target = window._remoteDesktop, filteredHostIds.contains(target.hostId) {
+        window._remoteDesktop = nil
+      }
+      if let target = window._addingProject, filteredHostIds.contains(target.hostId) {
+        window._addingProject = nil
+      }
+      if let target = window._pinning, filteredHostIds.contains(target.host.id) {
+        window._pinning = nil
+      }
+      if let asked = window._botChatAsked, filteredHostIds.contains(asked.chat.hostId) {
+        window._botChatAsked = nil
+      }
+      if let backfill = window._pendingExternalBackfill, filteredHostIds.contains(backfill.hostId) {
+        window._pendingExternalBackfill = nil
+      }
+      window.sessionFocusStack.removeAll { filteredHostIds.contains($0.ref.hostId) }
+    }
+    if nextHostFilter != hostFilter {
+      hostFilter = nextHostFilter
+    }
+    if focusedSession != beforeFocus, foreground {
+      NotificationsModel.shared.syncLiveActivitiesNow(force: true)
     }
   }
 
@@ -1750,11 +1889,15 @@ final class AppModel {
       model.remember(host)
       return model
     }
-    // The computer chosen last time, while this device still knows it.
+    // The computer chosen last time, while this device still shows it for the signed-in account.
     if let id = defaults.string(forKey: activeInstance.storageScope.hostFilterDefaultsKey),
-      allHosts.contains(where: { $0.id == id })
+      hosts.contains(where: { $0.id == id })
     {
       hostFilter = id
+    }
+    let filteredHostIds = Set(otherAccountHosts.map(\.id))
+    if !filteredHostIds.isEmpty {
+      pruneFilteredHostNavigation(for: filteredHostIds)
     }
     syncOwnRelays()
     phase = .main
@@ -1769,16 +1912,24 @@ final class AppModel {
     addKnownHosts()
     startHosts()
     NotificationsModel.shared.syncAll()
+    resolvePendingMissingHost()
   }
 
   /// Reads again what a launch before the first unlock could not, once the device is unlocked or
   /// the app is in front, should the notice of the unlock have been missed.
   private func readAgain() {
     readKnownHosts()
+    claimNewSessionDrafts()
     #if DEBUG
       if WelcomeGallery.isOn { return }
     #endif
     guard !isSample, sample == nil, !companyServersEnabled || instanceStore.knowsActiveInstance else { return }
+    #if DEBUG
+      if !YouGallery.isOn { readOwnComputers() }
+    #else
+      readOwnComputers()
+    #endif
+    resolvePendingMissingHost()
     if !localMode && !account.isSignedIn && defaults.bool(forKey: "localMode") { localMode = true }
     if phase == .welcome && defaults.bool(forKey: "welcomeFinished") {
       phase = .main
@@ -1801,6 +1952,7 @@ final class AppModel {
     // The extensions keep the keys of the computers known now, and none when starting empty.
     NotificationsModel.shared.flushPushHosts()
     NotificationsModel.shared.syncAll()
+    resolvePendingMissingHost()
     // With nothing left to list, the app starts over at the welcome page, as on first launch.
     if allHosts.isEmpty && !account.isSignedIn && knownHostsIssue == nil {
       defaults.set(false, forKey: "welcomeFinished")
@@ -1823,9 +1975,15 @@ final class AppModel {
   func restorePairedComputers() {
     guard knownHosts.readout.opened else { return }
     addKnownHosts()
+    #if DEBUG
+      if !YouGallery.isOn { readOwnComputers() }
+    #else
+      readOwnComputers()
+    #endif
     startHosts()
     NotificationsModel.shared.flushPushHosts()
     NotificationsModel.shared.syncAll()
+    resolvePendingMissingHost()
   }
 
   func continueAfterLocalNetworkNote() {
@@ -2343,7 +2501,29 @@ final class AppModel {
     backgroundTask = .invalid
   }
 
+  static var computerNotPairedMessage: String {
+    String(localized: "This phone is not paired with that computer.", table: "Yuyu")
+  }
+
   func host(_ id: String) -> HostModel? { hosts.first { $0.info.id == id } }
+
+  /// Where a step's session lives: `taskHost` for a local step, the paired computer for a remote
+  /// step, or nil when this phone is not paired with that computer.
+  func stepHost(otherHostId: String?, from taskHost: HostModel) -> HostModel? {
+    guard let otherHostId, !otherHostId.isEmpty, otherHostId != taskHost.id else { return taskHost }
+    return host(otherHostId)
+  }
+
+  func stepHost(for sessionId: String, in view: TaskView?, summary: TaskSummary? = nil, from taskHost: HostModel)
+    -> HostModel?
+  {
+    let other = view?.otherHost(of: sessionId) ?? summary?.otherHost(of: sessionId)
+    return stepHost(otherHostId: other, from: taskHost)
+  }
+
+  func showComputerNotPaired() {
+    toast = Toast(message: Self.computerNotPairedMessage, action: String(localized: "OK")) {}
+  }
 
   /// Returns the host only if it is still paired to this device as a recognizable Bot home host.
   func pairedBotHomeHost(_ id: String) -> HostModel? {
@@ -2407,6 +2587,74 @@ final class AppModel {
     let homeId = resolveBotHomeHost(for: ref, on: fallbackHost.id, snapshots: snapshots)
     guard let home = pairedBotHomeHost(homeId), let bot = home.bot(ref.botId) else { return nil }
     return (bot, home)
+  }
+
+  /// Resolves the Bot chat route for a `bot_main` session when the Bot and its matching chat
+  /// exist; returns nil otherwise without falling back to the Bot's default chat.
+  func botChatRoute(for session: SessionSummary?, on host: HostModel) -> BotChatRoute? {
+    guard let session, session.isBotMain, let owner = session.bot,
+      let found = resolveBot(for: owner, fallbackHost: host),
+      let chat = found.bot.chats?.first(where: { $0.sessionId == session.id })
+    else { return nil }
+    return BotChatRoute(hostId: found.host.id, botId: found.bot.id, chatId: chat.id)
+  }
+
+  /// Opens a session's matched Bot chat when it is a `bot_main` conversation, otherwise opens
+  /// the session itself.
+  func openSessionOrBotChat(
+    _ sessionId: String,
+    on host: HostModel,
+    summary: SessionSummary? = nil,
+    regular: Bool = false,
+    inPlace: Bool = false
+  ) {
+    if let route = botChatRoute(for: summary ?? host.summary(sessionId), on: host) {
+      if inPlace {
+        openInPlace(.botChat(route))
+      } else {
+        open(.botChat(route))
+      }
+    } else if inPlace {
+      let ref = SessionRef(hostId: host.id, sessionId: sessionId)
+      prefetch(ref)
+      openInPlace(.session(ref))
+    } else {
+      open(SessionRef(hostId: host.id, sessionId: sessionId), regular: regular)
+    }
+  }
+
+  /// Opens a Bot work session on its executing computer, or alerts when that computer is unpaired.
+  func openBotWorkSession(
+    _ sessionId: String?,
+    targetHostId: String?,
+    fallbackHost: HostModel,
+    regular: Bool = false
+  ) {
+    switch BotWorkSessionTarget.resolve(
+      sessionId: sessionId,
+      targetHostId: targetHostId,
+      fallbackHostId: fallbackHost.id,
+      isPaired: { host($0) != nil })
+    {
+    case .open(let hostId, let id):
+      open(SessionRef(hostId: hostId, sessionId: id), regular: regular)
+    case .computerNotPaired:
+      showComputerNotPaired()
+    case nil:
+      break
+    }
+  }
+
+  /// Resolves whether a Bot sender's Inbox row or "Full session" opens a Bot page or its session.
+  func inboxBotTarget(for thread: InboxSenderThread) -> InboxBotTarget {
+    let host = host(thread.hostId)
+    return thread.botTarget(
+      summary: host?.summary(thread.latest.sessionId),
+      bot: host?.bot(thread.sender.id)
+    ) { ref in
+      guard let host else { return nil }
+      return resolveBot(for: ref, fallbackHost: host)?.host.id
+    }
   }
 
   /// 在首页编辑电脑顺序时重排当前可见主机，同时保留其他账号主机的原槽位。
@@ -2553,7 +2801,7 @@ final class AppModel {
     }
     pendingExternalBackfill = nil
     resignKeyboardInWindow()
-    if usesSplitSelection, case .session(let ref) = route {
+    if usesSplitSelection, section == .home, case .session(let ref) = route {
       paths[stack] = []
       selection = ref
     } else if case .artifact = route {
@@ -2640,6 +2888,8 @@ final class AppModel {
       return
     }
     if case .newSession? = paths[stack]?.last { paths[stack]?.removeLast() }
+    var target = target
+    target.owner = newSessionOwner
     open(.newSession(target))
   }
 
@@ -2911,6 +3161,7 @@ final class AppModel {
       return
     }
     artifactLink?.cancel()
+    pendingMissingHost = nil
     if openMarketplaceLink(url) { return }
     if let address = ArtifactLink.address(from: url) {
       if let link = ArtifactLink(address) { return follow(link) }
@@ -2954,7 +3205,9 @@ final class AppModel {
       )
     case "bot-deliverable":
       guard let hostId = query["host"] else { return }
-      guard let targetHost = host(hostId) else { return offerOwnComputer(hostId) }
+      guard let targetHost = host(hostId) else {
+        return offerOwnComputer(hostId) { $0.handle(url, regular: $0.usesSplitSelection) }
+      }
       let requestId = query["request"]
       if let sessionId = query["session"], !sessionId.isEmpty {
         openExternalSession(
@@ -2990,7 +3243,9 @@ final class AppModel {
       openExternalBot(BotRef(hostId: hostId, botId: id), writes: query["write"] != nil)
     case "project":
       guard let hostId = query["host"], let path = query["path"] else { return }
-      guard host(hostId) != nil else { return offerOwnComputer(hostId) }
+      guard host(hostId) != nil else {
+        return offerOwnComputer(hostId) { $0.handle(url, regular: $0.usesSplitSelection) }
+      }
       teams.close()
       section = .home
       selection = nil
@@ -3004,14 +3259,40 @@ final class AppModel {
     }
   }
 
-  /// A notification can come from one of the user's own computers while a company server is in use: the picker shows
-  /// them, to switch back.
-  private func offerOwnComputer(_ hostId: String) {
-    if ownComputers.contains(where: { $0.id == hostId }) { pickingComputer = true }
+  /// Handles an external link or notification whose target computer is not among visible hosts.
+  private func offerOwnComputer(_ hostId: String, retry: @escaping (AppModel) -> Void) {
+    switch MissingComputerDisposition.resolve(
+      hostId: hostId,
+      ownComputerIds: Set(ownComputers.map(\.id)),
+      otherAccountHostIds: Set(otherAccountHosts.map(\.id)),
+      knownHostsOpened: knownHosts.readout.opened,
+      ownComputersOpened: !activeInstance.isPrivate || core.ownComputersOpened)
+    {
+    case .pickOwnComputer:
+      pickingComputer = true
+    case .otherAccount:
+      toast = Toast(message: ClosingReason.otherAccount.notice, action: String(localized: "OK")) {}
+    case .waitForReadout:
+      pendingMissingHost = PendingMissingHost(hostId: hostId, retry: retry)
+    case .notPaired:
+      showComputerNotPaired()
+    }
+  }
+
+  private func resolvePendingMissingHost() {
+    guard knownHosts.readout.opened, !activeInstance.isPrivate || core.ownComputersOpened else { return }
+    for window in core.allModels {
+      guard let pending = window._pendingMissingHost else { continue }
+      window._pendingMissingHost = nil
+      pending.retry(window)
+    }
   }
 
   private func openOverviewDetail(_ route: OverviewDetailRoute) {
-    guard pairedBotHomeHost(route.hostId) != nil else { return offerOwnComputer(route.hostId) }
+    pendingMissingHost = nil
+    guard pairedBotHomeHost(route.hostId) != nil else {
+      return offerOwnComputer(route.hostId) { $0.openOverviewDetail(route) }
+    }
     showOverview()
     open(.overviewDetail(route))
   }
@@ -3022,7 +3303,10 @@ final class AppModel {
       active.openExternalInboxItem(hostId: hostId, itemId: itemId, sessionId: sessionId)
       return
     }
-    guard pairedBotHomeHost(hostId) != nil else { return offerOwnComputer(hostId) }
+    pendingMissingHost = nil
+    guard pairedBotHomeHost(hostId) != nil else {
+      return offerOwnComputer(hostId) { $0.openExternalInboxItem(hostId: hostId, itemId: itemId, sessionId: sessionId) }
+    }
     let item = agentInbox.item(hostId: hostId, itemId: itemId)?.item
     if let sessionId, let item, item.sessionId != sessionId {
       return openExternalSession(hostId: hostId, sessionId: sessionId, regular: usesSplitSelection)
@@ -3046,7 +3330,14 @@ final class AppModel {
       return
     }
     artifactLink?.cancel()
-    guard let host = host(hostId) else { return offerOwnComputer(hostId) }
+    pendingMissingHost = nil
+    guard let host = host(hostId) else {
+      return offerOwnComputer(hostId) {
+        $0.openExternalSession(
+          hostId: hostId, sessionId: sessionId, regular: $0.usesSplitSelection,
+          hintRoutine: hintRoutine, revealRequestId: revealRequestId)
+      }
+    }
     teams.close()
     let ref = SessionRef(hostId: hostId, sessionId: sessionId)
     prefetch(ref)
@@ -3100,7 +3391,10 @@ final class AppModel {
       return
     }
     artifactLink?.cancel()
-    guard let host = host(ref.hostId) else { return offerOwnComputer(ref.hostId) }
+    pendingMissingHost = nil
+    guard let host = host(ref.hostId) else {
+      return offerOwnComputer(ref.hostId) { $0.openExternalBot(ref, text: text, writes: writes) }
+    }
     teams.close()
     section = .home
     selection = nil
@@ -3124,7 +3418,12 @@ final class AppModel {
       return
     }
     artifactLink?.cancel()
-    guard let host = host(hostId) else { return offerOwnComputer(hostId) }
+    pendingMissingHost = nil
+    guard let host = host(hostId) else {
+      return offerOwnComputer(hostId) {
+        $0.openExternalTask(hostId: hostId, taskId: taskId, regular: $0.usesSplitSelection)
+      }
+    }
     teams.close()
     if regular && usesSplitSelection {
       pendingExternalBackfill = nil
@@ -3154,12 +3453,15 @@ final class AppModel {
       return
     }
     artifactLink?.cancel()
+    pendingMissingHost = nil
     pendingExternalBackfill = nil
     let scoped = ExternalNavigationPlanner.needsHostScopedPush(
       targetHostId: hostId, currentHostFilter: hostFilter)
     section = .home
     if selection != nil { selection = nil }
-    paths[.home] = [.usage(hostId: scopeToSender || scoped ? hostId : nil, agent: agent, request: UsageRequest(part: .quota))]
+    paths[.home] = [
+      .usage(hostId: scopeToSender || scoped ? hostId : nil, agent: agent, request: UsageRequest(part: .quota))
+    ]
   }
 
   /// Push a scoped page only when the computer filter would hide the requested routine.
@@ -3169,6 +3471,7 @@ final class AppModel {
       return
     }
     artifactLink?.cancel()
+    pendingMissingHost = nil
     pendingExternalBackfill = nil
     let needsScopedPush = ExternalNavigationPlanner.needsHostScopedPush(
       targetHostId: hostId, currentHostFilter: hostFilter)

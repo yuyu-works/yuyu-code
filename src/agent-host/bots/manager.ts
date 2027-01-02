@@ -477,6 +477,7 @@ import {
   userBlocksOf,
   cleanText,
 } from './chat-text'
+import { contextChat, compactChat, type CompactChat } from './compact-chat'
 import {
   RUNTIME_SAVE_MS,
   TEMP_SWEEP_EVERY_MS,
@@ -496,6 +497,7 @@ import {
   WAIT_HOST_MS,
   HANDOVER_END_MS,
   WAITING_HOST_RECONCILE_MS,
+  DELIVERY_PROJECT_RECHECK_COOLDOWN_MS,
   REMOTE_PERMISSION_RECHECK_MS,
   REMOTE_PERMISSION_RETRY_MS,
   REPORT_DEBOUNCE_MS,
@@ -554,6 +556,7 @@ import {
   sendRemoteResume,
 } from './remote-resume'
 import { projectRequestForClient } from './client-requests'
+import { applyWork, syncWork, withOverrides, workModel } from './work-model'
 import { botChangeError, assertBotAgentUsable, highPlanUsage } from './agent-checks'
 import { remoteToolEntryToSnapshot, sendRemoteWork } from './remote-work'
 import { RemoteWorkRetries, type RemoteWorkRetry } from './remote-work-retry'
@@ -931,8 +934,10 @@ export class BotManager {
     string,
     { failures: number; nextRetryAt: number; stopped: boolean }
   >()
-  /** Projects whose deliveries are being rechecked; true when asked again meanwhile. */
-  private readonly deliveryRechecks = new Map<string, boolean>()
+  /** Projects whose deliveries are currently being rechecked. */
+  private readonly deliveryRechecks = new Set<string>()
+  /** Next timestamp a per-(host, project) turn-end sibling recheck may run. */
+  private readonly deliveryRecheckCooldowns = new Map<string, number>()
   private readonly lastWorkTurnEndedAt = new Map<string, number>()
   /** Work can give up one slot with several independent permission requests still open. */
   private readonly heldAnswers = new HeldWorkAnswers()
@@ -2066,6 +2071,7 @@ export class BotManager {
     this.deliveryTriage.clearAll()
     this.targets.invalidateRemoteTargets()
     this.deliveryCleanupFailures.clear()
+    this.deliveryRecheckCooldowns.clear()
     this.finishingRequests.clear()
     this.reportingRequests.clear()
     this.autoArchivingWork.clear()
@@ -5740,6 +5746,7 @@ export class BotManager {
       agentId: draft.agentId,
       model: draft.model ?? null,
       effort: draft.effort ?? null,
+      ...(draft.work ? { work: draft.work } : {}),
       grants,
       limits,
       ...(channels && Object.keys(channels).length > 0 ? { channels } : {}),
@@ -5890,6 +5897,7 @@ export class BotManager {
         if (changes.model !== undefined) next.model = changes.model
         if (changes.effort !== undefined) next.effort = changes.effort
       }
+      applyWork(next, changes.work)
       if (changes.chatLevel === null) delete next.chatLevel
       else if (changes.chatLevel !== undefined) next.chatLevel = changes.chatLevel
       if (nextGrants !== null) {
@@ -6055,7 +6063,12 @@ export class BotManager {
         }),
       ).catch(() => {})
     }
-    if (writeOutcome.roleWritten || writeOutcome.roleExternalChanged || grantsChanged) {
+    if (
+      writeOutcome.roleWritten ||
+      writeOutcome.roleExternalChanged ||
+      grantsChanged ||
+      changes.work !== undefined
+    ) {
       for (const sessionId of this.openChatSessions(next)) {
         this.deps.sessions.markBotContextDirty?.(sessionId)
       }
@@ -6459,11 +6472,11 @@ export class BotManager {
           },
         )
       }
-      const targetModel = this.modelFor(targetBot, targetBot.agentId, undefined)
+      const worker = workModel(targetBot, {}, this.deps.sessions)
       await this.assertUnattendedPlanQuota(
         targetBot,
-        targetBot.agentId,
-        targetModel,
+        worker.agentId,
+        worker.model,
         { kind: 'handoff', sessionId: sourceSessionId ?? '' },
         false,
         undefined,
@@ -7015,6 +7028,7 @@ export class BotManager {
           limits,
           updatedAt: now,
         }
+        syncWork(next, item.work, this.deps.settings().addedAgents)
         const wasRelocated = Boolean(latest.relocatedTo)
         if (isBotSyncMode(item.syncMode)) {
           if (item.syncMode === 'replica') {
@@ -7175,7 +7189,7 @@ export class BotManager {
           botHandle: next.handle,
         })
       }
-      if (syncOutcome.roleChanged) {
+      if (syncOutcome.roleChanged || !isDeepStrictEqual(next.work, prevBot.work)) {
         for (const sessionId of this.openChatSessions(next)) {
           this.deps.sessions.markBotContextDirty?.(sessionId)
         }
@@ -7242,6 +7256,7 @@ export class BotManager {
       createdAt: now,
       updatedAt: now,
     }
+    syncWork(created, item.work, this.deps.settings().addedAgents)
     const syncedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
     await this.writeBot(created.id, async () => {
       await this.moves.checkResume(created.id)
@@ -9904,12 +9919,7 @@ export class BotManager {
     if (agentId !== bot.agentId) {
       assertBotAgentUsable(agentId, this.deps.agents(), this.deps.settings())
     }
-    return {
-      ...bot,
-      agentId,
-      model: this.modelFor(bot, agentId, start.model),
-      effort: this.effortFor(bot, agentId, start.effort),
-    }
+    return { ...bot, ...withOverrides(bot, start) }
   }
 
   /**
@@ -10897,6 +10907,12 @@ export class BotManager {
     return this.buildMainContextPreamble(bot, sessionId, options)
   }
 
+  compactChat(botId: string, sessionId: string, chatId?: string): CompactChat | null {
+    const bot = this.bots.get(botId)
+    if (!bot || this.disposed || bot.relocatedTo || this.moves.isMoving(botId)) return null
+    return compactChat(bot, contextChat(bot, sessionId, chatId), this.storage.workspaceDir(botId))
+  }
+
   /** Builds the system preamble injected into one of a Bot's chats (the main one when absent). */
   private async buildMainContextPreamble(
     bot: Bot,
@@ -10906,15 +10922,7 @@ export class BotManager {
     const role = (await this.refreshRole(bot.id)).markdown.trim()
     const chatSessionId =
       sessionId ?? (options?.chatId ? undefined : (bot.mainSessionId ?? undefined))
-    const chat =
-      botChatOfSession(bot, chatSessionId) ??
-      (options?.chatId
-        ? (botChats(bot).find(
-            (item) =>
-              item.id === options.chatId &&
-              (item.sessionId === null || item.sessionId === chatSessionId),
-          ) ?? null)
-        : null)
+    const chat = contextChat(bot, chatSessionId, options?.chatId)
     const otherChat = chat !== null && chat.kind !== 'main' && !isBotDefaultChat(bot, chat)
     const agentTitle = chat ? chatTitleForAgent(chat) : ''
     const level = chat ? botChatLevel(bot, chat) : this.chatLevelOf(bot, chatSessionId)
@@ -12517,9 +12525,7 @@ export class BotManager {
       )
     }
     const projectName = authorized.project.name
-    const agentId = params.agentId ?? bot.agentId
-    const model = this.modelFor(bot, agentId, params.model)
-    const effort = this.effortFor(bot, agentId, params.effort)
+    const { agentId, model, effort } = workModel(freshBot, params, this.deps.sessions)
     const rawGranted = grantLevelForTarget(
       freshBot.grants,
       temporary,
@@ -13250,18 +13256,6 @@ export class BotManager {
     }
   }
 
-  /** The model asked for, or else the Bot's own when the work runs on the Bot's agent. */
-  private modelFor(bot: Bot, agentId: AgentId, asked: string | null | undefined): string | null {
-    if (asked !== undefined) return cleanText(asked)
-    return agentId === bot.agentId ? cleanText(bot.model) : null
-  }
-
-  /** The effort asked for, or else the Bot's own when the work runs on the Bot's agent. */
-  private effortFor(bot: Bot, agentId: AgentId, asked: string | null | undefined): string | null {
-    if (asked !== undefined) return cleanText(asked)
-    return agentId === bot.agentId ? cleanText(bot.effort) : null
-  }
-
   /**
    * 在 Bot 自身工作区启动无需项目授权的工作会话：按目标 Bot 对话/配置级别（或外部入口上限）与发起方上限取较小值，
    * 双方均允许 full 时继承 Full access，并遵循显式降级的 level / mode 约束。
@@ -13290,8 +13284,7 @@ export class BotManager {
         { reason: 'daily_limit' },
       )
     }
-    const agentId = params.agentId ?? bot.agentId
-    const model = this.modelFor(bot, agentId, params.model)
+    const { agentId, model, effort } = workModel(bot, params, this.deps.sessions)
     await this.assertUnattendedPlanQuota(
       bot,
       agentId,
@@ -13364,7 +13357,6 @@ export class BotManager {
         : null
     const requestedRole =
       typeof params.role === 'string' && params.role.trim() !== '' ? params.role.trim() : null
-    const effort = this.effortFor(bot, agentId, params.effort)
     const projectPath = await this.storage.ensureWorkspace(bot.id)
     const turnOrigin = leastTrusted(
       params.turnOrigin,
@@ -21194,7 +21186,7 @@ export class BotManager {
       ) {
         return 'gone'
       }
-      if (answer.code !== 'not_found' && answer.code !== 'outdated') options.onUnread?.()
+      options.onUnread?.(answer.code)
       return 'kept'
     }
     const refused = refusalOf(answer.data)
@@ -21207,8 +21199,8 @@ export class BotManager {
   }
 
   /**
-   * Local recheck of other uncleaned delivered cards in the same project. It inspects each of
-   * their worktrees, so work that ends meanwhile gets one more pass instead of one beside it.
+   * Local recheck of other due uncleaned deliveries in the same project, coalesced and cooled
+   * down per (host, project).
    */
   private async recheckProjectDeliveries(
     projectPath: string,
@@ -21217,32 +21209,25 @@ export class BotManager {
   ): Promise<void> {
     if (this.disposed || !projectPath) return
     const key = `${targetHostId ?? ''}\0${pathKey(projectPath, this.deps.platform)}`
-    if (this.deliveryRechecks.has(key)) {
-      this.deliveryRechecks.set(key, true)
+    if (
+      this.deliveryRechecks.has(key) ||
+      this.now() < (this.deliveryRecheckCooldowns.get(key) ?? 0)
+    ) {
       return
     }
-    this.deliveryRechecks.set(key, false)
+    this.deliveryRechecks.add(key)
     try {
-      await this.recheckProjectDeliveriesOnce(projectPath, targetHostId, excludeRequestId)
-      while (this.deliveryRechecks.get(key) && !this.disposed) {
-        this.deliveryRechecks.set(key, false)
-        await this.recheckProjectDeliveriesOnce(projectPath, targetHostId)
+      const checked = await this.deliveryActions.recheckProjectDeliveriesOnce(
+        projectPath,
+        targetHostId,
+        excludeRequestId,
+      )
+      if (checked && !this.disposed) {
+        this.deliveryRecheckCooldowns.set(key, this.now() + DELIVERY_PROJECT_RECHECK_COOLDOWN_MS)
       }
     } finally {
       this.deliveryRechecks.delete(key)
     }
-  }
-
-  private async recheckProjectDeliveriesOnce(
-    projectPath: string,
-    targetHostId: string | null,
-    excludeRequestId?: string,
-  ): Promise<void> {
-    await this.deliveryActions.recheckProjectDeliveriesOnce(
-      projectPath,
-      targetHostId,
-      excludeRequestId,
-    )
   }
 
   /** Tells a work session on another computer what the user answered on its delivery card. */

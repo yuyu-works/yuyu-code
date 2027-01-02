@@ -387,6 +387,7 @@ import {
 } from './marketplace/extension-tools'
 import type { BotChannelCredentials } from './bots/channels/manager'
 import { BotManager } from './bots/manager'
+import { botSpend, sessionSpend } from './bots/spend'
 import { botRemoteHandoffRpcHandlers, botToolsCrossHostDeps } from './bots/remote-handoffs'
 import { dropAddedWorkspaces } from './bots/own-workspace'
 import { resultsSinceMessage } from './bots/routine-results'
@@ -675,7 +676,7 @@ import {
 } from './storage'
 import { sendsFile } from './sends'
 import { sideHandlers } from './host/side-handlers'
-import { fromThere, startTaskOnce } from './host/sent-once'
+import { createRoutineOnce, fromThere, startTaskOnce } from './host/sent-once'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { ThreadStore } from './threads/store'
 import { UsageManager } from './usage/manager'
@@ -3521,6 +3522,7 @@ export class AgentHost {
         },
       },
       router: this.mcpRouter,
+      codexStdio: this.mcpRouter.codexStdio,
       terminal: {
         key: () => this.terminalKey,
         caller: (agent, cwd) => this.terminalCaller(agent, cwd),
@@ -4337,6 +4339,13 @@ export class AgentHost {
       },
       mcp: {
         bridged: () => this.mcpBridge !== null,
+        revokeCodexStdio: (sessionId) => this.mcpRouter.codexStdio.forget(sessionId),
+        codexStdio: (sessionId) => {
+          const port = this.artifactService.listeningPort
+          return this.mcpBridge && port
+            ? this.mcpRouter.codexStdio.access(sessionId, this.mcpBridge, port)
+            : undefined
+        },
         servers: (sessionId, record, connection, suggests, plan = true, route = 'http', ver) => {
           // Third-party custom providers on Claude Code often do not support Anthropic's Tool
           // Search `defer_loading` beta and fall back to eagerly declaring every MCP tool schema
@@ -4502,8 +4511,9 @@ export class AgentHost {
             ]),
           )
         },
-        detached: (sessionId, stays) => {
+        detached: (sessionId, stays, keepSubagents) => {
           this.mcpProblems.detached(sessionId)
+          this.mcpRouter.codexStdio.forget(sessionId, keepSubagents)
           if (stays) this.artifactService.rest(sessionId)
           else this.artifactService.revoke(sessionId)
           this.artifacts.stopUsing(sessionId)
@@ -4700,6 +4710,8 @@ export class AgentHost {
       botChatCeiling: (botId, sessionId) => this.bots?.chatCeiling(botId, sessionId) ?? 'full',
       botTurnCeiling: (sessionId, sender) => this.bots?.turnCeiling(sessionId, sender) ?? null,
       botChatName: (botId, sessionId) => this.bots?.chatName(botId, sessionId) ?? null,
+      botCompactChat: (botId, sessionId, chatId) =>
+        this.bots?.compactChat(botId, sessionId, chatId) ?? null,
       botChatAutoTitleEligible: (sessionId, botId) =>
         this.bots?.canAutoTitleChatSession(sessionId, botId) ?? false,
       onBotChatTitleChanged: (sessionId, title, source) => {
@@ -7112,7 +7124,10 @@ export class AgentHost {
       this.computer?.settingsChanged()
     }
     if ((previous.replyCards ?? 'auto') !== (next.replyCards ?? 'auto')) {
-      this.sessions.replyCardsChanged()
+      this.sessions.discardPrepared('replyCards')
+    }
+    if ((previous.codexMcpOnDemand !== false) !== (next.codexMcpOnDemand !== false)) {
+      this.sessions.discardPrepared('codexMcpOnDemand')
     }
     if (this.localHostName() !== previousHostName) {
       this.bots.hostNameChanged()
@@ -12343,7 +12358,8 @@ export class AgentHost {
         })
         return restored
       },
-      'market.rollBackSkill': ({ id }) => this.marketSkills.rollBackSkill(id, this.saveSkill),
+      'market.rollBackSkill': ({ id, updatedAt }) =>
+        this.marketSkills.rollBackSkill(id, this.saveSkill, updatedAt),
       'market.builtinSkills': () => this.marketSkills.builtinSkills(),
       'market.skillTerminal': () => this.skillTerminal.rows(),
       'market.setSkillTerminal': async ({ agentId, on }) => {
@@ -13362,7 +13378,7 @@ export class AgentHost {
       'sessions.takeReturned': ({ sessionId }, { portId }) =>
         sessions.takeReturned(sessionId, portId),
       'routines.list': () => routines.list(),
-      'routines.create': (draft) => routines.create(draft),
+      'routines.create': (draft) => createRoutineOnce(sessions.sends, routines, draft),
       'routines.update': ({ routineId, changes, shown }, { device }) =>
         routines.update(routineId, changes, undefined, shown, undefined, device),
       'routines.delete': ({ routineId }) => routines.delete(routineId),
@@ -13381,6 +13397,8 @@ export class AgentHost {
       'routines.countRemoved': (params) => routines.countRemoved(params),
       'routines.markSeen': ({ routineId }) => routines.markSeen(routineId),
       'bots.list': () => this.bots.list(),
+      'bots.spend': (params) =>
+        botSpend(params, this.usage, sessions, this.bots.pages, (call) => this.botRemoteCall(call)),
       'bots.get': ({ botId }) => this.bots.get(botId),
       'bots.chats': (params) => this.bots.pages.chats(params),
       'bots.requests': (params) => this.bots.pages.requests(params),
@@ -14098,6 +14116,8 @@ export class AgentHost {
           clock,
           model === undefined && project === undefined ? undefined : { model, project },
         ),
+      'usage.sessions': (params) =>
+        sessionSpend(this.usage, sessions.allRecords(), new Set(params.sessionIds), params),
       'usage.total': ({ from, to }) => this.usage.total(from, to),
       'usage.status': () => this.usage.status(),
       'usage.sync': () => this.usage.sync(),

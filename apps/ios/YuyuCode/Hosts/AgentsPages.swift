@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A computer's agents: one row for each with its plan and how much of it is used, the accounts of
 /// one agent together; then what new sessions start with, what happens when a plan runs out, and
@@ -254,8 +254,9 @@ struct AgentsPage: View {
       Section {
         SetSwitch(
           Text("Carry on once the plan resets"), note: Text("A session that stopped goes on by itself"),
-          on: Binding(get: { on }, set: { change(HostSettingsPatch().continueAfterLimit($0)) }))
-          .disabled(!host.state.isConnected)
+          on: Binding(get: { on }, set: { change(HostSettingsPatch().continueAfterLimit($0)) })
+        )
+        .disabled(!host.state.isConnected)
         ForEach(ownAgents, id: \.id) { agent in
           AgentQuotaPolicyRow(host: host, agent: agent)
         }
@@ -541,6 +542,15 @@ private struct StartedSessionsSection: View {
             on: Binding(get: { shortCache }, set: { apply(HostSettingsPatch().idleCompactShortCache($0)) }))
         }
       }
+    }
+    if let compactBotMain = idle.compactBotMain {
+      SetSwitch(
+        Text("Compact idle Bot main chats", tableName: "Yuyu"),
+        note: Text(
+          "Compacts once before the cache expires so the next call uses less quota. Claude Code only.",
+          tableName: "Yuyu"
+        ),
+        on: Binding(get: { compactBotMain }, set: { apply(HostSettingsPatch().idleCompactBotMain($0)) }))
     }
   }
 

@@ -61,6 +61,7 @@ export interface BotRequestPage<T = StoredRequest> {
 
 /** A session a request ran in. */
 export interface BotWorkSession {
+  hostName?: string
   /** Null for the computer the Bot lives on. */
   hostId: string | null
   sessionId: string

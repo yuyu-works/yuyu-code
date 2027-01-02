@@ -1594,10 +1594,10 @@
       }
     },
     "pet": {
-      "next": "Next pet",
-      "hide": "Hide pet",
-      "choose": "Choose pet…",
-      "hidden": "Pet hidden",
+      "next": "Next companion",
+      "hide": "Hide companion",
+      "choose": "Choose companion…",
+      "hidden": "Companion hidden",
       "greetings": {
         "newyear": "Happy New Year!",
         "eve": "Happy Lunar New Year’s Eve",
@@ -2088,6 +2088,8 @@
     "sessionNotFound": "Session not found",
     "sessionNotFoundOnHost": "This session could not be found on {{host}}. It may have been deleted, or the computer may still be syncing.",
     "sessionNotFoundBody": "This session could not be found. It may have been deleted, or its computer may still be syncing.",
+    "hostUnpairedTitle": "That computer is not paired",
+    "hostUnpairedBody": "Pair the computer that has this session to open it.",
     "hostUnknownTitle": "Couldn't tell which computer owns this session",
     "hostUnknownBody": "Kettu will not fall back to this computer to avoid opening the wrong session. Reconnect the paired computer and try again.",
     "stopped": "{{agent}} stopped",

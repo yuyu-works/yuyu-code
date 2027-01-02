@@ -173,6 +173,17 @@
   color: var(--thread-ink);
 }
 
+.k-oi-row > .k-oi-row__title:only-child {
+  align-self: flex-start;
+  margin-inline-start: 42px;
+  margin-top: max(1px, calc((12px * var(--ui-scale) * var(--line-height-ui) - 19px) / 2));
+  margin-bottom: max(0px, calc(12px * var(--ui-scale) * var(--line-height-ui) / 2 + 9.5px));
+}
+
+.k-oi-row[data-new] > .k-oi-row__title:only-child {
+  margin-inline-start: 57px;
+}
+
 .k-oi-row__time {
   flex: none;
   font-size: calc(12px * var(--ui-scale));

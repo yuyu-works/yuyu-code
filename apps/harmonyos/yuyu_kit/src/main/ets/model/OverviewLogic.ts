@@ -1,5 +1,6 @@
 import type { SessionSummary } from './DomainModels';
 import type { HomeChild, HomeNode } from './HomeTree';
+import { stepSessionHost } from './WorkflowModels';
 import type { StepState, TaskStepSummary } from './WorkflowModels';
 
 export type OverviewSide = 'overview' | 'inbox';
@@ -114,12 +115,28 @@ export function followTaskState(
     let row = waiting.find((r: FollowTaskWaitingRow): boolean =>
       r.waits && r.isTask && r.hostId === node.hostId && r.itemId === task.id);
     if (!row && !node.ownWaits) {
-      const child = node.children.find((c: HomeChild): boolean => c.waits);
+      const skipSteps = task.status === 'cancelled';
       const waits = (s: SessionSummary): boolean => s.phase === 'needs_you' || s.pendingRequestCount > 0;
-      const asking = child?.session && waits(child.session) ? child.session : child?.subagents.find(waits);
-      const id = asking?.id ?? child?.sessionId;
-      row = waiting.find((r: FollowTaskWaitingRow): boolean => r.waits && !r.isTask &&
-        r.hostId === node.hostId && (r.itemId === id || r.hostId + '/' + r.itemId === id));
+      for (let i = 0; i < node.children.length && !row; i++) {
+        const child = node.children[i];
+        if ((skipSteps && child.kind === 'step') || !child.waits) continue;
+        const candidates: SessionSummary[] = [];
+        if (child.session && waits(child.session)) candidates.push(child.session);
+        for (let j = 0; j < child.subagents.length; j++) {
+          if (waits(child.subagents[j])) candidates.push(child.subagents[j]);
+        }
+        for (let j = 0; j < candidates.length && !row; j++) {
+          const asking = candidates[j];
+          const stepHost = asking.hostId || stepSessionHost(node.hostId, asking.id);
+          row = waiting.find((r: FollowTaskWaitingRow): boolean => r.waits && !r.isTask &&
+            r.hostId === stepHost && (r.itemId === asking.id || r.hostId + '/' + r.itemId === asking.id));
+        }
+        if (!row && child.sessionId) {
+          const stepHost = child.session?.hostId || stepSessionHost(node.hostId, child.sessionId);
+          row = waiting.find((r: FollowTaskWaitingRow): boolean => r.waits && !r.isTask &&
+            r.hostId === stepHost && (r.itemId === child.sessionId || r.hostId + '/' + r.itemId === child.sessionId));
+        }
+      }
     }
     const step = task.steps.find((s: TaskStepSummary): boolean => s.state === 'needs_you');
     const line = row?.ask ?? row?.line ?? (step ? waitingLine(step.displayName ?? step.name) : undefined);

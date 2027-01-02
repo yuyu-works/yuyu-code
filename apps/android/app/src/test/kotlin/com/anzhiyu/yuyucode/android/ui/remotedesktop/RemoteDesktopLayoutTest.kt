@@ -455,4 +455,173 @@ class RemoteDesktopLayoutTest {
         assertEquals(low, shift(low, tall, pointerY = 690f), 0.01f, "a small motion leaves the picture alone")
         assertEquals(40f, shift(low, tall, pointerY = 80f), 0.01f, "it stops where its top edge shows")
     }
+
+    @Test
+    fun `empty hand shortcuts match mainline geometry across phones tablets and cutouts`() {
+        val toolbarControls = listOf(
+            RemoteDesktopControl.ALL_WINDOWS,
+            RemoteDesktopControl.DESKTOP,
+            RemoteDesktopControl.KEYBOARD,
+            RemoteDesktopControl.CONTROLS,
+        )
+        // Phone upright (393x852), phone landscape (852x393, cutout), tablet upright (800x1280),
+        // tablet landscape (1280x800), unfolded (841x701), large font (1.3x).
+        val samples = listOf(
+            input(393f, 852f, 1920 to 1080, top = 24f, bottom = 24f),
+            input(852f, 393f, 1920 to 1080, side = 30f, bottom = 14f),
+            input(800f, 1280f, 1920 to 1080, top = 24f, bottom = 14f),
+            input(1280f, 800f, 1920 to 1080, top = 24f, bottom = 14f),
+            input(841f, 701f, 1920 to 1080, bottom = 24f),
+            input(360f, 800f, 1728 to 1117, bottom = 14f, fontScale = RemoteDesktopMetrics.MAX_FONT_SCALE),
+        )
+        for (sample in samples) {
+            val layout = remoteDesktopLayout(sample.copy(hasHandShortcuts = false))
+            assertEquals(null, layout.shortcuts)
+            assertEquals(null, layout.shortcutsBacking)
+            assertEquals(remoteDesktopLayout(sample), layout)
+            assertTrue(toolbarControls.all { it in layout.targets })
+            // Changing latencyHeight or showMouseKeys has zero effect when hasHandShortcuts is false.
+            val varied = remoteDesktopLayout(
+                sample.copy(hasHandShortcuts = false, showMouseKeys = false, latencyHeight = 88f),
+            )
+            assertEquals(layout, varied)
+            assertEquals(
+                layout.mouseArea(sample, toolbarVisible = true, covered = 0f, video = layout.picture),
+                varied.mouseArea(sample, toolbarVisible = true, covered = 0f, video = varied.picture),
+            )
+        }
+    }
+
+    @Test
+    fun `four toolbar buttons never move when hand shortcuts appear or disappear`() {
+        val toolbarControls = listOf(
+            RemoteDesktopControl.ALL_WINDOWS,
+            RemoteDesktopControl.DESKTOP,
+            RemoteDesktopControl.KEYBOARD,
+            RemoteDesktopControl.CONTROLS,
+        )
+        for (base in everyInput()) {
+            val empty = remoteDesktopLayout(base)
+            for (latency in listOf(0f, 48f, 88f)) {
+                for (mouse in listOf(true, false)) {
+                    val withHand = remoteDesktopLayout(
+                        base.copy(hasHandShortcuts = true, showMouseKeys = mouse, latencyHeight = latency),
+                    )
+                    assertEquals(empty.toolbar, withHand.toolbar) { "toolbar moved on $base" }
+                    assertEquals(empty.strip, withHand.strip) { "strip moved on $base" }
+                    assertEquals(empty.clear, withHand.clear) { "clear moved on $base" }
+                    assertEquals(empty.panel, withHand.panel) { "panel moved on $base" }
+                    for (control in toolbarControls) {
+                        assertEquals(empty.targets[control], withHand.targets[control]) {
+                            "$control moved on $base"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `upright phone and portrait tablet place 44dp strip above toolbar and shift mouse keys up`() {
+        for (base in listOf(
+            input(320f, 568f, 1920 to 1080, bottom = 14f),
+            input(360f, 800f, 1920 to 1080, bottom = 14f),
+            input(393f, 852f, 1728 to 1117, bottom = 34f),
+            input(800f, 1280f, 1920 to 1080, bottom = 14f),
+        )) {
+            val before = remoteDesktopLayout(base)
+            val after = remoteDesktopLayout(base.copy(hasHandShortcuts = true))
+            val strip = checkNotNull(after.shortcuts) { "Expected strip on $base" }
+            val backing = checkNotNull(after.shortcutsBacking)
+            assertFalse(after.sideways)
+            assertEquals(RemoteDesktopMetrics.SHORTCUT_HEIGHT, strip.height, 0.01f)
+            assertEquals(after.toolbar.top - RemoteDesktopMetrics.SHORTCUT_GAP, strip.bottom, 0.01f)
+            assertEquals(base.insetLeft, strip.left, 0.01f)
+            assertEquals(base.width - base.insetRight, strip.right, 0.01f)
+            assertTrue(backing.top <= strip.top && backing.bottom == after.toolbar.top)
+
+            // Left and right mouse keys lift by 52dp; middle and wheel remain clear above the strip.
+            val beforeLeft = before.targets.getValue(RemoteDesktopControl.LEFT)
+            val afterLeft = after.targets.getValue(RemoteDesktopControl.LEFT)
+            assertEquals(beforeLeft.center.y - RemoteDesktopMetrics.SHORTCUT_SHIFT, afterLeft.center.y, 0.01f)
+            for ((control, rect) in after.targets) {
+                assertFalse(rect.deflate(0.01f).overlaps(strip)) { "$control overlaps $strip on $base" }
+            }
+
+            // Zooming the picture down under the strip activates the backing flag.
+            assertFalse(after.shortcutsCover(Rect(0f, 0f, base.width, strip.top - 10f)))
+            val zoomed = TrackpadViewportState(area = after.viewportArea).applyPinchZoom(3f).drawn(after.picture)
+            assertTrue(after.shortcutsCover(zoomed)) { "Zoomed $zoomed should cover $strip" }
+        }
+    }
+
+    @Test
+    fun `landscape phone puts 64dp strip in left black bar or backed edge below latency`() {
+        // Wide left black bar (4:3 picture on 874x402 phone): fits cleanly inside black bar.
+        val wide = input(874f, 402f, 1024 to 768, bottom = 14f)
+        val wideLayout = remoteDesktopLayout(wide.copy(hasHandShortcuts = true, latencyHeight = 48f))
+        val wideStrip = checkNotNull(wideLayout.shortcuts)
+        assertTrue(wideLayout.sideways)
+        assertEquals(RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH, wideStrip.width, 0.01f)
+        assertTrue(wideStrip.right <= wideLayout.picture.left - 3.9f)
+        assertFalse(wideLayout.shortcutsCover(wideLayout.picture))
+        assertEquals(wide.insetTop + 8f + 48f + 6f, wideStrip.top, 0.01f)
+        for ((control, rect) in wideLayout.targets) {
+            assertFalse(rect.deflate(0.01f).overlaps(wideStrip)) { "$control overlaps $wideStrip" }
+        }
+
+        // Narrow left bar (16:9 picture with 30dp side cutouts on 800x360): pins to insetLeft and backs over video.
+        val tight = input(800f, 360f, 1920 to 1080, side = 30f, bottom = 14f)
+        val tightLayout = remoteDesktopLayout(tight.copy(hasHandShortcuts = true, latencyHeight = 0f))
+        val tightStrip = checkNotNull(tightLayout.shortcuts)
+        val tightBacking = checkNotNull(tightLayout.shortcutsBacking)
+        assertEquals(30f, tightStrip.left, 0.01f)
+        assertEquals(RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH, tightStrip.width, 0.01f)
+        assertTrue(tightLayout.shortcutsCover(tightLayout.picture))
+        assertEquals(0f, tightBacking.left, 0.01f)
+        assertEquals(tightStrip.right + 4f, tightBacking.right, 0.01f)
+        for ((control, rect) in tightLayout.targets) {
+            assertFalse(rect.deflate(0.01f).overlaps(tightStrip)) { "$control overlaps $tightStrip" }
+        }
+    }
+
+    @Test
+    fun `landscape tablet strip avoids the wheel when mouse keys are shown`() {
+        for ((w, h) in listOf(1280f to 800f, 1024f to 768f, 960f to 600f)) {
+            val base = input(w, h, 1920 to 1080, bottom = 14f)
+            val withMouse = remoteDesktopLayout(base.copy(hasHandShortcuts = true, showMouseKeys = true))
+            val strip = checkNotNull(withMouse.shortcuts)
+            val wheel = withMouse.targets.getValue(RemoteDesktopControl.WHEEL)
+            assertEquals(RemoteDesktopMetrics.SHORTCUT_HEIGHT, strip.height, 0.01f)
+            assertEquals(withMouse.toolbar.top - RemoteDesktopMetrics.SHORTCUT_GAP, strip.bottom, 0.01f)
+            assertTrue(strip.right <= wheel.left - 7.9f) { "strip $strip too close to wheel $wheel" }
+            assertEquals(8, withMouse.targets.size)
+            for ((control, rect) in withMouse.targets) {
+                assertFalse(rect.deflate(0.01f).overlaps(strip)) { "$control overlaps $strip" }
+            }
+
+            val noMouse = remoteDesktopLayout(base.copy(hasHandShortcuts = true, showMouseKeys = false))
+            assertEquals(w - base.insetRight, checkNotNull(noMouse.shortcuts).right, 0.01f)
+        }
+    }
+
+    @Test
+    fun `shortcutWidths keeps short rows unchanged and peeks the last item on long rows`() {
+        assertEquals(listOf(72f), shortcutWidths(room = 360f, natural = listOf(72f)))
+        assertEquals(listOf(72f, 84f, 68f), shortcutWidths(room = 360f, natural = listOf(72f, 84f, 68f)))
+        val twelve = List(12) { 78f }
+        val sized = shortcutWidths(room = 360f, natural = twelve)
+        assertEquals(12, sized.size)
+        assertTrue(sized.first() >= 78f)
+        var x = RemoteDesktopMetrics.KEY_ROW_PADDING
+        var peek = 0f
+        for (w in sized) {
+            if (x < 360f && x + w > 360f) {
+                peek = (360f - x) / w
+                break
+            }
+            x += w + RemoteDesktopMetrics.KEY_GAP
+        }
+        assertTrue(peek in 0.3f..0.7f) { "Expected peek in 0.3..0.7, got $peek (widths=$sized)" }
+    }
 }

@@ -101,25 +101,46 @@ private struct SetRowLayout: Layout {
     let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }
     let total = width.flatMap { $0.isFinite ? $0 : nil } ?? ideal.reduce(spacing, +)
     let end = ideal[1]
-    let under = large && end > total / 4
-    let room = under ? total : max(total / 2, total - ideal[0] - spacing)
-    let taken = min(end, room)
-    let offer = end <= room ? ProposedViewSize.unspecified : ProposedViewSize(width: taken, height: nil)
-    let left = end == 0 || under ? total : max(0, total - taken - spacing)
-    let words = subviews[0].sizeThatFits(ProposedViewSize(width: left, height: nil))
-    let tall = end == 0 ? 0 : subviews[1].sizeThatFits(offer).height
-    guard under else {
+    let preview = SettingsRowLayoutMath.arrange(
+      totalWidth: total,
+      wordsIdealWidth: ideal[0],
+      endIdealWidth: end,
+      leadingInset: 0,
+      spacing: spacing,
+      large: large
+    )
+    guard preview.stackedUnder else {
+      let offer =
+        preview.constrainEndWidth
+        ? ProposedViewSize(width: preview.endWidth, height: nil) : ProposedViewSize.unspecified
+      let words = subviews[0].sizeThatFits(ProposedViewSize(width: preview.wordsWidth, height: nil))
+      let tall = end == 0 ? 0 : subviews[1].sizeThatFits(offer).height
       let height = max(words.height, tall)
       return Plan(
-        words: CGRect(x: 0, y: (height - words.height) / 2, width: left, height: words.height),
-        end: CGRect(x: total - taken, y: (height - tall) / 2, width: taken, height: tall), offer: offer,
+        words: CGRect(x: 0, y: (height - words.height) / 2, width: preview.wordsWidth, height: words.height),
+        end: CGRect(x: preview.endX, y: (height - tall) / 2, width: preview.endWidth, height: tall),
+        offer: offer,
         size: CGSize(width: total, height: height))
     }
+    let words = subviews[0].sizeThatFits(ProposedViewSize(width: total, height: nil))
     let start =
-      subviews[0].dimensions(in: ProposedViewSize(width: left, height: nil))[explicit: .listRowSeparatorLeading] ?? 0
+      subviews[0].dimensions(in: ProposedViewSize(width: total, height: nil))[explicit: .listRowSeparatorLeading] ?? 0
+    let stacked = SettingsRowLayoutMath.arrange(
+      totalWidth: total,
+      wordsIdealWidth: ideal[0],
+      endIdealWidth: end,
+      leadingInset: start,
+      spacing: spacing,
+      large: true
+    )
+    let offer =
+      stacked.constrainEndWidth
+      ? ProposedViewSize(width: stacked.endWidth, height: nil) : ProposedViewSize.unspecified
+    let tall = end == 0 ? 0 : subviews[1].sizeThatFits(offer).height
     return Plan(
-      words: CGRect(x: 0, y: 0, width: left, height: words.height),
-      end: CGRect(x: min(max(0, start), total - taken), y: words.height + 6, width: taken, height: tall), offer: offer,
+      words: CGRect(x: 0, y: 0, width: stacked.wordsWidth, height: words.height),
+      end: CGRect(x: stacked.endX, y: words.height + 6, width: stacked.endWidth, height: tall),
+      offer: offer,
       size: CGSize(width: total, height: words.height + 6 + tall))
   }
 
@@ -164,7 +185,7 @@ struct SetRow<End: View>: View {
       HStack(spacing: 0) { end }
         .font(Typography.scaled(15, relativeTo: .subheadline))
         .foregroundStyle(Palette.ink2)
-        .lineLimit(1)
+        .lineLimit(SettingsRowLayoutMath.valueLineLimit(isAccessibilitySize: typeSize.isAccessibilitySize))
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .contentShape(Rectangle())
@@ -186,13 +207,16 @@ struct SetValue: View {
   var mono = false
   /// Where it is cut when it does not fit: the end, or the middle of a path.
   var cut: Text.TruncationMode?
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     if let text {
       text
         .font(mono ? Typography.mono(13.5, relativeTo: .footnote) : Typography.scaled(15, relativeTo: .subheadline))
         .foregroundStyle(Palette.ink2)
-        .lineLimit(1)
+        .lineLimit(SettingsRowLayoutMath.valueLineLimit(isAccessibilitySize: typeSize.isAccessibilitySize))
+        .fixedSize(horizontal: false, vertical: true)
+        .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
         .truncationMode(cut ?? (mono ? .middle : .tail))
         .monospacedDigit()
     }
