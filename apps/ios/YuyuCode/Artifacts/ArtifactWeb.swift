@@ -771,6 +771,8 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
   /// The address the view was told to load.
   var home: URL?
   var printing = false
+  /// Treat non-HTML main-frame responses (such as 404 text/plain for missing files) as failures.
+  var requireHTML = false
   var onBlocked: ((URL) -> Void)?
   var onLoaded: (() -> Void)?
   /// Only the interactive viewer tracks completed top-level HTML navigations for export.
@@ -833,9 +835,9 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
   }
 
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    receivedHTML = false
     guard let onMainPage else { return }
     pendingPage = navigation
-    receivedHTML = false
     onMainPage(webView, nil)
   }
 
@@ -843,6 +845,10 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     if let pendingPage, pendingPage === navigation {
       self.pendingPage = nil
       onMainPage?(webView, receivedHTML ? webView.url : nil)
+    }
+    if requireHTML && !receivedHTML {
+      onFailed?()
+      return
     }
     onLoaded?()
   }
