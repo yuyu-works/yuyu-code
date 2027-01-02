@@ -1173,19 +1173,20 @@ struct HomeView: View {
     else { return }
 
     let switchedToManual = previousSort != .custom
+    let onSuccess: (@MainActor () -> Void)?
+    if switchedToManual {
+      onSuccess = {
+        app.toast = Toast(message: String(localized: "Switched to manual order", table: "Yuyu")) {
+          withAnimation(.snappy(duration: 0.2)) {
+            item.setSessionSort(previousSort, order: previousOrder ?? [])
+          }
+        }
+      }
+    } else {
+      onSuccess = nil
+    }
     withAnimation(.snappy(duration: 0.2)) {
-      item.setSessionSort(
-        .custom,
-        order: order,
-        onSuccess: switchedToManual
-          ? {
-            app.toast = Toast(message: String(localized: "Switched to manual order", table: "Yuyu")) {
-              withAnimation(.snappy(duration: 0.2)) {
-                item.setSessionSort(previousSort, order: previousOrder ?? [])
-              }
-            }
-          } : nil
-      )
+      item.setSessionSort(.custom, order: order, onSuccess: onSuccess)
     }
   }
 
