@@ -1011,7 +1011,7 @@
     },
     "spareWorktrees": {
       "name": "Keep a worktree ready",
-      "description": "New sessions in projects you use often start right away. At most two are kept, cleared after 24 hours unused, and none when the disk is nearly full."
+      "description": "Prepare up to two worktrees while idle to speed up new sessions. Each takes the space of a full checkout. We try to remove unused copies after 24 hours and pause preparation when disk space is low."
     },
     "worktreeRoot": {
       "name": "Worktree location",

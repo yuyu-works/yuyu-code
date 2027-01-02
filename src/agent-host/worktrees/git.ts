@@ -653,7 +653,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     )
     if (check.kind !== 'ok') return check
     const { mainEntry, matched } = check
-
+    await spares?.opened(matched.path)
     const branch = matched.detached ? null : matched.branch
     const headOid = matched.head ?? (await resolveCommit(toplevel, 'HEAD').catch(() => null))
     const defaultResolved = mainEntry.bare
@@ -1200,7 +1200,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const info = await resolveRepoRoot(project)
     const { canonicalPath: canonicalProject, canonicalRepoRoot, isSubdir } = info
     const repoRoot = isSubdir ? canonicalRepoRoot : project
-
     const resolveSingleBase = async (): Promise<{ base: string; baseOid: string }> => {
       if (request.base === undefined) {
         const resolved = await resolveCurrentOrDefaultBase(repoRoot)
@@ -1213,7 +1212,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       }
       return resolved
     }
-
     const wanted = wantedBranch(request, random)
     const root = await rootFor(repoRoot, request.root)
     return inTurn([repoRoot], async () => {
@@ -1222,7 +1220,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         readRepoPreCheck(repoRoot),
       ])
       let lost = 0
-
+      let pool = isSubdir ? undefined : spares
       for (const branch of branchCandidates(wanted, MAX_SUFFIX, RANDOM_SUFFIXES, random)) {
         checkWorktreeBranch(branch)
         if (isTaken(pre.taken, branch, request.takenByPullRequest)) continue
@@ -1250,16 +1248,18 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           dirExistedBefore: false,
           worktreeAddSucceeded: false,
         }
-        const reused = await spares?.claim(repoRoot, root, branch, baseOid, request.forSession)
-        const add = () =>
-          runWorktreeAdd(
-            repoRoot,
-            folder,
-            ['worktree', 'add', '-b', branch, '--', folder, baseOid],
-            { target: attempt, branch },
-            pre.workersConfigured,
-          )
-        const result = reused ? null : await add()
+        const reused = await pool?.claim(repoRoot, root, branch, baseOid)
+        pool = undefined
+        if (reused === 'retry') continue
+        const result = reused
+          ? null
+          : await runWorktreeAdd(
+              repoRoot,
+              folder,
+              ['worktree', 'add', '-b', branch, '--', folder, baseOid],
+              { target: attempt, branch },
+              pre.workersConfigured,
+            )
         if (result && !ok(result)) {
           const collided = await isCollision(repoRoot, branch, result, attempt.branchExistedBefore)
           if (collided) {

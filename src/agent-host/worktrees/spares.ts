@@ -1,8 +1,19 @@
 // Only the host owns the ledger. Each checkout has an independent write-ahead record so
 // a slow refill never holds up a foreground add in this or another repository.
-import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, realpath, rmdir, statfs, unlink } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rmdir,
+  statfs,
+  unlink,
+} from 'node:fs/promises'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { isInside, samePath } from '../paths'
 import type { Platform } from '@shared/platform'
 import type { Exec } from '../git/exec'
 import { writeFileAtomic, type SessionRecord } from '../storage'
@@ -21,6 +32,8 @@ type Spare = {
   root: string
   common: string
   oid: string
+  config: string
+  slot?: string
   created: number
   state: 'building' | 'ready' | 'claimed'
   claim?: { branch: string; oid: string }
@@ -39,7 +52,7 @@ interface Options {
   now?: () => number
 }
 
-const folder = (s: Spare) => path.join(s.root, SPARES, s.id)
+const folder = (s: Spare) => path.join(s.root, SPARES, s.slot ?? '', s.id)
 async function free(root: string) {
   const { bsize, bavail } = await statfs(root)
   return bsize * bavail
@@ -47,10 +60,10 @@ async function free(root: string) {
 
 export class SpareWorktrees {
   private readonly entries = new Set<Spare>()
-  // Keep the claim on disk until the host has a session at its final path.
-  private readonly handed = new Set<Spare>()
+  private owner?: DatabaseSync
+  private unknown = 0
+  private wasBusy = false
   private readonly busy = new Set<Spare>()
-  private readonly expired = new Map<string, number>()
   private readonly ledger: string
   private readonly now: () => number
   private timer?: NodeJS.Timeout
@@ -89,19 +102,27 @@ export class SpareWorktrees {
 
   used() {
     this.next = this.now() + 30_000
-    this.schedule(this.loaded ? 30_000 : 0)
+    if (!this.timer) this.schedule(this.loaded ? 30_000 : 0)
   }
 
-  stop() {
+  async stop() {
     this.stopped = true
     clearTimeout(this.timer)
-    return this.running
+    try {
+      await this.running
+    } finally {
+      this.release()
+    }
+  }
+
+  private release() {
+    if (this.stopped && !this.running && !this.busy.size && this.owner?.isOpen) this.owner.close()
   }
 
   refresh() {
     return (this.running ??= this.maintain().finally(() => {
       this.running = undefined
-      if (!this.timer) this.schedule(this.next > this.now() ? 30_000 : 60_000)
+      if (!this.timer) this.schedule(this.next > this.now() ? this.next - this.now() : 30_000)
     }))
   }
 
@@ -114,7 +135,9 @@ export class SpareWorktrees {
   }
 
   private async forget(s: Spare) {
-    await unlink(this.file(s))
+    await unlink(this.file(s)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    })
     this.entries.delete(s)
   }
 
@@ -128,18 +151,45 @@ export class SpareWorktrees {
     return result.stdout
   }
 
-  private async allowed(repo: string, common: string) {
-    const keys = '^(core\\.(hookspath|sparsecheckout)|submodule\\.|lfs\\.)'
-    const args = ['config', '--get-regexp', keys]
-    const cfg = await this.options.exec('git', args, { cwd: repo, timeoutMs: 5000 })
-    if (cfg.failure || cfg.code !== 1) return false
-    if (await exists(path.join(common, 'hooks', 'post-checkout'))) return false
-    const info = path.join(common, 'info', 'attributes')
-    return !(await exists(info)) || !/filter=lfs/i.test(await readFile(info, 'utf8'))
+  // A detached checkout cannot reproduce branch-dependent includes. Never
+  // persist Git configuration values (which can include credentials).
+  private async configuration(repo: string, common: string) {
+    const [config, ...paths] = await Promise.all([
+      this.git(repo, ['config', '--includes', '--null', '--list']),
+      this.git(repo, ['var', 'GIT_ATTR_SYSTEM']),
+      this.git(repo, ['var', 'GIT_ATTR_GLOBAL']),
+    ])
+    const keys =
+      /^(includeif\.|extensions\.worktreeconfig|core\.(hookspath|sparsecheckout|attributesfile)|submodule\.|lfs\.)/i
+    const relevant = config
+      .split('\0')
+      .filter((line) => /^(core|extensions|filter|includeif|submodule|lfs)\./i.test(line))
+    if (
+      relevant.some((line) => keys.test(line) || /^core\.filemode\n(false|off|no|0)$/i.test(line))
+    )
+      return
+    for (const file of [
+      path.join(common, 'hooks', 'post-checkout'),
+      path.join(common, 'info', 'attributes'),
+      ...paths,
+    ]) {
+      if (!path.isAbsolute(file.trim()) || (await exists(file.trim()))) return
+    }
+    return createHash('sha256').update(relevant.join('\0')).digest('hex')
+  }
+
+  private async eligible(repo: string, root: string) {
+    const list = await this.git(repo, ['worktree', 'list', '--porcelain', '-z'])
+    const inside = (base: string) =>
+      samePath(root, base, this.options.platform) || isInside(root, base, this.options.platform)
+    return (
+      list.startsWith('worktree ') &&
+      !list.split('\0').some((row) => row.startsWith('worktree ') && inside(row.slice(9)))
+    )
   }
 
   private async fits(repo: string, oid: string, budget: number) {
-    const tree = await this.git(repo, ['ls-tree', '-rlz', oid], true)
+    const tree = await this.git(repo, ['ls-tree', '--full-tree', '-rlz', oid], true)
     for (const line of tree.split('\0')) {
       if (!line) continue
       const match = /^\d+ blob \w+ +(\d+)\t/.exec(line)
@@ -150,7 +200,7 @@ export class SpareWorktrees {
     if (tree.includes('.gitattributes\0')) {
       const result = await this.options.exec(
         'git',
-        ['grep', '-i', '-q', 'filter=lfs', oid, '--', '*.gitattributes'],
+        ['grep', '-i', '-q', 'filter', oid, '--', '*.gitattributes'],
         { cwd: repo, timeoutMs: 10_000 },
       )
       if (result.failure || result.code !== 1) return false
@@ -160,71 +210,91 @@ export class SpareWorktrees {
 
   private async load() {
     await mkdir(this.ledger, { recursive: true })
-    this.entries.clear()
+    // SQLite keeps this exclusive file lock across commits and releases it on
+    // process death. Never take over after starting with somebody else's snapshot.
+    const db = new DatabaseSync(path.join(this.ledger, 'owner.sqlite'))
+    try {
+      db.exec(
+        'PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS expired(repo TEXT PRIMARY KEY, at INTEGER); COMMIT',
+      )
+      this.owner = db
+    } catch (error) {
+      db.close()
+      this.stopped = true
+      this.warn(error)
+      return
+    }
     for (const name of await readdir(this.ledger)) {
       if (!/^spare-[a-f0-9-]{36}\.json$/.test(name)) continue
-      const s: Spare = JSON.parse(await readFile(path.join(this.ledger, name), 'utf8'))
-      if (
-        name !== s.id + '.json' ||
-        ![s.repo, s.root, s.common].every((p) => path.isAbsolute(p) && p === path.resolve(p)) ||
-        !OID.test(s.oid) ||
-        !Number.isFinite(s.created) ||
-        !['building', 'ready', 'claimed'].includes(s.state) ||
-        (s.claim && (!OID.test(s.claim.oid) || !checkWorktreeBranch(s.claim.branch)))
-      )
-        throw new Error('Invalid spare ledger')
-      this.entries.add(s)
+      try {
+        const s: Spare = JSON.parse(await readFile(path.join(this.ledger, name), 'utf8'))
+        if (
+          name !== s.id + '.json' ||
+          ![s.repo, s.root, s.common].every((p) => path.isAbsolute(p) && p === path.resolve(p)) ||
+          !OID.test(s.oid) ||
+          !/^[0-9a-f]{64}$/.test(s.config) ||
+          (s.slot !== undefined && !/^private-[a-zA-Z0-9]{6}$/.test(s.slot)) ||
+          !Number.isFinite(s.created) ||
+          !['building', 'ready', 'claimed'].includes(s.state) ||
+          (s.claim && (!OID.test(s.claim.oid) || !checkWorktreeBranch(s.claim.branch)))
+        )
+          throw new Error('Invalid spare ledger')
+        this.entries.add(s)
+      } catch (error) {
+        this.unknown++
+        this.warn('Kept invalid ' + name + ': ' + String(error))
+      }
     }
     this.loaded = true
   }
 
   private async maintain() {
     const o = this.options
+    if (this.stopped) return
     const records = o.sessions()
     if (!records) return
     const startup = !this.loaded
     if (startup) await this.load()
+    if (!this.owner) return
+    if (!o.idle()) this.wasBusy = true
+    else if (this.wasBusy) {
+      this.wasBusy = false
+      this.used()
+    }
+    const expired = this.owner.prepare('SELECT at FROM expired WHERE repo=?')
+    const used = (repo: string) => Number(expired.get(repo)?.at ?? 0)
     const recent = new Map<string, number>()
-    const inUse = new Set<string>()
     const cutoff = this.now() - 7 * DAY
     for (const { projectPath: repo, createdAt, worktree } of records) {
       if (!worktree) continue
-      inUse.add(worktree.path)
       if (
         !o.enabled() ||
         worktree.externalWorktree ||
         worktree.repositories?.length ||
-        createdAt < cutoff ||
-        createdAt <= (this.expired.get(repo) ?? 0)
+        createdAt < cutoff
       )
         continue
       if (createdAt > (recent.get(repo) ?? 0)) recent.set(repo, createdAt)
     }
-    for (const s of this.handed) {
-      if (inUse.has(this.destination(s)) || !(await exists(this.destination(s)))) {
-        await this.forget(s)
-        this.handed.delete(s)
-      }
-    }
     const top = [...recent]
-      .filter(([repo]) => o.includes(repo))
+      .filter(([repo, at]) => at > used(repo) && o.includes(repo))
       .sort((a, b) => b[1] - a[1])
       .slice(0, 2)
     for (const s of this.entries) {
       if (this.busy.has(s)) continue
       this.busy.add(s)
       try {
-        if (!(await exists(folder(s))) && (!s.claim || !(await exists(this.destination(s))))) {
+        // Once outside the spare root the directory can belong to a session
+        // on another host, even if this host has no record of that session.
+        if (!(await exists(folder(s)))) {
           this.warn('Missing ' + folder(s))
           if (await exists(path.dirname(folder(s)))) await this.forget(s)
           continue
         }
-        if (s.claim && inUse.has(this.destination(s)) && !(await exists(folder(s)))) {
-          await this.forget(s)
-          continue
-        }
+        if (await this.external(s)) continue
         const old = this.now() - s.created >= DAY
-        if (old) this.expired.set(s.repo, s.created)
+        if (old)
+          this.owner.prepare('INSERT OR REPLACE INTO expired VALUES (?,?)').run(s.repo, s.created)
         if (
           old ||
           s.state !== 'ready' ||
@@ -241,9 +311,8 @@ export class SpareWorktrees {
       }
     }
     for (const [repo, at] of top) {
-      if (this.entries.size >= 2 || !this.idle()) break
-      if (at <= (this.expired.get(repo) ?? 0) || [...this.entries].some((s) => s.repo === repo))
-        continue
+      if (this.entries.size + this.unknown >= 2 || !this.idle()) break
+      if (at <= used(repo) || [...this.entries].some((s) => s.repo === repo)) continue
       await this.prepare(repo).catch(this.warn)
     }
   }
@@ -253,21 +322,26 @@ export class SpareWorktrees {
   }
 
   private async prepare(repo: string) {
+    // Require a positive top-level match. The interactive resolver can fall
+    // back to the requested path on Git errors, which is unsafe here.
+    const top = (await this.git(repo, ['rev-parse', '--show-toplevel'])).trim()
+    if (!top || (await realpath(top)) !== repo) return
     const base = await this.base(repo)
     if (!base || !OID.test(base.baseOid)) return
     const root = await this.resolve(repo, this.options.root())
+    if (!(await this.eligible(repo, root))) return
     const available = await free(root)
     if (available < FLOOR) return
     const common = await this.common(repo)
     if ([...this.entries].some((s) => s.common === common)) return
     const oid = base.baseOid
-    if (!(await this.allowed(repo, common)) || !(await this.fits(repo, oid, available * 0.05)))
-      return
+    const config = await this.configuration(repo, common)
+    if (!config || !(await this.fits(repo, oid, available * 0.05))) return
     const parent = path.join(root, SPARES)
     await mkdir(parent, { recursive: true })
     if ((await realpath(parent)) !== parent || !this.idle() || !this.options.includes(repo)) return
     const id = 'spare-' + randomUUID()
-    const s: Spare = { id, root, repo, oid, common, created: this.now(), state: 'building' }
+    const s: Spare = { id, root, repo, oid, common, config, created: this.now(), state: 'building' }
     await this.save(s)
     this.entries.add(s)
     try {
@@ -289,18 +363,65 @@ export class SpareWorktrees {
     }
   }
 
-  private destination(s: Spare) {
-    return path.join(s.root, folderNameFor(s.claim!.branch, this.options.platform))
+  // Opening an external checkout transfers it permanently, including across
+  // restarts or when the other host does not own the maintenance lock.
+  async opened(dir: string) {
+    const id = path.basename(dir)
+    if (!/^spare-[a-f0-9-]{36}$/.test(id) || !dir.split(path.sep).includes(SPARES)) return
+    await mkdir(this.ledger, { recursive: true })
+    await writeFileAtomic(path.join(this.ledger, id + '.opened'), '', 0o600)
   }
 
-  private async verify(s: Spare, dir = folder(s)) {
+  private async external(s: Spare) {
+    if (await exists(path.join(this.ledger, s.id + '.opened'))) return true
+    const records = this.options.sessions()
+    if (!records) return true
+    const original = path.join(s.root, SPARES, s.id)
+    const paths = [original, folder(s)]
+    if (s.claim) paths.push(path.join(s.root, folderNameFor(s.claim.branch, this.options.platform)))
+    for (const { worktree } of records) {
+      if (!worktree || !paths.some((dir) => samePath(worktree.path, dir, this.options.platform)))
+        continue
+      await this.opened(original)
+      return true
+    }
+    return false
+  }
+
+  private async verify(s: Spare, dir = folder(s), final = false) {
     const gitDir = path.join(s.common, 'worktrees', s.id)
+    const [files, common, config] = await Promise.all([
+      readdir(gitDir),
+      this.common(s.repo),
+      this.configuration(s.repo, s.common),
+    ])
     if (
+      !this.owner?.isOpen ||
+      (await this.external(s)) ||
       (await realpath(dir)) !== dir ||
       (await realpath(gitDir)) !== gitDir ||
-      (await readFile(this.file(s), 'utf8')) !== JSON.stringify(s)
+      common !== s.common ||
+      (await readFile(this.file(s), 'utf8')) !== JSON.stringify(s) ||
+      files.some(
+        (name) =>
+          !['HEAD', 'ORIG_HEAD', 'gitdir', 'index', 'commondir', 'logs', 'refs'].includes(name),
+      ) ||
+      config !== s.config
     )
       throw new Error(`Kept unverified ${dir}`)
+    const history = await readFile(path.join(gitDir, 'logs', 'HEAD'), 'utf8')
+    const allowed = new Set([s.oid, s.claim?.oid])
+    if (
+      !history.endsWith('\n') ||
+      history
+        .trimEnd()
+        .split('\n')
+        .some((line) => {
+          const [from, to] = line.split(' ')
+          return !from || !to || (!/^0+$/.test(from) && !allowed.has(from)) || !allowed.has(to)
+        })
+    )
+      throw new Error('Unexpected spare HEAD history')
     const match = await verifyMutualWorktreeLinks(dir, gitDir, s.common, {
       platform: this.options.platform,
       canonical: realpath,
@@ -315,23 +436,48 @@ export class SpareWorktrees {
       this.git(dir, [...options, 'status', ...flags]),
       this.git(dir, ['ls-files', '-v', '-z']),
     ])
+    if (await this.external(s)) throw new Error('Worktree opened during validation')
     if (/(^|\0)[^H]/.test(index)) throw new Error(`Kept masked files in ${dir}`)
     const detached = `# branch.oid ${s.oid}\n# branch.head (detached)\n`
     const claimed = s.claim && `# branch.oid ${s.claim.oid}\n# branch.head ${s.claim.branch}\n`
-    if (status !== detached && status !== claimed) throw new Error(`Kept changed spare ${dir}`)
+    const switched = s.claim && `# branch.oid ${s.claim.oid}\n# branch.head (detached)\n`
+    if (
+      final ? status !== claimed : status !== detached && status !== switched && status !== claimed
+    )
+      throw new Error(`Kept changed spare ${dir}`)
+  }
+
+  // An old pathname can be written again, even after a clean status. Only
+  // operate on a fresh private name and check again after the atomic rename.
+  private async isolate(s: Spare, claim?: Spare['claim']) {
+    await this.verify(s)
+    if (claim && (!this.options.enabled() || !this.options.includes(s.repo)))
+      throw new Error('Spare disabled')
+    if (!s.slot) {
+      const old = folder(s)
+      const parent = await mkdtemp(path.join(path.dirname(old), 'private-'))
+      if ((await realpath(parent)) !== parent) throw new Error('Spare root changed')
+      s.state = 'claimed'
+      s.slot = path.basename(parent)
+      await this.save(s)
+      if (await this.external(s)) throw new Error('Worktree is in use')
+      await this.git(s.repo, ['worktree', 'move', '--', old, folder(s)])
+      await this.verify(s)
+    }
+    if (claim) {
+      s.claim = claim
+      await this.save(s)
+    }
+  }
+
+  private async finish(s: Spare) {
+    if (s.slot) await rmdir(path.dirname(folder(s))).catch(this.warn)
+    await this.forget(s)
   }
 
   private async discard(s: Spare) {
-    const dir = folder(s)
-    if (s.claim && !(await exists(dir))) {
-      const target = this.destination(s)
-      await this.verify(s, target)
-      if ((await realpath(path.dirname(dir))) !== path.dirname(dir))
-        throw new Error('Moved spare root')
-      await this.git(s.repo, ['worktree', 'move', '--', target, dir])
-    }
-    await this.verify(s)
-    await this.git(s.repo, ['worktree', 'remove', '--', dir], true)
+    await this.isolate(s)
+    await this.git(s.repo, ['worktree', 'remove', '--', folder(s)], true)
     if (s.claim) {
       const ref = 'refs/heads/' + s.claim.branch
       const reason = await this.git(s.repo, ['reflog', 'show', '-1', '--format=%gs', ref]).catch(
@@ -339,24 +485,33 @@ export class SpareWorktrees {
       )
       if (reason.trim() === s.id) await this.git(s.repo, ['update-ref', '-d', ref, s.claim.oid])
     }
-    await this.forget(s)
+    await this.finish(s)
   }
 
-  async claim(repo: string, root: string, branch: string, oid: string, session = false) {
+  async claim(repo: string, root: string, branch: string, oid: string) {
     const s = [...this.entries].find((entry) => entry.repo === repo && entry.root === root)
-    if (!this.loaded || !s || s.claim || this.busy.has(s) || s.state !== 'ready') return false
+    if (this.stopped || !this.loaded || !s || s.claim || this.busy.has(s) || s.state !== 'ready')
+      return false
     if (!this.options.enabled() || !this.options.includes(repo)) return false
     if (this.now() - s.created >= DAY) return false
     this.busy.add(s)
     const target = path.join(root, folderNameFor(branch, this.options.platform))
     try {
-      const dir = folder(s)
+      const records = this.options.sessions()
+      if (!records) return false
+      for (const { worktree } of records) {
+        if (worktree && samePath(worktree.path, target, this.options.platform)) {
+          await rmdir(target).catch(this.warn)
+          return 'retry'
+        }
+      }
       const [common, allowed, available] = await Promise.all([
         this.common(repo),
-        this.allowed(repo, s.common),
+        this.eligible(repo, root),
         free(root),
       ])
-      if (common !== s.common || !allowed || available < FLOOR) return false
+      if (common !== s.common || !allowed || available < FLOOR || (await this.external(s)))
+        return false
       if (s.oid !== oid) {
         const diff = await this.git(repo, ['diff', '--raw', '--no-renames', '-z', s.oid, oid, '--'])
         // Merge drivers alone do not change checkout contents.
@@ -371,39 +526,45 @@ export class SpareWorktrees {
           diff.split('\0').length > 601 ||
           /160000 |\.(gitmodules|lfsconfig)\0/.test(diff)
         ) {
+          if ((await readFile(this.file(s), 'utf8')) !== JSON.stringify(s)) return false
           s.state = 'claimed'
           await this.save(s)
           this.schedule(0)
           return false
         }
       }
-      await this.verify(s)
-      if (!this.options.enabled() || !this.options.includes(repo)) return false
-      s.state = 'claimed'
-      s.claim = { branch, oid }
-      await this.save(s)
-      // Reserve without overwriting a branch created outside the host after the pre-check.
+      await this.isolate(s, { branch, oid })
+      const dir = folder(s)
+      if (s.oid !== oid) {
+        try {
+          await this.git(dir, ['checkout', '-q', '--detach', '--no-overwrite-ignore', oid, '--'])
+        } catch (error) {
+          this.warn(error)
+          await this.opened(dir)
+          return false
+        }
+      }
       const ref = 'refs/heads/' + branch
       await this.git(repo, ['update-ref', '--create-reflog', '-m', s.id, ref, oid, ''])
-      if (s.oid === oid) await this.git(dir, ['symbolic-ref', 'HEAD', ref])
-      else await this.git(dir, ['checkout', '-q', '-f', '--no-track', '-B', branch, ref])
+      await this.git(dir, ['symbolic-ref', 'HEAD', ref])
+      if ((await this.git(dir, ['rev-parse', 'HEAD'])).trim() !== oid)
+        throw new Error('Branch moved')
+      if (await this.external(s)) throw new Error('Worktree opened while switching')
       await rmdir(target)
       await this.git(repo, ['worktree', 'move', '--', dir, target])
-      if (session) {
-        this.entries.delete(s)
-        this.handed.add(s)
-      } else await this.forget(s)
+      await this.verify(s, target, true)
+      await this.finish(s)
       return true
     } catch (error) {
       this.warn(error)
       if (s.claim) {
+        if (!(await exists(folder(s))) && (await exists(target))) return 'retry'
         await this.discard(s).catch(this.warn)
-        await rmdir(target).catch(() => {})
-        throw error
       }
       return false
     } finally {
       this.busy.delete(s)
+      this.release()
     }
   }
 }

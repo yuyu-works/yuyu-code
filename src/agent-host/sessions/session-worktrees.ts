@@ -64,7 +64,6 @@ export function buildWorktreeCreateRequest(
   text: string,
 ): Parameters<WorktreeManager['create']>[1] {
   return {
-    forSession: true,
     ...(requested.base === undefined ? {} : { base: requested.base }),
     ...(requested.branch === undefined ? {} : { branch: requested.branch }),
     ...(requested.repositories === undefined ? {} : { repositories: requested.repositories }),
@@ -574,7 +573,6 @@ export class SessionWorktrees {
     const manager = this.host.deps.worktrees
     if (!manager || this.host.deps.scratch.contains(projectPath)) return undefined
     const request = {
-      forSession: true,
       text,
       ...(base !== undefined ? { base } : {}),
       ...(repositories && repositories.length > 0 ? { repositories } : {}),

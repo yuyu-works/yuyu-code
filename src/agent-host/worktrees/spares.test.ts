@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -7,6 +8,7 @@ import {
   realpath,
   rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from 'node:fs/promises'
@@ -46,19 +48,25 @@ let savedPath: string
 let moves: number
 let failMove: boolean
 let warnings: string[]
+let hook: (args: readonly string[], cwd: string, after: boolean) => Promise<void>
+let customRoot: boolean
+let createdAt: number
 const exec: Exec = async (file, args, options) => {
-  if (args.includes('move')) {
+  await hook(args, options.cwd!, false)
+  if (args.includes('move') && path.dirname(args.at(-1)!) === root) {
     moves++
     if (failMove) return { failure: null, code: 1, message: '', stderr: 'failure', stdout: '' }
   }
-  return run(file, args, options)
+  const result = await run(file, args, options)
+  await hook(args, options.cwd!, true)
+  return result
 }
 const start = () => {
   spares = new SpareWorktrees({
     exec,
     platform,
     userDataPath: dir,
-    root: () => root,
+    root: () => (customRoot ? root : null),
     now: () => now,
     enabled: () => enabled,
     idle: () => idle,
@@ -66,7 +74,7 @@ const start = () => {
     sessions: () =>
       projects.map((projectPath, i) => ({
         projectPath,
-        createdAt: 1000 + i,
+        createdAt: createdAt + i,
         worktree: { path: savedPath, base: 'main', baseOid: '', branch: 'old' },
       })),
     log: (_, message) => warnings.push(message),
@@ -74,7 +82,7 @@ const start = () => {
   manager = new WorktreeManager({
     git: createWorktreeGit({ spares, exec, platform, homeDir: dir, userDataPath: dir }),
     platform,
-    root: () => root,
+    root: () => (customRoot ? root : null),
     settings: () => ({
       ...DEFAULT_WORKTREE_SETTINGS,
       copy: ['.env'],
@@ -99,6 +107,9 @@ beforeEach(async () => {
   git(project, 'add', '.')
   git(project, 'commit', '-qm', 'first')
   projects = [project]
+  customRoot = true
+  hook = async () => {}
+  createdAt = 1000
   now = 2000
   savedPath = 'old'
   moves = 0
@@ -216,13 +227,13 @@ it('never follows a replaced spare parent or touches unlisted folders', async ()
   expect(warnings.length).toBeGreaterThan(0)
 })
 
-it('drops a failed claim and its branch', async () => {
+it('falls back after a failed move without leaving an extra branch', async () => {
   await spares.refresh()
   failMove = true
-  await expect(create()).rejects.toThrow()
-  expect(git(project, 'branch', '--list', 'feature/one')).toBe('')
+  const record = await create()
+  expect(record.branch).toBe('feature/one')
+  expect(git(record.path, 'branch', '--show-current')).toBe(record.branch)
   expect(await readdir(parent())).toEqual([])
-  expect(await readdir(root)).toEqual(['.yuyu-spare-worktrees'])
 })
 
 it.each(['age', 'project', 'setting'])(
@@ -232,6 +243,8 @@ it.each(['age', 'project', 'setting'])(
     await spares.refresh()
     expect(git(project, 'worktree', 'list').split('\n')).toHaveLength(1)
     idle = true
+    await spares.refresh()
+    now += 30000
     await spares.refresh()
     expect(await readdir(parent())).toHaveLength(1)
     if (reason === 'age') now += 86400000
@@ -321,11 +334,10 @@ it('never lends or removes a checkout after its ledger entry changes', async () 
 })
 
 it.each([true, false])(
-  'recovers a moved checkout only before session ownership (saved %s)',
+  'keeps a moved checkout regardless of the session snapshot (saved %s)',
   async (saved) => {
     await spares.refresh()
     const record = await manager.create(project, {
-      forSession: true,
       text: 'interrupted',
       branch: 'claimed',
     })
@@ -335,10 +347,10 @@ it.each([true, false])(
     enabled = false
     await spares.refresh()
     expect(git(project, 'branch', '--format=%(refname:short)', '--list', record.branch)).toBe(
-      saved ? 'claimed' : '',
+      'claimed',
     )
     expect(await readdir(parent())).toEqual([])
-    if (saved) expect(await readFile(path.join(record.path, 'file'), 'utf8')).toBe('one')
+    expect(await readFile(path.join(record.path, 'file'), 'utf8')).toBe('one')
   },
   15000,
 )
@@ -377,4 +389,352 @@ it.each(['merge=ours', 'filter=lfs'])('rechecks changed checkout attributes (%s)
   git(project, 'commit', '-qm', 'attributes')
   await create()
   expect(moves).toBe(attr === 'merge=ours' ? 1 : 0)
+})
+
+it('excludes subdirectory projects and budgets for every file at the top level', async () => {
+  const pkg = path.join(project, 'pkg')
+  await mkdir(pkg)
+  await writeFile(path.join(pkg, 'f'), 'tiny')
+  await writeFile(path.join(project, 'big'), Buffer.alloc(2 ** 21))
+  git(project, 'add', '.')
+  git(project, 'commit', '-qm', 'pkg')
+  projects = [pkg]
+  customRoot = false
+  await spares.refresh()
+  const status = git(project, 'status', '--porcelain')
+  git(project, 'add', '-A')
+  expect.soft(status).toBe('')
+  expect.soft(git(project, 'ls-files', '--stage')).not.toContain('160000 ')
+  expect(await spares['fits'](pkg, git(project, 'rev-parse', 'HEAD'), 4096)).toBe(false)
+})
+
+it.each([false, true])('rejects a worktree root inside the checkout (alias %s)', async (alias) => {
+  const inside = path.join(project, 'inside')
+  await mkdir(inside)
+  if (alias) await symlink(inside, root, 'junction')
+  else root = inside
+  await spares.refresh()
+  expect(await readdir(inside)).toEqual([])
+})
+
+it.each(['onbranch', 'filter', 'autocrlf', 'filemode', 'info', 'worktreeConfig'])(
+  'matches fresh bytes and executable bits with %s',
+  async (mode) => {
+    await writeFile(path.join(project, 'file'), 'one\n')
+    if (mode === 'onbranch' || mode === 'filter') {
+      await writeFile(path.join(project, '.gitattributes'), 'file filter=example\n')
+      const config = path.join(dir, 'filters')
+      await writeFile(config, '[filter "example"]\n clean = tr A-Z a-z\n smudge = tr a-z A-Z\n')
+      git(
+        project,
+        'config',
+        mode === 'onbranch' ? 'includeIf.onbranch:feature/**.path' : 'include.path',
+        config,
+      )
+    }
+    git(project, 'add', '.')
+    git(project, 'commit', '-qm', 'checkout')
+    await spares.refresh()
+    if (mode === 'autocrlf') git(project, 'config', 'core.autocrlf', 'true')
+    if (mode === 'filemode') {
+      git(project, 'config', 'core.filemode', 'false')
+      await chmod(path.join(await spare(), 'file'), 0o755)
+    }
+    if (mode === 'info')
+      await writeFile(path.join(project, '.git/info/attributes'), 'file text eol=crlf\n')
+    if (mode === 'worktreeConfig') {
+      git(project, 'config', 'extensions.worktreeConfig', 'true')
+      git(await spare(), 'config', '--worktree', 'core.autocrlf', 'true')
+    }
+    const result = async () => {
+      const record = await create()
+      const file = path.join(record.path, 'file')
+      return {
+        bytes: await readFile(file),
+        mode: (await stat(file)).mode & 0o111,
+        config: await readFile(
+          path.join(git(record.path, 'rev-parse', '--absolute-git-dir'), 'config.worktree'),
+          'utf8',
+        ).catch(() => null),
+      }
+    }
+    const first = await result()
+    enabled = false
+    expect.soft(first).toEqual(await result())
+    expect(moves).toBe(0)
+  },
+)
+
+it('privately moves and checks again before deleting a spare', async () => {
+  await spares.refresh()
+  const old = await spare()
+  let late = ''
+  hook = async (args, _cwd, after) => {
+    if (!after && args.includes('remove')) {
+      expect(args.at(-1)).not.toBe(old)
+    }
+    if (!after && !late && (args.includes('move') || args.includes('remove'))) {
+      await writeFile(path.join(old, '.env'), 'mine')
+      late = old
+    }
+    if (after && args.includes('move')) late = args.at(-1)!
+  }
+  enabled = false
+  await spares.refresh()
+  expect(await readFile(path.join(late, '.env'), 'utf8')).toBe('mine')
+  expect(late).not.toBe(old)
+})
+
+it.each(['file', '.env'])('refuses checkout over a late write to %s', async (name) => {
+  await spares.refresh()
+  await writeFile(path.join(project, name), 'target')
+  git(project, 'add', '-f', name)
+  git(project, 'commit', '-qm', 'drift')
+  let late = ''
+  hook = async (args, cwd, after) => {
+    if (!after && args.includes('checkout')) {
+      late = path.join(cwd, name)
+      await writeFile(late, 'mine')
+    }
+  }
+  const record = await create()
+  expect(moves).toBe(0)
+  expect(await readFile(late, 'utf8')).toBe('mine')
+  expect(await readFile(path.join(record.path, name), 'utf8')).toBe('target')
+})
+
+it.each(['reflog', 'MERGE_HEAD', 'rebase-apply', 'CHERRY_PICK_HEAD'])(
+  'protects Git state %s',
+  async (state) => {
+    await spares.refresh()
+    const folder = await spare()
+    const oid = git(folder, 'rev-parse', 'HEAD')
+    const marker = path.join(git(folder, 'rev-parse', '--absolute-git-dir'), state)
+    if (state === 'reflog') {
+      git(folder, 'commit', '-qm', 'private', '--allow-empty')
+      git(folder, 'switch', '-q', '--detach', oid)
+    } else if (state === 'rebase-apply') await mkdir(marker)
+    else await writeFile(marker, oid + '\n')
+    await create()
+    enabled = false
+    await spares.refresh()
+    expect(moves).toBe(0)
+    expect(await readFile(path.join(folder, 'file'), 'utf8')).toBe('one')
+  },
+)
+
+it('excludes a second owner for its lifetime, even after the first closes', async () => {
+  await spares.refresh()
+  const owner = spares
+  start()
+  try {
+    await spares.refresh()
+    await create()
+    expect(moves).toBe(0)
+  } finally {
+    await owner.stop()
+  }
+  await spares.refresh()
+  await create()
+  expect(moves).toBe(0)
+})
+
+it('does not let a second host reclaim the first host’s delivered tree', async () => {
+  await spares.refresh()
+  const record = await manager.create(project, { text: 'work', branch: 'accepted' })
+  const owner = spares
+  start()
+  try {
+    enabled = false
+    await spares.refresh()
+    expect(await readFile(path.join(record.path, 'file'), 'utf8')).toBe('one')
+  } finally {
+    await owner.stop()
+  }
+})
+
+it.each(['record', 'path'])(
+  'permanently relinquishes an external worktree opened by %s',
+  async (mode) => {
+    await spares.refresh()
+    const folder = await spare()
+    if (mode === 'record') savedPath = folder
+    else expect((await manager.resolveLinkedWorktree(folder)).kind).toBe('linked_worktree')
+    await create()
+    expect(moves).toBe(0)
+    savedPath = 'old'
+    enabled = false
+    await spares.stop()
+    start()
+    await spares.refresh()
+    expect(await readFile(path.join(folder, 'file'), 'utf8')).toBe('one')
+  },
+)
+
+it('does not fail creation when Git locks the spare', async () => {
+  await spares.refresh()
+  const folder = await spare()
+  git(project, 'worktree', 'lock', folder)
+  const result = await create()
+  expect(result.branch).toBe('feature/one')
+  expect(git(folder, 'branch', '--show-current')).toBe('')
+  expect(moves).toBe(0)
+})
+
+it.each(['collision', 'reservation', 'move'])('retries a branch race during %s', async (phase) => {
+  await spares.refresh()
+  const old = git(project, 'rev-parse', 'HEAD')
+  await writeFile(path.join(project, 'file'), 'new')
+  git(project, 'commit', '-qam', 'drift')
+  const head = git(project, 'rev-parse', 'HEAD')
+  let injected = false
+  hook = async (args, _cwd, after) => {
+    if (injected) return
+    if (
+      phase === 'move'
+        ? after && args.includes('move') && path.dirname(args.at(-1)!) === root
+        : args.includes('update-ref') &&
+          args.includes('--create-reflog') &&
+          after === (phase === 'reservation')
+    ) {
+      injected = true
+      git(project, 'update-ref', 'refs/heads/feature/one', old)
+    }
+  }
+  const record = await create()
+  expect(injected).toBe(true)
+  expect(record.branch).toBe('feature/one-2')
+  expect(git(project, 'rev-parse', 'feature/one')).toBe(old)
+  expect(git(record.path, 'rev-parse', 'HEAD')).toBe(head)
+  expect(git(record.path, 'branch', '--show-current')).toBe(record.branch)
+  expect(await readFile(path.join(record.path, 'file'), 'utf8')).toBe('new')
+})
+
+it('isolates truncated ledger entries and counts unknown slots', async () => {
+  const ledger = path.join(dir, 'spare-worktrees')
+  await mkdir(ledger)
+  const bad = path.join(ledger, 'spare-00000000-0000-0000-0000-000000000000.json')
+  await writeFile(bad, '{')
+  const clone = path.join(dir, 'clone')
+  git(project, 'clone', '-q', project, clone)
+  projects.push(clone)
+  await spares.refresh()
+  expect(await readdir(parent())).toHaveLength(1)
+  enabled = false
+  await spares.refresh()
+  expect(await readdir(parent())).toEqual([])
+  expect(await readFile(bad, 'utf8')).toBe('{')
+  expect(warnings.length).toBeGreaterThan(0)
+})
+it('requires a newer session after expiration across restart', async () => {
+  await spares.refresh()
+  now += 86400000
+  await spares.refresh()
+  await spares.stop()
+  start()
+  await spares.refresh()
+  expect(await readdir(parent())).toEqual([])
+  createdAt = now++
+  await spares.refresh()
+  expect(await readdir(parent())).toHaveLength(1)
+})
+it('counts thirty idle seconds starting after a busy interval', async () => {
+  idle = false
+  await spares.refresh()
+  now += 60000
+  idle = true
+  await spares.refresh()
+  now += 29999
+  await spares.refresh()
+  expect(git(project, 'worktree', 'list').split('\n')).toHaveLength(1)
+  now++
+  await spares.refresh()
+  expect(await readdir(parent())).toHaveLength(1)
+})
+
+it('keeps a refused checkout even when the failure leaves the worktree clean', async () => {
+  await spares.refresh()
+  git(project, 'commit', '-qm', 'drift', '--allow-empty')
+  let refused = ''
+  hook = async (args, cwd, after) => {
+    if (!after && args.includes('checkout')) {
+      refused = cwd
+      throw new Error('checkout refused')
+    }
+  }
+  const record = await create()
+  enabled = false
+  await spares.refresh()
+  expect(git(record.path, 'rev-parse', 'HEAD')).toBe(git(project, 'rev-parse', 'HEAD'))
+  expect(await readFile(path.join(refused, 'file'), 'utf8')).toBe('one')
+})
+
+it('does not replace a corrupted ledger entry on a large drift', async () => {
+  await spares.refresh()
+  const file = path.join(dir, 'spare-worktrees', path.basename(await spare()) + '.json')
+  await writeFile(file, '{')
+  await writeFile(path.join(project, '.gitattributes'), 'file eol=lf\n')
+  git(project, 'add', '.gitattributes')
+  git(project, 'commit', '-qm', 'attributes')
+  await create()
+  expect(await readFile(file, 'utf8')).toBe('{')
+})
+
+it('does not lend while startup is checking a ready checkout', async () => {
+  await spares.refresh()
+  await spares.stop()
+  start()
+  const entered = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  let waiting = false
+  hook = async (args, cwd, after) => {
+    if (!after && !waiting && args.includes('status') && cwd.startsWith(parent())) {
+      waiting = true
+      entered.resolve()
+      await resume.promise
+    }
+  }
+  const refreshing = spares.refresh()
+  try {
+    await Promise.race([entered.promise, refreshing])
+    expect(waiting).toBe(true)
+    await create()
+    expect(moves).toBe(0)
+  } finally {
+    resume.resolve()
+    await refreshing
+  }
+})
+
+it('checks the public path again when a session appears during validation', async () => {
+  await spares.refresh()
+  const folder = await spare()
+  hook = async (args, cwd, after) => {
+    if (after && cwd === folder && args.includes('status')) savedPath = folder
+  }
+  await create()
+  expect(moves).toBe(0)
+  expect(await readFile(path.join(folder, 'file'), 'utf8')).toBe('one')
+})
+it('does not move onto a session path missing from disk', async () => {
+  await spares.refresh()
+  const { folderNameFor } = await import('./names')
+  savedPath = path.join(root, folderNameFor('feature/one', platform))
+  const record = await create()
+  expect(record.path).not.toBe(savedPath)
+  expect(moves).toBe(0)
+})
+it('never discards a private checkout that had an unexpected HEAD even if it matches the target', async () => {
+  await spares.refresh()
+  const folder = await spare()
+  await writeFile(path.join(project, 'file'), 'new')
+  git(project, 'commit', '-qam', 'change')
+  const oid = git(project, 'rev-parse', 'HEAD')
+  hook = async (args, _cwd, after) => {
+    if (!after && args.includes('move') && args.includes(folder)) {
+      git(folder, 'switch', '-q', '--detach', oid)
+    }
+  }
+  await create()
+  expect(moves).toBe(0)
 })

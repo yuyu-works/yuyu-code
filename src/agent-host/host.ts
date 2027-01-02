@@ -2092,8 +2092,10 @@ export class AgentHost {
       resolveSystemNode: () =>
         options.platform === 'linux' ? resolveSystemNodeBinary() : Promise.resolve(null),
       adapterOverride: options.teamAdapter,
-      onRunChanged: (run) =>
-        this.hub.send(this.hub.localPorts(), { type: 'teamIsolation.changed', run }),
+      onRunChanged: (run) => {
+        this.spares?.used()
+        this.hub.send(this.hub.localPorts(), { type: 'teamIsolation.changed', run })
+      },
       onConfirmationAsked: (request) =>
         this.hub.send(this.hub.localPorts(), { type: 'teamIsolation.confirmationAsked', request }),
       onConfirmationSettled: (runId, requestId, outcome) =>
@@ -4902,6 +4904,7 @@ export class AgentHost {
         chatUnreadChanged: (botId, sessionId) =>
           void this.bots.chatUnreadChanged(botId, sessionId).catch(() => {}),
         summary: (summary, portIds, rev) => {
+          this.spares.used()
           if (summary.side) {
             const aside: HostEvent = { type: 'session.side', summary }
             if (portIds) this.hub.send(portIds, aside)
