@@ -33,6 +33,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxListStatus
 import com.anzhiyu.yuyucode.kit.model.InboxSenderThread
 import com.anzhiyu.yuyucode.kit.model.InboxDetailReadTracker
 import com.anzhiyu.yuyucode.kit.model.InboxArchiveState
+import com.anzhiyu.yuyucode.kit.model.InboxTaskArchiveIndex
 import com.anzhiyu.yuyucode.kit.model.LegacyUnarchiveFallback
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
@@ -71,17 +72,15 @@ internal fun AgentInboxStoreState.visibleInboxThreads(
     hostFilter: String? = null,
 ): List<InboxSenderThread> {
     if (byKey.isEmpty()) return emptyList()
-    val tasksByHost = states.mapValues { it.value.tasks }
+    val taskIndex = InboxTaskArchiveIndex.build(states.mapValues { it.value.tasks })
     return senderThreads { scoped ->
         scoped.hostId in states && (hostFilter == null || hostFilter == scoped.hostId) &&
             InboxArchiveState.isVisibleInInbox(
                 scoped = scoped,
                 isSessionArchived = { hostId, id -> states[hostId]?.isSessionArchived(id) == true },
-                isTaskArchived = { hostId, id -> states[hostId]?.tasks?.any { it.id == id && it.archivedAt != null } == true },
+                isTaskArchived = taskIndex::isTaskArchived,
                 taskIdForSession = { hostId, id -> states[hostId]?.session(id)?.task?.taskId },
-                taskRefForSession = { hostId, sessionId, explicitTask ->
-                    InboxArchiveState.resolveTaskRef(tasksByHost, hostId, sessionId, explicitTask)
-                },
+                taskRefForSession = taskIndex::resolveTaskRef,
             )
     }
 }

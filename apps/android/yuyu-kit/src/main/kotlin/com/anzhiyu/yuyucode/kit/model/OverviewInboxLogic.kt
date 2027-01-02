@@ -74,6 +74,116 @@ enum class InboxTabDot { NONE, UNREAD, WAITING }
 /** Managing computer and task ID for a workflow task referenced by an inbox message. */
 data class InboxTaskRef(val hostId: String, val taskId: String)
 
+/**
+ * Precomputed O(1) lookup tables for workflow task archive visibility across paired computers.
+ * Built once per visibility pass so every task's [TaskSummary.steps] list is traversed only once.
+ */
+class InboxTaskArchiveIndex private constructor(
+    private val knownTasks: Set<InboxTaskRef>,
+    private val archivedTasks: Set<InboxTaskRef>,
+    private val crossHostBySession: Map<Pair<String, String>, InboxTaskRef>,
+    private val crossHostBySessionAndTask: Map<Triple<String, String, String>, InboxTaskRef>?,
+) {
+    fun isTaskArchived(hostId: String, taskId: String): Boolean =
+        InboxTaskRef(hostId, taskId) in archivedTasks
+
+    fun resolveTaskRef(
+        sessionHostId: String,
+        sessionId: String,
+        explicitTaskId: String?,
+    ): InboxTaskRef? {
+        val cleanExplicit = explicitTaskId?.takeIf { it.isNotEmpty() }
+        if (cleanExplicit != null) {
+            val local = InboxTaskRef(sessionHostId, cleanExplicit)
+            if (local in knownTasks) return local
+            val collision = crossHostBySessionAndTask?.get(Triple(sessionHostId, sessionId, cleanExplicit))
+            if (collision != null) return collision
+            val indexed = crossHostBySession[sessionHostId to sessionId]
+            if (indexed != null && indexed.taskId == cleanExplicit) return indexed
+            return local
+        }
+        return crossHostBySession[sessionHostId to sessionId]
+    }
+
+    companion object {
+        fun build(tasksByHost: Map<String, List<TaskSummary>>): InboxTaskArchiveIndex {
+            val knownTasks = HashSet<InboxTaskRef>()
+            val archivedTasks = HashSet<InboxTaskRef>()
+            val crossHostBySession = HashMap<Pair<String, String>, InboxTaskRef>()
+            var crossHostBySessionAndTask: HashMap<Triple<String, String, String>, InboxTaskRef>? = null
+
+            fun recordByTask(
+                table: HashMap<Triple<String, String, String>, InboxTaskRef>,
+                stepHostId: String,
+                stepSessionId: String,
+                candidate: InboxTaskRef,
+                candidateArchived: Boolean,
+            ) {
+                val key = Triple(stepHostId, stepSessionId, candidate.taskId)
+                val prev = table[key]
+                if (prev == null || (prev in archivedTasks && !candidateArchived)) {
+                    table[key] = candidate
+                }
+            }
+
+            fun recordSession(
+                stepHostId: String,
+                stepSessionId: String,
+                ref: InboxTaskRef,
+                isArchived: Boolean,
+            ) {
+                val sessionKey = stepHostId to stepSessionId
+                val existing = crossHostBySession[sessionKey]
+                if (existing == null) {
+                    crossHostBySession[sessionKey] = ref
+                    return
+                }
+                if (existing == ref) return
+                val byTask = crossHostBySessionAndTask
+                    ?: HashMap<Triple<String, String, String>, InboxTaskRef>().also { crossHostBySessionAndTask = it }
+                recordByTask(byTask, stepHostId, stepSessionId, existing, existing in archivedTasks)
+                recordByTask(byTask, stepHostId, stepSessionId, ref, isArchived)
+                if (existing in archivedTasks && !isArchived) {
+                    crossHostBySession[sessionKey] = ref
+                }
+            }
+
+            for ((taskHostId, tasks) in tasksByHost) {
+                for (task in tasks) {
+                    val ref = InboxTaskRef(taskHostId, task.id)
+                    val isArchived = task.archivedAt != null
+                    knownTasks.add(ref)
+                    if (isArchived) archivedTasks.add(ref)
+                    for (step in task.steps) {
+                        val stepHost = step.hostId
+                        val stepSid = step.sessionId
+                        if (!stepHost.isNullOrEmpty() && stepHost != taskHostId && !stepSid.isNullOrEmpty()) {
+                            recordSession(stepHost, stepSid, ref, isArchived)
+                        }
+                        val rounds = step.roundSessions
+                        if (rounds != null) {
+                            for (round in rounds) {
+                                val rHost = round.hostId ?: stepHost
+                                val rSid = round.sessionId
+                                if (!rHost.isNullOrEmpty() && rHost != taskHostId && rSid.isNotEmpty()) {
+                                    recordSession(rHost, rSid, ref, isArchived)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            return InboxTaskArchiveIndex(
+                knownTasks = knownTasks,
+                archivedTasks = archivedTasks,
+                crossHostBySession = crossHostBySession,
+                crossHostBySessionAndTask = crossHostBySessionAndTask,
+            )
+        }
+    }
+}
+
 object InboxArchiveState {
     fun isSessionArchived(summary: SessionSummary?, item: AgentInboxItem): Boolean =
         if (summary != null) summary.archivedAt != null else item.sessionArchived == true

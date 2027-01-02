@@ -14,6 +14,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
 import com.anzhiyu.yuyucode.kit.model.CachedLists
 import com.anzhiyu.yuyucode.kit.model.HostedAgentInboxItem
+import com.anzhiyu.yuyucode.kit.model.InboxArchiveState
 import com.anzhiyu.yuyucode.kit.model.InboxDetailReadTracker
 import com.anzhiyu.yuyucode.kit.model.StepRoundSessionRef
 import com.anzhiyu.yuyucode.kit.model.StepState
@@ -659,5 +660,132 @@ class AgentInboxStoreListTest {
             setOf("m-current", "m-earlier", "m-other"),
             storeState.visibleInboxThreads(offlineEmptyOwnerStates).map { it.latest.id }.toSet(),
         )
+    }
+
+    private class CountingStepsList(
+        private val delegate: List<TaskStepSummary>,
+    ) : List<TaskStepSummary> by delegate {
+        var iterations = 0
+            private set
+
+        override fun iterator(): Iterator<TaskStepSummary> {
+            iterations += 1
+            return delegate.iterator()
+        }
+    }
+
+    @Test
+    fun visibleInboxThreadsMatchesLinearScanOnLargeDatasetAndScansEachTaskStepsOnce() {
+        val hosts = listOf("host-a", "host-b", "host-c")
+        val counters = mutableListOf<CountingStepsList>()
+        val countedStates = linkedMapOf<String, HostUiState>()
+        val oracleTasksByHost = linkedMapOf<String, List<TaskSummary>>()
+
+        for ((hostIdx, hostId) in hosts.withIndex()) {
+            val remoteHost = hosts[(hostIdx + 1) % hosts.size]
+            val altRemoteHost = hosts[(hostIdx + 2) % hosts.size]
+            val countedTasks = mutableListOf<TaskSummary>()
+            val plainTasks = mutableListOf<TaskSummary>()
+            for (t in 0 until 200) {
+                val archived = t % 2 == 0
+                val steps = (0 until 8).map { s ->
+                    val targetHost = if (s % 2 == 0) remoteHost else altRemoteHost
+                    val rounds = (1..3).map { r ->
+                        StepRoundSessionRef(
+                            roundId = "r$r",
+                            n = r,
+                            sessionId = "s-$hostIdx-$t-$s-r$r",
+                            hostId = if (r == 1) null else targetHost,
+                        )
+                    }
+                    TaskStepSummary(
+                        id = "step-$s",
+                        name = "Step $s",
+                        state = StepState.DONE,
+                        hostId = targetHost,
+                        sessionId = "s-$hostIdx-$t-$s-r3",
+                        roundSessions = rounds,
+                    )
+                }
+                val withCollision = when {
+                    hostIdx == 0 && t == 0 -> steps + TaskStepSummary(
+                        id = "shared",
+                        name = "Shared",
+                        state = StepState.DONE,
+                        hostId = "host-b",
+                        sessionId = "shared-collision",
+                    )
+                    hostIdx == 2 && t == 1 -> steps + TaskStepSummary(
+                        id = "shared",
+                        name = "Shared",
+                        state = StepState.DONE,
+                        hostId = "host-b",
+                        sessionId = "shared-collision",
+                    )
+                    else -> steps
+                }
+                val counted = CountingStepsList(withCollision)
+                counters.add(counted)
+                val task = TaskSummary(
+                    id = "task-$hostIdx-$t",
+                    projectPath = "/work/app",
+                    title = "Task $t",
+                    workflowId = "wf",
+                    workflowName = "Ship",
+                    status = TaskStatus.DONE,
+                    steps = counted,
+                    archivedAt = if (archived) 5_000.0 + t else null,
+                )
+                countedTasks.add(task)
+                plainTasks.add(task.copy(steps = withCollision))
+            }
+            countedStates[hostId] = HostUiState(id = hostId, name = hostId, tasks = countedTasks)
+            oracleTasksByHost[hostId] = plainTasks
+        }
+
+        val itemsByKey = linkedMapOf<String, HostedAgentInboxItem>()
+        for (i in 0 until 1_000) {
+            val hostId = hosts[i % hosts.size]
+            val (sessionId, explicitTask) = when (i % 8) {
+                0 -> "s-${(i + 1) % 3}-${(i / 3) % 200}-${i % 8}-r3" to null
+                1 -> "s-${(i + 2) % 3}-${(i / 5) % 200}-${i % 8}-r1" to null
+                2 -> "s-${(i + 1) % 3}-${(i / 7) % 200}-${i % 8}-r2" to "task-${(i + 1) % 3}-${(i / 7) % 200}"
+                3 -> "shared-collision" to null
+                4 -> "shared-collision" to "task-0-0"
+                5 -> "local-session-$i" to "task-${i % 3}-${(i / 3) % 200}"
+                else -> "unrelated-$i" to null
+            }
+            val item = AgentInboxItem(
+                id = "m-$i",
+                sessionId = sessionId,
+                taskId = explicitTask,
+                kind = AgentInboxKind.HAND_OFF,
+                renderKind = AgentInboxRenderKind.QUESTION,
+                title = "Message $i",
+                unread = true,
+                createdAt = i.toDouble(),
+            )
+            itemsByKey["$hostId/m-$i"] = HostedAgentInboxItem(hostId, item)
+        }
+        val storeState = AgentInboxStoreState(byKey = itemsByKey)
+
+        val actualIds = storeState.visibleInboxThreads(countedStates).map { it.latest.id }
+        val expectedIds = storeState.senderThreads { scoped ->
+            InboxArchiveState.isVisibleInInbox(
+                scoped = scoped,
+                isSessionArchived = { _, _ -> false },
+                isTaskArchived = { h, tid -> oracleTasksByHost[h]?.any { it.id == tid && it.archivedAt != null } == true },
+                taskRefForSession = { h, sid, explicit ->
+                    InboxArchiveState.resolveTaskRef(oracleTasksByHost, h, sid, explicit)
+                },
+            )
+        }.map { it.latest.id }
+
+        assertEquals(expectedIds, actualIds)
+        assertTrue(actualIds.size < 1_000)
+        assertEquals(600, counters.size)
+        for ((idx, counter) in counters.withIndex()) {
+            assertEquals(1, counter.iterations, "Task #$idx steps must be iterated only once")
+        }
     }
 }
